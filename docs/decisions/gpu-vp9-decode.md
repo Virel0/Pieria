@@ -76,20 +76,40 @@ compressed header's syntax, and keeps what persists from frame to frame;
   `frameTagSize` the uncompressed header's length, `offsetToDctParts` the compressed header's,
   `qpYAc` `base_q_idx` and `qpYDc`, `qpChDc`, `qpChAc` the three deltas, the loop filter deltas
   as their two's complement.
+- **Vulkan Video** (`Gpu::vp9_decoder`): `VK_KHR_video_decode_vp9`, its structures and the
+  standard ones (`vulkan_video_codec_vp9std.h`, `vulkan_video_codec_vp9std_decode.h`) translated
+  from Vulkan-Headers `vulkan-sdk-1.4.370.0` with sizes and offsets checked at build time against
+  a C compiler's. A device must offer the `videoDecodeVP9` feature, which is enabled with the
+  extension. `StdVideoDecodeVP9PictureInfo` takes the uncompressed header's values, the colour
+  configuration, the loop filter and the segmentation as in force for the frame; the frame's
+  bytes go in whole, with the offsets of its compressed header (after the uncompressed header)
+  and its tiles (after both). The driver keeps the probability contexts, the segmentation map
+  and the previous frame's motion vectors, so `UsePrevFrameMvs` is worked out as 7.2.6 says
+  from the frame decoded before: the same size, shown, and this frame neither intra nor error
+  resilient. The structure has a mask of which loop filter deltas the frame updates beside the
+  deltas; as the deltas given are those in force, a frame that updates any is given every bit
+  set, which leaves each delta as the frame's own updates would, and a frame that updates none
+  is given none. VP9 has no session parameters and no structure for a DPB slot: the frame's slot
+  is the setup slot, and each slot `LAST_FRAME`, `GOLDEN_FRAME` and `ALTREF_FRAME` name is bound
+  once, at the size of the frame last decoded into it. Each decode's result status is read, as
+  for AV1, and a decode the driver doesn't report complete stops the decoder. The picture
+  shader and burning in aren't offered for VP9: the colour a VP9 stream signals isn't read for
+  them yet.
 - **Sizes and formats:** a key frame refreshes every reference slot, so at a key frame the
   session open doesn't decode (another size for NVDEC, a larger one for VA-API, another bit
   depth or profile for either) is closed and one made for it, after the frames already handed
   on are waited for. Between key frames, VA-API decodes a frame of any size up to its pictures',
   smaller ones among them; a larger frame, or under NVDEC a frame of another size or format, is
   refused (status 4): NVDEC puts frames of another size out scaled (nvdec.md), and a larger frame
-  through VA-API would need larger pictures with the references copied into them. A stream from
+  through VA-API would need larger pictures with the references copied into them. Vulkan Video
+  sizes its session for the first frame and doesn't make it again: a later frame of that size or
+  smaller is decoded, a larger one or another bit depth or profile refused (status 4). A stream from
   libvpx through ffmpeg changes size only at key frames.
 - **Inputs:** IVF whose header names VP9 (`VP90`), and VP9 in Matroska, WebM or MP4, each frame
   or superframe whole (`pieria_remux::Elementary`).
-- **Choosing:** `gpu-decode` decodes VP9 only with `--api vaapi` or `--api nvdec`; `auto`, and
-  Vulkan Video, refuse it (exit status 4). Pieria has no Vulkan Video VP9 decoder: its standard
-  header structures (`vulkan_video_codec_vp9std.h`) aren't among the Khronos headers at hand.
-  `transcode` and `stills` don't map VP9 yet and refuse it as before.
+- **Choosing:** `gpu-decode` decodes VP9 only with `--api vulkan`, `--api vaapi` or `--api
+  nvdec`; `auto` refuses it (exit status 4). `transcode` and `stills` don't map VP9 yet and
+  refuse it as before.
 
 Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
 VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and
@@ -100,10 +120,12 @@ only a decoder of the tiles needs (default tables, adaptation, the tile syntax) 
 CPU decoder, if one is ever written. Each check above keeps a frame a decoder of the
 specification would refuse away from a driver. The front end was checked against ffmpeg's
 `trace_headers` filter, a black box, on every frame of the committed test streams. Through
-Intel's VA-API driver and through NVDEC, every frame of every stream tried matched ffmpeg's
-software decoder (docs/observations/vaapi-vp9-decode.md, nvdec-vp9-decode.md), faster and with
-less CPU; still `auto` leaves VP9 to ffmpeg until every interface Pieria would choose from,
-Vulkan Video's included, has been seen to decode it exactly, and the streams tried had no
-intra-only frames, `show_existing_frame` or changes of size.
+Intel's VA-API driver, through NVDEC and through NVIDIA's Vulkan Video driver, every frame of
+every stream tried matched ffmpeg's software decoder (docs/observations/vaapi-vp9-decode.md,
+nvdec-vp9-decode.md, vulkan-vp9-decode.md), faster and with less CPU; still `auto` leaves VP9 to
+ffmpeg until every interface Pieria would choose from has been seen to decode it exactly
+(Intel's Vulkan driver offers VP9 decoding only behind a debug switch, AMD's not at all,
+docs/observations/vulkan-video-capabilities.md),
+and the streams tried had no intra-only frames, `show_existing_frame` or changes of size.
 
 Date: 2026-12-16
