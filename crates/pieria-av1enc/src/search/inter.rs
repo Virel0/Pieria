@@ -20,19 +20,19 @@ const INTER_BITS: f64 = 1.0;
 const INTRA_BITS: f64 = 3.0;
 
 /// An inter block, coded one way.
-struct Choice {
+pub(super) struct Choice {
     inter: Inter,
     tx_type: u8,
-    skip: bool,
+    pub(super) skip: bool,
     levels: [Vec<i32>; 3],
     recon: [Vec<i32>; 3],
     cost: f64,
 }
 
 /// What a candidate is predicted from and costs before its residual.
-struct Candidate {
-    inter: Inter,
-    bits: f64,
+pub(super) struct Candidate {
+    pub(super) inter: Inter,
+    pub(super) bits: f64,
 }
 
 impl Search<'_> {
@@ -45,7 +45,21 @@ impl Search<'_> {
         reference: &Reference<'_>,
     ) -> (Node, f64) {
         let choice = self.inter_choice(r, c, bsl, reference);
-        if bsl == 4 || (!self.effort.intra_in_inter && choice.skip) {
+        let intra = bsl < 4 && (self.effort.intra_in_inter || !choice.skip);
+        self.settle(r, c, bsl, choice, intra)
+    }
+
+    /// Codes the square at `r`, `c` as the inter block `choice`, or if `intra` as an intra
+    /// block where that is cheaper.
+    pub(super) fn settle(
+        &mut self,
+        r: usize,
+        c: usize,
+        bsl: u32,
+        choice: Choice,
+        intra: bool,
+    ) -> (Node, f64) {
+        if !intra {
             return self.apply_inter(r, c, bsl, choice);
         }
         let before = self.save(r, c, bsl);
@@ -193,7 +207,7 @@ impl Search<'_> {
 
     /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
     /// cheaper of without residual and with, its luma with each transform type of `kinds`.
-    fn evaluate(
+    pub(super) fn evaluate(
         &self,
         candidate: &Candidate,
         (x, y, bsl): (usize, usize, u32),

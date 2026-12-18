@@ -274,6 +274,31 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   +4.6% on average, at about a third of the processor time. The bytes given up for each
   halving of the time rise with each preset: about 2% from 0 to 1, 3% from 1 to 2, 4.5% from
   2 to 3 and 6% from 3 to 4.
+- **Preset 5, the fast search** (decided 2026-12-18), for apps that encode as they play, where
+  `docs/benchmarks/2026-12-18-av1-speed-rule.md` found presets 0 to 4 tens of times too slow:
+  they code every candidate in full to compare costs. Preset 5 decides each square of an inter
+  frame once, top down, from a motion search that reads the planes directly. The search takes
+  the best of the motion vector stack's first two vectors, the vector of the square it is a
+  quarter of and zero, each rounded to whole samples, by the sum of absolute differences plus
+  the square root of the multiplier times a guess at the vector's bits; moves by a diamond of
+  2 samples, then 1; then tries the four half-sample neighbours, taking the mean of two
+  samples for the decoder's filter. It stops once the sum is under a sixteenth of the
+  quantizer's step (an eighth of its AC step) a sample. A 64 × 64 square is coded whole, without residual,
+  if its sum is at most an eighth of the step a sample, and split otherwise. A smaller square
+  is coded whole at that same eighth; above it a 32 × 32 square is split, and a 16 × 16 one
+  where its worst quarter holds over three eighths of the sum. A square coded whole whose search did not stop early is
+  refined once among its vector's four quarter-sample neighbours through the decoder's own
+  interpolation, coded as the mode that gives that vector exactly (`NEARESTMV`, `GLOBALMV`,
+  `NEARMV` at index 1) or as `NEWMV`, predicted as the decoder will and coded once with the
+  DCT, or without residual where that costs less. It is also tried as an intra block only
+  where its sum is over twice the step a sample. The deblocking filter's levels are
+  `base_q_idx / 6` in every plane, where the level search starts, without a search. Key
+  frames, CDEF and loop restoration are preset 4's. Measured on 20 frames of the 1080p clips
+  B and C of that benchmark at quantizers 80, 120 and 160, on one thread, against preset 4 by
+  bytes at equal PSNR-Y: the thresholds above cost 21 % more bytes for a tenth to an eighth
+  of the processor time; splitting at half the step instead of an eighth cost 62 % more; the
+  quarter-sample refinement saves 4 % for a tenth to a sixth more time; searching the deblocking levels
+  saved under 0.5 % for almost twice the time. The default preset stays 2.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

@@ -15,7 +15,7 @@
 //! of equal size, or `s:W,W,…:H,H,…` for columns and rows of those sizes in superblocks, then
 //! optionally `:gN` for N tile groups and `:carry` to carry CDFs from frame to frame. THREADS,
 //! 1 if not given, is how many threads code each frame; every count writes the same stream.
-//! PRESET, 0 (the slowest, every choice tried) if not given, is the speed preset, 0 to 4, or
+//! PRESET, 0 (the slowest, every choice tried) if not given, is the speed preset, 0 to 5, or
 //! `default` for the library's default.
 
 use std::io::{Read, Write};

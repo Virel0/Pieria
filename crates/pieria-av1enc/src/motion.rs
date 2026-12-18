@@ -9,6 +9,7 @@
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
 use crate::inter::{Reference, predict};
 use crate::mvcode;
+use crate::plane::Plane;
 use crate::simd;
 
 /// The farthest a vector may point past the frame's edges, in samples beyond the block's
@@ -129,6 +130,137 @@ pub(crate) fn search_with(
         }
     }
     best.mv
+}
+
+/// The luma block the fast search looks for: its top left sample's column and row, its side,
+/// and the frame's visible width and height.
+pub(crate) struct Spot {
+    /// The top left sample's column.
+    pub(crate) x: usize,
+    /// Its row.
+    pub(crate) y: usize,
+    /// The side in samples.
+    pub(crate) n: usize,
+    /// The frame's visible width and height.
+    pub(crate) frame: (usize, usize),
+}
+
+/// A vector for the block `t` of `source`, found with little work: the best of `starts`
+/// rounded to whole samples, a diamond around it moving by 2 samples, then by 1, then the four half-sample
+/// neighbours, each measured by [`Reference::sad`] straight from the planes (half samples as
+/// the mean of two, not the decoder's filter) plus `rate` times the bits of its difference
+/// from `origin`. A sum of absolute differences of `enough` or less ends the search. Gives the
+/// vector and its sum.
+pub(crate) fn search_fast(
+    reference: &Reference<'_>,
+    source: &Plane,
+    t: &Spot,
+    (starts, origin): (&[Mv], Mv),
+    (rate, enough): (f64, u64),
+) -> (Mv, u64) {
+    let n = t.n as i32;
+    let lo = [
+        ((-(t.y as i32) - n - MARGIN) * 8).max(-MV_LIMIT),
+        ((-(t.x as i32) - n - MARGIN) * 8).max(-MV_LIMIT),
+    ];
+    let hi = [
+        ((t.frame.1 as i32 - t.y as i32 + MARGIN) * 8).min(MV_LIMIT),
+        ((t.frame.0 as i32 - t.x as i32 + MARGIN) * 8).min(MV_LIMIT),
+    ];
+    let clamp = |mv: Mv| [mv[0].clamp(lo[0], hi[0]), mv[1].clamp(lo[1], hi[1])];
+    // A vector's sum of absolute differences and its cost; whole samples, or a half sample
+    // past them.
+    let measure = |mv: Mv| -> (u64, f64) {
+        let diff = [mv[0] - origin[0], mv[1] - origin[1]];
+        let codable = |d: &i32| mvcode::codable(*d, ALLOW_HIGH_PRECISION_MV);
+        if !diff.iter().all(codable) {
+            return (u64::MAX, f64::MAX);
+        }
+        let whole = (i64::from(mv[1] >> 3), i64::from(mv[0] >> 3));
+        let half = (mv[1] & 4 != 0, mv[0] & 4 != 0);
+        let sad = reference.sad(source, (t.x, t.y, t.n), whole, half);
+        (sad, sad as f64 + rate * mvcode::estimate_bits(diff))
+    };
+    let mut best = ([0, 0], u64::MAX, f64::MAX);
+    let mut tried: Vec<Mv> = Vec::with_capacity(starts.len());
+    for &s in starts {
+        let mv = clamp([s[0] & !7, s[1] & !7]);
+        if tried.contains(&mv) {
+            continue;
+        }
+        tried.push(mv);
+        let (sad, cost) = measure(mv);
+        if cost < best.2 {
+            best = (mv, sad, cost);
+        }
+    }
+    for step in [16, 8, 4] {
+        let mut moves = 0;
+        loop {
+            if best.1 <= enough {
+                return (best.0, best.1);
+            }
+            let centre = best.0;
+            for (dr, dc) in [(-1, 0), (0, -1), (0, 1), (1, 0)] {
+                let mv = [centre[0] + dr * step, centre[1] + dc * step];
+                if mv != clamp(mv) {
+                    continue;
+                }
+                let (sad, cost) = measure(mv);
+                if cost < best.2 {
+                    best = (mv, sad, cost);
+                }
+            }
+            moves += 1;
+            // Half samples are tried once, around the best whole sample.
+            if best.0 == centre || step == 4 || moves == 8 {
+                break;
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+/// The vector among `mv` and the four quarter-sample neighbours beside it that predicts `t`
+/// best, each predicted through the decoder's own interpolation,
+/// with `rate` times the bits of its difference from `origin`.
+pub(crate) fn refine(
+    reference: &Reference<'_>,
+    t: &Target<'_>,
+    (mv, origin): (Mv, Mv),
+    rate: f64,
+) -> Mv {
+    let mut buffer = vec![0; t.n * t.n];
+    let mut best = (mv, f64::MAX);
+    for dr in -1..=1 {
+        for dc in -1..=1 {
+            if dr != 0 && dc != 0 {
+                continue;
+            }
+            let v = [mv[0] + 2 * dr, mv[1] + 2 * dc];
+            let diff = [v[0] - origin[0], v[1] - origin[1]];
+            let codable = |d: &i32| mvcode::codable(*d, ALLOW_HIGH_PRECISION_MV);
+            if !diff.iter().all(codable) || v.iter().any(|c| c.abs() > MV_LIMIT) {
+                continue;
+            }
+            predict(
+                reference,
+                0,
+                t.x,
+                t.y,
+                t.n,
+                t.n,
+                v,
+                t.bit_depth,
+                &mut buffer,
+            );
+            let cost = simd::sad(t.source, &buffer) as f64 + rate * mvcode::estimate_bits(diff);
+            if cost < best.1 {
+                best = (v, cost);
+            }
+        }
+    }
+    best.0
 }
 
 #[cfg(test)]

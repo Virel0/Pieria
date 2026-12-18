@@ -238,3 +238,14 @@ for preset in 1 2 3 4; do
     echo "$preset $tiles $out" >> presets.txt
   done
 done
+# The same sequences at preset 5, the fast search, go to fast.txt in the same form, for
+# tests/fast.rs.
+: > fast.txt
+echo "$fast" | while read -r tiles tools line; do
+  # shellcheck disable=SC2086 # the fields of the line, split on purpose
+  out=$(PRESET=5 TILES=$tiles sequence "$tools" $line)
+  if [ "$tools" = none ]; then
+    out="none $out"
+  fi
+  echo "5 $tiles $out" >> fast.txt
+done

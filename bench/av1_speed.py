@@ -4,7 +4,7 @@
 (docs/benchmarks/2026-12-18-av1-speed-rule.md).
 
     python3 av1_speed.py --encoder PATH/av1_encode --work DIR [--frames 60] [--threads N]
-        [--presets 4] [--rates 2500000,5000000,10000000,20000000] [--clips A,B,C] [--skip-svt]
+        [--presets 4] [--tools all] [--rates 2500000,5000000,10000000,20000000] [--clips A,B,C] [--skip-svt]
 
 Each encode is decoded with dav1d and scored against its source with ffmpeg's psnr and ssim
 filters; Pieria's reconstruction must equal dav1d's frames. Wall time, processor time and peak
@@ -71,6 +71,7 @@ def main():
     p.add_argument("--frames", type=int, default=60)
     p.add_argument("--threads", default=str(os.cpu_count()))
     p.add_argument("--presets", default="4")
+    p.add_argument("--tools", default="all")
     p.add_argument("--rates", default="2500000,5000000,10000000,20000000")
     p.add_argument("--clips", default="A,B,C")
     p.add_argument("--svt-preset", default="10")
@@ -103,7 +104,7 @@ def main():
             for preset in a.presets.split(","):
                 for threads in a.threads.split(","):
                     cmd = [a.encoder, source, str(WIDTH), str(HEIGHT), bits, "120", stream, recon]
-                    cmd += [str(6 * FPS), "all", f"{rate}@{FPS}", "-", threads, preset]
+                    cmd += [str(6 * FPS), a.tools, f"{rate}@{FPS}", "-", threads, preset]
                     jobs.append((f"pieria-p{preset}-t{threads}", cmd, True))
             for config, cmd, own in jobs:
                 wall, cpu, peak = run(cmd)

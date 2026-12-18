@@ -70,3 +70,43 @@ fn the_planes_are_borrowed_not_copied() {
         assert!(std::ptr::eq(borrowed.as_ptr(), given.as_ptr()));
     }
 }
+
+#[test]
+fn the_sum_of_absolute_differences_reads_what_a_window_would() {
+    use crate::plane::Plane;
+    let hash = |x: usize, y: usize, k: usize| {
+        (((x * 37 + y * 101 + k * 13) * 2654435761) >> 7) as u16 % 256
+    };
+    let p = planes(32, 24, |x, y| hash(x, y, 0));
+    let r = Reference::new(&p, 32, 24).unwrap();
+    let mut source = Plane::new(32, 24, 0);
+    for y in 0..24 {
+        for (x, s) in source.row_mut(0, y, 32).iter_mut().enumerate() {
+            *s = hash(x, y, 1);
+        }
+    }
+    // Inside the plane, across each edge and wholly outside; whole and half samples.
+    for (dx, dy) in [
+        (0, 0),
+        (3, -2),
+        (-9, 1),
+        (20, 14),
+        (-40, -40),
+        (40, 40),
+        (15, 7),
+    ] {
+        for half in [(false, false), (true, false), (false, true)] {
+            let (ex, ey) = (i64::from(half.0), i64::from(half.1));
+            let mut want = 0u64;
+            for i in 0..8 {
+                for j in 0..8 {
+                    let (cx, cy) = (8 + j + dx, 8 + i + dy);
+                    let mean = (r.at(0, cx, cy) + r.at(0, cx + ex, cy + ey) + 1) / 2;
+                    want += u64::from(source.at(8 + j as usize, 8 + i as usize).abs_diff(mean));
+                }
+            }
+            let got = r.sad(&source, (8, 8, 8), (dx, dy), half);
+            assert_eq!(got, want, "{dx}, {dy}, {half:?}");
+        }
+    }
+}
