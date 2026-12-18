@@ -516,3 +516,103 @@ fn a_run_stopped_part_way_through_a_long_segment_leaves_no_part_file() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Runs segments `from` on of those starting at `starts` as a transcode does but for its
+/// pictures: the committed file's audio (a tone that starts 79 ms in) through the audio thread
+/// and its queue, pictures every 40 ms from 30 ms through a fake encoder. Gives each segment
+/// written, as its file's bytes.
+fn with_the_files_audio(name: &str, (starts, from): (&[i64], usize), fmp4: bool) -> Vec<Vec<u8>> {
+    use crate::transcode::audio::{self, Run};
+    let dir = scratch(name);
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/av-late-audio-176x144.mkv")
+        .into_os_string();
+    let wanted = audio::Wanted {
+        stream: 1,
+        channels: 2,
+        bit_rate: None,
+        levels: None,
+        compress: None,
+    };
+    let offset = if fmp4 { 10_000 * MS } else { 0 };
+    let hls = Hls::new(&dir, (from, starts), fmp4, offset).unwrap();
+    let shape = Shape {
+        size: SIZE,
+        depth: 8,
+        frame_rate: [25, 1],
+        gop: 100,
+    };
+    let mut fake = Fake {
+        sets: parameter_sets(),
+        size: BYTES,
+        gop: 100,
+        calls: Vec::new(),
+    };
+    let (send, receive) = mpsc::channel();
+    let mut pictures = pictures(30 * MS, 25, starts, from).into_iter();
+    let first = pictures.next().unwrap();
+    for p in pictures {
+        send.send(Fed::Picture(p)).unwrap();
+    }
+    send.send(Fed::End).unwrap();
+    let (back, _returned) = mpsc::channel();
+    let done = std::thread::scope(|scope| {
+        let times = (Run::of(starts, from), 79 * MS);
+        let (queue, _thread) = audio::spawn(scope, &file, &wanted, times).unwrap();
+        let encoding = Encoding {
+            wanted: Wanted {
+                codec: VideoCodec::H264,
+                choice: Choice::Auto,
+                rate_control: Some(RateControl::ConstantQp(23)),
+                quality_level: 0,
+                preset: 4,
+                device: None,
+            },
+            frame_rate: [25, 1],
+            gop: 100,
+            colour: Some(([1, 1, 1], false)),
+            last: Some(starts.len() - 1),
+            output: Box::new(hls),
+            audio: Some(queue),
+            settled: None,
+        };
+        encode_all(&mut fake, (first, &shape), encoding, &receive, &back)
+    });
+    assert_eq!(done.unwrap().segments, (starts.len() - from) as u64);
+    let extension = if fmp4 { "m4s" } else { "ts" };
+    let segments = (from..starts.len())
+        .map(|n| std::fs::read(dir.join(format!("seg{n}.{extension}"))).unwrap())
+        .collect();
+    std::fs::remove_dir_all(dir).unwrap();
+    segments
+}
+
+#[test]
+fn a_run_from_a_later_segment_writes_the_same_segments_audio_and_all() {
+    // The audio's frames start 1,024 samples before 79 ms and every 1,024 samples after: none
+    // at a segment's start, and one between each later start and its first picture but the
+    // last's, which is shown at its start.
+    let starts = [0, 250 * MS, 500 * MS, 750 * MS];
+    for fmp4 in [false, true] {
+        let full = with_the_files_audio("later-audio-full", (&starts, 0), fmp4);
+        // Every segment holds audio, the first less of it.
+        let sizes: Vec<usize> = full.iter().map(Vec::len).collect();
+        assert!(sizes.iter().all(|&s| s > 1_000), "{sizes:?}");
+        // A run numbers its fragments, and counts its transport stream's packets, from its own
+        // first segment. So a fragment is compared but for its number (in `mfhd`, after `styp`'s
+        // 24 bytes and 20 of `moof` and `mfhd`), and a transport stream by what its packets
+        // carry, with the times.
+        let carried = |segments: &[Vec<u8>]| -> Vec<Vec<(u64, Vec<u8>)>> {
+            let of = |s: &Vec<u8>| match fmp4 {
+                true => vec![(0, [&s[..44], &s[48..]].concat())],
+                false => [payloads(s, 0x100), payloads(s, 0x101)].concat(),
+            };
+            segments.iter().map(of).collect()
+        };
+        for from in 1..starts.len() {
+            let later = with_the_files_audio("later-audio", (&starts, from), fmp4);
+            let (later, full) = (carried(&later), carried(&full[from..]));
+            assert!(later == full, "fMP4 {fmp4}, from segment {from}");
+        }
+    }
+}
