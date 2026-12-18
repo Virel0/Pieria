@@ -234,11 +234,27 @@ fn weak_side(p1: __m128i, p0: __m128i, q1: __m128i) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse2")]
 fn luma_edge_sse2(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
-    let [p3, p2, p1, p0, q0, q1, q2, q3] = load(rows);
+    let Some(out) = luma_filter(load(rows), e) else {
+        return false;
+    };
+    for (row, new) in rows.iter_mut().skip(1).zip(out) {
+        store(row, new);
+    }
+    true
+}
+
+/// A luma edge's 16 lines filtered with `e`, from registers to registers: p3 to q3 in, p2 to
+/// q2 out, or `None` where no line is filtered.
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(super) fn luma_filter(
+    [p3, p2, p1, p0, q0, q1, q2, q3]: [__m128i; 8],
+    e: &Edge,
+) -> Option<[__m128i; 6]> {
     let t = thresholds(e);
     let on = filtered([p1, p0, q0, q1], t, e.strong);
     if _mm_movemask_epi8(on) == 0 {
-        return false;
+        return None;
     }
     let (alpha, beta, tc0) = t;
     let ap = closer(p2, p0, beta);
@@ -265,11 +281,15 @@ fn luma_edge_sse2(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
             q2,
         ]
     };
-    let old = [p2, p1, p0, q0, q1, q2];
-    for ((row, new), old) in rows.iter_mut().skip(1).zip(out).zip(old) {
-        store(row, select(on, new, old));
-    }
-    true
+    let [o0, o1, o2, o3, o4, o5] = out;
+    Some([
+        select(on, o0, p2),
+        select(on, o1, p1),
+        select(on, o2, p0),
+        select(on, o3, q0),
+        select(on, o4, q1),
+        select(on, o5, q2),
+    ])
 }
 
 /// `v + 2` in each byte lane, for bytes below 254.
@@ -283,11 +303,24 @@ fn plus_two(v: __m128i) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse2")]
 fn chroma_edge_sse2(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
-    let [p1, p0, q0, q1] = load(rows);
+    let Some([n0, m0]) = chroma_filter(load(rows), e) else {
+        return false;
+    };
+    let [_, r0, r1, _] = rows;
+    store(r0, n0);
+    store(r1, m0);
+    true
+}
+
+/// A chroma edge's 16 lines filtered with `e`, from registers to registers: p1 to q1 in, p0
+/// and q0 out, or `None` where no line is filtered.
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(super) fn chroma_filter([p1, p0, q0, q1]: [__m128i; 4], e: &Edge) -> Option<[__m128i; 2]> {
     let t = thresholds(e);
     let on = filtered([p1, p0, q0, q1], t, e.strong);
     if _mm_movemask_epi8(on) == 0 {
-        return false;
+        return None;
     }
     let (n0, m0) = if e.strong {
         (weak_side(p1, p0, q1), weak_side(q1, q0, p1))
@@ -296,8 +329,5 @@ fn chroma_edge_sse2(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
         let d = delta([p1, p0, q0, q1], _mm_sub_epi8(t.2, _mm_set1_epi8(-1)));
         (add_clip(p0, d, false), add_clip(q0, d, true))
     };
-    let [_, r0, r1, _] = rows;
-    store(r0, select(on, n0, p0));
-    store(r1, select(on, m0, q0));
-    true
+    Some([select(on, n0, p0), select(on, m0, q0)])
 }
