@@ -226,7 +226,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         wanted: o.encoder,
         frame_rate,
         gop: plan.gop,
-        colour: colour(details.colour.as_ref(), &processing),
+        colour: colour(tagged(&input, details).as_ref(), &processing),
         last: plan.last,
         output,
         audio: None,

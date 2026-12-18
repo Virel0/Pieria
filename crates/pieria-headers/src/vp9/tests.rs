@@ -268,3 +268,27 @@ fn gives_each_segments_loop_filter_levels() {
     let h = with_filter(0, true, true, 0, 30);
     assert_eq!(filter_levels(&h, 3), [[0; 2]; 4]);
 }
+
+#[test]
+fn colour_spaces_are_h273_matrices_with_the_rest_from_outside() {
+    let config = |color_space, color_range| ColorConfig {
+        bit_depth: 10,
+        color_space,
+        color_range,
+        subsampling: [true, true],
+    };
+    // 7.2.2's colour spaces in order: CS_UNKNOWN and CS_RESERVED take the matrix from outside,
+    // as BT.2020's does its constant luminance.
+    let matrices = |outside| (0..8).map(move |cs| config(cs, false).colour(outside).matrix);
+    let want = [2, 6, 1, 6, 7, 9, 2, 0];
+    assert!(matrices(None).eq(want));
+    let want = [5, 6, 1, 6, 7, 9, 5, 0];
+    assert!(matrices(Some([1, 1, 5])).eq(want));
+    let want = [10, 6, 1, 6, 7, 10, 10, 0];
+    assert!(matrices(Some([9, 18, 10])).eq(want));
+    // The primaries and transfer are only ever from outside; the range only ever the frame's.
+    let c = config(5, true).colour(Some([9, 16, 9]));
+    assert_eq!((c.primaries, c.transfer, c.full_range), (9, 16, true));
+    let c = config(2, false).colour(None);
+    assert_eq!((c.primaries, c.transfer, c.full_range), (2, 2, false));
+}

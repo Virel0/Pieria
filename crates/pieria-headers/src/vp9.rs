@@ -14,7 +14,7 @@
 
 use pieria_core::Error;
 
-use crate::invalid;
+use crate::{Colour, invalid};
 
 mod compressed;
 mod quant;
@@ -57,6 +57,42 @@ pub struct ColorConfig {
     pub color_range: bool,
     /// `subsampling_x` and `subsampling_y`: both set for 4:2:0.
     pub subsampling: [bool; 2],
+}
+
+/// H.273's code for what is unspecified.
+const UNSPECIFIED: u8 = 2;
+
+/// H.273's matrix codes for BT.2020's non-constant and constant luminance.
+const BT2020_NCL: u8 = 9;
+const BT2020_CL: u8 = 10;
+
+impl ColorConfig {
+    /// The colour of frames of this configuration in ITU-T H.273's code points (7.2.2):
+    /// `color_range` as the range and `color_space` as the matrix (CS_BT_601 and CS_SMPTE_170
+    /// 6, CS_BT_709 1, CS_SMPTE_240 7, CS_BT_2020 9, CS_RGB 0). VP9 carries no primaries or
+    /// transfer, so those come from `outside`, the primaries, transfer and matrix a container
+    /// describes, else are unspecified; so does the matrix where `color_space` is CS_UNKNOWN
+    /// (signalled outside the bitstream) or reserved, and whether BT.2020's luminance is
+    /// constant, which 7.2.2's note leaves to the container and is otherwise non-constant.
+    pub fn colour(&self, outside: Option<[u8; 3]>) -> Colour {
+        let [primaries, transfer, container] = outside.unwrap_or([UNSPECIFIED; 3]);
+        let matrix = match self.color_space {
+            // CS_BT_601, and CS_SMPTE_170, whose matrix is BT.601's.
+            1 | 3 => 6,
+            2 => 1,
+            4 => 7,
+            5 if container == BT2020_CL => BT2020_CL,
+            5 => BT2020_NCL,
+            CS_RGB => 0,
+            _ => container,
+        };
+        Colour {
+            primaries,
+            transfer,
+            matrix,
+            full_range: self.color_range,
+        }
+    }
 }
 
 /// The loop filter's parameters in force for a frame (6.2.8): the deltas as the frame leaves

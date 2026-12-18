@@ -75,6 +75,20 @@ vp9_colour vp9-bt709-full-256x144.webm \
   range=pc:colorspace=bt709:color_primaries=bt709:color_trc=bt709 yuv420p
 vp9_colour vp9-pq-256x144.webm \
   range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084 yuv420p10le
+# 10-bit BT.2020 PQ with HDR10's static metadata in the WebM Colour element: a mastering
+# display of 0.005 to 1000 cd/m2 with BT.2020's primaries (MasteringMetadata), MaxCLL 400 and
+# MaxFALL 100, which ffmpeg's options give the input and its muxer writes. The pictures' codes are
+# scaled to 0.65 of their range about black and grey, so the brightest, read as PQ, is near
+# 390 cd/m2: within what the metadata says, and dim enough that tone mapping from a 400 cd/m2
+# white differs from the 1000 cd/m2 assumed without it.
+# shellcheck disable=SC2086
+ffmpeg $quiet \
+  -mastering_display "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)" \
+  -content_light 400,100 -f lavfi -i "testsrc2=size=256x144:rate=24" -frames:v 4 \
+  -vf "lutyuv=y=16+(val-16)*0.65:u=128+(val-128)*0.65:v=128+(val-128)*0.65,\
+setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084,\
+format=yuv420p10le" \
+  -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 200k vp9-pq-mastering-256x144.webm
 
 # Audio that starts 0.1 s after the video, for checking the two line up: H.264 with B-frames
 # (an edit list in MP4) and AAC delayed by -itsoffset, which ffmpeg's MP4 muxer writes as an

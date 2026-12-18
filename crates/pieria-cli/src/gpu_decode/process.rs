@@ -16,7 +16,7 @@ use crate::Failure;
 
 mod vp9;
 
-pub(crate) use vp9::Vp9Colour;
+pub(crate) use vp9::{Container, Vp9Colour};
 
 /// What processing the command was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

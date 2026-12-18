@@ -24,6 +24,7 @@ use pieria_probe::{Container, Details, Stream};
 use pieria_remux::{Elementary, VideoFrame, each_video_frame};
 
 use super::burn::time;
+use super::process;
 use crate::{Failure, failure, open};
 
 /// The frames handed from the reading thread at a time, and the bytes that end a batch sooner.
@@ -41,6 +42,8 @@ pub(crate) struct Chosen {
     pub(crate) index: usize,
     pub(crate) stream: Stream,
     pub(crate) codec: Codec,
+    /// For VP9, what the container says beside it, which its frames leave out.
+    pub(crate) container: process::Container,
     matroska: bool,
 }
 
@@ -99,12 +102,36 @@ pub(crate) fn choose(
         4,
         "gpu-decode decodes H.264, H.265, AV1, VC-1 and VP9 video",
     ))?;
+    // The probe's colour for VP9 is its frames' with the container's beside it: VP9's own
+    // readers take the container's alone, as they read the frames themselves.
+    let container = if codec == Codec::Vp9 {
+        own(&file, matroska, stream.id, limits)?
+    } else {
+        process::Container::default()
+    };
     Ok(Some(Chosen {
         index,
         stream,
         codec,
+        container,
         matroska,
     }))
+}
+
+/// What the container of `file`, Matroska or else MP4, says of track `id` beside its frames.
+fn own(
+    file: &std::fs::File,
+    matroska: bool,
+    id: u64,
+    limits: &Limits,
+) -> Result<process::Container, Failure> {
+    Ok(if matroska {
+        let mkv = pieria_mkv::read(file, limits).map_err(failure)?;
+        process::Container::of(&pieria_remux::File::Matroska(&mkv), id)
+    } else {
+        let movie = pieria_mp4::read(file, limits).map_err(failure)?;
+        process::Container::of(&pieria_remux::File::Mp4(&movie), id)
+    })
 }
 
 /// The decoder's codec for video the probe names `codec`, if there's one.
