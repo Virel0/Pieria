@@ -7,7 +7,8 @@
 //! decoded into; the buffers always build, naming the picture's own references, a bitplane of
 //! one nibble a macroblock, and slices inside its data. The picture and slice header readers
 //! are also given the bytes as they are under a coding made from the first bytes. A refusal
-//! stops the stream, as it stops a decoder.
+//! stops the stream, as it stops a decoder. The first byte's second bit has pictures tagged by
+//! their place in output order, each unit tagged with its number: the places then only rise.
 
 #![no_main]
 
@@ -36,19 +37,44 @@ fuzz_target!(|data: &[u8]| {
         simple_main(rest)
     };
     let mut stream = Stream::new(&limits);
+    let placed = mode & 2 != 0;
+    if placed {
+        stream.tag_by_place();
+    }
     let mut decoded = [false; SLOTS as usize];
-    for unit in &units {
+    let mut last_place = None;
+    for (number, unit) in units.iter().enumerate() {
         let mut steps = Vec::new();
+        stream.set_tag(Some(number as u64));
         if stream.push(unit, &mut steps).is_err() {
             return;
         }
         check(&steps, &mut decoded);
+        if placed {
+            rising(&steps, &mut last_place, number as u64);
+        }
     }
     let mut steps = Vec::new();
     if stream.finish(&mut steps).is_ok() {
         check(&steps, &mut decoded);
+        if placed {
+            rising(&steps, &mut last_place, units.len() as u64);
+        }
     }
 });
+
+/// Every picture put out in `steps` reports a place after the last one's and no later than
+/// the unit being pushed, numbered `now`.
+fn rising(steps: &[Vc1Step], last: &mut Option<u64>, now: u64) {
+    for step in steps {
+        if let Step::Output { tag, .. } = step {
+            let place = tag.expect("a picture of tagged units without a place");
+            assert!(last.is_none_or(|l| place > l), "place {place} after {last:?}");
+            assert!(place <= now);
+            *last = Some(place);
+        }
+    }
+}
 
 /// Annex L's sequence layer of `STRUCT_C` `data[0..4]`, the size from `data[4..6]`, then frames
 /// whose first byte is their length.
