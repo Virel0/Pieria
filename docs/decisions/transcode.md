@@ -22,6 +22,21 @@ codec of its own:
   Each picture's time is its frame's presentation time in the file: the decoders tag the units
   of each frame read, and every picture put out carries its frame's tag (`Frame::tag`), through
   Vulkan Video's, VA-API's and NVDEC's decoders and the processor's alike.
+- **VC-1 through NVDEC is timed by place.** Matroska stores VC-1 as it stores video from AVI
+  files, and ffmpeg writes such a track's timestamps in decoding order and reads them as
+  decoding times (`docs/observations/transcode-nvdec.md`), so a frame's timestamp isn't its
+  picture's time. Decided 2026-12-18: the VC-1 front end tags each picture with the frame that
+  stands in decoding order where the picture stands in output order
+  (`pieria_gpu::decode::vc1::Stream::tag_by_place`: for a B picture the frame before it, for an
+  anchor the frame before the next anchor), and the picture takes the time at that place among
+  the timestamps sorted. The track's first 120 frames, read without a GPU before decoding
+  starts, say which kind the timestamps are: where one goes back they are presentation times,
+  and a place's time is the one sorted there; where none does and the stream has B pictures
+  they are decoding times a frame ahead, and a place's time is the next one, the last picture's
+  running on by the last interval; without B pictures both are the same. Not done: a run from
+  a later segment of a file with decoding times starts at the keyframe whose timestamp is at
+  or before the segment's start, which is shown after the B pictures stored behind it, so that
+  segment starts a few pictures late. VC-1 through VA-API keeps each frame's own timestamp.
 - **NVDEC's pictures are processed on the same GPU's Vulkan device.** NVDEC copies each picture
   out to host memory, as `gpu-decode` has it do. Where pictures are processed (scaled,
   tone-mapped, a depth changed, subtitles burned in), each goes from there through the picture
@@ -31,7 +46,16 @@ codec of its own:
   decoder's, else the only NVIDIA one; with none, or two that can't be told apart, the run is
   refused (status 4) rather than moved to another GPU. `--encoder auto` after NVDEC likewise
   stays on the Vulkan device of the decoder's name. Decided 2026-12-18: the host copy, not
-  memory shared between CUDA and Vulkan; see Why.
+  memory shared between CUDA and Vulkan. It adds no `unsafe` and leaves NVDEC's copy out and
+  the processor as they were, and its files are byte for byte the Vulkan route's where both
+  decode a stream. Its cost was measured (`docs/benchmarks/2026-12-18-transcode-nvdec.md`):
+  VC-1 at 1080 rows without processing takes ffmpeg's time (1.66 s against 1.69 s for 29 s)
+  and less memory with NVENC; scaled to 720 rows it takes 2.20 s against ffmpeg's 1.70 s and
+  408 MB against 260 MB, 0.74 ms a picture going to the shader and back, which is below the
+  speed rule (`speed-and-memory.md`). Sharing memory wasn't built: it needs Vulkan memory
+  exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
+  measurements say it could win back at most those 0.54 s unless the decoder's copy to the
+  host goes too.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments. That run reads from

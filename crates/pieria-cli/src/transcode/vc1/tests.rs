@@ -108,7 +108,7 @@ fn timestamps_that_never_go_back_with_b_pictures_are_decoding_times() {
 #[test]
 fn the_reading_stops_after_its_share_of_frames() {
     let mut scan = Scan::default();
-    let read = (0..)
+    let read = (0..1000)
         .take_while(|&n| scan.take(n, false).is_continue())
         .count();
     assert_eq!(read + 1, 120);
