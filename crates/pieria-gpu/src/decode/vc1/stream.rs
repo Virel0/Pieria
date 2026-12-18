@@ -37,6 +37,12 @@ pub struct Stream {
     shown: i32,
     /// The tag given for the unit pushed now ([`Stream::set_tag`]).
     tag: Option<u64>,
+    /// Whether pictures report the tag of the frame at their place ([`Stream::tag_by_place`]).
+    by_place: bool,
+    /// The tags of the frame before the last one begun, and of the last one begun, whether or
+    /// not a picture came of them.
+    before: Option<u64>,
+    latest: Option<u64>,
     /// The rounding control value of the Simple and Main profiles, which their headers don't
     /// code (clause 8.3.7).
     rounding: bool,
@@ -89,6 +95,33 @@ impl Stream {
         self.tag = tag;
     }
 
+    /// Has each picture put out report, instead of the tag of the frame it came from, the tag
+    /// of the frame that stands in decoding order where the picture stands in output order.
+    /// Pictures are decoded anchors first and put out with each anchor after the B pictures
+    /// that follow it (clause 5.4), so the n-th frame's place in output order is taken by: for
+    /// a B picture, the frame before it; for an anchor, the frame before the next anchor, or
+    /// the last frame at the stream's end. Frames no picture comes of keep their places. A
+    /// caller that holds the frames' times, sorted, thus finds each picture's time whether its
+    /// container stores decoding times or presentation times.
+    pub fn tag_by_place(&mut self) {
+        self.by_place = true;
+    }
+
+    /// Notes that a frame tagged as the units pushed now begins.
+    fn begin_frame(&mut self) {
+        self.before = self.latest;
+        self.latest = self.tag;
+    }
+
+    /// The tag a picture put out reports: `own`, its frame's, or by its place the tag of the
+    /// frame before the one being decoded, or at the stream's end (`ending`) of the last.
+    fn reported(&self, own: Option<u64>, ending: bool) -> Option<u64> {
+        if !self.by_place {
+            return own;
+        }
+        if ending { self.latest } else { self.before }.or(own)
+    }
+
     /// What the stream held besides its pictures, so far.
     pub fn stats(&self) -> Stats {
         self.stats
@@ -117,7 +150,7 @@ impl Stream {
     /// Ends the stream: decodes the frame being gathered and puts out the last anchor.
     pub fn finish(&mut self, steps: &mut Vec<Vc1Step>) -> Result<(), DecodeError> {
         self.end_frame(steps)?;
-        self.put_out_anchor(steps);
+        self.put_out_anchor(steps, true);
         Ok(())
     }
 
@@ -146,6 +179,7 @@ impl Stream {
             }
             vc1::FRAME => {
                 self.end_frame(steps)?;
+                self.begin_frame();
                 self.frame = Some(Gathered {
                     data: Vec::new(),
                     starts: Vec::new(),
@@ -314,6 +348,7 @@ impl Stream {
         level: u8,
         steps: &mut Vec<Vc1Step>,
     ) -> Result<(), DecodeError> {
+        self.begin_frame();
         let Some(mut header) = read(vc1::parse_picture(frame, coding, &self.limits))? else {
             self.stats.dropped_pictures += 1;
             return Ok(());

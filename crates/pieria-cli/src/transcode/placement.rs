@@ -19,7 +19,7 @@
 use super::encoders::{Choice, Wanted};
 use crate::Failure;
 
-/// The device that decoded: its interface (`vulkan` or `vaapi`), its name as the decoder gives
+/// The device that decoded: its interface (`vulkan`, `vaapi` or `nvdec`), its name as the decoder gives
 /// it (a render node's starts with the node's name, then a colon), and for Vulkan its number in
 /// the order `pieria gpu` lists devices, as two devices may share a name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -79,6 +79,16 @@ pub(crate) fn placements(
                 .and_then(|s| s.pci_bus.clone());
             let gpu = pci.and_then(|p| unique(vulkan, &|s| s.pci_bus.as_ref() == Some(&p)));
             (gpu, at)
+        }
+        // NVDEC numbers CUDA's devices, so `--device` says nothing of Vulkan's: the one device
+        // of the decoder's name.
+        "nvdec" => {
+            let at = unique(vulkan, &|s| s.name == on.name);
+            let pci = at
+                .and_then(|i| vulkan.get(i))
+                .and_then(|s| s.pci_bus.clone());
+            let node = pci.and_then(|p| unique(nodes, &|s| s.pci_bus.as_ref() == Some(&p)));
+            (at, node)
         }
         _ => (None, None),
     };

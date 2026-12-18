@@ -2,6 +2,8 @@
 //! through, Vulkan Video, VA-API (H.264, H.265, VC-1 and VP9, [`super::vaapi`]), NVIDIA's NVDEC
 //! (AV1, VC-1 and VP9) or the processor (H.264 only, [`super::cpu`]).
 
+use std::cell::OnceCell;
+
 use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
@@ -9,6 +11,7 @@ use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder, Vp9Decoder};
 use pieria_vaapi::Vaapi;
 
 use super::cpu::{self, CpuDecoder};
+use super::hosted::Hosted;
 use super::run::{Handover, Stopped};
 use super::vp9_choice::{self, Route};
 use super::{Decoder, failure as decode_failure, no_gpu, vaapi};
@@ -90,16 +93,17 @@ pub(crate) fn with_decoder<R>(
         });
         return ran.map_err(|e| Stopped::from(crate::failure(e)))?;
     }
-    let (mut gpu, mut va) = (None, None);
-    let mut decoder = open_decoder(&mut gpu, &mut va, api, codec, device, limits)?;
+    let (gpu, mut va) = (OnceCell::new(), None);
+    let mut decoder = open_decoder(&gpu, &mut va, api, codec, device, limits)?;
     body(&mut decoder)
 }
 
 /// A decoder of `codec` through `api`, opening Vulkan into `gpu` or VA-API into `va` where it
 /// is used ([`vaapi::chosen`]). Where Vulkan can't be opened for AV1, NVDEC may take the stream
-/// over.
+/// over. NVDEC's decoder opens Vulkan into `gpu` only once its pictures are processed
+/// ([`Hosted`]).
 pub(crate) fn open_decoder<'g>(
-    gpu: &'g mut Option<Gpu>,
+    gpu: &'g OnceCell<Gpu>,
     va: &'g mut Option<Vaapi>,
     api: Api,
     codec: Codec,
@@ -107,7 +111,8 @@ pub(crate) fn open_decoder<'g>(
     limits: &Limits,
 ) -> Result<Decoder<'g>, Stopped> {
     if chosen(api, codec)? {
-        return Ok(decoder(codec, device, limits)?);
+        let nvdec = decoder(codec, device, limits)?;
+        return Ok(Decoder::Hosted(Box::new(Hosted::new(nvdec, gpu, limits))));
     }
     let vulkan_offers = |codec| vaapi::vulkan_offers(codec, limits);
     if vaapi::chosen(api, codec, device, &vulkan_offers, &vaapi::vaapi_offers)? {
@@ -137,7 +142,7 @@ pub(crate) fn open_decoder<'g>(
         },
         discard_output: false,
     })?;
-    let gpu = gpu.insert(opened);
+    let gpu = gpu.get_or_init(|| opened);
     Ok(match codec {
         Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(device, limits))),
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(device, limits))),

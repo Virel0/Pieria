@@ -911,10 +911,71 @@ fn transcodes_vc1_only_through_an_interface_named_for_it() {
         "--codec".as_ref(),
         "h264".as_ref(),
         "--api".as_ref(),
-        "auto".as_ref(),
+        "vulkan".as_ref(),
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(4), "{stderr}");
     assert!(stderr.contains(VC1_GATED), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `transcode INPUT DIR --video 0 --starts 0 --codec h264 EXTRA` on `crate_name`'s test
+/// file `input`, into a folder named after `name`.
+fn transcode_to_h264(name: &str, (crate_name, input): (&str, &str), extra: &[&str]) -> Output {
+    let path = file(crate_name, input);
+    let dir = scratch(name);
+    let mut args = vec!["transcode".as_ref(), path.as_os_str(), dir.as_os_str()];
+    let flags = ["--video", "0", "--starts", "0", "--codec", "h264"];
+    args.extend(flags.iter().chain(extra).map(std::ffi::OsStr::new));
+    let out = pieria(&args);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn auto_transcodes_no_vc1_it_wasnt_seen_to_decode_exactly() {
+    // Whatever the machine has: the Main profile is refused where NVDEC is and where it
+    // isn't, and `--device` under `auto` numbers Vulkan's devices, which have no VC-1.
+    for (input, extra) in [
+        ("vc1-main.mkv", &["--api", "auto"][..]),
+        ("vc1-main.mkv", &[][..]),
+        ("vc1-advanced.mkv", &["--api", "auto", "--device", "0"][..]),
+    ] {
+        let out = transcode_to_h264("vc1-auto", ("pieria-probe", input), extra);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{input} {extra:?}: {stderr}");
+        assert!(stderr.contains(VC1_GATED), "{input} {extra:?}: {stderr}");
+    }
+}
+
+#[test]
+fn transcode_takes_nvdec_by_name() {
+    // Understood (not status 2), with processing too: transcoded where an NVIDIA GPU is, and
+    // status 4 where NVIDIA's libraries aren't. Real streams only: the VC-1 test files hold
+    // filler for pictures, which no driver is to be handed.
+    for (input, extra) in [
+        ("av1-access-256x144.webm", &["--api", "nvdec"][..]),
+        (
+            "vp9-altref-256x144.webm",
+            &["--api", "nvdec", "--height", "72"][..],
+        ),
+    ] {
+        let out = transcode_to_h264("nvdec-named", ("pieria-cli", input), extra);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let code = out.status.code();
+        assert!(matches!(code, Some(0 | 4)), "{input} {extra:?}: {stderr}");
+        assert!(
+            !stderr.contains("pieria transcode FILE"),
+            "{input}: {stderr}"
+        );
+    }
+    // H.264 has no NVDEC decoder in Pieria: refused whatever the machine has.
+    let h264 = ("pieria-cli", "h264-pyramid-176x144.mkv");
+    let out = transcode_to_h264("h264-nvdec", h264, &["--api", "nvdec"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert!(
+        stderr.contains("NVDEC decodes only AV1, VC-1 and VP9"),
+        "{stderr}"
+    );
 }

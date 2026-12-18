@@ -4,13 +4,72 @@ subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, wr
 segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
 codec of its own:
 
-- **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever pictures are
-  processed, as only its decoders process them; otherwise through VA-API where no Vulkan device
+- **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
+  codec and pictures are processed; otherwise through VA-API where no Vulkan device
   decodes an H.264 or H.265 stream and a VA-API driver does; H.264 on the processor with `--api
-  cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`). NVDEC isn't used.
+  cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`). Decided
+  2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
+  (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
+  profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
+  `--device` is given (under `auto` it numbers Vulkan's devices): Vulkan Video has no VC-1,
+  no VA-API driver was seen to decode it exactly, and NVDEC decoded the Advanced profile
+  stream tried exactly, so on a machine whose only video GPU is NVIDIA's it is the one way to
+  a VC-1 picture. The Simple and Main profiles stay refused under `auto` (status 4, before
+  anything is written), as NVDEC decodes their P pictures otherwise than a software decoder
+  (`gpu-vc1-decode.md`); `--api nvdec` still takes them. The other codecs keep their order
+  under `auto`: Vulkan Video first, and no NVDEC taking over part way, which `gpu-decode`
+  does for AV1 and segments already written don't allow.
   Each picture's time is its frame's presentation time in the file: the decoders tag the units
   of each frame read, and every picture put out carries its frame's tag (`Frame::tag`), through
-  Vulkan Video's and VA-API's decoders and the processor's alike.
+  Vulkan Video's, VA-API's and NVDEC's decoders and the processor's alike.
+- **VC-1 through NVDEC is timed by place.** Matroska stores VC-1 as it stores video from AVI
+  files, and ffmpeg writes such a track's timestamps in decoding order and reads them as
+  decoding times (`docs/observations/transcode-nvdec.md`), so a frame's timestamp isn't its
+  picture's time. Decided 2026-12-18: the VC-1 front end tags each picture with the frame that
+  stands in decoding order where the picture stands in output order
+  (`pieria_gpu::decode::vc1::Stream::tag_by_place`: for a B picture the frame before it, for an
+  anchor the frame before the next anchor), and the picture takes the time at that place among
+  the timestamps sorted. An anchor and the B pictures stored behind it say which kind the
+  timestamps are, as those B pictures are shown before it: where a B picture's timestamp is
+  before its anchor's they are presentation times, and a place's time is the one sorted
+  there; where it isn't they are decoding times a frame ahead, and a place's time is the next
+  one, the last picture's running on by the last interval. A timestamp that steps back
+  elsewhere decides nothing. The track's frames are read for this without a GPU, with the
+  decoders' own front end: up to 120 before decoding starts, and where those hold no B picture
+  the rest as they are decoded, until one comes. Until then the timestamps are taken as the
+  pictures' own, which is what both kinds are without B pictures; decoding times seen later
+  move the pictures after that point a frame on, never back.
+- **A later run of such a file starts a keyframe earlier.** Decided 2026-12-18: where the
+  timestamps read from the keyframe at or before the segment's start are decoding times,
+  reading starts at the keyframe before it (`transcode::vc1::start_keyframe`), or at the
+  file's start where there is none. That keyframe is shown after the B pictures stored behind
+  it, which need the anchor before, and maybe after the segment's start; the keyframe before
+  is shown by the time this one is decoded. So every picture from the start on is decoded,
+  and the run makes the segments a run from the start makes, at the cost of one more group of
+  pictures decoded and left out. VC-1 through VA-API keeps each frame's own timestamp.
+  Known limits: burned-in subtitles' times on such a later run weren't checked; and NVDEC's
+  first AV1 or VP9 picture is processed before its device's name is known, so the Vulkan
+  device is then the only NVIDIA one, and a machine with two NVIDIA GPUs is refused processing
+  for those codecs (VC-1's first picture is put out after its decoder is open).
+- **NVDEC's pictures are processed on the same GPU's Vulkan device.** NVDEC copies each picture
+  out to host memory, as `gpu-decode` has it do. Where pictures are processed (scaled,
+  tone-mapped, a depth changed, subtitles burned in), each goes from there through the picture
+  shader on a Vulkan device of its own queue (`pieria-gpu`'s processor for pictures from the
+  host), one at a time, and comes back to host memory, where the encoder takes it as it takes
+  every decoder's pictures. The Vulkan device is the NVIDIA one of the name CUDA gives the
+  decoder's, else the only NVIDIA one; with none, or two that can't be told apart, the run is
+  refused (status 4) rather than moved to another GPU. `--encoder auto` after NVDEC likewise
+  stays on the Vulkan device of the decoder's name. Decided 2026-12-18: the host copy, not
+  memory shared between CUDA and Vulkan. It adds no `unsafe` and leaves NVDEC's copy out and
+  the processor as they were, and its files are byte for byte the Vulkan route's where both
+  decode a stream. Its cost was measured (`docs/benchmarks/2026-12-18-transcode-nvdec.md`):
+  VC-1 at 1080 rows without processing takes ffmpeg's time (1.66 s against 1.69 s for 29 s)
+  and less memory with NVENC; scaled to 720 rows it takes 2.20 s against ffmpeg's 1.70 s and
+  408 MB against 260 MB, 0.74 ms a picture going to the shader and back, which is below the
+  speed rule (`speed-and-memory.md`). Sharing memory wasn't built: it needs Vulkan memory
+  exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
+  measurements say it could win back at most those 0.54 s unless the decoder's copy to the
+  host goes too.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments. That run reads from
@@ -91,8 +150,9 @@ codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
-video other than H.264, H.265, AV1 and VC-1 (VC-1 only with `--api vaapi`, as
-`gpu-vc1-decode.md` says), processing where no Vulkan device decodes the stream,
+video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
+neither a Vulkan device nor NVDEC decodes the stream,
 encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the

@@ -6,7 +6,7 @@
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
 //!                  --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
 //!                  [--format ts|fmp4] [--offset-ms MS]
-//!                  [--api auto|vulkan|vaapi|cpu] [--encoder auto|vulkan|vaapi|nvenc]
+//!                  [--api auto|vulkan|vaapi|nvdec|cpu] [--encoder auto|vulkan|vaapi|nvenc]
 //!                  [--quality-level L] [--preset p1..p7]
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
@@ -19,13 +19,13 @@
 //! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
 //! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1 or VP9, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
-//! processed, which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan
-//! device decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video
-//! elsewhere; H.264 on the processor where the machine has no GPU interface at all; VP9 only
-//! through a driver it was seen to decode exactly through, as `gpu-decode` chooses one. NVDEC
-//! isn't used. `--api vulkan`, `vaapi` or `cpu` names one (VA-API and the processor only
-//! without processing, the processor for H.264 alone, VA-API alone for VC-1, which nothing
-//! chooses by itself).
+//! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
+//! and a VA-API driver does, and Vulkan Video elsewhere; H.264 on the processor where the
+//! machine has no GPU interface at all; VP9 only through a driver it was seen to decode exactly
+//! through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
+//! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
+//! the processor only without processing, the processor for H.264 alone, NVDEC for AV1, VC-1
+//! and VP9, its pictures processed on the same GPU's Vulkan device).
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -106,6 +106,7 @@ mod output;
 mod placement;
 mod setup;
 mod units;
+mod vc1;
 mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed};
@@ -187,7 +188,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         frame_rate: details.frame_rate.unwrap_or((1, 1)),
         audio_samples: None,
     };
-    let start = start(&source, &file, &tracks, o)?;
+    let start = start(&source, &file, (stream, codec, &tracks), o)?;
     let mut processing = o.processing;
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((&source, &file), first, (codec, details))?;
@@ -411,11 +412,12 @@ fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream,
 
 /// Where reading starts for a run from a later segment: the last keyframe shown at or before
 /// its start, and that keyframe's time in nanoseconds. None from the first segment, or where no
-/// keyframe comes before it.
+/// keyframe comes before it. For VC-1 whose timestamps are decoding times, the keyframe before
+/// that one ([`vc1::start_keyframe`]).
 fn start(
     source: &std::fs::File,
     file: &File<'_>,
-    tracks: &Tracks,
+    (stream, codec, tracks): (&pieria_probe::Stream, Codec, &Tracks),
     o: &Options,
 ) -> Result<Option<(Start, i64)>, Failure> {
     if o.from == 0 {
@@ -424,13 +426,31 @@ fn start(
     let limits = Limits::default();
     let at = o.starts.get(o.from).copied().unwrap_or(0);
     let list = pieria_probe::keyframes(source, &limits, Some(o.video)).map_err(failure)?;
-    let Some(keyframe) = list.keyframes.iter().rev().find(|k| k.pts_ns <= at) else {
+    let (clock, _) = pieria_remux::clocks(file, tracks).map_err(failure)?;
+    let start_at = |keyframe: &pieria_probe::Keyframe| {
+        let ticks = hls::ticks(keyframe.pts_ns, clock.timescale);
+        pieria_remux::start_at(source, file, tracks.video, ticks, &limits).map_err(failure)
+    };
+    let stamps: Vec<i64> = list.keyframes.iter().map(|k| k.pts_ns).collect();
+    let delayed = |found: usize| match (codec, list.keyframes.get(found)) {
+        (Codec::Vc1, Some(keyframe)) => {
+            let input = video::Input {
+                source,
+                file,
+                stream,
+                codec,
+                tracks: *tracks,
+                start: Some(start_at(keyframe)?),
+            };
+            vc1::delayed(&input, &limits)
+        }
+        _ => Ok(None),
+    };
+    let chosen = vc1::start_keyframe(&stamps, at, &delayed)?;
+    let Some(keyframe) = chosen.and_then(|i| list.keyframes.get(i)) else {
         return Ok(None);
     };
-    let (clock, _) = pieria_remux::clocks(file, tracks).map_err(failure)?;
-    let ticks = hls::ticks(keyframe.pts_ns, clock.timescale);
-    let start =
-        pieria_remux::start_at(source, file, tracks.video, ticks, &limits).map_err(failure)?;
+    let start = start_at(keyframe)?;
     let first = list.keyframes.first().map_or(0, |k| k.pts_ns);
     Ok(Some((start, keyframe.pts_ns.saturating_sub(first))))
 }

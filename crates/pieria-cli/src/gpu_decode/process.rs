@@ -10,7 +10,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::burn::Coding;
 use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Siting, Transfer};
-use pieria_headers::{Colour as Described, av1, h264, hdr, hevc};
+use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, nal, vc1};
 
 use crate::Failure;
 
@@ -105,9 +105,40 @@ pub(crate) struct Stream {
     pub(crate) frame: Option<(u64, u64)>,
     /// H.265's from its video parameter set, for a sequence whose VUI gives none.
     pub(crate) vps_frame: Option<(u64, u64)>,
+    /// Whether a VC-1 stream's first unit was annex L's sequence layer: a Simple or Main
+    /// profile stream, whose later units are frames without start codes.
+    pub(crate) vc1_layer: bool,
+}
+
+/// The picture height annex L's sequence layer gives, if `unit` is one: 36 bytes, the frame
+/// count's top byte 0xC5, then 4 (the size of `STRUCT_C`), `STRUCT_C`, and `STRUCT_A`'s height.
+fn vc1_layer_height(unit: &[u8]) -> Option<u32> {
+    let word = |at: usize| {
+        unit.get(at..at + 4)?
+            .first_chunk::<4>()
+            .copied()
+            .map(u32::from_le_bytes)
+    };
+    (unit.len() == 36 && unit.get(3) == Some(&0xC5) && word(4)? == 4).then(|| word(12))?
 }
 
 impl Stream {
+    /// A stream of `codec` at its start, in a container that describes its colour as
+    /// `container`: VC-1's colour is the description, which the probe reads from the stream's
+    /// own sequence header; the other codecs' is read as their units go by.
+    pub(crate) fn starting(codec: Codec, container: Option<&pieria_probe::Colour>) -> Self {
+        let described = |c: &pieria_probe::Colour| Described {
+            primaries: c.primaries,
+            transfer: c.transfer,
+            matrix: c.matrix,
+            full_range: c.full_range.unwrap_or(false),
+        };
+        Self {
+            colour: container.filter(|_| codec == Codec::Vc1).map(described),
+            ..Self::default()
+        }
+    }
+
     /// Takes in what `unit` says, if it is a sequence parameter set or header, an SEI message
     /// or metadata OBU; units that don't read are passed over, as the decoder says what's
     /// wrong with them.
@@ -155,9 +186,33 @@ impl Stream {
                 _ => {}
             },
             Codec::Av1 => self.see_av1(unit),
-            // Only Vulkan Video's decoders process pictures, and they don't decode VC-1. VP9's
-            // colour is read by `Vp9Colour`, which keeps the stream's state from frame to frame.
-            Codec::Vc1 | Codec::Vp9 => {}
+            Codec::Vc1 => self.see_vc1(unit),
+            // VP9's colour is read by `Vp9Colour`, which keeps the stream's state from frame
+            // to frame.
+            Codec::Vp9 => {}
+        }
+    }
+
+    /// Takes in a VC-1 unit as `pieria_remux::Elementary` hands them on: an Advanced profile
+    /// sequence header (a BDU after its start code), or the Simple and Main profiles' sequence
+    /// layer (SMPTE ST 421:2013, annex L, table 265), which comes first and once. Either gives
+    /// the pictures' height; their colour stays what the caller set from the container's
+    /// description, which is read from the same sequence header. VC-1's samples are narrow
+    /// range, and its chroma is taken as sited at H.273's type 0, as ffmpeg reports it
+    /// (`left`).
+    fn see_vc1(&mut self, unit: &[u8]) {
+        if self.vc1_layer {
+            return;
+        }
+        if !self.sequence
+            && let Some(height) = vc1_layer_height(unit)
+        {
+            self.vc1_layer = true;
+            self.sequence(self.colour, 0, height);
+        } else if let [vc1::SEQUENCE_HEADER, rest @ ..] = unit
+            && let Ok(s) = vc1::parse_sequence_header(&nal::rbsp(rest))
+        {
+            self.sequence(self.colour, 0, s.max_coded_height);
         }
     }
 
@@ -317,3 +372,6 @@ impl Stream {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;

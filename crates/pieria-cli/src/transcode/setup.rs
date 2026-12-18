@@ -22,7 +22,8 @@ use crate::gpu_decode::process::Wanted;
 use crate::{Failure, failure};
 
 /// The interface the video is decoded through, as `gpu-decode` chooses it: Vulkan Video for
-/// `auto` where pictures are processed, as only its decoders process them; the processor
+/// `auto` where pictures are processed; NVDEC for VC-1 where [`super::vc1::auto`] takes it,
+/// as Vulkan Video has no VC-1; the processor
 /// (`cpu`) where `--api cpu` asks or `auto` finds no GPU interface ([`cpu::chosen`]). With the
 /// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
@@ -33,9 +34,13 @@ pub(crate) fn decoding(
     (codec, details): (Codec, &pieria_probe::Video),
     (depth, frame_rate, gop): (u8, [u32; 2], u32),
 ) -> Result<(Api, Option<Placement>), Failure> {
-    let api = match o.api {
-        Api::Auto if processing.any() => Api::Vulkan,
-        api => api,
+    let api = match (o.api, codec) {
+        (Api::Auto, Codec::Vc1) => {
+            let present = pieria_nvenc::nvdec::present;
+            super::vc1::auto(o.encoder.device, details.profile, &present)?
+        }
+        (Api::Auto, _) if processing.any() => Api::Vulkan,
+        (api, _) => api,
     };
     let limits = Limits::default();
     let present = |i| cpu::present(i, &limits);

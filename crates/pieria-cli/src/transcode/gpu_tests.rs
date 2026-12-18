@@ -360,3 +360,61 @@ fn tone_maps_vp9_by_the_containers_transfer() {
     assert_eq!(summary.decode_api, "vulkan");
     let _ = std::fs::remove_file(out);
 }
+
+#[test]
+#[ignore = "needs an NVIDIA GPU: NVDEC, and Vulkan Video's H.264 encoder"]
+fn transcodes_through_nvdec_at_the_files_times() {
+    // NVDEC's pictures carry their frames' tags: every picture once, with its file's time,
+    // each segment from the first picture at or after its start. VP9's stream has hidden
+    // frames in superframes, so pictures aren't frames read in order.
+    let starts = [0, 500 * MS];
+    for input in ["av1-access-256x144.webm", "vp9-altref-256x144.webm"] {
+        let (dir, summary) = run(
+            &format!("nvdec-{input}"),
+            input,
+            "0,500000000",
+            &[
+                "--codec",
+                "h264",
+                "--bitrate",
+                "500k",
+                "--api",
+                "nvdec",
+                "--encoder",
+                "vulkan",
+            ],
+        );
+        assert_eq!(summary.decode_api, "nvdec", "{input}");
+        assert_eq!(summary.segments, 2, "{input}");
+        check_ts(&dir, input, &starts, 0, false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU: NVDEC, compute shaders and Vulkan Video's H.264 encoder"]
+fn scales_nvdecs_pictures_before_encoding() {
+    let input = "vp9-altref-256x144.webm";
+    let (dir, summary) = run(
+        "nvdec-scaled",
+        input,
+        "0,500000000",
+        &[
+            "--codec",
+            "h264",
+            "--qp",
+            "30",
+            "--height",
+            "108",
+            "--api",
+            "nvdec",
+            "--encoder",
+            "vulkan",
+        ],
+    );
+    assert_eq!((summary.width, summary.height), (192, 108));
+    assert_eq!(summary.decode_api, "nvdec");
+    // Processed pictures keep their times.
+    check_ts(&dir, input, &[0, 500 * MS], 0, false);
+    let _ = std::fs::remove_dir_all(dir);
+}

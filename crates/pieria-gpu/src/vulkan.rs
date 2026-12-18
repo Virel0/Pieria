@@ -189,6 +189,15 @@ impl Vulkan {
     fn device(&self, index: usize) -> Option<&PhysicalDevice> {
         self.devices.get(index)
     }
+
+    /// Each device's name and PCI vendor ID, in the loader's order.
+    pub(crate) fn names(&self) -> Vec<(String, u32)> {
+        let named = |d: &PhysicalDevice| {
+            let p = &d.properties;
+            (names::text(&p.device_name), p.vendor_id)
+        };
+        self.devices.iter().map(named).collect()
+    }
 }
 
 impl PhysicalDevice {

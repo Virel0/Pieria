@@ -51,7 +51,10 @@ picture parameters, as it fills Vulkan's. `libnvcuvid.so.1` is loaded at run tim
   through VA-API where `auto` chooses it before decoding starts (gpu-vaapi.md); NVDEC never
   takes them over.
 
-VC-1 is decoded through NVDEC too, only when `--api nvdec` asks (`gpu-vc1-decode.md`).
+VC-1 is decoded through NVDEC too, when `--api nvdec` asks, and in `pieria transcode` under
+`auto` for its Advanced profile (`gpu-vc1-decode.md`, `transcode.md`). AV1 frames carry the tag
+of the temporal unit that shows them, as VC-1's and VP9's pictures carry theirs, which
+`pieria transcode` times them by.
 
 Why: NVIDIA's Vulkan driver (580) fails inter frames of AV1 streams of eight tiles or more that
 don't use `use_ref_frame_mvs`, and Pieria's Vulkan decoder stops there (gpu-av1-decode.md);

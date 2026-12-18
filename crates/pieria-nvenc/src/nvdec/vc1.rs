@@ -83,6 +83,12 @@ impl Vc1Decoder {
         self.stream.set_tag(tag);
     }
 
+    /// Has each picture report the tag of the frame at its place in output order instead of
+    /// its own frame's ([`Stream::tag_by_place`]).
+    pub fn tag_by_place(&mut self) {
+        self.stream.tag_by_place();
+    }
+
     /// Takes the stream's next unit (as [`Stream::push`] takes it) and does what it allows,
     /// handing pictures to `sink` in output order. A picture the driver reports it failed to
     /// decode stops the decoder with [`DecodeError::Failed`].

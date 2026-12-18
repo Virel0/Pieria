@@ -80,3 +80,37 @@ fn the_decoder_hears_the_containers_colour() {
         (9, 16, 9)
     );
 }
+
+#[test]
+fn vc1_through_nvdec_is_timed_by_place_and_the_rest_by_frame() {
+    use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder};
+
+    type Said = Result<Option<bool>, Failure>;
+    let limits = Limits::default();
+    let never = || -> Said { panic!("asked of a decoder timed by frame") };
+    // Neither decoder opens NVDEC before its first picture.
+    let mut vc1 = Decoder::NvVc1(Box::new(Vc1Decoder::new(0, &limits)));
+    let mut av1 = Decoder::Nvdec(Box::new(Av1Decoder::new(0, &limits)));
+    let timed = |decoder: &mut Decoder<'_>, said: &dyn Fn() -> Said, stored: [i64; 4]| {
+        let (mut presented, undecided) = times(decoder, (1, 1_000), said).ok().unwrap();
+        for time in stored {
+            presented.read(time);
+        }
+        (presented.pts(0), presented.pts(1), undecided)
+    };
+    // Frames decoded I P B B, their timestamps presentation times: by place they're sorted,
+    // by frame each frame's own.
+    let stored = [0, 120, 40, 80];
+    let sorted = timed(&mut vc1, &|| Ok(Some(false)), stored);
+    assert_eq!(sorted, (Some(0), Some(40), false));
+    assert_eq!(timed(&mut av1, &never, stored), (Some(0), Some(120), false));
+    // Decoding times a frame ahead: a place's time is the next frame's.
+    let ahead = timed(&mut vc1, &|| Ok(Some(true)), [0, 40, 80, 120]);
+    assert_eq!(ahead, (Some(40), Some(80), false));
+    // Timestamps that haven't said: the pictures' own times for now, and to be watched.
+    let unsaid = timed(&mut vc1, &|| Ok(None), [0, 40, 80, 120]);
+    assert_eq!(unsaid, (Some(0), Some(40), true));
+    // A file that can't be read for it stops the run.
+    let failed = times(&mut vc1, (1, 1_000), &|| Err(Failure::new(5, "unread")));
+    assert_eq!(failed.err().map(|f| f.code), Some(5));
+}

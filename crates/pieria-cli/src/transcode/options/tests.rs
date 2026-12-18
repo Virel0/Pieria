@@ -172,8 +172,12 @@ fn the_decoding_interface_can_be_named() {
         options(&args(&format!("{BASE} --api vaapi"))).unwrap().api,
         Api::Vaapi
     );
+    assert_eq!(
+        options(&args(&format!("{BASE} --api nvdec"))).unwrap().api,
+        Api::Nvdec
+    );
+    assert!(options(&args(&format!("{BASE} --api nvdec --height 720"))).is_some());
     for refused in [
-        "--api nvdec",
         "--api vaapi --height 720",
         "--api vaapi --tonemap sdr",
         "--api cuda",

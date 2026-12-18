@@ -193,9 +193,18 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   stream whose transfer isn't PQ or HLG is refused with exit status 4. `--matrix` on a stream
   that doesn't name its matrix takes BT.601 for pictures up to 576 rows and BT.709 above, as SD
   and HD video are made. Tone-mapped pictures are put out narrow range with type 0 chroma
-  siting, SDR's usual. Only Vulkan Video's decoders process pictures, so with any processing
-  option `--api auto` decodes through Vulkan Video (VA-API isn't chosen and NVDEC doesn't take
-  over, which would write pictures unprocessed), and `--api vaapi` or `nvdec` is refused.
+  siting, SDR's usual. In `gpu-decode` only Vulkan Video's decoders process pictures, so with
+  any processing option `--api auto` decodes through Vulkan Video (VA-API isn't chosen and
+  NVDEC doesn't take over, which would write pictures unprocessed), and `--api vaapi` or
+  `nvdec` is refused. Decided 2026-12-18: `pieria transcode` also processes NVDEC's pictures,
+  which come out in host memory, through the processor for pictures from the host
+  (`Gpu::picture_processor`) on the same GPU's Vulkan device, with the same plan, shaders and
+  burn-in composite and each picture's tag kept, so that VC-1, which Vulkan Video doesn't
+  decode, can be scaled, tone-mapped and burned into on a machine whose video GPU is NVIDIA's
+  (`transcode.md`). VC-1 tells the shader its height from its sequence header or annex L's
+  sequence layer and its colour from the container's description, which is read from the same
+  header; its samples are narrow range and its chroma is taken as sited at type 0, as ffmpeg
+  reports it.
 - **Checked against the CPU:** `picture::reference` does the same maths in 64-bit floats, and
   the GPU tests (ignored in CI, run on a machine with a GPU through the shared GPU test thread)
   compare every sample of noise pictures, odd sizes included, on every device that runs the

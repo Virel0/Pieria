@@ -37,7 +37,7 @@ impl Stream {
         let tag = p.tag;
         match kind {
             PictureType::Skipped => {
-                self.put_out_anchor(steps);
+                self.put_out_anchor(steps, false);
                 if let Some(last) = last {
                     self.previous = Some(last);
                     self.last = Some(Anchor { tag, ..last });
@@ -45,7 +45,7 @@ impl Stream {
                 }
             }
             PictureType::I | PictureType::P => {
-                self.put_out_anchor(steps);
+                self.put_out_anchor(steps, false);
                 let reference = last.map(|a| a.slot);
                 let slot = free_slot(&[reference]);
                 let forward = reference.filter(|_| kind == PictureType::P);
@@ -71,7 +71,7 @@ impl Stream {
                 steps.push(Step::Output {
                     slot,
                     order: self.shown,
-                    tag,
+                    tag: self.reported(tag, false),
                 });
                 self.shown += 1;
             }
@@ -79,13 +79,14 @@ impl Stream {
         Ok(())
     }
 
-    /// Puts out the last anchor, if it waits.
-    pub(super) fn put_out_anchor(&mut self, steps: &mut Vec<Vc1Step>) {
+    /// Puts out the last anchor, if it waits: as the next anchor comes, or with `ending` at
+    /// the stream's end.
+    pub(super) fn put_out_anchor(&mut self, steps: &mut Vec<Vc1Step>, ending: bool) {
         if let Some(last) = self.last.filter(|_| self.waiting) {
             steps.push(Step::Output {
                 slot: last.slot,
                 order: self.shown,
-                tag: last.tag,
+                tag: self.reported(last.tag, ending),
             });
             self.shown += 1;
             self.waiting = false;
