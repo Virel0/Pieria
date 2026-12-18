@@ -51,6 +51,7 @@ fn transpose(a: [uint8x16_t; 8]) -> [uint8x16_t; 8] {
 }
 
 /// [`super::rows_to_lanes`] on aarch64.
+#[inline(always)]
 pub(super) fn rows_to_lanes(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
     // SAFETY: `rows_to_lanes_neon` needs NEON, which `has_neon` said the processor has before
     // the caller came here.
@@ -77,6 +78,7 @@ fn rows_to_lanes_neon(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
 }
 
 /// [`super::lanes_to_rows`] on aarch64.
+#[inline(always)]
 pub(super) fn lanes_to_rows(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
     // SAFETY: as for `rows_to_lanes`.
     unsafe { lanes_to_rows_neon(lanes) }

@@ -20,6 +20,7 @@ pub(super) fn has_sse2() -> bool {
 }
 
 /// [`super::rows_to_lanes`] on x86-64.
+#[inline(always)]
 pub(super) fn rows_to_lanes(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
     // SAFETY: `rows_to_lanes_sse2` needs SSE2, which `has_sse2` said the processor has before
     // the caller came here.
@@ -76,6 +77,7 @@ fn rows_to_lanes_sse2(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
 }
 
 /// [`super::lanes_to_rows`] on x86-64.
+#[inline(always)]
 pub(super) fn lanes_to_rows(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
     // SAFETY: as for `rows_to_lanes`.
     unsafe { lanes_to_rows_sse2(lanes) }

@@ -14,6 +14,7 @@ use std::arch::aarch64::{
 use crate::simd::Edge;
 
 /// [`crate::simd::luma_edge`] on aarch64.
+#[inline(always)]
 pub(in crate::simd) fn luma_edge(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
     // SAFETY: `luma_edge_neon` needs NEON, which `has_neon` said the processor has before the
     // caller came here.
@@ -21,6 +22,7 @@ pub(in crate::simd) fn luma_edge(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
 }
 
 /// [`crate::simd::chroma_edge`] on aarch64.
+#[inline(always)]
 pub(in crate::simd) fn chroma_edge(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
     // SAFETY: as for `luma_edge`.
     unsafe { chroma_edge_neon(rows, e) }

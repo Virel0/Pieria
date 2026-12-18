@@ -59,6 +59,7 @@ pub struct Edge {
 
 /// Filters a luma edge's 16 lines, each a lane of `rows` (p3, p2, p1, p0, q0, q1, q2, q3), with
 /// `e`. Says whether any line was filtered; p3 and q3 are only read.
+#[inline(always)]
 pub(crate) fn luma_edge(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
     #[cfg(target_arch = "aarch64")]
     if aarch64::has_neon() {
@@ -73,6 +74,7 @@ pub(crate) fn luma_edge(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
 
 /// Filters a chroma edge's 16 lines, Cb's 8 then Cr's 8, each a lane of `rows` (p1, p0, q0,
 /// q1), with `e`. Says whether any line was filtered.
+#[inline(always)]
 pub(crate) fn chroma_edge(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
     #[cfg(target_arch = "aarch64")]
     if aarch64::has_neon() {
@@ -137,6 +139,7 @@ pub(crate) fn chroma_edge_twin(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
 }
 
 /// 16 rows of 8 samples as 8 lanes of 16: lane `k` holds sample `k` of every row.
+#[inline(always)]
 pub(crate) fn rows_to_lanes(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
     #[cfg(target_arch = "aarch64")]
     if aarch64::has_neon() {
@@ -150,6 +153,7 @@ pub(crate) fn rows_to_lanes(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
 }
 
 /// 8 lanes of 16 samples back as 16 rows of 8: the inverse of [`rows_to_lanes`].
+#[inline(always)]
 pub(crate) fn lanes_to_rows(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
     #[cfg(target_arch = "aarch64")]
     if aarch64::has_neon() {

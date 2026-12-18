@@ -88,30 +88,38 @@ fn thresholds<const N: usize>(
     }
 }
 
-/// What the vector code filters an edge with ([`Edge`]): bS `bs` by quarter, at average QP
-/// `qp_av` for lanes 0 to 7 and for lanes 8 to 15 and the slice's offsets (8.7.2.2), a luma
-/// edge's 16 lines a quarter to 4 lanes, a chroma edge's 8 lines of each component a quarter to
-/// 2. An edge's bS is 4 on every quarter or on none (only an intra macroblock gives 4, to the
-/// whole edge it is on).
-fn edge(bs: [u8; 4], qp_av: [i32; 2], (offset_a, offset_b): (i8, i8), chroma: bool) -> Edge {
-    let params = qp_av.map(|qp| {
-        let index_a = (qp + i32::from(offset_a)).clamp(0, 51) as usize;
-        let index_b = (qp + i32::from(offset_b)).clamp(0, 51) as usize;
-        (
-            ALPHA.get(index_a).copied().unwrap_or(0),
-            BETA.get(index_b).copied().unwrap_or(0),
-            index_a.checked_sub(17).and_then(|i| TC0.get(i)),
-        )
-    });
-    // Each quarter's tC0 at each half's QP, then spread over the lanes.
-    let quarters = params.map(|p| {
-        bs.map(|b| match (p.2, b) {
-            (_, 0) => -1,
-            (Some(row), 1..=3) => row.get(usize::from(b) - 1).copied().unwrap_or(0) as i8,
-            _ => 0,
-        })
-    });
-    let [[a0, a1, a2, a3], [b0, b1, b2, b3]] = quarters;
+/// α and β at one average QP and a slice's offsets (table 8-16), and tC0 by bS (table 8-17):
+/// -1 for bS 0, which the vector code takes as a lane that isn't filtered, and 0 for bS 4,
+/// which has no tC0.
+#[derive(Debug, Clone, Copy)]
+struct Params {
+    alpha: u8,
+    beta: u8,
+    tc0: [i8; 5],
+}
+
+/// [`Params`] at average QP `qp_av` and the slice's offsets (8.7.2.2).
+fn params(qp_av: i32, (offset_a, offset_b): (i8, i8)) -> Params {
+    let index_a = (qp_av + i32::from(offset_a)).clamp(0, 51) as usize;
+    let index_b = (qp_av + i32::from(offset_b)).clamp(0, 51) as usize;
+    let row = index_a.checked_sub(17).and_then(|i| TC0.get(i));
+    let [t1, t2, t3] = row.copied().unwrap_or_default().map(|t| t as i8);
+    Params {
+        alpha: ALPHA.get(index_a).copied().unwrap_or(0),
+        beta: BETA.get(index_b).copied().unwrap_or(0),
+        tc0: [-1, t1, t2, t3, 0],
+    }
+}
+
+/// What the vector code filters an edge with ([`Edge`]): bS `bs` by quarter, with the
+/// thresholds `p` of lanes 0 to 7 and of lanes 8 to 15, a luma edge's 16 lines a quarter to 4
+/// lanes, a chroma edge's 8 lines of each component a quarter to 2. An edge's bS is 4 on every
+/// quarter or on none (only an intra macroblock gives 4, to the whole edge it is on).
+#[inline]
+fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
+    // Each quarter's tC0 at each half's thresholds, then spread over the lanes.
+    let [[a0, a1, a2, a3], [b0, b1, b2, b3]] =
+        [&p[0], &p[1]].map(|p| bs.map(|b| p.tc0.get(usize::from(b)).copied().unwrap_or(0)));
     let tc0 = if chroma {
         [
             a0, a0, a1, a1, a2, a2, a3, a3, b0, b0, b1, b1, b2, b2, b3, b3,
@@ -122,11 +130,17 @@ fn edge(bs: [u8; 4], qp_av: [i32; 2], (offset_a, offset_b): (i8, i8), chroma: bo
         ]
     };
     Edge {
-        alpha: params.map(|p| p.0),
-        beta: params.map(|p| p.1),
+        alpha: [p[0].alpha, p[1].alpha],
+        beta: [p[0].beta, p[1].beta],
         tc0,
         strong: bs == [4; 4],
     }
+}
+
+/// [`lanes`] at average QP `qp_av` for lanes 0 to 7 and for lanes 8 to 15 and the slice's
+/// offsets.
+fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
+    lanes(bs, &qp_av.map(|qp| params(qp, offsets)), chroma)
 }
 
 /// Filters a luma edge of a plane whose lines are `stride` apart, `q0` being the first sample
@@ -278,13 +292,15 @@ fn chroma_qp_av(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
 }
 
 /// Filters macroblock `q`, whose first 4x4 block is at `origin` of the grid: its vertical edges
-/// then its horizontal ones, each against the macroblock across it (`p` of each edge, `q` itself
-/// inside), with strengths `bs` (vertical, horizontal; by edge), luma then each chroma component.
+/// then its horizontal ones, each against the macroblock across it (`outer`'s left and top
+/// for the first of each, `q` itself inside), with strengths `bs` (vertical, horizontal; by
+/// edge), luma then each chroma component. The thresholds of the inner edges are worked out
+/// once, and serve an outer edge too where the macroblock across it has `q`'s QPs.
 fn macroblock(
     pic: &mut Current,
     (origin, q): ((usize, usize), &MbInfo),
-    p: [[&MbInfo; 2]; 2],
-    bs: [[[u8; 4]; 4]; 2],
+    outer: [&MbInfo; 2],
+    bs: &[[[u8; 4]; 4]; 2],
 ) {
     let offsets = (q.filter.1, q.filter.2);
     let width = pic.planes.width;
@@ -292,22 +308,20 @@ fn macroblock(
     let (mx, my) = (origin.0 * 4, origin.1 * 4);
     // Within the planes as held, which may start below the picture's top.
     let (luma_base, chroma_base) = (pic.planes.base(width, 16), pic.planes.base(cw, 8));
-    let across = |vertical: usize, k: usize| {
-        p.get(vertical)
-            .and_then(|p| p.get(usize::from(k != 0)))
-            .copied()
-            .unwrap_or(q)
-    };
-    let [vertical, horizontal] = bs;
-    for (dir, edges) in [vertical, horizontal].into_iter().enumerate() {
+    let inner_luma = [params(qp(q), offsets); 2];
+    let inner_chroma = [0, 1].map(|comp| params(chroma_qp_av(q, q, comp), offsets));
+    for (dir, (edges, p)) in bs.iter().zip(outer).enumerate() {
         let vertical = dir == 0;
         for (k, &b) in edges.iter().enumerate() {
             if b == [0; 4] {
                 continue;
             }
-            let p = across(dir, k);
-            let qp_av = (qp(p) + qp(q) + 1) >> 1;
-            let e = edge(b, [qp_av; 2], offsets, false);
+            let alike = k != 0 || (qp(p) == qp(q) && p.chroma_offsets == q.chroma_offsets);
+            let e = if alike {
+                lanes(b, &inner_luma, false)
+            } else {
+                edge(b, [(qp(p) + qp(q) + 1) >> 1; 2], offsets, false)
+            };
             let (q0, c0) = if vertical {
                 (my * width + mx + 4 * k, (my / 2) * cw + mx / 2 + 2 * k)
             } else {
@@ -318,8 +332,12 @@ fn macroblock(
             if k % 2 == 1 {
                 continue;
             }
-            let qp_av = [0, 1].map(|comp| chroma_qp_av(p, q, comp));
-            let e = edge(b, qp_av, offsets, true);
+            let e = if alike {
+                lanes(b, &inner_chroma, true)
+            } else {
+                let qp_av = [0, 1].map(|comp| chroma_qp_av(p, q, comp));
+                edge(b, qp_av, offsets, true)
+            };
             let planes = &mut pic.planes;
             chroma(&mut planes.cb, &mut planes.cr, c0, cw, vertical, &e);
         }
@@ -347,25 +365,16 @@ pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
         };
         let left = across(pic, (mx != 0).then(|| mb - 1));
         let top = across(pic, mb.checked_sub(mbs_x));
-        let inner: &[usize] = if m.transform_8x8 { &[2] } else { &[1, 2, 3] };
         let origin = (mx * 4, my * 4);
-        let uniform = !m.kind.intra() && strength::uniform(pic, origin);
-        let mut bs = [[[0u8; 4]; 4]; 2];
-        for (dir, (edges, outer)) in bs.iter_mut().zip([left, top]).enumerate() {
-            let vertical = dir == 0;
-            if let (Some(p), Some(e)) = (outer, edges.get_mut(0)) {
-                *e = strength::strengths(pic, (&m, origin), &p, (vertical, 0), uniform);
-            }
-            for &k in inner {
-                if let Some(e) = edges.get_mut(k) {
-                    *e = strength::strengths(pic, (&m, origin), &m, (vertical, k), uniform);
-                }
-            }
-        }
+        let bs = strength::macroblock(pic, (&m, origin), [left.as_ref(), top.as_ref()]);
         if bs == [[[0; 4]; 4]; 2] {
             continue;
         }
-        let (lp, tp) = (left.unwrap_or(m), top.unwrap_or(m));
-        macroblock(pic, (origin, &m), [[&lp, &m], [&tp, &m]], bs);
+        macroblock(
+            pic,
+            (origin, &m),
+            [&left.unwrap_or(m), &top.unwrap_or(m)],
+            &bs,
+        );
     }
 }
