@@ -211,6 +211,9 @@ fn encode_all(
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
     let mut writing = Writing::start(encoding, encoder, shape)?;
+    if let Some(queue) = &mut writing.audio {
+        queue.start(first.ns)?;
+    }
     let mut held = Some(first);
     let mut number = None;
     // Whether the last part written ended its segment.

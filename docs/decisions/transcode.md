@@ -62,6 +62,16 @@ codec of its own:
   where its track's leading empty edits end (`pieria-audio` decodes from the first edit that
   shows media, and the video's times include its own edits); each AAC frame 1,024 samples before the audio it carries, as ffmpeg's encoder
   times them. A segment holds the frames shown before the next segment's first picture.
+  Decided: a run from a later segment cuts, converts and encodes the audio from the first
+  segment's start, as a run from the first segment does, and leaves out the frames shown before
+  its own first picture, because only then are its frames the same bytes at the same times: the
+  encoder's saved bits and running average of its frames' entropy, the compressor's gain and
+  the resampler's place each follow from all the audio before, so no shorter run-in gives them.
+  A later run waits for that: on one processor thread, 600 s of stereo AC-3 took 0.32 s to
+  decode and 2.4 s to decode and encode. A later run past the audio's end writes its segments
+  without audio, as a run from the first segment does, rather than being refused. A run numbers
+  its fMP4 fragments and counts its MPEG-TS packets from its own first segment, so a later
+  run's segments carry the same pictures and frames in files that differ in those counters.
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
   thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
   four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
@@ -95,8 +105,8 @@ video other than H.264, H.265, AV1 and VC-1 (VC-1 only with `--api vaapi`, as
 `gpu-vc1-decode.md` says), processing where no Vulkan device decodes the stream,
 encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
-audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
-stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1
+audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes and encodes its
+audio from the first segment's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1
 in MPEG-TS (refused, status 2).
 
 Why: Melete's transcode is the largest ffmpeg job left, and every part of it already exists in

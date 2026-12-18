@@ -71,7 +71,9 @@
 //! `--channels` (2 by default) with `--levels` where it has more, compressed with `--compress`
 //! (`pieria convert`'s options for both), at `--audio-bitrate` kilobits per second (192 up to
 //! two channels, 384 above, by default). Each segment holds the audio frames shown before the
-//! next segment's first picture.
+//! next segment's first picture. A run from a later segment converts the audio from the first
+//! segment's start as well and leaves the earlier segments' frames out, so its frames are the
+//! ones a run from the first segment makes.
 //!
 //! The summary is one line of JSON. Exit status 4 means something here can't be done:
 //! another container or codec, no GPU that decodes or encodes it, or audio AAC can't carry.
@@ -113,9 +115,8 @@ use options::{Format, Options};
 use output::Output;
 use setup::*;
 
-/// Pictures decoded ahead of the encoder, and audio frames ahead of the segments.
+/// Pictures decoded ahead of the encoder.
 const PICTURES_AHEAD: usize = 4;
-const AUDIO_AHEAD: usize = 512;
 
 /// The summary printed when the run is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -312,20 +313,16 @@ fn decode_and_encode(
     decoder: &mut Decoder<'_>,
     (mut encoding, zero_ns): (Encoding<'_>, i64),
 ) -> Result<Encoded, Failure> {
-    let from_ns = plan.starts.get(plan.from).copied().unwrap_or(0);
+    let run = audio::Run::of(&plan.starts, plan.from);
     let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
     let (back, returned) = mpsc::channel::<Vec<u8>>();
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     thread::scope(|scope| {
         let mut audio_thread = None;
         if let Some(wanted) = &o.audio {
-            let (send, frames) = mpsc::sync_channel(AUDIO_AHEAD);
-            encoding.audio = Some(audio::Queue::new(frames));
-            let file = &o.file;
-            let spawned = thread::Builder::new().spawn_scoped(scope, move || {
-                audio::produce(file, wanted, (from_ns, zero_ns), &send);
-            });
-            audio_thread = Some(spawned.map_err(|_| failure(Error::Thread))?);
+            let (queue, thread) = audio::spawn(scope, &o.file, wanted, (run, zero_ns))?;
+            encoding.audio = Some(queue);
+            audio_thread = Some(thread);
         }
         let encoder = thread::Builder::new()
             .spawn_scoped(scope, move || {
