@@ -3,21 +3,36 @@
 
 use crate::picture::{Current, MbInfo};
 
+/// The motion of a 4x4 block as the filter compares it: its vector of each list, and the
+/// pictures its 8x8 block refers to.
+type Block = ([[i16; 2]; 2], [i32; 2]);
+
 /// Whether the 4x4 blocks at grid indices `p` and `q` (4x4 blocks `bp` and `bq` of their
-/// macroblocks, raster) predict differently enough to filter with bS 1 (8.7.2.1). Vectors
-/// differ enough at 4 quarter frame samples: 2 vertically between field macroblocks, whose
-/// vectors count field lines (`field`).
+/// macroblocks, raster) predict differently enough to filter with bS 1 (8.7.2.1): [`differ`]
+/// on what the grids hold of them.
 fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize), field: bool) -> bool {
     let m = &pic.motion;
     let (Some(mp), Some(mq)) = (m.mv.get(p), m.mv.get(q)) else {
         return false;
     };
     let ids = |i: usize| m.pics.get(i).copied().unwrap_or([-1, -1]);
-    let (ip, iq) = (ids(p8), ids(q8));
+    differ((*mp, ids(p8)), (*mq, ids(q8)), field)
+}
+
+/// Whether two 4x4 blocks predict differently enough to filter the edge between them with bS
+/// 1 (8.7.2.1). Vectors differ enough at 4 quarter frame samples: 2 vertically between field
+/// macroblocks, whose vectors count field lines (`field`).
+#[inline]
+fn differ((mp, ip): Block, (mq, iq): Block, field: bool) -> bool {
     // The same pictures and vectors, as most neighbours have: nothing below differs.
     if ip == iq && mp == mq {
         return false;
     }
+    differ_apart((mp, ip), (mq, iq), field)
+}
+
+/// [`differ`] for blocks whose pictures or vectors aren't all the same.
+fn differ_apart((mp, ip): Block, (mq, iq): Block, field: bool) -> bool {
     let count = |ids: [i32; 2]| ids.iter().filter(|&&i| i >= 0).count();
     if count(ip) != count(iq) {
         return true;
@@ -39,7 +54,7 @@ fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize), field:
     }
     let [p0, p1] = ip;
     let [q0, q1] = iq;
-    let ([vp0, vp1], [vq0, vq1]) = (*mp, *mq);
+    let ([vp0, vp1], [vq0, vq1]) = (mp, mq);
     if !((p0 == q0 && p1 == q1) || (p0 == q1 && p1 == q0)) {
         return true;
     }
@@ -163,3 +178,207 @@ pub(super) fn uniform(pic: &Current, (x, y): (usize, usize)) -> bool {
             .is_some_and(|row| row.iter().all(|v| Some(v) == pics))
     })
 }
+
+/// What the motion grids hold of a macroblock: its 4x4 blocks' vectors by row, and its 8x8
+/// blocks' pictures by row. Nothing asks for a macroblock outside the grids; one would read
+/// as still and referring to nothing.
+struct Held {
+    mv: [[[[i16; 2]; 2]; 4]; 4],
+    pics: [[[i32; 2]; 2]; 2],
+}
+
+impl Held {
+    /// The macroblock whose first 4x4 block is at (`x`, `y`) of the grid.
+    #[inline]
+    fn of(pic: &Current, (x, y): (usize, usize)) -> Self {
+        let (w4, w8) = (pic.w4(), pic.mbs_x * 2);
+        let m = &pic.motion;
+        Self {
+            mv: std::array::from_fn(|r| row(&m.mv, (y + r) * w4 + x).unwrap_or_default()),
+            pics: std::array::from_fn(|r| {
+                row(&m.pics, (y / 2 + r) * w8 + x / 2).unwrap_or([[-1; 2]; 2])
+            }),
+        }
+    }
+
+    /// 4x4 block (`bx`, `by`) of the macroblock.
+    #[inline]
+    fn block(&self, bx: usize, by: usize) -> Block {
+        let mv = self.mv.get(by).and_then(|r| r.get(bx));
+        let pics = self.pics.get(by / 2).and_then(|r| r.get(bx / 2));
+        (
+            mv.copied().unwrap_or_default(),
+            pics.copied().unwrap_or([-1; 2]),
+        )
+    }
+
+    /// Whether the macroblock has one vector per list and one picture per list throughout
+    /// ([`uniform`]).
+    #[inline]
+    fn uniform(&self) -> bool {
+        let (first, pics) = self.block(0, 0);
+        self.mv.iter().flatten().all(|v| *v == first)
+            && self.pics.iter().flatten().all(|v| *v == pics)
+    }
+}
+
+/// The `N` values of `grid` from `at` on.
+#[inline]
+fn row<T: Copy, const N: usize>(grid: &[T], at: usize) -> Option<[T; N]> {
+    grid.get(at..)?.first_chunk::<N>().copied()
+}
+
+/// The 4x4 block at (`x`, `y`) of the picture's grid, as the motion grids hold it.
+#[inline]
+fn block_at(pic: &Current, (x, y): (usize, usize)) -> Block {
+    let (mv, pics) = at(pic, (x, y));
+    let m = &pic.motion;
+    (
+        m.mv.get(mv).copied().unwrap_or_default(),
+        m.pics.get(pics).copied().unwrap_or([-1; 2]),
+    )
+}
+
+/// The strengths of a macroblock edge between an intra macroblock and `p`, or `q` and an
+/// intra one: 4, but 3 on the horizontal edges of field macroblocks (field pictures' among
+/// them).
+fn intra_outer(p: &MbInfo, q: &MbInfo, vertical: bool) -> [u8; 4] {
+    [if vertical || !(p.field || q.field) {
+        4
+    } else {
+        3
+    }; 4]
+}
+
+/// Bits `k`, `4 + k`, `8 + k` and `12 + k` of `mask`, as bits 0 to 3: column `k` of a mask of
+/// 4x4 blocks, bit `4 * y + x`, by row.
+#[inline]
+fn column(mask: u16, k: usize) -> u16 {
+    // Each of the four bits, 4 apart, is moved to its place among bits 12 to 15 by one term of
+    // the product; the other terms land on bits of their own, outside those.
+    let spaced = u32::from(mask >> k) & 0x1111;
+    ((spaced * 0x1248) >> 12) as u16 & 0xF
+}
+
+/// One edge's strengths by quarter from bit `i` of `coded` (bS 2) and of `moved` (bS 1) for
+/// quarter `i`.
+#[inline]
+fn quarters(coded: u16, moved: u16) -> [u8; 4] {
+    std::array::from_fn(|i| {
+        let (coded, moved) = ((coded >> i) & 1, (moved >> i) & 1);
+        ((2 * coded) | (moved & !coded)) as u8
+    })
+}
+
+/// Where the inter macroblock `q`, whose first 4x4 block is at `origin` of the grid, filters
+/// for motion with bS 1 (8.7.2.1): a bit per 4x4 block, bit `4 * y + x`, set where its motion
+/// differs from that of the block before it, to its left (vertical edges, the first mask) and
+/// above it (horizontal ones, the second). Only blocks in `ask` are looked at; those of the
+/// first column and the first row are compared with the macroblock across that edge.
+fn moved(pic: &Current, q: &MbInfo, (x, y): (usize, usize), ask: [u16; 2]) -> [u16; 2] {
+    let held = Held::of(pic, (x, y));
+    // Inside a macroblock of one motion nothing differs.
+    let inside: [u16; 2] = if held.uniform() {
+        [0x1111, 0x000F]
+    } else {
+        [!0; 2]
+    };
+    let mut out = [0u16; 2];
+    for (dir, ((out, ask), inside)) in out.iter_mut().zip(ask).zip(inside).enumerate() {
+        let mut left = ask & inside;
+        while left != 0 {
+            let bit = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let (bx, by) = (bit % 4, bit / 4);
+            let (px, py) = if dir == 0 {
+                (bx.wrapping_sub(1), by)
+            } else {
+                (bx, by.wrapping_sub(1))
+            };
+            // A block before the first is the neighbouring macroblock's, read from the grids.
+            let before = if px < 4 && py < 4 {
+                held.block(px, py)
+            } else {
+                block_at(pic, (x.wrapping_add(px), y.wrapping_add(py)))
+            };
+            *out |= u16::from(differ(before, held.block(bx, by), q.field)) << bit;
+        }
+    }
+    out
+}
+
+/// The strengths of every edge of macroblock `q` of a picture that isn't an MBAFF frame,
+/// whose first 4x4 block is at `origin` of the grid: vertical edges then horizontal ones, each
+/// by quarter, as [`strengths`] gives them one edge at a time. `outer` holds the macroblocks
+/// across its left and its top edge, where those edges are filtered; the inner edges an 8x8
+/// transform has no samples to filter at stay 0.
+pub(super) fn macroblock(
+    pic: &Current,
+    (q, origin): (&MbInfo, (usize, usize)),
+    outer: [Option<&MbInfo>; 2],
+) -> [[[u8; 4]; 4]; 2] {
+    let inner: &[usize] = if q.transform_8x8 { &[2] } else { &[1, 2, 3] };
+    let mut bs = [[[0u8; 4]; 4]; 2];
+    if q.kind.intra() {
+        for (dir, (edges, p)) in bs.iter_mut().zip(outer).enumerate() {
+            if let Some(p) = p {
+                edges[0] = intra_outer(p, q, dir == 0);
+            }
+            for &k in inner {
+                if let Some(e) = edges.get_mut(k) {
+                    *e = [3; 4];
+                }
+            }
+        }
+        return bs;
+    }
+    // The blocks on each direction's edges that are filtered: the inner edges' (but those an
+    // 8x8 transform leaves out), and the first column's and row's where the macroblock across
+    // is there and not intra, which decides its edge by itself.
+    let own: [u16; 2] = if q.transform_8x8 {
+        [0x4444, 0x0F00]
+    } else {
+        [0xEEEE, 0xFFF0]
+    };
+    let [left, top] = outer;
+    let first = |p: Option<&MbInfo>, blocks: u16| {
+        if p.is_some_and(|p| !p.kind.intra()) {
+            blocks
+        } else {
+            0
+        }
+    };
+    let edges = [own[0] | first(left, 0x1111), own[1] | first(top, 0x000F)];
+    // bS 2 where the block or the one before it across the edge holds coefficients: the one
+    // before is the bit below (left) or four below (above), and for the first column or row
+    // the neighbour's last.
+    let nz = q.nonzero;
+    let before = [
+        left.map_or(0, |p| (p.nonzero >> 3) & 0x1111),
+        top.map_or(0, |p| p.nonzero >> 12),
+    ];
+    let coded = [
+        (nz | ((nz << 1) & 0xEEEE) | before[0]) & edges[0],
+        (nz | (nz << 4) | before[1]) & edges[1],
+    ];
+    let ask = [edges[0] & !coded[0], edges[1] & !coded[1]];
+    let moved = if ask == [0; 2] {
+        ask
+    } else {
+        moved(pic, q, origin, ask)
+    };
+    let [vertical, horizontal] = &mut bs;
+    for (k, (v, h)) in vertical.iter_mut().zip(horizontal).enumerate() {
+        *v = quarters(column(coded[0], k), column(moved[0], k));
+        *h = quarters((coded[1] >> (4 * k)) & 0xF, (moved[1] >> (4 * k)) & 0xF);
+    }
+    for (dir, (edges, p)) in bs.iter_mut().zip(outer).enumerate() {
+        if let Some(p) = p.filter(|p| p.kind.intra()) {
+            edges[0] = intra_outer(p, q, dir == 0);
+        }
+    }
+    bs
+}
+
+#[cfg(test)]
+mod tests;
