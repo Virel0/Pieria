@@ -1,8 +1,8 @@
 //! A vertical edge's lines as they lie in a plane: rows of a few samples, a stride apart, read
 //! and written in place. The vector code filters such an edge from the plane and back, with no
-//! copy between, and this is where it reaches the plane: the one place in the crate that reads
-//! and writes through a pointer. The rows are checked to lie in the plane once, when the window
-//! is made, and nothing else builds one.
+//! copy between, and this is where it reaches the plane: the only code that reads and writes
+//! plane rows in place through a pointer. The rows are checked to lie in the plane once, when
+//! the window is made, and nothing else builds one.
 
 /// `N` rows of `W` bytes of a plane, each `stride` after the one before, no two sharing a
 /// byte.

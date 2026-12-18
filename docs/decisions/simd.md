@@ -17,11 +17,11 @@ shows a gain, and only under these rules:
   after that check, or to load from a slice whose length was just checked, each block with a
   `// SAFETY:` comment saying why it holds. The functions take slices and integers, never
   pointers, so the rest is checked Rust.
-- **Rows of a plane in place, through one checked type:** Decided 2026-12-18: a kernel that
-  changes samples where they lie, as a deblocking edge whose lines are rows of a plane, may
-  read and write those rows through a small type that borrows the slice, checks once that
-  every row it will reach lies within it, and is the only code that reads or writes through
-  a pointer (`pieria-h264`'s `simd::window`). The vector functions take that type, slices and
+- **Rows of a plane in place, through one checked type:** a kernel that changes samples where
+  they lie, as a deblocking edge whose lines are rows of a plane, may read and write those
+  rows through a small type that borrows the slice, checks once that every row it will reach
+  lies within it, and is the only code that reads or writes plane rows in place through a
+  pointer (`pieria-h264`'s `simd::window`). The vector functions take that type, slices and
   integers, never pointers; its tests run under Miri, and the kernel's twin does the same
   work by indexing the slice.
 - **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
