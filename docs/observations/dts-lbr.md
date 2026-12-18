@@ -475,6 +475,48 @@ channel; and on the crafted stream `crates/pieria-dts/tests/files/lbr-lpc.dtshd`
   within 16 in Pieria, it took 7 frames more as matching, all within 0.34 of the LPC test's
   tolerance of ffmpeg's output, and none outside it. The rule only keeps frames that match
   incomplete.
+- **No printed values.** The specification prints no coefficients for the codes: 9.6.3.5 names
+  the steps (the codes, their conversion to the direct form, the filter) and table 9-31 only
+  reads the 4-bit codes; none of the tables in 9.9 is for LPC, and DTS's patent doesn't cover
+  it. Each code's single precision coefficient is its sine rounded to the nearest: with one
+  code at the first place, a filter of lag 1 alone, over 40 frames, it misses ffmpeg's subband
+  2 by 4.7e-7 of the RMS for code 0 and one unit in the last place either side of it by
+  1.1e-5; 3.3e-7 against 7.3e-6 for code 15, 1.9e-7 against 1.1e-6 for code 1, and likewise,
+  with smaller margins, for codes 2 to 5 and 11 to 14. Codes 6, 7, 9 and 10 change the output
+  by less than the measurement's floor, 1.2e-7.
+- **Arithmetic not found.** The rounding can't be matched in part: a model of Pieria's own
+  arithmetic finds Pieria's subband 2 with every code 2 to within 8.6e-8 of its RMS, and one
+  unit in the last place on any input sample puts it 1.5e-6 or more away. Against ffmpeg, none
+  of 864 combinations (4 ways of computing the 16 levels, 8 orders of applying their scale, 3
+  recursions, 9 sums of the products) comes nearer than 9.2e-5 with every code 2. With codes 0
+  and 15 at two places, whose recursion rounds alike in every variant, and the samples silent
+  after a known state, none of the 18 orders of summing the three products in single
+  precision, with or without fused multiply-adds, nor a filter memory in double precision,
+  comes nearer than 1.9e-6. ffmpeg's levels are closer to table 9-45's decimals rounded to
+  single precision than to Pieria's computed ones: 1.14e-7 against 1.45e-7 with codes 8.
+- **Another build.** ffmpeg n9.1 built by GCC for x86-64, without fused multiply-adds, decodes
+  `lbr-drift.dtshd` as this build does to within 0.15 of the LPC test's tolerance in its frames
+  of codes 8 and within 0.61 in the frames of the set just past the limit and of codes 6. In
+  frames 62 to 65 and 72 to 75, which Pieria takes as matching and decodes within 0.50 of this
+  build, the two builds differ by 0.76 to 2.53 times the tolerance; in frames 56 to 71 by up to
+  35.6 times, against 5.05 for Pieria; in the first frame of codes 14 by 5,200 times, against
+  1,000. The other committed LBR files decode alike in both builds, to 1.4e-7 of the RMS.
+  Matching ffmpeg's decoder there depends on how it was built.
+- **The limits, measured again.** Over 1,200 runs of 12 frames in subband 2 and in subbands 0
+  and 1, half with one random set of drift 2e-7 to 1.2e-6 throughout and half with 3 frames of
+  a set past 1e-6 before it, frames 1 to 11 against ffmpeg's decode: with the limits above, 957
+  frames of the first kind are taken as matching, one of them at 1.01 times the LPC test's
+  tolerance, and 508 of the second, 18 of them (in 7 runs) outside it, the worst at 30.9 times:
+  error carried on from the set past the limit, while Pieria's own samples stray from the exact
+  filter's by 1.2e-5 of their RMS, under the 1e-4 allowed. With a carried error limit of 2e-6
+  instead, no frame of the second kind is outside the tolerance (400 taken as matching); the
+  frame at 1.01 strays by 6.1e-7. A drift limit raised to 5e-7 takes 2,959 frames of the first
+  kind, 3 outside the tolerance (worst 1.18), and to 7e-7, 4,697 with 26 outside (worst 2.11).
+  On the real track, 75 of the 76 frames the limits above don't take as matching are within
+  the tolerance its comparison in the decision uses (1e-6 of each sample plus its block's RMS,
+  plus 3e-8); drift limits of 5e-7, 7e-7 and 8e-7 would take 134, 145 and 151 frames, the last
+  including frame 107 at 1.35 times that tolerance, and up to 7e-7 frame 13 stays the first not
+  taken. Carried error limits of 1e-5, 3e-6 and 1e-6 would take 73, 72 and 69.
 
 Checked: `lbr-lpc.dtshd`, every code at its own place in consecutive frames, codes at two and
 eight places, codes read without samples, 32 bits of codes alone, a frame without a chunk, a cut
@@ -710,3 +752,5 @@ What a decoder still needs, none of which the specification or the patent gives 
    doesn't read for the embedded stereo downmix;
 4. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
    stereo output.
+5. the arithmetic of ffmpeg's LPC synthesis, bit for bit, which frames past the drift limit
+   would need and which differs between its builds (`Subband 2's LPC`).
