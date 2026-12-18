@@ -148,10 +148,11 @@ compressed header's syntax, and keeps what persists from frame to frame;
   `transcode` takes the source's bit depth from Matroska's `BitsPerChannel` where it is given,
   else from the header of the first frame from where it starts, rather than the probe's (the
   file's first frame alone), so an 8-bit stream needs no processing and may go through VA-API;
-  and it tags its output with the container's own colour description, not the probe's. Taking
-  the probe's values there would tag a file whose container says nothing with its frames'
-  matrix and range, and take a file whose first frame doesn't read as 8 bits: both are left
-  undecided.
+  and it tags its output with the container's own colour description, not the probe's; the
+  stills (`trickplay`, `black-frames`) take their range and matrix from it too. Taking the
+  probe's values there would tag a file whose container says nothing with its frames' matrix
+  and range (and change the stills' luma), and take a file whose first frame doesn't read as
+  8 bits: both are left undecided.
 
 Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
 VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and

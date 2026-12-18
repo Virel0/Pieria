@@ -162,17 +162,14 @@ pub(crate) fn open_video(
         .map_or(40_000_000, |(n, d)| {
             i64::try_from(d * 1_000_000_000 / n).unwrap_or(40_000_000)
         });
+    let colour = own_colour(&kind, codec, &stream, video);
     Ok(Opened {
         file,
         kind,
         codec,
         size: (video.width, video.height),
-        full_range: video
-            .colour
-            .as_ref()
-            .and_then(|c| c.full_range)
-            .unwrap_or(false),
-        matrix: video.colour.as_ref().map(|c| c.matrix),
+        full_range: colour.as_ref().and_then(|c| c.full_range).unwrap_or(false),
+        matrix: colour.as_ref().map(|c| c.matrix),
         stream,
         start_ns,
         origin_ns,
@@ -180,6 +177,24 @@ pub(crate) fn open_video(
         elementary,
         hevc_top_layer,
     })
+}
+
+/// The colour description stills are made with: the probe's, but for VP9 the container's own.
+/// The probe's takes VP9's matrix and range from its first frame, and making stills with what
+/// VP9's frames say is a change of behaviour not yet decided.
+fn own_colour(
+    kind: &Kind,
+    codec: Codec,
+    stream: &Stream,
+    video: &pieria_probe::Video,
+) -> Option<pieria_probe::Colour> {
+    let file = match kind {
+        _ if codec != Codec::Vp9 => return video.colour,
+        Kind::Matroska(mkv) => pieria_remux::File::Matroska(mkv),
+        Kind::Mp4(movie, _) => pieria_remux::File::Mp4(movie),
+        Kind::Ts(..) => return video.colour,
+    };
+    crate::gpu_decode::process::Container::of(&file, stream.id).colour
 }
 
 /// The highest temporal sub-layer the H.265 sequence parameter sets of `e`'s configuration
