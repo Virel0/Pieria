@@ -187,9 +187,9 @@ fn each_run(mut f: impl FnMut(&str, &[u8])) {
     }
 }
 
-/// Writes the 6,500 runs into the folder `PIERIA_LBR_RUNS` names, as `NAME.dtshd`.
+/// Writes the 6,700 runs into the folder `PIERIA_LBR_RUNS` names, as `NAME.dtshd`.
 #[test]
-#[ignore = "writes 6,500 streams for measure_runs"]
+#[ignore = "writes 6,700 streams for measure_runs"]
 fn write_runs() {
     let folder = std::env::var_os("PIERIA_LBR_RUNS").expect("PIERIA_LBR_RUNS names a folder");
     let folder = std::path::Path::new(&folder);
