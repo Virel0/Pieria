@@ -99,6 +99,13 @@ impl Gpu {
         }
     }
 
+    /// Each device's name and PCI vendor ID, in the order `pieria gpu` lists them, as the
+    /// drivers gave them when Vulkan was opened: to find a device without asking each driver
+    /// again what it can do.
+    pub fn devices(&self) -> Vec<(String, u32)> {
+        self.0.names()
+    }
+
     /// Opens an H.264 encoder for `settings` on the device numbered `device` (in the order
     /// `pieria gpu` lists them), or on the first device that takes them.
     pub fn h264_encoder(

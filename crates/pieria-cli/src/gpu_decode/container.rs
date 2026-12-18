@@ -134,8 +134,9 @@ pub(crate) struct Presented {
     first: Option<i64>,
     /// The last picture's time, in nanoseconds.
     last: i64,
-    /// Whether a tag names a place among the frames' times sorted ([`Presented::by_place`]).
-    placed: bool,
+    /// Whether a tag names a place among the frames' times sorted ([`Presented::by_place`]),
+    /// and then how many places later its time stands.
+    placed: Option<usize>,
 }
 
 impl Presented {
@@ -147,27 +148,41 @@ impl Presented {
             current: None,
             first: None,
             last: 0,
-            placed: false,
+            placed: None,
         }
     }
 
     /// Takes each tag as a place from now on: the time of the picture tagged n is the n-th
-    /// smallest of the frames' times, not the n-th frame's. A decoder that tags each picture
-    /// with the frame at its place in output order (VC-1's, whose Matroska timestamps ffmpeg
-    /// writes in decoding order) thus gets each picture's time whether the file's timestamps
-    /// are decoding or presentation times, both being the same times in another order.
-    pub(crate) fn by_place(&mut self) {
-        self.placed = true;
+    /// smallest of the frames' times, not the n-th frame's, or with `delayed` the one after
+    /// it. A decoder that tags each picture with the frame at its place in output order
+    /// (VC-1's) thus gets each picture's time from either kind of timestamp. Presentation
+    /// times are the pictures' times in another order. Decoding times that run a frame ahead
+    /// of them, as a stream whose anchors wait for their B pictures is stored (`delayed`), are
+    /// the pictures' times one place on: a picture is shown when the frame after its place is
+    /// decoded.
+    pub(crate) fn by_place(&mut self, delayed: bool) {
+        self.placed = Some(usize::from(delayed));
     }
 
-    /// The time of the frame held at `at`: its own, or by place the `at`-th smallest held.
-    /// Frames no longer held came before in both orders, as a frame moves a few places at most.
+    /// The time of the frame held at `at`: its own, or by place the `at`-th smallest held,
+    /// counted on by the delay. A place past the last frame read, the last picture's at the
+    /// stream's end, runs on from the last time by the last interval. Frames no longer held
+    /// came before in both orders, as a frame moves a few places at most.
     fn stamp(&self, at: usize) -> Option<i64> {
-        if !self.placed {
+        let Some(delay) = self.placed else {
             return self.frames.get(at).map(|&(pts, _)| pts);
-        }
+        };
         let mut times: Vec<i64> = self.frames.iter().map(|&(pts, _)| pts).collect();
-        (at < times.len()).then(|| *times.select_nth_unstable(at).1)
+        if at >= times.len() {
+            return None;
+        }
+        times.sort_unstable();
+        let last = times.last().copied()?;
+        let interval = times.iter().rev().nth(1).map_or(0, |before| last - before);
+        Some(match times.get(at + delay) {
+            Some(&time) => time,
+            None => last.saturating_add(interval),
+        })
     }
 
     /// Notes a frame read, shown at `pts`, whose units are handed on next; gives its number.

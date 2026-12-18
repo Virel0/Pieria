@@ -77,3 +77,72 @@ fn processing_never_sends_vc1_to_vulkan_video() {
         setup::decoding(&o, &processing, (Codec::H265, details), (8, [25, 1], 152)).unwrap();
     assert_eq!(api, Api::Vulkan);
 }
+
+#[test]
+fn timestamps_that_never_go_back_with_b_pictures_are_decoding_times() {
+    // Decoded I P B B P B B, stored with decoding times.
+    let mut scan = Scan::default();
+    for (n, b) in [false, false, true, true, false, true, true]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(scan.take(n as i64 * 40, b).is_continue());
+    }
+    assert!(scan.delayed());
+    // The same stored with presentation times: the first B picture's goes back, which ends
+    // the reading.
+    let mut scan = Scan::default();
+    assert!(scan.take(40, false).is_continue());
+    assert!(scan.take(160, false).is_continue());
+    assert!(scan.take(80, true).is_break());
+    assert!(!scan.delayed());
+    // Without B pictures, pictures are shown as decoded whatever the timestamps are.
+    let mut scan = Scan::default();
+    for n in 0..5 {
+        assert!(scan.take(n * 40, false).is_continue());
+    }
+    assert!(!scan.delayed());
+    assert!(!Scan::default().delayed());
+}
+
+#[test]
+fn the_reading_stops_after_its_share_of_frames() {
+    let mut scan = Scan::default();
+    let read = (0..)
+        .take_while(|&n| scan.take(n, false).is_continue())
+        .count();
+    assert_eq!(read + 1, 120);
+}
+
+#[test]
+fn a_tracks_frames_are_read_for_its_timestamps_without_a_gpu() {
+    use pieria_core::Limits;
+    use pieria_gpu::decode::Codec;
+    use pieria_remux::{File, Tracks};
+
+    use crate::transcode::video::Input;
+
+    // The Advanced profile test file: I and P pictures of filler, their times in order.
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-probe/tests/files/vc1-advanced.mkv");
+    let limits = Limits::default();
+    let source = crate::open(&path.into_os_string()).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let mkv = pieria_mkv::read(&source, &limits).unwrap();
+    let stream = &report.streams[0];
+    let input = Input {
+        source: &source,
+        file: &File::Matroska(&mkv),
+        stream,
+        codec: Codec::Vc1,
+        tracks: Tracks {
+            video: stream.id,
+            audio: None,
+            reorder_frames: 0,
+            frame_rate: (25, 1),
+            audio_samples: None,
+        },
+        start: None,
+    };
+    assert_eq!(delayed(&input, &limits).ok(), Some(false));
+}

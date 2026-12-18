@@ -6,18 +6,21 @@ use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder};
 use super::*;
 use crate::gpu_decode::decoder::Decoder;
 
-/// Frames decoded I P B B P B B, 40 ms apart, as a container stores their decoding times...
+/// Frames decoded I P B B P B B and shown I B B P B B P, 40 ms apart from 40 ms on, as a
+/// container stores their decoding times, each a frame before its place is shown...
 const DECODING: [i64; 7] = [0, 40, 80, 120, 160, 200, 240];
 /// ...and as one stores their presentation times: each anchor after its B pictures.
-const PRESENTATION: [i64; 7] = [0, 120, 40, 80, 240, 160, 200];
+const PRESENTATION: [i64; 7] = [40, 160, 80, 120, 280, 200, 240];
+/// When the pictures are shown, in output order.
+const SHOWN: [i64; 7] = [40, 80, 120, 160, 200, 240, 280];
 
 #[test]
 fn a_place_takes_its_time_from_either_kind_of_timestamp() {
-    for stored in [DECODING, PRESENTATION] {
+    for (stored, delayed) in [(DECODING, true), (PRESENTATION, false)] {
         let mut p = Presented::new((1, 1_000));
-        p.by_place();
-        // The decoder puts a picture out once the frames up to its place and one more are
-        // read: place n is asked for with n + 2 frames read at most.
+        p.by_place(delayed);
+        // The decoder puts a picture out once the frame after its place is read: place n is
+        // asked for with n + 2 frames read.
         let mut got = Vec::new();
         for (n, &time) in stored.iter().enumerate() {
             p.read(time);
@@ -25,9 +28,23 @@ fn a_place_takes_its_time_from_either_kind_of_timestamp() {
                 got.push(p.pts(place as u64).unwrap());
             }
         }
+        // The last picture comes at the stream's end, with no frame after its place: by
+        // decoding times it runs on from the last by the last interval.
         got.push(p.pts(6).unwrap());
-        assert_eq!(got, DECODING, "{stored:?}");
+        assert_eq!(got, SHOWN, "{stored:?}");
     }
+}
+
+#[test]
+fn undelayed_decoding_times_are_the_pictures_own() {
+    // A stream without B pictures is shown as it is decoded.
+    let mut p = Presented::new((1, 1_000));
+    p.by_place(false);
+    for time in DECODING {
+        p.read(time);
+    }
+    let got: Vec<_> = (0..7).map(|place| p.pts(place).unwrap()).collect();
+    assert_eq!(got, DECODING);
 }
 
 #[test]
@@ -36,16 +53,21 @@ fn without_places_a_tag_is_its_own_frames_time() {
     for time in PRESENTATION {
         p.read(time);
     }
-    assert_eq!(p.pts(1), Some(120));
-    p.by_place();
-    assert_eq!(p.pts(1), Some(40));
+    assert_eq!(p.pts(1), Some(160));
+    p.by_place(false);
+    assert_eq!(p.pts(1), Some(80));
     assert_eq!(p.pts(7), None);
+    // One frame read: a place on from it has no interval to run on by.
+    let mut one = Presented::new((1, 1_000));
+    one.by_place(true);
+    one.read(40);
+    assert_eq!(one.pts(0), Some(40));
 }
 
 #[test]
 fn burn_in_times_follow_places_too() {
     let mut p = Presented::new((1, 1_000));
-    p.by_place();
+    p.by_place(false);
     for time in PRESENTATION {
         p.read(time);
     }

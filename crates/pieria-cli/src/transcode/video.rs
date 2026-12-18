@@ -8,7 +8,8 @@
 //! number of each frame whose units it's given, and each picture reports the frame it came
 //! from, as for burning subtitles in (`gpu_decode::container`). VC-1 through NVDEC is timed
 //! by place instead: its pictures report the frame at their place in output order, and take
-//! that place among the frames' times sorted, as Matroska may store VC-1's decoding times.
+//! that place among the frames' times sorted, as Matroska may store VC-1's decoding times
+//! ([`super::vc1::delayed`]).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -185,7 +186,9 @@ pub(crate) fn decode<'f>(
     let limits = Limits::default();
     let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
     let tick = elementary.tick();
-    let presented = Rc::new(RefCell::new(times(decoder, tick)));
+    let presented = Rc::new(RefCell::new(times(decoder, tick, &|| {
+        super::vc1::delayed(input, &limits)
+    })?));
     let batch = Batch {
         items: BATCH_FRAMES,
         bytes: BATCH_BYTES,
@@ -243,13 +246,19 @@ pub(crate) fn decode<'f>(
 }
 
 /// The pictures' times for `decoder`, from timestamps of `tick` seconds each: each picture its
-/// frame's, or for a decoder that tags pictures by place (NVDEC's VC-1), the time at its place.
-pub(crate) fn times(decoder: &mut Decoder<'_>, tick: (u64, u64)) -> Presented {
+/// frame's, or for a decoder that tags pictures by place (NVDEC's VC-1), the time at its
+/// place, one place on where `delayed` says the timestamps are decoding times a frame ahead
+/// ([`super::vc1::delayed`]); it is asked only for such a decoder.
+pub(crate) fn times(
+    decoder: &mut Decoder<'_>,
+    tick: (u64, u64),
+    delayed: &dyn Fn() -> Result<bool, Failure>,
+) -> Result<Presented, Failure> {
     let mut presented = Presented::new(tick);
     if decoder.tag_by_place() {
-        presented.by_place();
+        presented.by_place(delayed()?);
     }
-    presented
+    Ok(presented)
 }
 
 /// Ticks of `tick` seconds each (a fraction) in nanoseconds, rounded to the nearest.

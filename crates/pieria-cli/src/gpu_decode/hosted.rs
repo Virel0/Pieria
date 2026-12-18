@@ -185,17 +185,6 @@ impl<'g> Host<'g> {
         process: &Process,
         settings: &Settings,
     ) -> Result<PictureProcessor<'g>, Stopped> {
-        let listed: Vec<(String, u32)> = pieria_gpu::capabilities(&self.limits)
-            .devices
-            .into_iter()
-            .map(|d| (d.name, d.vendor_id))
-            .collect();
-        let device = vulkan_device(name, &listed).ok_or_else(|| {
-            failure(DecodeError::Unsupported(
-                "Vulkan lists no device of the GPU NVDEC decodes on, to process its pictures"
-                    .to_owned(),
-            ))
-        })?;
         let vulkan = match self.vulkan.get() {
             Some(vulkan) => vulkan,
             None => {
@@ -203,6 +192,12 @@ impl<'g> Host<'g> {
                 self.vulkan.get_or_init(|| opened)
             }
         };
+        let device = vulkan_device(name, &vulkan.devices()).ok_or_else(|| {
+            failure(DecodeError::Unsupported(
+                "Vulkan lists no device of the GPU NVDEC decodes on, to process its pictures"
+                    .to_owned(),
+            ))
+        })?;
         let mut processor = vulkan
             .picture_processor(Some(device), settings, &self.limits)
             .map_err(failure)?;
