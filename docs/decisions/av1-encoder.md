@@ -303,6 +303,13 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   of the processor time; splitting at half the step instead of an eighth cost 62 % more; the
   quarter-sample refinement saves 4 % for a tenth to a sixth more time; searching the deblocking levels
   saved under 0.5 % for almost twice the time. The default preset stays 2.
+  Since then a square whose sum is at most a third of the step a sample goes without
+  residual, its transform not tried: comparing costs coded residuals there that weren't
+  worth their bits. On the same clips and quantizers that saved 4 % of the bytes at equal
+  PSNR-Y and 13 % of the processor time; with a bit rate to meet, against SVT-AV1 preset 10
+  by bits at the same luma SSIM (`docs/benchmarks/2026-12-18-av1-fast-skip.md`), a third
+  measured best over the three clips beside a half and a quarter of the step, and one whole
+  step worse than none.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
