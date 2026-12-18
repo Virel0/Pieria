@@ -110,6 +110,12 @@ impl Av1Decoder {
         self.setup
     }
 
+    /// Tags the temporal units that follow: each frame they show reports the tag
+    /// ([`Frame::tag`]).
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.stream.set_tag(tag);
+    }
+
     /// Takes the stream's next temporal unit and does what it allows, handing frames shown to
     /// `sink` as they come. A frame the driver reports it failed to decode stops the decoder
     /// with [`DecodeError::Failed`] before any frame copied out after it is handed on.
@@ -145,7 +151,7 @@ impl Av1Decoder {
         for step in std::mem::take(&mut self.steps) {
             match step {
                 Step::Decode(job) => self.decode(&job)?,
-                Step::Output { slot, order, .. } => {
+                Step::Output { slot, order, tag } => {
                     let Some(s) = self.session.as_mut() else {
                         continue;
                     };
@@ -154,7 +160,7 @@ impl Av1Decoder {
                         size: s.layout.size(),
                         data: &self.picture,
                         order,
-                        tag: None,
+                        tag,
                     };
                     sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
                 }

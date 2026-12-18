@@ -13,6 +13,7 @@ use crate::testing::{Built, Saved, VideoTrack, crates, saved, write};
 mod burn;
 mod drops;
 mod gpu;
+mod place;
 
 fn file(name: &str) -> OsString {
     crates()

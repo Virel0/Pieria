@@ -80,3 +80,35 @@ fn the_decoder_hears_the_containers_colour() {
         (9, 16, 9)
     );
 }
+
+#[test]
+fn vc1_through_nvdec_is_timed_by_place_and_the_rest_by_frame() {
+    use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder};
+
+    let limits = Limits::default();
+    // Frames decoded I P B B, their Matroska timestamps in decoding order.
+    let read = |presented: &mut Presented| {
+        for time in [0, 40, 80, 120] {
+            presented.read(time);
+        }
+    };
+    // Neither decoder opens NVDEC before its first picture.
+    let mut vc1 = Decoder::NvVc1(Box::new(Vc1Decoder::new(0, &limits)));
+    let mut by_place = times(&mut vc1, (1, 1_000));
+    read(&mut by_place);
+    // The first B picture, the third frame read, reports place 1.
+    assert_eq!(by_place.pts(1), Some(40));
+    let mut av1 = Decoder::Nvdec(Box::new(Av1Decoder::new(0, &limits)));
+    let mut by_frame = times(&mut av1, (1, 1_000));
+    read(&mut by_frame);
+    assert_eq!(by_frame.pts(2), Some(80));
+    // By place the times are sorted; by frame they're each frame's own.
+    let stored = [0, 120, 40, 80];
+    let mut sorted = times(&mut vc1, (1, 1_000));
+    let mut own = times(&mut av1, (1, 1_000));
+    for time in stored {
+        sorted.read(time);
+        own.read(time);
+    }
+    assert_eq!((sorted.pts(1), own.pts(1)), (Some(40), Some(120)));
+}

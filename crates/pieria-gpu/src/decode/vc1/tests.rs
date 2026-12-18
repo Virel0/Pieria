@@ -7,6 +7,8 @@ use pieria_headers::vc1::{PictureType, Plane};
 use super::*;
 use crate::decode::{Codec, DecodeError};
 
+mod place;
+
 /// Packs (value, width) fields most significant bit first, padding the last byte with zeros.
 fn pack(fields: &[(u64, u32)]) -> Vec<u8> {
     let mut out = Vec::new();

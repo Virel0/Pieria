@@ -6,7 +6,7 @@
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
 //!                  --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
 //!                  [--format ts|fmp4] [--offset-ms MS]
-//!                  [--api auto|vulkan|vaapi|cpu] [--encoder auto|vulkan|vaapi|nvenc]
+//!                  [--api auto|vulkan|vaapi|nvdec|cpu] [--encoder auto|vulkan|vaapi|nvenc]
 //!                  [--quality-level L] [--preset p1..p7]
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
@@ -19,13 +19,13 @@
 //! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
 //! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1 or VP9, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
-//! processed, which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan
-//! device decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video
-//! elsewhere; H.264 on the processor where the machine has no GPU interface at all; VP9 only
-//! through a driver it was seen to decode exactly through, as `gpu-decode` chooses one. NVDEC
-//! isn't used. `--api vulkan`, `vaapi` or `cpu` names one (VA-API and the processor only
-//! without processing, the processor for H.264 alone, VA-API alone for VC-1, which nothing
-//! chooses by itself).
+//! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
+//! and a VA-API driver does, and Vulkan Video elsewhere; H.264 on the processor where the
+//! machine has no GPU interface at all; VP9 only through a driver it was seen to decode exactly
+//! through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
+//! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
+//! the processor only without processing, the processor for H.264 alone, NVDEC for AV1, VC-1
+//! and VP9, its pictures processed on the same GPU's Vulkan device).
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -106,6 +106,7 @@ mod output;
 mod placement;
 mod setup;
 mod units;
+mod vc1;
 mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed};

@@ -4,13 +4,34 @@ subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, wr
 segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
 codec of its own:
 
-- **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever pictures are
-  processed, as only its decoders process them; otherwise through VA-API where no Vulkan device
+- **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
+  codec and pictures are processed; otherwise through VA-API where no Vulkan device
   decodes an H.264 or H.265 stream and a VA-API driver does; H.264 on the processor with `--api
-  cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`). NVDEC isn't used.
+  cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`). Decided
+  2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
+  (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
+  profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
+  `--device` is given (under `auto` it numbers Vulkan's devices): Vulkan Video has no VC-1,
+  no VA-API driver was seen to decode it exactly, and NVDEC decoded the Advanced profile
+  stream tried exactly, so on a machine whose only video GPU is NVIDIA's it is the one way to
+  a VC-1 picture. The Simple and Main profiles stay refused under `auto` (status 4, before
+  anything is written), as NVDEC decodes their P pictures otherwise than a software decoder
+  (`gpu-vc1-decode.md`); `--api nvdec` still takes them. The other codecs keep their order
+  under `auto`: Vulkan Video first, and no NVDEC taking over part way, which `gpu-decode`
+  does for AV1 and segments already written don't allow.
   Each picture's time is its frame's presentation time in the file: the decoders tag the units
   of each frame read, and every picture put out carries its frame's tag (`Frame::tag`), through
-  Vulkan Video's and VA-API's decoders and the processor's alike.
+  Vulkan Video's, VA-API's and NVDEC's decoders and the processor's alike.
+- **NVDEC's pictures are processed on the same GPU's Vulkan device.** NVDEC copies each picture
+  out to host memory, as `gpu-decode` has it do. Where pictures are processed (scaled,
+  tone-mapped, a depth changed, subtitles burned in), each goes from there through the picture
+  shader on a Vulkan device of its own queue (`pieria-gpu`'s processor for pictures from the
+  host), one at a time, and comes back to host memory, where the encoder takes it as it takes
+  every decoder's pictures. The Vulkan device is the NVIDIA one of the name CUDA gives the
+  decoder's, else the only NVIDIA one; with none, or two that can't be told apart, the run is
+  refused (status 4) rather than moved to another GPU. `--encoder auto` after NVDEC likewise
+  stays on the Vulkan device of the decoder's name. Decided 2026-12-18: the host copy, not
+  memory shared between CUDA and Vulkan; see Why.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments. That run reads from
@@ -91,8 +112,9 @@ codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
-video other than H.264, H.265, AV1 and VC-1 (VC-1 only with `--api vaapi`, as
-`gpu-vc1-decode.md` says), processing where no Vulkan device decodes the stream,
+video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
+neither a Vulkan device nor NVDEC decodes the stream,
 encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the

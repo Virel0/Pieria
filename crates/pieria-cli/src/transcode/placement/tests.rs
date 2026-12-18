@@ -202,3 +202,27 @@ fn the_first_encoder_that_opens_for_the_settings_is_taken() {
         (4, NO_GPU_ENCODER)
     );
 }
+
+#[test]
+fn auto_after_nvdec_stays_on_the_card_of_the_decoders_name() {
+    let (vulkan, nodes) = machine();
+    // CUDA numbers its own devices: `--device` 1 there is no Vulkan device 1, so the name
+    // alone tells the card.
+    for device in [None, Some(1)] {
+        let auto = wanted(Choice::Auto, device);
+        let got = placements(&auto, &on("nvdec", "Discrete GPU"), &vulkan, &nodes).unwrap();
+        assert_eq!(got, [Placement::Vulkan(Some(0))], "{device:?}");
+    }
+    // Two cards of one name: neither is taken, even with `--device`.
+    let twins = vec![
+        seen("Same GPU", "0000:01:00.0"),
+        seen("Same GPU", "0000:02:00.0"),
+    ];
+    let auto = wanted(Choice::Auto, Some(1));
+    let refused = placements(&auto, &on("nvdec", "Same GPU"), &twins, &nodes);
+    assert_eq!(refused.unwrap_err().code, 4);
+    // NVENC by name takes `--device` as CUDA's number, as before.
+    let nvenc = wanted(Choice::Nvenc, Some(1));
+    let got = placements(&nvenc, &on("nvdec", "Discrete GPU"), &vulkan, &nodes).unwrap();
+    assert_eq!(got, [Placement::Nvenc(Some(1))]);
+}

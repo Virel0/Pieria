@@ -1,0 +1,245 @@
+//! NVDEC's pictures through the picture shader: NVDEC hands each picture on in host memory, so
+//! where pictures are processed (scaled, tone-mapped, subtitles burned in) each goes through
+//! `pieria-gpu`'s processor for pictures from the host ([`PictureProcessor`]) on the same GPU's
+//! Vulkan device, one at a time, and comes back in host memory, as the pictures of Vulkan
+//! Video's decoders do (docs/decisions/transcode.md). Without processing the pictures pass as
+//! NVDEC gave them.
+
+use std::cell::OnceCell;
+use std::io;
+use std::time::Duration;
+
+use pieria_core::Limits;
+use pieria_gpu::decode::{DecodeError, Format, Frame, Stats};
+use pieria_gpu::picture::burn::Overlays;
+use pieria_gpu::picture::{Process, Settings};
+use pieria_gpu::{Gpu, PictureProcessor};
+
+use super::decoder::Decoder;
+use super::run::{Backend, Stopped};
+use super::{Sink, failure, no_gpu};
+
+/// NVIDIA's PCI vendor ID.
+const NVIDIA: u32 = 0x10DE;
+
+/// An NVDEC decoder whose pictures are processed on its GPU's Vulkan device where asked.
+pub(crate) struct Hosted<'g> {
+    inner: Decoder<'g>,
+    host: Host<'g>,
+}
+
+/// What processes the pictures: everything of [`Hosted`] but its decoder.
+struct Host<'g> {
+    /// Where Vulkan is opened, once a picture needs processing.
+    vulkan: &'g OnceCell<Gpu>,
+    limits: Limits,
+    process: Option<Process>,
+    overlays: Option<Box<dyn Overlays + 'g>>,
+    /// The processor and the settings it was opened for.
+    shader: Option<(PictureProcessor<'g>, Settings)>,
+    /// The pictures put out so far.
+    shown: u64,
+}
+
+impl<'g> Hosted<'g> {
+    /// `inner`, an NVDEC decoder, with Vulkan opened into `vulkan` if its pictures are to be
+    /// processed.
+    pub(crate) fn new(inner: Decoder<'g>, vulkan: &'g OnceCell<Gpu>, limits: &Limits) -> Self {
+        Self {
+            inner,
+            host: Host {
+                vulkan,
+                limits: *limits,
+                process: None,
+                overlays: None,
+                shader: None,
+                shown: 0,
+            },
+        }
+    }
+
+    /// The decoder inside, to change.
+    pub(crate) fn inner_mut(&mut self) -> &mut Decoder<'g> {
+        &mut self.inner
+    }
+
+    pub(crate) fn format(&self) -> Option<Format> {
+        self.inner.format()
+    }
+
+    pub(crate) fn stats(&self) -> Stats {
+        self.inner.stats()
+    }
+
+    pub(crate) fn setup_time(&self) -> Duration {
+        self.inner.setup_time()
+    }
+
+    pub(crate) fn device_name(&self) -> Option<&str> {
+        self.inner.device_name()
+    }
+
+    /// Has each picture processed as `process` says before it's handed on.
+    pub(crate) fn set_process(&mut self, process: Process) {
+        self.host.process = Some(process);
+    }
+
+    /// Has `overlays`' bitmaps burned into each picture processed.
+    pub(crate) fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'g>) {
+        self.host.overlays = Some(overlays);
+    }
+
+    /// The GPU's time in the picture shader so far, where pictures are processed.
+    pub(crate) fn shader_time(&self) -> Option<Duration> {
+        self.host.shader.as_ref().and_then(|(p, _)| p.shader_time())
+    }
+
+    /// Runs `step` of the decoder, its pictures processed on their way to `sink`.
+    fn through(
+        &mut self,
+        sink: &mut Sink<'_>,
+        step: impl FnOnce(&mut Decoder<'g>, &mut Sink<'_>) -> Result<(), Stopped>,
+    ) -> Result<(), Stopped> {
+        let Self { inner, host } = self;
+        if host.process.is_none() {
+            return step(inner, sink);
+        }
+        let name = inner.device_name().map(str::to_owned);
+        let depth = inner.format().map(|f| f.bit_depth);
+        let mut stopped = None;
+        let mut processed = |frame: &Frame<'_>| {
+            let name = name.as_deref().unwrap_or_default();
+            host.picture(frame, (name, depth), sink).map_err(|s| {
+                stopped = Some(s);
+                io::Error::other("processing stopped")
+            })
+        };
+        let result = step(inner, &mut processed);
+        // The processor's own failure, not the decoder's report that its sink refused.
+        stopped.map_or(result, Err)
+    }
+}
+
+impl Backend for Hosted<'_> {
+    fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        // The decoder's device and format are known only once its first picture is decoded,
+        // which a push does before it puts any out: asked again for each.
+        self.through(sink, |decoder, sink| decoder.push(unit, sink))
+    }
+
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        self.through(sink, |decoder, sink| decoder.finish(sink))
+    }
+}
+
+impl<'g> Host<'g> {
+    /// Processes `frame`, decoded on the device named `name` at `depth` bits (from its bytes
+    /// where the decoder doesn't say), and hands the result to `sink` with the frame's tag.
+    fn picture(
+        &mut self,
+        frame: &Frame<'_>,
+        (name, depth): (&str, Option<u8>),
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Stopped> {
+        let Some(process) = self.process else {
+            return sink(frame).map_err(|e| failure(DecodeError::Write(e.kind())).into());
+        };
+        let depth = depth.unwrap_or_else(|| depth_of(frame));
+        let settings = process.settings(frame.size, depth);
+        if self.shader.as_ref().is_none_or(|(_, s)| *s != settings) {
+            // The old processor goes before a new one is made.
+            self.shader = None;
+            self.shader = Some((self.open(name, &process, &settings)?, settings));
+        }
+        let Some((processor, _)) = self.shader.as_mut() else {
+            return Err(failure(DecodeError::Internal("no picture processor")).into());
+        };
+        let index = self.shown;
+        self.shown += 1;
+        let bitmaps = match self.overlays.as_mut() {
+            Some(overlays) => overlays
+                .tagged_bitmaps(index, frame.tag, settings.output.size)
+                .map_err(failure)?,
+            None => Vec::new(),
+        };
+        let tag = frame.tag;
+        let mut tagged = |out: &Frame<'_>| {
+            sink(&Frame {
+                size: out.size,
+                data: out.data,
+                order: out.order,
+                tag,
+            })
+        };
+        processor
+            .process_with(frame.data, frame.order, &bitmaps, &mut tagged)
+            .map_err(|e| failure(e).into())
+    }
+
+    /// Opens the processor for `settings` on the Vulkan device of the GPU named `name`,
+    /// opening Vulkan first if nothing has; refused (status 4) where Vulkan lists no device of
+    /// that GPU, rather than process on another one.
+    fn open(
+        &self,
+        name: &str,
+        process: &Process,
+        settings: &Settings,
+    ) -> Result<PictureProcessor<'g>, Stopped> {
+        let listed: Vec<(String, u32)> = pieria_gpu::capabilities(&self.limits)
+            .devices
+            .into_iter()
+            .map(|d| (d.name, d.vendor_id))
+            .collect();
+        let device = vulkan_device(name, &listed).ok_or_else(|| {
+            failure(DecodeError::Unsupported(
+                "Vulkan lists no device of the GPU NVDEC decodes on, to process its pictures"
+                    .to_owned(),
+            ))
+        })?;
+        let vulkan = match self.vulkan.get() {
+            Some(vulkan) => vulkan,
+            None => {
+                let opened = Gpu::open(&self.limits).map_err(no_gpu)?;
+                self.vulkan.get_or_init(|| opened)
+            }
+        };
+        let mut processor = vulkan
+            .picture_processor(Some(device), settings, &self.limits)
+            .map_err(failure)?;
+        if process.burn_in.is_some() {
+            processor
+                .set_burn_in_hdr(process.burn_in, process.burn_in_hdr)
+                .map_err(failure)?;
+        }
+        Ok(processor)
+    }
+}
+
+/// The Vulkan device, among `listed` (each device's name and PCI vendor ID, in `pieria gpu`'s
+/// order), of the NVIDIA GPU that CUDA names `name`: the one NVIDIA device of that name, else
+/// the one NVIDIA device there is. None where neither tells: never a device of another vendor,
+/// and never a guess between two.
+pub(crate) fn vulkan_device(name: &str, listed: &[(String, u32)]) -> Option<usize> {
+    let one = |found: &dyn Fn(&(String, u32)) -> bool| {
+        let mut matching = listed.iter().enumerate().filter(|(_, d)| found(d));
+        match (matching.next(), matching.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    };
+    one(&|(n, vendor)| *vendor == NVIDIA && n == name).or_else(|| one(&|(_, v)| *v == NVIDIA))
+}
+
+/// The bit depth of a picture, from its bytes: two a sample are P010's.
+fn depth_of(frame: &Frame<'_>) -> u8 {
+    let [w, h] = frame.size.map(|v| v as usize);
+    let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
+    if frame.data.len() >= 2 * samples {
+        10
+    } else {
+        8
+    }
+}
+
+#[cfg(test)]
+mod tests;

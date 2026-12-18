@@ -171,8 +171,7 @@ fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<
         "--quality-level" => g.quality_level = value.parse().ok()?,
         "--preset" => g.preset = Some(preset(value)?),
         "--device" => g.device = Some(number(value)?),
-        // NVDEC isn't used: its pictures carry no times.
-        "--api" => o.api = Some(Api::named(value)?).filter(|a| *a != Api::Nvdec)?,
+        "--api" => o.api = Api::named(value)?,
         "--depth" => o.depth = Some(value.parse().ok().filter(|d| matches!(d, 8 | 10))?),
         "--height" => o.height = Some(value.parse().ok().filter(|&h: &u32| h > 0)?),
         "--subtitle-stream" => o.subtitle_stream = Some(number(value)?),
@@ -248,7 +247,7 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         return None;
     }
     o.processing.burn = o.subtitles.is_some();
-    // Only Vulkan Video's decoders process pictures, as in `gpu-decode`.
+    // VA-API's pictures and the processor's aren't processed.
     let unprocessed = matches!(o.api, Api::Vaapi | Api::Cpu);
     if unprocessed && (o.processing.any() || o.height.is_some()) {
         return None;
@@ -321,7 +320,7 @@ fn bits_per_second(text: &str) -> Option<u64> {
 }
 
 /// Refuses `--api vaapi` or `cpu` (status 2) where the run processes pictures, which only
-/// Vulkan Video's decoders do: a depth the source doesn't have needs them as scaling does. Known
+/// Vulkan Video's decoders and NVDEC's pictures are: a depth the source doesn't have needs them as scaling does. Known
 /// only once the source's depth is, so checked before anything starts rather than with the
 /// other flags.
 pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {

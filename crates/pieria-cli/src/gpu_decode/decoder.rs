@@ -17,6 +17,7 @@ use pieria_subs::styles::YcbcrMatrix;
 
 use super::burn::{Burner, Script, Times, Timing, coding};
 use super::cpu::CpuDecoder;
+use super::hosted::Hosted;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
 use crate::Failure;
@@ -34,6 +35,8 @@ pub(crate) enum Decoder<'a> {
     Nvdec(Box<NvdecAv1Decoder>),
     NvVc1(Box<NvdecVc1Decoder>),
     NvVp9(Box<NvdecVp9Decoder>),
+    /// An NVDEC decoder whose pictures may be processed on their way out.
+    Hosted(Box<Hosted<'a>>),
     Cpu(Box<CpuDecoder<'a>>),
 }
 
@@ -52,6 +55,7 @@ macro_rules! either {
             Decoder::Nvdec($d) => $call,
             Decoder::NvVc1($d) => $call,
             Decoder::NvVp9($d) => $call,
+            Decoder::Hosted($d) => $call,
             Decoder::Cpu($d) => $call,
         }
     };
@@ -63,6 +67,7 @@ impl Backend for Decoder<'_> {
             Self::Nvdec(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvVc1(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvVp9(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
+            Self::Hosted(d) => d.push(nal, sink),
             Self::H264(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
             Self::H265(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
             Self::Av1(d) => d.push(nal, sink).map_err(Stopped::vulkan_av1),
@@ -79,6 +84,7 @@ impl Backend for Decoder<'_> {
             Self::Nvdec(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvVc1(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvVp9(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
+            Self::Hosted(d) => d.finish(sink),
             Self::H264(d) => d.finish(sink).map_err(|e| failure(e).into()),
             Self::H265(d) => d.finish(sink).map_err(|e| failure(e).into()),
             Self::Av1(d) => d.finish(sink).map_err(Stopped::vulkan_av1),
@@ -98,7 +104,7 @@ impl<'a> Decoder<'a> {
         match self {
             Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Vp9(_) => "vulkan",
             Self::VaH264(_) | Self::VaH265(_) | Self::VaVc1(_) | Self::VaVp9(_) => "vaapi",
-            Self::Nvdec(_) | Self::NvVc1(_) | Self::NvVp9(_) => "nvdec",
+            Self::Nvdec(_) | Self::NvVc1(_) | Self::NvVp9(_) | Self::Hosted(_) => "nvdec",
             Self::Cpu(_) => "cpu",
         }
     }
@@ -129,16 +135,22 @@ impl<'a> Decoder<'a> {
             | Self::Nvdec(_)
             | Self::NvVc1(_)
             | Self::NvVp9(_)
+            | Self::Hosted(_)
             | Self::Cpu(_) => None,
         }
     }
-    /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
+    /// Has Vulkan Video's decoders process each picture as `p` says, and NVDEC's pictures
+    /// processed on their way out ([`Hosted`]); the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         match self {
             Self::H264(d) => d.set_process(Some(p)),
             Self::H265(d) => d.set_process(Some(p)),
             Self::Av1(d) => d.set_process(Some(p)),
             Self::Vp9(d) => d.set_process(Some(p)),
+            Self::Hosted(d) => {
+                d.set_process(p);
+                Ok(())
+            }
             Self::VaH264(_)
             | Self::VaH265(_)
             | Self::VaVc1(_)
@@ -147,18 +159,19 @@ impl<'a> Decoder<'a> {
             | Self::NvVc1(_)
             | Self::NvVp9(_)
             | Self::Cpu(_) => Err(DecodeError::Unsupported(
-                "only Vulkan Video's decoders process pictures".to_owned(),
+                "only Vulkan Video's decoders and NVDEC's process pictures".to_owned(),
             )),
         }
     }
-    /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture; the others
-    /// refuse.
+    /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture, and NVDEC's
+    /// pictures get them as they're processed ([`Hosted`]); the others refuse.
     fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'a>) -> Result<(), DecodeError> {
         match self {
             Self::H264(d) => d.set_overlays(Some(overlays)),
             Self::H265(d) => d.set_overlays(Some(overlays)),
             Self::Av1(d) => d.set_overlays(Some(overlays)),
             Self::Vp9(d) => d.set_overlays(Some(overlays)),
+            Self::Hosted(d) => d.set_overlays(overlays),
             Self::VaH264(_)
             | Self::VaH265(_)
             | Self::VaVc1(_)
@@ -168,7 +181,7 @@ impl<'a> Decoder<'a> {
             | Self::NvVp9(_)
             | Self::Cpu(_) => {
                 return Err(DecodeError::Unsupported(
-                    "only Vulkan Video's decoders burn subtitles in".to_owned(),
+                    "only Vulkan Video's decoders and NVDEC's burn subtitles in".to_owned(),
                 ));
             }
         }
@@ -194,9 +207,8 @@ impl<'a> Decoder<'a> {
     }
 
     /// Tells the decoder the number of the frame whose units come next, which the pictures they
-    /// bring report: Vulkan Video's and VA-API's decoders. NVDEC's, which neither burns in nor
-    /// times pictures for `pieria transcode`, needn't know it. The processor's decoder takes it
-    /// as the GPU's do.
+    /// bring report: every decoder takes it, as `pieria transcode` times each one's pictures
+    /// by it.
     fn set_tag(&mut self, tag: Option<u64>) {
         match self {
             Self::H264(d) => d.set_tag(tag),
@@ -210,7 +222,23 @@ impl<'a> Decoder<'a> {
             Self::NvVc1(d) => d.set_tag(tag),
             Self::VaVp9(d) => d.set_tag(tag),
             Self::NvVp9(d) => d.set_tag(tag),
-            Self::Nvdec(_) => {}
+            Self::Nvdec(d) => d.set_tag(tag),
+            Self::Hosted(d) => d.inner_mut().set_tag(tag),
+        }
+    }
+
+    /// Has NVDEC's VC-1 decoder tag each picture by its place in output order
+    /// (`pieria_gpu::decode::vc1::Stream::tag_by_place`), for times read by place
+    /// ([`super::container::Presented::by_place`]); whether it does. The other decoders' pictures
+    /// keep their frames' tags.
+    pub(crate) fn tag_by_place(&mut self) -> bool {
+        match self {
+            Self::NvVc1(d) => {
+                d.tag_by_place();
+                true
+            }
+            Self::Hosted(d) => d.inner_mut().tag_by_place(),
+            _ => false,
         }
     }
 
@@ -230,6 +258,7 @@ impl<'a> Decoder<'a> {
             | Self::NvVc1(_)
             | Self::NvVp9(_)
             | Self::Cpu(_) => {}
+            Self::Hosted(d) => d.inner_mut().set_wanted(wanted),
         }
     }
 
@@ -240,6 +269,7 @@ impl<'a> Decoder<'a> {
             Self::H265(d) => d.shader_time(),
             Self::Av1(d) => d.shader_time(),
             Self::Vp9(d) => d.shader_time(),
+            Self::Hosted(d) => d.shader_time(),
             Self::VaH264(_)
             | Self::VaH265(_)
             | Self::VaVc1(_)
@@ -287,7 +317,7 @@ impl<'d, 'g> Following<'d, 'g> {
             decoder,
             wanted,
             codec,
-            stream: process::Stream::default(),
+            stream: process::Stream::starting(codec, container),
             vp9: (codec == Codec::Vp9).then(|| process::Vp9Colour::new(container)),
             script,
             ycbcr: script.map(|s| s.ycbcr),

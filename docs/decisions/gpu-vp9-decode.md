@@ -115,8 +115,7 @@ compressed header's syntax, and keeps what persists from frame to frame;
 - **Inputs:** IVF whose header names VP9 (`VP90`), and VP9 in Matroska, WebM or MP4, each frame
   or superframe whole (`pieria_remux::Elementary`).
 - **Choosing:** `gpu-decode`, `transcode`, `trickplay` and `black-frames` decode VP9 through
-  the interface `--api vulkan`, `vaapi` or `nvdec` names (`transcode` takes no NVDEC, as for
-  every codec), and under `auto` only through a driver every frame tried was seen to decode
+  the interface `--api vulkan`, `vaapi` or `nvdec` names, and under `auto` only through a driver every frame tried was seen to decode
   exactly through: Vulkan Video on a device whose driver is NVIDIA's own
   (`nvidia-proprietary`; Mesa's NVK on the same GPUs wasn't checked) and offers VP9's decoding,
   first, as Vulkan Video comes first for the other codecs; else, with no `--device` (which

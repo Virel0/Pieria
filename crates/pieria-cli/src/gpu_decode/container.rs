@@ -134,6 +134,8 @@ pub(crate) struct Presented {
     first: Option<i64>,
     /// The last picture's time, in nanoseconds.
     last: i64,
+    /// Whether a tag names a place among the frames' times sorted ([`Presented::by_place`]).
+    placed: bool,
 }
 
 impl Presented {
@@ -145,7 +147,27 @@ impl Presented {
             current: None,
             first: None,
             last: 0,
+            placed: false,
         }
+    }
+
+    /// Takes each tag as a place from now on: the time of the picture tagged n is the n-th
+    /// smallest of the frames' times, not the n-th frame's. A decoder that tags each picture
+    /// with the frame at its place in output order (VC-1's, whose Matroska timestamps ffmpeg
+    /// writes in decoding order) thus gets each picture's time whether the file's timestamps
+    /// are decoding or presentation times, both being the same times in another order.
+    pub(crate) fn by_place(&mut self) {
+        self.placed = true;
+    }
+
+    /// The time of the frame held at `at`: its own, or by place the `at`-th smallest held.
+    /// Frames no longer held came before in both orders, as a frame moves a few places at most.
+    fn stamp(&self, at: usize) -> Option<i64> {
+        if !self.placed {
+            return self.frames.get(at).map(|&(pts, _)| pts);
+        }
+        let mut times: Vec<i64> = self.frames.iter().map(|&(pts, _)| pts).collect();
+        (at < times.len()).then(|| *times.select_nth_unstable(at).1)
     }
 
     /// Notes a frame read, shown at `pts`, whose units are handed on next; gives its number.
@@ -169,7 +191,7 @@ impl Presented {
     /// those still held; unlike [`Presented::of`], it notes nothing.
     pub(crate) fn pts(&self, tag: u64) -> Option<i64> {
         let at = usize::try_from(tag.checked_sub(self.base)?).ok()?;
-        self.frames.get(at).map(|&(pts, _)| pts)
+        self.stamp(at)
     }
 
     /// The time, in nanoseconds from the first picture's, of a picture of the frame numbered
@@ -181,11 +203,12 @@ impl Presented {
         let Some(tag) = tag else {
             return Ok(self.last);
         };
-        let held = usize::try_from(tag.wrapping_sub(self.base))
+        let at = usize::try_from(tag.wrapping_sub(self.base))
             .ok()
-            .filter(|_| tag >= self.base)
-            .and_then(|i| self.frames.get_mut(i));
-        let Some((pts, shown)) = held else {
+            .filter(|_| tag >= self.base);
+        let stamp = at.and_then(|i| self.stamp(i));
+        let held = at.and_then(|i| self.frames.get_mut(i)).zip(stamp);
+        let Some(((_, shown), pts)) = held else {
             return Err(DecodeError::Unsupported(
                 "a picture of a frame read too long before it".to_owned(),
             ));
@@ -195,7 +218,7 @@ impl Presented {
                 "a frame holding more than one picture".to_owned(),
             ));
         }
-        let first = *self.first.get_or_insert(*pts);
+        let first = *self.first.get_or_insert(pts);
         let ticks = u64::try_from(pts.saturating_sub(first)).unwrap_or(0);
         self.last = time(ticks, self.tick);
         Ok(self.last)
