@@ -87,6 +87,10 @@ pub struct LbrDecoder {
     samples: Vec<f32>,
     /// Whether the last frame's samples are taken as within [`AUDIBLE`] of ffmpeg's decoder's.
     matching: bool,
+    /// How far ffmpeg's decoder's subband samples may be from those sounding in the last frame
+    /// ([`Residual::frame`]), for the tests that measure it.
+    #[cfg(test)]
+    spread: f64,
 }
 
 impl Default for LbrDecoder {
@@ -104,6 +108,8 @@ impl LbrDecoder {
             residual: Residual::new(),
             samples: vec![0.0; OUTPUT * FRAME],
             matching: true,
+            #[cfg(test)]
+            spread: 0.0,
         }
     }
 
@@ -256,6 +262,10 @@ impl LbrDecoder {
             .enumerate()
         {
             self.synthesis.render(channel, out);
+        }
+        #[cfg(test)]
+        {
+            self.spread = spread;
         }
         within(spread, &self.samples)
     }

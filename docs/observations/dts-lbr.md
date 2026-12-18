@@ -730,12 +730,33 @@ difference; frame 107 is 2.7e-7 off a sample of 0.27 (1.35 times the allowance) 
 
 ## The audibility bound
 
-Measured on the real track; on the committed crafted streams; on 6,500 randomized runs written
+Measured on the real track; on the committed crafted streams; on 6,700 randomized runs written
 by the crate's own writer, decoded by two builds of ffmpeg (9.0.2 for arm64 with fused
 multiply-adds, the reference, and n9.1 built by GCC for x86-64 without); and on the 2,000 runs
 of "The limits, measured again", decoded by the arm64 build. A step is one step of 16-bit PCM,
 2^−15 of a full scale of 1; a frame's difference is the largest of its samples' on both channels.
 A run's first frame isn't counted.
+
+The 6,700 runs and their measurement are in the repository, in
+`crates/pieria-dts/src/lbr/tests/runs.rs`, as two ignored tests. With a build of ffmpeg at hand:
+
+```sh
+mkdir runs
+PIERIA_LBR_RUNS="$PWD/runs" cargo test --release -p pieria-dts --lib write_runs -- --ignored
+mkdir runs/arm64 && cd runs/arm64    # one folder for each build, named after it
+for f in ../*.dtshd; do
+    ffmpeg -v error -f dts -i "$f" -f f32le "$(basename "$f" .dtshd).f32"
+done
+cd ../..
+PIERIA_LBR_RUNS="$PWD/runs" cargo test --release -p pieria-dts --lib measure_runs -- \
+    --ignored --nocapture
+```
+
+The second test prints, for each build's folder, the figures of "The runs" and "The factor"
+below and the largest difference over the spread, and fails if a frame taken as complete is a
+step or more from a build's decode. The decodes take 2.8 GB for each build. The real track and
+the 2,000 earlier runs, which are built on its container, aren't in the repository, so their
+figures can't be made again from it.
 
 - **The real track.** Pieria's decode is within 2.98e-7 of ffmpeg's in all 151 frames (0.0098
   of a step; the median frame 1.7e-10), at a peak of 0.43. That is the transforms' rounding: the
@@ -749,9 +770,9 @@ A run's first frame isn't counted.
   precision one, and a frame counts the largest spread of itself and the 2 frames before. A
   frame's difference from ffmpeg's decode, less 2e-6 of its peak and 3e-8 for the transforms, is
   at most 12.7 times that spread against the arm64 build and 8.9 times against the x86-64 build
-  where the spread is under 1e-4 (7,315 frame and build pairs with a difference of 0.05 of a
-  step or more), and within 0.96 and 4.1 times it in 99 of 100 frames with a spread. Past a spread of 1,
-  where filters grow towards divergence, one frame of the x86-64 build was 186 times it away.
+  among frames with a spread under 1e-4 and a difference of 0.05 of a step or more, and within
+  0.96 and 4.1 times it in 99 of 100 frames with a spread. Past a spread of 1, where filters
+  grow towards divergence, one frame of the x86-64 build was 186 times it away.
   The first run alone doesn't cover the x86-64 build: its distance from the exact filter is
   exceeded up to 8,000 times, and 12 times in 1 frame of 100.
 - **The runs.** 4,800 runs of 12 frames: an eighth each of one set of drift 2e-7 to 1.2e-6 in
@@ -760,7 +781,7 @@ A run's first frame isn't counted.
   and 1, both), and a set under 8e-7 new in each frame for both at levels 20 to 49. 400 runs of
   40 frames, sets of any drift held 4 to 20 frames. 1,500 runs of 12 frames with the filtered
   subbands at levels 25 to 55 over noise at level 8, where the LPC syntheses decide: 84,900
-  frames in all, 43,006 of them within a step of both builds.
+  frames in all, 45,037 of them within a step of the arm64 build and 43,028 of the x86-64 build.
 - **The factor.** A frame is taken as within the bound where 2e-6 of its peak, 3e-8 and a factor
   times its spread sum to no more than a step. Frames taken, and those of them past a step
   from the arm64 and the x86-64 build:
@@ -782,15 +803,24 @@ A run's first frame isn't counted.
   and one of 2^−23 (one step of 24-bit PCM) 78, none past its bound, and both leave frame 13 as
   the first not taken.
 - **The crafted streams.** With a factor of 64 every frame of the committed streams is taken
-  but 42 of `lbr-drift.dtshd`'s 91 and 18 of `lbr-carried.dtshd`'s 53; the frames taken are
-  within 0.0625 of a step of the arm64 build (1.9e-6, at peaks of 4.1 and 6.7 in
-  `lbr-high.dtshd` and `lbr-tonal.dtshd`) and 0.078 of the x86-64 build. `lbr-bound.dtshd`
-  probes the bound: 22 of its 53 frames are taken, within 0.04 of a step of both builds. Its
-  first frames repeat the run above with the largest difference for its spread, with the noise
-  one level lower: frame 3 is 2.85 steps from the arm64 build, and taken with a factor of 4. Codes 13 and codes 2 in subband 2 are 1.1 to 3.7 steps from
-  the arm64 build where loud and within 0.04 where quiet. Its frames 27 to 35, a set in subbands
-  0 and 1 whose two recursions give coefficients that differ much, are 0.015 to 0.69 of a step
-  from the arm64 build and 1.3 to 131 steps from the x86-64 build.
+  but 42 of `lbr-drift.dtshd`'s 91, 18 of `lbr-carried.dtshd`'s 53 and 26 of `lbr-bound.dtshd`'s
+  37. The frames taken of the streams before `lbr-bound.dtshd` are within 0.0625 of a step of
+  the arm64 build (1.9e-6, at peaks of 4.1 and 6.7 in `lbr-high.dtshd` and `lbr-tonal.dtshd`)
+  and 0.078 of the x86-64 build.
+- **The probe stream.** `lbr-bound.dtshd` comes with both builds' whole decodes, so that its
+  test compares every sample. Its 11 frames taken are within 0.17 of a step of both builds.
+  Its first frames repeat the run above with the largest difference for its spread, with the
+  noise one level lower: frame 3 is 2.85 steps from the arm64 build and 2.0 from the x86-64
+  build, and is taken with a factor of 4. Codes 13 in subband 2 are 2.2 to 3.4 steps from the
+  arm64 build and 11.3 to 11.8 from the x86-64 build at level 30 (frames 9 to 11), and within
+  0.01 at level 4. A set in subbands 0 and 1 whose two recursions give coefficients that differ
+  much (frames 16 to 20) is 0.009 to 0.48 of a step from the arm64 build and 0.89 to 69 steps
+  from the x86-64 build. Codes 2 in subband 2 at level 34 (frames 24 to 26) are 0.70 to 0.93 of
+  a step from the arm64 build and 1.7 to 3.7 steps from the x86-64 build. The loudest frames
+  the writer makes, every level at 55, peak at 10 to 13 times full scale: with codes 8 they
+  are 0.16 and 0.17 of a step from both builds and taken (frames 30 and 31); with codes 7 they
+  are 0.13 to 0.20 off and not taken (frames 32 to 34), as 2e-6 of such a peak leaves the
+  spread a third of a step at most. A frame at a peak of 0.83 (frame 29) is 0.012 off.
 
 ## What DTS's patent adds
 

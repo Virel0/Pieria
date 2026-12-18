@@ -269,5 +269,11 @@ impl Taps {
     }
 }
 
+/// The [`drift`] of a code set's exact filter, for the tests that pick sets by it.
+#[cfg(test)]
+pub(in crate::lbr) fn drift_of(codes: &[u8; ORDER]) -> f64 {
+    drift(&exact(codes))
+}
+
 #[cfg(test)]
 mod tests;

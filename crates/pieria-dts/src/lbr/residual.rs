@@ -20,6 +20,8 @@ use super::tables::{MAX_LEVEL, amplitude};
 use grid::{Grid, read_grid};
 use low::LowBands;
 use lpc::Lpc;
+#[cfg(test)]
+pub(in crate::lbr) use lpc::drift_of;
 use samples::{GRID_2, GRIDDED, TimeSamples};
 use stereo::{GROUPS, Stereo};
 use tables::GRID_2_BAND;

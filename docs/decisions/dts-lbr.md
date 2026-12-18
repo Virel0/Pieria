@@ -1,12 +1,13 @@
 Decision: `pieria-dts` decodes DTS LBR (DTS Express) to its embedded stereo downmix, each part
 measured against ffmpeg's decoder, and marks a frame complete only where every sample is taken
-as within an audibility bound of ffmpeg's output: one step of 16-bit PCM. `LbrDecoder` decodes it (`LbrFrame::complete`) and refuses streams unlike those
-measured (other rates, band limits, no embedded stereo downmix, other channel counts). Its
-`Decoder` decodes a DTS-HD frame whose substream carries LBR alone through `LbrDecoder`, as a
-frame of two channels at 48 kHz; with a core, the core is decoded and the frame marked
-incomplete, as before. `pieria-audio` takes DTS Express streams and ends a job, as unsupported,
-at the first frame that isn't complete, raw or in a container, so that the host leaves the
-stream to ffmpeg rather than get a gap or unverified audio.
+as within an audibility bound of ffmpeg's output: one step of 16-bit PCM. `LbrDecoder` decodes
+it (`LbrFrame::complete`) and refuses streams unlike those measured (other rates, band limits,
+no embedded stereo downmix, other channel counts). Its `Decoder` decodes a DTS-HD frame whose
+substream carries LBR alone through `LbrDecoder`, as a frame of two channels at 48 kHz; with a
+core, the core is decoded and the frame marked incomplete, as before. `pieria-audio` takes DTS
+Express streams and ends a job, as unsupported, at the first frame that isn't complete, raw or
+in a container, so that the host leaves the stream to ffmpeg rather than get a gap or unverified
+audio.
 
 Until every stage matched (stage 8 below), every frame was incomplete and `pieria-audio`
 refused DTS Express up front. The frames complete since are held, over every crafted stream, to
@@ -146,7 +147,7 @@ it:
   factor of 1 took 9 frames past the bound of the arm64 build and 392 past that of the x86-64
   build as complete, a factor of 4 took 2 and 14, and 16, 32, 64 and 128 none; at 64 the worst
   complete frame is 0.10 of a step from either build. The second run is what covers the other
-  build: `lbr-bound.dtshd` has frames within 0.7 of a step of the arm64 build and up to 131
+  build: `lbr-bound.dtshd` has frames within 0.5 of a step of the arm64 build and up to 69
   steps from the x86-64 build, which the first run's distance from the exact filter doesn't
   show (for that set, 57 times smaller than the second's over 3 frames of noise).
 - **Reach.** A frame counts the largest spread of itself and the 2 frames before: their samples
@@ -168,12 +169,15 @@ it:
 With these, all 151 frames of the real track are complete, the worst 2.98e-7 (0.0098 of a step)
 from ffmpeg's decode, and a job of that track in `pieria-audio` runs to its end. No frame taken
 as complete was past the bound in any measurement: the 84,900 frames above against both builds
-(36,387 complete, of 43,006 within the bound of both), 22,000 frames of the 2,000 runs the limits
+(36,387 complete, where 45,037 are within the bound of one build and 43,028 of the other; the
+runs and their measurement are the ignored tests of `crates/pieria-dts/src/lbr/tests/runs.rs`),
+22,000 frames of the 2,000 runs the limits
 before were set on, against the arm64 build (20,636 complete of 21,977 within it, the worst at
 0.035 of a step), and the crafted streams against both builds (`docs/observations/dts-lbr.md`,
 "The audibility bound"). The crafted streams `lbr-drift.dtshd`, `lbr-carried.dtshd` and
 `lbr-bound.dtshd` check that every frame taken is within the bound of ffmpeg's decode, the last
-against both builds, and that the frames taken before stay within the LPC test's tolerance.
+in every sample against both builds' whole decodes and up to the loudest frames its writer
+makes, and that the frames taken before stay within the LPC test's tolerance.
 
 ffmpeg's builds don't agree where filters carry rounding on: one for x86-64 without fused
 multiply-adds differs from an arm64 build with them by up to 2.53 times the LPC test's tolerance
