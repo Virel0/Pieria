@@ -126,6 +126,11 @@ python3 lbr_low.py > lbr-low-reference.txt
 # sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_drift_file_is_current
 python3 lbr_drift.py > lbr-drift-reference.txt
+# lbr-carried.dtshd, LPC code sets past the drift limit followed by sets within it that carry
+# their error on, from the same writer, and lbr-carried-reference.txt, ffmpeg's decode of both
+# channels, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_carried_file_is_current
+python3 lbr_carried.py > lbr-carried-reference.txt
 # lbr-second.dtshd, lbr-second-24.dtshd and lbr-second-32.dtshd, second time samples chunks at
 # three bit rates, from the same writer, and their references, ffmpeg's decode of both channels,
 # sampled.

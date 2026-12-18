@@ -26,7 +26,7 @@ const DRIFT: f64 = 3e-7;
 /// The most a filtered frame's samples may stray from the exact filter's (run alongside in double
 /// precision), as a share of their RMS, in a frame that matches ffmpeg's decoder: past it, error
 /// carried over from a frame past [`DRIFT`] still sounds (measured, in the decision).
-const CARRIED: f64 = 1e-4;
+const CARRIED: f64 = 6e-7;
 /// The [`drift`] past which a filter is taken as diverged, in ffmpeg's decoder if not in Pieria:
 /// its rounding is as large as its output. Every code 0, at 31, makes ffmpeg's output grow
 /// about 200 times a frame. A guard measurement can't tell from its absence: ffmpeg's filter

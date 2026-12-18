@@ -122,8 +122,13 @@ accepted, false completes are not:
 - **Carried error.** A frame's error sounds on in the frames after through the filter's memory:
   after codes 14, codes 7 missed ffmpeg by 636 times the tolerance in their fourth frame. Pieria runs
   the exact filter alongside in double precision, and a frame whose samples stray from it by
-  more than 1e-4 of their RMS doesn't match; over 4,032 measured frames with sets changing
-  part way, 1e-2 would still have let no frame outside the tolerance through.
+  more than 6e-7 of their RMS doesn't match. Decided: 6e-7, the largest limit that let no
+  measured frame outside the tolerance through. The first limit, 1e-4, did: over 1,200 runs of
+  12 frames with random sets of drift 2e-7 to 1.2e-6, half after 3 frames of a set past 1e-6,
+  it took 18 frames outside the tolerance as matching (the worst at 30.9 times it), and 2e-6
+  still one (1.01 times, straying by 6.1e-7). At 6e-7 none was outside, the worst at 0.73, and
+  none in 800 runs of other random sets (0.69 at worst); `lbr-carried.dtshd` checks it, where
+  1e-4 takes 11 frames outside the tolerance as matching.
 - **Divergence.** Some filters stable in exact arithmetic diverge in single precision, ffmpeg's
   included. Where a filtered sample passes 16, about 20 times the largest a subband can be read
   as, the frame keeps its samples as read and the filter starts over; a set whose drift passes
@@ -137,14 +142,22 @@ accepted, false completes are not:
   through the transforms' overlap (ffmpeg's output stayed NaN for 2 frames after the last frame
   its filter gave NaN in).
 
-With these, the real track has 75 of its 151 frames taken as matching. The crafted stream
+With these, the real track has 61 of its 151 frames taken as matching. The crafted stream
 `lbr-drift.dtshd` checks that every frame taken as matching is within the LPC test's tolerance
 of ffmpeg's output, error carried on from sets past the limit into sets within it included. How ffmpeg's decoder clears its filter memory when the stream's header
 changes isn't measured, so a divergence is remembered across that.
 
 With the residual part whole, frames that don't match stay incomplete, so that they aren't
-passed off as correct: 75 of the real track's 151 frames are complete, every one within the
-tolerance above (the worst at 0.81 of it), and frames 106 and 107, at 1.08 and 1.35 times it,
-aren't. A job of that track in `pieria-audio` ends at its frame 13, the first incomplete one.
+passed off as correct: 61 of the real track's 151 frames are complete, every one within the
+tolerance its comparison uses, 1e-6 of each sample plus its block's RMS plus 3e-8 (the worst at
+0.81 of it), and frame 107, at 1.35 times it, isn't. A job of that track in `pieria-audio` ends
+at its frame 13, the first incomplete one.
+
+ffmpeg's builds don't agree past the drift limit: one for x86-64 without fused multiply-adds
+differs from an arm64 build with them by up to 2.53 times the LPC test's tolerance in frames of
+`lbr-drift.dtshd` that the earlier limits took as matching, and by up to 35.6 times past the
+limit, where Pieria is within 5.05 (`docs/observations/dts-lbr.md`, "Another build"). Decided:
+where ffmpeg builds disagree past the drift limit, the reference is an arm64 build with fused
+multiply-adds, as measured.
 
 Date: 2026-12-17
