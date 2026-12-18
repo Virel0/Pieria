@@ -17,7 +17,7 @@ use crate::tables::{inter_chroma_tx_type, tx_type};
 /// A guess at the bits of `is_inter` and the reference frame of an inter block.
 const INTER_BITS: f64 = 1.0;
 /// A guess at the bits of `is_inter` for an intra block, which inter frames rarely hold.
-const INTRA_BITS: f64 = 3.0;
+pub(super) const INTRA_BITS: f64 = 3.0;
 
 /// An inter block, coded one way.
 pub(super) struct Choice {
@@ -26,7 +26,7 @@ pub(super) struct Choice {
     pub(super) skip: bool,
     levels: [Vec<i32>; 3],
     recon: [Vec<i32>; 3],
-    cost: f64,
+    pub(super) cost: f64,
 }
 
 /// What a candidate is predicted from and costs before its residual.
@@ -288,7 +288,13 @@ impl Search<'_> {
     }
 
     /// Puts `choice` for the square at `r`, `c` into the reconstruction and the grid.
-    fn apply_inter(&mut self, r: usize, c: usize, bsl: u32, choice: Choice) -> (Node, f64) {
+    pub(super) fn apply_inter(
+        &mut self,
+        r: usize,
+        c: usize,
+        bsl: u32,
+        choice: Choice,
+    ) -> (Node, f64) {
         let n = 4usize << bsl;
         for (plane, recon) in choice.recon.iter().enumerate() {
             let sub = usize::from(plane > 0);

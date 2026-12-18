@@ -23,6 +23,9 @@ pub(crate) mod inter_mode {
     pub(crate) const GLOBALMV: u8 = 16;
     /// `NEWMV`: a candidate plus a coded difference.
     pub(crate) const NEWMV: u8 = 17;
+    /// Not a mode a stream holds: whichever mode codes the block's vector with the motion
+    /// vector stack it has when it is written, for a search that doesn't build the stack.
+    pub(crate) const ANY: u8 = 255;
 }
 
 /// How an inter block predicts: from `LAST_FRAME`, one motion vector.
@@ -436,6 +439,34 @@ impl FrameState {
                 Plane::window(x0 >> sub, y0, w >> sub, (64 >> sub) + above)
             }),
             grid: Grid::of_tile(self.mi_cols, self.mi_rows, rows),
+            decoded: Decoded::default(),
+            tile,
+        }
+    }
+
+    /// The state a search of the superblock at `r`, `c` of `tile` alone starts from: its own
+    /// 64 × 64 samples of the reconstruction and its part of the grid, empty, for a search
+    /// that reads nothing of the superblocks around it.
+    pub(crate) fn cell(&self, tile: TileRect, r: usize, c: usize) -> TileState<'_> {
+        let own = TileRect {
+            row_start: r,
+            row_end: (r + SB4).min(tile.row_end),
+            col_start: c,
+            col_end: (c + SB4).min(tile.col_end),
+        };
+        TileState {
+            bit_depth: self.bit_depth,
+            qindex: self.qindex,
+            width: self.width,
+            height: self.height,
+            mi_cols: self.mi_cols,
+            mi_rows: self.mi_rows,
+            source: &self.source,
+            recon: std::array::from_fn(|plane| {
+                let sub = usize::from(plane > 0);
+                Plane::window((c * 4) >> sub, (r * 4) >> sub, 64 >> sub, 64 >> sub)
+            }),
+            grid: Grid::of_tile(self.mi_cols, self.mi_rows, own),
             decoded: Decoded::default(),
             tile,
         }

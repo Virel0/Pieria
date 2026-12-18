@@ -86,3 +86,44 @@ fn candidates_are_clamped_near_the_frame() {
     let s = find(&grid, written(&grid), 2, 0, 1, false);
     assert_eq!(s.mv(0), [-2 * 32 - 128 - 64, 0]);
 }
+
+#[test]
+fn a_vector_takes_the_mode_that_codes_it() {
+    // The stack of the test above: one vector, 8, -16, with the global vector after it.
+    let mut grid = Grid::new(16, 16);
+    grid.fill(0, 0, 4, inter(1, inter_mode::NEARESTMV, [8, -16]));
+    grid.fill(4, 2, 2, inter(1, inter_mode::NEWMV, [8, -16]));
+    let s = find(&grid, written(&grid), 4, 4, 2, false);
+    let coded = |mv| s.code(mv, false).map(|i| (i.mode, i.ref_mv_idx, i.mv));
+    assert_eq!(coded([8, -16]), Some((inter_mode::NEARESTMV, 0, [8, -16])));
+    assert_eq!(coded([0, 0]), Some((inter_mode::GLOBALMV, 0, [0, 0])));
+    assert_eq!(coded([10, -16]), Some((inter_mode::NEWMV, 0, [10, -16])));
+    // A difference of 2^14 eighths is past what a stream can code; one step less is not.
+    assert_eq!(coded([8 + (1 << 14), -16]), None);
+    assert!(coded([6 + (1 << 14), -16]).is_some());
+}
+
+#[test]
+fn blocks_searched_without_a_mode_count_as_new_where_they_were_written_so() {
+    use super::find_with;
+    use crate::frame::TileRect;
+    let grid_of = |mode| {
+        let mut grid = Grid::new(16, 16);
+        grid.fill(0, 0, 4, inter(1, inter_mode::NEARESTMV, [8, -16]));
+        grid.fill(0, 4, 4, inter(1, inter_mode::NEARESTMV, [8, -16]));
+        grid.fill(4, 2, 2, inter(1, mode, [8, -16]));
+        grid.fill(6, 2, 2, inter(1, mode, [8, -16]));
+        grid
+    };
+    let tile = TileRect::whole(16, 16);
+    let contexts = |mode, new: bool| {
+        let grid = grid_of(mode);
+        let s = find_with(&grid, (written(&grid), |_, _| new), tile, (4, 4, 2), false);
+        (s.found, s.mv(0), s.new_ctx, s.ref_ctx)
+    };
+    let as_new = contexts(inter_mode::NEWMV, false);
+    let as_nearest = contexts(inter_mode::NEARESTMV, false);
+    assert_ne!(as_new, as_nearest);
+    assert_eq!(contexts(inter_mode::ANY, true), as_new);
+    assert_eq!(contexts(inter_mode::ANY, false), as_nearest);
+}

@@ -145,28 +145,90 @@ pub(crate) struct Spot {
     pub(crate) frame: (usize, usize),
 }
 
+/// The furthest a component of a vector searched without the motion vector stack may lie
+/// from zero, in eighths: half the reach of a coded difference less the half and quarter
+/// samples of refinement, so the difference from any such vector, or from zero, can be coded
+/// whatever the stack turns out to hold.
+pub(crate) const APART_LIMIT: i32 = (1 << 13) - 16;
+
+/// The least and most a whole-sample vector for `t` may be, by component (row, column): at
+/// most [`MARGIN`] samples past the frame, and `limit` eighths from zero.
+fn bounds(t: &Spot, limit: i32) -> (Mv, Mv) {
+    let n = t.n as i32;
+    let lo = [
+        ((-(t.y as i32) - n - MARGIN) * 8).max(-limit),
+        ((-(t.x as i32) - n - MARGIN) * 8).max(-limit),
+    ];
+    let hi = [
+        ((t.frame.1 as i32 - t.y as i32 + MARGIN) * 8).min(limit),
+        ((t.frame.0 as i32 - t.x as i32 + MARGIN) * 8).min(limit),
+    ];
+    (lo, hi)
+}
+
+/// A whole-sample vector for the block `t` of `source`, found coarsely from one sample in
+/// sixteen ([`Reference::sad_sparse`]): from zero, a diamond moving by 16 samples, then 8, 4
+/// and 2, each step at most four times and only for a sum a thirty-second lower. A sum of
+/// `enough` or less at zero ends it there. It reads nothing but the two pictures, so every
+/// block's can be found at once, as a place for the search proper to start from.
+pub(crate) fn scout(reference: &Reference<'_>, source: &Plane, t: &Spot, enough: u64) -> Mv {
+    let (lo, hi) = bounds(t, APART_LIMIT);
+    let measure = |mv: Mv| {
+        let whole = (i64::from(mv[1] >> 3), i64::from(mv[0] >> 3));
+        reference.sad_sparse(source, (t.x, t.y, t.n), whole)
+    };
+    let mut best = ([0, 0], measure([0, 0]));
+    for step in [128, 64, 32, 16] {
+        for _ in 0..4 {
+            if best.1 <= enough {
+                return best.0;
+            }
+            let centre = best;
+            for (dr, dc) in [(-1, 0), (0, -1), (0, 1), (1, 0)] {
+                let mv = [centre.0[0] + dr * step, centre.0[1] + dc * step];
+                if mv[0] < lo[0] || mv[0] > hi[0] || mv[1] < lo[1] || mv[1] > hi[1] {
+                    continue;
+                }
+                let sad = measure(mv);
+                if sad < best.1 && sad + centre.1 / 32 < centre.1 {
+                    best = (mv, sad);
+                }
+            }
+            if best.0 == centre.0 {
+                break;
+            }
+        }
+    }
+    best.0
+}
+
 /// A vector for the block `t` of `source`, found with little work: the best of `starts`
 /// rounded to whole samples, a diamond around it moving by 2 samples, then by 1, then the four half-sample
 /// neighbours, each measured by [`Reference::sad`] straight from the planes (half samples as
 /// the mean of two, not the decoder's filter) plus `rate` times the bits of its difference
 /// from `origin`. A sum of absolute differences of `enough` or less ends the search. Gives the
 /// vector and its sum.
+#[cfg(test)]
 pub(crate) fn search_fast(
+    reference: &Reference<'_>,
+    source: &Plane,
+    t: &Spot,
+    from: (&[Mv], Mv),
+    work: (f64, u64),
+) -> (Mv, u64) {
+    search_within(reference, source, t, from, work, MV_LIMIT)
+}
+
+/// [`search_fast`] among the vectors whose components lie at most `limit` eighths from zero.
+pub(crate) fn search_within(
     reference: &Reference<'_>,
     source: &Plane,
     t: &Spot,
     (starts, origin): (&[Mv], Mv),
     (rate, enough): (f64, u64),
+    limit: i32,
 ) -> (Mv, u64) {
-    let n = t.n as i32;
-    let lo = [
-        ((-(t.y as i32) - n - MARGIN) * 8).max(-MV_LIMIT),
-        ((-(t.x as i32) - n - MARGIN) * 8).max(-MV_LIMIT),
-    ];
-    let hi = [
-        ((t.frame.1 as i32 - t.y as i32 + MARGIN) * 8).min(MV_LIMIT),
-        ((t.frame.0 as i32 - t.x as i32 + MARGIN) * 8).min(MV_LIMIT),
-    ];
+    let (lo, hi) = bounds(t, limit);
     let clamp = |mv: Mv| [mv[0].clamp(lo[0], hi[0]), mv[1].clamp(lo[1], hi[1])];
     // A vector's sum of absolute differences and its cost; whole samples, or a half sample
     // past them.
