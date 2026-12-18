@@ -10,6 +10,7 @@
 //! and 7.12.3 do, since later blocks predict from the result. Inter frames add the inter
 //! blocks of `inter`, and squares of 64 × 64 coded whole as inter blocks without residual.
 
+mod fast;
 mod inter;
 
 use crate::forward::Forward;
@@ -106,10 +107,10 @@ impl<'a> Search<'a> {
     pub(crate) fn superblock(&mut self, r: usize, c: usize) -> Node {
         let tile = self.frame.tile;
         self.frame.decoded.clear(r, c, tile);
-        if self.reference.is_some() {
-            self.partition(r, c, 4).0
-        } else {
-            self.split(r, c, 4).0
+        match self.reference {
+            Some(reference) if self.effort.fast => self.fast_node(r, c, 4, reference, [0, 0]),
+            Some(_) => self.partition(r, c, 4).0,
+            None => self.split(r, c, 4).0,
         }
     }
 

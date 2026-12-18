@@ -114,6 +114,7 @@ preset 2 on 16 threads 34 to 165 times, for 21.5 %, 47.0 % and 42.4 % fewer bits
 - Pieria has bits to give: a faster preset may spend about 19 % more than preset 4 does on
   clip A, and over 70 % more on B and C, before it falls behind SVT-AV1.
 - Memory is not the constraint: SVT-AV1 holds about 0.9 to 1.2 GiB at this size.
-- With a bit rate target, the streams of clips B and C differ slightly between the two
-  machines (656,374 against 657,858 bytes for clip B at 2.5 Mbit/s) while clip A's are the
-  same; each decodes to its own reconstruction. Not looked into here.
+- Clips B and C are comparable within a machine only: ffmpeg's `mandelbrot` source gives
+  different frames on the two machines' ffmpeg builds (`testsrc2` with noise gives the same),
+  so Pieria's streams of B and C differ between them too (656,374 against 657,858 bytes for
+  clip B at 2.5 Mbit/s), while clip A's are the same.

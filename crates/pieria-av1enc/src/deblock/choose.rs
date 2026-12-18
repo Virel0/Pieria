@@ -127,3 +127,13 @@ pub(crate) fn error(recon: &Plane, source: &Plane, size: (usize, usize)) -> u64 
     }
     total
 }
+
+/// Levels that follow the quantizer alone, where [`choose_to`]'s search starts: for presets
+/// that have no time to search.
+pub(crate) fn by_quantizer(qindex: u8) -> LoopFilter {
+    let level = (qindex / 6).min(MAX_LEVEL);
+    LoopFilter {
+        level: [level; 4],
+        sharpness: 0,
+    }
+}

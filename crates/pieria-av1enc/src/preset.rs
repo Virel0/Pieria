@@ -1,10 +1,11 @@
 //! Speed presets: how much of its search the encoder does, from all of it (preset 0, what
-//! earlier versions did) to the least that still holds its quality near (preset 4). Each step
-//! drops the choices that measured the least gain for their time on 1080p clips
-//! (`docs/decisions/av1-encoder.md`). A preset changes what is searched, never what is coded
+//! earlier versions did) to the least that still holds its quality near (preset 4), then the
+//! fast search (preset 5), which decides each block of an inter frame once from a cheap motion
+//! search. Each step up to 4 drops the choices that measured the least gain for their time on
+//! 1080p clips (`docs/decisions/av1-encoder.md`). A preset changes what is searched, never what is coded
 //! from a choice, so every preset's streams decode to the encoder's reconstruction.
 
-/// How hard the encoder searches: 0 (slowest, every choice tried) to 4 (fastest).
+/// How hard the encoder searches: 0 (slowest, every choice tried) to 5 (fastest).
 /// [`Preset::default`] is the one measured to trade speed and size best.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Preset(u8);
@@ -13,14 +14,14 @@ impl Preset {
     /// Every choice tried, as before presets: [`crate::Encoder::new`]'s.
     pub const SLOWEST: Self = Self(0);
     /// The least search.
-    pub const FASTEST: Self = Self(4);
+    pub const FASTEST: Self = Self(5);
 
-    /// Preset `n`, held to 0 to 4.
+    /// Preset `n`, held to 0 to 5.
     pub fn new(n: u8) -> Self {
         Self(n.min(Self::FASTEST.0))
     }
 
-    /// Its number, 0 to 4.
+    /// Its number, 0 to 5.
     pub fn get(self) -> u8 {
         self.0
     }
@@ -28,20 +29,21 @@ impl Preset {
     /// What the search does at this preset.
     pub(crate) fn effort(self) -> Effort {
         let p = self.0;
-        let at = |table: [usize; 5]| table.get(usize::from(p)).copied().unwrap_or_default();
+        let at = |table: [usize; 6]| table.get(usize::from(p)).copied().unwrap_or_default();
         Effort {
-            intra_modes: at([4, 4, 4, 2, 1]),
+            intra_modes: at([4, 4, 4, 2, 1, 1]),
             all_kinds: p == 0,
             split_skipped: p < 2,
             intra_in_inter: p < 4,
-            near_mvs: at([3, 2, 2, 1, 1]),
+            near_mvs: at([3, 2, 2, 1, 1, 1]),
             motion_step: if p < 3 { 16 } else { 8 },
             quarter_samples: p < 4,
-            deblock_step: if p < 3 { 1 } else { 2 << (p - 3) },
-            cdef_strengths: at([32, 16, 8, 8, 4]),
-            cdef_refine: at([2, 2, 1, 1, 0]),
-            sgr_sets: at([16, 8, 4, 2, 0]),
-            wiener_rounds: at([4, 3, 2, 1, 1]),
+            deblock_step: if p < 3 { 1 } else { 2 << (p - 3).min(1) },
+            cdef_strengths: at([32, 16, 8, 8, 4, 4]),
+            cdef_refine: at([2, 2, 1, 1, 0, 0]),
+            sgr_sets: at([16, 8, 4, 2, 0, 0]),
+            fast: p >= 5,
+            wiener_rounds: at([4, 3, 2, 1, 1, 1]),
         }
     }
 }
@@ -85,6 +87,9 @@ pub(crate) struct Effort {
     pub(crate) cdef_refine: usize,
     /// How many of the 16 self guided sets are tried, spread over them.
     pub(crate) sgr_sets: usize,
+    /// Whether inter frames are searched the fast way (`search::fast`) and the deblocking
+    /// filter's levels follow the quantizer without a search.
+    pub(crate) fast: bool,
     /// How many times the Wiener filter's horizontal and vertical taps are solved in turn.
     pub(crate) wiener_rounds: usize,
 }
@@ -144,5 +149,15 @@ mod tests {
         }
         assert_eq!(Effort::spread(4, 16).collect::<Vec<_>>(), [0, 4, 8, 12]);
         assert_eq!(Effort::spread(0, 16).count(), 0);
+    }
+
+    #[test]
+    fn only_the_fastest_preset_searches_the_fast_way() {
+        let fast: Vec<bool> = (0..=5).map(|p| Preset::new(p).effort().fast).collect();
+        assert_eq!(fast, [false, false, false, false, false, true]);
+        assert_eq!(Preset::FASTEST.get(), 5);
+        // Besides, it searches no more than preset 4 does.
+        let (a, b) = (Preset::new(4).effort(), Preset::FASTEST.effort());
+        assert_eq!(Effort { fast: false, ..b }, a);
     }
 }

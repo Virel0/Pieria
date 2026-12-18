@@ -345,7 +345,9 @@ impl Encoder {
     /// also the set of strengths of each 64 × 64 block, and with loop restoration each unit's
     /// filter, which the tile codes.
     fn filter(&self, frame: &mut FrameState) -> Filters {
-        let lf = if self.tools.deblock {
+        let lf = if self.tools.deblock && self.preset.effort().fast {
+            deblock::by_quantizer(frame.qindex)
+        } else if self.tools.deblock {
             deblock::choose_to(frame, self.preset.effort().deblock_step)
         } else {
             LoopFilter::default()

@@ -6,6 +6,7 @@
 //! of 7.11.3.2, from samples clamped to the reference frame's last row and column.
 
 use crate::frame::Mv;
+use crate::plane::Plane;
 use crate::simd;
 use crate::tables::SUBPEL_FILTERS;
 
@@ -91,6 +92,55 @@ impl<'a> Reference<'a> {
     }
 }
 
+impl Reference<'_> {
+    /// The sum of absolute differences between the `n` × `n` luma block of `source` at `x`,
+    /// `y` and the reference's block `dx`, `dy` whole samples from it, moved a further half
+    /// sample right if `half.0` and down if `half.1`, by the mean of the two samples either
+    /// side (a guess at the interpolation filter's result, for searching only).
+    pub(crate) fn sad(
+        &self,
+        source: &Plane,
+        (x, y, n): (usize, usize, usize),
+        (dx, dy): (i64, i64),
+        half: (bool, bool),
+    ) -> u64 {
+        let [plane, ..] = self.planes;
+        let [pw, ..] = self.widths;
+        let [ph, ..] = self.heights;
+        let (rx, ry) = (x as i64 + dx, y as i64 + dy);
+        let (ex, ey) = (usize::from(half.0), usize::from(half.1));
+        let inside = rx >= 0 && ry >= 0 && rx as usize + n + ex <= pw && ry as usize + n + ey <= ph;
+        let mut total = 0u64;
+        for i in 0..n {
+            let src = source.row(x, y + i, n);
+            let mut line = 0u32;
+            if inside {
+                let start = (ry as usize + i) * pw + rx as usize;
+                let a = plane.get(start..start + n).unwrap_or(&[]);
+                if ex + ey == 0 {
+                    for (&s, &r) in src.iter().zip(a) {
+                        line += u32::from(s.abs_diff(r));
+                    }
+                } else {
+                    let other = start + ex + ey * pw;
+                    let b = plane.get(other..other + n).unwrap_or(&[]);
+                    for ((&s, &r), &q) in src.iter().zip(a).zip(b) {
+                        let mean = (u32::from(r) + u32::from(q)).div_ceil(2);
+                        line += u32::from(s).abs_diff(mean);
+                    }
+                }
+            } else {
+                for (j, &s) in src.iter().enumerate() {
+                    let (cx, cy) = (rx + j as i64, ry + i as i64);
+                    let r = self.at(0, cx, cy) + self.at(0, cx + ex as i64, cy + ey as i64);
+                    line += u32::from(s).abs_diff((r as u32).div_ceil(2));
+                }
+            }
+            total += u64::from(line);
+        }
+        total
+    }
+}
 /// `Round2Signed( x, n )`.
 fn round2_signed(x: i64, n: u32) -> i64 {
     let round = |x: i64| (x + (1 << (n - 1))) >> n;

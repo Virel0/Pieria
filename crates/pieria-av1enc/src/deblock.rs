@@ -11,9 +11,9 @@ mod choose;
 
 #[cfg(test)]
 pub(crate) use choose::choose;
-pub(crate) use choose::choose_to;
 #[cfg(test)]
 pub(crate) use choose::error;
+pub(crate) use choose::{by_quantizer, choose_to};
 
 use crate::frame::{Entry, FrameState, Grid};
 use crate::plane::Plane;
