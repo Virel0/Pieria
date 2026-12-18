@@ -133,6 +133,45 @@ fn the_containers_colour_follows_the_processing() {
     );
 }
 
+#[test]
+fn takes_vp9_to_its_decoder_at_the_depth_its_headers_give() {
+    let limits = Limits::default();
+    for (name, bits) in [
+        ("vp9-altref-256x144.webm", 8),
+        ("vp9-altref-256x144.mp4", 8),
+        ("vp9-pq-256x144.webm", 10),
+        ("vp9-twelve-bit.webm", 12),
+    ] {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/files")
+            .join(name);
+        let source = open(&path.into_os_string()).unwrap();
+        let report = pieria_probe::probe(&source, &limits).unwrap();
+        let (stream, codec) = video_stream(&report, 0).unwrap();
+        assert_eq!(stream.codec, pieria_probe::Codec::Vp9);
+        assert_eq!(codec, Codec::Vp9);
+        let Details::Video(details) = &stream.details else {
+            panic!("{name}: not video");
+        };
+        // The probe doesn't read VP9's headers: the depth comes from the first frame's.
+        assert_eq!(details.bit_depth, None, "{name}");
+        let read = match report.container {
+            Container::Mp4 => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
+            _ => Read::Matroska(pieria_mkv::read(&source, &limits).unwrap()),
+        };
+        let tracks = Tracks {
+            video: stream.id,
+            audio: None,
+            reorder_frames: 0,
+            frame_rate: (24, 1),
+            audio_samples: None,
+        };
+        let file = read.file();
+        let depth = source_depth((&source, &file), (&tracks, None), (codec, details));
+        assert_eq!(depth.unwrap(), Some(bits), "{name}");
+    }
+}
+
 /// The audio's start and the video's first picture, in nanoseconds on the file's timeline, as
 /// the transcode times them, for the committed test file `name`.
 fn starts_of(name: &str) -> (i64, i64) {

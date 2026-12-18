@@ -1,11 +1,11 @@
 //! Decoding the frames a plan picks — keyframes only, or every frame of a window — on a GPU
-//! (H.264, H.265, AV1) or on the processor (MPEG-2, and H.264 with `--api cpu` or where the
+//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, and H.264 with `--api cpu` or where the
 //! machine has no GPU interface), handing on each picture with its time.
 //!
 //! Decoders put pictures out in presentation order without their times, so the times come from
 //! the frames fed: each picture takes the earliest time of the frames fed and not yet shown. A
 //! frame the decoder leaves out (H.265's RASL pictures and MPEG-2's open-GOP B-pictures where
-//! decoding starts, AV1's frames before a key frame, pictures dropped as unreadable) takes its
+//! decoding starts, AV1's and VP9's frames before a key frame, pictures dropped as unreadable) takes its
 //! time out with it: one shown before the first keyframe fed, as those are, or else its own.
 
 use std::cell::{Cell, RefCell};
@@ -33,7 +33,7 @@ const PAST_END_NS: i64 = 1_000_000_000;
 /// Which frames are decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plan {
-    /// Keyframes only, each decoded alone: for MPEG-2 and AV1, the first and each shown at
+    /// Keyframes only, each decoded alone: for MPEG-2, AV1 and VP9, the first and each shown at
     /// least `every_ns` after the last one decoded, as those need no others to decode and come
     /// out in the order they go in; for H.264 and H.265 every keyframe, as their order counts
     /// are only sure to come out in order across the gaps an encoder leaves between keyframes.
@@ -207,6 +207,7 @@ pub(crate) fn decode(
         Codec::H264 => GpuCodec::H264,
         Codec::H265 => GpuCodec::H265,
         Codec::Av1 => GpuCodec::Av1,
+        Codec::Vp9 => GpuCodec::Vp9,
     };
     let mut shown = 0;
     match gpu(
@@ -234,7 +235,8 @@ pub(crate) fn decode(
 /// out changes nothing else: H.264 slices with `nal_ref_idc` 0 (ITU-T H.264, 7.4.1); H.265
 /// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
 /// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
-/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's frames are all kept.
+/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's and VP9's frames are all
+/// kept.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),
@@ -271,7 +273,7 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
                     .iter()
                     .all(|&(kind, layer)| matches!(kind, 0 | 2 | 4 | 6 | 8) && layer == Some(top))
         }
-        Codec::Av1 => false,
+        Codec::Av1 | Codec::Vp9 => false,
     }
 }
 

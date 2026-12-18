@@ -17,6 +17,7 @@ use std::rc::Rc;
 use pieria_core::Limits;
 use pieria_core::pipeline::{self, Batch, Drain};
 use pieria_gpu::decode::{Codec, Frame};
+use pieria_probe::Details;
 use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
 
 use super::placement::DecodedOn;
@@ -200,12 +201,17 @@ pub(crate) fn decode<'f>(
             presented: &presented,
         };
         let times = Some(Times::Container(presented.clone()));
+        let colour = match &input.stream.details {
+            Details::Video(v) => v.colour.as_ref(),
+            _ => None,
+        };
         let following = Following::new(
             decoder,
             processing.wanted,
             input.codec,
             processing.script,
             times,
+            colour,
         );
         let mut watched = Watched {
             following,

@@ -831,28 +831,65 @@ fn decodes_vc1_only_through_an_interface_named_for_it() {
     }
 }
 
+/// What `auto` says where no driver VP9 was seen to decode exactly through is here, or where
+/// its pictures are processed and no such Vulkan Video driver is.
+const VP9_UNCHOSEN: &str = "auto decodes VP9 only through NVIDIA's Vulkan Video driver or \
+     Intel's VA-API driver (iHD)";
+const VP9_UNPROCESSED: &str = "auto processes VP9 pictures only on a GPU whose Vulkan Video \
+     driver is NVIDIA's";
+
 #[test]
-fn decodes_vp9_only_through_an_interface_named_for_it() {
-    // `auto` doesn't decode VP9, and needn't have a GPU to say so.
+fn decodes_vp9_under_auto_only_through_a_driver_seen_to_decode_it_exactly() {
+    // `--device` numbers Vulkan's devices; one that isn't NVIDIA's offering VP9 is refused, on
+    // any machine, and so are processed pictures on it.
     let ivf = file("pieria-headers", "vp9/altref.ivf");
     let dir = scratch("vp9-refused");
     std::fs::create_dir_all(&dir).unwrap();
     let output = dir.join("out.yuv");
-    let out = pieria(&[
-        "gpu-decode".as_ref(),
-        ivf.as_os_str(),
-        "-o".as_ref(),
-        output.as_os_str(),
-        "--api".as_ref(),
-        "auto".as_ref(),
-    ]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(4), "{stderr}");
-    assert!(
-        stderr.contains("VP9 is decoded only with --api vulkan, --api vaapi or --api nvdec"),
-        "{stderr}"
-    );
+    for (extra, refusal) in [
+        (&[][..], VP9_UNCHOSEN),
+        (&["--scale", "128x72"][..], VP9_UNPROCESSED),
+    ] {
+        let mut args = vec![
+            "gpu-decode".as_ref(),
+            ivf.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+            "--api".as_ref(),
+            "auto".as_ref(),
+            "--device".as_ref(),
+            "99".as_ref(),
+        ];
+        args.extend(extra.iter().map(std::ffi::OsStr::new));
+        let out = pieria(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{extra:?}: {stderr}");
+        assert!(stderr.contains(refusal), "{extra:?}: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn transcodes_vp9_through_the_interface_gpu_decode_would_choose() {
+    let path = file("pieria-cli", "vp9-altref-256x144.webm");
+    for (extra, refusal) in [
+        (&["--api", "auto", "--device", "99"][..], VP9_UNCHOSEN),
+        (
+            &["--api", "auto", "--device", "99", "--height", "72"][..],
+            VP9_UNPROCESSED,
+        ),
+        (&["--api", "cpu"][..], "--api cpu decodes only H.264"),
+    ] {
+        let dir = scratch("vp9-transcode-refused");
+        let mut args = vec!["transcode".as_ref(), path.as_os_str(), dir.as_os_str()];
+        let flags = ["--video", "0", "--starts", "0", "--codec", "h264"];
+        args.extend(flags.iter().chain(extra).map(std::ffi::OsStr::new));
+        let out = pieria(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{extra:?}: {stderr}");
+        assert!(stderr.contains(refusal), "{extra:?}: {stderr}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// What `gpu-decode` and `transcode` say where VC-1 isn't decoded through an interface named

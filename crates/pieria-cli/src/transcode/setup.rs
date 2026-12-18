@@ -2,9 +2,12 @@
 //! and size to encode at, the subtitles, where the audio starts, the colour the container
 //! describes, the frame rate the encoder is told, and the segments.
 
+use std::ops::ControlFlow;
+
 use pieria_core::Limits;
+use pieria_headers::vp9;
 use pieria_probe::{Details, Report};
-use pieria_remux::File;
+use pieria_remux::{File, Start, Tracks};
 
 use pieria_gpu::decode::Codec;
 
@@ -52,6 +55,38 @@ pub(crate) fn decoding(
         Choice::Vulkan | Choice::Vaapi | Choice::Nvenc => None,
     };
     Ok((Api::Cpu, settled))
+}
+
+/// The source's bit depth: as the probe gives it, else for VP9, whose container seldom says,
+/// as the colour configuration of the first frame that reads does (VP9 Bitstream & Decoding
+/// Process Specification v0.7, 6.2.2), looking no further than the first keyframe; none where
+/// neither says.
+pub(crate) fn source_depth(
+    (source, file): (&std::fs::File, &File<'_>),
+    (tracks, start): (&Tracks, Option<Start>),
+    (codec, details): (Codec, &pieria_probe::Video),
+) -> Result<Option<u8>, Failure> {
+    if details.bit_depth.is_some() || codec != Codec::Vp9 {
+        return Ok(details.bit_depth);
+    }
+    let limits = Limits::default();
+    let mut headers = vp9::Stream::new();
+    let mut depth = None;
+    pieria_remux::each_packet(source, file, tracks, start, &limits, |packet| {
+        for frame in vp9::frames(&packet.data).unwrap_or_default() {
+            if let Ok(Some(vp9::Frame::Decode { header, .. })) = headers.frame(frame) {
+                depth = Some(header.color.bit_depth);
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(if packet.keyframe {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })
+    .map_err(failure)?;
+    Ok(depth)
 }
 
 /// The bit depth to encode at: `--depth`, or 8 for H.264 and tone-mapped pictures, else the

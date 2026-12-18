@@ -88,3 +88,46 @@ fn burns_in_by_the_files_times_on_the_gpu() {
     let both = saved("gpu-both.mkv", &write(&built));
     assert!(with(&both, "track.yuv", &both) == by_rate);
 }
+
+/// VP9 through Vulkan Video, named rather than chosen: from WebM and MP4, the same pictures as
+/// the IVF stream with ffmpeg's CRCs; scaled; and with subtitles burned in by the files' times.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes VP9"]
+fn decodes_processes_and_burns_in_vp9_on_the_gpu() {
+    let vulkan = ["--api", "vulkan"];
+    let stream = gpu_file("vp9-altref-256x144.ivf").into_os_string();
+    let (plain, _) = gpu_decode(&stream, "vp9-stream.yuv", &vulkan);
+    let got: Vec<u32> = plain.chunks(256 * 144 * 3 / 2).map(crc32).collect();
+    assert_eq!(got, crcs(&gpu_file("vp9-altref-256x144.crc")));
+    let script = quarters();
+    let ass = saved("gpu-vp9-quarters.ass", script.as_bytes());
+    let fonts = fonts();
+    let burned = [
+        "--api",
+        "vulkan",
+        "--subtitles",
+        ass.to_str().unwrap(),
+        "--fonts",
+        &fonts,
+    ];
+    let mut by_file = Vec::new();
+    for wrapper in ["webm", "mp4"] {
+        let input = file(&format!("vp9-altref-256x144.{wrapper}"));
+        assert!(
+            gpu_decode(&input, "vp9-file.yuv", &vulkan).0 == plain,
+            "{wrapper}"
+        );
+        let (scaled, size) = gpu_decode(
+            &input,
+            "vp9-scaled.yuv",
+            &["--api", "vulkan", "--scale", "128x72"],
+        );
+        assert_eq!(size, [128, 72], "{wrapper}");
+        assert_eq!(scaled.len(), 24 * 128 * 72 * 3 / 2, "{wrapper}");
+        let (with, _) = gpu_decode(&input, "vp9-burned.yuv", &burned);
+        assert!(with.len() == plain.len() && with != plain, "{wrapper}");
+        by_file.push(with);
+    }
+    // WebM and MP4 time the pictures alike.
+    assert!(by_file[0] == by_file[1]);
+}

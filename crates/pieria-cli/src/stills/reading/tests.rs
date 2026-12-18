@@ -58,6 +58,26 @@ fn starts_matroska_at_the_cued_keyframe_before_a_time() {
 }
 
 #[test]
+fn reads_vp9_from_webm_a_chunk_at_a_time() {
+    let opened = open_video(&file("vp9-share-256x144.webm"), None, &Limits::default()).unwrap();
+    assert_eq!(opened.codec, Codec::Vp9);
+    assert_eq!((opened.size, opened.frame_ns), ((256, 144), 200_000_000));
+    let elementary = opened.elementary.as_ref().unwrap();
+    let mut frames = Vec::new();
+    opened
+        .each_frame(None, &Limits::default(), &mut |f| {
+            // Each chunk goes to the decoder whole, superframes and all.
+            assert_eq!(elementary.units(&f.data).unwrap(), [f.data.as_slice()]);
+            frames.push(f.keyframe);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    // ffprobe counts 60 packets, 12 of them keyframes.
+    assert_eq!(frames.len(), 60);
+    assert_eq!(frames.iter().filter(|&&k| k).count(), 12);
+}
+
+#[test]
 fn refuses_what_stills_are_not_made_from() {
     let audio = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../pieria-flac/tests/files")

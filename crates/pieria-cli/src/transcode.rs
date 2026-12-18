@@ -17,13 +17,15 @@
 //! ```
 //!
 //! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
-//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1 or VC-1, decoded as
-//! `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are processed,
-//! which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan device
-//! decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video elsewhere; H.264
-//! on the processor where the machine has no GPU interface at all. NVDEC isn't used. `--api
-//! vulkan`, `vaapi` or `cpu` names one (VA-API and the processor only without processing, the
-//! processor for H.264 alone, VA-API alone for VC-1, which nothing chooses by itself).
+//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1 or VP9, decoded
+//! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
+//! processed, which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan
+//! device decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video
+//! elsewhere; H.264 on the processor where the machine has no GPU interface at all; VP9 only
+//! through a driver it was seen to decode exactly through, as `gpu-decode` chooses one. NVDEC
+//! isn't used. `--api vulkan`, `vaapi` or `cpu` names one (VA-API and the processor only
+//! without processing, the processor for H.264 alone, VA-API alone for VC-1, which nothing
+//! chooses by itself).
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -87,6 +89,7 @@ use serde::Serialize;
 
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
+use crate::gpu_decode::vp9_choice;
 use crate::input::open_audio;
 #[cfg(test)]
 use crate::open;
@@ -186,8 +189,10 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     };
     let start = start(&source, &file, &tracks, o)?;
     let mut processing = o.processing;
-    let depth = target_depth(o, details.bit_depth.unwrap_or(8));
-    if details.bit_depth != Some(depth) {
+    let first = (&tracks, start.map(|s| s.0));
+    let bits = source_depth((&source, &file), first, (codec, details))?;
+    let depth = target_depth(o, bits.unwrap_or(8));
+    if bits != Some(depth) {
         processing.depth = Some(depth);
     }
     if let Some(h) = o.height {
@@ -287,7 +292,8 @@ fn run_threads(
     zero_ns: i64,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
-    let device = o.encoder.device;
+    let exact = || vp9_choice::exact_vulkan(&limits);
+    let device = vp9_choice::processed_device((o.api, api), input.codec, o.encoder.device, &exact)?;
     let run = |decoder: &mut Decoder<'_>| {
         let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, zero_ns));
         let name = decoder.device_name().unwrap_or_default().to_owned();
@@ -393,9 +399,10 @@ fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream,
         pieria_probe::Codec::Hevc => Codec::H265,
         pieria_probe::Codec::Av1 => Codec::Av1,
         pieria_probe::Codec::Vc1 => Codec::Vc1,
+        pieria_probe::Codec::Vp9 => Codec::Vp9,
         _ => {
             return Err(unsupported(
-                "transcoding video other than H.264, H.265, AV1 or VC-1",
+                "transcoding video other than H.264, H.265, AV1, VC-1 or VP9",
             ));
         }
     };

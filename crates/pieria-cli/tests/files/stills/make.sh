@@ -33,6 +33,12 @@ ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
   -c:v libx264 -crf 20 -g 5 -bf 2 -bsf:v filter_units=remove_types=6 h264-share-96x64.mkv
 
+# The same frames as VP9 in WebM at 256x144 (NVIDIA's decoders take nothing below 128x128), a
+# key frame every 5 frames, with hidden frames in superframes between them.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "nullsrc=size=256x144:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
+  -c:v libvpx-vp9 -g 5 -keyint_min 5 -crf 30 -b:v 0 -deadline good -cpu-used 4 vp9-share-256x144.webm
+
 # H.264 in open GOPs, an I picture every 3 frames at 10 fps with two B-frames before each, the
 # B-frames predicting across it from the GOP before, and an IDR picture 4 s in, where a second
 # encode is joined on: `black-frames` leaves out the open GOP's I picture at 3.9 s and the
@@ -103,7 +109,7 @@ rm one.tmp.mkv two.tmp.mkv layers.tmp.txt
 
 # Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
 # showinfo logs.
-for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4; do
+for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4 vp9-share-256x144.webm; do
   interval=2
   [ "$f" = h264-cut-96x64.mp4 ] && interval=3
   rm -rf sheets && mkdir sheets
@@ -140,3 +146,4 @@ blackframe_all h264-share-96x64.mkv > h264-share-96x64.blackframe
 blackframe_windows h264-open-gop-96x64.mkv '0 8' '1.2 5' '2.9 3' '3.3 4' \
   > h264-open-gop-96x64.blackframe
 blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe
+blackframe_all vp9-share-256x144.webm > vp9-share-256x144.blackframe

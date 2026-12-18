@@ -40,7 +40,7 @@ pub(crate) fn chosen(
 ) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Cpu, Codec::H264) => Ok(true),
-        (Api::Cpu, Codec::H265 | Codec::Av1) => Err(Failure::new(
+        (Api::Cpu, Codec::H265 | Codec::Av1 | Codec::Vp9) => Err(Failure::new(
             4,
             "--api cpu decodes only H.264 (and MPEG-2 for stills) so far",
         )),

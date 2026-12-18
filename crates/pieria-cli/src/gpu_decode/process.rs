@@ -1,9 +1,10 @@
 //! `pieria gpu-decode`'s processing on the GPU: `--scale WxH`, `--filter bilinear|bicubic`,
 //! `--depth 8|10`, `--matrix bt709|bt601` and `--tonemap sdr` (or `--tonemap N`, an SDR white of
 //! N cd/m2), and what the stream says of itself that they need: its transfer, matrix, range and
-//! chroma siting from its sequence parameter set or AV1 sequence header, and its HDR light from
-//! SEI messages or AV1 metadata OBUs, read as the units go by; with `--subtitles`, also its
-//! frame duration ([`super::burn`]).
+//! chroma siting from its sequence parameter set, AV1 sequence header or VP9 frame headers (with
+//! the container's colour for what VP9's leave out, [`Vp9Colour`]), and its HDR light from SEI
+//! messages or AV1 metadata OBUs, read as the units go by; with `--subtitles`, also its frame
+//! duration ([`super::burn`]).
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
@@ -12,6 +13,10 @@ use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Sit
 use pieria_headers::{Colour as Described, av1, h264, hdr, hevc};
 
 use crate::Failure;
+
+mod vp9;
+
+pub(crate) use vp9::Vp9Colour;
 
 /// What processing the command was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -150,8 +155,8 @@ impl Stream {
                 _ => {}
             },
             Codec::Av1 => self.see_av1(unit),
-            // Only Vulkan Video's decoders process pictures: never VC-1, which they don't
-            // decode, nor VP9, whose pictures aren't processed (`Decoder::set_process`).
+            // Only Vulkan Video's decoders process pictures, and they don't decode VC-1. VP9's
+            // colour is read by `Vp9Colour`, which keeps the stream's state from frame to frame.
             Codec::Vc1 | Codec::Vp9 => {}
         }
     }

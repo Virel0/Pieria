@@ -50,6 +50,32 @@ ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.webm
 # shellcheck disable=SC2086
 ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.mp4
 
+# VP9: pieria-gpu's vp9-altref-256x144.ivf (its CRCs are there too), with hidden frames in
+# superframes, in WebM and MP4; and pieria-headers' 4:4:4 and 12-bit streams in WebM, which the
+# GPU path refuses.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/vp9-altref-256x144.ivf" -c copy vp9-altref-256x144.webm
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/vp9-altref-256x144.ivf" -c copy vp9-altref-256x144.mp4
+headers=../../../pieria-headers/tests/files/vp9
+for name in four-four-four twelve-bit; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "$headers/$name.ivf" -c copy "vp9-$name.webm"
+done
+
+# VP9 whose frame headers signal colour, and whose WebM Colour element says the rest: 8-bit
+# BT.709 at full range, and 10-bit BT.2020 with PQ at studio range. The colour is set on the
+# frames, which ffmpeg's encoder and muxer take it from.
+vp9_colour() {
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "testsrc2=size=256x144:rate=24" -frames:v 4 -vf "setparams=$2,format=$3" \
+    -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 200k "$1"
+}
+vp9_colour vp9-bt709-full-256x144.webm \
+  range=pc:colorspace=bt709:color_primaries=bt709:color_trc=bt709 yuv420p
+vp9_colour vp9-pq-256x144.webm \
+  range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084 yuv420p10le
+
 # Audio that starts 0.1 s after the video, for checking the two line up: H.264 with B-frames
 # (an edit list in MP4) and AAC delayed by -itsoffset, which ffmpeg's MP4 muxer writes as an
 # empty edit before the audio's own and Matroska as blocks from 100 ms. ffprobe gives the video

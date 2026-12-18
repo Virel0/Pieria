@@ -132,17 +132,13 @@ impl<'a> Decoder<'a> {
             | Self::Cpu(_) => None,
         }
     }
-    /// Has Vulkan Video's decoders process each picture as `p` says, but VP9's; the others
-    /// refuse.
+    /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         match self {
             Self::H264(d) => d.set_process(Some(p)),
             Self::H265(d) => d.set_process(Some(p)),
             Self::Av1(d) => d.set_process(Some(p)),
-            // The colour a VP9 stream signals isn't read for the picture shader.
-            Self::Vp9(_) => Err(DecodeError::Unsupported(
-                "VP9 pictures aren't processed on the GPU yet".to_owned(),
-            )),
+            Self::Vp9(d) => d.set_process(Some(p)),
             Self::VaH264(_)
             | Self::VaH265(_)
             | Self::VaVc1(_)
@@ -155,18 +151,14 @@ impl<'a> Decoder<'a> {
             )),
         }
     }
-    /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture, but VP9's; the
-    /// others refuse.
+    /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture; the others
+    /// refuse.
     fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'a>) -> Result<(), DecodeError> {
         match self {
             Self::H264(d) => d.set_overlays(Some(overlays)),
             Self::H265(d) => d.set_overlays(Some(overlays)),
             Self::Av1(d) => d.set_overlays(Some(overlays)),
-            Self::Vp9(_) => {
-                return Err(DecodeError::Unsupported(
-                    "subtitles aren't burned into VP9 pictures yet".to_owned(),
-                ));
-            }
+            Self::Vp9(d) => d.set_overlays(Some(overlays)),
             Self::VaH264(_)
             | Self::VaH265(_)
             | Self::VaVc1(_)
@@ -267,6 +259,8 @@ pub(crate) struct Following<'d, 'g> {
     wanted: &'d process::Wanted,
     codec: Codec,
     stream: process::Stream,
+    /// For VP9, what reads its colour from its frames for `stream`.
+    vp9: Option<process::Vp9Colour>,
     /// The subtitles to burn in, until the decoder has them.
     script: Option<&'d Script>,
     /// What their script's `YCbCr Matrix` says, for every processing given.
@@ -279,18 +273,22 @@ pub(crate) struct Following<'d, 'g> {
 }
 
 impl<'d, 'g> Following<'d, 'g> {
+    /// Feeds `decoder`; `container` is the container's colour description, which VP9's
+    /// headers need beside them.
     pub(crate) fn new(
         decoder: &'d mut Decoder<'g>,
         wanted: &'d process::Wanted,
         codec: Codec,
         script: Option<&'d Script>,
         times: Option<Times>,
+        container: Option<&pieria_probe::Colour>,
     ) -> Self {
         Self {
             decoder,
             wanted,
             codec,
             stream: process::Stream::default(),
+            vp9: (codec == Codec::Vp9).then(|| process::Vp9Colour::new(container)),
             script,
             ycbcr: script.map(|s| s.ycbcr),
             times,
@@ -354,7 +352,10 @@ impl Following<'_, '_> {
     /// Takes in `unit` as [`Backend::push`] does, once Dolby Vision's RPUs have had their look.
     fn push_unit(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if self.wanted.any() {
-            self.stream.see(self.codec, unit, &Limits::default());
+            match self.vp9.as_mut() {
+                Some(vp9) => vp9.see(unit, &mut self.stream),
+                None => self.stream.see(self.codec, unit, &Limits::default()),
+            }
             if let Some(mut p) = self.stream.process(self.wanted)? {
                 if let (Some(ycbcr), Some(own)) = (self.ycbcr, p.burn_in) {
                     p.burn_in = Some(coding(ycbcr, own));

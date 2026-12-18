@@ -10,6 +10,7 @@ use pieria_vaapi::Vaapi;
 
 use super::cpu::{self, CpuDecoder};
 use super::run::{Handover, Stopped};
+use super::vp9_choice::{self, Route};
 use super::{Decoder, failure as decode_failure, no_gpu, vaapi};
 use crate::Failure;
 
@@ -117,14 +118,17 @@ pub(crate) fn open_decoder<'g>(
         // (docs/decisions/gpu-vc1-decode.md).
         return Err(Failure::new(4, "VC-1 is decoded only with --api vaapi or --api nvdec").into());
     }
-    if codec == Codec::Vp9 && api != Api::Vulkan {
-        // Pieria doesn't choose an interface for VP9 (docs/decisions/gpu-vp9-decode.md).
-        return Err(Failure::new(
-            4,
-            "VP9 is decoded only with --api vulkan, --api vaapi or --api nvdec",
-        )
-        .into());
-    }
+    let device = match (api, codec) {
+        // Only a driver VP9 was seen to decode exactly through (docs/decisions/gpu-vp9-decode.md).
+        (Api::Auto, Codec::Vp9) => {
+            let exact = || vp9_choice::exact_vulkan(limits);
+            match vp9_choice::route(device, &exact, &vp9_choice::exact_vaapi)? {
+                Route::Vaapi(node) => return Ok(vaapi::decoder(va, codec, Some(node), limits)?),
+                Route::Vulkan(index) => Some(index),
+            }
+        }
+        _ => device,
+    };
     let opened = Gpu::open(limits).map_err(|e| Stopped {
         failure: no_gpu(e),
         handover: match codec {

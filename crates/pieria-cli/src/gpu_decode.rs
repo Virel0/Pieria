@@ -43,8 +43,10 @@
 //! `--device` goes through VA-API where no Vulkan device offers the codec's decoding and a VA-API
 //! driver does, chosen before decoding starts; VC-1, which Vulkan Video doesn't decode, is
 //! refused (status 4) unless `--api vaapi` or `nvdec` names an interface for it
-//! (docs/decisions/gpu-vc1-decode.md), and so is VP9 unless `--api vulkan`, `vaapi` or `nvdec`
-//! names one (docs/decisions/gpu-vp9-decode.md); any other stream goes through Vulkan Video, and
+//! (docs/decisions/gpu-vc1-decode.md); VP9 goes only through a driver it was seen to decode
+//! exactly through ([`vp9_choice`]), NVIDIA's Vulkan Video driver, or else with no `--device`
+//! Intel's VA-API driver, and is refused (status 4) where neither is here
+//! (docs/decisions/gpu-vp9-decode.md); any other stream goes through Vulkan Video, and
 //! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
 //! before any frame is written, or stops partway because the driver failed: the stream is
 //! decoded again from its start and the frames already written are passed over, counted in
@@ -55,9 +57,10 @@
 //! resampling filter (bicubic unless asked), an output bit depth, a change of Y'CbCr matrix,
 //! or HDR (PQ or HLG) tone-mapped to SDR BT.709 for an SDR white of 203 cd/m2 (`sdr`) or N.
 //! The summary then gives the output's size and the GPU's time in the shader. Only Vulkan
-//! Video's decoders process pictures so far: with any of these, `auto` means `vulkan`, so
-//! neither VA-API, NVDEC nor the processor is chosen or takes over, and `--api vaapi`, `nvdec`
-//! or `cpu` is refused.
+//! Video's decoders process pictures so far: with any of these, `auto` means `vulkan` (for VP9,
+//! on a device of NVIDIA's driver only, [`vp9_choice::processed_device`]), so neither VA-API,
+//! NVDEC nor the processor is chosen or takes over, and `--api vaapi`, `nvdec` or `cpu` is
+//! refused.
 //!
 //! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU
 //! ([`burn`]). Fonts are searched in order: FILE's attached fonts, those in `--fonts DIR`, the
@@ -106,6 +109,7 @@ pub(crate) mod process;
 pub(crate) mod run;
 mod summary;
 mod vaapi;
+pub(crate) mod vp9_choice;
 mod y4m;
 
 use attempt::{Attempt, attempt};
