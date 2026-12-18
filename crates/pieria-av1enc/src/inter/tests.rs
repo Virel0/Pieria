@@ -110,3 +110,46 @@ fn the_sum_of_absolute_differences_reads_what_a_window_would() {
         }
     }
 }
+
+#[test]
+fn whole_sample_components_predict_as_both_filters_would() {
+    use super::{ROUND0, ROUND1, SCALE_SUBPEL_BITS, taps};
+    use crate::simd;
+    let p = planes(40, 36, |x, y| {
+        (((x * 37 + y * 101) * 2654435761) >> 7) as u16 % 1024
+    });
+    let r = Reference::new(&p, 40, 36).unwrap();
+    // Vectors whole in one component, in both or in neither, inside the frame and past it.
+    let vectors = [
+        [0, 6],
+        [4, 0],
+        [-2, 16],
+        [8, -10],
+        [0, 0],
+        [6, 6],
+        [-40, 4],
+        [2, 400],
+    ];
+    for plane in [0, 1] {
+        for (w, h) in [(8, 8), (4, 4), (16, 8)] {
+            for mv in vectors {
+                let mut got = vec![0; w * h];
+                predict(&r, plane, 8, 8, w, h, mv, 10, &mut got);
+                // 7.11.3.4 in full: both passes with their eight taps.
+                let sub = u32::from(plane > 0);
+                let (sx, sy) = (start(8, mv[1], sub), start(8, mv[0], sub));
+                let (fx, fy) = (((sx >> 6) & 15) as usize, ((sy >> 6) & 15) as usize);
+                let (ix, iy) = (sx >> SCALE_SUBPEL_BITS, sy >> SCALE_SUBPEL_BITS);
+                let mut window = vec![0; (w + 7) * (h + 7)];
+                r.window(plane, ix - 3, iy - 3, w + 7, h + 7, &mut window);
+                let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
+                let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
+                let mut mid = vec![0; w * (h + 7)];
+                simd::filter_rows_twin(&window, (w, h + 7), &hf, ROUND0, &mut mid);
+                let mut want = vec![0; w * h];
+                simd::filter_columns_twin(&mid, (w, h), &vf, (ROUND1, 1023), &mut want);
+                assert_eq!(got, want, "plane {plane}, {w} x {h}, {mv:?}");
+            }
+        }
+    }
+}

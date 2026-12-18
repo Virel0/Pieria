@@ -1,4 +1,4 @@
-use super::{Area, LoopFilter, apply, choose, filter_edge, filter_plane};
+use super::{Area, LoopFilter, apply, apply_on, choose, filter_edge, filter_plane};
 use crate::ec::tests::Lcg;
 use crate::frame::{Block, FrameState, Grid, Inter};
 use crate::plane::Plane;
@@ -285,4 +285,45 @@ fn chosen_levels_bring_a_blocky_picture_nearer_its_source() {
     apply(&mut planes, &frame.grid, Area::of(&frame), lf);
     let after = super::error(&planes[0], &frame.source[0], (w, h));
     assert!(after < before, "{after} vs {before}");
+}
+
+#[test]
+fn threads_filter_as_one_does() {
+    // Frames from under one superblock to several each way, so bands of one superblock, of
+    // many, and fewer bands than threads all occur.
+    let mut rng = Lcg(23);
+    for case in 0..40 {
+        let (w, h) = (1 + rng.next() as usize % 330, 1 + rng.next() as usize % 200);
+        let bit_depth = if case % 2 == 0 { 8 } else { 10 };
+        let max = (1u32 << bit_depth) - 1;
+        let a = area(w, h, bit_depth);
+        let grid = random_grid(&mut rng, a.mi_cols, a.mi_rows);
+        let (pw, ph) = (w.div_ceil(64) * 64, h.div_ceil(64) * 64);
+        let lf = LoopFilter {
+            level: std::array::from_fn(|_| 1 + (rng.next() % 63) as u8),
+            sharpness: (rng.next() % 8) as u8,
+        };
+        let source: [Plane; 3] = std::array::from_fn(|plane| {
+            let sub = usize::from(plane > 0);
+            random_plane(&mut rng, pw >> sub, ph >> sub, max, 6 << (bit_depth - 8))
+        });
+        let mut one = source.clone();
+        apply(&mut one, &grid, a, lf);
+        for threads in [2, 3, 8, 40] {
+            let mut several = source.clone();
+            apply_on(&mut several, &grid, a, lf, threads);
+            for (plane, (x, y)) in several.iter().zip(&one).enumerate() {
+                let sub = usize::from(plane > 0);
+                assert_eq!(
+                    samples(x, pw >> sub, ph >> sub),
+                    samples(y, pw >> sub, ph >> sub),
+                    "case {case}, plane {plane}, {threads} threads"
+                );
+            }
+        }
+        // And the filter did change the picture, so the comparison isn't of two copies.
+        if case == 0 {
+            assert_ne!(samples(&one[0], pw, ph), samples(&source[0], pw, ph));
+        }
+    }
 }

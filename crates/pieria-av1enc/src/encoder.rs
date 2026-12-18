@@ -353,7 +353,7 @@ impl Encoder {
             LoopFilter::default()
         };
         let area = Area::of(frame);
-        deblock::apply(&mut frame.recon, &frame.grid, area, lf);
+        deblock::apply_on(&mut frame.recon, &frame.grid, area, lf, self.threads.get());
         let mut filters = Filters {
             lf,
             ..Filters::default()
@@ -405,9 +405,11 @@ impl Encoder {
                     .get(y.min(h - 1) * w..(y.min(h - 1) + 1) * w)
                     .unwrap_or(&[]);
                 let last = line.last().copied().unwrap_or(0);
-                for (x, dst) in p.row_mut(0, y, pw).iter_mut().enumerate() {
-                    *dst = line.get(x).copied().unwrap_or(last);
-                }
+                let dst = p.row_mut(0, y, pw);
+                let n = line.len().min(dst.len());
+                let (inside, past) = dst.split_at_mut(n);
+                inside.copy_from_slice(line.get(..n).unwrap_or(&[]));
+                past.fill(last);
             }
             if let (Some(s), Some(r)) = (source.get_mut(plane), recon.get_mut(plane)) {
                 *s = p;

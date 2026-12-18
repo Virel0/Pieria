@@ -32,6 +32,16 @@ impl Plane {
         }
     }
 
+    /// How many samples a row holds.
+    pub(crate) fn width(&self) -> usize {
+        self.stride
+    }
+
+    /// How many rows it holds.
+    pub(crate) fn rows(&self) -> usize {
+        self.samples.len().checked_div(self.stride).unwrap_or(0)
+    }
+
     /// Where column `x` of row `y` is held, if it is.
     fn index(&self, x: usize, y: usize) -> Option<usize> {
         let (x, y) = (x.checked_sub(self.x0)?, y.checked_sub(self.y0)?);

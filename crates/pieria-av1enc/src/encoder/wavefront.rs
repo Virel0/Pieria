@@ -7,6 +7,7 @@
 //! before hands on its bottom sample row and grid rows, superblock by superblock, as it
 //! finishes them.
 
+use std::ops::Range;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 use crate::forward::Forward;
@@ -116,10 +117,15 @@ impl Wave<'_> {
         .with_effort(self.effort);
         let columns: Vec<usize> = (tile.col_start..tile.col_end).step_by(SB4).collect();
         let mut nodes = Vec::with_capacity(columns.len());
+        let mut taken = 0;
         for (j, &c) in columns.iter().enumerate() {
             if let Some(before) = before {
-                let ready = wait(before, (j + 2).min(columns.len()))?;
-                take(&ready, search.state_mut(), r);
+                let needed = (j + 2).min(columns.len());
+                if taken < needed {
+                    let ready = wait(before, needed)?;
+                    take(&ready, search.state_mut(), r, taken..ready.done);
+                    taken = ready.done;
+                }
             }
             nodes.push((r, c, search.superblock(r, c)));
             give(mine, search.state_mut(), r, c);
@@ -163,28 +169,32 @@ fn wait(edge: &(Mutex<Edge>, Condvar), needed: usize) -> Option<MutexGuard<'_, E
     (!guard.abandoned).then_some(guard)
 }
 
-/// Copies the row before's finished edge into the rows above the band of the row at 4 × 4
-/// block row `r`.
-fn take(edge: &Edge, state: &mut TileState<'_>, r: usize) {
+/// Copies the superblocks `columns` (counted from the tile's first) of the row before's
+/// finished edge into the rows above the band of the row at 4 × 4 block row `r`: the part
+/// finished since the last copy, the rest being there already.
+fn take(edge: &Edge, state: &mut TileState<'_>, r: usize, columns: Range<usize>) {
     let tile = state.tile;
     for (plane, (samples, recon)) in edge.samples.iter().zip(&mut state.recon).enumerate() {
         let sub = usize::from(plane > 0);
-        let dst = recon.row_mut(
-            (tile.col_start * 4) >> sub,
-            ((r * 4) >> sub) - 1,
-            samples.len(),
-        );
-        let n = dst.len().min(samples.len());
-        if let (Some(dst), Some(src)) = (dst.get_mut(..n), samples.get(..n)) {
+        let from = (columns.start * 64) >> sub;
+        let to = ((columns.end * 64) >> sub).min(samples.len());
+        let Some(src) = samples.get(from..to) else {
+            continue;
+        };
+        let x = ((tile.col_start * 4) >> sub) + from;
+        let dst = recon.row_mut(x, ((r * 4) >> sub) - 1, src.len());
+        let n = dst.len().min(src.len());
+        if let (Some(dst), Some(src)) = (dst.get_mut(..n), src.get(..n)) {
             dst.copy_from_slice(src);
         }
     }
     let w4 = tile.col_end - tile.col_start;
+    let (from, to) = (columns.start * SB4, (columns.end * SB4).min(w4));
     for (i, line) in edge.grid.chunks(w4.max(1)).enumerate() {
         let Some(row) = (r + i).checked_sub(ROWS_ABOVE) else {
             continue;
         };
-        for (j, &e) in line.iter().enumerate() {
+        for (j, &e) in line.iter().enumerate().take(to).skip(from) {
             state.grid.fill(row, tile.col_start + j, 1, e);
         }
     }

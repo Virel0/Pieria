@@ -221,8 +221,11 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   and 5 grid rows as each superblock is finished, so every superblock is searched from what it
   would read in raster order. Tiles add rows that wait for nothing. The tiles are then written
   in parallel, and CDEF's 64 × 64 blocks and loop restoration's units are measured in
-  parallel; the rest (the deblocking filter's level search, applying the filters) stays on the
-  calling thread. Every thread count codes the same stream. A row whose thread stops before
+  parallel; the deblocking filter is applied in parallel too, each plane's vertical edges by
+  bands of superblock rows and its horizontal edges by bands of superblock columns, since
+  an edge reads and changes samples only along its own direction (decided 2026-12-18); the
+  rest (the deblocking filter's level search, applying CDEF and loop restoration) stays on
+  the calling thread. Every thread count codes the same stream. A row whose thread stops before
   it finishes marks itself abandoned so the rows after it stop waiting, and its tile is
   searched again on the calling thread.
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
@@ -292,8 +295,9 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   `NEARMV` at index 1) or as `NEWMV`, predicted as the decoder will and coded once with the
   DCT, or without residual where that costs less. It is also tried as an intra block only
   where its sum is over twice the step a sample. The deblocking filter's levels are
-  `base_q_idx / 6` in every plane, where the level search starts, without a search. Key
-  frames, CDEF and loop restoration are preset 4's. Measured on 20 frames of the 1080p clips
+  `base_q_idx / 6` in every plane, where the level search starts, without a search. That holds
+  for key frames too, whose search is otherwise preset 4's, as CDEF and loop restoration
+  are. Measured on 20 frames of the 1080p clips
   B and C of that benchmark at quantizers 80, 120 and 160, on one thread, against preset 4 by
   bytes at equal PSNR-Y: the thresholds above cost 21 % more bytes for a tenth to an eighth
   of the processor time; splitting at half the step instead of an eighth cost 62 % more; the
