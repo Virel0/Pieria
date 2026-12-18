@@ -8,9 +8,11 @@ use std::arch::x86_64::{
     _mm_unpacklo_epi64,
 };
 
+mod across;
 mod deblock;
 mod mc;
 
+pub(super) use across::{chroma_across, luma_across};
 pub(super) use deblock::{chroma_edge, luma_edge};
 pub(super) use mc::{average, chroma_bilinear, luma_centre, luma_horizontal, luma_vertical};
 
@@ -27,8 +29,7 @@ pub(super) fn rows_to_lanes(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
     unsafe { rows_to_lanes_sse2(rows) }
 }
 
-/// [`super::rows_to_lanes`] with SSE2: pairs of rows interleaved by bytes, those by pairs of
-/// bytes, then by fours, then the two halves of the rows (0 to 7, 8 to 15) joined by eights.
+/// [`super::rows_to_lanes`] with SSE2.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn rows_to_lanes_sse2(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
@@ -37,43 +38,63 @@ fn rows_to_lanes_sse2(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {
         // SAFETY: the load reads the 8 bytes of an array of 8.
         *reg = unsafe { _mm_loadl_epi64(row.as_ptr().cast::<__m128i>()) };
     }
-    // a[j]: rows 2j and 2j + 1, byte by byte.
-    let a: [__m128i; 8] = std::array::from_fn(|j| {
-        let (x, y) = (r.get(2 * j), r.get(2 * j + 1));
-        match (x, y) {
-            (Some(&x), Some(&y)) => _mm_unpacklo_epi8(x, y),
-            _ => _mm_setzero_si128(),
-        }
-    });
-    let [a0, a1, a2, a3, a4, a5, a6, a7] = a;
+    let mut lanes = [[0u8; 16]; 8];
+    for (lane, reg) in lanes.iter_mut().zip(lanes_of(r)) {
+        // SAFETY: the store writes the 16 bytes of an array of 16.
+        unsafe { _mm_storeu_si128(lane.as_mut_ptr().cast::<__m128i>(), reg) };
+    }
+    lanes
+}
+
+/// 16 rows of 8 samples, each in a register's low half, as 8 lanes of 16: pairs of rows
+/// interleaved by bytes, those by pairs of bytes, then by fours, then the two halves of the
+/// rows (0 to 7, 8 to 15) joined by eights.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn lanes_of(r: [__m128i; 16]) -> [__m128i; 8] {
+    let [
+        r0,
+        r1,
+        r2,
+        r3,
+        r4,
+        r5,
+        r6,
+        r7,
+        r8,
+        r9,
+        r10,
+        r11,
+        r12,
+        r13,
+        r14,
+        r15,
+    ] = r;
+    // a: two rows, byte by byte.
+    let (a0, a1) = (_mm_unpacklo_epi8(r0, r1), _mm_unpacklo_epi8(r2, r3));
+    let (a2, a3) = (_mm_unpacklo_epi8(r4, r5), _mm_unpacklo_epi8(r6, r7));
+    let (a4, a5) = (_mm_unpacklo_epi8(r8, r9), _mm_unpacklo_epi8(r10, r11));
+    let (a6, a7) = (_mm_unpacklo_epi8(r12, r13), _mm_unpacklo_epi8(r14, r15));
     // b: four rows, by pairs: samples 0 to 3 (lo) and 4 to 7 (hi).
     let (b0l, b0h) = (_mm_unpacklo_epi16(a0, a1), _mm_unpackhi_epi16(a0, a1));
     let (b1l, b1h) = (_mm_unpacklo_epi16(a2, a3), _mm_unpackhi_epi16(a2, a3));
     let (b2l, b2h) = (_mm_unpacklo_epi16(a4, a5), _mm_unpackhi_epi16(a4, a5));
     let (b3l, b3h) = (_mm_unpacklo_epi16(a6, a7), _mm_unpackhi_epi16(a6, a7));
     // c: eight rows, by fours: two samples each.
-    let c = [
-        (_mm_unpacklo_epi32(b0l, b1l), _mm_unpacklo_epi32(b2l, b3l)),
-        (_mm_unpackhi_epi32(b0l, b1l), _mm_unpackhi_epi32(b2l, b3l)),
-        (_mm_unpacklo_epi32(b0h, b1h), _mm_unpacklo_epi32(b2h, b3h)),
-        (_mm_unpackhi_epi32(b0h, b1h), _mm_unpackhi_epi32(b2h, b3h)),
-    ];
-    let mut lanes = [[0u8; 16]; 8];
-    for (pair, (top, bottom)) in lanes.as_chunks_mut::<2>().0.iter_mut().zip(c) {
-        let [first, second] = pair;
-        // SAFETY: each store writes the 16 bytes of an array of 16.
-        unsafe {
-            _mm_storeu_si128(
-                first.as_mut_ptr().cast::<__m128i>(),
-                _mm_unpacklo_epi64(top, bottom),
-            );
-            _mm_storeu_si128(
-                second.as_mut_ptr().cast::<__m128i>(),
-                _mm_unpackhi_epi64(top, bottom),
-            );
-        }
-    }
-    lanes
+    let (c0t, c0b) = (_mm_unpacklo_epi32(b0l, b1l), _mm_unpacklo_epi32(b2l, b3l));
+    let (c1t, c1b) = (_mm_unpackhi_epi32(b0l, b1l), _mm_unpackhi_epi32(b2l, b3l));
+    let (c2t, c2b) = (_mm_unpacklo_epi32(b0h, b1h), _mm_unpacklo_epi32(b2h, b3h));
+    let (c3t, c3b) = (_mm_unpackhi_epi32(b0h, b1h), _mm_unpackhi_epi32(b2h, b3h));
+    [
+        _mm_unpacklo_epi64(c0t, c0b),
+        _mm_unpackhi_epi64(c0t, c0b),
+        _mm_unpacklo_epi64(c1t, c1b),
+        _mm_unpackhi_epi64(c1t, c1b),
+        _mm_unpacklo_epi64(c2t, c2b),
+        _mm_unpackhi_epi64(c2t, c2b),
+        _mm_unpacklo_epi64(c3t, c3b),
+        _mm_unpackhi_epi64(c3t, c3b),
+    ]
 }
 
 /// [`super::lanes_to_rows`] on x86-64.
@@ -83,8 +104,7 @@ pub(super) fn lanes_to_rows(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
     unsafe { lanes_to_rows_sse2(lanes) }
 }
 
-/// [`super::lanes_to_rows`] with SSE2: pairs of lanes interleaved by bytes (lines 0 to 7 and 8
-/// to 15 apart), those by pairs, then by fours, giving two rows a register.
+/// [`super::lanes_to_rows`] with SSE2.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn lanes_to_rows_sse2(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
@@ -93,41 +113,48 @@ fn lanes_to_rows_sse2(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
         // SAFETY: the load reads the 16 bytes of an array of 16.
         *reg = unsafe { _mm_loadu_si128(lane.as_ptr().cast::<__m128i>()) };
     }
-    let [l0, l1, l2, l3, l4, l5, l6, l7] = l;
     let mut rows = [[0u8; 8]; 16];
-    for (half, lo) in [true, false].into_iter().enumerate() {
-        let pick = |x, y| {
-            if lo {
-                _mm_unpacklo_epi8(x, y)
-            } else {
-                _mm_unpackhi_epi8(x, y)
-            }
-        };
-        // e: lanes 2j and 2j + 1 for eight lines, byte by byte.
-        let (e0, e1, e2, e3) = (pick(l0, l1), pick(l2, l3), pick(l4, l5), pick(l6, l7));
-        let (f0l, f0h) = (_mm_unpacklo_epi16(e0, e1), _mm_unpackhi_epi16(e0, e1));
-        let (f1l, f1h) = (_mm_unpacklo_epi16(e2, e3), _mm_unpackhi_epi16(e2, e3));
-        // g: two lines of eight samples each.
-        let g = [
-            _mm_unpacklo_epi32(f0l, f1l),
-            _mm_unpackhi_epi32(f0l, f1l),
-            _mm_unpacklo_epi32(f0h, f1h),
-            _mm_unpackhi_epi32(f0h, f1h),
-        ];
-        let out = rows.get_mut(8 * half..8 * half + 8).unwrap_or_default();
-        for (pair, reg) in out.as_chunks_mut::<2>().0.iter_mut().zip(g) {
-            let [first, second] = pair;
-            // SAFETY: each store writes the 8 bytes of an array of 8.
-            unsafe {
-                _mm_storel_epi64(first.as_mut_ptr().cast::<__m128i>(), reg);
-                _mm_storel_epi64(
-                    second.as_mut_ptr().cast::<__m128i>(),
-                    _mm_unpackhi_epi64(reg, reg),
-                );
-            }
+    for (pair, reg) in rows.as_chunks_mut::<2>().0.iter_mut().zip(rows_of(l)) {
+        let [first, second] = pair;
+        // SAFETY: each store writes the 8 bytes of an array of 8.
+        unsafe {
+            _mm_storel_epi64(first.as_mut_ptr().cast::<__m128i>(), reg);
+            _mm_storel_epi64(
+                second.as_mut_ptr().cast::<__m128i>(),
+                _mm_unpackhi_epi64(reg, reg),
+            );
         }
     }
     rows
+}
+
+/// 8 lanes of 16 samples as 16 rows of 8, rows `2j` and `2j + 1` in the halves of register
+/// `j`: pairs of lanes interleaved by bytes (lines 0 to 7 and 8 to 15 apart), those by pairs,
+/// then by fours.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn rows_of([l0, l1, l2, l3, l4, l5, l6, l7]: [__m128i; 8]) -> [__m128i; 8] {
+    // e: two lanes for eight lines, byte by byte.
+    let (e0, e1) = (_mm_unpacklo_epi8(l0, l1), _mm_unpacklo_epi8(l2, l3));
+    let (e2, e3) = (_mm_unpacklo_epi8(l4, l5), _mm_unpacklo_epi8(l6, l7));
+    let (e4, e5) = (_mm_unpackhi_epi8(l0, l1), _mm_unpackhi_epi8(l2, l3));
+    let (e6, e7) = (_mm_unpackhi_epi8(l4, l5), _mm_unpackhi_epi8(l6, l7));
+    // f: four lanes for four lines.
+    let (f0l, f0h) = (_mm_unpacklo_epi16(e0, e1), _mm_unpackhi_epi16(e0, e1));
+    let (f1l, f1h) = (_mm_unpacklo_epi16(e2, e3), _mm_unpackhi_epi16(e2, e3));
+    let (f2l, f2h) = (_mm_unpacklo_epi16(e4, e5), _mm_unpackhi_epi16(e4, e5));
+    let (f3l, f3h) = (_mm_unpacklo_epi16(e6, e7), _mm_unpackhi_epi16(e6, e7));
+    // Two lines of eight samples each.
+    [
+        _mm_unpacklo_epi32(f0l, f1l),
+        _mm_unpackhi_epi32(f0l, f1l),
+        _mm_unpacklo_epi32(f0h, f1h),
+        _mm_unpackhi_epi32(f0h, f1h),
+        _mm_unpacklo_epi32(f2l, f3l),
+        _mm_unpackhi_epi32(f2l, f3l),
+        _mm_unpacklo_epi32(f2h, f3h),
+        _mm_unpackhi_epi32(f2h, f3h),
+    ]
 }
 
 /// [`super::idct4_add`] on x86-64.

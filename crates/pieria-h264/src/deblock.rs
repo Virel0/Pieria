@@ -7,7 +7,7 @@ use crate::simd;
 use crate::tables::chroma_qp;
 
 use crate::simd::Edge;
-use filter::{CHROMA_LINES, LUMA_LINES, Thresholds};
+use filter::Thresholds;
 
 pub(crate) mod filter;
 mod mbaff;
@@ -145,31 +145,13 @@ fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
 
 /// Filters a luma edge of a plane whose lines are `stride` apart, `q0` being the first sample
 /// past the edge on its first line, with `e`: a horizontal edge's lines are columns of the
-/// plane, read as its rows p3 to q3, and a vertical edge's 16 lines rows of 8 samples, turned
-/// into lanes ([`simd::rows_to_lanes`]) and back.
+/// plane, read as its rows p3 to q3, and a vertical edge's 16 lines rows of 8 samples, filtered
+/// where they lie ([`simd::luma_across`]).
 #[inline(always)]
 fn luma(plane: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
     if vertical {
-        let Some(first) = q0.checked_sub(4) else {
-            return;
-        };
-        let mut rows = [[0u8; 8]; LUMA_LINES];
-        for (i, row) in rows.iter_mut().enumerate() {
-            let at = first + i * stride;
-            let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<8>) else {
-                return;
-            };
-            *row = *run;
-        }
-        let mut lanes = simd::rows_to_lanes(&rows);
-        if !simd::luma_edge(&mut lanes, e) {
-            return;
-        }
-        for (i, row) in simd::lanes_to_rows(&lanes).iter().enumerate() {
-            let at = first + i * stride;
-            if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
-                *run = *row;
-            }
+        if let Some(first) = q0.checked_sub(4) {
+            simd::luma_across(plane, first, stride, e);
         }
         return;
     }
@@ -199,51 +181,13 @@ fn luma(plane: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
 /// as [`luma`] does: lines `stride` apart, `q0` the first sample past the edge on the first.
 #[inline(always)]
 fn chroma(cb: &mut [u8], cr: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
-    let mut rows = [[0u8; 16]; 4];
     if vertical {
-        let Some(first) = q0.checked_sub(2) else {
-            return;
-        };
-        // Each line's p1 to q1 as a row of 8, Cb's 8 lines then Cr's, turned into lanes.
-        let mut lines = [[0u8; 8]; 16];
-        for (pair, plane) in lines
-            .as_chunks_mut::<CHROMA_LINES>()
-            .0
-            .iter_mut()
-            .zip([&*cb, &*cr])
-        {
-            for (i, line) in pair.iter_mut().enumerate() {
-                let at = first + i * stride;
-                let (Some(run), Some(d)) = (
-                    plane.get(at..).and_then(<[u8]>::first_chunk::<4>),
-                    line.first_chunk_mut::<4>(),
-                ) else {
-                    return;
-                };
-                *d = *run;
-            }
-        }
-        let [l0, l1, l2, l3, ..] = simd::rows_to_lanes(&lines);
-        rows = [l0, l1, l2, l3];
-        if !simd::chroma_edge(&mut rows, e) {
-            return;
-        }
-        let [_, p0, q0, _] = &rows;
-        for (c, plane) in [cb, cr].into_iter().enumerate() {
-            for i in 0..CHROMA_LINES {
-                let at = first + 1 + i * stride;
-                let (Some(run), Some(&a), Some(&b)) = (
-                    plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<2>),
-                    p0.get(8 * c + i),
-                    q0.get(8 * c + i),
-                ) else {
-                    continue;
-                };
-                *run = [a, b];
-            }
+        if let Some(first) = q0.checked_sub(2) {
+            simd::chroma_across(cb, cr, first, stride, e);
         }
         return;
     }
+    let mut rows = [[0u8; 16]; 4];
     let Some(first) = q0.checked_sub(2 * stride) else {
         return;
     };
@@ -378,3 +322,6 @@ pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

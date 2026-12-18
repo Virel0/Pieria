@@ -9,9 +9,11 @@ use std::arch::aarch64::{
     vtrn2q_u16, vtrn2q_u32,
 };
 
+mod across;
 mod deblock;
 mod mc;
 
+pub(super) use across::{chroma_across, luma_across};
 pub(super) use deblock::{chroma_edge, luma_edge};
 pub(super) use mc::{average, chroma_bilinear, luma_centre, luma_horizontal, luma_vertical};
 

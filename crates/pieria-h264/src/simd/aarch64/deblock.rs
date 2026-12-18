@@ -199,11 +199,27 @@ fn weak_side(p1: uint8x16_t, p0: uint8x16_t, q1: uint8x16_t) -> uint8x16_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn luma_edge_neon(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
-    let [p3, p2, p1, p0, q0, q1, q2, q3] = load(rows);
+    let Some(out) = luma_filter(load(rows), e) else {
+        return false;
+    };
+    for (row, new) in rows.iter_mut().skip(1).zip(out) {
+        store(row, new);
+    }
+    true
+}
+
+/// A luma edge's 16 lines filtered with `e`, from registers to registers: p3 to q3 in, p2 to
+/// q2 out, or `None` where no line is filtered.
+#[inline]
+#[target_feature(enable = "neon")]
+pub(super) fn luma_filter(
+    [p3, p2, p1, p0, q0, q1, q2, q3]: [uint8x16_t; 8],
+    e: &Edge,
+) -> Option<[uint8x16_t; 6]> {
     let t = thresholds(e);
     let on = filtered([p1, p0, q0, q1], t, e.strong);
     if vmaxvq_u8(on) == 0 {
-        return false;
+        return None;
     }
     let (alpha, beta, tc0) = t;
     let ap = vcltq_u8(vabdq_u8(p2, p0), beta);
@@ -231,22 +247,42 @@ fn luma_edge_neon(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
             q2,
         ]
     };
-    let old = [p2, p1, p0, q0, q1, q2];
-    for ((row, new), old) in rows.iter_mut().skip(1).zip(out).zip(old) {
-        store(row, vbslq_u8(on, new, old));
-    }
-    true
+    let [o0, o1, o2, o3, o4, o5] = out;
+    Some([
+        vbslq_u8(on, o0, p2),
+        vbslq_u8(on, o1, p1),
+        vbslq_u8(on, o2, p0),
+        vbslq_u8(on, o3, q0),
+        vbslq_u8(on, o4, q1),
+        vbslq_u8(on, o5, q2),
+    ])
 }
 
 /// [`crate::simd::chroma_edge`] with NEON.
 #[inline]
 #[target_feature(enable = "neon")]
 fn chroma_edge_neon(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
-    let [p1, p0, q0, q1] = load(rows);
+    let Some([n0, m0]) = chroma_filter(load(rows), e) else {
+        return false;
+    };
+    let [_, r0, r1, _] = rows;
+    store(r0, n0);
+    store(r1, m0);
+    true
+}
+
+/// A chroma edge's 16 lines filtered with `e`, from registers to registers: p1 to q1 in, p0
+/// and q0 out, or `None` where no line is filtered.
+#[inline]
+#[target_feature(enable = "neon")]
+pub(super) fn chroma_filter(
+    [p1, p0, q0, q1]: [uint8x16_t; 4],
+    e: &Edge,
+) -> Option<[uint8x16_t; 2]> {
     let t = thresholds(e);
     let on = filtered([p1, p0, q0, q1], t, e.strong);
     if vmaxvq_u8(on) == 0 {
-        return false;
+        return None;
     }
     let (n0, m0) = if e.strong {
         (weak_side(p1, p0, q1), weak_side(q1, q0, p1))
@@ -255,8 +291,5 @@ fn chroma_edge_neon(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
         let d = delta([p1, p0, q0, q1], vsubq_s8(t.2, vdupq_n_s8(-1)));
         (add_clip(p0, d, false), add_clip(q0, d, true))
     };
-    let [_, r0, r1, _] = rows;
-    store(r0, vbslq_u8(on, n0, p0));
-    store(r1, vbslq_u8(on, m0, q0));
-    true
+    Some([vbslq_u8(on, n0, p0), vbslq_u8(on, m0, q0)])
 }
