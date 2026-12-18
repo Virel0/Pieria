@@ -193,16 +193,35 @@ pub(crate) fn predict(
         reference.window(plane, ix, iy, w, h, out);
         return;
     }
-    let (ww, wh) = (w + 7, h + 7);
-    let mut window = vec![0; ww * wh];
-    reference.window(plane, ix - 3, iy - 3, ww, wh, &mut window);
-    // EIGHTTAP, or its four-tap form (filter 4) for a side of 4 or less.
-    let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
-    let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
-    let mut intermediate = vec![0; w * wh];
-    simd::filter_rows(&window, (w, wh), &hf, ROUND0, &mut intermediate);
+    // With a whole-sample component, that pass's filter is `{ 0, 0, 0, 128, 0, 0, 0, 0 }`: the
+    // first pass then gives 16 times the sample (128 over 2^3), and the second its input
+    // rounded by 4 bits (128 over 2^11), so neither needs the eight products.
     let max = (1 << bit_depth) - 1;
-    simd::filter_columns(&intermediate, (w, h), &vf, (ROUND1, max), out);
+    // The rows the first pass makes: all the second filters from, or the block's own.
+    let (rows, top) = if fy == 0 { (h, iy) } else { (h + 7, iy - 3) };
+    let mut intermediate = vec![0; w * rows];
+    if fx == 0 {
+        reference.window(plane, ix, top, w, rows, &mut intermediate);
+        for v in &mut intermediate {
+            *v <<= 7 - ROUND0;
+        }
+    } else {
+        let ww = w + 7;
+        let mut window = vec![0; ww * rows];
+        reference.window(plane, ix - 3, top, ww, rows, &mut window);
+        // EIGHTTAP, or its four-tap form (filter 4) for a side of 4 or less.
+        let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
+        simd::filter_rows(&window, (w, rows), &hf, ROUND0, &mut intermediate);
+    }
+    if fy == 0 {
+        let (shift, round) = (ROUND1 - 7, 1 << (ROUND1 - 8));
+        for (d, &v) in out.iter_mut().zip(&intermediate) {
+            *d = ((v + round) >> shift).clamp(0, max);
+        }
+    } else {
+        let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
+        simd::filter_columns(&intermediate, (w, h), &vf, (ROUND1, max), out);
+    }
 }
 
 #[cfg(test)]
