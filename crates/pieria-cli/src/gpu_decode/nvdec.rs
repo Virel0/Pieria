@@ -117,10 +117,13 @@ pub(crate) fn open_decoder<'g>(
         // (docs/decisions/gpu-vc1-decode.md).
         return Err(Failure::new(4, "VC-1 is decoded only with --api vaapi or --api nvdec").into());
     }
-    if codec == Codec::Vp9 {
-        // Pieria decodes VP9 through no Vulkan Video yet, and doesn't choose an interface for
-        // it (docs/decisions/gpu-vp9-decode.md).
-        return Err(Failure::new(4, "VP9 is decoded only with --api vaapi or --api nvdec").into());
+    if codec == Codec::Vp9 && api != Api::Vulkan {
+        // Pieria doesn't choose an interface for VP9 (docs/decisions/gpu-vp9-decode.md).
+        return Err(Failure::new(
+            4,
+            "VP9 is decoded only with --api vulkan, --api vaapi or --api nvdec",
+        )
+        .into());
     }
     let opened = Gpu::open(limits).map_err(|e| Stopped {
         failure: no_gpu(e),
@@ -136,9 +139,7 @@ pub(crate) fn open_decoder<'g>(
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(device, limits))),
         Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(device, limits))),
         Codec::Vc1 => return Err(Failure::new(4, "Vulkan Video doesn't decode VC-1").into()),
-        Codec::Vp9 => {
-            return Err(Failure::new(4, "Pieria doesn't decode VP9 through Vulkan Video").into());
-        }
+        Codec::Vp9 => Decoder::Vp9(Box::new(gpu.vp9_decoder(device, limits))),
     })
 }
 

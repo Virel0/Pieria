@@ -14,7 +14,8 @@ use crate::vulkan::{MAX_QUEUE_FAMILIES, PhysicalDevice, Vulkan, two_calls};
 
 /// `VK_STD_vulkan_video_codec_h264_decode`, `VK_STD_vulkan_video_codec_h265_decode` and
 /// `VK_STD_vulkan_video_codec_av1_decode` 1.0.0, the versions of the Vulkan video headers ash's
-/// structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
+/// structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`); VP9's, 1.0.0 too, is with its own
+/// structures (`vp9::ffi`).
 const STD_HEADER_H264: &str = "VK_STD_vulkan_video_codec_h264_decode";
 const STD_HEADER_H265: &str = "VK_STD_vulkan_video_codec_h265_decode";
 const STD_HEADER_AV1: &str = "VK_STD_vulkan_video_codec_av1_decode";
@@ -63,8 +64,8 @@ pub(super) struct Candidate {
     /// The decode queue's family, then the family pictures are copied out on.
     pub(super) families: (u32, u32),
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
-    /// Whether decodes report their status: for AV1, where the decode family answers result
-    /// status queries.
+    /// Whether decodes report their status: for AV1 and VP9, where the decode family answers
+    /// result status queries.
     pub(super) status_queries: bool,
     /// Whether pictures go through the picture shader on their way out, so the copy family is
     /// one that computes.
@@ -101,11 +102,6 @@ pub(super) fn candidate(
     if format.codec == Codec::Vc1 {
         return Err(refuse("Vulkan Video doesn't decode VC-1".to_owned()));
     }
-    if format.codec == Codec::Vp9 {
-        return Err(refuse(
-            "Pieria doesn't decode VP9 through Vulkan Video yet".to_owned(),
-        ));
-    }
     let profile = Profile::of(format);
     if !decodes(vulkan, index, profile) {
         return Err(refuse(format!(
@@ -113,9 +109,13 @@ pub(super) fn candidate(
             codec_name(format.codec)
         )));
     }
-    if device.properties.api_version < vk::API_VERSION_1_3 || !features(vulkan, device) {
+    if device.properties.api_version < vk::API_VERSION_1_3
+        || !features::features(vulkan, device, profile)
+    {
         return Err(refuse(
-            "the device lacks Vulkan 1.3, synchronization2 or timeline semaphores".to_owned(),
+            "the device lacks Vulkan 1.3, synchronization2, timeline semaphores or the codec's \
+             decoding feature"
+                .to_owned(),
         ));
     }
     let (mut caps, std_header) = capabilities(vulkan, device, profile, format)?;
@@ -123,8 +123,9 @@ pub(super) fn candidate(
         Codec::H264 => STD_HEADER_H264,
         Codec::H265 => STD_HEADER_H265,
         Codec::Av1 => STD_HEADER_AV1,
+        Codec::Vp9 => super::vp9::ffi::STD_HEADER_NAME,
         // Refused before, in `candidate`: no header matches.
-        Codec::Vc1 | Codec::Vp9 => "",
+        Codec::Vc1 => "",
     };
     if names::text(&std_header.extension_name) != header
         || std_header.spec_version < STD_HEADER_VERSION
@@ -163,7 +164,7 @@ pub(super) fn candidate(
         },
         families,
         memory,
-        status_queries: format.codec == Codec::Av1
+        status_queries: matches!(format.codec, Codec::Av1 | Codec::Vp9)
             && super::status::supported(vulkan, device, families.0),
         compute,
     })
@@ -192,27 +193,9 @@ pub(super) fn decodes(vulkan: &Vulkan, index: usize, profile: Profile) -> bool {
     vulkan.video.is_some() && vulkan.device(index).is_some_and(listed)
 }
 
-/// Whether the device offers synchronization2 and timeline semaphores.
-fn features(vulkan: &Vulkan, device: &PhysicalDevice) -> bool {
-    let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default();
-    let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default();
-    let mut features = vk::PhysicalDeviceFeatures2::default()
-        .push_next(&mut vulkan_12)
-        .push_next(&mut vulkan_13);
-    // SAFETY: the device is Vulkan 1.3, so vkGetPhysicalDeviceFeatures2 and the chained
-    // VkPhysicalDeviceVulkan12Features and 13Features are valid for it; each has its sType set
-    // and lives until the call returns.
-    unsafe {
-        vulkan
-            .instance
-            .get_physical_device_features2(device.handle, &mut features)
-    };
-    vulkan_12.timeline_semaphore == vk::TRUE && vulkan_13.synchronization2 == vk::TRUE
-}
-
 /// What the driver answered for a decode profile: `VkVideoCapabilitiesKHR`,
-/// `VkVideoDecodeCapabilitiesKHR` and the codec's (`VkVideoDecodeH264CapabilitiesKHR` or
-/// `VkVideoDecodeH265CapabilitiesKHR`), as plain values.
+/// `VkVideoDecodeCapabilitiesKHR` and the codec's (`VkVideoDecodeH264CapabilitiesKHR`,
+/// `VkVideoDecodeH265CapabilitiesKHR`, AV1's or VP9's), as plain values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Answer {
     pub(super) min_extent: [u32; 2],
@@ -246,11 +229,13 @@ fn capabilities(
     let mut h264 = vk::VideoDecodeH264CapabilitiesKHR::default();
     let mut h265 = vk::VideoDecodeH265CapabilitiesKHR::default();
     let mut av1 = vk::VideoDecodeAV1CapabilitiesKHR::default();
+    let mut vp9 = super::vp9::ffi::Capabilities::default();
     let codec: *mut c_void = match profile.codec() {
         Codec::H264 => ptr::from_mut(&mut h264).cast(),
         Codec::H265 => ptr::from_mut(&mut h265).cast(),
         Codec::Av1 => ptr::from_mut(&mut av1).cast(),
-        Codec::Vc1 | Codec::Vp9 => ptr::null_mut(),
+        Codec::Vp9 => ptr::from_mut(&mut vp9).cast(),
+        Codec::Vc1 => ptr::null_mut(),
     };
     let mut decode = vk::VideoDecodeCapabilitiesKHR {
         p_next: codec,
@@ -297,7 +282,8 @@ fn capabilities(
             Codec::H264 => h264.max_level_idc,
             Codec::H265 => h265.max_level_idc,
             Codec::Av1 => av1.max_level,
-            Codec::Vc1 | Codec::Vp9 => 0,
+            Codec::Vp9 => vp9.max_level,
+            Codec::Vc1 => 0,
         },
         max_picture_bytes: vulkan.limits.max_allocation,
     };
@@ -355,7 +341,8 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
         Codec::H264 => super::parameter_sets::std_level(format.level_idc),
         Codec::H265 => super::h265::std_level(format.level_idc),
         Codec::Av1 => super::av1::std_level(format.level_idc),
-        Codec::Vc1 | Codec::Vp9 => None,
+        Codec::Vp9 => Some(super::vp9::STD_LEVEL),
+        Codec::Vc1 => None,
     };
     if level.is_none_or(|level| level > answer.max_level) {
         return refuse(format!(
@@ -496,6 +483,7 @@ pub(super) fn failure(e: crate::Failure, call: &'static str) -> DecodeError {
     }
 }
 
+mod features;
 mod formats;
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
-//! Whether each AV1 decode succeeded, as the driver says in a result status query: a picture is
-//! handed on only once every decode before its copy reported success. NVIDIA's driver (580)
-//! reported failure for some AV1 frames it then put out as a copy of a reference
+//! Whether each AV1 or VP9 decode succeeded, as the driver says in a result status query: a
+//! picture is handed on only once every decode before its copy reported success. NVIDIA's driver
+//! (580) reported failure for some AV1 frames it then put out as a copy of a reference
 //! (docs/observations/vulkan-av1-decode.md), so a decode that fails stops the decoder rather
-//! than letting a wrong picture through. Only AV1 sessions ask, on a decode family that answers
-//! such queries.
+//! than letting a wrong picture through. AV1 and VP9 sessions ask, on a decode family that
+//! answers such queries.
 
 use std::ffi::c_void;
 use std::ptr;

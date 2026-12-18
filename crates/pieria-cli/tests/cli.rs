@@ -833,28 +833,26 @@ fn decodes_vc1_only_through_an_interface_named_for_it() {
 
 #[test]
 fn decodes_vp9_only_through_an_interface_named_for_it() {
-    // Neither `auto` nor Vulkan Video decodes VP9; neither needs a GPU to say so.
+    // `auto` doesn't decode VP9, and needn't have a GPU to say so.
     let ivf = file("pieria-headers", "vp9/altref.ivf");
-    for api in ["auto", "vulkan"] {
-        let dir = scratch("vp9-refused");
-        std::fs::create_dir_all(&dir).unwrap();
-        let output = dir.join("out.yuv");
-        let out = pieria(&[
-            "gpu-decode".as_ref(),
-            ivf.as_os_str(),
-            "-o".as_ref(),
-            output.as_os_str(),
-            "--api".as_ref(),
-            api.as_ref(),
-        ]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(4), "through {api}: {stderr}");
-        assert!(
-            stderr.contains("VP9 is decoded only with --api vaapi or --api nvdec"),
-            "through {api}: {stderr}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let dir = scratch("vp9-refused");
+    std::fs::create_dir_all(&dir).unwrap();
+    let output = dir.join("out.yuv");
+    let out = pieria(&[
+        "gpu-decode".as_ref(),
+        ivf.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--api".as_ref(),
+        "auto".as_ref(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert!(
+        stderr.contains("VP9 is decoded only with --api vulkan, --api vaapi or --api nvdec"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What `gpu-decode` and `transcode` say where VC-1 isn't decoded through an interface named

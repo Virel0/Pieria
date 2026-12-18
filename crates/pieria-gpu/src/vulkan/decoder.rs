@@ -1,4 +1,4 @@
-//! Decoding H.264, H.265 and AV1 through Vulkan Video: [`Decoder`] runs a stream front end's
+//! Decoding H.264, H.265, AV1 and VP9 through Vulkan Video: [`Decoder`] runs a stream front end's
 //! steps on a GPU, opening a session on the first device that decodes the stream's format once
 //! its first picture comes, and handing on each decoded picture as NV12 or P010 in output order.
 
@@ -18,6 +18,7 @@ mod profile;
 mod record;
 mod session;
 mod status;
+mod vp9;
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -32,6 +33,7 @@ use self::opening::open;
 use self::opening::{create_device, open_for};
 use self::probe::Candidate;
 use self::profile::Profile;
+pub(crate) use self::vp9::{Front as Vp9Front, named as vp9_named};
 use super::Vulkan;
 use crate::decode::{DecodeError, Format, Frame, Stats, Step};
 use crate::picture::burn::Overlays;
@@ -40,8 +42,8 @@ use crate::picture::{Process, Tiling};
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
 
-/// A stream's front end, which turns its NAL units (AV1's temporal units) into the steps a
-/// decoder takes.
+/// A stream's front end, which turns its NAL units (AV1's temporal units, VP9's frames and
+/// superframes) into the steps a decoder takes.
 pub(crate) trait FrontEnd {
     /// The codec's picture to decode.
     type Job: Picture;

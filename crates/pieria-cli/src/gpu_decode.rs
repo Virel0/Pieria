@@ -43,8 +43,8 @@
 //! `--device` goes through VA-API where no Vulkan device offers the codec's decoding and a VA-API
 //! driver does, chosen before decoding starts; VC-1, which Vulkan Video doesn't decode, is
 //! refused (status 4) unless `--api vaapi` or `nvdec` names an interface for it
-//! (docs/decisions/gpu-vc1-decode.md), and so is VP9, which Pieria doesn't decode through
-//! Vulkan Video yet (docs/decisions/gpu-vp9-decode.md); any other stream goes through Vulkan Video, and
+//! (docs/decisions/gpu-vc1-decode.md), and so is VP9 unless `--api vulkan`, `vaapi` or `nvdec`
+//! names one (docs/decisions/gpu-vp9-decode.md); any other stream goes through Vulkan Video, and
 //! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
 //! before any frame is written, or stops partway because the driver failed: the stream is
 //! decoded again from its start and the frames already written are passed over, counted in

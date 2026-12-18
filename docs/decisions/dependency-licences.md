@@ -13,6 +13,7 @@ notice in the file it went into (`crates/pieria-checks/tests/licence_notices.rs`
 | `crates/pieria-nvenc/src/ffi.rs` | NVIDIA's `nvEncodeAPI.h`, nv-codec-headers tag n12.1.14.1 | MIT, Copyright (c) 2010-2023 NVIDIA Corporation |
 | `crates/pieria-vaapi/src/ffi.rs` and `ffi/` | libva's `va/va.h`, `va/drm/va_drm.h` and `va/va_dec_hevc.h`, intel/libva tag 2.24.1 | MIT, Copyright (c) 2007-2009, 2012 and 2014 Intel Corporation |
 | `crates/pieria-gpu/src/vulkan/encoder/av1/ffi.rs` | The Khronos registry's `vulkan_core.h` and `vk_video/vulkan_video_codec_av1std_encode.h`, Vulkan-Headers tag `vulkan-sdk-1.4.370.0` | Apache-2.0 OR MIT, used under MIT, Copyright 2015-2026 The Khronos Group Inc. |
+| `crates/pieria-gpu/src/vulkan/decoder/vp9/ffi.rs` | The Khronos registry's `vulkan_core.h`, `vk_video/vulkan_video_codec_vp9std.h` and `vk_video/vulkan_video_codec_vp9std_decode.h`, Vulkan-Headers tag `vulkan-sdk-1.4.370.0` | Apache-2.0 OR MIT, used under MIT, Copyright 2015-2026 The Khronos Group Inc. |
 | `crates/pieria-gpu/src/vulkan/codec.rs` | The Khronos registry's `vulkan_core.h` (VP9 decoding's and AV1 encoding's profile and capability structures) | Apache-2.0 OR MIT, used under MIT, Copyright 2015-2026 The Khronos Group Inc. |
 
 Data built into Pieria rather than code keeps its own licence and its text beside it:

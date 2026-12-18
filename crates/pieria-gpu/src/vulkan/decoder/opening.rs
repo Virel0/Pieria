@@ -6,7 +6,7 @@ use ash::vk;
 use super::probe::{self, Candidate};
 use super::profile::Profile;
 use super::{Queues, Session};
-use crate::decode::{DecodeError, Format};
+use crate::decode::{Codec, DecodeError, Format};
 use crate::picture::Process;
 use crate::vulkan::Vulkan;
 
@@ -81,6 +81,13 @@ pub(super) fn create_device(
     let extensions = candidate.profile.extensions().map(std::ffi::CStr::as_ptr);
     let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
     let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
+    let mut vp9 = super::vp9::ffi::Features {
+        video_decode_vp9: vk::TRUE,
+        ..Default::default()
+    };
+    if candidate.profile.codec() == Codec::Vp9 {
+        vulkan_13.p_next = std::ptr::from_mut(&mut vp9).cast();
+    }
     let features = vk::PhysicalDeviceFeatures::default()
         .shader_storage_image_extended_formats(candidate.compute);
     let info = vk::DeviceCreateInfo::default()
@@ -92,7 +99,10 @@ pub(super) fn create_device(
     // SAFETY: the physical device belongs to this instance and is Vulkan 1.3, so
     // VkPhysicalDeviceVulkan12Features and 13Features may be chained, and it reported both
     // features enabled (timelineSemaphore, synchronization2), and, where pictures go through the
-    // picture shader, shaderStorageImageExtendedFormats (`compute::unsuitable` checked it). Each
+    // picture shader, shaderStorageImageExtendedFormats (`compute::unsuitable` checked it). For
+    // VP9, VkPhysicalDeviceVideoDecodeVP9FeaturesKHR follows 13Features, which
+    // VK_KHR_video_decode_vp9 (enabled) defines, and the device reported videoDecodeVP9, as a
+    // VP9 decode session needs (`probe::features`). Each
     // queue family index is one it listed with at least one queue, each named once with one
     // queue (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every extension is one it lists, and
     // VK_KHR_video_decode_queue's and the codec's decode extension's dependencies

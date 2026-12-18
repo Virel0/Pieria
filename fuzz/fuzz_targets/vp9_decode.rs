@@ -5,7 +5,8 @@
 //! slots hold, its bytes run past its headers; each slot put out was decoded into; the
 //! quantizer and loop filter values of every segment are worked out; and each frame's VA-API
 //! buffers and NVDEC layout build, naming the surface of every reference slot that holds a
-//! frame and the whole frame's data. The first chunk is also
+//! frame and the whole frame's data, as do its Vulkan Video structures, naming its references'
+//! slots and where its compressed header and tiles start. The first chunk is also
 //! read alone, as a frame, by `pieria-headers`. A refusal stops the stream, as it stops a
 //! decoder.
 
@@ -87,6 +88,10 @@ fn check(steps: &[Vp9Step], decoded: &mut [bool; SLOTS as usize]) {
                     assert_eq!(named.sizes.1, h.uncompressed_size);
                 }
                 pieria_nvenc::nvdec::check_vp9(job).unwrap();
+                let (offsets, names) = pieria_gpu::check_vulkan_vp9(job).unwrap();
+                assert_eq!(offsets[0], h.uncompressed_size);
+                assert_eq!(offsets[1] as usize, headers);
+                assert_eq!(names, job.names.map_or([-1; 3], |n| n.map(i32::from)));
                 decoded[usize::from(job.slot)] = true;
             }
             Step::Conceal { .. } => panic!("VP9 conceals nothing"),
