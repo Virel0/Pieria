@@ -92,7 +92,15 @@ compressed header's syntax, and keeps what persists from frame to frame;
   is given none. VP9 has no session parameters and no structure for a DPB slot: the frame's slot
   is the setup slot, and each slot `LAST_FRAME`, `GOLDEN_FRAME` and `ALTREF_FRAME` name is bound
   once, at the size of the frame last decoded into it. Each decode's result status is read, as
-  for AV1, and a decode the driver doesn't report complete stops the decoder. The picture
+  for AV1, and a decode the driver doesn't report complete stops the decoder. Before anything
+  reaches the driver, refused with status 4: a frame or reference outside the device's sizes or
+  the session's pictures; a frame naming any reference it may not be scaled from (7.2.5 bounds
+  each at twice the frame's size and a sixteenth; `pieria-headers` asks it of one, but Vulkan
+  Video is given all three); an intra-only or error resilient frame with `reset_frame_context`
+  2 and a coded `frame_context_idx` other than 0, as the structure has one index for the
+  context reset and the one decoded with; and, after `show_existing_frame`, an inter frame of
+  the last decoded frame's size that isn't error resilient, as 7.2.6 leaves a frame shown
+  again out of `UsePrevFrameMvs` and whether drivers do isn't known here. The picture
   shader and burning in aren't offered for VP9: the colour a VP9 stream signals isn't read for
   them yet.
 - **Sizes and formats:** a key frame refreshes every reference slot, so at a key frame the

@@ -18,7 +18,6 @@ use pieria_core::Limits;
 use pieria_headers::vp9::FrameHeader;
 
 use self::header::{StdPicture, std_picture};
-use super::av1::check_size;
 use super::coding::{self, Scope, ScopeParts};
 use super::{FrontEnd, Picture, Session};
 use crate::decode::vp9::{self as front, Job, Vp9Step};
@@ -36,10 +35,14 @@ pub(crate) struct Vp9Job {
 }
 
 /// The VP9 front end, with what the frame decoded last leaves for the next: its size and
-/// whether it was shown.
+/// whether it was shown; and whether a frame was shown again (`show_existing_frame`) since.
 pub(crate) struct Front {
     stream: front::Stream,
     last: Option<([u32; 2], bool)>,
+    /// Whether a frame shown as decoded waits for its output step.
+    showing: bool,
+    /// Whether a frame was shown again since the last frame decoded.
+    shown_again: bool,
 }
 
 /// `UsePrevFrameMvs` for the frame `h` describes, after a frame of `last`'s size and
@@ -51,22 +54,66 @@ pub(super) fn uses_prev_frame_mvs(last: Option<([u32; 2], bool)>, h: &FrameHeade
         && !h.intra()
 }
 
+/// Refuses a frame Pieria can't describe to Vulkan Video with certainty:
+///
+/// - an intra-only or error resilient frame with `reset_frame_context` 2 and a coded
+///   `frame_context_idx` other than 0: the context reset is the coded one, but the frame
+///   decodes with context 0, and the structure has one index for both;
+/// - after a frame shown again (`show_existing_frame`, `shown_again`), an inter frame, not
+///   error resilient, of the last decoded frame's size: 7.2.6 leaves the frame shown again out
+///   of `UsePrevFrameMvs`, but whether decoders do isn't known here, so neither reading is
+///   given to a driver.
+pub(super) fn refuse(
+    h: &FrameHeader,
+    last: Option<([u32; 2], bool)>,
+    shown_again: bool,
+) -> Result<(), DecodeError> {
+    if (h.intra_only || h.error_resilient_mode)
+        && h.reset_frame_context == 2
+        && h.coded_frame_context_idx != 0
+    {
+        return Err(DecodeError::Unsupported(
+            "a VP9 frame resetting a frame context other than the one it decodes with isn't \
+             decoded through Vulkan Video"
+                .to_owned(),
+        ));
+    }
+    let same_size = last.is_some_and(|(size, _)| size == h.size);
+    if shown_again && same_size && !h.error_resilient_mode && !h.intra() {
+        return Err(DecodeError::Unsupported(
+            "a VP9 inter frame after show_existing_frame isn't decoded through Vulkan Video"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl Front {
-    /// The step `step` is, its job marked with `UsePrevFrameMvs`.
-    fn step(&mut self, step: Vp9Step) -> Step<Vp9Job> {
-        match step {
+    /// The step `step` is, its job marked with `UsePrevFrameMvs`, or why it is refused.
+    fn step(&mut self, step: Vp9Step) -> Result<Step<Vp9Job>, DecodeError> {
+        Ok(match step {
             Step::Decode(job) => {
                 let h = &job.header;
+                refuse(h, self.last, self.shown_again)?;
                 let use_prev_frame_mvs = uses_prev_frame_mvs(self.last, h);
                 self.last = Some((h.size, h.show_frame));
+                self.showing = h.show_frame;
+                self.shown_again = false;
                 Step::Decode(Box::new(Vp9Job {
                     job: *job,
                     use_prev_frame_mvs,
                 }))
             }
             Step::Conceal { from, to } => Step::Conceal { from, to },
-            Step::Output { slot, order, tag } => Step::Output { slot, order, tag },
-        }
+            Step::Output { slot, order, tag } => {
+                // A frame shown as decoded is put out straight after it; any other output
+                // shows a frame again.
+                if !std::mem::take(&mut self.showing) {
+                    self.shown_again = true;
+                }
+                Step::Output { slot, order, tag }
+            }
+        })
     }
 }
 
@@ -76,6 +123,8 @@ impl FrontEnd for Front {
         Self {
             stream: front::Stream::new(limits),
             last: None,
+            showing: false,
+            shown_again: false,
         }
     }
     /// Takes a chunk, a frame or a superframe, as a container stores it.
@@ -83,7 +132,9 @@ impl FrontEnd for Front {
         let mut own = Vec::new();
         // The steps given before a refusal are taken all the same, as for the other codecs.
         let result = self.stream.push(unit, &mut own);
-        steps.extend(own.into_iter().map(|s| self.step(s)));
+        for step in own {
+            steps.push(self.step(step)?);
+        }
         result
     }
     /// Nothing waits at the end: each frame shown is read out as it comes.
@@ -154,6 +205,48 @@ impl Vp9Job {
     }
 }
 
+/// Checks a frame of `size`, intra or not, naming references (`named`) of `references`' sizes,
+/// against a session whose device decodes pictures from `smallest` and whose pictures are
+/// `largest`: the references must match the frame's type, every size fit, and each reference
+/// be one the frame may be scaled from (7.2.5: at most twice the frame's size, at least a
+/// sixteenth). `pieria-headers` asks that of one reference only; Vulkan Video is given all
+/// three, so each must be.
+pub(super) fn check_sizes(
+    (size, intra, named): ([u32; 2], bool, bool),
+    references: &[[u32; 2]],
+    (smallest, largest): ([u32; 2], [u32; 2]),
+) -> Result<(), DecodeError> {
+    if named == intra {
+        return Err(DecodeError::Internal(
+            "a VP9 frame's references don't match its type",
+        ));
+    }
+    for [w, h] in std::iter::once(size).chain(references.iter().copied()) {
+        let ([min_w, min_h], [max_w, max_h]) = (smallest, largest);
+        if w > max_w || h > max_h {
+            return Err(DecodeError::Unsupported(format!(
+                "a {w}x{h} frame is larger than the session's pictures, {max_w}x{max_h}"
+            )));
+        }
+        if w < min_w || h < min_h {
+            return Err(DecodeError::Unsupported(format!(
+                "a {w}x{h} frame is below the device's smallest, {min_w}x{min_h}"
+            )));
+        }
+    }
+    let [fw, fh] = size.map(u64::from);
+    let scalable = |r: &[u32; 2]| {
+        let [w, h] = r.map(u64::from);
+        2 * fw >= w && 2 * fh >= h && fw <= 16 * w && fh <= 16 * h
+    };
+    if !references.iter().all(scalable) {
+        return Err(DecodeError::Unsupported(
+            "a VP9 frame naming a reference it may not be scaled from".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// The size of the frame last decoded into `slot`.
 fn slot_size(session: &Session, slot: u8) -> [u32; 2] {
     session
@@ -178,15 +271,16 @@ impl Picture for Vp9Job {
     fn check(&self, session: &Session) -> Result<(), DecodeError> {
         let references = self.references();
         coding::check_slots(session, self.job.slot, &references)?;
-        if self.job.names.is_some() == self.job.header.intra() {
-            return Err(DecodeError::Internal(
-                "a VP9 frame's references don't match its type",
-            ));
-        }
-        check_size(session, self.job.header.size)?;
-        for &slot in &references {
-            check_size(session, slot_size(session, slot))?;
-        }
+        let h = &self.job.header;
+        let sizes: Vec<[u32; 2]> = references
+            .iter()
+            .map(|&slot| slot_size(session, slot))
+            .collect();
+        check_sizes(
+            (h.size, h.intra(), self.job.names.is_some()),
+            &sizes,
+            (session.caps.answer.min_extent, session.caps.extent),
+        )?;
         offsets(&self.job).map(|_| ())
     }
 

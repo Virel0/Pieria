@@ -366,6 +366,15 @@ fn gpu_jobs(name: &str) -> Vec<Vp9Job> {
         front.push(&chunk, &mut steps).unwrap();
     }
     assert_eq!(front.stats().dropped_pictures, 0, "{name}");
+    // None is refused by the checks against NVIDIA's sizes: each stream keeps one size.
+    for step in &steps {
+        if let Step::Decode(j) = step {
+            let h = &j.job.header;
+            let references = vec![h.size; j.references().len()];
+            let frame = (h.size, h.intra(), j.job.names.is_some());
+            check_sizes(frame, &references, SESSION).unwrap();
+        }
+    }
     steps
         .into_iter()
         .filter_map(|s| match s {
@@ -403,4 +412,137 @@ fn the_gpu_tests_streams_hold_what_they_say() {
     assert!(rows.iter().all(|j| j.job.header.tile_rows_log2 == 2));
     let odd = gpu_jobs("vp9-odd-201x145");
     assert!(odd.iter().all(|j| j.job.header.size == [201, 145]));
+}
+
+/// What the session takes: pictures from 128x128 (NVIDIA's smallest) to 4096x4096.
+const SESSION: ([u32; 2], [u32; 2]) = ([128, 128], [4096, 4096]);
+
+/// Frame and reference sizes are checked against the device's smallest and the session's
+/// pictures before anything reaches a driver, and references against the frame's type.
+#[test]
+fn checks_frame_and_reference_sizes() {
+    let refused = |r: Result<(), DecodeError>| matches!(r, Err(DecodeError::Unsupported(_)));
+    // A 64x64 intra-only frame after a 256x256 key frame, below the device's smallest.
+    let small = ([64, 64], true, false);
+    assert!(refused(check_sizes(small, &[], SESSION)));
+    assert!(check_sizes(([256, 256], true, false), &[], SESSION).is_ok());
+    assert!(refused(check_sizes(
+        ([4104, 64], true, false),
+        &[],
+        SESSION
+    )));
+    // A reference below the device's smallest, or past the session's pictures.
+    let inter = ([256, 256], false, true);
+    assert!(refused(check_sizes(
+        inter,
+        &[[256, 256], [64, 256]],
+        SESSION
+    )));
+    assert!(refused(check_sizes(inter, &[[256, 4200]], SESSION)));
+    assert!(check_sizes(inter, &[[256, 256], [512, 128]], SESSION).is_ok());
+    // References must match the frame's type.
+    for typed in [([256, 256], true, true), ([256, 256], false, false)] {
+        assert!(matches!(
+            check_sizes(typed, &[], SESSION),
+            Err(DecodeError::Internal(_))
+        ));
+    }
+}
+
+/// Each reference a frame names must be one it may be scaled from: at most twice its size and
+/// at least a sixteenth, as 7.2.5 bounds them, not only one of the three as `pieria-headers`
+/// asks.
+#[test]
+fn refuses_any_reference_outside_the_scaling_bounds() {
+    let refused = |r: Result<(), DecodeError>| matches!(r, Err(DecodeError::Unsupported(_)));
+    let frame = ([128, 128], false, true);
+    // After a 4096x4096 key frame and a 128x128 intra-only frame: LAST the intra-only frame,
+    // GOLDEN the key frame, 32 times as large.
+    assert!(refused(check_sizes(
+        frame,
+        &[[128, 128], [4096, 4096]],
+        SESSION
+    )));
+    assert!(check_sizes(frame, &[[128, 128], [256, 256]], SESSION).is_ok());
+    assert!(refused(check_sizes(frame, &[[256, 258]], SESSION)));
+    // Sixteen times as large as a reference, and one sample past it.
+    assert!(check_sizes(([2048, 2048], false, true), &[[128, 128]], SESSION).is_ok());
+    assert!(refused(check_sizes(
+        ([2049, 2048], false, true),
+        &[[128, 128]],
+        SESSION
+    )));
+}
+
+/// An intra-only or error resilient frame resetting a coded frame context other than 0
+/// (`reset_frame_context` 2) is refused: the structure can't name both that context and the
+/// one the frame decodes with.
+#[test]
+fn refuses_a_reset_of_a_context_other_than_the_one_decoded_with() {
+    let mut h = header("altref", 1);
+    h.intra_only = true;
+    h.reset_frame_context = 2;
+    h.coded_frame_context_idx = 1;
+    h.frame_context_idx = 0;
+    assert!(matches!(
+        refuse(&h, None, false),
+        Err(DecodeError::Unsupported(_))
+    ));
+    h.coded_frame_context_idx = 0;
+    assert!(refuse(&h, None, false).is_ok());
+    h.coded_frame_context_idx = 3;
+    h.reset_frame_context = 3;
+    assert!(refuse(&h, None, false).is_ok());
+    h.intra_only = false;
+    h.error_resilient_mode = true;
+    h.reset_frame_context = 2;
+    assert!(refuse(&h, None, false).is_err());
+}
+
+/// After a frame is shown again, an inter frame of the same size that isn't error resilient is
+/// refused, whether or not the frame decoded before it was shown; nothing else is.
+#[test]
+fn refuses_an_inter_frame_after_a_frame_shown_again() {
+    let jobs: Vec<Job> = jobs("altref").into_iter().map(|j| j.job).collect();
+    let (key, inter) = (jobs[0].clone(), jobs[1].clone());
+    assert!(!inter.header.intra() && !inter.header.error_resilient_mode);
+    let decode = |job: &Job| Step::Decode(Box::new(job.clone()));
+    let output = |slot| Step::Output {
+        slot,
+        order: 0,
+        tag: None,
+    };
+    for shown in [true, false] {
+        let mut front = <Front as FrontEnd>::new(&Limits::default());
+        let mut first = key.clone();
+        first.header.show_frame = shown;
+        assert!(front.step(decode(&first)).is_ok());
+        if shown {
+            assert!(front.step(output(first.slot)).is_ok());
+        }
+        // Without a frame shown again, the next frame decodes.
+        let mut plain = <Front as FrontEnd>::new(&Limits::default());
+        assert!(plain.step(decode(&first)).is_ok());
+        if shown {
+            assert!(plain.step(output(first.slot)).is_ok());
+        }
+        assert!(plain.step(decode(&inter)).is_ok());
+        // Shown again: refused.
+        assert!(front.step(output(first.slot)).is_ok());
+        assert!(matches!(
+            front.step(decode(&inter)),
+            Err(DecodeError::Unsupported(_))
+        ));
+        // An intra frame, or one of another size, is decoded after it.
+        let mut other = inter.clone();
+        other.header.size = [64, 64];
+        let mut again = <Front as FrontEnd>::new(&Limits::default());
+        assert!(again.step(decode(&first)).is_ok());
+        assert!(again.step(output(first.slot)).is_ok());
+        if shown {
+            assert!(again.step(output(first.slot)).is_ok());
+        }
+        assert!(again.step(decode(&other)).is_ok());
+        assert!(again.step(decode(&key)).is_ok());
+    }
 }
