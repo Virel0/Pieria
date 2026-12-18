@@ -265,8 +265,9 @@ fn names_vp9s_extension_and_operation() {
     profile.with(|info, _| {
         assert_eq!(info.video_codec_operation.as_raw(), ffi::OPERATION);
         // SAFETY: the chain's first structure is the VP9 profile structure `with` keeps alive
-        // for the call.
-        let codec = unsafe { &*info.p_next.cast::<ffi::ProfileInfo>() };
+        // for the call; `as_ref` refuses a null pointer.
+        let codec = unsafe { info.p_next.cast::<ffi::ProfileInfo>().as_ref() }
+            .expect("a VP9 profile chains its codec structure");
         assert_eq!(codec.s_type.as_raw(), 1_000_514_003);
         assert_eq!(codec.std_profile, 2);
     });
