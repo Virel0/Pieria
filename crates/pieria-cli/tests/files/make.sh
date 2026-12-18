@@ -75,8 +75,13 @@ vp9_colour vp9-bt709-full-256x144.webm \
   range=pc:colorspace=bt709:color_primaries=bt709:color_trc=bt709 yuv420p
 vp9_colour vp9-pq-256x144.webm \
   range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084 yuv420p10le
+# The BT.709 full-range stream copied into MP4 with its colour unspecified, so the file has no
+# `colr` and only the frame headers say BT.709 at full range.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i vp9-bt709-full-256x144.webm -c copy -colorspace unspecified \
+  -color_primaries unspecified -color_trc unspecified vp9-bt709-full-256x144.mp4
 # 10-bit BT.2020 PQ with HDR10's static metadata in the WebM Colour element: a mastering
-# display of 0.005 to 1000 cd/m2 with BT.2020's primaries (MasteringMetadata), MaxCLL 400 and
+# display of 0.005 to 1000 cd/m2 with P3-D65 primaries (MasteringMetadata), MaxCLL 400 and
 # MaxFALL 100, which ffmpeg's options give the input and its muxer writes. The pictures' codes are
 # scaled to 0.65 of their range about black and grey, so the brightest, read as PQ, is near
 # 390 cd/m2: within what the metadata says, and dim enough that tone mapping from a 400 cd/m2

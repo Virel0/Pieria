@@ -43,6 +43,9 @@ fn reads_vp9s_depth_and_colour_from_its_first_key_frame() {
             colour(1, 1, 1, true),
             None,
         ),
+        // yuv420p, unknown, unknown, bt709, pc: the MP4 copy has no `colr`, so the primaries
+        // and transfer are unspecified
+        ("vp9-bt709-full-256x144.mp4", 8, colour(2, 2, 1, true), None),
         // yuv420p10le, bt2020, smpte2084, bt2020nc, tv
         (
             "vp9-pq-256x144.webm",
