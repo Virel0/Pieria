@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, Format, Frame, Stats};
-use pieria_probe::Details;
+use pieria_gpu::picture::Light;
 
 use super::run::{Output, Stopped};
 use super::{
-    Api, Input, Options, burn, container, decoder, nvdec, open_input, read_failure, run, vp9_choice,
+    Api, Input, Options, burn, container, decoder, nvdec, open_input, process, read_failure, run,
+    vp9_choice,
 };
 use crate::Failure;
 
@@ -59,6 +60,7 @@ pub(super) fn attempt(
             first,
             times,
             colour: None,
+            light: Light::default(),
         };
         return decode_stream(&target, stream, &mut next, output);
     };
@@ -89,18 +91,20 @@ struct Target<'a> {
     skip: u64,
 }
 
-/// The stream to decode: its codec, its first unit, its own times, if it has some, and its
-/// container's colour description, if it has one.
+/// The stream to decode: its codec, its first unit, its own times, if it has some, and for VP9
+/// its container's own colour description, if it has one, and HDR light
+/// ([`process::Container`]).
 struct Stream {
     codec: Codec,
     first: Option<Vec<u8>>,
     times: Option<burn::Times>,
     colour: Option<pieria_probe::Colour>,
+    light: Light,
 }
 
 impl Stream {
     /// The stream `chosen` names in its file, starting with `first`, timed by `presented` if
-    /// given, with the colour the container describes.
+    /// given, with what the container says beside it.
     fn of_file(
         chosen: &container::Chosen,
         first: Option<Vec<u8>>,
@@ -110,10 +114,8 @@ impl Stream {
             codec: chosen.codec,
             first,
             times: presented.map(burn::Times::Container),
-            colour: match &chosen.stream.details {
-                Details::Video(v) => v.colour,
-                _ => None,
-            },
+            colour: chosen.container.colour,
+            light: chosen.container.light,
         }
     }
 }
@@ -155,9 +157,13 @@ fn decode_with(
     };
     let mut sink = |frame: &Frame<'_>| output.write(frame);
     let (wanted, script) = (&target.options.wanted, target.script);
-    let colour = stream.colour.as_ref();
+    let container = process::Container {
+        colour: stream.colour,
+        bit_depth: None,
+        light: stream.light,
+    };
     let mut following =
-        decoder::Following::new(decoder, wanted, codec, script, stream.times, colour);
+        decoder::Following::new(decoder, wanted, codec, script, stream.times, &container);
     let skip = target.skip;
     let produced = run::feed(
         &mut following,

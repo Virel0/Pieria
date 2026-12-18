@@ -1,7 +1,8 @@
 //! A video stream's details from its codec's own headers: the parameter sets in an H.264 or
-//! HEVC configuration record, AV1's, MPEG-2's or VC-1's sequence header, or VC-1's `STRUCT_C`.
+//! HEVC configuration record, AV1's, MPEG-2's or VC-1's sequence header, VC-1's `STRUCT_C`, or
+//! VP9's first key frame.
 
-use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, vc1};
+use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, vc1, vp9};
 
 use crate::report::{Chroma, Colour};
 
@@ -140,6 +141,29 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
         interlaced: Some(false),
         parameter_sets_in_stream_only: false,
         reorder_frames: None,
+    })
+}
+
+/// VP9's first key frame, in `frame`, a frame or superframe as a container stores it: its bit
+/// depth and colour configuration (VP9 Bitstream & Decoding Process Specification v0.7, 6.2.2),
+/// read by `pieria-headers`, with what the frame leaves out taken from `container`, the
+/// container's colour description ([`vp9::ColorConfig::colour`]): the primaries and transfer,
+/// and the matrix where `color_space` is unknown or reserved. None where no frame reads, or the
+/// first isn't a key frame.
+pub(crate) fn vp9(frame: Option<&[u8]>, container: Option<Colour>) -> Option<Facts> {
+    let mut stream = vp9::Stream::new();
+    let header = vp9::frames(frame?)
+        .ok()?
+        .into_iter()
+        .find_map(|f| match stream.frame(f) {
+            Ok(Some(vp9::Frame::Decode { header, .. })) => Some(header),
+            _ => None,
+        })?;
+    let outside = container.map(|c| [c.primaries, c.transfer, c.matrix]);
+    Some(Facts {
+        bit_depth: Some(header.color.bit_depth),
+        colour: Some(colour(header.color.colour(outside))),
+        ..Facts::default()
     })
 }
 

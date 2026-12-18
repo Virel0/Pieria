@@ -18,7 +18,7 @@ use super::placement::Placement;
 use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::nvdec::Api;
-use crate::gpu_decode::process::Wanted;
+use crate::gpu_decode::process::{Container, Wanted};
 use crate::{Failure, failure};
 
 /// The interface the video is decoded through, as `gpu-decode` chooses it: Vulkan Video for
@@ -67,17 +67,22 @@ pub(crate) fn decoding(
 /// no keyframe, isn't read to its end before decoding starts.
 const DEPTH_PACKETS: usize = 16;
 
-/// The source's bit depth: as the probe gives it, else for VP9, whose container seldom says,
-/// as the colour configuration of the first frame that reads does (VP9 Bitstream & Decoding
-/// Process Specification v0.7, 6.2.2), looking no further than the first keyframe or
-/// [`DEPTH_PACKETS`] packets; none where neither says.
+/// The source's bit depth: as the probe gives it, but for VP9 as the container itself says
+/// (Matroska's `BitsPerChannel`, which it seldom gives), else as the colour configuration of
+/// the first frame from `start` that reads does (VP9 Bitstream & Decoding Process Specification
+/// v0.7, 6.2.2), looking no further than the first keyframe or [`DEPTH_PACKETS`] packets; none
+/// where neither says. The probe's VP9 depth, from the file's first frame alone, isn't taken:
+/// a file whose first frame doesn't read would be taken as 8 bits.
 pub(crate) fn source_depth(
     (source, file): (&std::fs::File, &File<'_>),
     (tracks, start): (&Tracks, Option<Start>),
     (codec, details): (Codec, &pieria_probe::Video),
 ) -> Result<Option<u8>, Failure> {
-    if details.bit_depth.is_some() || codec != Codec::Vp9 {
+    if codec != Codec::Vp9 {
         return Ok(details.bit_depth);
+    }
+    if let Some(bits) = Container::of(file, tracks.video).bit_depth {
+        return Ok(Some(bits));
     }
     let limits = Limits::default();
     let mut scan = DepthScan::default();
@@ -200,6 +205,20 @@ pub(crate) fn empty_edits_ns(edits: &[pieria_mp4::Edit], timescale: u32) -> i64 
         .fold(0, u64::saturating_add);
     let ns = u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1));
     i64::try_from(ns).unwrap_or(i64::MAX)
+}
+
+/// The colour description the output's is made from: the probe's, but for VP9 its container's
+/// own. The probe's takes VP9's matrix and range from its first frame, and tagging what VP9's
+/// frames say is a change of behaviour not yet decided.
+pub(crate) fn tagged(
+    input: &super::video::Input<'_>,
+    details: &pieria_probe::Video,
+) -> Option<pieria_probe::Colour> {
+    if input.codec == Codec::Vp9 {
+        input.colour()
+    } else {
+        details.colour
+    }
 }
 
 /// The colour of the pictures encoded, as the container describes it: BT.709 where tone-mapped,

@@ -303,22 +303,24 @@ pub(crate) struct Following<'d, 'g> {
 }
 
 impl<'d, 'g> Following<'d, 'g> {
-    /// Feeds `decoder`; `container` is the container's colour description, which VP9's
-    /// headers need beside them.
+    /// Feeds `decoder`; `container` is what it is told beside the stream
+    /// ([`process::Container`]): VC-1's colour, which the probe reads from its sequence header,
+    /// and VP9's container's own colour description and the light tone mapping takes, which VP9
+    /// has nowhere else.
     pub(crate) fn new(
         decoder: &'d mut Decoder<'g>,
         wanted: &'d process::Wanted,
         codec: Codec,
         script: Option<&'d Script>,
         times: Option<Times>,
-        container: Option<&pieria_probe::Colour>,
+        container: &process::Container,
     ) -> Self {
         Self {
             decoder,
             wanted,
             codec,
-            stream: process::Stream::starting(codec, container),
-            vp9: (codec == Codec::Vp9).then(|| process::Vp9Colour::new(container)),
+            stream: container.stream(codec),
+            vp9: (codec == Codec::Vp9).then(|| process::Vp9Colour::new(container.colour.as_ref())),
             script,
             ycbcr: script.map(|s| s.ycbcr),
             times,

@@ -143,3 +143,89 @@ fn maps_every_colour_space_to_its_matrix() {
         assert_eq!(got, want, "{container:?}");
     }
 }
+
+/// What the container of `crates/pieria-cli/tests/files/NAME` says beside its first track.
+fn container_of(name: &str) -> Container {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let file = std::fs::File::open(path).unwrap();
+    let limits = Limits::default();
+    if name.ends_with(".mp4") {
+        let movie = pieria_mp4::read(&file, &limits).unwrap();
+        Container::of(&File::Mp4(&movie), 1)
+    } else {
+        let mkv = pieria_mkv::read(&file, &limits).unwrap();
+        Container::of(&File::Matroska(&mkv), 1)
+    }
+}
+
+#[test]
+fn takes_the_light_to_tone_map_from_matroskas_mastering_metadata() {
+    // `make.sh` gives the file a mastering display of 0.005 to 1000 cd/m2, MaxCLL 400 and
+    // MaxFALL 100.
+    let said = container_of("vp9-pq-mastering-256x144.webm");
+    let light = Light {
+        mastering_peak: Some(1000.0),
+        mastering_black: Some(0.005),
+        max_cll: Some(400.0),
+    };
+    assert_eq!(said.light, light);
+    assert_eq!(
+        said.colour,
+        Some(pieria_probe::Colour {
+            full_range: Some(false),
+            ..container(9, 16, 9)
+        })
+    );
+    assert_eq!(said.bit_depth, None);
+    // The stream starts with it for VP9, and tone-maps from its MaxCLL rather than the
+    // assumed peak of 1000 cd/m2.
+    let mut stream = said.stream(Codec::Vp9);
+    let mut colour = Vp9Colour::new(said.colour.as_ref());
+    for chunk in chunks("vp9-pq-mastering-256x144.webm") {
+        colour.see(&chunk, &mut stream);
+    }
+    let mut wanted = Wanted::default();
+    wanted.take("--tonemap", "sdr");
+    let p = stream.process(&wanted).unwrap().unwrap();
+    let Colour::ToneMap { light: given, .. } = p.colour else {
+        panic!("not tone-mapped: {:?}", p.colour);
+    };
+    assert_eq!(given, light);
+    assert_eq!(given.range(203.0), [0.005, 400.0]);
+    // Other codecs' light comes from their own units, not the container.
+    assert_eq!(said.stream(Codec::H265).light, Light::default());
+    // Without mastering metadata, nothing is said.
+    let plain = container_of("vp9-pq-256x144.webm");
+    assert_eq!(plain.light, Light::default());
+    assert_eq!(plain.stream(Codec::Vp9).light.range(203.0), [0.0, 1000.0]);
+}
+
+#[test]
+fn takes_only_the_containers_own_colour() {
+    // The MP4 copy has no `colr`, though the probe gives its frame's range.
+    assert_eq!(container_of("vp9-altref-256x144.mp4"), Container::default());
+    let webm = container_of("vp9-bt709-full-256x144.webm");
+    let full = pieria_probe::Colour {
+        full_range: Some(true),
+        ..container(1, 1, 1)
+    };
+    assert_eq!(webm.colour, Some(full));
+}
+
+#[test]
+fn takes_matroskas_bit_depth_and_passes_over_a_max_cll_of_0() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files/vp9-pq-mastering-256x144.webm");
+    let file = std::fs::File::open(path).unwrap();
+    let mkv = pieria_mkv::read(&file, &Limits::default()).unwrap();
+    let mut track = mkv.tracks[0].clone();
+    let described = track.video.as_mut().unwrap().colour.as_mut().unwrap();
+    described.bits_per_channel = 10;
+    described.max_cll = Some(0);
+    let said = Container::of_track(&track);
+    assert_eq!(said.bit_depth, Some(10));
+    assert_eq!(said.light.max_cll, None);
+    assert_eq!(said.light.mastering_peak, Some(1000.0));
+}

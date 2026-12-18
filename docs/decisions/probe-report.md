@@ -46,6 +46,13 @@ MPEG-1 video's aren't read. Video's reorder count, the frames its decoder holds 
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
 and from MPEG-2's low delay flag as observed; H.264 without the restriction leaves it unknown,
 where ffprobe gives a count ffmpeg works out by decoding.
+VP9's bit depth and colour come from its first frame, where that frame is a key frame whose
+uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7, 6.2): the bit
+depth, `color_range` as the range, and `color_space` as H.273's matrix. VP9 carries no primaries
+or transfer, so those come from the container (Matroska's `Colour`, MP4's `colr`), as does the
+matrix where `color_space` is unknown or reserved, and BT.2020's constant luminance where the
+container says so; the frame's range stands even where every code is unspecified. Only the
+first frame is read, as for AV1's sequence header in its first frame.
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
