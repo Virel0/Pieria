@@ -4,11 +4,14 @@
 (docs/benchmarks/2026-12-18-av1-speed-rule.md).
 
     python3 av1_speed.py --encoder PATH/av1_encode --work DIR [--frames 60] [--threads N]
-        [--presets 4] [--tools all] [--rates 2500000,5000000,10000000,20000000] [--clips A,B,C] [--skip-svt]
+        [--presets 4] [--tools all] [--tiles -] [--rates 2500000,5000000,10000000,20000000]
+        [--clips A,B,C] [--skip-svt]
 
 Each encode is decoded with dav1d and scored against its source with ffmpeg's psnr and ssim
 filters; Pieria's reconstruction must equal dav1d's frames. Wall time, processor time and peak
-memory come from os.wait4. Standard library only; ffmpeg and dav1d are found on PATH.
+memory come from os.wait4, of a run that writes the stream alone, as ffmpeg's does; Pieria's
+encoder then runs again, not timed, to write its reconstruction, and must write the same stream.
+Standard library only; ffmpeg and dav1d are found on PATH.
 """
 
 import argparse
@@ -72,6 +75,7 @@ def main():
     p.add_argument("--threads", default=str(os.cpu_count()))
     p.add_argument("--presets", default="4")
     p.add_argument("--tools", default="all")
+    p.add_argument("--tiles", default="-", help="Pieria's tiles, as av1_encode takes them")
     p.add_argument("--rates", default="2500000,5000000,10000000,20000000")
     p.add_argument("--clips", default="A,B,C")
     p.add_argument("--svt-preset", default="10")
@@ -103,14 +107,23 @@ def main():
                 jobs.append((f"svt-p{a.svt_preset}", [*cmd, "-f", "ivf", stream], False))
             for preset in a.presets.split(","):
                 for threads in a.threads.split(","):
-                    cmd = [a.encoder, source, str(WIDTH), str(HEIGHT), bits, "120", stream, recon]
-                    cmd += [str(6 * FPS), a.tools, f"{rate}@{FPS}", "-", threads, preset]
+                    cmd = [a.encoder, source, str(WIDTH), str(HEIGHT), bits, "120", stream, "-"]
+                    cmd += [str(6 * FPS), a.tools, f"{rate}@{FPS}", a.tiles, threads, preset]
                     jobs.append((f"pieria-p{preset}-t{threads}", cmd, True))
             for config, cmd, own in jobs:
                 wall, cpu, peak = run(cmd)
                 subprocess.run(["dav1d", "-q", "-i", stream, "-o", decoded], check=True)
-                if own and open(decoded, "rb").read() != open(recon, "rb").read():
-                    sys.exit(f"{config} {clip} {rate}: dav1d's frames differ from the reconstruction")
+                if own:
+                    # Once more, not timed, writing the reconstruction: the same stream, and
+                    # the frames dav1d decodes from it.
+                    again = os.path.join(a.work, "check.ivf")
+                    run([*cmd[:6], again, recon, *cmd[8:]])
+                    same = open(again, "rb").read() == open(stream, "rb").read()
+                    os.remove(again)
+                    if not same:
+                        sys.exit(f"{config} {clip} {rate}: a second run wrote another stream")
+                    if open(decoded, "rb").read() != open(recon, "rb").read():
+                        sys.exit(f"{config} {clip} {rate}: not dav1d's frames")
                 psnr, ssim = score(decoded, source, fmt)
                 row = [clip, config, "rate", rate, ivf_bytes(stream), a.frames, FPS]
                 out.writerow(row + [f"{psnr:.3f}", f"{ssim:.5f}", f"{wall:.2f}", f"{cpu:.2f}", f"{peak:.0f}"])

@@ -141,6 +141,40 @@ impl Reference<'_> {
         total
     }
 }
+impl Reference<'_> {
+    /// [`Reference::sad`] at whole samples over one sample in sixteen of the block, every
+    /// fourth of every fourth row: a guess at the whole sum, for a coarse search.
+    pub(crate) fn sad_sparse(
+        &self,
+        source: &Plane,
+        (x, y, n): (usize, usize, usize),
+        (dx, dy): (i64, i64),
+    ) -> u64 {
+        let [plane, ..] = self.planes;
+        let [pw, ..] = self.widths;
+        let [ph, ..] = self.heights;
+        let (rx, ry) = (x as i64 + dx, y as i64 + dy);
+        let inside = rx >= 0 && ry >= 0 && rx as usize + n <= pw && ry as usize + n <= ph;
+        let mut total = 0u32;
+        for i in (2..n).step_by(4) {
+            let src = source.row(x, y + i, n).iter().skip(2).step_by(4);
+            if inside {
+                let start = (ry as usize + i) * pw + rx as usize;
+                let line = plane.get(start..start + n).unwrap_or(&[]);
+                for (&s, &r) in src.zip(line.iter().skip(2).step_by(4)) {
+                    total += u32::from(s.abs_diff(r));
+                }
+            } else {
+                for (j, &s) in src.enumerate() {
+                    let r = self.at(0, rx + 2 + 4 * j as i64, ry + i as i64);
+                    total += u32::from(s).abs_diff(r as u32);
+                }
+            }
+        }
+        u64::from(total)
+    }
+}
+
 /// `Round2Signed( x, n )`.
 fn round2_signed(x: i64, n: u32) -> i64 {
     let round = |x: i64| (x + (1 << (n - 1))) >> n;

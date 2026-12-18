@@ -6,7 +6,7 @@
 //! `NEARMV` and `NEWMV` start from, and the contexts of `new_mv`, `zero_mv`, `ref_mv` and
 //! `drl_mode`.
 
-use crate::frame::{Entry, Grid, Mv, TileRect, inter_mode};
+use crate::frame::{Entry, Grid, Inter, Mv, TileRect, inter_mode};
 
 /// `REF_CAT_LEVEL`: the bonus weight of the candidates next to the block.
 const REF_CAT_LEVEL: u32 = 640;
@@ -56,6 +56,31 @@ impl Stack {
     }
 }
 
+impl Stack {
+    /// How the vector `mv` is coded with this stack: as the mode that predicts it exactly
+    /// where one does (`NEARESTMV`, `GLOBALMV`, `NEARMV` at index 1), else as `NEWMV` from
+    /// the first entry; none if the difference can't be coded.
+    pub(crate) fn code(&self, mv: Mv, allow_hp: bool) -> Option<Inter> {
+        let of = |mode, ref_mv_idx| Inter {
+            mode,
+            ref_mv_idx,
+            mv,
+        };
+        if mv == self.pred(inter_mode::NEARESTMV, 0) {
+            return Some(of(inter_mode::NEARESTMV, 0));
+        }
+        if mv == [0, 0] {
+            return Some(of(inter_mode::GLOBALMV, 0));
+        }
+        if mv == self.pred(inter_mode::NEARMV, 1) {
+            return Some(of(inter_mode::NEARMV, 1));
+        }
+        let pred = self.pred(inter_mode::NEWMV, 0);
+        let codable = |d: i32| crate::mvcode::codable(d, allow_hp);
+        (codable(mv[0] - pred[0]) && codable(mv[1] - pred[1])).then(|| of(inter_mode::NEWMV, 0))
+    }
+}
+
 /// [`find_in`] for a frame of one tile.
 #[cfg(test)]
 pub(crate) fn find<F: Fn(usize, usize) -> bool>(
@@ -83,6 +108,18 @@ pub(crate) fn find_in<F: Fn(usize, usize) -> bool>(
     grid: &Grid,
     written: F,
     tile: TileRect,
+    at: (usize, usize, u32),
+    allow_hp: bool,
+) -> Stack {
+    find_with(grid, (written, |_, _| false), tile, at, allow_hp)
+}
+
+/// [`find_in`] where blocks were searched without their mode ([`inter_mode::ANY`]): `new`
+/// says which of those were then coded as `NEWMV`.
+pub(crate) fn find_with<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool>(
+    grid: &Grid,
+    (written, new): (F, N),
+    tile: TileRect,
     (r, c, bsl): (usize, usize, u32),
     allow_hp: bool,
 ) -> Stack {
@@ -90,6 +127,7 @@ pub(crate) fn find_in<F: Fn(usize, usize) -> bool>(
     let mut f = Finder {
         grid,
         written,
+        new,
         tile,
         r: r as isize,
         c: c as isize,
@@ -105,9 +143,10 @@ pub(crate) fn find_in<F: Fn(usize, usize) -> bool>(
     f.stack
 }
 
-struct Finder<'a, F> {
+struct Finder<'a, F, N> {
     grid: &'a Grid,
     written: F,
+    new: N,
     tile: TileRect,
     r: isize,
     c: isize,
@@ -121,7 +160,7 @@ struct Finder<'a, F> {
     found_match: bool,
 }
 
-impl<F: Fn(usize, usize) -> bool> Finder<'_, F> {
+impl<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool> Finder<'_, F, N> {
     /// The ordered steps of 7.10.2.
     fn search(&mut self) {
         self.scan_row(-1);
@@ -241,7 +280,8 @@ impl<F: Fn(usize, usize) -> bool> Finder<'_, F> {
             return;
         }
         let mv = self.lower(e.mv);
-        if e.y_mode == inter_mode::NEWMV {
+        let any = e.y_mode == inter_mode::ANY && (self.new)(mr as usize, mc as usize);
+        if e.y_mode == inter_mode::NEWMV || any {
             self.new_count += 1;
         }
         self.found_match = true;

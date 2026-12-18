@@ -1,31 +1,55 @@
 //! The fast search of an inter frame, for presets with no time to try a block several ways.
-//! A square is decided top down from what a cheap motion search measures: one vector from the
-//! motion vector stack's vectors and the square above's, by sums of absolute differences read
-//! straight from the planes. A square that its vector predicts well enough, or evenly over
-//! its quarters, is coded whole, once: predicted as the decoder will and, unless it is
+//! A square is decided top down from what a cheap motion search measures: one vector from
+//! those handed down (a coarse search's for the superblock and those around it, then the
+//! vector of the square above and of the quarters before it), by sums of absolute differences
+//! read straight from the planes. A square that its vector predicts well enough, or evenly
+//! over its quarters, is coded whole, once: predicted as the decoder will and, unless it is
 //! predicted well enough to go without, its residual transformed with the DCT, or left out
-//! where that costs less. Others are split. Only a
-//! block predicted badly is also tried as an intra block.
+//! where that costs less. Others are split.
+//!
+//! Nothing here reads another superblock: not its samples, and not its vectors, since the
+//! motion vector stack is left to the tile's writer, which picks the mode that codes each
+//! vector ([`inter_mode::ANY`]). So a frame's superblocks are searched in any order, all at
+//! once. A block predicted badly is listed to be tried as an intra block afterwards
+//! (`retry`), which does read its neighbours.
 
 use super::inter::{Candidate, Choice};
+use super::retry::Retry;
 use super::{Search, block};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Inter, Mv, Node, inter_mode};
 use crate::inter::Reference;
-use crate::motion::{self, Spot};
+use crate::motion::{self, APART_LIMIT, Spot};
 use crate::mvcode;
 use crate::mvstack::{self, Stack};
 use crate::tables::tx_type;
 
 impl Search<'_> {
-    /// Decides and reconstructs the square at `r`, `c` of an inter frame, `hint` being the
-    /// vector found for the square it is a quarter of.
-    pub(super) fn fast_node(
+    /// Decides and reconstructs the superblock at `r`, `c` of an inter frame as inter blocks
+    /// alone, starting its motion search from `scouts`, the first being its own. Gives also
+    /// the blocks to try again as intra blocks, in decoding order.
+    pub(crate) fn fast_superblock(
+        &mut self,
+        r: usize,
+        c: usize,
+        reference: &Reference<'_>,
+        scouts: &[Mv],
+    ) -> (Node, Vec<Retry>) {
+        let mut retries = Vec::new();
+        let node = self.fast_node(r, c, 4, reference, scouts, &mut retries);
+        (node, retries)
+    }
+
+    /// Decides and reconstructs the square at `r`, `c` of an inter frame, `hints` being the
+    /// vectors to start from: first the one its own is coded against in the search's
+    /// reckoning (the vector of the square it is a quarter of), then any others.
+    fn fast_node(
         &mut self,
         r: usize,
         c: usize,
         bsl: u32,
         reference: &Reference<'_>,
-        hint: Mv,
+        hints: &[Mv],
+        retries: &mut Vec<Retry>,
     ) -> Node {
         if r >= self.frame.mi_rows || c >= self.frame.mi_cols {
             return Node::Outside;
@@ -33,12 +57,8 @@ impl Search<'_> {
         let half = 1usize << (bsl - 1);
         let whole = r + half < self.frame.mi_rows && c + half < self.frame.mi_cols;
         if bsl > 1 && !whole {
-            return self.fast_split(r, c, bsl, reference, hint);
+            return self.fast_split(r, c, bsl, reference, hints, retries);
         }
-        let grid = &self.frame.grid;
-        let written = |r, c| grid.entry(r, c).written;
-        let tile = self.frame.tile;
-        let stack = mvstack::find_in(grid, written, tile, (r, c, bsl), ALLOW_HIGH_PRECISION_MV);
         let n = 4usize << bsl;
         let (x, y) = (c * 4, r * 4);
         let area = (n * n) as u64;
@@ -51,12 +71,24 @@ impl Search<'_> {
             frame: (self.frame.width, self.frame.height),
         };
         let [source, ..] = self.frame.source;
-        let starts = [stack.mv(0), hint, stack.mv(1), [0, 0]];
-        let origin = stack.pred(inter_mode::NEWMV, 0);
+        // The stack as the superblock's own blocks alone give it: a guess at the one the
+        // block is written with, which may also hold vectors of the superblocks around.
+        let grid = &self.frame.grid;
+        let written = |r, c| grid.entry(r, c).written;
+        let tile = self.frame.tile;
+        let stack = mvstack::find_in(grid, written, tile, (r, c, bsl), ALLOW_HIGH_PRECISION_MV);
+        let origin = match stack.found {
+            0 => hints.first().copied().unwrap_or([0, 0]),
+            _ => stack.pred(inter_mode::NEWMV, 0),
+        };
+        let mut starts = vec![origin];
+        starts.extend_from_slice(hints);
+        starts.extend([stack.mv(1), [0, 0]]);
         let work = (self.lambda.sqrt(), area * step / 16);
-        let (mv, sad) = motion::search_fast(reference, source, &spot, (&starts, origin), work);
+        let from = (starts.as_slice(), origin);
+        let (mv, sad) = motion::search_within(reference, source, &spot, from, work, APART_LIMIT);
         if bsl > 1 && self.splits(reference, &spot, mv, sad, step) {
-            return self.fast_split(r, c, bsl, reference, mv);
+            return self.fast_split(r, c, bsl, reference, &[mv], retries);
         }
         let sources = [
             block(&self.frame.source[0], x, y, n),
@@ -76,7 +108,7 @@ impl Search<'_> {
         } else {
             mv
         };
-        let candidate = candidate(&stack, mv);
+        let candidate = candidate(&stack, origin, mv);
         // Without a transform type to try, the block is coded without residual.
         let kinds: &[u8] = if predicted_well(sad, area, step) {
             &[]
@@ -84,8 +116,11 @@ impl Search<'_> {
             &[tx_type::DCT_DCT]
         };
         let choice: Choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources, kinds);
-        let intra = bsl < 4 && !choice.skip && predicted_badly(sad, area, step);
-        self.settle(r, c, bsl, choice, intra).0
+        if bsl < 4 && !choice.skip && predicted_badly(sad, area, step) {
+            let cost = choice.cost;
+            retries.push(Retry { r, c, cost });
+        }
+        self.apply_inter(r, c, bsl, choice).0
     }
 
     /// Whether the square `spot`, predicted by `mv` with the sum of absolute differences
@@ -111,20 +146,40 @@ impl Search<'_> {
         spot.n == 32 || worst * 8 > sad * 3
     }
 
+    /// The square at `r`, `c` as four quarters, each starting from `hints` and from the
+    /// vectors of the quarters before it.
     fn fast_split(
         &mut self,
         r: usize,
         c: usize,
         bsl: u32,
         reference: &Reference<'_>,
-        hint: Mv,
+        hints: &[Mv],
+        retries: &mut Vec<Retry>,
     ) -> Node {
         let half = 1usize << (bsl - 1);
-        let a = self.fast_node(r, c, bsl - 1, reference, hint);
-        let b = self.fast_node(r, c + half, bsl - 1, reference, hint);
-        let d = self.fast_node(r + half, c, bsl - 1, reference, hint);
-        let e = self.fast_node(r + half, c + half, bsl - 1, reference, hint);
+        let mut hints = hints.to_vec();
+        let mut quarter = |search: &mut Self, r, c| {
+            let node = search.fast_node(r, c, bsl - 1, reference, &hints, retries);
+            if let Some(mv) = vector(&node).filter(|mv| !hints.contains(mv)) {
+                hints.push(mv);
+            }
+            node
+        };
+        let a = quarter(self, r, c);
+        let b = quarter(self, r, c + half);
+        let d = quarter(self, r + half, c);
+        let e = quarter(self, r + half, c + half);
         Node::Split(Box::new([a, b, d, e]))
+    }
+}
+
+/// The vector of the first inter block of `node`, if it has one.
+fn vector(node: &Node) -> Option<Mv> {
+    match node {
+        Node::Block(b) => b.inter.map(|i| i.mv),
+        Node::Split(quarters) => quarters.iter().find_map(vector),
+        Node::Outside => None,
     }
 }
 
@@ -144,37 +199,35 @@ fn predicted_badly(sad: u64, area: u64, step: u64) -> bool {
     sad > area * step * 2
 }
 
-/// How the vector `mv` is coded with `stack`: as the mode that predicts it exactly where one
-/// does, else as `NEWMV` from the stack's first entry, or as `NEARESTMV`'s own vector where
-/// the difference can't be coded.
-fn candidate(stack: &Stack, mv: Mv) -> Candidate {
-    let of = |mode, ref_mv_idx, mv, bits| Candidate {
-        inter: Inter {
-            mode,
-            ref_mv_idx,
-            mv,
-        },
-        bits,
-    };
-    let nearest = stack.pred(inter_mode::NEARESTMV, 0);
-    if mv == nearest {
-        return of(inter_mode::NEARESTMV, 0, mv, 1.0);
-    }
-    if mv == [0, 0] {
-        return of(inter_mode::GLOBALMV, 0, mv, 2.5);
-    }
-    if mv == stack.pred(inter_mode::NEARMV, 1) {
-        return of(inter_mode::NEARMV, 1, mv, 3.0);
-    }
-    let pred = stack.pred(inter_mode::NEWMV, 0);
-    let diff = [mv[0] - pred[0], mv[1] - pred[1]];
-    if diff
+/// The vector `mv` as a candidate whose mode the tile's writer picks, with a guess at its
+/// bits from `stack`, the stack the superblock's own blocks give, and `origin`, the vector
+/// it is taken to be coded against: the bits of the mode that predicts it exactly where one
+/// does, else those of `NEWMV` and the difference.
+fn candidate(stack: &Stack, origin: Mv, mv: Mv) -> Candidate {
+    let diff = [mv[0] - origin[0], mv[1] - origin[1]];
+    let found = stack.found > 0;
+    let bits = if mv == origin || (found && mv == stack.pred(inter_mode::NEARESTMV, 0)) {
+        1.0
+    } else if mv == [0, 0] {
+        2.5
+    } else if found && mv == stack.pred(inter_mode::NEARMV, 1) {
+        3.0
+    } else if diff
         .iter()
         .all(|&d| mvcode::codable(d, ALLOW_HIGH_PRECISION_MV))
     {
-        of(inter_mode::NEWMV, 0, mv, 1.0 + mvcode::estimate_bits(diff))
+        1.0 + mvcode::estimate_bits(diff)
     } else {
-        of(inter_mode::NEARESTMV, 0, nearest, 1.0)
+        // Past any codable difference, which `APART_LIMIT` rules out.
+        f64::from(u8::MAX)
+    };
+    Candidate {
+        inter: Inter {
+            mode: inter_mode::ANY,
+            ref_mv_idx: 0,
+            mv,
+        },
+        bits,
     }
 }
 

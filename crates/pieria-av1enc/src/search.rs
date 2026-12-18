@@ -12,6 +12,7 @@
 
 mod fast;
 mod inter;
+pub(crate) mod retry;
 
 use crate::forward::Forward;
 use crate::frame::{Block, Decoded, Entry, Node, SB4, TileState};
@@ -108,7 +109,6 @@ impl<'a> Search<'a> {
         let tile = self.frame.tile;
         self.frame.decoded.clear(r, c, tile);
         match self.reference {
-            Some(reference) if self.effort.fast => self.fast_node(r, c, 4, reference, [0, 0]),
             Some(_) => self.partition(r, c, 4).0,
             None => self.split(r, c, 4).0,
         }

@@ -32,6 +32,8 @@ pub(crate) struct TileWriter<'a> {
     tile: TileRect,
     /// Which 4 × 4 blocks of the tile are written so far, by rows.
     done: Vec<bool>,
+    /// Which 4 × 4 blocks of the tile, searched without a mode, were written as `NEWMV`.
+    new_mvs: Vec<bool>,
     /// With CDEF: `cdef_bits` and each 64 × 64 block's `cdef_idx`.
     cdef: Option<(u8, &'a Choices)>,
     /// Whether the superblock in hand has coded its `cdef_idx`.
@@ -70,6 +72,7 @@ impl<'a> TileWriter<'a> {
             inter,
             tile,
             done: vec![false; w * h],
+            new_mvs: Vec::new(),
             cdef: None,
             cdef_coded: false,
             lr: None,
@@ -131,6 +134,32 @@ impl<'a> TileWriter<'a> {
     pub(crate) fn finish(self) -> Option<(Vec<u8>, Cdfs)> {
         let cdfs = self.cdfs;
         self.w.finish().map(|bytes| (bytes, cdfs))
+    }
+
+    /// Whether the 4 × 4 block at `r`, `c`, searched without a mode, was written as `NEWMV`.
+    fn coded_new(&self, r: usize, c: usize) -> bool {
+        let t = self.tile;
+        let w = t.col_end - t.col_start;
+        t.inside(r as isize, c as isize)
+            && self
+                .new_mvs
+                .get((r - t.row_start) * w + c - t.col_start)
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// Records that block `b`, searched without a mode, is written as `NEWMV`.
+    fn mark_new(&mut self, b: &Block) {
+        let t = self.tile;
+        let (w, n) = (t.col_end - t.col_start, 1usize << b.bsl);
+        if self.new_mvs.is_empty() {
+            self.new_mvs = vec![false; w * (t.row_end - t.row_start)];
+        }
+        for row in b.r..(b.r + n).min(t.row_end) {
+            let from = (row - t.row_start) * w + b.c - t.col_start;
+            let flags = self.new_mvs.iter_mut().skip(from);
+            flags.take(n.min(t.col_end - b.c)).for_each(|f| *f = true);
+        }
     }
 
     /// Whether the 4 × 4 block at `r`, `c` of the tile has been written.

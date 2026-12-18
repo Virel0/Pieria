@@ -178,3 +178,43 @@ fn the_fast_search_stays_within_the_specification_s_range() {
     let mv = refine(&r, &t, ([0, (1 << 14) - 8], [0, (1 << 14) - 8]), 0.0);
     assert!(mv.iter().all(|v| v.abs() < 1 << 14), "{mv:?}");
 }
+
+#[test]
+fn the_scout_finds_a_far_move_to_within_two_samples() {
+    use super::{APART_LIMIT, scout};
+    let (w, h) = (256usize, 256usize);
+    // Slow waves, so that the sum falls all the way to the place the picture moved from.
+    let wave = |x: f64, y: f64| {
+        128.0 + 50.0 * (x * 0.031).sin() * (y * 0.027).cos() + 40.0 * ((x + 2.0 * y) * 0.019).sin()
+    };
+    let plane = |dx: f64, dy: f64| -> Vec<u16> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| wave(x as f64 + dx, y as f64 + dy) as u16))
+            .collect()
+    };
+    let chroma = vec![128; (w / 2) * (h / 2)];
+    let planes = [plane(0.0, 0.0), chroma.clone(), chroma];
+    let r = Reference::new(&planes, w, h).unwrap();
+    let spot = Spot {
+        x: 96,
+        y: 96,
+        n: 64,
+        frame: (w, h),
+    };
+    // 22 samples right and 10 up: a vector of -80 rows and 176 columns, in eighths.
+    let moved = plane_of(&plane(22.0, -10.0), w);
+    let mv = scout(&r, &moved, &spot, 0);
+    assert!(
+        (mv[0] + 80).abs() <= 16 && (mv[1] - 176).abs() <= 16,
+        "{mv:?}"
+    );
+    assert!(mv.iter().all(|v| v % 16 == 0), "even whole samples: {mv:?}");
+    // A picture that didn't move, or one predicted well enough from where it is, stays.
+    let still = plane_of(&planes[0], w);
+    assert_eq!(scout(&r, &still, &spot, 0), [0, 0]);
+    assert_eq!(scout(&r, &moved, &spot, u64::MAX), [0, 0]);
+    // No vector goes past what any stack can code a difference from.
+    let far = Spot { x: 0, y: 0, ..spot };
+    let mv = scout(&r, &moved, &far, 0);
+    assert!(mv.iter().all(|v| v.abs() <= APART_LIMIT), "{mv:?}");
+}
