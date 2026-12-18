@@ -7,13 +7,17 @@
 //! frame's level for it. Transform blocks are the size of their block (`TX_MODE_LARGEST`), at
 //! most 64 × 64 for luma and 32 × 32 for chroma, and blocks are squares of 8 × 8 or more.
 
+mod bands;
 mod choose;
 
+pub(crate) use bands::apply_on;
 #[cfg(test)]
 pub(crate) use choose::choose;
 #[cfg(test)]
 pub(crate) use choose::error;
 pub(crate) use choose::{by_quantizer, choose_to};
+
+use std::ops::Range;
 
 use crate::frame::{Entry, FrameState, Grid};
 use crate::plane::Plane;
@@ -141,13 +145,35 @@ pub(crate) fn filter_plane(
     area: Area,
     lf: LoopFilter,
 ) {
+    filter_part(
+        p,
+        plane,
+        pass,
+        grid,
+        area,
+        lf,
+        (0..area.mi_rows, 0..area.mi_cols),
+    );
+}
+
+/// [`filter_plane`] for the edges at the 4 × 4 rows and columns of `part` alone, each range
+/// starting at an even one.
+fn filter_part(
+    p: &mut Plane,
+    plane: usize,
+    pass: usize,
+    grid: &Grid,
+    area: Area,
+    lf: LoopFilter,
+    (rows, cols): (Range<usize>, Range<usize>),
+) {
     if level(lf, plane, pass) == 0 {
         return;
     }
     let sub = usize::from(plane > 0);
-    for row in (0..area.mi_rows).step_by(1 << sub) {
-        let mut col = 0;
-        while col < area.mi_cols {
+    for row in rows.step_by(1 << sub) {
+        let mut col = cols.start;
+        while col < cols.end {
             col += filter_edge(p, plane, pass, (row, col), grid, area, lf);
         }
     }

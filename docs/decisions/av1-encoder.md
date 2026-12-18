@@ -221,8 +221,11 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   and 5 grid rows as each superblock is finished, so every superblock is searched from what it
   would read in raster order. Tiles add rows that wait for nothing. The tiles are then written
   in parallel, and CDEF's 64 × 64 blocks and loop restoration's units are measured in
-  parallel; the rest (the deblocking filter's level search, applying the filters) stays on the
-  calling thread. Every thread count codes the same stream. A row whose thread stops before
+  parallel; the deblocking filter is applied in parallel too, each plane's vertical edges by
+  bands of superblock rows and its horizontal edges by bands of superblock columns, since
+  an edge reads and changes samples only along its own direction (decided 2026-12-18); the
+  rest (the deblocking filter's level search, applying CDEF and loop restoration) stays on
+  the calling thread. Every thread count codes the same stream. A row whose thread stops before
   it finishes marks itself abandoned so the rows after it stop waiting, and its tile is
   searched again on the calling thread.
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
