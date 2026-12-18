@@ -504,19 +504,22 @@ channel; and on the crafted stream `crates/pieria-dts/tests/files/lbr-lpc.dtshd`
   Matching ffmpeg's decoder there depends on how it was built.
 - **The limits, measured again.** Over 1,200 runs of 12 frames in subband 2 and in subbands 0
   and 1, half with one random set of drift 2e-7 to 1.2e-6 throughout and half with 3 frames of
-  a set past 1e-6 before it, frames 1 to 11 against ffmpeg's decode: with the limits above, 957
-  frames of the first kind are taken as matching, one of them at 1.01 times the LPC test's
-  tolerance, and 508 of the second, 18 of them (in 7 runs) outside it, the worst at 30.9 times:
-  error carried on from the set past the limit, while Pieria's own samples stray from the exact
-  filter's by 1.2e-5 of their RMS, under the 1e-4 allowed. With a carried error limit of 2e-6
-  instead, no frame of the second kind is outside the tolerance (400 taken as matching); the
-  frame at 1.01 strays by 6.1e-7. A drift limit raised to 5e-7 takes 2,959 frames of the first
-  kind, 3 outside the tolerance (worst 1.18), and to 7e-7, 4,697 with 26 outside (worst 2.11).
-  On the real track, 75 of the 76 frames the limits above don't take as matching are within
-  the tolerance its comparison in the decision uses (1e-6 of each sample plus its block's RMS,
-  plus 3e-8); drift limits of 5e-7, 7e-7 and 8e-7 would take 134, 145 and 151 frames, the last
-  including frame 107 at 1.35 times that tolerance, and up to 7e-7 frame 13 stays the first not
-  taken. Carried error limits of 1e-5, 3e-6 and 1e-6 would take 73, 72 and 69.
+  a set past 1e-6 before it, frames 1 to 11 against ffmpeg's decode: with a drift limit of 3e-7
+  and a carried error limit of 1e-4, 957 frames of the first kind are taken as matching, one of
+  them at 1.01 times the LPC test's tolerance, and 508 of the second, 18 of them (in 7 runs)
+  outside it, the worst at 30.9 times: error carried on from the set past the limit, while
+  Pieria's own samples stray from the exact filter's by 1.2e-5 of their RMS, under the 1e-4
+  allowed. A carried error limit of 2e-6 leaves the frame at 1.01, which strays by 6.1e-7; one
+  of 6e-7 leaves none outside, the worst at 0.73, with 564 frames of the first kind and 225 of
+  the second taken as matching. On 800 runs more, from other random sets, 6e-7 left none
+  outside either (0.69 at worst), where 2e-6 let one through at 3.08 times the tolerance. A drift limit raised to 5e-7 takes 2,959 frames of the first kind, 3 outside
+  the tolerance (worst 1.18), and to 7e-7, 4,697 with 26 outside (worst 2.11). On the real
+  track, with a carried error limit of 1e-4, 75 of the 76 frames not taken as matching are
+  within the tolerance its comparison in the decision uses (1e-6 of each sample plus its
+  block's RMS, plus 3e-8); drift limits of 5e-7, 7e-7 and 8e-7 would take 134, 145 and 151
+  frames, the last including frame 107 at 1.35 times that tolerance, and up to 7e-7 frame 13
+  stays the first not taken. Carried error limits of 1e-5, 3e-6, 1e-6 and 6e-7 take 73, 72, 69
+  and 61.
 
 Checked: `lbr-lpc.dtshd`, every code at its own place in consecutive frames, codes at two and
 eight places, codes read without samples, 32 bits of codes alone, a frame without a chunk, a cut
@@ -524,8 +527,12 @@ within the samples, the second channel's codes and grid 1 changing, decodes in P
 1.9e-6 of each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 1e-3).
 The crafted stream `crates/pieria-dts/tests/files/lbr-drift.dtshd` (runs of sets past the drift
 limit, carried error, divergence and the frames after it) decodes in Pieria to within the LPC
-test's tolerance of ffmpeg in every frame Pieria takes as matching (17 of 91), and its runs of the
+test's tolerance of ffmpeg in every frame Pieria takes as matching (7 of 91), and its runs of the
 two sets above decay and grow as ffmpeg's, each frame's RMS within a factor of 4 of ffmpeg's.
+The crafted stream `crates/pieria-dts/tests/files/lbr-carried.dtshd` (4 runs of 3 frames of a set
+past the drift limit, then 9 of a set within it, in subband 2 and in subbands 0 and 1) decodes
+within the tolerance in every frame Pieria takes as matching (3 of 53, at most 0.35 of it); with
+a carried error limit of 1e-4, 28 were taken, 11 of them outside it (up to 9.23 times).
 
 ## Subbands 0 and 1
 

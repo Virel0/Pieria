@@ -152,16 +152,11 @@ fn frames_taken_as_matching_match_ffmpeg() {
         assert!(close(ours as f32, rms, rms), "{line}: RMS {ours}");
         checked += 1;
     }
-    // Codes 8 at the start, codes 7 once codes 13's error has died away, the set within the
-    // limit once the divergence is cleared, the sets within the limit once the error carried
-    // over has died away, and the silent frame.
+    // Codes 8 at the start, codes 7 once codes 13's error has died away and the set within the
+    // limit once the divergence is cleared; the sets within the limit after a set past it stray
+    // from the exact filter by more than the carried error limit throughout.
     let taken: Vec<usize> = (0..matching.len()).filter(|&i| matching[i]).collect();
-    assert_eq!(
-        taken,
-        [
-            0, 1, 28, 29, 52, 53, 54, 55, 62, 63, 64, 65, 72, 73, 74, 75, 76
-        ]
-    );
+    assert_eq!(taken, [0, 1, 29, 52, 53, 54, 55]);
     assert_eq!(checked, 2 * 16 * taken.len());
 }
 
