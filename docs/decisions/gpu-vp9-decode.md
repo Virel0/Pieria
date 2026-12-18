@@ -100,9 +100,8 @@ compressed header's syntax, and keeps what persists from frame to frame;
   2 and a coded `frame_context_idx` other than 0, as the structure has one index for the
   context reset and the one decoded with; and, after `show_existing_frame`, an inter frame of
   the last decoded frame's size that isn't error resilient, as 7.2.6 leaves a frame shown
-  again out of `UsePrevFrameMvs` and whether drivers do isn't known here. The picture
-  shader and burning in aren't offered for VP9: the colour a VP9 stream signals isn't read for
-  them yet.
+  again out of `UsePrevFrameMvs` and whether drivers do isn't known here. Its pictures
+  go through the picture shader and burn-in as the other codecs' do (colour below).
 - **Sizes and formats:** a key frame refreshes every reference slot, so at a key frame the
   session open doesn't decode (another size for NVDEC, a larger one for VA-API, another bit
   depth or profile for either) is closed and one made for it, after the frames already handed
@@ -115,9 +114,34 @@ compressed header's syntax, and keeps what persists from frame to frame;
   libvpx through ffmpeg changes size only at key frames.
 - **Inputs:** IVF whose header names VP9 (`VP90`), and VP9 in Matroska, WebM or MP4, each frame
   or superframe whole (`pieria_remux::Elementary`).
-- **Choosing:** `gpu-decode` decodes VP9 only with `--api vulkan`, `--api vaapi` or `--api
-  nvdec`; `auto` refuses it (exit status 4). `transcode` and `stills` don't map VP9 yet and
-  refuse it as before.
+- **Choosing:** `gpu-decode`, `transcode`, `trickplay` and `black-frames` decode VP9 through
+  the interface `--api vulkan`, `vaapi` or `nvdec` names (`transcode` takes no NVDEC, as for
+  every codec), and under `auto` only through a driver every frame tried was seen to decode
+  exactly through: Vulkan Video on a device whose driver is NVIDIA's own
+  (`nvidia-proprietary`; Mesa's NVK on the same GPUs wasn't checked) and offers VP9's decoding,
+  first, as Vulkan Video comes first for the other codecs; else, with no `--device` (which
+  numbers Vulkan's devices), VA-API on a render node whose driver is Intel's iHD and lists VP9
+  decoding; else it is refused (status 4). Intel's Vulkan driver, which offers VP9 only behind
+  a debug switch, AMD's, which doesn't offer it, and AMD's and Intel's older (i965) VA-API
+  drivers, which weren't checked, are never chosen. Where pictures are processed, which only
+  Vulkan Video's decoders do, `auto` takes only such an NVIDIA device. NVDEC isn't chosen for
+  VP9 and takes no VP9 stream over; only AV1 is handed to it by itself. `--api cpu` refuses VP9
+  (status 4). Decided: `auto` chooses an interface for VP9 among the drivers measured exact,
+  rather than leaving VP9 to ffmpeg until every interface Pieria could choose from had been
+  seen to decode it exactly, because every frame of every stream tried matched through each
+  driver it can pick, and the drivers not measured are never picked.
+- **Colour, for the picture shader and burn-in:** the colour configuration in force for each
+  frame decoded (6.2, 7.2.2), read from the frames as they go to the decoder: `color_range`
+  as the range, and `color_space` as H.273's matrix (CS_BT_601 and CS_SMPTE_170 6, CS_BT_709 1,
+  CS_SMPTE_240 7, CS_BT_2020 9, CS_RGB 0). VP9 carries no primaries or transfer, so those come
+  from the container's colour description where the file has one (Matroska's `Colour`, MP4's
+  `colr`, as the probe reads them), and so does the matrix where `color_space` is CS_UNKNOWN
+  (which 7.2.2 says is signalled outside the bitstream) or reserved, and BT.2020's constant
+  luminance, which 7.2.2's note leaves to the container and otherwise takes as non-constant.
+  Without the container's word a stream isn't PQ or HLG, so tone mapping is refused (status 4).
+  Chroma siting is type 0, as VP9 says nothing of it. `transcode` takes the source's bit depth,
+  which a VP9 container seldom gives and the probe doesn't read from the frames, from the first
+  frame's header, so an 8-bit stream needs no processing and may go through VA-API.
 
 Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
 VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and
@@ -130,10 +154,11 @@ specification would refuse away from a driver. The front end was checked against
 `trace_headers` filter, a black box, on every frame of the committed test streams. Through
 Intel's VA-API driver, through NVDEC and through NVIDIA's Vulkan Video driver, every frame of
 every stream tried matched ffmpeg's software decoder (docs/observations/vaapi-vp9-decode.md,
-nvdec-vp9-decode.md, vulkan-vp9-decode.md), faster and with less CPU; still `auto` leaves VP9 to
-ffmpeg until every interface Pieria would choose from has been seen to decode it exactly
-(Intel's Vulkan driver offers VP9 decoding only behind a debug switch, AMD's not at all,
-docs/observations/vulkan-video-capabilities.md),
-and the streams tried had no intra-only frames, `show_existing_frame` or changes of size.
+nvdec-vp9-decode.md, vulkan-vp9-decode.md), faster and with less CPU. So `auto` may pick
+those drivers and no others: Intel's Vulkan driver offers VP9 decoding only behind a debug
+switch, AMD's not at all (docs/observations/vulkan-video-capabilities.md), and AMD's VA-API
+driver wasn't tried. `transcode` and the stills were then run on the test streams through each
+picked driver against ffmpeg (docs/observations/gpu-vp9-transcode-stills.md). The streams tried
+had no intra-only frames, `show_existing_frame` or changes of size.
 
-Date: 2026-12-16
+Date: 2026-12-18

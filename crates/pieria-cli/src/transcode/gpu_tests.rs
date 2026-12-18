@@ -333,3 +333,30 @@ fn keeps_late_audio_in_its_place_against_the_video() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes VP9 and encodes H.264"]
+fn tone_maps_vp9_by_the_containers_transfer() {
+    // PQ is said only by the WebM `Colour` element; VP9's headers don't carry a transfer.
+    let (out, summary) = run_whole(
+        "vp9-pq",
+        "vp9-pq-256x144.webm",
+        &[
+            "--format",
+            "mp4",
+            "--codec",
+            "h264",
+            "--qp",
+            "30",
+            "--tonemap",
+            "sdr",
+            "--api",
+            "vulkan",
+            "--encoder",
+            "vulkan",
+        ],
+    );
+    assert_eq!((summary.pictures, summary.bit_depth), (4, 8));
+    assert_eq!(summary.decode_api, "vulkan");
+    let _ = std::fs::remove_file(out);
+}

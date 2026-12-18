@@ -6,9 +6,12 @@ use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, Format, Frame, Stats};
+use pieria_probe::Details;
 
 use super::run::{Output, Stopped};
-use super::{Api, Input, Options, burn, container, decoder, nvdec, open_input, read_failure, run};
+use super::{
+    Api, Input, Options, burn, container, decoder, nvdec, open_input, read_failure, run, vp9_choice,
+};
 use crate::Failure;
 
 /// What one decoder did: the stream's format and what it held, its device, the frames it put
@@ -55,6 +58,7 @@ pub(super) fn attempt(
             codec,
             first,
             times,
+            colour: None,
         };
         return decode_stream(&target, stream, &mut next, output);
     };
@@ -69,11 +73,7 @@ pub(super) fn attempt(
         &limits,
         script.is_some(),
         |next, presented| {
-            let stream = Stream {
-                codec: chosen.codec,
-                first: next()?,
-                times: presented.map(burn::Times::Container),
-            };
+            let stream = Stream::of_file(chosen, next()?, presented);
             decode_stream(&target, stream, next, output)
         },
     )?
@@ -89,11 +89,33 @@ struct Target<'a> {
     skip: u64,
 }
 
-/// The stream to decode: its codec, its first unit, and its own times, if it has some.
+/// The stream to decode: its codec, its first unit, its own times, if it has some, and its
+/// container's colour description, if it has one.
 struct Stream {
     codec: Codec,
     first: Option<Vec<u8>>,
     times: Option<burn::Times>,
+    colour: Option<pieria_probe::Colour>,
+}
+
+impl Stream {
+    /// The stream `chosen` names in its file, starting with `first`, timed by `presented` if
+    /// given, with the colour the container describes.
+    fn of_file(
+        chosen: &container::Chosen,
+        first: Option<Vec<u8>>,
+        presented: Option<std::rc::Rc<std::cell::RefCell<container::Presented>>>,
+    ) -> Self {
+        Self {
+            codec: chosen.codec,
+            first,
+            times: presented.map(burn::Times::Container),
+            colour: match &chosen.stream.details {
+                Details::Video(v) => v.colour,
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Decodes `stream`, its units after the first read by `next`, as `target` says, into
@@ -105,7 +127,10 @@ fn decode_stream(
     output: &mut Output,
 ) -> Result<Attempt, Stopped> {
     let limits = Limits::default();
-    let choice = (target.api, stream.codec, target.device);
+    let apis = (target.options.api, target.api);
+    let exact = || vp9_choice::exact_vulkan(&limits);
+    let device = vp9_choice::processed_device(apis, stream.codec, target.device, &exact)?;
+    let choice = (target.api, stream.codec, device);
     nvdec::with_decoder(choice, (None, &limits), |decoder| {
         decode_with(decoder, target, stream, next, output)
     })
@@ -130,7 +155,9 @@ fn decode_with(
     };
     let mut sink = |frame: &Frame<'_>| output.write(frame);
     let (wanted, script) = (&target.options.wanted, target.script);
-    let mut following = decoder::Following::new(decoder, wanted, codec, script, stream.times);
+    let colour = stream.colour.as_ref();
+    let mut following =
+        decoder::Following::new(decoder, wanted, codec, script, stream.times, colour);
     let skip = target.skip;
     let produced = run::feed(
         &mut following,
@@ -160,3 +187,6 @@ fn decode_with(
         shader: decoder.shader_time().map(|t| t.as_secs_f64()),
     })
 }
+
+#[cfg(test)]
+mod tests;

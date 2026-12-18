@@ -413,3 +413,39 @@ fn leaves_out_an_open_gops_i_picture_before_an_idr_picture_with_the_same_picture
         assert!(at(&full, t).is_some() && at(&some, t).is_none(), "{t} ms");
     }
 }
+
+/// VP9's keyframes decode alone and come out in order, so only those at the interval are fed,
+/// as for AV1: the times ffmpeg's `showinfo` gave Melete's previews; and no VP9 frame is left
+/// out of a window.
+#[test]
+fn feeds_the_vp9_keyframes_ffmpeg_takes_and_leaves_no_frame_out() {
+    use crate::stills::reading::tests::file;
+    let limits = Limits::default();
+    let name = "vp9-share-256x144.webm";
+    let opened = crate::stills::reading::open_video(&file(name), None, &limits).unwrap();
+    let plan = Plan::Keyframes {
+        every_ns: 2_000_000_000,
+        from_ns: opened.origin_ns,
+    }
+    .for_codec(opened.codec);
+    let mut picker = Picker::new(plan);
+    let (mut fed, mut keyframes, mut frames) = (Vec::new(), 0, 0);
+    opened
+        .each_frame(None, &limits, &mut |f| {
+            assert!(!disposable(&opened, &f.data));
+            frames += 1;
+            keyframes += usize::from(f.keyframe);
+            fed.extend(times(&picker.take(f, &limits)?));
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!((frames, keyframes), (60, 12));
+    let path = file(&format!("{name}.times"));
+    let want: Vec<i64> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| (l.parse::<f64>().unwrap() * 1e9).round() as i64)
+        .collect();
+    let got: Vec<i64> = fed.iter().map(|t| t - opened.origin_ns).collect();
+    assert_eq!(got, want);
+}

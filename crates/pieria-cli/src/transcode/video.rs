@@ -17,6 +17,7 @@ use std::rc::Rc;
 use pieria_core::Limits;
 use pieria_core::pipeline::{self, Batch, Drain};
 use pieria_gpu::decode::{Codec, Frame};
+use pieria_probe::Details;
 use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
 
 use super::placement::DecodedOn;
@@ -106,6 +107,17 @@ pub(crate) struct Input<'a> {
     pub(crate) tracks: Tracks,
     /// The keyframe reading starts at, if not the file's start.
     pub(crate) start: Option<Start>,
+}
+
+impl Input<'_> {
+    /// The colour the container describes for the stream, which VP9's headers need beside
+    /// them.
+    pub(crate) fn colour(&self) -> Option<&pieria_probe::Colour> {
+        match &self.stream.details {
+            Details::Video(v) => v.colour.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// What processing and burn-in the pictures get.
@@ -206,6 +218,7 @@ pub(crate) fn decode<'f>(
             input.codec,
             processing.script,
             times,
+            input.colour(),
         );
         let mut watched = Watched {
             following,

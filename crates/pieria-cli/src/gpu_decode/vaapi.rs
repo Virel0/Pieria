@@ -14,9 +14,9 @@ use crate::Failure;
 /// vaapi` (which refuses AV1, not decoded through VA-API yet); with `auto`, for H.264 and H.265
 /// with no `--device` (which numbers Vulkan's devices there), where `vulkan_offers` says no
 /// Vulkan device offers the codec's decoding and `vaapi_offers` says a VA-API driver decodes one
-/// of its profiles. VC-1 and VP9 go through VA-API only when asked for: Pieria doesn't choose a
-/// GPU for them (docs/decisions/gpu-vc1-decode.md, docs/decisions/gpu-vp9-decode.md). Each is asked only when the answer depends on
-/// it.
+/// of its profiles. VC-1 goes through VA-API only when asked for: Pieria doesn't choose a GPU
+/// for it (docs/decisions/gpu-vc1-decode.md); VP9 under `auto` only where
+/// [`super::vp9_choice::route`] sends it. Each is asked only when the answer depends on it.
 pub(crate) fn chosen(
     api: Api,
     codec: Codec,

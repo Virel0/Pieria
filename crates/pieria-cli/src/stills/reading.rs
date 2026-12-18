@@ -20,6 +20,7 @@ pub(crate) enum Codec {
     H264,
     H265,
     Av1,
+    Vp9,
     Mpeg2,
 }
 
@@ -63,7 +64,8 @@ pub(crate) struct Opened {
     pub(crate) full_range: bool,
     /// The colour matrix the probe found (ITU-T H.273's numbers), if any.
     pub(crate) matrix: Option<u8>,
-    /// For H.264, H.265 and AV1 from Matroska or MP4: their units as the decoder takes them.
+    /// For H.264, H.265, AV1 and VP9 from Matroska or MP4: their units as the decoder takes
+    /// them.
     pub(crate) elementary: Option<Elementary>,
     /// For H.265 from Matroska or MP4, the highest temporal sub-layer the sequence parameter
     /// sets in its configuration allow (the largest `sps_max_sub_layers_minus1`); none where
@@ -102,11 +104,12 @@ pub(crate) fn open_video(
         pieria_probe::Codec::H264 => Codec::H264,
         pieria_probe::Codec::Hevc => Codec::H265,
         pieria_probe::Codec::Av1 => Codec::Av1,
+        pieria_probe::Codec::Vp9 => Codec::Vp9,
         pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
         _ => {
             return Err(Failure::new(
                 4,
-                "stills come from H.264, H.265, AV1 and MPEG-2 video",
+                "stills come from H.264, H.265, AV1, VP9 and MPEG-2 video",
             ));
         }
     };
@@ -350,7 +353,7 @@ impl Opened {
                 Codec::H264 => pieria_headers::h264::starts_keyframe(&p.data),
                 Codec::H265 => pieria_headers::hevc::starts_keyframe(&p.data),
                 Codec::Mpeg2 => pieria_headers::mpeg2::starts_keyframe(&p.data),
-                Codec::Av1 => false,
+                Codec::Av1 | Codec::Vp9 => false,
             };
             each(Coded {
                 pts_ns: p.pts.map(|pts| ticks_ns(first) + clock_ns(first, pts)),
