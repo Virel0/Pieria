@@ -78,7 +78,7 @@ impl Search<'_> {
         let candidate = candidate(&stack, mv);
         let kinds = [tx_type::DCT_DCT];
         let choice: Choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources, &kinds);
-        let intra = bsl < 4 && !choice.skip && sad > area * step * 2;
+        let intra = bsl < 4 && !choice.skip && predicted_badly(sad, area, step);
         self.settle(r, c, bsl, choice, intra).0
     }
 
@@ -122,6 +122,14 @@ impl Search<'_> {
     }
 }
 
+/// Whether a block of `area` samples whose vector leaves the sum of absolute differences `sad`
+/// is predicted badly enough to be tried as an intra block too: over twice the quantizer's
+/// `step` a sample. Lower, and blocks an inter prediction serves pay for an intra search;
+/// higher, and new picture content is coded from the wrong place.
+fn predicted_badly(sad: u64, area: u64, step: u64) -> bool {
+    sad > area * step * 2
+}
+
 /// How the vector `mv` is coded with `stack`: as the mode that predicts it exactly where one
 /// does, else as `NEWMV` from the stack's first entry, or as `NEARESTMV`'s own vector where
 /// the difference can't be coded.
@@ -153,5 +161,22 @@ fn candidate(stack: &Stack, mv: Mv) -> Candidate {
         of(inter_mode::NEWMV, 0, mv, 1.0 + mvcode::estimate_bits(diff))
     } else {
         of(inter_mode::NEARESTMV, 0, nearest, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::predicted_badly;
+
+    #[test]
+    fn intra_is_tried_only_past_twice_the_step_a_sample() {
+        // A 16 × 16 block at a step of 13: 256 · 13 · 2 = 6656 is the last sum left to inter.
+        assert!(!predicted_badly(6656, 256, 13));
+        assert!(predicted_badly(6657, 256, 13));
+        // And the same a sample at 8 × 8 and 32 × 32, whatever the step.
+        for (area, step) in [(64, 1), (64, 40), (1024, 7)] {
+            assert!(!predicted_badly(area * step * 2, area, step));
+            assert!(predicted_badly(area * step * 2 + 1, area, step));
+        }
     }
 }

@@ -146,14 +146,17 @@ pub(crate) fn filter_plane(
     }
     let sub = usize::from(plane > 0);
     for row in (0..area.mi_rows).step_by(1 << sub) {
-        for col in (0..area.mi_cols).step_by(1 << sub) {
-            filter_edge(p, plane, pass, (row, col), grid, area, lf);
+        let mut col = 0;
+        while col < area.mi_cols {
+            col += filter_edge(p, plane, pass, (row, col), grid, area, lf);
         }
     }
 }
 
 /// The edge loop filter process (7.14.2) for the edge of `plane` in `pass` at 4 × 4 block
-/// `row`, `col` of the luma plane, with its filter size (7.14.3).
+/// `row`, `col` of the luma plane, with its filter size (7.14.3). Gives how many 4 × 4 columns
+/// on the next place that can hold an edge is: past the transform block for vertical edges,
+/// which lie only at its left, and for horizontal ones where this row is not its top.
 fn filter_edge(
     p: &mut Plane,
     plane: usize,
@@ -162,15 +165,16 @@ fn filter_edge(
     grid: &Grid,
     area: Area,
     lf: LoopFilter,
-) {
+) -> usize {
+    let sub = usize::from(plane > 0);
+    let next = 1 << sub;
     let (x, y) = (col * 4, row * 4);
     let on_screen =
         x < area.width && y < area.height && !(pass == 0 && x == 0) && !(pass == 1 && y == 0);
     let lvl = level(lf, plane, pass);
     if !on_screen || lvl == 0 {
-        return;
+        return next;
     }
-    let sub = usize::from(plane > 0);
     let (dx, dy) = if pass == 0 { (1, 0) } else { (0, 1) };
     let (row, col) = (row | sub, col | sub);
     let (xp, yp) = (x >> sub, y >> sub);
@@ -180,8 +184,18 @@ fn filter_edge(
     let along = if pass == 0 { xp } else { yp };
     let block_edge = along % (1 << block_log2(here, plane)) == 0;
     let tx_edge = along % (1 << tx) == 0;
-    if !tx_edge || !(block_edge || !here.skip || !here.inter) {
-        return;
+    // The transform block's width in 4 × 4 luma columns, where this column is its first.
+    let across = if xp % (1 << tx) == 0 {
+        (((1usize << tx) >> 2) << sub).max(next)
+    } else {
+        next
+    };
+    if !tx_edge {
+        return across;
+    }
+    let step = if pass == 0 { across } else { next };
+    if !(block_edge || !here.skip || !here.inter) {
+        return step;
     }
     let base = 1usize << tx.min(tx_log2(prev, plane));
     let size = base.min(if plane == 0 { 16 } else { 8 });
@@ -196,6 +210,7 @@ fn filter_edge(
         };
         filter_sample(p, edge, strength, area.bit_depth);
     }
+    step
 }
 
 /// One line of samples across an edge.
