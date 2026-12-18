@@ -2,8 +2,9 @@
 //! A square is decided top down from what a cheap motion search measures: one vector from the
 //! motion vector stack's vectors and the square above's, by sums of absolute differences read
 //! straight from the planes. A square that its vector predicts well enough, or evenly over
-//! its quarters, is coded whole, once: predicted as the decoder will and its residual
-//! transformed with the DCT, or left out where that costs less. Others are split. Only a
+//! its quarters, is coded whole, once: predicted as the decoder will and, unless it is
+//! predicted well enough to go without, its residual transformed with the DCT, or left out
+//! where that costs less. Others are split. Only a
 //! block predicted badly is also tried as an intra block.
 
 use super::inter::{Candidate, Choice};
@@ -76,8 +77,13 @@ impl Search<'_> {
             mv
         };
         let candidate = candidate(&stack, mv);
-        let kinds = [tx_type::DCT_DCT];
-        let choice: Choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources, &kinds);
+        // Without a transform type to try, the block is coded without residual.
+        let kinds: &[u8] = if predicted_well(sad, area, step) {
+            &[]
+        } else {
+            &[tx_type::DCT_DCT]
+        };
+        let choice: Choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources, kinds);
         let intra = bsl < 4 && !choice.skip && predicted_badly(sad, area, step);
         self.settle(r, c, bsl, choice, intra).0
     }
@@ -120,6 +126,14 @@ impl Search<'_> {
         let e = self.fast_node(r + half, c + half, bsl - 1, reference, hint);
         Node::Split(Box::new([a, b, d, e]))
     }
+}
+
+/// Whether a block of `area` samples whose vector leaves the sum of absolute differences `sad`
+/// is predicted well enough to go without residual, its transform not even tried: within a
+/// third of the quantizer's `step` a sample. Comparing costs codes residuals in such blocks
+/// that measured not worth their bits.
+fn predicted_well(sad: u64, area: u64, step: u64) -> bool {
+    sad * 3 <= area * step
 }
 
 /// Whether a block of `area` samples whose vector leaves the sum of absolute differences `sad`
@@ -166,7 +180,7 @@ fn candidate(stack: &Stack, mv: Mv) -> Candidate {
 
 #[cfg(test)]
 mod tests {
-    use super::predicted_badly;
+    use super::{predicted_badly, predicted_well};
 
     #[test]
     fn intra_is_tried_only_past_twice_the_step_a_sample() {
@@ -178,5 +192,16 @@ mod tests {
             assert!(!predicted_badly(area * step * 2, area, step));
             assert!(predicted_badly(area * step * 2 + 1, area, step));
         }
+    }
+
+    #[test]
+    fn the_transform_is_tried_only_past_a_third_of_the_step_a_sample() {
+        // A 16 × 16 block at a step of 12: 256 · 12 / 3 = 1024 is the last sum left alone.
+        assert!(predicted_well(1024, 256, 12));
+        assert!(!predicted_well(1025, 256, 12));
+        // A step that doesn't divide by three: 64 · 13 / 3 is 277 and a third.
+        assert!(predicted_well(277, 64, 13));
+        assert!(!predicted_well(278, 64, 13));
+        assert!(predicted_well(0, 1024, 1));
     }
 }
