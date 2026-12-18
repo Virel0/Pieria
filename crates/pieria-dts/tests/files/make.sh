@@ -131,6 +131,14 @@ python3 lbr_drift.py > lbr-drift-reference.txt
 # channels, sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_carried_file_is_current
 python3 lbr_carried.py > lbr-carried-reference.txt
+# lbr-bound.dtshd, LPC code sets at levels that put frames within and past the audibility bound
+# of ffmpeg's decoder, from the same writer, and lbr-bound-reference.txt, ffmpeg's decode of both
+# channels, sampled. lbr-bound-x86-reference.txt is another build's decode, of ffmpeg n9.1 built
+# by GCC for x86-64 without fused multiply-adds, which this script can't make on other
+# hardware: there, `ffmpeg -f dts -i lbr-bound.dtshd -f f32le x86.f32`, then
+# `python3 lbr_bound.py x86.f32 > lbr-bound-x86-reference.txt`.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_bound_file_is_current
+python3 lbr_bound.py > lbr-bound-reference.txt
 # lbr-second.dtshd, lbr-second-24.dtshd and lbr-second-32.dtshd, second time samples chunks at
 # three bit rates, from the same writer, and their references, ffmpeg's decode of both channels,
 # sampled.

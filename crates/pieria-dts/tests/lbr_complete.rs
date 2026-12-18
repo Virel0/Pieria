@@ -14,8 +14,8 @@ use std::path::Path;
 use pieria_dts::Decoder;
 
 /// Each crafted stream, its reference of ffmpeg's decode and how many of its frames are
-/// complete: all but those of `lbr-lpc.dtshd` and `lbr-drift.dtshd` whose LPC synthesis isn't
-/// taken as matching ffmpeg's decoder.
+/// complete: all but those of `lbr-drift.dtshd` whose LPC synthesis may put them past the
+/// audibility bound from ffmpeg's decoder.
 const STREAMS: [(&str, &str, usize); 13] = [
     ("lbr-tonal.dtshd", "lbr-reference.txt", 11),
     ("lbr-noise.dtshd", "lbr-noise-reference.txt", 10),
@@ -23,9 +23,9 @@ const STREAMS: [(&str, &str, usize); 13] = [
     ("lbr-cut.dtshd", "lbr-cut-reference.txt", 8),
     ("lbr-samples.dtshd", "lbr-samples-reference.txt", 11),
     ("lbr-edges.dtshd", "lbr-edges-reference.txt", 42),
-    ("lbr-lpc.dtshd", "lbr-lpc-reference.txt", 16),
+    ("lbr-lpc.dtshd", "lbr-lpc-reference.txt", 34),
     ("lbr-low.dtshd", "lbr-low-reference.txt", 45),
-    ("lbr-drift.dtshd", "lbr-drift-reference.txt", 7),
+    ("lbr-drift.dtshd", "lbr-drift-reference.txt", 49),
     ("lbr-second.dtshd", "lbr-second-reference.txt", 55),
     ("lbr-second-24.dtshd", "lbr-second-24-reference.txt", 6),
     ("lbr-second-32.dtshd", "lbr-second-32-reference.txt", 6),

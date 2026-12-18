@@ -170,8 +170,8 @@ impl Decoder {
     /// of data is [`Error::Truncated`]. What this decoder can't decode of the core is
     /// [`Error::Unsupported`]: channel arrangements past 3/2, encoder revisions past 7, a
     /// termination frame's partial subsubframe, and a frame with no core but LBR (DTS Express),
-    /// which comes out as its stereo downmix, complete where it matches ffmpeg's decoder
-    /// (`docs/decisions/dts-lbr.md`); what it can't decode of an extension is stepped over and
+    /// which comes out as its stereo downmix, complete where it is taken as within an
+    /// audibility bound of ffmpeg's decoder (`docs/decisions/dts-lbr.md`); what it can't decode of an extension is stepped over and
     /// the frame marked incomplete ([`Frame::complete`]).
     pub fn decode(&mut self, data: &[u8]) -> Result<(Frame<'_>, usize), Error> {
         let whole = describe(data)?;

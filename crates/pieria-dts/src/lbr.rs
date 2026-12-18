@@ -3,7 +3,8 @@
 //! gives for such a stream, and in its residual part the time samples of subbands 0 to 5, with
 //! the LPC synthesis of subbands 0 to 2, those of the second time samples chunk, and the noise
 //! grid 1 scales in subbands 2 to 31, with grid 1's stereo gains.
-//! A frame is complete where it is taken as matching ffmpeg's output; `Decoder` decodes DTS
+//! A frame is complete where its samples are taken as within an audibility bound of ffmpeg's
+//! output, one step of 16-bit PCM; `Decoder` decodes DTS
 //! Express frames through this decoder (`docs/decisions/dts-lbr.md`,
 //! `docs/observations/dts-lbr.md`).
 
@@ -35,9 +36,22 @@ const BAND_LIMIT: u8 = 0x1c;
 const NO_BAND_LIMIT: u8 = 0x14;
 
 /// Whether the residual part is decoded whole, as every stage now matches ffmpeg's decoder
-/// (`docs/decisions/dts-lbr.md`): frames are complete but those whose LPC synthesis or stereo
-/// gains can't match ffmpeg's.
+/// (`docs/decisions/dts-lbr.md`): frames are complete but those whose LPC synthesis may put
+/// them past [`AUDIBLE`] from ffmpeg's or whose stereo gains weren't measured.
 const RESIDUAL_WHOLE: bool = true;
+
+/// The most a complete frame's samples may differ from ffmpeg's decoder's: one step of 16-bit
+/// PCM, at a full scale of 1 (`docs/decisions/dts-lbr.md`).
+const AUDIBLE: f64 = 1.0 / 32_768.0;
+/// The share of a frame's peak by which its samples differ from ffmpeg's decoder's through the
+/// transforms' rounding alone, and the most where the frame is quiet, as the crafted streams and
+/// a real track measure it: 1e-6 of a sample plus its block's RMS, plus 3e-8.
+const ROUNDING: f64 = 2e-6;
+const QUIET: f64 = 3e-8;
+/// How many times as far as the LPC syntheses' subband samples may be from ffmpeg's decoder's
+/// ([`Residual::frame`]) the output is taken to be: 4 times the smallest factor that took no
+/// measured frame past the bound as within it (`docs/observations/dts-lbr.md`).
+const CARRY: f64 = 64.0;
 
 /// What the decoder initialization header gives (table 9-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +71,8 @@ pub struct LbrFrame<'a> {
     /// 4,096 samples for each of the two channels of the embedded stereo downmix, left then
     /// right, at 48 kHz.
     pub audio: FloatBlock<'a>,
-    /// Whether the frame's audio is all here: false for now, as the residual part isn't wholly
-    /// decoded.
+    /// Whether the frame's audio is all here, each sample taken as within one step of 16-bit
+    /// PCM of ffmpeg's decoder's (`docs/decisions/dts-lbr.md`).
     pub complete: bool,
 }
 
@@ -71,7 +85,7 @@ pub struct LbrDecoder {
     synthesis: Synthesis,
     residual: Residual,
     samples: Vec<f32>,
-    /// Whether the last frame's LPC synthesis gave samples as ffmpeg's decoder does.
+    /// Whether the last frame's samples are taken as within [`AUDIBLE`] of ffmpeg's decoder's.
     matching: bool,
 }
 
@@ -180,8 +194,8 @@ impl LbrDecoder {
         })
     }
 
-    /// Decodes the frame chunk's children into `self.samples`. Whether the residual part's LPC
-    /// synthesis gave samples as ffmpeg's decoder does.
+    /// Decodes the frame chunk's children into `self.samples`. Whether every sample is within
+    /// [`AUDIBLE`] of ffmpeg's decoder's, by the measure of [`within`].
     fn decode_chunks(&mut self, body: &[u8], init: Init) -> bool {
         let mut scale = None;
         let mut grid = None;
@@ -231,9 +245,9 @@ impl LbrDecoder {
             _ => TimeSamples::none(),
         };
         let low = high.map_or_else(LowBands::none, LowBands::read);
-        let matching =
-            self.residual
-                .frame(grid, &time, &low, init.channel_rate, &mut self.synthesis);
+        let spread = self
+            .residual
+            .frame(grid, &time, &low, init.channel_rate, &mut self.synthesis);
         for (channel, out) in self
             .samples
             .as_chunks_mut::<FRAME>()
@@ -243,8 +257,16 @@ impl LbrDecoder {
         {
             self.synthesis.render(channel, out);
         }
-        matching
+        within(spread, &self.samples)
     }
+}
+
+/// Whether a frame's `samples` are all within [`AUDIBLE`] of ffmpeg's decoder's: the transforms'
+/// rounding, [`ROUNDING`] of the frame's peak plus [`QUIET`], and [`CARRY`] times `spread`, how
+/// far ffmpeg's subband samples may be from those sounding in the frame, together stay under it.
+fn within(spread: f64, samples: &[f32]) -> bool {
+    let peak = samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    CARRY * spread + ROUNDING * f64::from(peak) + QUIET <= AUDIBLE
 }
 
 /// Reads the decoder initialization fields after the header type (table 9-1), refusing what

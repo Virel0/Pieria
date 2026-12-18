@@ -13,7 +13,7 @@
 //! extensions, for [`Lossless`].
 //! An [`LbrDecoder`] decodes DTS-HD low bit rate coding (LBR, DTS Express) to its embedded stereo
 //! downmix, as measured against ffmpeg's decoder, marking complete only the frames taken as
-//! matching it; [`Decoder`] decodes a frame of LBR alone through it (`docs/decisions/dts-lbr.md`).
+//! within an audibility bound of it; [`Decoder`] decodes a frame of LBR alone through it (`docs/decisions/dts-lbr.md`).
 
 #![deny(unsafe_code)]
 
