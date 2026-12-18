@@ -91,3 +91,19 @@ fn only_nvdecs_vc1_pictures_are_tagged_by_place() {
     let mut av1 = Decoder::Nvdec(Box::new(Av1Decoder::new(0, &limits)));
     assert!(!av1.tag_by_place());
 }
+
+#[test]
+fn the_last_place_runs_on_within_the_times_a_file_can_give() {
+    // Matroska's timestamps are signed: the widest interval there is doesn't overflow.
+    let mut p = Presented::new((1, 1_000));
+    p.by_place(true);
+    p.read(-32_768);
+    p.read(i64::MAX);
+    assert_eq!(p.pts(0), Some(i64::MAX));
+    assert_eq!(p.pts(1), Some(i64::MAX));
+    let mut p = Presented::new((1, 1_000));
+    p.by_place(true);
+    p.read(i64::MIN);
+    p.read(i64::MAX);
+    assert_eq!(p.pts(1), Some(i64::MAX));
+}

@@ -178,7 +178,11 @@ impl Presented {
         }
         times.sort_unstable();
         let last = times.last().copied()?;
-        let interval = times.iter().rev().nth(1).map_or(0, |before| last - before);
+        let interval = times
+            .iter()
+            .rev()
+            .nth(1)
+            .map_or(0, |before| last.saturating_sub(*before));
         Some(match times.get(at + delay) {
             Some(&time) => time,
             None => last.saturating_add(interval),

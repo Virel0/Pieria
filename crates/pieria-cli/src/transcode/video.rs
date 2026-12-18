@@ -24,6 +24,7 @@ use pieria_probe::Details;
 use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
 
 use super::placement::DecodedOn;
+use super::vc1::Watch;
 use crate::gpu_decode::burn::{Script, Times};
 use crate::gpu_decode::container::Presented;
 use crate::gpu_decode::decoder::{Decoder, Following};
@@ -186,9 +187,8 @@ pub(crate) fn decode<'f>(
     let limits = Limits::default();
     let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
     let tick = elementary.tick();
-    let presented = Rc::new(RefCell::new(times(decoder, tick, &|| {
-        super::vc1::delayed(input, &limits)
-    })?));
+    let (times, undecided) = times(decoder, tick, &|| super::vc1::delayed(input, &limits))?;
+    let presented = Rc::new(RefCell::new(times));
     let batch = Batch {
         items: BATCH_FRAMES,
         bytes: BATCH_BYTES,
@@ -215,6 +215,9 @@ pub(crate) fn decode<'f>(
             elementary: &elementary,
             pending: elementary.config().iter().cloned().collect(),
             presented: &presented,
+            watch: undecided
+                .then(|| Watch::new(elementary.config(), &limits))
+                .flatten(),
         };
         let times = Some(Times::Container(presented.clone()));
         let following = Following::new(
@@ -248,17 +251,21 @@ pub(crate) fn decode<'f>(
 /// The pictures' times for `decoder`, from timestamps of `tick` seconds each: each picture its
 /// frame's, or for a decoder that tags pictures by place (NVDEC's VC-1), the time at its
 /// place, one place on where `delayed` says the timestamps are decoding times a frame ahead
-/// ([`super::vc1::delayed`]); it is asked only for such a decoder.
+/// ([`super::vc1::delayed`]); it is asked only for such a decoder. Also whether such a
+/// decoder's timestamps are still undecided: they are then taken as the pictures' own times,
+/// and watched as the frames are read ([`Watch`]).
 pub(crate) fn times(
     decoder: &mut Decoder<'_>,
     tick: (u64, u64),
-    delayed: &dyn Fn() -> Result<bool, Failure>,
-) -> Result<Presented, Failure> {
+    delayed: &dyn Fn() -> Result<Option<bool>, Failure>,
+) -> Result<(Presented, bool), Failure> {
     let mut presented = Presented::new(tick);
-    if decoder.tag_by_place() {
-        presented.by_place(delayed()?);
+    if !decoder.tag_by_place() {
+        return Ok((presented, false));
     }
-    Ok(presented)
+    let said = delayed()?;
+    presented.by_place(said.unwrap_or(false));
+    Ok((presented, said.is_none()))
 }
 
 /// Ticks of `tick` seconds each (a fraction) in nanoseconds, rounded to the nearest.
@@ -276,6 +283,8 @@ struct Units<'e> {
     /// Units of the frame being handed on.
     pending: VecDeque<Vec<u8>>,
     presented: &'e RefCell<Presented>,
+    /// What reads the frames for what their timestamps are, until they say.
+    watch: Option<Watch>,
 }
 
 impl Units<'_> {
@@ -292,6 +301,8 @@ impl Units<'_> {
             let packet = packet.map_err(failure)?;
             self.presented.borrow_mut().read(packet.pts);
             let units = self.elementary.units(&packet.data).map_err(failure)?;
+            let read = (units.as_slice(), packet.pts);
+            super::vc1::watched(&mut self.watch, read, &mut self.presented.borrow_mut());
             if let [unit] = units.as_slice()
                 && unit.len() == packet.data.len()
             {

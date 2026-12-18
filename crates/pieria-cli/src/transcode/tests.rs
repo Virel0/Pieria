@@ -1,6 +1,8 @@
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
+mod hosted;
+
 #[test]
 fn widths_follow_ffmpegs_scale_to_a_height() {
     // As ffmpeg's `scale=-2:H` gave them (ffmpeg 8, observed).

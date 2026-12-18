@@ -29,14 +29,28 @@ codec of its own:
   stands in decoding order where the picture stands in output order
   (`pieria_gpu::decode::vc1::Stream::tag_by_place`: for a B picture the frame before it, for an
   anchor the frame before the next anchor), and the picture takes the time at that place among
-  the timestamps sorted. The track's first 120 frames, read without a GPU before decoding
-  starts, say which kind the timestamps are: where one goes back they are presentation times,
-  and a place's time is the one sorted there; where none does and the stream has B pictures
-  they are decoding times a frame ahead, and a place's time is the next one, the last picture's
-  running on by the last interval; without B pictures both are the same. Not done: a run from
-  a later segment of a file with decoding times starts at the keyframe whose timestamp is at
-  or before the segment's start, which is shown after the B pictures stored behind it, so that
-  segment starts a few pictures late. VC-1 through VA-API keeps each frame's own timestamp.
+  the timestamps sorted. An anchor and the B pictures stored behind it say which kind the
+  timestamps are, as those B pictures are shown before it: where a B picture's timestamp is
+  before its anchor's they are presentation times, and a place's time is the one sorted
+  there; where it isn't they are decoding times a frame ahead, and a place's time is the next
+  one, the last picture's running on by the last interval. A timestamp that steps back
+  elsewhere decides nothing. The track's frames are read for this without a GPU, with the
+  decoders' own front end: up to 120 before decoding starts, and where those hold no B picture
+  the rest as they are decoded, until one comes. Until then the timestamps are taken as the
+  pictures' own, which is what both kinds are without B pictures; decoding times seen later
+  move the pictures after that point a frame on, never back.
+- **A later run of such a file starts a keyframe earlier.** Decided 2026-12-18: where the
+  timestamps read from the keyframe at or before the segment's start are decoding times,
+  reading starts at the keyframe before it (`transcode::vc1::start_keyframe`), or at the
+  file's start where there is none. That keyframe is shown after the B pictures stored behind
+  it, which need the anchor before, and maybe after the segment's start; the keyframe before
+  is shown by the time this one is decoded. So every picture from the start on is decoded,
+  and the run makes the segments a run from the start makes, at the cost of one more group of
+  pictures decoded and left out. VC-1 through VA-API keeps each frame's own timestamp.
+  Known limits: burned-in subtitles' times on such a later run weren't checked; and NVDEC's
+  first AV1 or VP9 picture is processed before its device's name is known, so the Vulkan
+  device is then the only NVIDIA one, and a machine with two NVIDIA GPUs is refused processing
+  for those codecs (VC-1's first picture is put out after its decoder is open).
 - **NVDEC's pictures are processed on the same GPU's Vulkan device.** NVDEC copies each picture
   out to host memory, as `gpu-decode` has it do. Where pictures are processed (scaled,
   tone-mapped, a depth changed, subtitles burned in), each goes from there through the picture

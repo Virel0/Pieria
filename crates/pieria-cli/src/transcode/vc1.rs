@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Step;
-use pieria_gpu::decode::vc1::Stream;
+use pieria_gpu::decode::vc1::{Stream, Vc1Step};
 use pieria_headers::vc1::{PictureType, Profile};
 use pieria_remux::{Elementary, each_packet};
 
@@ -41,85 +41,212 @@ pub(crate) fn auto(
     Ok(Api::Nvdec)
 }
 
-/// The most frames [`delayed`] reads to tell what a track's timestamps are.
-const SCANNED: usize = 120;
+/// The most frames [`delayed`] reads before decoding starts to tell what a track's timestamps
+/// are; a track that hasn't said by then is watched as it is decoded ([`Watch`]).
+pub(crate) const SCANNED: usize = 120;
 
-/// What the first frames of a VC-1 track say of its timestamps, as they're read in order.
+/// The frames whose times [`Seen`] keeps: more than an anchor and the B pictures after it.
+const KEPT: usize = 64;
+
+/// What a VC-1 track's timestamps were seen to be, from each anchor and the B pictures stored
+/// after it: those B pictures are shown before the anchor, so presentation times put theirs
+/// before the anchor's and decoding times after it.
 #[derive(Default)]
-pub(crate) struct Scan {
-    /// The frame before's timestamp.
-    last: Option<i64>,
-    /// Whether a timestamp came before the one before it.
-    pub(crate) back: bool,
-    /// Whether a B or BI picture came.
-    pub(crate) b_pictures: bool,
-    read: usize,
+pub(crate) struct Seen {
+    /// The last frames' timestamps, the first of them numbered `base`.
+    times: std::collections::VecDeque<i64>,
+    base: u64,
+    /// The first B picture put out since the last anchor was.
+    first_b: Option<u64>,
 }
 
-impl Scan {
-    /// Takes the next frame's timestamp, and whether its picture is a B or BI picture; whether
-    /// to read another.
-    pub(crate) fn take(&mut self, time: i64, b_picture: bool) -> ControlFlow<()> {
-        self.back |= self.last.is_some_and(|last| time < last);
-        self.b_pictures |= b_picture;
-        self.last = Some(time);
-        self.read += 1;
-        // A timestamp going back settles it: they're presentation times.
-        if self.back || self.read >= SCANNED {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
+impl Seen {
+    /// Notes a frame read with timestamp `time`; gives its number.
+    pub(crate) fn read(&mut self, time: i64) -> u64 {
+        let number = self.base + self.times.len() as u64;
+        self.times.push_back(time);
+        if self.times.len() > KEPT {
+            self.times.pop_front();
+            self.base += 1;
         }
+        number
     }
 
-    /// Whether the timestamps are decoding times a frame ahead of the pictures' times: none
-    /// went back though the stream has B pictures, whose anchors are decoded before them and
-    /// shown after.
-    pub(crate) fn delayed(&self) -> bool {
-        !self.back && self.b_pictures
+    fn time(&self, frame: u64) -> Option<i64> {
+        let at = usize::try_from(frame.checked_sub(self.base)?).ok()?;
+        self.times.get(at).copied()
+    }
+
+    /// Notes that the B or BI picture of frame `frame` was put out.
+    pub(crate) fn b_picture(&mut self, frame: u64) {
+        self.first_b.get_or_insert(frame);
+    }
+
+    /// Notes that the anchor of frame `frame` was put out, after the B pictures stored behind
+    /// it. With such B pictures it says what the timestamps are: `Some(true)` for decoding
+    /// times, which run a frame ahead of the pictures (the B picture's is not before the
+    /// anchor's), `Some(false)` for presentation times (it is before). Other steps back say
+    /// nothing, so one stray timestamp doesn't decide; an anchor without B pictures, or one no
+    /// longer kept, says nothing either.
+    pub(crate) fn anchor(&mut self, frame: u64) -> Option<bool> {
+        let b = self.first_b.take().filter(|&b| b > frame)?;
+        Some(self.time(b)? >= self.time(frame)?)
+    }
+}
+
+/// A VC-1 track's frames read beside its decoding, with the decoders' own front end and
+/// without a GPU, until they say what its timestamps are.
+pub(crate) struct Watch {
+    front: Stream,
+    steps: Vec<Vc1Step>,
+    seen: Seen,
+}
+
+impl Watch {
+    /// A watch of a stream whose units before its first frame are `config`; none where the
+    /// front end refuses them, as the decoder then says why.
+    pub(crate) fn new(config: &[Vec<u8>], limits: &Limits) -> Option<Self> {
+        let mut front = Stream::new(limits);
+        let mut steps = Vec::new();
+        for unit in config {
+            front.push(unit, &mut steps).ok()?;
+        }
+        Some(Self {
+            front,
+            steps,
+            seen: Seen::default(),
+        })
+    }
+
+    /// Takes the next frame's `units` and its timestamp. `Ok(Some(delayed))` once the frames
+    /// say what the timestamps are ([`Seen::anchor`]); `Err` where the front end refuses the
+    /// frame, which ends the watch.
+    pub(crate) fn frame(&mut self, units: &[&[u8]], time: i64) -> Result<Option<bool>, ()> {
+        let number = self.seen.read(time);
+        self.front.set_tag(Some(number));
+        self.steps.clear();
+        for unit in units {
+            self.front.push(unit, &mut self.steps).map_err(|_| ())?;
+        }
+        let mut b_decoded = false;
+        let mut said = None;
+        for step in &self.steps {
+            match step {
+                Step::Decode(job) => {
+                    b_decoded = matches!(job.header.kind, PictureType::B | PictureType::Bi);
+                }
+                // A B picture is put out as it is decoded, an anchor when the next one comes.
+                Step::Output {
+                    tag: Some(frame), ..
+                } if b_decoded => {
+                    self.seen.b_picture(*frame);
+                    b_decoded = false;
+                }
+                Step::Output {
+                    tag: Some(frame), ..
+                } => said = said.or(self.seen.anchor(*frame)),
+                _ => {}
+            }
+        }
+        Ok(said)
     }
 }
 
 /// Whether `input`'s Matroska timestamps are decoding times that run a frame ahead of its
-/// pictures' times, from its first [`SCANNED`] frames read from where decoding starts.
+/// pictures' times, from its first [`SCANNED`] frames read from where decoding starts; none
+/// where they don't say.
 /// Matroska stores VC-1 as it stores video from AVI files, and ffmpeg writes such a track's
 /// timestamps in decoding order, each anchor's a frame before it is shown where the stream has
 /// B pictures, and reads them as decoding times (docs/observations/transcode-nvdec.md); a
-/// writer that stores presentation times gives a stream with B pictures timestamps that go
-/// back. A stream without B pictures in those frames is shown as it is decoded either way.
-/// The frames are read with the decoders' own front end, without a GPU; one it refuses ends
-/// the reading, as the decoder then says why.
-pub(crate) fn delayed(input: &Input<'_>, limits: &Limits) -> Result<bool, Failure> {
+/// writer that stores presentation times gives each B picture a time before its anchor's.
+/// A stream without B pictures is shown as it is decoded either way.
+pub(crate) fn delayed(input: &Input<'_>, limits: &Limits) -> Result<Option<bool>, Failure> {
     let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
-    let mut front = Stream::new(limits);
-    let mut steps = Vec::new();
-    for unit in elementary.config() {
-        if front.push(unit, &mut steps).is_err() {
-            return Ok(false);
-        }
-    }
-    let mut scan = Scan::default();
+    let Some(watch) = Watch::new(elementary.config(), limits) else {
+        return Ok(None);
+    };
+    let mut scan = Scan { watch, read: 0 };
+    let mut said = None;
     let (source, file) = (input.source, input.file);
     each_packet(source, file, &input.tracks, input.start, limits, |packet| {
-        steps.clear();
-        let pushed = elementary.units(&packet.data).map(|units| {
-            units
-                .iter()
-                .try_for_each(|unit| front.push(unit, &mut steps))
-        });
-        if !matches!(pushed, Ok(Ok(()))) {
-            return Ok(ControlFlow::Break(()));
-        }
-        // An Advanced profile frame is read when the next one starts: a step late, which the
-        // count of frames allows for.
-        let b_picture = steps.iter().any(|step| match step {
-            Step::Decode(job) => matches!(job.header.kind, PictureType::B | PictureType::Bi),
-            _ => false,
-        });
-        Ok(scan.take(packet.pts, b_picture))
+        let units = elementary.units(&packet.data);
+        let flow = match units {
+            Ok(units) => scan.frame(&units, packet.pts),
+            Err(_) => ControlFlow::Break(None),
+        };
+        Ok(match flow {
+            ControlFlow::Break(end) => {
+                said = end;
+                ControlFlow::Break(())
+            }
+            ControlFlow::Continue(()) => ControlFlow::Continue(()),
+        })
     })
     .map_err(failure)?;
-    Ok(scan.delayed())
+    Ok(said)
+}
+
+/// [`delayed`]'s reading of a track's first frames.
+pub(crate) struct Scan {
+    pub(crate) watch: Watch,
+    pub(crate) read: usize,
+}
+
+impl Scan {
+    /// Takes the next frame: goes on, or ends with what the timestamps are, or with none once
+    /// [`SCANNED`] frames are read or the front end refuses one.
+    pub(crate) fn frame(&mut self, units: &[&[u8]], time: i64) -> ControlFlow<Option<bool>> {
+        self.read += 1;
+        match self.watch.frame(units, time) {
+            Ok(None) if self.read < SCANNED => ControlFlow::Continue(()),
+            Ok(said) => ControlFlow::Break(said),
+            Err(()) => ControlFlow::Break(None),
+        }
+    }
+}
+
+/// Has `watch`, if there is one, take a frame read while decoding, its `units` and timestamp:
+/// once the frames say what the timestamps are, `presented` is told and the watch ends, as it
+/// does where the front end refuses a frame. Decoding times seen so move the pictures from
+/// here on a frame on, never back.
+pub(crate) fn watched(
+    watch: &mut Option<Watch>,
+    (units, time): (&[&[u8]], i64),
+    presented: &mut crate::gpu_decode::container::Presented,
+) {
+    let Some(watching) = watch.as_mut() else {
+        return;
+    };
+    match watching.frame(units, time) {
+        Ok(None) => {}
+        Ok(Some(delayed)) => {
+            presented.by_place(delayed);
+            *watch = None;
+        }
+        Err(()) => *watch = None,
+    }
+}
+
+/// The keyframe reading starts at for a segment that starts at `at`, among keyframes whose
+/// timestamps are `stamps`, in order: the last one at or before `at`, or the one before it
+/// where `delayed` says that, read from that keyframe, the timestamps are decoding times
+/// ([`delayed`]). Such a keyframe is shown after the B pictures stored behind it, which need
+/// the anchor before it, and its own time may be past `at`; the keyframe before is shown by
+/// the time this one is decoded, so every picture from `at` on is decoded and a run from a
+/// later segment makes the segments a run from the start makes. None where reading starts at
+/// the file's start.
+pub(crate) fn start_keyframe(
+    stamps: &[i64],
+    at: i64,
+    delayed: &dyn Fn(usize) -> Result<Option<bool>, Failure>,
+) -> Result<Option<usize>, Failure> {
+    let Some(found) = stamps.iter().rposition(|&stamp| stamp <= at) else {
+        return Ok(None);
+    };
+    Ok(match delayed(found)? {
+        Some(true) => found.checked_sub(1),
+        Some(false) | None => Some(found),
+    })
 }
 
 #[cfg(test)]

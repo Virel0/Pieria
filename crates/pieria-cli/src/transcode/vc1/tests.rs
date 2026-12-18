@@ -78,41 +78,8 @@ fn processing_never_sends_vc1_to_vulkan_video() {
     assert_eq!(api, Api::Vulkan);
 }
 
-#[test]
-fn timestamps_that_never_go_back_with_b_pictures_are_decoding_times() {
-    // Decoded I P B B P B B, stored with decoding times.
-    let mut scan = Scan::default();
-    for (n, b) in [false, false, true, true, false, true, true]
-        .into_iter()
-        .enumerate()
-    {
-        assert!(scan.take(n as i64 * 40, b).is_continue());
-    }
-    assert!(scan.delayed());
-    // The same stored with presentation times: the first B picture's goes back, which ends
-    // the reading.
-    let mut scan = Scan::default();
-    assert!(scan.take(40, false).is_continue());
-    assert!(scan.take(160, false).is_continue());
-    assert!(scan.take(80, true).is_break());
-    assert!(!scan.delayed());
-    // Without B pictures, pictures are shown as decoded whatever the timestamps are.
-    let mut scan = Scan::default();
-    for n in 0..5 {
-        assert!(scan.take(n * 40, false).is_continue());
-    }
-    assert!(!scan.delayed());
-    assert!(!Scan::default().delayed());
-}
-
-#[test]
-fn the_reading_stops_after_its_share_of_frames() {
-    let mut scan = Scan::default();
-    let read = (0..1000)
-        .take_while(|&n| scan.take(n, false).is_continue())
-        .count();
-    assert_eq!(read + 1, 120);
-}
+mod stream;
+mod timestamps;
 
 #[test]
 fn a_tracks_frames_are_read_for_its_timestamps_without_a_gpu() {
@@ -144,5 +111,6 @@ fn a_tracks_frames_are_read_for_its_timestamps_without_a_gpu() {
         },
         start: None,
     };
-    assert_eq!(delayed(&input, &limits).ok(), Some(false));
+    // Its frames hold no picture that reads, so they say nothing of the timestamps.
+    assert_eq!(delayed(&input, &limits).ok(), Some(None));
 }

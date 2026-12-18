@@ -122,8 +122,9 @@ impl<'g> Hosted<'g> {
 
 impl Backend for Hosted<'_> {
     fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        // The decoder's device and format are known only once its first picture is decoded,
-        // which a push does before it puts any out: asked again for each.
+        // The decoder's device and format are asked before each push. A decoder that opens
+        // and puts a picture out in one push (AV1's, VP9's) has no name for its first picture
+        // yet, which then goes to the only NVIDIA device Vulkan lists.
         self.through(sink, |decoder, sink| decoder.push(unit, sink))
     }
 

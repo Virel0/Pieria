@@ -101,3 +101,66 @@ fn simple_profile_frames_are_placed_alike() {
     let units = [sequence_layer([0, 0, 0, 0]), i, vec![0x40], p];
     assert_eq!(placed(&units), tags(&[1, 2, 3]));
 }
+
+#[test]
+fn main_profile_b_pictures_are_placed_alike() {
+    // STRUCT_C of the Main profile with MAXBFRAMES 1, so PTYPE is coded 1b P, 01b I, 00b B
+    // (table 34): the profile, twelve bits of tools off, MAXBFRAMES, QUANTIZER, FINTERPFLAG
+    // and a reserved 1.
+    let struct_c: [u8; 4] = pack(&[(4, 4), (0, 21), (1, 3), (0, 3), (1, 1)])
+        .try_into()
+        .unwrap();
+    // FRMCNT, PTYPE, then: BF, PQINDEX and the transform tables of an I picture;
+    let i = pack(&[
+        (0, 2),
+        (1, 2),
+        (0, 7),
+        (9, 5),
+        (0, 1),
+        (0, 1),
+        (0, 1),
+        (0xAB, 8),
+    ]);
+    // PQINDEX, the motion vector mode, a raw bitplane and the tables of a P picture;
+    let p = pack(&[
+        (1, 2),
+        (1, 1),
+        (9, 5),
+        (1, 1),
+        (0, 5),
+        (0, 4),
+        (0, 1),
+        (0, 1),
+    ]);
+    // BFRACTION, PQINDEX, MVMODE, two raw bitplanes and the tables of a B picture.
+    let mut b = vec![(2, 2), (0, 2), (0, 3), (9, 5), (1, 1)];
+    b.extend(RAW.iter().chain(&RAW).chain(&[(0, 4), (0, 1), (0, 1)]));
+    b.push((0xAB, 8));
+    let units = [sequence_layer(struct_c), i, p.clone(), pack(&b), p];
+    // Decoded I P B P (units 1 to 4) and put out I B P P.
+    let mut stream = Stream::new(&Limits::default());
+    let mut steps = Vec::new();
+    for (n, u) in units.iter().enumerate() {
+        stream.set_tag(Some(n as u64));
+        stream.push(u, &mut steps).unwrap();
+    }
+    stream.finish(&mut steps).unwrap();
+    let kinds: Vec<_> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Decode(job) => Some(job.header.kind),
+            _ => None,
+        })
+        .collect();
+    use PictureType::{B, I, P};
+    assert_eq!(kinds, [I, P, B, P]);
+    let own: Vec<_> = did(&steps)
+        .into_iter()
+        .filter_map(|d| match d {
+            Did::Output(_, _, tag) => tag,
+            Did::Decode(..) => None,
+        })
+        .collect();
+    assert_eq!(own, [1, 3, 2, 4]);
+    assert_eq!(placed(&units), tags(&[1, 2, 3, 4]));
+}

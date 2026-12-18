@@ -37,8 +37,8 @@ back and that run one frame ahead of the pictures: the picture at place n in out
 shown at the timestamp of frame n + 1 in the file. Read as presentation times, frame by frame,
 they would put each anchor before the B pictures it follows. A writer that stores presentation
 times instead gives the same stream timestamps that go back at each B picture. `transcode`
-tells the two apart from the track's first frames and times VC-1's pictures by their place
-(`docs/decisions/transcode.md`). No file with stored presentation times was at hand, so that
+tells the two apart by each anchor and the B pictures stored behind it and times VC-1's
+pictures by their place (`docs/decisions/transcode.md`). No file with stored presentation times was at hand, so that
 branch is checked by unit tests only.
 
 ## VC-1 through NVDEC
@@ -66,11 +66,15 @@ read as decoding times the pictures stood 40 ms early against the sound.
 **Pieria spends more bits here.** Its outputs are 20 to 25 % larger than ffmpeg's at the same
 target, which caps the rate (`-maxrate`, `-bufsize`), so the PSNR figures aren't like for like.
 
-**A run from a later segment starts three pictures late.** Reading starts at the last keyframe
-whose timestamp is at or before the segment's start. With decoding times stored, that I
-picture is shown after the B pictures stored behind it, which lack their earlier anchor and are
-skipped: segment 2 from `--from 2` starts at 12.12 s, not 12.00 s. Its first audio frame also
-stands 29 ms earlier than in the run from the start.
+**A run from a later segment started three pictures late.** Reading started at the last
+keyframe whose timestamp is at or before the segment's start. With decoding times stored, that
+I picture is shown after the B pictures stored behind it, which lack their earlier anchor and
+are skipped: segment 2 from `--from 2` started at 12.12 s, not 12.00 s, with 423 pictures in
+its three segments against 426. `transcode` now starts such a run at the keyframe before
+(`docs/decisions/transcode.md`); that was checked on built streams without a GPU and not run
+again on this sample. The run's first audio frame stood 29 ms earlier than in the run from the
+start, which is how every later run places its sound, whatever the codec: its AAC frames are
+counted from the segment's start, not from the stream's.
 
 ## AV1 and VP9 through NVDEC
 
@@ -90,9 +94,6 @@ stands 29 ms earlier than in the run from the start.
 
 So NVDEC's pictures, taken through host memory into the shader, come out as Vulkan Video's
 decoders' do: the encoded files are identical where both decode the stream.
-
-The health check before and after each batch found nothing new, and the kernel log showed no
-GPU error. The sample and everything made from it were removed from the machine after the run.
 
 ## What wasn't covered
 
