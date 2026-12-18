@@ -180,9 +180,10 @@ fn filter_part(
 }
 
 /// The edge loop filter process (7.14.2) for the edge of `plane` in `pass` at 4 × 4 block
-/// `row`, `col` of the luma plane, with its filter size (7.14.3). Gives how many 4 × 4 columns
-/// on the next place that can hold an edge is: past the transform block for vertical edges,
-/// which lie only at its left, and for horizontal ones where this row is not its top.
+/// `row`, `col` of the luma plane, with its filter size (7.14.3). Gives how many 4 × 4 luma
+/// columns further along the row the next place that can hold an edge lies: past the
+/// transform block for vertical edges, which lie only at its left, and for horizontal ones
+/// where this row is not its top.
 fn filter_edge(
     p: &mut Plane,
     plane: usize,

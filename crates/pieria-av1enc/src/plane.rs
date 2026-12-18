@@ -42,6 +42,11 @@ impl Plane {
         self.samples.len().checked_div(self.stride).unwrap_or(0)
     }
 
+    /// The column and the row just past the last ones held: a window's own, not its sizes.
+    pub(crate) fn end(&self) -> (usize, usize) {
+        (self.x0 + self.stride, self.y0 + self.rows())
+    }
+
     /// Where column `x` of row `y` is held, if it is.
     fn index(&self, x: usize, y: usize) -> Option<usize> {
         let (x, y) = (x.checked_sub(self.x0)?, y.checked_sub(self.y0)?);
