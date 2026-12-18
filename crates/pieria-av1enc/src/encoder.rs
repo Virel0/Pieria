@@ -353,7 +353,7 @@ impl Encoder {
             LoopFilter::default()
         };
         let area = Area::of(frame);
-        deblock::apply(&mut frame.recon, &frame.grid, area, lf);
+        deblock::apply_on(&mut frame.recon, &frame.grid, area, lf, self.threads.get());
         let mut filters = Filters {
             lf,
             ..Filters::default()
