@@ -140,6 +140,57 @@ ffmpeg -hide_banner -loglevel error -c:v libdav1d -export_side_data film_grain \
   -i av1-grain10-256x144.obu -fps_mode passthrough -pix_fmt p010le -f framehash -hash crc32 - |
   awk -F', *' '!/^#/ { print $NF }' > av1-grain10-256x144.crc
 
+# The VP9 streams the decoder's GPU test uses, made by libvpx-vp9 through ffmpeg the same way, in
+# IVF, at sizes NVIDIA's NVDEC decodes VP9 at (128x128 and up): two passes, with hidden
+# alternate reference frames in superframes, compound prediction and frame contexts adapted
+# after each frame (`-frame-parallel 0`), at 8 bits and as profile 2 at 10 bits; segmentation;
+# error resilient frames; two tile columns; four tile rows (which libvpx codes only with one
+# column); and an odd size. NAME.crc holds the CRC-32 of each frame ffmpeg's own VP9 decoder
+# puts out, as NV12 or, at 10 bits, P010.
+# OUTPUT SIZE FRAMES OPTIONS...
+vp9() {
+  out=$1
+  size=$2
+  frames=$3
+  shift 3
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "testsrc2=size=$size:rate=24" -frames:v "$frames" -c:v libvpx-vp9 \
+    "$@" -f ivf "$out"
+}
+# NAME SIZE FRAMES OPTIONS..., in two passes.
+vp9_two() {
+  name=$1
+  shift
+  for pass in 1 2; do
+    out=/dev/null
+    [ "$pass" = 2 ] && out="$name.ivf"
+    vp9 "$out" "$@" -deadline good -cpu-used 4 -auto-alt-ref 1 -lag-in-frames 16 \
+      -frame-parallel 0 -pass "$pass" -passlogfile "$name"
+  done
+  rm -f "$name"-*.log
+}
+fast='-deadline realtime -cpu-used 8 -b:v 60k'
+vp9_two vp9-altref-256x144 256x144 24 -pix_fmt yuv420p -b:v 100k
+vp9_two vp9-ten-bit-256x144 256x144 12 -pix_fmt yuv420p10le -b:v 60k
+# shellcheck disable=SC2086
+vp9 vp9-segments-256x144.ivf 256x144 8 -pix_fmt yuv420p $fast -aq-mode 1
+# shellcheck disable=SC2086
+vp9 vp9-resilient-256x144.ivf 256x144 8 -pix_fmt yuv420p $fast -error-resilient 1
+# shellcheck disable=SC2086
+vp9 vp9-tiles-512x256.ivf 512x256 3 -pix_fmt yuv420p $fast -tile-columns 1
+vp9 vp9-tile-rows-256x256.ivf 256x256 2 -pix_fmt yuv420p -deadline good -cpu-used 4 -b:v 100k \
+  -tile-columns 0 -tile-rows 2
+# shellcheck disable=SC2086
+vp9 vp9-odd-201x145.ivf 202x146 6 -pix_fmt yuv420p $fast -vf crop=201:145:0:0:exact=1
+for name in vp9-altref-256x144 vp9-segments-256x144 vp9-resilient-256x144 vp9-tiles-512x256 \
+  vp9-tile-rows-256x256 vp9-odd-201x145; do
+  ffmpeg -hide_banner -loglevel error -c:v vp9 -i "$name.ivf" -fps_mode passthrough \
+    -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done
+ffmpeg -hide_banner -loglevel error -c:v vp9 -i vp9-ten-bit-256x144.ivf -fps_mode passthrough \
+  -pix_fmt p010le -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
+  > vp9-ten-bit-256x144.crc
+
 # The burn-in references: burn.ass drawn by ffmpeg's `subtitles` filter (libass), run as a
 # black box, on a 640x360 4:2:0 picture whose samples are a formula (geq truncates each to its
 # code value, so the tests make the same picture), tagged BT.709 narrow range, which burn.ass's

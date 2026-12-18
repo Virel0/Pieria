@@ -127,7 +127,7 @@ fn check_tiles(job: &Job) -> Result<(), DecodeError> {
 }
 
 /// Checks a picture of `size` fits the session's pictures and the device's smallest.
-fn check_size(session: &Session, size: [u32; 2]) -> Result<(), DecodeError> {
+pub(super) fn check_size(session: &Session, size: [u32; 2]) -> Result<(), DecodeError> {
     let [min_w, min_h] = session.caps.answer.min_extent;
     let [max_w, max_h] = session.caps.extent;
     let [w, h] = size;

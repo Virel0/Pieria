@@ -123,6 +123,7 @@ pub(crate) enum Recorded {
     H264(Box<super::h264::Recorded>),
     H265(Box<super::h265::Recorded>),
     Av1(Box<super::av1::Recorded>),
+    Vp9(Box<super::vp9::Recorded>),
 }
 
 impl Recorded {
@@ -132,6 +133,7 @@ impl Recorded {
             Self::H264(r) => r.scope(),
             Self::H265(r) => r.scope(),
             Self::Av1(r) => r.scope(),
+            Self::Vp9(r) => r.scope(),
         }
     }
 }

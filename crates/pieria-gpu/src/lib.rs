@@ -10,9 +10,9 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
-//! [`Gpu::h264_decoder`], [`Gpu::hevc_decoder`] and [`Gpu::av1_decoder`] decode H.264, H.265
-//! and AV1 through Vulkan Video ([`H264Decoder`], [`HevcDecoder`], [`Av1Decoder`]), handing on
-//! NV12 or P010 pictures in output order; [`decode`] holds the streams' front ends, which say
+//! [`Gpu::h264_decoder`], [`Gpu::hevc_decoder`], [`Gpu::av1_decoder`] and [`Gpu::vp9_decoder`]
+//! decode H.264, H.265, AV1 and VP9 through Vulkan Video ([`H264Decoder`], [`HevcDecoder`],
+//! [`Av1Decoder`], [`Vp9Decoder`]), handing on NV12 or P010 pictures in output order; [`decode`] holds the streams' front ends, which say
 //! what the GPU does with each picture.
 //!
 //! [`Gpu::encoder`] opens an H.264, H.265 or AV1 encoder on a device through Vulkan Video, which
@@ -154,6 +154,12 @@ impl Gpu {
     pub fn av1_decoder(&self, device: Option<usize>, limits: &Limits) -> Av1Decoder<'_> {
         Av1Decoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
     }
+
+    /// A VP9 decoder, as [`Gpu::h264_decoder`] opens one for H.264: profile 0, and profile 2 at
+    /// 10 bits, 4:2:0, handed on as NV12 or P010. `limits` bound each frame's size.
+    pub fn vp9_decoder(&self, device: Option<usize>, limits: &Limits) -> Vp9Decoder<'_> {
+        Vp9Decoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
+    }
 }
 
 /// An H.264 decoder on one GPU: give it the stream's NAL units in order, and it hands on each
@@ -170,6 +176,20 @@ pub struct HevcDecoder<'a>(vulkan::decoder::Decoder<'a, decode::hevc::Stream>);
 /// ([`Stats::grain_left_out`] counts the frames that had some). After a failure it refuses
 /// further work.
 pub struct Av1Decoder<'a>(vulkan::decoder::Decoder<'a, decode::av1::Stream>);
+
+/// Where a VP9 frame's compressed header and tiles start in its bytes, and the DPB slot of each
+/// of `LAST_FRAME` to `ALTREF_FRAME` (-1 for none), as a Vulkan Video decode of `job` names
+/// them, its standard structures built besides; without a GPU, for the fuzz targets. Refused
+/// where its tiles don't start inside its bytes.
+#[doc(hidden)]
+pub fn check_vulkan_vp9(job: &decode::vp9::Job) -> Result<([u32; 2], [i32; 3]), DecodeError> {
+    vulkan::decoder::vp9_named(job)
+}
+
+/// A VP9 decoder on one GPU: give it the stream's frames in order, each frame or superframe as
+/// a container stores it, and it hands on each frame shown as NV12 (8-bit) or P010 (10-bit), as
+/// decoded. A frame larger than the first is refused. After a failure it refuses further work.
+pub struct Vp9Decoder<'a>(vulkan::decoder::Decoder<'a, vulkan::decoder::Vp9Front>);
 
 /// Pieria's compute shaders on one GPU, for pictures that come from the host
 /// ([`picture`]). After a failure, other than handing a picture on, it refuses further work.
@@ -355,6 +375,11 @@ decoder_methods!(
 decoder_methods!(
     Av1Decoder,
     "Takes the next temporal unit, in the low overhead bitstream format, and hands the frames \
+     it shows to `sink` as they're ready, in order."
+);
+decoder_methods!(
+    Vp9Decoder,
+    "Takes the next frame or superframe, whole as a container stores it, and hands the frames \
      it shows to `sink` as they're ready, in order."
 );
 
