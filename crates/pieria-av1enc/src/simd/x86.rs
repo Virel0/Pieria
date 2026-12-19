@@ -147,7 +147,10 @@ fn fits_16_bits(values: &[i32], taps: &[i32; 8]) -> bool {
         .iter()
         .fold(0u32, |acc, &v| acc | (v as u32).wrapping_add(1 << 15));
     let magnitudes: i64 = taps.iter().map(|&t| i64::from(t).abs()).sum();
-    wide >> 16 == 0 && magnitudes <= 1 << 15
+    // Each tap a signed 16 bits too: magnitudes adding up to 2^15 still let a single +2^15
+    // through, which `PMADDWD` would read as -2^15.
+    let taps_fit = taps.iter().all(|&t| i16::try_from(t).is_ok());
+    wide >> 16 == 0 && taps_fit && magnitudes <= 1 << 15
 }
 
 /// The widest block the filters below take: inter prediction's is 64.
