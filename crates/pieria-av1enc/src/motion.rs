@@ -6,6 +6,8 @@
 //! one whose prediction was measured. Every candidate, refinements included, is clamped to at
 //! most 16 samples past the frame's edges and to the range is_mv_valid allows (6.10.25).
 
+mod bound;
+
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
 use crate::inter::{Column, Reference, Room, predict, predict_in};
 use crate::mvcode;
@@ -231,8 +233,9 @@ pub(crate) fn search_within(
     let (lo, hi) = bounds(t, limit);
     let clamp = |mv: Mv| [mv[0].clamp(lo[0], hi[0]), mv[1].clamp(lo[1], hi[1])];
     // A vector's sum of absolute differences and its cost; whole samples, or a half sample
-    // past them.
-    let measure = |mv: Mv| -> (u64, f64) {
+    // past them. A vector that can't cost less than `under` may give the sum of its first
+    // rows and their cost instead, which is `under` or more too.
+    let measure = |mv: Mv, under: f64| -> (u64, f64) {
         let diff = [mv[0] - origin[0], mv[1] - origin[1]];
         let codable = |d: &i32| mvcode::codable(*d, ALLOW_HIGH_PRECISION_MV);
         if !diff.iter().all(codable) {
@@ -240,8 +243,10 @@ pub(crate) fn search_within(
         }
         let whole = (i64::from(mv[1] >> 3), i64::from(mv[0] >> 3));
         let half = (mv[1] & 4 != 0, mv[0] & 4 != 0);
-        let sad = reference.sad(source, (t.x, t.y, t.n), whole, half);
-        (sad, sad as f64 + rate * mvcode::estimate_bits(diff))
+        let bits = rate * mvcode::estimate_bits(diff);
+        let stop = bound::losing(under, bits);
+        let sad = reference.sad_until(source, (t.x, t.y, t.n), (whole, half), stop);
+        (sad, sad as f64 + bits)
     };
     let mut best = ([0, 0], u64::MAX, f64::MAX);
     let mut tried: Vec<Mv> = Vec::with_capacity(starts.len());
@@ -251,7 +256,7 @@ pub(crate) fn search_within(
             continue;
         }
         tried.push(mv);
-        let (sad, cost) = measure(mv);
+        let (sad, cost) = measure(mv, best.2);
         if cost < best.2 {
             best = (mv, sad, cost);
         }
@@ -268,7 +273,7 @@ pub(crate) fn search_within(
                 if mv != clamp(mv) {
                     continue;
                 }
-                let (sad, cost) = measure(mv);
+                let (sad, cost) = measure(mv, best.2);
                 if cost < best.2 {
                     best = (mv, sad, cost);
                 }

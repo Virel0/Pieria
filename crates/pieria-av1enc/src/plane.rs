@@ -81,6 +81,13 @@ impl Plane {
         start..end
     }
 
+    /// The samples from column `x` of row `y` to the plane's last, a row every
+    /// [`Plane::width`]; none if the plane doesn't hold that sample.
+    pub(crate) fn from(&self, x: usize, y: usize) -> &[u16] {
+        let at = self.index(x, y).unwrap_or(usize::MAX);
+        self.samples.get(at..).unwrap_or(&[])
+    }
+
     /// Row `y`, from column `x`, `len` samples or as many as there are.
     pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[u16] {
         self.samples.get(self.span(x, y, len)).unwrap_or(&[])

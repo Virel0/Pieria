@@ -443,6 +443,18 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   neighbours all lie inside the frame is filtered a row at a time in 16-bit arithmetic,
   reading only the neighbours whose strength isn't zero; the samples are the same. The
   numbers against SVT-AV1 are in `docs/benchmarks/2026-12-18-av1-fast-cdef.md`.
+  That filter has NEON and SSE4.1 code beside its twin (`simd::cdef`, decided 2026-12-19),
+  as the compiler left the plain loop one sample at a time on both: a block of 8 × 8 with
+  twelve neighbours takes 153 ns against 1,055 ns on aarch64. The fast motion search's sums
+  of absolute differences, taken straight from the planes, go through a block in one call
+  (`simd::rows`), with SSE2 code on x86-64, where the compiler's own widened four samples
+  at a time; on aarch64 the compiler's code for the twin stays, hand-written NEON a row at
+  a time having measured slower. A block that reaches above or below the reference reads
+  whole rows from its first or last row, where every sample was clamped on its own, which
+  the frame's last row of superblocks paid for on every vector tried. And a vector's sum
+  stops once it can no longer cost less than the best so far: the search only asks whether
+  it does, so no choice changes. Every stream is the same
+  (`docs/benchmarks/2026-12-19-av1-hot-loops.md`).
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

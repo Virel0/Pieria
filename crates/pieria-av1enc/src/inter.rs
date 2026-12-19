@@ -102,10 +102,14 @@ impl<'a> Reference<'a> {
         ) else {
             return;
         };
-        let inside = x >= 0 && y >= 0 && x as usize + w <= pw && y as usize + h <= ph;
+        // A row whose columns all lie in the plane is read whole, from the plane's first or
+        // last row where it lies above or below: what the clamp gives sample by sample.
+        let across = x >= 0 && x as usize + w <= pw;
+        let last = (ph as i64 - 1).max(0);
         for (i, line) in out.chunks_mut(w).take(h).enumerate() {
-            if inside {
-                let start = (y as usize + i) * stride + x as usize;
+            if across {
+                let row = (y + i as i64).clamp(0, last) as usize;
+                let start = row * stride + x as usize;
                 if let Some(src) = p.get(start..start + w) {
                     for (d, &s) in line.iter_mut().zip(src) {
                         *d = i32::from(s);
@@ -128,9 +132,22 @@ impl Reference<'_> {
     pub(crate) fn sad(
         &self,
         source: &Plane,
-        (x, y, n): (usize, usize, usize),
-        (dx, dy): (i64, i64),
+        block: (usize, usize, usize),
+        whole: (i64, i64),
         half: (bool, bool),
+    ) -> u64 {
+        self.sad_until(source, block, (whole, half), u64::MAX)
+    }
+
+    /// [`Reference::sad`] for a search that needs the sum only if it is under `stop`: a
+    /// block wholly inside the reference may give the sum of its first rows instead, once
+    /// that is `stop` or more ([`simd::rows::sad_block`]).
+    pub(crate) fn sad_until(
+        &self,
+        source: &Plane,
+        (x, y, n): (usize, usize, usize),
+        ((dx, dy), half): ((i64, i64), (bool, bool)),
+        stop: u64,
     ) -> u64 {
         let [plane, ..] = self.planes;
         let [pw, ..] = self.widths;
@@ -138,34 +155,45 @@ impl Reference<'_> {
         let [ph, ..] = self.heights;
         let (rx, ry) = (x as i64 + dx, y as i64 + dy);
         let (ex, ey) = (usize::from(half.0), usize::from(half.1));
-        let inside = rx >= 0 && ry >= 0 && rx as usize + n + ex <= pw && ry as usize + n + ey <= ph;
+        let at = simd::level();
+        if rx >= 0 && ry >= 0 && rx as usize + n + ex <= pw && ry as usize + n + ey <= ph {
+            let first = ry as usize * stride + rx as usize;
+            let pair = simd::rows::Pair {
+                block: (source.from(x, y), source.width()),
+                against: (plane.get(first..).unwrap_or(&[]), stride),
+                mean_with: (ex + ey > 0).then_some(ex + ey * stride),
+                n,
+            };
+            return simd::rows::sad_block(at, &pair, stop);
+        }
+        // Rows whose columns all lie in the plane are read whole, from the plane's first or
+        // last row where they lie above or below: what the clamp gives sample by sample.
+        let across = rx >= 0 && rx as usize + n + ex <= pw;
+        let last = (ph as i64 - 1).max(0);
         let mut total = 0u64;
         for i in 0..n {
             let src = source.row(x, y + i, n);
-            let mut line = 0u32;
-            if inside {
-                let start = (ry as usize + i) * stride + rx as usize;
+            if across {
+                let row = ry + i as i64;
+                let start = row.clamp(0, last) as usize * stride + rx as usize;
                 let a = plane.get(start..start + n).unwrap_or(&[]);
                 if ex + ey == 0 {
-                    for (&s, &r) in src.iter().zip(a) {
-                        line += u32::from(s.abs_diff(r));
-                    }
+                    total += u64::from(simd::rows::sad(at, src, a));
                 } else {
-                    let other = start + ex + ey * stride;
+                    let below = (row + ey as i64).clamp(0, last) as usize;
+                    let other = below * stride + rx as usize + ex;
                     let b = plane.get(other..other + n).unwrap_or(&[]);
-                    for ((&s, &r), &q) in src.iter().zip(a).zip(b) {
-                        let mean = (u32::from(r) + u32::from(q)).div_ceil(2);
-                        line += u32::from(s).abs_diff(mean);
-                    }
+                    total += u64::from(simd::rows::sad_mean(at, src, a, b));
                 }
             } else {
+                let mut line = 0u32;
                 for (j, &s) in src.iter().enumerate() {
                     let (cx, cy) = (rx + j as i64, ry + i as i64);
                     let r = self.at(0, cx, cy) + self.at(0, cx + ex as i64, cy + ey as i64);
                     line += u32::from(s).abs_diff((r as u32).div_ceil(2));
                 }
+                total += u64::from(line);
             }
-            total += u64::from(line);
         }
         total
     }
@@ -184,12 +212,15 @@ impl Reference<'_> {
         let [stride, ..] = self.strides;
         let [ph, ..] = self.heights;
         let (rx, ry) = (x as i64 + dx, y as i64 + dy);
-        let inside = rx >= 0 && ry >= 0 && rx as usize + n <= pw && ry as usize + n <= ph;
+        // As [`Reference::sad`] reads its rows.
+        let across = rx >= 0 && rx as usize + n <= pw;
+        let last = (ph as i64 - 1).max(0);
         let mut total = 0u32;
         for i in (2..n).step_by(4) {
             let src = source.row(x, y + i, n).iter().skip(2).step_by(4);
-            if inside {
-                let start = (ry as usize + i) * stride + rx as usize;
+            if across {
+                let row = (ry + i as i64).clamp(0, last) as usize;
+                let start = row * stride + rx as usize;
                 let line = plane.get(start..start + n).unwrap_or(&[]);
                 for (&s, &r) in src.zip(line.iter().skip(2).step_by(4)) {
                     total += u32::from(s.abs_diff(r));
@@ -390,5 +421,7 @@ impl Column {
     }
 }
 
+#[cfg(test)]
+mod edges;
 #[cfg(test)]
 mod tests;
