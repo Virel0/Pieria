@@ -5,8 +5,8 @@
 //! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them; and
 //! inter prediction's luma and chroma interpolation from windows of any bytes, whole or cut
 //! short after the last sample a block needs, as at a reference plane's end; and vertical
-//! luma and chroma edges filtered in place in planes of any length, from any start and with
-//! any stride, whether their lines fit the plane or not.
+//! and horizontal luma and chroma edges filtered in place in planes of any length, from any
+//! start and with any stride, whether their lines fit the plane or not.
 
 #![no_main]
 
@@ -95,5 +95,21 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(vector, scalar);
     let [cb, cr] = lens.map(|len| (0..len).map(|_| sample()).collect::<Vec<u8>>());
     let [vector, scalar] = twins::chroma_across([&cb, &cr], cat.0, cat.1, &e);
+    assert_eq!(vector, scalar);
+    // Horizontal edges in place, in the same planes: 8 rows of 16 samples for luma, 4 rows of 8
+    // for each chroma component.
+    let mut place = |len: usize| {
+        let (first, stride) = (usize::from(byte()), usize::from(byte() % 48));
+        match byte() % 16 {
+            0 => (usize::MAX - first, stride),
+            1 => (first, usize::MAX - stride),
+            2 => (len.saturating_sub(first), stride),
+            _ => (first, stride),
+        }
+    };
+    let (at, cat) = (place(len), place(lens[0]));
+    let [vector, scalar] = twins::luma_along(&plane, at.0, at.1, &e);
+    assert_eq!(vector, scalar);
+    let [vector, scalar] = twins::chroma_along([&cb, &cr], cat.0, cat.1, &e);
     assert_eq!(vector, scalar);
 });

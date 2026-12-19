@@ -85,6 +85,38 @@ pub fn chroma_across(
     [(a, any.0), (b, any.1)]
 }
 
+/// A horizontal luma edge of `plane` filtered in place with `e`, the 8 rows of 16 samples
+/// across it `stride` apart from `first`, by the vector units where the processor has them
+/// and by the twin: the plane each leaves, and whether each filtered any line. Any `first`
+/// and `stride` may be asked; `e`'s tC0 must be from -1 to 25.
+pub fn luma_along(plane: &[u8], first: usize, stride: usize, e: &Edge) -> [(Vec<u8>, bool); 2] {
+    let (mut a, mut b) = (plane.to_vec(), plane.to_vec());
+    let any = (
+        simd::luma_along(&mut a, first, stride, e),
+        simd::luma_along_twin(&mut b, first, stride, e),
+    );
+    [(a, any.0), (b, any.1)]
+}
+
+/// A horizontal chroma edge of the planes `cb` and `cr` filtered in place with `e`, the 4
+/// rows of 8 samples across it in each, as [`luma_along`]: Cb and Cr as each leaves them, and
+/// whether each filtered any line.
+pub fn chroma_along(
+    [cb, cr]: [&[u8]; 2],
+    first: usize,
+    stride: usize,
+    e: &Edge,
+) -> [([Vec<u8>; 2], bool); 2] {
+    let mut a = [cb.to_vec(), cr.to_vec()];
+    let mut b = a.clone();
+    let ([a0, a1], [b0, b1]) = (&mut a, &mut b);
+    let any = (
+        simd::chroma_along(a0, a1, first, stride, e),
+        simd::chroma_along_twin(b0, b1, first, stride, e),
+    );
+    [(a, any.0), (b, any.1)]
+}
+
 /// The 8x8 inverse transform of `d` added to `px`, by the vector units where the processor has
 /// them and by the twin. `d` holds scaled coefficients, which fit 16 bits.
 pub fn idct8_add(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[[u8; 8]; 8]; 2] {

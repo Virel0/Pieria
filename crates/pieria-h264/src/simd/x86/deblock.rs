@@ -1,14 +1,16 @@
 //! The deblocking filter's arithmetic with SSE2 ([`crate::simd::luma_edge`] and
-//! [`crate::simd::chroma_edge`]): 16 lanes of bytes, sums in 16-bit halves. SSE2 compares bytes
-//! only as signed numbers, so `|a - b| < t` is taken as `t - |a - b|`, saturating, being
-//! nonzero, and `|a - b|` as the two saturating differences joined.
+//! [`crate::simd::chroma_edge`]): 16 lanes of bytes. SSE2 compares bytes only as signed
+//! numbers, so `|a - b| < t` is taken as `t - |a - b|`, saturating, being nonzero, and
+//! `|a - b|` as the two saturating differences joined. The filter at bS below 4 stays in
+//! bytes ([`step`], [`toward`]), as does [`weak_side`]; the strong filter's sums are worked in
+//! 16-bit halves.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8, _mm_cmpeq_epi8,
-    _mm_cmpgt_epi8, _mm_loadu_si128, _mm_max_epi16, _mm_min_epi16, _mm_movemask_epi8, _mm_or_si128,
-    _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_slli_epi16,
-    _mm_srai_epi16, _mm_srli_epi16, _mm_storeu_si128, _mm_sub_epi8, _mm_sub_epi16, _mm_subs_epu8,
-    _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm_unpacklo_epi64, _mm_xor_si128,
+    __m128i, _mm_add_epi8, _mm_add_epi16, _mm_adds_epu8, _mm_and_si128, _mm_andnot_si128,
+    _mm_avg_epu8, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_min_epu8,
+    _mm_movemask_epi8, _mm_or_si128, _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16,
+    _mm_setzero_si128, _mm_slli_epi16, _mm_srli_epi16, _mm_storeu_si128, _mm_sub_epi8,
+    _mm_subs_epu8, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm_unpacklo_epi64, _mm_xor_si128,
 };
 
 use crate::simd::Edge;
@@ -31,14 +33,30 @@ pub(in crate::simd) fn chroma_edge(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
 /// A pair of 16-bit halves: lanes 0 to 7, then 8 to 15.
 type Halves = [__m128i; 2];
 
+/// A row of 16 samples as a register.
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(super) fn reg(row: &[u8; 16]) -> __m128i {
+    // SAFETY: the load reads the 16 bytes of an array of 16.
+    unsafe { _mm_loadu_si128(row.as_ptr().cast::<__m128i>()) }
+}
+
+/// A register as a row of 16 samples.
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(super) fn bytes(reg: __m128i) -> [u8; 16] {
+    let mut row = [0u8; 16];
+    store(&mut row, reg);
+    row
+}
+
 /// The rows of an edge as registers.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn load<const K: usize>(rows: &[[u8; 16]; K]) -> [__m128i; K] {
     let mut v = [_mm_setzero_si128(); K];
-    for (reg, row) in v.iter_mut().zip(rows) {
-        // SAFETY: the load reads the 16 bytes of an array of 16.
-        *reg = unsafe { _mm_loadu_si128(row.as_ptr().cast::<__m128i>()) };
+    for (r, row) in v.iter_mut().zip(rows) {
+        *r = reg(row);
     }
     v
 }
@@ -75,29 +93,6 @@ fn widen(v: __m128i) -> Halves {
     [_mm_unpacklo_epi8(v, z), _mm_unpackhi_epi8(v, z)]
 }
 
-/// The bytes of `v` as 16-bit numbers, signed.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn widen_signed(v: __m128i) -> Halves {
-    [
-        _mm_srai_epi16::<8>(_mm_unpacklo_epi8(v, v)),
-        _mm_srai_epi16::<8>(_mm_unpackhi_epi8(v, v)),
-    ]
-}
-
-/// Each half of `x` clipped to ±`tc`.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn clip(x: Halves, tc: Halves) -> Halves {
-    let z = _mm_setzero_si128();
-    let [x0, x1] = x;
-    let [t0, t1] = tc;
-    [
-        _mm_min_epi16(_mm_max_epi16(x0, _mm_sub_epi16(z, t0)), t0),
-        _mm_min_epi16(_mm_max_epi16(x1, _mm_sub_epi16(z, t1)), t1),
-    ]
-}
-
 /// α and β of each half as vectors, and the lanes' tC0.
 #[inline]
 #[target_feature(enable = "sse2")]
@@ -113,8 +108,16 @@ fn thresholds(e: &Edge) -> (__m128i, __m128i, __m128i) {
     )
 }
 
+/// `|a - b|` in each byte lane.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn apart(a: __m128i, b: __m128i) -> __m128i {
+    _mm_or_si128(_mm_subs_epu8(a, b), _mm_subs_epu8(b, a))
+}
+
 /// `filterSamplesFlag` (8-468) of each lane: bS not 0 (every lane where `strong`), and the
-/// three differences within α and β.
+/// three differences within α and β. The two differences β bounds are taken as their larger,
+/// and a lane passes where neither bound less its difference comes to nothing.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn filtered(
@@ -122,64 +125,61 @@ fn filtered(
     (alpha, beta, tc0): (__m128i, __m128i, __m128i),
     strong: bool,
 ) -> __m128i {
-    let near = _mm_and_si128(
-        closer(p0, q0, alpha),
-        _mm_and_si128(closer(p1, p0, beta), closer(q1, q0, beta)),
-    );
+    let within = _mm_subs_epu8(beta, _mm_max_epu8(apart(p1, p0), apart(q1, q0)));
+    let room = _mm_min_epu8(_mm_subs_epu8(alpha, apart(p0, q0)), within);
+    let far = _mm_cmpeq_epi8(room, _mm_setzero_si128());
     if strong {
-        near
+        _mm_xor_si128(far, _mm_cmpeq_epi8(far, far))
     } else {
-        let coded = _mm_cmpgt_epi8(tc0, _mm_set1_epi8(-1));
-        _mm_and_si128(near, coded)
+        _mm_andnot_si128(far, _mm_cmpgt_epi8(tc0, _mm_set1_epi8(-1)))
     }
 }
 
-/// The 16-bit halves of Δ (8-470 or 8-477), `((q0 - p0) * 4 + (p1 - q1) + 4) >> 3` clipped to
-/// ±`tc`.
+/// `v >> 1` in each byte lane, unsigned.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn delta([p1, p0, q0, q1]: [__m128i; 4], tc: __m128i) -> Halves {
-    let ([a1, b1], [a0, b0], [c0, d0], [c1, d1]) = (widen(p1), widen(p0), widen(q0), widen(q1));
-    let four = _mm_set1_epi16(4);
-    let half = |p1, p0, q0, q1| {
-        let x = _mm_add_epi16(
-            _mm_slli_epi16::<2>(_mm_sub_epi16(q0, p0)),
-            _mm_sub_epi16(p1, q1),
-        );
-        _mm_srai_epi16::<3>(_mm_add_epi16(x, four))
-    };
-    clip(
-        [half(a1, a0, c0, c1), half(b1, b0, d0, d1)],
-        widen_signed(tc),
-    )
+fn halve(v: __m128i) -> __m128i {
+    _mm_and_si128(_mm_srli_epi16::<1>(v), _mm_set1_epi8(0x7F))
 }
 
-/// `s + d` for each lane, clipped to 8 bits (`Clip1`), or `s - d` where `minus`.
+/// p0 and q0 of the filter at bS below 4 (8-470 to 8-473, 8-477): `Clip1(p0 + Δ)` and
+/// `Clip1(q0 - Δ)` with Δ `((q0 - p0) * 4 + (p1 - q1) + 4) >> 3` clipped to ±`tc`, in bytes.
+/// `tc` is at most 96, and 0 in a lane that isn't filtered, which keeps its samples.
+///
+/// With `~x` for `255 - x`: `(p1 - q1) >> 2` is `g - 64`, `g` being `(p1 + ~q1 + 1) >> 2`, a
+/// rounded mean halved; and `q0 - p0` is `q0 + ~p0 - 255`, a sum of `2 h + l` with `l` its low
+/// bit. Δ before clipping, `(q0 - p0 + 1 + ((p1 - q1) >> 2)) >> 1`, is then
+/// `h + ((l + g) >> 1) - 159`, of which `h + m` is at most 319. It is taken in two parts, how far
+/// it is above 0 and how far below, each by saturating bytes and cut at `tc`: where the sum
+/// saturates at 255 the part above is 96 at least, so the cut gives `tc` all the same. Adding
+/// one part and taking off the other, saturating, is `Clip1`.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn add_clip(s: __m128i, [d0, d1]: Halves, minus: bool) -> __m128i {
-    let [s0, s1] = widen(s);
-    if minus {
-        _mm_packus_epi16(_mm_sub_epi16(s0, d0), _mm_sub_epi16(s1, d1))
-    } else {
-        _mm_packus_epi16(_mm_add_epi16(s0, d0), _mm_add_epi16(s1, d1))
-    }
+fn step([p1, p0, q0, q1]: [__m128i; 4], tc: __m128i) -> [__m128i; 2] {
+    let ones = _mm_cmpeq_epi8(p0, p0);
+    let g = halve(_mm_avg_epu8(p1, _mm_xor_si128(q1, ones)));
+    let not_p0 = _mm_xor_si128(p0, ones);
+    let l = _mm_and_si128(_mm_xor_si128(q0, not_p0), _mm_set1_epi8(1));
+    let h = _mm_sub_epi8(_mm_avg_epu8(q0, not_p0), l);
+    let m = halve(_mm_add_epi8(l, g));
+    let mid = _mm_set1_epi8(159u8 as i8);
+    let up = _mm_min_epu8(_mm_subs_epu8(_mm_adds_epu8(h, m), mid), tc);
+    let down = _mm_min_epu8(_mm_subs_epu8(_mm_subs_epu8(mid, h), m), tc);
+    [
+        _mm_subs_epu8(_mm_adds_epu8(p0, up), down),
+        _mm_adds_epu8(_mm_subs_epu8(q0, up), down),
+    ]
 }
 
-/// p1 (or q1) of the normal filter where `ap` (8-479): `p1 + Clip3(-tC0, tC0, (p2 + ((p0 + q0 +
-/// 1) >> 1) - (p1 << 1)) >> 1)`, which stays within 0 to 255.
+/// p1 (or q1) of the filter at bS below 4 (8-479, 8-480): `p1 + Clip3(-t, t, (p2 + avg - (p1 <<
+/// 1)) >> 1)`, `avg` being `(p0 + q0 + 1) >> 1`, in bytes: `(p2 + avg) >> 1` kept within `t` of
+/// p1. `t` is tC0, or 0 in a lane that keeps its p1.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn second(p2: __m128i, p1: __m128i, avg: __m128i, tc0: __m128i) -> __m128i {
-    let ([a2, b2], [a1, b1], [a, b]) = (widen(p2), widen(p1), widen(avg));
-    let half = |p2, p1, avg| {
-        _mm_srai_epi16::<1>(_mm_sub_epi16(
-            _mm_add_epi16(p2, avg),
-            _mm_slli_epi16::<1>(p1),
-        ))
-    };
-    let d = clip([half(a2, a1, a), half(b2, b1, b)], widen_signed(tc0));
-    add_clip(p1, d, false)
+fn toward(p2: __m128i, p1: __m128i, avg: __m128i, t: __m128i) -> __m128i {
+    let low = _mm_and_si128(_mm_xor_si128(p2, avg), _mm_set1_epi8(1));
+    let x = _mm_sub_epi8(_mm_avg_epu8(p2, avg), low);
+    _mm_min_epu8(_mm_max_epu8(x, _mm_subs_epu8(p1, t)), _mm_adds_epu8(p1, t))
 }
 
 /// `(x + 2^(N - 1)) >> N` of each 16-bit lane of both halves, packed to bytes: the sums here
@@ -223,11 +223,13 @@ fn strong_side([p3, p2, p1, p0, q0, q1]: [__m128i; 6], sp: __m128i) -> [__m128i;
 }
 
 /// `(2 p1 + p0 + q1 + 2) >> 2`: p0 of the strong filter where it doesn't reach p1 and p2, and
-/// chroma's p0 at bS 4 (8-488).
+/// chroma's p0 at bS 4 (8-488). In bytes: the rounded mean of p1 with `(p0 + q1) >> 1`, whose
+/// lost half can't carry.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn weak_side(p1: __m128i, p0: __m128i, q1: __m128i) -> __m128i {
-    round::<2>(add(add(twice(widen(p1)), widen(p0)), widen(q1)))
+    let low = _mm_and_si128(_mm_xor_si128(p0, q1), _mm_set1_epi8(1));
+    _mm_avg_epu8(p1, _mm_sub_epi8(_mm_avg_epu8(p0, q1), low))
 }
 
 /// [`crate::simd::luma_edge`] with SSE2.
@@ -257,38 +259,31 @@ pub(super) fn luma_filter(
         return None;
     }
     let (alpha, beta, tc0) = t;
-    let ap = closer(p2, p0, beta);
-    let aq = closer(q2, q0, beta);
-    let out = if e.strong {
-        // (α >> 2) + 2, by bytes: α >> 2 is below 64, so a 16-bit shift's spill into the byte
-        // below is masked off.
-        let quarter = _mm_and_si128(_mm_srli_epi16::<2>(alpha), _mm_set1_epi8(0x3F));
-        let close = closer(p0, q0, plus_two(quarter));
-        let [n0, n1, n2] = strong_side([p3, p2, p1, p0, q0, q1], _mm_and_si128(ap, close));
-        let [m0, m1, m2] = strong_side([q3, q2, q1, q0, p0, p1], _mm_and_si128(aq, close));
-        [n2, n1, n0, m0, m1, m2]
-    } else {
-        // tC = tC0 + ap + aq (8-469), the comparisons' all-ones being -1.
-        let tc = _mm_sub_epi8(_mm_sub_epi8(tc0, ap), aq);
-        let d = delta([p1, p0, q0, q1], tc);
+    let ap = _mm_and_si128(closer(p2, p0, beta), on);
+    let aq = _mm_and_si128(closer(q2, q0, beta), on);
+    if !e.strong {
+        // tC = tC0 + ap + aq (8-469), the comparisons' all-ones being -1; 0 where the lane
+        // isn't filtered, as is the tC0 its p1 or q1 moves by where ap or aq fails.
+        let tc = _mm_and_si128(_mm_sub_epi8(_mm_sub_epi8(tc0, ap), aq), on);
+        let [n0, m0] = step([p1, p0, q0, q1], tc);
         let avg = _mm_avg_epu8(p0, q0);
-        [
-            p2,
-            select(ap, second(p2, p1, avg, tc0), p1),
-            add_clip(p0, d, false),
-            add_clip(q0, d, true),
-            select(aq, second(q2, q1, avg, tc0), q1),
-            q2,
-        ]
-    };
-    let [o0, o1, o2, o3, o4, o5] = out;
+        let n1 = toward(p2, p1, avg, _mm_and_si128(tc0, ap));
+        let m1 = toward(q2, q1, avg, _mm_and_si128(tc0, aq));
+        return Some([p2, n1, n0, m0, m1, q2]);
+    }
+    // (α >> 2) + 2, by bytes: α >> 2 is below 64, so a 16-bit shift's spill into the byte
+    // below is masked off.
+    let quarter = _mm_and_si128(_mm_srli_epi16::<2>(alpha), _mm_set1_epi8(0x3F));
+    let close = closer(p0, q0, plus_two(quarter));
+    let [n0, n1, n2] = strong_side([p3, p2, p1, p0, q0, q1], _mm_and_si128(ap, close));
+    let [m0, m1, m2] = strong_side([q3, q2, q1, q0, p0, p1], _mm_and_si128(aq, close));
     Some([
-        select(on, o0, p2),
-        select(on, o1, p1),
-        select(on, o2, p0),
-        select(on, o3, q0),
-        select(on, o4, q1),
-        select(on, o5, q2),
+        select(on, n2, p2),
+        select(on, n1, p1),
+        select(on, n0, p0),
+        select(on, m0, q0),
+        select(on, m1, q1),
+        select(on, m2, q2),
     ])
 }
 
@@ -322,12 +317,11 @@ pub(super) fn chroma_filter([p1, p0, q0, q1]: [__m128i; 4], e: &Edge) -> Option<
     if _mm_movemask_epi8(on) == 0 {
         return None;
     }
-    let (n0, m0) = if e.strong {
-        (weak_side(p1, p0, q1), weak_side(q1, q0, p1))
-    } else {
-        // tC = tC0 + 1 (8-470).
-        let d = delta([p1, p0, q0, q1], _mm_sub_epi8(t.2, _mm_set1_epi8(-1)));
-        (add_clip(p0, d, false), add_clip(q0, d, true))
-    };
-    Some([select(on, n0, p0), select(on, m0, q0)])
+    if e.strong {
+        let (n0, m0) = (weak_side(p1, p0, q1), weak_side(q1, q0, p1));
+        return Some([select(on, n0, p0), select(on, m0, q0)]);
+    }
+    // tC = tC0 + 1 (8-470), 0 where the lane isn't filtered.
+    let tc = _mm_and_si128(_mm_sub_epi8(t.2, _mm_set1_epi8(-1)), on);
+    Some(step([p1, p0, q0, q1], tc))
 }

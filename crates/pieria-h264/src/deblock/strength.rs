@@ -222,21 +222,45 @@ impl Held {
     }
 }
 
+impl Held {
+    /// The four 4x4 blocks left of the macroblock's first column, top to bottom, read from the
+    /// grids: the last column of the macroblock to the left.
+    #[inline]
+    fn left(pic: &Current, (x, y): (usize, usize)) -> [Block; 4] {
+        let (w4, w8) = (pic.w4(), pic.mbs_x * 2);
+        let m = &pic.motion;
+        let px = x.wrapping_sub(1);
+        std::array::from_fn(|r| {
+            let mv = m.mv.get(((y + r) * w4).wrapping_add(px));
+            let pics = m.pics.get((y / 2 + r / 2) * w8 + px / 2);
+            (
+                mv.copied().unwrap_or_default(),
+                pics.copied().unwrap_or([-1; 2]),
+            )
+        })
+    }
+
+    /// The four 4x4 blocks above the macroblock's first row, left to right, read from the
+    /// grids: the last row of the macroblock above.
+    #[inline]
+    fn above(pic: &Current, (x, y): (usize, usize)) -> [Block; 4] {
+        let (w4, w8) = (pic.w4(), pic.mbs_x * 2);
+        let m = &pic.motion;
+        let py = y.wrapping_sub(1);
+        let mv: [[[i16; 2]; 2]; 4] =
+            row(&m.mv, py.wrapping_mul(w4).wrapping_add(x)).unwrap_or_default();
+        let pics: [[i32; 2]; 2] = row(&m.pics, (py / 2) * w8 + x / 2).unwrap_or([[-1; 2]; 2]);
+        std::array::from_fn(|c| {
+            let pics = pics.get(c / 2).copied().unwrap_or([-1; 2]);
+            (mv.get(c).copied().unwrap_or_default(), pics)
+        })
+    }
+}
+
 /// The `N` values of `grid` from `at` on.
 #[inline]
 fn row<T: Copy, const N: usize>(grid: &[T], at: usize) -> Option<[T; N]> {
     grid.get(at..)?.first_chunk::<N>().copied()
-}
-
-/// The 4x4 block at (`x`, `y`) of the picture's grid, as the motion grids hold it.
-#[inline]
-fn block_at(pic: &Current, (x, y): (usize, usize)) -> Block {
-    let (mv, pics) = at(pic, (x, y));
-    let m = &pic.motion;
-    (
-        m.mv.get(mv).copied().unwrap_or_default(),
-        m.pics.get(pics).copied().unwrap_or([-1; 2]),
-    )
 }
 
 /// The strengths of a macroblock edge between an intra macroblock and `p`, or `q` and an
@@ -277,29 +301,38 @@ fn quarters(coded: u16, moved: u16) -> [u8; 4] {
 /// first column and the first row are compared with the macroblock across that edge.
 fn moved(pic: &Current, q: &MbInfo, (x, y): (usize, usize), ask: [u16; 2]) -> [u16; 2] {
     let held = Held::of(pic, (x, y));
-    // Inside a macroblock of one motion nothing differs.
-    let inside: [u16; 2] = if held.uniform() {
-        [0x1111, 0x000F]
-    } else {
-        [!0; 2]
-    };
     let mut out = [0u16; 2];
-    for (dir, ((out, ask), inside)) in out.iter_mut().zip(ask).zip(inside).enumerate() {
-        let mut left = ask & inside;
+    // The first column and row against the macroblock across that edge, read once.
+    if ask[0] & 0x1111 != 0 {
+        for (r, before) in Held::left(pic, (x, y)).into_iter().enumerate() {
+            let asked = (ask[0] >> (4 * r)) & 1 != 0;
+            out[0] |= u16::from(asked && differ(before, held.block(0, r), q.field)) << (4 * r);
+        }
+    }
+    if ask[1] & 0x000F != 0 {
+        for (c, before) in Held::above(pic, (x, y)).into_iter().enumerate() {
+            let asked = (ask[1] >> c) & 1 != 0;
+            out[1] |= u16::from(asked && differ(before, held.block(c, 0), q.field)) << c;
+        }
+    }
+    // Inside a macroblock of one motion nothing differs.
+    if held.uniform() {
+        return out;
+    }
+    for (dir, (out, ask)) in out
+        .iter_mut()
+        .zip([ask[0] & 0xEEEE, ask[1] & 0xFFF0])
+        .enumerate()
+    {
+        let mut left = ask;
         while left != 0 {
             let bit = left.trailing_zeros() as usize;
             left &= left - 1;
             let (bx, by) = (bit % 4, bit / 4);
-            let (px, py) = if dir == 0 {
-                (bx.wrapping_sub(1), by)
+            let before = if dir == 0 {
+                held.block(bx.wrapping_sub(1), by)
             } else {
-                (bx, by.wrapping_sub(1))
-            };
-            // A block before the first is the neighbouring macroblock's, read from the grids.
-            let before = if px < 4 && py < 4 {
-                held.block(px, py)
-            } else {
-                block_at(pic, (x.wrapping_add(px), y.wrapping_add(py)))
+                held.block(bx, by.wrapping_sub(1))
             };
             *out |= u16::from(differ(before, held.block(bx, by), q.field)) << bit;
         }
@@ -367,10 +400,13 @@ pub(super) fn macroblock(
     } else {
         moved(pic, q, origin, ask)
     };
-    let [vertical, horizontal] = &mut bs;
-    for (k, (v, h)) in vertical.iter_mut().zip(horizontal).enumerate() {
-        *v = quarters(column(coded[0], k), column(moved[0], k));
-        *h = quarters((coded[1] >> (4 * k)) & 0xF, (moved[1] >> (4 * k)) & 0xF);
+    // Most macroblocks of quiet pictures have neither: their edges stay 0.
+    if coded != [0; 2] || moved != [0; 2] {
+        let [vertical, horizontal] = &mut bs;
+        for (k, (v, h)) in vertical.iter_mut().zip(horizontal).enumerate() {
+            *v = quarters(column(coded[0], k), column(moved[0], k));
+            *h = quarters((coded[1] >> (4 * k)) & 0xF, (moved[1] >> (4 * k)) & 0xF);
+        }
     }
     for (dir, (edges, p)) in bs.iter_mut().zip(outer).enumerate() {
         if let Some(p) = p.filter(|p| p.kind.intra()) {

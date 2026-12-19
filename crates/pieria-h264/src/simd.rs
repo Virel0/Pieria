@@ -30,19 +30,28 @@
 //! - **The deblocking filter's arithmetic on an edge** (8.7.2.3, 8.7.2.4): a luma edge's 16
 //!   lines, or a chroma edge's 8 lines of both components together, as 16 lanes of bytes. The
 //!   tests on each line (`filterSamplesFlag`, `ap`, `aq`) are byte comparisons of absolute
-//!   differences; the sums that can leave 0 to 255 are worked in 16-bit halves, as the twin works
-//!   them in `i16`, and narrowed with saturation, which is the twin's clipping where it clips and
-//!   changes nothing where the sum is already a sample; the strong filter's averages round
-//!   exactly as the twin's (`(x + 4) >> 3` is a rounding shift by 3).
+//!   differences. The filter at bS below 4 stays in bytes: Δ is taken as how far it is above 0
+//!   and how far below, each a saturating difference cut at tC, and p1 and q1 as a mean kept
+//!   within tC0 of the sample, which give the twin's numbers for tC up to 96 (table 8-17 stops
+//!   at 25); chroma's filter at bS 4 is two means. The strong luma filter's sums are worked in
+//!   16-bit halves, as the twin works them in `i16`, and its averages round exactly as the
+//!   twin's (`(x + 4) >> 3` is a rounding shift by 3).
+//! - **Edges filtered where they lie:** a vertical edge's lines are rows of the plane, turned
+//!   into lanes in registers and back ([`luma_across`], [`chroma_across`]); a horizontal edge's
+//!   lanes are rows of the plane already ([`luma_along`], [`chroma_along`]). Both read and
+//!   write the plane through [`window::Window`].
 
 use crate::deblock::filter::{self, Thresholds};
 use crate::mc::interp::{self, Src};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+mod along;
 mod window;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+
+pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
 
 /// What the deblocking filter filters an edge's 16 lanes with: α and β (table 8-16) for lanes 0
 /// to 7 and for lanes 8 to 15 (a luma edge's two halves alike; a chroma edge's Cb and Cr lines,
