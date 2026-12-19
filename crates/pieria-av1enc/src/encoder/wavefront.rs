@@ -21,7 +21,7 @@ use super::tiled::Row;
 
 /// What a superblock row has finished, for the row after it.
 #[derive(Default)]
-struct Edge {
+pub(super) struct Edge {
     /// How many of its superblocks are finished.
     done: usize,
     /// Whether it stopped before finishing them all.
@@ -33,7 +33,7 @@ struct Edge {
 }
 
 /// The edges of one tile's rows, each with the condition the row after waits on.
-type Edges = Vec<(Mutex<Edge>, Condvar)>;
+pub(super) type Edges = Vec<(Mutex<Edge>, Condvar)>;
 
 /// Marks a row abandoned if it stops before finishing, so the row after stops waiting.
 struct Abandon<'a> {
@@ -66,23 +66,10 @@ impl Wave<'_> {
     /// tile's rows in order; a tile with a row that couldn't finish is searched again on the
     /// calling thread.
     pub(super) fn search(&self, tiles: &[TileRect], threads: usize) -> Vec<Vec<Row>> {
-        let rows: Vec<(usize, usize)> = tiles
-            .iter()
-            .enumerate()
-            .flat_map(|(t, tile)| {
-                (tile.row_start..tile.row_end)
-                    .step_by(SB4)
-                    .map(move |r| (t, r))
-            })
-            .collect();
-        let edges: Vec<Edges> = tiles.iter().map(|tile| new_edges(*tile)).collect();
-        let found = parallel::map(rows.len(), threads, |i| {
-            let (t, r) = rows.get(i).copied()?;
-            self.row(*tiles.get(t)?, r, edges.get(t)?)
-        });
+        let found = self.over(tiles, threads, |_, tile, r, edges| self.row(tile, r, edges));
         let mut out: Vec<Vec<Row>> = tiles.iter().map(|_| Vec::new()).collect();
         let mut failed = vec![false; tiles.len()];
-        for (&(t, _), row) in rows.iter().zip(found) {
+        for (t, row) in found {
             match (row, out.get_mut(t)) {
                 (Some(row), Some(list)) => list.push(row),
                 _ => failed.get_mut(t).into_iter().for_each(|f| *f = true),
@@ -98,9 +85,60 @@ impl Wave<'_> {
         out
     }
 
+    /// `job` for every superblock row of `tiles`, on up to `threads` threads: its number
+    /// counting through the tiles, its tile, its first 4 × 4 block row and its tile's edges.
+    /// Gives each row's tile and result, in order.
+    pub(super) fn over<T: Send>(
+        &self,
+        tiles: &[TileRect],
+        threads: usize,
+        job: impl Fn(usize, TileRect, usize, &Edges) -> Option<T> + Sync,
+    ) -> Vec<(usize, Option<T>)> {
+        let rows: Vec<(usize, usize)> = tiles
+            .iter()
+            .enumerate()
+            .flat_map(|(t, tile)| {
+                (tile.row_start..tile.row_end)
+                    .step_by(SB4)
+                    .map(move |r| (t, r))
+            })
+            .collect();
+        let edges: Vec<Edges> = tiles.iter().map(|tile| new_edges(*tile)).collect();
+        let found = parallel::map(rows.len(), threads, |i| {
+            let (t, r) = rows.get(i).copied()?;
+            job(i, *tiles.get(t)?, r, edges.get(t)?)
+        });
+        rows.iter().map(|&(t, _)| t).zip(found).collect()
+    }
+
     /// Searches the superblock row at 4 × 4 block row `r` of `tile`, taking the row before's
     /// edge from `edges` as it needs it and giving its own; none if the row before stopped.
     fn row(&self, tile: TileRect, r: usize, edges: &Edges) -> Option<Row> {
+        let mut nodes = Vec::new();
+        let band = self.frame.band(tile, r);
+        let state = self.row_with(tile, r, edges, band, |search, c| {
+            nodes.push((r, c, search.superblock(r, c)));
+        })?;
+        Some(Row {
+            r,
+            nodes,
+            recon: state.recon,
+            grid: state.grid,
+        })
+    }
+
+    /// Goes through the superblock row at 4 × 4 block row `r` of `tile` in `band`, with
+    /// `each` for every superblock (given its column), taking the row before's edge from
+    /// `edges` as it needs it and giving its own; none if the row before stopped. Gives the
+    /// band back.
+    pub(super) fn row_with<'s>(
+        &'s self,
+        tile: TileRect,
+        r: usize,
+        edges: &Edges,
+        band: TileState<'s>,
+        mut each: impl FnMut(&mut Search<'s>, usize),
+    ) -> Option<TileState<'s>> {
         let k = (r - tile.row_start) / SB4;
         let mine = edges.get(k)?;
         let mut guard = Abandon {
@@ -108,15 +146,9 @@ impl Wave<'_> {
             finished: false,
         };
         let before = k.checked_sub(1).and_then(|j| edges.get(j));
-        let mut search = Search::new(
-            self.frame.band(tile, r),
-            self.forward,
-            self.coefficients,
-            self.reference,
-        )
-        .with_effort(self.effort);
+        let mut search = Search::new(band, self.forward, self.coefficients, self.reference)
+            .with_effort(self.effort);
         let columns: Vec<usize> = (tile.col_start..tile.col_end).step_by(SB4).collect();
-        let mut nodes = Vec::with_capacity(columns.len());
         let mut taken = 0;
         for (j, &c) in columns.iter().enumerate() {
             if let Some(before) = before {
@@ -127,17 +159,11 @@ impl Wave<'_> {
                     taken = ready.done;
                 }
             }
-            nodes.push((r, c, search.superblock(r, c)));
+            each(&mut search, c);
             give(mine, search.state_mut(), r, c);
         }
         guard.finished = true;
-        let state = search.finish();
-        Some(Row {
-            r,
-            nodes,
-            recon: state.recon,
-            grid: state.grid,
-        })
+        Some(search.finish())
     }
 }
 

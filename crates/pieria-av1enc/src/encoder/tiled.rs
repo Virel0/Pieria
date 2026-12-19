@@ -19,6 +19,7 @@ use crate::tiles::{Layout, size_bytes, tile_group};
 use crate::tools::Filters;
 use crate::write::TileWriter;
 
+use super::apart::Apart;
 use super::wavefront::Wave;
 
 /// A superblock row of a tile, searched: its superblocks' partitions in coding order, and
@@ -34,19 +35,29 @@ pub(super) struct Row {
     pub(super) grid: Grid,
 }
 
-/// A tile, searched: its superblock rows in order.
-pub(super) type Searched = Vec<Row>;
+/// A tile, searched: each superblock's 4 × 4 block row and column, and its partition, in
+/// coding order.
+pub(super) type Searched = Vec<(usize, usize, Node)>;
 
 /// Searches and reconstructs every tile of `frame` as `layout` splits it, on up to `threads`
 /// threads, trying what `effort` says, in tile order.
 pub(super) fn search(
-    frame: &FrameState,
+    frame: &mut FrameState,
     (layout, threads, effort): (&Layout, usize, Effort),
     forward: &Forward,
     coefficients: bool,
     reference: Option<&Reference<'_>>,
 ) -> Vec<Searched> {
     let tiles: Vec<TileRect> = (0..layout.count()).map(|n| layout.rect(n)).collect();
+    if let Some(reference) = reference.filter(|_| effort.fast) {
+        let apart = Apart {
+            forward,
+            coefficients,
+            reference,
+            effort,
+        };
+        return apart.search(frame, &tiles, threads);
+    }
     let wave = Wave {
         frame,
         forward,
@@ -54,7 +65,12 @@ pub(super) fn search(
         reference,
         effort,
     };
-    wave.search(&tiles, threads)
+    let rows = wave.search(&tiles, threads);
+    for row in rows.iter().flatten() {
+        frame.merge(row.r, &row.recon, &row.grid);
+    }
+    let nodes = |tile: Vec<Row>| tile.into_iter().flat_map(|row| row.nodes).collect();
+    rows.into_iter().map(nodes).collect()
 }
 
 /// What writing a frame's tiles needs.
@@ -147,7 +163,7 @@ impl Coding<'_> {
         if let Some(lr) = &self.filters.lr {
             writer = writer.with_restoration(lr, Area::of(frame));
         }
-        for (r, c, node) in searched.iter().flat_map(|row| &row.nodes) {
+        for (r, c, node) in searched {
             if *c == tile.col_start {
                 writer.new_row();
             }

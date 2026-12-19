@@ -225,7 +225,9 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   bands of superblock rows and its horizontal edges by bands of superblock columns, since
   an edge reads and changes samples only along its own direction (decided 2026-12-18); the
   rest (the deblocking filter's level search, applying CDEF and loop restoration) stays on
-  the calling thread. Every thread count codes the same stream. A row whose thread stops before
+  the calling thread. Preset 5 searches an inter frame's superblocks in no order at all
+  (see its paragraph below), and sends only the blocks it tries again as intra blocks
+  through the wavefront. Every thread count codes the same stream. A row whose thread stops before
   it finishes marks itself abandoned so the rows after it stop waiting, and its tile is
   searched again on the calling thread.
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
@@ -310,6 +312,35 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   by bits at the same luma SSIM (`docs/benchmarks/2026-12-18-av1-fast-skip.md`), a third
   measured best over the three clips beside a half and a quarter of the step, and one whole
   step worse than none.
+- **Preset 5 searches superblocks apart** (decided 2026-12-18). The wavefront held it back:
+  a superblock waited for the one above and to its right, so rows that hold most of a frame's
+  work could not run ahead, and 16 threads searched a 1080p frame in a third of one thread's
+  time. An inter block needs nothing of its neighbours but their vectors, for the motion
+  vector stack, so preset 5 gives those up while it searches. Each superblock of an inter
+  frame is decided from the two pictures alone, in any order, on any thread:
+  - A coarse search first gives every superblock a whole-sample vector: from zero, a diamond
+    of 16, 8, 4 and 2 samples over one sample in sixteen of its 64 × 64 samples. A superblock's
+    search starts from its own and those of the four superblocks around it, below and to the
+    right included, which no search in coding order can read.
+  - Inside a superblock the search is as before, with the motion vector stack built from the
+    superblock's own blocks alone: a guess at the stack a decoder builds, used to start the
+    motion search and to cost a vector. Quarters also start from the vectors of the quarters
+    before them.
+  - The mode is not decided in the search. The tile's writer, which builds the real stack
+    for the contexts anyway, codes each vector as the mode that gives it exactly
+    (`NEARESTMV`, `GLOBALMV`, `NEARMV` at index 1) or as `NEWMV` from the first entry.
+    Vectors are held to 1,022 samples from zero, so their difference from any stack entry
+    can be coded.
+  - Blocks predicted badly are coded as inter blocks all the same, then tried again as
+    intra blocks, which read the samples around them, in a second pass: a wavefront over
+    the superblock rows that hold such blocks, the rest only handing their last sample row
+    on. An intra block is kept where it costs less.
+
+  Every thread count still codes the same stream. Key frames are searched as before.
+  What it costs is the neighbours' vectors across superblock edges: at the same quantizer,
+  0.6 to 1.2 % more bytes and 0.05 to 0.2 dB less luma SSIM on 20 frames of the 1080p clips
+  B and C. The numbers against SVT-AV1 are in
+  `docs/benchmarks/2026-12-18-av1-fast-apart.md`.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

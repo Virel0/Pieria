@@ -70,5 +70,5 @@ fn the_fast_preset_matches_the_black_box_decoder_on_any_number_of_threads() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 5);
+    assert_eq!(checked, 6);
 }

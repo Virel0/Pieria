@@ -57,13 +57,28 @@ impl TileWriter<'_> {
             let cdf = at(&mut self.cdfs.inter.single_ref, ctx * 6 + k, 3)?;
             self.w.symbol(0, cdf);
         }
-        let stack = mvstack::find_in(
+        let stack = mvstack::find_with(
             self.grid,
-            |r, c| self.written(r, c),
+            (|r, c| self.written(r, c), |r, c| self.coded_new(r, c)),
             self.tile,
             (b.r, b.c, b.bsl),
             ALLOW_HIGH_PRECISION_MV,
         );
+        let mismatch = Error::Invalid {
+            at: 0,
+            what: "AV1 encoder: an inter block the motion vector stack can't code",
+        };
+        // A block searched without its mode takes the one that codes its vector here.
+        let inter = if inter.mode == inter_mode::ANY {
+            let inter = stack.code(inter.mv, ALLOW_HIGH_PRECISION_MV);
+            let inter = inter.ok_or(mismatch.clone())?;
+            if inter.mode == inter_mode::NEWMV {
+                self.mark_new(b);
+            }
+            inter
+        } else {
+            inter
+        };
         let k = &mut self.cdfs.inter;
         let new = inter.mode == inter_mode::NEWMV;
         self.w
@@ -98,10 +113,6 @@ impl TileWriter<'_> {
                 }
             }
         }
-        let mismatch = Error::Invalid {
-            at: 0,
-            what: "AV1 encoder: an inter block the motion vector stack can't code",
-        };
         if first.is_some() && idx_coded != inter.ref_mv_idx {
             return Err(mismatch);
         }

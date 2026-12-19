@@ -249,3 +249,9 @@ echo "$fast" | while read -r tiles tools line; do
   fi
   echo "5 $tiles $out" >> fast.txt
 done
+# Noise four superblock rows tall, for preset 5 alone: its inter frames keep intra blocks in
+# every row of superblocks, which the rows after predict from.
+echo "- deblock noise 264 200 8 40 10 3" | while read -r tiles tools line; do
+  # shellcheck disable=SC2086 # the fields of the line, split on purpose
+  echo "5 $tiles $(PRESET=5 TILES=$tiles sequence "$tools" $line)" >> fast.txt
+done

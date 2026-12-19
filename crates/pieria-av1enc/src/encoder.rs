@@ -1,5 +1,6 @@
 //! The encoder: settings, pictures in, temporal units and reconstructions out.
 
+mod apart;
 mod tiled;
 mod wavefront;
 
@@ -297,15 +298,12 @@ impl Encoder {
         let reference = from.map(|(r, _)| r);
         let threads = self.threads.get();
         let searched = tiled::search(
-            &frame,
+            &mut frame,
             (&self.layout, threads, self.preset.effort()),
             &self.forward,
             coefficients,
             reference,
         );
-        for row in searched.iter().flatten() {
-            frame.merge(row.r, &row.recon, &row.grid);
-        }
         let filters = self.filter(&mut frame);
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);

@@ -153,3 +153,72 @@ fn whole_sample_components_predict_as_both_filters_would() {
         }
     }
 }
+
+#[test]
+fn whole_sample_components_predict_chroma_that_varies_as_both_filters_would() {
+    use super::{ROUND0, ROUND1, SCALE_SUBPEL_BITS, taps};
+    use crate::simd;
+    // Every plane varies from sample to sample, so a chroma block predicted through the
+    // wrong pass differs from the two passes in full.
+    let hash = |x: usize, y: usize, k: usize| (((x * 37 + y * 101 + k) * 2654435761) >> 7) as u16;
+    let plane = |w: usize, h: usize, k: usize| -> Vec<u16> {
+        let places = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+        places.map(|(x, y)| hash(x, y, k) % 1024).collect()
+    };
+    let p = [plane(40, 36, 0), plane(20, 18, 7), plane(20, 18, 13)];
+    let r = Reference::new(&p, 40, 36).unwrap();
+    // In chroma a luma vector's eighths are sixteenths: phases 0, 2 and 4 among them.
+    let vectors = [[0, 4], [4, 0], [0, 2], [2, 0], [16, 6], [-6, 32], [0, 0]];
+    for plane in [1, 2] {
+        for (w, h) in [(8, 8), (4, 4), (16, 8)] {
+            for mv in vectors {
+                let mut got = vec![0; w * h];
+                predict(&r, plane, 4, 4, w, h, mv, 10, &mut got);
+                let (sx, sy) = (start(4, mv[1], 1), start(4, mv[0], 1));
+                let (fx, fy) = (((sx >> 6) & 15) as usize, ((sy >> 6) & 15) as usize);
+                let (ix, iy) = (sx >> SCALE_SUBPEL_BITS, sy >> SCALE_SUBPEL_BITS);
+                let mut window = vec![0; (w + 7) * (h + 7)];
+                r.window(plane, ix - 3, iy - 3, w + 7, h + 7, &mut window);
+                let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
+                let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
+                let mut mid = vec![0; w * (h + 7)];
+                simd::filter_rows_twin(&window, (w, h + 7), &hf, ROUND0, &mut mid);
+                let mut want = vec![0; w * h];
+                simd::filter_columns_twin(&mid, (w, h), &vf, (ROUND1, 1023), &mut want);
+                assert_eq!(got, want, "plane {plane}, {w} x {h}, {mv:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_sparse_sum_is_that_of_one_sample_in_sixteen() {
+    use crate::plane::Plane;
+    let p = planes(40, 36, |x, y| {
+        (((x * 37 + y * 101) * 2654435761) >> 7) as u16 % 256
+    });
+    let r = Reference::new(&p, 40, 36).unwrap();
+    let mut source = Plane::new(40, 36, 0);
+    for y in 0..36 {
+        for x in 0..40 {
+            source.set(x, y, ((x * 13 + y * 7) % 256) as u16);
+        }
+    }
+    // Inside the frame, and past its left, top, right and bottom edges, where samples repeat.
+    for (dx, dy) in [(0i64, 0i64), (5, -3), (-20, 2), (3, -30), (30, 30)] {
+        let mut want = 0u64;
+        for i in (2..16).step_by(4) {
+            for j in (2..16).step_by(4) {
+                let x = (8 + j as i64 + dx).clamp(0, 39) as usize;
+                let y = (8 + i as i64 + dy).clamp(0, 35) as usize;
+                let s = source.at(8 + j, 8 + i) as u16;
+                want += u64::from(s.abs_diff(p[0][y * 40 + x]));
+            }
+        }
+        assert_eq!(
+            r.sad_sparse(&source, (8, 8, 16), (dx, dy)),
+            want,
+            "{dx}, {dy}"
+        );
+    }
+}
