@@ -15,7 +15,7 @@
 
 use super::inter::{Candidate, Choice};
 use super::retry::Retry;
-use super::{Search, block};
+use super::{Search, block_into};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Inter, Mv, Node, inter_mode};
 use crate::inter::Reference;
 use crate::motion::{self, APART_LIMIT, Spot};
@@ -90,11 +90,11 @@ impl Search<'_> {
         if bsl > 1 && self.splits(reference, &spot, mv, sad, step) {
             return self.fast_split(r, c, bsl, reference, &[mv], retries);
         }
-        let sources = [
-            block(&self.frame.source[0], x, y, n),
-            block(&self.frame.source[1], x / 2, y / 2, n / 2),
-            block(&self.frame.source[2], x / 2, y / 2, n / 2),
-        ];
+        let mut sources = std::mem::take(&mut self.scratch.sources);
+        for (plane, (out, from)) in sources.iter_mut().zip(self.frame.source).enumerate() {
+            let sub = usize::from(plane > 0);
+            block_into(from, x >> sub, y >> sub, n >> sub, out);
+        }
         // The refinement predicts the vector it settles on: the block's luma, kept.
         let (mv, luma) = if sad > work.1 {
             let target = motion::Target {
@@ -105,7 +105,8 @@ impl Search<'_> {
                 frame: spot.frame,
                 bit_depth: self.frame.bit_depth,
             };
-            motion::refine_kept(reference, &target, (mv, origin), work.0)
+            let room = &mut self.scratch.inter;
+            motion::refine_kept(reference, &target, (mv, origin), work.0, room)
         } else {
             (mv, None)
         };
@@ -118,6 +119,7 @@ impl Search<'_> {
         };
         let at = (x, y, bsl);
         let choice: Choice = self.evaluate(&candidate, at, reference, &sources, (kinds, luma));
+        self.scratch.sources = sources;
         if bsl < 4 && !choice.skip && predicted_badly(sad, area, step) {
             let cost = choice.cost;
             retries.push(Retry { r, c, cost });

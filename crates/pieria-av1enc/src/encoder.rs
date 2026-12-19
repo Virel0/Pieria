@@ -1,10 +1,9 @@
 //! The encoder: settings, pictures in, temporal units and reconstructions out.
 
 mod apart;
+mod buffers;
 mod tiled;
 mod wavefront;
-
-use std::sync::Mutex;
 
 use pieria_core::{Error, Limits, Threads};
 
@@ -12,11 +11,10 @@ use crate::cdef;
 use crate::cdf::Cdfs;
 use crate::deblock::{self, Area, LoopFilter};
 use crate::forward::Forward;
-use crate::frame::{FrameState, Grid, SB4};
+use crate::frame::FrameState;
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
-use crate::parallel;
-use crate::plane::{Band, Plane, Samples};
+use crate::plane::Plane;
 use crate::preset::Preset;
 use crate::restore;
 use crate::tiles::{Layout, Tiling};
@@ -78,17 +76,24 @@ pub struct Encoder {
     threads: Threads,
     /// How hard the search works.
     preset: Preset,
+    /// Buffers kept between frames.
+    spare: buffers::Spare,
 }
 
 /// What an inter frame predicts from: the reconstruction of the frame before and, where the
 /// tiling carries CDFs, the CDFs that frame saved.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Previous<'a> {
-    /// The reconstruction, as [`Encoded`] gives it.
-    pub(crate) planes: &'a [Vec<u16>; 3],
+    /// The reconstruction.
+    pub(crate) reference: Reference<'a>,
     /// The CDFs the frame saved (its context update tile's), if they carry.
     pub(crate) cdfs: Option<&'a Cdfs>,
 }
+
+/// A frame coded: what the caller gets, the CDFs it saves for the next, and its
+/// reconstruction with its planes extended to whole superblocks, for the next frame to
+/// predict from or to go back to the encoder ([`Encoder::keep`]).
+pub(crate) type Coded = (Encoded, Cdfs, [Plane; 3]);
 
 impl Encoder {
     /// An encoder for `settings`, coding each frame as one tile; refused if one tile can't
@@ -139,6 +144,7 @@ impl Encoder {
             layout,
             threads: Threads::ONE,
             preset: Preset::SLOWEST,
+            spare: buffers::Spare::default(),
         })
     }
 
@@ -217,7 +223,21 @@ impl Encoder {
     /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
     /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        Ok(self.encode_at(picture, None, self.settings.quantizer)?.0)
+        let (encoded, _, planes) = self.encode_at(picture, None, self.settings.quantizer)?;
+        self.keep(planes);
+        Ok(encoded)
+    }
+
+    /// Takes back the planes of a reconstruction no frame predicts from any more, for a
+    /// later frame to be coded in.
+    pub(crate) fn keep(&self, planes: [Plane; 3]) {
+        self.spare.keep(planes);
+    }
+
+    /// The reconstruction `planes` of an earlier frame ([`Coded`]'s) as a reference.
+    pub(crate) fn reference<'a>(&self, planes: &'a [Plane; 3]) -> Option<Reference<'a>> {
+        let (w, h) = (self.settings.width, self.settings.height);
+        Reference::of_planes(planes, w as usize, h as usize)
     }
 
     /// Encodes `picture` as an inter frame predicting from `reference`, which must be the
@@ -230,13 +250,20 @@ impl Encoder {
         picture: &Picture<'_>,
         reference: &[Vec<u16>; 3],
     ) -> Result<Encoded, Error> {
+        let (w, h) = (self.settings.width, self.settings.height);
+        let reference =
+            Reference::new(reference, w as usize, h as usize).ok_or(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder reference planes",
+            })?;
         let previous = Previous {
-            planes: reference,
+            reference,
             cdfs: None,
         };
-        Ok(self
-            .encode_at(picture, Some(previous), self.settings.quantizer)?
-            .0)
+        let quantizer = self.settings.quantizer;
+        let (encoded, _, planes) = self.encode_at(picture, Some(previous), quantizer)?;
+        self.keep(planes);
+        Ok(encoded)
     }
 
     /// Encodes `picture` as [`Encoder::encode`] does, or as [`Encoder::encode_inter`] does
@@ -247,18 +274,9 @@ impl Encoder {
         picture: &Picture<'_>,
         previous: Option<Previous<'_>>,
         quantizer: u8,
-    ) -> Result<(Encoded, Cdfs), Error> {
-        let Some(previous) = previous else {
-            return self.code(picture, None, quantizer.max(1));
-        };
-        let (w, h) = (self.settings.width, self.settings.height);
-        let reference =
-            Reference::new(previous.planes, w as usize, h as usize).ok_or(Error::Invalid {
-                at: 0,
-                what: "AV1 encoder reference planes",
-            })?;
-        let from = (reference, previous.cdfs.filter(|_| self.layout.carry));
-        self.code(picture, Some(from), quantizer.max(1))
+    ) -> Result<Coded, Error> {
+        let from = previous.map(|p| (p.reference, p.cdfs.filter(|_| self.layout.carry)));
+        self.code(picture, from, quantizer.max(1))
     }
 
     /// Codes `picture` as a key frame, or an inter frame from a reference (and its CDFs), at
@@ -268,7 +286,7 @@ impl Encoder {
         picture: &Picture<'_>,
         from: Option<(Reference<'_>, Option<&Cdfs>)>,
         quantizer: u8,
-    ) -> Result<(Encoded, Cdfs), Error> {
+    ) -> Result<Coded, Error> {
         let from = from.as_ref().map(|(r, c)| (r, *c));
         let mut qindex = quantizer;
         loop {
@@ -296,7 +314,7 @@ impl Encoder {
         qindex: u8,
         coefficients: bool,
         from: Option<(&Reference<'_>, Option<&Cdfs>)>,
-    ) -> Result<Option<(Encoded, Cdfs)>, Error> {
+    ) -> Result<Option<Coded>, Error> {
         let mut frame = self.frame(picture, qindex)?;
         let reference = from.map(|(r, _)| r);
         let threads = self.threads.get();
@@ -326,6 +344,7 @@ impl Encoder {
             threads,
         };
         let Some((frame_obus, saved)) = coding.write(&searched)? else {
+            self.keep_frame(frame);
             return Ok(None);
         };
         let sequence_header = obu::sequence_header_at(&stream, self.tools, self.level);
@@ -335,10 +354,27 @@ impl Encoder {
         data.extend_from_slice(&frame_obus);
         let encoded = Encoded {
             data,
-            reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
+            reconstruction: std::array::from_fn(|plane| buffers::crop(&frame, plane)),
             quantizer: qindex,
         };
-        Ok(Some((encoded, saved)))
+        let planes = std::mem::take(&mut frame.recon);
+        self.keep_frame(frame);
+        Ok(Some((encoded, saved, planes)))
+    }
+
+    /// Keeps the buffers of `frame`, which is coded or given up, for a later frame.
+    fn keep_frame(&self, frame: FrameState) {
+        let FrameState {
+            source,
+            recon,
+            grid,
+            ..
+        } = frame;
+        self.spare.keep(source);
+        if recon.iter().any(|p| p.width() > 0) {
+            self.spare.keep(recon);
+        }
+        self.spare.keep_grid(grid);
     }
 
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
@@ -368,8 +404,11 @@ impl Encoder {
             let (params, chosen) = cdef::choose_on(frame, self.threads.get(), &effort);
             let with = (&params, &chosen);
             let threads = self.threads.get();
-            frame.recon = cdef::apply_on(&frame.recon, &frame.grid, area, with, threads)
+            let [luma, ..] = &frame.recon;
+            let room = self.spare.planes(luma.width(), luma.rows());
+            let free = cdef::filter_on(&mut frame.recon, room, &frame.grid, area, with, threads)
                 .ok_or(Error::Thread)?;
+            self.spare.keep(free);
             filters.cdef = Some((params, chosen));
         }
         if let Some(deblocked) = deblocked {
@@ -380,113 +419,4 @@ impl Encoder {
         }
         Ok(filters)
     }
-
-    /// The frame state for `picture`: its planes extended to whole superblocks.
-    fn frame(&self, picture: &Picture<'_>, qindex: u8) -> Result<FrameState, Error> {
-        let Settings {
-            width,
-            height,
-            bit_depth,
-            ..
-        } = self.settings;
-        let (width, height) = (width as usize, height as usize);
-        let mi_cols = 2 * width.div_ceil(8);
-        let mi_rows = 2 * height.div_ceil(8);
-        let (padded_w, padded_h) = (mi_cols.div_ceil(SB4) * 64, mi_rows.div_ceil(SB4) * 64);
-        let max = (1u16 << bit_depth) - 1;
-        let planes = [picture.y, picture.u, picture.v];
-        let sizes: [(usize, usize); 3] = std::array::from_fn(|plane| {
-            let sub = usize::from(plane > 0);
-            (width.div_ceil(1 << sub), height.div_ceil(1 << sub))
-        });
-        let invalid = Error::Invalid {
-            at: 0,
-            what: "AV1 encoder picture planes",
-        };
-        if planes
-            .iter()
-            .zip(&sizes)
-            .any(|(p, (w, h))| p.len() != w * h)
-        {
-            return Err(invalid);
-        }
-        let plane =
-            |plane: usize| Plane::new(padded_w >> (plane.min(1)), padded_h >> (plane.min(1)), 0);
-        let mut source: [Plane; 3] = std::array::from_fn(plane);
-        let recon: [Plane; 3] = std::array::from_fn(plane);
-        // Each plane is copied in by bands of rows, a superblock tall, on every thread.
-        let mut jobs = Vec::new();
-        for (plane, p) in source.iter_mut().enumerate() {
-            let tall = 64 >> plane.min(1);
-            for (n, band) in p.bands_mut(tall, tall).into_iter().enumerate() {
-                jobs.push(Mutex::new(Some((plane, n * tall, band))));
-            }
-        }
-        let copied = parallel::map(jobs.len(), self.threads.get(), |i| {
-            let (plane, top, mut band) = jobs.get(i).and_then(|job| job.lock().ok()?.take())?;
-            let (samples, &size) = (planes.get(plane)?, sizes.get(plane)?);
-            Some(copy_in(
-                &mut band,
-                samples,
-                size,
-                (top, 64 >> plane.min(1)),
-                max,
-            ))
-        });
-        drop(jobs);
-        if copied.contains(&None) {
-            return Err(Error::Thread);
-        }
-        if copied.contains(&Some(false)) {
-            return Err(invalid);
-        }
-        Ok(FrameState {
-            bit_depth,
-            qindex,
-            width,
-            height,
-            mi_cols,
-            mi_rows,
-            source,
-            recon,
-            grid: Grid::new(mi_cols, mi_rows),
-        })
-    }
-}
-
-/// Copies rows `top` to `top + tall` of a plane of `w` × `h` `samples` into `band`, which
-/// holds them: past the plane's right and bottom edges, its last column and row again.
-/// Gives whether every sample is at most `max`.
-fn copy_in(
-    band: &mut Band<'_>,
-    samples: &[u16],
-    (w, h): (usize, usize),
-    (top, tall): (usize, usize),
-    max: u16,
-) -> bool {
-    let mut fine = true;
-    for y in top..top + tall {
-        let from = y.min(h - 1) * w;
-        let line = samples.get(from..from + w).unwrap_or(&[]);
-        fine &= line.iter().all(|&s| s <= max);
-        let last = line.last().copied().unwrap_or(0);
-        let dst = band.row_mut(0, y, usize::MAX);
-        let n = line.len().min(dst.len());
-        let (inside, past) = dst.split_at_mut(n);
-        inside.copy_from_slice(line.get(..n).unwrap_or(&[]));
-        past.fill(last);
-    }
-    fine
-}
-
-/// The visible part of `plane` of the reconstruction, by rows.
-fn crop(frame: &FrameState, plane: usize) -> Vec<u16> {
-    let (w, h) = frame.visible(plane);
-    let mut out = Vec::with_capacity(w * h);
-    if let Some(p) = frame.recon.get(plane) {
-        for y in 0..h {
-            out.extend_from_slice(p.row(0, y, w));
-        }
-    }
-    out
 }

@@ -8,7 +8,7 @@ pub(crate) mod choose;
 mod gather;
 mod inside;
 
-pub(crate) use bands::apply_on;
+pub(crate) use bands::filter_on;
 #[cfg(test)]
 pub(crate) use choose::choose;
 pub(crate) use choose::choose_on;
@@ -73,7 +73,7 @@ fn skipped(grid: &Grid, r: usize, c: usize) -> bool {
 }
 
 /// The CDEF process (7.15) on the deblocked `planes` (`CurrFrame`), giving `CdefFrame`, block
-/// by block in order: what the tests hold [`apply_on`] to.
+/// by block in order: what the tests hold [`filter_on`] to.
 #[cfg(test)]
 pub(crate) fn apply(
     planes: &[Plane; 3],
