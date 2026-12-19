@@ -81,7 +81,10 @@ impl Forward {
         let [input, tmp] = room;
         input.clear();
         input.extend(residual.iter().map(|&r| f64::from(r)));
-        tmp.clear();
+        // The first product writes all of `tmp` where the residual is the block's whole.
+        if input.len() != w * w {
+            tmp.clear();
+        }
         tmp.resize(w * w, 0.0);
         simd::matmul(input, rows, w, tmp);
         // Then columns: out[i][j] = Σy columns[i][y] · tmp[y][j], in order of y.
