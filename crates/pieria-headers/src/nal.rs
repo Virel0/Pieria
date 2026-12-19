@@ -70,17 +70,34 @@ pub fn length_prefixed(data: &[u8], length_size: u8) -> Result<Vec<&[u8]>, Error
 }
 
 /// `payload` with its emulation prevention bytes taken out: the `03` in each `00 00 03`.
+///
+/// A byte is one of those exactly when it is `03` and the two bytes before it are `00`: the
+/// two can't themselves be emulation prevention bytes. So the payload is searched at the bytes
+/// that could be the `03`: a byte that is neither `00` nor `03` can be no part of the pattern,
+/// and the next `03` of one is at least three bytes on, as it is after a `03`. What lies
+/// between two emulation prevention bytes is copied in one piece. Decoding a stream reads all
+/// of it through here.
 pub fn rbsp(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len());
-    let mut zeros = 0;
-    for &byte in payload {
-        if zeros >= 2 && byte == 0x03 {
-            zeros = 0;
+    // The bytes before `copied` are in `out` or were taken out.
+    let mut copied = 0;
+    let mut i = 2;
+    while let Some(&byte) = payload.get(i) {
+        if byte > 0x03 {
+            i += 3;
             continue;
         }
-        zeros = if byte == 0 { zeros + 1 } else { 0 };
-        out.push(byte);
+        if byte == 0 {
+            i += 1;
+            continue;
+        }
+        if byte == 0x03 && payload.get(i - 2..i) == Some(&[0, 0][..]) {
+            out.extend_from_slice(payload.get(copied..i).unwrap_or_default());
+            copied = i + 1;
+        }
+        i += 3;
     }
+    out.extend_from_slice(payload.get(copied..).unwrap_or_default());
     out
 }
 

@@ -150,6 +150,118 @@ impl<'a> Bits<'a> {
     }
 }
 
+/// What a code is looked up from: the next bits of a reader, and its moving past the code.
+pub(crate) trait Peek {
+    /// The next 32 bits, without moving past them; zeros past the end.
+    fn peek32(&self) -> u32;
+    /// Moves past `n` bits, 32 at most.
+    fn skip(&mut self, n: u32);
+}
+
+impl Peek for Bits<'_> {
+    #[inline]
+    fn peek32(&self) -> u32 {
+        Bits::peek32(self)
+    }
+
+    #[inline]
+    fn skip(&mut self, n: u32) {
+        Bits::skip(self, n);
+    }
+}
+
+impl Peek for Ahead<'_> {
+    #[inline]
+    fn peek32(&self) -> u32 {
+        Ahead::peek32(self)
+    }
+
+    #[inline]
+    fn skip(&mut self, n: u32) {
+        Ahead::skip(self, n);
+    }
+}
+
+/// A run of short codes read from a [`Bits`] with the bits ahead of its position held in a
+/// register, so that a code costs a shift where each of the reader's own peeks loads the bytes
+/// at its position: a residual block's codes are read through one of these, and the reader
+/// is moved to where it ends ([`Ahead::end`]). Past the data's end the bits are zeros, as the
+/// reader's are.
+#[derive(Debug)]
+pub(crate) struct Ahead<'a> {
+    data: &'a [u8],
+    /// Bits read so far, as [`Bits`] counts them.
+    pos: usize,
+    /// The bits from `pos` on, the next one highest; at least 32 of them are the data's.
+    word: u64,
+    /// How many of `word`'s bits are the data's.
+    held: u32,
+}
+
+impl<'a> Ahead<'a> {
+    /// The bits from where `bits` is.
+    #[inline]
+    pub(crate) fn new(bits: &Bits<'a>) -> Self {
+        let mut ahead = Self {
+            data: bits.data,
+            pos: bits.pos,
+            word: 0,
+            held: 0,
+        };
+        ahead.fill();
+        ahead
+    }
+
+    /// Loads the eight bytes at the position: 57 bits or more from it on.
+    #[inline]
+    fn fill(&mut self) {
+        let within = (self.pos % 8) as u32;
+        self.word = load(self.data, self.pos / 8) << within;
+        self.held = 64 - within;
+    }
+
+    /// The next 32 bits, without moving past them; zeros past the end.
+    #[inline]
+    pub(crate) fn peek32(&self) -> u32 {
+        (self.word >> 32) as u32
+    }
+
+    /// Moves past `n` bits, 32 at most.
+    #[inline]
+    pub(crate) fn skip(&mut self, n: u32) {
+        let n = n.min(32);
+        self.word <<= n;
+        self.pos = self.pos.saturating_add(n as usize);
+        self.held -= n;
+        if self.held < 32 {
+            self.fill();
+        }
+    }
+
+    /// Reads `n` bits, 0 to 32.
+    #[inline]
+    pub(crate) fn read(&mut self, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        let v = self.peek32() >> (32 - n.min(32));
+        self.skip(n);
+        v
+    }
+
+    /// Reads one bit.
+    #[inline]
+    pub(crate) fn bit(&mut self) -> bool {
+        self.read(1) == 1
+    }
+
+    /// Moves `bits` to where this has read to.
+    #[inline]
+    pub(crate) fn end(self, bits: &mut Bits<'a>) {
+        bits.pos = self.pos;
+    }
+}
+
 /// Where the RBSP's stop bit is, in bits from its start: the last bit set, trailing zero bytes
 /// (`cabac_zero_word`s and stuffing) passed over. Data with no bit set has none: 0.
 fn stop_bit(data: &[u8]) -> usize {

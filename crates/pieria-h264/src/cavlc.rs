@@ -1,7 +1,7 @@
 //! CAVLC (ITU-T H.264, 9.2): residual blocks coded with context-adaptive variable-length codes,
 //! and the macroblock layer of CAVLC slices ([`mb`]).
 
-use crate::bits::Bits;
+use crate::bits::{Ahead, Bits, Peek};
 use crate::error::Corrupt;
 use crate::layer::Levels;
 
@@ -14,7 +14,7 @@ use tables::{COEFF_TOKEN, Lut, Vlc};
 
 /// The code of `lut` at the reader's position, read past; None where no code starts so.
 #[inline]
-fn lookup(bits: &mut Bits<'_>, lut: &Lut) -> Result<Vlc, Corrupt> {
+fn lookup(bits: &mut impl Peek, lut: &Lut) -> Result<Vlc, Corrupt> {
     let w = bits.peek32();
     let zeros = w.leading_zeros().min(16);
     let next = (((u64::from(w) << (zeros + 1)) & 0xFFFF_FFFF) >> 28) as usize;
@@ -29,7 +29,7 @@ fn lookup(bits: &mut Bits<'_>, lut: &Lut) -> Result<Vlc, Corrupt> {
 }
 
 /// `coeff_token` for `nc` (9.2.1): `TrailingOnes` and `TotalCoeff`.
-fn coeff_token(bits: &mut Bits<'_>, nc: i32) -> Result<(u8, u8), Corrupt> {
+fn coeff_token(bits: &mut Ahead<'_>, nc: i32) -> Result<(u8, u8), Corrupt> {
     let table = match nc {
         -1 => 3,
         0 | 1 => 0,
@@ -56,50 +56,64 @@ fn coeff_token(bits: &mut Bits<'_>, nc: i32) -> Result<(u8, u8), Corrupt> {
     Ok((e.a, e.b))
 }
 
+/// `levelCode` (9.2.2.1) of a level whose prefix is `prefix`, 14 or more, read past, with
+/// `suffix_length` as it stands: the long codes, apart from the short ones' few instructions.
+#[cold]
+fn long_level_code(bits: &mut Ahead<'_>, prefix: u32, suffix_length: u32) -> i64 {
+    let suffix_size = match prefix {
+        14 if suffix_length == 0 => 4,
+        15.. => prefix - 3,
+        _ => suffix_length,
+    };
+    let suffix = i64::from(bits.read(suffix_size));
+    let mut code = (i64::from(prefix.min(15)) << suffix_length) + suffix;
+    if prefix >= 15 && suffix_length == 0 {
+        code += 15;
+    }
+    if prefix >= 16 {
+        code += (1 << (prefix - 3)) - 4096;
+    }
+    code
+}
+
 /// The levels of a block's nonzero coefficients (9.2.2), highest frequency first, into
 /// `levels`.
-fn levels(bits: &mut Bits<'_>, ones: u8, total: u8, levels: &mut [i32; 16]) -> Result<(), Corrupt> {
+fn levels(
+    bits: &mut Ahead<'_>,
+    ones: u8,
+    total: u8,
+    levels: &mut [i32; 16],
+) -> Result<(), Corrupt> {
     let mut suffix_length: u32 = if total > 10 && ones < 3 { 1 } else { 0 };
-    for (i, level) in levels.iter_mut().enumerate().take(usize::from(total)) {
-        if i < usize::from(ones) {
-            *level = if bits.bit() { -1 } else { 1 };
-            continue;
-        }
+    let (signs, rest) = levels
+        .get_mut(..usize::from(total))
+        .and_then(|l| l.split_at_mut_checked(usize::from(ones)))
+        .ok_or(Corrupt)?;
+    for level in signs {
+        *level = if bits.bit() { -1 } else { 1 };
+    }
+    // The first level after fewer than three trailing ones can't be ±1: its code is 2 more.
+    let mut more = if ones < 3 { 2 } else { 0 };
+    for level in rest {
         let prefix = bits.peek32().leading_zeros();
         if prefix > 28 {
             return Err(Corrupt);
         }
         bits.skip(prefix + 1);
-        let suffix_size = match prefix {
-            14 if suffix_length == 0 => 4,
-            15.. => prefix - 3,
-            _ => suffix_length,
-        };
-        let suffix = if suffix_size > 0 {
-            i64::from(bits.read(suffix_size))
+        let code = if prefix < 14 {
+            i64::from((prefix << suffix_length) + bits.read(suffix_length))
         } else {
-            0
-        };
-        let mut code = (i64::from(prefix.min(15)) << suffix_length) + suffix;
-        if prefix >= 15 && suffix_length == 0 {
-            code += 15;
-        }
-        if prefix >= 16 {
-            code += (1 << (prefix - 3)) - 4096;
-        }
-        if i == usize::from(ones) && ones < 3 {
-            code += 2;
-        }
-        let value = if code % 2 == 0 {
-            (code + 2) >> 1
-        } else {
-            (-code - 1) >> 1
-        };
+            long_level_code(bits, prefix, suffix_length)
+        } + more;
+        more = 0;
+        // An even code is a positive level, an odd one a negative: (code + 2) >> 1 either way.
+        let size = (code + 2) >> 1;
+        let value = if code % 2 == 0 { size } else { -size };
         *level = value.clamp(-32768, 32767) as i32;
         if suffix_length == 0 {
             suffix_length = 1;
         }
-        if value.abs() > (3 << (suffix_length - 1)) && suffix_length < 6 {
+        if size > (3 << (suffix_length - 1)) && suffix_length < 6 {
             suffix_length += 1;
         }
     }
@@ -124,9 +138,24 @@ pub(crate) fn residual_block(
     residual_block_into(bits, nc, max, out)
 }
 
-/// [`residual_block`] putting the levels in `out`; only the nonzero levels are written.
+/// [`residual_block`] putting the levels in `out`; only the nonzero levels are written. The
+/// block's codes are read with the bits ahead held in a register ([`Ahead`]).
 pub(crate) fn residual_block_into(
     bits: &mut Bits<'_>,
+    nc: i32,
+    max: usize,
+    out: Levels<'_>,
+) -> Result<u8, Corrupt> {
+    let mut ahead = Ahead::new(bits);
+    let total = block_codes(&mut ahead, nc, max, out);
+    ahead.end(bits);
+    total
+}
+
+/// The codes of [`residual_block_into`], from `bits`.
+#[inline(always)]
+fn block_codes(
+    bits: &mut Ahead<'_>,
     nc: i32,
     max: usize,
     mut out: Levels<'_>,

@@ -28,15 +28,39 @@ impl<'a, L: Layout> Cavlc<'a, L> {
     }
 
     /// `nC` of a luma 4x4 block at (`x`, `y`) of the picture's grid, the `blk`-th of
-    /// macroblock `at.mb` (9.2.1): the mean of the counts of the blocks left and above.
+    /// macroblock `at.mb` (9.2.1): the mean of the counts of the blocks left and above. A
+    /// neighbour inside the macroblock comes before the block (6.4.11.4), so its count is read
+    /// from the grid next to the block's without looking the block up; in an MBAFF frame the
+    /// grid's places go by the pair, and every neighbour is looked up.
     fn luma_nc(&self, pic: &Current, at: Here, (x, y): (usize, usize), blk: u8) -> i32 {
-        let (x, y) = (x as isize, y as isize);
         let count = |nx, ny| {
             pic.block::<L>(nx, ny, at.mb, blk, at.slice)
                 .and_then(|(_, i)| pic.counts.get(i))
                 .map(|&n| i32::from(n))
         };
-        mean(count(x - 1, y), count(x, y - 1))
+        let near = |back: usize| {
+            (y * pic.w4() + x)
+                .checked_sub(back)
+                .and_then(|i| pic.counts.get(i))
+                .map(|&n| i32::from(n))
+        };
+        let (xi, yi) = (x as isize, y as isize);
+        let left = if !L::PAIRS && x % 4 != 0 {
+            near(1)
+        } else {
+            count(xi - 1, yi)
+        };
+        let above = if !L::PAIRS && y % 4 != 0 {
+            near(pic.w4())
+        } else {
+            count(xi, yi - 1)
+        };
+        debug_assert_eq!(
+            (left, above),
+            (count(xi - 1, yi), count(xi, yi - 1)),
+            "a neighbour inside the macroblock, read from the grid and looked up"
+        );
+        mean(left, above)
     }
 
     /// `nC` of chroma 4x4 block `blk` of component `comp`.
