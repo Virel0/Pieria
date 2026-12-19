@@ -8,7 +8,10 @@
 //! three kinds of arithmetic side by side, and how far they come apart says how far ffmpeg's
 //! decoder may be from Pieria's samples (`docs/decisions/dts-lbr.md`).
 
+mod prepared;
+
 use super::SAMPLES;
+pub(super) use prepared::Prepared;
 
 /// The filter's order: the codes for each channel.
 pub(in crate::lbr) const ORDER: usize = 8;
@@ -168,13 +171,27 @@ impl Lpc {
     /// infinite where a sample passes [`BOUND`], which leaves the samples as read and starts the
     /// filter over, where the other filter's does or a set is past [`UNSTABLE`], and in filtered
     /// frames after either until a frame isn't filtered.
+    #[cfg(test)]
     pub(super) fn run(
         &mut self,
         samples: &mut [f32; SAMPLES],
         sets: &[Option<[u8; ORDER]>],
         filtered: bool,
     ) -> f64 {
-        let taps = Taps::of(sets);
+        let prepared = Prepared::of(sets.iter().flatten().copied());
+        self.run_prepared(samples, sets, filtered, &prepared)
+    }
+
+    /// [`Lpc::run`], with the coefficients of the frame's code sets worked out beforehand in
+    /// `prepared`.
+    pub(super) fn run_prepared(
+        &mut self,
+        samples: &mut [f32; SAMPLES],
+        sets: &[Option<[u8; ORDER]>],
+        filtered: bool,
+        prepared: &Prepared,
+    ) -> f64 {
+        let taps = Taps::of(sets, prepared);
         let count = sets.len().clamp(1, SETS);
         let span = SAMPLES / count;
         let read = *samples;
@@ -253,16 +270,14 @@ struct Taps {
 }
 
 impl Taps {
-    fn of(sets: &[Option<[u8; ORDER]>]) -> Self {
+    fn of(sets: &[Option<[u8; ORDER]>], prepared: &Prepared) -> Self {
         let mut taps = Self::default();
         let rows = taps.fused.iter_mut().zip(&mut taps.plain);
         let rows = rows.zip(taps.exact.iter_mut().zip(&mut taps.drifts));
         for (((fused, plain), (exact_taps, d)), codes) in rows.zip(sets) {
             if let Some(codes) = codes {
-                *fused = direct(codes);
-                *plain = direct_plain(codes);
-                *exact_taps = exact(codes);
-                *d = drift(exact_taps);
+                let row = prepared.row(codes);
+                (*fused, *plain, *exact_taps, *d) = (row.fused, row.plain, row.exact, row.drift);
             }
         }
         taps

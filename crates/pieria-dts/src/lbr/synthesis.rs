@@ -42,7 +42,8 @@ pub(super) struct Synthesis {
     spectra: Vec<[f32; LINES]>,
     /// The second half of the last windowed transform of each channel.
     overlap: Vec<[f32; LINES]>,
-    /// cos(π/128 (m + ½)(k + ½)) for the DCT-IV the inverse MDCT reduces to, row m.
+    /// cos(π/128 (m + ½)(k + ½)) for the DCT-IV the inverse MDCT reduces to, column k: the
+    /// terms of every output line for input line k side by side.
     cosines: Vec<[f32; LINES]>,
     /// sin(2π i/256).
     sines: [f32; 256],
@@ -52,8 +53,8 @@ impl Synthesis {
     /// Empty spectra for `channels` channels.
     pub(super) fn new(channels: usize) -> Self {
         let mut cosines = vec![[0.0; LINES]; LINES];
-        for (m, row) in cosines.iter_mut().enumerate() {
-            for (k, c) in row.iter_mut().enumerate() {
+        for (k, column) in cosines.iter_mut().enumerate() {
+            for (m, c) in column.iter_mut().enumerate() {
                 let x = std::f64::consts::PI / LINES as f64 * (m as f64 + 0.5) * (k as f64 + 0.5);
                 *c = x.cos() as f32;
             }
@@ -122,20 +123,14 @@ impl Synthesis {
         }
     }
 
-    /// Adds `values` to lines `line` to `line + 3` of channel `channel`'s spectrum `spectrum`,
-    /// counted from the current frame's first.
-    pub(super) fn add_lines(
-        &mut self,
-        channel: usize,
-        spectrum: usize,
-        line: usize,
-        values: &[f32; 4],
-    ) {
+    /// Adds `lines` to channel `channel`'s spectrum `spectrum`, counted from the current frame's
+    /// first.
+    pub(super) fn add_spectrum(&mut self, channel: usize, spectrum: usize, lines: &[f32; LINES]) {
         if spectrum >= HELD {
             return;
         }
         if let Some(s) = self.spectra.get_mut(channel * HELD + spectrum) {
-            for (x, v) in s.iter_mut().skip(line).zip(values) {
+            for (x, v) in s.iter_mut().zip(lines) {
                 *x += v;
             }
         }
@@ -160,24 +155,7 @@ impl Synthesis {
             let Some(overlap) = self.overlap.get_mut(channel) else {
                 continue;
             };
-            // The inverse MDCT's 256 samples from the DCT-IV's 128: z[64..] forwards, then z
-            // backwards negated, then z[..64] negated; windowed and added to the overlap.
-            for (n, o) in chunk.iter_mut().enumerate() {
-                let y = z
-                    .get(n + 64)
-                    .copied()
-                    .unwrap_or_else(|| -z.get(191 - n).copied().unwrap_or(0.0));
-                *o = overlap.get(n).copied().unwrap_or(0.0) + window(n) * y;
-            }
-            for (n, o) in overlap.iter_mut().enumerate() {
-                let m = n + LINES;
-                let y = if m < 192 {
-                    -z.get(191 - m).copied().unwrap_or(0.0)
-                } else {
-                    -z.get(m - 192).copied().unwrap_or(0.0)
-                };
-                *o = window(m) * y;
-            }
+            overlap_add(&z, chunk, overlap);
         }
         if let Some(held) = self.spectra.get_mut(base..base + HELD) {
             held.copy_within(SPECTRA.., 0);
@@ -220,15 +198,64 @@ fn spread(
     }
 }
 
-/// The DCT-IV of `x` into `z`, straight from its definition.
+/// The DCT-IV of `x` into `z`, straight from its definition: each output line the sum of its
+/// products in order of input line, from −0, as `Iterator::sum` adds them. Taking the input
+/// lines in the outer loop keeps that order while the 128 sums run side by side, which the
+/// compiler vectorizes without changing a bit.
 fn dct4(cosines: &[[f32; LINES]], x: &[f32; LINES], z: &mut [f32; LINES]) {
-    for (out, row) in z.iter_mut().zip(cosines) {
-        *out = row.iter().zip(x).map(|(c, v)| c * v).sum();
+    // A block of output lines at a time, so that their sums stay in registers.
+    for (b, block) in z.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
+        let mut sums = [-0.0f32; BLOCK];
+        for (column, v) in cosines.iter().zip(x) {
+            let Some(terms) = column.get(b * BLOCK..(b + 1) * BLOCK) else {
+                continue;
+            };
+            for (out, c) in sums.iter_mut().zip(terms) {
+                *out += c * v;
+            }
+        }
+        *block = sums;
     }
 }
 
-/// The window at sample `n` of 256.
-fn window(n: usize) -> f32 {
-    let i = if n < LINES { n } else { 2 * LINES - 1 - n };
-    WINDOW.get(i).copied().unwrap_or(0.0)
+/// The output lines [`dct4`] sums at a time, so that their sums stay in registers: 32 on x86-64,
+/// whose 16 vector registers hold 8 sums of 4 lines, which measured 10 % faster there than all
+/// 128; all 128 elsewhere, which measured faster on aarch64.
+const BLOCK: usize = if cfg!(target_arch = "x86_64") {
+    32
+} else {
+    LINES
+};
+
+/// The inverse MDCT's 256 samples from the DCT-IV's 128 `z`: z[64..] forwards, then z backwards
+/// negated, then z[..64] negated; windowed, the first 128 added to `overlap` into `out`, the
+/// rest kept in `overlap` for the next.
+fn overlap_add(z: &[f32; LINES], out: &mut [f32; LINES], overlap: &mut [f32; LINES]) {
+    const HALF: usize = LINES / 2;
+    let (z_low, z_high) = z.split_at(HALF);
+    let (w_low, w_high) = WINDOW.split_at(HALF);
+    let (out_low, out_high) = out.split_at_mut(HALF);
+    let (overlap_low, overlap_high) = overlap.split_at_mut(HALF);
+    // Samples 0 to 63 take z[64..] forwards and the window's start, 64 to 127 z[64..]
+    // backwards, negated.
+    for (((o, before), w), y) in out_low.iter_mut().zip(&*overlap_low).zip(w_low).zip(z_high) {
+        *o = before + w * y;
+    }
+    let ys = z_high.iter().rev();
+    for (((o, before), w), y) in out_high.iter_mut().zip(&*overlap_high).zip(w_high).zip(ys) {
+        *o = before + w * -y;
+    }
+    // Samples 128 to 191 take z[..64] backwards, negated, 192 to 255 z[..64] forwards, negated,
+    // the window falling from its middle.
+    let ws = w_high.iter().rev().zip(z_low.iter().rev());
+    for (o, (w, y)) in overlap_low.iter_mut().zip(ws) {
+        *o = w * -y;
+    }
+    let ws = w_low.iter().rev().zip(z_low);
+    for (o, (w, y)) in overlap_high.iter_mut().zip(ws) {
+        *o = w * -y;
+    }
 }
+
+#[cfg(test)]
+mod tests;

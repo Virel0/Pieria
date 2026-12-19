@@ -19,9 +19,9 @@ use super::synthesis::{SPECTRA, Synthesis};
 use super::tables::{MAX_LEVEL, amplitude};
 use grid::{Grid, read_grid};
 use low::LowBands;
-use lpc::Lpc;
 #[cfg(test)]
 pub(in crate::lbr) use lpc::drift_of;
+use lpc::{Lpc, Prepared};
 use samples::{GRID_2, GRIDDED, TimeSamples};
 use stereo::{GROUPS, Stereo};
 use tables::GRID_2_BAND;
@@ -109,6 +109,8 @@ pub(super) struct Residual {
     stereo: Stereo,
     /// The windowed MDCT's basis: `SHORT_WINDOW[n] · cos(π/4 (n + 2.5)(k + ½))`, row n.
     basis: [[f32; 4]; 8],
+    /// [`level_amplitude`] of each level.
+    amplitudes: [f32; 256],
 }
 
 impl Residual {
@@ -129,6 +131,7 @@ impl Residual {
             spreads: [0.0; REACH + 1],
             stereo: Stereo::new(),
             basis,
+            amplitudes: std::array::from_fn(|level| level_amplitude(level as u8)),
         }
     }
 
@@ -198,7 +201,14 @@ impl Residual {
         let rate = channel_rate.clamp(LOW_RATE, FULL_RATE) - LOW_RATE;
         let gain = (0.85 + 0.15 * f64::from(rate) / f64::from(FULL_RATE - LOW_RATE)) as f32;
         let grid = grid.map(|(data, len)| read_grid(data, len));
-        let samples = scaled(&noise, time, grid.as_ref().unwrap_or(&Grid::silent()), gain);
+        let silent = &Grid::silent();
+        let samples = scaled(
+            &noise,
+            time,
+            grid.as_ref().unwrap_or(silent),
+            gain,
+            &self.amplitudes,
+        );
         let (mut left, mut right) = (samples, samples);
         let stereo = grid.as_ref().and_then(|g| g.stereo.as_ref());
         let mut spread = 0.0f64;
@@ -219,11 +229,13 @@ impl Residual {
             }
         }
         self.stereo.next(stereo);
+        let sets = low.lpc.iter().flatten().flatten().chain([&time.lpc]);
+        let prepared = Prepared::of(sets.flatten().copied());
         if let Some(row) = left.get_mut(LOW) {
             let read = time.count.get(LOW).is_some_and(|&n| n > 0);
-            spread += self.lpc.run(row, &[time.lpc], read);
+            spread += self.lpc.run_prepared(row, &[time.lpc], read, &prepared);
         }
-        spread += self.low_bands(low, &mut left, &mut right);
+        spread += self.low_bands(low, &prepared, &mut left, &mut right);
         self.transform(0, &left, synthesis);
         self.transform(1, &right, synthesis);
         self.spreads.rotate_right(1);
@@ -236,7 +248,13 @@ impl Residual {
     /// Subbands 0 and 1 of both channels: each channel's samples at its levels, a sum and a
     /// difference over 2 where the stereo byte says, then each channel's LPC synthesis. The sum
     /// of how far each synthesis may be from ffmpeg's decoder's ([`Lpc::run`]).
-    fn low_bands(&mut self, low: &LowBands, left: &mut Subbands, right: &mut Subbands) -> f64 {
+    fn low_bands(
+        &mut self,
+        low: &LowBands,
+        prepared: &Prepared,
+        left: &mut Subbands,
+        right: &mut Subbands,
+    ) -> f64 {
         let mut spread = 0.0;
         for subband in 0..LOW {
             let mut rows = [[0.0f32; SAMPLES]; CHANNELS];
@@ -270,7 +288,7 @@ impl Residual {
                 ) else {
                     continue;
                 };
-                spread += lpc.run(row, sets, count > 0);
+                spread += lpc.run_prepared(row, sets, count > 0, prepared);
             }
             let [l, r] = rows;
             if let (Some(a), Some(b)) = (left.get_mut(subband), right.get_mut(subband)) {
@@ -304,7 +322,7 @@ impl Residual {
                 *tail = *last;
             }
             for (spectrum, block) in spectra.iter_mut().zip(run.windows(8).step_by(4)) {
-                let Some(lines) = spectrum.get_mut(4 * subband..4 * subband + 4) else {
+                let Some(lines) = spectrum.as_chunks_mut::<4>().0.get_mut(subband) else {
                     continue;
                 };
                 for (v, row) in block.iter().zip(&self.basis) {
@@ -319,9 +337,7 @@ impl Residual {
                 cancel(lines, 4 * i + 3, AL1);
                 cancel(lines, 4 * i + 2, AL2);
             }
-            for (subband, four) in lines.as_chunks::<4>().0.iter().enumerate() {
-                synthesis.add_lines(channel, s, 4 * subband, four);
-            }
+            synthesis.add_spectrum(channel, s, lines);
         }
     }
 }
@@ -346,13 +362,18 @@ fn cancel(lines: &mut [f32], low: usize, al: f32) {
 
 /// Each subband's samples: its time samples where coded, else its noise values, scaled by its
 /// level's amplitude for each sample, at `gain`, the noise scale's share for the bit rate.
-fn scaled(noise: &Subbands, time: &TimeSamples, grid: &Grid, gain: f32) -> Subbands {
+/// `amplitudes` holds [`level_amplitude`] of every level.
+fn scaled(
+    noise: &Subbands,
+    time: &TimeSamples,
+    grid: &Grid,
+    gain: f32,
+    amplitudes: &[f32; 256],
+) -> Subbands {
     let mut out = [[0.0; SAMPLES]; SUBBANDS];
     for (subband, row) in out.iter_mut().enumerate().take(SHAPED).skip(LOW) {
         let share = gain * NOISE_SCALE * LOW_GAIN.get(subband - LOW).copied().unwrap_or(1.0);
-        for (i, s) in row.iter_mut().enumerate() {
-            *s = unscaled(noise, time, subband, i, share);
-        }
+        unscaled(row, noise, time, subband, |_| share);
     }
     let mut shape = [0.0f32; SAMPLES];
     for (i, s) in shape.iter_mut().enumerate() {
@@ -366,50 +387,68 @@ fn scaled(noise: &Subbands, time: &TimeSamples, grid: &Grid, gain: f32) -> Subba
         // The rest of a subband whose samples were read in part is noise at the full scale,
         // without the shape.
         let cut = time.count.get(subband).is_some_and(|&n| n > 0);
-        for (i, s) in row.iter_mut().enumerate() {
+        unscaled(row, noise, time, subband, |i| {
             let weight = if cut {
                 1.0
             } else {
                 shape.get(i).copied().unwrap_or(0.0)
             };
-            *s = unscaled(noise, time, subband, i, gain * NOISE_SCALE * weight);
-        }
+            gain * NOISE_SCALE * weight
+        });
     }
     for (subband, row) in out.iter_mut().enumerate().skip(LOW) {
-        for (i, s) in row.iter_mut().enumerate() {
-            *s *= level_amplitude(level(grid, time, subband, i));
+        for (s, level) in row.iter_mut().zip(levels(grid, time, subband)) {
+            *s *= amplitudes.get(usize::from(level)).copied().unwrap_or(0.0);
         }
     }
     out
 }
 
-/// Sample `i` of subband `subband` before its level: its time sample times their scale where
-/// coded, else its noise value times `scale`.
-fn unscaled(noise: &Subbands, time: &TimeSamples, subband: usize, i: usize, scale: f32) -> f32 {
-    let at = |rows: &Subbands| rows.get(subband).and_then(|r| r.get(i)).copied();
-    let coded = time.count.get(subband).is_some_and(|&n| i < n);
-    if coded {
-        at(&time.values).unwrap_or(0.0) * samples::SCALE
-    } else {
-        at(noise).unwrap_or(0.0) * scale
+/// Subband `subband`'s samples before their levels into `row`: its time samples times their
+/// scale where coded, else its noise values times `scale` of the sample's place.
+fn unscaled(
+    row: &mut [f32; SAMPLES],
+    noise: &Subbands,
+    time: &TimeSamples,
+    subband: usize,
+    scale: impl Fn(usize) -> f32,
+) {
+    let count = time.count.get(subband).copied().unwrap_or(0);
+    let (Some(values), Some(noise)) = (time.values.get(subband), noise.get(subband)) else {
+        return;
+    };
+    for (i, ((s, v), n)) in row.iter_mut().zip(values).zip(noise).enumerate() {
+        *s = if i < count {
+            v * samples::SCALE
+        } else {
+            n * scale(i)
+        };
     }
 }
 
-/// The level of sample `i` of subband `subband`: grid 1's for its 16 samples, less grid 2's
+/// The level of each sample of subband `subband`: grid 1's for its 16 samples, less grid 2's
 /// value for its 2 samples from subband 4 on (its band as [`GRID_2_BAND`] says), less its grid 3
 /// value (less 16) for its 16 samples, all modulo 256.
-fn level(grid: &Grid, time: &TimeSamples, subband: usize, i: usize) -> u8 {
-    let mut level = grid.level(subband, i / SPAN);
-    if subband >= GRIDDED {
-        let values = match GRID_2_BAND.get(subband).copied().unwrap_or(0) {
-            0 => Some(&time.grid_2),
-            band => time.grid_2_high.get(band - 1),
-        };
-        let g2 = values.and_then(|b| b.get(i * GRID_2 / SAMPLES));
-        level = level.wrapping_sub(g2.copied().unwrap_or(0));
+fn levels(grid: &Grid, time: &TimeSamples, subband: usize) -> [u8; SAMPLES] {
+    let grid_2 = match GRID_2_BAND.get(subband).copied().unwrap_or(0) {
+        _ if subband < GRIDDED => None,
+        0 => Some(&time.grid_2),
+        band => time.grid_2_high.get(band - 1),
+    };
+    let grid_3 = time.grid_3.get(subband);
+    let mut out = [0u8; SAMPLES];
+    for (t, span) in out.as_chunks_mut::<SPAN>().0.iter_mut().enumerate() {
+        let g3 = grid_3.and_then(|row| row.get(t)).copied().unwrap_or(0);
+        let level = grid.level(subband, t);
+        for (j, l) in span.iter_mut().enumerate() {
+            let i = t * SPAN + j;
+            let g2 = grid_2.and_then(|b| b.get(i * GRID_2 / SAMPLES));
+            *l = level
+                .wrapping_sub(g2.copied().unwrap_or(0))
+                .wrapping_sub(g3);
+        }
     }
-    let g3 = time.grid_3.get(subband).and_then(|row| row.get(i / SPAN));
-    level.wrapping_sub(g3.copied().unwrap_or(0))
+    out
 }
 
 /// A residual level's amplitude: the tonal amplitudes, with level 0 at 2^−2.25 of level 2's,

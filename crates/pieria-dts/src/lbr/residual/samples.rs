@@ -149,6 +149,80 @@ pub(in crate::lbr) const CODES_GRID_3: [(&str, u8); 13] = [
 /// The value of a code table's escape.
 const ESCAPE: u8 = 0xff;
 
+/// A prefix code as [`Bits::code`] compares it: its length, its bits with the first read lowest,
+/// and its value. A length of 0, which no code read has, stands for a string that isn't a code
+/// of 16 bits or fewer, which no bits read could equal.
+type Packed = (u8, u16, u8);
+
+/// A prefix code table as [`Bits::code`] reads it: its codes as [`Packed`], and for each value of
+/// the next 8 bits the length and value of the code they start with, of those of 8 bits or fewer
+/// the shortest, the first in the table's order among those as long; a length of 0 where none
+/// is.
+pub(in crate::lbr) struct Codes<const N: usize> {
+    packed: [Packed; N],
+    first: [(u8, u8); 256],
+}
+
+/// [`CODES_8`], [`CODES_GRID_2`] and [`CODES_GRID_3`] as [`Bits::code`] reads them.
+const PACKED_8: Codes<9> = codes(&CODES_8);
+const PACKED_GRID_2: Codes<20> = codes(&CODES_GRID_2);
+const PACKED_GRID_3: Codes<13> = codes(&CODES_GRID_3);
+
+/// `table` as [`Codes`].
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get or get_mut; b runs over the 256 entries, i over the N codes"
+)]
+const fn codes<const N: usize>(table: &[(&str, u8); N]) -> Codes<N> {
+    let packed = packed(table);
+    let mut first = [(0u8, 0u8); 256];
+    let mut b = 0;
+    while b < 256 {
+        let mut i = 0;
+        while i < N {
+            let (len, bits, value) = packed[i];
+            let fits = len > 0 && len <= 8 && (b as u16) & ((1 << len) - 1) == bits;
+            if fits && (first[b].0 == 0 || len < first[b].0) {
+                first[b] = (len, value);
+            }
+            i += 1;
+        }
+        b += 1;
+    }
+    Codes { packed, first }
+}
+
+/// `table`'s codes as [`Packed`], in the same order.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get or get_mut; i runs over the table's N entries, j over a \
+              code's bytes"
+)]
+const fn packed<const N: usize>(table: &[(&str, u8); N]) -> [Packed; N] {
+    let mut out = [(0, 0, 0); N];
+    let mut i = 0;
+    while i < N {
+        let (code, value) = table[i];
+        let bytes = code.as_bytes();
+        let (mut bits, mut j, mut valid) = (0u16, 0, bytes.len() <= 16);
+        while valid && j < bytes.len() {
+            match bytes[j] {
+                b'0' => {}
+                b'1' => bits |= 1 << j,
+                _ => valid = false,
+            }
+            j += 1;
+        }
+        out[i] = if valid {
+            (bytes.len() as u8, bits, value)
+        } else {
+            (0, 0, value)
+        };
+        i += 1;
+    }
+    out
+}
+
 /// What the chunk gives.
 #[derive(Debug, Clone)]
 pub(in crate::lbr) struct TimeSamples {
@@ -248,7 +322,7 @@ impl TimeSamples {
         for group in values.chunks_mut(8) {
             if r.bits(1)? == 1 {
                 for v in group.iter_mut() {
-                    *v = r.code(&CODES_GRID_2)?;
+                    *v = r.code(&PACKED_GRID_2)?;
                 }
             }
         }
@@ -261,7 +335,7 @@ impl TimeSamples {
         r.need(NEEDED)?;
         *self.grid_3_read.get_mut(subband)? = true;
         for v in self.grid_3.get_mut(subband)?.iter_mut() {
-            *v = r.need(NEEDED)?.code(&CODES_GRID_3)?.wrapping_sub(16);
+            *v = r.need(NEEDED)?.code(&PACKED_GRID_3)?.wrapping_sub(16);
         }
         Some(())
     }
@@ -324,7 +398,7 @@ pub(super) fn read_samples(
                 }
             }
             Quantizer::Eight => {
-                let Some(v) = r.need(6).and_then(|r| r.code(&CODES_8)) else {
+                let Some(v) = r.need(6).and_then(|r| r.code(&PACKED_8)) else {
                     break;
                 };
                 push(level(&LEVELS_8, u32::from(v)), &mut n);
@@ -383,19 +457,37 @@ impl<'a> Bits<'a> {
     }
 
     /// A value of a prefix code table, whose escape is followed by 3 bits n and the value in
-    /// n + 1 bits.
-    fn code(&mut self, table: &[(&str, u8)]) -> Option<u8> {
-        let mut code = [0u8; 16];
-        for len in 1..=code.len() {
-            let bit = self.bits(1)?;
-            *code.get_mut(len - 1)? = b'0' + bit as u8;
-            let read = code.get(..len)?;
-            if let Some(&(_, value)) = table.iter().find(|c| c.0.as_bytes() == read) {
-                if value != ESCAPE {
-                    return Some(value);
-                }
-                let n = self.bits(3)?;
-                return Some(self.bits(n + 1)? as u8);
+    /// n + 1 bits: the first code, in the table's order, equal to the bits read so far, up to 16.
+    /// Where 8 bits or more are left, the next 8 find a code of 8 bits or fewer at once.
+    fn code<const N: usize>(&mut self, table: &Codes<N>) -> Option<u8> {
+        let found = if self.left >= 8 {
+            let first = table.first.get(usize::from(self.lsb.peek_byte()));
+            first.copied().filter(|&(len, _)| len > 0)
+        } else {
+            None
+        };
+        let value = if let Some((len, value)) = found {
+            self.left -= usize::from(len);
+            self.lsb.advance(usize::from(len));
+            value
+        } else {
+            self.code_bit_by_bit(&table.packed)?
+        };
+        if value != ESCAPE {
+            return Some(value);
+        }
+        let n = self.bits(3)?;
+        Some(self.bits(n + 1)? as u8)
+    }
+
+    /// A code of `table` read a bit at a time: the first, in the table's order, equal to the bits
+    /// read so far, up to 16.
+    fn code_bit_by_bit(&mut self, table: &[Packed]) -> Option<u8> {
+        let mut read = 0u16;
+        for len in 1..=16u8 {
+            read |= (self.bits(1)? as u16) << (len - 1);
+            if let Some(&(_, _, value)) = table.iter().find(|c| c.0 == len && c.1 == read) {
+                return Some(value);
             }
         }
         None

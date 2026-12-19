@@ -34,6 +34,19 @@ impl<'a> Lsb<'a> {
         Ok(value)
     }
 
+    /// The next 8 bits, the first read as the lowest, without moving on; 0 for those past the
+    /// data.
+    pub(super) fn peek_byte(&self) -> u8 {
+        let i = self.at >> 3;
+        let byte = |i: usize| self.data.get(i).copied().unwrap_or(0);
+        (u16::from_le_bytes([byte(i), byte(i + 1)]) >> (self.at & 7)) as u8
+    }
+
+    /// Moves `n` bits on.
+    pub(super) fn advance(&mut self, n: usize) {
+        self.at += n;
+    }
+
     /// A value coded with one of the index-hopping tables: from row 1, a row whose A is 0xFF is
     /// a leaf of value B − 1, and at any other row a 0 bit goes A rows on and a 1 bit B rows on.
     /// A leaf with B = 0 is an escape: 3 bits give n, and the value is in the next n + 1 bits
