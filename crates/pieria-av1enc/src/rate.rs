@@ -23,6 +23,16 @@ pub(crate) const HORIZON: f64 = 8.0;
 pub(crate) const MAX_STEP: u8 = 24;
 /// How much of a new measurement replaces the model's old one.
 const LEARN: f64 = 0.5;
+/// The power of the step a key frame's bits are taken to fall as when a steep controller
+/// codes it again finer: frames with noise grow much faster than one over the step, and a
+/// key frame far past its target starves the frames after it.
+const KEY_SLOPE: f64 = 2.0;
+/// The steepest a steep controller takes inter frames' bits to fall with the step.
+const MAX_SLOPE: f64 = 8.0;
+/// The least the step moves from one inter frame to the next, as a share of itself, for
+/// the two frames' bits to say how they fall with it: nearer, and the frames' own
+/// differences outweigh the step's.
+const MOVED: f64 = 0.05;
 
 /// How a sequence picks each frame's quantizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +64,12 @@ pub(crate) struct Controller {
     /// Samples in a luma plane.
     samples: f64,
     bit_depth: u8,
+    /// Whether the controller is steep ([`Controller::steep`]).
+    steep: bool,
+    /// The power of the step that inter frames' bits were last seen to fall as, 1 or more.
+    slope: f64,
+    /// The AC step and the bits of the inter frame before, if the frame before was one.
+    before: Option<(f64, f64)>,
 }
 
 impl Controller {
@@ -86,7 +102,18 @@ impl Controller {
             last: quantizer,
             samples: samples as f64,
             bit_depth,
+            steep: false,
+            slope: 1.0,
+            before: None,
         }))
+    }
+
+    /// Makes the controller steep, or not: a steep one doesn't take a frame's bits to fall
+    /// as one over the step where frames show otherwise. It measures the power they fall
+    /// as from one inter frame to the next and moves the quantizer by that much less, and
+    /// codes a key frame again finer as if its bits fell as the step to [`KEY_SLOPE`].
+    pub(crate) fn steep(&mut self, steep: bool) {
+        self.steep = steep;
     }
 
     /// The bits a frame should take: a key frame's share if `key`, else an inter frame's, in
@@ -108,20 +135,25 @@ impl Controller {
     pub(crate) fn quantizer(&self, key: bool, interval: u32) -> u8 {
         let kind = usize::from(!key);
         let hardness = self.hardness.get(kind).copied().flatten().or_else(|| {
-            // Before the first inter frame, guess from the key frames.
-            self.hardness
-                .first()
-                .copied()
-                .flatten()
-                .map(|h| h / KEY_SHARE)
+            // Before the first inter frame, guess from the key frames: a quarter of their
+            // bits, or for a steep controller half, as frames with noise predict badly.
+            let share = if self.steep {
+                KEY_SHARE / 2.0
+            } else {
+                KEY_SHARE
+            };
+            self.hardness.first().copied().flatten().map(|h| h / share)
         });
         let Some(hardness) = hardness else {
             return self.last;
         };
-        let step = hardness * self.samples / self.target(key, interval);
-        let q = (1..=u8::MAX)
-            .find(|&q| f64::from(ac_q(self.bit_depth, q)) >= step)
-            .unwrap_or(u8::MAX);
+        let mut step = hardness * self.samples / self.target(key, interval);
+        if self.steep && !key {
+            // From the step before, as far as bits falling as its power `slope` ask.
+            let last = f64::from(ac_q(self.bit_depth, self.last));
+            step = last * (step / last).powf(1.0 / self.slope);
+        }
+        let q = self.at_step(step);
         if key {
             q
         } else {
@@ -132,8 +164,40 @@ impl Controller {
         }
     }
 
+    /// The first quantizer whose AC step is `step` or more.
+    fn at_step(&self, step: f64) -> u8 {
+        (1..=u8::MAX)
+            .find(|&q| f64::from(ac_q(self.bit_depth, q)) >= step)
+            .unwrap_or(u8::MAX)
+    }
+
+    /// The quantizer to code a key frame at again, after it took `bits` at `quantizer` and
+    /// was learnt from: the model's, or for a steep controller that wants the frame finer,
+    /// the coarser of the model's and the one bits falling as the step to [`KEY_SLOPE`]
+    /// give.
+    pub(crate) fn key_again(&self, interval: u32, quantizer: u8, bits: f64) -> u8 {
+        let model = self.quantizer(true, interval);
+        if !self.steep || model >= quantizer || bits <= 0.0 {
+            return model;
+        }
+        let step = f64::from(ac_q(self.bit_depth, quantizer));
+        let wanted = (bits / self.target(true, interval)).powf(1.0 / KEY_SLOPE);
+        model.max(self.at_step(step * wanted)).min(quantizer)
+    }
+
     /// Learns from a frame, a key frame if `key`, coded at `quantizer` in `bits`.
     pub(crate) fn learn(&mut self, key: bool, quantizer: u8, bits: f64) {
+        let step = f64::from(ac_q(self.bit_depth, quantizer));
+        if let (false, Some((before, took))) = (key, self.before) {
+            // The power of the step the bits fell as since the frame before, if the step
+            // moved: held to 1 or more, as a step is never moved further than the model's.
+            let moved = (before / step).ln();
+            let fell = (bits / took).ln() / moved;
+            if moved.abs() >= MOVED && fell.is_finite() {
+                self.slope += LEARN * (fell.clamp(1.0, MAX_SLOPE) - self.slope);
+            }
+        }
+        self.before = (!key && bits > 0.0).then_some((step, bits));
         let measured = bits * f64::from(ac_q(self.bit_depth, quantizer)) / self.samples;
         if let Some(slot) = self.hardness.get_mut(usize::from(!key)) {
             *slot = Some(slot.map_or(measured, |h| h + LEARN * (measured - h)));
@@ -148,5 +212,7 @@ impl Controller {
     }
 }
 
+#[cfg(test)]
+mod steep;
 #[cfg(test)]
 mod tests;

@@ -160,12 +160,13 @@ fn sized(
 ) -> Result<Coded, Error> {
     let key = previous.is_none();
     let mut state = rate.clone();
+    state.steep(encoder.fast());
     let mut coded = encoder.encode_at(picture, previous, state.quantizer(key, interval))?;
     let bits = |c: &Coded| c.0.data.len() as f64 * 8.0;
     state.learn(key, coded.0.quantizer, bits(&coded));
     let target = state.target(key, interval);
     if key && (bits(&coded) < target / 2.0 || bits(&coded) > target * 2.0) {
-        let q = state.quantizer(key, interval);
+        let q = state.key_again(interval, coded.0.quantizer, bits(&coded));
         if q != coded.0.quantizer {
             let again = encoder.encode_at(picture, None, q)?;
             encoder.keep(std::mem::replace(&mut coded, again).2);
