@@ -183,38 +183,42 @@ fn block(
         stride: luma_at.1,
         w,
         h,
-        pitch: 16,
     };
-    put(&mut pic.planes.y, area, (l0, l1), used, wt.as_ref());
+    put::<16>(&mut pic.planes.y, area, (l0, l1), used, wt.as_ref());
     let area = Area {
         at: held(chroma_at.0, pic.planes.base(width / 2, 8)),
         stride: chroma_at.1,
         w: w / 2,
         h: h / 2,
-        pitch: 8,
     };
     let [c0, c1] = &p.cb;
     let wt = s.weights.of(1, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    put(&mut pic.planes.cb, area, (c0, c1), used, wt.as_ref());
+    put::<8>(&mut pic.planes.cb, area, (c0, c1), used, wt.as_ref());
     let [c0, c1] = &p.cr;
     let wt = s.weights.of(2, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    put(&mut pic.planes.cr, area, (c0, c1), used, wt.as_ref());
+    put::<8>(&mut pic.planes.cr, area, (c0, c1), used, wt.as_ref());
 }
 
 /// Where a predicted block goes in a plane: its first sample, the distance between its lines,
-/// its size, and the distance between rows of its predictions.
+/// and its size.
 #[derive(Debug, Clone, Copy)]
 struct Area {
     at: usize,
     stride: usize,
     w: usize,
     h: usize,
-    pitch: usize,
 }
 
-/// Writes the block's samples from predictions `p` of the lists `used`, weighted by `wt`: by
-/// the block's width, each case in a loop of its own over rows whose size the compiler knows.
-fn put(plane: &mut [u8], a: Area, p: (&[u8], &[u8]), used: (bool, bool), wt: Option<&Weight>) {
+/// Writes the block's samples from predictions `p` of the lists `used`, whose rows are `P`
+/// apart, weighted by `wt`: by the block's width, each case in a loop of its own over rows
+/// whose size the compiler knows.
+fn put<const P: usize>(
+    plane: &mut [u8],
+    a: Area,
+    p: (&[u8], &[u8]),
+    used: (bool, bool),
+    wt: Option<&Weight>,
+) {
     // Weights of `1 << log_wd` with no offsets, as implicit weights are for a B picture midway
     // between its references (32, 32), change nothing: `(2^L a + 2^L b + 2^L) >> (L + 1)` is
     // `(a + b + 1) >> 1`, and `(2^L a + 2^(L - 1)) >> L` is `a`.
@@ -232,64 +236,99 @@ fn put(plane: &mut [u8], a: Area, p: (&[u8], &[u8]), used: (bool, bool), wt: Opt
     };
     let wt = wt.filter(|w| !plain(w));
     match a.w {
-        16 => put_w::<16>(plane, a, p, used, wt),
-        8 => put_w::<8>(plane, a, p, used, wt),
-        4 => put_w::<4>(plane, a, p, used, wt),
-        _ => put_w::<2>(plane, a, p, used, wt),
+        16 => put_w::<16, P>(plane, a, p, used, wt),
+        8 => put_w::<8, P>(plane, a, p, used, wt),
+        4 => put_w::<4, P>(plane, a, p, used, wt),
+        _ => put_w::<2, P>(plane, a, p, used, wt),
     }
 }
 
 /// [`put`] for a block `W` samples wide.
 #[inline(always)]
-fn put_w<const W: usize>(
+fn put_w<const W: usize, const P: usize>(
     plane: &mut [u8],
     a: Area,
-    (p0, p1): (&[u8], &[u8]),
+    p: (&[u8], &[u8]),
     used: (bool, bool),
     wt: Option<&Weight>,
 ) {
-    let row = |p: &[u8], y: usize| -> [u8; W] {
-        p.get(y * a.pitch..)
-            .and_then(<[u8]>::first_chunk::<W>)
-            .copied()
-            .unwrap_or([0; W])
-    };
-    let mut each = |f: &dyn Fn(usize, &mut [u8; W])| {
-        for y in 0..a.h {
-            if let Some(dst) = plane
-                .get_mut(a.at + y * a.stride..)
-                .and_then(<[u8]>::first_chunk_mut::<W>)
-            {
-                f(y, dst);
-            }
-        }
-    };
     match (used, wt) {
-        ((true, true), None) => each(&|y, dst| {
-            let (s0, s1) = (row(p0, y), row(p1, y));
-            for ((o, &x), &z) in dst.iter_mut().zip(&s0).zip(&s1) {
+        ((true, true), None) => each_row::<W, P>(plane, a, p, |dst, s0, s1| {
+            for ((o, &x), &z) in dst.iter_mut().zip(s0).zip(s1) {
                 *o = ((u16::from(x) + u16::from(z) + 1) >> 1) as u8;
             }
         }),
-        ((true, true), Some(w)) => each(&|y, dst| {
-            let (s0, s1) = (row(p0, y), row(p1, y));
-            for ((o, &x), &z) in dst.iter_mut().zip(&s0).zip(&s1) {
+        ((true, true), Some(w)) => each_row::<W, P>(plane, a, p, |dst, s0, s1| {
+            for ((o, &x), &z) in dst.iter_mut().zip(s0).zip(s1) {
                 *o = weights::two(x, z, w);
             }
         }),
-        ((true, false), Some(w)) => each(&|y, dst| {
-            for (o, &x) in dst.iter_mut().zip(&row(p0, y)) {
+        ((true, false), Some(w)) => each_row::<W, P>(plane, a, p, |dst, s0, _| {
+            for (o, &x) in dst.iter_mut().zip(s0) {
                 *o = weights::one(x, w.w[0], w.o[0], w.log_wd);
             }
         }),
-        ((false, true), Some(w)) => each(&|y, dst| {
-            for (o, &x) in dst.iter_mut().zip(&row(p1, y)) {
+        ((false, true), Some(w)) => each_row::<W, P>(plane, a, p, |dst, _, s1| {
+            for (o, &x) in dst.iter_mut().zip(s1) {
                 *o = weights::one(x, w.w[1], w.o[1], w.log_wd);
             }
         }),
-        ((false, true), None) => each(&|y, dst| *dst = row(p1, y)),
-        _ => each(&|y, dst| *dst = row(p0, y)),
+        ((false, true), None) => each_row::<W, P>(plane, a, p, |dst, _, s1| *dst = *s1),
+        _ => each_row::<W, P>(plane, a, p, |dst, s0, _| *dst = *s0),
     }
+}
+
+/// Runs `f` on each line of area `a` of `plane`, `W` samples wide, with the same line of each
+/// list's prediction, whose rows are `P` apart. The predictions' rows are taken as arrays and
+/// the plane's lines a stride at a time from what is left of it, so a line costs two
+/// comparisons with a length; `f` is compiled into each caller, so a line's work is not a call
+/// through a pointer.
+#[inline(always)]
+fn each_row<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    a: Area,
+    (p0, p1): (&[u8], &[u8]),
+    f: impl Fn(&mut [u8; W], &[u8; W], &[u8; W]),
+) {
+    let (rows0, rows1) = (p0.as_chunks::<P>().0, p1.as_chunks::<P>().0);
+    let mut rest = plane.get_mut(a.at..).unwrap_or_default();
+    for (r0, r1) in rows0.iter().zip(rows1).take(a.h) {
+        let from = std::mem::take(&mut rest);
+        let (Some(dst), Some(s0), Some(s1)) = (
+            from.first_chunk_mut::<W>(),
+            r0.first_chunk::<W>(),
+            r1.first_chunk::<W>(),
+        ) else {
+            return;
+        };
+        f(dst, s0, s1);
+        rest = from.get_mut(a.stride..).unwrap_or_default();
+    }
+}
+
+/// Whether the `n` x `n` 4x4 blocks from block (`x`, `y`) of the grid, `n` 2 or 4 and the
+/// place a multiple of it, share their vectors and references: each row of the vectors' grid
+/// and of the references' compared as one slice with the first block's. None where the grids
+/// don't hold them all.
+fn one_motion(pic: &Current, (x, y): (usize, usize), n: usize) -> Option<bool> {
+    let (w4, w8) = (pic.w4(), pic.mbs_x * 2);
+    let mv = pic.motion.mv.get(y * w4 + x)?;
+    let refs = pic.motion.refs.get((y / 2) * w8 + x / 2)?;
+    let mut same = true;
+    for r in 0..n {
+        let at = (y + r) * w4 + x;
+        same &= pic.motion.mv.get(at..at + n)?.iter().all(|m| m == mv);
+    }
+    for r in 0..n / 2 {
+        let at = (y / 2 + r) * w8 + x / 2;
+        same &= pic
+            .motion
+            .refs
+            .get(at..at + n / 2)?
+            .iter()
+            .all(|f| f == refs);
+    }
+    Some(same)
 }
 
 /// Forms the inter prediction of macroblock `mb` in the picture, from the motion in its grids.
@@ -307,16 +346,19 @@ pub(crate) fn predict(s: &Slice<'_>, pic: &mut Current, mb: usize) {
             && pic.motion.refs.get((a.1 / 2) * w8 + a.0 / 2)
                 == pic.motion.refs.get((b.1 / 2) * w8 + b.0 / 2)
     };
-    let all = (0..16).all(|i| same(pic, (ox, oy), (ox + i % 4, oy + i / 4)));
+    let all = one_motion(pic, (ox, oy), 4)
+        .unwrap_or_else(|| (0..16).all(|i| same(pic, (ox, oy), (ox + i % 4, oy + i / 4))));
     if all {
         block(s, pic, (mb, ox, oy), (16, 16), &mut p);
         return;
     }
     for b8 in 0..4 {
         let (bx, by) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
-        let whole = [(1, 0), (0, 1), (1, 1)]
-            .iter()
-            .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)));
+        let whole = one_motion(pic, (bx, by), 2).unwrap_or_else(|| {
+            [(1, 0), (0, 1), (1, 1)]
+                .iter()
+                .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)))
+        });
         if whole {
             block(s, pic, (mb, bx, by), (8, 8), &mut p);
         } else {
@@ -326,3 +368,6 @@ pub(crate) fn predict(s: &Slice<'_>, pic: &mut Current, mb: usize) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
