@@ -195,6 +195,18 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   interval of 30 frames after the first three lands within 2% of the target; real streams in
   the tests land within 5%. There is one pass and no look-ahead, so a scene change costs the
   frames after it.
+  At preset 5 the controller is steep (decided 2026-12-19; presets 0 to 4 keep their
+  streams). Frames of noise take bits that fall far faster than one over the step, and the
+  model above then overshoots: on 60 frames of 1080p noise at 10 Mbit/s the key frame was
+  coded again at 3.5 times its aim, the frames after it were starved for some twenty, and
+  at 2.5 Mbit/s the quantizer swung between two values frame after frame, so the clip
+  scored lower at 10 Mbit/s than at 5. A steep controller codes a key frame again finer
+  as if its bits fell as the square of the step, no finer than that gives; takes inter
+  frames, before the first, to be half as hard as key frames; and measures the power the
+  bits fell as from one inter frame to the next, whenever the step moved by a twentieth or
+  more, held between 1 and 8 and moved halfway to each measurement. The step then moves
+  from the one before by the model's ratio to one over that power, so never further than
+  the model asks (`docs/benchmarks/2026-12-19-av1-fast-rate.md`).
 - **Stage 4: tiles.** `Encoder::tiled` and `Gop::tiled` take a `Tiling`: uniform spacing
   (about 2^C columns and 2^R rows of equal width and height, as `tile_info( )` divides them,
   held between what the frame needs and what it allows) or explicit column widths and row

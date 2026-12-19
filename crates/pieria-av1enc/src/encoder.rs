@@ -180,6 +180,11 @@ impl Encoder {
         self.settings
     }
 
+    /// Whether the encoder searches with a fast preset.
+    pub(crate) fn fast(&self) -> bool {
+        self.preset.effort().fast
+    }
+
     /// Whether each frame's CDFs carry to the next.
     pub(crate) fn carries_cdfs(&self) -> bool {
         self.layout.carry
