@@ -95,7 +95,7 @@ fuzz_target!(|data: &[u8]| {
         5 => {
             // A window of 12 rows of samples of at most 10 bits around a block of 4 × 4 or
             // 8 × 8, and up to 12 neighbours as a filter has them: weights that add up to at
-            // most 24, strengths of 1 to 60, shifts up to 6, places up to 2 samples away.
+            // most 24, strengths of 1 to 60, shifts up to 8, places up to 2 samples away.
             let n = if size & 1 == 0 { 8 } else { 4 };
             let stride = 12 + usize::from(size >> 4);
             let max = if size & 2 == 0 { 255 } else { 1023 };
@@ -106,7 +106,9 @@ fuzz_target!(|data: &[u8]| {
                     let (dy, dx) = (usize::from(v % 5), usize::from((v >> 3) % 5));
                     let weight = [1, 2, 2, 2][usize::from((v >> 6) % 4)];
                     let strength = 1 + ((v >> 8) % 60) as i16;
-                    (dy * stride + dx, weight, strength, u32::from(v >> 14) + u32::from(extra >> 6))
+                    let shift =
+                        u32::from(v >> 14) + u32::from(extra >> 6) + u32::from((v >> 12) & 2);
+                    (dy * stride + dx, weight, strength, shift)
                 })
                 .collect();
             let window: Vec<u16> = (0..12 * stride).map(|_| next16() as u16 & max).collect();

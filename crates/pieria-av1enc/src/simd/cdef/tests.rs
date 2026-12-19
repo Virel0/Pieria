@@ -15,7 +15,7 @@ impl Lcg {
 
 /// A window of 12 rows of `stride` samples of at most `max`, and taps as a filter makes
 /// them: places up to 2 samples from the block's, each way, weights that add up to 24 at
-/// most, and strengths up to `strength`.
+/// most, strengths up to `strength`, and shifts up to 8.
 fn case(rng: &mut Lcg, stride: usize, max: u64, strength: u64) -> (Vec<u16>, Vec<Tap>) {
     let window = (0..12 * stride)
         .map(|_| rng.below(max + 1) as u16)
@@ -26,7 +26,8 @@ fn case(rng: &mut Lcg, stride: usize, max: u64, strength: u64) -> (Vec<u16>, Vec
             let (dy, dx) = (rng.below(5) as usize, rng.below(5) as usize);
             let weight = [1, 2, 2, 3, 4][rng.below(5) as usize];
             let strength = 1 + rng.below(strength) as i16;
-            (dy * stride + dx, weight, strength, rng.below(7) as u32)
+            // Shifts of 0 to 8: the most is 10-bit luma's, damping 6 and 2 with strength 1.
+            (dy * stride + dx, weight, strength, rng.below(9) as u32)
         })
         .collect();
     (window, taps)
