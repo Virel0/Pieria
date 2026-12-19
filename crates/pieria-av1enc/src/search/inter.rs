@@ -105,7 +105,7 @@ impl Search<'_> {
                 continue;
             }
             tried.push(candidate.inter.mv);
-            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, first);
+            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, (first, None));
             if best.as_ref().is_none_or(|(b, _)| choice.cost < b.cost) {
                 best = Some((choice, i));
             }
@@ -113,7 +113,7 @@ impl Search<'_> {
         if let (Some((b, i)), false) = (best.as_ref(), rest.is_empty())
             && let Some(candidate) = candidates.get(*i)
         {
-            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, rest);
+            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, (rest, None));
             if choice.cost < b.cost {
                 best = Some((choice, *i));
             }
@@ -207,18 +207,23 @@ impl Search<'_> {
 
     /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
     /// cheaper of without residual and with, its luma with each transform type of `kinds`;
-    /// without residual if `kinds` is empty.
+    /// without residual if `kinds` is empty. `luma` is the candidate's luma prediction, if
+    /// the caller has made it already.
     pub(super) fn evaluate(
         &self,
         candidate: &Candidate,
         (x, y, bsl): (usize, usize, u32),
         reference: &Reference<'_>,
         sources: &[Vec<i32>; 3],
-        kinds: &[u8],
+        (kinds, luma): (&[u8], Option<Vec<i32>>),
     ) -> Choice {
         let n = 4usize << bsl;
         let bit_depth = self.frame.bit_depth;
+        let mut luma = luma;
         let preds: [Vec<i32>; 3] = std::array::from_fn(|plane| {
+            if let (0, Some(made)) = (plane, luma.take()) {
+                return made;
+            }
             let (side, sub) = if plane == 0 { (n, 0) } else { (n / 2, 1) };
             let mut out = vec![0; side * side];
             let mv = candidate.inter.mv;

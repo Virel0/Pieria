@@ -15,8 +15,10 @@
 //! - **The eight-tap filters of inter prediction** ([`filter_rows`], [`filter_columns`]),
 //!   7.11.3.4's two passes: 32-bit lanes, whose sums fit (samples of at most 10 bits times taps
 //!   whose magnitudes add up to at most 1024 in the first pass, its results of at most 18 bits
-//!   times the same in the second), so they equal the twin's exactly. NEON only:
-//!   SSE4.1's 32-bit multiplication was no faster than the twin.
+//!   times the same in the second), so they equal the twin's exactly. NEON so; SSE4.1's
+//!   32-bit multiplication was no faster than the twin, so x86-64 multiplies 16 bits by 16,
+//!   two taps at once, where the values and taps fit (inter prediction's always do), and
+//!   runs the twin where they don't.
 //! - **Sums of absolute and squared differences** ([`sad`], [`sse`]) of 32-bit samples, which
 //!   motion search and every trial's distortion take: samples of at most 16 bits, sums in
 //!   64-bit lanes. NEON and SSE4.1.
@@ -141,8 +143,9 @@ pub(crate) fn filter_rows_at(
     match at.0 {
         #[cfg(target_arch = "aarch64")]
         Kind::Neon => aarch64::filter_rows(window, (w, rows), taps, shift, out),
-        // SSE4.1's 32-bit multiplication was slower than the twin's on the processor measured.
-        _ => filter_rows_twin(window, (w, rows), taps, shift, out),
+        #[cfg(target_arch = "x86_64")]
+        Kind::Sse41 => x86::filter_rows_sse41(window, (w, rows), taps, shift, out),
+        Kind::Scalar => filter_rows_twin(window, (w, rows), taps, shift, out),
     }
 }
 
@@ -191,8 +194,9 @@ pub(crate) fn filter_columns_at(
     match at.0 {
         #[cfg(target_arch = "aarch64")]
         Kind::Neon => aarch64::filter_columns(input, (w, h), taps, (shift, max), out),
-        // As for the first pass.
-        _ => filter_columns_twin(input, (w, h), taps, (shift, max), out),
+        #[cfg(target_arch = "x86_64")]
+        Kind::Sse41 => x86::filter_columns_sse41(input, (w, h), taps, (shift, max), out),
+        Kind::Scalar => filter_columns_twin(input, (w, h), taps, (shift, max), out),
     }
 }
 

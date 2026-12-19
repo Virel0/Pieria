@@ -95,7 +95,8 @@ impl Search<'_> {
             block(&self.frame.source[1], x / 2, y / 2, n / 2),
             block(&self.frame.source[2], x / 2, y / 2, n / 2),
         ];
-        let mv = if sad > work.1 {
+        // The refinement predicts the vector it settles on: the block's luma, kept.
+        let (mv, luma) = if sad > work.1 {
             let target = motion::Target {
                 source: &sources[0],
                 x,
@@ -104,9 +105,9 @@ impl Search<'_> {
                 frame: spot.frame,
                 bit_depth: self.frame.bit_depth,
             };
-            motion::refine(reference, &target, (mv, origin), work.0)
+            motion::refine_kept(reference, &target, (mv, origin), work.0)
         } else {
-            mv
+            (mv, None)
         };
         let candidate = candidate(&stack, origin, mv);
         // Without a transform type to try, the block is coded without residual.
@@ -115,7 +116,8 @@ impl Search<'_> {
         } else {
             &[tx_type::DCT_DCT]
         };
-        let choice: Choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources, kinds);
+        let at = (x, y, bsl);
+        let choice: Choice = self.evaluate(&candidate, at, reference, &sources, (kinds, luma));
         if bsl < 4 && !choice.skip && predicted_badly(sad, area, step) {
             let cost = choice.cost;
             retries.push(Retry { r, c, cost });
