@@ -25,7 +25,8 @@ pub struct Report {
     pub bit_rate: Option<u64>,
     /// The streams, in the order the file lists them.
     pub streams: Vec<Stream>,
-    /// The chapters of the default edition (or the first), in order.
+    /// The chapters: Matroska's default edition's (or the first's), an MP4 file's chapter list
+    /// or Nero's, or those of an MP3, FLAC or Ogg file's tags, in the file's order.
     pub chapters: Vec<Chapter>,
     /// The attached files, such as fonts and cover art, without their bytes.
     pub attachments: Vec<Attachment>,

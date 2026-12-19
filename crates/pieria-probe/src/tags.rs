@@ -17,6 +17,9 @@ use std::collections::HashMap;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
+pub use chapter_tags::chapters;
+
+mod chapter_tags;
 mod id3;
 mod ilst;
 #[cfg(test)]

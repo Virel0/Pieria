@@ -180,3 +180,66 @@ fn a_tag_past_the_limits_is_left_unread() {
     };
     assert_eq!(read(file.as_slice(), &limits).unwrap(), []);
 }
+
+#[test]
+fn reads_chapter_comments_in_their_numbers_order() {
+    let tags: Vec<(String, String)> = [
+        ("CHAPTER010", "00:01:00.5"),
+        ("chapter002", "00:00:30.000"),
+        ("Chapter002Name", "Two"),
+        ("CHAPTER001", "00:00:00.000"),
+        ("CHAPTER001NAME", "One"),
+        ("CHAPTER003NAME", "No start"),
+        ("CHAPTER004", "00:61:00.000"),
+        ("CHAPTERS", "not one"),
+        ("CHAPTER005URL", "http://example.com"),
+    ]
+    .iter()
+    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+    .collect();
+    let chapters = chapter_tags::from_comments(&tags, Some(90_000_000_000));
+    let got: Vec<(u64, Option<u64>, Option<&str>)> = chapters
+        .iter()
+        .map(|c| (c.start_ns, c.end_ns, c.title.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (0, Some(30_000_000_000), Some("One")),
+            (30_000_000_000, Some(60_500_000_000), Some("Two")),
+            (60_500_000_000, Some(90_000_000_000), None),
+        ]
+    );
+}
+
+#[test]
+fn reads_id3_chapter_frames_and_steps_over_damaged_ones() {
+    let chap = |id: &[u8], start: u32, end: u32, sub: &[u8]| {
+        let body = [
+            id,
+            &[0],
+            &start.to_be_bytes(),
+            &end.to_be_bytes(),
+            &[0xFF; 8],
+            sub,
+        ]
+        .concat();
+        frame(b"CHAP", syncsafe_bytes(body.len()), [0, 0], &body)
+    };
+    let title = frame(b"TIT2", syncsafe_bytes(4), [0, 0], b"\x03One");
+    let frames = [
+        chap(b"a", 0, 1000, &title),
+        // Cut short: no room for its times.
+        frame(b"CHAP", syncsafe_bytes(3), [0, 0], b"b\x00\x01"),
+        // Ends before it starts: no end.
+        chap(b"c", 2000, 1000, &[]),
+    ]
+    .concat();
+    let got = id3::chapters(&tag(4, 0, &frames));
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        (got[0].start_ns, got[0].end_ns, got[0].title.as_deref()),
+        (0, Some(1_000_000_000), Some("One"))
+    );
+    assert_eq!((got[1].start_ns, got[1].end_ns), (2_000_000_000, None));
+}

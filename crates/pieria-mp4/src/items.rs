@@ -57,6 +57,26 @@ pub fn items<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<Item
     Ok(out)
 }
 
+/// The body of the first `kind` atom in the movie's user data (`moov`'s `udta`), such as the
+/// `chpl` chapter list Nero's writer puts there, within `limits`: none where there's none.
+pub fn user_data<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    kind: &[u8; 4],
+) -> Result<Option<Vec<u8>>, Error> {
+    let (_, moov) = top_level(source, limits)?;
+    let Some(moov) = moov else {
+        return Ok(None);
+    };
+    let body = read_body(source, &moov, limits)?;
+    let found = children(&body, moov.data_at)
+        .map_while(Result::ok)
+        .filter(|c| &c.kind == b"udta")
+        .find_map(|udta| child(udta.body, udta.at.saturating_add(8), kind))
+        .map(|(atom, _)| atom.to_vec());
+    Ok(found)
+}
+
 /// One item from its atom's body.
 fn parse(kind: [u8; 4], body: &[u8], at: u64) -> Option<Item> {
     let (mut mean, mut name, mut data) = (None, None, None);
