@@ -129,8 +129,25 @@ pub fn each_payload<S: Source + ?Sized>(
     ts: &TransportStream,
     pid: u16,
     limits: &Limits,
+    each: impl FnMut(&Payload) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    each_payload_between(source, ts, pid, 0..u64::MAX, limits, each)
+}
+
+/// Calls `each` with every PES packet of stream `pid` that starts in the transport packets
+/// starting within `bytes` of the file, in file order, as [`each_payload`] does for the whole
+/// file: for reading a stretch from a seek point. `bytes.start` is rounded down to a packet's
+/// start. The last packet that starts before `bytes.end` is completed from the packets after it.
+pub fn each_payload_between<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    pid: u16,
+    bytes: std::ops::Range<u64>,
+    limits: &Limits,
     mut each: impl FnMut(&Payload) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
+    let size = ts.packet_size.max(1);
+    let from = bytes.start / size * size;
     let mut open: Option<Open> = None;
     let mut spare = Vec::new();
     let mut stopped = false;
@@ -149,9 +166,15 @@ pub fn each_payload<S: Source + ?Sized>(
         *spare = std::mem::take(&mut o.payload.data);
         flow
     };
-    walk(source, Framing::of(ts), 0, u64::MAX, |p, at| {
+    walk(source, Framing::of(ts), from, u64::MAX, |p, at| {
         if p.pid != pid || p.scrambled {
             return Ok(ControlFlow::Continue(()));
+        }
+        if p.unit_start && at >= bytes.end {
+            // Past the stretch: the open packet is complete, and nothing more starts.
+            stopped = true;
+            let _ = finish(&mut open, &mut spare)?;
+            return Ok(ControlFlow::Break(()));
         }
         if p.unit_start {
             if finish(&mut open, &mut spare)?.is_break() {

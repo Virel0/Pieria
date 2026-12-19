@@ -994,3 +994,43 @@ fn transcode_takes_nvdec_by_name() {
         "{stderr}"
     );
 }
+
+#[test]
+fn prints_a_streams_packets_within_intervals() {
+    let path = file("pieria-probe", "packets.mp4");
+    let out = pieria(&[
+        "packets".as_ref(),
+        path.as_os_str(),
+        "0".as_ref(),
+        "--intervals".as_ref(),
+        "1.95%+#1,2.5%+0.3".as_ref(),
+    ]);
+    assert!(out.status.success());
+    let printed: pieria_probe::PacketList = serde_json::from_slice(&out.stdout).unwrap();
+    // The keyframe at 1.5 s, then the stretch from the keyframe at 2.5 s, as ffprobe gives it.
+    assert_eq!(printed.packets[0].pts_ns, Some(1_500_000_000));
+    assert_eq!(printed.packets[0].dts_ns, Some(1_417_000_000));
+    assert!(printed.packets[0].keyframe);
+    assert_eq!(printed.packets.len(), 8);
+    let intervals = [
+        pieria_probe::Interval {
+            start_ns: Some(1_950_000_000),
+            end: pieria_probe::End::Packets(1),
+        },
+        pieria_probe::Interval {
+            start_ns: Some(2_500_000_000),
+            end: pieria_probe::End::After(300_000_000),
+        },
+    ];
+    let source = std::fs::File::open(&path).unwrap();
+    let direct = pieria_probe::packets(&source, &Limits::default(), Some(0), &intervals).unwrap();
+    assert_eq!(printed, direct);
+    // Intervals it can't read: status 2.
+    let bad = pieria(&[
+        "packets".as_ref(),
+        path.as_os_str(),
+        "--intervals".as_ref(),
+        "1.5%+#x".as_ref(),
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+}

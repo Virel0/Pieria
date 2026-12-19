@@ -1,5 +1,6 @@
 //! Reads any bytes as an MPEG transport stream, then every stream's random access points and
-//! first payloads, and every payload of each stream: nothing panics, packets are 188 or 192
+//! first payloads, every payload of each stream, and from halfway its payloads and first time:
+//! nothing panics, packets are 188 or 192
 //! bytes, every access point lies on a packet boundary inside the data, and payloads come from
 //! listed streams, in file order, each no larger than the data.
 //!
@@ -15,7 +16,8 @@ use pieria_core::Limits;
 use std::ops::ControlFlow;
 
 use pieria_ts::{
-    Codec, Frame, StreamSetup, Writer, each_payload, first_payloads, random_access_points, read,
+    Codec, Frame, StreamSetup, Writer, each_payload, each_payload_between, first_payloads,
+    first_pts_between, random_access_points, read,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -49,6 +51,22 @@ fuzz_target!(|data: &[u8]| {
                 assert!(point.offset % ts.packet_size == 0);
                 assert!(point.offset < data.len() as u64);
             }
+        }
+        // From halfway: a stretch's payloads start within it, and a look finds the first's
+        // time, if it has one.
+        let half = data.len() as u64 / 2;
+        let mut first = None;
+        let _ = each_payload_between(data, &ts, stream.pid, half..u64::MAX, &limits, |p| {
+            assert!(p.offset + ts.packet_size > half);
+            first = first.or(Some(p.pts));
+            Ok(ControlFlow::Continue(()))
+        });
+        let look = first_pts_between(data, &ts, stream.pid, half..u64::MAX);
+        if let (Some(pts), Ok(found)) = (first.flatten(), look) {
+            assert!(
+                found.is_some(),
+                "a payload with a time {pts} the look didn't find"
+            );
         }
     }
 });
