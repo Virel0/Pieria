@@ -24,6 +24,14 @@ shows a gain, and only under these rules:
   through a pointer (`pieria-h264`'s `simd::window`). The vector functions take that type,
   slices and integers, never pointers; its tests run under Miri, and the kernel's twin does the
   same work by indexing the slice.
+- **The same type for reading and for plain writes:** Decided 2026-12-19: the checked type of
+  the bullet above may also borrow a plane it only reads (`Window::over`, a shared borrow, so no
+  writing window or `&mut` can exist beside it), as a block copied or predicted from a reference
+  picture reads that picture's rows; and code without vector instructions may write a block's
+  rows through it (`simd::block`), where that saves a bounds check a row. The check is the same
+  one; it stays the only code that reads or writes plane rows through a pointer; the vector
+  kernels that use it have twins that index the slice, and its tests run under Miri wherever
+  Miri runs the instructions.
 - **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
   registers, the function for the instructions may be the twin itself, inlined into a
   `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor
