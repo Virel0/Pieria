@@ -184,3 +184,100 @@ fn grids_2_and_3_and_two_levels() {
     assert_eq!(t.grid_3[4][..3], [255, 253, 0]);
     assert_eq!(&t.values[4][..2], &[0.47, -0.47]);
 }
+
+/// The packed tables hold their strings: each code's length, its bits with the first read lowest,
+/// and its value, in the table's order; a string that isn't a code of 16 bits or fewer has
+/// length 0, so that no bits read match it.
+#[test]
+fn packed_codes_are_the_tables_strings() {
+    fn check<const N: usize>(table: &[(&str, u8); N], packed: &[Packed; N]) {
+        for (&(code, value), &(len, bits, v)) in table.iter().zip(packed) {
+            assert_eq!((usize::from(len), v), (code.len(), value), "{code}");
+            let want = code
+                .bytes()
+                .rev()
+                .fold(0u16, |b, c| b << 1 | u16::from(c == b'1'));
+            assert_eq!(bits, want, "{code}");
+        }
+    }
+    check(&CODES_8, &PACKED_8.packed);
+    check(&CODES_GRID_2, &PACKED_GRID_2.packed);
+    check(&CODES_GRID_3, &PACKED_GRID_3.packed);
+    assert_eq!(
+        packed(&[("0120", 1), ("10101010101010101", 2)]),
+        [(0, 0, 1), (0, 0, 2)]
+    );
+}
+
+/// Prefix codes read as first written: each prefix of the bits read compared with the table's
+/// strings in turn, the escape followed by 3 bits n and n + 1 bits.
+fn code_by_strings(r: &mut Bits<'_>, table: &[(&str, u8)]) -> Option<u8> {
+    let mut code = [0u8; 16];
+    for len in 1..=code.len() {
+        let bit = r.bits(1)?;
+        code[len - 1] = b'0' + bit as u8;
+        if let Some(&(_, value)) = table.iter().find(|c| c.0.as_bytes() == &code[..len]) {
+            if value != ESCAPE {
+                return Some(value);
+            }
+            let n = r.bits(3)?;
+            return Some(r.bits(n + 1)? as u8);
+        }
+    }
+    None
+}
+
+/// Reading with the packed tables gives what reading with the strings gave, value and bits left,
+/// over random chunks of 1 to 6 bytes read to their end, and chunks that start with a table's
+/// escape: cut codes and escapes included.
+#[test]
+fn packed_codes_read_as_the_strings_did() {
+    let mut state = 1u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) as u8
+    };
+    fn read(r: &mut Bits<'_>, table: usize) -> Option<u8> {
+        match table {
+            0 => r.code(&PACKED_8),
+            1 => r.code(&PACKED_GRID_2),
+            _ => r.code(&PACKED_GRID_3),
+        }
+    }
+    let tables: [&[(&str, u8)]; 3] = [&CODES_8, &CODES_GRID_2, &CODES_GRID_3];
+    let mut escapes = 0;
+    for round in 0..20_000 {
+        let random: Vec<u8> = (0..1 + round % 6).map(|_| next()).collect();
+        for (t, strings) in tables.into_iter().enumerate() {
+            let mut data = random.clone();
+            if let Some(&(escape, _)) = strings.iter().find(|c| c.1 == ESCAPE)
+                && round % 3 == 0
+            {
+                // The escape's bits first, the first read lowest, then the random bytes.
+                let bits = escape.bytes().map(|c| c == b'1');
+                let bits: Vec<bool> = bits
+                    .chain(
+                        random
+                            .iter()
+                            .flat_map(|b| (0..8).map(move |i| b >> i & 1 == 1)),
+                    )
+                    .collect();
+                data = bits
+                    .chunks(8)
+                    .map(|c| c.iter().rev().fold(0u8, |b, &x| b << 1 | u8::from(x)))
+                    .collect();
+                let mut r = Bits::new(&data);
+                escapes += usize::from(code_by_strings(&mut r, strings).is_some());
+            }
+            let (mut a, mut b) = (Bits::new(&data), Bits::new(&data));
+            loop {
+                let (x, y) = (code_by_strings(&mut a, strings), read(&mut b, t));
+                assert_eq!((x, a.left), (y, b.left), "{data:?}");
+                if x.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(escapes > 5_000, "{escapes}");
+}

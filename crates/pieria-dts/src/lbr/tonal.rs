@@ -41,23 +41,20 @@ pub(super) fn group(
     scale: &[i32; 6],
     synthesis: &mut Synthesis,
 ) {
-    let mut tones = Vec::new();
     // Whatever stopped the reading, the tones read before it stay.
-    let _ = read_group(data, group, channels, scale, &mut tones);
-    for (channel, tone) in tones {
-        synthesis.add(channel, &tone);
-    }
+    let _ = read_group(data, group, channels, scale, synthesis);
 }
 
 /// [`group`]'s reading: each tone's position, frequency, main channel, amplitude and phase, then
 /// a presence bit for each other channel and, where set, its amplitude and phase below the main
-/// channel's (table 9-17, with the corrections measured).
+/// channel's (table 9-17, with the corrections measured). Each tone on an output channel is added
+/// to `synthesis` as it is read, in reading order.
 fn read_group(
     data: &[u8],
     group: u32,
     channels: u32,
     scale: &[i32; 6],
-    tones: &mut Vec<(usize, Tone)>,
+    synthesis: &mut Synthesis,
 ) -> Result<(), Error> {
     let table: &[(u8, u8)] = match group {
         0 => &DIST_4,
@@ -91,16 +88,14 @@ fn read_group(
             if let Some(amplitude) = amplitude(level)
                 && (channel as usize) < OUTPUT
             {
-                tones.push((
-                    channel as usize,
-                    Tone {
-                        group,
-                        frequency,
-                        phase: phase & 7,
-                        amplitude,
-                        start,
-                    },
-                ));
+                let tone = Tone {
+                    group,
+                    frequency,
+                    phase: phase & 7,
+                    amplitude,
+                    start,
+                };
+                synthesis.add(channel as usize, &tone);
             }
         };
         push(main, level, phase);
