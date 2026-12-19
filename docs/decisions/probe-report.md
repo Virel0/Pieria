@@ -12,7 +12,11 @@ its observed signal is clear, unknown otherwise.
 In MP4 and QuickTime files, a sample description's channel count is used only for codecs whose
 own headers don't give one (PCM, ALAC); AAC files were seen giving 2 there for 5.1 and 7.1, and
 AC-3's carriage says to ignore it. A stream is default when its track is enabled, as ffprobe
-reports it. Macintosh language codes are given as their ISO 639-2/T codes. `colr` gives only its
+reports it. Its title is its track's `name` user data, which ffprobe doesn't read, and its roles
+the `kind` atoms of MPEG-DASH's role scheme ffmpeg writes, as ffprobe reads them
+(`docs/observations/mp4-track-labels.md`): forced, commentary, for the hard of hearing
+(`caption`) and for the visually impaired (`description`); a role a track doesn't name is
+unknown. Macintosh language codes are given as their ISO 639-2/T codes. `colr` gives only its
 three colour codes, as Apple documents them; the range comes from the stream. MPEG-1 and MPEG-2
 audio objects (`mp4a` with object type 0x6B or 0x69) are named MP3, as ffprobe names them, though
 the type doesn't say which layer they are: ffprobe named MP2 in such a track MP3 too, and a host

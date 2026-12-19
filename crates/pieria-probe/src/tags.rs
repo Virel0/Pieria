@@ -135,6 +135,12 @@ pub(crate) fn in_lower_case(tags: Vec<(String, String)>) -> BTreeMap<String, Str
         .collect()
 }
 
+/// The comments of an Ogg stream's packet, if it is the stream's comment header (Vorbis's,
+/// Opus's, or for a FLAC stream, `flac`, a Vorbis comment block), named as [`read`] names them.
+pub(crate) fn stream_comments(packet: &[u8], flac: bool) -> Option<Vec<(String, String)>> {
+    vorbis::header_comments(packet, flac)
+}
+
 /// Reads up to `buf.len()` bytes at `at`, as many as the source holds there.
 fn read_up_to<S: Source + ?Sized>(source: &S, at: u64, buf: &mut [u8]) -> Result<usize, Error> {
     let mut got = 0;
