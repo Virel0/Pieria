@@ -89,8 +89,9 @@ pub fn inverse(
 /// Sums of absolute differences over a block of `n` × `n` samples of 16 bits in planes of
 /// `stride` samples a row (`block` and `against`, each from the block's first sample on),
 /// against `against` itself and against its means with the samples `after` on, stopping at
-/// `stop`: with each instruction set, then with the twins. Each gives the two block sums
-/// and the first row's two sums.
+/// `stop`: with each instruction set (and again as bytes are summed, where every sample is
+/// under 256), then with the twins. Each gives the two block sums and the first row's two
+/// sums.
 pub fn rows(
     block: &[u16],
     against: &[u16],
@@ -107,7 +108,7 @@ pub fn rows(
     let first = |s: &[u16]| s.get(..n.min(s.len())).unwrap_or(&[]).to_vec();
     let (b, a) = (first(block), first(against));
     let with = first(against.get(after.min(against.len())..).unwrap_or(&[]));
-    let each = simd::levels()
+    let mut each: Vec<[u64; 4]> = simd::levels()
         .into_iter()
         .map(|at| {
             [
@@ -118,6 +119,17 @@ pub fn rows(
             ]
         })
         .collect();
+    // Samples all under 256 are also summed as those of a picture of 8 bits are.
+    if block.iter().chain(against).all(|&s| s < 256) {
+        each.extend(simd::levels().into_iter().map(|at| {
+            [
+                simd::rows::sad_block_narrow(at, &pair(None), stop),
+                simd::rows::sad_block_narrow(at, &pair(Some(after)), stop),
+                u64::from(sad(at, &b, &a)),
+                u64::from(sad_mean(at, &b, &a, &with)),
+            ]
+        }));
+    }
     let twin = [
         sad_block_twin(&pair(None), stop),
         sad_block_twin(&pair(Some(after)), stop),

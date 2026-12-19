@@ -242,7 +242,10 @@ impl Encoder {
     /// The reconstruction `planes` of an earlier frame ([`Coded`]'s) as a reference.
     pub(crate) fn reference<'a>(&self, planes: &'a [Plane; 3]) -> Option<Reference<'a>> {
         let (w, h) = (self.settings.width, self.settings.height);
-        Reference::of_planes(planes, w as usize, h as usize)
+        // The planes are a frame's reconstruction, each sample clipped to the bit depth
+        // that every picture's samples are checked against.
+        let reference = Reference::of_planes(planes, w as usize, h as usize)?;
+        Some(reference.within(self.settings.bit_depth))
     }
 
     /// Encodes `picture` as an inter frame predicting from `reference`, which must be the

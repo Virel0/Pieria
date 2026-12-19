@@ -152,3 +152,96 @@ fn a_block_sums_its_rows_and_stops_at_its_bound() {
         }
     }
 }
+
+#[test]
+fn blocks_of_any_size_and_depth_sum_as_their_twin_does() {
+    use super::{LOOK, Pair, sad_block, sad_block_narrow, sad_block_twin};
+    // Samples of 8, 10 and 16 bits, the extremes among them: rows of every length up to
+    // past two registers of bytes, against the plane itself and against its means, to
+    // every bound; those of 8 bits also as bytes are summed.
+    let mut rng = Lcg(21);
+    // Miri takes minutes a size: there, three of the sizes with code of their own and one
+    // without.
+    let sizes: &[usize] = if cfg!(miri) {
+        &[8, 9, 16, 32]
+    } else {
+        &[1, 4, 7, 8, 9, 15, 16, 17, 24, 31, 32, 33, 64]
+    };
+    // Rows further apart than they are long, then rows end to end.
+    let cases = sizes
+        .iter()
+        .flat_map(|&n| [(n, (3, 9)), (n, (0, 0))])
+        .flat_map(|(n, apart)| [255u16, 1023, u16::MAX].map(|max| (n, apart, max)));
+    for (n, apart, max) in cases {
+        let (sa, sb) = (n + apart.0, n + apart.1);
+        let mut sample = |_| match rng.next() % 8 {
+            0 => max,
+            1 => 0,
+            _ => rng.next() & max,
+        };
+        let a: Vec<u16> = (0..sa * (n + 1) + 1).map(&mut sample).collect();
+        let b: Vec<u16> = (0..sb * (n + 1) + 1).map(&mut sample).collect();
+        let sums = |pair: &Pair<'_>, stop: u64, at| {
+            let narrow = (max == 255).then(|| sad_block_narrow(at, pair, stop));
+            (sad_block(at, pair, stop), narrow)
+        };
+        for mean_with in [None, Some(1), Some(sb), Some(sb + 1)] {
+            let pair = Pair {
+                block: (&a, sa),
+                against: (&b, sb),
+                mean_with,
+                n,
+            };
+            let whole = sad_block_twin(&pair, u64::MAX);
+            let looks = n.div_ceil(LOOK) as u64;
+            let stops = (0..=looks).map(|k| whole * k / looks);
+            for stop in stops.chain([0, 1, whole + 1, u64::MAX]) {
+                let twin = sad_block_twin(&pair, stop);
+                for at in levels() {
+                    let (wide, narrow) = sums(&pair, stop, at);
+                    assert_eq!(wide, twin, "{n} {max} {mean_with:?} {stop} {at:?}");
+                    assert_eq!(
+                        narrow.unwrap_or(twin),
+                        twin,
+                        "{n} {mean_with:?} {stop} {at:?}"
+                    );
+                }
+            }
+        }
+        // A plane that ends before the block's last row gives the rows it holds.
+        let short = Pair {
+            block: (&a, sa),
+            against: (&b[..sb * n.saturating_sub(1)], sb),
+            mean_with: None,
+            n,
+        };
+        let twin = sad_block_twin(&short, u64::MAX);
+        for at in levels() {
+            let (wide, narrow) = sums(&short, u64::MAX, at);
+            assert_eq!(
+                (wide, narrow.unwrap_or(twin)),
+                (twin, twin),
+                "{n} {max} {at:?}"
+            );
+        }
+    }
+    if cfg!(miri) {
+        return;
+    }
+    // The largest sums a block has: 64 × 64 differences of 255, and of 65,535.
+    let (zeros, bytes) = (vec![0u16; 64 * 64], vec![255u16; 64 * 65 + 1]);
+    let words = vec![u16::MAX; 64 * 65 + 1];
+    for mean_with in [None, Some(1), Some(64)] {
+        let pair = |against| Pair {
+            block: (&zeros, 64),
+            against: (against, 64),
+            mean_with,
+            n: 64,
+        };
+        for at in levels() {
+            assert_eq!(sad_block_narrow(at, &pair(&bytes), u64::MAX), 64 * 64 * 255);
+            assert_eq!(sad_block(at, &pair(&bytes), u64::MAX), 64 * 64 * 255);
+            assert_eq!(sad_block(at, &pair(&words), u64::MAX), 64 * 64 * 65_535);
+        }
+    }
+}

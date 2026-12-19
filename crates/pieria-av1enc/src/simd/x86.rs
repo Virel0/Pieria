@@ -24,6 +24,9 @@ macro_rules! checked {
     };
 }
 
+mod blocks;
+pub(super) use blocks::{sad_block_narrow_sse41, sad_block_sse41};
+
 /// [`super::matmul`] with SSE4.1.
 pub(super) fn matmul_sse41(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
     checked!(matmul_sse41_inner(a, b, n, out));
@@ -393,13 +396,8 @@ fn sad_mean_inner(s: &[u16], a: &[u16], b: &[u16]) -> u32 {
     sum_u32x4(acc).wrapping_add(super::rows::sad_mean_twin(rs, ra, rb))
 }
 
-/// [`super::rows::sad_block`] with SSE4.1.
-pub(super) fn sad_block_sse41(pair: &super::rows::Pair<'_>, stop: u64) -> u64 {
-    checked!(sad_block_inner(pair, stop))
-}
-
-/// [`super::rows::sad_block`] with SSE4.1: the rows' sums, each as its own function makes
-/// it, without a call for each.
+/// [`super::rows::sad_block`] with SSE4.1 for a block of any size: the rows' sums, each as
+/// its own function makes it, without a call for each.
 #[target_feature(enable = "sse4.1")]
 fn sad_block_inner(pair: &super::rows::Pair<'_>, stop: u64) -> u64 {
     let mut total = 0u64;
