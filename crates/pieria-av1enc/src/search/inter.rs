@@ -206,7 +206,8 @@ impl Search<'_> {
     }
 
     /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
-    /// cheaper of without residual and with, its luma with each transform type of `kinds`.
+    /// cheaper of without residual and with, its luma with each transform type of `kinds`;
+    /// without residual if `kinds` is empty.
     pub(super) fn evaluate(
         &self,
         candidate: &Candidate,
