@@ -366,7 +366,10 @@ impl Encoder {
         if self.tools.cdef {
             let effort = self.preset.effort();
             let (params, chosen) = cdef::choose_on(frame, self.threads.get(), &effort);
-            frame.recon = cdef::apply(&frame.recon, &frame.grid, area, &params, &chosen);
+            let with = (&params, &chosen);
+            let threads = self.threads.get();
+            frame.recon = cdef::apply_on(&frame.recon, &frame.grid, area, with, threads)
+                .ok_or(Error::Thread)?;
             filters.cdef = Some((params, chosen));
         }
         if let Some(deblocked) = deblocked {
