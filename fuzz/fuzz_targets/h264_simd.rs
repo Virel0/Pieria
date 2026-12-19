@@ -4,7 +4,9 @@
 //! coefficients of 16 bits, as scaled coefficients are; and the deblocking filter's luma and
 //! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them; and
 //! inter prediction's luma and chroma interpolation from windows of any bytes, whole or cut
-//! short after the last sample a block needs, as at a reference plane's end.
+//! short after the last sample a block needs, as at a reference plane's end; and vertical
+//! luma and chroma edges filtered in place in planes of any length, from any start and with
+//! any stride, whether their lines fit the plane or not.
 
 #![no_main]
 
@@ -72,5 +74,26 @@ fuzz_target!(|data: &[u8]| {
     let cbefore: [u8; 64] = std::array::from_fn(|_| byte());
     let tight = byte() % 2 == 1;
     let [vector, scalar] = twins::chroma((&cwin, tight), weights, cwh, &cbefore);
+    assert_eq!(vector, scalar);
+    // Vertical edges in place: planes up to 511 samples, a start and a stride that mostly fit
+    // and sometimes don't, now and then far past the plane or a `usize`.
+    let len = usize::from(u16::from_le_bytes([byte(), byte()]) % 512);
+    let lens = [byte(), byte()].map(usize::from);
+    let mut place = |len: usize| {
+        let (first, stride) = (usize::from(byte()), usize::from(byte() % 40));
+        match byte() % 16 {
+            0 => (usize::MAX - first, stride),
+            1 => (first, usize::MAX - stride),
+            2 => (len.saturating_sub(first), stride),
+            _ => (first, stride),
+        }
+    };
+    let (at, cat) = (place(len), place(lens[0]));
+    let mut sample = || level.saturating_add(byte() % (spread + 1)).saturating_sub(spread / 2);
+    let plane: Vec<u8> = (0..len).map(|_| sample()).collect();
+    let [vector, scalar] = twins::luma_across(&plane, at.0, at.1, &e);
+    assert_eq!(vector, scalar);
+    let [cb, cr] = lens.map(|len| (0..len).map(|_| sample()).collect::<Vec<u8>>());
+    let [vector, scalar] = twins::chroma_across([&cb, &cr], cat.0, cat.1, &e);
     assert_eq!(vector, scalar);
 });

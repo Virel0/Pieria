@@ -3,8 +3,10 @@
 //! and the `h264_simd` fuzz target compare these with, bit for bit.
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
-//! checking at run time that the processor has them, and loads and stores of whole arrays the
-//! types give the length of. The functions take arrays, never pointers.
+//! checking at run time that the processor has them, loads and stores of whole arrays the
+//! types give the length of, and the rows of a plane a vertical edge is filtered in, read and
+//! written through [`window::Window`] once it has checked that they lie in the plane. The
+//! functions take arrays and slices, never pointers.
 //!
 //! - **Transposing a vertical edge's lines** for the deblocking filter: a luma edge's 16 lines
 //!   are 16 rows of 8 samples across it (p3 to q3), which the filter takes as 8 lanes of 16
@@ -38,6 +40,7 @@ use crate::mc::interp::{self, Src};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+mod window;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
@@ -85,6 +88,140 @@ pub(crate) fn chroma_edge(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
         return x86::chroma_edge(rows, e);
     }
     chroma_edge_twin(rows, e)
+}
+
+/// Filters a vertical luma edge in place: its 16 lines are rows of `plane`, `stride` apart,
+/// p3 to q3 of the first from `first`, filtered with `e`. Says whether any line was filtered;
+/// nothing is filtered where a line would pass the plane's end, or the lines would overlap.
+#[inline(always)]
+pub(crate) fn luma_across(plane: &mut [u8], first: usize, stride: usize, e: &Edge) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return window::Window::new(plane, first, stride)
+            .is_some_and(|mut w| aarch64::luma_across(&mut w, e));
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return window::Window::new(plane, first, stride)
+            .is_some_and(|mut w| x86::luma_across(&mut w, e));
+    }
+    luma_across_twin(plane, first, stride, e)
+}
+
+/// Filters a vertical chroma edge of both components in place: its 8 lines are rows of `cb`
+/// and of `cr`, `stride` apart, p1 to q1 of the first from `first`, filtered with `e`, Cb's
+/// lines with its lanes 0 to 7 and Cr's with lanes 8 to 15. Says whether any line was
+/// filtered; nothing is filtered where a line would pass the end of either plane, or the lines
+/// would overlap.
+#[inline(always)]
+pub(crate) fn chroma_across(
+    cb: &mut [u8],
+    cr: &mut [u8],
+    first: usize,
+    stride: usize,
+    e: &Edge,
+) -> bool {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    {
+        #[cfg(target_arch = "aarch64")]
+        let (vector, kernel) = (aarch64::has_neon(), aarch64::chroma_across);
+        #[cfg(target_arch = "x86_64")]
+        let (vector, kernel) = (x86::has_sse2(), x86::chroma_across);
+        if vector {
+            let windows = (
+                window::Window::new(cb, first, stride),
+                window::Window::new(cr, first, stride),
+            );
+            let (Some(mut cb), Some(mut cr)) = windows else {
+                return false;
+            };
+            return kernel(&mut cb, &mut cr, e);
+        }
+    }
+    chroma_across_twin(cb, cr, first, stride, e)
+}
+
+/// The `W` samples of row `i` of the rows `stride` apart from `first` in `plane`; none where
+/// the rows would overlap.
+fn line<const W: usize>(plane: &[u8], first: usize, stride: usize, i: usize) -> Option<&[u8; W]> {
+    if stride < W {
+        return None;
+    }
+    let at = i.checked_mul(stride)?.checked_add(first)?;
+    plane.get(at..)?.first_chunk()
+}
+
+/// [`line`], to write.
+fn line_mut<const W: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    i: usize,
+) -> Option<&mut [u8; W]> {
+    let at = i.checked_mul(stride)?.checked_add(first)?;
+    plane.get_mut(at..)?.first_chunk_mut()
+}
+
+/// [`luma_across`] in plain Rust: the rows copied out, turned into lanes, filtered by
+/// [`luma_edge_twin`], turned back and written over the rows in order. Its twin.
+pub(crate) fn luma_across_twin(plane: &mut [u8], first: usize, stride: usize, e: &Edge) -> bool {
+    let mut rows = [[0u8; 8]; 16];
+    for (i, row) in rows.iter_mut().enumerate() {
+        let Some(run) = line(plane, first, stride, i) else {
+            return false;
+        };
+        *row = *run;
+    }
+    let mut lanes = rows_to_lanes_twin(&rows);
+    if !luma_edge_twin(&mut lanes, e) {
+        return false;
+    }
+    for (i, row) in lanes_to_rows_twin(&lanes).iter().enumerate() {
+        if let Some(run) = line_mut(plane, first, stride, i) {
+            *run = *row;
+        }
+    }
+    true
+}
+
+/// [`chroma_across`] in plain Rust: each component's rows copied out, the samples gathered into
+/// lanes, filtered by [`chroma_edge_twin`], and p0 and q0 written over each row in order. Its
+/// twin.
+pub(crate) fn chroma_across_twin(
+    cb: &mut [u8],
+    cr: &mut [u8],
+    first: usize,
+    stride: usize,
+    e: &Edge,
+) -> bool {
+    let mut lanes = [[0u8; 16]; 4];
+    for (c, plane) in [&*cb, &*cr].into_iter().enumerate() {
+        for i in 0..filter::CHROMA_LINES {
+            let Some(run) = line::<4>(plane, first, stride, i) else {
+                return false;
+            };
+            for (lane, &s) in lanes.iter_mut().zip(run) {
+                if let Some(d) = lane.get_mut(8 * c + i) {
+                    *d = s;
+                }
+            }
+        }
+    }
+    if !chroma_edge_twin(&mut lanes, e) {
+        return false;
+    }
+    let [_, p0, q0, _] = &lanes;
+    for (c, plane) in [cb, cr].into_iter().enumerate() {
+        for i in 0..filter::CHROMA_LINES {
+            let new = (p0.get(8 * c + i), q0.get(8 * c + i));
+            if let (Some([_, a, b, _]), (Some(&n), Some(&m))) =
+                (line_mut::<4>(plane, first, stride, i), new)
+            {
+                (*a, *b) = (n, m);
+            }
+        }
+    }
+    true
 }
 
 /// The thresholds of half `h` of `e` as the scalar filter takes them, for 8 lines.

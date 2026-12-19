@@ -1,0 +1,99 @@
+use super::*;
+
+/// A plane whose byte `i` is `i`, so a row says where it was read from.
+fn plane(len: usize) -> Vec<u8> {
+    (0..len).map(|i| i as u8).collect()
+}
+
+#[test]
+fn a_window_is_made_only_where_every_row_fits() {
+    let mut p = plane(100);
+    // Rows 0 to 3 of 8 bytes, 20 apart, from 32: the last ends at 100.
+    assert!(Window::<8, 4>::new(&mut p, 32, 20).is_some());
+    assert!(Window::<8, 4>::new(&mut p, 33, 20).is_none());
+    assert!(Window::<8, 4>::new(&mut p, 12, 27).is_none());
+    assert!(Window::<8, 4>::new(&mut p, 68, 8).is_some());
+    assert!(Window::<8, 4>::new(&mut p, 69, 8).is_none());
+    assert!(Window::<8, 4>::new(&mut p[..31], 0, 8).is_none());
+    assert!(Window::<8, 4>::new(&mut [], 0, 8).is_none());
+    // Rows that would share bytes.
+    assert!(Window::<8, 4>::new(&mut p, 0, 7).is_none());
+    assert!(Window::<8, 4>::new(&mut p, 0, 0).is_none());
+    assert!(Window::<8, 1>::new(&mut p, 0, 7).is_none());
+    // Sums past a `usize`.
+    assert!(Window::<8, 4>::new(&mut p, usize::MAX, 8).is_none());
+    assert!(Window::<8, 4>::new(&mut p, usize::MAX - 31, 8).is_none());
+    assert!(Window::<8, 4>::new(&mut p, 0, usize::MAX).is_none());
+    assert!(Window::<8, 4>::new(&mut p, 1, usize::MAX / 3).is_none());
+    // A window of one row doesn't use the stride.
+    assert!(Window::<4, 1>::new(&mut p, 96, usize::MAX).is_some());
+    assert!(Window::<4, 1>::new(&mut p, 97, usize::MAX).is_none());
+}
+
+#[test]
+fn rows_are_read_where_they_lie() {
+    let mut p = plane(100);
+    let w = Window::<8, 4>::new(&mut p, 32, 20).unwrap();
+    assert_eq!(w.row(0), [32, 33, 34, 35, 36, 37, 38, 39]);
+    assert_eq!(w.row(1), [52, 53, 54, 55, 56, 57, 58, 59]);
+    assert_eq!(w.row(3), [92, 93, 94, 95, 96, 97, 98, 99]);
+    // No such row.
+    assert_eq!(w.row(4), [0; 8]);
+    assert_eq!(w.row(usize::MAX), [0; 8]);
+    let w = Window::<4, 16>::new(&mut p, 0, 4).unwrap();
+    assert_eq!(w.row(15), [60, 61, 62, 63]);
+}
+
+#[test]
+fn writes_change_their_bytes_and_no_others() {
+    let mut p = plane(100);
+    let mut w = Window::<8, 4>::new(&mut p, 32, 20).unwrap();
+    w.put(0, 0, [200; 8]);
+    w.put(3, 0, [201; 8]);
+    w.put(1, 3, [202, 203]);
+    w.put(2, 7, [204]);
+    assert_eq!(w.row(1), [52, 53, 54, 202, 203, 57, 58, 59]);
+    // Past the row's end, or no such row: nothing is written.
+    w.put(1, 7, [9, 9]);
+    w.put(1, 8, [9]);
+    w.put(1, usize::MAX, [9, 9]);
+    w.put(4, 0, [9; 8]);
+    w.put(usize::MAX, 0, [9]);
+    w.put(0, 0, [9; 9]);
+    let mut want = plane(100);
+    want[32..40].fill(200);
+    want[92..100].fill(201);
+    want[55] = 202;
+    want[56] = 203;
+    want[79] = 204;
+    assert_eq!(p, want);
+}
+
+#[test]
+fn every_window_of_a_small_plane_reads_and_writes_within_it() {
+    // Every start and stride of a plane of 40 bytes, with a guard each side that no write may
+    // touch: what the window allows is what indexing the slice allows.
+    for first in 0..44 {
+        for stride in 0..14 {
+            let mut all = plane(56);
+            let fits = stride >= 6 && first + 3 * stride + 6 <= 40;
+            let Some(mut w) = Window::<6, 4>::new(&mut all[8..48], first, stride) else {
+                assert!(!fits, "{first} {stride}");
+                continue;
+            };
+            assert!(fits, "{first} {stride}");
+            for i in 0..4 {
+                let at = 8 + first + i * stride;
+                assert_eq!(w.row(i)[0], at as u8);
+                assert_eq!(w.row(i)[5], (at + 5) as u8);
+                w.put(i, 1, [255; 4]);
+            }
+            let mut want = plane(56);
+            for i in 0..4 {
+                let at = 8 + first + i * stride;
+                want[at + 1..at + 5].fill(255);
+            }
+            assert_eq!(all, want, "{first} {stride}");
+        }
+    }
+}
