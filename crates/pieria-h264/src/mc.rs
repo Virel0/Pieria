@@ -8,7 +8,7 @@
 use crate::picture::{Current, held};
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
-use crate::weights::{self, Weight};
+use crate::weights::{self, Weight, Weights};
 
 pub(crate) mod interp;
 
@@ -177,6 +177,7 @@ fn block(
     let used = (u0.is_some(), u1.is_some());
     let [l0, l1] = &p.luma;
     let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
+    let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
     // The planes as held may start below the picture's top (`Planes::base`).
     let area = Area {
         at: held(luma_at.0, pic.planes.base(width, 16)),
@@ -192,11 +193,31 @@ fn block(
         h: h / 2,
     };
     let [c0, c1] = &p.cb;
-    let wt = s.weights.of(1, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    put::<8>(&mut pic.planes.cb, area, (c0, c1), used, wt.as_ref());
+    put::<8>(&mut pic.planes.cb, area, (c0, c1), used, cb_wt.as_ref());
     let [c0, c1] = &p.cr;
-    let wt = s.weights.of(2, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    put::<8>(&mut pic.planes.cr, area, (c0, c1), used, wt.as_ref());
+    put::<8>(&mut pic.planes.cr, area, (c0, c1), used, cr_wt.as_ref());
+}
+
+/// The weights of Cb and of Cr for a block whose luma weights are `luma`, predicted from
+/// references `r` of the lists, the pictures `refs`. Only explicit weights differ between the
+/// planes: implicit ones, which take a division to work out, and the default serve the three.
+fn chroma_weights(
+    s: &Slice<'_>,
+    luma: Option<Weight>,
+    r: [i8; 2],
+    refs: [Option<&RefPic<'_>>; 2],
+) -> [Option<Weight>; 2] {
+    let each = || [1, 2].map(|plane| s.weights.of(plane, r, refs, s.mb_poc()));
+    let weights = match s.weights {
+        Weights::Explicit(_) => each(),
+        _ => [luma; 2],
+    };
+    debug_assert_eq!(
+        weights,
+        each(),
+        "the chroma planes' weights, each worked out"
+    );
+    weights
 }
 
 /// Where a predicted block goes in a plane: its first sample, the distance between its lines,

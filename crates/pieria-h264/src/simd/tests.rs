@@ -253,3 +253,47 @@ fn interpolation_matches_its_twins_on_a_few_windows() {
         }
     }
 }
+
+/// The 4x4 transform's sums at the ends of 16 bits and past them, on samples at both ends:
+/// where the vector code narrows with saturation and the twin clips.
+#[test]
+fn the_4x4_inverse_transform_clips_as_its_twin_at_the_extremes() {
+    let ends = [
+        i32::from(i16::MIN),
+        -4096,
+        -1,
+        0,
+        1,
+        4095,
+        i32::from(i16::MAX),
+    ];
+    let mut seed = 0x165667B1u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut clipped = [0usize; 2];
+    for round in 0..20_000 {
+        let d: [i32; 16] = std::array::from_fn(|i| match round % 4 {
+            // The DC term alone, every sample's residual the same and large.
+            0 if i > 0 => 0,
+            // Mostly zeros, as blocks are.
+            1 if next() % 4 > 0 => 0,
+            _ => ends[(next() % 7) as usize],
+        });
+        let px: [[u8; 4]; 4] = std::array::from_fn(|_| {
+            std::array::from_fn(|_| match next() % 3 {
+                0 => 0,
+                1 => 255,
+                _ => next() as u8,
+            })
+        });
+        let out = idct4_add(&d, &px);
+        assert_eq!(out, idct4_add_twin(&d, &px), "{d:?} {px:?}");
+        clipped[0] += usize::from(out.iter().flatten().any(|&s| s == 0));
+        clipped[1] += usize::from(out.iter().flatten().any(|&s| s == 255));
+    }
+    assert!(clipped.iter().all(|&n| n > 5_000), "{clipped:?}");
+}

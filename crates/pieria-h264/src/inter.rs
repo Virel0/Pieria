@@ -314,6 +314,31 @@ fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
             continue;
         }
         let (bx, by) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
+        if s.direct_8x8_inference {
+            // One co-located block decides for the 8x8 block's four 4x4 blocks (8.4.1.2.1,
+            // `luma4x4BlkIdx` = 5 * `mbPartIdx`): their motion is one, worked out once.
+            let inner = (bx - ox, by - oy);
+            let (refs, mv) = match &spatial {
+                Some(sp) => direct::spatial_block::<L>(s, pic, sp, mb, inner),
+                None => direct::temporal_block::<L>(s, pic, mb, inner),
+            };
+            debug_assert!(
+                [(1, 0), (0, 1), (1, 1)].iter().all(|&(dx, dy)| {
+                    let other = (inner.0 + dx, inner.1 + dy);
+                    (refs, mv)
+                        == match &spatial {
+                            Some(sp) => direct::spatial_block::<L>(s, pic, sp, mb, other),
+                            None => direct::temporal_block::<L>(s, pic, mb, other),
+                        }
+                }),
+                "an 8x8 block's four 4x4 blocks, each worked out, have one motion"
+            );
+            for (list, (&v, &r)) in mv.iter().zip(&refs).enumerate() {
+                write_mv(pic, list, (bx, by, 2, 2), v, [0, 0]);
+                write_ref(pic, list, (bx, by, 2, 2), r);
+            }
+            continue;
+        }
         let mut first: Option<BlockMotion> = None;
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let (x, y) = (bx + dx, by + dy);

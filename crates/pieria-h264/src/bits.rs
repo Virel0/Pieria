@@ -226,13 +226,14 @@ impl<'a> Ahead<'a> {
         (self.word >> 32) as u32
     }
 
-    /// Moves past `n` bits, 32 at most.
+    /// Moves past `n` bits, 32 at most, as every code and field of a residual block is: the
+    /// 32 or more bits held cover it, so nothing is checked. A larger `n`, which no caller
+    /// gives, would read wrong bits after it and nothing else.
     #[inline]
     pub(crate) fn skip(&mut self, n: u32) {
-        let n = n.min(32);
-        self.word <<= n;
-        self.pos = self.pos.saturating_add(n as usize);
-        self.held -= n;
+        self.word = self.word.wrapping_shl(n);
+        self.pos = self.pos.wrapping_add(n as usize);
+        self.held = self.held.wrapping_sub(n);
         if self.held < 32 {
             self.fill();
         }
@@ -241,10 +242,8 @@ impl<'a> Ahead<'a> {
     /// Reads `n` bits, 0 to 32.
     #[inline]
     pub(crate) fn read(&mut self, n: u32) -> u32 {
-        if n == 0 {
-            return 0;
-        }
-        let v = self.peek32() >> (32 - n.min(32));
+        // The bits as the low ones of 64, so that a field of no bits is 0 with no test.
+        let v = u64::from(self.peek32()).wrapping_shr(32u32.wrapping_sub(n)) as u32;
         self.skip(n);
         v
     }
