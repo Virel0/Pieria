@@ -49,6 +49,38 @@ pub(super) fn put<const P: usize>(
     }
 }
 
+/// Whether anything is left to write of a block predicted from the lists `used`, after the
+/// predictions `done` went straight to the plane: not where each list used did.
+#[inline]
+pub(super) fn left(used: (bool, bool), done: (bool, bool)) -> bool {
+    !matches!(
+        (used, done),
+        ((true, true), (true, true)) | ((true, false), (true, _)) | ((false, true), (_, true))
+    )
+}
+
+/// Writes what is left to write of a block predicted from the lists `used`: nothing for a
+/// list whose prediction went straight to the plane (`done`), the second prediction averaged
+/// over the first where only the first did, and otherwise the block as [`put`] writes it.
+pub(super) fn finish<const P: usize>(
+    plane: &mut [u8],
+    a: Area,
+    p: (&[u8], &[u8]),
+    used: (bool, bool),
+    (wt, done): (Option<&Weight>, (bool, bool)),
+) {
+    match (used, done) {
+        _ if !left(used, done) => {}
+        ((true, true), (true, false)) => match a.w {
+            16 => simd::blend::<16, P>(plane, a.at, a.stride, p.1),
+            8 => simd::blend::<8, P>(plane, a.at, a.stride, p.1),
+            4 => simd::blend::<4, P>(plane, a.at, a.stride, p.1),
+            _ => simd::blend::<2, P>(plane, a.at, a.stride, p.1),
+        },
+        _ => put::<P>(plane, a, p, used, wt),
+    }
+}
+
 /// [`put`] for a block `W` samples wide.
 #[inline(always)]
 fn put_w<const W: usize, const P: usize>(

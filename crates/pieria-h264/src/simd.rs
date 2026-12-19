@@ -44,6 +44,11 @@
 //!   its rows go to the plane through a window, and at a whole-sample vector come from the
 //!   reference's rows through one made to read. These have no instructions of their own:
 //!   a row is an array the compiler loads and stores whole.
+//! - **A block predicted where it lies** ([`luma_to`], [`chroma_to`]): the interpolation
+//!   filters' arithmetic above, run from a window made to read the reference's rows to a
+//!   window of the picture's, a quarter sample's second half and a second prediction averaged
+//!   over what the window holds by a rounding halving add ([`copy_mean`] and [`blend`] do
+//!   that with no filter).
 //! - **Weighted prediction** (8.4.2.3.2, [`put_mixed`]): a sample of each prediction side by
 //!   side as a pair of 16-bit numbers, multiplied by the pair of weights and added into a
 //!   32-bit lane, which holds any two products of a sample and a 16-bit weight; then the
@@ -57,13 +62,18 @@ use crate::mc::interp::{self, Src};
 mod aarch64;
 mod along;
 mod block;
+mod placed;
 mod weighted;
 mod window;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
 pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
-pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
+pub(crate) use block::{
+    blend, blend_twin, copy, copy_mean, copy_mean_twin, copy_twin, lift, lift_twin, put, put_mean,
+    put_mean_twin, put_twin,
+};
+pub(crate) use placed::{chroma_to, luma_to, single};
 pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin};
 
 /// What the deblocking filter filters an edge's 16 lanes with: α and β (table 8-16) for lanes 0

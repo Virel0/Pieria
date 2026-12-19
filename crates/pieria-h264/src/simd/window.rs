@@ -102,6 +102,25 @@ impl<const W: usize, const N: usize, P: Deref<Target = [u8]>> Window<'_, W, N, P
                 .read()
         }
     }
+
+    /// The `M` bytes of row `i` from its byte `at`; zeros where they wouldn't lie in the row
+    /// or the window doesn't have it.
+    #[inline(always)]
+    pub(crate) fn part<const M: usize>(&self, i: usize, at: usize) -> [u8; M] {
+        if i >= N || at.checked_add(M).is_none_or(|end| end > W) {
+            return [0; M];
+        }
+        // SAFETY: as for `row`, the `W` bytes of row `i` are within the slice the window
+        // borrows, and `at + M` is at most `W`, so the `M` bytes read are too. An array of
+        // bytes has alignment 1 and any bytes are a value of it.
+        unsafe {
+            self.plane
+                .as_ptr()
+                .add(self.first + i * self.stride + at)
+                .cast::<[u8; M]>()
+                .read()
+        }
+    }
 }
 
 #[cfg(test)]

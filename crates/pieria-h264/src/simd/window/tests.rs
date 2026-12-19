@@ -128,3 +128,52 @@ fn a_window_over_a_plane_only_read_gives_the_same_rows() {
     assert_eq!(w.row(15), [60, 61, 62, 63]);
     assert_eq!(w.row(16), [0; 4]);
 }
+
+#[test]
+fn parts_of_rows_are_read_where_they_lie() {
+    let p = plane(100);
+    let w = Window::<8, 4, &[u8]>::over(&p, 32, 20).unwrap();
+    assert_eq!(w.part::<8>(0, 0), w.row(0));
+    assert_eq!(w.part::<3>(1, 2), [54, 55, 56]);
+    assert_eq!(w.part::<1>(3, 7), [99]);
+    assert_eq!(w.part::<0>(3, 8), []);
+    // Past the row's end, or no such row: zeros.
+    assert_eq!(w.part::<2>(1, 7), [0; 2]);
+    assert_eq!(w.part::<9>(0, 0), [0; 9]);
+    assert_eq!(w.part::<1>(1, 8), [0]);
+    assert_eq!(w.part::<1>(1, usize::MAX), [0]);
+    assert_eq!(w.part::<4>(4, 0), [0; 4]);
+    assert_eq!(w.part::<4>(usize::MAX, 0), [0; 4]);
+    // Through a window made to write, the same.
+    let mut q = plane(100);
+    let w = Window::<8, 4>::new(&mut q, 32, 20).unwrap();
+    assert_eq!(w.part::<3>(1, 2), [54, 55, 56]);
+    assert_eq!(w.part::<2>(1, 7), [0; 2]);
+}
+
+#[test]
+fn every_part_of_every_window_of_a_small_plane_lies_within_it() {
+    // Every start and stride of a plane of 40 bytes with a guard each side that no read may
+    // reach, and every part of each row: what is read is the plane's own bytes.
+    let all = plane(56);
+    for first in 0..44 {
+        for stride in 0..14 {
+            let Some(w) = Window::<6, 4, &[u8]>::over(&all[8..48], first, stride) else {
+                continue;
+            };
+            for i in 0..5 {
+                for at in 0..8 {
+                    let got = w.part::<3>(i, at);
+                    let start = 8 + first + i * stride + at;
+                    let want = if i < 4 && at + 3 <= 6 {
+                        [start as u8, (start + 1) as u8, (start + 2) as u8]
+                    } else {
+                        [0; 3]
+                    };
+                    assert_eq!(got, want, "{first} {stride} row {i} from {at}");
+                    assert!(got.iter().all(|&b| b == 0 || (8..48).contains(&b)));
+                }
+            }
+        }
+    }
+}

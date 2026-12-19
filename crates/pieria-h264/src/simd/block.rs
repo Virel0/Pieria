@@ -66,7 +66,7 @@ pub(crate) fn put_mean<const W: usize, const P: usize>(
 /// one 64-bit number: `(a | b) - ((a ^ b) >> 1)` is the mean rounded up, and with the shift's
 /// bits kept from crossing into the sample below, every sample of the word is its own.
 #[inline(always)]
-fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
+pub(super) fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
     let mut out = [0; W];
     if W > 8 {
         for ((o, &x), &z) in out.iter_mut().zip(a).zip(b) {
@@ -87,6 +87,53 @@ fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
         *o = m;
     }
     out
+}
+
+/// Writes over the `W` by `W` block of `plane` from `first`, rows `stride` apart, its means
+/// with the prediction `p`, whose rows are `P` apart, each rounded up: the second of two
+/// predictions averaged with the first where that one was written (8-273 with the default
+/// weights). Where the rows don't all lie in the plane, those that do are written
+/// ([`blend_twin`]).
+#[inline(always)]
+pub(crate) fn blend<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    p: &[u8],
+) {
+    let Some(rows) = rows_of::<W, P>(p) else {
+        return blend_twin::<W, P>(plane, first, stride, p);
+    };
+    let Some(mut w) = Window::<W, W>::new(plane, first, stride) else {
+        return blend_twin::<W, P>(plane, first, stride, p);
+    };
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(samples) = row.first_chunk::<W>() {
+            w.put(i, 0, mean(&w.row(i), samples));
+        }
+    }
+}
+
+/// [`blend`] in plain Rust, a row at a time from what is left of the plane; a row that
+/// doesn't fit ends it. Its twin.
+pub(crate) fn blend_twin<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    p: &[u8],
+) {
+    let mut rest = plane.get_mut(first..).unwrap_or_default();
+    for row in p.as_chunks::<P>().0.iter().take(W) {
+        let from = std::mem::take(&mut rest);
+        let (Some(dst), Some(samples)) = (from.first_chunk_mut::<W>(), row.first_chunk::<W>())
+        else {
+            return;
+        };
+        for (o, &x) in dst.iter_mut().zip(samples) {
+            *o = ((u16::from(*o) + u16::from(x) + 1) >> 1) as u8;
+        }
+        rest = from.get_mut(stride..).unwrap_or_default();
+    }
 }
 
 /// Copies the `W` by `W` block of `src` (its sample at row 0 and column 0 the block's first)
@@ -111,6 +158,54 @@ pub(crate) fn copy<const W: usize>(
     };
     for i in 0..W {
         to.put(i, 0, from.row(i));
+    }
+    true
+}
+
+/// Writes over the `W` by `W` block of `plane` from `first`, rows `stride` apart, its means,
+/// each rounded up, with the same block of `src`: [`copy`] for the second of two predictions
+/// with default weights, both at whole-sample vectors (8-273), averaged with the first where
+/// that one lies. Says whether it did; it writes nothing where [`copy`] wouldn't.
+#[inline(always)]
+pub(crate) fn copy_mean<const W: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    src: Src<'_>,
+) -> bool {
+    let windows = (
+        Window::<W, W, &[u8]>::over(src.data, src.origin, src.stride),
+        Window::<W, W>::new(plane, first, stride),
+    );
+    let (Some(from), Some(mut to)) = windows else {
+        return false;
+    };
+    for i in 0..W {
+        to.put(i, 0, mean(&to.row(i), &from.row(i)));
+    }
+    true
+}
+
+/// [`copy_mean`] in plain Rust: the same rows asked for first, then each sample averaged by
+/// its index. Its twin.
+pub(crate) fn copy_mean_twin<const W: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    src: Src<'_>,
+) -> bool {
+    if !square_fits::<W>(plane.len(), first, stride)
+        || !square_fits::<W>(src.data.len(), src.origin, src.stride)
+    {
+        return false;
+    }
+    for r in 0..W {
+        for c in 0..W {
+            let sample = src.data.get(src.at(r, c)).copied().unwrap_or(0);
+            if let Some(d) = plane.get_mut(first + r * stride + c) {
+                *d = ((u16::from(*d) + u16::from(sample) + 1) >> 1) as u8;
+            }
+        }
     }
     true
 }

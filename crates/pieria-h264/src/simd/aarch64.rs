@@ -13,6 +13,7 @@ mod across;
 mod along;
 mod deblock;
 mod mc;
+pub(super) mod rows;
 mod weighted;
 
 pub(super) use across::{chroma_across, luma_across};

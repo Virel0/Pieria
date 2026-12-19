@@ -237,3 +237,104 @@ fn bilinear<const W: usize>(src: Src<'_>, weights: [u16; 4], h: usize, out: &mut
         }
     }
 }
+
+/// Whether `n` rows of `w` samples, `stride` apart from `first`, lie within `len` samples
+/// with no two sharing a sample: what a window of a plane asks, worked out apart for the
+/// twins.
+fn rows_fit(len: usize, (first, stride): (usize, usize), (w, n): (usize, usize)) -> bool {
+    let end = n
+        .checked_sub(1)
+        .and_then(|n| n.checked_mul(stride))
+        .and_then(|n| n.checked_add(first))
+        .and_then(|n| n.checked_add(w));
+    stride >= w && end.is_some_and(|end| end <= len)
+}
+
+/// Writes the `W` by `W` block of the prediction `p`, whose rows are `P` apart, over the
+/// rows of `plane` from `first`, `stride` apart, each sample by its index, or where
+/// `with_mean` its mean with the sample there.
+fn place<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    (first, stride): (usize, usize),
+    p: &[u8],
+    with_mean: bool,
+) {
+    for r in 0..W {
+        for c in 0..W {
+            let s = p.get(r * P + c).copied().unwrap_or(0);
+            if let Some(d) = plane.get_mut(first + r * stride + c) {
+                *d = if with_mean { mean(*d, s) } else { s };
+            }
+        }
+    }
+}
+
+/// [`simd::luma_to`] in plain Rust: the same asked first, then the prediction made as
+/// [`super::luma_lines`] makes one, from the twins, and written a sample at a time. Its twin.
+pub(crate) fn luma_to_twin<const W: usize, const RW: usize, const N: usize>(
+    plane: &mut [u8],
+    to: (usize, usize),
+    src: Src<'_>,
+    (fx, fy): (u8, u8),
+    with_mean: bool,
+) -> bool {
+    let fits = rows_fit(src.data.len(), (src.origin, src.stride), (RW, N))
+        && rows_fit(plane.len(), to, (W, W));
+    if !fits || RW < W + 5 || N < W + 5 || (with_mean && (fx & 1 != 0 || fy & 1 != 0)) {
+        return false;
+    }
+    let (mut out, mut other) = ([0u8; 256], [0u8; 256]);
+    let (qx, qy) = (2 + usize::from(fx == 3), 2 + usize::from(fy == 3));
+    // Which two samples a quarter sample is the mean of (table 8-12); one alone otherwise.
+    match (fx, fy) {
+        (0, 0) => integer::<W>(src, (2, 2), W, &mut out),
+        (_, 0) => horizontal::<W>(src, 2, W, &mut out),
+        (0, _) => vertical::<W>(src, 2, W, &mut out),
+        (2, _) | (_, 2) => centre::<W>(src, W, &mut out),
+        _ => horizontal::<W>(src, qy, W, &mut out),
+    }
+    let second = match (fx, fy) {
+        (0 | 2, 0 | 2) => false,
+        (_, 0) => {
+            integer::<W>(src, (qx, 2), W, &mut other);
+            true
+        }
+        (0, _) => {
+            integer::<W>(src, (2, qy), W, &mut other);
+            true
+        }
+        (2, _) => {
+            horizontal::<W>(src, qy, W, &mut other);
+            true
+        }
+        _ => {
+            vertical::<W>(src, qx, W, &mut other);
+            true
+        }
+    };
+    if second {
+        average::<W>(&mut out, &other, W);
+    }
+    place::<W, PITCH>(plane, to, &out, with_mean);
+    true
+}
+
+/// [`simd::chroma_to`] in plain Rust: the same asked first, then the prediction made by
+/// [`chroma_twin`]'s loop and written a sample at a time. Its twin.
+pub(crate) fn chroma_to_twin<const W: usize, const RW: usize, const N: usize>(
+    plane: &mut [u8],
+    to: (usize, usize),
+    src: Src<'_>,
+    weights: [u16; 4],
+    with_mean: bool,
+) -> bool {
+    let fits = rows_fit(src.data.len(), (src.origin, src.stride), (RW, N))
+        && rows_fit(plane.len(), to, (W, W));
+    if !fits || RW < W + 1 || N < W + 1 {
+        return false;
+    }
+    let mut out = [0u8; 64];
+    bilinear::<W>(src, weights, W, &mut out);
+    place::<W, 8>(plane, to, &out, with_mean);
+    true
+}

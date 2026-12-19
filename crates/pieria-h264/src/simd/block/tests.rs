@@ -223,3 +223,89 @@ fn a_mean_rounds_up_in_every_sample_of_a_row() {
         }
     }
 }
+
+/// One round of [`blend`] beside its twin.
+fn blends<const W: usize, const P: usize>(next: &mut impl FnMut() -> u32) {
+    let len = (next() % 700) as usize;
+    let plane: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+    let cut = if next().is_multiple_of(8) {
+        (next() as usize) % (P * W)
+    } else {
+        P * P
+    };
+    let p: Vec<u8> = (0..cut).map(|_| next() as u8).collect();
+    let (first, stride) = place(next, len, W);
+    let (mut a, mut b) = (plane.clone(), plane.clone());
+    blend::<W, P>(&mut a, first, stride, &p);
+    blend_twin::<W, P>(&mut b, first, stride, &p);
+    assert_eq!(a, b, "blend {W} from {first} every {stride} in {len}");
+    // Where the whole block fits, each sample is its mean with the prediction's, rounded up,
+    // and nothing around it changes.
+    let fits = stride >= W
+        && (W - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(first))
+            .and_then(|n| n.checked_add(W))
+            .is_some_and(|end| end <= len);
+    if fits && cut == P * P {
+        let mut want = plane.clone();
+        for r in 0..W {
+            for c in 0..W {
+                let d = &mut want[first + r * stride + c];
+                *d = ((u16::from(*d) + u16::from(p[r * P + c]) + 1) >> 1) as u8;
+            }
+        }
+        assert_eq!(a, want, "blend {W} from {first} every {stride} in {len}");
+    }
+}
+
+#[test]
+fn a_prediction_averaged_over_the_plane_matches_its_twin() {
+    let mut next = noise(0x7F4A_7C15);
+    for _ in 0..if cfg!(miri) { 30 } else { 2000 } {
+        every_size!(blends, &mut next);
+    }
+}
+
+/// One round of [`copy_mean`] beside its twin, and beside [`copy`] for whether it writes.
+fn copy_means<const W: usize>(next: &mut impl FnMut() -> u32) {
+    let len = (next() % 700) as usize;
+    let plane: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+    let from: Vec<u8> = (0..(next() % 700) as usize).map(|_| next() as u8).collect();
+    let (first, stride) = place(next, len, W);
+    let (origin, apart) = place(next, from.len(), W);
+    let src = Src {
+        data: &from,
+        origin,
+        stride: apart,
+    };
+    let (mut a, mut b, mut c) = (plane.clone(), plane.clone(), plane.clone());
+    let did = copy_mean::<W>(&mut a, first, stride, src);
+    assert_eq!(did, copy_mean_twin::<W>(&mut b, first, stride, src));
+    assert_eq!(did, copy::<W>(&mut c, first, stride, src));
+    assert_eq!(
+        a, b,
+        "{W} from {origin} every {apart} to {first} every {stride}"
+    );
+    // The mean of what was there and what a copy puts there, and nothing else touched.
+    let want: Vec<u8> = plane
+        .iter()
+        .zip(&c)
+        .map(|(&x, &z)| ((u16::from(x) + u16::from(z) + 1) >> 1) as u8)
+        .collect();
+    assert_eq!(
+        a, want,
+        "{W} from {origin} every {apart} to {first} every {stride}"
+    );
+}
+
+#[test]
+fn a_block_averaged_from_a_reference_matches_its_twin() {
+    let mut next = noise(0x3C6E_F372);
+    for _ in 0..if cfg!(miri) { 30 } else { 2000 } {
+        copy_means::<16>(&mut next);
+        copy_means::<8>(&mut next);
+        copy_means::<4>(&mut next);
+        copy_means::<2>(&mut next);
+    }
+}

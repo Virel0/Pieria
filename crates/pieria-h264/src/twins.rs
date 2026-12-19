@@ -265,6 +265,42 @@ pub fn block_copy(
     [(a, did.0), (b, did.1)]
 }
 
+/// A square block `w` wide (16, 8, 4 or 2) of the rows of `from` averaged over the rows of
+/// `plane`, as [`block_copy`] copies one: the plane each leaves, and whether each wrote it.
+pub fn block_copy_mean(
+    plane: &[u8],
+    (first, stride): (usize, usize),
+    from: &[u8],
+    origin: (usize, usize),
+    w: usize,
+) -> [(Vec<u8>, bool); 2] {
+    let src = crate::mc::interp::Src {
+        data: from,
+        origin: origin.0,
+        stride: origin.1,
+    };
+    let (mut a, mut b) = (plane.to_vec(), plane.to_vec());
+    let did = match w {
+        16 => (
+            simd::copy_mean::<16>(&mut a, first, stride, src),
+            simd::copy_mean_twin::<16>(&mut b, first, stride, src),
+        ),
+        8 => (
+            simd::copy_mean::<8>(&mut a, first, stride, src),
+            simd::copy_mean_twin::<8>(&mut b, first, stride, src),
+        ),
+        4 => (
+            simd::copy_mean::<4>(&mut a, first, stride, src),
+            simd::copy_mean_twin::<4>(&mut b, first, stride, src),
+        ),
+        _ => (
+            simd::copy_mean::<2>(&mut a, first, stride, src),
+            simd::copy_mean_twin::<2>(&mut b, first, stride, src),
+        ),
+    };
+    [(a, did.0), (b, did.1)]
+}
+
 /// A square block `w` wide of a luma prediction (or a chroma one) copied from the rows of
 /// `from` (from `origin.0`, `origin.1` apart) into the prediction `before`, through a window
 /// of `from` and by the twin: the prediction each leaves, and whether each copied.
@@ -353,4 +389,89 @@ fn by_formula(
         }
         rest = from.get_mut(stride..).unwrap_or_default();
     }
+}
+
+/// A square block `w` wide of a luma prediction (or a chroma one) `p` averaged over the rows
+/// of `plane` from `at.0`, `at.1` apart, through a window of the plane and by the twin: the
+/// plane each leaves. Any place may be asked.
+pub fn block_blend(
+    plane: &[u8],
+    (first, stride): (usize, usize),
+    p: &[u8],
+    (w, luma): (usize, bool),
+) -> [Vec<u8>; 2] {
+    let mut planes = [plane.to_vec(), plane.to_vec()];
+    let [a, b] = &mut planes;
+    sized!(w, luma, simd::blend, a, first, stride, p);
+    sized!(w, luma, simd::blend_twin, b, first, stride, p);
+    planes
+}
+
+/// A square luma block `w` wide (16, 8 or 4) predicted at fraction `frac` of a sample (each
+/// part 0 to 3) from the rows of `from` (the filters' reach from `origin.0`, rows `origin.1`
+/// apart) straight over the rows of `plane` (from `at.0`, `at.1` apart), or averaged over
+/// them where `mean`, by the vector units where the processor has them and by the twin: the
+/// plane each leaves, and whether each wrote it. Any places may be asked.
+pub fn luma_placed(
+    plane: &[u8],
+    at: (usize, usize),
+    from: &[u8],
+    origin: (usize, usize),
+    (w, frac, mean): (usize, (u8, u8), bool),
+) -> [(Vec<u8>, bool); 2] {
+    use crate::mc::interp::luma_to_twin;
+    let src = crate::mc::interp::Src {
+        data: from,
+        origin: origin.0,
+        stride: origin.1,
+    };
+    let (mut a, mut b) = (plane.to_vec(), plane.to_vec());
+    let did = match w {
+        16 => (
+            simd::luma_to::<16, 24, 21>(&mut a, at, src, frac, mean),
+            luma_to_twin::<16, 24, 21>(&mut b, at, src, frac, mean),
+        ),
+        8 => (
+            simd::luma_to::<8, 16, 13>(&mut a, at, src, frac, mean),
+            luma_to_twin::<8, 16, 13>(&mut b, at, src, frac, mean),
+        ),
+        _ => (
+            simd::luma_to::<4, 16, 9>(&mut a, at, src, frac, mean),
+            luma_to_twin::<4, 16, 9>(&mut b, at, src, frac, mean),
+        ),
+    };
+    [(a, did.0), (b, did.1)]
+}
+
+/// A square chroma block `w` wide (8, 4 or 2) predicted with the bilinear filter's `weights`
+/// from the rows of `from` straight over the rows of `plane`, as [`luma_placed`].
+pub fn chroma_placed(
+    plane: &[u8],
+    at: (usize, usize),
+    from: &[u8],
+    origin: (usize, usize),
+    (w, weights, mean): (usize, [u16; 4], bool),
+) -> [(Vec<u8>, bool); 2] {
+    use crate::mc::interp::chroma_to_twin;
+    let src = crate::mc::interp::Src {
+        data: from,
+        origin: origin.0,
+        stride: origin.1,
+    };
+    let (mut a, mut b) = (plane.to_vec(), plane.to_vec());
+    let did = match w {
+        8 => (
+            simd::chroma_to::<8, 16, 9>(&mut a, at, src, weights, mean),
+            chroma_to_twin::<8, 16, 9>(&mut b, at, src, weights, mean),
+        ),
+        4 => (
+            simd::chroma_to::<4, 8, 5>(&mut a, at, src, weights, mean),
+            chroma_to_twin::<4, 8, 5>(&mut b, at, src, weights, mean),
+        ),
+        _ => (
+            simd::chroma_to::<2, 4, 3>(&mut a, at, src, weights, mean),
+            chroma_to_twin::<2, 4, 3>(&mut b, at, src, weights, mean),
+        ),
+    };
+    [(a, did.0), (b, did.1)]
 }

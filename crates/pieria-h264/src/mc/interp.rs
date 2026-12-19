@@ -10,9 +10,14 @@
 use crate::simd;
 
 mod filters;
+mod onto;
 
 use filters::integer;
-pub(crate) use filters::{average_twin, centre_twin, chroma_twin, horizontal_twin, vertical_twin};
+pub(crate) use filters::{
+    average_twin, centre_twin, chroma_to_twin, chroma_twin, horizontal_twin, luma_to_twin,
+    vertical_twin,
+};
+pub(crate) use onto::{Onto, chroma_straight, luma_straight};
 
 /// The distance between rows of a window: room for 16 + 5 samples.
 pub(crate) const STRIDE: usize = 24;

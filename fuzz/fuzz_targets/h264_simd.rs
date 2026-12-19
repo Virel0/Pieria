@@ -8,7 +8,8 @@
 //! and horizontal luma and chroma edges filtered in place in planes of any length, from any
 //! start and with any stride, whether their lines fit the plane or not; and a predicted block
 //! written to such a plane, as it is, as the mean of two, weighted with any weights, and
-//! copied from another plane's rows.
+//! copied from another plane's rows; and a block predicted from one such plane's rows straight
+//! over another's, at any fraction of a sample, alone or averaged over what is there.
 
 #![no_main]
 
@@ -166,5 +167,43 @@ fn blocks(byte: &mut impl FnMut() -> u8, plane: &[u8], from: &[u8]) {
     assert_eq!(vector, scalar);
     let w = [16, 8, 4, 2][usize::from(byte() % 4)];
     let [vector, scalar] = twins::block_copy(plane, at, from, origin, w);
+    assert_eq!(vector, scalar);
+    let [vector, scalar] = twins::block_copy_mean(plane, at, from, origin, w);
+    assert_eq!(vector, scalar);
+    placed(byte, plane, from, (&p1, (w, luma)));
+}
+
+/// A block predicted from the rows of `from` straight over the rows of `plane`, luma at any
+/// quarter of a sample and chroma with any eighths' weights, alone or averaged over the
+/// plane's samples, and the prediction `p` averaged over them, each beside its twin. The
+/// reference is mostly one long enough for a block's reach, a few hundred samples of the
+/// plane's own repeated, since the planes alone seldom hold 21 rows.
+fn placed(byte: &mut impl FnMut() -> u8, plane: &[u8], from: &[u8], p: (&[u8], (usize, bool))) {
+    let (p, shape) = p;
+    let [vector, scalar] = twins::block_blend(plane, (usize::from(byte()), 20), p, shape);
+    assert_eq!(vector, scalar);
+    let long: Vec<u8> = if byte() % 8 == 0 || from.is_empty() {
+        from.to_vec()
+    } else {
+        from.iter().copied().cycle().take(1200).collect()
+    };
+    let mut place = |len: usize, most: u8| {
+        let (first, stride) = (usize::from(byte()), usize::from(byte() % most));
+        match byte() % 16 {
+            0 => (usize::MAX - first, stride),
+            1 => (first, usize::MAX - stride),
+            2 => (len.saturating_sub(first), stride),
+            _ => (first, stride),
+        }
+    };
+    let (at, origin) = (place(plane.len(), 32), place(long.len(), 56));
+    let frac = (byte() % 4, byte() % 4);
+    let mean = byte() % 2 == 1;
+    let w = [16, 8, 4][usize::from(byte() % 3)];
+    let [vector, scalar] = twins::luma_placed(plane, at, &long, origin, (w, frac, mean));
+    assert_eq!(vector, scalar);
+    let (fx, fy) = (u16::from(byte() % 8), u16::from(byte() % 8));
+    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
+    let [vector, scalar] = twins::chroma_placed(plane, at, &long, origin, (w / 2, weights, mean));
     assert_eq!(vector, scalar);
 }

@@ -14,8 +14,10 @@ use crate::weights::{Weight, Weights};
 pub(crate) mod interp;
 mod put;
 
-use interp::Whole;
-use put::{Area, plain, put};
+use interp::{Onto, Whole};
+#[cfg(test)]
+use put::put;
+use put::{Area, finish, left, plain};
 
 /// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
 fn lines_of<'a>(
@@ -40,20 +42,22 @@ struct Fetch {
 }
 
 /// Where a block's samples go in the picture's planes, luma then chroma, for a prediction
-/// that needs no weighting: `luma` and `chroma` say which of them may be written straight
-/// from the reference.
+/// that needs no weighting: `may` says which of luma, Cb and Cr may be written straight from
+/// the reference, and `mean` that what is written is the mean with the samples there, as for
+/// the second of two predictions.
 struct Straight<'a> {
     planes: [&'a mut [u8]; 3],
     areas: [Area; 2],
-    luma: bool,
-    chroma: [bool; 2],
+    may: [bool; 3],
+    mean: bool,
 }
 
 /// Copies the square block `a` of a plane held whole (`held` and its `size`) from (`x`, `y`)
-/// of it to `plane`, where the block lies inside the reference; says whether it did.
+/// of it to `plane`, or where `mean` averages it with the samples there, where the block lies
+/// inside the reference; says whether it did.
 fn straight(
     plane: &mut [u8],
-    a: Area,
+    (a, mean): (Area, bool),
     held: Whole<'_>,
     size: (usize, usize),
     at: (isize, isize),
@@ -64,19 +68,24 @@ fn straight(
     let Some(src) = held.inside(size, at, (a.w, a.h)) else {
         return false;
     };
-    match a.w {
-        16 => simd::copy::<16>(plane, a.at, a.stride, src),
-        8 => simd::copy::<8>(plane, a.at, a.stride, src),
-        4 => simd::copy::<4>(plane, a.at, a.stride, src),
-        2 => simd::copy::<2>(plane, a.at, a.stride, src),
+    match (a.w, mean) {
+        (16, false) => simd::copy::<16>(plane, a.at, a.stride, src),
+        (8, false) => simd::copy::<8>(plane, a.at, a.stride, src),
+        (4, false) => simd::copy::<4>(plane, a.at, a.stride, src),
+        (2, false) => simd::copy::<2>(plane, a.at, a.stride, src),
+        (16, true) => simd::copy_mean::<16>(plane, a.at, a.stride, src),
+        (8, true) => simd::copy_mean::<8>(plane, a.at, a.stride, src),
+        (4, true) => simd::copy_mean::<4>(plane, a.at, a.stride, src),
+        (2, true) => simd::copy_mean::<2>(plane, a.at, a.stride, src),
         _ => false,
     }
 }
 
 /// The luma and chroma predictions of a block from `view`, into `l`, `cb` and `cr`; or, for a
-/// plane `to` allows it for, at a whole-sample vector and with the reference's plane held
-/// whole and the block inside it, straight into the picture. Says which planes were written
-/// so, luma, Cb and Cr: their predictions are then not made.
+/// plane `to` allows it for and with the reference's planes held whole, worked out straight
+/// into the picture: copied where the vector is of whole samples and the block inside the
+/// reference, else filtered from the reference's rows to the picture's. Says which planes
+/// were written so, luma, Cb and Cr: their predictions are then not made.
 fn fetch(
     view: View<'_>,
     f: Fetch,
@@ -104,23 +113,62 @@ fn fetch(
             stride: lines.1 * width,
         };
         let plane = |data, width: usize| (lines_of(data, width, lines), Some(held(data, width)));
-        if let Some(to) = to {
+        if let Some(to) = to.filter(|_| w == h) {
             let [dy, dcb, dcr] = to.planes;
             let [la, ca] = to.areas;
-            if to.luma && f.mv[0] & 3 == 0 && f.mv[1] & 3 == 0 {
+            if to.may[0] {
                 let from = (
                     x as isize + (f.mv[0] >> 2) as isize,
                     y as isize + (f.mv[1] >> 2) as isize,
                 );
-                done[0] = straight(dy, la, held(py, size.0), size, from);
+                done[0] = (f.mv[0] & 3 == 0 && f.mv[1] & 3 == 0)
+                    && straight(dy, (la, to.mean), held(py, size.0), size, from);
+                if !done[0] {
+                    let onto = Onto {
+                        plane: dy,
+                        at: (la.at, la.stride),
+                        mean: to.mean,
+                    };
+                    done[0] = interp::luma_straight(plane(py, size.0), size, (x, y), f.mv, w, onto);
+                }
             }
-            if f.mvc[0] & 7 == 0 && f.mvc[1] & 7 == 0 {
-                let from = (
-                    at.0 as isize + (f.mvc[0] >> 3) as isize,
-                    at.1 as isize + (f.mvc[1] >> 3) as isize,
-                );
-                done[1] = to.chroma[0] && straight(dcb, ca, held(pcb, cw), (cw, ch), from);
-                done[2] = to.chroma[1] && straight(dcr, ca, held(pcr, cw), (cw, ch), from);
+            let whole_samples = f.mvc[0] & 7 == 0 && f.mvc[1] & 7 == 0;
+            let ca_mean = (ca, to.mean);
+            let from = (
+                at.0 as isize + (f.mvc[0] >> 3) as isize,
+                at.1 as isize + (f.mvc[1] >> 3) as isize,
+            );
+            // Each component by itself: in a loop over the two, the compiler works out every
+            // width's checks ahead of it, for blocks that use none of them.
+            if to.may[1] {
+                done[1] = (whole_samples && straight(dcb, ca_mean, held(pcb, cw), (cw, ch), from))
+                    || interp::chroma_straight(
+                        plane(pcb, cw),
+                        (cw, ch),
+                        at,
+                        f.mvc,
+                        ca.w,
+                        Onto {
+                            plane: dcb,
+                            at: (ca.at, ca.stride),
+                            mean: to.mean,
+                        },
+                    );
+            }
+            if to.may[2] {
+                done[2] = (whole_samples && straight(dcr, ca_mean, held(pcr, cw), (cw, ch), from))
+                    || interp::chroma_straight(
+                        plane(pcr, cw),
+                        (cw, ch),
+                        at,
+                        f.mvc,
+                        ca.w,
+                        Onto {
+                            plane: dcr,
+                            at: (ca.at, ca.stride),
+                            mean: to.mean,
+                        },
+                    );
             }
         }
         if !done[0] {
@@ -229,9 +277,16 @@ fn block(
     };
     let poc = s.mb_poc();
     let used = (u0.is_some(), u1.is_some());
-    let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
-    let weights = [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)));
+    // The default weights, the commonest, need no working out; and weights that change
+    // nothing ([`plain`]) are dropped, each plane's by itself.
+    let weights = if matches!(s.weights, Weights::Default) {
+        [None; 3]
+    } else {
+        let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
+        let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
+        let kept = |w: Option<Weight>| w.filter(|w| !plain(w, used));
+        [kept(wt), kept(cb_wt), kept(cr_wt)]
+    };
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
@@ -247,11 +302,13 @@ fn block(
             h: h / 2,
         },
     ];
-    // One prediction with no weights is the block's samples as they are: where it is the
-    // reference's own samples too, they are copied with no prediction between.
-    let alone = used.0 != used.1;
-    let mut done = [false; 3];
-    for (list, rp) in [u0, u1].into_iter().enumerate() {
+    // A prediction with no weights is written straight to the picture where it can be, and
+    // the second of two averaged with the first there: only over a first written so.
+    let mut done = [[false; 3]; 2];
+    let [wt, cb_wt, cr_wt] = &weights;
+    let mut may = [wt.is_none(), cb_wt.is_none(), cr_wt.is_none()];
+    let mut mean = false;
+    for (list, rp) in [&u0, &u1].into_iter().enumerate() {
         let Some(rp) = rp else {
             continue;
         };
@@ -263,38 +320,57 @@ fn block(
         // be finished in the reference; chroma's reach less far.
         let bottom = (y + h + 2) as isize + (mv[1] >> 2) as isize;
         view.wait_line(usize::try_from(bottom).unwrap_or(0));
-        if let (Some(l), Some(cb), Some(cr)) =
-            (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
-        {
-            let mvc = chroma_vector(mv, current, &rp);
+        if let (Some(l), Some(cb), Some(cr), Some(d)) = (
+            p.luma.get_mut(list),
+            p.cb.get_mut(list),
+            p.cr.get_mut(list),
+            done.get_mut(list),
+        ) {
+            let mvc = chroma_vector(mv, current, rp);
             let f = Fetch {
                 at: (x, y),
                 mv,
                 mvc,
                 size: (w, h),
             };
-            let to = alone.then_some(Straight {
+            let to = Straight {
                 planes: [&mut pic.planes.y, &mut pic.planes.cb, &mut pic.planes.cr],
                 areas,
-                luma: weights[0].is_none(),
-                chroma: [weights[1].is_none(), weights[2].is_none()],
-            });
-            done = fetch(view, f, (l, cb, cr), to);
+                may,
+                mean,
+            };
+            *d = fetch(view, f, (l, cb, cr), Some(to));
+            (may, mean) = (*d, true);
         }
     }
+    rest(pic, p, areas, used, (&weights, done));
+}
+
+/// Writes what the lists' predictions `done` straight to the picture left of a block: the
+/// planes predicted into `p`, weighted by `weights` or averaged ([`finish`]).
+fn rest(
+    pic: &mut Current,
+    p: &Preds,
+    [luma, chroma]: [Area; 2],
+    used: (bool, bool),
+    (weights, [d0, d1]): (&[Option<Weight>; 3], [[bool; 3]; 2]),
+) {
+    let [wt, cb_wt, cr_wt] = weights;
+    let did = |i: usize| (d0.get(i) == Some(&true), d1.get(i) == Some(&true));
     let [l0, l1] = &p.luma;
-    let [luma, chroma] = areas;
-    let [wt, cb_wt, cr_wt] = &weights;
-    if !done[0] {
-        put::<16>(&mut pic.planes.y, luma, (l0, l1), used, wt.as_ref());
+    if left(used, did(0)) {
+        let rest = (wt.as_ref(), did(0));
+        finish::<16>(&mut pic.planes.y, luma, (l0, l1), used, rest);
     }
     let [c0, c1] = &p.cb;
-    if !done[1] {
-        put::<8>(&mut pic.planes.cb, chroma, (c0, c1), used, cb_wt.as_ref());
+    if left(used, did(1)) {
+        let rest = (cb_wt.as_ref(), did(1));
+        finish::<8>(&mut pic.planes.cb, chroma, (c0, c1), used, rest);
     }
     let [c0, c1] = &p.cr;
-    if !done[2] {
-        put::<8>(&mut pic.planes.cr, chroma, (c0, c1), used, cr_wt.as_ref());
+    if left(used, did(2)) {
+        let rest = (cr_wt.as_ref(), did(2));
+        finish::<8>(&mut pic.planes.cr, chroma, (c0, c1), used, rest);
     }
 }
 

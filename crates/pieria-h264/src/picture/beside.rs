@@ -219,8 +219,8 @@ impl Current {
         Some((n, n % w * 4 + xw as usize / 4, n / w * 4 + yw as usize / 4))
     }
 
-    /// Finds the chroma block of [`Current::chroma_in_pairs`]: its macroblock and its index in
-    /// a chroma grid.
+    /// Finds the chroma block of [`Current::chroma_left_in_pairs`] and
+    /// [`Current::chroma_above_in_pairs`]: its macroblock and its index in a chroma grid.
     #[inline(never)]
     fn find_chroma(&self, at: Here, to: (isize, isize)) -> seen::Answer {
         let w = self.mbs_x.max(1);
