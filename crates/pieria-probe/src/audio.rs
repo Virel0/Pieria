@@ -174,6 +174,17 @@ fn config_details(
             signalled: c.sbr.is_some(),
         },
     )
+    .map(|a| with_aac_speakers(a, c.channel_configuration))
+}
+
+/// `a` with the speakers of AAC's channel configuration `configuration`, as ffprobe names its
+/// layouts (`crate::speakers::from_aac`); a mono core decoded to stereo feeds a pair.
+fn with_aac_speakers(mut a: Audio, configuration: u8) -> Audio {
+    a.speakers = match (configuration, a.channels) {
+        (1, Some(2)) => Some(speakers::L | speakers::R),
+        (configuration, _) => speakers::from_aac(configuration),
+    };
+    a
 }
 
 /// AAC from ADTS frames: the header describes only the core, and the first frame with the
@@ -207,6 +218,7 @@ fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
         signalled: false,
     };
     aac_audio(h.object_type, h.sample_rate, channels, sbr)
+        .map(|a| with_aac_speakers(a, h.channel_configuration))
 }
 
 /// What the first of `frames` the decoder reads carries, laid out by `program`, the config's
@@ -366,13 +378,19 @@ fn udts_details(box_body: &[u8]) -> Option<Audio> {
 
 /// MPEG audio: the rate and channels its first frame header gives, as ffprobe gives them for
 /// a stream whose container says neither, as a transport stream's doesn't: one channel in mono
-/// mode, two in the others.
+/// mode, two in the others; mono feeds the centre speaker and the others a pair, as ffprobe's
+/// `mono` and `stereo` layouts name them.
 fn mpeg_details(frame: &[u8]) -> Option<Audio> {
     let header = pieria_mp3::Header::parse(frame).ok()?;
+    let channels = u32::try_from(header.channels()).ok();
     Some(Audio {
         sample_rate: Some(header.sample_rate()),
-        channels: u32::try_from(header.channels()).ok(),
-        speakers: None,
+        channels,
+        speakers: match channels {
+            Some(1) => Some(speakers::C),
+            Some(2) => Some(speakers::L | speakers::R),
+            _ => None,
+        },
         bit_depth: None,
         profile: None,
         encoder_delay: None,
