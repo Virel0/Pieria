@@ -5,7 +5,8 @@
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
-//! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
+//! report's streams, or the first video stream. `pieria packets FILE [STREAM] [--intervals
+//! SPEC]` prints one stream's packets within stretches of time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
 //! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
 //! --format mkv` chosen streams into a Matroska file (see [`remux::matroska`]). `pieria loudness [--threads N]
 //! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]), and `pieria pcm FILE
@@ -81,6 +82,7 @@ mod mp3;
 mod nmr;
 mod nvenc;
 mod opus;
+mod packets;
 mod pcm;
 mod pictures;
 mod remux;
@@ -102,6 +104,7 @@ use pieria_core::{Error, Limits};
 
 const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
+       pieria packets FILE [STREAM] [--intervals START%END,...]
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria subtitles FILE [STREAM] --pictures DIR
        pieria fonts FILE [DIR]
@@ -211,6 +214,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                 .ok_or(Failure::new(2, USAGE.trim_end()))?;
             keyframes(file, Some(stream))
         }
+        [command, rest @ ..] if command == "packets" => packets::run(rest),
         [command, rest @ ..] if command == "subtitles" => subtitles::run(rest),
         [command, file] if command == "fonts" => fonts::run(file, None),
         [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
