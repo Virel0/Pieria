@@ -178,3 +178,53 @@ ffmpeg $quiet -f vc1 -framerate 25 -i vc1-display.vc1 -c copy vc1-display.ts
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "sine=frequency=440:duration=0.1:sample_rate=44100" -ac 1 -c:a ac3 \
   -b:a 56k ac3-44k-56.ac3
+
+# Parameter sets in the stream only: H.264 with its sequence and picture parameter sets before
+# every keyframe, and AV1 with its sequence header in every key frame, each in an MP4 file whose
+# configuration record is then emptied by hand (H.264's `avcC` of no parameter sets, AV1's
+# `av1C` of no configuration OBUs), as some writers leave them. Then what ffprobe gives of each
+# video stream: `width,height,extradata_size`.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libx264 -preset veryfast -crf 45 -g 5 \
+  -x264-params repeat-headers=1 -bsf:v h264_metadata -f h264 - |
+  ffmpeg $quiet -f h264 -framerate 10 -i - -c copy h264-in-stream.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libsvtav1 -preset 12 -crf 60 -g 5 \
+  -pix_fmt yuv420p av1-in-stream.mp4
+python3 - <<'PY'
+import struct
+
+def resize(data, path, at, end, delta):
+    """Grows or shrinks every atom on `path`, the atoms holding the one being changed."""
+    while at < end:
+        size = int.from_bytes(data[at:at + 4], "big")
+        kind = bytes(data[at + 4:at + 8])
+        if kind == path[0]:
+            struct.pack_into(">I", data, at, size + delta)
+            if len(path) > 1:
+                skip = {b"stsd": 16, b"avc1": 86, b"av01": 86}.get(kind, 8)
+                resize(data, path[1:], at + skip, at + size, delta)
+            return
+        at += size
+
+for name, entry, record, keep in [("h264-in-stream.mp4", b"avc1", b"avcC", 5),
+                                  ("av1-in-stream.mp4", b"av01", b"av1C", 4)]:
+    data = bytearray(open(name, "rb").read())
+    at = data.find(record) - 4
+    size = int.from_bytes(data[at:at + 4], "big")
+    body = data[at + 8:at + size]
+    # H.264: the record's first five bytes, then no SPS (0xE0) and no PPS; AV1: its four.
+    new = bytes(body[:keep]) + (b"\xe0\x00" if record == b"avcC" else b"")
+    delta = len(new) - len(body)
+    path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", entry, record]
+    moov = data.find(b"moov") - 4
+    assert moov > data.find(b"mdat"), "the movie atom must follow the media"
+    resize(data, path, 0, len(data), delta)
+    data[at + 8:at + size] = new
+    open(name, "wb").write(data)
+PY
+for name in h264-in-stream.mp4 av1-in-stream.mp4; do
+  echo "$name"
+  ffprobe -v error -select_streams v:0 -show_entries stream=width,height,extradata_size \
+    -of csv=p=0 "$name"
+done > in-stream-ffprobe.txt

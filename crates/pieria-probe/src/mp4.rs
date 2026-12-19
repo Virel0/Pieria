@@ -134,6 +134,10 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
         Codec::Eac3 => e.atom(b"dec3").is_none(),
         Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
         // A record with no parameter sets leaves them to the first frame.
+        Codec::H264 => e
+            .atom(b"avcC")
+            .and_then(|r| config::parse_avc_config(r).ok())
+            .is_some_and(|c| c.sps.is_empty()),
         Codec::Hevc => e
             .atom(b"hvcC")
             .and_then(|r| config::parse_hevc_config(r).ok())
@@ -309,7 +313,7 @@ fn video_details(
 ) -> Video {
     let record = |kind| e.atom(kind).unwrap_or_default();
     let facts = match codec {
-        Codec::H264 => video::h264(record(b"avcC")),
+        Codec::H264 => video::h264(record(b"avcC"), frame),
         Codec::Hevc => video::hevc(record(b"hvcC"), frame),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
         Codec::Vp9 => video::vp9(frame, entry_colour(e)),

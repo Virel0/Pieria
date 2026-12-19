@@ -24,10 +24,23 @@ pub(crate) struct Facts {
     pub reorder_frames: Option<u32>,
 }
 
-/// An H.264 configuration record's first sequence parameter set.
-pub(crate) fn h264(record: &[u8]) -> Option<Facts> {
+/// An H.264 configuration record's first sequence parameter set; a record with none leaves its
+/// parameter sets to the stream, where the first frame has them, as NAL units each after a
+/// length of the record's size.
+pub(crate) fn h264(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
     let c = config::parse_avc_config(record).ok()?;
-    h264_sps(c.sps.first()?)
+    if let Some(sps) = c.sps.first() {
+        return h264_sps(sps);
+    }
+    let from_frame = frame.and_then(|f| {
+        length_prefixed(f, usize::from(c.nal_length_size))
+            .find(|u| u.first().is_some_and(|b| b & 0x1F == 7))
+            .and_then(h264_sps)
+    });
+    Some(Facts {
+        parameter_sets_in_stream_only: true,
+        ..from_frame.unwrap_or_default()
+    })
 }
 
 /// An H.264 sequence parameter set: a whole NAL unit with its header.
@@ -114,9 +127,12 @@ pub(crate) fn hevc_sps(nal: &[u8]) -> Option<Facts> {
 
 /// AV1's sequence header: from the configuration record's OBUs, else from `frame`'s.
 pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
-    let from_record = av1::parse_av1_config(record)
-        .ok()
+    let config = av1::parse_av1_config(record).ok();
+    let from_record = config
+        .as_ref()
         .and_then(|c| av1::find_sequence_header(&c.config_obus).ok().flatten());
+    // A record without a sequence header leaves it to the stream.
+    let in_stream_only = config.is_some() && from_record.is_none();
     let s = from_record.or_else(|| av1::find_sequence_header(frame?).ok().flatten())?;
     let chroma = match (s.monochrome, s.subsampling_x, s.subsampling_y) {
         (true, ..) => Chroma::Monochrome,
@@ -139,7 +155,7 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
         chroma: Some(chroma),
         colour: Some(colour(s.colour)),
         interlaced: Some(false),
-        parameter_sets_in_stream_only: false,
+        parameter_sets_in_stream_only: in_stream_only,
         reorder_frames: None,
     })
 }
