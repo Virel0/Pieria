@@ -15,37 +15,43 @@ use super::{NEXT_LPS, NEXT_MPS, RANGE_LPS};
 use crate::bits::Bits;
 use crate::error::Corrupt;
 
-/// [`RANGE_LPS`] by a context's whole state, `pStateIdx << 1 | valMPS`, and `qCodIRangeIdx`:
-/// a state is below 128, and the rows past it are there so that a state as a byte needs no
-/// bounds check.
-#[allow(
-    clippy::indexing_slicing,
-    reason = "worked out at compile time, where an index past a table stops the build"
-)]
-const LPS: [[u8; 4]; 256] = {
-    let mut lps = [[2; 4]; 256];
-    let mut s = 0;
-    while s < 128 {
-        lps[s] = RANGE_LPS[s >> 1];
-        s += 1;
-    }
-    lps
-};
+/// What a bin reads of the tables, in one place so that one address reaches both.
+struct Tables {
+    /// [`RANGE_LPS`] by `qCodIRangeIdx`, then by a context's whole state, `pStateIdx << 1 |
+    /// valMPS`: bits 6 and 7 of `codIRange`, moved up by two, and the state make the place, with
+    /// no shift of the range down first. A state is below 128; the places past it are there so
+    /// that a state as a byte needs no bounds check.
+    lps: [u8; 1024],
+    /// A context's state after its most probable symbol and after its least ([`NEXT_MPS`] and
+    /// [`NEXT_LPS`]), side by side, each with the bin that symbol is in the byte above it:
+    /// picking one of the two picks the state to keep and the bin decoded together. The rows
+    /// past 127 are there as `lps`'s are.
+    next: [[u16; 2]; 256],
+}
 
-/// A context's state after its most probable symbol and after its least ([`NEXT_MPS`] and
-/// [`NEXT_LPS`]), side by side; the rows past 127 are there as [`LPS`]'s are.
+/// The tables.
 #[allow(
     clippy::indexing_slicing,
     reason = "worked out at compile time, where an index past a table stops the build"
 )]
-const NEXT: [[u8; 2]; 256] = {
+static TABLES: Tables = {
+    let mut lps = [2; 1024];
     let mut next = [[0; 2]; 256];
     let mut s = 0;
     while s < 128 {
-        next[s] = [NEXT_MPS[s], NEXT_LPS[s]];
+        let mut q = 0;
+        while q < 4 {
+            lps[q << 8 | s] = RANGE_LPS[s >> 1][q];
+            q += 1;
+        }
+        let mps = (s & 1) as u16;
+        next[s] = [
+            NEXT_MPS[s] as u16 | mps << 8,
+            NEXT_LPS[s] as u16 | (mps ^ 1) << 8,
+        ];
         s += 1;
     }
-    next
+    Tables { lps, next }
 };
 
 /// Where `codIOffset` sits in `offset`: below it are at most `LEAST_HELD - 1 + WORD` bits read
@@ -96,23 +102,22 @@ impl Engine<'_> {
     #[inline(always)]
     pub(crate) fn decision(&mut self, state: &mut u8) -> u8 {
         let s = usize::from(*state);
-        let q = ((self.range >> 6) & 3) as usize;
-        let lps = LPS
-            .get(s)
-            .and_then(|row| row.get(q))
-            .map_or(2, |&v| u32::from(v));
+        let place = ((self.range & 0xC0) as usize) << 2 | s;
+        let lps = TABLES.lps.get(place).map_or(2, |&v| u32::from(v));
         let mps_range = self.range - lps;
         let scaled = u64::from(mps_range) << AT;
-        let least = self.offset >= scaled;
+        // The subtraction's borrow says which symbol it is: one comparison for the three picks.
+        let (rest, most) = self.offset.overflowing_sub(scaled);
         // Both next states side by side, which one load can fetch before the comparison and a
         // select pick after it; with a table for each, the compiler loaded from the table picked
         // after it, a load the next bin waits for when it has the same context.
-        let [up, down] = NEXT.get(s).copied().unwrap_or([0; 2]);
-        self.offset = select_unpredictable(least, self.offset.wrapping_sub(scaled), self.offset);
-        self.range = select_unpredictable(least, lps, mps_range);
-        *state = select_unpredictable(least, down, up);
+        let [up, down] = TABLES.next.get(s).copied().unwrap_or([0; 2]);
+        self.offset = select_unpredictable(most, self.offset, rest);
+        self.range = select_unpredictable(most, mps_range, lps);
+        let kept = select_unpredictable(most, up, down);
+        *state = kept as u8;
         self.renorm();
-        (s as u8 & 1) ^ u8::from(least)
+        u8::from(kept & 0x100 != 0)
     }
 
     /// Decodes a bin in bypass mode (9.3.3.2.3).

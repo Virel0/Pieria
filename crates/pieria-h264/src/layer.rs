@@ -37,6 +37,21 @@ pub(crate) struct Here {
     /// Whether the macroblock is intra, which some CABAC contexts of unavailable neighbours
     /// depend on.
     pub(crate) intra: bool,
+    /// Where its first 4x4 block is in the picture's grid, column and row: worked out once a
+    /// macroblock, as it takes a division, for the blocks that ask where they are.
+    pub(crate) first: (usize, usize),
+}
+
+impl Here {
+    /// Where 4x4 block `blk` of the macroblock lies in the picture's 4x4 grid, as (x, y):
+    /// [`block_xy`]'s answer.
+    pub(crate) fn block(&self, blk: usize) -> (usize, usize) {
+        let (bx, by) = crate::tables::BLOCK_XY.get(blk).copied().unwrap_or((0, 0));
+        (
+            self.first.0 + usize::from(bx),
+            self.first.1 + usize::from(by),
+        )
+    }
 }
 
 /// Where a residual block's levels go: the one coded `i`-th into `out` at the raster place
@@ -128,10 +143,12 @@ pub(crate) fn macroblock<E: Entropy>(
     mb: usize,
 ) -> Result<(), Corrupt> {
     pic.cover(mb);
+    let w = pic.mbs_x.max(1);
     let mut at = Here {
         mb,
         slice: s.num,
         intra: false,
+        first: (4 * (mb % w), 4 * (mb / w)),
     };
     let t = e.mb_type(s, pic, at)?;
     let ty = match s.kind {
