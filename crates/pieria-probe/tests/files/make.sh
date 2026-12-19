@@ -477,3 +477,43 @@ for name in av1-padded-record.mp4 h264-in-stream.mkv; do
   ffprobe -v error -select_streams v:0 -show_entries stream=width,height,extradata_size \
     -of csv=p=0 "$name"
 done > in-stream-records-ffprobe.txt
+# Track names, languages and roles: an MP4 file of video, two AAC tracks (one commentary) and a
+# timed text track (forced, for the hard of hearing), each named, as ffmpeg's MP4 writer writes
+# names (`udta`'s `name`) and roles (`kind`); an Ogg file of two Opus streams with their own
+# LANGUAGE and TITLE comments; and Matroska subtitles named, one default. Then what ffprobe lists
+# of each stream, one `index,type,language,title,default,forced,comment,hearing_impaired,
+# visual_impaired` a line after the file's name.
+labels=$(mktemp -d)
+printf '1\n00:00:00,000 --> 00:00:00,500\nHello\n' > "$labels/lines.srt"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=10:d=1 -f lavfi -i "sine=d=1:r=8000" \
+  -f lavfi -i "sine=f=220:d=1:r=8000" -i "$labels/lines.srt" -map 0 -map 1 -map 2 -map 3 \
+  -c:v libx264 -preset veryfast -crf 45 -c:a aac -b:a 16k -c:s mov_text \
+  -metadata:s:a:0 "title=Main audio" -metadata:s:a:0 language=eng \
+  -metadata:s:a:1 "title=Director commentary" -disposition:a:1 comment \
+  -metadata:s:s:0 "title=English SDH" -metadata:s:s:0 language=fra \
+  -disposition:s:0 forced+hearing_impaired labels.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "sine=d=0.5:r=8000" -f lavfi -i "sine=f=220:d=0.5:r=8000" -map 0 \
+  -map 1 -c:a libopus -metadata:s:a:0 language=fra -metadata:s:a:0 "title=Français" \
+  -metadata:s:a:1 language=deu -metadata:s:a:1 "title=Deutsch" labels.opus
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=10:d=1 -i "$labels/lines.srt" -i "$labels/lines.srt" \
+  -map 0 -map 1 -map 2 -c:v libx264 -preset veryfast -crf 45 -c:s srt \
+  -metadata:s:s:0 title=Signs -metadata:s:s:0 language=eng -disposition:s:0 default \
+  -metadata:s:s:1 "title=Full subtitles" -metadata:s:s:1 language=jpn -disposition:s:1 0 \
+  labels.mkv
+rm -r "$labels"
+for name in labels.mp4 labels.opus labels.mkv; do
+  echo "$name"
+  ffprobe -v error -show_entries \
+    stream=index,codec_type:stream_tags=language,title:stream_disposition=default,forced,comment,hearing_impaired,visual_impaired \
+    -of json "$name" | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["streams"]:
+    t, d = s.get("tags", {}), s["disposition"]
+    print(",".join(str(v) for v in (s["index"], s["codec_type"], t.get("language", ""),
+        t.get("title", ""), d["default"], d["forced"], d["comment"], d["hearing_impaired"],
+        d["visual_impaired"])))
+'
+done > labels-ffprobe.txt

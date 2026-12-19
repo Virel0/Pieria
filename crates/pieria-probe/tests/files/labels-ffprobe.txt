@@ -1,0 +1,12 @@
+labels.mp4
+0,video,und,,1,0,0,0,0
+1,audio,eng,,1,0,0,0,0
+2,audio,und,,0,0,1,0,0
+3,subtitle,fra,,1,1,0,1,0
+labels.opus
+0,audio,fra,Français,0,0,0,0,0
+1,audio,deu,Deutsch,0,0,0,0,0
+labels.mkv
+0,video,,,0,0,0,0,0
+1,subtitle,eng,Signs,1,0,0,0,0
+2,subtitle,jpn,Full subtitles,0,0,0,0,0

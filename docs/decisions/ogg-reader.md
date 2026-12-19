@@ -19,7 +19,9 @@ stream is told from its first packet: Vorbis, Opus, FLAC, Speex and Theora by th
 The probe describes an Ogg file's first link: each stream's serial number as its ID, its codec,
 and for Vorbis, Opus and FLAC the details of their first header packet; Speex is named only,
 Theora is named but given as neither audio nor video, as its header isn't read. Ogg has no
-default flag, so no stream is default, as ffprobe reports. The file lasts as long as its links
+default flag, so no stream is default, as ffprobe reports. A stream's language and title are
+its own `LANGUAGE` and `TITLE` comments, from the comment header that follows its first packet,
+which ffprobe gives as the stream's tags; `und` and an empty language are none. The file lasts as long as its links
 added up, each as long as its longest stream: a stream's last granule position over its sample
 rate, less Opus's pre-skip, which RFC 7845 (4) excludes and ffprobe includes (see
 `docs/observations/ogg-probe.md`). Opus's pre-skip is given as the stream's encoder delay, from
