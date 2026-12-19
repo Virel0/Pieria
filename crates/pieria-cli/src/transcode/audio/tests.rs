@@ -556,3 +556,92 @@ fn past_its_run_in_a_later_run_decodes_as_the_full_run_does_however_converted() 
         assert!(furthest < STEP, "{name}: {furthest}");
     }
 }
+
+/// `source` encoded straight through the resampler, where its rate needs one, and the encoder
+/// at `transcode`'s settings: the frames a run from a first segment at the audio's start makes.
+fn reference(source: &Source<'_>) -> Vec<Vec<u8>> {
+    let limits = Limits::default();
+    let mut settings = Settings::new(layout::rate_for(source.rate), 2);
+    settings.rate = Rate::Average(192_000);
+    let mut encoder = Encoder::new(settings, &limits).unwrap();
+    let mut resampler = (source.rate != settings.sample_rate)
+        .then(|| Resampler::new(source.rate, settings.sample_rate, 2, &limits).unwrap());
+    let mut frames = Vec::new();
+    let samples: Vec<f32> = (0..2 * source.samples)
+        .map(|i| signal(i % source.samples, i / source.samples))
+        .collect();
+    let block = FloatBlock {
+        sample_rate: source.rate,
+        channels: 2,
+        len: source.samples,
+        samples: &samples,
+    };
+    let mut keep = |f: &[u8]| {
+        frames.push(f.to_vec());
+        Ok(())
+    };
+    match &mut resampler {
+        Some(r) => {
+            let mut each = |b: FloatBlock<'_>| encoder.push(&b, &mut keep);
+            r.push(&block, &mut each).unwrap();
+            r.finish(&mut each).unwrap();
+        }
+        None => encoder.push(&block, &mut keep).unwrap(),
+    }
+    encoder.finish(&mut keep).unwrap();
+    frames
+}
+
+#[test]
+fn past_a_short_run_in_a_later_run_sends_the_full_runs_bytes() {
+    // 5 s of the bursts signal, segments 2, 3 and 4 s in. The full run's frames are those of
+    // the samples encoded straight through. With a run-in of 64 frames each later
+    // run's encoder starts past the stream's start (on frame 16, 64 or 112), and on this signal
+    // its frames are the full run's byte for byte from the first it sends: frames made from
+    // samples moved by even one would differ. At 50 kHz the resampler starts on one of its
+    // blocks and the samples before the encoder's first frame are trimmed.
+    let starts: Vec<i64> = [0, 2_000, 3_000, 4_000].iter().map(|m| m * MS).collect();
+    for rate in [48_000, 50_000] {
+        let source = Source {
+            speakers: &[L, R],
+            rate,
+            samples: rate as usize * 5,
+        };
+        let all = |run| {
+            let (receive, encoded) = sent_for(&wanted(2), &source, run, 0);
+            let frames: Vec<AudioFrame> = receive
+                .into_iter()
+                .filter_map(|m| match m {
+                    Message::Frame(f) => Some(f),
+                    _ => None,
+                })
+                .collect();
+            (frames, encoded)
+        };
+        let (full, everything) = all(run_of(&starts, 0, 64));
+        // The full run's frames are the audio's own, unmoved.
+        let data: Vec<&[u8]> = full.iter().map(|f| f.data.as_slice()).collect();
+        assert!(data == reference(&source), "{rate} Hz: the full run");
+        for from in 1..starts.len() {
+            let (later, encoded) = all(run_of(&starts, from, 64));
+            assert!(
+                encoded + 16 <= everything,
+                "{rate} Hz, from segment {from}: {encoded}"
+            );
+            let at = full
+                .iter()
+                .position(|f| f.samples == later[0].samples)
+                .unwrap();
+            assert!(
+                later == full[at..],
+                "{rate} Hz, from segment {from}: {} of {} frames differ",
+                later
+                    .iter()
+                    .zip(&full[at..])
+                    .filter(|(a, b)| a != b)
+                    .count(),
+                later.len()
+            );
+        }
+    }
+}
