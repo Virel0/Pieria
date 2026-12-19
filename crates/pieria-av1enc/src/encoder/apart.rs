@@ -5,12 +5,14 @@
 //! again as intra blocks, which do read their neighbours, then go through the wavefront,
 //! where a row without any is only handed on.
 
+use std::sync::{Mutex, OnceLock};
+
 use crate::forward::Forward;
 use crate::frame::{Block, FrameState, Grid, Mv, Node, SB4, TileRect, TileState};
 use crate::inter::Reference;
 use crate::motion::{self, Spot};
 use crate::parallel;
-use crate::plane::Plane;
+use crate::plane::{Band, Plane};
 use crate::preset::Effort;
 use crate::quant::Quantizer;
 use crate::search::Search;
@@ -53,23 +55,48 @@ impl Apart<'_> {
             .collect();
         let across = frame.mi_cols.div_ceil(SB4);
         let down = frame.mi_rows.div_ceil(SB4);
-        let scouts = parallel::map(across * down, threads, |i| {
-            self.scout(frame, (i / across) * SB4, (i % across) * SB4)
-        });
-        let cells = parallel::map(places.len(), threads, |i| {
-            let (t, r, c) = places.get(i).copied().unwrap_or_default();
-            let tile = tiles.get(t).copied().unwrap_or_default();
-            self.cell(
-                frame,
-                tile,
-                (r, c),
-                &around(&scouts, across, r / SB4, c / SB4),
-            )
-        });
+        // Each superblock's scout is found by the first thread to ask for it: the thread
+        // searching it or one searching a superblock beside it.
+        let scouts: Vec<OnceLock<Mv>> = (0..across * down).map(|_| OnceLock::new()).collect();
+        // The reconstruction is taken out of the frame while its superblocks are searched,
+        // which read none of it, so that each puts its samples into its row's band itself.
+        let mut recon = std::mem::take(&mut frame.recon);
+        let cells = {
+            let frame = &*frame;
+            let mut rows: Vec<Vec<Mutex<Band<'_>>>> = (0..down).map(|_| Vec::new()).collect();
+            for (plane, p) in recon.iter_mut().enumerate() {
+                let tall = 64 >> usize::from(plane > 0);
+                let bands = p.bands_mut(tall, tall);
+                for (row, band) in rows.iter_mut().zip(bands) {
+                    row.push(Mutex::new(band));
+                }
+            }
+            let scout = |i: usize, j: usize| {
+                let found = scouts.get(i * across + j)?;
+                Some(*found.get_or_init(|| self.scout(frame, i * SB4, j * SB4)))
+            };
+            parallel::map(places.len(), threads, |i| {
+                let (t, r, c) = places.get(i).copied().unwrap_or_default();
+                let tile = tiles.get(t).copied().unwrap_or_default();
+                let starts = beside(scout, (down, across), (r / SB4, c / SB4));
+                let (node, samples, grid, again) = self.cell(frame, tile, (r, c), &starts);
+                let bands = rows.get(r / SB4).map_or(&[][..], Vec::as_slice);
+                let mut put = true;
+                for (band, src) in bands.iter().zip(&samples) {
+                    match band.lock() {
+                        Ok(mut band) => src.copy_into(&mut *band, 0),
+                        Err(_) => put = false,
+                    }
+                }
+                // Samples that couldn't be put into their band are handed back instead.
+                (node, (!put).then_some(samples), grid, again)
+            })
+        };
+        frame.recon = recon;
         let mut out: Vec<Searched> = tiles.iter().map(|_| Vec::new()).collect();
         let mut retries = Vec::with_capacity(cells.len());
-        for (&(t, r, c), (node, recon, grid, again)) in places.iter().zip(cells) {
-            for (dst, src) in frame.recon.iter_mut().zip(&recon) {
+        for (&(t, r, c), (node, samples, grid, again)) in places.iter().zip(cells) {
+            for (dst, src) in frame.recon.iter_mut().zip(samples.iter().flatten()) {
                 src.copy_into(dst, 0);
             }
             frame.grid.merge(&grid, 0);
@@ -197,6 +224,34 @@ fn around(scouts: &[Mv], across: usize, i: usize, j: usize) -> Vec<Mv> {
         }
     }
     out
+}
+
+/// [`around`] for the superblock at row `i`, column `j` of `down` rows of `across`
+/// superblocks, with `scout` giving the vector of the superblock at a row and column.
+fn beside(
+    scout: impl Fn(usize, usize) -> Option<Mv>,
+    (down, across): (usize, usize),
+    (i, j): (usize, usize),
+) -> Vec<Mv> {
+    // The superblock and those beside it as three rows of three, a superblock the frame
+    // lacks standing as a repeat of the middle one, which is left out.
+    let own = scout(i, j).unwrap_or_default();
+    let mut nine = [own; 9];
+    let at = |i: Option<usize>, j: Option<usize>| {
+        scout(i.filter(|&i| i < down)?, j.filter(|&j| j < across)?)
+    };
+    let places = [
+        (3, at(Some(i), j.checked_sub(1))),
+        (1, at(i.checked_sub(1), Some(j))),
+        (5, at(Some(i), Some(j + 1))),
+        (7, at(Some(i + 1), Some(j))),
+    ];
+    for (k, mv) in places {
+        if let (Some(slot), Some(mv)) = (nine.get_mut(k), mv) {
+            *slot = mv;
+        }
+    }
+    around(&nine, 3, 1, 1)
 }
 
 /// The band of the superblock row at `r` of `tile` holding the frame's reconstruction of it:

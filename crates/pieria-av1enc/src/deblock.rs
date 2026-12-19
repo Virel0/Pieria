@@ -9,6 +9,7 @@
 
 mod bands;
 mod choose;
+mod lines;
 
 pub(crate) use bands::apply_on;
 #[cfg(test)]
@@ -20,7 +21,7 @@ pub(crate) use choose::{by_quantizer, choose_to};
 use std::ops::Range;
 
 use crate::frame::{Entry, FrameState, Grid};
-use crate::plane::Plane;
+use crate::plane::{Plane, Samples};
 
 /// `MAX_LOOP_FILTER`.
 pub(crate) const MAX_LEVEL: u8 = 63;
@@ -138,7 +139,7 @@ fn block_log2(e: Entry, plane: usize) -> u32 {
 /// The edge loop filter process (7.14.2) for every edge of `plane` in `pass` (0 for vertical
 /// edges, 1 for horizontal ones), in the order of 7.14.1.
 pub(crate) fn filter_plane(
-    p: &mut Plane,
+    p: &mut impl Samples,
     plane: usize,
     pass: usize,
     grid: &Grid,
@@ -159,7 +160,7 @@ pub(crate) fn filter_plane(
 /// [`filter_plane`] for the edges at the 4 × 4 rows and columns of `part` alone, each range
 /// starting at an even one.
 fn filter_part(
-    p: &mut Plane,
+    p: &mut impl Samples,
     plane: usize,
     pass: usize,
     grid: &Grid,
@@ -185,7 +186,7 @@ fn filter_part(
 /// transform block for vertical edges, which lie only at its left, and for horizontal ones
 /// where this row is not its top.
 fn filter_edge(
-    p: &mut Plane,
+    p: &mut impl Samples,
     plane: usize,
     pass: usize,
     (row, col): (usize, usize),
@@ -227,6 +228,26 @@ fn filter_edge(
     let base = 1usize << tx.min(tx_log2(prev, plane));
     let size = base.min(if plane == 0 { 16 } else { 8 });
     let strength = Strength::new(lvl, lf.sharpness);
+    let chroma = plane > 0;
+    let reach = match size {
+        4 => 2,
+        8 if chroma => 3,
+        8 => 4,
+        _ => 7,
+    };
+    let at = lines::At {
+        x: xp,
+        y: yp,
+        vertical: pass == 0,
+        reach,
+    };
+    // The four lines at once where the plane holds them all, as it does but in a window cut
+    // short of them.
+    if let Some(mut four) = lines::gather(p, at) {
+        let changed = lines::filter(&mut four, size, chroma, strength, area.bit_depth);
+        lines::scatter(p, at, &four, changed.unsigned_abs());
+        return step;
+    }
     for i in 0..4 {
         let edge = Edge {
             x: xp + dy * i,
@@ -265,7 +286,7 @@ fn tap(s: &Taps, k: isize) -> i32 {
 }
 
 /// The sample filtering process (7.14.6) at one sample of an edge.
-fn filter_sample(p: &mut Plane, e: Edge, s: Strength, bit_depth: u8) {
+fn filter_sample(p: &mut impl Samples, e: Edge, s: Strength, bit_depth: u8) {
     let reach: isize = match e.size {
         4 => 2,
         8 if e.chroma => 3,

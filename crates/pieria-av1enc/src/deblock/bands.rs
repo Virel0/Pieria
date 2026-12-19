@@ -1,71 +1,105 @@
 //! The deblocking filter on several threads. Within a pass an edge reads and changes samples
 //! only along its own direction: a vertical edge its own rows, a horizontal edge its own
-//! columns. So a plane is cut into bands of rows for the vertical edges and bands of columns
-//! for the horizontal ones, each band filtered apart in a copy and put back, which gives the
-//! samples [`apply`] gives.
+//! columns, at most 7 samples each side of it. So each plane is split into bands of whole
+//! rows, each borrowed by one thread, which filters the band's vertical edges and then the
+//! horizontal edges inside it: those reach rows of the band alone, since the nearest lies 8
+//! luma rows (4 chroma rows, reaching 3) from the band's first and last. The horizontal
+//! edges along the bands' first rows, which reach into the band above, are filtered
+//! afterwards on the calling thread; a band starts 8 luma rows below a superblock's first,
+//! where only blocks of 8 × 8 have an edge, since along a superblock's first row every
+//! block has one. Edges of one pass may be filtered in any order (7.14.1), so the
+//! samples are those [`apply`] gives, with nothing copied.
 
 use std::ops::Range;
+use std::sync::Mutex;
 
-use super::{Area, LoopFilter, apply, filter_part, level};
+use super::{Area, LoopFilter, apply, filter_part};
 use crate::frame::{Grid, SB4};
 use crate::parallel;
 use crate::plane::Plane;
 
-/// [`apply`] on up to `threads` threads.
+/// [`apply`] on up to `threads` threads. Gives whether every band was filtered: a band
+/// whose thread stopped part of the way is not, and the planes are then of no use.
 pub(crate) fn apply_on(
     planes: &mut [Plane; 3],
     grid: &Grid,
     area: Area,
     lf: LoopFilter,
     threads: usize,
-) {
+) -> bool {
     if threads <= 1 {
-        return apply(planes, grid, area, lf);
+        apply(planes, grid, area, lf);
+        return true;
     }
     if lf.level[0] == 0 && lf.level[1] == 0 {
-        return;
+        return true;
     }
+    let bands = bands(area.mi_rows, threads);
+    let each = each(area.mi_rows, threads);
+    let across = 0..area.mi_cols;
+    let mut jobs = Vec::with_capacity(3 * bands.len());
     for (plane, p) in planes.iter_mut().enumerate() {
-        for pass in 0..2 {
-            if level(lf, plane, pass) == 0 {
-                continue;
-            }
-            let all = if pass == 0 {
-                area.mi_rows
-            } else {
-                area.mi_cols
-            };
-            let bands = bands(all, threads);
-            let source: &Plane = p;
-            let filtered = parallel::map(bands.len(), threads, |i| {
-                let band = bands.get(i).cloned().unwrap_or(0..0);
-                let part = if pass == 0 {
-                    (band, 0..area.mi_cols)
-                } else {
-                    (0..area.mi_rows, band)
-                };
-                let mut copy = cut(source, plane, &part);
-                filter_part(&mut copy, plane, pass, grid, area, lf, part);
-                copy
-            });
-            for band in &filtered {
-                band.copy_into(p, 0);
-            }
+        let sub = usize::from(plane > 0);
+        let sizes = (((each + BELOW) * 4) >> sub, (each * 4) >> sub);
+        for (band, rows) in p.bands_mut(sizes.0, sizes.1).into_iter().zip(&bands) {
+            jobs.push(Mutex::new(Some((plane, rows.clone(), band))));
         }
     }
+    let filtered = parallel::map(jobs.len(), threads, |i| {
+        let job = jobs.get(i).and_then(|job| job.lock().ok()?.take());
+        let Some((plane, rows, mut band)) = job else {
+            return false;
+        };
+        // The edge along the band's first row is left for later, but the frame's own top.
+        let below = rows.start + (1 << usize::from(plane > 0));
+        let inside = if rows.start == 0 { 0 } else { below }..rows.end;
+        filter_part(&mut band, plane, 0, grid, area, lf, (rows, across.clone()));
+        filter_part(
+            &mut band,
+            plane,
+            1,
+            grid,
+            area,
+            lf,
+            (inside, across.clone()),
+        );
+        true
+    });
+    drop(jobs);
+    for (plane, p) in planes.iter_mut().enumerate() {
+        for rows in bands.iter().skip(1) {
+            let first = rows.start..rows.start + 1;
+            filter_part(p, plane, 1, grid, area, lf, (first, across.clone()));
+        }
+    }
+    filtered.iter().all(|&done| done)
 }
 
-/// `0..all` 4 × 4 rows or columns in at most `threads` bands of whole superblocks.
+/// How far below a superblock's first row a band starts, in 4 × 4 rows: 8 luma rows, where
+/// only the smallest blocks have an edge, so that little is left to filter afterwards.
+const BELOW: usize = 2;
+
+/// `0..all` 4 × 4 rows in at most `threads` bands of as many superblock rows each, every
+/// band but the first starting [`BELOW`] a superblock's first row.
 fn bands(all: usize, threads: usize) -> Vec<Range<usize>> {
-    let each = all.div_ceil(SB4).div_ceil(threads.max(1)).max(1) * SB4;
-    (0..all)
-        .step_by(each)
-        .map(|from| from..(from + each).min(all))
+    let each = each(all, threads);
+    let starts = |k: usize| if k == 0 { 0 } else { k * each + BELOW };
+    (0..all.div_ceil(each))
+        .map(|k| starts(k).min(all)..starts(k + 1).min(all))
+        .filter(|band| !band.is_empty())
         .collect()
+}
+
+/// How many 4 × 4 rows each of the bands of [`bands`] holds, but the first, which holds
+/// [`BELOW`] more, and the last.
+fn each(all: usize, threads: usize) -> usize {
+    all.div_ceil(SB4).div_ceil(threads.max(1)).max(1) * SB4
 }
 
 /// A copy of the samples of `p`, a plane subsampled as `plane` is, at the 4 × 4 luma rows
 /// and columns of `part`, to the plane's right and bottom edges where the part ends past them.
+/// Nothing but its test uses it since bands are filtered in place.
+#[cfg(test)]
 fn cut(p: &Plane, plane: usize, (rows, cols): &(Range<usize>, Range<usize>)) -> Plane {
     let sub = usize::from(plane > 0);
     let (x0, y0) = ((cols.start * 4) >> sub, (rows.start * 4) >> sub);
