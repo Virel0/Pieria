@@ -1,8 +1,10 @@
+mod bound;
 mod carried;
 mod drift;
 mod low;
 mod lpc;
 mod noise;
+mod runs;
 pub(super) mod samples;
 mod second;
 mod stereo;

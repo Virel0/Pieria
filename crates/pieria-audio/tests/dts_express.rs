@@ -1,7 +1,7 @@
 //! DTS Express (DTS-HD LBR alone) through the audio jobs' entry point: a stream whose frames are
 //! all complete decodes to `pieria_dts::Decoder`'s stereo downmix, and one with frames
-//! `pieria_dts` doesn't take as matching ffmpeg's decoder ends the job at the first of them, so
-//! that a host leaves it to ffmpeg.
+//! `pieria_dts` doesn't take as within its audibility bound of ffmpeg's decoder ends the job at
+//! the first of them, so that a host leaves it to ffmpeg.
 
 #![allow(
     clippy::unwrap_used,
@@ -65,10 +65,10 @@ fn a_stream_of_complete_frames_decodes() {
 
 #[test]
 fn an_incomplete_frame_ends_the_job() {
-    let want = frames("lbr-lpc.dtshd");
+    let want = frames("lbr-drift.dtshd");
     let first = want.iter().position(|f| !f.1).unwrap();
     assert!(first > 0);
-    let (blocks, ended) = job("lbr-lpc.dtshd");
+    let (blocks, ended) = job("lbr-drift.dtshd");
     assert!(matches!(ended, Err(Error::Unsupported { .. })), "{ended:?}");
     let got: Vec<f32> = blocks.concat();
     let want: Vec<f32> = want[..first].iter().flat_map(|f| f.0.clone()).collect();

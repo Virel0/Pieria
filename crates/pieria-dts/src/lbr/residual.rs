@@ -20,6 +20,8 @@ use super::tables::{MAX_LEVEL, amplitude};
 use grid::{Grid, read_grid};
 use low::LowBands;
 use lpc::Lpc;
+#[cfg(test)]
+pub(in crate::lbr) use lpc::drift_of;
 use samples::{GRID_2, GRIDDED, TimeSamples};
 use stereo::{GROUPS, Stereo};
 use tables::GRID_2_BAND;
@@ -80,10 +82,10 @@ const SHORT_WINDOW: [f64; 8] = [
     0.022_810_892_882_56,
 ];
 
-/// The frames after one whose subband samples don't match ffmpeg's that its samples reach, by
+/// The frames after one whose subband samples differ from ffmpeg's that its samples reach, by
 /// the MDCTs' overlap and the synthesis: ffmpeg's output stayed NaN for 2 frames after the last
 /// frame its filter gave NaN in.
-const REACH: u8 = 2;
+const REACH: usize = 2;
 
 /// A frame's samples of each subband.
 type Subbands = [[f32; SAMPLES]; SUBBANDS];
@@ -100,8 +102,9 @@ pub(super) struct Residual {
     lpc: Lpc,
     /// The LPC synthesis of subbands 0 and 1 in each channel.
     low_lpc: [[Lpc; CHANNELS]; LOW],
-    /// How many frames from here on still sound a frame whose samples didn't match ffmpeg's.
-    unmatched: u8,
+    /// How far ffmpeg's decoder's subband samples may be from this frame's and from those of
+    /// each frame before that still sounds, the latest first.
+    spreads: [f64; REACH + 1],
     /// Grid 1's stereo gains.
     stereo: Stereo,
     /// The windowed MDCT's basis: `SHORT_WINDOW[n] · cos(π/4 (n + 2.5)(k + ½))`, row n.
@@ -123,7 +126,7 @@ impl Residual {
             tails: [[[0.0; 4]; SUBBANDS]; CHANNELS],
             lpc: Lpc::default(),
             low_lpc: Default::default(),
-            unmatched: 0,
+            spreads: [0.0; REACH + 1],
             stereo: Stereo::new(),
             basis,
         }
@@ -150,8 +153,9 @@ impl Residual {
     /// Without a grid 1 chunk the noise takes every level 0, as ffmpeg's decoder's floor does
     /// (at most 2.4e-8), and the frame no time samples.
     /// Each channel's samples take grid 1's stereo gains. `channel_rate` is the scaled bit rate
-    /// for each full-band channel. Whether every LPC synthesis gave samples as ffmpeg's decoder
-    /// does ([`Lpc::run`]) and every stereo gain was measured.
+    /// for each full-band channel. How far ffmpeg's decoder's subband samples may be from those
+    /// sounding in this frame: the most, over this frame and the [`REACH`] before, of each
+    /// frame's LPC syntheses' sum ([`Lpc::run`]); infinite where a stereo gain wasn't measured.
     pub(super) fn frame(
         &mut self,
         grid: Option<(&[u8], usize)>,
@@ -159,7 +163,7 @@ impl Residual {
         low: &LowBands,
         channel_rate: u32,
         synthesis: &mut Synthesis,
-    ) -> bool {
+    ) -> f64 {
         // A channel of subbands 0 and 1 cut short draws for the samples not read, which aren't
         // heard; one not read at all draws none.
         for &count in low.count.iter().flatten() {
@@ -197,10 +201,12 @@ impl Residual {
         let samples = scaled(&noise, time, grid.as_ref().unwrap_or(&Grid::silent()), gain);
         let (mut left, mut right) = (samples, samples);
         let stereo = grid.as_ref().and_then(|g| g.stereo.as_ref());
-        let mut matching = true;
+        let mut spread = 0.0f64;
         for (channel, rows) in [&mut left, &mut right].into_iter().enumerate() {
             let mut gains = [[0.0; SAMPLES]; GROUPS];
-            matching &= self.stereo.gains(stereo, channel, &mut gains);
+            if !self.stereo.gains(stereo, channel, &mut gains) {
+                spread = f64::INFINITY;
+            }
             // Where the stereo part applies, the right channel's samples change sign in each 16
             // samples whose bit of the subband's stereo byte is set.
             let flipping = channel == 1 && stereo.is_some_and(|s| s.applies);
@@ -215,27 +221,23 @@ impl Residual {
         self.stereo.next(stereo);
         if let Some(row) = left.get_mut(LOW) {
             let read = time.count.get(LOW).is_some_and(|&n| n > 0);
-            matching &= self.lpc.run(row, &[time.lpc], read);
+            spread += self.lpc.run(row, &[time.lpc], read);
         }
-        matching &= self.low_bands(low, &mut left, &mut right);
+        spread += self.low_bands(low, &mut left, &mut right);
         self.transform(0, &left, synthesis);
         self.transform(1, &right, synthesis);
-        if !matching {
-            self.unmatched = REACH;
-            return false;
+        self.spreads.rotate_right(1);
+        if let Some(first) = self.spreads.first_mut() {
+            *first = spread;
         }
-        if self.unmatched > 0 {
-            self.unmatched -= 1;
-            return false;
-        }
-        true
+        self.spreads.iter().fold(0.0, |w, &s| w.max(s))
     }
 
     /// Subbands 0 and 1 of both channels: each channel's samples at its levels, a sum and a
-    /// difference over 2 where the stereo byte says, then each channel's LPC synthesis. Whether
-    /// each synthesis gave samples as ffmpeg's decoder does.
-    fn low_bands(&mut self, low: &LowBands, left: &mut Subbands, right: &mut Subbands) -> bool {
-        let mut matching = true;
+    /// difference over 2 where the stereo byte says, then each channel's LPC synthesis. The sum
+    /// of how far each synthesis may be from ffmpeg's decoder's ([`Lpc::run`]).
+    fn low_bands(&mut self, low: &LowBands, left: &mut Subbands, right: &mut Subbands) -> f64 {
+        let mut spread = 0.0;
         for subband in 0..LOW {
             let mut rows = [[0.0f32; SAMPLES]; CHANNELS];
             for (channel, row) in rows.iter_mut().enumerate() {
@@ -268,14 +270,14 @@ impl Residual {
                 ) else {
                     continue;
                 };
-                matching &= lpc.run(row, sets, count > 0);
+                spread += lpc.run(row, sets, count > 0);
             }
             let [l, r] = rows;
             if let (Some(a), Some(b)) = (left.get_mut(subband), right.get_mut(subband)) {
                 (*a, *b) = (l, r);
             }
         }
-        matching
+        spread
     }
 
     /// The next noise value, in [−1, 1).

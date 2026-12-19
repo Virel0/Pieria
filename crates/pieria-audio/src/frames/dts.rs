@@ -170,8 +170,8 @@ pub(super) fn dts(
     // ffmpeg decodes what the decoder steps over too, to more channels, more resolution or
     // lossless audio, so the rest alone wouldn't be the same audio.
     if !frame.complete {
-        // A DTS Express frame not taken as matching ffmpeg's decoder ends a raw stream too,
-        // rather than leave a gap: its frame chunk's checksum passed.
+        // A DTS Express frame not taken as within the audibility bound of ffmpeg's decoder ends
+        // a raw stream too, rather than leave a gap: its frame chunk's checksum passed.
         frames.refused = !has_core;
         return Err(Error::Unsupported {
             at: 0,
