@@ -178,7 +178,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
     let v = t.video.as_ref();
     let container_colour = track_colour(t);
     let facts = match codec {
-        Codec::H264 => video::h264(&t.codec_private),
+        Codec::H264 => video::h264(&t.codec_private, frame),
         Codec::Hevc => video::hevc(&t.codec_private, frame),
         Codec::Av1 => video::av1(&t.codec_private, frame),
         Codec::Mpeg2Video => {
