@@ -113,25 +113,38 @@ fn window<'a, const N: usize>(
 
 /// The prediction at a whole-sample vector (8-246, 8-266 at fraction 0) of a `W` x `h` block
 /// whose samples at (`x0`, `y0`) lie inside the plane: its samples as they are, each row copied
-/// straight from its line to `out` (rows `N / 16` or `N / 8` apart for luma or chroma), with no
-/// window between. Says whether it did, which it doesn't where the block reaches past the
-/// plane's edge.
+/// straight from its line to `out` (rows `P` apart: 16 for luma, 8 for chroma), with no window
+/// between. Where the plane is held whole, the rows are taken a stride at a time from the
+/// block's first sample on, checked to be there once for the block; otherwise line by line.
+/// Says whether it did, which it doesn't where the block reaches past the plane's edge.
 #[inline(always)]
-fn whole_samples<'a, const W: usize, const N: usize>(
-    lines: &impl Fn(usize) -> &'a [u8],
-    (pw, ph): (usize, usize),
-    (x0, y0): (isize, isize),
+fn whole_samples<'a, const W: usize, const P: usize, const N: usize>(
+    (lines, whole): (&impl Fn(usize) -> &'a [u8], Option<Whole<'a>>),
+    size: (usize, usize),
+    at: (isize, isize),
     h: usize,
     out: &mut [u8; N],
 ) -> bool {
-    let (Ok(x0), Ok(y0)) = (usize::try_from(x0), usize::try_from(y0)) else {
+    let rows = out.as_chunks_mut::<P>().0.iter_mut().take(h);
+    if let Some(src) = whole.and_then(|p| p.inside(size, at, (W, h))) {
+        let mut rest = src.data.get(src.origin..).unwrap_or_default();
+        for row in rows {
+            let (Some(dst), Some(from)) = (row.first_chunk_mut::<W>(), rest.first_chunk::<W>())
+            else {
+                return false;
+            };
+            *dst = *from;
+            rest = rest.get(src.stride..).unwrap_or_default();
+        }
+        return true;
+    }
+    let (Ok(x0), Ok(y0)) = (usize::try_from(at.0), usize::try_from(at.1)) else {
         return false;
     };
-    if x0 + W > pw || y0 + h > ph {
+    if x0 + W > size.0 || y0 + h > size.1 {
         return false;
     }
-    let pitch = if N == 256 { PITCH } else { 8 };
-    for (r, row) in out.chunks_exact_mut(pitch).take(h).enumerate() {
+    for (r, row) in rows.enumerate() {
         let src = lines(y0 + r).get(x0..).and_then(<[u8]>::first_chunk::<W>);
         match (row.first_chunk_mut::<W>(), src) {
             (Some(dst), Some(src)) => *dst = *src,
@@ -199,7 +212,8 @@ fn luma_w<'a, const W: usize>(
     let xi = x as isize + (mv[0] >> 2) as isize;
     let yi = y as isize + (mv[1] >> 2) as isize;
     let (fx, fy) = (mv[0] & 3, mv[1] & 3);
-    if (fx, fy) == (0, 0) && whole_samples::<W, 256>(&lines, size, (xi, yi), h, out) {
+    if (fx, fy) == (0, 0) && whole_samples::<W, PITCH, 256>((&lines, whole), size, (xi, yi), h, out)
+    {
         return;
     }
     let (at, reach) = ((xi - 2, yi - 2), (W + 5, h + 5));
@@ -289,7 +303,7 @@ fn chroma_w<'a, const W: usize>(
     let xi = x as isize + (mv[0] >> 3) as isize;
     let yi = y as isize + (mv[1] >> 3) as isize;
     let (fx, fy) = ((mv[0] & 7) as u16, (mv[1] & 7) as u16);
-    if (fx, fy) == (0, 0) && whole_samples::<W, 64>(&lines, size, (xi, yi), h, out) {
+    if (fx, fy) == (0, 0) && whole_samples::<W, 8, 64>((&lines, whole), size, (xi, yi), h, out) {
         return;
     }
     let reach = (W + 1, h + 1);

@@ -119,3 +119,97 @@ fn luma_and_chroma_match_the_model_at_every_fraction() {
         }
     }
 }
+
+#[test]
+fn whole_sample_blocks_are_the_same_from_a_plane_held_whole_and_line_by_line() {
+    // A plane read as a frame and as each of its fields (every other line, from line 0 or 1),
+    // with blocks inside it, on its edges and past them: the rows taken a stride at a time
+    // from the whole plane are the lines' own samples, and where the block reaches past the
+    // plane the copy is left to the window, either way.
+    let (pw, lines) = (40usize, 36usize);
+    let mut noise = Noise(0x1234_5678);
+    let plane: Vec<u8> = (0..pw * lines).map(|_| noise.next() as u8).collect();
+    for (first, step) in [(0usize, 1usize), (0, 2), (1, 2)] {
+        let ph = lines / step;
+        let line = |y: usize| {
+            let at = (first + y * step) * pw;
+            &plane[at..at + pw]
+        };
+        let whole = Whole {
+            data: &plane,
+            first: first * pw,
+            stride: step * pw,
+        };
+        let mut inside = 0;
+        for &(x, y) in &[(0isize, 0isize), (3, 5), (24, 2), (25, 1), (-1, 4), (8, -2)] {
+            for &(bx, by) in &[(0isize, 0isize), (0, 1), (0, 2), (0, 3), (1, 0)] {
+                let at = (x + bx, y + by * (ph as isize - 16) / 3);
+                let (mut a, mut b) = ([1u8; 256], [2u8; 256]);
+                let did =
+                    whole_samples::<16, PITCH, 256>((&line, Some(whole)), (pw, ph), at, 16, &mut a);
+                let plain =
+                    whole_samples::<16, PITCH, 256>((&line, None), (pw, ph), at, 16, &mut b);
+                assert_eq!(did, plain, "at {at:?} of field ({first}, {step})");
+                let fits =
+                    at.0 >= 0 && at.1 >= 0 && at.0 + 16 <= pw as isize && at.1 + 16 <= ph as isize;
+                assert_eq!(did, fits, "at {at:?} of field ({first}, {step})");
+                if !did {
+                    continue;
+                }
+                inside += 1;
+                assert_eq!(a, b, "at {at:?} of field ({first}, {step})");
+                for r in 0..16 {
+                    let y = at.1 as usize + r;
+                    let x = at.0 as usize;
+                    assert_eq!(a[r * 16..r * 16 + 16], line(y)[x..x + 16]);
+                }
+            }
+        }
+        assert!(inside >= 8, "{inside}");
+        // Chroma's rows are 8 apart, and narrow blocks leave the rest of each row alone.
+        let mut c = [7u8; 64];
+        assert!(whole_samples::<4, 8, 64>(
+            (&line, Some(whole)),
+            (pw, ph),
+            (5, 2),
+            3,
+            &mut c
+        ));
+        for r in 0..8 {
+            let row = &c[r * 8..r * 8 + 8];
+            if r < 3 {
+                assert_eq!(row[..4], line(2 + r)[5..9]);
+                assert_eq!(row[4..], [7; 4]);
+            } else {
+                assert_eq!(row, [7; 8]);
+            }
+        }
+    }
+    // A plane of which only the first lines are there yet doesn't give a block below them.
+    let whole = Whole {
+        data: &plane[..10 * pw],
+        first: 0,
+        stride: pw,
+    };
+    let line = |y: usize| {
+        plane
+            .get(y * pw..(y + 1) * pw)
+            .filter(|_| y < 10)
+            .unwrap_or_default()
+    };
+    let mut a = [0u8; 256];
+    assert!(!whole_samples::<16, PITCH, 256>(
+        (&line, Some(whole)),
+        (pw, lines),
+        (0, 0),
+        16,
+        &mut a
+    ));
+    assert!(whole_samples::<16, PITCH, 256>(
+        (&line, Some(whole)),
+        (pw, lines),
+        (0, 0),
+        8,
+        &mut a
+    ));
+}
