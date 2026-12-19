@@ -72,16 +72,8 @@ impl Resampler {
                 what: "a rate of 0 or no channels",
             });
         }
-        let common = gcd(rate_in, rate_out);
-        let (step_in, step_out) = (u64::from(rate_in / common), u64::from(rate_out / common));
-        // An even number of common blocks makes both FFT sizes even, so the resampler's delay,
-        // half the input block at the output rate, is a whole number of output samples, and
-        // dropping it leaves the output exactly in time; with odd sizes it lands half a sample
-        // off.
-        let blocks = (CHUNK as u64)
-            .div_ceil(step_in.min(step_out))
-            .next_multiple_of(2);
-        let fft_frames = blocks * (step_in + step_out);
+        let (block_in, block_out) = Self::blocks(rate_in, rate_out);
+        let fft_frames = block_in + block_out;
         // Each channel keeps about three blocks of each side as `f32`s, and the FFT plans a few
         // complex buffers of each size.
         let bytes = fft_frames * (u64::from(channels) * 12 + 32);
@@ -90,7 +82,7 @@ impl Resampler {
         let fft = Fft::<f32>::new_custom(
             rate_in as usize,
             rate_out as usize,
-            usize::try_from(blocks * step_in).map_err(|_| unsupported())?,
+            usize::try_from(block_in).map_err(|_| unsupported())?,
             1,
             channels,
             WindowFunction::BlackmanHarris2,
@@ -113,6 +105,24 @@ impl Resampler {
             given: 0,
             scratch: Vec::new(),
         })
+    }
+
+    /// The samples per channel of each FFT block from `rate_in` to `rate_out` Hz, input and
+    /// output, for rates above 0. A resampler started a whole number of input blocks into a
+    /// stream hands out, from its second block on, the same samples as one started at the
+    /// stream's first, as many output blocks later: each block's output follows from that block
+    /// and the one before.
+    pub fn blocks(rate_in: u32, rate_out: u32) -> (u64, u64) {
+        let common = gcd(rate_in, rate_out).max(1);
+        let (step_in, step_out) = (u64::from(rate_in / common), u64::from(rate_out / common));
+        // An even number of common blocks makes both FFT sizes even, so the resampler's delay,
+        // half the input block at the output rate, is a whole number of output samples, and
+        // dropping it leaves the output exactly in time; with odd sizes it lands half a sample
+        // off.
+        let blocks = (CHUNK as u64)
+            .div_ceil(step_in.min(step_out).max(1))
+            .next_multiple_of(2);
+        (blocks * step_in, blocks * step_out)
     }
 
     /// Resamples a float block at the input rate and the resampler's channel count, handing each

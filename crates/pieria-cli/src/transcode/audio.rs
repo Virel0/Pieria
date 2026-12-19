@@ -7,10 +7,16 @@
 //! a Matroska track's first block, or the start of an MP4 file's presentation. Frame k of the
 //! encoder is then shown at that sample's time plus `k × 1,024` samples, less the encoder's
 //! delay, as ffmpeg's AAC frames start 1,024 samples before the audio they carry.
+//!
+//! A run from a later segment keeps those frames' times but converts only a run-in before its
+//! own segment, and leaves the run-in's frames out ([`start`]): its frames fall where the full
+//! run's do, and their bytes are the full run's where the run-in brings the compressor's gain,
+//! the resampler's place and the encoder's saved bits and average entropy to the full run's.
 
 use std::ffi::OsString;
 use std::ops::ControlFlow;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{self, SyncSender};
+use std::thread::{self, Scope, ScopedJoinHandle};
 
 use pieria_aac::encoder::{DELAY, Encoder, Rate, Settings};
 use pieria_audio::Audio;
@@ -24,6 +30,15 @@ use crate::aac::layout;
 use crate::convert::compressing::Compressing;
 use crate::convert::mixing::{self, Mixing};
 use crate::{Failure, failure, open};
+
+/// Audio frames made ahead of the segments.
+const AUDIO_AHEAD: usize = 512;
+
+mod queue;
+mod start;
+
+pub(crate) use queue::Queue;
+use start::{RUN_IN, Start, trim_block};
 
 /// The samples an AAC frame holds.
 pub(crate) const FRAME: u32 = 1024;
@@ -79,16 +94,56 @@ pub(crate) enum Message {
     End(Result<(), Failure>),
 }
 
-/// Decodes and encodes the audio of the file named `name` as `wanted` asks, from `from_ns` on
-/// the file's timeline, the stream's first sample being at `zero_ns`, sending what it makes on
-/// `send`. Stops early, without an error, if nobody is listening any more.
-pub(crate) fn produce(
+/// Where a run's audio is cut, and where its own frames start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Run {
+    /// The first segment's start, whichever segment the run starts at: the frames count from
+    /// there, so every run's frames fall where the full run's do.
+    pub(crate) from_ns: i64,
+    /// For a run from a later segment, that segment's start: the frames shown before it
+    /// belong to earlier segments and aren't sent.
+    pub(crate) later_ns: Option<i64>,
+    /// For a run from a later segment, the frames encoded and left out before the first it
+    /// sends ([`start`]).
+    pub(crate) run_in: u64,
+}
+
+impl Run {
+    /// A run from segment `from` of those starting at `starts`.
+    pub(crate) fn of(starts: &[i64], from: usize) -> Self {
+        Self {
+            from_ns: starts.first().copied().unwrap_or(0),
+            later_ns: starts.get(from).copied().filter(|_| from > 0),
+            run_in: RUN_IN,
+        }
+    }
+}
+
+/// Starts a thread in `scope` that decodes and encodes the audio of the file named `name` as
+/// `wanted` asks for `run`, the stream's first sample being at `zero_ns` on the file's
+/// timeline; gives the queue its frames come through, and the thread.
+pub(crate) fn spawn<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    name: &'scope OsString,
+    wanted: &'scope Wanted,
+    (run, zero_ns): (Run, i64),
+) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
+    let (send, frames) = mpsc::sync_channel(AUDIO_AHEAD);
+    let spawned = thread::Builder::new()
+        .spawn_scoped(scope, move || produce(name, wanted, (run, zero_ns), &send));
+    let thread = spawned.map_err(|_| failure(Error::Thread))?;
+    Ok((Queue::of(run, frames), thread))
+}
+
+/// Decodes and encodes the audio as [`spawn`] says, sending what it makes on `send`. Stops
+/// early, without an error, if nobody is listening any more.
+fn produce(
     name: &OsString,
     wanted: &Wanted,
-    (from_ns, zero_ns): (i64, i64),
+    (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) {
-    let ended = encode(name, wanted, (from_ns, zero_ns), send);
+    let ended = encode(name, wanted, (run, zero_ns), send);
     // Nobody may be listening: then nothing needs to know.
     let _ = send.send(Message::End(ended));
 }
@@ -96,12 +151,12 @@ pub(crate) fn produce(
 fn encode(
     name: &OsString,
     wanted: &Wanted,
-    times: (i64, i64),
+    (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) -> Result<(), Failure> {
     let source = open(name)?;
     let limits = Limits::default();
-    let mut job = Job::new(wanted, times);
+    let mut job = Job::of(wanted, (run, zero_ns));
     let mut refused: Option<Failure> = None;
     let decoded = pieria_audio::each_block_threaded(
         &source,
@@ -120,16 +175,18 @@ fn encode(
         return Err(f);
     }
     decoded.map_err(failure)?;
-    job.finish(send)
+    job.finish(send).map(|_| ())
 }
 
 /// The conversion under way.
 struct Job<'w> {
     wanted: &'w Wanted,
-    from_ns: i64,
+    run: Run,
     zero_ns: i64,
-    /// Samples at the source's rate still to drop before the first segment, once known.
-    cut: Option<u64>,
+    /// Where the samples are cut and the encoder starts, once the first block gave the rate.
+    start: Option<Start>,
+    /// Samples at the source's rate decoded so far.
+    seen: u64,
     /// The channels and rate decoded, once the first block came: the fold-down is made for
     /// them.
     source: Option<(u8, u32)>,
@@ -147,18 +204,42 @@ struct Started {
     order: Vec<usize>,
     planar: Vec<f32>,
     resampler: Option<Resampler>,
+    /// Resampled samples still to drop before the encoder's first frame.
+    trim: u64,
+    trimmed: Vec<f32>,
     encoder: Encoder,
+    clock: Clock,
+}
+
+/// Where the frames going out stand.
+struct Clock {
+    setup: AudioSetup,
     /// When the next frame is shown, in samples of the encoder's rate.
     next: i64,
+    /// Where a run from a later segment starts: the frames shown before it aren't sent.
+    later_ns: Option<i64>,
 }
 
 impl<'w> Job<'w> {
+    /// A job cutting at `from_ns` and sending every frame.
+    #[cfg(test)]
     fn new(wanted: &'w Wanted, (from_ns, zero_ns): (i64, i64)) -> Self {
+        let run = Run {
+            from_ns,
+            later_ns: None,
+            run_in: RUN_IN,
+        };
+        Self::of(wanted, (run, zero_ns))
+    }
+
+    /// A job for `run`: on the frames of a run from its first segment, sending its own.
+    fn of(wanted: &'w Wanted, (run, zero_ns): (Run, i64)) -> Self {
         Self {
             wanted,
-            from_ns,
+            run,
             zero_ns,
-            cut: None,
+            start: None,
+            seen: 0,
             source: None,
             mixing: None,
             compressing: wanted.compress.map(Compressing::new),
@@ -182,14 +263,20 @@ impl<'w> Job<'w> {
                 "audio whose channels or rate change midway",
             ));
         }
-        let cut = *self.cut.get_or_insert_with(|| {
-            let ns = self.from_ns.saturating_sub(self.zero_ns).max(0);
-            u64::try_from(ticks(ns, rate)).unwrap_or(0)
+        let (run, zero_ns) = (self.run, self.zero_ns);
+        let start = *self.start.get_or_insert_with(|| {
+            Start::of(run, zero_ns, run.run_in, (rate, layout::rate_for(rate)))
         });
         let len = audio.len();
-        let skip = usize::try_from(cut).unwrap_or(usize::MAX).min(len);
-        self.cut = Some(cut - skip as u64);
-        if skip == len {
+        let seen = self.seen;
+        self.seen += len as u64;
+        let skip = usize::try_from(start.cut.saturating_sub(seen))
+            .unwrap_or(usize::MAX)
+            .min(len);
+        // A later run whose run-in starts past the audio's end still sets the encoder up where
+        // the full run has audio, so both end alike: with no frames in these segments.
+        let full_has_audio = seen + len as u64 > start.before;
+        if skip == len && (self.started.is_some() || !full_has_audio) {
             return Ok(ControlFlow::Continue(()));
         }
         floats(audio, skip, &mut self.floats);
@@ -219,16 +306,17 @@ impl<'w> Job<'w> {
         let started = match &mut self.started {
             Some(s) => s,
             None => {
-                let start_ns = self.from_ns.max(self.zero_ns);
-                let made = Started::new(self.wanted, &block, speakers, start_ns, send)?;
+                let times = (run.from_ns.max(zero_ns), run.later_ns);
+                let made = Started::new(self.wanted, &block, speakers, (times, start), send)?;
                 self.started.insert(made)
             }
         };
         started.push(&block, send)
     }
 
-    /// Encodes what's still held and sends the last frames.
-    fn finish(self, send: &SyncSender<Message>) -> Result<(), Failure> {
+    /// Encodes what's still held and sends the last frames; gives how many frames were encoded,
+    /// those of a run-in with them.
+    fn finish(self, send: &SyncSender<Message>) -> Result<u64, Failure> {
         match self.started {
             Some(s) => s.finish(send),
             None => Err(Failure::new(
@@ -240,13 +328,14 @@ impl<'w> Job<'w> {
 }
 
 impl Started {
-    /// The encoder for blocks like `block`, whose channels feed `speakers`, the first of its
-    /// samples shown at `start_ns`; sends the setup.
+    /// The encoder for blocks like `block`, whose channels feed `speakers`, the full run's first
+    /// sample shown at `start_ns`, the frames shown before `later_ns` left out, started at
+    /// `start`; sends the setup.
     fn new(
         wanted: &Wanted,
         block: &FloatBlock<'_>,
         speakers: &[u32],
-        start_ns: i64,
+        ((start_ns, later_ns), start): ((i64, Option<i64>), Start),
         send: &SyncSender<Message>,
     ) -> Result<Self, Failure> {
         let limits = Limits::default();
@@ -263,7 +352,9 @@ impl Started {
             .saturating_mul(1000)
             .clamp(least, settings.most_bit_rate());
         settings.rate = Rate::Average(bits);
-        let encoder = Encoder::new(settings, &limits).map_err(failure)?;
+        let encoder = Encoder::new(settings, &limits)
+            .map_err(failure)?
+            .numbered_from(start.frame);
         let resampler = (block.sample_rate != settings.sample_rate)
             .then(|| Resampler::new(block.sample_rate, settings.sample_rate, channels, &limits))
             .transpose()
@@ -278,13 +369,20 @@ impl Started {
             return Err(Failure::new(1, "the transcode stopped"));
         }
         let delay = i64::try_from(DELAY).unwrap_or(0);
+        let first = i64::try_from(start.frame).unwrap_or(0) * i64::from(FRAME);
         Ok(Self {
             shape: (block.channels, block.sample_rate),
             order,
             planar: Vec::new(),
             resampler,
+            trim: start.trim,
+            trimmed: Vec::new(),
             encoder,
-            next: ticks(start_ns, settings.sample_rate) - delay,
+            clock: Clock {
+                setup,
+                next: ticks(start_ns, settings.sample_rate) - delay + first,
+                later_ns,
+            },
         })
     }
 
@@ -312,9 +410,11 @@ impl Started {
             len: block.len,
             samples: &self.planar,
         };
-        let (encoder, next) = (&mut self.encoder, &mut self.next);
+        let (encoder, next) = (&mut self.encoder, &mut self.clock);
+        let (trim, trimmed) = (&mut self.trim, &mut self.trimmed);
         let pushed = match &mut self.resampler {
             Some(r) => r.push(&ordered, &mut |b| {
+                let b = trim_block(b, trim, trimmed);
                 encoder.push(&b, |frame| sent(send, next, frame))
             }),
             None => encoder.push(&ordered, |frame| sent(send, next, frame)),
@@ -327,28 +427,40 @@ impl Started {
         }
     }
 
-    fn finish(mut self, send: &SyncSender<Message>) -> Result<(), Failure> {
-        let (encoder, next) = (&mut self.encoder, &mut self.next);
+    fn finish(mut self, send: &SyncSender<Message>) -> Result<u64, Failure> {
+        let (encoder, next) = (&mut self.encoder, &mut self.clock);
+        let (trim, trimmed) = (&mut self.trim, &mut self.trimmed);
         if let Some(r) = &mut self.resampler {
-            r.finish(&mut |b| encoder.push(&b, |frame| sent(send, next, frame)))
-                .map_err(failure)?;
+            r.finish(&mut |b| {
+                let b = trim_block(b, trim, trimmed);
+                encoder.push(&b, |frame| sent(send, next, frame))
+            })
+            .map_err(failure)?;
         }
-        let next = &mut self.next;
+        let next = &mut self.clock;
         match self.encoder.finish(|frame| sent(send, next, frame)) {
-            Ok(_) | Err(Error::Thread) => Ok(()),
+            Ok(summary) => Ok(summary.frames),
+            Err(Error::Thread) => Ok(0),
             Err(e) => Err(failure(e)),
         }
     }
 }
 
-/// Sends a frame shown at `next`, and moves `next` on a frame; [`Error::Thread`] when nobody
-/// listens any more.
-fn sent(send: &SyncSender<Message>, next: &mut i64, data: &[u8]) -> Result<(), Error> {
+/// Sends a frame shown at `clock`'s next time, unless a later run starts after it, and moves
+/// that time on a frame; [`Error::Thread`] when nobody listens any more.
+fn sent(send: &SyncSender<Message>, clock: &mut Clock, data: &[u8]) -> Result<(), Error> {
+    let samples = clock.next;
+    clock.next += i64::from(FRAME);
+    if clock
+        .later_ns
+        .is_some_and(|later| clock.setup.ns(samples) < later)
+    {
+        return Ok(());
+    }
     let frame = AudioFrame {
-        samples: *next,
+        samples,
         data: data.to_vec(),
     };
-    *next += i64::from(FRAME);
     send.send(Message::Frame(frame)).map_err(|_| Error::Thread)
 }
 
@@ -375,71 +487,6 @@ fn floats(audio: &Audio<'_>, skip: usize, out: &mut Vec<f32>) {
                 out.extend_from_slice(channel.get(skip..).unwrap_or_default());
             }
         }
-    }
-}
-
-/// The audio frames handed over, taken a segment at a time.
-pub(crate) struct Queue {
-    receive: Receiver<Message>,
-    setup: Option<AudioSetup>,
-    /// A frame read that belongs to a later segment.
-    held: Option<AudioFrame>,
-    ended: bool,
-}
-
-impl Queue {
-    pub(crate) fn new(receive: Receiver<Message>) -> Self {
-        Self {
-            receive,
-            setup: None,
-            held: None,
-            ended: false,
-        }
-    }
-
-    /// The stream's setup, waiting for the first block if need be.
-    pub(crate) fn setup(&mut self) -> Result<AudioSetup, Failure> {
-        while self.setup.is_none() && !self.ended {
-            self.next()?;
-        }
-        self.setup
-            .ok_or_else(|| Failure::new(4, "an audio stream with nothing after the start"))
-    }
-
-    /// The frames shown before `end_ns`, or every frame left without it.
-    pub(crate) fn until(&mut self, end_ns: Option<i64>) -> Result<Vec<AudioFrame>, Failure> {
-        let setup = self.setup()?;
-        let mut out = Vec::new();
-        loop {
-            if self.held.is_none() && !self.ended {
-                self.next()?;
-            }
-            let Some(frame) = self.held.take() else {
-                return Ok(out);
-            };
-            if end_ns.is_some_and(|end| setup.ns(frame.samples) >= end) {
-                self.held = Some(frame);
-                return Ok(out);
-            }
-            out.push(frame);
-        }
-    }
-
-    /// Takes the next message: a frame into `held`, the setup, or the end.
-    fn next(&mut self) -> Result<(), Failure> {
-        match self.receive.recv() {
-            Ok(Message::Setup(s)) => self.setup = Some(s),
-            Ok(Message::Frame(f)) => self.held = Some(f),
-            Ok(Message::End(result)) => {
-                self.ended = true;
-                result?;
-            }
-            Err(_) => {
-                self.ended = true;
-                return Err(Failure::new(4, "the audio thread stopped"));
-            }
-        }
-        Ok(())
     }
 }
 
