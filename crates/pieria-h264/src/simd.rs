@@ -4,9 +4,9 @@
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
 //! checking at run time that the processor has them, loads and stores of whole arrays the
-//! types give the length of, and the rows of a plane a vertical edge is filtered in, read and
-//! written through [`window::Window`] once it has checked that they lie in the plane. The
-//! functions take arrays and slices, never pointers.
+//! types give the length of, and the rows of a plane an edge is filtered in or a block is
+//! written to, read and written through [`window::Window`] once it has checked that they lie
+//! in the plane. The functions take arrays and slices, never pointers.
 //!
 //! - **Transposing a vertical edge's lines** for the deblocking filter: a luma edge's 16 lines
 //!   are 16 rows of 8 samples across it (p3 to q3), which the filter takes as 8 lanes of 16
@@ -40,6 +40,15 @@
 //!   into lanes in registers and back ([`luma_across`], [`chroma_across`]); a horizontal edge's
 //!   lanes are rows of the plane already ([`luma_along`], [`chroma_along`]). Both read and
 //!   write the plane through [`window::Window`].
+//! - **A predicted block written where it lies** ([`put`], [`put_mean`], [`copy`], [`lift`]):
+//!   its rows go to the plane through a window, and at a whole-sample vector come from the
+//!   reference's rows through one made to read. These have no instructions of their own:
+//!   a row is an array the compiler loads and stores whole.
+//! - **Weighted prediction** (8.4.2.3.2, [`put_mixed`]): a sample of each prediction side by
+//!   side as a pair of 16-bit numbers, multiplied by the pair of weights and added into a
+//!   32-bit lane, which holds any two products of a sample and a 16-bit weight; then the
+//!   rounding, the shift and the offset as the formulas have them, and two saturating
+//!   narrowings, which clip as `Clip1` does.
 
 use crate::deblock::filter::{self, Thresholds};
 use crate::mc::interp::{self, Src};
@@ -47,11 +56,15 @@ use crate::mc::interp::{self, Src};
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 mod along;
+mod block;
+mod weighted;
 mod window;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
 pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
+pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
+pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin};
 
 /// What the deblocking filter filters an edge's 16 lanes with: α and β (table 8-16) for lanes 0
 /// to 7 and for lanes 8 to 15 (a luma edge's two halves alike; a chroma edge's Cb and Cr lines,
