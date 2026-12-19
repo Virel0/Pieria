@@ -309,8 +309,8 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   DCT, or without residual where that costs less. It is also tried as an intra block only
   where its sum is over twice the step a sample. The deblocking filter's levels are
   `base_q_idx / 6` in every plane, where the level search starts, without a search. That holds
-  for key frames too, whose search is otherwise preset 4's, as CDEF and loop restoration
-  are. Measured on 20 frames of the 1080p clips
+  for key frames too, whose search was otherwise preset 4's at first (see below), as CDEF and
+  loop restoration are. Measured on 20 frames of the 1080p clips
   B and C of that benchmark at quantizers 80, 120 and 160, on one thread, against preset 4 by
   bytes at equal PSNR-Y: the thresholds above cost 21 % more bytes for a tenth to an eighth
   of the processor time; splitting at half the step instead of an eighth cost 62 % more; the
@@ -352,6 +352,32 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   0.6 to 1.2 % more bytes and 0.05 to 0.2 dB less luma SSIM on 20 frames of the 1080p clips
   B and C. The numbers against SVT-AV1 are in
   `docs/benchmarks/2026-12-18-av1-fast-apart.md`.
+- **Preset 5 decides a key frame's squares once** (decided 2026-12-18). Preset 4's
+  search codes every square of a key frame several ways to compare costs, which preset 5
+  has no time for. Now each square is decided top down, in the wavefront as before: its luma is predicted from the samples
+  reconstructed around it with seven modes (`DC_PRED`, `V_PRED`, `H_PRED`, the three smooth
+  modes and `PAETH_PRED`), and the one nearest the source kept, by the sum of absolute
+  differences plus the square root of the multiplier times a guess at the mode's bits. A
+  32 × 32 or 16 × 16 square that mode predicts within three sixteenths of the quantizer's
+  step a sample is coded whole, others are split, down to 8 × 8. A block is coded once: luma
+  with that mode and the DCT, chroma with the same mode and the transform type it implies.
+  Measured on the first frame of the 1080p clips A, B and C at quantizers 40, 80, 120, 160
+  and 200, on one thread, against preset 4's search by bytes at the same luma SSIM, and by
+  the instructions the whole encode retires: +1.0 %, +2.9 % and +5.0 % of the bytes for 3.2,
+  3.2 and 3.8 times fewer instructions. What was tried on the way, at two sixteenths of the
+  step: all thirteen modes, the luma transform type the mode implies and chroma's own best
+  mode cost +6.7 %, +12.6 % and +11.0 %; leaving out the six modes at other angles alone
+  brought that to +5.7 %, +9.7 % and +8.8 % (the sum of absolute differences picks them
+  where their bits don't pay), the DCT alone to +6.2 %, +12.1 % and +10.1 %, and chroma
+  taking luma's mode to +5.9 %, +11.7 % and +10.7 %; the three together to +3.9 %, +3.1 % and
+  +4.5 %. With them, one sixteenth of the step cost +3.9 %, +6.5 % and +6.7 %, four
+  +1.5 %, +4.2 % and +6.5 %, six -3.3 %, +12.2 % and +14.9 %. The best of the four
+  transform types for luma would save 0.8 to 2 % more for 22 to 45 % more instructions, so it
+  is left out. Blocks of inter frames tried again as intra blocks are still coded as
+  preset 4 codes them. The numbers against SVT-AV1 are in
+  `docs/benchmarks/2026-12-18-av1-fast-key.md`: with a bit rate to meet, clips B and C keep
+  their bits at the same SSIM within a point, and clip A, whose score hardly depends on the
+  rate, goes from fewer bits than SVT-AV1 to more, which that note looks into.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
