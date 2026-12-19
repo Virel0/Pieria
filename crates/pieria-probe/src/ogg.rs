@@ -54,7 +54,8 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 name(&mut stream, c);
             }
             let last = last_granule(source, l.serial, at, end)?.map(|(g, _)| g);
-            longest = longest.max(last.and_then(|g| length_ns(&stream, g)));
+            stream.duration_ns = last.and_then(|g| length_ns(&stream, g));
+            longest = longest.max(stream.duration_ns);
             streams.push(stream);
         }
         duration_ns = match (duration_ns, longest) {
@@ -188,6 +189,8 @@ fn stream(index: usize, l: &Logical) -> Stream {
         hearing_impaired: None,
         visual_impaired: None,
         commentary: None,
+        // From its last granule position, once that's found.
+        duration_ns: None,
         details,
     }
 }

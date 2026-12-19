@@ -96,3 +96,34 @@ fn tables(t: &Track) -> Result<Timing, Error> {
     }
     Ok(timing)
 }
+
+/// How long a track lasts, in nanoseconds, as ffprobe gives a track's duration in the files
+/// observed (`docs/observations/stream-durations.md`): its media header's duration, or what its
+/// edit list shows of its media if that's shorter, the non-empty edits' durations in the
+/// movie's time scale. In a fragmented file, whose headers may count only the samples in the
+/// movie atom, or none, where its samples end in decode time if that's later.
+pub(super) fn track_duration_ns(movie: &Movie, t: &Track, timing: &Timing) -> Option<u64> {
+    let ns = |ticks: u64, scale: u32| {
+        (ticks > 0 && scale > 0)
+            .then(|| u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(scale)).ok())
+            .flatten()
+    };
+    let shown = t
+        .edits
+        .iter()
+        .filter(|e| e.media_time.is_some())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let header = match (
+        ns(t.media_duration, t.timescale),
+        ns(shown, movie.timescale),
+    ) {
+        (Some(media), Some(shown)) => Some(media.min(shown)),
+        (media, shown) => media.or(shown),
+    };
+    if movie.fragmented {
+        header.max(ns(timing.end, t.timescale))
+    } else {
+        header.or_else(|| ns(timing.end, t.timescale))
+    }
+}
