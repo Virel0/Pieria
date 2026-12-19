@@ -30,8 +30,7 @@ impl<'a, L: Layout> Cavlc<'a, L> {
     /// `nC` of a luma 4x4 block at (`x`, `y`) of the picture's grid, the `blk`-th of
     /// macroblock `at.mb` (9.2.1): the mean of the counts of the blocks left and above. A
     /// neighbour inside the macroblock comes before the block (6.4.11.4), so its count is read
-    /// from the grid next to the block's without looking the block up; in an MBAFF frame the
-    /// grid's places go by the pair, and every neighbour is looked up.
+    /// from the grid next to the block's without looking the block up.
     fn luma_nc(&self, pic: &Current, at: Here, (x, y): (usize, usize), blk: u8) -> i32 {
         let count = |nx, ny| {
             pic.block::<L>(nx, ny, at.mb, blk, at.slice)
@@ -45,12 +44,12 @@ impl<'a, L: Layout> Cavlc<'a, L> {
                 .map(|&n| i32::from(n))
         };
         let (xi, yi) = (x as isize, y as isize);
-        let left = if !L::PAIRS && x % 4 != 0 {
+        let left = if x % 4 != 0 {
             near(1)
         } else {
             count(xi - 1, yi)
         };
-        let above = if !L::PAIRS && y % 4 != 0 {
+        let above = if y % 4 != 0 {
             near(pic.w4())
         } else {
             count(xi, yi - 1)
@@ -65,8 +64,8 @@ impl<'a, L: Layout> Cavlc<'a, L> {
 
     /// `nC` of chroma 4x4 block `blk` of component `comp`.
     fn chroma_nc(pic: &Current, at: Here, comp: u8, blk: u8) -> i32 {
-        let x = ((at.mb % pic.mbs_x) * 2 + usize::from(blk % 2)) as isize;
-        let y = ((at.mb / pic.mbs_x) * 2 + usize::from(blk / 2)) as isize;
+        let x = (at.first.0 / 2 + usize::from(blk % 2)) as isize;
+        let y = (at.first.1 / 2 + usize::from(blk / 2)) as isize;
         let grid = pic.chroma_counts.get(usize::from(comp));
         let count = |nx, ny| {
             let (_, i) = pic.chroma_block::<L>(nx, ny, at.mb, at.slice)?;
@@ -164,9 +163,10 @@ impl<L: Layout> Entropy for Cavlc<'_, L> {
         max: usize,
     ) -> Result<u8, Corrupt> {
         let nc = match block {
-            Block::LumaDc => self.luma_nc(pic, at, block_xy(pic.mbs_x, at.mb, 0), 0),
+            Block::LumaDc => self.luma_nc(pic, at, at.block(0), 0),
             Block::LumaAc(blk) | Block::Luma4x4(blk) => {
-                let xy = block_xy(pic.mbs_x, at.mb, usize::from(blk));
+                let xy = at.block(usize::from(blk));
+                debug_assert_eq!(xy, block_xy(pic.mbs_x, at.mb, usize::from(blk)));
                 self.luma_nc(pic, at, xy, blk)
             }
             Block::ChromaDc(_) => -1,

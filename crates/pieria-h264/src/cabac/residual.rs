@@ -62,6 +62,16 @@ impl<L: Layout> Cabac<'_, L> {
         inner(n)
     }
 
+    /// `condTermFlagN` of a neighbour inside the macroblock, `back` places before the block at
+    /// `here` in the grid `counts`: whether it was coded. Such a neighbour was decoded before
+    /// the block and is no I_PCM macroblock's, so its flag in the grid is the term, with no
+    /// need to find it as a block of another macroblock is found (6.4.11.4).
+    fn near(counts: &[u8], here: usize, back: usize) -> bool {
+        here.checked_sub(back)
+            .and_then(|i| counts.get(i))
+            .is_some_and(|&c| c != 0)
+    }
+
     /// `ctxIdxInc` of `coded_block_flag` (9.3.3.1.1.9).
     fn coded_inc(pic: &Current, at: Here, block: Block) -> usize {
         let terms = match block {
@@ -84,7 +94,8 @@ impl<L: Layout> Cabac<'_, L> {
                 (term(false), term(true))
             }
             Block::LumaAc(blk) | Block::Luma4x4(blk) => {
-                let (x, y) = block_xy(pic.mbs_x, at.mb, usize::from(blk));
+                let (x, y) = at.block(usize::from(blk));
+                debug_assert_eq!((x, y), block_xy(pic.mbs_x, at.mb, usize::from(blk)));
                 let term = |dx: isize, dy: isize| {
                     let found =
                         pic.block::<L>(x as isize + dx, y as isize + dy, at.mb, blk, at.slice);
@@ -94,11 +105,24 @@ impl<L: Layout> Cabac<'_, L> {
                             .is_some_and(|&c| c != 0)
                     })
                 };
-                (term(-1, 0), term(0, -1))
+                let near = |back| Self::near(&pic.counts, y * pic.w4() + x, back);
+                let terms = (
+                    if x % 4 != 0 { near(1) } else { term(-1, 0) },
+                    if y % 4 != 0 {
+                        near(pic.w4())
+                    } else {
+                        term(0, -1)
+                    },
+                );
+                debug_assert_eq!(terms, (term(-1, 0), term(0, -1)), "luma block {blk}");
+                terms
             }
             Block::ChromaAc(comp, blk) => {
-                let x = ((at.mb % pic.mbs_x) * 2 + usize::from(blk % 2)) as isize;
-                let y = ((at.mb / pic.mbs_x) * 2 + usize::from(blk / 2)) as isize;
+                let (ux, uy) = (
+                    at.first.0 / 2 + usize::from(blk % 2),
+                    at.first.1 / 2 + usize::from(blk / 2),
+                );
+                let (x, y) = (ux as isize, uy as isize);
                 let grid = pic.chroma_counts.get(usize::from(comp));
                 let term = |nx: isize, ny: isize| {
                     let found = pic.chroma_block::<L>(nx, ny, at.mb, at.slice);
@@ -108,7 +132,26 @@ impl<L: Layout> Cabac<'_, L> {
                             .is_some_and(|&c| c != 0)
                     })
                 };
-                (term(x - 1, y), term(x, y - 1))
+                let w2 = pic.mbs_x * 2;
+                let near = |back| Self::near(grid.map_or(&[], |g| g), uy * w2 + ux, back);
+                let terms = (
+                    if blk % 2 != 0 {
+                        near(1)
+                    } else {
+                        term(x - 1, y)
+                    },
+                    if blk / 2 != 0 {
+                        near(w2)
+                    } else {
+                        term(x, y - 1)
+                    },
+                );
+                debug_assert_eq!(
+                    terms,
+                    (term(x - 1, y), term(x, y - 1)),
+                    "chroma block {blk}"
+                );
+                terms
             }
             Block::Luma8x8(_) => (false, false),
         };
@@ -173,13 +216,14 @@ fn block_bins(
         let sig = below.get_mut(sig_base..).unwrap_or_default();
         if cat == 5 {
             let sig_8x8 = if field { &SIG_8X8_FIELD } else { &SIG_8X8 };
-            let (Some(sig), Some(last)) = (
-                sig.first_chunk_mut::<15>(),
-                from_last.first_chunk_mut::<9>(),
-            ) else {
+            // An 8x8 block's 9 last-significance contexts follow its 15 significance ones.
+            let Some(both) = sig
+                .first_chunk_mut::<15>()
+                .zip(from_last.first_chunk_mut::<9>())
+            else {
                 return Err(Corrupt);
             };
-            map_8x8(e, (sig, last), sig_8x8, &mut positions)
+            map_8x8(e, both, sig_8x8, &mut positions)
         } else {
             let (Some(sig), Some(last)) = (
                 sig.first_chunk_mut::<15>(),
@@ -231,8 +275,29 @@ fn map(
     count + 1
 }
 
+/// Where [`map_8x8`] keeps the last-significance contexts in its copy: after the 15
+/// significance ones.
+const LAST_AT: u8 = 16;
+
+/// [`LAST_8X8`] as places in [`map_8x8`]'s copy of the contexts.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "worked out at compile time, where an index past a table stops the build"
+)]
+const LAST_PLACE: [u8; 63] = {
+    let mut at = [0; 63];
+    let mut i = 0;
+    while i < 63 {
+        at[i] = LAST_AT + LAST_8X8[i];
+        i += 1;
+    }
+    at
+};
+
 /// [`map`] for an 8x8 block (category 5), whose flags' contexts go by `sig_8x8` and
-/// [`LAST_8X8`] from `sig` and `last`.
+/// [`LAST_8X8`] from `sig` and `last`. The 24 states are copied into 32 bytes on the stack for
+/// the block's bins and copied back after: a place of five bits needs no check there, and no
+/// register holds where they are.
 #[inline(always)]
 fn map_8x8(
     e: &mut Engine<'_>,
@@ -240,22 +305,42 @@ fn map_8x8(
     sig_8x8: &[u8; 63],
     positions: &mut [u8; 64],
 ) -> usize {
+    let mut states = [0u8; 32];
+    if let Some((s, l)) = states.split_first_chunk_mut::<15>() {
+        *s = *sig;
+        if let Some(l) = l.get_mut(1..).and_then(<[u8]>::first_chunk_mut::<9>) {
+            *l = *last;
+        }
+    }
     let mut count = 0;
-    for (i, (&si, &li)) in sig_8x8.iter().zip(&LAST_8X8).enumerate() {
-        if sig.get_mut(usize::from(si)).map_or(0, |s| e.decision(s)) == 1 {
+    let mut ended = false;
+    for (i, (&si, &li)) in sig_8x8.iter().zip(&LAST_PLACE).enumerate() {
+        let state = states.get_mut(usize::from(si & 31));
+        if state.map_or(0, |s| e.decision(s)) == 1 {
             if let Some(p) = positions.get_mut(count & 63) {
                 *p = i as u8;
             }
             count += 1;
-            if last.get_mut(usize::from(li)).map_or(0, |l| e.decision(l)) == 1 {
-                return count;
+            let state = states.get_mut(usize::from(li & 31));
+            if state.map_or(0, |l| e.decision(l)) == 1 {
+                ended = true;
+                break;
             }
         }
     }
-    if let Some(p) = positions.get_mut(count) {
-        *p = 63;
+    if !ended {
+        if let Some(p) = positions.get_mut(count) {
+            *p = 63;
+        }
+        count += 1;
     }
-    count + 1
+    if let Some((s, l)) = states.split_first_chunk::<15>() {
+        *sig = *s;
+        if let Some(l) = l.get(1..).and_then(<[u8]>::first_chunk::<9>) {
+            *last = *l;
+        }
+    }
+    count
 }
 
 /// The levels of the coefficients at `positions`, the last first (9.3.2.3 and 9.3.3.1.3), with
