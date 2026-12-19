@@ -54,6 +54,17 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   at most that frame bound and 64 bytes of other OBUs, or a luma plane extended to whole
   superblocks at 2 bytes a sample, whichever is larger. The tile's buffer grows by doubling but
   never past the frame bound; a tile that would is abandoned and the frame coded again.
+  An encoder keeps the planes and the grid of a frame for the next one instead of
+  allocating them for each: at most three sets of planes, each of the size a frame takes
+  anyway, so the largest allocation stays what it was. The peak does not everywhere: the
+  kept buffers stay mapped between frames, where the allocator could give freed ones back,
+  and over twelve 1080p encodes the peak fell by 7 to 24 MiB on aarch64 and, on x86-64 with
+  glibc, fell by 5 MiB in one, stayed in one and rose by 2 to 8 MiB in ten. A sequence predicts
+  from the planes the frame before was reconstructed in, not from a copy, and CDEF writes
+  into kept planes. What a kept buffer holds is never read: every sample is written first,
+  which a test holds the encoder to by coding a picture after another and alone. A block's
+  working vectors are kept from block to block the same way, and a skipped block holds no
+  levels (`docs/benchmarks/2026-12-19-av1-buffers.md`, decided 2026-12-19).
 - **Entropy coder:** the mirror of the symbol decoder (8.2): the same interval arithmetic and
   CDF adaptation, bytes given out once no later symbol can change them but by a carry, and the
   end written so the exit process finds its trailing one bit at `n - 15` with zeros after it.
@@ -432,6 +443,18 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   neighbours all lie inside the frame is filtered a row at a time in 16-bit arithmetic,
   reading only the neighbours whose strength isn't zero; the samples are the same. The
   numbers against SVT-AV1 are in `docs/benchmarks/2026-12-18-av1-fast-cdef.md`.
+  That filter has NEON and SSE4.1 code beside its twin (`simd::cdef`, decided 2026-12-19),
+  as the compiler left the plain loop one sample at a time on both: a block of 8 × 8 with
+  twelve neighbours takes 153 ns against 1,055 ns on aarch64. The fast motion search's sums
+  of absolute differences, taken straight from the planes, go through a block in one call
+  (`simd::rows`), with SSE2 code on x86-64, where the compiler's own widened four samples
+  at a time; on aarch64 the compiler's code for the twin stays, hand-written NEON a row at
+  a time having measured slower. A block that reaches above or below the reference reads
+  whole rows from its first or last row, where every sample was clamped on its own, which
+  the frame's last row of superblocks paid for on every vector tried. And a vector's sum
+  stops once it can no longer cost less than the best so far: the search only asks whether
+  it does, so no choice changes. Every stream is the same
+  (`docs/benchmarks/2026-12-19-av1-hot-loops.md`).
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

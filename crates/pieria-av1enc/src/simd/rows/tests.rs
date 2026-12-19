@@ -1,0 +1,154 @@
+use super::{sad, sad_mean, sad_mean_twin, sad_twin};
+use crate::simd::levels;
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u16 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 40) as u16
+    }
+}
+
+#[test]
+fn sums_over_rows_equal_the_twins_for_any_16_bits() {
+    let mut rng = Lcg(11);
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 64, 100, 4096] {
+        let mut row = |mask: u16| -> Vec<u16> { (0..n).map(|_| rng.next() & mask).collect() };
+        // Samples as a frame holds them, and any 16 bits.
+        for mask in [255, 1023, u16::MAX] {
+            let (s, a, b) = (row(mask), row(mask), row(mask));
+            for at in levels() {
+                assert_eq!(sad(at, &s, &a), sad_twin(&s, &a), "{n} {mask} {at:?}");
+                let mean = sad_mean_twin(&s, &a, &b);
+                assert_eq!(sad_mean(at, &s, &a, &b), mean, "{n} {mask} {at:?}");
+            }
+        }
+        // The largest differences, each way, and a mean that rounds up from the largest.
+        let (zeros, full) = (vec![0u16; n], vec![u16::MAX; n]);
+        let nearly = vec![u16::MAX - 1; n];
+        for at in levels() {
+            assert_eq!(sad(at, &zeros, &full), 65_535 * n as u32);
+            assert_eq!(sad(at, &full, &zeros), 65_535 * n as u32);
+            assert_eq!(sad_mean(at, &zeros, &full, &nearly), 65_535 * n as u32);
+            assert_eq!(sad_mean(at, &full, &zeros, &zeros), 65_535 * n as u32);
+            assert_eq!(sad_mean(at, &full, &full, &full), 0);
+        }
+    }
+}
+
+#[test]
+fn a_mean_rounds_up_and_unequal_lengths_take_the_shortest() {
+    for at in levels() {
+        // (3 + 4) / 2 rounds up to 4; (0 + 1) / 2 to 1.
+        assert_eq!(sad_mean(at, &[4, 0, 9], &[3, 0, 9], &[4, 1, 9]), 1);
+        assert_eq!(sad_mean(at, &[10; 9], &[3; 9], &[4; 9]), 54);
+        assert_eq!(sad(at, &[1, 2, 3], &[0, 0]), 3);
+        assert_eq!(sad_mean(at, &[5, 5, 5], &[1, 1], &[3]), 3);
+        assert_eq!(sad(at, &[], &[1]), 0);
+    }
+}
+
+#[test]
+fn a_sum_past_32_bits_is_the_twins_modulo_2_to_the_32() {
+    // 65,537 of the largest difference is the last sum 32 bits hold; past it both wrap.
+    for n in [65_537usize, 65_538, 65_544] {
+        let (zeros, full) = (vec![0u16; n], vec![u16::MAX; n]);
+        let sum = (65_535 * n as u64) as u32;
+        for at in levels() {
+            assert_eq!(sad(at, &full, &zeros), sum, "{n} {at:?}");
+            assert_eq!(sad_mean(at, &zeros, &full, &full), sum, "{n} {at:?}");
+        }
+        assert_eq!(sad_twin(&full, &zeros), sum);
+        assert_eq!(sad_mean_twin(&zeros, &full, &full), sum);
+    }
+    assert_eq!(
+        sad_twin(&vec![u16::MAX; 65_537], &vec![0; 65_537]),
+        u32::MAX
+    );
+}
+
+#[test]
+#[ignore = "a timing, run by hand: cargo test --release -p pieria-av1enc rows -- --ignored"]
+fn time_the_sums_over_rows() {
+    use std::time::Instant;
+    let mut rng = Lcg(5);
+    let rows: Vec<Vec<u16>> = (0..3)
+        .map(|_| (0..64).map(|_| rng.next() & 1023).collect())
+        .collect();
+    for at in levels() {
+        for n in [8, 16, 32, 64] {
+            let (s, a, b) = (&rows[0][..n], &rows[1][..n], &rows[2][..n]);
+            let start = Instant::now();
+            let mut total = 0u64;
+            for _ in 0..2_000_000 {
+                total += u64::from(sad(at, std::hint::black_box(s), std::hint::black_box(a)));
+            }
+            let whole = start.elapsed().as_nanos() / 20_000;
+            let start = Instant::now();
+            for _ in 0..2_000_000 {
+                total += u64::from(sad_mean(at, std::hint::black_box(s), a, b));
+            }
+            let half = start.elapsed().as_nanos() / 20_000;
+            println!("{at:?}: a row of {n}: {whole} and {half} hundredths of a ns ({total})");
+        }
+    }
+}
+
+#[test]
+fn a_block_sums_its_rows_and_stops_at_its_bound() {
+    use super::{LOOK, Pair, sad_block, sad_block_twin};
+    let mut rng = Lcg(9);
+    for n in [1, 4, 7, 8, 16, 33, 64] {
+        let (sa, sb) = (n + 3, n + 9);
+        let a: Vec<u16> = (0..sa * (n + 1) + 1).map(|_| rng.next() & 1023).collect();
+        let b: Vec<u16> = (0..sb * (n + 1) + 1).map(|_| rng.next() & 1023).collect();
+        for mean_with in [None, Some(1), Some(sb), Some(sb + 1)] {
+            let pair = Pair {
+                block: (&a, sa),
+                against: (&b, sb),
+                mean_with,
+                n,
+            };
+            // The rows one by one, as the twins of a row sum them.
+            let row = |i: usize| {
+                let (s, r) = (&a[i * sa..i * sa + n], &b[i * sb..i * sb + n]);
+                u64::from(match mean_with {
+                    Some(after) => sad_mean_twin(s, r, &b[i * sb + after..i * sb + after + n]),
+                    None => sad_twin(s, r),
+                })
+            };
+            let whole: u64 = (0..n).map(row).sum();
+            assert_eq!(sad_block_twin(&pair, u64::MAX), whole);
+            for stop in [0, 1, whole / 3, whole, whole + 1, u64::MAX] {
+                // The first sum, looked at every few rows, that reaches the bound.
+                let mut stopped = 0;
+                for i in 0..n {
+                    stopped += row(i);
+                    if i % LOOK == LOOK - 1 && stopped >= stop {
+                        break;
+                    }
+                }
+                for at in levels() {
+                    assert_eq!(sad_block(at, &pair, stop), stopped, "{n} {stop} {at:?}");
+                }
+            }
+        }
+        // A plane that ends before the block's last row gives the rows it holds.
+        let short = Pair {
+            block: (&a, sa),
+            against: (&b[..sb * n.saturating_sub(1)], sb),
+            mean_with: None,
+            n,
+        };
+        for at in levels() {
+            assert_eq!(
+                sad_block(at, &short, u64::MAX),
+                sad_block_twin(&short, u64::MAX)
+            );
+        }
+    }
+}

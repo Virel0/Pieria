@@ -21,12 +21,14 @@ const ROUND0: u32 = 3;
 /// `InterRound1` for single prediction; `InterPostRound` is then 0.
 const ROUND1: u32 = 11;
 
-/// A reference frame: the decoded planes of an earlier frame, each by rows at its visible
-/// size (`RefUpscaledWidth` and `RefFrameHeight`, halved and rounded up for chroma), borrowed
-/// rather than copied.
+/// A reference frame: the decoded planes of an earlier frame, each by rows, of which the
+/// visible part is read (`RefUpscaledWidth` and `RefFrameHeight`, halved and rounded up for
+/// chroma), borrowed rather than copied.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Reference<'a> {
-    planes: &'a [Vec<u16>; 3],
+    planes: [&'a [u16]; 3],
+    /// How many samples each plane holds to a row: its visible width or more.
+    strides: [usize; 3],
     widths: [usize; 3],
     heights: [usize; 3],
 }
@@ -42,8 +44,32 @@ impl<'a> Reference<'a> {
             .iter()
             .zip(widths.iter().zip(&heights))
             .all(|(p, (w, h))| p.len() == w * h && *w > 0);
+        let [y, u, v] = planes;
         fits.then_some(Self {
-            planes,
+            planes: [y, u, v],
+            strides: widths,
+            widths,
+            heights,
+        })
+    }
+
+    /// The reference made of the reconstruction `planes` of a frame of `width` × `height`
+    /// luma samples, 4:2:0, each plane whole and at least that large; none if one is smaller.
+    pub(crate) fn of_planes(planes: &'a [Plane; 3], width: usize, height: usize) -> Option<Self> {
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        let widths = [width, cw, cw];
+        let heights = [height, ch, ch];
+        let [y, u, v] = planes;
+        let (y, u, v) = (y.whole()?, u.whole()?, v.whole()?);
+        let strides = planes.each_ref().map(Plane::width);
+        let fits = [y, u, v]
+            .iter()
+            .zip(&strides)
+            .zip(widths.iter().zip(&heights))
+            .all(|((p, stride), (w, h))| *w > 0 && stride >= w && p.len() >= stride * h);
+        fits.then_some(Self {
+            planes: [y, u, v],
+            strides,
             widths,
             heights,
         })
@@ -52,32 +78,38 @@ impl<'a> Reference<'a> {
     /// The sample of `plane` at column `x`, row `y`, each clamped into the plane
     /// (`Clip3( 0, lastX, … )`).
     fn at(&self, plane: usize, x: i64, y: i64) -> i32 {
-        let (Some(&w), Some(&h), Some(p)) = (
+        let (Some(&w), Some(&h), Some(p), Some(&stride)) = (
             self.widths.get(plane),
             self.heights.get(plane),
             self.planes.get(plane),
+            self.strides.get(plane),
         ) else {
             return 0;
         };
         let x = x.clamp(0, w as i64 - 1) as usize;
         let y = y.clamp(0, h as i64 - 1) as usize;
-        i32::from(p.get(y * w + x).copied().unwrap_or(0))
+        i32::from(p.get(y * stride + x).copied().unwrap_or(0))
     }
 
     /// Copies the `w` × `h` samples of `plane` whose top left is at `x`, `y` (which may lie
     /// outside the plane) into `out`, by rows.
     pub(crate) fn window(&self, plane: usize, x: i64, y: i64, w: usize, h: usize, out: &mut [i32]) {
-        let (Some(&pw), Some(&ph), Some(p)) = (
+        let (Some(&pw), Some(&ph), Some(p), Some(&stride)) = (
             self.widths.get(plane),
             self.heights.get(plane),
             self.planes.get(plane),
+            self.strides.get(plane),
         ) else {
             return;
         };
-        let inside = x >= 0 && y >= 0 && x as usize + w <= pw && y as usize + h <= ph;
+        // A row whose columns all lie in the plane is read whole, from the plane's first or
+        // last row where it lies above or below: what the clamp gives sample by sample.
+        let across = x >= 0 && x as usize + w <= pw;
+        let last = (ph as i64 - 1).max(0);
         for (i, line) in out.chunks_mut(w).take(h).enumerate() {
-            if inside {
-                let start = (y as usize + i) * pw + x as usize;
+            if across {
+                let row = (y + i as i64).clamp(0, last) as usize;
+                let start = row * stride + x as usize;
                 if let Some(src) = p.get(start..start + w) {
                     for (d, &s) in line.iter_mut().zip(src) {
                         *d = i32::from(s);
@@ -100,43 +132,68 @@ impl Reference<'_> {
     pub(crate) fn sad(
         &self,
         source: &Plane,
-        (x, y, n): (usize, usize, usize),
-        (dx, dy): (i64, i64),
+        block: (usize, usize, usize),
+        whole: (i64, i64),
         half: (bool, bool),
+    ) -> u64 {
+        self.sad_until(source, block, (whole, half), u64::MAX)
+    }
+
+    /// [`Reference::sad`] for a search that needs the sum only if it is under `stop`: a
+    /// block wholly inside the reference may give the sum of its first rows instead, once
+    /// that is `stop` or more ([`simd::rows::sad_block`]).
+    pub(crate) fn sad_until(
+        &self,
+        source: &Plane,
+        (x, y, n): (usize, usize, usize),
+        ((dx, dy), half): ((i64, i64), (bool, bool)),
+        stop: u64,
     ) -> u64 {
         let [plane, ..] = self.planes;
         let [pw, ..] = self.widths;
+        let [stride, ..] = self.strides;
         let [ph, ..] = self.heights;
         let (rx, ry) = (x as i64 + dx, y as i64 + dy);
         let (ex, ey) = (usize::from(half.0), usize::from(half.1));
-        let inside = rx >= 0 && ry >= 0 && rx as usize + n + ex <= pw && ry as usize + n + ey <= ph;
+        let at = simd::level();
+        if rx >= 0 && ry >= 0 && rx as usize + n + ex <= pw && ry as usize + n + ey <= ph {
+            let first = ry as usize * stride + rx as usize;
+            let pair = simd::rows::Pair {
+                block: (source.from(x, y), source.width()),
+                against: (plane.get(first..).unwrap_or(&[]), stride),
+                mean_with: (ex + ey > 0).then_some(ex + ey * stride),
+                n,
+            };
+            return simd::rows::sad_block(at, &pair, stop);
+        }
+        // Rows whose columns all lie in the plane are read whole, from the plane's first or
+        // last row where they lie above or below: what the clamp gives sample by sample.
+        let across = rx >= 0 && rx as usize + n + ex <= pw;
+        let last = (ph as i64 - 1).max(0);
         let mut total = 0u64;
         for i in 0..n {
             let src = source.row(x, y + i, n);
-            let mut line = 0u32;
-            if inside {
-                let start = (ry as usize + i) * pw + rx as usize;
+            if across {
+                let row = ry + i as i64;
+                let start = row.clamp(0, last) as usize * stride + rx as usize;
                 let a = plane.get(start..start + n).unwrap_or(&[]);
                 if ex + ey == 0 {
-                    for (&s, &r) in src.iter().zip(a) {
-                        line += u32::from(s.abs_diff(r));
-                    }
+                    total += u64::from(simd::rows::sad(at, src, a));
                 } else {
-                    let other = start + ex + ey * pw;
+                    let below = (row + ey as i64).clamp(0, last) as usize;
+                    let other = below * stride + rx as usize + ex;
                     let b = plane.get(other..other + n).unwrap_or(&[]);
-                    for ((&s, &r), &q) in src.iter().zip(a).zip(b) {
-                        let mean = (u32::from(r) + u32::from(q)).div_ceil(2);
-                        line += u32::from(s).abs_diff(mean);
-                    }
+                    total += u64::from(simd::rows::sad_mean(at, src, a, b));
                 }
             } else {
+                let mut line = 0u32;
                 for (j, &s) in src.iter().enumerate() {
                     let (cx, cy) = (rx + j as i64, ry + i as i64);
                     let r = self.at(0, cx, cy) + self.at(0, cx + ex as i64, cy + ey as i64);
                     line += u32::from(s).abs_diff((r as u32).div_ceil(2));
                 }
+                total += u64::from(line);
             }
-            total += u64::from(line);
         }
         total
     }
@@ -152,14 +209,18 @@ impl Reference<'_> {
     ) -> u64 {
         let [plane, ..] = self.planes;
         let [pw, ..] = self.widths;
+        let [stride, ..] = self.strides;
         let [ph, ..] = self.heights;
         let (rx, ry) = (x as i64 + dx, y as i64 + dy);
-        let inside = rx >= 0 && ry >= 0 && rx as usize + n <= pw && ry as usize + n <= ph;
+        // As [`Reference::sad`] reads its rows.
+        let across = rx >= 0 && rx as usize + n <= pw;
+        let last = (ph as i64 - 1).max(0);
         let mut total = 0u32;
         for i in (2..n).step_by(4) {
             let src = source.row(x, y + i, n).iter().skip(2).step_by(4);
-            if inside {
-                let start = (ry as usize + i) * pw + rx as usize;
+            if across {
+                let row = (ry + i as i64).clamp(0, last) as usize;
+                let start = row * stride + rx as usize;
                 let line = plane.get(start..start + n).unwrap_or(&[]);
                 for (&s, &r) in src.zip(line.iter().skip(2).step_by(4)) {
                     total += u32::from(s.abs_diff(r));
@@ -204,6 +265,17 @@ fn taps(filter: usize, phase: usize) -> [i32; 8] {
     out
 }
 
+/// Vectors the two passes of a prediction work in, kept from one prediction to the next:
+/// each is cleared and sized by the pass that fills it, so what it holds between is never
+/// read.
+#[derive(Debug, Default)]
+pub(crate) struct Room {
+    /// The reference samples the first pass filters.
+    window: Vec<i32>,
+    /// The first pass's rows.
+    rows: Vec<i32>,
+}
+
 /// Predicts the `w` × `h` block of `plane` at `x`, `y` from `reference` moved by `mv`, into
 /// `out` by rows: the block inter prediction process (7.11.3.4) and the clip of 7.11.3.1.
 #[allow(clippy::too_many_arguments, reason = "the process's own inputs")]
@@ -218,6 +290,21 @@ pub(crate) fn predict(
     bit_depth: u8,
     out: &mut [i32],
 ) {
+    let room = &mut Room::default();
+    predict_in(reference, (plane, x, y), (w, h), mv, bit_depth, out, room);
+}
+
+/// [`predict`] for the block at `at` (its plane, `x` and `y`) of `size` (`w` and `h`),
+/// working in `room`.
+pub(crate) fn predict_in(
+    reference: &Reference<'_>,
+    (plane, x, y): (usize, usize, usize),
+    (w, h): (usize, usize),
+    mv: Mv,
+    bit_depth: u8,
+    out: &mut [i32],
+    room: &mut Room,
+) {
     let sub = u32::from(plane > 0);
     let (sx, sy) = (start(x, mv[1], sub), start(y, mv[0], sub));
     let (fx, fy) = (((sx >> 6) & 15) as usize, ((sy >> 6) & 15) as usize);
@@ -229,13 +316,13 @@ pub(crate) fn predict(
     }
     // The rows the first pass makes: all the second filters from, or the block's own.
     let (rows, top) = if fy == 0 { (h, iy) } else { (h + 7, iy - 3) };
-    let intermediate = first_pass(reference, plane, (ix, fx), (top, rows), w);
-    second_pass(&intermediate, (w, h), fy, (1 << bit_depth) - 1, out);
+    first_pass(reference, plane, (ix, fx), (top, rows), (w, room));
+    second_pass(&room.rows, (w, h), fy, (1 << bit_depth) - 1, out);
 }
 
 /// The first pass of 7.11.3.4 for a block `w` wide whose first column is `ix` and whose
 /// filter is that of phase `fx`: `rows` rows of the reference from row `top`, filtered along
-/// the row.
+/// the row, into `room`'s rows.
 ///
 /// With a whole-sample component, a pass's filter is `{ 0, 0, 0, 128, 0, 0, 0, 0 }`: the
 /// first pass then gives 16 times the sample (128 over 2^3), and the second its input
@@ -245,23 +332,28 @@ fn first_pass(
     plane: usize,
     (ix, fx): (i64, usize),
     (top, rows): (i64, usize),
-    w: usize,
-) -> Vec<i32> {
-    let mut intermediate = vec![0; w * rows];
+    (w, room): (usize, &mut Room),
+) {
+    let Room {
+        window,
+        rows: intermediate,
+    } = room;
+    intermediate.clear();
+    intermediate.resize(w * rows, 0);
     if fx == 0 {
-        reference.window(plane, ix, top, w, rows, &mut intermediate);
-        for v in &mut intermediate {
+        reference.window(plane, ix, top, w, rows, intermediate);
+        for v in intermediate {
             *v <<= 7 - ROUND0;
         }
     } else {
         let ww = w + 7;
-        let mut window = vec![0; ww * rows];
-        reference.window(plane, ix - 3, top, ww, rows, &mut window);
+        window.clear();
+        window.resize(ww * rows, 0);
+        reference.window(plane, ix - 3, top, ww, rows, window);
         // EIGHTTAP, or its four-tap form (filter 4) for a side of 4 or less.
         let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
-        simd::filter_rows(&window, (w, rows), &hf, ROUND0, &mut intermediate);
+        simd::filter_rows(window, (w, rows), &hf, ROUND0, intermediate);
     }
-    intermediate
 }
 
 /// The second pass of 7.11.3.4 and the clip to `max` of 7.11.3.1, into `out`: the `w` × `h`
@@ -307,8 +399,10 @@ impl Column {
         let last = start(y, rows.1, 0) >> SCALE_SUBPEL_BITS;
         let top = first.min(last) - 3;
         let count = (first.max(last) - top) as usize + n + 4;
+        let mut room = Room::default();
+        first_pass(reference, 0, (ix, fx), (top, count), (n, &mut room));
         Self {
-            intermediate: first_pass(reference, 0, (ix, fx), (top, count), n),
+            intermediate: room.rows,
             top,
             y,
             n,
@@ -327,5 +421,7 @@ impl Column {
     }
 }
 
+#[cfg(test)]
+mod edges;
 #[cfg(test)]
 mod tests;

@@ -78,16 +78,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(header) = header {
         out.write_all(&header)?;
     }
+    // One vector for every frame's samples.
+    let mut samples: Vec<u16> = Vec::new();
     for (n, raw) in frames.iter().enumerate() {
-        let samples: Vec<u16> = if wide {
-            raw.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&b| u16::from_le_bytes(b))
-                .collect()
+        samples.clear();
+        if wide {
+            let pairs = raw.as_chunks::<2>().0;
+            samples.extend(pairs.iter().map(|&b| u16::from_le_bytes(b)));
         } else {
-            raw.iter().map(|&b| u16::from(b)).collect()
-        };
+            samples.extend(raw.iter().map(|&b| u16::from(b)));
+        }
         let (y, chroma) = samples.split_at(w * h);
         let (u, v) = chroma.split_at(cw * ch);
         let coded = gop.encode(&Picture { y, u, v })?;
