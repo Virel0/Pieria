@@ -249,7 +249,8 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   filters (1.2 times the twin's speed) and the sums (1.8 times), the compiler's own NEON for
   the matrix products matching hand-written code; on x86-64, SSE4.1 for the matrix products
   (1.7 times) and the sums (1.6 times), its 32-bit multiplication making the filters no
-  faster. AVX2 versions were written but are left out until they can be timed on a processor
+  faster (they have since been written with 16-bit multiplications; see the kernels below).
+  AVX2 versions were written but are left out until they can be timed on a processor
   that has one: none was at hand, and code that runs must have shown a gain. A `Level`, the
   proof a processor has an instruction set, is made only by the run-time check, so the
   vector code can't be called without it. The forward transform keeps
@@ -378,6 +379,39 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   `docs/benchmarks/2026-12-18-av1-fast-key.md`: with a bit rate to meet, clips B and C keep
   their bits at the same SSIM within a point, and clip A, whose score hardly depends on the
   rate, goes from fewer bits than SVT-AV1 to more, which that note looks into.
+- **Faster kernels with the same streams** (decided 2026-12-18), found by profiling preset 5
+  on one thread; every preset codes what it did, byte for byte:
+  - **The inverse transform on four rows or columns at once** (`transform/lanes.rs`). The
+    steps of 7.13.2 are written once, over a trait, for one row in 64 bits as before and for
+    four in 32 bits each, which the compiler turns into vector instructions; no `unsafe`.
+    Thirty-two bits hold every value up to and including the first that breaks a range
+    7.13.2 requires, after which the result is thrown away either way, so both give the
+    same verdict and, in range, the same residual; the tests and the `av1_simd` fuzz target
+    hold them to that. Rows of four that are all zero are left out. Coefficients beyond
+    the clamp of 7.12.3, which the encoder never makes, go through the single transform.
+  - **The quarter-sample refinement predicts less.** The three vectors of its five that share
+    a column share the interpolation's first pass, made once over the rows any of them
+    needs, and the prediction of the vector it settles on is handed to the block's coding in
+    place of predicting it again.
+  - **The eight-tap filters on x86-64** multiply 16 bits by 16 (`PMADDWD`), two taps a
+    multiplication, on values narrowed to 16 bits: exact while every value is a signed 16
+    bits and the taps' magnitudes add up to 2^15 at most, which is checked on every call,
+    the twin taking the rest. Inter prediction's values always pass (samples of 10 bits; a
+    first pass between -3,580 and 19,949; taps of 184 together). Timed on the x86-64
+    machine without AVX with taps known only at run time, as inter prediction has them: 1.2
+    times the twin's speed on 8 × 8 blocks, 2.9 on 16 × 16, 3.5 on 32 × 32 and 4.3 on
+    64 × 64, and 8 to 14 % off a one-thread encode of 20 frames of clips B and A. (With the
+    taps written into the timing's code, as `time_each_level` has them, the compiler builds
+    them into the twin's loop, which is then the faster of the two; no caller has that.)
+  - **The NEON filters skip taps that are zero,** of which the regular filter has two or three, and
+    store four lanes at once.
+
+  Together, on one thread: 16 and 18 % less processor time on the x86-64 machine for 20
+  frames of clips B and A at quantizer 100, and 7 to 11 % less on aarch64 for clips A, B and
+  C and for key frames. Tried and left out: the sums of absolute differences of the motion
+  search in fixed chunks of 8 or 16 samples, which the compiler's own code for the plain
+  loop beat or matched. The numbers against SVT-AV1 are in
+  `docs/benchmarks/2026-12-18-av1-kernels.md`.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

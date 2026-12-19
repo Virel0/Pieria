@@ -1,7 +1,9 @@
 //! Runs pieria-av1enc's vector code with every instruction set the processor has and its
 //! scalar twins on any bytes and checks they agree, bit for bit: the matrix products of the
 //! forward transform, the eight-tap filters of inter prediction, and the sums of absolute and
-//! squared differences, at the sizes and in the ranges the encoder uses.
+//! squared differences, at the sizes and in the ranges the encoder uses. Likewise the inverse
+//! transform on several rows or columns at once and on one at a time, which must agree on
+//! whether the coefficients stay in range and, when they do, on the residual.
 
 #![no_main]
 
@@ -17,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
         let pair = [bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)];
         i16::from_le_bytes(pair)
     };
-    match kind % 3 {
+    match kind % 4 {
         0 => {
             // A transform's residuals (at most 17 bits) times its bases, then the bases times
             // the result: any finite values of those sizes.
@@ -43,6 +45,31 @@ fuzz_target!(|data: &[u8]| {
             let (each, twin) = twins::filters(&window, (w, h), &taps, max);
             for out in each {
                 assert_eq!(out, twin);
+            }
+        }
+        3 => {
+            // Coefficients of any 18 bits, or held to the clamp of 7.12.3 or to small values,
+            // for every size, the four transform types and both bit depths.
+            let tx = usize::from(size % 4);
+            let bit_depth = if size & 4 == 0 { 8 } else { 10 };
+            let kind = if tx == 3 { 0 } else { (size >> 3) % 4 };
+            let n = (4usize << tx) * (4 << tx);
+            let limit = 1i32 << (7 + bit_depth);
+            let dequant: Vec<i32> = (0..n)
+                .map(|_| {
+                    let v = i32::from(next16()) * (1 + i32::from(extra & 3));
+                    match extra >> 6 {
+                        0 => v,
+                        1 => v.clamp(-limit, limit - 1),
+                        2 => v >> 6,
+                        _ => v >> 11,
+                    }
+                })
+                .collect();
+            let ((ok, wide), (expected, single)) = twins::inverse(&dequant, tx, kind, bit_depth);
+            assert_eq!(ok, expected);
+            if ok {
+                assert_eq!(wide, single);
             }
         }
         _ => {

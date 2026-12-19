@@ -185,3 +185,157 @@ fn levels_are_the_twins_and_what_detection_found() {
         std::arch::is_x86_feature_detected!("sse4.1")
     );
 }
+
+/// Both passes at every level against the twins, for `values` as the window of the first
+/// pass and as the input of the second.
+fn filters_equal_the_twins(values: &[i32], (w, rows): (usize, usize), taps: &[i32; 8], shift: u32) {
+    let mut t = vec![-2; w * rows];
+    filter_rows_twin(values, (w, rows), taps, shift, &mut t);
+    for at in levels() {
+        let mut v = vec![-1; w * rows];
+        filter_rows_at(at, values, (w, rows), taps, shift, &mut v);
+        assert_eq!(v, t, "rows, w {w} taps {taps:?} {at:?}");
+    }
+    let h = rows - 7;
+    let input = &values[..w * rows];
+    for max in [255, 1023] {
+        let mut t = vec![-2; w * h];
+        filter_columns_twin(input, (w, h), taps, (shift, max), &mut t);
+        for at in levels() {
+            let mut v = vec![-1; w * h];
+            filter_columns_at(at, input, (w, h), taps, (shift, max), &mut v);
+            assert_eq!(v, t, "columns, w {w} taps {taps:?} {at:?}");
+        }
+    }
+}
+
+#[test]
+fn eight_tap_filters_equal_the_twin_at_the_edges_of_16_bits() {
+    // Where x86-64 multiplies 16 bits by 16: values of a signed 16 bits and taps whose
+    // magnitudes add up to 2^15, the most it takes, at their extremes and one past them,
+    // where it hands over to the twin.
+    let mut rng = Lcg(5);
+    let tap_sets: [[i32; 8]; 10] = [
+        [-32_768, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 32_767],
+        [16_384, -16_384, 0, 0, 0, 0, 0, 0],
+        [4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096],
+        [-4096, -4096, -4096, -4096, -4096, -4096, -4096, -4096],
+        [0, 2, -14, 76, 76, -14, 2, 0],
+        // One past: 2^15 + 1 together, and a tap past 16 bits.
+        [16_384, -16_385, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 40_000, 0, 0, 0, 0],
+        // A single tap of +2^15: its magnitude fits the sum, the tap itself not 16 bits.
+        [32_768, 0, 0, 0, 0, 0, 0, 0],
+        [0, 32_768, 0, 0, 0, 0, 0, 0],
+    ];
+    // Under Miri, which runs this hundreds of times slower, fewer widths and shifts.
+    let widths: &[usize] = if cfg!(miri) {
+        &[3, 8, 17, 64]
+    } else {
+        &[3, 4, 5, 6, 7, 8, 12, 17, 32, 64]
+    };
+    let shifts: &[u32] = if cfg!(miri) {
+        &[3, 16]
+    } else {
+        &[1, 3, 11, 16]
+    };
+    for &w in widths {
+        let rows = 8 + rng.range(0, 9) as usize;
+        let count = (w + 7) * rows;
+        let random: Vec<i32> = (0..count)
+            .map(|_| rng.range(-32_768, 32_767) as i32)
+            .collect();
+        let mut past = random.clone();
+        past[count / 2] = 32_768;
+        let mut below = random.clone();
+        below[count - 1] = -32_769;
+        let samples = [
+            vec![32_767; count],
+            vec![-32_768; count],
+            (0..count)
+                .map(|i| if i % 2 == 0 { 32_767 } else { -32_768 })
+                .collect(),
+            random,
+            past,
+            below,
+        ];
+        for values in &samples {
+            for taps in &tap_sets {
+                for &shift in shifts {
+                    filters_equal_the_twins(values, (w, rows), taps, shift);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inter_predictions_two_passes_equal_the_twins_for_every_filter() {
+    // Samples of 10 bits through the regular filter and its four-tap form at each of the 16
+    // positions, the first pass's results into the second: all within 16 bits.
+    use crate::tables::SUBPEL_FILTERS;
+    let mut rng = Lcg(6);
+    // Under Miri, which runs this hundreds of times slower, the two smallest blocks.
+    let blocks: &[(usize, usize)] = if cfg!(miri) {
+        &[(0, 8), (4, 4)]
+    } else {
+        &[(0, 8), (0, 16), (0, 64), (4, 4)]
+    };
+    for &(filter, w) in blocks {
+        for phase in 0..16 {
+            let from = (filter * 16 + phase) * 8;
+            let taps: [i32; 8] = std::array::from_fn(|t| i32::from(SUBPEL_FILTERS[from + t]));
+            let rows = w + 7;
+            for extreme in [false, true] {
+                let window: Vec<i32> = (0..(w + 7) * rows)
+                    .map(|_| match (extreme, rng.range(0, 1)) {
+                        (false, _) => rng.range(0, 1023) as i32,
+                        (true, 0) => 0,
+                        (true, _) => 1023,
+                    })
+                    .collect();
+                let mut first = vec![-2; w * rows];
+                filter_rows_twin(&window, (w, rows), &taps, 3, &mut first);
+                assert!(first.iter().all(|v| (-32_768..32_768).contains(v)));
+                let mut second = vec![-2; w * w];
+                filter_columns_twin(&first, (w, w), &taps, (11, 1023), &mut second);
+                for at in levels() {
+                    let mut v = vec![-1; w * rows];
+                    filter_rows_at(at, &window, (w, rows), &taps, 3, &mut v);
+                    assert_eq!(v, first, "rows, filter {filter} phase {phase} {at:?}");
+                    let mut v = vec![-1; w * w];
+                    filter_columns_at(at, &first, (w, w), &taps, (11, 1023), &mut v);
+                    assert_eq!(v, second, "columns, filter {filter} phase {phase} {at:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "a timing, run by hand: cargo test --release -p pieria-av1enc simd -- --ignored"]
+fn time_the_filters_with_taps_known_only_at_run_time() {
+    // As inter prediction calls them: the taps come from a table by the vector's fraction,
+    // so the compiler can't build them into the loop, as it does in `time_each_level`.
+    use std::hint::black_box;
+    use std::time::Instant;
+    let mut rng = Lcg(7);
+    for n in [8usize, 16, 32, 64] {
+        let rows = n + 7;
+        let window: Vec<i32> = (0..(n + 7) * rows)
+            .map(|_| rng.range(0, 1023) as i32)
+            .collect();
+        for at in levels() {
+            let (mut first, mut second) = (vec![0; n * rows], vec![0; n * n]);
+            let start = Instant::now();
+            for _ in 0..2000 {
+                let taps = black_box([0, 2, -14, 76, 76, -14, 2, 0]);
+                filter_rows_at(at, black_box(&window), (n, rows), &taps, 3, &mut first);
+                filter_columns_at(at, &first, (n, n), &taps, (11, 1023), &mut second);
+            }
+            let each = start.elapsed().as_nanos() / 2000;
+            println!("{at:?}: filters {n}x{n} {each} ns ({})", second[0]);
+        }
+    }
+}

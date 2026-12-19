@@ -38,6 +38,11 @@ fn load_s32(s: &[i32], i: usize) -> int32x4_t {
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_s32(s: &mut [i32], i: usize, v: int32x4_t, count: usize) {
+    if let (4, Some(whole)) = (count, s.get_mut(i..i + 4)) {
+        // SAFETY: the slice holds the 4 values written.
+        unsafe { vst1q_s32(whole.as_mut_ptr(), v) };
+        return;
+    }
     let mut lanes = [0; 4];
     // SAFETY: the array holds the 4 values written.
     unsafe { vst1q_s32(lanes.as_mut_ptr(), v) };
@@ -52,6 +57,20 @@ fn store_s32(s: &mut [i32], i: usize, v: int32x4_t, count: usize) {
 fn round2(v: int32x4_t, shift: u32) -> int32x4_t {
     let half = vdupq_n_s32(1 << (shift - 1));
     vshlq_s32(vaddq_s32(v, half), vdupq_n_s32(-(shift as i32)))
+}
+
+/// The taps that are not zero, each with its place, and how many there are: a zero tap adds
+/// nothing to a sum, and the filters of inter prediction have at most six that count.
+fn live(taps: &[i32; 8]) -> ([(usize, i32); 8], usize) {
+    let mut out = [(0, 0); 8];
+    let mut count = 0;
+    for (t, &tap) in taps.iter().enumerate() {
+        if let (true, Some(slot)) = (tap != 0, out.get_mut(count)) {
+            *slot = (t, tap);
+            count += 1;
+        }
+    }
+    (out, count)
 }
 
 /// [`super::filter_rows`] on aarch64.
@@ -75,10 +94,12 @@ fn filter_rows_neon(
     out: &mut [i32],
 ) {
     let ww = w + 7;
+    let (live, count) = live(taps);
+    let live = live.get(..count).unwrap_or(&[]);
     for r in 0..rows {
         for c in (0..w).step_by(4) {
             let mut acc = vdupq_n_s32(0);
-            for (t, &tap) in taps.iter().enumerate() {
+            for &(t, tap) in live {
                 acc = vmlaq_n_s32(acc, load_s32(window, r * ww + c + t), tap);
             }
             store_s32(out, r * w + c, round2(acc, shift), (w - c).min(4));
@@ -107,10 +128,12 @@ fn filter_columns_neon(
     out: &mut [i32],
 ) {
     let (zero, top) = (vdupq_n_s32(0), vdupq_n_s32(max));
+    let (live, count) = live(taps);
+    let live = live.get(..count).unwrap_or(&[]);
     for r in 0..h {
         for c in (0..w).step_by(4) {
             let mut acc = vdupq_n_s32(0);
-            for (t, &tap) in taps.iter().enumerate() {
+            for &(t, tap) in live {
                 acc = vmlaq_n_s32(acc, load_s32(input, (r + t) * w + c), tap);
             }
             let v = vminq_s32(vmaxq_s32(round2(acc, shift), zero), top);

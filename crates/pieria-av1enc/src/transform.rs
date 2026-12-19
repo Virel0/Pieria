@@ -3,7 +3,11 @@
 //! shifts and clamps. The decoder runs exactly these on the coefficients the encoder sends,
 //! so the encoder's reconstruction runs them too.
 
+mod lanes;
+
 use crate::tables::{COS128, TRANSFORM_ROW_SHIFT, tx_type};
+
+pub(crate) use lanes::inverse_2d;
 
 /// The working array `T` of the 1D transforms, 32 entries for the sizes used here.
 pub(crate) type Row = [i32; 32];
@@ -71,6 +75,55 @@ fn h(t: &mut Row, a: usize, bb: usize, flip: bool, r: u32) {
     set(t, bb, (x - y).clamp(lo, hi));
 }
 
+/// The working array of a 1D transform and the steps 7.13.2 builds the transforms from, so
+/// that one list of steps serves a single row ([`Single`]) and several rows or columns at
+/// once ([`lanes::Wide`]).
+pub(crate) trait Steps {
+    /// `T[ i ] = copy[ from( i ) ]` for `i` below `count`, `copy` being `T` as it was.
+    fn permute(&mut self, count: usize, from: impl Fn(usize) -> usize);
+    /// `B( a, b, angle, flip )`.
+    fn b(&mut self, a: usize, bb: usize, angle: i32, flip: bool);
+    /// `H( a, b, flip )`.
+    fn h(&mut self, a: usize, bb: usize, flip: bool);
+    /// `T[ i ] = -T[ i ]`.
+    fn negate(&mut self, i: usize);
+    /// The inverse ADST4 of 7.13.2.6 on `T[ 0..4 ]`.
+    fn adst4(&mut self);
+}
+
+/// One row or column: values of up to 64 bits, held to `r` bits, `ok` cleared by any that
+/// breaks a requirement of bitstream conformance.
+struct Single<'a> {
+    t: &'a mut Row,
+    r: u32,
+    ok: &'a mut bool,
+}
+
+impl Steps for Single<'_> {
+    fn permute(&mut self, count: usize, from: impl Fn(usize) -> usize) {
+        let copy = *self.t;
+        for i in 0..count {
+            set(self.t, i, get(&copy, from(i)));
+        }
+    }
+
+    fn b(&mut self, a: usize, bb: usize, angle: i32, flip: bool) {
+        b(self.t, a, bb, angle, flip, self.r, self.ok);
+    }
+
+    fn h(&mut self, a: usize, bb: usize, flip: bool) {
+        h(self.t, a, bb, flip, self.r);
+    }
+
+    fn negate(&mut self, i: usize) {
+        set(self.t, i, -get(self.t, i));
+    }
+
+    fn adst4(&mut self) {
+        iadst4(self.t, self.r, self.ok);
+    }
+}
+
 /// `brev( numBits, x )`.
 fn brev(bits: u32, x: usize) -> usize {
     (0..bits).fold(0, |t, i| t | (((x >> i) & 1) << (bits - 1 - i)))
@@ -78,131 +131,117 @@ fn brev(bits: u32, x: usize) -> usize {
 
 /// The inverse DCT of 7.13.2.3 for `n` from 2 to 5, in place on `T[0..1 << n]`.
 pub(crate) fn idct(t: &mut Row, n: u32, r: u32, ok: &mut bool) {
-    let copy = *t;
-    for i in 0..(1usize << n) {
-        set(t, i, get(&copy, brev(n, i)));
-    }
+    idct_steps(&mut Single { t, r, ok }, n);
+}
+
+/// [`idct`]'s ordered steps.
+fn idct_steps(t: &mut impl Steps, n: u32) {
+    t.permute(1 << n, |i| brev(n, i));
     if n >= 5 {
         for i in 0..8 {
-            b(
-                t,
-                16 + i,
-                31 - i,
-                6 + ((brev(3, 7 - i) as i32) << 3),
-                false,
-                r,
-                ok,
-            );
+            t.b(16 + i, 31 - i, 6 + ((brev(3, 7 - i) as i32) << 3), false);
         }
     }
     if n >= 4 {
         for i in 0..4 {
-            b(
-                t,
-                8 + i,
-                15 - i,
-                12 + ((brev(2, 3 - i) as i32) << 4),
-                false,
-                r,
-                ok,
-            );
+            t.b(8 + i, 15 - i, 12 + ((brev(2, 3 - i) as i32) << 4), false);
         }
     }
     if n >= 5 {
         for i in 0..8 {
-            h(t, 16 + 2 * i, 17 + 2 * i, i & 1 == 1, r);
+            t.h(16 + 2 * i, 17 + 2 * i, i & 1 == 1);
         }
     }
     if n >= 3 {
         for i in 0..2 {
-            b(t, 4 + i, 7 - i, 56 - 32 * i as i32, false, r, ok);
+            t.b(4 + i, 7 - i, 56 - 32 * i as i32, false);
         }
     }
     if n >= 4 {
         for i in 0..4 {
-            h(t, 8 + 2 * i, 9 + 2 * i, i & 1 == 1, r);
+            t.h(8 + 2 * i, 9 + 2 * i, i & 1 == 1);
         }
     }
     if n >= 5 {
         for i in 0..2 {
             for j in 0..2 {
                 let angle = 24 + ((j as i32) << 6) + ((1 - i as i32) << 5);
-                b(t, 30 - 4 * i - j, 17 + 4 * i + j, angle, true, r, ok);
+                t.b(30 - 4 * i - j, 17 + 4 * i + j, angle, true);
             }
         }
     }
     for i in 0..2 {
-        b(t, 2 * i, 2 * i + 1, 32 + 16 * i as i32, i == 0, r, ok);
+        t.b(2 * i, 2 * i + 1, 32 + 16 * i as i32, i == 0);
     }
     if n >= 3 {
         for i in 0..2 {
-            h(t, 4 + 2 * i, 5 + 2 * i, i == 1, r);
+            t.h(4 + 2 * i, 5 + 2 * i, i == 1);
         }
     }
     if n >= 4 {
         for i in 0..2 {
-            b(t, 14 - i, 9 + i, 48 + 64 * i as i32, true, r, ok);
+            t.b(14 - i, 9 + i, 48 + 64 * i as i32, true);
         }
     }
     if n >= 5 {
         for i in 0..4 {
             for j in 0..2 {
-                h(t, 16 + 4 * i + j, 19 + 4 * i - j, i & 1 == 1, r);
+                t.h(16 + 4 * i + j, 19 + 4 * i - j, i & 1 == 1);
             }
         }
     }
-    idct_tail(t, n, r, ok);
+    idct_tail(t, n);
 }
 
 /// The second half of 7.13.2.3's ordered steps, as far as 32 points go (the last two are
 /// for 64 points only).
-fn idct_tail(t: &mut Row, n: u32, r: u32, ok: &mut bool) {
+fn idct_tail(t: &mut impl Steps, n: u32) {
     for i in 0..2 {
-        h(t, i, 3 - i, false, r);
+        t.h(i, 3 - i, false);
     }
     if n >= 3 {
-        b(t, 6, 5, 32, true, r, ok);
+        t.b(6, 5, 32, true);
     }
     if n >= 4 {
         for i in 0..2 {
             for j in 0..2 {
-                h(t, 8 + 4 * i + j, 11 + 4 * i - j, i == 1, r);
+                t.h(8 + 4 * i + j, 11 + 4 * i - j, i == 1);
             }
         }
     }
     if n >= 5 {
         for i in 0..4 {
-            b(t, 29 - i, 18 + i, 48 + ((i as i32) >> 1) * 64, true, r, ok);
+            t.b(29 - i, 18 + i, 48 + ((i as i32) >> 1) * 64, true);
         }
     }
     if n >= 3 {
         for i in 0..4 {
-            h(t, i, 7 - i, false, r);
+            t.h(i, 7 - i, false);
         }
     }
     if n >= 4 {
         for i in 0..2 {
-            b(t, 13 - i, 10 + i, 32, true, r, ok);
+            t.b(13 - i, 10 + i, 32, true);
         }
     }
     if n >= 5 {
         for i in 0..2 {
             for j in 0..4 {
-                h(t, 16 + i * 8 + j, 23 + i * 8 - j, i == 1, r);
+                t.h(16 + i * 8 + j, 23 + i * 8 - j, i == 1);
             }
         }
     }
     if n >= 4 {
         for i in 0..8 {
-            h(t, i, 15 - i, false, r);
+            t.h(i, 15 - i, false);
         }
     }
     if n >= 5 {
         for i in 0..4 {
-            b(t, 27 - i, 20 + i, 32, true, r, ok);
+            t.b(27 - i, 20 + i, 32, true);
         }
         for i in 0..16 {
-            h(t, i, 31 - i, false, r);
+            t.h(i, 31 - i, false);
         }
     }
 }
@@ -247,101 +286,94 @@ fn iadst4(t: &mut Row, r: u32, ok: &mut bool) {
 }
 
 /// The ADST input permutation of 7.13.2.4.
-fn adst_in(t: &mut Row, n: u32) {
+fn adst_in(t: &mut impl Steps, n: u32) {
     let n0 = 1usize << n;
-    let copy = *t;
-    for i in 0..n0 {
-        let idx = if i & 1 == 1 { i - 1 } else { n0 - i - 1 };
-        set(t, i, get(&copy, idx));
-    }
+    t.permute(n0, |i| if i & 1 == 1 { i - 1 } else { n0 - i - 1 });
 }
 
 /// The ADST output permutation of 7.13.2.5.
-fn adst_out(t: &mut Row, n: u32) {
+fn adst_out(t: &mut impl Steps, n: u32) {
     let n0 = 1usize << n;
-    let copy = *t;
-    for i in 0..n0 {
+    t.permute(n0, |i| {
         let a = (i >> 3) & 1;
         let bb = ((i >> 2) & 1) ^ ((i >> 3) & 1);
         let c = ((i >> 1) & 1) ^ ((i >> 2) & 1);
         let d = (i & 1) ^ ((i >> 1) & 1);
-        let idx = ((d << 3) | (c << 2) | (bb << 1) | a) >> (4 - n);
-        let v = get(&copy, idx);
-        set(t, i, if i & 1 == 1 { -v } else { v });
+        ((d << 3) | (c << 2) | (bb << 1) | a) >> (4 - n)
+    });
+    for i in (1..n0).step_by(2) {
+        t.negate(i);
     }
 }
 
 /// The inverse ADST8 of 7.13.2.7.
-fn iadst8(t: &mut Row, r: u32, ok: &mut bool) {
+fn iadst8(t: &mut impl Steps) {
     adst_in(t, 3);
     for i in 0..4 {
-        b(t, 2 * i, 2 * i + 1, 60 - 16 * i as i32, true, r, ok);
+        t.b(2 * i, 2 * i + 1, 60 - 16 * i as i32, true);
     }
     for i in 0..4 {
-        h(t, i, 4 + i, false, r);
+        t.h(i, 4 + i, false);
     }
     for i in 0..2 {
-        b(t, 4 + 3 * i, 5 + i, 48 - 32 * i as i32, true, r, ok);
+        t.b(4 + 3 * i, 5 + i, 48 - 32 * i as i32, true);
     }
     for i in 0..2 {
         for j in 0..2 {
-            h(t, 4 * j + i, 2 + 4 * j + i, false, r);
+            t.h(4 * j + i, 2 + 4 * j + i, false);
         }
     }
     for i in 0..2 {
-        b(t, 2 + 4 * i, 3 + 4 * i, 32, true, r, ok);
+        t.b(2 + 4 * i, 3 + 4 * i, 32, true);
     }
     adst_out(t, 3);
 }
 
 /// The inverse ADST16 of 7.13.2.8.
-fn iadst16(t: &mut Row, r: u32, ok: &mut bool) {
+fn iadst16(t: &mut impl Steps) {
     adst_in(t, 4);
     for i in 0..8 {
-        b(t, 2 * i, 2 * i + 1, 62 - 8 * i as i32, true, r, ok);
+        t.b(2 * i, 2 * i + 1, 62 - 8 * i as i32, true);
     }
     for i in 0..8 {
-        h(t, i, 8 + i, false, r);
+        t.h(i, 8 + i, false);
     }
     for i in 0..2 {
-        b(t, 8 + 2 * i, 9 + 2 * i, 56 - 32 * i as i32, true, r, ok);
-        b(t, 13 + 2 * i, 12 + 2 * i, 8 + 32 * i as i32, true, r, ok);
+        t.b(8 + 2 * i, 9 + 2 * i, 56 - 32 * i as i32, true);
+        t.b(13 + 2 * i, 12 + 2 * i, 8 + 32 * i as i32, true);
     }
     for i in 0..4 {
         for j in 0..2 {
-            h(t, 8 * j + i, 4 + 8 * j + i, false, r);
+            t.h(8 * j + i, 4 + 8 * j + i, false);
         }
     }
     for i in 0..2 {
         for j in 0..2 {
-            b(
-                t,
-                4 + 8 * j + 3 * i,
-                5 + 8 * j + i,
-                48 - 32 * i as i32,
-                true,
-                r,
-                ok,
-            );
+            t.b(4 + 8 * j + 3 * i, 5 + 8 * j + i, 48 - 32 * i as i32, true);
         }
     }
     for i in 0..2 {
         for j in 0..4 {
-            h(t, 4 * j + i, 2 + 4 * j + i, false, r);
+            t.h(4 * j + i, 2 + 4 * j + i, false);
         }
     }
     for i in 0..4 {
-        b(t, 2 + 4 * i, 3 + 4 * i, 32, true, r, ok);
+        t.b(2 + 4 * i, 3 + 4 * i, 32, true);
     }
     adst_out(t, 4);
 }
 
 /// The inverse ADST of 7.13.2.9, `n` from 2 to 4.
 pub(crate) fn iadst(t: &mut Row, n: u32, r: u32, ok: &mut bool) {
+    iadst_steps(&mut Single { t, r, ok }, n);
+}
+
+/// [`iadst`]'s ordered steps.
+fn iadst_steps(t: &mut impl Steps, n: u32) {
     match n {
-        2 => iadst4(t, r, ok),
-        3 => iadst8(t, r, ok),
-        _ => iadst16(t, r, ok),
+        2 => t.adst4(),
+        3 => iadst8(t),
+        _ => iadst16(t),
     }
 }
 
@@ -360,9 +392,10 @@ pub(crate) fn inverse_1d(t: &mut Row, n: u32, adst: bool, r: u32, ok: &mut bool)
 /// rows (`Dequant[ i ][ j ]` at `i * w + j`), and `residual` gets the result the same way.
 /// Gives whether every value stayed in the ranges 7.13.2 requires: coefficients that break
 /// them make a stream that isn't conformant, which decoders may reconstruct differently, so
-/// an encoder must not send them.
+/// an encoder must not send them. One row, then one column, at a time: what [`inverse_2d`]
+/// is held to.
 #[must_use]
-pub(crate) fn inverse_2d(
+pub(crate) fn inverse_2d_single(
     dequant: &[i32],
     tx: usize,
     kind: u8,

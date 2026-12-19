@@ -1,10 +1,15 @@
 //! x86-64: SSE4.1, checked for at run time. AVX2 versions come back once timed on a processor
 //! that has it (`docs/decisions/av1-encoder.md`).
+//!
+//! The eight-tap filters multiply 16 bits by 16 (`PMADDWD`), two taps a multiplication, where
+//! their values fit; SSE4.1's 32-bit multiplication measured no faster than plain code.
 
 use std::arch::x86_64::{
-    __m128d, __m128i, _mm_abs_epi32, _mm_add_epi64, _mm_add_pd, _mm_cvtepu32_epi64, _mm_loadu_pd,
-    _mm_loadu_si128, _mm_mul_epi32, _mm_mul_pd, _mm_set1_pd, _mm_setzero_si128, _mm_srli_epi64,
-    _mm_storeu_pd, _mm_storeu_si128, _mm_sub_epi32,
+    __m128d, __m128i, _mm_abs_epi32, _mm_add_epi32, _mm_add_epi64, _mm_add_pd, _mm_cvtepu32_epi64,
+    _mm_cvtsi32_si128, _mm_loadu_pd, _mm_loadu_si128, _mm_madd_epi16, _mm_max_epi32, _mm_min_epi32,
+    _mm_mul_epi32, _mm_mul_pd, _mm_set1_epi32, _mm_set1_pd, _mm_setzero_si128, _mm_sra_epi32,
+    _mm_srli_epi64, _mm_storeu_pd, _mm_storeu_si128, _mm_sub_epi32, _mm_unpackhi_epi16,
+    _mm_unpackhi_epi32, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
 };
 
 /// Calls a function compiled for SSE4.1.
@@ -130,4 +135,182 @@ fn sse_sse41_inner(a: &[i32], b: &[i32]) -> u64 {
         acc = _mm_add_epi64(acc, _mm_mul_epi32(odd, odd));
     }
     sum_u64x2(acc) + super::sse_twin(ra, rb)
+}
+
+/// Whether the eight-tap filters below give the twins' sums for `values` and `taps`: every
+/// value a signed 16 bits, and the taps' magnitudes at most 2^15 together. A sum is then at
+/// most 2^15 · 2^15 = 2^30 either way, and stays in 32 bits with its rounding added; the
+/// twins take what is past that. Inter prediction's samples (10 bits), first pass (under
+/// 16 bits for its filters, whose magnitudes add up to 184 at most) and taps always pass.
+fn fits_16_bits(values: &[i32], taps: &[i32; 8]) -> bool {
+    let wide = values
+        .iter()
+        .fold(0u32, |acc, &v| acc | (v as u32).wrapping_add(1 << 15));
+    let magnitudes: i64 = taps.iter().map(|&t| i64::from(t).abs()).sum();
+    // Each tap a signed 16 bits too: magnitudes adding up to 2^15 still let a single +2^15
+    // through, which `PMADDWD` would read as -2^15.
+    let taps_fit = taps.iter().all(|&t| i16::try_from(t).is_ok());
+    wide >> 16 == 0 && taps_fit && magnitudes <= 1 << 15
+}
+
+/// The widest block the filters below take: inter prediction's is 64.
+const WIDEST: usize = 64;
+
+/// The most values of a second pass that count as a small block: 16 × 16 outputs' input.
+const SMALL: usize = 16 * 23;
+
+/// Eight values of 16 bits from `s` at `i`; zeros if it doesn't hold them.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load_16(s: &[i16], i: usize) -> __m128i {
+    match s.get(i..i + 8) {
+        // SAFETY: the slice holds the 8 values read.
+        Some(v) => unsafe { _mm_loadu_si128(v.as_ptr().cast::<__m128i>()) },
+        None => _mm_setzero_si128(),
+    }
+}
+
+/// The lanes of `lo` then of `hi` as eight values.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn eight(lo: __m128i, hi: __m128i) -> [i32; 8] {
+    let mut out = [0; 8];
+    // SAFETY: the array holds the 8 values written, 4 at 0 and 4 at 4.
+    unsafe {
+        _mm_storeu_si128(out.as_mut_ptr().cast::<__m128i>(), lo);
+        _mm_storeu_si128(out.as_mut_ptr().add(4).cast::<__m128i>(), hi);
+    }
+    out
+}
+
+/// The taps two by two, each pair in the halves of a 32-bit lane: what `PMADDWD` multiplies
+/// two neighbouring values of 16 bits by, adding the products.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn tap_pairs(taps: &[i32; 8]) -> [__m128i; 4] {
+    let [a, b, c, d, e, f, g, h] = *taps;
+    [(a, b), (c, d), (e, f), (g, h)]
+        .map(|(even, odd)| _mm_set1_epi32((even & 0xffff) | (odd << 16)))
+}
+
+/// [`super::filter_rows`] with SSE4.1, or the twin where a sum might not fit.
+pub(super) fn filter_rows_sse41(
+    window: &[i32],
+    (w, rows): (usize, usize),
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i32],
+) {
+    let read = window.get(..(w + 7) * rows).unwrap_or(window);
+    if w > WIDEST || !fits_16_bits(read, taps) {
+        return super::filter_rows_twin(window, (w, rows), taps, shift, out);
+    }
+    checked!(filter_rows_inner(window, (w, rows), taps, shift, out));
+}
+
+/// [`super::filter_rows`] for values and taps that pass [`fits_16_bits`] and `w` of at most
+/// [`WIDEST`]: a row's values narrowed to 16 bits, then eight outputs at a time. A
+/// multiplication of eight values by a pair of taps gives two taps' products for four
+/// outputs two columns apart, so the outputs at even columns and those at odd ones are
+/// summed apart and interleaved.
+#[target_feature(enable = "sse4.1")]
+fn filter_rows_inner(
+    window: &[i32],
+    (w, rows): (usize, usize),
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i32],
+) {
+    let pairs = tap_pairs(taps);
+    let (half, by) = (
+        _mm_set1_epi32(1 << (shift - 1)),
+        _mm_cvtsi32_si128(shift as i32),
+    );
+    // The row, with zeros after it for the last outputs' loads to read.
+    let mut narrow = [0i16; WIDEST + 7 + 16];
+    for (line, src) in out.chunks_mut(w).zip(window.chunks(w + 7)).take(rows) {
+        for (d, &s) in narrow.iter_mut().zip(src) {
+            *d = s as i16;
+        }
+        for (c, part) in line.chunks_mut(8).enumerate() {
+            let c = 8 * c;
+            let (mut even, mut odd) = (half, half);
+            for (m, &pair) in pairs.iter().enumerate() {
+                let at = c + 2 * m;
+                even = _mm_add_epi32(even, _mm_madd_epi16(load_16(&narrow, at), pair));
+                odd = _mm_add_epi32(odd, _mm_madd_epi16(load_16(&narrow, at + 1), pair));
+            }
+            let (even, odd) = (_mm_sra_epi32(even, by), _mm_sra_epi32(odd, by));
+            let all = eight(_mm_unpacklo_epi32(even, odd), _mm_unpackhi_epi32(even, odd));
+            for (d, v) in part.iter_mut().zip(all) {
+                *d = v;
+            }
+        }
+    }
+}
+
+/// [`super::filter_columns`] with SSE4.1, or the twin where a sum might not fit.
+pub(super) fn filter_columns_sse41(
+    input: &[i32],
+    (w, h): (usize, usize),
+    taps: &[i32; 8],
+    clip: (u32, i32),
+    out: &mut [i32],
+) {
+    let read = input.get(..w * (h + 7)).unwrap_or(input);
+    if w > WIDEST || h > WIDEST || !fits_16_bits(read, taps) {
+        return super::filter_columns_twin(input, (w, h), taps, clip, out);
+    }
+    // The input narrowed to 16 bits, with zeros after it for the last outputs' loads to
+    // read: on the stack, since blocks are filtered on every thread at once and need not
+    // meet in the allocator; a small array for the many small blocks.
+    if read.len() <= SMALL {
+        let mut narrow = [0i16; SMALL + 8];
+        narrow
+            .iter_mut()
+            .zip(read)
+            .for_each(|(d, &v)| *d = v as i16);
+        checked!(filter_columns_inner(&narrow, (w, h), taps, clip, out));
+    } else {
+        let mut narrow = [0i16; WIDEST * (WIDEST + 7) + 8];
+        narrow
+            .iter_mut()
+            .zip(read)
+            .for_each(|(d, &v)| *d = v as i16);
+        checked!(filter_columns_inner(&narrow, (w, h), taps, clip, out));
+    }
+}
+
+/// [`super::filter_columns`] for `narrow`, the input narrowed to 16 bits with 8 values after
+/// it, and taps that pass [`fits_16_bits`]: eight outputs of a row at a time, two rows'
+/// values interleaved so that a multiplication gives two taps' products for four outputs.
+#[target_feature(enable = "sse4.1")]
+fn filter_columns_inner(
+    narrow: &[i16],
+    (w, h): (usize, usize),
+    taps: &[i32; 8],
+    (shift, max): (u32, i32),
+    out: &mut [i32],
+) {
+    let pairs = tap_pairs(taps);
+    let (half, by) = (
+        _mm_set1_epi32(1 << (shift - 1)),
+        _mm_cvtsi32_si128(shift as i32),
+    );
+    let (zero, top) = (_mm_setzero_si128(), _mm_set1_epi32(max));
+    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
+        for (c, part) in line.chunks_mut(8).enumerate() {
+            let (mut lo, mut hi) = (half, half);
+            for (m, &pair) in pairs.iter().enumerate() {
+                let at = (r + 2 * m) * w + 8 * c;
+                let (a, b) = (load_16(narrow, at), load_16(narrow, at + w));
+                lo = _mm_add_epi32(lo, _mm_madd_epi16(_mm_unpacklo_epi16(a, b), pair));
+                hi = _mm_add_epi32(hi, _mm_madd_epi16(_mm_unpackhi_epi16(a, b), pair));
+            }
+            let clip = |v| _mm_min_epi32(_mm_max_epi32(_mm_sra_epi32(v, by), zero), top);
+            for (d, v) in part.iter_mut().zip(eight(clip(lo), clip(hi))) {
+                *d = v;
+            }
+        }
+    }
 }
