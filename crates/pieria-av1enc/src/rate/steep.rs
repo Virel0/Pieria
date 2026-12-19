@@ -1,7 +1,7 @@
 //! The steep controller on frames whose bits fall much faster than one over the step, as
 //! frames of noise do, where the plain one swings between two quantizers.
 
-use super::{Controller, Rate};
+use super::{Controller, MAX_SLOPE, MOVED, Rate};
 use crate::tables::ac_q;
 
 const SAMPLES: f64 = 1920.0 * 1080.0;
@@ -123,4 +123,152 @@ fn a_key_frame_is_coded_again_no_finer_than_a_square_law_gives() {
     let again = steep.key_again(180, 120, took);
     assert_eq!(again, plain.key_again(180, 120, took));
     assert!(again > 120);
+}
+
+/// A steep controller for 10 Mbit/s at 30 frames a second over frames of `depth` bits,
+/// from quantizer 120.
+fn fresh(depth: u8) -> Controller {
+    let target = Rate::TargetBitrate {
+        bits_per_second: 10_000_000,
+        frame_rate: (30, 1),
+    };
+    let mut c = Controller::new(target, SAMPLES as u64, depth, 120)
+        .unwrap()
+        .unwrap();
+    c.steep(true);
+    c
+}
+
+#[test]
+fn the_slope_is_measured_only_where_the_step_moved_a_twentieth() {
+    let step = |q: u8| f64::from(ac_q(8, q));
+    // One quantizer apart the step moves under a twentieth: whatever the bits did, the
+    // slope stays.
+    assert!((step(121) / step(120)).ln() < MOVED);
+    let mut c = fresh(8);
+    c.learn(false, 120, 80_000.0);
+    c.learn(false, 121, 10_000.0);
+    assert_eq!(c.slope, 1.0);
+    // The first quantizer a twentieth away measures it: bits falling as the cube of the
+    // step move the slope halfway from 1 to 3.
+    let far = (121..=u8::MAX)
+        .find(|&q| (step(q) / step(121)).ln() >= MOVED)
+        .unwrap();
+    assert!((step(far - 1) / step(121)).ln() < MOVED);
+    let took = 10_000.0 * (step(121) / step(far)).powi(3);
+    let mut near = c.clone();
+    near.learn(false, far - 1, 5_000.0);
+    assert_eq!(near.slope, 1.0);
+    c.learn(false, far, took);
+    assert!((c.slope - 2.0).abs() < 1e-9, "{}", c.slope);
+    // A finer step counts as a coarser one does.
+    let mut c = fresh(8);
+    c.learn(false, far, took);
+    c.learn(false, 121, 10_000.0);
+    assert!((c.slope - 2.0).abs() < 1e-9, "{}", c.slope);
+}
+
+#[test]
+fn the_slope_stays_between_one_and_the_steepest() {
+    // Bits falling a thousandfold over one move of the step: each measurement counts as
+    // the steepest slope and no more, so the slope nears it and never passes it.
+    let mut c = fresh(8);
+    let mut bits = 1e9;
+    for (n, q) in (100..=220).step_by(8).enumerate() {
+        c.learn(false, q, bits);
+        bits /= 1000.0;
+        let most = 8.0 - 7.0 * 0.5f64.powi(n as i32);
+        assert!((c.slope - most).abs() < 1e-9, "{q}: {}", c.slope);
+    }
+    assert!(c.slope > 7.99 && c.slope <= MAX_SLOPE);
+    // Bits that rose with the step, or stood still, count as a slope of 1.
+    let mut c = fresh(8);
+    c.slope = 3.0;
+    c.learn(false, 120, 10_000.0);
+    c.learn(false, 150, 20_000.0);
+    assert!((c.slope - 2.0).abs() < 1e-9, "{}", c.slope);
+    c.learn(false, 120, 20_000.0);
+    assert!((c.slope - 1.5).abs() < 1e-9, "{}", c.slope);
+}
+
+#[test]
+fn a_frame_of_no_bits_measures_nothing() {
+    // No bits after some: no slope comes of it, and none of the frame after either, which
+    // has no bits to compare its own with.
+    let mut c = fresh(8);
+    c.learn(false, 120, 10_000.0);
+    c.learn(false, 150, 0.0);
+    assert_eq!(c.slope, 1.0);
+    assert!(c.before.is_none());
+    c.learn(false, 100, 50_000.0);
+    assert_eq!(c.slope, 1.0);
+    // The frame after that is measured again.
+    let step = |q: u8| f64::from(ac_q(8, q));
+    c.learn(false, 130, 50_000.0 * (step(100) / step(130)).powi(5));
+    assert!((c.slope - 3.0).abs() < 1e-9, "{}", c.slope);
+    // The model of a frame that took nothing asks for the finest step: an inter frame
+    // goes as far finer as it may, and a key frame is coded again at the finest.
+    let mut c = fresh(8);
+    c.learn(true, 120, 0.0);
+    assert_eq!(c.key_again(180, 120, 0.0), 1);
+    c.spend(true, 180, 120, 0.0);
+    c.learn(false, 120, 0.0);
+    c.spend(false, 180, 120, 0.0);
+    assert_eq!(c.quantizer(false, 180), 120 - super::MAX_STEP);
+    assert!(c.slope.is_finite() && c.buffer.is_finite());
+}
+
+#[test]
+fn ten_bit_frames_are_measured_by_their_own_steps() {
+    let step = |q: u8| f64::from(ac_q(10, q));
+    assert!(step(120) > 3.0 * f64::from(ac_q(8, 120)));
+    // Bits falling as the cube of the 10-bit step: the slope moves halfway from 1 to 3.
+    let mut c = fresh(10);
+    let took = c.target(false, 180) * 1.5;
+    c.learn(false, 120, took);
+    c.spend(false, 180, 120, took);
+    let next = took * (step(120) / step(140)).powi(3);
+    c.learn(false, 140, next);
+    c.spend(false, 180, 140, next);
+    assert!((c.slope - 2.0).abs() < 1e-9, "{}", c.slope);
+    // The next quantizer is the first whose 10-bit step is as far from the last as the
+    // model's ratio to the power one over the slope.
+    let model = c.hardness[1].unwrap() * SAMPLES / c.target(false, 180);
+    let wanted = step(140) * (model / step(140)).sqrt();
+    let q = c.quantizer(false, 180);
+    assert!(q.abs_diff(140) < super::MAX_STEP, "{q}");
+    assert!(step(q) >= wanted && step(q - 1) < wanted, "{q}");
+    // A key frame at a quarter of its aim is coded again at half the 10-bit step.
+    let mut c = fresh(10);
+    let took = c.target(true, 180) / 4.0;
+    c.learn(true, 120, took);
+    let again = c.key_again(180, 120, took);
+    assert!((step(again) / step(120) - 0.5).abs() < 0.02, "{again}");
+}
+
+#[test]
+fn a_key_frame_coded_again_is_never_coarser_than_a_finer_model_asks() {
+    // Whenever the model wants a key frame finer after it missed its aim by half or
+    // twice, the steep controller's quantizer lies between the model's and the frame's.
+    for depth in [8, 10] {
+        for q in (20..=255).step_by(5) {
+            for share in [0.01, 0.1, 0.3, 0.49, 2.1, 5.0, 40.0] {
+                // A first key frame, and one after another 8 times or a twentieth as hard.
+                for earlier in [None, Some(8.0), Some(0.05)] {
+                    let mut c = fresh(depth);
+                    if let Some(harder) = earlier {
+                        c.learn(true, q, c.target(true, 180) * share * harder);
+                    }
+                    let took = c.target(true, 180) * share;
+                    c.learn(true, q, took);
+                    let (model, again) = (c.quantizer(true, 180), c.key_again(180, q, took));
+                    if model < q {
+                        assert!(model <= again && again <= q, "{depth} {q} {share}");
+                    } else {
+                        assert_eq!(again, model);
+                    }
+                }
+            }
+        }
+    }
 }

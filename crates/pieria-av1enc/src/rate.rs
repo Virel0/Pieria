@@ -174,7 +174,8 @@ impl Controller {
     /// The quantizer to code a key frame at again, after it took `bits` at `quantizer` and
     /// was learnt from: the model's, or for a steep controller that wants the frame finer,
     /// the coarser of the model's and the one bits falling as the step to [`KEY_SLOPE`]
-    /// give.
+    /// give. A frame under its target is never sent coarser than it was, so that needs no
+    /// limit of its own.
     pub(crate) fn key_again(&self, interval: u32, quantizer: u8, bits: f64) -> u8 {
         let model = self.quantizer(true, interval);
         if !self.steep || model >= quantizer || bits <= 0.0 {
@@ -182,7 +183,7 @@ impl Controller {
         }
         let step = f64::from(ac_q(self.bit_depth, quantizer));
         let wanted = (bits / self.target(true, interval)).powf(1.0 / KEY_SLOPE);
-        model.max(self.at_step(step * wanted)).min(quantizer)
+        model.max(self.at_step(step * wanted))
     }
 
     /// Learns from a frame, a key frame if `key`, coded at `quantizer` in `bits`.
