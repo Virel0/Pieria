@@ -78,3 +78,45 @@ fn hostile_coefficients_saturate() {
     let mut plane = [0u8; 64];
     add_8x8(&c, &mut plane, 0, 8);
 }
+
+#[test]
+fn scaling_in_one_form_gives_both_clauses_numbers() {
+    // 8.5.12.1 and 8.5.13.1 as they are written: a rounding shift down below QP 24 (4x4) or 36
+    // (8x8), a shift up from there on.
+    let by_the_clause = |c: i32, scale: i32, qp: u8, bits: u32| {
+        let (product, shift) = (i64::from(c) * i64::from(scale), u32::from(qp / 6));
+        let v = if shift >= bits {
+            product << (shift - bits)
+        } else {
+            (product + (1 << (bits - 1 - shift))) >> (bits - shift)
+        };
+        v.clamp(-32768, 32767) as i32
+    };
+    let levels = [
+        0, 1, -1, 2, -2, 3, 7, -8, 100, -101, 2047, -2048, 32767, -32768,
+    ];
+    // Scales from the least a flat list gives to the most any list can: 255 times 18 or 36.
+    for scale in [16 * 10, 16 * 13, 16 * 29, 1, 9, 255 * 18, 255 * 36] {
+        for qp in 0..=51u8 {
+            let mut four: [i32; 16] = std::array::from_fn(|i| levels[i % levels.len()]);
+            let mut eight: [i32; 64] = std::array::from_fn(|i| levels[i % levels.len()]);
+            let (before4, before8) = (four, eight);
+            scale_4x4(&mut four, &[scale; 16], qp, false);
+            scale_8x8(&mut eight, &[scale; 64], qp);
+            for (got, c) in four.iter().zip(before4) {
+                assert_eq!(
+                    *got,
+                    by_the_clause(c, scale, qp, 4),
+                    "{c} by {scale} at {qp}"
+                );
+            }
+            for (got, c) in eight.iter().zip(before8) {
+                assert_eq!(
+                    *got,
+                    by_the_clause(c, scale, qp, 6),
+                    "{c} by {scale} at {qp}"
+                );
+            }
+        }
+    }
+}

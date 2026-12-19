@@ -9,8 +9,8 @@ pub(crate) mod mb;
 mod runs;
 mod tables;
 
-use runs::{RUN_BEFORE, TOTAL_ZEROS, TOTAL_ZEROS_CHROMA_DC};
-use tables::{COEFF_TOKEN, Lut, Vlc};
+use runs::{RUN_BEFORE, SHORT_RUN_BEFORE, TOTAL_ZEROS, TOTAL_ZEROS_CHROMA_DC};
+use tables::{COEFF_TOKEN, Lut, SHORT_COEFF_TOKEN, Vlc};
 
 /// The code of `lut` at the reader's position, read past; None where no code starts so.
 #[inline]
@@ -51,6 +51,16 @@ fn coeff_token(bits: &mut Ahead<'_>, nc: i32) -> Result<(u8, u8), Corrupt> {
             };
         }
     };
+    // A token of eight bits at most is found by the next eight; a longer one by its zeros.
+    let short = SHORT_COEFF_TOKEN
+        .get(table)
+        .and_then(|t| t.get((bits.peek32() >> 24) as usize))
+        .copied()
+        .filter(|e| e.len > 0);
+    if let Some(e) = short {
+        bits.skip(u32::from(e.len));
+        return Ok((e.a, e.b));
+    }
     let lut = COEFF_TOKEN.get(table).ok_or(Corrupt)?;
     let e = lookup(bits, lut)?;
     Ok((e.a, e.b))
@@ -95,14 +105,20 @@ fn levels(
     // The first level after fewer than three trailing ones can't be ±1: its code is 2 more.
     let mut more = if ones < 3 { 2 } else { 0 };
     for level in rest {
-        let prefix = bits.peek32().leading_zeros();
+        let ahead = bits.peek32();
+        let prefix = ahead.leading_zeros();
         if prefix > 28 {
             return Err(Corrupt);
         }
-        bits.skip(prefix + 1);
         let code = if prefix < 14 {
-            i64::from((prefix << suffix_length) + bits.read(suffix_length))
+            // A short code's suffix, six bits at most, is in the bits looked at with its
+            // prefix: both are passed at once.
+            let after = u64::from(ahead << (prefix + 1));
+            let suffix = (after >> (32 - suffix_length)) as u32;
+            bits.skip(prefix + 1 + suffix_length);
+            i64::from((prefix << suffix_length) + suffix)
         } else {
+            bits.skip(prefix + 1);
             long_level_code(bits, prefix, suffix_length)
         } + more;
         more = 0;
@@ -191,7 +207,18 @@ fn block_codes(
         *place = position as u8;
         if i + 1 < usize::from(total) && zeros_left > 0 {
             let table = usize::from(zeros_left.min(7)) - 1;
-            let run = lookup(bits, RUN_BEFORE.get(table).ok_or(Corrupt)?)?.a;
+            let run = match SHORT_RUN_BEFORE.get(table) {
+                // Up to six zeros left, a code is three bits at most: found by the next three.
+                Some(short) => {
+                    let e = short
+                        .get((bits.peek32() >> 29) as usize)
+                        .copied()
+                        .ok_or(Corrupt)?;
+                    bits.skip(u32::from(e.len));
+                    e.a
+                }
+                None => lookup(bits, RUN_BEFORE.get(table).ok_or(Corrupt)?)?.a,
+            };
             if run > zeros_left {
                 return Err(Corrupt);
             }
@@ -199,8 +226,9 @@ fn block_codes(
             position -= usize::from(run);
         }
     }
-    for (&place, &value) in places.iter().zip(&level).take(usize::from(total)) {
-        out.put(usize::from(place), value);
+    let coded = usize::from(total);
+    if let (Some(places), Some(levels)) = (places.get(..coded), level.get(..coded)) {
+        out.put_all(places, levels);
     }
     Ok(total)
 }

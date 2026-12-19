@@ -6,8 +6,10 @@ use pieria_core::{Error, Limits};
 
 use crate::tables::BLOCK_XY;
 
+mod beside;
 mod planes;
 
+pub(crate) use beside::within;
 pub(crate) use planes::{Planes, held};
 
 /// How a macroblock was coded, as its neighbours' contexts and the deblocking filter ask.
@@ -410,11 +412,27 @@ impl Current {
     /// [`Current::neighbour`] in an MBAFF frame.
     #[inline(never)]
     fn neighbour_in_pairs(&self, mb: usize, above: bool, slice: u32) -> Option<usize> {
+        use crate::neighbours::{locate, seen};
         let at = if above { (0, -1) } else { (-1, 0) };
-        let find =
-            || crate::neighbours::locate(self, mb, at, (16, 16), slice).map(|(n, ..)| (n, 0, 0));
         let key = (mb, slice, self.mb(mb).field);
-        let slot = crate::neighbours::seen::MB_LEFT + usize::from(above);
+        // `mbAddrA` and `mbAddrB` hold the first block left of the macroblock and the first
+        // above it (6.4.11.1's location is the block's): that block is found and kept, as the
+        // blocks' own lookups keep it, and serves both.
+        let find = || {
+            let first = if above { seen::ABOVE } else { seen::LEFT };
+            let block = self.seen.get(key, first, || {
+                let w = self.mbs_x.max(1);
+                let (n, xw, yw) = locate(self, mb, at, (16, 16), slice)?;
+                Some((n, n % w * 4 + xw as usize / 4, n / w * 4 + yw as usize / 4))
+            });
+            let found = block.map(|(n, ..)| (n, 0, 0));
+            debug_assert_eq!(
+                found,
+                locate(self, mb, at, (16, 16), slice).map(|(n, ..)| (n, 0, 0))
+            );
+            found
+        };
+        let slot = seen::MB_LEFT + usize::from(above);
         self.seen.get(key, slot, find).map(|(n, ..)| n)
     }
 }

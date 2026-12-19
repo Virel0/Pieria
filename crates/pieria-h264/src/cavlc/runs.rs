@@ -2,7 +2,7 @@
 //! ITU-T H.264 code for code, as lookup tables (see [`super::tables`]): each entry's first value
 //! is the syntax element's.
 
-use super::tables::{Lut, build};
+use super::tables::{Lut, Vlc, build};
 
 /// `total_zeros` of 4x4 blocks, by `tzVlcIndex` (the block's `TotalCoeff`) from 1 to 15.
 pub(crate) static TOTAL_ZEROS: [Lut; 15] = [
@@ -215,3 +215,52 @@ pub(crate) static RUN_BEFORE: [Lut; 7] = [
         ("00000000001", 14, 0),
     ]),
 ];
+
+/// `run_before` for `zerosLeft` from 1 to 6, whose codes are three bits at most: each code's
+/// entry at every three bits that start with it, so the next three bits of the data find it
+/// with no count of their leading zeros. Made from [`RUN_BEFORE`] when compiling, where a
+/// table with a longer code or a gap would stop the build.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "worked out at compile time, where an index past a table stops the build"
+)]
+pub(crate) static SHORT_RUN_BEFORE: [[Vlc; 8]; 6] = {
+    let none = Vlc { len: 0, a: 0, b: 0 };
+    let mut all = [[none; 8]; 6];
+    let mut t = 0;
+    while t < 6 {
+        all[t] = by_three_bits(&RUN_BEFORE[t]);
+        t += 1;
+    }
+    all
+};
+
+/// The entries of `lut`, whose codes are three bits at most and leave no three bits without
+/// one, by the next three bits.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get; the indices run over the patterns and the table"
+)]
+const fn by_three_bits(lut: &Lut) -> [Vlc; 8] {
+    let mut out = [Vlc { len: 0, a: 0, b: 0 }; 8];
+    let mut p = 0usize;
+    while p < 8 {
+        // The zeros before the first one of the three bits, and the bits after it as the
+        // first of the four a `Lut` takes.
+        let zeros = if p >= 4 {
+            0
+        } else if p >= 2 {
+            1
+        } else if p == 1 {
+            2
+        } else {
+            3
+        };
+        let after = (p << (zeros + 2)) & 0xF;
+        let e = lut[zeros][after];
+        assert!(e.len >= 1 && e.len <= 3, "a code of one to three bits");
+        out[p] = e;
+        p += 1;
+    }
+    out
+}

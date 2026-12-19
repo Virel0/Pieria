@@ -4,7 +4,7 @@
 use crate::inter;
 use crate::intra::{self, At, Edges};
 use crate::mbtype::MbType;
-use crate::picture::{Current, Layout};
+use crate::picture::{Current, Layout, within};
 use crate::slice::Slice;
 use crate::tables::{BLOCK_XY, chroma_qp};
 use crate::transform::{add_4x4, add_8x8, add_dc_4x4, chroma_dc, luma_dc};
@@ -128,22 +128,53 @@ fn edges<L: Layout>(
 ) -> Edges {
     let (x, y, w) = (x as isize, y as isize, w as isize);
     let usable = |n: usize| !s.constrained_intra || n == mb || pic.mb(n).kind.intra();
-    let there = |nx, ny| {
+    // A block of this macroblock is there if it comes before this one; only one of another
+    // macroblock is searched for.
+    let first = ((x & !3) as usize, (y & !3) as usize);
+    let searched = |nx, ny| {
         pic.block::<L>(nx, ny, mb, before, s.num)
             .is_some_and(|(n, _)| usable(n))
     };
+    // (In an MBAFF frame, where a search is a call; in raster order the search is as short.)
+    let inside = |nx, ny| within(first, nx, ny, before).filter(|_| L::PAIRS);
+    let there = |nx, ny| {
+        let found = inside(nx, ny).unwrap_or_else(|| searched(nx, ny));
+        debug_assert_eq!(
+            found,
+            searched(nx, ny),
+            "block ({nx}, {ny}) from block {before}"
+        );
+        found
+    };
     let left = if L::PAIRS && x % 4 == 0 {
-        left_in_pairs(s, pic, mb, (y, w))
+        left_in_pairs(s, pic, (mb, first), (y, w))
     } else {
         there(x - 1, y)
     };
+    // The block above a block in the macroblock's first row, in an MBAFF frame: from the
+    // macroblock's side, as the contexts find it.
+    let top = if L::PAIRS && y % 4 == 0 {
+        let at = crate::layer::Here {
+            mb,
+            slice: s.num,
+            intra: true,
+            first,
+        };
+        let above = pic.above_block::<L>(at, (x % 4) as usize);
+        let found = above.is_some_and(|(n, ..)| usable(n));
+        debug_assert_eq!(found, searched(x, y - 1), "above block {before}");
+        found
+    } else {
+        there(x, y - 1)
+    };
     Edges {
         left,
-        top: there(x, y - 1),
+        top,
         top_right: there(x + w, y - 1),
-        top_left: pic
-            .corner::<L>(x - 1, y - 1, mb, before, s.num)
-            .is_some_and(|(n, ..)| usable(n)),
+        top_left: inside(x - 1, y - 1).unwrap_or_else(|| {
+            pic.corner::<L>(x - 1, y - 1, mb, before, s.num)
+                .is_some_and(|(n, ..)| usable(n))
+        }),
     }
 }
 
@@ -152,10 +183,31 @@ fn edges<L: Layout>(
 /// macroblock's may come from both macroblocks of a field pair, and a field macroblock's from
 /// both of a frame pair, so each line asks.
 #[inline(never)]
-fn left_in_pairs(s: &Slice<'_>, pic: &Current, mb: usize, (y, w): (isize, isize)) -> bool {
+fn left_in_pairs(
+    s: &Slice<'_>,
+    pic: &Current,
+    (mb, origin): (usize, (usize, usize)),
+    (y, w): (isize, isize),
+) -> bool {
     let first = 4 * (y % 4);
     let lines = first..first + 4 * w;
-    crate::neighbours::left_usable(pic, mb, lines, (16, 16), (s.num, s.constrained_intra))
+    let each =
+        || crate::neighbours::left_usable(pic, mb, lines, (16, 16), (s.num, s.constrained_intra));
+    if s.constrained_intra {
+        return each();
+    }
+    // Without constrained intra prediction every line left of a macroblock is there or none
+    // is (`left_usable`), and the block left of its first row says which: an answer the
+    // macroblock keeps, where each block's asking found it again.
+    let at = crate::layer::Here {
+        mb,
+        slice: s.num,
+        intra: true,
+        first: origin,
+    };
+    let there = pic.left_block::<crate::picture::Pairs>(at, 0).is_some();
+    debug_assert_eq!(there, each(), "left of macroblock {mb}");
+    there
 }
 
 /// Reconstructs macroblock `mb` of type `ty` from its coefficients `c`, then clears them.
