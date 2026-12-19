@@ -19,6 +19,7 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 
 mod id3;
 mod ilst;
+pub(crate) mod pictures;
 #[cfg(test)]
 mod tests;
 mod vorbis;

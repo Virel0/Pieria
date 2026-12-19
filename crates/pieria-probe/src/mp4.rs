@@ -68,7 +68,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
             Some(t) => chapters::chapters(source, t, limits)?,
             None => Vec::new(),
         },
-        attachments: Vec::new(),
+        attachments: crate::tags::pictures::attachments(source, limits, movie.tracks.len())?,
     })
 }
 

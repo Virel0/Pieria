@@ -63,6 +63,13 @@ packet's time plus one frame for AAC (in ADTS and LATM), AC-3 and MPEG audio, pl
 for Blu-ray LPCM, and plus nothing for E-AC-3, DTS and Opus. Other streams, TrueHD among them,
 end a whole packet after their last packet's time.
 
+Attachments and pictures are numbered after the streams in the file's order, as ffprobe numbers
+them, and kept apart from the streams so a cover never counts as video: Matroska's attachments,
+those of type JPEG, PNG, GIF or TIFF marked as pictures (`attached_pic`), as ffmpeg lists them;
+a FLAC file's picture blocks (RFC 9639, 8.8), an MP3 file's ID3v2 picture frames and an MP4
+file's `covr` items, all pictures, each given by its media type, description and size
+(`docs/observations/attachments.md`).
+
 In AVI files, a stream's ID is its number in the data chunks' codes, from 0, and its title its
 `strn` name. Codecs are named by their compression code or format tag as
 `docs/observations/avi.md` records ffprobe naming them; Motion JPEG and other codes Pieria

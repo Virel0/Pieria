@@ -72,16 +72,26 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         bit_rate: bit_rate(source.size(), duration_ns),
         streams,
         chapters: chapters(&mkv),
-        attachments: mkv
-            .attachments
-            .iter()
-            .map(|a| Attachment {
-                name: a.name.clone(),
-                media_type: a.media_type.clone(),
-                size: a.size,
-            })
-            .collect(),
+        attachments: attachments(&mkv),
     })
+}
+
+/// The file's attachments, numbered on from its tracks as ffprobe numbers its streams; those of
+/// the image types ffmpeg reads as pictures marked `attached_pic`, as observed
+/// (`docs/observations/attachments.md`).
+fn attachments(mkv: &Matroska) -> Vec<Attachment> {
+    const PICTURES: [&str; 4] = ["image/jpeg", "image/png", "image/gif", "image/tiff"];
+    mkv.attachments
+        .iter()
+        .enumerate()
+        .map(|(i, a)| Attachment {
+            name: a.name.clone(),
+            media_type: a.media_type.clone(),
+            size: a.size,
+            index: mkv.tracks.len().saturating_add(i),
+            attached_pic: PICTURES.contains(&a.media_type.as_str()),
+        })
+        .collect()
 }
 
 /// Whether a codec keeps its description in its frames rather than its setup data.

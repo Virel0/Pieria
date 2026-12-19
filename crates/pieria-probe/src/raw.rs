@@ -191,7 +191,13 @@ pub(crate) fn probe<S: Source + ?Sized>(
             details: Details::Audio(d.audio),
         }],
         chapters: Vec::new(),
-        attachments: Vec::new(),
+        // FLAC and MPEG audio files keep their pictures in their tags, after the one stream.
+        attachments: match kind {
+            RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => {
+                crate::tags::pictures::attachments(source, limits, 1)?
+            }
+            _ => Vec::new(),
+        },
     })
 }
 

@@ -27,7 +27,7 @@ pub struct Report {
     pub streams: Vec<Stream>,
     /// The chapters of the default edition (or the first), in order.
     pub chapters: Vec<Chapter>,
-    /// The attached files, such as fonts and cover art, without their bytes.
+    /// The attached files, such as fonts, and pictures, such as cover art, without their bytes.
     pub attachments: Vec<Attachment>,
 }
 
@@ -295,14 +295,23 @@ pub struct Chapter {
     pub title: Option<String>,
 }
 
-/// An attached file.
+/// An attached file, or a picture such as a music file's front cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Attachment {
-    /// Its file name.
+    /// Its file name; for a music file's picture, its description, often empty.
     pub name: String,
     /// Its media type, such as `font/ttf` or `image/jpeg`.
     pub media_type: String,
     /// Its size in bytes.
     pub size: u64,
+    /// Its place among the streams as ffprobe numbers them, which lists attachments and pictures
+    /// after the streams, in the file's order: [`Report::streams`]' length for the first.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub index: usize,
+    /// Whether it's a picture ffprobe lists as a video stream marked `attached_pic`, such as a
+    /// cover, rather than an attachment: a Matroska attachment of type `image/jpeg`,
+    /// `image/png`, `image/gif` or `image/tiff`, and every picture of a FLAC, MP3 or MP4 file.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub attached_pic: bool,
 }
