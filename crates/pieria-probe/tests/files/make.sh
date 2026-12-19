@@ -523,3 +523,93 @@ for s in json.load(sys.stdin)["streams"]:
         d["visual_impaired"])))
 '
 done > labels-ffprobe.txt
+# Chapters in music files' tags, two seconds of a tone each: ID3v2.4 `CHAP` frames from
+# ffmpeg's MP3 writer and ID3v2.3 ones as other taggers write them; `CHAPTERxxx` comments in
+# FLAC and Ogg Vorbis (names in either case, one chapter without a title); and Nero's `chpl`
+# list, written by hand into M4A files in both versions
+# observed. Then what ffprobe reads of their chapters, and of a Matroska file's, one
+# `start,end,title` a line after the file's name.
+chapters=$(mktemp)
+cat > "$chapters" <<'META'
+;FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=800
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=800
+END=1500
+title=Second part
+[CHAPTER]
+TIMEBASE=1/1000
+START=1500
+END=2000
+title=Lëtzte
+META
+tone2='sine=f=440:d=2:r=8000'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -i "$chapters" -map 0 -map_chapters 1 -c:a libmp3lame \
+  chapters.mp3
+rm -f "$chapters"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -c:a flac -metadata CHAPTER000=00:00:00.000 \
+  -metadata CHAPTER000NAME=Opening -metadata CHAPTER001=00:00:00.800 \
+  -metadata "CHAPTER001NAME=Second part" -metadata CHAPTER002=00:00:01.500 \
+  -metadata CHAPTER002NAME=Lëtzte chapters.flac
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -ac 2 -c:a vorbis -strict -2 \
+  -metadata chapter001=00:00:00.000 -metadata chapter001name=Opening \
+  -metadata CHAPTER002=00:00:00.800 -metadata CHAPTER010=00:00:01.500 \
+  -metadata CHAPTER010NAME=Lëtzte chapters.ogg
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -c:a aac chapters-plain.m4a
+python3 - <<'PY'
+import struct
+
+# ID3v2.3 from the ID3v2.4 tag: the same CHAP frames with plain sizes, the last one's title
+# left out.
+def syncsafe(n):
+    return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+def frame(fid, body):
+    return fid + struct.pack(">I", len(body)) + b"\0\0" + body
+def chap(eid, start, end, title):
+    sub = frame(b"TIT2", b"\1\xff\xfe" + title.encode("utf-16-le") + b"\0\0") if title else b""
+    return frame(b"CHAP", eid + b"\0" + struct.pack(">IIII", start, end, 0xFFFFFFFF,
+                                                    0xFFFFFFFF) + sub)
+frames = frame(b"TIT2", b"\0Book") + chap(b"c1", 800, 1500, "Second part") \
+    + chap(b"c0", 0, 800, "Opening") + chap(b"c2", 1500, 2000, None)
+mp3 = open("chapters.mp3", "rb").read()
+skip = 10 + sum((b & 0x7F) << s for b, s in zip(mp3[6:10], (21, 14, 7, 0)))
+open("chapters-v23.mp3", "wb").write(b"ID3\3\0\0" + syncsafe(len(frames)) + frames + mp3[skip:])
+
+# Nero's chapter list in the movie's user data, which ffmpeg's M4A writer puts after the media.
+def find(data, at, end, kind):
+    while at < end:
+        size = int.from_bytes(data[at:at + 4], "big")
+        if data[at + 4:at + 8] == kind:
+            return at, size
+        at += size
+plain = open("chapters-plain.m4a", "rb").read()
+for version in (0, 1):
+    d = bytearray(plain)
+    moov, moov_size = find(d, 0, len(d), b"moov")
+    udta, udta_size = find(d, moov + 8, moov + moov_size, b"udta")
+    entries = [(0, "Opening"), (8_000_000, "Second part"), (15_000_000, "Lëtzte")]
+    body = bytes([version, 0, 0, 0]) + (b"\0" * 4 if version == 1 else b"") + bytes([3])
+    for start, name in entries:
+        body += struct.pack(">QB", start, len(name.encode())) + name.encode()
+    atom = struct.pack(">I", 8 + len(body)) + b"chpl" + body
+    d[udta + udta_size:udta + udta_size] = atom
+    struct.pack_into(">I", d, udta, udta_size + len(atom))
+    struct.pack_into(">I", d, moov, moov_size + len(atom))
+    open("chapters-nero%d.m4a" % version, "wb").write(d)
+PY
+rm chapters-plain.m4a
+for name in chapters.mp3 chapters-v23.mp3 chapters.flac chapters.ogg chapters-nero0.m4a \
+  chapters-nero1.m4a ../../../pieria-mkv/tests/files/h264-aac-srt.mkv; do
+  echo "${name##*/}"
+  ffprobe -v error -show_entries chapter=start_time,end_time:chapter_tags=title \
+    -of csv=p=0 "$name"
+done > chapters-ffprobe.txt

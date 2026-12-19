@@ -23,10 +23,21 @@ the type doesn't say which layer they are: ffprobe named MP2 in such a track MP3
 reading the report should see what it saw from ffprobe. Decoders read each frame's layer from
 its header. Chapters come from the chapter list Apple's QuickTime File Format
 describes, a text track named by a `chap` reference, with times as the track stores them; that
-track is reported as data, as ffprobe does, not as subtitles. Nero's `chpl` atom, which has no
-free specification, isn't read. A fragmented file lasts until its longest track's samples end
+track is reported as data, as ffprobe does, not as subtitles. A file without one gives the
+chapters of Nero's `chpl` atom in its user data, which has no free specification, as observed
+(`docs/observations/mp4-nero-chapters.md`), each ending where the next starts and the last where
+the movie does. A fragmented file lasts until its longest track's samples end
 in decode time, or as long as its movie header says if that's longer; ffprobe's duration can
 differ from this by a frame or so (`docs/observations/mp4-fragments.md`).
+
+MP3 files give the chapters of their ID3v2 tag's `CHAP` frames (id3.org's ID3v2 Chapter Frame
+Addendum), with the frames' start and end times and `TIT2` titles, in the tag's order, as
+ffprobe gives them; FLAC and Ogg files those of their `CHAPTERxxx` comments, in their numbers'
+order, each ending where the next starts and the last where the file does
+(`docs/observations/tag-chapters.md`). A chapter time's fraction is read as a decimal fraction
+of a second, where ffmpeg reads `.5` as 5 ms, and a `CHAP` frame without a title has none, where
+ffprobe titles it by its element ID. An Ogg file's last chapter ends where Pieria's duration
+does, without Opus's pre-skip.
 
 A file's start time is ffprobe's `start_time`, which Melete subtracts from packet times: a
 transport stream's earliest presentation time, Matroska's earliest first audio or video frame,

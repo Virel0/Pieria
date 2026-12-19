@@ -4,7 +4,8 @@
 //! track's samples, and each fragment sample belongs to a track the movie has, numbered on from
 //! that track's last. Reading every sample's data gives each the size its tables or fragment
 //! say, from the tracks asked for. Each track's display matrix reads, one for each track with
-//! the movie's IDs, and a rotation is a quarter turn or two.
+//! the movie's IDs, and a rotation is a quarter turn or two. Its user data's chapter list, if it
+//! has one, reads, no larger than the file.
 
 #![no_main]
 
@@ -19,6 +20,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert!(movie.timescale != 0);
+    let chapters = pieria_mp4::user_data(data, &Limits::default(), b"chpl");
+    assert!(chapters.is_ok_and(|c| c.is_none_or(|c| c.len() < data.len())));
     let found = matrices(data, &Limits::default()).expect("a movie that reads has its matrices");
     let ids: Vec<u32> = movie.tracks.iter().map(|t| t.id).collect();
     assert_eq!(found.iter().map(|m| m.track).collect::<Vec<_>>(), ids);
