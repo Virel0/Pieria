@@ -188,6 +188,7 @@ pub(crate) fn probe<S: Source + ?Sized>(
             hearing_impaired: None,
             visual_impaired: None,
             commentary: None,
+            duration_ns: d.duration_ns,
             details: Details::Audio(d.audio),
         }],
         chapters: Vec::new(),

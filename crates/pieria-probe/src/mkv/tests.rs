@@ -71,3 +71,27 @@ fn keeps_vp9s_range_where_every_colour_code_is_unspecified() {
     assert_eq!(merged_colour(&Codec::H264, frame, container), container);
     assert_eq!(merged_colour(&Codec::Vp9, None, container), container);
 }
+
+#[test]
+fn reads_a_duration_tags_clock_time() {
+    assert_eq!(clock_ns("00:23:37.083000000"), Some(1_417_083_000_000));
+    assert_eq!(clock_ns("01:00:00"), Some(3_600_000_000_000));
+    assert_eq!(clock_ns("0:00:01.5"), Some(1_500_000_000));
+    assert_eq!(clock_ns("123:59:59.999999999"), Some(446_399_999_999_999));
+    for bad in [
+        "",
+        "00:00",
+        "00:60:00",
+        "00:00:60",
+        "00:00:01.",
+        "00:00:01.0000000001",
+        "00:00:00:00",
+        "-1:00:00",
+        "+1:00:00",
+        "00:00:0x1",
+        "99999999999999999999:00:00",
+        "5124095576030432:00:00",
+    ] {
+        assert_eq!(clock_ns(bad), None, "{bad}");
+    }
+}

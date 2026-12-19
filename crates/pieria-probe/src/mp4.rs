@@ -40,6 +40,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         };
         let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
         let mut stream = stream(index, t, timing, entry, codec, &frames);
+        stream.duration_ns = timing::track_duration_ns(&movie, t, timing);
         // A chapter list's text track is data, not subtitles.
         if chapter_track.is_some_and(|c| c.id == t.id) {
             stream.details = Details::Other;
@@ -212,6 +213,8 @@ fn stream(
         hearing_impaired: None,
         visual_impaired: None,
         commentary: None,
+        // From the track's edits or media header, once the movie's time scale is at hand.
+        duration_ns: None,
         details,
     }
 }

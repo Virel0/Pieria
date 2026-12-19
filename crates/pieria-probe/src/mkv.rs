@@ -3,7 +3,7 @@
 
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{aac, dolby_vision, latm};
-use pieria_mkv::{Interlacing, Matroska, Track, TrackKind};
+use pieria_mkv::{Interlacing, Matroska, TagValue, Track, TrackKind};
 
 use crate::report::{
     Attachment, Chapter, Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream,
@@ -52,7 +52,9 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 .filter(|f| f.track == t.number)
                 .map(|f| f.data.as_slice())
                 .collect();
-            stream(index, t, &own)
+            let mut stream = stream(index, t, &own);
+            stream.duration_ns = tagged_duration_ns(&mkv, t);
+            stream
         })
         .collect();
     let duration_ns = mkv.info.duration_ns;
@@ -82,6 +84,56 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
             })
             .collect(),
     })
+}
+
+/// The `DURATION` tag of a tag about track `t` alone, as muxers write it: hours, minutes and
+/// seconds, as in `00:23:37.083000000`.
+fn tagged_duration_ns(mkv: &Matroska, t: &Track) -> Option<u64> {
+    let uid = t.uid?;
+    mkv.tags
+        .iter()
+        .filter(|tag| tag.track_uids == [uid])
+        .flat_map(|tag| &tag.simple_tags)
+        .filter(|s| s.name.eq_ignore_ascii_case("DURATION"))
+        .find_map(|s| match &s.value {
+            TagValue::String(v) => clock_ns(v),
+            _ => None,
+        })
+}
+
+/// `HH:MM:SS` with up to nine decimal places of a second, in nanoseconds; `None` for anything
+/// else, minutes or seconds past 59 included.
+pub(crate) fn clock_ns(text: &str) -> Option<u64> {
+    let mut parts = text.split(':');
+    let (hours, minutes, seconds) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+    let hours = number(hours)?;
+    let minutes = number(minutes).filter(|m| *m < 60)?;
+    let whole = number(whole).filter(|s| *s < 60)?;
+    let nanos = match fraction.len() {
+        0 if seconds.contains('.') => return None,
+        0 => 0,
+        // Nine digits or fewer, so the scale is at most 10^8 and the product fits.
+        len @ 1..=9 => number(fraction)? * 10u64.pow(9 - len as u32),
+        _ => return None,
+    };
+    hours
+        .checked_mul(3600)?
+        .checked_add(minutes * 60 + whole)?
+        .checked_mul(1_000_000_000)?
+        .checked_add(nanos)
+}
+
+/// A run of ASCII digits as a number; `None` if empty, if anything else is in it, or if it
+/// doesn't fit.
+fn number(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// Whether a codec keeps its description in its frames rather than its setup data.
@@ -158,6 +210,8 @@ fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
         hearing_impaired: t.hearing_impaired,
         visual_impaired: t.visual_impaired,
         commentary: t.commentary,
+        // From the track's tags, which the file holds apart.
+        duration_ns: None,
         codec,
         details,
     }

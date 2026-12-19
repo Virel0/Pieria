@@ -31,14 +31,14 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         };
         let frames = first_chunks(source, &index, place, count, limits)?;
         let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
-        streams.push(stream(place, s, codec, &frames));
+        let mut stream = stream(place, s, codec, &frames);
+        stream.duration_ns = index
+            .streams
+            .get(place)
+            .and_then(|entries| duration_ns(s, entries, avi.cut_short));
+        streams.push(stream);
     }
-    let duration_ns = avi
-        .streams
-        .iter()
-        .zip(&index.streams)
-        .filter_map(|(s, entries)| duration_ns(s, entries, avi.cut_short))
-        .max();
+    let duration_ns = streams.iter().filter_map(|s| s.duration_ns).max();
     let start_ns = avi
         .streams
         .iter()
@@ -144,6 +144,8 @@ fn stream(place: usize, s: &AviStream, codec: Codec, frames: &[&[u8]]) -> Stream
         hearing_impaired: None,
         visual_impaired: None,
         commentary: None,
+        // From its header and index, once they're read.
+        duration_ns: None,
         details,
     }
 }

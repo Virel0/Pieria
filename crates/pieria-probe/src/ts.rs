@@ -18,7 +18,7 @@ use crate::report::{
     AudioProfile, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
 use crate::{Codec, audio, video};
-use duration::{duration_ns, last_frame, packet_duration};
+use duration::{duration_ns, last_frame, packet_duration, stream_duration_ns};
 
 /// How many of each stream's first PES packets are read: enough for a video stream's frame
 /// rate from their times, and for an audio stream's frames that come in more than one.
@@ -49,11 +49,19 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 video.push(s.pid);
             }
             // A TrueHD stream's AC-3 core shares its packets, which ffprobe counts as TrueHD.
-            if i == 0
-                && let Some(ticks) = last_frame(&codec, &details, &own)
-            {
+            let tail = if i == 0 {
+                last_frame(&codec, &details, &own)
+            } else {
+                None
+            };
+            if let Some(ticks) = tail {
                 last_frames.push((s.pid, ticks));
             }
+            // ffprobe ends a subtitle stream at its last packet's time.
+            let after = match details {
+                Details::Subtitle(_) => 0,
+                _ => tail.or_else(|| packet_duration(&own)).unwrap_or(0),
+            };
             streams.push(Stream {
                 index: streams.len(),
                 id: u64::from(s.pid),
@@ -69,6 +77,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 hearing_impaired: purpose.hearing_impaired,
                 visual_impaired: purpose.visual_impaired,
                 commentary: purpose.commentary,
+                duration_ns: stream_duration_ns(s, after),
                 details,
             });
         }

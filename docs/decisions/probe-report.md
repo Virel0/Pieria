@@ -30,6 +30,14 @@ or the earliest audio or video track's start after its MP4 edit list, as Apple's
 Format describes edit lists. Where an MP4 edit list skips encoder delay, ffprobe applies its own
 handling and can differ by that delay, 5 to 44 ms in the files checked.
 
+Each stream's duration is the container's own: a Matroska track's `DURATION` tag (on a tag
+targeting that track alone), an MP4 track's media header or the shorter span its edits show,
+an AVI stream's header, an Ogg stream's last granule position less Opus's pre-skip, a transport
+stream's span from its first to its last presentation time plus its last packet's length (none
+for subtitles), and for a file without a container, the file's duration. These are the values
+ffprobe gives (`docs/observations/stream-durations.md`), apart from its estimates for raw
+streams, Opus's pre-skip and the cases recorded there.
+
 In transport streams, a stream's ID is its packet ID. Codecs are named as `ts-codecs.md` records.
 AAC's profile, rate and channels come from its config and, where the config doesn't say
 whether SBR is there, or in ADTS, from its first frame as the decoder reads it, as ffmpeg
