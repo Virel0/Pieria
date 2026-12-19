@@ -10,10 +10,12 @@ use std::arch::aarch64::{
 };
 
 mod across;
+mod along;
 mod deblock;
 mod mc;
 
 pub(super) use across::{chroma_across, luma_across};
+pub(super) use along::{chroma_along, luma_along};
 pub(super) use deblock::{chroma_edge, luma_edge};
 pub(super) use mc::{average, chroma_bilinear, luma_centre, luma_horizontal, luma_vertical};
 

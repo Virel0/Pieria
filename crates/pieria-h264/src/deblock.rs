@@ -90,12 +90,20 @@ fn thresholds<const N: usize>(
 
 /// α and β at one average QP and a slice's offsets (table 8-16), and tC0 by bS (table 8-17):
 /// -1 for bS 0, which the vector code takes as a lane that isn't filtered, and 0 for bS 4,
-/// which has no tC0.
-#[derive(Debug, Clone, Copy)]
+/// which has no tC0. Places 5 to 7 are never asked for: they make any three bits a place.
+#[derive(Debug, Clone, Copy, Default)]
 struct Params {
     alpha: u8,
     beta: u8,
-    tc0: [i8; 5],
+    tc0: [i8; 8],
+}
+
+impl Params {
+    /// tC0 at strength `bs`, as a byte.
+    #[inline(always)]
+    fn tc0(&self, bs: u8) -> u8 {
+        self.tc0.get(usize::from(bs & 7)).copied().unwrap_or(0) as u8
+    }
 }
 
 /// [`Params`] at average QP `qp_av` and the slice's offsets (8.7.2.2).
@@ -107,32 +115,60 @@ fn params(qp_av: i32, (offset_a, offset_b): (i8, i8)) -> Params {
     Params {
         alpha: ALPHA.get(index_a).copied().unwrap_or(0),
         beta: BETA.get(index_b).copied().unwrap_or(0),
-        tc0: [-1, t1, t2, t3, 0],
+        tc0: [-1, t1, t2, t3, 0, 0, 0, 0],
+    }
+}
+
+/// [`Params`] at every average QP for one pair of slice offsets: a picture's macroblocks
+/// mostly share them, and each asks for three sets.
+struct Table {
+    offsets: (i8, i8),
+    by_qp: [Params; 52],
+}
+
+impl Table {
+    /// The table for `offsets`.
+    fn new(offsets: (i8, i8)) -> Self {
+        Self {
+            offsets,
+            by_qp: std::array::from_fn(|qp| params(qp as i32, offsets)),
+        }
+    }
+
+    /// [`params`] at average QP `qp_av`.
+    #[inline(always)]
+    fn at(&self, qp_av: i32) -> Params {
+        let known = usize::try_from(qp_av).ok().and_then(|i| self.by_qp.get(i));
+        known
+            .copied()
+            .unwrap_or_else(|| params(qp_av, self.offsets))
     }
 }
 
 /// What the vector code filters an edge with ([`Edge`]): bS `bs` by quarter, with the
 /// thresholds `p` of lanes 0 to 7 and of lanes 8 to 15, a luma edge's 16 lines a quarter to 4
 /// lanes, a chroma edge's 8 lines of each component a quarter to 2. An edge's bS is 4 on every
-/// quarter or on none (only an intra macroblock gives 4, to the whole edge it is on).
+/// quarter or on none (only an intra macroblock gives 4, to the whole edge it is on). Each
+/// quarter's tC0 is spread over its lanes by a multiplication.
 #[inline]
 fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
-    // Each quarter's tC0 at each half's thresholds, then spread over the lanes.
-    let [[a0, a1, a2, a3], [b0, b1, b2, b3]] =
-        [&p[0], &p[1]].map(|p| bs.map(|b| p.tc0.get(usize::from(b)).copied().unwrap_or(0)));
-    let tc0 = if chroma {
-        [
-            a0, a0, a1, a1, a2, a2, a3, a3, b0, b0, b1, b1, b2, b2, b3, b3,
-        ]
+    let [b0, b1, b2, b3] = bs;
+    let [lo, hi] = if chroma {
+        [&p[0], &p[1]].map(|p| {
+            let quarters = [p.tc0(b0), 0, p.tc0(b1), 0, p.tc0(b2), 0, p.tc0(b3), 0];
+            u64::from_le_bytes(quarters) * 0x0101
+        })
     } else {
-        [
-            a0, a0, a0, a0, a1, a1, a1, a1, b2, b2, b2, b2, b3, b3, b3, b3,
-        ]
+        let pair = |p: &Params, a: u8, b: u8| {
+            (u64::from(p.tc0(a)) | u64::from(p.tc0(b)) << 32) * 0x0101_0101
+        };
+        [pair(&p[0], b0, b1), pair(&p[1], b2, b3)]
     };
+    let tc0 = (u128::from(lo) | u128::from(hi) << 64).to_le_bytes();
     Edge {
         alpha: [p[0].alpha, p[1].alpha],
         beta: [p[0].beta, p[1].beta],
-        tc0,
+        tc0: tc0.map(|t| t as i8),
         strong: bs == [4; 4],
     }
 }
@@ -144,9 +180,9 @@ fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
 }
 
 /// Filters a luma edge of a plane whose lines are `stride` apart, `q0` being the first sample
-/// past the edge on its first line, with `e`: a horizontal edge's lines are columns of the
-/// plane, read as its rows p3 to q3, and a vertical edge's 16 lines rows of 8 samples, filtered
-/// where they lie ([`simd::luma_across`]).
+/// past the edge on its first line, with `e`, where they lie: a horizontal edge's lines are
+/// columns of the plane, taken as its rows p3 to q3 ([`simd::luma_along`]), and a vertical
+/// edge's 16 lines rows of 8 samples ([`simd::luma_across`]).
 #[inline(always)]
 fn luma(plane: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
     if vertical {
@@ -155,25 +191,8 @@ fn luma(plane: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
         }
         return;
     }
-    let Some(first) = q0.checked_sub(4 * stride) else {
-        return;
-    };
-    let mut rows = [[0u8; 16]; 8];
-    for (k, row) in rows.iter_mut().enumerate() {
-        let at = first + k * stride;
-        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<16>) else {
-            return;
-        };
-        *row = *run;
-    }
-    if !simd::luma_edge(&mut rows, e) {
-        return;
-    }
-    for (k, row) in rows.iter().enumerate().take(7).skip(1) {
-        let at = first + k * stride;
-        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<16>) {
-            *run = *row;
-        }
+    if let Some(first) = q0.checked_sub(4 * stride) {
+        simd::luma_along(plane, first, stride, e);
     }
 }
 
@@ -187,33 +206,8 @@ fn chroma(cb: &mut [u8], cr: &mut [u8], q0: usize, stride: usize, vertical: bool
         }
         return;
     }
-    let mut rows = [[0u8; 16]; 4];
-    let Some(first) = q0.checked_sub(2 * stride) else {
-        return;
-    };
-    for (k, row) in rows.iter_mut().enumerate() {
-        let at = first + k * stride;
-        let (Some(a), Some(b)) = (
-            cb.get(at..).and_then(<[u8]>::first_chunk::<8>),
-            cr.get(at..).and_then(<[u8]>::first_chunk::<8>),
-        ) else {
-            return;
-        };
-        let (lo, hi) = row.split_at_mut(8);
-        lo.copy_from_slice(a);
-        hi.copy_from_slice(b);
-    }
-    if !simd::chroma_edge(&mut rows, e) {
-        return;
-    }
-    for (k, row) in rows.iter().enumerate().take(3).skip(1) {
-        let at = first + k * stride;
-        let (lo, hi) = row.split_at(8);
-        for (plane, half) in [&mut *cb, &mut *cr].into_iter().zip([lo, hi]) {
-            if let Some(run) = plane.get_mut(at..at + 8) {
-                run.copy_from_slice(half);
-            }
-        }
+    if let Some(first) = q0.checked_sub(2 * stride) {
+        simd::chroma_along(cb, cr, first, stride, e);
     }
 }
 
@@ -238,22 +232,23 @@ fn chroma_qp_av(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
 /// Filters macroblock `q`, whose first 4x4 block is at `origin` of the grid: its vertical edges
 /// then its horizontal ones, each against the macroblock across it (`outer`'s left and top
 /// for the first of each, `q` itself inside), with strengths `bs` (vertical, horizontal; by
-/// edge), luma then each chroma component. The thresholds of the inner edges are worked out
-/// once, and serve an outer edge too where the macroblock across it has `q`'s QPs.
+/// edge), luma then each chroma component, with the thresholds `table` holds for `q`'s slice.
+/// Those of the inner edges are looked up once, and serve an outer edge too where the
+/// macroblock across it has `q`'s QPs.
 fn macroblock(
     pic: &mut Current,
     (origin, q): ((usize, usize), &MbInfo),
     outer: [&MbInfo; 2],
     bs: &[[[u8; 4]; 4]; 2],
+    table: &Table,
 ) {
-    let offsets = (q.filter.1, q.filter.2);
     let width = pic.planes.width;
     let cw = width / 2;
     let (mx, my) = (origin.0 * 4, origin.1 * 4);
     // Within the planes as held, which may start below the picture's top.
     let (luma_base, chroma_base) = (pic.planes.base(width, 16), pic.planes.base(cw, 8));
-    let inner_luma = [params(qp(q), offsets); 2];
-    let inner_chroma = [0, 1].map(|comp| params(chroma_qp_av(q, q, comp), offsets));
+    let inner_luma = [table.at(qp(q)); 2];
+    let inner_chroma = [0, 1].map(|comp| table.at(chroma_qp_av(q, q, comp)));
     for (dir, (edges, p)) in bs.iter().zip(outer).enumerate() {
         let vertical = dir == 0;
         for (k, &b) in edges.iter().enumerate() {
@@ -264,7 +259,7 @@ fn macroblock(
             let e = if alike {
                 lanes(b, &inner_luma, false)
             } else {
-                edge(b, [(qp(p) + qp(q) + 1) >> 1; 2], offsets, false)
+                lanes(b, &[table.at((qp(p) + qp(q) + 1) >> 1); 2], false)
             };
             let (q0, c0) = if vertical {
                 (my * width + mx + 4 * k, (my / 2) * cw + mx / 2 + 2 * k)
@@ -279,8 +274,8 @@ fn macroblock(
             let e = if alike {
                 lanes(b, &inner_chroma, true)
             } else {
-                let qp_av = [0, 1].map(|comp| chroma_qp_av(p, q, comp));
-                edge(b, qp_av, offsets, true)
+                let across = [0, 1].map(|comp| table.at(chroma_qp_av(p, q, comp)));
+                lanes(b, &across, true)
             };
             let planes = &mut pic.planes;
             chroma(&mut planes.cb, &mut planes.cr, c0, cw, vertical, &e);
@@ -296,6 +291,7 @@ pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
         return;
     }
     let mbs_x = pic.mbs_x;
+    let mut table: Option<Table> = None;
     for mb in range.start * mbs_x..range.end * mbs_x {
         let (mx, my) = (mb % mbs_x, mb / mbs_x);
         let m = pic.mb(mb);
@@ -314,11 +310,17 @@ pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
         if bs == [[[0; 4]; 4]; 2] {
             continue;
         }
+        let offsets = (m.filter.1, m.filter.2);
+        let table = match &mut table {
+            Some(t) if t.offsets == offsets => t,
+            other => other.insert(Table::new(offsets)),
+        };
         macroblock(
             pic,
             (origin, &m),
             [&left.unwrap_or(m), &top.unwrap_or(m)],
             &bs,
+            table,
         );
     }
 }

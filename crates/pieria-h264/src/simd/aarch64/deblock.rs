@@ -1,14 +1,14 @@
 //! The deblocking filter's arithmetic with NEON ([`crate::simd::luma_edge`] and
-//! [`crate::simd::chroma_edge`]): 16 lanes of bytes, sums in 16-bit halves.
+//! [`crate::simd::chroma_edge`]): 16 lanes of bytes. The filter at bS below 4 stays in bytes
+//! ([`step`], [`toward`]), as does [`weak_side`]; the strong filter's sums are worked in 16-bit
+//! halves.
 
 use std::arch::aarch64::{
-    int8x16_t, int16x8_t, uint8x16_t, vabdq_u8, vaddl_high_u8, vaddl_u8, vaddq_s16, vaddq_u8,
-    vaddq_u16, vaddw_high_u8, vaddw_u8, vandq_u8, vbslq_u8, vcgezq_s8, vcltq_u8, vcombine_u8,
-    vdup_n_u8, vdupq_n_s8, vdupq_n_u8, vget_high_s8, vget_low_s8, vget_low_u8, vld1q_s8, vld1q_u8,
-    vmaxq_s16, vmaxvq_u8, vminq_s16, vmovl_high_u8, vmovl_s8, vmovl_u8, vnegq_s16,
-    vqmovun_high_s16, vqmovun_s16, vreinterpretq_s8_u8, vreinterpretq_s16_u16, vrhaddq_u8,
-    vrshrn_high_n_u16, vrshrn_n_u16, vrshrq_n_s16, vshlq_n_s16, vshlq_n_u16, vshrq_n_s16,
-    vshrq_n_u8, vst1q_u8, vsubl_high_u8, vsubl_u8, vsubq_s8, vsubq_s16,
+    int8x16_t, uint8x16_t, vabdq_u8, vaddl_high_u8, vaddl_u8, vaddq_u8, vaddq_u16, vaddw_high_u8,
+    vaddw_u8, vandq_u8, vbslq_u8, vcgezq_s8, vcltq_u8, vcombine_u8, vdup_n_u8, vdupq_n_u8,
+    veorq_u8, vget_low_u8, vhaddq_u8, vld1q_s8, vld1q_u8, vmaxq_u8, vmaxvq_u8, vminq_u8, vmvnq_u8,
+    vqaddq_u8, vqsubq_u8, vreinterpretq_u8_s8, vrhaddq_u8, vrshrn_high_n_u16, vrshrn_n_u16,
+    vshlq_n_u16, vshrq_n_u8, vst1q_u8, vsubq_u8,
 };
 
 use crate::simd::Edge;
@@ -28,14 +28,30 @@ pub(in crate::simd) fn chroma_edge(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
     unsafe { chroma_edge_neon(rows, e) }
 }
 
+/// A row of 16 samples as a register.
+#[inline]
+#[target_feature(enable = "neon")]
+pub(super) fn reg(row: &[u8; 16]) -> uint8x16_t {
+    // SAFETY: the load reads the 16 bytes of an array of 16.
+    unsafe { vld1q_u8(row.as_ptr()) }
+}
+
+/// A register as a row of 16 samples.
+#[inline]
+#[target_feature(enable = "neon")]
+pub(super) fn bytes(reg: uint8x16_t) -> [u8; 16] {
+    let mut row = [0u8; 16];
+    store(&mut row, reg);
+    row
+}
+
 /// The rows of an edge as registers.
 #[inline]
 #[target_feature(enable = "neon")]
 fn load<const K: usize>(rows: &[[u8; 16]; K]) -> [uint8x16_t; K] {
     let mut v = [vdupq_n_u8(0); K];
-    for (reg, row) in v.iter_mut().zip(rows) {
-        // SAFETY: the load reads the 16 bytes of an array of 16.
-        *reg = unsafe { vld1q_u8(row.as_ptr()) };
+    for (r, row) in v.iter_mut().zip(rows) {
+        *r = reg(row);
     }
     v
 }
@@ -86,59 +102,44 @@ fn filtered(
     }
 }
 
-/// The 16-bit halves of Δ (8-470 or 8-477), `((q0 - p0) * 4 + (p1 - q1) + 4) >> 3` clipped to
-/// ±`tc`.
+/// p0 and q0 of the filter at bS below 4 (8-470 to 8-473, 8-477): `Clip1(p0 + Δ)` and
+/// `Clip1(q0 - Δ)` with Δ `((q0 - p0) * 4 + (p1 - q1) + 4) >> 3` clipped to ±`tc`, in bytes.
+/// `tc` is at most 96, and 0 in a lane that isn't filtered, which keeps its samples.
+///
+/// With `~x` for `255 - x`: `(p1 - q1) >> 2` is `g - 64`, `g` being `(p1 + ~q1 + 1) >> 2`, a
+/// rounded mean halved; and `q0 - p0` is `q0 + ~p0 - 255`, a sum of `2 h + l` with `l` its low
+/// bit. Δ before clipping, `(q0 - p0 + 1 + ((p1 - q1) >> 2)) >> 1`, is then
+/// `h + ((l + g) >> 1) - 159`, of which `h + m` is at most 319. It is taken in two parts, how far
+/// it is above 0 and how far below, each by saturating bytes and cut at `tc`: where the sum
+/// saturates at 255 the part above is 96 at least, so the cut gives `tc` all the same. Adding
+/// one part and taking off the other, saturating, is `Clip1`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn delta([p1, p0, q0, q1]: [uint8x16_t; 4], tc: int8x16_t) -> [int16x8_t; 2] {
-    let s = vreinterpretq_s16_u16;
-    let lo = vaddq_s16(
-        vshlq_n_s16::<2>(s(vsubl_u8(vget_low_u8(q0), vget_low_u8(p0)))),
-        s(vsubl_u8(vget_low_u8(p1), vget_low_u8(q1))),
-    );
-    let hi = vaddq_s16(
-        vshlq_n_s16::<2>(s(vsubl_high_u8(q0, p0))),
-        s(vsubl_high_u8(p1, q1)),
-    );
-    let clip = |x: int16x8_t, tc: int16x8_t| vminq_s16(vmaxq_s16(x, vnegq_s16(tc)), tc);
+fn step([p1, p0, q0, q1]: [uint8x16_t; 4], tc: uint8x16_t) -> [uint8x16_t; 2] {
+    let g = vshrq_n_u8::<1>(vrhaddq_u8(p1, vmvnq_u8(q1)));
+    let not_p0 = vmvnq_u8(p0);
+    let l = vandq_u8(veorq_u8(q0, not_p0), vdupq_n_u8(1));
+    let h = vhaddq_u8(q0, not_p0);
+    let m = vhaddq_u8(l, g);
+    let mid = vdupq_n_u8(159);
+    let up = vminq_u8(vqsubq_u8(vqaddq_u8(h, m), mid), tc);
+    let down = vminq_u8(vqsubq_u8(vqsubq_u8(mid, h), m), tc);
     [
-        clip(vrshrq_n_s16::<3>(lo), vmovl_s8(vget_low_s8(tc))),
-        clip(vrshrq_n_s16::<3>(hi), vmovl_s8(vget_high_s8(tc))),
+        vqsubq_u8(vqaddq_u8(p0, up), down),
+        vqaddq_u8(vqsubq_u8(q0, up), down),
     ]
 }
 
-/// `s + d` for each lane, clipped to 8 bits (`Clip1`), or `s - d` where `minus`.
+/// p1 (or q1) of the filter at bS below 4 (8-479, 8-480): `p1 + Clip3(-t, t, (p2 + avg - (p1 <<
+/// 1)) >> 1)`, `avg` being `(p0 + q0 + 1) >> 1`, in bytes: `(p2 + avg) >> 1` kept within `t` of
+/// p1. `t` is tC0, or 0 in a lane that keeps its p1.
 #[inline]
 #[target_feature(enable = "neon")]
-fn add_clip(s: uint8x16_t, [lo, hi]: [int16x8_t; 2], minus: bool) -> uint8x16_t {
-    let w = vreinterpretq_s16_u16;
-    let (sl, sh) = (w(vmovl_u8(vget_low_u8(s))), w(vmovl_high_u8(s)));
-    let (l, h) = if minus {
-        (vsubq_s16(sl, lo), vsubq_s16(sh, hi))
-    } else {
-        (vaddq_s16(sl, lo), vaddq_s16(sh, hi))
-    };
-    vqmovun_high_s16(vqmovun_s16(l), h)
-}
-
-/// p1 (or q1) of the normal filter where `ap` (8-479): `p1 + Clip3(-tC0, tC0, (p2 + ((p0 + q0 +
-/// 1) >> 1) - (p1 << 1)) >> 1)`, which stays within 0 to 255.
-#[inline]
-#[target_feature(enable = "neon")]
-fn second(p2: uint8x16_t, p1: uint8x16_t, avg: uint8x16_t, tc0: int8x16_t) -> uint8x16_t {
-    let s = vreinterpretq_s16_u16;
-    let lo = vsubq_s16(
-        s(vaddl_u8(vget_low_u8(p2), vget_low_u8(avg))),
-        s(vshlq_n_u16::<1>(vmovl_u8(vget_low_u8(p1)))),
-    );
-    let hi = vsubq_s16(
-        s(vaddl_high_u8(p2, avg)),
-        s(vshlq_n_u16::<1>(vmovl_high_u8(p1))),
-    );
-    let clip = |x: int16x8_t, tc: int16x8_t| vminq_s16(vmaxq_s16(x, vnegq_s16(tc)), tc);
-    let lo = clip(vshrq_n_s16::<1>(lo), vmovl_s8(vget_low_s8(tc0)));
-    let hi = clip(vshrq_n_s16::<1>(hi), vmovl_s8(vget_high_s8(tc0)));
-    add_clip(p1, [lo, hi], false)
+fn toward(p2: uint8x16_t, p1: uint8x16_t, avg: uint8x16_t, t: uint8x16_t) -> uint8x16_t {
+    vminq_u8(
+        vmaxq_u8(vhaddq_u8(p2, avg), vqsubq_u8(p1, t)),
+        vqaddq_u8(p1, t),
+    )
 }
 
 /// One side of the strong filter (8.7.2.4), p's as written (q's with the rows reversed): p0, p1
@@ -183,16 +184,12 @@ fn strong_side([p3, p2, p1, p0, q0, q1]: [uint8x16_t; 6], sp: uint8x16_t) -> [ui
 }
 
 /// `(2 p1 + p0 + q1 + 2) >> 2`: p0 of the strong filter where it doesn't reach p1 and p2, and
-/// chroma's p0 at bS 4 (8-488).
+/// chroma's p0 at bS 4 (8-488). In bytes: the rounded mean of p1 with `(p0 + q1) >> 1`, whose
+/// lost half can't carry.
 #[inline]
 #[target_feature(enable = "neon")]
 fn weak_side(p1: uint8x16_t, p0: uint8x16_t, q1: uint8x16_t) -> uint8x16_t {
-    let lo = vaddw_u8(vaddl_u8(vget_low_u8(p1), vget_low_u8(q1)), vget_low_u8(p1));
-    let hi = vaddw_high_u8(vaddl_high_u8(p1, q1), p1);
-    vrshrn_high_n_u16::<2>(
-        vrshrn_n_u16::<2>(vaddw_u8(lo, vget_low_u8(p0))),
-        vaddw_high_u8(hi, p0),
-    )
+    vrhaddq_u8(p1, vhaddq_u8(p0, q1))
 }
 
 /// [`crate::simd::luma_edge`] with NEON.
@@ -222,39 +219,30 @@ pub(super) fn luma_filter(
         return None;
     }
     let (alpha, beta, tc0) = t;
-    let ap = vcltq_u8(vabdq_u8(p2, p0), beta);
-    let aq = vcltq_u8(vabdq_u8(q2, q0), beta);
-    let out = if e.strong {
-        let near = vaddq_u8(vshrq_n_u8::<2>(alpha), vdupq_n_u8(2));
-        let close = vcltq_u8(vabdq_u8(p0, q0), near);
-        let [n0, n1, n2] = strong_side([p3, p2, p1, p0, q0, q1], vandq_u8(ap, close));
-        let [m0, m1, m2] = strong_side([q3, q2, q1, q0, p0, p1], vandq_u8(aq, close));
-        [n2, n1, n0, m0, m1, m2]
-    } else {
-        // tC = tC0 + ap + aq (8-469), the comparisons' all-ones being -1.
-        let tc = vsubq_s8(
-            vsubq_s8(tc0, vreinterpretq_s8_u8(ap)),
-            vreinterpretq_s8_u8(aq),
-        );
-        let d = delta([p1, p0, q0, q1], tc);
+    let ap = vandq_u8(vcltq_u8(vabdq_u8(p2, p0), beta), on);
+    let aq = vandq_u8(vcltq_u8(vabdq_u8(q2, q0), beta), on);
+    if !e.strong {
+        // tC = tC0 + ap + aq (8-469), the comparisons' all-ones being -1; 0 where the lane
+        // isn't filtered, as is the tC0 its p1 or q1 moves by where ap or aq fails.
+        let tc0 = vreinterpretq_u8_s8(tc0);
+        let tc = vandq_u8(vsubq_u8(vsubq_u8(tc0, ap), aq), on);
+        let [n0, m0] = step([p1, p0, q0, q1], tc);
         let avg = vrhaddq_u8(p0, q0);
-        [
-            p2,
-            vbslq_u8(ap, second(p2, p1, avg, tc0), p1),
-            add_clip(p0, d, false),
-            add_clip(q0, d, true),
-            vbslq_u8(aq, second(q2, q1, avg, tc0), q1),
-            q2,
-        ]
-    };
-    let [o0, o1, o2, o3, o4, o5] = out;
+        let n1 = toward(p2, p1, avg, vandq_u8(tc0, ap));
+        let m1 = toward(q2, q1, avg, vandq_u8(tc0, aq));
+        return Some([p2, n1, n0, m0, m1, q2]);
+    }
+    let near = vaddq_u8(vshrq_n_u8::<2>(alpha), vdupq_n_u8(2));
+    let close = vcltq_u8(vabdq_u8(p0, q0), near);
+    let [n0, n1, n2] = strong_side([p3, p2, p1, p0, q0, q1], vandq_u8(ap, close));
+    let [m0, m1, m2] = strong_side([q3, q2, q1, q0, p0, p1], vandq_u8(aq, close));
     Some([
-        vbslq_u8(on, o0, p2),
-        vbslq_u8(on, o1, p1),
-        vbslq_u8(on, o2, p0),
-        vbslq_u8(on, o3, q0),
-        vbslq_u8(on, o4, q1),
-        vbslq_u8(on, o5, q2),
+        vbslq_u8(on, n2, p2),
+        vbslq_u8(on, n1, p1),
+        vbslq_u8(on, n0, p0),
+        vbslq_u8(on, m0, q0),
+        vbslq_u8(on, m1, q1),
+        vbslq_u8(on, m2, q2),
     ])
 }
 
@@ -284,12 +272,11 @@ pub(super) fn chroma_filter(
     if vmaxvq_u8(on) == 0 {
         return None;
     }
-    let (n0, m0) = if e.strong {
-        (weak_side(p1, p0, q1), weak_side(q1, q0, p1))
-    } else {
-        // tC = tC0 + 1 (8-470).
-        let d = delta([p1, p0, q0, q1], vsubq_s8(t.2, vdupq_n_s8(-1)));
-        (add_clip(p0, d, false), add_clip(q0, d, true))
-    };
-    Some([vbslq_u8(on, n0, p0), vbslq_u8(on, m0, q0)])
+    if e.strong {
+        let (n0, m0) = (weak_side(p1, p0, q1), weak_side(q1, q0, p1));
+        return Some([vbslq_u8(on, n0, p0), vbslq_u8(on, m0, q0)]);
+    }
+    // tC = tC0 + 1 (8-470), 0 where the lane isn't filtered.
+    let tc = vandq_u8(vaddq_u8(vreinterpretq_u8_s8(t.2), vdupq_n_u8(1)), on);
+    Some(step([p1, p0, q0, q1], tc))
 }
