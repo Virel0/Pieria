@@ -10,6 +10,7 @@
 mod grid;
 pub(super) mod low;
 mod lpc;
+mod noise;
 pub(super) mod samples;
 mod second;
 mod stereo;
@@ -171,9 +172,7 @@ impl Residual {
         // heard; one not read at all draws none.
         for &count in low.count.iter().flatten() {
             if count > 0 {
-                for _ in count..SAMPLES {
-                    self.draw();
-                }
+                self.state = noise::skip(self.state, SAMPLES.saturating_sub(count));
             }
         }
         // Subbands whose samples were read in part draw for the rest as they are read; then
@@ -184,20 +183,14 @@ impl Residual {
             else {
                 continue;
             };
-            for v in row.iter_mut().skip(count) {
-                *v = self.draw();
-            }
+            self.state = noise::fill(self.state, row.get_mut(count..).unwrap_or_default());
         }
         for (row, &count) in noise.iter_mut().zip(&time.count).skip(LOW) {
             if count == 0 {
-                for v in row.iter_mut() {
-                    *v = self.draw();
-                }
+                self.state = noise::fill(self.state, row);
             }
         }
-        for _ in 0..SECOND_DRAWS {
-            self.draw();
-        }
+        self.state = noise::skip(self.state, SECOND_DRAWS);
         let rate = channel_rate.clamp(LOW_RATE, FULL_RATE) - LOW_RATE;
         let gain = (0.85 + 0.15 * f64::from(rate) / f64::from(FULL_RATE - LOW_RATE)) as f32;
         let grid = grid.map(|(data, len)| read_grid(data, len));
@@ -209,7 +202,8 @@ impl Residual {
             gain,
             &self.amplitudes,
         );
-        let (mut left, mut right) = (samples, samples);
+        let mut right = samples;
+        let mut left = samples;
         let stereo = grid.as_ref().and_then(|g| g.stereo.as_ref());
         let mut spread = 0.0f64;
         for (channel, rows) in [&mut left, &mut right].into_iter().enumerate() {
@@ -296,12 +290,6 @@ impl Residual {
             }
         }
         spread
-    }
-
-    /// The next noise value, in [−1, 1).
-    fn draw(&mut self) -> f32 {
-        self.state = self.state.wrapping_mul(MULTIPLIER).wrapping_add(INCREMENT);
-        self.state.cast_signed() as f32 / 2_147_483_648.0
     }
 
     /// The 8-point MDCTs of each subband's samples, one every 4 samples from 4 before the frame

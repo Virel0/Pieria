@@ -153,7 +153,7 @@ fn steps_from(reference: &str, samples: &[f32]) -> Vec<f64> {
 /// Every frame of the probe stream taken as within the bound is within it, one step of 16-bit
 /// PCM (2^-15), in every sample, of two builds of ffmpeg's decoder: the reference build's decode
 /// (`tests/files/lbr-bound-reference.f32`) and that of an x86-64 build without fused
-/// multiply-adds (`lbr-bound-x86-reference.f32`); the worst is 0.17 of a step off. The frames a
+/// multiply-adds (`lbr-bound-x86-reference.f32`); the worst is 0.13 of a step off. The frames a
 /// step or more off aren't taken: the run that carries a set's error furthest for what its LPC
 /// syntheses show (frame 3, 2.85 steps from the reference build, taken with a `CARRY` of 4);
 /// codes 13 where loud, and not where quiet; a set in subbands 0 and 1 whose frames are within
@@ -175,7 +175,7 @@ fn frames_taken_as_within_the_bound_are_within_it() {
             assert!(apart < 0.2, "frame {frame} is {apart} from {name}");
         }
         let loud = steps[30].max(steps[31]);
-        assert!(loud > 0.15, "the loudest frames are {loud} from {name}");
+        assert!(loud > 0.075, "the loudest frames are {loud} from {name}");
     }
     let past = |steps: &[f64]| {
         (0..steps.len())

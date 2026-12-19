@@ -8,7 +8,7 @@ use crate::lbr::residual::{CHANNELS, LOW};
 /// The most code sets a frame holds: subband 2's, and one for each half of the frame in each
 /// channel of subbands 0 and 1.
 const MOST: usize = 1 + LOW * CHANNELS * SETS;
-/// Below this many code sets, their drifts run in fewer lanes.
+/// Up to this many code sets, their drifts run in 4 lanes, up to 2 in 2; more take [`MOST`].
 const FEW: usize = 4;
 
 /// One code set's coefficients and [`drift`].
@@ -64,10 +64,11 @@ impl Prepared {
             out.len += 1;
         }
         let rows = out.rows.get_mut(..out.len).unwrap_or_default();
-        if rows.len() <= FEW {
-            fill_drifts::<FEW>(rows);
-        } else {
-            fill_drifts::<MOST>(rows);
+        // A vector register holds two values of double precision.
+        match rows.len() {
+            0..=2 => fill_drifts::<2>(rows),
+            3..=FEW => fill_drifts::<FEW>(rows),
+            _ => fill_drifts::<MOST>(rows),
         }
         out
     }
