@@ -81,8 +81,17 @@ of a cut file from its bit rate, and of an audio-only PCM file too, 0.5 to 1.5% 
 checked. The file lasts as long as its longest stream and starts at its earliest stream's
 `dwStart`.
 
+A file's tags are its format tags as ffprobe gives them, each name in lower case, so a host can
+look one up without minding how the file spells it, as ffmpeg itself matches them: the tags
+`pieria_probe::tags::read` reads (`tag-copying.md`), an Ogg file's being its first stream's
+comments, which ffprobe lists under that stream; and for Matroska and WebM the segment's title
+and every tag that targets no track, edition, chapter or attachment, named as ffmpeg names them
+(`docs/observations/matroska-tags.md`). Where two names differ only in letter case, the later
+one's value is kept, as ffmpeg keeps it. The encoder's name isn't given, as it isn't a tag of
+the work.
+
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so
 a guess presented as a fact would do more harm than a gap. A gap is filled by asking ffprobe for
 that stream, as the plan's fallback does.
 
-Date: 2026-12-04
+Date: 2026-12-19

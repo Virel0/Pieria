@@ -1,5 +1,5 @@
 //! Describing a Matroska or WebM file: its tracks with their codecs' headers, its timing, the
-//! default edition's chapters and its attachments.
+//! default edition's chapters, its attachments and its tags.
 
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{aac, dolby_vision, latm};
@@ -81,6 +81,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 size: a.size,
             })
             .collect(),
+        tags: crate::tags::in_lower_case(crate::tags::matroska::file_tags(&mkv)),
     })
 }
 
