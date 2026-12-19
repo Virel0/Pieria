@@ -66,7 +66,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         streams,
         chapters: match chapter_track {
             Some(t) => chapters::chapters(source, t, limits)?,
-            None => Vec::new(),
+            None => chapters::nero(source, limits, duration_ns)?,
         },
         attachments: Vec::new(),
         // Read for the whole file once its container is known.

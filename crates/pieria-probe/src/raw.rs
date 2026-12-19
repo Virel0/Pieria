@@ -190,7 +190,13 @@ pub(crate) fn probe<S: Source + ?Sized>(
             commentary: None,
             details: Details::Audio(d.audio),
         }],
-        chapters: Vec::new(),
+        // FLAC and MPEG audio files keep theirs in their tags.
+        chapters: match kind {
+            RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => {
+                crate::tags::chapters(source, limits, d.duration_ns)?
+            }
+            _ => Vec::new(),
+        },
         attachments: Vec::new(),
         // Read for the whole file once its container is known.
         tags: std::collections::BTreeMap::new(),

@@ -70,7 +70,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         start_ns: None,
         bit_rate: bit_rate(Some(size), duration_ns),
         streams,
-        chapters: Vec::new(),
+        chapters: crate::tags::chapters(source, limits, duration_ns)?,
         attachments: Vec::new(),
         // Read for the whole file once its container is known.
         tags: std::collections::BTreeMap::new(),
