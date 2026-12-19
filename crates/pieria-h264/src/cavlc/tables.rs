@@ -6,8 +6,10 @@
 //! So a code is found from its count of leading zeros and the four bits after the first one:
 //! [`Lut`] holds an entry for each of those, with the code's length and values.
 
-/// A code's length in bits (0 where no code starts so) and its two values.
+/// A code's length in bits (0 where no code starts so) and its two values. Four bytes with
+/// its alignment, so that an entry is read from a table in one load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(align(4))]
 pub(crate) struct Vlc {
     pub(crate) len: u8,
     pub(crate) a: u8,

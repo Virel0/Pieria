@@ -5,12 +5,12 @@
 
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
-use crate::picture::{Current, block_xy};
+use crate::picture::Current;
 use crate::recon::Coeffs;
 use crate::slice::Slice;
 use crate::tables::{
-    CODED_ORDER, FIELD_4X4, FIELD_8X8, FIELD_8X8_PARTS, ZIGZAG_4X4, ZIGZAG_8X8, ZIGZAG_8X8_PARTS,
-    chroma_qp,
+    BLOCK_XY, CODED_ORDER, FIELD_4X4, FIELD_8X8, FIELD_8X8_PARTS, ZIGZAG_4X4, ZIGZAG_8X8,
+    ZIGZAG_8X8_PARTS, chroma_qp,
 };
 use crate::transform::{LevelScales, Scale};
 
@@ -39,37 +39,63 @@ fn scans(field: bool) -> Scans {
     }
 }
 
-/// Sets the count of luma 4x4 block `blk` of macroblock `mb`.
-fn set_count(pic: &mut Current, mb: usize, blk: usize, n: u8) {
-    let (x, y) = block_xy(pic.mbs_x, mb, blk);
-    let i = y * pic.w4() + x;
+/// Where a macroblock's blocks are in the picture's grids of counts: its first luma block
+/// and the luma grid's width, its first chroma block and a chroma grid's width. Worked out
+/// once a macroblock, as the macroblock's row and column take a division.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    luma: usize,
+    w4: usize,
+    chroma: usize,
+    w2: usize,
+}
+
+impl Place {
+    /// The place of macroblock `mb`.
+    fn of(pic: &Current, mb: usize) -> Self {
+        Self::among(pic.mbs_x, mb)
+    }
+
+    /// The place of macroblock `mb` in a picture `mbs_x` macroblocks wide.
+    fn among(mbs_x: usize, mb: usize) -> Self {
+        let w = mbs_x.max(1);
+        let (x, y) = (mb % w, mb / w);
+        let (w4, w2) = (w * 4, w * 2);
+        Self {
+            luma: 4 * y * w4 + 4 * x,
+            w4,
+            chroma: 2 * y * w2 + 2 * x,
+            w2,
+        }
+    }
+}
+
+/// Sets the count of luma 4x4 block `blk` of the macroblock at `at`.
+fn set_count(pic: &mut Current, at: Place, blk: usize, n: u8) {
+    let (x, y) = BLOCK_XY.get(blk).copied().unwrap_or((0, 0));
+    let i = at.luma + usize::from(y) * at.w4 + usize::from(x);
     if let Some(c) = pic.counts.get_mut(i) {
         *c = n;
     }
 }
 
-/// Sets the count of chroma 4x4 block `blk` of component `comp` of macroblock `mb`.
-pub(crate) fn set_chroma_count(pic: &mut Current, mb: usize, comp: usize, blk: usize, n: u8) {
-    let w2 = pic.mbs_x * 2;
-    let x = (mb % pic.mbs_x) * 2 + blk % 2;
-    let y = (mb / pic.mbs_x) * 2 + blk / 2;
-    if let Some(c) = pic
-        .chroma_counts
-        .get_mut(comp)
-        .and_then(|g| g.get_mut(y * w2 + x))
-    {
+/// Sets the count of chroma 4x4 block `blk` of component `comp` of the macroblock at `at`.
+fn set_chroma_count(pic: &mut Current, at: Place, comp: usize, blk: usize, n: u8) {
+    let i = at.chroma + (blk / 2) * at.w2 + blk % 2;
+    if let Some(c) = pic.chroma_counts.get_mut(comp).and_then(|g| g.get_mut(i)) {
         *c = n;
     }
 }
 
 /// Gives every block of macroblock `mb` the count `n`.
 fn fill(pic: &mut Current, mb: usize, n: u8) {
+    let at = Place::of(pic, mb);
     for blk in 0..16 {
-        set_count(pic, mb, blk, n);
+        set_count(pic, at, blk, n);
     }
     for comp in 0..2 {
         for blk in 0..4 {
-            set_chroma_count(pic, mb, comp, blk, n);
+            set_chroma_count(pic, at, comp, blk, n);
         }
     }
 }
@@ -132,6 +158,7 @@ pub(crate) fn read<E: Entropy>(
     // macroblock's.
     debug_assert!(c.is_clear(), "coefficients left from an earlier macroblock");
     let mb = at.mb;
+    let place = Place::of(pic, mb);
     let scan = scans(pic.mb(mb).field);
     let scales = scales(s, at.intra);
     if i16 {
@@ -147,12 +174,12 @@ pub(crate) fn read<E: Entropy>(
     for b8 in 0..4u8 {
         if cbp & (1 << b8) == 0 {
             for b4 in 0..4 {
-                set_count(pic, mb, usize::from(b8 * 4 + b4), 0);
+                set_count(pic, place, usize::from(b8 * 4 + b4), 0);
             }
             continue;
         }
         if t8 {
-            luma_8x8(e, pic, at, (b8, &scan, &scales), c)?;
+            luma_8x8(e, (pic, place), at, (b8, &scan, &scales), c)?;
             continue;
         }
         for b4 in 0..4 {
@@ -171,20 +198,20 @@ pub(crate) fn read<E: Entropy>(
                 scale: scales.luma,
             };
             let n = e.residual(pic, at, block, levels, max)?;
-            set_count(pic, mb, usize::from(blk), n);
+            set_count(pic, place, usize::from(blk), n);
             if n > 0 {
                 c.coded |= 1 << blk;
             }
         }
     }
-    chroma(e, pic, at, (cbp >> 4, scan.s4, &scales), c)
+    chroma(e, (pic, place), at, (cbp >> 4, scan.s4, &scales), c)
 }
 
 /// An 8x8 luma block: one block of 64 with CABAC, four interleaved blocks of 16 with CAVLC
 /// (7.3.5.3.2's `lumaLevel8x8[4 * i + i4x4]`).
 fn luma_8x8<E: Entropy>(
     e: &mut E,
-    pic: &mut Current,
+    (pic, place): (&mut Current, Place),
     at: Here,
     (b8, scan, scales): (u8, &Scans, &Scales<'_>),
     c: &mut Coeffs,
@@ -202,7 +229,7 @@ fn luma_8x8<E: Entropy>(
         let n = e.residual(pic, at, Block::Luma8x8(b8), levels, 64)?;
         any = n > 0;
         for b4 in 0..4 {
-            set_count(pic, at.mb, usize::from(b8 * 4 + b4), n);
+            set_count(pic, place, usize::from(b8 * 4 + b4), n);
         }
     } else {
         for (b4, scan) in (0..4u8).zip(scan.parts) {
@@ -212,7 +239,7 @@ fn luma_8x8<E: Entropy>(
                 scale: scales.luma8,
             };
             let n = e.residual(pic, at, Block::Luma4x4(b8 * 4 + b4), levels, 16)?;
-            set_count(pic, at.mb, usize::from(b8 * 4 + b4), n);
+            set_count(pic, place, usize::from(b8 * 4 + b4), n);
             any |= n > 0;
         }
     }
@@ -226,7 +253,7 @@ fn luma_8x8<E: Entropy>(
 /// the AC blocks of Cb and of Cr if it is 2.
 fn chroma<E: Entropy>(
     e: &mut E,
-    pic: &mut Current,
+    (pic, place): (&mut Current, Place),
     at: Here,
     (cbp, s4, scales): (u8, &[u8; 16], &Scales<'_>),
     c: &mut Coeffs,
@@ -234,7 +261,7 @@ fn chroma<E: Entropy>(
     if cbp == 0 {
         for comp in 0..2 {
             for blk in 0..4 {
-                set_chroma_count(pic, at.mb, comp, blk, 0);
+                set_chroma_count(pic, place, comp, blk, 0);
             }
         }
         return Ok(());
@@ -254,7 +281,7 @@ fn chroma<E: Entropy>(
     for ((comp, blocks), scale) in (0..2u8).zip(c.chroma.iter_mut()).zip(scales.chroma) {
         for (blk, out) in (0..4u8).zip(blocks.iter_mut()) {
             if cbp != 2 {
-                set_chroma_count(pic, at.mb, usize::from(comp), usize::from(blk), 0);
+                set_chroma_count(pic, place, usize::from(comp), usize::from(blk), 0);
                 continue;
             }
             let levels = Levels {
@@ -263,7 +290,7 @@ fn chroma<E: Entropy>(
                 scale,
             };
             let n = e.residual(pic, at, Block::ChromaAc(comp, blk), levels, 15)?;
-            set_chroma_count(pic, at.mb, usize::from(comp), usize::from(blk), n);
+            set_chroma_count(pic, place, usize::from(comp), usize::from(blk), n);
             if n > 0
                 && let Some(coded) = c.chroma_coded.get_mut(usize::from(comp))
             {
@@ -273,3 +300,6 @@ fn chroma<E: Entropy>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

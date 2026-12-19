@@ -217,13 +217,15 @@ fn kind(ty: MbType) -> Kind {
     }
 }
 
-/// Gives every 4x4 block of macroblock `mb` the intra mode `mode`.
+/// Gives every 4x4 block of macroblock `mb` the intra mode `mode`: its four rows of four in
+/// the grid, found once.
 pub(crate) fn set_modes(pic: &mut Current, mb: usize, mode: u8) {
-    for blk in 0..16 {
-        let (x, y) = block_xy(pic.mbs_x, mb, blk);
-        let i = y * pic.w4() + x;
-        if let Some(m) = pic.modes.get_mut(i) {
-            *m = mode;
+    let w = pic.mbs_x.max(1);
+    let (w4, first) = (pic.w4(), 4 * (mb / w) * pic.w4() + 4 * (mb % w));
+    for row in 0..4 {
+        let at = first + row * w4;
+        if let Some(modes) = pic.modes.get_mut(at..at + 4) {
+            modes.fill(mode);
         }
     }
 }

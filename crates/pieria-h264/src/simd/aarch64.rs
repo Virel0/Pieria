@@ -1,12 +1,12 @@
 //! aarch64: NEON, which every aarch64 processor has; checked for at run time all the same.
 
 use std::arch::aarch64::{
-    int32x4_t, uint8x16_t, vaddq_s32, vcombine_s16, vcombine_u8, vdupq_n_s32, vdupq_n_u8,
-    vget_high_u8, vget_low_u8, vld1_u8, vld1q_s32, vld1q_u8, vqmovn_s32, vqmovun_s16,
-    vreinterpretq_s32_s64, vreinterpretq_s64_s32, vreinterpretq_u8_u16, vreinterpretq_u8_u32,
-    vreinterpretq_u16_u8, vreinterpretq_u32_u8, vshrq_n_s32, vst1_u8, vst1q_u8, vsubq_s32,
-    vtrn1q_s32, vtrn1q_s64, vtrn1q_u8, vtrn1q_u16, vtrn1q_u32, vtrn2q_s32, vtrn2q_s64, vtrn2q_u8,
-    vtrn2q_u16, vtrn2q_u32,
+    int32x4_t, uint8x16_t, vaddq_s32, vcombine_s16, vcombine_u8, vcreate_u8, vdupq_n_s32,
+    vdupq_n_u8, vget_high_u8, vget_low_u8, vld1_u8, vld1q_s32, vld1q_u8, vmovl_u8, vqaddq_s16,
+    vqmovn_s32, vqmovun_s16, vreinterpretq_s16_u16, vreinterpretq_s32_s64, vreinterpretq_s64_s32,
+    vreinterpretq_u8_u16, vreinterpretq_u8_u32, vreinterpretq_u16_u8, vreinterpretq_u32_u8,
+    vshrq_n_s32, vst1_u8, vst1q_u8, vsubq_s32, vtrn1q_s32, vtrn1q_s64, vtrn1q_u8, vtrn1q_u16,
+    vtrn1q_u32, vtrn2q_s32, vtrn2q_s64, vtrn2q_u8, vtrn2q_u16, vtrn2q_u32,
 };
 
 mod deblock;
@@ -146,7 +146,11 @@ fn transpose4(v: [int32x4_t; 4]) -> [int32x4_t; 4] {
 }
 
 /// [`super::idct4_add`] with NEON: the rows' pass on the transposed block (each lane a row),
-/// the columns' pass on it transposed back, then rounded, added and narrowed with saturation.
+/// the columns' pass on it transposed back, then rounded. The residual is narrowed to 16 bits
+/// with saturation and added to the samples with saturation, two rows to a vector, and the
+/// sums narrowed to bytes with saturation. That clips as the twin does: a residual past 16
+/// bits stays past the samples' range whatever sample is added to it. The samples go from
+/// their rows to the vectors through registers, and the block comes back in one store.
 #[inline]
 #[target_feature(enable = "neon")]
 fn idct4_add_neon(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
@@ -156,20 +160,26 @@ fn idct4_add_neon(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
         *reg = unsafe { vld1q_s32(row.as_ptr()) };
     }
     let f = transpose4(idct4_pass(transpose4(rows)));
-    let r = idct4_pass(f);
-    let mut out = [[0u8; 4]; 4];
-    for ((o, p), v) in out.iter_mut().zip(px).zip(r) {
-        let p = [p[0], p[1], p[2], p[3]].map(i32::from);
-        // SAFETY: the load reads the 4 numbers of an array of 4.
-        let p = unsafe { vld1q_s32(p.as_ptr()) };
-        let sum = vaddq_s32(vshrq_n_s32::<6>(vaddq_s32(v, vdupq_n_s32(32))), p);
-        let narrow = vqmovun_s16(vcombine_s16(vqmovn_s32(sum), vqmovn_s32(sum)));
-        let mut bytes = [0u8; 8];
-        // SAFETY: the store writes the 8 bytes of an array of 8.
-        unsafe { vst1_u8(bytes.as_mut_ptr(), narrow) };
-        *o = [bytes[0], bytes[1], bytes[2], bytes[3]];
-    }
-    out
+    let round = vdupq_n_s32(32);
+    let [r0, r1, r2, r3] = idct4_pass(f).map(|v| vqmovn_s32(vshrq_n_s32::<6>(vaddq_s32(v, round))));
+    // Two rows of samples, each a 32-bit number, as eight 16-bit lanes.
+    let widen = |a: &[u8; 4], b: &[u8; 4]| {
+        let pair = u64::from(u32::from_le_bytes(*a)) | u64::from(u32::from_le_bytes(*b)) << 32;
+        vreinterpretq_s16_u16(vmovl_u8(vcreate_u8(pair)))
+    };
+    let [p0, p1, p2, p3] = px;
+    let upper = vqaddq_s16(vcombine_s16(r0, r1), widen(p0, p1));
+    let lower = vqaddq_s16(vcombine_s16(r2, r3), widen(p2, p3));
+    let mut out = [0u8; 16];
+    // SAFETY: the store writes the 16 bytes of an array of 16.
+    unsafe {
+        vst1q_u8(
+            out.as_mut_ptr(),
+            vcombine_u8(vqmovun_s16(upper), vqmovun_s16(lower)),
+        )
+    };
+    let (rows, _) = out.as_chunks::<4>();
+    std::array::from_fn(|y| rows.get(y).copied().unwrap_or_default())
 }
 
 /// [`super::idct8_add`] on aarch64.

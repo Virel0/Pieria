@@ -73,16 +73,20 @@ impl Coeffs {
             && self.coded == 0
     }
 
-    /// Clears what a macroblock left.
-    fn clear(&mut self) {
-        for (blk, b) in self.luma.iter_mut().enumerate() {
-            if self.coded & (1 << blk) != 0 {
-                b.fill(0);
+    /// Clears what a macroblock left, whose luma blocks were 8x8 if `t8` and 4x4 if not: the
+    /// blocks of the other size were never written.
+    fn clear(&mut self, t8: bool) {
+        if t8 {
+            for (b8, b) in self.luma8.iter_mut().enumerate() {
+                if self.coded & (0xF << (4 * b8)) != 0 {
+                    b.fill(0);
+                }
             }
-        }
-        for (b8, b) in self.luma8.iter_mut().enumerate() {
-            if self.coded & (0xF << (4 * b8)) != 0 {
-                b.fill(0);
+        } else {
+            for (blk, b) in self.luma.iter_mut().enumerate() {
+                if self.coded & (1 << blk) != 0 {
+                    b.fill(0);
+                }
             }
         }
         self.dc.fill(0);
@@ -174,7 +178,7 @@ pub(crate) fn macroblock<L: Layout>(
         }
     }
     chroma::<L>(s, pic, mb, ty.intra(), qp, c);
-    c.clear();
+    c.clear(t8);
 }
 
 /// Intra_4x4: each block predicted from the ones before it, then its residual added.

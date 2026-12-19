@@ -106,8 +106,9 @@ impl<const T: usize, const L: usize> Around<T, L> {
 }
 
 /// The directional modes 3 to 8 of 4x4 and 8x8 prediction (8.3.1.2.4 to 8.3.1.2.9 and
-/// 8.3.2.2.5 to 8.3.2.2.10), for a block of `n` samples, at (x, y).
-#[inline(always)]
+/// 8.3.2.2.5 to 8.3.2.2.10), for a block of `n` samples, at (x, y): each sample by its
+/// clause's formula, which the tests compare the blocks read off a line ([`line`]) with.
+#[cfg(test)]
 fn directional<const T: usize, const L: usize>(
     p: &Around<T, L>,
     n: isize,
@@ -181,23 +182,118 @@ fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
     }
 }
 
-/// An NxN block predicted from the samples `p` around it with 4x4 or 8x8 prediction's `mode`,
-/// `dc` being their DC: each mode in a loop of its own over the block, written a row at a
-/// time.
-#[inline(always)]
-fn predicted<const T: usize, const N: usize>(p: &Around<T, N>, mode: u8, dc: i32) -> [[u8; N]; N] {
+/// The longest line of samples a directional mode reads its block off: 3N + 2 for N = 8.
+const LINE: usize = 26;
+
+/// The samples around an NxN block as one line, and its two filters. The line runs up the
+/// left side, through the corner and along the top: `e[N − 1 − y]` is p[−1, y], `e[N]` the
+/// corner, `e[N + 1 + x]` p[x, −1] for x to 2N − 1, and that last sample once more. `f2[k]`
+/// is the rounded mean of `e[k]` and `e[k + 1]`, `f3[k]` that of `e[k − 1]`, twice `e[k]` and
+/// `e[k + 1]`: every sample the directional modes 3 to 7 predict is one of them.
+fn filters<const T: usize, const N: usize>(p: &Around<T, N>) -> ([u8; LINE], [u8; LINE]) {
     let n = N as isize;
-    let at = |mode| block(move |x, y| directional(p, n, mode, x as isize, y as isize));
+    let mut e = [0i32; LINE];
+    for (k, v) in (0isize..).zip(e.iter_mut()).take(3 * N + 2) {
+        *v = match k {
+            k if k < n => p.l(n - 1 - k),
+            k if k <= 3 * n => p.t(k - n - 1),
+            _ => p.t(2 * n - 1),
+        };
+    }
+    let (mut f2, mut f3) = ([0u8; LINE], [0u8; LINE]);
+    for ((w, two), three) in e.windows(3).zip(f2.iter_mut()).zip(f3.iter_mut().skip(1)) {
+        if let [a, b, c] = *w {
+            *two = ((a + b + 1) >> 1) as u8;
+            *three = ((a + 2 * b + c + 2) >> 2) as u8;
+        }
+    }
+    (f2, f3)
+}
+
+/// The line a directional mode's block is read off, and how: the sample at (x, y) is entry
+/// `x * step.0 + y * step.1 + first` of it. Each of the clauses' formulas (8.3.1.2.4 to
+/// 8.3.1.2.9, 8.3.2.2.5 to 8.3.2.2.10) is a sample of [`filters`] chosen by one sum of x and
+/// y: `x + y` going down and left, `x − y` down and right, `2x − y` for vertical-right,
+/// `2y − x` for horizontal-down, `2x + y` for vertical-left and `x + 2y` for horizontal-up,
+/// whose samples come from the left side going down and repeat its last one.
+fn line<const T: usize, const N: usize>(
+    p: &Around<T, N>,
+    mode: u8,
+) -> ([u8; LINE], (isize, isize, isize)) {
+    let n = N as isize;
+    let (f2, f3) = filters(p);
+    let two = |k: isize| usize::try_from(k).ok().and_then(|k| f2.get(k)).copied();
+    let three = |k: isize| usize::try_from(k).ok().and_then(|k| f3.get(k)).copied();
+    // Down the left side for horizontal-up: p[−1, y], its last sample again past the block.
+    let left = |y: isize| p.l(y.min(n - 1));
+    // Entry `k` of the mode's line; for a sum z that may be negative, k is z + N − 1.
+    let entry = |k: isize| {
+        let z = k - (n - 1);
+        match mode {
+            3 => three(n + 2 + k),
+            4 => three(1 + k),
+            5 if z < 0 => three(n + 1 + z),
+            5 if z % 2 == 0 => two(n + z / 2),
+            5 => three(n + (z + 1) / 2),
+            6 if z < 0 => three(n - 1 - z),
+            6 if z % 2 == 0 => two(n - 1 - z / 2),
+            6 => three(n - (z + 1) / 2),
+            7 if k % 2 == 0 => two(n + 1 + k / 2),
+            7 => three(n + 2 + k / 2),
+            _ if k % 2 == 0 => Some(((left(k / 2) + left(k / 2 + 1) + 1) >> 1) as u8),
+            _ => {
+                let i = k / 2;
+                Some(((left(i) + 2 * left(i + 1) + left(i + 2) + 2) >> 2) as u8)
+            }
+        }
+    };
+    let step = match mode {
+        3 => (1, 1, 0),
+        4 => (1, -1, n - 1),
+        5 => (2, -1, n - 1),
+        6 => (-1, 2, n - 1),
+        7 => (2, 1, 0),
+        _ => (1, 2, 0),
+    };
+    let mut out = [0u8; LINE];
+    for (k, v) in (0isize..).zip(out.iter_mut()).take(3 * N) {
+        *v = entry(k).unwrap_or(0);
+    }
+    (out, step)
+}
+
+/// Predicts the NxN block at `at` from the samples `p` around it with 4x4 or 8x8 prediction's
+/// `mode`, `dc` being their DC: the vertical, horizontal and DC modes each formed in a loop of
+/// their own and written a row at a time, the directional ones read off their line ([`line`])
+/// a sample at a time into each of the plane's lines.
+#[inline(always)]
+fn predict<const T: usize, const N: usize>(
+    plane: &mut [u8],
+    at: At,
+    p: &Around<T, N>,
+    (mode, dc): (u8, i32),
+) {
     match mode {
-        0 => block(|x, _| p.t(x as isize)),
-        1 => block(|_, y| p.l(y as isize)),
-        2 => block(|_, _| dc),
-        3 => at(3),
-        4 => at(4),
-        5 => at(5),
-        6 => at(6),
-        7 => at(7),
-        _ => at(8),
+        0 => at.write(plane, &block::<N>(|x, _| p.t(x as isize))),
+        1 => at.write(plane, &block::<N>(|_, y| p.l(y as isize))),
+        2 => at.write(plane, &block::<N>(|_, _| dc)),
+        _ => {
+            let (line, (dx, dy, first)) = line(p, mode);
+            let mut rest = plane.get_mut(at.offset..).unwrap_or_default();
+            for y in 0..N as isize {
+                let from = std::mem::take(&mut rest);
+                let Some(row) = from.first_chunk_mut::<N>() else {
+                    return;
+                };
+                // Bytes stored one by one, as they are read: a row put together on the stack
+                // and copied out whole would wait for its bytes' stores to finish.
+                for (x, sample) in (0isize..).zip(row.iter_mut()) {
+                    let k = usize::try_from(x * dx + y * dy + first).unwrap_or(0);
+                    *sample = line.get(k).copied().unwrap_or(0);
+                }
+                rest = from.get_mut(at.stride..).unwrap_or_default();
+            }
+        }
     }
 }
 
@@ -206,7 +302,7 @@ fn predicted<const T: usize, const N: usize>(p: &Around<T, N>, mode: u8, dc: i32
 pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let p = Around::<8, 4>::read(plane, at, edges);
     let dc = dc(p.top.get(..4).unwrap_or_default(), &p.left, edges);
-    at.write(plane, &predicted(&p, mode, dc));
+    predict(plane, at, &p, (mode, dc));
 }
 
 /// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
@@ -216,7 +312,7 @@ pub(crate) fn predict_8x8(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
     let dc = dc(p.top.get(..8).unwrap_or_default(), &p.left, edges);
-    at.write(plane, &predicted(&p, mode, dc));
+    predict(plane, at, &p, (mode, dc));
 }
 
 /// The reference sample filtering of 8x8 prediction (8.3.2.2.1).

@@ -181,11 +181,14 @@ fn block_codes(
             return Err(Corrupt);
         }
     }
+    // Each level's place is worked out first and the levels put in a loop of their own,
+    // which then holds nothing of the reader: what scaling a level needs stays in registers.
     let mut position = usize::from(total) + usize::from(zeros_left);
-    for (i, &value) in level.iter().enumerate().take(usize::from(total)) {
+    let mut places = [0u8; 16];
+    for (i, place) in places.iter_mut().enumerate().take(usize::from(total)) {
         // Coefficient i, highest frequency first, sits after the zeros still left below it.
         position -= 1;
-        out.put(position, value);
+        *place = position as u8;
         if i + 1 < usize::from(total) && zeros_left > 0 {
             let table = usize::from(zeros_left.min(7)) - 1;
             let run = lookup(bits, RUN_BEFORE.get(table).ok_or(Corrupt)?)?.a;
@@ -195,6 +198,9 @@ fn block_codes(
             zeros_left -= run;
             position -= usize::from(run);
         }
+    }
+    for (&place, &value) in places.iter().zip(&level).take(usize::from(total)) {
+        out.put(usize::from(place), value);
     }
     Ok(total)
 }
