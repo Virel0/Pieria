@@ -215,7 +215,7 @@ fn eight_tap_filters_equal_the_twin_at_the_edges_of_16_bits() {
     // magnitudes add up to 2^15, the most it takes, at their extremes and one past them,
     // where it hands over to the twin.
     let mut rng = Lcg(5);
-    let tap_sets: [[i32; 8]; 8] = [
+    let tap_sets: [[i32; 8]; 10] = [
         [-32_768, 0, 0, 0, 0, 0, 0, 0],
         [0, 0, 0, 0, 0, 0, 0, 32_767],
         [16_384, -16_384, 0, 0, 0, 0, 0, 0],
@@ -225,6 +225,9 @@ fn eight_tap_filters_equal_the_twin_at_the_edges_of_16_bits() {
         // One past: 2^15 + 1 together, and a tap past 16 bits.
         [16_384, -16_385, 0, 0, 0, 0, 0, 0],
         [0, 0, 0, 40_000, 0, 0, 0, 0],
+        // A single tap of +2^15: its magnitude fits the sum, the tap itself not 16 bits.
+        [32_768, 0, 0, 0, 0, 0, 0, 0],
+        [0, 32_768, 0, 0, 0, 0, 0, 0],
     ];
     // Under Miri, which runs this hundreds of times slower, fewer widths and shifts.
     let widths: &[usize] = if cfg!(miri) {
