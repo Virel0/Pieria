@@ -2,6 +2,7 @@
 //! `docs/decisions/simd.md`). Not part of the crate's interface.
 
 use crate::simd;
+use crate::transform;
 
 /// The instruction sets the processor can run, the twins' first, by name.
 pub fn levels() -> Vec<String> {
@@ -67,4 +68,20 @@ pub fn differences(a: &[i32], b: &[i32]) -> (Vec<(u64, u64)>, (u64, u64)) {
         .map(|at| (simd::sad_at(at, a, b), simd::sse_at(at, a, b)))
         .collect();
     (each, (simd::sad_twin(a, b), simd::sse_twin(a, b)))
+}
+
+/// The 2D inverse transform of `dequant` (a square `4 << tx` wide by rows, `tx` 0 to 3) of
+/// type `kind` at `bit_depth`, several rows or columns at a time and then one at a time: for
+/// each, whether every value stayed in range, and the residual.
+pub fn inverse(
+    dequant: &[i32],
+    tx: usize,
+    kind: u8,
+    bit_depth: u8,
+) -> ((bool, Vec<i32>), (bool, Vec<i32>)) {
+    let n = (4usize << tx) * (4 << tx);
+    let (mut wide, mut single) = (vec![0; n], vec![0; n]);
+    let ok = transform::inverse_2d(dequant, tx, kind, bit_depth, &mut wide);
+    let expected = transform::inverse_2d_single(dequant, tx, kind, bit_depth, &mut single);
+    ((ok, wide), (expected, single))
 }

@@ -227,12 +227,26 @@ pub(crate) fn predict(
         reference.window(plane, ix, iy, w, h, out);
         return;
     }
-    // With a whole-sample component, that pass's filter is `{ 0, 0, 0, 128, 0, 0, 0, 0 }`: the
-    // first pass then gives 16 times the sample (128 over 2^3), and the second its input
-    // rounded by 4 bits (128 over 2^11), so neither needs the eight products.
-    let max = (1 << bit_depth) - 1;
     // The rows the first pass makes: all the second filters from, or the block's own.
     let (rows, top) = if fy == 0 { (h, iy) } else { (h + 7, iy - 3) };
+    let intermediate = first_pass(reference, plane, (ix, fx), (top, rows), w);
+    second_pass(&intermediate, (w, h), fy, (1 << bit_depth) - 1, out);
+}
+
+/// The first pass of 7.11.3.4 for a block `w` wide whose first column is `ix` and whose
+/// filter is that of phase `fx`: `rows` rows of the reference from row `top`, filtered along
+/// the row.
+///
+/// With a whole-sample component, a pass's filter is `{ 0, 0, 0, 128, 0, 0, 0, 0 }`: the
+/// first pass then gives 16 times the sample (128 over 2^3), and the second its input
+/// rounded by 4 bits (128 over 2^11), so neither needs the eight products.
+fn first_pass(
+    reference: &Reference<'_>,
+    plane: usize,
+    (ix, fx): (i64, usize),
+    (top, rows): (i64, usize),
+    w: usize,
+) -> Vec<i32> {
     let mut intermediate = vec![0; w * rows];
     if fx == 0 {
         reference.window(plane, ix, top, w, rows, &mut intermediate);
@@ -247,14 +261,69 @@ pub(crate) fn predict(
         let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
         simd::filter_rows(&window, (w, rows), &hf, ROUND0, &mut intermediate);
     }
+    intermediate
+}
+
+/// The second pass of 7.11.3.4 and the clip to `max` of 7.11.3.1, into `out`: the `w` × `h`
+/// block filtered down the columns with the filter of phase `fy` from `intermediate`, the
+/// first pass's rows from 3 above the block's first, or from its first if `fy` is 0.
+fn second_pass(intermediate: &[i32], (w, h): (usize, usize), fy: usize, max: i32, out: &mut [i32]) {
     if fy == 0 {
         let (shift, round) = (ROUND1 - 7, 1 << (ROUND1 - 8));
-        for (d, &v) in out.iter_mut().zip(&intermediate) {
+        for (d, &v) in out.iter_mut().zip(intermediate).take(w * h) {
             *d = ((v + round) >> shift).clamp(0, max);
         }
     } else {
         let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
-        simd::filter_columns(&intermediate, (w, h), &vf, (ROUND1, max), out);
+        simd::filter_columns(intermediate, (w, h), &vf, (ROUND1, max), out);
+    }
+}
+
+/// The first pass of a luma block's prediction, kept for vectors that differ in their row
+/// component alone: they filter the same rows of the reference along the row, so the pass
+/// is made once, over the rows any of them needs, and each takes its own from it.
+pub(crate) struct Column {
+    /// The first pass's rows, `n` wide.
+    intermediate: Vec<i32>,
+    /// The reference row the first of them was made from.
+    top: i64,
+    /// The block's first row and its side.
+    y: usize,
+    n: usize,
+}
+
+impl Column {
+    /// The first pass for the `n` × `n` luma block at `x`, `y` moved by vectors whose column
+    /// component is `mv_column` and whose row components run from `rows.0` to `rows.1`.
+    pub(crate) fn new(
+        reference: &Reference<'_>,
+        (x, y, n): (usize, usize, usize),
+        mv_column: i32,
+        rows: (i32, i32),
+    ) -> Self {
+        let sx = start(x, mv_column, 0);
+        let (ix, fx) = (sx >> SCALE_SUBPEL_BITS, ((sx >> 6) & 15) as usize);
+        let first = start(y, rows.0, 0) >> SCALE_SUBPEL_BITS;
+        let last = start(y, rows.1, 0) >> SCALE_SUBPEL_BITS;
+        let top = first.min(last) - 3;
+        let count = (first.max(last) - top) as usize + n + 4;
+        Self {
+            intermediate: first_pass(reference, 0, (ix, fx), (top, count), n),
+            top,
+            y,
+            n,
+        }
+    }
+
+    /// The block's prediction moved by the row component `mv_row`, which must lie in the
+    /// range the first pass was made for, into `out`: [`predict`]'s, sample for sample.
+    pub(crate) fn predict(&self, mv_row: i32, bit_depth: u8, out: &mut [i32]) {
+        let sy = start(self.y, mv_row, 0);
+        let (iy, fy) = (sy >> SCALE_SUBPEL_BITS, ((sy >> 6) & 15) as usize);
+        let from = if fy == 0 { iy } else { iy - 3 };
+        let skip = usize::try_from(from - self.top).unwrap_or(0) * self.n;
+        let rows = self.intermediate.get(skip..).unwrap_or(&[]);
+        second_pass(rows, (self.n, self.n), fy, (1 << bit_depth) - 1, out);
     }
 }
 
