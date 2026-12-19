@@ -46,6 +46,10 @@ MPEG-1 video's aren't read. Video's reorder count, the frames its decoder holds 
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
 and from MPEG-2's low delay flag as observed; H.264 without the restriction leaves it unknown,
 where ffprobe gives a count ffmpeg works out by decoding.
+A video stream's parameter sets are in the stream only where its configuration record holds
+none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
+`av1C` without a sequence header among its configuration OBUs; its details then come from the
+first frame's, and ffprobe's `extradata_size` is the bare record's (7 bytes for H.264, 4 for AV1).
 VP9's bit depth and colour come from its first frame, where that frame is a key frame whose
 uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7, 6.2): the bit
 depth, `color_range` as the range, and `color_space` as H.273's matrix. VP9 carries no primaries
