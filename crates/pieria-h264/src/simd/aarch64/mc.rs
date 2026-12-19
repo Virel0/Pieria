@@ -2,14 +2,14 @@
 
 use std::arch::aarch64::{
     int16x4_t, int16x8_t, int32x4_t, uint8x8_t, uint8x16_t, vaddl_u8, vcombine_u8, vcombine_u16,
-    vdup_n_u8, vdupq_n_s16, vext_u8, vget_high_s16, vget_high_u8, vget_lane_u16, vget_lane_u32,
-    vget_low_s16, vget_low_u8, vld1q_u8, vmlal_n_s16, vmlal_u8, vmlaq_n_s16, vmlsl_n_s16,
-    vmlsq_n_s16, vmovl_s16, vmull_u8, vqmovn_u16, vqrshrun_n_s16, vqrshrun_n_s32,
+    vdup_n_u8, vdupq_n_s16, vdupq_n_u8, vext_u8, vget_high_s16, vget_high_u8, vget_lane_u16,
+    vget_lane_u32, vget_low_s16, vget_low_u8, vld1q_u8, vmlal_n_s16, vmlal_u8, vmlaq_n_s16,
+    vmlsl_n_s16, vmlsq_n_s16, vmovl_s16, vmull_u8, vqmovn_u16, vqrshrun_n_s16, vqrshrun_n_s32,
     vreinterpret_u16_u8, vreinterpret_u32_u8, vreinterpretq_s16_u16, vrhaddq_u8, vrshrn_n_u16,
     vst1_u8, vst1q_u8,
 };
 
-use crate::mc::interp::{ROWS, Src};
+use crate::mc::interp::Src;
 
 /// [`crate::simd::luma_horizontal`] on aarch64.
 pub(in crate::simd) fn luma_horizontal(
@@ -57,19 +57,17 @@ pub(in crate::simd) fn chroma_bilinear(
     unsafe { chroma_bilinear_neon(src, weights, wh, out) }
 }
 
-/// The 16 bytes of `bytes` from `at`, zeros past its end: a filter's last row in a reference
+/// The first 16 bytes of `bytes`, zeros past its end: a filter's last row in a reference
 /// plane may need fewer than 16 at the plane's end.
 #[inline]
 #[target_feature(enable = "neon")]
-fn load16(bytes: &[u8], at: usize) -> uint8x16_t {
-    let tail = bytes.get(at..).unwrap_or_default();
+fn load16(bytes: &[u8]) -> uint8x16_t {
     let mut part = [0u8; 16];
-    let b = match tail.first_chunk::<16>() {
+    let b = match bytes.first_chunk::<16>() {
         Some(b) => b,
         None => {
-            let n = tail.len().min(16);
-            if let (Some(d), Some(s)) = (part.get_mut(..n), tail.get(..n)) {
-                d.copy_from_slice(s);
+            for (d, &s) in part.iter_mut().zip(bytes) {
+                *d = s;
             }
             &part
         }
@@ -135,16 +133,17 @@ fn row_sums(v: uint8x16_t) -> int16x8_t {
     ])
 }
 
-/// [`luma_horizontal`] with NEON: 8 samples of a row from 16 bytes, twice for 16, each sum
-/// narrowed by a rounding, saturating shift by 5: the twin's `(sum + 16) >> 5` clipped.
+/// [`luma_horizontal`] with NEON: 8 samples of a row from 16 bytes, twice for 16.
 #[inline]
 #[target_feature(enable = "neon")]
 fn luma_horizontal_neon(src: Src<'_>, r0: usize, (w, h): (usize, usize), out: &mut [u8; 256]) {
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
-        let at = src.at(r0 + y, 0);
-        let low = vqrshrun_n_s16::<5>(row_sums(load16(src.data, at)));
+    let mut lines = src.lines(r0, 0);
+    for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
+        let row = lines.row();
+        let low = vqrshrun_n_s16::<5>(row_sums(load16(row)));
         if w >= 16 {
-            let high = vqrshrun_n_s16::<5>(row_sums(load16(src.data, at + 8)));
+            let after = load16(row.get(8..).unwrap_or_default());
+            let high = vqrshrun_n_s16::<5>(row_sums(after));
             store(o, vcombine_u8(low, high), w);
         } else {
             store8(o, low, w);
@@ -152,12 +151,21 @@ fn luma_horizontal_neon(src: Src<'_>, r0: usize, (w, h): (usize, usize), out: &m
     }
 }
 
-/// [`luma_vertical`] with NEON: each half of 16 samples of six rows summed down.
+/// [`luma_vertical`] with NEON: each half of 16 samples of six rows summed down. Five of the
+/// six rows are the row above's, kept from one row to the next.
 #[inline]
 #[target_feature(enable = "neon")]
 fn luma_vertical_neon(src: Src<'_>, c0: usize, (w, h): (usize, usize), out: &mut [u8; 256]) {
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
-        let rows: [uint8x16_t; 6] = std::array::from_fn(|k| load16(src.data, src.at(y + k, c0)));
+    let mut lines = src.lines(0, c0);
+    let [mut b, mut c, mut d, mut e, mut f] = [vdupq_n_u8(0); 5];
+    for held in [&mut b, &mut c, &mut d, &mut e, &mut f] {
+        *held = load16(lines.row());
+    }
+    for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
+        let a = b;
+        [b, c, d, e] = [c, d, e, f];
+        f = load16(lines.row());
+        let rows = [a, b, c, d, e, f];
         let low = vqrshrun_n_s16::<5>(sum6(rows.map(|r| vget_low_u8(r))));
         if w >= 16 {
             let high = vqrshrun_n_s16::<5>(sum6(rows.map(|r| vget_high_u8(r))));
@@ -192,26 +200,38 @@ fn sum6_wide(s: [int16x4_t; 6]) -> int32x4_t {
     vmlal_n_s16(sum, d, 20)
 }
 
-/// [`luma_centre`] with NEON: the row sums of every row of `src`, then the sums down them.
+/// The 6-tap sums along a row of its first 8 samples and, where `wide`, of the 8 after.
+#[inline]
+#[target_feature(enable = "neon")]
+fn row_sums_of(row: &[u8], wide: bool) -> [int16x8_t; 2] {
+    let low = row_sums(load16(row));
+    if wide {
+        [low, row_sums(load16(row.get(8..).unwrap_or_default()))]
+    } else {
+        [low, low]
+    }
+}
+
+/// [`luma_centre`] with NEON: the row sums of each row of `src`, and the sums down six of
+/// them, five of which are the row above's, kept from one row to the next.
 #[inline]
 #[target_feature(enable = "neon")]
 fn luma_centre_neon(src: Src<'_>, (w, h): (usize, usize), out: &mut [u8; 256]) {
-    let zero16 = vdupq_n_s16(0);
-    let mut low = [zero16; ROWS];
-    let mut high = [zero16; ROWS];
-    for (r, (l, hi)) in low.iter_mut().zip(high.iter_mut()).take(h + 5).enumerate() {
-        *l = row_sums(load16(src.data, src.at(r, 0)));
-        if w >= 16 {
-            *hi = row_sums(load16(src.data, src.at(r, 8)));
-        }
+    let mut lines = src.lines(0, 0);
+    let wide = w >= 16;
+    let z = [vdupq_n_s16(0); 2];
+    let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
+    for held in [&mut b, &mut c, &mut d, &mut e, &mut f] {
+        *held = row_sums_of(lines.row(), wide);
     }
-    let six = |sums: &[int16x8_t; ROWS], y: usize| -> [int16x8_t; 6] {
-        std::array::from_fn(|k| sums.get(y + k).copied().unwrap_or(zero16))
-    };
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
-        let l = centre8(six(&low, y));
-        if w >= 16 {
-            store(o, vcombine_u8(l, centre8(six(&high, y))), w);
+    for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
+        let a = b;
+        [b, c, d, e] = [c, d, e, f];
+        f = row_sums_of(lines.row(), wide);
+        let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
+        let l = centre8([al, bl, cl, dl, el, fl]);
+        if wide {
+            store(o, vcombine_u8(l, centre8([ah, bh, ch, dh, eh, fh])), w);
         } else {
             store8(o, l, w);
         }
@@ -229,13 +249,27 @@ fn average_neon(out: &mut [u8; 256], other: &[u8; 256], (w, h): (usize, usize)) 
         .zip(other.as_chunks::<16>().0)
         .take(h)
     {
-        let v = vrhaddq_u8(load16(o, 0), load16(p, 0));
+        let v = vrhaddq_u8(load16(o), load16(p));
         store(o, v, w);
     }
 }
 
+/// A row's 8 samples and the 8 a column on: the two corners a chroma sample's row gives.
+#[inline]
+#[target_feature(enable = "neon")]
+fn corners(row: &[u8]) -> [uint8x8_t; 2] {
+    let v = load16(row);
+    [
+        vget_low_u8(v),
+        vext_u8::<1>(vget_low_u8(v), vget_high_u8(v)),
+    ]
+}
+
 /// [`chroma_bilinear`] with NEON: each corner's 8 samples multiplied by its weight into 16-bit
-/// lanes and summed, which fit, then narrowed by a rounding shift by 6: `(sum + 32) >> 6`.
+/// lanes and summed, which fit, then narrowed by a rounding shift by 6: `(sum + 32) >> 6`. A
+/// row's lower corners are the next row's upper ones, kept; and where the lower corners'
+/// weights are both 0, as at a vector with no vertical fraction, their products are left out,
+/// being 0.
 #[inline]
 #[target_feature(enable = "neon")]
 fn chroma_bilinear_neon(
@@ -246,15 +280,19 @@ fn chroma_bilinear_neon(
 ) {
     // Each weight is at most 64.
     let [wa, wb, wc, wd] = weights.map(|x| vdup_n_u8(x as u8));
-    let corners = |v: uint8x16_t| {
-        (
-            vget_low_u8(v),
-            vext_u8::<1>(vget_low_u8(v), vget_high_u8(v)),
-        )
-    };
-    for (r, o) in out.as_chunks_mut::<8>().0.iter_mut().take(h).enumerate() {
-        let (a, b) = corners(load16(src.data, src.at(r, 0)));
-        let (c, d) = corners(load16(src.data, src.at(r + 1, 0)));
+    let mut lines = src.lines(0, 0);
+    let rows = out.as_chunks_mut::<8>().0.iter_mut().take(h);
+    if weights[2] == 0 && weights[3] == 0 {
+        for o in rows {
+            let [a, b] = corners(lines.row());
+            store8(o, vrshrn_n_u16::<6>(vmlal_u8(vmull_u8(a, wa), b, wb)), w);
+        }
+        return;
+    }
+    let [mut c, mut d] = corners(lines.row());
+    for o in rows {
+        let [a, b] = [c, d];
+        [c, d] = corners(lines.row());
         let sum = vmlal_u8(vmlal_u8(vmlal_u8(vmull_u8(a, wa), b, wb), c, wc), d, wd);
         store8(o, vrshrn_n_u16::<6>(sum), w);
     }

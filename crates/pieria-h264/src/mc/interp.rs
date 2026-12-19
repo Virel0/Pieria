@@ -38,6 +38,36 @@ impl Src<'_> {
     }
 }
 
+impl<'a> Src<'a> {
+    /// The rows from row `r` on, each from its column `c`.
+    #[inline]
+    pub(crate) fn lines(self, r: usize, c: usize) -> Lines<'a> {
+        Lines {
+            rest: self.data.get(self.at(r, c)..).unwrap_or_default(),
+            stride: self.stride,
+        }
+    }
+}
+
+/// The rows of a block's reference samples from one of them on, each cut from the one before
+/// a stride on, so a row costs one check of what is left.
+#[derive(Debug)]
+pub(crate) struct Lines<'a> {
+    rest: &'a [u8],
+    stride: usize,
+}
+
+impl<'a> Lines<'a> {
+    /// The next row's samples, as far as the data goes, and moves on to the row after; empty
+    /// past the data's end.
+    #[inline]
+    pub(crate) fn row(&mut self) -> &'a [u8] {
+        let row = self.rest;
+        self.rest = row.get(self.stride..).unwrap_or_default();
+        row
+    }
+}
+
 /// A reference plane held whole: its line `y` starts at `first + y * stride` of `data`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Whole<'a> {

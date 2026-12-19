@@ -28,11 +28,26 @@ impl At {
             .map_or(128, |&v| i32::from(v))
     }
 
-    fn put(self, plane: &mut [u8], x: usize, y: usize, v: i32) {
-        if let Some(s) = plane.get_mut(self.offset + y * self.stride + x) {
-            *s = v.clamp(0, 255) as u8;
+    /// Writes the NxN block's `rows`: each line taken a stride on from the one before, out
+    /// of what is left of the plane, so a line costs one check. A line the plane doesn't hold
+    /// whole ends the block, which none of a picture's blocks meets.
+    fn write<const N: usize>(self, plane: &mut [u8], rows: &[[u8; N]; N]) {
+        let mut rest = plane.get_mut(self.offset..).unwrap_or_default();
+        for row in rows {
+            let from = std::mem::take(&mut rest);
+            let Some(line) = from.first_chunk_mut::<N>() else {
+                return;
+            };
+            *line = *row;
+            rest = from.get_mut(self.stride..).unwrap_or_default();
         }
     }
+}
+
+/// An NxN block's samples from `f(x, y)`, each clipped to 8 bits.
+#[inline(always)]
+fn block<const N: usize>(f: impl Fn(usize, usize) -> i32) -> [[u8; N]; N] {
+    std::array::from_fn(|y| std::array::from_fn(|x| f(x, y).clamp(0, 255) as u8))
 }
 
 /// The samples around an NxN block: `top[x]` is p[x, −1] for x from 0 to 2N − 1, `left[y]`
@@ -92,6 +107,7 @@ impl<const T: usize, const L: usize> Around<T, L> {
 
 /// The directional modes 3 to 8 of 4x4 and 8x8 prediction (8.3.1.2.4 to 8.3.1.2.9 and
 /// 8.3.2.2.5 to 8.3.2.2.10), for a block of `n` samples, at (x, y).
+#[inline(always)]
 fn directional<const T: usize, const L: usize>(
     p: &Around<T, L>,
     n: isize,
@@ -165,22 +181,32 @@ fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
     }
 }
 
+/// An NxN block predicted from the samples `p` around it with 4x4 or 8x8 prediction's `mode`,
+/// `dc` being their DC: each mode in a loop of its own over the block, written a row at a
+/// time.
+#[inline(always)]
+fn predicted<const T: usize, const N: usize>(p: &Around<T, N>, mode: u8, dc: i32) -> [[u8; N]; N] {
+    let n = N as isize;
+    let at = |mode| block(move |x, y| directional(p, n, mode, x as isize, y as isize));
+    match mode {
+        0 => block(|x, _| p.t(x as isize)),
+        1 => block(|_, y| p.l(y as isize)),
+        2 => block(|_, _| dc),
+        3 => at(3),
+        4 => at(4),
+        5 => at(5),
+        6 => at(6),
+        7 => at(7),
+        _ => at(8),
+    }
+}
+
 /// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
 #[inline(always)]
 pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let p = Around::<8, 4>::read(plane, at, edges);
     let dc = dc(p.top.get(..4).unwrap_or_default(), &p.left, edges);
-    for y in 0..4 {
-        for x in 0..4 {
-            let v = match mode {
-                0 => p.t(x),
-                1 => p.l(y),
-                2 => dc,
-                _ => directional(&p, 4, mode, x, y),
-            };
-            at.put(plane, x as usize, y as usize, v);
-        }
-    }
+    at.write(plane, &predicted(&p, mode, dc));
 }
 
 /// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
@@ -190,17 +216,7 @@ pub(crate) fn predict_8x8(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
     let dc = dc(p.top.get(..8).unwrap_or_default(), &p.left, edges);
-    for y in 0..8 {
-        for x in 0..8 {
-            let v = match mode {
-                0 => p.t(x),
-                1 => p.l(y),
-                2 => dc,
-                _ => directional(&p, 8, mode, x, y),
-            };
-            at.put(plane, x as usize, y as usize, v);
-        }
-    }
+    at.write(plane, &predicted(&p, mode, dc));
 }
 
 /// The reference sample filtering of 8x8 prediction (8.3.2.2.1).
@@ -261,11 +277,11 @@ pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8,
         _ => mode,
     };
     match mode {
-        0 => fill(plane, at, N, |x, _| p.top.get(x).copied().unwrap_or(128)),
-        1 => fill(plane, at, N, |_, y| p.left.get(y).copied().unwrap_or(128)),
+        0 => fill::<N>(plane, at, |x, _| p.top.get(x).copied().unwrap_or(128)),
+        1 => fill::<N>(plane, at, |_, y| p.left.get(y).copied().unwrap_or(128)),
         2 if N == 16 => {
             let v = dc(&p.top, &p.left, edges);
-            fill(plane, at, N, |_, _| v);
+            fill::<N>(plane, at, |_, _| v);
         }
         2 => chroma_dc(plane, at, (&p.top, &p.left), edges, [edges.left; 2]),
         _ => plane_mode(plane, at, &p),
@@ -286,12 +302,9 @@ pub(crate) fn predict_chroma_dc(plane: &mut [u8], at: At, edges: Edges, left: [b
 }
 
 /// Writes `f(x, y)` to every sample of an NxN block.
-fn fill(plane: &mut [u8], at: At, n: usize, f: impl Fn(usize, usize) -> i32) {
-    for y in 0..n {
-        for x in 0..n {
-            at.put(plane, x, y, f(x, y));
-        }
-    }
+#[inline(always)]
+fn fill<const N: usize>(plane: &mut [u8], at: At, f: impl Fn(usize, usize) -> i32) {
+    at.write(plane, &block::<N>(f));
 }
 
 /// Chroma DC prediction (8.3.4.1 to 8.3.4.3): each 4x4 block from the samples above or left
@@ -324,7 +337,7 @@ fn chroma_dc(
             offset: at.offset + 4 * bx + 4 * by * at.stride,
             ..at
         };
-        fill(plane, block, 4, |_, _| v);
+        fill::<4>(plane, block, |_, _| v);
     }
 }
 
@@ -344,7 +357,7 @@ fn plane_mode<const N: usize>(plane: &mut [u8], at: At, p: &Around<N, N>) {
         ((34 * h + 32) >> 6, (34 * v + 32) >> 6)
     };
     let centre = half as i32 - 1;
-    fill(plane, at, N, |x, y| {
+    fill::<N>(plane, at, |x, y| {
         (a + b * (x as i32 - centre) + c * (y as i32 - centre) + 16) >> 5
     });
 }

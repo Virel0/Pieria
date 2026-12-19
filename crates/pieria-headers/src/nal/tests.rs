@@ -92,3 +92,58 @@ fn escaped_lengths_count_emulation_prevention_bytes() {
     assert_eq!(escaped_length(&payload, 6), 8);
     assert_eq!(escaped_length(&payload, 9), 8, "past the end");
 }
+
+/// [`rbsp`] a byte at a time, as clause 7.3.1 words it: a `03` after two zero bytes goes, and
+/// the count of zero bytes starts again after it.
+fn rbsp_by_bytes(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut zeros = 0;
+    for &byte in payload {
+        if zeros >= 2 && byte == 0x03 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        out.push(byte);
+    }
+    out
+}
+
+#[test]
+fn takes_out_what_a_byte_at_a_time_takes_out() {
+    // Every payload of up to 9 bytes drawn from 00, 03 and two others: the pattern at every
+    // place, alone, twice running, overlapping, and at both ends.
+    let bytes = [0u8, 3, 1, 0x80];
+    for len in 0..=9u32 {
+        for code in 0..4u32.pow(len) {
+            let payload: Vec<u8> = (0..len)
+                .map(|i| bytes[(code >> (2 * i)) as usize % 4])
+                .collect();
+            assert_eq!(rbsp(&payload), rbsp_by_bytes(&payload), "{payload:?}");
+        }
+    }
+    // Long payloads of any bytes with zeros and 03 as common as in no stream, and as rare.
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut taken = 0;
+    for round in 0..2_000 {
+        let len = (next() % 600) as usize;
+        let payload: Vec<u8> = (0..len)
+            .map(|_| match (round % 3, next() % 8) {
+                (0, 0..=3) => 0,
+                (0, 4 | 5) => 3,
+                (1, 0) => 0,
+                _ => next() as u8,
+            })
+            .collect();
+        let out = rbsp(&payload);
+        assert_eq!(out, rbsp_by_bytes(&payload), "{payload:?}");
+        taken += payload.len() - out.len();
+    }
+    assert!(taken > 10_000, "{taken}");
+}
