@@ -1,6 +1,7 @@
 use pieria_core::{Limits, Threads};
 
-use super::Spare;
+use super::{KEPT, Spare};
+use crate::frame::Entry;
 use crate::inter::{Reference, predict};
 use crate::plane::Plane;
 use crate::{Encoder, Gop, Picture, Preset, Settings, Tools};
@@ -141,4 +142,69 @@ fn a_reference_reads_planes_larger_than_the_frame_as_the_frame_alone() {
     assert!(Reference::of_planes(&padded, 40, 65).is_none());
     let window: [Plane; 3] = std::array::from_fn(|_| Plane::window(8, 0, 64, 64));
     assert!(Reference::of_planes(&window, 40, 24).is_none());
+}
+
+#[test]
+fn a_kept_grid_comes_back_empty() {
+    let spare = Spare::default();
+    let mut grid = spare.grid(32, 16);
+    let coded = Entry {
+        size: 3,
+        y_mode: 9,
+        skip: true,
+        inter: true,
+        mv: [-8, 24],
+        written: true,
+    };
+    grid.fill(0, 0, 32, coded);
+    assert_eq!(grid.entry(15, 31), coded);
+    spare.keep_grid(grid);
+    // The next frame's grid holds nothing of the frame before, whatever reads it first.
+    let again = spare.grid(32, 16);
+    for r in 0..16 {
+        for c in 0..32 {
+            assert_eq!(again.entry(r, c), Entry::default(), "at {r}, {c}");
+        }
+    }
+    // A grid of another size is not the kept one, and is empty too.
+    let mut again = again;
+    again.fill(0, 0, 32, coded);
+    spare.keep_grid(again);
+    let other = spare.grid(16, 16);
+    assert_eq!(other.dims(), (16, 16));
+    assert_eq!(other.entry(3, 3), Entry::default());
+}
+
+#[test]
+fn three_sets_of_planes_are_kept_and_each_is_used_again() {
+    assert_eq!(KEPT, 3);
+    let spare = Spare::default();
+    let sets: Vec<_> = (0..5).map(|_| spare.planes(128, 64)).collect();
+    let made: Vec<_> = sets
+        .iter()
+        .map(|set| set[0].whole().unwrap().as_ptr())
+        .collect();
+    // A frame's source, the room for its CDEF and the reference before: three are kept,
+    // and the rest freed.
+    for set in sets {
+        spare.keep(set);
+    }
+    assert_eq!(spare.0.lock().unwrap().planes.len(), 3);
+    let kept: Vec<_> = {
+        let held = spare.0.lock().unwrap();
+        held.planes
+            .iter()
+            .map(|set| set[0].whole().unwrap().as_ptr())
+            .collect()
+    };
+    assert_eq!(kept, made[..3]);
+    // The next three taken are those three, each once; then none is left.
+    let mut taken: Vec<_> = (0..3)
+        .map(|_| spare.planes(128, 64)[0].whole().unwrap().as_ptr())
+        .collect();
+    taken.sort();
+    let mut kept = kept;
+    kept.sort();
+    assert_eq!(taken, kept);
+    assert!(spare.0.lock().unwrap().planes.is_empty());
 }
