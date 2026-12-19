@@ -37,8 +37,17 @@ impl Plane {
         self.stride
     }
 
+    /// The samples of a whole plane by rows, each of [`Plane::width`]; none for a window.
+    pub(crate) fn whole(&self) -> Option<&[u16]> {
+        (self.x0 == 0 && self.y0 == 0 && self.stride > 0).then_some(self.samples.as_slice())
+    }
+
+    /// Whether this is a whole plane of `width` × `rows` samples.
+    pub(crate) fn is(&self, width: usize, rows: usize) -> bool {
+        self.stride == width && self.whole().is_some_and(|s| s.len() == width * rows)
+    }
+
     /// How many rows it holds.
-    #[cfg(test)]
     pub(crate) fn rows(&self) -> usize {
         self.samples.len().checked_div(self.stride).unwrap_or(0)
     }
@@ -176,6 +185,20 @@ impl Band<'_> {
         let start = (dy * self.stride + dx).min(self.samples.len());
         let end = (start + len.min(self.stride - dx)).min(self.samples.len());
         start..end
+    }
+}
+
+impl Band<'_> {
+    /// Copies into the band the samples `plane` holds at the band's rows and columns.
+    pub(crate) fn copy_from(&mut self, plane: &Plane) {
+        let (stride, x0, y0) = (self.stride.max(1), self.x0, self.y0);
+        for (i, into) in self.samples.chunks_mut(stride).enumerate() {
+            let line = plane.row(x0, y0 + i, into.len());
+            let n = into.len().min(line.len());
+            if let (Some(into), Some(line)) = (into.get_mut(..n), line.get(..n)) {
+                into.copy_from_slice(line);
+            }
+        }
     }
 }
 

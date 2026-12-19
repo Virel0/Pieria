@@ -8,7 +8,7 @@
 
 use super::{Search, Trial, block};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Inter, Node, inter_mode};
-use crate::inter::{Reference, predict};
+use crate::inter::{Reference, predict_in};
 use crate::motion::{self, Target};
 use crate::mvcode;
 use crate::mvstack::{self, Stack};
@@ -77,7 +77,7 @@ impl Search<'_> {
     }
 
     /// The cheapest way to code the square at `r`, `c` as an inter block.
-    fn inter_choice(&self, r: usize, c: usize, bsl: u32, reference: &Reference<'_>) -> Choice {
+    fn inter_choice(&mut self, r: usize, c: usize, bsl: u32, reference: &Reference<'_>) -> Choice {
         let grid = &self.frame.grid;
         let written = |r, c| grid.entry(r, c).written;
         let tile = self.frame.tile;
@@ -210,7 +210,7 @@ impl Search<'_> {
     /// without residual if `kinds` is empty. `luma` is the candidate's luma prediction, if
     /// the caller has made it already.
     pub(super) fn evaluate(
-        &self,
+        &mut self,
         candidate: &Candidate,
         (x, y, bsl): (usize, usize, u32),
         reference: &Reference<'_>,
@@ -220,26 +220,20 @@ impl Search<'_> {
         let n = 4usize << bsl;
         let bit_depth = self.frame.bit_depth;
         let mut luma = luma;
-        let preds: [Vec<i32>; 3] = std::array::from_fn(|plane| {
+        // In the vectors the last block's predictions were made in.
+        let mut preds = std::mem::take(&mut self.scratch.preds);
+        for (plane, out) in preds.iter_mut().enumerate() {
             if let (0, Some(made)) = (plane, luma.take()) {
-                return made;
+                *out = made;
+                continue;
             }
             let (side, sub) = if plane == 0 { (n, 0) } else { (n / 2, 1) };
-            let mut out = vec![0; side * side];
-            let mv = candidate.inter.mv;
-            predict(
-                reference,
-                plane,
-                x >> sub,
-                y >> sub,
-                side,
-                side,
-                mv,
-                bit_depth,
-                &mut out,
-            );
-            out
-        });
+            out.clear();
+            out.resize(side * side, 0);
+            let (at, mv) = ((plane, x >> sub, y >> sub), candidate.inter.mv);
+            let room = &mut self.scratch.inter;
+            predict_in(reference, at, (side, side), mv, bit_depth, out, room);
+        }
         let mode_cost = self.lambda * (INTER_BITS + candidate.bits);
         let skip_cost = (0..3)
             .zip(preds.iter().zip(sources))
@@ -249,16 +243,18 @@ impl Search<'_> {
             })
             .sum::<f64>()
             + mode_cost;
-        let skipped = Choice {
+        // Without residual the block is its prediction, and holds no levels: none is read
+        // of a block that is skipped.
+        let skipped = |preds| Choice {
             inter: candidate.inter,
             tx_type: tx_type::DCT_DCT,
             skip: true,
-            levels: preds.clone().map(|p| vec![0; p.len()]),
-            recon: preds.clone(),
+            levels: Default::default(),
+            recon: preds,
             cost: skip_cost,
         };
         if bsl == 4 || !self.coefficients {
-            return skipped;
+            return skipped(preds);
         }
         let tx = bsl as usize;
         let mut luma: Option<(u8, Trial)> = None;
@@ -269,7 +265,7 @@ impl Search<'_> {
             }
         }
         let Some((kind, luma)) = luma else {
-            return skipped;
+            return skipped(preds);
         };
         let coded = luma.levels.iter().any(|&l| l != 0);
         let chroma_kind = inter_chroma_tx_type(kind, tx - 1, coded);
@@ -277,7 +273,7 @@ impl Search<'_> {
         let v = self.trial(2, x / 2, y / 2, tx - 1, chroma_kind, &preds[2], &sources[2]);
         let cost = luma.cost + u.cost + v.cost + mode_cost;
         if cost >= skip_cost {
-            return skipped;
+            return skipped(preds);
         }
         let skip = [&luma, &u, &v]
             .iter()
@@ -306,6 +302,7 @@ impl Search<'_> {
             self.apply(plane, (c * 4) >> sub, (r * 4) >> sub, n >> sub, recon);
             self.mark(plane, r, c, (1 << bsl) >> sub);
         }
+        self.scratch.preds = choice.recon;
         let block = Block {
             r,
             c,

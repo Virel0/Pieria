@@ -1,0 +1,189 @@
+//! A frame's buffers: its planes and grid, kept from one frame to the next rather than
+//! allocated for each, and the copies of the picture into them and of the reconstruction out.
+
+use std::sync::Mutex;
+
+use pieria_core::Error;
+
+use super::{Encoder, Picture, Settings};
+use crate::frame::{FrameState, Grid, SB4};
+use crate::parallel;
+use crate::plane::{Band, Plane, Samples};
+
+/// The most sets of planes kept: a frame's source, the room its CDEF is made in, and the
+/// reconstruction of the frame before the one a sequence predicts from.
+const KEPT: usize = 3;
+
+/// Planes and a grid no frame is using, for the next frame to take: each of a size the
+/// encoder already allocates for a frame, so keeping them adds nothing to the largest
+/// allocation. A copy of an encoder starts with none.
+#[derive(Debug, Default)]
+pub(super) struct Spare(Mutex<Kept>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    planes: Vec<[Plane; 3]>,
+    grid: Option<Grid>,
+}
+
+impl Clone for Spare {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Spare {
+    /// Three planes, luma of `width` × `rows` samples and chroma of half each: kept ones,
+    /// whose samples are whatever they were, or new ones.
+    pub(super) fn planes(&self, width: usize, rows: usize) -> [Plane; 3] {
+        let size = |plane: usize| (width >> plane.min(1), rows >> plane.min(1));
+        let fits = |set: &[Plane; 3]| {
+            let mut planes = set.iter().enumerate();
+            planes.all(|(plane, p)| p.is(size(plane).0, size(plane).1))
+        };
+        let kept = self.0.lock().ok().and_then(|mut kept| {
+            let at = kept.planes.iter().rposition(fits)?;
+            Some(kept.planes.swap_remove(at))
+        });
+        kept.unwrap_or_else(|| {
+            std::array::from_fn(|plane| Plane::new(size(plane).0, size(plane).1, 0))
+        })
+    }
+
+    /// Keeps `planes` for a later frame, unless enough are kept already.
+    pub(super) fn keep(&self, planes: [Plane; 3]) {
+        if let Ok(mut kept) = self.0.lock()
+            && kept.planes.len() < KEPT
+        {
+            kept.planes.push(planes);
+        }
+    }
+
+    /// An empty grid of `cols` × `rows` 4 × 4 blocks: the kept one, or a new one.
+    pub(super) fn grid(&self, cols: usize, rows: usize) -> Grid {
+        let kept = self.0.lock().ok().and_then(|mut kept| kept.grid.take());
+        kept.and_then(|grid| grid.emptied(cols, rows))
+            .unwrap_or_else(|| Grid::new(cols, rows))
+    }
+
+    /// Keeps `grid` for a later frame.
+    pub(super) fn keep_grid(&self, grid: Grid) {
+        if let Ok(mut kept) = self.0.lock() {
+            kept.grid = Some(grid);
+        }
+    }
+}
+
+impl Encoder {
+    /// The frame state for `picture`: its planes extended to whole superblocks.
+    pub(super) fn frame(&self, picture: &Picture<'_>, qindex: u8) -> Result<FrameState, Error> {
+        let Settings {
+            width,
+            height,
+            bit_depth,
+            ..
+        } = self.settings;
+        let (width, height) = (width as usize, height as usize);
+        let mi_cols = 2 * width.div_ceil(8);
+        let mi_rows = 2 * height.div_ceil(8);
+        let (padded_w, padded_h) = (mi_cols.div_ceil(SB4) * 64, mi_rows.div_ceil(SB4) * 64);
+        let max = (1u16 << bit_depth) - 1;
+        let planes = [picture.y, picture.u, picture.v];
+        let sizes: [(usize, usize); 3] = std::array::from_fn(|plane| {
+            let sub = usize::from(plane > 0);
+            (width.div_ceil(1 << sub), height.div_ceil(1 << sub))
+        });
+        let invalid = Error::Invalid {
+            at: 0,
+            what: "AV1 encoder picture planes",
+        };
+        if planes
+            .iter()
+            .zip(&sizes)
+            .any(|(p, (w, h))| p.len() != w * h)
+        {
+            return Err(invalid);
+        }
+        // Every sample of both is written before it is read: the source's just below, the
+        // reconstruction's as its superblocks are searched.
+        let mut source = self.spare.planes(padded_w, padded_h);
+        let recon = self.spare.planes(padded_w, padded_h);
+        // Each plane is copied in by bands of rows, a superblock tall, on every thread.
+        let mut jobs = Vec::new();
+        for (plane, p) in source.iter_mut().enumerate() {
+            let tall = 64 >> plane.min(1);
+            for (n, band) in p.bands_mut(tall, tall).into_iter().enumerate() {
+                jobs.push(Mutex::new(Some((plane, n * tall, band))));
+            }
+        }
+        let copied = parallel::map(jobs.len(), self.threads.get(), |i| {
+            let (plane, top, mut band) = jobs.get(i).and_then(|job| job.lock().ok()?.take())?;
+            let (samples, &size) = (planes.get(plane)?, sizes.get(plane)?);
+            Some(copy_in(
+                &mut band,
+                samples,
+                size,
+                (top, 64 >> plane.min(1)),
+                max,
+            ))
+        });
+        drop(jobs);
+        if copied.contains(&None) {
+            return Err(Error::Thread);
+        }
+        if copied.contains(&Some(false)) {
+            return Err(invalid);
+        }
+        Ok(FrameState {
+            bit_depth,
+            qindex,
+            width,
+            height,
+            mi_cols,
+            mi_rows,
+            source,
+            recon,
+            grid: self.spare.grid(mi_cols, mi_rows),
+        })
+    }
+}
+
+/// Copies rows `top` to `top + tall` of a plane of `w` × `h` `samples` into `band`, which
+/// holds them: past the plane's right and bottom edges, its last column and row again.
+/// Gives whether every sample is at most `max`.
+fn copy_in(
+    band: &mut Band<'_>,
+    samples: &[u16],
+    (w, h): (usize, usize),
+    (top, tall): (usize, usize),
+    max: u16,
+) -> bool {
+    let mut fine = true;
+    for y in top..top + tall {
+        let from = y.min(h - 1) * w;
+        let line = samples.get(from..from + w).unwrap_or(&[]);
+        fine &= line.iter().all(|&s| s <= max);
+        let last = line.last().copied().unwrap_or(0);
+        let dst = band.row_mut(0, y, usize::MAX);
+        let n = line.len().min(dst.len());
+        let (inside, past) = dst.split_at_mut(n);
+        inside.copy_from_slice(line.get(..n).unwrap_or(&[]));
+        past.fill(last);
+    }
+    fine
+}
+
+/// The visible part of `plane` of the reconstruction, by rows.
+pub(super) fn crop(frame: &FrameState, plane: usize) -> Vec<u16> {
+    let (w, h) = frame.visible(plane);
+    let mut out = Vec::with_capacity(w * h);
+    if let Some(p) = frame.recon.get(plane) {
+        for y in 0..h {
+            out.extend_from_slice(p.row(0, y, w));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

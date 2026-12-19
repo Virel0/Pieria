@@ -46,6 +46,23 @@ struct Trial {
     cost: f64,
 }
 
+/// Vectors a trial works in, kept from one trial to the next: each is cleared and sized by
+/// the trial that uses it, so what it holds between trials is never read.
+#[derive(Default)]
+struct Scratch {
+    residual: Vec<i32>,
+    coefficients: Vec<f64>,
+    dequant: Vec<i32>,
+    inverse: Vec<i32>,
+    forward: [Vec<f64>; 2],
+    /// Room for an inter prediction's two passes.
+    inter: crate::inter::Room,
+    /// A block's source samples, by plane, while it is decided.
+    sources: [Vec<i32>; 3],
+    /// The vectors of the last block's predictions, for the next block's.
+    preds: [Vec<i32>; 3],
+}
+
 /// What a square's coding changes, to put back when another way wins.
 struct Snapshot {
     r: usize,
@@ -68,6 +85,8 @@ pub(crate) struct Search<'a> {
     reference: Option<&'a Reference<'a>>,
     /// What the search tries.
     effort: Effort,
+    /// Room for a trial's working.
+    scratch: Scratch,
 }
 
 impl<'a> Search<'a> {
@@ -88,6 +107,7 @@ impl<'a> Search<'a> {
             coefficients,
             reference,
             effort: crate::preset::Preset::SLOWEST.effort(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -171,7 +191,7 @@ impl<'a> Search<'a> {
     /// Codes the transform block at `x`, `y` of `plane` from `pred` one way.
     #[allow(clippy::too_many_arguments, reason = "one trial's inputs, all needed")]
     fn trial(
-        &self,
+        &mut self,
         plane: usize,
         x: usize,
         y: usize,
@@ -181,25 +201,33 @@ impl<'a> Search<'a> {
         source: &[i32],
     ) -> Trial {
         let n = pred.len();
-        let residual: Vec<i32> = source.iter().zip(pred).map(|(s, p)| s - p).collect();
-        let mut coefficients = vec![0.0; n];
+        let mut room = std::mem::take(&mut self.scratch);
+        room.residual.clear();
+        room.residual
+            .extend(source.iter().zip(pred).map(|(s, p)| s - p));
+        room.coefficients.clear();
+        room.coefficients.resize(n, 0.0);
+        let (residual, coefficients) = (&room.residual, &mut room.coefficients);
         self.forward
-            .transform(&residual, tx, kind, &mut coefficients);
+            .transform_in(residual, tx, kind, coefficients, &mut room.forward);
         let mut levels = vec![0; n];
-        self.quantizer.quantize(&coefficients, tx, &mut levels);
+        self.quantizer.quantize(coefficients, tx, &mut levels);
         let step = f64::from(self.quantizer.ac()) / if tx >= 3 { 2.0 } else { 1.0 };
-        trim(&coefficients, &mut levels, tx, step, self.lambda);
+        trim(coefficients, &mut levels, tx, step, self.lambda);
         if !self.coefficients {
             levels.fill(0);
         }
         let mut recon = pred.to_vec();
         if end_of_block(&levels, tx) > 0 {
-            let mut dequant = vec![0; n];
-            self.quantizer.dequantize(&levels, tx, &mut dequant);
-            let mut res = vec![0; n];
-            if inverse_2d(&dequant, tx, kind, self.frame.bit_depth, &mut res) {
+            room.dequant.clear();
+            room.dequant.resize(n, 0);
+            self.quantizer.dequantize(&levels, tx, &mut room.dequant);
+            room.inverse.clear();
+            room.inverse.resize(n, 0);
+            let depth = self.frame.bit_depth;
+            if inverse_2d(&room.dequant, tx, kind, depth, &mut room.inverse) {
                 let max = (1i32 << self.frame.bit_depth) - 1;
-                for (r, d) in recon.iter_mut().zip(&res) {
+                for (r, d) in recon.iter_mut().zip(&room.inverse) {
                     *r = (*r + d).clamp(0, max);
                 }
             } else {
@@ -208,6 +236,7 @@ impl<'a> Search<'a> {
                 levels.fill(0);
             }
         }
+        self.scratch = room;
         let distortion = self.distortion(plane, x, y, &recon, source);
         let cost = distortion + self.lambda * estimate_bits(&levels, tx);
         Trial {
@@ -335,12 +364,19 @@ fn region(plane: usize, r: usize, c: usize, n: usize) -> (usize, usize, usize) {
 
 /// The `w` × `w` samples of `plane` at `x`, `y`, by rows.
 fn block(plane: &Plane, x: usize, y: usize, w: usize) -> Vec<i32> {
-    let mut out = Vec::with_capacity(w * w);
+    let mut out = Vec::new();
+    block_into(plane, x, y, w, &mut out);
+    out
+}
+
+/// [`block`]'s samples in place of what `out` holds.
+fn block_into(plane: &Plane, x: usize, y: usize, w: usize, out: &mut Vec<i32>) {
+    out.clear();
+    out.reserve(w * w);
     for i in 0..w {
         out.extend(plane.row(x, y + i, w).iter().map(|&s| i32::from(s)));
     }
     out.resize(w * w, 0);
-    out
 }
 
 fn empty() -> Trial {

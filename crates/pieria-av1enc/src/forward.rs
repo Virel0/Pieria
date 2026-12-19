@@ -50,7 +50,21 @@ impl Forward {
 
     /// The 2D forward transform of `residual` (by rows, `4 << tx` square) for transform type
     /// `kind`, into `out` the same way, in the units `Dequant` holds.
+    #[cfg(test)]
     pub(crate) fn transform(&self, residual: &[i32], tx: usize, kind: u8, out: &mut [f64]) {
+        self.transform_in(residual, tx, kind, out, &mut Default::default());
+    }
+
+    /// [`Forward::transform`], working in `room`: two vectors kept from one transform to the
+    /// next, whatever they hold.
+    pub(crate) fn transform_in(
+        &self,
+        residual: &[i32],
+        tx: usize,
+        kind: u8,
+        out: &mut [f64],
+        room: &mut [Vec<f64>; 2],
+    ) {
         let w = 4usize << tx;
         let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
         let row_adst = matches!(kind, tx_type::DCT_ADST | tx_type::ADST_ADST);
@@ -64,11 +78,14 @@ impl Forward {
         let shift = TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0) + 4;
         let scale = f64::from(1u32 << shift);
         // Rows first: tmp[y][j] = Σx residual[y][x] · rows[j][x], the sums in order of x.
-        let input: Vec<f64> = residual.iter().map(|&r| f64::from(r)).collect();
-        let mut tmp = vec![0.0; w * w];
-        simd::matmul(&input, rows, w, &mut tmp);
+        let [input, tmp] = room;
+        input.clear();
+        input.extend(residual.iter().map(|&r| f64::from(r)));
+        tmp.clear();
+        tmp.resize(w * w, 0.0);
+        simd::matmul(input, rows, w, tmp);
         // Then columns: out[i][j] = Σy columns[i][y] · tmp[y][j], in order of y.
-        simd::matmul(columns, &tmp, w, out);
+        simd::matmul(columns, tmp, w, out);
         for o in out.iter_mut().take(w * w) {
             *o *= scale;
         }
