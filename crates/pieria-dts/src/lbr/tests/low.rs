@@ -18,7 +18,7 @@ pub(super) struct High<'a> {
     pub(super) lpc: [[u32; 8]; 8],
     stereo: [u32; 2],
     packed: [bool; 4],
-    scale: [Band<'a>; 4],
+    pub(super) scale: [Band<'a>; 4],
     stop: Option<(usize, usize, usize)>,
 }
 

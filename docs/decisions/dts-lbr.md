@@ -1,12 +1,13 @@
 Decision: `pieria-dts` decodes DTS LBR (DTS Express) to its embedded stereo downmix, each part
-measured against ffmpeg's decoder, and marks a frame complete only where it is taken as matching
-ffmpeg's output. `LbrDecoder` decodes it (`LbrFrame::complete`) and refuses streams unlike those
-measured (other rates, band limits, no embedded stereo downmix, other channel counts). Its
-`Decoder` decodes a DTS-HD frame whose substream carries LBR alone through `LbrDecoder`, as a
-frame of two channels at 48 kHz; with a core, the core is decoded and the frame marked
-incomplete, as before. `pieria-audio` takes DTS Express streams and ends a job, as unsupported,
-at the first frame that isn't complete, raw or in a container, so that the host leaves the
-stream to ffmpeg rather than get a gap or unverified audio.
+measured against ffmpeg's decoder, and marks a frame complete only where every sample is taken
+as within an audibility bound of ffmpeg's output: one step of 16-bit PCM. `LbrDecoder` decodes
+it (`LbrFrame::complete`) and refuses streams unlike those measured (other rates, band limits,
+no embedded stereo downmix, other channel counts). Its `Decoder` decodes a DTS-HD frame whose
+substream carries LBR alone through `LbrDecoder`, as a frame of two channels at 48 kHz; with a
+core, the core is decoded and the frame marked incomplete, as before. `pieria-audio` takes DTS
+Express streams and ends a job, as unsupported, at the first frame that isn't complete, raw or
+in a container, so that the host leaves the stream to ffmpeg rather than get a gap or unverified
+audio.
 
 Until every stage matched (stage 8 below), every frame was incomplete and `pieria-audio`
 refused DTS Express up front. The frames complete since are held, over every crafted stream, to
@@ -109,55 +110,80 @@ the exact filter as Pieria is: its output there is its own rounding, which can't
 without its exact arithmetic. Pieria computes the coefficients in single precision with fused
 multiply-adds, the closest to ffmpeg of the arithmetic measured, and ffmpeg's coefficients as far
 as its output shows: two sets past the drift limit decay and grow in ffmpeg's decoder as they do
-with fused multiply-adds, the other way round without them, which `lbr-drift.dtshd` checks. A frame is taken as not matching
-ffmpeg's decoder, and is never complete, where any of these holds; false incompletes are
-accepted, false completes are not:
+with fused multiply-adds, the other way round without them, which `lbr-drift.dtshd` checks.
 
-- **Drift.** Each code set gets a drift estimate, 2^−24 · Σ |a_k| times the root of its impulse
-  response's energy over 1,024 samples. A frame filtered with a set past 3e-7, or whose first
-  16 samples take one, doesn't match. Over 1,584 measured frames (every uniform code and 56
-  random sets, in subband 2 and in subbands 0 and 1), the first frame outside the LPC test's
-  tolerance (3e-6 of each sample plus its block's RMS) came at 1.2e-6; under 3e-7 the worst was
-  0.62 of the tolerance, and 0.65 over 40-frame runs.
-- **Carried error.** A frame's error sounds on in the frames after through the filter's memory:
-  after codes 14, codes 7 missed ffmpeg by 636 times the tolerance in their fourth frame. Pieria runs
-  the exact filter alongside in double precision, and a frame whose samples stray from it by
-  more than 6e-7 of their RMS doesn't match. Decided: 6e-7, the largest limit that let no
-  measured frame outside the tolerance through. The first limit, 1e-4, did: over 1,200 runs of
-  12 frames with random sets of drift 2e-7 to 1.2e-6, half after 3 frames of a set past 1e-6,
-  it took 18 frames outside the tolerance as matching (the worst at 30.9 times it), and 2e-6
-  still one (1.01 times, straying by 6.1e-7). At 6e-7 none was outside, the worst at 0.73, and
-  none in 800 runs of other random sets (0.69 at worst); `lbr-carried.dtshd` checks it, where
-  1e-4 takes 11 frames outside the tolerance as matching.
+Decided: a frame is complete where every sample is taken as within one step of 16-bit PCM, 2^−15
+of full scale, of ffmpeg's decode. Until 2026-12-18 it had to be within the LPC test's tolerance
+(3e-6 of each sample plus its block's RMS), kept through a drift limit of 3e-7 on each code set
+and a carried error limit of 6e-7; that left 61 of the real track's 151 frames complete and ended
+a job at its frame 13, for differences that reach 0.01 of a step. Why one step of 16 bits: a
+difference under it is less than 16-bit output can hold, at most −90 dB of full scale, and the
+measurements support nothing tighter as a rule for every frame. The transforms' rounding alone
+puts the real track's frames up to 2.98e-7 from ffmpeg's, 10 units in the last place of single
+precision at that sample's size: one step of 24-bit PCM (1.19e-7) would leave 24 of its 151
+frames out, among them a frame that was complete under the tolerance before, and a job would
+still end at frame 13. Confirmed 2026-12-18; a listening test of the two decodes comes before
+the change is relied on. False incompletes are accepted, false completes are not, as before: now
+against this bound, and against both builds of ffmpeg measured, as the builds disagree where
+filters carry rounding on (below).
+
+Without ffmpeg at run time, a frame is taken as within the bound where these sum to no more than
+it:
+
+- **The transforms' rounding.** 2e-6 of the frame's peak plus 3e-8. Frames without LPC are
+  within 1e-6 of each sample plus its block's RMS, plus 3e-8, of ffmpeg's in every crafted
+  stream and the real track, and `tests/lbr_complete.rs` goes on holding the crafted streams'
+  complete frames to that. A frame whose peak passes 15 times full scale is never complete.
+- **The LPC syntheses.** Each filter runs three times side by side: in single precision with
+  the coefficients of the recursion in fused multiply-adds, which gives the output; in single
+  precision with those of the recursion that rounds each product, as a build without fused
+  multiply-adds computes them; and in double precision, the exact filter. A frame's spread is
+  the sum, over its five syntheses, of the most either single precision run strays from the
+  exact one. Error carried on from earlier code sets shows in it for as long as it sounds, and
+  it follows the samples' size, so a set far past the old drift limit passes where it is quiet
+  and a set near it doesn't where it is loud. The output is taken as up to 64 times the spread
+  from ffmpeg's. Decided: 64, four times the smallest factor tried that let no measured frame
+  past the bound through. Over 84,900 frames of randomized runs measured against both builds, a
+  factor of 1 took 9 frames past the bound of the arm64 build and 392 past that of the x86-64
+  build as complete, a factor of 4 took 2 and 14, and 16, 32, 64 and 128 none; at 64 the worst
+  complete frame is 0.10 of a step from either build. The second run is what covers the other
+  build: `lbr-bound.dtshd` has frames within 0.5 of a step of the arm64 build and up to 69
+  steps from the x86-64 build, which the first run's distance from the exact filter doesn't
+  show (for that set, 57 times smaller than the second's over 3 frames of noise).
+- **Reach.** A frame counts the largest spread of itself and the 2 frames before: their samples
+  sound on through the transforms' overlap (ffmpeg's output stayed NaN for 2 frames after the
+  last frame its filter gave NaN in).
 - **Divergence.** Some filters stable in exact arithmetic diverge in single precision, ffmpeg's
   included. Where a filtered sample passes 16, about 20 times the largest a subband can be read
-  as, the frame keeps its samples as read and the filter starts over; a set whose drift passes
-  1 counts as diverging too, as ffmpeg's might where Pieria's doesn't. No measurement tells that
-  rule from its absence, as ffmpeg's filter grows where Pieria's does and Pieria's passes 16
-  long before ffmpeg's reaches NaN; it is kept as a guard that costs only frames taken as not
-  matching that do (7 in the observation doc's runs). ffmpeg's filter memory
-  then holds NaN, which codes 8 keep (0 times NaN), so no filtered frame of that subband and
-  channel matches until a frame whose samples aren't filtered replaces the memory.
-- **Reach.** The 2 frames after one that doesn't match don't either: its samples sound on
-  through the transforms' overlap (ffmpeg's output stayed NaN for 2 frames after the last frame
-  its filter gave NaN in).
+  as, the frame keeps its samples as read and the filter starts over; a set whose drift
+  estimate (2^−24 · Σ |a_k| times the root of its impulse response's energy over 1,024 samples)
+  passes 1 counts as diverging too, as ffmpeg's might where Pieria's doesn't, and so does a
+  frame where the second run passes 16. ffmpeg's filter memory then holds NaN, which codes 8
+  keep (0 times NaN), so no filtered frame of that subband and channel is complete until a frame
+  whose samples aren't filtered replaces the memory. How ffmpeg's decoder clears its filter
+  memory when the stream's header changes isn't measured, so a divergence is remembered across
+  that.
+- **Stereo gains.** A frame with a gain index past the measured table's 33 is never complete,
+  nor the 2 frames after.
 
-With these, the real track has 61 of its 151 frames taken as matching. The crafted stream
-`lbr-drift.dtshd` checks that every frame taken as matching is within the LPC test's tolerance
-of ffmpeg's output, error carried on from sets past the limit into sets within it included. How ffmpeg's decoder clears its filter memory when the stream's header
-changes isn't measured, so a divergence is remembered across that.
+With these, all 151 frames of the real track are complete, the worst 2.98e-7 (0.0098 of a step)
+from ffmpeg's decode, and a job of that track in `pieria-audio` runs to its end. No frame taken
+as complete was past the bound in any measurement: the 84,900 frames above against both builds
+(36,387 complete, where 45,037 are within the bound of one build and 43,028 of the other; the
+runs and their measurement are the ignored tests of `crates/pieria-dts/src/lbr/tests/runs.rs`),
+22,000 frames of the 2,000 runs the limits
+before were set on, against the arm64 build (20,636 complete of 21,977 within it, the worst at
+0.035 of a step), and the crafted streams against both builds (`docs/observations/dts-lbr.md`,
+"The audibility bound"). The crafted streams `lbr-drift.dtshd`, `lbr-carried.dtshd` and
+`lbr-bound.dtshd` check that every frame taken is within the bound of ffmpeg's decode, the last
+in every sample against both builds' whole decodes and up to the loudest frames its writer
+makes, and that the frames taken before stay within the LPC test's tolerance.
 
-With the residual part whole, frames that don't match stay incomplete, so that they aren't
-passed off as correct: 61 of the real track's 151 frames are complete, every one within the
-tolerance its comparison uses, 1e-6 of each sample plus its block's RMS plus 3e-8 (the worst at
-0.81 of it), and frame 107, at 1.35 times it, isn't. A job of that track in `pieria-audio` ends
-at its frame 13, the first incomplete one.
+ffmpeg's builds don't agree where filters carry rounding on: one for x86-64 without fused
+multiply-adds differs from an arm64 build with them by up to 2.53 times the LPC test's tolerance
+in frames of `lbr-drift.dtshd` that the limits before took as matching, and by up to 35.6 times
+past the drift limit, where Pieria is within 5.05 (`docs/observations/dts-lbr.md`, "Another
+build"). Decided: where ffmpeg builds disagree, the reference is an arm64 build with fused
+multiply-adds, as measured, and a complete frame is within the bound of the x86-64 build too.
 
-ffmpeg's builds don't agree past the drift limit: one for x86-64 without fused multiply-adds
-differs from an arm64 build with them by up to 2.53 times the LPC test's tolerance in frames of
-`lbr-drift.dtshd` that the earlier limits took as matching, and by up to 35.6 times past the
-limit, where Pieria is within 5.05 (`docs/observations/dts-lbr.md`, "Another build"). Decided:
-where ffmpeg builds disagree past the drift limit, the reference is an arm64 build with fused
-multiply-adds, as measured.
-
-Date: 2026-12-17
+Date: 2026-12-18

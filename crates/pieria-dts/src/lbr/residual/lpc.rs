@@ -4,8 +4,9 @@
 //! read. A frame's sets share out its samples from the 16th to the next frame's 16th: subband 2
 //! has one, for the first channel only, subbands 0 and 1 one for each half of the frame in each
 //! channel. Filters with poles near the unit circle carry single precision's rounding on so far
-//! that neither decoder gives the exact filter's output, and some diverge: frames that use them
-//! aren't taken as matching ffmpeg's (`docs/decisions/dts-lbr.md`).
+//! that neither decoder gives the exact filter's output, and some diverge. The filter runs in
+//! three kinds of arithmetic side by side, and how far they come apart says how far ffmpeg's
+//! decoder may be from Pieria's samples (`docs/decisions/dts-lbr.md`).
 
 use super::SAMPLES;
 
@@ -19,14 +20,6 @@ const ZERO: u8 = 8;
 /// as (0.78: 1.3125 at level 55). Past it the filter has diverged in single precision: the
 /// frame keeps its samples as read and the filter starts over.
 const BOUND: f32 = 16.0;
-/// The most [`drift`] a code set may have in a frame that matches ffmpeg's decoder: above it,
-/// the two decoders' rounding sets them further apart than the tests allow (measured, in the
-/// decision).
-const DRIFT: f64 = 3e-7;
-/// The most a filtered frame's samples may stray from the exact filter's (run alongside in double
-/// precision), as a share of their RMS, in a frame that matches ffmpeg's decoder: past it, error
-/// carried over from a frame past [`DRIFT`] still sounds (measured, in the decision).
-const CARRIED: f64 = 6e-7;
 /// The [`drift`] past which a filter is taken as diverged, in ffmpeg's decoder if not in Pieria:
 /// its rounding is as large as its output. Every code 0, at 31, makes ffmpeg's output grow
 /// about 200 times a frame. A guard measurement can't tell from its absence: ffmpeg's filter
@@ -56,6 +49,26 @@ fn direct(codes: &[u8; ORDER]) -> [f32; ORDER] {
             let mirror = before.get(i - 1 - j).copied().unwrap_or(0.0);
             if let Some(v) = a.get_mut(j) {
                 *v = (-k).mul_add(mirror, *v);
+            }
+        }
+        if let Some(v) = a.get_mut(i) {
+            *v = k;
+        }
+    }
+    a
+}
+
+/// The same coefficients with each product rounded before its subtraction, as a build without
+/// fused multiply-adds computes them.
+fn direct_plain(codes: &[u8; ORDER]) -> [f32; ORDER] {
+    let mut a = [0.0f32; ORDER];
+    for (i, &code) in codes.iter().enumerate() {
+        let k = reflection(code) as f32;
+        let before = a;
+        for j in 0..i {
+            let mirror = before.get(i - 1 - j).copied().unwrap_or(0.0);
+            if let Some(v) = a.get_mut(j) {
+                *v -= k * mirror;
             }
         }
         if let Some(v) = a.get_mut(i) {
@@ -125,6 +138,10 @@ pub(super) struct Lpc {
     exact_before: [f64; ORDER],
     /// The exact filter's last samples, the latest first.
     exact_history: [f64; ORDER],
+    /// The frame before's last coefficients as [`direct_plain`] gives them.
+    plain_before: [f32; ORDER],
+    /// The last samples of the filter run with those, the latest first.
+    plain_history: [f32; ORDER],
     /// Whether ffmpeg's decoder's filter memory may hold a diverged filter's values: from a
     /// divergence until a frame whose samples aren't filtered replaces them. Filtering with codes
     /// 8 doesn't, as their 0 times NaN stays NaN.
@@ -145,89 +162,117 @@ impl Lpc {
     /// read): the first 16 with the frame before's last coefficients, the rest shared out
     /// evenly between `sets`, the frame's code sets in order, at most [`SETS`] (all 0 for a set
     /// not read). Keeps the last set's coefficients and the last samples for the next frame,
-    /// filtered or not. Whether the samples are as ffmpeg's decoder gives them: not where a set
-    /// used is past [`DRIFT`], nor where a sample passes [`BOUND`], which leaves the samples as
-    /// read and starts the filter over, nor in filtered frames after that until a frame isn't
-    /// filtered.
+    /// filtered or not. How far ffmpeg's decoder's samples may be from these: the most that the
+    /// samples, or those of the filter run with [`direct_plain`]'s coefficients, stray from the
+    /// exact filter's, run alongside in double precision; 0 where nothing is filtered; and
+    /// infinite where a sample passes [`BOUND`], which leaves the samples as read and starts the
+    /// filter over, where the other filter's does or a set is past [`UNSTABLE`], and in filtered
+    /// frames after either until a frame isn't filtered.
     pub(super) fn run(
         &mut self,
         samples: &mut [f32; SAMPLES],
         sets: &[Option<[u8; ORDER]>],
         filtered: bool,
-    ) -> bool {
-        let mut current = [[0.0f32; ORDER]; SETS];
-        let mut exacts = [[0.0f64; ORDER]; SETS];
-        let mut drifts = [0.0f64; SETS];
-        for (((a, e), d), codes) in current
-            .iter_mut()
-            .zip(&mut exacts)
-            .zip(&mut drifts)
-            .zip(sets)
-        {
-            if let Some(codes) = codes {
-                *a = direct(codes);
-                *e = exact(codes);
-                *d = drift(e);
-            }
-        }
+    ) -> f64 {
+        let taps = Taps::of(sets);
         let count = sets.len().clamp(1, SETS);
         let span = SAMPLES / count;
         let read = *samples;
-        let (mut diverged, mut stray, mut energy) = (false, 0.0f64, 0.0f64);
+        let (mut spread, mut diverged, mut apart) = (0.0f64, false, false);
         for (n, s) in samples.iter_mut().enumerate() {
-            let mut y = f64::from(*s);
+            let (mut plain, mut exact) = (*s, f64::from(*s));
             if filtered {
                 let set = n.checked_sub(START).map(|i| i / span);
-                let a = set.and_then(|k| current.get(k)).unwrap_or(&self.before);
+                let a = set.and_then(|k| taps.fused.get(k)).unwrap_or(&self.before);
+                let p = set
+                    .and_then(|k| taps.plain.get(k))
+                    .unwrap_or(&self.plain_before);
                 let e = set
-                    .and_then(|k| exacts.get(k))
+                    .and_then(|k| taps.exact.get(k))
                     .unwrap_or(&self.exact_before);
                 *s += a.iter().zip(&self.history).map(|(a, y)| a * y).sum::<f32>();
-                y += e
-                    .iter()
-                    .zip(&self.exact_history)
-                    .map(|(e, y)| e * y)
-                    .sum::<f64>();
+                // The other filter sums its products from the far end: another rounding again.
+                let products = p.iter().zip(&self.plain_history).rev();
+                plain += products.map(|(a, y)| a * y).sum::<f32>();
+                let products = e.iter().zip(&self.exact_history);
+                exact += products.map(|(e, y)| e * y).sum::<f64>();
                 if s.is_nan() || s.abs() > BOUND {
                     diverged = true;
                     break;
                 }
-                stray = stray.max((f64::from(*s) - y).abs());
-                energy += y * y;
+                if plain.is_nan() || plain.abs() > BOUND {
+                    (apart, plain) = (true, *s);
+                }
+                let strays = [f64::from(*s) - exact, f64::from(plain) - exact];
+                spread = strays.iter().fold(spread, |w, d| w.max(d.abs()));
             }
-            self.history.rotate_right(1);
-            self.exact_history.rotate_right(1);
-            if let (Some(first), Some(exact)) =
-                (self.history.first_mut(), self.exact_history.first_mut())
-            {
-                (*first, *exact) = (*s, y);
-            }
+            push(&mut self.history, *s);
+            push(&mut self.plain_history, plain);
+            push(&mut self.exact_history, exact);
         }
-        let worst = drifts
-            .iter()
-            .take(count)
-            .fold(self.before_drift, |w, &d| w.max(d));
+        let drifts = taps.drifts.iter().take(count);
+        let worst = drifts.fold(self.before_drift, |w, &d| w.max(d));
         let last = count - 1;
-        self.before = current.get(last).copied().unwrap_or([0.0; ORDER]);
-        self.exact_before = exacts.get(last).copied().unwrap_or([0.0; ORDER]);
-        self.before_drift = drifts.get(last).copied().unwrap_or(0.0);
+        self.before = taps.fused.get(last).copied().unwrap_or_default();
+        self.plain_before = taps.plain.get(last).copied().unwrap_or_default();
+        self.exact_before = taps.exact.get(last).copied().unwrap_or_default();
+        self.before_drift = taps.drifts.get(last).copied().unwrap_or_default();
         if diverged {
             *samples = read;
             *self = Self {
                 diverged: true,
                 ..Self::default()
             };
-            return false;
+            return f64::INFINITY;
         }
         if !filtered {
             self.diverged = false;
-            return true;
+            return 0.0;
         }
-        let matching = !self.diverged && worst <= DRIFT;
-        self.diverged |= worst > UNSTABLE;
-        let rms = (energy / SAMPLES as f64).sqrt();
-        matching && stray <= CARRIED * rms
+        self.diverged |= apart || worst > UNSTABLE;
+        if self.diverged { f64::INFINITY } else { spread }
     }
+}
+
+/// Puts `value` first in `history`, the latest first, and drops its last.
+fn push<T: Copy>(history: &mut [T; ORDER], value: T) {
+    history.rotate_right(1);
+    if let Some(first) = history.first_mut() {
+        *first = value;
+    }
+}
+
+/// A frame's code sets as coefficients: [`direct`]'s, [`direct_plain`]'s and [`exact`]'s, and
+/// each set's [`drift`]; all 0 for a set not read.
+#[derive(Default)]
+struct Taps {
+    fused: [[f32; ORDER]; SETS],
+    plain: [[f32; ORDER]; SETS],
+    exact: [[f64; ORDER]; SETS],
+    drifts: [f64; SETS],
+}
+
+impl Taps {
+    fn of(sets: &[Option<[u8; ORDER]>]) -> Self {
+        let mut taps = Self::default();
+        let rows = taps.fused.iter_mut().zip(&mut taps.plain);
+        let rows = rows.zip(taps.exact.iter_mut().zip(&mut taps.drifts));
+        for (((fused, plain), (exact_taps, d)), codes) in rows.zip(sets) {
+            if let Some(codes) = codes {
+                *fused = direct(codes);
+                *plain = direct_plain(codes);
+                *exact_taps = exact(codes);
+                *d = drift(exact_taps);
+            }
+        }
+        taps
+    }
+}
+
+/// The [`drift`] of a code set's exact filter, for the tests that pick sets by it.
+#[cfg(test)]
+pub(in crate::lbr) fn drift_of(codes: &[u8; ORDER]) -> f64 {
+    drift(&exact(codes))
 }
 
 #[cfg(test)]

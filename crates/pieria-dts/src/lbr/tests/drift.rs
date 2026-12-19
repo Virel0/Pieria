@@ -7,7 +7,7 @@ use super::noise::grid;
 use super::samples::Digits;
 use super::writer::chunk;
 use super::{FIVE_ONE, frame};
-use crate::lbr::LbrDecoder;
+use crate::lbr::{AUDIBLE, LbrDecoder};
 
 /// Which chunks a frame of the probe stream has: subband 2's LPC and samples, with a high
 /// resolution grid chunk of the profile and codes 8 alone; that chunk with the codes for every
@@ -106,11 +106,16 @@ fn crafted_lbr_drift_file_is_current() {
     }
 }
 
-/// Every frame of the probe stream whose LPC synthesis is taken as matching ffmpeg's decoder
-/// is within the LPC test's tolerance, 3e-6 of each sample plus its block's RMS, of ffmpeg's
-/// decode sampled in `tests/files/lbr-drift-reference.txt` (each 256-sample block's RMS and
-/// eight of its samples): frames past the drift limit, those that carry its error on, and
-/// those after a divergence aren't.
+/// The frames that the drift and carried error limits took as matching ffmpeg's decoder, which
+/// stay held to the LPC test's tolerance.
+const TIGHT: [usize; 7] = [0, 1, 29, 52, 53, 54, 55];
+
+/// Every frame of the probe stream taken as within the audibility bound of ffmpeg's decoder is
+/// within it, one step of 16-bit PCM, of ffmpeg's decode sampled in
+/// `tests/files/lbr-drift-reference.txt` (each 256-sample block's RMS and eight of its
+/// samples), and the [`TIGHT`] frames within the LPC test's tolerance, 3e-6 of each sample plus
+/// its block's RMS: frames that carry a loud error on, those after a divergence and those of
+/// sets that count as diverging aren't taken.
 #[test]
 fn frames_taken_as_matching_match_ffmpeg() {
     let data = crafted_drift();
@@ -141,22 +146,31 @@ fn frames_taken_as_matching_match_ffmpeg() {
         }
         let rms: f32 = rms.parse().unwrap();
         let samples = &channels[channel.parse::<usize>().unwrap()][block * 256..][..256];
+        let tight = TIGHT.contains(&(block / 16));
         for (k, want) in picks.iter().enumerate() {
-            let got = samples[k * 32];
+            let (got, want) = (samples[k * 32], want.parse::<f32>().unwrap());
+            let apart = f64::from((got - want).abs());
+            assert!(apart < AUDIBLE, "{line}: sample {k} is {got}");
             assert!(
-                close(got, want.parse().unwrap(), rms),
+                !tight || close(got, want, rms),
                 "{line}: sample {k} is {got}"
             );
         }
         let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
-        assert!(close(ours as f32, rms, rms), "{line}: RMS {ours}");
+        assert!(
+            (ours - f64::from(rms)).abs() < AUDIBLE,
+            "{line}: RMS {ours}"
+        );
+        assert!(!tight || close(ours as f32, rms, rms), "{line}: RMS {ours}");
         checked += 1;
     }
-    // Codes 8 at the start, codes 7 once codes 13's error has died away and the set within the
-    // limit once the divergence is cleared; the sets within the limit after a set past it stray
-    // from the exact filter by more than the carried error limit throughout.
+    // Every frame up to codes 13, whose error codes 7 carry on for 4 frames, as they do codes
+    // 14's; then from 2 frames after the frame without chunks that clears codes 15's
+    // divergence up to the sets that decay and grow, which count as diverging.
     let taken: Vec<usize> = (0..matching.len()).filter(|&i| matching[i]).collect();
-    assert_eq!(taken, [0, 1, 29, 52, 53, 54, 55]);
+    let runs = [0..=19, 28..=29, 38..=39, 52..=76];
+    assert_eq!(taken, runs.into_iter().flatten().collect::<Vec<_>>());
+    assert!(TIGHT.iter().all(|frame| taken.contains(frame)));
     assert_eq!(checked, 2 * 16 * taken.len());
 }
 

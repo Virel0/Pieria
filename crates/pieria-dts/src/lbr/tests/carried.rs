@@ -7,7 +7,7 @@ use super::noise::grid;
 use super::samples::Digits;
 use super::writer::chunk;
 use super::{FIVE_ONE, frame};
-use crate::lbr::LbrDecoder;
+use crate::lbr::{AUDIBLE, LbrDecoder};
 
 /// Where a run's codes go: subband 2's LPC and samples (with a high resolution grid chunk of the
 /// profile and codes 8 alone), or every set of subbands 0 and 1 and their samples.
@@ -80,11 +80,15 @@ fn crafted_lbr_carried_file_is_current() {
     }
 }
 
-/// Every frame of the probe stream taken as matching ffmpeg's decoder is within the LPC test's
-/// tolerance, 3e-6 of each sample plus its block's RMS, of ffmpeg's decode sampled in
-/// `tests/files/lbr-carried-reference.txt`: with a carried error limit of 1e-4, frames whose
-/// filter still carries a set's error on from past the drift limit were taken as matching, up to
-/// 10 times outside it.
+/// The frames that the drift and carried error limits took as matching ffmpeg's decoder, which
+/// stay held to the LPC test's tolerance.
+const TIGHT: [usize; 3] = [0, 1, 27];
+
+/// Every frame of the probe stream taken as within the audibility bound of ffmpeg's decoder is
+/// within it, one step of 16-bit PCM, of ffmpeg's decode sampled in
+/// `tests/files/lbr-carried-reference.txt`, and the [`TIGHT`] frames within the LPC test's
+/// tolerance, 3e-6 of each sample plus its block's RMS: the frames of each pair's first set,
+/// and those that carry its error on while it is loud, aren't taken.
 #[test]
 fn frames_after_a_set_past_the_limit_match_ffmpeg_where_taken_as_matching() {
     let data = crafted_carried();
@@ -115,18 +119,24 @@ fn frames_after_a_set_past_the_limit_match_ffmpeg_where_taken_as_matching() {
         }
         let rms: f32 = rms.parse().unwrap();
         let samples = &channels[channel.parse::<usize>().unwrap()][block * 256..][..256];
+        let tight = TIGHT.contains(&(block / 16));
         for (k, want) in picks.iter().enumerate() {
-            let got = samples[k * 32];
+            let (got, want) = (samples[k * 32], want.parse::<f32>().unwrap());
+            let apart = f64::from((got - want).abs());
+            assert!(apart < AUDIBLE, "{line}: sample {k} is {got}");
             assert!(
-                close(got, want.parse().unwrap(), rms),
+                !tight || close(got, want, rms),
                 "{line}: sample {k} is {got}"
             );
         }
         checked += 1;
     }
-    // Codes 8 at the start and the last frames of the second pair; the other sets within the
-    // limit stray from the exact filter by more than the carried error limit throughout.
+    // Codes 8 at the start; of the first three pairs, the second set from its fourth frame on,
+    // once the first set's error has died away and its frames no longer reach; and the whole
+    // fourth pair, whose first set strays little at this level.
     let taken: Vec<usize> = (0..matching.len()).filter(|&i| matching[i]).collect();
-    assert_eq!(taken, [0, 1, 27]);
+    let runs = [0..=1, 8..=14, 21..=27, 34..=52];
+    assert_eq!(taken, runs.into_iter().flatten().collect::<Vec<_>>());
+    assert!(TIGHT.iter().all(|frame| taken.contains(frame)));
     assert_eq!(checked, 2 * 16 * taken.len());
 }
