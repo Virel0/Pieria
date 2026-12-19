@@ -22,12 +22,19 @@
 //! - **Sums of absolute and squared differences** ([`sad`], [`sse`]) of 32-bit samples, which
 //!   motion search and every trial's distortion take: samples of at most 16 bits, sums in
 //!   64-bit lanes. NEON and SSE4.1.
+//! - **Sums of absolute differences over rows of 16-bit samples** ([`rows`]), which the fast
+//!   motion search takes straight from the planes: differences in 16 bits, sums in 32-bit
+//!   lanes. SSE4.1 (its SSE2 part).
+//! - **The CDEF filter** ([`cdef`]) over a block inside the frame, in 16-bit lanes. NEON
+//!   and SSE4.1.
 //!
 //! Every path here measured faster than its twin. There is no AVX2 code until one can be timed
 //! on a processor that has it (`docs/decisions/av1-encoder.md`).
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+pub(crate) mod cdef;
+pub(crate) mod rows;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 

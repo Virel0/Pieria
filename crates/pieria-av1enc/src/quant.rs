@@ -49,11 +49,20 @@ impl Quantizer {
     /// Levels for the coefficients `coefficients` of the square transform `4 << tx` wide.
     pub(crate) fn quantize(&self, coefficients: &[f64], tx: usize, levels: &mut [i32]) {
         let denominator = denominator(tx);
-        for (i, (&x, level)) in coefficients.iter().zip(levels.iter_mut()).enumerate() {
+        // The step and the largest level of the first coefficient, and of the others.
+        let of = |i: usize| {
             let step = f64::from(self.step(i)) / f64::from(denominator);
-            let round = if i == 0 { ROUND_DC } else { ROUND_AC };
-            let magnitude =
-                ((x.abs() / step + round).floor() as i32).min(self.most(i, denominator));
+            (step, self.most(i, denominator))
+        };
+        let (first, others) = (of(0), of(1));
+        for (i, (&x, level)) in coefficients.iter().zip(levels.iter_mut()).enumerate() {
+            let ((step, most), round) = if i == 0 {
+                (first, ROUND_DC)
+            } else {
+                (others, ROUND_AC)
+            };
+            // Never below zero, so the conversion's rounding toward zero is its floor.
+            let magnitude = ((x.abs() / step + round) as i32).min(most);
             *level = if x < 0.0 { -magnitude } else { magnitude };
         }
     }

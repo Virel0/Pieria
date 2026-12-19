@@ -85,3 +85,75 @@ pub fn inverse(
     let expected = transform::inverse_2d_single(dequant, tx, kind, bit_depth, &mut single);
     ((ok, wide), (expected, single))
 }
+
+/// Sums of absolute differences over a block of `n` × `n` samples of 16 bits in planes of
+/// `stride` samples a row (`block` and `against`, each from the block's first sample on),
+/// against `against` itself and against its means with the samples `after` on, stopping at
+/// `stop`: with each instruction set, then with the twins. Each gives the two block sums
+/// and the first row's two sums.
+pub fn rows(
+    block: &[u16],
+    against: &[u16],
+    (stride, n, after): (usize, usize, usize),
+    stop: u64,
+) -> (Vec<[u64; 4]>, [u64; 4]) {
+    use simd::rows::{Pair, sad, sad_block, sad_block_twin, sad_mean, sad_mean_twin, sad_twin};
+    let pair = |mean_with| Pair {
+        block: (block, stride),
+        against: (against, stride),
+        mean_with,
+        n,
+    };
+    let first = |s: &[u16]| s.get(..n.min(s.len())).unwrap_or(&[]).to_vec();
+    let (b, a) = (first(block), first(against));
+    let with = first(against.get(after.min(against.len())..).unwrap_or(&[]));
+    let each = simd::levels()
+        .into_iter()
+        .map(|at| {
+            [
+                sad_block(at, &pair(None), stop),
+                sad_block(at, &pair(Some(after)), stop),
+                u64::from(sad(at, &b, &a)),
+                u64::from(sad_mean(at, &b, &a, &with)),
+            ]
+        })
+        .collect();
+    let twin = [
+        sad_block_twin(&pair(None), stop),
+        sad_block_twin(&pair(Some(after)), stop),
+        u64::from(sad_twin(&b, &a)),
+        u64::from(sad_mean_twin(&b, &a, &with)),
+    ];
+    (each, twin)
+}
+
+/// The CDEF filter over the block of `n` × `n` samples (4 or 8, of at most 10 bits) that
+/// lies `own` after the first sample of `window`, a plane of `stride` samples a row, with
+/// `taps` (a neighbour's place in the window, its weight, its strength and its shift, whose
+/// weights add up to at most 24 and strengths are 1 to 60): with each instruction set, then
+/// with the twin; none where the window doesn't hold the block and its neighbours.
+#[allow(clippy::type_complexity, reason = "each level's block and the twin's")]
+pub fn cdef(
+    window: &[u16],
+    (stride, own, n): (usize, usize, usize),
+    taps: &[(usize, i16, i16, u32)],
+) -> Option<(Vec<[[u16; 8]; 8]>, [[u16; 8]; 8])> {
+    use simd::cdef::{Block, filter_block, filter_block_twin};
+    let block = Block {
+        window,
+        stride,
+        own,
+        n,
+    };
+    let mut each = Vec::new();
+    for at in simd::levels() {
+        let mut out = [[0; 8]; 8];
+        if !filter_block(at, &block, taps, &mut out) {
+            return None;
+        }
+        each.push(out);
+    }
+    let mut twin = [[0; 8]; 8];
+    filter_block_twin(&block, taps, &mut twin);
+    Some((each, twin))
+}
