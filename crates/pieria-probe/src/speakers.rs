@@ -57,6 +57,25 @@ pub fn from_dts(mask: u16) -> u32 {
     map(u32::from(mask), &pairs.map(|(a, b)| (u32::from(a), b)))
 }
 
+/// The speakers of an AAC channel configuration, as ffprobe names their layouts in the files
+/// observed (`docs/observations/channel-layouts.md`), ISO's own table being paid for: 1 mono,
+/// 2 stereo, 3 `3.0`, 4 `4.0`, 5 `5.0`, 6 `5.1`, 7 and 12 `7.1`, 11 `6.1(back)`. A back pair is
+/// the surrounds where no side pair comes too, as for [`from_xiph`]. `None` for configuration
+/// 0, whose program configuration places the channels, and for those not observed.
+pub fn from_aac(configuration: u8) -> Option<u32> {
+    Some(match configuration {
+        1 => C,
+        2 => L | R,
+        3 => L | R | C,
+        4 => L | R | C | CS,
+        5 => L | R | C | LS | RS,
+        6 => L | R | C | LS | RS | LFE1,
+        7 | 12 => L | R | C | LFE1 | LSR | RSR | LSS | RSS,
+        11 => L | R | C | LFE1 | LS | RS | CS,
+        _ => return None,
+    })
+}
+
 /// The speakers of FLAC's default channel assignment (RFC 9639, section 9.1.3) and Opus's
 /// mapping families 0 and 1 (RFC 7845, 5.1.1), which agree, for 1 to 8 channels. Their "back"
 /// or "rear" pair is the rear surrounds where side surrounds come too, else the surrounds.
