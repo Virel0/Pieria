@@ -20,7 +20,6 @@ use std::rc::Rc;
 use pieria_core::Limits;
 use pieria_core::pipeline::{self, Batch, Drain};
 use pieria_gpu::decode::{Codec, Frame};
-use pieria_probe::Details;
 use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
 
 use super::placement::DecodedOn;
@@ -28,7 +27,7 @@ use super::vc1::Watch;
 use crate::gpu_decode::burn::{Script, Times};
 use crate::gpu_decode::container::Presented;
 use crate::gpu_decode::decoder::{Decoder, Following};
-use crate::gpu_decode::process::Wanted;
+use crate::gpu_decode::process::{Container, Wanted};
 use crate::gpu_decode::run;
 use crate::{Failure, failure};
 
@@ -114,13 +113,15 @@ pub(crate) struct Input<'a> {
 }
 
 impl Input<'_> {
-    /// The colour the container describes for the stream, which VP9's headers need beside
-    /// them.
-    pub(crate) fn colour(&self) -> Option<&pieria_probe::Colour> {
-        match &self.stream.details {
-            Details::Video(v) => v.colour.as_ref(),
-            _ => None,
-        }
+    /// What the decoder is told beside the stream ([`Container::for_stream`]).
+    pub(crate) fn container(&self) -> Container {
+        Container::for_stream(self.file, self.stream, self.codec)
+    }
+
+    /// The colour the container itself describes for the stream, which VP9's headers need
+    /// beside them.
+    pub(crate) fn colour(&self) -> Option<pieria_probe::Colour> {
+        Container::of(self.file, self.stream.id).colour
     }
 }
 
@@ -226,7 +227,7 @@ pub(crate) fn decode<'f>(
             input.codec,
             processing.script,
             times,
-            input.colour(),
+            &input.container(),
         );
         let mut watched = Watched {
             following,

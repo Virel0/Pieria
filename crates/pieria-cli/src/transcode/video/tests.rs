@@ -114,3 +114,102 @@ fn vc1_through_nvdec_is_timed_by_place_and_the_rest_by_frame() {
     let failed = times(&mut vc1, (1, 1_000), &|| Err(Failure::new(5, "unread")));
     assert_eq!(failed.err().map(|f| f.code), Some(5));
 }
+
+/// What the transcode reads of the VP9 test file `name`: its probe report and container.
+fn opened(name: &str) -> (std::fs::File, pieria_probe::Report, super::super::Read) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name)
+        .into_os_string();
+    let limits = Limits::default();
+    let source = crate::open(&path).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let read = if name.ends_with(".mp4") {
+        super::super::Read::Mp4(pieria_mp4::read(&source, &limits).unwrap())
+    } else {
+        super::super::Read::Matroska(pieria_mkv::read(&source, &limits).unwrap())
+    };
+    (source, report, read)
+}
+
+fn tracks(id: u64) -> Tracks {
+    Tracks {
+        video: id,
+        audio: None,
+        reorder_frames: 0,
+        frame_rate: (24, 1),
+        audio_samples: None,
+    }
+}
+
+#[test]
+fn vp9_output_keeps_the_colour_tags_its_container_gives() {
+    // The tags each VP9 test file's output had before the probe read VP9's frames: from the
+    // container's own colour description alone.
+    let wanted = Wanted::default();
+    for (name, tags) in [
+        ("vp9-altref-256x144.webm", None),
+        ("vp9-altref-256x144.mp4", None),
+        ("vp9-bt709-full-256x144.webm", Some(([1, 1, 1], true))),
+        ("vp9-pq-256x144.webm", Some(([9, 16, 9], false))),
+        ("vp9-pq-mastering-256x144.webm", Some(([9, 16, 9], false))),
+        ("vp9-four-four-four.webm", None),
+        ("vp9-twelve-bit.webm", None),
+    ] {
+        let (source, report, read) = opened(name);
+        let file = read.file();
+        let stream = &report.streams[0];
+        let pieria_probe::Details::Video(details) = &stream.details else {
+            panic!("{name}: not video");
+        };
+        let input = Input {
+            source: &source,
+            file: &file,
+            stream,
+            codec: Codec::Vp9,
+            tracks: tracks(stream.id),
+            start: None,
+        };
+        let tagged = super::super::setup::tagged(&input, details);
+        assert_eq!(
+            super::super::setup::colour(tagged.as_ref(), &wanted),
+            tags,
+            "{name}"
+        );
+    }
+    // The MP4 copy has no `colr`: the probe gives the frame's range, which isn't a tag.
+    let (source, report, read) = opened("vp9-altref-256x144.mp4");
+    let file = read.file();
+    let stream = &report.streams[0];
+    let pieria_probe::Details::Video(details) = &stream.details else {
+        panic!("not video");
+    };
+    assert!(details.colour.is_some());
+    let input = Input {
+        source: &source,
+        file: &file,
+        stream,
+        codec: Codec::Vp9,
+        tracks: tracks(stream.id),
+        start: None,
+    };
+    assert_eq!(super::super::setup::tagged(&input, details), None);
+}
+
+#[test]
+fn vp9s_depth_is_read_from_the_frames_from_the_start_whatever_the_probe_says() {
+    let (source, report, read) = opened("vp9-altref-256x144.webm");
+    let file = read.file();
+    let stream = &report.streams[0];
+    let pieria_probe::Details::Video(details) = &stream.details else {
+        panic!("not video");
+    };
+    let mut said = details.clone();
+    said.bit_depth = Some(12);
+    let depth = super::super::setup::source_depth(
+        (&source, &file),
+        (&tracks(stream.id), None),
+        (Codec::Vp9, &said),
+    );
+    assert_eq!(depth.unwrap(), Some(8));
+}

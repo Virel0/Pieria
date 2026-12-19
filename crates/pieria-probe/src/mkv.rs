@@ -164,6 +164,8 @@ fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
 }
 
 fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
+    let v = t.video.as_ref();
+    let container_colour = track_colour(t);
     let facts = match codec {
         Codec::H264 => video::h264(&t.codec_private),
         Codec::Hevc => video::hevc(&t.codec_private, frame),
@@ -172,27 +174,12 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
             video::mpeg2(&[t.codec_private.as_slice(), frame.unwrap_or_default()].concat())
         }
         Codec::Vc1 => video::vc1_bitmap(&t.codec_private),
+        Codec::Vp9 => video::vp9(frame, container_colour),
         _ => None,
     }
     .unwrap_or_default();
-    let v = t.video.as_ref();
     let pixels = |p: Option<u64>| p.and_then(|p| u32::try_from(p).ok());
-    // The stream's colour description where it gives one, else the container's.
-    let container_colour = v.and_then(|v| v.colour.as_ref()).map(|c| Colour {
-        primaries: code(c.primaries),
-        transfer: code(c.transfer_characteristics),
-        matrix: code(c.matrix_coefficients),
-        full_range: match c.range {
-            1 => Some(false),
-            2 => Some(true),
-            _ => None,
-        },
-    });
-    let colour = facts
-        .colour
-        .filter(|c| (c.primaries, c.transfer, c.matrix) != (2, 2, 2))
-        .or(container_colour)
-        .or(facts.colour);
+    let colour = merged_colour(codec, facts.colour, container_colour);
     let hdr = colour.and_then(|c| match c.transfer {
         16 => Some(Hdr::Pq),
         18 => Some(Hdr::Hlg),
@@ -231,6 +218,38 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         })),
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
         reorder_frames: facts.reorder_frames,
+    }
+}
+
+/// A Matroska video track's own colour description, its `Colour` element's, in H.273's code
+/// points; none where it has no `Colour` element. Its range is unknown where `Range` is 0 or
+/// absent, and a code past 255 is unspecified (2).
+pub fn track_colour(t: &Track) -> Option<Colour> {
+    let c = t.video.as_ref()?.colour.as_ref()?;
+    Some(Colour {
+        primaries: code(c.primaries),
+        transfer: code(c.transfer_characteristics),
+        matrix: code(c.matrix_coefficients),
+        full_range: match c.range {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        },
+    })
+}
+
+/// The stream's colour description where it gives one, else the container's. VP9's already
+/// holds the container's where its frame leaves something out ([`video::vp9`]), and its range
+/// always, so it stands even where every code is unspecified.
+pub(crate) fn merged_colour(
+    codec: &Codec,
+    stream: Option<Colour>,
+    container: Option<Colour>,
+) -> Option<Colour> {
+    let said = |c: &Colour| (c.primaries, c.transfer, c.matrix) != (2, 2, 2);
+    match codec {
+        Codec::Vp9 => stream.or(container),
+        _ => stream.filter(said).or(container).or(stream),
     }
 }
 

@@ -10,7 +10,7 @@ use pieria_mp4::{Entry, EntryKind, Movie, Track};
 
 use crate::mkv::{bit_rate, snap};
 use crate::report::{
-    Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
+    Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
 use crate::{Codec, audio, video};
 use atoms::{colr, fiel, pasp};
@@ -139,6 +139,8 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
             .and_then(|r| config::parse_hevc_config(r).ok())
             .is_some_and(|c| c.units(33).next().is_none()),
         Codec::Av1 => e.atom(b"av1C").is_none_or(|r| r.len() <= 4),
+        // VP9's bit depth and colour are in its key frames.
+        Codec::Vp9 => true,
         _ => false,
     }
 }
@@ -292,6 +294,12 @@ fn setup_atom<'a>(codec: &Codec, e: &'a Entry) -> Option<audio::Setup<'a>> {
     })
 }
 
+/// An MP4 or QuickTime sample entry's own colour description, its `colr` atom's (`nclx` or
+/// `nclc`), in H.273's code points; none where it has none of those.
+pub fn entry_colour(e: &Entry) -> Option<Colour> {
+    e.atom(b"colr").and_then(colr)
+}
+
 fn video_details(
     codec: &Codec,
     t: &Track,
@@ -304,6 +312,7 @@ fn video_details(
         Codec::H264 => video::h264(record(b"avcC")),
         Codec::Hevc => video::hevc(record(b"hvcC"), frame),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
+        Codec::Vp9 => video::vp9(frame, entry_colour(e)),
         Codec::Mpeg2Video => {
             let setup = e
                 .atom(b"esds")
@@ -318,12 +327,7 @@ fn video_details(
         EntryKind::Video { width, height, .. } => (u32::from(width), u32::from(height)),
         _ => (0, 0),
     };
-    // The stream's colour description where it gives one, else the container's.
-    let colour = facts
-        .colour
-        .filter(|c| (c.primaries, c.transfer, c.matrix) != (2, 2, 2))
-        .or(e.atom(b"colr").and_then(colr))
-        .or(facts.colour);
+    let colour = crate::mkv::merged_colour(codec, facts.colour, entry_colour(e));
     let hdr = colour.and_then(|c| match c.transfer {
         16 => Some(Hdr::Pq),
         18 => Some(Hdr::Hlg),

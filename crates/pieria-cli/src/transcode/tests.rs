@@ -156,8 +156,8 @@ fn takes_vp9_to_its_decoder_at_the_depth_its_headers_give() {
         let Details::Video(details) = &stream.details else {
             panic!("{name}: not video");
         };
-        // The probe doesn't read VP9's headers: the depth comes from the first frame's.
-        assert_eq!(details.bit_depth, None, "{name}");
+        // The probe reads VP9's first frame for its depth, as the transcode's own scan does.
+        assert_eq!(details.bit_depth, Some(bits), "{name}");
         let read = match report.container {
             Container::Mp4 => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
             _ => Read::Matroska(pieria_mkv::read(&source, &limits).unwrap()),

@@ -113,3 +113,31 @@ fn an_mp4_cut_with_an_edit_list_starts_at_a_keyframe_before_its_start() {
         .unwrap();
     assert_eq!(keys[..2], [-1_500_000_000, 500_000_000]);
 }
+
+#[test]
+fn takes_vp9s_colour_from_its_container_alone() {
+    // The MP4 copy has no `colr`; its frames say BT.709 at full range, which the probe reports,
+    // but stills are made as the container says: narrow range, no matrix.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join("vp9-bt709-full-256x144.mp4")
+        .into_os_string();
+    let limits = Limits::default();
+    let source = std::fs::File::open(&path).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let Details::Video(video) = &report.streams[0].details else {
+        panic!("not video");
+    };
+    assert_eq!(
+        video.colour.map(|c| (c.matrix, c.full_range)),
+        Some((1, Some(true)))
+    );
+    let opened = open_video(&path, None, &limits).unwrap();
+    assert_eq!((opened.matrix, opened.full_range), (None, false));
+    // The WebM file's Colour element says the same as its frames.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/vp9-bt709-full-256x144.webm")
+        .into_os_string();
+    let opened = open_video(&path, None, &limits).unwrap();
+    assert_eq!((opened.matrix, opened.full_range), (Some(1), true));
+}
