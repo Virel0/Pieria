@@ -1,5 +1,8 @@
 //! aarch64: NEON, which every aarch64 processor has; checked for at run time all the same.
 
+mod deblock;
+pub(super) use deblock::deblock_eight;
+
 use std::arch::aarch64::{
     int32x4_t, int64x2_t, vabdq_s32, vaddq_s32, vaddq_u32, vaddvq_s64, vaddvq_u32, vdupq_n_s32,
     vdupq_n_s64, vdupq_n_u32, vget_high_s32, vget_low_s32, vld1q_s32, vmaxq_s32, vminq_s32,

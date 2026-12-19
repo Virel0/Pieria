@@ -4,6 +4,9 @@
 //! The eight-tap filters multiply 16 bits by 16 (`PMADDWD`), two taps a multiplication, where
 //! their values fit; SSE4.1's 32-bit multiplication measured no faster than plain code.
 
+mod deblock;
+pub(super) use deblock::deblock_eight;
+
 use std::arch::x86_64::{
     __m128d, __m128i, _mm_abs_epi16, _mm_abs_epi32, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64,
     _mm_add_pd, _mm_avg_epu16, _mm_cvtepu32_epi64, _mm_cvtsi32_si128, _mm_loadl_epi64,

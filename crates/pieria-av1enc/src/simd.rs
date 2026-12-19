@@ -27,6 +27,8 @@
 //!   lanes. SSE4.1 (its SSE2 part).
 //! - **The CDEF filter** ([`cdef`]) over a block inside the frame, in 16-bit lanes. NEON
 //!   and SSE4.1.
+//! - **The deblocking filter** ([`deblock`]) across the eight lines of two edges side by
+//!   side, in 16-bit lanes. NEON and SSE4.1 (its SSE2 part).
 //!
 //! Every path here measured faster than its twin. There is no AVX2 code until one can be timed
 //! on a processor that has it (`docs/decisions/av1-encoder.md`).
@@ -34,6 +36,7 @@
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 pub(crate) mod cdef;
+pub(crate) mod deblock;
 pub(crate) mod rows;
 #[cfg(target_arch = "x86_64")]
 mod x86;

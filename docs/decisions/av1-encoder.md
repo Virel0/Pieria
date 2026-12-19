@@ -467,6 +467,23 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   stops once it can no longer cost less than the best so far: the search only asks whether
   it does, so no choice changes. Every stream is the same
   (`docs/benchmarks/2026-12-19-av1-hot-loops.md`).
+  The deblocking filter works on two edges at once (decided 2026-12-19). An edge of four
+  lines was filtered in 32-bit lanes that the compiler turned into vector instructions, its
+  samples put together one at a time. Nearly every edge lies beside another filtered alike:
+  a luma block is 8 × 8 or more, and chroma's 4 × 4 blocks under one luma block mostly
+  share their neighbours' sizes. So the vertical edges of two rows are found in step, each
+  row's from left to right, and a horizontal edge with the one beside it, and where both
+  are filtered at one size they go through the filter as eight lines in 16-bit lanes
+  (`simd::deblock`), which hold every value the filter makes of samples of 10 bits. That
+  filter has NEON and SSE4.1 code beside its twin: the samples go from the plane's rows
+  into registers, turned over there where the lines are rows, and the wide filters carry
+  their sums from one sample to the next. Edges of one pass may be filtered in any order
+  and a line reads its own samples alone, so the samples are the same, and so is every
+  stream (`docs/benchmarks/2026-12-19-av1-deblock.md`). The same note measures what a
+  frame's steps pay for starting their own threads: a set of workers kept for the frame
+  would save 6 to 9 % of an encode at 2.5 Mbit/s on 16 threads and nothing measurable on
+  4, and would need each step's samples handed over by ownership or through locks. Decided
+  2026-12-19: not built.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

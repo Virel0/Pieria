@@ -157,3 +157,44 @@ pub fn cdef(
     filter_block_twin(&block, taps, &mut twin);
     Some((each, twin))
 }
+
+/// The deblocking filter across the eight lines of an edge, vertical or not, filtered at
+/// `size` (4, 8 or 16) in a luma or chroma plane, at a level of 0 to 63 and a sharpness of 0
+/// to 7, on samples of `depth` bits (8 or 10): `block` holds the lines as
+/// `simd::deblock::Eight` lays them out, a row every `stride`. With each instruction set,
+/// then with the twin; none where the block doesn't hold the lines.
+#[allow(clippy::type_complexity, reason = "each level's block and the twin's")]
+pub fn deblock(
+    block: &[u16],
+    stride: usize,
+    (vertical, size, chroma): (bool, usize, bool),
+    (level, sharpness): (u8, u8),
+    depth: u8,
+) -> Option<(Vec<Vec<u16>>, Vec<u16>)> {
+    use crate::deblock::Strength;
+    use simd::deblock::{Eight, filter, filter_twin};
+    let st = Strength::new(level.min(63), sharpness.min(7));
+    let eight = |block: &mut Vec<u16>, at: Option<simd::Level>| {
+        let mut e = Eight {
+            block,
+            stride,
+            vertical,
+            size,
+            chroma,
+        };
+        match at {
+            Some(at) => filter(at, &mut e, st, depth),
+            None => filter_twin(&mut e, st, depth),
+        }
+    };
+    let mut each = Vec::new();
+    for at in simd::levels() {
+        let mut own = block.to_vec();
+        if !eight(&mut own, Some(at)) {
+            return None;
+        }
+        each.push(own);
+    }
+    let mut twin = block.to_vec();
+    eight(&mut twin, None).then_some((each, twin))
+}

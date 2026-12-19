@@ -9,7 +9,9 @@
 
 mod bands;
 mod choose;
-mod lines;
+pub(crate) mod lines;
+mod pairs;
+mod pass;
 
 pub(crate) use bands::apply_on;
 #[cfg(test)]
@@ -22,6 +24,7 @@ use std::ops::Range;
 
 use crate::frame::{Entry, FrameState, Grid};
 use crate::plane::{Plane, Samples};
+use pass::Pass;
 
 /// `MAX_LOOP_FILTER`.
 pub(crate) const MAX_LEVEL: u8 = 63;
@@ -87,14 +90,18 @@ fn level(lf: LoopFilter, plane: usize, pass: usize) -> u8 {
 
 /// The strengths 7.14.4 derives from a level and the sharpness.
 #[derive(Debug, Clone, Copy)]
-struct Strength {
-    limit: i32,
-    blimit: i32,
-    thresh: i32,
+pub(crate) struct Strength {
+    /// `limit`.
+    pub(crate) limit: i32,
+    /// `blimit`.
+    pub(crate) blimit: i32,
+    /// `thresh`.
+    pub(crate) thresh: i32,
 }
 
 impl Strength {
-    fn new(lvl: u8, sharpness: u8) -> Self {
+    /// The strengths of level `lvl` at `sharpness`.
+    pub(crate) fn new(lvl: u8, sharpness: u8) -> Self {
         let lvl = i32::from(lvl);
         let sharpness = i32::from(sharpness);
         let shift = if sharpness > 4 {
@@ -158,7 +165,9 @@ pub(crate) fn filter_plane(
 }
 
 /// [`filter_plane`] for the edges at the 4 × 4 rows and columns of `part` alone, each range
-/// starting at an even one.
+/// starting at an even one. Edges that lie side by side are filtered two at once where
+/// they are filtered alike ([`pairs`]): of the vertical edges, those of two rows, which
+/// read and change their own rows alone; of the horizontal ones, those of two columns.
 fn filter_part(
     p: &mut impl Samples,
     plane: usize,
@@ -168,15 +177,24 @@ fn filter_part(
     lf: LoopFilter,
     (rows, cols): (Range<usize>, Range<usize>),
 ) {
-    if level(lf, plane, pass) == 0 {
+    let Some(job) = Pass::new(plane, pass, grid, area, lf) else {
         return;
-    }
-    let sub = usize::from(plane > 0);
-    for row in rows.step_by(1 << sub) {
-        let mut col = cols.start;
-        while col < cols.end {
-            col += filter_edge(p, plane, pass, (row, col), grid, area, lf);
+    };
+    let next = job.next();
+    let mut row = rows.start;
+    while row < rows.end {
+        if pass == 1 {
+            pairs::along(p, &job, row, cols.clone());
+        } else if row + next < rows.end {
+            pairs::rows(p, &job, (row, row + next), cols.clone());
+            row += next;
+        } else {
+            let mut col = cols.start;
+            while col < cols.end {
+                col += filter_edge(p, plane, pass, (row, col), grid, area, lf);
+            }
         }
+        row += next;
     }
 }
 
@@ -194,69 +212,12 @@ fn filter_edge(
     area: Area,
     lf: LoopFilter,
 ) -> usize {
-    let sub = usize::from(plane > 0);
-    let next = 1 << sub;
-    let (x, y) = (col * 4, row * 4);
-    let on_screen =
-        x < area.width && y < area.height && !(pass == 0 && x == 0) && !(pass == 1 && y == 0);
-    let lvl = level(lf, plane, pass);
-    if !on_screen || lvl == 0 {
-        return next;
-    }
-    let (dx, dy) = if pass == 0 { (1, 0) } else { (0, 1) };
-    let (row, col) = (row | sub, col | sub);
-    let (xp, yp) = (x >> sub, y >> sub);
-    let here = grid.entry(row, col);
-    let prev = grid.entry(row - (dy << sub), col - (dx << sub));
-    let tx = tx_log2(here, plane);
-    let along = if pass == 0 { xp } else { yp };
-    let block_edge = along % (1 << block_log2(here, plane)) == 0;
-    let tx_edge = along % (1 << tx) == 0;
-    // The transform block's width in 4 × 4 luma columns, where this column is its first.
-    let across = if xp % (1 << tx) == 0 {
-        (((1usize << tx) >> 2) << sub).max(next)
-    } else {
-        next
+    let Some(job) = Pass::new(plane, pass, grid, area, lf) else {
+        return 1 << usize::from(plane > 0);
     };
-    if !tx_edge {
-        return across;
-    }
-    let step = if pass == 0 { across } else { next };
-    if !(block_edge || !here.skip || !here.inter) {
-        return step;
-    }
-    let base = 1usize << tx.min(tx_log2(prev, plane));
-    let size = base.min(if plane == 0 { 16 } else { 8 });
-    let strength = Strength::new(lvl, lf.sharpness);
-    let chroma = plane > 0;
-    let reach = match size {
-        4 => 2,
-        8 if chroma => 3,
-        8 => 4,
-        _ => 7,
-    };
-    let at = lines::At {
-        x: xp,
-        y: yp,
-        vertical: pass == 0,
-        reach,
-    };
-    // The four lines at once where the plane holds them all, as it does but in a window cut
-    // short of them.
-    if let Some(mut four) = lines::gather(p, at) {
-        let changed = lines::filter(&mut four, size, chroma, strength, area.bit_depth);
-        lines::scatter(p, at, &four, changed.unsigned_abs());
-        return step;
-    }
-    for i in 0..4 {
-        let edge = Edge {
-            x: xp + dy * i,
-            y: yp + dx * i,
-            across: (dx, dy),
-            size,
-            chroma: plane > 0,
-        };
-        filter_sample(p, edge, strength, area.bit_depth);
+    let (size, step) = job.find(row, col);
+    if let Some(size) = size {
+        job.edge(p, (row, col), size);
     }
     step
 }
