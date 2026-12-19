@@ -101,12 +101,11 @@ Copies of one binary, the same file byte for byte, don't take the same time on t
 machine. Eight fresh copies of `main`'s ran the 1080p High stream on one thread in 8,002 to
 8,924 ms (mean 8,179), and eight of this change's in 8,027 to 8,588 ms (mean 8,217); a copy
 repeats its own time within 0.3 %. On the 720p stream the eight ran in 2,257 to 2,302 ms (mean
-2,276) and in 2,258 to 2,326 ms (mean 2,292). Where the code lands in the binary matters as
-much: two static builds of this change that differ by one module's place in the source, with
-the same instructions to one part in a hundred thousand, ran the 1080p High stream in 25.83 G
-cycles (25.90 G an hour before) and in 23.07 G, and `main` built with every function aligned
-to 32 bytes runs the same instructions in 6.6 % more cycles on that stream, with loops aligned
-to 64 bytes in 2.6 % more (one run each).
+2,276) and in 2,258 to 2,326 ms (mean 2,292). One file can sit at either end: a static build
+of this change ran the 1080p High stream in 25.83 G cycles (25.90 G an hour before), and
+another that differs by one module's place in the source, with the same instructions to one
+part in a hundred thousand, in 23.07 G. Whether that was the two builds or the two files was
+not told apart.
 
 So the tables' means over three copies still move by a few per cent from session to session,
 and a difference of that size between two builds' wall times says little by itself. The
