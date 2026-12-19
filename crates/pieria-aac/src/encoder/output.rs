@@ -116,7 +116,7 @@ impl Planner {
                 }
             };
             out.push(budget);
-            self.index += 1;
+            self.index = self.index.saturating_add(1);
         }
         out
     }
@@ -213,7 +213,7 @@ impl Output {
             self.bytes.extend_from_slice(&s.adts_header(7 + raw.len()));
         }
         self.bytes.extend_from_slice(&raw);
-        self.frames += 1;
+        self.frames = self.frames.saturating_add(1);
         each(&self.bytes)
     }
 }

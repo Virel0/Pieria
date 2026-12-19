@@ -319,6 +319,25 @@ fn bits_per_second(text: &str) -> Option<u64> {
         .filter(|&b| b > 0)
 }
 
+/// The furthest a segment may start from zero: 2^53 ns, about 104 days. Segment times are
+/// written as seconds in 64-bit floats, exact only below it, and the audio's frame numbers and
+/// shares of the bit rate stay far inside their integers.
+const FURTHEST_START_NS: i64 = 1 << 53;
+
+/// Refuses (status 2) `--starts` further than [`FURTHEST_START_NS`] from zero.
+pub(crate) fn check_starts(o: &Options) -> Result<(), crate::Failure> {
+    if o.starts
+        .iter()
+        .all(|s| s.unsigned_abs() <= FURTHEST_START_NS.unsigned_abs())
+    {
+        return Ok(());
+    }
+    Err(crate::Failure::new(
+        2,
+        "--starts takes times within 2^53 ns (about 104 days) of zero",
+    ))
+}
+
 /// Refuses `--api vaapi` or `cpu` (status 2) where the run processes pictures, which only
 /// Vulkan Video's decoders and NVDEC's pictures are: a depth the source doesn't have needs them as scaling does. Known
 /// only once the source's depth is, so checked before anything starts rather than with the

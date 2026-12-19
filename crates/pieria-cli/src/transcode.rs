@@ -144,6 +144,7 @@ struct Summary {
 /// Runs the command on its arguments (those after `transcode`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let options = options::options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
+    options::check_starts(&options)?;
     let summary = transcode(&options)?;
     print_json(&summary)
 }

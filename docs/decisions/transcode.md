@@ -86,7 +86,8 @@ codec of its own:
   waits for every segment its starts name. A segment is written only once it's whole: the
   decoding side says when the stream has ended, and where it stops without saying so (a read
   or decode error) the segment it was in is neither written nor listed, and the list isn't
-  ended.
+  ended. Starts further than 2^53 ns (about 104 days) from zero are refused with status 2: segment
+  times are written as seconds in 64-bit floats, exact only below that.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder and its AV1 (8 and 10-bit), VA-API's H.264 and H.265, and NVENC's H.264 and H.265
   (8 and 10-bit). AV1 is encoded only when `--encoder vulkan` names it, and refused (status 2)

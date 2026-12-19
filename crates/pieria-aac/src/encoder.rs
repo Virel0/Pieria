@@ -202,7 +202,9 @@ impl Encoder {
         mut self,
         mut each: impl FnMut(&[u8]) -> Result<(), Error>,
     ) -> Result<Summary, Error> {
-        let needed = self.first + (self.given + DELAY as u64).div_ceil(LINES as u64);
+        let needed = (self.given + DELAY as u64)
+            .div_ceil(LINES as u64)
+            .saturating_add(self.first);
         self.output.last(needed.saturating_sub(1));
         self.planner.last(needed.saturating_sub(1));
         while self.output.frames() < needed {

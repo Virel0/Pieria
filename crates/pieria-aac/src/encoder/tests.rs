@@ -775,3 +775,41 @@ fn a_numbered_encoder_keeps_its_adts_headers_asked_for_before_or_after() {
         }
     }
 }
+
+#[test]
+fn a_frame_number_past_any_stream_neither_overflows_nor_panics() {
+    // 44.1 kHz at 128 kbit/s: 2,972 or 2,973 bits a frame, whatever its number.
+    let mut settings = Settings::new(44_100, 2);
+    settings.rate = Rate::Average(128_000);
+    for index in [0, 1 << 40, u64::MAX / 1024, u64::MAX / 2, u64::MAX - 1] {
+        let bits = settings.frame_bits(index);
+        assert!((2_972..=2_973).contains(&bits), "{index}: {bits}");
+    }
+    let x = signal(3_000, 44_100, 2);
+    let block = FloatBlock {
+        sample_rate: 44_100,
+        channels: 2,
+        len: 3_000,
+        samples: &x,
+    };
+    for first in [u64::MAX / 1024, u64::MAX - 2] {
+        let mut encoder = Encoder::new(settings, &Limits::default())
+            .unwrap()
+            .numbered_from(first);
+        let mut frames = 0;
+        encoder
+            .push(&block, |_| {
+                frames += 1;
+                Ok(())
+            })
+            .unwrap();
+        let summary = encoder
+            .finish(|_| {
+                frames += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(summary.frames, frames);
+        assert!(frames >= 1, "{first}");
+    }
+}

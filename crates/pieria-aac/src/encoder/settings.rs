@@ -203,9 +203,10 @@ impl Settings {
             Rate::Constant(b) | Rate::Average(b) => u64::from(b),
             Rate::Quality(_) => return self.most_bits(),
         };
-        let rate = u64::from(self.sample_rate.max(1));
-        let upto = |n: u64| n * 1024 * bits / rate;
-        u32::try_from(upto(index + 1) - upto(index)).unwrap_or(u32::MAX)
+        // In 128 bits: a frame number from a far start times 1,024 and the bit rate passes 64.
+        let rate = u128::from(self.sample_rate.max(1));
+        let upto = |n: u64| u128::from(n) * 1024 * u128::from(bits) / rate;
+        u32::try_from(upto(index.saturating_add(1)) - upto(index)).unwrap_or(u32::MAX)
     }
 
     /// The AudioSpecificConfig: object type 2 (AAC LC), the rate index, the channel
