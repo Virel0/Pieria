@@ -133,11 +133,12 @@ impl Encoder {
     /// its number gets in an encoder given the whole stream, and, started on a multiple of
     /// [`BATCH`], frames are planned in the same batches. The first frame still starts a frame
     /// before the samples given, over silence; the bits saved and the planner's averages start
-    /// afresh, and come to the whole stream's as the frames go on.
+    /// afresh, and come to the whole stream's as the frames go on. Made for a new encoder, before
+    /// its first block; ADTS headers ([`Encoder::adts`]) stay as they were asked for.
     pub fn numbered_from(mut self, frame: u64) -> Self {
         self.first = frame;
         self.planner = Planner::new(self.settings).numbered_from(frame);
-        self.output = Output::new(self.settings, false).numbered_from(frame);
+        self.output = self.output.numbered_from(frame);
         self
     }
 

@@ -743,3 +743,35 @@ fn an_encoder_numbered_from_a_later_frame_writes_the_frames_its_samples_need() {
     let snr = snr(&x, &decoded);
     assert!(snr > 12.0, "{snr}");
 }
+
+#[test]
+fn a_numbered_encoder_keeps_its_adts_headers_asked_for_before_or_after() {
+    let settings = Settings::new(48_000, 2);
+    let x = signal(10_000, 48_000, 2);
+    let block = FloatBlock {
+        sample_rate: 48_000,
+        channels: 2,
+        len: 10_000,
+        samples: &x,
+    };
+    let new = || Encoder::new(settings, &Limits::default()).unwrap();
+    for encoder in [
+        new().adts().numbered_from(32),
+        new().numbered_from(32).adts(),
+    ] {
+        let mut encoder = encoder;
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        let mut keep = |f: &[u8]| {
+            frames.push(f.to_vec());
+            Ok(())
+        };
+        encoder.push(&block, &mut keep).unwrap();
+        encoder.finish(&mut keep).unwrap();
+        assert_eq!(frames.len(), (10_000 + DELAY).div_ceil(1024));
+        for f in &frames {
+            let h = parse_adts(f).unwrap();
+            assert_eq!(h.frame_length, f.len());
+            assert_eq!((h.sample_rate, h.channel_configuration), (48_000, 2));
+        }
+    }
+}
