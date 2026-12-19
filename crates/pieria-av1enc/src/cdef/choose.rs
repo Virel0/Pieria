@@ -79,8 +79,12 @@ pub(crate) fn choose(frame: &FrameState) -> (Cdef, Choices) {
 }
 
 /// [`choose`], the 64 × 64 blocks' errors measured on up to `threads` threads, with the pairs
-/// of strengths and the rounds of choosing again of `effort`.
+/// of strengths and the rounds of choosing again of `effort`; or, for the fast search,
+/// [`by_quantizer`], which measures nothing.
 pub(crate) fn choose_on(frame: &FrameState, threads: usize, effort: &Effort) -> (Cdef, Choices) {
+    if effort.fast {
+        return by_quantizer(frame);
+    }
     let cands = effort.cdef_candidates();
     let area = Area::of(frame);
     let damping = 3 + (frame.qindex >> 6);
@@ -148,6 +152,36 @@ pub(crate) fn choose_on(frame: &FrameState, threads: usize, effort: &Effort) -> 
             }
         }
     }
+    (cdef, Choices { cols, idx })
+}
+
+/// The luma strengths a frame at `qindex` takes without a search: a primary strength of a
+/// sixteenth of the quantizer index, rounded, 15 at most, and a secondary strength of 2.
+pub(crate) fn luma_by_quantizer(qindex: u8) -> Strength {
+    (((u16::from(qindex) + 8) / 16).min(15) as u8, 2)
+}
+
+/// One set of strengths for the whole of `frame`, from its quantizer alone, for presets
+/// with no time to measure any: luma as [`luma_by_quantizer`] gives, chroma left as it is.
+/// Every 64 × 64 block that codes a `cdef_idx` takes the set.
+pub(crate) fn by_quantizer(frame: &FrameState) -> (Cdef, Choices) {
+    let area = Area::of(frame);
+    let cols = area.mi_cols.div_ceil(16);
+    let rows = area.mi_rows.div_ceil(16);
+    let coded = |i: usize| {
+        let (r0, c0) = ((i / cols) * 16, (i % cols) * 16);
+        let across = c0..(c0 + 16).min(area.mi_cols);
+        (r0..(r0 + 16).min(area.mi_rows)).any(|r| across.clone().any(|c| !frame.grid.skip(r, c)))
+    };
+    let idx = (0..cols * rows).map(|i| if coded(i) { 0 } else { -1 });
+    let mut cdef = Cdef {
+        damping: 3 + (frame.qindex >> 6),
+        ..Cdef::default()
+    };
+    if let Some(y) = cdef.y.first_mut() {
+        *y = luma_by_quantizer(frame.qindex);
+    }
+    let idx = idx.collect();
     (cdef, Choices { cols, idx })
 }
 

@@ -310,8 +310,8 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   DCT, or without residual where that costs less. It is also tried as an intra block only
   where its sum is over twice the step a sample. The deblocking filter's levels are
   `base_q_idx / 6` in every plane, where the level search starts, without a search. That holds
-  for key frames too, whose search was otherwise preset 4's at first (see below), as CDEF and
-  loop restoration are. Measured on 20 frames of the 1080p clips
+  for key frames too, whose search was otherwise preset 4's at first (see below), as loop
+  restoration is and CDEF was at first. Measured on 20 frames of the 1080p clips
   B and C of that benchmark at quantizers 80, 120 and 160, on one thread, against preset 4 by
   bytes at equal PSNR-Y: the thresholds above cost 21 % more bytes for a tenth to an eighth
   of the processor time; splitting at half the step instead of an eighth cost 62 % more; the
@@ -412,6 +412,26 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   search in fixed chunks of 8 or 16 samples, which the compiler's own code for the plain
   loop beat or matched. The numbers against SVT-AV1 are in
   `docs/benchmarks/2026-12-18-av1-kernels.md`.
+- **Preset 5 takes CDEF's strengths from the quantizer** (decided 2026-12-18). Measuring four
+  pairs of strengths on every block and then filtering on one thread doubled preset 5's time
+  on clip B, so CDEF was left out of its comparison with SVT-AV1. Preset 5 now measures
+  nothing: one set for the frame, luma with a primary strength of a sixteenth of
+  `base_q_idx`, rounded, 15 at most, and a secondary strength of 2; chroma is left as it is.
+  Every 64 × 64 block that codes a `cdef_idx` takes the set. Measured on 60 frames of the
+  1080p clips A, B and C at quantizers 60, 100, 140 and 180, by bits at the same luma SSIM
+  against no CDEF: -3.3 %, -8.3 % and -6.8 %, where the four pairs measured gave -2.9 %,
+  -7.5 % and -6.4 %. Tried beside it, each as one set for every frame: luma 6 and 2 gave
+  -2.1 %, -7.6 % and -6.3 %, and with chroma 6 and 2 too -2.7 %, -7.8 % and -6.4 %; luma 6
+  and 0, a third of the filter's work, -1.7 %, -5.7 % and -4.4 %; luma 4 and 2 -3.2 %,
+  -7.5 % and -5.4 %; luma 11 and 2 with chroma 0 and 2 -0.3 %, -8.6 % and -7.3 %; and a
+  primary strength of three sixty-fourths of `base_q_idx` -3.3 %, -8.3 % and -6.1 %. The
+  score is luma's, so it says nothing for or against filtering chroma.
+  CDEF itself runs on the frame's threads at every preset: a block is filtered from the
+  deblocked frame alone, so each thread filters the blocks of a band of rows a superblock
+  tall, and a plane whose strengths are all zero is not gone through. A block whose
+  neighbours all lie inside the frame is filtered a row at a time in 16-bit arithmetic,
+  reading only the neighbours whose strength isn't zero; the samples are the same. The
+  numbers against SVT-AV1 are in `docs/benchmarks/2026-12-18-av1-fast-cdef.md`.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

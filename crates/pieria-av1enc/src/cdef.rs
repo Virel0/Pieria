@@ -3,9 +3,12 @@
 //! deblocked reconstruction so that later frames predict from what a decoder holds, and the
 //! choice of each frame's strengths and of the strength each 64 × 64 block uses.
 
-mod choose;
+mod bands;
+pub(crate) mod choose;
 mod gather;
+mod inside;
 
+pub(crate) use bands::apply_on;
 #[cfg(test)]
 pub(crate) use choose::choose;
 pub(crate) use choose::choose_on;
@@ -69,7 +72,9 @@ fn skipped(grid: &Grid, r: usize, c: usize) -> bool {
     grid.skip(r, c) && grid.skip(r + 1, c) && grid.skip(r, c + 1) && grid.skip(r + 1, c + 1)
 }
 
-/// The CDEF process (7.15) on the deblocked `planes` (`CurrFrame`), giving `CdefFrame`.
+/// The CDEF process (7.15) on the deblocked `planes` (`CurrFrame`), giving `CdefFrame`, block
+/// by block in order: what the tests hold [`apply_on`] to.
+#[cfg(test)]
 pub(crate) fn apply(
     planes: &[Plane; 3],
     grid: &Grid,
@@ -267,6 +272,7 @@ fn constrain(diff: i32, threshold: i32, damping: i32) -> i32 {
 
 /// The CDEF filter process (7.15.3) for the block `b` of `plane`: reads `input`
 /// (`CurrFrame`) and writes the filtered block into `out` (`CdefFrame`).
+#[cfg(test)]
 pub(crate) fn filter(input: &Plane, out: &mut Plane, plane: usize, b: At, f: Filter) {
     filter_with(input, plane, b, f, |x, y, v| out.set(x, y, v as u16));
 }
