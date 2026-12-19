@@ -4,6 +4,8 @@ mod apart;
 mod tiled;
 mod wavefront;
 
+use std::sync::Mutex;
+
 use pieria_core::{Error, Limits, Threads};
 
 use crate::cdef;
@@ -13,7 +15,8 @@ use crate::forward::Forward;
 use crate::frame::{FrameState, Grid, SB4};
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
-use crate::plane::Plane;
+use crate::parallel;
+use crate::plane::{Band, Plane, Samples};
 use crate::preset::Preset;
 use crate::restore;
 use crate::tiles::{Layout, Tiling};
@@ -304,7 +307,7 @@ impl Encoder {
             coefficients,
             reference,
         );
-        let filters = self.filter(&mut frame);
+        let filters = self.filter(&mut frame)?;
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
@@ -341,8 +344,9 @@ impl Encoder {
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
     /// reconstructed, and filters its reconstruction with them as a decoder will; with CDEF,
     /// also the set of strengths of each 64 × 64 block, and with loop restoration each unit's
-    /// filter, which the tile codes.
-    fn filter(&self, frame: &mut FrameState) -> Filters {
+    /// filter, which the tile codes. Refused if a thread of the deblocking filter stopped
+    /// part of the way.
+    fn filter(&self, frame: &mut FrameState) -> Result<Filters, Error> {
         let lf = if self.tools.deblock && self.preset.effort().fast {
             deblock::by_quantizer(frame.qindex)
         } else if self.tools.deblock {
@@ -351,7 +355,9 @@ impl Encoder {
             LoopFilter::default()
         };
         let area = Area::of(frame);
-        deblock::apply_on(&mut frame.recon, &frame.grid, area, lf, self.threads.get());
+        if !deblock::apply_on(&mut frame.recon, &frame.grid, area, lf, self.threads.get()) {
+            return Err(Error::Thread);
+        }
         let mut filters = Filters {
             lf,
             ..Filters::default()
@@ -369,7 +375,7 @@ impl Encoder {
             frame.recon = restore::apply(&deblocked, &frame.recon, area, &lr);
             filters.lr = Some(lr);
         }
-        filters
+        Ok(filters)
     }
 
     /// The frame state for `picture`: its planes extended to whole superblocks.
@@ -385,34 +391,51 @@ impl Encoder {
         let mi_rows = 2 * height.div_ceil(8);
         let (padded_w, padded_h) = (mi_cols.div_ceil(SB4) * 64, mi_rows.div_ceil(SB4) * 64);
         let max = (1u16 << bit_depth) - 1;
-        let mut source: [Plane; 3] = Default::default();
-        let mut recon: [Plane; 3] = Default::default();
-        for (plane, samples) in [picture.y, picture.u, picture.v].into_iter().enumerate() {
+        let planes = [picture.y, picture.u, picture.v];
+        let sizes: [(usize, usize); 3] = std::array::from_fn(|plane| {
             let sub = usize::from(plane > 0);
-            let (w, h) = (width.div_ceil(1 << sub), height.div_ceil(1 << sub));
-            if samples.len() != w * h || samples.iter().any(|&s| s > max) {
-                return Err(Error::Invalid {
-                    at: 0,
-                    what: "AV1 encoder picture planes",
-                });
+            (width.div_ceil(1 << sub), height.div_ceil(1 << sub))
+        });
+        let invalid = Error::Invalid {
+            at: 0,
+            what: "AV1 encoder picture planes",
+        };
+        if planes
+            .iter()
+            .zip(&sizes)
+            .any(|(p, (w, h))| p.len() != w * h)
+        {
+            return Err(invalid);
+        }
+        let plane =
+            |plane: usize| Plane::new(padded_w >> (plane.min(1)), padded_h >> (plane.min(1)), 0);
+        let mut source: [Plane; 3] = std::array::from_fn(plane);
+        let recon: [Plane; 3] = std::array::from_fn(plane);
+        // Each plane is copied in by bands of rows, a superblock tall, on every thread.
+        let mut jobs = Vec::new();
+        for (plane, p) in source.iter_mut().enumerate() {
+            let tall = 64 >> plane.min(1);
+            for (n, band) in p.bands_mut(tall, tall).into_iter().enumerate() {
+                jobs.push(Mutex::new(Some((plane, n * tall, band))));
             }
-            let (pw, ph) = (padded_w >> sub, padded_h >> sub);
-            let mut p = Plane::new(pw, ph, 0);
-            for y in 0..ph {
-                let line = samples
-                    .get(y.min(h - 1) * w..(y.min(h - 1) + 1) * w)
-                    .unwrap_or(&[]);
-                let last = line.last().copied().unwrap_or(0);
-                let dst = p.row_mut(0, y, pw);
-                let n = line.len().min(dst.len());
-                let (inside, past) = dst.split_at_mut(n);
-                inside.copy_from_slice(line.get(..n).unwrap_or(&[]));
-                past.fill(last);
-            }
-            if let (Some(s), Some(r)) = (source.get_mut(plane), recon.get_mut(plane)) {
-                *s = p;
-                *r = Plane::new(pw, ph, 0);
-            }
+        }
+        let copied = parallel::map(jobs.len(), self.threads.get(), |i| {
+            let (plane, top, mut band) = jobs.get(i).and_then(|job| job.lock().ok()?.take())?;
+            let (samples, &size) = (planes.get(plane)?, sizes.get(plane)?);
+            Some(copy_in(
+                &mut band,
+                samples,
+                size,
+                (top, 64 >> plane.min(1)),
+                max,
+            ))
+        });
+        drop(jobs);
+        if copied.contains(&None) {
+            return Err(Error::Thread);
+        }
+        if copied.contains(&Some(false)) {
+            return Err(invalid);
         }
         Ok(FrameState {
             bit_depth,
@@ -426,6 +449,31 @@ impl Encoder {
             grid: Grid::new(mi_cols, mi_rows),
         })
     }
+}
+
+/// Copies rows `top` to `top + tall` of a plane of `w` × `h` `samples` into `band`, which
+/// holds them: past the plane's right and bottom edges, its last column and row again.
+/// Gives whether every sample is at most `max`.
+fn copy_in(
+    band: &mut Band<'_>,
+    samples: &[u16],
+    (w, h): (usize, usize),
+    (top, tall): (usize, usize),
+    max: u16,
+) -> bool {
+    let mut fine = true;
+    for y in top..top + tall {
+        let from = y.min(h - 1) * w;
+        let line = samples.get(from..from + w).unwrap_or(&[]);
+        fine &= line.iter().all(|&s| s <= max);
+        let last = line.last().copied().unwrap_or(0);
+        let dst = band.row_mut(0, y, usize::MAX);
+        let n = line.len().min(dst.len());
+        let (inside, past) = dst.split_at_mut(n);
+        inside.copy_from_slice(line.get(..n).unwrap_or(&[]));
+        past.fill(last);
+    }
+    fine
 }
 
 /// The visible part of `plane` of the reconstruction, by rows.

@@ -221,9 +221,20 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   and 5 grid rows as each superblock is finished, so every superblock is searched from what it
   would read in raster order. Tiles add rows that wait for nothing. The tiles are then written
   in parallel, and CDEF's 64 × 64 blocks and loop restoration's units are measured in
-  parallel; the deblocking filter is applied in parallel too, each plane's vertical edges by
-  bands of superblock rows and its horizontal edges by bands of superblock columns, since
-  an edge reads and changes samples only along its own direction (decided 2026-12-18); the
+  parallel; the deblocking filter is applied in parallel too, each plane in bands of rows that
+  the threads borrow, with nothing copied: a thread filters its band's vertical edges, then
+  the horizontal edges inside it, which reach at most 7 rows and so stay in the band, and
+  the horizontal edges along the bands' first rows are filtered afterwards on the calling
+  thread, edges of one pass being free to go in any order (7.14.1). A band starts 8 luma
+  rows below a superblock's first row, where only 8 × 8 blocks have an edge, since along a
+  superblock's first row every block has one. An edge's four lines of samples are filtered
+  side by side, each step for all four without a branch, in plain Rust the compiler turns
+  into vector instructions. The picture is copied in by bands on the threads as well, and
+  at preset 5 each superblock searched apart puts its own samples into the frame and finds
+  the coarse vectors it starts from, its own and its neighbours', where no thread has yet;
+  so threads start four times an inter frame (copying in, the search, the filter, the
+  tiles), or five with blocks to try again, where they started nine or ten times (decided
+  2026-12-18, in place of bands filtered in copies that day). The
   rest (the deblocking filter's level search, applying CDEF and loop restoration) stays on
   the calling thread. Preset 5 searches an inter frame's superblocks in no order at all
   (see its paragraph below), and sends only the blocks it tries again as intra blocks
