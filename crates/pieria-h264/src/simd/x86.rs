@@ -1,11 +1,11 @@
 //! x86-64: SSE2, which every x86-64 processor has; checked for at run time all the same.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128, _mm_packs_epi32,
-    _mm_packus_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_srai_epi32, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_sub_epi32, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
-    _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi32, _mm_adds_epi16, _mm_cvtsi64_si128, _mm_loadl_epi64, _mm_loadu_si128,
+    _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_srai_epi32,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi32, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
+    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
 mod deblock;
@@ -168,8 +168,20 @@ fn transpose4(v: [__m128i; 4]) -> [__m128i; 4] {
     ]
 }
 
-/// [`super::idct4_add`] with SSE2, as NEON does it: saturating packs narrow the sums, which
-/// fit 16 bits, to 8 bits clipped.
+/// Two rows of a 4x4 block's samples, each a 32-bit number in a register, as eight 16-bit
+/// lanes.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn widen_rows(a: &[u8; 4], b: &[u8; 4]) -> __m128i {
+    let pair = u64::from(u32::from_le_bytes(*a)) | u64::from(u32::from_le_bytes(*b)) << 32;
+    _mm_unpacklo_epi8(_mm_cvtsi64_si128(pair as i64), _mm_setzero_si128())
+}
+
+/// [`super::idct4_add`] with SSE2. The residual, `(sum + 32) >> 6` in 32 bits, is narrowed to
+/// 16 bits with saturation and added to the samples with saturation, two rows to a vector, and
+/// the sums narrowed to bytes with saturation. That clips as the twin does: a residual past 16
+/// bits stays past the samples' range whatever sample is added to it. The samples go from
+/// their rows to the vectors through registers, and the block comes back in one store.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn idct4_add_sse2(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
@@ -179,18 +191,21 @@ fn idct4_add_sse2(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
         *reg = unsafe { _mm_loadu_si128(row.as_ptr().cast::<__m128i>()) };
     }
     let f = transpose4(idct4_pass(transpose4(rows)));
-    let r = idct4_pass(f);
-    let mut out = [[0u8; 4]; 4];
-    for ((o, p), v) in out.iter_mut().zip(px).zip(r) {
-        let p = [p[0], p[1], p[2], p[3]].map(i32::from);
-        // SAFETY: the load reads the 16 bytes of an array of 4 numbers of 4 bytes.
-        let p = unsafe { _mm_loadu_si128(p.as_ptr().cast::<__m128i>()) };
-        let sum = _mm_add_epi32(_mm_srai_epi32::<6>(_mm_add_epi32(v, _mm_set1_epi32(32))), p);
-        let words = _mm_packs_epi32(sum, sum);
-        let bytes = _mm_cvtsi128_si32(_mm_packus_epi16(words, words));
-        *o = bytes.to_le_bytes();
-    }
-    out
+    let round = _mm_set1_epi32(32);
+    let [r0, r1, r2, r3] = idct4_pass(f).map(|v| _mm_srai_epi32::<6>(_mm_add_epi32(v, round)));
+    let [p0, p1, p2, p3] = px;
+    let upper = _mm_adds_epi16(_mm_packs_epi32(r0, r1), widen_rows(p0, p1));
+    let lower = _mm_adds_epi16(_mm_packs_epi32(r2, r3), widen_rows(p2, p3));
+    let mut out = [0u8; 16];
+    // SAFETY: the store writes the 16 bytes of an array of 16.
+    unsafe {
+        _mm_storeu_si128(
+            out.as_mut_ptr().cast::<__m128i>(),
+            _mm_packus_epi16(upper, lower),
+        )
+    };
+    let (rows, _) = out.as_chunks::<4>();
+    std::array::from_fn(|y| rows.get(y).copied().unwrap_or_default())
 }
 
 /// [`super::idct8_add`] on x86-64.
