@@ -1,7 +1,7 @@
 //! Speed presets: how much of its search the encoder does, from all of it (preset 0, what
 //! earlier versions did) to the least that still holds its quality near (preset 4), then the
-//! fast search (preset 5), which decides each block of an inter frame once from a cheap motion
-//! search. Each step up to 4 drops the choices that measured the least gain for their time on
+//! fast search (preset 5), which decides each block once: of an inter frame from a cheap motion
+//! search, of a key frame from the intra mode nearest its source. Each step up to 4 drops the choices that measured the least gain for their time on
 //! 1080p clips (`docs/decisions/av1-encoder.md`). A preset changes what is searched, never what is coded
 //! from a choice, so every preset's streams decode to the encoder's reconstruction.
 
@@ -87,8 +87,9 @@ pub(crate) struct Effort {
     pub(crate) cdef_refine: usize,
     /// How many of the 16 self guided sets are tried, spread over them.
     pub(crate) sgr_sets: usize,
-    /// Whether inter frames are searched the fast way (`search::fast`) and the deblocking
-    /// filter's levels follow the quantizer without a search.
+    /// Whether frames are searched the fast way (`search::fast` for inter frames,
+    /// `search::key` for key frames) and the deblocking filter's levels follow the quantizer
+    /// without a search.
     pub(crate) fast: bool,
     /// How many times the Wiener filter's horizontal and vertical taps are solved in turn.
     pub(crate) wiener_rounds: usize,
