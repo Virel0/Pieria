@@ -179,7 +179,7 @@ before were set on, against the arm64 build (20,636 complete of 21,977 within it
 in every sample against both builds' whole decodes and up to the loudest frames its writer
 makes, and that the frames taken before stay within the LPC test's tolerance.
 
-Decided 2026-12-19 (owner): the tonal part's DCT-IV runs through a 64-point complex FFT
+Decided 2026-12-19: the tonal part's DCT-IV runs through a 64-point complex FFT
 (`lbr/synthesis/dct.rs`) instead of the sums of its definition. It rounds differently, so the
 samples change, by at most 5.7e-6 (`lbr-bound.dtshd`, at a peak of 13) and 2.98e-7 on the real
 track. Why: the sums took most of a frame's time, and with them a long track took twice as long
