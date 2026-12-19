@@ -46,6 +46,11 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         }
         streams.push(stream);
     }
+    for labels in pieria_mp4::labels(source, limits)? {
+        if let Some(s) = streams.iter_mut().find(|s| s.id == u64::from(labels.track)) {
+            label(s, &labels);
+        }
+    }
     let duration_ns = duration_ns(&movie, &timings);
     let start_ns = movie
         .tracks
@@ -214,6 +219,28 @@ fn stream(
         commentary: None,
         details,
     }
+}
+
+/// The role scheme of MPEG-DASH, which ffmpeg's writer gives its `kind` atoms.
+const DASH_ROLE: &str = "urn:mpeg:dash:role:2011";
+
+/// A stream's name and roles from its track's user data, as ffmpeg writes them and ffprobe reads
+/// them (`docs/observations/mp4-track-labels.md`): `forced-subtitle` forced, `commentary`,
+/// `caption` for the hard of hearing and `description` for the visually impaired. A role the
+/// track doesn't name stays unknown.
+fn label(s: &mut Stream, labels: &pieria_mp4::Labels) {
+    s.title.clone_from(&labels.name);
+    let has = |role: &str| {
+        labels
+            .kinds
+            .iter()
+            .any(|(scheme, value)| scheme == DASH_ROLE && value == role)
+    };
+    s.forced = has("forced-subtitle");
+    let role = |role: &str| has(role).then_some(true);
+    s.commentary = role("commentary");
+    s.hearing_impaired = role("caption");
+    s.visual_impaired = role("description");
 }
 
 /// The extended language tag if the track has one, else its ISO 639-2 code, Macintosh codes

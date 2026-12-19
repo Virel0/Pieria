@@ -43,8 +43,16 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         let end = link_end(source, &serials, at, size)?;
         let mut longest = None;
         let mut streams = Vec::with_capacity(logical.len());
+        // The first link's streams are the report's: their comments name them.
+        let comments = match first_link {
+            None => stream_comments(&mut reader, at, &logical)?,
+            Some(_) => Vec::new(),
+        };
         for (index, l) in logical.iter().enumerate() {
-            let stream = stream(index, l);
+            let mut stream = stream(index, l);
+            if let Some(Some(c)) = comments.get(index) {
+                name(&mut stream, c);
+            }
             let last = last_granule(source, l.serial, at, end)?.map(|(g, _)| g);
             longest = longest.max(last.and_then(|g| length_ns(&stream, g)));
             streams.push(stream);
@@ -73,6 +81,56 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         chapters: Vec::new(),
         attachments: Vec::new(),
     })
+}
+
+/// A stream's comments, as (name, value) pairs.
+type Comments = Vec<(String, String)>;
+
+/// How many packets after a link's first are looked at for its streams' comment headers, which
+/// come first, a stream at a time: enough for FLAC's metadata blocks before its comments.
+const HEADER_PACKETS: usize = 64;
+
+/// The comments of each of `logical`'s streams, from the link at `at`: the comment header each
+/// stream's packets start with, if one comes within the first packets.
+fn stream_comments<S: Source + ?Sized>(
+    reader: &mut OggReader<'_, S>,
+    at: u64,
+    logical: &[Logical],
+) -> Result<Vec<Option<Comments>>, Error> {
+    let mut found: Vec<Option<Comments>> = vec![None; logical.len()];
+    reader.seek(at);
+    for _ in 0..HEADER_PACKETS.saturating_add(logical.len()) {
+        if found.iter().all(Option::is_some) {
+            break;
+        }
+        let Some(p) = reader.next_packet()? else {
+            break;
+        };
+        let Some(i) = logical.iter().position(|l| l.serial == p.serial) else {
+            continue;
+        };
+        if p.first || found.get(i).is_some_and(Option::is_some) {
+            continue;
+        }
+        let flac = logical.get(i).is_some_and(|l| l.codec == OggCodec::Flac);
+        if let Some(slot) = found.get_mut(i) {
+            *slot = crate::tags::stream_comments(p.data, flac);
+        }
+    }
+    Ok(found)
+}
+
+/// A stream's language and title from its `LANGUAGE` and `TITLE` comments, which ffprobe gives
+/// as the stream's tags; `und` and an empty language count as none.
+fn name(stream: &mut Stream, comments: &[(String, String)]) {
+    let find = |name: &str| {
+        comments
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    stream.language = find("language").filter(|l| !l.is_empty() && l != "und");
+    stream.title = find("title").filter(|t| !t.is_empty());
 }
 
 /// The logical streams whose first pages start the link at `at`: every first page of a link

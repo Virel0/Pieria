@@ -28,6 +28,13 @@ fuzz_target!(|data: &[u8]| {
             .filter_map(|m| m.rotation())
             .all(|r| [0, 90, 180, -90].contains(&r))
     );
+    // Track names and roles read for the tracks the movie has.
+    let labels = pieria_mp4::labels(data, &Limits::default()).expect("a movie that reads has them");
+    assert!(
+        labels
+            .iter()
+            .all(|l| ids.contains(&l.track) && l.kinds.len() <= 32)
+    );
     for track in &movie.tracks {
         assert!(track.timescale != 0);
         if let Ok(walk) = samples(&track.sample_tables) {
