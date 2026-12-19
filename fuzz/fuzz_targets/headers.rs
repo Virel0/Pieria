@@ -120,7 +120,19 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     built_boxes(data);
-    let _ = nal::rbsp(data);
+    // Emulation prevention bytes taken out by the search and a byte at a time, as clause
+    // 7.3.1 words it.
+    let mut by_bytes = Vec::with_capacity(data.len());
+    let mut zeros = 0;
+    for &byte in data {
+        if zeros >= 2 && byte == 0x03 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        by_bytes.push(byte);
+    }
+    assert_eq!(nal::rbsp(data), by_bytes);
     for size in 1..=4 {
         if let Ok(units) = nal::length_prefixed(data, size) {
             let held: usize = units.iter().map(|u| u.len() + usize::from(size)).sum();

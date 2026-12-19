@@ -213,3 +213,81 @@ fn whole_sample_blocks_are_the_same_from_a_plane_held_whole_and_line_by_line() {
         &mut a
     ));
 }
+
+#[test]
+fn a_blocks_rows_come_a_stride_apart_as_far_as_the_data_goes() {
+    // A window of 5 rows 24 apart, each sample its row and column, cut after the last row's
+    // 9th sample, as a block's reference samples are at a plane's end.
+    let data: Vec<u8> = (0..4 * STRIDE + 9)
+        .map(|i| (16 * (i / STRIDE) + i % STRIDE) as u8)
+        .collect();
+    let src = Src {
+        data: &data,
+        origin: 0,
+        stride: STRIDE,
+    };
+    for (r, c) in [(0, 0), (1, 2), (3, 8)] {
+        let mut lines = src.lines(r, c);
+        for row in r..5 {
+            let line = lines.row();
+            // Every row starts at its sample and holds all the data after it.
+            assert_eq!(line.len(), data.len() - (row * STRIDE + c), "row {row}");
+            assert_eq!(line[0], (16 * row + c) as u8, "row {row}");
+        }
+        // Past the last row there is nothing, however often it is asked for.
+        assert!(lines.row().is_empty() && lines.row().is_empty());
+    }
+    // The last row cut short of a column asked for: no rows at all from there.
+    assert!(src.lines(4, 9).row().is_empty());
+    assert!(src.lines(7, 0).row().is_empty());
+    // A source that starts inside its data, as a block inside a reference plane does.
+    let inner = Src {
+        data: &data,
+        origin: STRIDE + 3,
+        stride: STRIDE,
+    };
+    let mut lines = inner.lines(1, 1);
+    assert_eq!(lines.row()[..2], [36, 37]);
+    assert_eq!(lines.row()[..2], [52, 53]);
+}
+
+#[test]
+fn the_twins_filter_a_window_cut_after_its_last_sample() {
+    // The twins alone, with no vector code: a window of any bytes, whole and cut after the
+    // last sample an 8x8 block needs, gives the same samples, and leaves the rest of the
+    // prediction as it was.
+    let mut rng = Noise(0x2545_F491);
+    let win: Vec<u8> = (0..ROWS * STRIDE).map(|_| rng.next() as u8).collect();
+    let need = 12 * STRIDE + 13;
+    let whole = Src {
+        data: &win,
+        origin: 0,
+        stride: STRIDE,
+    };
+    let cut = Src {
+        data: &win[..need],
+        ..whole
+    };
+    let wh = (8, 8);
+    let both = |f: &dyn Fn(Src<'_>, &mut [u8; 256])| {
+        let (mut a, mut b) = ([7u8; 256], [7u8; 256]);
+        f(whole, &mut a);
+        f(cut, &mut b);
+        assert_eq!(a, b);
+        assert!(a.chunks(16).all(|row| row[8..] == [7; 8]));
+        assert!(a[8 * 16..].iter().all(|&s| s == 7));
+        a
+    };
+    let h = both(&|s, o| horizontal_twin(s, 2, wh, o));
+    let v = both(&|s, o| vertical_twin(s, 2, wh, o));
+    let j = both(&|s, o| centre_twin(s, wh, o));
+    assert!(h != v && v != j);
+    let (mut c, mut d) = ([7u8; 64], [7u8; 64]);
+    chroma_twin(whole, [20, 12, 20, 12], (8, 8), &mut c);
+    let cut = Src {
+        data: &win[..8 * STRIDE + 9],
+        ..whole
+    };
+    chroma_twin(cut, [20, 12, 20, 12], (8, 8), &mut d);
+    assert_eq!(c, d);
+}

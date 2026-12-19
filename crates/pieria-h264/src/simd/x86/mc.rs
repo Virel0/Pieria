@@ -8,7 +8,7 @@ use std::arch::x86_64::{
     _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
-use crate::mc::interp::{ROWS, Src};
+use crate::mc::interp::Src;
 
 /// [`crate::simd::luma_horizontal`] on x86-64.
 pub(in crate::simd) fn luma_horizontal(
@@ -56,19 +56,17 @@ pub(in crate::simd) fn chroma_bilinear(
     unsafe { chroma_bilinear_sse2(src, weights, wh, out) }
 }
 
-/// The 16 bytes of `bytes` from `at`, zeros past its end: a filter's last row in a reference
+/// The first 16 bytes of `bytes`, zeros past its end: a filter's last row in a reference
 /// plane may need fewer than 16 at the plane's end.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn load16(bytes: &[u8], at: usize) -> __m128i {
-    let tail = bytes.get(at..).unwrap_or_default();
+fn load16(bytes: &[u8]) -> __m128i {
     let mut part = [0u8; 16];
-    let b = match tail.first_chunk::<16>() {
+    let b = match bytes.first_chunk::<16>() {
         Some(b) => b,
         None => {
-            let n = tail.len().min(16);
-            if let (Some(d), Some(s)) = (part.get_mut(..n), tail.get(..n)) {
-                d.copy_from_slice(s);
+            for (d, &s) in part.iter_mut().zip(bytes) {
+                *d = s;
             }
             &part
         }
@@ -141,11 +139,12 @@ fn round5(sum: __m128i) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse2")]
 fn luma_horizontal_sse2(src: Src<'_>, r0: usize, (w, h): (usize, usize), out: &mut [u8; 256]) {
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
-        let at = src.at(r0 + y, 0);
-        let low = round5(row_sums(load16(src.data, at)));
+    let mut lines = src.lines(r0, 0);
+    for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
+        let row = lines.row();
+        let low = round5(row_sums(load16(row)));
         let high = if w >= 16 {
-            round5(row_sums(load16(src.data, at + 8)))
+            round5(row_sums(load16(row.get(8..).unwrap_or_default())))
         } else {
             low
         };
@@ -153,16 +152,33 @@ fn luma_horizontal_sse2(src: Src<'_>, r0: usize, (w, h): (usize, usize), out: &m
     }
 }
 
-/// [`luma_vertical`] with SSE2: 16 samples of six rows widened, each half summed down.
+/// Both halves of a row's 16 samples widened to 16 bits.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn widen(v: __m128i) -> [__m128i; 2] {
+    let z = _mm_setzero_si128();
+    [_mm_unpacklo_epi8(v, z), _mm_unpackhi_epi8(v, z)]
+}
+
+/// [`luma_vertical`] with SSE2: 16 samples of six rows widened, each half summed down. Five
+/// of the six rows are the row above's, kept widened from one row to the next.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn luma_vertical_sse2(src: Src<'_>, c0: usize, (w, h): (usize, usize), out: &mut [u8; 256]) {
-    let z = _mm_setzero_si128();
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
-        let rows: [__m128i; 6] = std::array::from_fn(|k| load16(src.data, src.at(y + k, c0)));
-        let low = round5(sum6(rows.map(|r| _mm_unpacklo_epi8(r, z))));
+    let mut lines = src.lines(0, c0);
+    let z = [_mm_setzero_si128(); 2];
+    let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
+    for held in [&mut b, &mut c, &mut d, &mut e, &mut f] {
+        *held = widen(load16(lines.row()));
+    }
+    for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
+        let a = b;
+        [b, c, d, e] = [c, d, e, f];
+        f = widen(load16(lines.row()));
+        let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
+        let low = round5(sum6([al, bl, cl, dl, el, fl]));
         let high = if w >= 16 {
-            round5(sum6(rows.map(|r| _mm_unpackhi_epi8(r, z))))
+            round5(sum6([ah, bh, ch, dh, eh, fh]))
         } else {
             low
         };
@@ -205,24 +221,41 @@ fn centre8(s: [__m128i; 6]) -> __m128i {
     _mm_packs_epi32(low, high)
 }
 
-/// [`luma_centre`] with SSE2: the row sums of every row of `src`, then the sums down them.
+/// The 6-tap sums along a row of its first 8 samples and, where `wide`, of the 8 after.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn row_sums_of(row: &[u8], wide: bool) -> [__m128i; 2] {
+    let low = row_sums(load16(row));
+    if wide {
+        [low, row_sums(load16(row.get(8..).unwrap_or_default()))]
+    } else {
+        [low, low]
+    }
+}
+
+/// [`luma_centre`] with SSE2: the row sums of each row of `src`, and the sums down six of
+/// them, five of which are the row above's, kept from one row to the next.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn luma_centre_sse2(src: Src<'_>, (w, h): (usize, usize), out: &mut [u8; 256]) {
-    let mut low = [_mm_setzero_si128(); ROWS];
-    let mut high = [_mm_setzero_si128(); ROWS];
-    for (r, (l, hi)) in low.iter_mut().zip(high.iter_mut()).take(h + 5).enumerate() {
-        *l = row_sums(load16(src.data, src.at(r, 0)));
-        if w >= 16 {
-            *hi = row_sums(load16(src.data, src.at(r, 8)));
-        }
+    let mut lines = src.lines(0, 0);
+    let wide = w >= 16;
+    let z = [_mm_setzero_si128(); 2];
+    let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
+    for held in [&mut b, &mut c, &mut d, &mut e, &mut f] {
+        *held = row_sums_of(lines.row(), wide);
     }
-    let six = |sums: &[__m128i; ROWS], y: usize| -> [__m128i; 6] {
-        std::array::from_fn(|k| sums.get(y + k).copied().unwrap_or(_mm_setzero_si128()))
-    };
-    for (y, o) in out.as_chunks_mut::<16>().0.iter_mut().take(h).enumerate() {
-        let l = centre8(six(&low, y));
-        let hi = if w >= 16 { centre8(six(&high, y)) } else { l };
+    for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
+        let a = b;
+        [b, c, d, e] = [c, d, e, f];
+        f = row_sums_of(lines.row(), wide);
+        let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
+        let l = centre8([al, bl, cl, dl, el, fl]);
+        let hi = if wide {
+            centre8([ah, bh, ch, dh, eh, fh])
+        } else {
+            l
+        };
         store(o, _mm_packus_epi16(l, hi), w);
     }
 }
@@ -238,13 +271,28 @@ fn average_sse2(out: &mut [u8; 256], other: &[u8; 256], (w, h): (usize, usize)) 
         .zip(other.as_chunks::<16>().0)
         .take(h)
     {
-        let v = _mm_avg_epu8(load16(o, 0), load16(p, 0));
+        let v = _mm_avg_epu8(load16(o), load16(p));
         store(o, v, w);
     }
 }
 
+/// A row's 8 samples and the 8 a column on, widened to 16 bits: the two corners a chroma
+/// sample's row gives.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn corners(row: &[u8]) -> [__m128i; 2] {
+    let z = _mm_setzero_si128();
+    let v = load16(row);
+    [
+        _mm_unpacklo_epi8(v, z),
+        _mm_unpacklo_epi8(_mm_srli_si128::<1>(v), z),
+    ]
+}
+
 /// [`chroma_bilinear`] with SSE2: each corner's 8 samples widened, weighted and summed in 16
-/// bits, then `(sum + 32) >> 6`.
+/// bits, then `(sum + 32) >> 6`. A row's lower corners are the next row's upper ones, kept
+/// widened; and where the lower corners' weights are both 0, as at a vector with no vertical
+/// fraction, their products are left out, being 0.
 #[inline]
 #[target_feature(enable = "sse2")]
 fn chroma_bilinear_sse2(
@@ -253,22 +301,30 @@ fn chroma_bilinear_sse2(
     (w, h): (usize, usize),
     out: &mut [u8; 64],
 ) {
-    let z = _mm_setzero_si128();
     let [wa, wb, wc, wd] = weights.map(|x| _mm_set1_epi16(x as i16));
-    let widen = |v: __m128i| {
-        (
-            _mm_unpacklo_epi8(v, z),
-            _mm_unpacklo_epi8(_mm_srli_si128::<1>(v), z),
-        )
+    let half = _mm_set1_epi16(32);
+    let mut lines = src.lines(0, 0);
+    let rows = out.as_chunks_mut::<8>().0.iter_mut().take(h);
+    let narrow = |sum: __m128i| {
+        let v = _mm_srli_epi16::<6>(_mm_add_epi16(sum, half));
+        _mm_packus_epi16(v, v)
     };
-    for (r, o) in out.as_chunks_mut::<8>().0.iter_mut().take(h).enumerate() {
-        let (a, b) = widen(load16(src.data, src.at(r, 0)));
-        let (c, d) = widen(load16(src.data, src.at(r + 1, 0)));
+    if weights[2] == 0 && weights[3] == 0 {
+        for o in rows {
+            let [a, b] = corners(lines.row());
+            let top = _mm_add_epi16(_mm_mullo_epi16(a, wa), _mm_mullo_epi16(b, wb));
+            store(o, narrow(top), w);
+        }
+        return;
+    }
+    let [mut c, mut d] = corners(lines.row());
+    for o in rows {
+        let [a, b] = [c, d];
+        [c, d] = corners(lines.row());
         let sum = _mm_add_epi16(
             _mm_add_epi16(_mm_mullo_epi16(a, wa), _mm_mullo_epi16(b, wb)),
             _mm_add_epi16(_mm_mullo_epi16(c, wc), _mm_mullo_epi16(d, wd)),
         );
-        let v = _mm_srli_epi16::<6>(_mm_add_epi16(sum, _mm_set1_epi16(32)));
-        store(o, _mm_packus_epi16(v, v), w);
+        store(o, narrow(sum), w);
     }
 }

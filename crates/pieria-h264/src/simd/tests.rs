@@ -199,3 +199,57 @@ fn interpolation_matches_its_twins() {
         }
     }
 }
+
+/// The interpolation filters against their twins on a few windows, at every block size, whole
+/// and cut after the last sample needed: small enough to run under an interpreter that checks
+/// every load and store, as [`interpolation_matches_its_twins`]'s 3,000 rounds are not.
+#[test]
+fn interpolation_matches_its_twins_on_a_few_windows() {
+    let mut seed = 0x27D4_EB2Fu32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for round in 0..3 {
+        let win: [u8; 504] = window_bytes(round, &mut next);
+        let other: [u8; 256] = window_bytes(round, &mut next);
+        let before: [u8; 256] = window_bytes(round + 1, &mut next);
+        for (w, h) in [(16, 16), (16, 8), (8, 16), (8, 4), (4, 8), (4, 4)] {
+            for src in sources(&win, h + 5, w + 5) {
+                let at = 2 + round % 2;
+                let (mut a, mut b) = (before, before);
+                luma_horizontal(src, at, (w, h), &mut a);
+                interp::horizontal_twin(src, at, (w, h), &mut b);
+                assert_eq!(a, b, "horizontal {w}x{h}");
+                let (mut a, mut b) = (before, before);
+                luma_vertical(src, at, (w, h), &mut a);
+                interp::vertical_twin(src, at, (w, h), &mut b);
+                assert_eq!(a, b, "vertical {w}x{h}");
+                let (mut a, mut b) = (before, before);
+                luma_centre(src, (w, h), &mut a);
+                interp::centre_twin(src, (w, h), &mut b);
+                assert_eq!(a, b, "centre {w}x{h}");
+            }
+            let (mut a, mut b) = (before, before);
+            average(&mut a, &other, (w, h));
+            interp::average_twin(&mut b, &other, (w, h));
+            assert_eq!(a, b, "average {w}x{h}");
+        }
+        let cwin: [u8; 216] = window_bytes(round, &mut next);
+        let cbefore: [u8; 64] = window_bytes(round + 1, &mut next);
+        // A vector with both fractions, with no vertical one, and with no horizontal one.
+        for (fx, fy) in [(3u16, 5u16), (6, 0), (0, 7), (0, 0)] {
+            let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
+            for (w, h) in [(8, 8), (8, 4), (4, 8), (4, 2), (2, 4), (2, 2)] {
+                for src in sources(&cwin, h + 1, w + 1) {
+                    let (mut a, mut b) = (cbefore, cbefore);
+                    chroma_bilinear(src, weights, (w, h), &mut a);
+                    interp::chroma_twin(src, weights, (w, h), &mut b);
+                    assert_eq!(a, b, "chroma {w}x{h} {weights:?}");
+                }
+            }
+        }
+    }
+}

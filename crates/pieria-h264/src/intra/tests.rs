@@ -129,3 +129,105 @@ fn chroma_dc_takes_the_left_samples_of_each_half_as_they_are_there() {
     // bottom ones take the bottom half's left samples.
     assert_eq!((b[0][0], b[0][4], b[4][0], b[4][4]), (128, 128, 7, 7));
 }
+
+/// A block predicted a sample at a time, each from its mode's formula and written where it is
+/// in the plane: what the blocks formed by rows are compared with.
+fn by_samples<const T: usize, const N: usize>(
+    plane: &mut [u8],
+    at: At,
+    mode: u8,
+    edges: Edges,
+    filter: bool,
+) {
+    let raw = Around::<T, N>::read(plane, at, edges);
+    let p = if filter {
+        let (top, left) = (raw.top.first_chunk::<16>(), raw.left.first_chunk::<8>());
+        let f = filtered(
+            &Around::<16, 8> {
+                top: *top.unwrap(),
+                left: *left.unwrap(),
+                corner: raw.corner,
+            },
+            edges,
+        );
+        Around::<T, N> {
+            top: std::array::from_fn(|i| f.top[i]),
+            left: std::array::from_fn(|i| f.left[i]),
+            corner: f.corner,
+        }
+    } else {
+        raw
+    };
+    let dc = dc(&p.top[..N], &p.left, edges);
+    for y in 0..N as isize {
+        for x in 0..N as isize {
+            let v = match mode {
+                0 => p.t(x),
+                1 => p.l(y),
+                2 => dc,
+                _ => directional(&p, N as isize, mode, x, y),
+            };
+            plane[at.offset + y as usize * at.stride + x as usize] = v.clamp(0, 255) as u8;
+        }
+    }
+}
+
+#[test]
+fn blocks_formed_by_rows_are_the_samples_one_by_one() {
+    let mut seed = 0xC2B2_AE35u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for round in 0..400 {
+        let stride = 24 + (next() % 9) as usize;
+        let plane: Vec<u8> = (0..stride * 20)
+            .map(|_| match round % 3 {
+                0 => [0, 255][(next() % 2) as usize],
+                _ => next() as u8,
+            })
+            .collect();
+        let at = At {
+            offset: (1 + (next() % 4) as usize) * stride + 1 + (next() % 6) as usize,
+            stride,
+        };
+        let bit = |b: u32| b % 2 == 1;
+        let edges = Edges {
+            left: bit(next()),
+            top: bit(next()),
+            top_right: bit(next()),
+            top_left: bit(next()),
+        };
+        for mode in 0..9 {
+            let (mut a, mut b) = (plane.clone(), plane.clone());
+            predict_4x4(&mut a, at, mode, edges);
+            by_samples::<8, 4>(&mut b, at, mode, edges, false);
+            assert_eq!(a, b, "4x4 mode {mode} {edges:?}");
+            let (mut a, mut b) = (plane.clone(), plane.clone());
+            predict_8x8(&mut a, at, mode, edges);
+            by_samples::<16, 8>(&mut b, at, mode, edges, true);
+            assert_eq!(a, b, "8x8 mode {mode} {edges:?}");
+        }
+    }
+}
+
+#[test]
+fn a_block_past_the_planes_end_writes_only_the_lines_it_holds() {
+    // A 4x4 block whose last line the plane holds two samples of: its first three lines are
+    // written, and nothing else changes.
+    let (mut p, at) = plane();
+    let cut = at.offset + 3 * at.stride + 2;
+    let before = p;
+    predict_4x4(&mut p[..cut], at, 0, ALL);
+    let mut same = before;
+    for y in 0..3 {
+        same[at.offset + y * at.stride..][..4].copy_from_slice(&[10, 20, 30, 40]);
+    }
+    assert_eq!(p, same);
+    // A block that starts past the plane's end writes nothing.
+    let mut none = before;
+    predict_square::<8>(&mut none[..at.offset], at, 2, ALL);
+    assert_eq!(none, before);
+}
