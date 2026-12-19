@@ -16,6 +16,7 @@ mod keyframes;
 mod mkv;
 mod mp4;
 mod ogg;
+mod packets;
 mod raw;
 mod report;
 pub mod speakers;
@@ -29,6 +30,7 @@ pub use codec::Codec;
 pub use keyframes::{Keyframe, KeyframeList, keyframes};
 pub use mkv::track_colour;
 pub use mp4::entry_colour;
+pub use packets::{End, Interval, Packet, PacketList, packets};
 pub use raw::{RawFile, id3_end};
 pub use report::{
     Attachment, Audio, AudioProfile, Chapter, Chroma, Colour, Container, Details, DolbyVision, Hdr,

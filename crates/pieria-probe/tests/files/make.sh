@@ -320,3 +320,36 @@ for s in json.load(sys.stdin)["streams"]:
                                     tags.get("mimetype", ""), tags.get("filename", ""), size)))
 ' "$sizes"
 done > cover-ffprobe.txt
+# H.264 with two B-frames between references and a keyframe every half second, six seconds of
+# 64x48 at 24 frames a second, with AAC beside it, in each container `pieria packets` reads:
+# Matroska with cues and without (written to a pipe, where ffmpeg writes none), MP4, MPEG-TS and
+# AVI; then ffprobe's video packets for the stretches the packet tests read, one block a file,
+# each line `pts,dts,flags`.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=24:d=6 -f lavfi -i "sine=f=440:d=6:r=8000" \
+  -c:v libx264 -preset veryfast -crf 45 -g 12 -keyint_min 12 -sc_threshold 0 -bf 2 \
+  -pix_fmt yuv420p -c:a aac -b:a 16k packets.mkv
+for out in packets.mp4 packets.ts; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i packets.mkv -c copy "$out"
+done
+# shellcheck disable=SC2086
+ffmpeg $quiet -i packets.mkv -c copy -f matroska - > packets-uncued.mkv
+# AVI encoded apart, at 24 frames a second: a copy would keep Matroska's millisecond clock and
+# fill each gap between frames with empty chunks.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=24:d=6 -c:v libx264 -preset veryfast -crf 45 \
+  -g 12 -keyint_min 12 -sc_threshold 0 -bf 2 -pix_fmt yuv420p packets.avi
+# ffprobe lands a transport stream's seeks on frames near the time asked, not on keyframes, so
+# that file's reference is its whole list, from which the tests pick the keyframe before each
+# start.
+intervals='%+#5,1.95%+#1,2.3%+#1,0%+#1,9%+#1,-5%+#1,1.2%1.5,2.5%+0.3,5.4%'
+for name in packets.mkv packets-uncued.mkv packets.mp4 packets.avi packets.ts; do
+  echo "$name"
+  case $name in
+    *.ts) set -- ;;
+    *) set -- -read_intervals "$intervals" ;;
+  esac
+  ffprobe -v error -select_streams v:0 "$@" -show_entries packet=pts_time,dts_time,flags \
+    -of csv=p=0 "$name" | sed 's/,$//'
+done > packets-ffprobe.txt

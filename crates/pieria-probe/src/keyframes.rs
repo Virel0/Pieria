@@ -120,7 +120,10 @@ fn not_video() -> Error {
 }
 
 /// The stream asked for, or the first video stream.
-fn pick(report: &Report, stream: Option<usize>) -> Result<(usize, &crate::Stream), Error> {
+pub(crate) fn pick(
+    report: &Report,
+    stream: Option<usize>,
+) -> Result<(usize, &crate::Stream), Error> {
     match stream {
         Some(i) => report.streams.get(i).map(|s| (i, s)).ok_or(Error::Invalid {
             at: 0,
@@ -200,7 +203,7 @@ fn mp4<S: Source + ?Sized>(source: &S, id: u64, limits: &Limits) -> Result<Vec<K
 /// A time in `track`'s media ticks on the movie's timeline in nanoseconds, through its edit
 /// list as Apple's QuickTime File Format describes it: after the leading empty edits, counted
 /// from the first edit's media time.
-fn on_movie(movie: &Movie, track: &Track, ticks: i64) -> i64 {
+pub(crate) fn on_movie(movie: &Movie, track: &Track, ticks: i64) -> i64 {
     let empty: u64 = track
         .edits
         .iter()
@@ -219,7 +222,7 @@ fn on_movie(movie: &Movie, track: &Track, ticks: i64) -> i64 {
 
 /// How many bytes of each PES packet's data are looked at for a keyframe: enough for the
 /// delimiter, SEI messages and parameter sets before a picture's first slice.
-const HEAD: usize = 4096;
+pub(crate) const HEAD: usize = 4096;
 
 /// A transport stream's keyframes: packets marked as random access points, and those whose
 /// data the codec's own headers say start a keyframe, as Blu-ray's streams mark none.
@@ -258,7 +261,7 @@ const CLOCK: i64 = 90_000;
 const CLOCK_MASK: u64 = (1 << 33) - 1;
 
 /// The file's earliest presentation time, in clock ticks.
-fn start_ticks(ts: &TransportStream) -> u64 {
+pub(crate) fn start_ticks(ts: &TransportStream) -> u64 {
     ts.programs
         .iter()
         .flat_map(|p| &p.streams)
@@ -269,7 +272,7 @@ fn start_ticks(ts: &TransportStream) -> u64 {
 
 /// A clock time in nanoseconds, counted on from `start` across the clock's wrap: within half
 /// the clock's range before `start` it counts as before, as a decode time can be.
-fn clock_ns(start: u64, ticks: u64) -> i64 {
+pub(crate) fn clock_ns(start: u64, ticks: u64) -> i64 {
     let ahead = ticks.wrapping_sub(start) & CLOCK_MASK;
     let offset =
         i64::try_from(ahead).unwrap_or(0) - if ahead > CLOCK_MASK / 2 { 1 << 33 } else { 0 };
