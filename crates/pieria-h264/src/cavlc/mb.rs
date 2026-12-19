@@ -32,46 +32,62 @@ impl<'a, L: Layout> Cavlc<'a, L> {
     /// neighbour inside the macroblock comes before the block (6.4.11.4), so its count is read
     /// from the grid next to the block's without looking the block up.
     fn luma_nc(&self, pic: &Current, at: Here, (x, y): (usize, usize), blk: u8) -> i32 {
-        let count = |nx, ny| {
-            pic.block::<L>(nx, ny, at.mb, blk, at.slice)
-                .and_then(|(_, i)| pic.counts.get(i))
-                .map(|&n| i32::from(n))
-        };
-        let near = |back: usize| {
-            (y * pic.w4() + x)
-                .checked_sub(back)
-                .and_then(|i| pic.counts.get(i))
-                .map(|&n| i32::from(n))
-        };
-        let (xi, yi) = (x as isize, y as isize);
+        let count = |i: Option<usize>| i.and_then(|i| pic.counts.get(i)).map(|&n| i32::from(n));
+        let near = |back: usize| count((y * pic.w4() + x).checked_sub(back));
         let left = if x % 4 != 0 {
             near(1)
         } else {
-            count(xi - 1, yi)
+            count(pic.left_of::<L>(at, y % 4))
         };
         let above = if y % 4 != 0 {
             near(pic.w4())
         } else {
-            count(xi, yi - 1)
+            count(pic.above::<L>(at, x % 4))
         };
+        let looked_up = |nx, ny| {
+            pic.block::<L>(nx, ny, at.mb, blk, at.slice)
+                .and_then(|(_, i)| pic.counts.get(i))
+                .map(|&n| i32::from(n))
+        };
+        let (xi, yi) = (x as isize, y as isize);
         debug_assert_eq!(
             (left, above),
-            (count(xi - 1, yi), count(xi, yi - 1)),
-            "a neighbour inside the macroblock, read from the grid and looked up"
+            (looked_up(xi - 1, yi), looked_up(xi, yi - 1)),
+            "a neighbour read from the grid and looked up"
         );
         mean(left, above)
     }
 
-    /// `nC` of chroma 4x4 block `blk` of component `comp`.
+    /// `nC` of chroma 4x4 block `blk` of component `comp`: as [`Cavlc::luma_nc`], in the
+    /// component's grid.
     fn chroma_nc(pic: &Current, at: Here, comp: u8, blk: u8) -> i32 {
-        let x = (at.first.0 / 2 + usize::from(blk % 2)) as isize;
-        let y = (at.first.1 / 2 + usize::from(blk / 2)) as isize;
+        let (col, row) = (usize::from(blk % 2), usize::from(blk / 2));
+        let (x, y) = (at.first.0 / 2 + col, at.first.1 / 2 + row);
         let grid = pic.chroma_counts.get(usize::from(comp));
-        let count = |nx, ny| {
+        let count = |i: Option<usize>| Some(i32::from(*grid.and_then(|g| g.get(i?))?));
+        let w2 = pic.mbs_x * 2;
+        let near = |back: usize| count((y * w2 + x).checked_sub(back));
+        let left = if col != 0 {
+            near(1)
+        } else {
+            count(pic.chroma_left_of::<L>(at, row))
+        };
+        let above = if row != 0 {
+            near(w2)
+        } else {
+            count(pic.chroma_above::<L>(at, col))
+        };
+        let looked_up = |nx, ny| {
             let (_, i) = pic.chroma_block::<L>(nx, ny, at.mb, at.slice)?;
             grid.and_then(|g| g.get(i)).map(|&n| i32::from(n))
         };
-        mean(count(x - 1, y), count(x, y - 1))
+        let (xi, yi) = (x as isize, y as isize);
+        debug_assert_eq!(
+            (left, above),
+            (looked_up(xi - 1, yi), looked_up(xi, yi - 1)),
+            "a chroma neighbour read from the grid and looked up"
+        );
+        mean(left, above)
     }
 }
 

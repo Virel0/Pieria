@@ -231,12 +231,24 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
         (x, y, before): (usize, usize, u8),
         count: u32,
     ) -> Result<u32, Corrupt> {
-        let cond = |dx: isize, dy: isize| {
-            let (nx, ny) = (x as isize + dx, y as isize + dy);
-            pic.block_at::<L>(nx, ny, at.mb, before, at.slice)
-                .is_some_and(|(n, x, y)| Self::ref_counts(pic, (at.mb, n, x, y), list))
+        // A neighbour inside the macroblock is of a partition before this one (6.4.11.7); one
+        // outside is found from the macroblock's side.
+        let counts = |found: Option<(usize, usize, usize)>| {
+            found.is_some_and(|(n, x, y)| Self::ref_counts(pic, (at.mb, n, x, y), list))
         };
-        let inc = usize::from(cond(-1, 0)) + 2 * usize::from(cond(0, -1));
+        let left = match x.checked_sub(1) {
+            Some(nx) if x % 4 != 0 => Some((at.mb, nx, y)),
+            _ => pic.left_block::<L>(at, y % 4),
+        };
+        let above = match y.checked_sub(1) {
+            Some(ny) if y % 4 != 0 => Some((at.mb, x, ny)),
+            _ => pic.above_block::<L>(at, x % 4),
+        };
+        let searched = |dx: isize, dy: isize| {
+            pic.block_at::<L>(x as isize + dx, y as isize + dy, at.mb, before, at.slice)
+        };
+        debug_assert_eq!((left, above), (searched(-1, 0), searched(0, -1)));
+        let inc = usize::from(counts(left)) + 2 * usize::from(counts(above));
         let mut v = 0;
         if self.decision(54 + inc) == 1 {
             v = 1;
@@ -261,10 +273,23 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
     ) -> Result<[i32; 2], Corrupt> {
         let mut out = [0; 2];
         let field = pic.mb(at.mb).field;
+        // As for `ref_idx`: a neighbour inside the macroblock is next to the block in the grid.
+        let left = match x.checked_sub(1) {
+            Some(nx) if x % 4 != 0 => Some((at.mb, nx, y)),
+            _ => pic.left_block::<L>(at, y % 4),
+        };
+        let above = match y.checked_sub(1) {
+            Some(ny) if y % 4 != 0 => Some((at.mb, x, ny)),
+            _ => pic.above_block::<L>(at, x % 4),
+        };
+        let searched = |dx: isize, dy: isize| {
+            pic.block_at::<L>(x as isize + dx, y as isize + dy, at.mb, before, at.slice)
+        };
+        debug_assert_eq!((left, above), (searched(-1, 0), searched(0, -1)));
         for (comp, o) in out.iter_mut().enumerate() {
-            let abs = |dx: isize, dy: isize| {
-                let (n, i) =
-                    pic.block::<L>(x as isize + dx, y as isize + dy, at.mb, before, at.slice)?;
+            let abs = |found: Option<(usize, usize, usize)>| {
+                let (n, nx, ny) = found?;
+                let i = ny * pic.w4() + nx;
                 let v = pic
                     .mvd
                     .get(i)?
@@ -282,8 +307,7 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
                     _ => v,
                 })
             };
-            let abs = |dx, dy| abs(dx, dy).unwrap_or(0);
-            let sum = abs(-1, 0) + abs(0, -1);
+            let sum = abs(left).unwrap_or(0) + abs(above).unwrap_or(0);
             let inc = if sum < 3 {
                 0
             } else if sum > 32 {
@@ -298,10 +322,35 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
 
     fn cbp(&mut self, pic: &Current, at: Here, _: bool) -> Result<u8, Corrupt> {
         let mut cbp = 0u8;
-        let (mx, my) = ((at.mb % pic.mbs_x) * 2, (at.mb / pic.mbs_x) * 2);
+        let (mx, my) = (at.first.0 / 2, at.first.1 / 2);
         for b8 in 0..4u8 {
-            let (x, y) = (mx + usize::from(b8 % 2), my + usize::from(b8 / 2));
-            let cond = |nx: isize, ny: isize| -> bool {
+            let (col, row) = (usize::from(b8 % 2), usize::from(b8 / 2));
+            // Whether the 8x8 block holding a 4x4 block outside the macroblock isn't coded: a
+            // bit of its macroblock's pattern, by the block's place in it.
+            let outside = |found: Option<(usize, usize, usize)>| -> bool {
+                let Some((n, x, y)) = found else {
+                    return false;
+                };
+                let m = pic.mb(n);
+                if m.kind == Kind::Pcm {
+                    return false;
+                }
+                let bit = ((y % 4 / 2) * 2 + x % 4 / 2) as u8;
+                m.kind.skip() || m.cbp >> bit & 1 == 0
+            };
+            // The 8x8 block before it in the macroblock, by its bit of the pattern so far.
+            let inside = |bit: u8| cbp >> bit & 1 == 0;
+            let left = if col != 0 {
+                inside(b8 - 1)
+            } else {
+                outside(pic.left_block::<L>(at, 2 * row))
+            };
+            let above = if row != 0 {
+                inside(b8 - 2)
+            } else {
+                outside(pic.above_block::<L>(at, 2 * col))
+            };
+            let searched = |nx: isize, ny: isize| -> bool {
                 let Some((n, x, y)) = pic.block_at::<L>(2 * nx, 2 * ny, at.mb, 4 * b8, at.slice)
                 else {
                     return false;
@@ -318,8 +367,9 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
                 };
                 coded == 0
             };
-            let (x, y) = (x as isize, y as isize);
-            let inc = usize::from(cond(x - 1, y)) + 2 * usize::from(cond(x, y - 1));
+            let (x, y) = ((mx + col) as isize, (my + row) as isize);
+            debug_assert_eq!((left, above), (searched(x - 1, y), searched(x, y - 1)));
+            let inc = usize::from(left) + 2 * usize::from(above);
             cbp |= self.decision(73 + inc) << b8;
         }
         let chroma = |p: &Current, n: usize, two: bool| {

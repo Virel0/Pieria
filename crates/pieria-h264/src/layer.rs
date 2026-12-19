@@ -79,6 +79,37 @@ impl Levels<'_> {
     }
 }
 
+impl Levels<'_> {
+    /// Puts the levels `levels`, each coded at the place of `places` beside it: [`Levels::put`]
+    /// for each, with whether they are scaled asked once for them all.
+    #[inline(always)]
+    pub(crate) fn put_all(&mut self, places: &[u8], levels: &[i32]) {
+        let each = places.iter().zip(levels);
+        match &self.scale {
+            Some(scale) => {
+                for (&i, &level) in each {
+                    let Some(&p) = self.scan.get(usize::from(i)) else {
+                        continue;
+                    };
+                    if let Some(c) = self.out.get_mut(usize::from(p)) {
+                        *c = scale.apply(level, usize::from(p));
+                    }
+                }
+            }
+            None => {
+                for (&i, &level) in each {
+                    let Some(&p) = self.scan.get(usize::from(i)) else {
+                        continue;
+                    };
+                    if let Some(c) = self.out.get_mut(usize::from(p)) {
+                        *c = level;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The syntax elements of a macroblock, as CAVLC (9.2) or CABAC (9.3) read them.
 pub(crate) trait Entropy {
     /// How the picture's macroblocks lie, which the lookups of neighbours follow.
@@ -174,7 +205,7 @@ pub(crate) fn macroblock<E: Entropy>(
     if ty.intra() {
         if ty == MbType::INxN {
             t8 = s.transform_8x8_mode && e.transform_8x8(pic, at)?;
-            intra_modes(e, s, pic, mb, t8)?;
+            intra_modes(e, s, pic, at, t8)?;
         } else {
             set_modes(pic, mb, 2);
         }
@@ -253,17 +284,19 @@ fn intra_modes<E: Entropy>(
     e: &mut E,
     s: &Slice<'_>,
     pic: &mut Current,
-    mb: usize,
+    at: Here,
     t8: bool,
 ) -> Result<(), Corrupt> {
+    let mb = at.mb;
     if t8 && let Some(m) = pic.mbs.get_mut(mb) {
         m.kind = Kind::I8x8;
     }
     let (count, step) = if t8 { (4, 4) } else { (16, 1) };
     for i in 0..count {
         let blk = i * step;
-        let (x, y) = block_xy(pic.mbs_x, mb, blk);
-        let predicted = predicted_mode::<E::L>(s, pic, mb, (x, y), blk as u8);
+        let (x, y) = at.block(blk);
+        debug_assert_eq!((x, y), block_xy(pic.mbs_x, mb, blk));
+        let predicted = predicted_mode::<E::L>(s.constrained_intra, pic, at, (x, y), blk as u8);
         let mode = match e.intra_mode()? {
             None => predicted,
             Some(rem) if rem < predicted => rem,
@@ -282,26 +315,61 @@ fn intra_modes<E: Entropy>(
     Ok(())
 }
 
-/// The predicted intra mode of the block at (`x`, `y`) in the picture's grid: the lesser of
-/// the modes left of it and above it, or DC where either isn't there or is inter under
-/// constrained intra prediction.
+/// The predicted intra mode of the block at (`x`, `y`) in the picture's grid, in the
+/// macroblock at `at`: the lesser of the modes left of it and above it, or DC where either
+/// isn't there or is inter under constrained intra prediction. A neighbour inside the
+/// macroblock comes before the block (6.4.11.4) and is intra, so its mode is read from the
+/// grid next to the block's; one outside is found from the macroblock's side
+/// ([`Current::left_of`], [`Current::above`]).
 fn predicted_mode<L: Layout>(
-    s: &Slice<'_>,
+    constrained: bool,
     pic: &Current,
-    mb: usize,
+    at: Here,
     (x, y): (usize, usize),
     blk: u8,
 ) -> u8 {
-    let (x, y) = (x as isize, y as isize);
-    let mode = |nx, ny| {
-        let (n, i) = pic.block::<L>(nx, ny, mb, blk, s.num)?;
-        if s.constrained_intra && !pic.mb(n).kind.intra() && n != mb {
+    let w4 = pic.w4();
+    let near = |back: usize| {
+        (y * w4 + x)
+            .checked_sub(back)
+            .and_then(|i| pic.modes.get(i))
+    };
+    let across = |found: Option<usize>| {
+        let i = found?;
+        // The macroblock holding a block of the grid: four blocks across and down each.
+        let n = (i / w4.max(1) / 4) * pic.mbs_x + (i % w4.max(1)) / 4;
+        if constrained && !pic.mb(n).kind.intra() {
             return None;
         }
-        pic.modes.get(i).copied()
+        pic.modes.get(i)
     };
-    match (mode(x - 1, y), mode(x, y - 1)) {
-        (Some(a), Some(b)) => a.min(b),
+    let left = if x % 4 != 0 {
+        near(1)
+    } else {
+        across(pic.left_of::<L>(at, y % 4))
+    };
+    let above = if y % 4 != 0 {
+        near(w4)
+    } else {
+        across(pic.above::<L>(at, x % 4))
+    };
+    let searched = |nx, ny| {
+        let (n, i) = pic.block::<L>(nx, ny, at.mb, blk, at.slice)?;
+        if constrained && !pic.mb(n).kind.intra() && n != at.mb {
+            return None;
+        }
+        pic.modes.get(i)
+    };
+    debug_assert_eq!(
+        (left, above),
+        (
+            searched(x as isize - 1, y as isize),
+            searched(x as isize, y as isize - 1)
+        ),
+        "block {blk}'s neighbours read from the grid and searched for"
+    );
+    match (left, above) {
+        (Some(&a), Some(&b)) => a.min(b),
         _ => 2,
     }
 }
@@ -326,3 +394,6 @@ fn pcm<E: Entropy>(e: &mut E, s: &Slice<'_>, pic: &mut Current, mb: usize) -> Re
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

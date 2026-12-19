@@ -190,9 +190,10 @@ impl Peek for Ahead<'_> {
 #[derive(Debug)]
 pub(crate) struct Ahead<'a> {
     data: &'a [u8],
-    /// Bits read so far, as [`Bits`] counts them.
-    pos: usize,
-    /// The bits from `pos` on, the next one highest; at least 32 of them are the data's.
+    /// Where the bits held end, in bits read as [`Bits`] counts them: the position is `held`
+    /// before it, so passing bits moves no count but `held`'s.
+    end: usize,
+    /// The bits from the position on, the next one highest; at least 32 of them are the data's.
     word: u64,
     /// How many of `word`'s bits are the data's.
     held: u32,
@@ -204,7 +205,7 @@ impl<'a> Ahead<'a> {
     pub(crate) fn new(bits: &Bits<'a>) -> Self {
         let mut ahead = Self {
             data: bits.data,
-            pos: bits.pos,
+            end: bits.pos,
             word: 0,
             held: 0,
         };
@@ -215,9 +216,11 @@ impl<'a> Ahead<'a> {
     /// Loads the eight bytes at the position: 57 bits or more from it on.
     #[inline]
     fn fill(&mut self) {
-        let within = (self.pos % 8) as u32;
-        self.word = load(self.data, self.pos / 8) << within;
+        let pos = self.end.wrapping_sub(self.held as usize);
+        let within = (pos % 8) as u32;
+        self.word = load(self.data, pos / 8) << within;
         self.held = 64 - within;
+        self.end = pos.wrapping_add(self.held as usize);
     }
 
     /// The next 32 bits, without moving past them; zeros past the end.
@@ -232,7 +235,6 @@ impl<'a> Ahead<'a> {
     #[inline]
     pub(crate) fn skip(&mut self, n: u32) {
         self.word = self.word.wrapping_shl(n);
-        self.pos = self.pos.wrapping_add(n as usize);
         self.held = self.held.wrapping_sub(n);
         if self.held < 32 {
             self.fill();
@@ -257,7 +259,7 @@ impl<'a> Ahead<'a> {
     /// Moves `bits` to where this has read to.
     #[inline]
     pub(crate) fn end(self, bits: &mut Bits<'a>) {
-        bits.pos = self.pos;
+        bits.pos = self.end.wrapping_sub(self.held as usize);
     }
 }
 

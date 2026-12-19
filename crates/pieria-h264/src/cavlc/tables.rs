@@ -74,6 +74,46 @@ pub(crate) const fn build(codes: &[(&str, u8, u8)]) -> Lut {
     lut
 }
 
+/// The codes of `lut` of eight bits at most, each at every eight bits that start with it
+/// (length 0 where the eight bits start a longer code, or none): most codes read are short,
+/// and the next eight bits of the data find such a one with no count of their leading zeros.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get; the indices run over the patterns and the table"
+)]
+pub(crate) const fn by_eight_bits(lut: &Lut) -> [Vlc; 256] {
+    let mut out = [NONE; 256];
+    let mut p = 0usize;
+    while p < 256 {
+        // The zeros before the first one of the eight bits, and the bits after it as the
+        // first of the four a `Lut` takes; a code within the eight bits has no bit past them,
+        // so the zeros standing for those change nothing of which code it is.
+        let zeros = (p as u8).leading_zeros() as usize;
+        let after = ((p << (zeros + 1)) & 0xFF) >> 4;
+        let e = lut[zeros][after];
+        if e.len <= 8 {
+            out[p] = e;
+        }
+        p += 1;
+    }
+    out
+}
+
+/// [`COEFF_TOKEN`]'s codes of eight bits at most, by the next eight bits ([`by_eight_bits`]).
+#[allow(
+    clippy::indexing_slicing,
+    reason = "worked out at compile time, where an index past a table stops the build"
+)]
+pub(crate) static SHORT_COEFF_TOKEN: [[Vlc; 256]; 4] = {
+    let mut all = [[NONE; 256]; 4];
+    let mut t = 0;
+    while t < 4 {
+        all[t] = by_eight_bits(&COEFF_TOKEN[t]);
+        t += 1;
+    }
+    all
+};
+
 /// `coeff_token` for 0 ≤ nC < 2, 2 ≤ nC < 4 and 4 ≤ nC < 8, then for nC = −1 (chroma DC of
 /// 4:2:0): each code with `TrailingOnes` and `TotalCoeff`.
 pub(crate) static COEFF_TOKEN: [Lut; 4] = [

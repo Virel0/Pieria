@@ -72,6 +72,18 @@ impl<L: Layout> Cabac<'_, L> {
             .is_some_and(|&c| c != 0)
     }
 
+    /// `condTermFlagN` of a neighbour in another macroblock, at `found` in the grid `counts`
+    /// if it is there ([`Current::left_of`] and the like): whether it was coded, or whether
+    /// this macroblock is intra where it isn't there. An I_PCM macroblock's blocks, which all
+    /// count as coded, are so in the grid ([`crate::residual::all_coded`]), and a skipped
+    /// macroblock's or one with no residual are not, so the grid answers for every kind.
+    fn across(counts: &[u8], at: Here, found: Option<usize>) -> bool {
+        match found {
+            Some(i) => counts.get(i).is_some_and(|&c| c != 0),
+            None => at.intra,
+        }
+    }
+
     /// `ctxIdxInc` of `coded_block_flag` (9.3.3.1.1.9).
     fn coded_inc(pic: &Current, at: Here, block: Block) -> usize {
         let terms = match block {
@@ -96,6 +108,19 @@ impl<L: Layout> Cabac<'_, L> {
             Block::LumaAc(blk) | Block::Luma4x4(blk) => {
                 let (x, y) = at.block(usize::from(blk));
                 debug_assert_eq!((x, y), block_xy(pic.mbs_x, at.mb, usize::from(blk)));
+                let near = |back| Self::near(&pic.counts, y * pic.w4() + x, back);
+                let terms = (
+                    if x % 4 != 0 {
+                        near(1)
+                    } else {
+                        Self::across(&pic.counts, at, pic.left_of::<L>(at, y % 4))
+                    },
+                    if y % 4 != 0 {
+                        near(pic.w4())
+                    } else {
+                        Self::across(&pic.counts, at, pic.above::<L>(at, x % 4))
+                    },
+                );
                 let term = |dx: isize, dy: isize| {
                     let found =
                         pic.block::<L>(x as isize + dx, y as isize + dy, at.mb, blk, at.slice);
@@ -105,47 +130,37 @@ impl<L: Layout> Cabac<'_, L> {
                             .is_some_and(|&c| c != 0)
                     })
                 };
-                let near = |back| Self::near(&pic.counts, y * pic.w4() + x, back);
-                let terms = (
-                    if x % 4 != 0 { near(1) } else { term(-1, 0) },
-                    if y % 4 != 0 {
-                        near(pic.w4())
-                    } else {
-                        term(0, -1)
-                    },
-                );
                 debug_assert_eq!(terms, (term(-1, 0), term(0, -1)), "luma block {blk}");
                 terms
             }
             Block::ChromaAc(comp, blk) => {
-                let (ux, uy) = (
-                    at.first.0 / 2 + usize::from(blk % 2),
-                    at.first.1 / 2 + usize::from(blk / 2),
+                let (col, row) = (usize::from(blk % 2), usize::from(blk / 2));
+                let (ux, uy) = (at.first.0 / 2 + col, at.first.1 / 2 + row);
+                let grid = pic.chroma_counts.get(usize::from(comp));
+                let grid = grid.map_or(&[][..], |g| g);
+                let w2 = pic.mbs_x * 2;
+                let near = |back| Self::near(grid, uy * w2 + ux, back);
+                let terms = (
+                    if col != 0 {
+                        near(1)
+                    } else {
+                        Self::across(grid, at, pic.chroma_left_of::<L>(at, row))
+                    },
+                    if row != 0 {
+                        near(w2)
+                    } else {
+                        Self::across(grid, at, pic.chroma_above::<L>(at, col))
+                    },
                 );
                 let (x, y) = (ux as isize, uy as isize);
-                let grid = pic.chroma_counts.get(usize::from(comp));
                 let term = |nx: isize, ny: isize| {
                     let found = pic.chroma_block::<L>(nx, ny, at.mb, at.slice);
                     Self::coded_term(found.map(|(n, _)| n), pic, at, |_| {
                         found
-                            .and_then(|(_, i)| grid.and_then(|g| g.get(i)))
+                            .and_then(|(_, i)| grid.get(i))
                             .is_some_and(|&c| c != 0)
                     })
                 };
-                let w2 = pic.mbs_x * 2;
-                let near = |back| Self::near(grid.map_or(&[], |g| g), uy * w2 + ux, back);
-                let terms = (
-                    if blk % 2 != 0 {
-                        near(1)
-                    } else {
-                        term(x - 1, y)
-                    },
-                    if blk / 2 != 0 {
-                        near(w2)
-                    } else {
-                        term(x, y - 1)
-                    },
-                );
                 debug_assert_eq!(
                     terms,
                     (term(x - 1, y), term(x, y - 1)),

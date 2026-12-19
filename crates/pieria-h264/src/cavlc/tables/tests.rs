@@ -61,3 +61,38 @@ fn zero_and_run_tables_are_complete() {
         );
     }
 }
+
+#[test]
+fn tables_by_the_next_bits_hold_the_codes_found_by_their_zeros() {
+    use crate::cavlc::runs::SHORT_RUN_BEFORE;
+    // Every 16 bits: where they start with a `coeff_token` of eight bits at most, the table by
+    // the next eight bits has that token; where they start with a longer one or none, nothing.
+    let mut short_tokens = 0;
+    for (lut, short) in COEFF_TOKEN.iter().zip(&SHORT_COEFF_TOKEN) {
+        for p in 0u32..1 << 16 {
+            let data = (p << 16).to_be_bytes();
+            let mut b = crate::bits::Bits::new(&data, 0);
+            let by_zeros = crate::cavlc::lookup(&mut b, lut).ok();
+            let by_bits = short[(p >> 8) as usize];
+            match by_zeros {
+                Some(e) if e.len <= 8 => {
+                    assert_eq!(by_bits, e, "{p:016b}");
+                    short_tokens += 1;
+                }
+                _ => assert_eq!(by_bits.len, 0, "{p:016b}"),
+            }
+        }
+    }
+    // Nearly all patterns start with a short token: the long ones are the rare ones.
+    assert!(short_tokens > 4 * 64_000, "{short_tokens}");
+    // `run_before` with up to six zeros left: every three bits start with a code.
+    for (lut, short) in RUN_BEFORE.iter().zip(&SHORT_RUN_BEFORE) {
+        for p in 0u32..1 << 16 {
+            let data = (p << 16).to_be_bytes();
+            let mut b = crate::bits::Bits::new(&data, 0);
+            let by_zeros = crate::cavlc::lookup(&mut b, lut).ok();
+            assert_eq!(Some(short[(p >> 13) as usize]), by_zeros, "{p:016b}");
+        }
+    }
+    assert_eq!(SHORT_RUN_BEFORE.len(), 6);
+}

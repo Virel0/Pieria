@@ -57,13 +57,19 @@ fn clamp16(v: i64) -> i32 {
 }
 
 /// How the levels of a block are scaled (8.5.12.1, 8.5.13.1): its list's scales for `qp % 6`
-/// by raster position, and the shift and rounding `qp / 6` gives.
+/// by raster position, and what `qp / 6` and the block's size multiply them by.
+///
+/// Both of the clauses' forms are one: with `q` for `qp / 6` and `b` 4 for a 4x4 block or 6 for
+/// an 8x8 one, `(c * s + 2^(b - 1 - q)) >> (b - q)` below `q = b` and `(c * s) << (q - b)` from
+/// it on are both `(c * s * 2^(q + 6 - b) + 32) >> 6`. Below, numerator and denominator are
+/// multiplied by the same power of two; from `q = b` on the product is a multiple of 64, which
+/// the 32 added can't carry past. One form asks for no shift by a count held in a register and
+/// keeps two values through a block's levels where the two forms kept four.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Scale<'a> {
     table: &'a [i32],
-    up: u32,
-    round: i64,
-    down: u32,
+    /// `2^(qp / 6 + 6 - b)`.
+    by: i64,
 }
 
 impl<'a> Scale<'a> {
@@ -77,27 +83,22 @@ impl<'a> Scale<'a> {
         Self::with(table, u32::from(qp / 6), 6)
     }
 
-    /// The scaling where `qp / 6` is `shift` and the transform's sums carry `bits` more.
+    /// The scaling where `qp / 6` is `shift` and the transform's sums carry `bits` more, 4 or
+    /// 6. A QP is at most 51, so `shift` is at most 8.
     fn with(table: &'a [i32], shift: u32, bits: u32) -> Self {
-        let (up, round, down) = if shift >= bits {
-            (shift - bits, 0, 0)
-        } else {
-            (0, 1 << (bits - 1 - shift), bits - shift)
-        };
         Self {
             table,
-            up,
-            round,
-            down,
+            by: 1 << (shift + 6).saturating_sub(bits).min(10),
         }
     }
 
-    /// Level `level` at raster position `p`, scaled.
+    /// Level `level` at raster position `p`, scaled. A level is within 17 bits and a scale
+    /// within 14, so the product by at most `2^10` is far inside 64 bits.
     #[inline(always)]
     pub(crate) fn apply(&self, level: i32, p: usize) -> i32 {
         let s = self.table.get(p).copied().unwrap_or(0);
         let product = i64::from(level) * i64::from(s);
-        clamp16(((product << self.up) + self.round) >> self.down)
+        clamp16(product.wrapping_mul(self.by).wrapping_add(32) >> 6)
     }
 }
 

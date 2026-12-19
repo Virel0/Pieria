@@ -2,7 +2,8 @@
 //! reference indices (8.4.1.3.2), the median and the directional rules of 16x8 and 8x16
 //! partitions, and P_Skip's vector (8.4.1.1).
 
-use crate::picture::{Current, Layout};
+use crate::layer::Here;
+use crate::picture::{Current, Layout, within};
 
 /// A neighbouring partition's reference index and vector in one list: −1 and a zero vector
 /// where it is intra or doesn't use the list.
@@ -110,10 +111,52 @@ pub(crate) fn abc<L: Layout>(
 ) -> [Option<Neighbour>; 3] {
     let (x, y, w) = (p.x as isize, p.y as isize, p.w as isize);
     let at = (mb, slice, p.before);
-    let a = neighbour::<L>(pic, at, list, x - 1, y);
-    let b = neighbour::<L>(pic, at, list, x, y - 1);
-    let c =
-        neighbour::<L>(pic, at, list, x + w, y - 1).or_else(|| corner::<L>(pic, at, list, x, y));
+    // A neighbour in the partition's own macroblock is there if it comes before the
+    // partition; only one in another macroblock is searched for. (In an MBAFF frame, where a
+    // search is a call; in raster order the search is as short.)
+    let first = (p.x & !3, p.y & !3);
+    let inside = |nx: isize, ny: isize| {
+        let own = within(first, nx, ny, p.before).filter(|_| L::PAIRS);
+        own.map(|decoded| {
+            decoded
+                .then(|| motion_of::<L>(pic, mb, list, (mb, nx as usize, ny as usize)))
+                .flatten()
+        })
+    };
+    let beside = |nx, ny| inside(nx, ny).unwrap_or_else(|| neighbour::<L>(pic, at, list, nx, ny));
+    // In an MBAFF frame, a neighbour left of the macroblock or above it is found from the
+    // macroblock's side, as the contexts find it.
+    let here = Here {
+        mb,
+        slice,
+        intra: false,
+        first,
+    };
+    let outside = |found: Option<(usize, usize, usize)>| {
+        found.and_then(|block| motion_of::<L>(pic, mb, list, block))
+    };
+    let a = if L::PAIRS && p.x.is_multiple_of(4) {
+        outside(pic.left_block::<L>(here, p.y % 4))
+    } else {
+        beside(x - 1, y)
+    };
+    let b = if L::PAIRS && p.y.is_multiple_of(4) {
+        outside(pic.above_block::<L>(here, p.x % 4))
+    } else {
+        beside(x, y - 1)
+    };
+    let d = || inside(x - 1, y - 1).unwrap_or_else(|| corner::<L>(pic, at, list, x, y));
+    let c = beside(x + w, y - 1).or_else(d);
+    debug_assert_eq!(
+        [a, b, c],
+        [
+            neighbour::<L>(pic, at, list, x - 1, y),
+            neighbour::<L>(pic, at, list, x, y - 1),
+            neighbour::<L>(pic, at, list, x + w, y - 1)
+                .or_else(|| corner::<L>(pic, at, list, x, y)),
+        ],
+        "the neighbours of the partition at ({x}, {y})"
+    );
     [a, b, c]
 }
 
