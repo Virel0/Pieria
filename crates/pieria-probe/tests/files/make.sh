@@ -276,3 +276,47 @@ for name in book.flac book.mp3 book.m4a book.opus book.ogg book.mka book.webm bo
   ffprobe -v error -show_entries "$entries" -of default=noprint_wrappers=1 "$name" |
     sed -E -n 's/^TAG:([^=]*)=(.*)$/\1=\2/p'
 done > book-ffprobe.txt
+# Cover art and fonts: a 16x16 JPEG and PNG made by ffmpeg, and a stand-in font (a few bytes
+# named as one), attached to Matroska audio; the JPEG as the front cover of FLAC, MP3 (ID3v2.4
+# and ID3v2.3) and M4A files. Then what ffprobe lists of each file's streams, one
+# `index,codec_type,attached_pic,mimetype,filename,size` a line after the file's name, the size
+# an attachment's data or a cover's one packet.
+art=$(mktemp -d)
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i color=c=red:s=16x16 -frames:v 1 "$art/cover.jpg"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i color=c=blue:s=16x16 -frames:v 1 "$art/back.png"
+printf 'not a real font' > "$art/font.ttf"
+tone1='sine=f=440:d=0.5:r=8000'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone1" -c:a flac \
+  -attach "$art/cover.jpg" -metadata:s:t:0 mimetype=image/jpeg \
+  -attach "$art/font.ttf" -metadata:s:t:1 mimetype=font/ttf \
+  -attach "$art/back.png" -metadata:s:t:2 mimetype=image/png cover.mka
+for target in flac:flac:flac mp3:libmp3lame:mp3 m4a:aac:ipod; do
+  ext=${target%%:*} rest=${target#*:}
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$tone1" -i "$art/cover.jpg" -map 0 -map 1 -c:a "${rest%:*}" \
+    -c:v copy -disposition:v attached_pic -metadata:s:v title=Front -f "${rest#*:}" \
+    "cover.$ext"
+done
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone1" -i "$art/back.png" -map 0 -map 1 -c:a libmp3lame -c:v copy \
+  -disposition:v attached_pic -id3v2_version 3 cover-v23.mp3
+rm -r "$art"
+for name in cover.mka cover.flac cover.mp3 cover-v23.mp3 cover.m4a; do
+  echo "$name"
+  sizes=$(ffprobe -v error -show_entries packet=stream_index,size -of csv=p=0 "$name" |
+    awk -F, '!seen[$1]++ { print $1 "=" $2 }')
+  ffprobe -v error -show_entries \
+    stream=index,codec_type,extradata_size:stream_disposition=attached_pic:stream_tags=mimetype,filename \
+    -of json "$name" | python3 -c '
+import json, sys
+sizes = dict(line.split("=") for line in sys.argv[1].split())
+for s in json.load(sys.stdin)["streams"]:
+    tags = s.get("tags", {})
+    size = s.get("extradata_size") if s["codec_type"] == "attachment" else sizes.get(str(s["index"]))
+    print(",".join(str(v) for v in (s["index"], s["codec_type"], s["disposition"]["attached_pic"],
+                                    tags.get("mimetype", ""), tags.get("filename", ""), size)))
+' "$sizes"
+done > cover-ffprobe.txt

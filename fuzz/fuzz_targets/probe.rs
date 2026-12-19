@@ -28,4 +28,8 @@ fuzz_target!(|data: &[u8]| {
     let json = serde_json::to_string(&report).expect("a report always serializes");
     let back: pieria_probe::Report = serde_json::from_str(&json).expect("its JSON reads back");
     assert_eq!(back, report);
+    // Attachments and pictures are numbered on from the streams, in order.
+    for (i, a) in report.attachments.iter().enumerate() {
+        assert_eq!(a.index, report.streams.len() + i);
+    }
 });
