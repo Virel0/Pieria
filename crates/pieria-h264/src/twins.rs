@@ -191,3 +191,166 @@ pub fn chroma(
     crate::mc::interp::chroma_twin(src, weights, (w, h), &mut b);
     [a, b]
 }
+
+/// Runs `$f::<W, P>` for a block `$w` wide (16, 8 or 4 of a luma prediction, whose rows are 16
+/// apart; 8, 4 or 2 of a chroma one, whose rows are 8 apart).
+macro_rules! sized {
+    ($w:expr, $luma:expr, $($f:ident)::+, $($a:expr),*) => {
+        match ($w, $luma) {
+            (16, true) => $($f)::+::<16, 16>($($a),*),
+            (8, true) => $($f)::+::<8, 16>($($a),*),
+            (_, true) => $($f)::+::<4, 16>($($a),*),
+            (8, false) => $($f)::+::<8, 8>($($a),*),
+            (4, false) => $($f)::+::<4, 8>($($a),*),
+            _ => $($f)::+::<2, 8>($($a),*),
+        }
+    };
+}
+
+/// A square block `w` wide of a luma prediction (or a chroma one) `p0` written over the rows
+/// of `plane` from `at.0`, `at.1` apart, and the means of `p0` and `p1` written so, each
+/// through a window of the plane and by its twin: the plane each leaves. Any place may be
+/// asked.
+pub fn block_puts(
+    plane: &[u8],
+    (first, stride): (usize, usize),
+    (p0, p1): (&[u8], &[u8]),
+    (w, luma): (usize, bool),
+) -> [[Vec<u8>; 2]; 2] {
+    let mut one = [plane.to_vec(), plane.to_vec()];
+    let mut mean = one.clone();
+    let ([a, b], [c, d]) = (&mut one, &mut mean);
+    sized!(w, luma, simd::put, a, first, stride, p0);
+    sized!(w, luma, simd::put_twin, b, first, stride, p0);
+    sized!(w, luma, simd::put_mean, c, first, stride, (p0, p1));
+    sized!(w, luma, simd::put_mean_twin, d, first, stride, (p0, p1));
+    [one, mean]
+}
+
+/// A square block `w` wide (16, 8, 4 or 2) copied from the rows of `from` (from `origin.0`,
+/// `origin.1` apart) over the rows of `plane` (from `at.0`, `at.1` apart), through windows of
+/// both and by the twin: the plane each leaves, and whether each copied. Any places may be
+/// asked.
+pub fn block_copy(
+    plane: &[u8],
+    (first, stride): (usize, usize),
+    from: &[u8],
+    origin: (usize, usize),
+    w: usize,
+) -> [(Vec<u8>, bool); 2] {
+    let src = crate::mc::interp::Src {
+        data: from,
+        origin: origin.0,
+        stride: origin.1,
+    };
+    let (mut a, mut b) = (plane.to_vec(), plane.to_vec());
+    let did = match w {
+        16 => (
+            simd::copy::<16>(&mut a, first, stride, src),
+            simd::copy_twin::<16>(&mut b, first, stride, src),
+        ),
+        8 => (
+            simd::copy::<8>(&mut a, first, stride, src),
+            simd::copy_twin::<8>(&mut b, first, stride, src),
+        ),
+        4 => (
+            simd::copy::<4>(&mut a, first, stride, src),
+            simd::copy_twin::<4>(&mut b, first, stride, src),
+        ),
+        _ => (
+            simd::copy::<2>(&mut a, first, stride, src),
+            simd::copy_twin::<2>(&mut b, first, stride, src),
+        ),
+    };
+    [(a, did.0), (b, did.1)]
+}
+
+/// A square block `w` wide of a luma prediction (or a chroma one) copied from the rows of
+/// `from` (from `origin.0`, `origin.1` apart) into the prediction `before`, through a window
+/// of `from` and by the twin: the prediction each leaves, and whether each copied.
+pub fn block_lift(
+    before: &[u8],
+    from: &[u8],
+    origin: (usize, usize),
+    (w, luma): (usize, bool),
+) -> [(Vec<u8>, bool); 2] {
+    let src = crate::mc::interp::Src {
+        data: from,
+        origin: origin.0,
+        stride: origin.1,
+    };
+    let (mut a, mut b) = (before.to_vec(), before.to_vec());
+    let did = (
+        sized!(w, luma, simd::lift, &mut a, src),
+        sized!(w, luma, simd::lift_twin, &mut b, src),
+    );
+    [(a, did.0), (b, did.1)]
+}
+
+/// Weighted prediction's `logWD`, weights and offsets (8.4.2.3.2), of any numbers.
+pub type Weighting = (u32, [i32; 2], [i32; 2]);
+
+/// A square block of the predictions `p0` and `p1` weighted by `weighting` and written as
+/// [`block_puts`] writes one: the two together, the first alone and the second alone, each by
+/// the vector units where the processor has them, by the twin, and a sample at a time by the
+/// formulas. A weighting past what the vector units take (weights of 16 bits, `logWD` to 15,
+/// offsets of 21 bits) gives nothing.
+pub fn block_weighted(
+    plane: &[u8],
+    (first, stride): (usize, usize),
+    (p0, p1): (&[u8], &[u8]),
+    (w, luma): (usize, bool),
+    (log_wd, weights, offsets): Weighting,
+) -> Vec<[Vec<u8>; 3]> {
+    use crate::weights::{self, Weight};
+    let wt = Weight {
+        log_wd,
+        w: weights,
+        o: offsets,
+    };
+    let formulas: [&dyn Fn(u8, u8) -> u8; 3] = [
+        &|a, b| weights::two(a, b, &wt),
+        &|a, _| weights::one(a, wt.w[0], wt.o[0], wt.log_wd),
+        &|_, b| weights::one(b, wt.w[1], wt.o[1], wt.log_wd),
+    ];
+    let mixes = [
+        simd::Mix::two(&wt),
+        simd::Mix::one(&wt, 0),
+        simd::Mix::one(&wt, 1),
+    ];
+    let mut all = Vec::new();
+    for (m, formula) in mixes.iter().zip(formulas) {
+        let Some(m) = m else {
+            continue;
+        };
+        let mut planes = [plane.to_vec(), plane.to_vec(), plane.to_vec()];
+        let [a, b, c] = &mut planes;
+        sized!(w, luma, simd::put_mixed, a, first, stride, (p0, p1), m);
+        sized!(w, luma, simd::put_mixed_twin, b, first, stride, (p0, p1), m);
+        by_formula(c, (first, stride), (p0, p1), (w, luma), formula);
+        all.push(planes);
+    }
+    all
+}
+
+/// [`block_weighted`]'s third way: the rows that fit the plane, each sample from `formula`.
+fn by_formula(
+    plane: &mut [u8],
+    (first, stride): (usize, usize),
+    (p0, p1): (&[u8], &[u8]),
+    (w, luma): (usize, bool),
+    formula: &dyn Fn(u8, u8) -> u8,
+) {
+    let pitch = if luma { 16 } else { 8 };
+    let mut rest = plane.get_mut(first..).unwrap_or_default();
+    for (r0, r1) in p0.chunks_exact(pitch).zip(p1.chunks_exact(pitch)).take(w) {
+        let from = std::mem::take(&mut rest);
+        let (Some(dst), Some(a), Some(b)) = (from.get_mut(..w), r0.get(..w), r1.get(..w)) else {
+            return;
+        };
+        for ((o, &x), &z) in dst.iter_mut().zip(a).zip(b) {
+            *o = formula(x, z);
+        }
+        rest = from.get_mut(stride..).unwrap_or_default();
+    }
+}

@@ -6,13 +6,16 @@
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
 use crate::picture::{Current, held};
+use crate::simd;
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
-use crate::weights::{self, Weight, Weights};
+use crate::weights::{Weight, Weights};
 
 pub(crate) mod interp;
+mod put;
 
 use interp::Whole;
+use put::{Area, plain, put};
 
 /// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
 fn lines_of<'a>(
@@ -36,8 +39,50 @@ struct Fetch {
     size: (usize, usize),
 }
 
-/// The luma and chroma predictions of a block from `view`.
-fn fetch(view: View<'_>, f: Fetch, (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], &mut [u8; 64])) {
+/// Where a block's samples go in the picture's planes, luma then chroma, for a prediction
+/// that needs no weighting: `luma` and `chroma` say which of them may be written straight
+/// from the reference.
+struct Straight<'a> {
+    planes: [&'a mut [u8]; 3],
+    areas: [Area; 2],
+    luma: bool,
+    chroma: [bool; 2],
+}
+
+/// Copies the square block `a` of a plane held whole (`held` and its `size`) from (`x`, `y`)
+/// of it to `plane`, where the block lies inside the reference; says whether it did.
+fn straight(
+    plane: &mut [u8],
+    a: Area,
+    held: Whole<'_>,
+    size: (usize, usize),
+    at: (isize, isize),
+) -> bool {
+    if a.w != a.h {
+        return false;
+    }
+    let Some(src) = held.inside(size, at, (a.w, a.h)) else {
+        return false;
+    };
+    match a.w {
+        16 => simd::copy::<16>(plane, a.at, a.stride, src),
+        8 => simd::copy::<8>(plane, a.at, a.stride, src),
+        4 => simd::copy::<4>(plane, a.at, a.stride, src),
+        2 => simd::copy::<2>(plane, a.at, a.stride, src),
+        _ => false,
+    }
+}
+
+/// The luma and chroma predictions of a block from `view`, into `l`, `cb` and `cr`; or, for a
+/// plane `to` allows it for, at a whole-sample vector and with the reference's plane held
+/// whole and the block inside it, straight into the picture. Says which planes were written
+/// so, luma, Cb and Cr: their predictions are then not made.
+fn fetch(
+    view: View<'_>,
+    f: Fetch,
+    (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], &mut [u8; 64]),
+    to: Option<Straight<'_>>,
+) -> [bool; 3] {
     let size = view.size();
     let (cw, ch) = (size.0 / 2, size.1 / 2);
     let (x, y) = f.at;
@@ -51,18 +96,42 @@ fn fetch(view: View<'_>, f: Fetch, (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], 
         View::Lines(fr, bottom) => fr.whole_planes().map(|p| (p, (usize::from(bottom), 2))),
         _ => None,
     };
+    let mut done = [false; 3];
     if let Some(([py, pcb, pcr], lines)) = whole {
-        let plane = |data, width: usize| {
-            let held = Whole {
-                data,
-                first: lines.0 * width,
-                stride: lines.1 * width,
-            };
-            (lines_of(data, width, lines), Some(held))
+        let held = |data, width: usize| Whole {
+            data,
+            first: lines.0 * width,
+            stride: lines.1 * width,
         };
-        interp::luma_lines(plane(py, size.0), size, (x, y), f.mv, (w, h), l);
-        interp::chroma_lines(plane(pcb, cw), (cw, ch), at, f.mvc, csize, cb);
-        interp::chroma_lines(plane(pcr, cw), (cw, ch), at, f.mvc, csize, cr);
+        let plane = |data, width: usize| (lines_of(data, width, lines), Some(held(data, width)));
+        if let Some(to) = to {
+            let [dy, dcb, dcr] = to.planes;
+            let [la, ca] = to.areas;
+            if to.luma && f.mv[0] & 3 == 0 && f.mv[1] & 3 == 0 {
+                let from = (
+                    x as isize + (f.mv[0] >> 2) as isize,
+                    y as isize + (f.mv[1] >> 2) as isize,
+                );
+                done[0] = straight(dy, la, held(py, size.0), size, from);
+            }
+            if f.mvc[0] & 7 == 0 && f.mvc[1] & 7 == 0 {
+                let from = (
+                    at.0 as isize + (f.mvc[0] >> 3) as isize,
+                    at.1 as isize + (f.mvc[1] >> 3) as isize,
+                );
+                done[1] = to.chroma[0] && straight(dcb, ca, held(pcb, cw), (cw, ch), from);
+                done[2] = to.chroma[1] && straight(dcr, ca, held(pcr, cw), (cw, ch), from);
+            }
+        }
+        if !done[0] {
+            interp::luma_lines(plane(py, size.0), size, (x, y), f.mv, (w, h), l);
+        }
+        if !done[1] {
+            interp::chroma_lines(plane(pcb, cw), (cw, ch), at, f.mvc, csize, cb);
+        }
+        if !done[2] {
+            interp::chroma_lines(plane(pcr, cw), (cw, ch), at, f.mvc, csize, cr);
+        }
     } else {
         let luma = (|y| view.luma(y), None);
         interp::luma_lines(luma, size, (x, y), f.mv, (w, h), l);
@@ -71,6 +140,7 @@ fn fetch(view: View<'_>, f: Fetch, (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], 
         let cr_lines = (|y| view.chroma(1, y), None);
         interp::chroma_lines(cr_lines, (cw, ch), at, f.mvc, csize, cr);
     }
+    done
 }
 
 /// The chroma vector of luma vector `mv` predicting a picture or macroblock of parity
@@ -88,6 +158,38 @@ struct Preds {
     luma: [[u8; 256]; 2],
     cb: [[u8; 64]; 2],
     cr: [[u8; 64]; 2],
+}
+
+/// A plane's first sample of a block and the distance between its lines.
+type Lines = (usize, usize);
+
+/// The place of the block at 4x4 block (`bx`, `by`) of the grid, in macroblock `mb`: in the
+/// picture it predicts from (x, y), and in the luma and chroma planes. A field macroblock of
+/// an MBAFF frame predicts from fields, at its place in its field, and writes its field's
+/// lines.
+fn place(
+    s: &Slice<'_>,
+    pic: &Current,
+    (mb, bx, by): (usize, usize, usize),
+) -> (usize, usize, Lines, Lines) {
+    let width = pic.planes.width;
+    match s.mb_parity {
+        Some(_) => {
+            let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+            let (rx, ry) = (bx - 4 * mx, by - 4 * my);
+            let ((l, ls), (c, cs)) = (pic.place(mb, width, 16), pic.place(mb, width / 2, 8));
+            let at = (
+                (l + 4 * ry * ls + 4 * rx, ls),
+                (c + 2 * ry * cs + 2 * rx, cs),
+            );
+            (16 * mx + 4 * rx, 16 * (my / 2) + 4 * ry, at.0, at.1)
+        }
+        None => {
+            let luma = ((4 * by) * width + 4 * bx, width);
+            let chroma = ((2 * by) * (width / 2) + 2 * bx, width / 2);
+            (4 * bx, 4 * by, luma, chroma)
+        }
+    }
 }
 
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
@@ -112,32 +214,45 @@ fn block(
         .get(by * pic.w4() + bx)
         .copied()
         .unwrap_or_default();
-    // The block's place in the picture it predicts from, and in the planes: a field
-    // macroblock of an MBAFF frame predicts from fields, at its place in its field, and
-    // writes its field's lines.
+    let (x, y, luma_at, chroma_at) = place(s, pic, (mb, bx, by));
     let width = pic.planes.width;
-    let (x, y, luma_at, chroma_at) = match s.mb_parity {
-        Some(_) => {
-            let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
-            let (rx, ry) = (bx - 4 * mx, by - 4 * my);
-            let ((l, ls), (c, cs)) = (pic.place(mb, width, 16), pic.place(mb, width / 2, 8));
-            let at = (
-                (l + 4 * ry * ls + 4 * rx, ls),
-                (c + 2 * ry * cs + 2 * rx, cs),
-            );
-            (16 * mx + 4 * rx, 16 * (my / 2) + 4 * ry, at.0, at.1)
-        }
-        None => {
-            let luma = ((4 * by) * width + 4 * bx, width);
-            let chroma = ((2 * by) * (width / 2) + 2 * bx, width / 2);
-            (4 * bx, 4 * by, luma, chroma)
-        }
-    };
     let current = s.mb_parity.or(parity(s.structure));
-    let mut used = [None, None];
-    for list in 0..2 {
-        let r = refs.get(list).copied().unwrap_or(-1);
-        let Some(rp) = s.reference(list, r) else {
+    let [r0, r1] = refs;
+    let (u0, u1) = (s.reference(0, r0), s.reference(1, r1));
+    if u0.is_none() && u1.is_none() {
+        return;
+    }
+    // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
+    let wrefs = match s.mb_parity {
+        Some(_) => refs.map(|r| r >> 1),
+        None => refs,
+    };
+    let poc = s.mb_poc();
+    let used = (u0.is_some(), u1.is_some());
+    let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
+    let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
+    let weights = [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)));
+    // The planes as held may start below the picture's top (`Planes::base`).
+    let areas = [
+        Area {
+            at: held(luma_at.0, pic.planes.base(width, 16)),
+            stride: luma_at.1,
+            w,
+            h,
+        },
+        Area {
+            at: held(chroma_at.0, pic.planes.base(width / 2, 8)),
+            stride: chroma_at.1,
+            w: w / 2,
+            h: h / 2,
+        },
+    ];
+    // One prediction with no weights is the block's samples as they are: where it is the
+    // reference's own samples too, they are copied with no prediction between.
+    let alone = used.0 != used.1;
+    let mut done = [false; 3];
+    for (list, rp) in [u0, u1].into_iter().enumerate() {
+        let Some(rp) = rp else {
             continue;
         };
         let mv = mvs
@@ -158,44 +273,29 @@ fn block(
                 mvc,
                 size: (w, h),
             };
-            fetch(view, f, (l, cb, cr));
-        }
-        if let Some(u) = used.get_mut(list) {
-            *u = Some(rp);
+            let to = alone.then_some(Straight {
+                planes: [&mut pic.planes.y, &mut pic.planes.cb, &mut pic.planes.cr],
+                areas,
+                luma: weights[0].is_none(),
+                chroma: [weights[1].is_none(), weights[2].is_none()],
+            });
+            done = fetch(view, f, (l, cb, cr), to);
         }
     }
-    let [u0, u1] = used;
-    if u0.is_none() && u1.is_none() {
-        return;
-    }
-    // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
-    let wrefs = match s.mb_parity {
-        Some(_) => refs.map(|r| r >> 1),
-        None => refs,
-    };
-    let poc = s.mb_poc();
-    let used = (u0.is_some(), u1.is_some());
     let [l0, l1] = &p.luma;
-    let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
-    // The planes as held may start below the picture's top (`Planes::base`).
-    let area = Area {
-        at: held(luma_at.0, pic.planes.base(width, 16)),
-        stride: luma_at.1,
-        w,
-        h,
-    };
-    put::<16>(&mut pic.planes.y, area, (l0, l1), used, wt.as_ref());
-    let area = Area {
-        at: held(chroma_at.0, pic.planes.base(width / 2, 8)),
-        stride: chroma_at.1,
-        w: w / 2,
-        h: h / 2,
-    };
+    let [luma, chroma] = areas;
+    let [wt, cb_wt, cr_wt] = &weights;
+    if !done[0] {
+        put::<16>(&mut pic.planes.y, luma, (l0, l1), used, wt.as_ref());
+    }
     let [c0, c1] = &p.cb;
-    put::<8>(&mut pic.planes.cb, area, (c0, c1), used, cb_wt.as_ref());
+    if !done[1] {
+        put::<8>(&mut pic.planes.cb, chroma, (c0, c1), used, cb_wt.as_ref());
+    }
     let [c0, c1] = &p.cr;
-    put::<8>(&mut pic.planes.cr, area, (c0, c1), used, cr_wt.as_ref());
+    if !done[2] {
+        put::<8>(&mut pic.planes.cr, chroma, (c0, c1), used, cr_wt.as_ref());
+    }
 }
 
 /// The weights of Cb and of Cr for a block whose luma weights are `luma`, predicted from
@@ -218,113 +318,6 @@ fn chroma_weights(
         "the chroma planes' weights, each worked out"
     );
     weights
-}
-
-/// Where a predicted block goes in a plane: its first sample, the distance between its lines,
-/// and its size.
-#[derive(Debug, Clone, Copy)]
-struct Area {
-    at: usize,
-    stride: usize,
-    w: usize,
-    h: usize,
-}
-
-/// Writes the block's samples from predictions `p` of the lists `used`, whose rows are `P`
-/// apart, weighted by `wt`: by the block's width, each case in a loop of its own over rows
-/// whose size the compiler knows.
-fn put<const P: usize>(
-    plane: &mut [u8],
-    a: Area,
-    p: (&[u8], &[u8]),
-    used: (bool, bool),
-    wt: Option<&Weight>,
-) {
-    // Weights of `1 << log_wd` with no offsets, as implicit weights are for a B picture midway
-    // between its references (32, 32), change nothing: `(2^L a + 2^L b + 2^L) >> (L + 1)` is
-    // `(a + b + 1) >> 1`, and `(2^L a + 2^(L - 1)) >> L` is `a`.
-    let plain = |w: &Weight| {
-        let unit = 1i32.checked_shl(w.log_wd);
-        let [w0, w1] = w.w;
-        let [o0, o1] = w.o;
-        let (first, second) = (unit == Some(w0) && o0 == 0, unit == Some(w1) && o1 == 0);
-        match used {
-            (true, true) => first && second,
-            (true, false) => first,
-            (false, true) => second,
-            (false, false) => false,
-        }
-    };
-    let wt = wt.filter(|w| !plain(w));
-    match a.w {
-        16 => put_w::<16, P>(plane, a, p, used, wt),
-        8 => put_w::<8, P>(plane, a, p, used, wt),
-        4 => put_w::<4, P>(plane, a, p, used, wt),
-        _ => put_w::<2, P>(plane, a, p, used, wt),
-    }
-}
-
-/// [`put`] for a block `W` samples wide.
-#[inline(always)]
-fn put_w<const W: usize, const P: usize>(
-    plane: &mut [u8],
-    a: Area,
-    p: (&[u8], &[u8]),
-    used: (bool, bool),
-    wt: Option<&Weight>,
-) {
-    match (used, wt) {
-        ((true, true), None) => each_row::<W, P>(plane, a, p, |dst, s0, s1| {
-            for ((o, &x), &z) in dst.iter_mut().zip(s0).zip(s1) {
-                *o = ((u16::from(x) + u16::from(z) + 1) >> 1) as u8;
-            }
-        }),
-        ((true, true), Some(w)) => each_row::<W, P>(plane, a, p, |dst, s0, s1| {
-            for ((o, &x), &z) in dst.iter_mut().zip(s0).zip(s1) {
-                *o = weights::two(x, z, w);
-            }
-        }),
-        ((true, false), Some(w)) => each_row::<W, P>(plane, a, p, |dst, s0, _| {
-            for (o, &x) in dst.iter_mut().zip(s0) {
-                *o = weights::one(x, w.w[0], w.o[0], w.log_wd);
-            }
-        }),
-        ((false, true), Some(w)) => each_row::<W, P>(plane, a, p, |dst, _, s1| {
-            for (o, &x) in dst.iter_mut().zip(s1) {
-                *o = weights::one(x, w.w[1], w.o[1], w.log_wd);
-            }
-        }),
-        ((false, true), None) => each_row::<W, P>(plane, a, p, |dst, _, s1| *dst = *s1),
-        _ => each_row::<W, P>(plane, a, p, |dst, s0, _| *dst = *s0),
-    }
-}
-
-/// Runs `f` on each line of area `a` of `plane`, `W` samples wide, with the same line of each
-/// list's prediction, whose rows are `P` apart. The predictions' rows are taken as arrays and
-/// the plane's lines a stride at a time from what is left of it, so a line costs two
-/// comparisons with a length; `f` is compiled into each caller, so a line's work is not a call
-/// through a pointer.
-#[inline(always)]
-fn each_row<const W: usize, const P: usize>(
-    plane: &mut [u8],
-    a: Area,
-    (p0, p1): (&[u8], &[u8]),
-    f: impl Fn(&mut [u8; W], &[u8; W], &[u8; W]),
-) {
-    let (rows0, rows1) = (p0.as_chunks::<P>().0, p1.as_chunks::<P>().0);
-    let mut rest = plane.get_mut(a.at..).unwrap_or_default();
-    for (r0, r1) in rows0.iter().zip(rows1).take(a.h) {
-        let from = std::mem::take(&mut rest);
-        let (Some(dst), Some(s0), Some(s1)) = (
-            from.first_chunk_mut::<W>(),
-            r0.first_chunk::<W>(),
-            r1.first_chunk::<W>(),
-        ) else {
-            return;
-        };
-        f(dst, s0, s1);
-        rest = from.get_mut(a.stride..).unwrap_or_default();
-    }
 }
 
 /// Whether the `n` x `n` 4x4 blocks from block (`x`, `y`) of the grid, `n` 2 or 4 and the

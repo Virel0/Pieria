@@ -6,7 +6,9 @@
 //! inter prediction's luma and chroma interpolation from windows of any bytes, whole or cut
 //! short after the last sample a block needs, as at a reference plane's end; and vertical
 //! and horizontal luma and chroma edges filtered in place in planes of any length, from any
-//! start and with any stride, whether their lines fit the plane or not.
+//! start and with any stride, whether their lines fit the plane or not; and a predicted block
+//! written to such a plane, as it is, as the mean of two, weighted with any weights, and
+//! copied from another plane's rows.
 
 #![no_main]
 
@@ -112,4 +114,57 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(vector, scalar);
     let [vector, scalar] = twins::chroma_along([&cb, &cr], cat.0, cat.1, &e);
     assert_eq!(vector, scalar);
+    blocks(&mut byte, &plane, &cb);
 });
+
+/// A predicted block written over rows of `plane`: as it is, as the mean of two predictions,
+/// weighted (by weights as the syntax gives them, or of any 32 bits), and copied from rows of
+/// `from`, as a prediction is too, each beside its twin; the weighted ones beside the formulas
+/// too.
+fn blocks(byte: &mut impl FnMut() -> u8, plane: &[u8], from: &[u8]) {
+    let mut place = |len: usize| {
+        let (first, stride) = (usize::from(byte()), usize::from(byte() % 48));
+        match byte() % 16 {
+            0 => (usize::MAX - first, stride),
+            1 => (first, usize::MAX - stride),
+            2 => (len.saturating_sub(first), stride),
+            _ => (first, stride),
+        }
+    };
+    let (at, origin) = (place(plane.len()), place(from.len()));
+    let luma = byte() % 2 == 0;
+    let w = match (byte() % 3, luma) {
+        (0, true) => 16,
+        (0, false) | (1, true) => 8,
+        (1, false) | (2, true) => 4,
+        _ => 2,
+    };
+    let samples = if luma { 256 } else { 64 };
+    let p0: Vec<u8> = (0..samples).map(|_| byte()).collect();
+    let p1: Vec<u8> = (0..samples).map(|_| byte()).collect();
+    let [one, mean] = twins::block_puts(plane, at, (&p0, &p1), (w, luma));
+    assert_eq!(one[0], one[1]);
+    assert_eq!(mean[0], mean[1]);
+    let wide = byte() % 4 == 0;
+    let mut number = || {
+        if wide {
+            i32::from_le_bytes([byte(), byte(), byte(), byte()]) >> (byte() % 32)
+        } else {
+            i32::from(byte() as i8)
+        }
+    };
+    let (weights, offsets) = ([number(), number()], [number(), number()]);
+    let log_wd = u32::from(byte() % if wide { 20 } else { 8 });
+    let weighting = (log_wd, weights, offsets);
+    for [vector, scalar, formula] in
+        twins::block_weighted(plane, at, (&p0, &p1), (w, luma), weighting)
+    {
+        assert_eq!(vector, scalar);
+        assert_eq!(scalar, formula);
+    }
+    let [vector, scalar] = twins::block_lift(&p0, from, origin, (w, luma));
+    assert_eq!(vector, scalar);
+    let w = [16, 8, 4, 2][usize::from(byte() % 4)];
+    let [vector, scalar] = twins::block_copy(plane, at, from, origin, w);
+    assert_eq!(vector, scalar);
+}

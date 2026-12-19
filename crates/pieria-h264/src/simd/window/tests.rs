@@ -97,3 +97,34 @@ fn every_window_of_a_small_plane_reads_and_writes_within_it() {
         }
     }
 }
+
+#[test]
+fn a_window_over_a_plane_only_read_gives_the_same_rows() {
+    let mut p = plane(100);
+    let shared = p.clone();
+    // Made where every row fits, by the same rules as one to write through.
+    for (first, stride) in [
+        (32, 20),
+        (33, 20),
+        (12, 27),
+        (68, 8),
+        (69, 8),
+        (0, 7),
+        (0, 0),
+    ] {
+        let read = Window::<8, 4, &[u8]>::over(&shared, first, stride);
+        let written = Window::<8, 4>::new(&mut p, first, stride);
+        assert_eq!(read.is_some(), written.is_some(), "{first}, {stride}");
+        if let (Some(read), Some(written)) = (read, written) {
+            for i in 0..5 {
+                assert_eq!(read.row(i), written.row(i), "row {i} from {first}");
+            }
+        }
+    }
+    assert!(Window::<8, 4, &[u8]>::over(&shared, usize::MAX, 8).is_none());
+    assert!(Window::<8, 4, &[u8]>::over(&shared, 0, usize::MAX).is_none());
+    assert!(Window::<8, 4, &[u8]>::over(&[], 0, 8).is_none());
+    let w = Window::<4, 16, &[u8]>::over(&shared, 0, 4).unwrap();
+    assert_eq!(w.row(15), [60, 61, 62, 63]);
+    assert_eq!(w.row(16), [0; 4]);
+}

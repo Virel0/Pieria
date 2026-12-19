@@ -79,7 +79,7 @@ pub(crate) struct Whole<'a> {
 impl<'a> Whole<'a> {
     /// The `w` x `h` samples from (`x0`, `y0`) of the plane of `size`, if they lie inside it
     /// and inside `data`, which may hold only the lines published so far.
-    fn inside(
+    pub(crate) fn inside(
         self,
         (pw, ph): (usize, usize),
         (x0, y0): (isize, isize),
@@ -155,8 +155,17 @@ fn whole_samples<'a, const W: usize, const P: usize, const N: usize>(
     h: usize,
     out: &mut [u8; N],
 ) -> bool {
+    let inside = whole.and_then(|p| p.inside(size, at, (W, h)));
+    // A square block of a plane held whole is copied through a window of the plane, its
+    // rows checked once.
+    if let Some(src) = inside
+        && h == W
+        && simd::lift::<W, P>(out, src)
+    {
+        return true;
+    }
     let rows = out.as_chunks_mut::<P>().0.iter_mut().take(h);
-    if let Some(src) = whole.and_then(|p| p.inside(size, at, (W, h))) {
+    if let Some(src) = inside {
         let mut rest = src.data.get(src.origin..).unwrap_or_default();
         for row in rows {
             let (Some(dst), Some(from)) = (row.first_chunk_mut::<W>(), rest.first_chunk::<W>())
