@@ -5,6 +5,10 @@ the same speed and the same peak memory; the aim is faster and less. There are n
 below the minimum. Default limits are sized for the smallest devices it runs on. Decided
 2026-12-10 (owner): one exception, MPEG-2 decoding on one thread, whose remaining gap to ffmpeg's
 `-threads 1` is accepted (`release-profile.md`).
+Decided 2026-12-19: on Linux the build timed is one linked against glibc, as the apps' images
+run Pieria, not the static musl build: musl's allocator made the same AV1 encoder source take
+2.2 to 2.4 times as long on four threads of an x86-64 machine
+(`docs/benchmarks/2026-12-18-av1-kernels.md`), so musl timings judge the allocator, not Pieria.
 
 Why: Replacing ffmpeg is only worth it if nothing gets slower or heavier for the people using
 the apps.
