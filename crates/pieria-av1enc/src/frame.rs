@@ -161,6 +161,14 @@ impl Grid {
         }
     }
 
+    /// The grid emptied, if it is one of a whole frame of `cols` × `rows` 4 × 4 blocks.
+    pub(crate) fn emptied(mut self, cols: usize, rows: usize) -> Option<Self> {
+        let whole = (self.cols, self.rows, self.col0, self.row0) == (cols, rows, 0, 0)
+            && (self.width, self.height) == (cols, rows);
+        self.entries.fill(Entry::default());
+        whole.then_some(self)
+    }
+
     /// `MiCols` and `MiRows`.
     pub(crate) fn dims(&self) -> (usize, usize) {
         (self.cols, self.rows)

@@ -16,19 +16,39 @@ use crate::plane::{Plane, Samples};
 
 /// The CDEF process (7.15) on the deblocked `planes` (`CurrFrame`), giving `CdefFrame`, on
 /// up to `threads` threads: [`apply`]'s frame. None if a thread stopped part of the way.
+#[cfg(test)]
 pub(crate) fn apply_on(
     planes: &[Plane; 3],
+    grid: &Grid,
+    area: Area,
+    with: (&Cdef, &Choices),
+    threads: usize,
+) -> Option<[Plane; 3]> {
+    let mut out = planes.clone();
+    filter_on(&mut out, planes.clone(), grid, area, with, threads)?;
+    Some(out)
+}
+
+/// [`apply`]'s frame in place of the deblocked `planes`, on up to `threads` threads, made
+/// in `room`: three planes of the same sizes, whose samples may be anything. Gives back the
+/// planes no longer in use, as room for a later frame; none if a thread stopped part of the
+/// way, `planes` then being as they were.
+pub(crate) fn filter_on(
+    planes: &mut [Plane; 3],
+    mut room: [Plane; 3],
     grid: &Grid,
     area: Area,
     (cdef, choices): (&Cdef, &Choices),
     threads: usize,
 ) -> Option<[Plane; 3]> {
     let sets = 1usize << cdef.bits;
-    let idle = |s: &[super::Strength; 8]| s.iter().take(sets).all(|&s| s == (0, 0));
-    let mut out = planes.clone();
+    let idle = |plane: usize| {
+        let s = if plane == 0 { &cdef.y } else { &cdef.uv };
+        s.iter().take(sets).all(|&s| s == (0, 0))
+    };
     let mut jobs = Vec::new();
-    for (plane, p) in out.iter_mut().enumerate() {
-        if idle(if plane == 0 { &cdef.y } else { &cdef.uv }) {
+    for (plane, p) in room.iter_mut().enumerate() {
+        if idle(plane) {
             continue;
         }
         let tall = 64 >> plane.min(1);
@@ -36,15 +56,18 @@ pub(crate) fn apply_on(
             jobs.push(Mutex::new(Some((plane, n * SB4, band))));
         }
     }
-    let [luma, ..] = planes;
+    let input = &*planes;
+    let [luma, ..] = input;
     let filtered = parallel::map(jobs.len(), threads, |i| {
         let job = jobs.get(i).and_then(|job| job.lock().ok()?.take());
         let Some((plane, first, mut band)) = job else {
             return false;
         };
-        let Some(input) = planes.get(plane) else {
+        let Some(input) = input.get(plane) else {
             return false;
         };
+        // Each thread copies its band's rows in: a block left alone keeps them.
+        band.copy_from(input);
         for r in (first..(first + SB4).min(area.mi_rows)).step_by(2) {
             for c in (0..area.mi_cols).step_by(2) {
                 let Ok(idx) = usize::try_from(choices.at(r, c)) else {
@@ -70,7 +93,16 @@ pub(crate) fn apply_on(
         true
     });
     drop(jobs);
-    filtered.iter().all(|&done| done).then_some(out)
+    if !filtered.iter().all(|&done| done) {
+        return None;
+    }
+    // A plane whose strengths are all zero stays; the others are those just made.
+    for (plane, (p, made)) in planes.iter_mut().zip(&mut room).enumerate() {
+        if !idle(plane) {
+            std::mem::swap(p, made);
+        }
+    }
+    Some(room)
 }
 
 #[cfg(test)]

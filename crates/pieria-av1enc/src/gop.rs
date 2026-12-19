@@ -5,7 +5,8 @@
 use pieria_core::{Error, Limits, Threads};
 
 use crate::cdf::Cdfs;
-use crate::encoder::{Encoded, Encoder, Picture, Previous, Settings};
+use crate::encoder::{Coded, Encoded, Encoder, Picture, Previous, Settings};
+use crate::plane::Plane;
 use crate::preset::Preset;
 use crate::rate::{Controller, Rate};
 use crate::tiles::Tiling;
@@ -20,10 +21,11 @@ pub struct Gop {
     key_interval: u32,
     /// Frames coded since the last key frame, that one included.
     since_key: u32,
-    /// The reconstruction of the frame before, while the next frame is an inter frame: one
-    /// allocation per plane, none larger than the luma plane [`Encoder::new`] checks against
-    /// [`Limits`]' `max_allocation`.
-    reference: Option<[Vec<u16>; 3]>,
+    /// The reconstruction of the frame before, while the next frame is an inter frame: the
+    /// planes that frame was reconstructed in, not a copy, one allocation per plane, none
+    /// larger than the luma plane [`Encoder::new`] checks against [`Limits`]'
+    /// `max_allocation`.
+    reference: Option<[Plane; 3]>,
     /// The CDFs the frame before saved, while the next frame is an inter frame that loads
     /// them.
     cdfs: Option<Box<Cdfs>>,
@@ -107,12 +109,19 @@ impl Gop {
             .reference
             .as_ref()
             .filter(|_| self.since_key < self.key_interval)
-            .map(|planes| Previous {
-                planes,
-                cdfs: self.cdfs.as_deref(),
-            });
+            .map(|planes| {
+                let reference = self.encoder.reference(planes).ok_or(Error::Invalid {
+                    at: 0,
+                    what: "AV1 encoder reference planes",
+                })?;
+                Ok(Previous {
+                    reference,
+                    cdfs: self.cdfs.as_deref(),
+                })
+            })
+            .transpose()?;
         let inter = previous.is_some();
-        let (coded, cdfs) = match self.rate.as_mut() {
+        let (coded, cdfs, planes) = match self.rate.as_mut() {
             Some(rate) => sized(&self.encoder, rate, picture, previous, self.key_interval)?,
             None => {
                 let quantizer = self.encoder.settings().quantizer;
@@ -121,9 +130,18 @@ impl Gop {
         };
         self.since_key = if inter { self.since_key + 1 } else { 1 };
         // The reconstruction is kept only while the next frame predicts from it, so key
-        // frames alone (an interval of 1) hold no copy; the CDFs only while they carry.
+        // frames alone (an interval of 1) hold none; the CDFs only while they carry. The
+        // planes no frame predicts from go back to the encoder, for a later frame.
         let next_inter = self.since_key < self.key_interval;
-        self.reference = next_inter.then(|| coded.reconstruction.clone());
+        let old = if next_inter {
+            self.reference.replace(planes)
+        } else {
+            self.encoder.keep(planes);
+            self.reference.take()
+        };
+        if let Some(old) = old {
+            self.encoder.keep(old);
+        }
         self.cdfs = (next_inter && self.encoder.carries_cdfs()).then(|| Box::new(cdfs));
         Ok(coded)
     }
@@ -139,17 +157,18 @@ fn sized(
     picture: &Picture<'_>,
     previous: Option<Previous<'_>>,
     interval: u32,
-) -> Result<(Encoded, Cdfs), Error> {
+) -> Result<Coded, Error> {
     let key = previous.is_none();
     let mut state = rate.clone();
     let mut coded = encoder.encode_at(picture, previous, state.quantizer(key, interval))?;
-    let bits = |c: &(Encoded, Cdfs)| c.0.data.len() as f64 * 8.0;
+    let bits = |c: &Coded| c.0.data.len() as f64 * 8.0;
     state.learn(key, coded.0.quantizer, bits(&coded));
     let target = state.target(key, interval);
     if key && (bits(&coded) < target / 2.0 || bits(&coded) > target * 2.0) {
         let q = state.quantizer(key, interval);
         if q != coded.0.quantizer {
-            coded = encoder.encode_at(picture, None, q)?;
+            let again = encoder.encode_at(picture, None, q)?;
+            encoder.keep(std::mem::replace(&mut coded, again).2);
             state.learn(key, coded.0.quantizer, bits(&coded));
         }
     }

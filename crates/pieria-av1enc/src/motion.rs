@@ -7,7 +7,7 @@
 //! most 16 samples past the frame's edges and to the range is_mv_valid allows (6.10.25).
 
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
-use crate::inter::{Column, Reference, predict};
+use crate::inter::{Column, Reference, Room, predict, predict_in};
 use crate::mvcode;
 use crate::plane::Plane;
 use crate::simd;
@@ -287,12 +287,13 @@ pub(crate) fn search_within(
 /// best, each predicted through the decoder's own interpolation,
 /// with `rate` times the bits of its difference from `origin`; and that prediction, if any
 /// of the five could be coded. The three in `mv`'s column share the interpolation's first
-/// pass ([`Column`]).
+/// pass ([`Column`]); the others work in `room`.
 pub(crate) fn refine_kept(
     reference: &Reference<'_>,
     t: &Target<'_>,
     (mv, origin): (Mv, Mv),
     rate: f64,
+    room: &mut Room,
 ) -> (Mv, Option<Vec<i32>>) {
     let mut buffer = vec![0; t.n * t.n];
     let mut kept = vec![0; t.n * t.n];
@@ -312,8 +313,8 @@ pub(crate) fn refine_kept(
             if dc == 0 {
                 column.predict(v[0], t.bit_depth, &mut buffer);
             } else {
-                let (x, y, n) = (t.x, t.y, t.n);
-                predict(reference, 0, x, y, n, n, v, t.bit_depth, &mut buffer);
+                let (at, size) = ((0, t.x, t.y), (t.n, t.n));
+                predict_in(reference, at, size, v, t.bit_depth, &mut buffer, room);
             }
             let cost = simd::sad(t.source, &buffer) as f64 + rate * mvcode::estimate_bits(diff);
             if cost < best.1 {
@@ -328,7 +329,7 @@ pub(crate) fn refine_kept(
 /// [`refine_kept`]'s vector alone.
 #[cfg(test)]
 pub(crate) fn refine(reference: &Reference<'_>, t: &Target<'_>, from: (Mv, Mv), rate: f64) -> Mv {
-    refine_kept(reference, t, from, rate).0
+    refine_kept(reference, t, from, rate, &mut Room::default()).0
 }
 
 #[cfg(test)]

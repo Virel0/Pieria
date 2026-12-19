@@ -72,6 +72,12 @@ impl Search<'_> {
         let skip = [&luma.levels, &u, &v]
             .iter()
             .all(|l| l.iter().all(|&x| x == 0));
+        // None of a skipped block's levels is read: it holds none.
+        let levels = if skip {
+            Default::default()
+        } else {
+            [luma.levels, u, v]
+        };
         let block = Block {
             r,
             c,
@@ -80,7 +86,7 @@ impl Search<'_> {
             uv_mode,
             tx_type: tx_type::DCT_DCT,
             skip,
-            levels: [luma.levels, u, v],
+            levels,
             inter: None,
         };
         self.frame.grid.store(&block);
