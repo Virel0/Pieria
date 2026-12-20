@@ -318,7 +318,9 @@ pub struct Attachment {
     /// Its size in bytes.
     pub size: u64,
     /// Its place among the streams as ffprobe numbers them, which lists attachments and pictures
-    /// after the streams, in the file's order: [`Report::streams`]' length for the first.
+    /// after the streams, in the file's order: [`Report::streams`]' length for the first. An MP4
+    /// file whose user data comes before a track is numbered so too, where ffprobe numbers its
+    /// covers at the user data's place (`docs/decisions/probe-report.md`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub index: usize,
     /// Whether it's a picture ffprobe lists as a video stream marked `attached_pic`, such as a

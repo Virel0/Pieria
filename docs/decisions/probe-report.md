@@ -68,7 +68,10 @@ them, and kept apart from the streams so a cover never counts as video: Matroska
 those of type JPEG, PNG, GIF or TIFF marked as pictures (`attached_pic`), as ffmpeg lists them;
 a FLAC file's picture blocks (RFC 9639, 8.8), an MP3 file's ID3v2 picture frames and an MP4
 file's `covr` items, all pictures, each given by its media type, description and size
-(`docs/observations/attachments.md`).
+(`docs/observations/attachments.md`). An MP4 file's covers are numbered after its tracks even
+where its user data (`udta`) comes before a track, which ffmpeg's writer doesn't do: ffprobe
+numbers them where the user data lies, which would move the tracks' own numbers, and a stream's
+`index` is its place in the report's streams.
 
 In AVI files, a stream's ID is its number in the data chunks' codes, from 0, and its title its
 `strn` name. Codecs are named by their compression code or format tag as
