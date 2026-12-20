@@ -204,6 +204,42 @@ impl Cdfs {
         out
     }
 
+    /// CDFs that hold no odds but, in every entry, its own place in [`Cdfs::flat`]'s order:
+    /// what [`crate::ec::tokens::Tokens`] reads to name the CDF a symbol is coded with.
+    pub(crate) fn places() -> Self {
+        let mut out = Self::new(0);
+        let mut place = 0u16;
+        for (table, _) in out.tables_mut() {
+            for entry in table {
+                *entry = place;
+                place = place.wrapping_add(1);
+            }
+        }
+        out
+    }
+
+    /// Every entry, table after table, in one list.
+    pub(crate) fn flat(&self) -> Vec<u16> {
+        let mut from = self.clone();
+        let mut out = Vec::with_capacity(size_of::<Self>() / size_of::<u16>());
+        for (table, _) in from.tables_mut() {
+            out.extend_from_slice(table);
+        }
+        out
+    }
+
+    /// The CDFs whose entries `flat` lists as [`Cdfs::flat`] does; none if it has too few.
+    pub(crate) fn from_flat(flat: &[u16]) -> Option<Self> {
+        let mut out = Self::new(0);
+        let mut rest = flat;
+        for (table, _) in out.tables_mut() {
+            let (entries, after) = rest.split_at_checked(table.len())?;
+            table.copy_from_slice(entries);
+            rest = after;
+        }
+        Some(out)
+    }
+
     /// Every table, with the length of each CDF in it.
     fn tables_mut(&mut self) -> [(&mut [u16], usize); 42] {
         let (k, i) = (&mut self.coeff, &mut self.inter);
