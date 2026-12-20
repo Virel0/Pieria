@@ -30,7 +30,11 @@ whose granule position may stop short of its packets; FLAC's 0, as ffprobe gives
 granule positions say; the earliest of the first link's streams. A Vorbis stream's start isn't
 given, as its packets' lengths take the modes at the end of its setup header, which the probe
 doesn't read; ffprobe gave 1.978667 s for Vorbis moved two seconds on
-(`docs/observations/ogg-probe.md`).
+(`docs/observations/ogg-probe.md`). So a first link holding Vorbis, or another codec, beside
+Opus or FLAC has no start either, where ffprobe gives one (0 for Opus and Vorbis grouped from
+the start); nor has a file whose Opus granule position doesn't fit a signed count or whose start
+doesn't fit in nanoseconds, nor one whose Opus stream's first audio page isn't among its first
+256 packets.
 
 Why: Ogg carries Vorbis, Opus and FLAC music, and the `ogg` crate failed vetting, so Pieria's
 audio decoders need a reader of their own; RFC 3533 is free and short. Checking every page's CRC
