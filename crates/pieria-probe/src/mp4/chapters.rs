@@ -89,6 +89,7 @@ pub(super) fn nero<S: Source + ?Sized>(
     let Some((&count, mut rest)) = rest.get(skip..).and_then(<[u8]>::split_first) else {
         return Ok(Vec::new());
     };
+    limits.elements(u64::from(count), 0)?;
     let mut starts = Vec::with_capacity(usize::from(count));
     for _ in 0..count {
         let Some((start, after)) = rest.split_first_chunk::<8>() else {

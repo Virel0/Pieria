@@ -28,9 +28,11 @@ differ from this by a frame or so (`docs/observations/mp4-fragments.md`).
 
 MP3 files give the chapters of their ID3v2 tag's `CHAP` frames (id3.org's ID3v2 Chapter Frame
 Addendum), with the frames' start and end times and `TIT2` titles, in the tag's order, as
-ffprobe gives them; FLAC and Ogg files those of their `CHAPTERxxx` comments, in their numbers'
-order, each ending where the next starts and the last where the file does
-(`docs/observations/tag-chapters.md`). A chapter time's fraction is read as a decimal fraction
+ffprobe gives them, leaving out a frame whose own frames run past it; FLAC and Ogg files those
+of their `CHAPTERxxx` comments, a number's later comments taking the place of its earlier ones,
+in the order of their starts, each ending where the next starts and the last where the file does
+(`docs/observations/tag-chapters.md`). More chapters than `Limits::max_elements` allows fail the
+probe, as Matroska's do. A chapter time's fraction is read as a decimal fraction
 of a second, where ffmpeg reads `.5` as 5 ms, and a `CHAP` frame without a title has none, where
 ffprobe titles it by its element ID. An Ogg file's last chapter ends where Pieria's duration
 does, without Opus's pre-skip.

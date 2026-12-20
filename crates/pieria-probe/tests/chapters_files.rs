@@ -85,3 +85,14 @@ fn reads_id3v2_3_chapter_frames_in_the_tags_order() {
     want[2].2 = None;
     assert_eq!(chapters("pieria-probe", "chapters-v23.mp3"), want);
 }
+
+#[test]
+fn takes_a_numbers_later_comments_and_runs_chapters_in_time_order() {
+    // Chapter 2 starts before chapter 1, and chapter 1's start and name each come twice: the
+    // later ones count, and each chapter ends where the next in time starts.
+    let reference = reference();
+    assert_eq!(
+        chapters("pieria-probe", "chapters-twice.flac"),
+        reference["chapters-twice.flac"]
+    );
+}
