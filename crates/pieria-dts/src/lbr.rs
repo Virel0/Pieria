@@ -275,7 +275,18 @@ impl LbrDecoder {
 /// rounding, [`ROUNDING`] of the frame's peak plus [`QUIET`], and [`CARRY`] times `spread`, how
 /// far ffmpeg's subband samples may be from those sounding in the frame, together stay under it.
 fn within(spread: f64, samples: &[f32]) -> bool {
-    let peak = samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    // The largest magnitude, NaN left out, in lanes, which the compiler vectorizes: a
+    // comparison of numbers, neither NaN, picks the larger as `f32::max` does.
+    let magnitude = |s: &f32| if s.is_nan() { 0.0 } else { s.abs() };
+    let larger = |p: f32, s: f32| if s > p { s } else { p };
+    let mut lanes = [0.0f32; 8];
+    let (chunks, rest) = samples.as_chunks::<8>();
+    for chunk in chunks {
+        for (p, s) in lanes.iter_mut().zip(chunk) {
+            *p = larger(*p, magnitude(s));
+        }
+    }
+    let peak = rest.iter().map(magnitude).chain(lanes).fold(0.0, larger);
     CARRY * spread + ROUNDING * f64::from(peak) + QUIET <= AUDIBLE
 }
 

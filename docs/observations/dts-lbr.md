@@ -822,6 +822,38 @@ figures can't be made again from it.
   are 0.13 to 0.20 off and not taken (frames 32 to 34), as 2e-6 of such a peak leaves the
   spread a third of a step at most. A frame at a peak of 0.83 (frame 29) is 0.012 off.
 
+### With the transform through an FFT
+
+Measured 2026-12-19, after the tonal part's DCT-IV moved to an FFT (`dts-lbr.md`). The frames
+taken as complete are the same as before in every file below and in all 6,700 runs. The largest
+difference of a frame taken as complete from each build's decode, in steps, before and after;
+the real track is decoded by the arm64 build only:
+
+| File | arm64, before | arm64, after | x86-64, before | x86-64, after |
+|---|---|---|---|---|
+| real track | 0.0098 | 0.0059 | | |
+| `lbr-bound.dtshd` | 0.17 | 0.094 | 0.17 | 0.125 |
+| `lbr-carried.dtshd` | 0.0017 | 0.0017 | 0.0094 | 0.0094 |
+| `lbr-cut.dtshd` | 0.0039 | 0.0012 | 0.0039 | 0.0012 |
+| `lbr-drift.dtshd` | 0.0011 | 0.0010 | 0.0088 | 0.0089 |
+| `lbr-edges.dtshd` | 3.8e-5 | 2.3e-5 | 3.8e-5 | 1.9e-5 |
+| `lbr-high.dtshd` | 0.0625 | 0.027 | 0.0625 | 0.027 |
+| `lbr-low.dtshd` | 3.8e-5 | 1.9e-5 | 3.8e-5 | 1.9e-5 |
+| `lbr-lpc.dtshd` | 9.2e-5 | 6.1e-5 | 9.2e-5 | 5.3e-5 |
+| `lbr-noise.dtshd` | 0.016 | 0.012 | 0.016 | 0.012 |
+| `lbr-samples.dtshd` | 0.00092 | 0.00049 | 0.00092 | 0.00049 |
+| `lbr-second.dtshd` | 0.0012 | 0.00061 | 0.0011 | 0.00073 |
+| `lbr-second-24.dtshd` | 0.00098 | 0.00049 | 0.00098 | 0.00073 |
+| `lbr-second-32.dtshd` | 0.0013 | 0.00073 | 0.0015 | 0.00073 |
+| `lbr-stereo.dtshd` | 0.0039 | 0.0029 | 0.0039 | 0.0029 |
+| `lbr-tonal.dtshd` | 0.0625 | 0.078 | 0.078 | 0.078 |
+
+Over the runs the factors take the same frames as in "The factor" above; at a factor of 64 the
+worst is 0.062 of a step from the arm64 build and 0.096 from the x86-64 build, at 16 0.124 and
+0.29, and within a step are 45,039 frames of the arm64 build and 43,031 of the x86-64 build.
+The loudest frames of `lbr-bound.dtshd` (30 and 31, codes 8 at 10 to 13 times full scale) are
+0.078 and 0.094 of a step from the arm64 build and 0.11 and 0.125 from the x86-64 build.
+
 ## What DTS's patent adds
 
 US 7,548,853 ("Scalable compressed audio bit stream and codec using a hierarchical filterbank and

@@ -3,8 +3,10 @@
 //! (9.6.2.3.3 and 9.6.4, with what `docs/observations/dts-lbr.md` records of ffmpeg's decoder).
 
 mod coefficients;
+mod dct;
 
 use coefficients::{CORRECTION, ENVELOPE, WINDOW};
+use dct::{Dct4, LANES};
 
 /// Lines in a spectrum, and samples each one adds.
 pub(super) const LINES: usize = 128;
@@ -38,12 +40,19 @@ pub(super) struct Tone {
 /// The spectra and overlap of each output channel, and the transform's tables.
 #[derive(Debug, Clone)]
 pub(super) struct Synthesis {
-    /// `HELD` spectra for each channel.
+    /// `HELD` spectra for each channel, in a ring: the current frame's first is at
+    /// `first[channel]`, the next ones after it, from the ring's start again after its end.
     spectra: Vec<[f32; LINES]>,
+    /// Where each channel's current frame's first spectrum is in its ring: 0, `SPECTRA` or
+    /// `2 · SPECTRA`.
+    first: Vec<usize>,
     /// The second half of the last windowed transform of each channel.
     overlap: Vec<[f32; LINES]>,
-    /// cos(π/128 (m + ½)(k + ½)) for the DCT-IV the inverse MDCT reduces to, column k: the
+    /// The DCT-IV the inverse MDCT reduces to.
+    dct: Dct4,
+    /// cos(π/128 (m + ½)(k + ½)) for the DCT-IV straight from its definition, column k: the
     /// terms of every output line for input line k side by side.
+    #[cfg(test)]
     cosines: Vec<[f32; LINES]>,
     /// sin(2π i/256).
     sines: [f32; 256],
@@ -52,7 +61,9 @@ pub(super) struct Synthesis {
 impl Synthesis {
     /// Empty spectra for `channels` channels.
     pub(super) fn new(channels: usize) -> Self {
+        #[cfg(test)]
         let mut cosines = vec![[0.0; LINES]; LINES];
+        #[cfg(test)]
         for (k, column) in cosines.iter_mut().enumerate() {
             for (m, c) in column.iter_mut().enumerate() {
                 let x = std::f64::consts::PI / LINES as f64 * (m as f64 + 0.5) * (k as f64 + 0.5);
@@ -65,7 +76,10 @@ impl Synthesis {
         }
         Self {
             spectra: vec![[0.0; LINES]; HELD * channels],
+            first: vec![0; channels],
             overlap: vec![[0.0; LINES]; channels],
+            dct: Dct4::new(),
+            #[cfg(test)]
             cosines,
             sines,
         }
@@ -76,6 +90,14 @@ impl Synthesis {
         for s in self.spectra.iter_mut().chain(self.overlap.iter_mut()) {
             s.fill(0.0);
         }
+        self.first.fill(0);
+    }
+
+    /// Where channel `channel`'s spectrum `spectrum`, counted from the current frame's first, is
+    /// in `spectra`; none from `HELD` on.
+    fn slot(&self, channel: usize, spectrum: usize) -> Option<usize> {
+        let first = self.first.get(channel)?;
+        (spectrum < HELD).then(|| channel * HELD + (first + spectrum) % HELD)
     }
 
     /// Adds `tone`'s base function to channel `channel`'s spectra: 4 · 2^group of them, each the
@@ -99,17 +121,13 @@ impl Synthesis {
         let mut phase =
             128 - 32 * tone.phase as i32 - ((rotation << (g + 1)) - rotation) + shift + 64;
         let span = 4usize << g;
-        let base = channel * HELD + tone.start;
         for s in 0..span {
             let envelope = ENVELOPE
                 .get(((s + 1) << (4 - g)) - 1)
                 .copied()
                 .unwrap_or(0.0);
-            if let Some(spectrum) = self
-                .spectra
-                .get_mut(base + s)
-                .filter(|_| tone.start + s < HELD)
-            {
+            let slot = self.slot(channel, tone.start + s);
+            if let Some(spectrum) = slot.and_then(|slot| self.spectra.get_mut(slot)) {
                 spread(
                     spectrum,
                     &self.sines,
@@ -126,41 +144,36 @@ impl Synthesis {
     /// Adds `lines` to channel `channel`'s spectrum `spectrum`, counted from the current frame's
     /// first.
     pub(super) fn add_spectrum(&mut self, channel: usize, spectrum: usize, lines: &[f32; LINES]) {
-        if spectrum >= HELD {
-            return;
-        }
-        if let Some(s) = self.spectra.get_mut(channel * HELD + spectrum) {
+        let slot = self.slot(channel, spectrum);
+        if let Some(s) = slot.and_then(|slot| self.spectra.get_mut(slot)) {
             for (x, v) in s.iter_mut().zip(lines) {
                 *x += v;
             }
         }
     }
 
-    /// Transforms channel `channel`'s first `SPECTRA` spectra into `out`'s 4,096 samples, then
-    /// moves its later spectra up to the front.
+    /// Transforms channel `channel`'s first `SPECTRA` spectra into `out`'s 4,096 samples and
+    /// clears them, to be the last of the next frame's.
     pub(super) fn render(&mut self, channel: usize, out: &mut [f32]) {
-        let base = channel * HELD;
-        let mut z = [0.0f32; LINES];
-        for (block, chunk) in out
-            .as_chunks_mut::<LINES>()
-            .0
-            .iter_mut()
-            .take(SPECTRA)
-            .enumerate()
-        {
-            let Some(spectrum) = self.spectra.get(base + block) else {
-                continue;
-            };
-            dct4(&self.cosines, spectrum, &mut z);
-            let Some(overlap) = self.overlap.get_mut(channel) else {
-                continue;
-            };
-            overlap_add(&z, chunk, overlap);
-        }
-        if let Some(held) = self.spectra.get_mut(base..base + HELD) {
-            held.copy_within(SPECTRA.., 0);
-            for s in held.iter_mut().skip(HELD - SPECTRA) {
-                s.fill(0.0);
+        let Some(first) = self.first.get_mut(channel) else {
+            return;
+        };
+        let at = channel * HELD + *first;
+        *first = (*first + SPECTRA) % HELD;
+        let (Some(spectra), Some(overlap)) = (
+            self.spectra.get_mut(at..at + SPECTRA),
+            self.overlap.get_mut(channel),
+        ) else {
+            return;
+        };
+        let mut z = [[0.0f32; LINES]; LANES];
+        let (blocks, _) = out.as_chunks_mut::<LINES>();
+        let groups = spectra.as_chunks_mut::<LANES>().0.iter_mut();
+        for (spectra, chunks) in groups.zip(blocks.chunks_mut(LANES)) {
+            self.dct.run(spectra, &mut z);
+            *spectra = [[0.0; LINES]; LANES];
+            for (z, chunk) in z.iter().zip(chunks) {
+                overlap_add(z, chunk, overlap);
             }
         }
     }
@@ -201,7 +214,9 @@ fn spread(
 /// The DCT-IV of `x` into `z`, straight from its definition: each output line the sum of its
 /// products in order of input line, from −0, as `Iterator::sum` adds them. Taking the input
 /// lines in the outer loop keeps that order while the 128 sums run side by side, which the
-/// compiler vectorizes without changing a bit.
+/// compiler vectorizes without changing a bit. The decoder ran it until the FFT of [`Dct4`]
+/// took its place; tests hold that one to it.
+#[cfg(test)]
 fn dct4(cosines: &[[f32; LINES]], x: &[f32; LINES], z: &mut [f32; LINES]) {
     // A block of output lines at a time, so that their sums stay in registers.
     for (b, block) in z.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
@@ -221,6 +236,7 @@ fn dct4(cosines: &[[f32; LINES]], x: &[f32; LINES], z: &mut [f32; LINES]) {
 /// The output lines [`dct4`] sums at a time, so that their sums stay in registers: 32 on x86-64,
 /// whose 16 vector registers hold 8 sums of 4 lines, which measured 10 % faster there than all
 /// 128; all 128 elsewhere, which measured faster on aarch64.
+#[cfg(test)]
 const BLOCK: usize = if cfg!(target_arch = "x86_64") {
     32
 } else {

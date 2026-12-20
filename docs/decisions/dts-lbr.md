@@ -179,6 +179,22 @@ before were set on, against the arm64 build (20,636 complete of 21,977 within it
 in every sample against both builds' whole decodes and up to the loudest frames its writer
 makes, and that the frames taken before stay within the LPC test's tolerance.
 
+Decided 2026-12-19: the tonal part's DCT-IV runs through a 64-point complex FFT
+(`lbr/synthesis/dct.rs`) instead of the sums of its definition. It rounds differently, so the
+samples change, by at most 5.7e-6 (`lbr-bound.dtshd`, at a peak of 13) and 2.98e-7 on the real
+track. Why: the sums took most of a frame's time, and with them a long track took twice as long
+as with ffmpeg (`docs/benchmarks/2026-12-19-dts-lbr-fft.md`). The bound holds as worked out
+above. The FFT's lines are nearer the exact transform than the sums' were, and the transforms'
+share, 2e-6 of the peak plus 3e-8, still covers what they put between the two decoders: the
+complete frames of the committed streams and the real track are within 4.2e-7 of their peak
+plus 3e-8 of the arm64 build, where they were within 9.5e-7. The frames taken as complete are
+the same as before in all 151 frames of the real track, the committed streams and the 91,600
+frames of the randomized runs; none is past a step of either build, the worst at a factor of
+64 now 0.062 of a step from the arm64 build and 0.096 from the x86-64 build (0.10 and 0.096
+before), and differences stay within 12.6 and 8.9 times the spread, as before, so the factor
+keeps its margin. The real track's worst frame is 1.79e-7 (0.0059 of a step) from ffmpeg's
+decode. `tests/lbr_pinned.rs` pins the decoder's output on the committed streams to its bits.
+
 ffmpeg's builds don't agree where filters carry rounding on: one for x86-64 without fused
 multiply-adds differs from an arm64 build with them by up to 2.53 times the LPC test's tolerance
 in frames of `lbr-drift.dtshd` that the limits before took as matching, and by up to 35.6 times
