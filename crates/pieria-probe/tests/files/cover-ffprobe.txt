@@ -1,0 +1,17 @@
+cover.mka
+0,audio,0,,,416
+1,video,1,image/jpeg,cover.jpg,224
+2,attachment,0,font/ttf,font.ttf,15
+3,video,1,image/png,back.png,103
+cover.flac
+0,audio,0,,,416
+1,video,1,,,224
+cover.mp3
+0,audio,0,,,72
+1,video,1,,,224
+cover-v23.mp3
+0,audio,0,,,72
+1,video,1,,,103
+cover.m4a
+0,audio,0,,,599
+1,video,1,,,224
