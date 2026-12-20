@@ -8,8 +8,8 @@
 //! between `cur(s)` and `cur(s - 1)` (the whole range above `cur(0)` for `s = 0`), counted down
 //! from the top, so the encoder adds `range - cur(s - 1)` to `L` and keeps
 //! `cur(s - 1) - cur(s)` as the range, then shifts both left as the decoder's renormalization
-//! does. Bytes are given out as soon as no later addition can reach them but through a carry,
-//! which is then added into the bytes already out.
+//! does. Bytes are given out, four at a time, once no later addition can reach them but through
+//! a carry, which is then added into the bytes already out.
 //!
 //! The end of the data follows the exit process (8.2.4): after `n` bits have been shifted into
 //! the decoder's window, the bit at position `n - 15` must be 1 and every bit after it 0. The
@@ -29,14 +29,22 @@ pub(crate) struct SymbolWriter {
     budget: usize,
     /// Whether the tile ran past `budget`, which makes it unusable.
     over: bool,
+    /// Where the coding stands.
+    interval: Interval,
+    /// Whether CDFs adapt as symbols are coded (`disable_cdf_update` is 0).
+    adapt: bool,
+}
+
+/// The interval the symbols so far have narrowed the tile's number to. It is passed and
+/// given back by value, so that coding a symbol works on it out of memory.
+#[derive(Debug, Clone, Copy)]
+struct Interval {
     /// The low end of the interval, less the bytes already out shifted up by `pending`.
     low: u64,
     /// Bits of `low` not yet given out as bytes.
     pending: u32,
     /// `SymbolRange`, between 2^15 and 2^16 - 1 between symbols.
     range: u32,
-    /// Whether CDFs adapt as symbols are coded (`disable_cdf_update` is 0).
-    adapt: bool,
 }
 
 impl SymbolWriter {
@@ -48,9 +56,11 @@ impl SymbolWriter {
             out: Vec::new(),
             budget,
             over: false,
-            low: 0,
-            pending: 15,
-            range: 1 << 15,
+            interval: Interval {
+                low: 0,
+                pending: 15,
+                range: 1 << 15,
+            },
             adapt,
         }
     }
@@ -67,7 +77,7 @@ impl SymbolWriter {
 
     /// One bit at even odds: `read_bool` (8.2.3), whose CDF never adapts.
     pub(crate) fn bool(&mut self, bit: bool) {
-        self.code(usize::from(bit), &[1 << 14, 1 << 15, 0], 2);
+        self.interval = self.even(self.interval, bit);
     }
 
     /// `value`'s low `bits` bits, most significant first: `L(n)` (8.2.5).
@@ -79,40 +89,79 @@ impl SymbolWriter {
 
     /// Codes `symbol` of `n` with `cdf`, without adapting it.
     fn code(&mut self, symbol: usize, cdf: &[u16], n: usize) {
-        let range = self.range;
+        self.interval = self.narrow(self.interval, symbol, cdf, n);
+    }
+
+    /// `at` narrowed to `symbol` of `n` with `cdf`, the bytes that settles given out.
+    #[inline(always)]
+    fn narrow(&mut self, at: Interval, symbol: usize, cdf: &[u16], n: usize) -> Interval {
+        let range = at.range;
         let cur = |s: usize| -> u32 {
             let f = (1u32 << 15).saturating_sub(u32::from(cdf.get(s).copied().unwrap_or(1 << 15)));
             let left = u32::try_from(n.saturating_sub(s + 1)).unwrap_or(0);
             (((range >> 8) * (f >> PROB_SHIFT)) >> (7 - PROB_SHIFT)) + MIN_PROB * left
         };
-        let upper = if symbol == 0 { range } else { cur(symbol - 1) };
+        // The boundary above is worked out even for the first symbol, which has none:
+        // whether a symbol is the first can't be foreseen, and a choice between two
+        // numbers costs less than a branch taken wrongly.
+        let above = cur(symbol.saturating_sub(1));
+        let upper = if symbol == 0 { range } else { above };
         let lower = cur(symbol);
-        self.low += u64::from(range - upper);
-        self.range = upper - lower;
-        self.renormalize();
+        self.renormalize(Interval {
+            low: at.low + u64::from(range - upper),
+            range: upper - lower,
+            ..at
+        })
     }
 
-    /// Shifts the range back up to 15 significant bits and gives out bytes that are settled.
-    fn renormalize(&mut self) {
-        let shift = self.range.leading_zeros().saturating_sub(16);
-        self.range <<= shift;
-        self.low <<= shift;
-        self.pending += shift;
-        // At least 16 bits stay pending: a later symbol adds less than 2^16 to `low`.
-        while self.pending >= 24 {
-            let top = self.low >> (self.pending - 8);
+    /// `at` narrowed to one `bit` at even odds: [`SymbolWriter::narrow`] with the CDF of two
+    /// symbols as likely as each other, whose one boundary is at half the range.
+    #[inline(always)]
+    fn even(&mut self, at: Interval, bit: bool) -> Interval {
+        let half = (((at.range >> 8) << (15 - PROB_SHIFT - 1)) >> (7 - PROB_SHIFT)) + MIN_PROB;
+        self.renormalize(match bit {
+            true => Interval {
+                low: at.low + u64::from(at.range - half),
+                range: half,
+                ..at
+            },
+            false => Interval {
+                range: at.range - half,
+                ..at
+            },
+        })
+    }
+
+    /// `at` with its range shifted back up to 15 significant bits, the bytes that are
+    /// settled given out.
+    #[inline(always)]
+    fn renormalize(&mut self, mut at: Interval) -> Interval {
+        let shift = at.range.leading_zeros().saturating_sub(16);
+        at.range <<= shift;
+        at.low <<= shift;
+        at.pending += shift;
+        // At least 16 bits stay pending: a later symbol adds less than 2^16 to `low`. Four
+        // bytes go out at a time, so that whether any does is a rarer question: `low` then
+        // holds at most 47 bits and a carry before a shift of at most 15, which 64 bits
+        // hold.
+        if at.pending >= 48 {
+            let top = at.low >> (at.pending - 32);
             self.put(top);
-            self.pending -= 8;
-            self.low &= (1 << self.pending) - 1;
+            at.pending -= 32;
+            at.low &= (1 << at.pending) - 1;
         }
+        at
     }
 
-    /// Gives out the byte `value`, carrying into the bytes before it if it reached 256.
+    /// Gives out the four bytes of `value`, carrying into the bytes before them if it
+    /// reached 2^32.
     fn put(&mut self, value: u64) {
-        if value > 0xff {
+        if value > 0xffff_ffff {
             self.carry();
         }
-        self.push(value as u8);
+        for byte in (value as u32).to_be_bytes() {
+            self.push(byte);
+        }
     }
 
     /// Appends `byte`, growing the buffer by doubling but never past the budget; past it, the
@@ -130,6 +179,7 @@ impl SymbolWriter {
     }
 
     /// Adds one to the bytes given out so far, as a number.
+    #[cold]
     fn carry(&mut self) {
         for byte in self.out.iter_mut().rev() {
             let (sum, over) = byte.overflowing_add(1);
@@ -144,8 +194,8 @@ impl SymbolWriter {
     /// budget.
     pub(crate) fn finish(mut self) -> Option<Vec<u8>> {
         // The value in [low, low + range) whose bit 14 is the trailing one, with zeros below.
-        let value = ((self.low + 0x3fff) & !0x7fff) | 0x4000;
-        let bits = self.pending - 14;
+        let value = ((self.interval.low + 0x3fff) & !0x7fff) | 0x4000;
+        let bits = self.interval.pending - 14;
         let pad = (8 - bits % 8) % 8;
         let total = bits + pad;
         let mut value = (value >> 14) << pad;
@@ -167,6 +217,7 @@ impl SymbolWriter {
 }
 
 /// The CDF update of 8.2.6, after coding `symbol` of `n` with `cdf`.
+#[inline(always)]
 fn adapt(symbol: usize, cdf: &mut [u16], n: usize) {
     let count = cdf.get(n).copied().unwrap_or(0);
     let rate = 3
@@ -174,11 +225,9 @@ fn adapt(symbol: usize, cdf: &mut [u16], n: usize) {
         + u32::from(count > 31)
         + (usize::BITS - 1 - n.max(1).leading_zeros()).min(2);
     for (i, p) in cdf.iter_mut().enumerate().take(n.saturating_sub(1)) {
-        if i >= symbol {
-            *p += ((1u16 << 15) - *p) >> rate;
-        } else {
-            *p -= *p >> rate;
-        }
+        // Both ways are worked out and one kept, since which it is can't be foreseen.
+        let (up, down) = (*p + (((1u16 << 15) - *p) >> rate), *p - (*p >> rate));
+        *p = if i >= symbol { up } else { down };
     }
     if let Some(count) = cdf.get_mut(n) {
         *count += u16::from(*count < 32);
