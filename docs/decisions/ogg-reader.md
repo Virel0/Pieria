@@ -23,8 +23,14 @@ default flag, so no stream is default, as ffprobe reports. The file lasts as lon
 added up, each as long as its longest stream: a stream's last granule position over its sample
 rate, less Opus's pre-skip, which RFC 7845 (4) excludes and ffprobe includes (see
 `docs/observations/ogg-probe.md`). Opus's pre-skip is given as the stream's encoder delay, from
-its identification header, in every container. The start time isn't given, as finding it would
-take decoding the first packets' lengths.
+its identification header, in every container. The start time is ffprobe's: an Opus stream's first
+audio page's granule position less the samples of the packets that end on it, counted from their
+TOC bytes (RFC 6716, 3.1), with the pre-skip kept in, or 0 where that page is the stream's last,
+whose granule position may stop short of its packets; FLAC's 0, as ffprobe gives it whatever its
+granule positions say; the earliest of the first link's streams. A Vorbis stream's start isn't
+given, as its packets' lengths take the modes at the end of its setup header, which the probe
+doesn't read; ffprobe gave 1.978667 s for Vorbis moved two seconds on
+(`docs/observations/ogg-probe.md`).
 
 Why: Ogg carries Vorbis, Opus and FLAC music, and the `ogg` crate failed vetting, so Pieria's
 audio decoders need a reader of their own; RFC 3533 is free and short. Checking every page's CRC

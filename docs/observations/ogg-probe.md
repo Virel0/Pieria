@@ -29,3 +29,19 @@ its stream, format and packet listings compared with Pieria's.
   second link ("Sample rate change is not supported"). Pieria gives the links' lengths added up,
   0.801088 s.
 - **Start time.** ffprobe gives 0 for each file; Pieria leaves it unknown.
+
+## Start times
+
+ffprobe 9.0.2's `start_time` for Ogg files ffmpeg 9.0.2 copied with `-output_ts_offset 2`
+(`crates/pieria-probe/tests/files/make.sh`, `start-offset.*`), and for the Ogg test files of
+every crate:
+
+- **Opus:** 2.000000 s for the moved file, 0 for the others. The moved file's first audio page
+  has granule position 144000 and holds 50 packets of 960 samples, 48000 in all: its start is
+  the granule position less the samples ending on the page, (144000 − 48000) / 48000 s, the
+  pre-skip of 312 not taken off. A file whose audio all ends on its first audio page, the
+  stream's last, gave 0, where that sum gives −13.5 ms (granule position 24312 for 26 packets of
+  960), the last page's granule position stopping short as RFC 7845 (4) allows.
+- **FLAC:** 0, also for the moved file.
+- **Vorbis:** 1.978667 s for the moved file, 0 for the others.
+
