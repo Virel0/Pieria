@@ -49,6 +49,9 @@ pub(crate) struct Reading {
     /// Whether the first keyframe seen was already past the start, when packets didn't come
     /// from the stream's start: the reading must start earlier.
     pub too_late: bool,
+    /// Whether no packet is shown before it's decoded, as in a transport stream, so that a
+    /// packet decoded after the start says no keyframe from there on is shown at or before it.
+    shown_after_decoded: bool,
 }
 
 impl Reading {
@@ -66,7 +69,15 @@ impl Reading {
             after: Vec::new(),
             ended: false,
             too_late: false,
+            shown_after_decoded: false,
         }
+    }
+
+    /// The same reading, of packets never shown before they're decoded: it stops looking for
+    /// the keyframe at or before the start at the first packet decoded after the start.
+    pub(crate) fn shown_after_decoded(mut self) -> Self {
+        self.shown_after_decoded = true;
+        self
     }
 
     /// How many packets the stretch holds so far.
@@ -81,6 +92,16 @@ impl Reading {
         }
         let start = self.interval.start_ns.unwrap_or(i64::MIN);
         if !raw.key {
+            // Decoded after the start: as a packet is shown no earlier than it's decoded, no
+            // keyframe from here on is shown at or before the start.
+            let past = self.shown_after_decoded && raw.dts.is_some_and(|d| d > start);
+            if past && self.pending.is_empty() && !self.from_start {
+                self.too_late = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            if past && !self.pending.is_empty() {
+                return self.land(raw);
+            }
             // Packets before the first keyframe can't be decoded, and aren't listed.
             if !self.pending.is_empty() {
                 self.count(self.pending.len())?;
@@ -97,6 +118,12 @@ impl Reading {
             self.too_late = true;
             return Ok(ControlFlow::Break(()));
         }
+        self.land(raw)
+    }
+
+    /// Begins the stretch at the pending keyframe, or at `raw` if none is pending, and takes
+    /// `raw` in after the pending packets.
+    fn land(&mut self, raw: Raw) -> Result<ControlFlow<()>, Error> {
         self.landed = true;
         for p in std::mem::take(&mut self.pending) {
             if self.keep(p)?.is_break() {

@@ -43,3 +43,9 @@ time, or for AVI, which gives none, its decode time.
 - Every packet of a stream ffmpeg lists as a keyframe is one the container marks: a Matroska
   block's keyframe flag, an MP4 sync sample, an AVI index's keyframe flag; in a transport
   stream, an IDR picture.
+
+## Audio in a transport stream
+
+ffprobe lists a transport stream's audio frame by frame, not PES packet by PES packet: for the
+AAC stream of `packets.ts` (`-select_streams a:0`, no intervals) it listed 48 packets, where
+the file holds 16 PES packets of that stream, three frames in each.

@@ -110,3 +110,53 @@ fn says_when_a_reading_began_after_the_keyframe_it_needs() {
         ControlFlow::Continue(())
     );
 }
+
+/// Frames of 40 ms decoded as they're shown, a keyframe at the times `keys` gives in ms.
+fn in_order(frames: i64, keys: &[i64]) -> Vec<Raw> {
+    (0..frames)
+        .map(|n| Raw {
+            pts: Some(n * 40_000_000),
+            dts: Some(n * 40_000_000),
+            key: keys.contains(&(n * 40)),
+        })
+        .collect()
+}
+
+/// How many of `packets` `reading` takes before it says to stop.
+fn taken(reading: &mut Reading, packets: &[Raw]) -> usize {
+    let mut n = 0;
+    for &p in packets {
+        n += 1;
+        if reading.push(p).unwrap().is_break() {
+            break;
+        }
+    }
+    reading.finish().unwrap();
+    n
+}
+
+#[test]
+fn stops_at_the_first_packet_decoded_after_the_start() {
+    let interval = Interval {
+        start_ns: Some(400_000_000),
+        end: End::Packets(1),
+    };
+    let new =
+        |from_start| Reading::new(interval, 0, from_start, Limits::default()).shown_after_decoded();
+    // Read from 200 ms in, with no keyframe after 0: too late, known at the 440 ms frame, not
+    // at the stream's end.
+    let all = in_order(100, &[0]);
+    let mut late = new(false);
+    assert_eq!(taken(&mut late, &all[5..]), 7);
+    assert!(late.too_late);
+    // From the start: the keyframe at 0 begins it, known at the 440 ms frame too.
+    let mut whole = new(true);
+    assert_eq!(taken(&mut whole, &all), 12);
+    let packets = whole.into_packets(None);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].pts_ns, Some(0));
+    // Without the rule, as for containers that may show a packet before decoding it, the
+    // reading goes on to the stream's end.
+    let mut open = Reading::new(interval, 0, true, Limits::default());
+    assert_eq!(taken(&mut open, &all), 100);
+}
