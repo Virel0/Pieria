@@ -319,3 +319,52 @@ fn the_buffer_never_grows_past_the_budget() {
     }
     r.exit();
 }
+
+#[test]
+fn a_bool_is_a_symbol_of_two_as_likely_as_each_other() {
+    // `bool` has a short way of its own; it must be the CDF of 8.2.3 coded as any other.
+    let mut rng = Lcg(11);
+    for count in [1, 7, 8, 31, 32, 33, 500, 4000] {
+        let (mut bools, mut symbols) = (
+            SymbolWriter::new(false, usize::MAX),
+            SymbolWriter::new(false, usize::MAX),
+        );
+        let mut cdf = random_cdf(&mut rng, 5);
+        for i in 0..count {
+            let bit = rng.below(2) == 1;
+            bools.bool(bit);
+            symbols.symbol(usize::from(bit), &mut [1 << 14, 1 << 15, 0]);
+            // Other symbols between them, so the range isn't a power of two.
+            if i % 3 == 0 {
+                let s = rng.below(4) as usize;
+                bools.symbol(s, &mut cdf);
+                symbols.symbol(s, &mut cdf);
+            }
+        }
+        assert_eq!(bools.finish(), symbols.finish(), "{count} bits");
+    }
+}
+
+#[test]
+fn bytes_given_out_four_at_a_time_end_at_any_length() {
+    // Every number of bits pending at the end, with and without a group of four given out:
+    // the specification's decoder reads each symbol back and exits cleanly.
+    let mut lengths = std::collections::BTreeSet::new();
+    for count in 0..200 {
+        let mut rng = Lcg(count);
+        let mut w = SymbolWriter::new(false, usize::MAX);
+        let bits: Vec<bool> = (0..count).map(|_| rng.below(2) == 1).collect();
+        for &bit in &bits {
+            w.bool(bit);
+        }
+        let bytes = w.finish().unwrap();
+        lengths.insert(bytes.len());
+        let mut r = SymbolReader::new(&bytes, false);
+        for (i, &bit) in bits.iter().enumerate() {
+            assert_eq!(r.bool(), bit, "bit {i} of {count}");
+        }
+        r.exit();
+    }
+    // A bit takes a bit: up to 199 of them end in every length up to 25 bytes.
+    assert!(lengths.iter().copied().eq(1..=25), "{lengths:?}");
+}

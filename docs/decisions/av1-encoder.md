@@ -68,6 +68,11 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
 - **Entropy coder:** the mirror of the symbol decoder (8.2): the same interval arithmetic and
   CDF adaptation, bytes given out once no later symbol can change them but by a carry, and the
   end written so the exit process finds its trailing one bit at `n - 15` with zeros after it.
+  The bytes go out four at a time, the interval is handed from symbol to symbol by value,
+  a bit at even odds has a short way of its own, and neither the CDF update nor the first
+  symbol's boundary takes a branch: coding a tile's symbols is one chain no thread can
+  share, and each of these measured faster, though the last two take more instructions
+  (decided 2026-12-19; every stream is the same).
 - **Checking bit-exactness:** `tests/files/make.sh` encodes test pictures at several
   quantizers, and synthetic pictures from one sample to 64 superblocks across, decodes each
   stream with dav1d (which must print nothing), and records checksums of the stream and of the
