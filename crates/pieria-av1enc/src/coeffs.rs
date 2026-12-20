@@ -5,7 +5,7 @@
 use pieria_core::Error;
 
 use crate::cdf::{Cdfs, at};
-use crate::ec::SymbolWriter;
+use crate::ec::Sink;
 use crate::quant::end_of_block;
 use crate::tables::{
     COEFF_BASE_CTX_OFFSET, INTER_INV_SET1, INTER_INV_SET2, INTER_INV_SET3, INTRA_INV_SET1,
@@ -36,6 +36,27 @@ impl Contexts {
             above_dc: std::array::from_fn(|_| vec![0; cols]),
             left_level: std::array::from_fn(|_| vec![0; rows]),
             left_dc: std::array::from_fn(|_| vec![0; rows]),
+        }
+    }
+
+    /// The `n` above contexts of `plane` from column `x4`: the levels, then the DC signs.
+    pub(crate) fn above(&self, plane: usize, x4: usize, n: usize) -> [&[u8]; 2] {
+        [&self.above_level, &self.above_dc].map(|lists| {
+            let list = lists.get(plane).map_or(&[][..], Vec::as_slice);
+            list.get(x4..x4 + n).unwrap_or(&[])
+        })
+    }
+
+    /// Sets the above contexts of `plane` from column `x4` to `levels` and `dcs`, as
+    /// [`Contexts::above`] gave them.
+    pub(crate) fn set_above(&mut self, plane: usize, x4: usize, [levels, dcs]: [&[u8]; 2]) {
+        for (lists, from) in [(&mut self.above_level, levels), (&mut self.above_dc, dcs)] {
+            let into = lists
+                .get_mut(plane)
+                .and_then(|l| l.get_mut(x4..x4 + from.len()));
+            if let Some(into) = into {
+                into.copy_from_slice(from);
+            }
         }
     }
 
@@ -104,7 +125,7 @@ pub(crate) struct Frame {
 
 /// Codes `b` (5.11.39) and updates the contexts.
 pub(crate) fn write(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut Cdfs,
     ctx: &mut Contexts,
     f: Frame,
@@ -184,7 +205,7 @@ pub(crate) fn write(
 
 /// The signs and the Exp-Golomb remainders, in scan order; gives `culLevel` and `dcCategory`.
 fn signs(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut Cdfs,
     ctx: &Contexts,
     f: Frame,
@@ -225,18 +246,16 @@ fn signs(
 
 /// `x`, at least 1, in the Exp-Golomb code of 5.11.39: `length - 1` zeros, a one, then the bits
 /// of `x` below its top one.
-fn golomb(w: &mut SymbolWriter, x: u32) {
+fn golomb(w: &mut impl Sink, x: u32) {
     let length = 32 - x.leading_zeros();
-    for _ in 1..length {
-        w.bool(false);
-    }
-    w.bool(true);
-    w.literal(length - 1, x);
+    // The zeros, then the one that is the top bit of `x` and the bits below it.
+    w.literal(length - 1, 0);
+    w.literal(length, x);
 }
 
 /// The transform type (5.11.47) of a luma block with coefficients.
 fn transform_type(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut Cdfs,
     f: Frame,
     b: &Coded<'_>,
@@ -267,7 +286,7 @@ fn transform_type(
 
 /// `inter_tx_type` (5.11.47), with `reduced_tx_set` 0.
 fn inter_transform_type(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut Cdfs,
     f: Frame,
     b: &Coded<'_>,
@@ -296,7 +315,7 @@ fn inter_transform_type(
 
 /// The end of block: `eob_pt_*`, `eob_extra` and the `eob_extra_bit`s.
 fn write_eob(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut Cdfs,
     tx: usize,
     ptype: usize,

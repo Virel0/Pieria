@@ -16,10 +16,61 @@
 //! encoder picks the value of that form inside the final interval, which a range of at least
 //! 2^15 always holds, and writes it up to that 1 and zeros to the byte boundary.
 
+pub(crate) mod tokens;
+
+use crate::restore::code::Bits;
+
 /// `EC_PROB_SHIFT` (3).
 const PROB_SHIFT: u32 = 6;
 /// `EC_MIN_PROB` (3).
 const MIN_PROB: u32 = 4;
+
+/// Where a tile's symbols go as they are found: into the arithmetic coder at once
+/// ([`SymbolWriter`]), or into a list it codes later ([`tokens::Tokens`]).
+pub(crate) trait Sink: Bits {
+    /// `symbol` of the CDF `cdf`, as [`SymbolWriter::symbol`] takes them.
+    fn symbol(&mut self, symbol: usize, cdf: &mut [u16]);
+
+    /// One bit at even odds.
+    fn bool(&mut self, bit: bool);
+
+    /// A split, for a square with room for its columns but not its rows in the frame
+    /// (`split_or_horz`) or, unless `columns`, the other way (`split_or_vert`): coded at the
+    /// odds of the partitions that split the square's top half (or left half), summed from
+    /// its partition CDF `partition` (8.3.2), which doesn't adapt.
+    fn edge_split(&mut self, partition: &[u16], columns: bool);
+}
+
+impl Sink for SymbolWriter {
+    fn symbol(&mut self, symbol: usize, cdf: &mut [u16]) {
+        SymbolWriter::symbol(self, symbol, cdf);
+    }
+
+    fn bool(&mut self, bit: bool) {
+        SymbolWriter::bool(self, bit);
+    }
+
+    fn edge_split(&mut self, partition: &[u16], columns: bool) {
+        self.code(1, &split_odds(partition, columns), 2);
+    }
+}
+
+/// The CDF of a split against none for a square at the frame's edge, from its partition
+/// CDF: see [`Sink::edge_split`].
+fn split_odds(partition: &[u16], columns: bool) -> [u16; 3] {
+    let prob = |k: usize| {
+        let hi = u32::from(partition.get(k).copied().unwrap_or(0));
+        let lo = u32::from(partition.get(k - 1).copied().unwrap_or(0));
+        hi.saturating_sub(lo)
+    };
+    let kinds: [usize; 6] = if columns {
+        [2, 3, 4, 6, 7, 9]
+    } else {
+        [1, 3, 4, 5, 6, 8]
+    };
+    let psum: u32 = kinds.iter().map(|&k| prob(k)).sum();
+    [((1u32 << 15) - psum) as u16, 1 << 15, 0]
+}
 
 /// Arithmetic-codes symbols into the bytes of one tile, at most a budget of them.
 #[derive(Debug, Clone)]
@@ -36,7 +87,8 @@ pub(crate) struct SymbolWriter {
 }
 
 /// The interval the symbols so far have narrowed the tile's number to. It is passed and
-/// given back by value, so that coding a symbol works on it out of memory.
+/// given back by value, so that coding a symbol, or a run of them, works on it out of
+/// memory.
 #[derive(Debug, Clone, Copy)]
 struct Interval {
     /// The low end of the interval, less the bytes already out shifted up by `pending`.
