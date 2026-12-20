@@ -3,6 +3,9 @@
 //! of the search, with the contexts of 8.3.2.
 
 mod inter;
+pub(crate) mod row;
+
+use std::ops::Range;
 
 use pieria_core::Error;
 
@@ -10,8 +13,8 @@ use crate::cdef::Choices;
 use crate::cdf::{Cdfs, at};
 use crate::coeffs::{Coded, Contexts, Frame, write as write_coeffs};
 use crate::deblock::Area;
-use crate::ec::SymbolWriter;
-use crate::frame::{Block, Grid, Node, TileRect};
+use crate::ec::{Sink, SymbolWriter};
+use crate::frame::{Block, Grid, Node, ROWS_ABOVE, TileRect};
 use crate::restore::code::{Refs, coefficients, unit_symbol};
 use crate::restore::{Restoration, kind, units_of_superblock};
 use crate::tables::{INTRA_MODE_CONTEXT, chroma_tx_type, mode};
@@ -19,9 +22,10 @@ use crate::tables::{INTRA_MODE_CONTEXT, chroma_tx_type, mode};
 /// `PARTITION_SPLIT` (6.10.4).
 const PARTITION_SPLIT: usize = 3;
 
-/// The arithmetic-coded data of one tile.
-pub(crate) struct TileWriter<'a> {
-    w: SymbolWriter,
+/// The symbols of one tile, or of one of its superblock rows ([`row`]), given to `W`: the
+/// arithmetic coder, or a list for it to code later.
+pub(crate) struct TileWriter<'a, W = SymbolWriter> {
+    w: W,
     cdfs: Cdfs,
     ctx: Contexts,
     grid: &'a Grid,
@@ -30,9 +34,13 @@ pub(crate) struct TileWriter<'a> {
     inter: bool,
     /// The tile's bounds.
     tile: TileRect,
-    /// Which 4 × 4 blocks of the tile are written so far, by rows.
+    /// The 4 × 4 block rows this writer writes: the tile's, or one superblock row's, the
+    /// rows of the tile above it then being written already.
+    rows: Range<usize>,
+    /// Which 4 × 4 blocks of `rows` are written so far, by rows.
     done: Vec<bool>,
-    /// Which 4 × 4 blocks of the tile, searched without a mode, were written as `NEWMV`.
+    /// Which 4 × 4 blocks, searched without a mode, were written as `NEWMV`, by rows from
+    /// [`TileWriter::new_top`] to the end of `rows`; empty until one is.
     new_mvs: Vec<bool>,
     /// With CDEF: `cdef_bits` and each 64 × 64 block's `cdef_idx`.
     cdef: Option<(u8, &'a Choices)>,
@@ -62,16 +70,42 @@ impl<'a> TileWriter<'a> {
         budget: usize,
         inter: bool,
     ) -> Self {
-        let (w, h) = (tile.col_end - tile.col_start, tile.row_end - tile.row_start);
+        let (rows, w) = (
+            tile.row_start..tile.row_end,
+            SymbolWriter::new(true, budget),
+        );
+        Self::over(grid, frame, (tile, rows), (w, cdfs), inter)
+    }
+
+    /// The tile's bytes and the CDFs it ended with, or none if the bytes would be more than
+    /// the budget.
+    pub(crate) fn finish(self) -> Option<(Vec<u8>, Cdfs)> {
+        let cdfs = self.cdfs;
+        self.w.finish().map(|bytes| (bytes, cdfs))
+    }
+}
+
+impl<'a, W: Sink> TileWriter<'a, W> {
+    /// A writer for `rows` of `tile`, whose blocks `grid` describes, giving its symbols to
+    /// `w` with `cdfs`, of an inter frame if `inter`.
+    fn over(
+        grid: &'a Grid,
+        frame: Frame,
+        (tile, rows): (TileRect, Range<usize>),
+        (w, cdfs): (W, Cdfs),
+        inter: bool,
+    ) -> Self {
+        let across = tile.col_end - tile.col_start;
         Self {
-            w: SymbolWriter::new(true, budget),
+            w,
             cdfs,
             ctx: Contexts::new(frame.mi_cols, frame.mi_rows),
             grid,
             frame,
             inter,
             tile,
-            done: vec![false; w * h],
+            done: vec![false; across * rows.len()],
+            rows,
             new_mvs: Vec::new(),
             cdef: None,
             cdef_coded: false,
@@ -129,11 +163,11 @@ impl<'a> TileWriter<'a> {
         Ok(())
     }
 
-    /// The tile's bytes and the CDFs it ended with, or none if the bytes would be more than
-    /// the budget.
-    pub(crate) fn finish(self) -> Option<(Vec<u8>, Cdfs)> {
-        let cdfs = self.cdfs;
-        self.w.finish().map(|bytes| (bytes, cdfs))
+    /// The first 4 × 4 block row `new_mvs` holds: the first of `rows`, or with rows of the
+    /// tile above them, as many of those as the motion vector stack reads.
+    fn new_top(&self) -> usize {
+        let above = self.rows.start.saturating_sub(ROWS_ABOVE);
+        above.max(self.tile.row_start)
     }
 
     /// Whether the 4 × 4 block at `r`, `c`, searched without a mode, was written as `NEWMV`.
@@ -141,37 +175,49 @@ impl<'a> TileWriter<'a> {
         let t = self.tile;
         let w = t.col_end - t.col_start;
         t.inside(r as isize, c as isize)
+            && r >= self.new_top()
             && self
                 .new_mvs
-                .get((r - t.row_start) * w + c - t.col_start)
+                .get((r - self.new_top()) * w + c - t.col_start)
                 .copied()
                 .unwrap_or(false)
+    }
+
+    /// `new_mvs`, with room for every row it holds.
+    fn new_mvs_mut(&mut self) -> &mut Vec<bool> {
+        if self.new_mvs.is_empty() {
+            let across = self.tile.col_end - self.tile.col_start;
+            self.new_mvs = vec![false; across * (self.rows.end - self.new_top())];
+        }
+        &mut self.new_mvs
     }
 
     /// Records that block `b`, searched without a mode, is written as `NEWMV`.
     fn mark_new(&mut self, b: &Block) {
         let t = self.tile;
         let (w, n) = (t.col_end - t.col_start, 1usize << b.bsl);
-        if self.new_mvs.is_empty() {
-            self.new_mvs = vec![false; w * (t.row_end - t.row_start)];
-        }
+        let top = self.new_top();
+        let flags = self.new_mvs_mut();
         for row in b.r..(b.r + n).min(t.row_end) {
-            let from = (row - t.row_start) * w + b.c - t.col_start;
-            let flags = self.new_mvs.iter_mut().skip(from);
+            let from = (row - top) * w + b.c - t.col_start;
+            let flags = flags.iter_mut().skip(from);
             flags.take(n.min(t.col_end - b.c)).for_each(|f| *f = true);
         }
     }
 
-    /// Whether the 4 × 4 block at `r`, `c` of the tile has been written.
+    /// Whether the 4 × 4 block at `r`, `c` of the tile has been written: every one of the
+    /// tile's rows above this writer's is.
     fn written(&self, r: usize, c: usize) -> bool {
         let t = self.tile;
         let w = t.col_end - t.col_start;
-        self.tile.inside(r as isize, c as isize)
-            && self
-                .done
-                .get((r - t.row_start) * w + c - t.col_start)
-                .copied()
-                .unwrap_or(false)
+        if !self.tile.inside(r as isize, c as isize) {
+            return false;
+        }
+        if r < self.rows.start {
+            return true;
+        }
+        let at = (r - self.rows.start) * w + c - t.col_start;
+        self.done.get(at).copied().unwrap_or(false)
     }
 
     fn partition(&mut self, node: &Node, r: usize, c: usize, bsl: u32) -> Result<(), Error> {
@@ -195,19 +241,7 @@ impl<'a> TileWriter<'a> {
             // split_or_horz (or split_or_vert): a split, at the odds of the partitions that
             // split the square's top half (or left half), from the partition CDF (8.3.2).
             let p = partition_cdf(&mut self.cdfs, bsl, ctx)?;
-            let prob = |k: usize| {
-                let hi = u32::from(p.get(k).copied().unwrap_or(0));
-                let lo = u32::from(p.get(k - 1).copied().unwrap_or(0));
-                hi.saturating_sub(lo)
-            };
-            let kinds: [usize; 6] = if has_cols {
-                [2, 3, 4, 6, 7, 9]
-            } else {
-                [1, 3, 4, 5, 6, 8]
-            };
-            let psum: u32 = kinds.iter().map(|&k| prob(k)).sum();
-            let mut cdf = [((1u32 << 15) - psum) as u16, 1 << 15, 0];
-            self.w.symbol(1, &mut cdf);
+            self.w.edge_split(p, has_cols);
         }
         match node {
             Node::Split(quarters) => {
@@ -249,7 +283,7 @@ impl<'a> TileWriter<'a> {
         let t = self.tile;
         let w = t.col_end - t.col_start;
         for row in r..(r + n).min(t.row_end) {
-            let from = (row - t.row_start) * w + c - t.col_start;
+            let from = (row - self.rows.start) * w + c - t.col_start;
             for flag in self.done.iter_mut().skip(from).take(n.min(t.col_end - c)) {
                 *flag = true;
             }
