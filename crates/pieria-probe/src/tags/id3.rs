@@ -253,6 +253,12 @@ fn chapter(data: &[u8], major: u8) -> Option<crate::Chapter> {
             title = frame_data(sub, major, flags).and_then(|d| first_text(&d));
         }
     }
+    // A frame of its own whose header is whole but whose data runs past the chapter's makes
+    // the chapter bogus, and ffprobe leaves it out; padding, or less than a header, doesn't.
+    let left = subframes.get(at..).unwrap_or_default();
+    if left.len() >= 10 && left.first().is_some_and(|&b| b != 0) {
+        return None;
+    }
     Some(crate::Chapter {
         start_ns,
         end_ns: (end_ns >= start_ns).then_some(end_ns),

@@ -1,19 +1,22 @@
 //! The chapters a music file's tags hold: an MP3 file's ID3v2 `CHAP` frames, and the
 //! `CHAPTERxxx` comments of a FLAC or Ogg file, as the Vorbis comment chapter extension writes
 //! them: `CHAPTER001=00:00:00.000` for where chapter 1 starts and `CHAPTER001NAME=…` for its
-//! title, names in any letter case. Comment chapters run in their numbers' order, each ending
-//! where the next starts and the last where the file does.
+//! title, names in any letter case. A number's later comments take the place of its earlier
+//! ones, so a number given twice makes one chapter, as ffprobe reads them
+//! (`docs/observations/tag-chapters.md`). Comment chapters run in the order of their starts,
+//! each ending where the next starts and the last where the file does.
 
 use std::collections::BTreeMap;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
-use super::{id3, read, read_up_to};
+use super::{comment_fields, id3, read_up_to};
 use crate::Chapter;
 
 /// The chapters in the tags of the music file in `source`, within `limits`; the file lasts
 /// `duration_ns`, where the last comment chapter ends. Damaged chapters, and tags larger than
-/// the limits allow, give none; only reading the file can fail.
+/// the limits allow, give none; more chapters than the limits allow fail, as reading the file
+/// can.
 pub fn chapters<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
@@ -30,13 +33,21 @@ pub fn chapters<S: Source + ?Sized>(
             };
             let mut tag = vec![0u8; len];
             read_exact_at(source, 0, &mut tag)?;
-            return Ok(id3::chapters(&tag));
+            return within(id3::chapters(&tag), limits);
         }
     }
-    Ok(from_comments(&read(source, limits)?, duration_ns))
+    let fields = comment_fields(source, limits)?;
+    within(from_comments(&fields, duration_ns), limits)
 }
 
-/// The chapters `CHAPTERxxx` comments give.
+/// `chapters` if there are no more than `limits` allow. Gathering them held no more than the
+/// tag they came from, which the limits bound.
+fn within(chapters: Vec<Chapter>, limits: &Limits) -> Result<Vec<Chapter>, Error> {
+    limits.elements(u64::try_from(chapters.len()).unwrap_or(u64::MAX), 0)?;
+    Ok(chapters)
+}
+
+/// The chapters `CHAPTERxxx` comments give, the comments as the file holds them.
 pub(crate) fn from_comments(tags: &[(String, String)], duration_ns: Option<u64>) -> Vec<Chapter> {
     let mut found: BTreeMap<u32, (Option<u64>, Option<String>)> = BTreeMap::new();
     for (name, value) in tags {
@@ -56,10 +67,12 @@ pub(crate) fn from_comments(tags: &[(String, String)], duration_ns: Option<u64>)
             _ => {}
         }
     }
-    let starts: Vec<(u64, Option<String>)> = found
+    let mut starts: Vec<(u64, Option<String>)> = found
         .into_values()
         .filter_map(|(start, title)| Some((start?, title)))
         .collect();
+    // In time order, numbers breaking ties, as ffprobe lists them and ends them.
+    starts.sort_by_key(|(start, _)| *start);
     let ends = starts
         .iter()
         .skip(1)

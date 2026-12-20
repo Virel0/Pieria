@@ -607,8 +607,37 @@ for version in (0, 1):
     open("chapters-nero%d.m4a" % version, "wb").write(d)
 PY
 rm chapters-plain.m4a
+# FLAC comment chapters as a tagger might leave them: numbers out of time order, and one number's
+# start and name each given twice, written by hand in place of ffmpeg's comment block.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -c:a flac chapters-plain.flac
+python3 - <<'PY'
+import struct
+
+fields = ["CHAPTER000=00:00:00.000", "CHAPTER000NAME=Opening", "CHAPTER002=00:00:00.500",
+          "CHAPTER002NAME=Earlier", "CHAPTER001=00:00:00.800", "CHAPTER001=00:00:01.200",
+          "CHAPTER001NAME=First", "CHAPTER001NAME=Later"]
+comments = struct.pack("<I", 4) + b"test" + struct.pack("<I", len(fields))
+for field in fields:
+    comments += struct.pack("<I", len(field.encode())) + field.encode()
+d = open("chapters-plain.flac", "rb").read()
+at, blocks = 4, []
+while True:
+    head, size = d[at], int.from_bytes(d[at + 1:at + 4], "big")
+    blocks.append((head & 0x7F, d[at + 4:at + 4 + size]))
+    at += 4 + size
+    if head & 0x80:
+        break
+out = b"fLaC"
+for i, (kind, body) in enumerate(blocks):
+    body = comments if kind == 4 else body
+    out += bytes([kind | (0x80 if i == len(blocks) - 1 else 0)]) + len(body).to_bytes(3, "big")
+    out += body
+open("chapters-twice.flac", "wb").write(out + d[at:])
+PY
+rm chapters-plain.flac
 for name in chapters.mp3 chapters-v23.mp3 chapters.flac chapters.ogg chapters-nero0.m4a \
-  chapters-nero1.m4a ../../../pieria-mkv/tests/files/h264-aac-srt.mkv; do
+  chapters-nero1.m4a ../../../pieria-mkv/tests/files/h264-aac-srt.mkv chapters-twice.flac; do
   echo "${name##*/}"
   ffprobe -v error -show_entries chapter=start_time,end_time:chapter_tags=title \
     -of csv=p=0 "$name"
