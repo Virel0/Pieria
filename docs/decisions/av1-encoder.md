@@ -269,6 +269,31 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   through the wavefront. Every thread count codes the same stream. A row whose thread stops before
   it finishes marks itself abandoned so the rows after it stop waiting, and its tile is
   searched again on the calling thread.
+- **Tiles written in two steps** (decided 2026-12-19). Decided: how many tiles a frame has
+  stays a choice of the stream, never of the machine or its thread count, so a frame codes
+  to the same bytes anywhere; what the threads share is the work inside a tile. A tile is
+  one chain of arithmetic coding: each symbol narrows the interval the next starts from
+  and adapts the CDF a later one reads (8.2). But which symbols a tile holds, and which CDF
+  each is coded with, follows from the frame's decisions alone, since the contexts of 8.3.2
+  read the blocks around and never a CDF's values. So on several threads the symbols of a
+  tile's superblock rows are found on any thread, each row into a list (`ec::tokens`), and
+  the tile's coder goes through its rows in order as they are ready, on whichever thread
+  is free, with the tile's CDFs laid out in one list that a symbol names its CDF's place
+  in. A row takes from the row before the above contexts of its coefficients and which
+  blocks were written as `NEWMV`, superblock by superblock, waiting only for the superblock
+  above and to the right as the search's wavefront does; the loop restoration references,
+  which run through the tile in coding order but depend on the units alone, are worked out
+  for every row first. The one symbol whose odds are a CDF's values, the split of a square
+  at the frame's edge, is listed with its partition CDF and worked out by the coder. A
+  free thread codes before it finds, the tile with the most symbols left first, since the
+  frame is done when its longest chain is; rows are found in turn through the tiles and at
+  most four ahead of a tile's coder, so a frame's symbols are never all held at once. A
+  list is made of 4 KiB pieces, smaller than any plane, so the largest allocation stays
+  what it was. One thread writes each tile straight through, as before, which retires 1 to
+  2 % fewer instructions there than two steps would; a frame whose threads stop short is
+  written the same way, and so is any error reported. The tests that code on one thread
+  and on several now also hold the two ways to the same bytes
+  (`docs/benchmarks/2026-12-19-av1-two-step-writer.md`).
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
   time going: the forward transform's two matrix products (a third of the encode before),
   the eight-tap filters of inter prediction, and the sums of absolute and squared differences

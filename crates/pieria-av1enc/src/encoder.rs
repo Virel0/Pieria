@@ -2,6 +2,7 @@
 
 mod apart;
 mod buffers;
+mod symbols;
 mod tiled;
 mod wavefront;
 
