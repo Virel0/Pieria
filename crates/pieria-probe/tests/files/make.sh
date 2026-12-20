@@ -353,3 +353,17 @@ for name in packets.mkv packets-uncued.mkv packets.mp4 packets.avi packets.ts; d
   ffprobe -v error -select_streams v:0 "$@" -show_entries packet=pts_time,dts_time,flags \
     -of csv=p=0 "$name" | sed 's/,$//'
 done > packets-ffprobe.txt
+# Ogg files that don't start at 0, as ffmpeg copies them with their times moved: Opus, Vorbis
+# and FLAC copied with two seconds' offset; then each one's start as ffprobe gives it, and an
+# unmoved Opus file's.
+for target in opus:libopus ogg:vorbis oga:flac; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "sine=d=1.5:r=48000" -ac 2 -b:a 24k -c:a "${target#*:}" -strict -2 \
+    "start.${target%:*}"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "start.${target%:*}" -c copy -output_ts_offset 2 "start-offset.${target%:*}"
+done
+rm start.ogg start.oga
+for name in start.opus start-offset.opus start-offset.ogg start-offset.oga; do
+  echo "$name,$(ffprobe -v error -show_entries format=start_time -of csv=p=0 "$name")"
+done > start-ffprobe.txt
