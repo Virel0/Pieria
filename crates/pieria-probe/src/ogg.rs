@@ -179,22 +179,32 @@ const START_PACKETS: usize = 256;
 /// When the file starts, as ffprobe's `start_time` gives it (`docs/observations/ogg-probe.md`):
 /// for an Opus stream, its first audio page's granule position less the samples of the
 /// packets that end on that page, as their TOC bytes count them (RFC 6716, 3.1), at 48 kHz,
-/// the pre-skip kept in, or 0 where that page is the stream's last; for FLAC, 0, as ffprobe gives it however its granule positions start.
-/// The earliest of the first link's streams; unknown where only Vorbis or other streams are,
-/// as a Vorbis packet's length takes its setup header's modes.
+/// the pre-skip kept in, or 0 where that page is the stream's last; for FLAC, 0, as ffprobe
+/// gives it however its granule positions start. The earliest of the first link's streams, so
+/// unknown where any of them is Vorbis or another codec, as a Vorbis packet's length takes its
+/// setup header's modes, and where an Opus stream's start isn't found among the first packets
+/// or doesn't fit in nanoseconds.
 fn start_ns<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Option<i64>, Error> {
     let mut reader = OggReader::new(source, *limits);
-    // Each stream: its codec, the samples of its audio packets so far, and its start.
-    let mut streams: Vec<(u32, OggCodec, i64, Option<i64>)> = Vec::new();
+    // Each stream: its codec, the samples of its audio packets so far, and its start once its
+    // first audio page is read, `None` in it where that doesn't fit.
+    let mut streams: Vec<(u32, OggCodec, i64, Option<Option<i64>>)> = Vec::new();
+    let mut past_first_pages = false;
     for _ in 0..START_PACKETS {
         let Some(p) = reader.next_packet()? else {
             break;
         };
         if p.first {
+            // A link's streams all begin before any of them goes on; a later one is the next
+            // link's.
+            if past_first_pages {
+                break;
+            }
             limits.elements(u64::try_from(streams.len()).unwrap_or(u64::MAX) + 1, 0)?;
             streams.push((p.serial, identify(p.data), 0, None));
             continue;
         }
+        past_first_pages = true;
         let Some((_, codec, samples, start)) = streams.iter_mut().find(|s| s.0 == p.serial) else {
             continue;
         };
@@ -206,9 +216,9 @@ fn start_ns<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Option<i6
             // A stream's last page may end short of its packets (RFC 7845, 4), so a stream
             // whose audio all ends there starts at 0, as ffprobe gives it.
             let at = i64::try_from(granule)
-                .unwrap_or(i64::MAX)
-                .saturating_sub(*samples);
-            *start = Some(if p.last { 0 } else { at });
+                .ok()
+                .map(|g| g.saturating_sub(*samples));
+            *start = Some(if p.last { Some(0) } else { at });
         }
         if streams
             .iter()
@@ -217,12 +227,24 @@ fn start_ns<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Option<i6
             break;
         }
     }
-    let opus = streams
-        .iter()
-        .filter_map(|s| s.3)
-        .map(|samples| i64::try_from(i128::from(samples) * 1_000_000_000 / 48_000).unwrap_or(0));
-    let flac = streams.iter().any(|s| s.1 == OggCodec::Flac).then_some(0);
-    Ok(opus.chain(flac).min())
+    let mut earliest: Option<i64> = None;
+    for (_, codec, _, start) in &streams {
+        let ns = match codec {
+            OggCodec::Flac => 0,
+            OggCodec::Opus => {
+                let Some(Some(samples)) = *start else {
+                    return Ok(None);
+                };
+                let Ok(ns) = i64::try_from(i128::from(samples) * 1_000_000_000 / 48_000) else {
+                    return Ok(None);
+                };
+                ns
+            }
+            _ => return Ok(None),
+        };
+        earliest = Some(earliest.map_or(ns, |e| e.min(ns)));
+    }
+    Ok(earliest)
 }
 
 /// How many samples at 48 kHz an Opus packet holds, from its TOC byte (RFC 6716, 3.1): its
