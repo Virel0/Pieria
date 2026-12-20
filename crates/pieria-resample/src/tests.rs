@@ -207,3 +207,29 @@ fn rates_out_of_reach_are_refused() {
     assert!(matches!(far, Err(Error::TooLarge { .. })));
     assert!(Resampler::new(44_100, 48_000, 8, &small).is_ok());
 }
+
+#[test]
+fn a_resampler_started_whole_blocks_in_hands_out_the_same_samples_after_its_first_block() {
+    for (rate_in, rate_out) in [(50_000, 48_000), (44_100, 48_000), (96_000, 48_000)] {
+        let (block_in, block_out) = Resampler::blocks(rate_in, rate_out);
+        let made = Resampler::new(rate_in, rate_out, 1, &Limits::default()).unwrap();
+        assert_eq!(
+            (made.chunk_in, made.chunk_out),
+            (block_in as usize, block_out as usize)
+        );
+        let input: Vec<f32> = (0..block_in as usize * 12)
+            .map(|n| ((n as f32) * 0.011).sin() * 0.4 + ((n as f32) * 0.37).cos() * 0.1)
+            .collect();
+        let (whole, _) = resample(&input, 1, rate_in, rate_out, 1000);
+        let (k, block_out) = (5, block_out as usize);
+        let (later, _) = resample(&input[k * block_in as usize..], 1, rate_in, rate_out, 777);
+        let at = k * block_out;
+        assert_eq!(
+            later[block_out..],
+            whole[at + block_out..at + later.len()],
+            "{rate_in} to {rate_out}"
+        );
+        // The first block, without the one before it, differs.
+        assert_ne!(later[..block_out], whole[at..at + block_out]);
+    }
+}

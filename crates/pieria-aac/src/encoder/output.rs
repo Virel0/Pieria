@@ -32,8 +32,10 @@ pub(crate) struct Planner {
     settings: Settings,
     /// The frames' average perceptual entropy so far.
     average: f32,
-    /// Frames planned.
+    /// The number of the next frame planned.
     index: u64,
+    /// The number of the first frame planned.
+    first: u64,
     /// The stream's last frame, once known: an average bit rate spends what the buffer saved
     /// over the frames left, rather than ending with it unspent.
     last: Option<u64>,
@@ -45,7 +47,17 @@ impl Planner {
             settings,
             average: 0.0,
             index: 0,
+            first: 0,
             last: None,
+        }
+    }
+
+    /// Plans from frame `frame` on (`Encoder::numbered_from`).
+    pub(crate) fn numbered_from(self, frame: u64) -> Self {
+        Self {
+            index: frame,
+            first: frame,
+            ..self
         }
     }
 
@@ -74,7 +86,7 @@ impl Planner {
                     cap: most as u32,
                 },
                 Rate::Constant(_) | Rate::Average(_) => {
-                    self.average = if self.index == 0 {
+                    self.average = if self.index == self.first {
                         e
                     } else {
                         0.9 * self.average + 0.1 * e
@@ -104,7 +116,7 @@ impl Planner {
                 }
             };
             out.push(budget);
-            self.index += 1;
+            self.index = self.index.saturating_add(1);
         }
         out
     }
@@ -142,7 +154,16 @@ impl Output {
         }
     }
 
-    /// Frames written so far.
+    /// Writes from frame `frame` on (`Encoder::numbered_from`).
+    pub(crate) fn numbered_from(self, frame: u64) -> Self {
+        Self {
+            frames: frame,
+            ..self
+        }
+    }
+
+    /// The number of the next frame written: the frames written so far, after a start part way
+    /// into a stream.
     pub(crate) fn frames(&self) -> u64 {
         self.frames
     }
@@ -192,7 +213,7 @@ impl Output {
             self.bytes.extend_from_slice(&s.adts_header(7 + raw.len()));
         }
         self.bytes.extend_from_slice(&raw);
-        self.frames += 1;
+        self.frames = self.frames.saturating_add(1);
         each(&self.bytes)
     }
 }

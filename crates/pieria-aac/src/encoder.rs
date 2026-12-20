@@ -55,8 +55,10 @@ const AHEAD: usize = 2 * LINES + 1600;
 
 /// Frames coded together, on however many threads: the bits each is given are planned from the
 /// buffer its batch starts with, so a batch of the same size on any number of threads makes the
-/// same bytes. About 0.37 s at 44.1 kHz.
-const BATCH: usize = 16;
+/// same bytes. About 0.37 s at 44.1 kHz. An encoder started part way into a stream
+/// ([`Encoder::numbered_from`]) plans its batches as one given the whole stream does only when it
+/// starts on a multiple of this.
+pub const BATCH: usize = 16;
 
 /// What a finished stream holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +82,8 @@ pub struct Encoder {
     given: u64,
     /// Where the next batch's searches start: the last batch's last frame's offset.
     hint: i32,
+    /// The number of the first frame: 0 unless started part way into a stream.
+    first: u64,
 }
 
 impl Encoder {
@@ -114,12 +118,27 @@ impl Encoder {
             pcm,
             given: 0,
             hint: 0,
+            first: 0,
         })
     }
 
     /// Puts an ADTS header before every frame, as a raw `.aac` stream has them.
     pub fn adts(mut self) -> Self {
-        self.output = Output::new(self.settings, true);
+        self.output = Output::new(self.settings, true).numbered_from(self.first);
+        self
+    }
+
+    /// Numbers the frames from `frame`, for an encoder given a stream's samples from
+    /// `frame × 1,024` on: each frame is then given the share of the bit rate that the frame of
+    /// its number gets in an encoder given the whole stream, and, started on a multiple of
+    /// [`BATCH`], frames are planned in the same batches. The first frame still starts a frame
+    /// before the samples given, over silence; the bits saved and the planner's averages start
+    /// afresh, and come to the whole stream's as the frames go on. Made for a new encoder, before
+    /// its first block; ADTS headers ([`Encoder::adts`]) stay as they were asked for.
+    pub fn numbered_from(mut self, frame: u64) -> Self {
+        self.first = frame;
+        self.planner = Planner::new(self.settings).numbered_from(frame);
+        self.output = self.output.numbered_from(frame);
         self
     }
 
@@ -183,7 +202,9 @@ impl Encoder {
         mut self,
         mut each: impl FnMut(&[u8]) -> Result<(), Error>,
     ) -> Result<Summary, Error> {
-        let needed = (self.given + DELAY as u64).div_ceil(LINES as u64);
+        let needed = (self.given + DELAY as u64)
+            .div_ceil(LINES as u64)
+            .saturating_add(self.first);
         self.output.last(needed.saturating_sub(1));
         self.planner.last(needed.saturating_sub(1));
         while self.output.frames() < needed {
@@ -194,7 +215,7 @@ impl Encoder {
             self.batch(frames, &mut each)?;
         }
         Ok(Summary {
-            frames: self.output.frames(),
+            frames: self.output.frames() - self.first,
             samples: self.given,
         })
     }

@@ -714,3 +714,102 @@ fn highs_over_a_loud_bass_get_their_share_at_64_kbits() {
     let (bass, highs) = (lines_snr(&x, &y, 0..8), lines_snr(&x, &y, 171..469));
     assert!(highs > 4.0 && (8.0..20.0).contains(&bass), "{highs} {bass}");
 }
+
+#[test]
+fn an_encoder_numbered_from_a_later_frame_writes_the_frames_its_samples_need() {
+    let settings = Settings::new(48_000, 2);
+    let len = 10_000;
+    let x = signal(len, 48_000, 2);
+    let block = FloatBlock {
+        sample_rate: 48_000,
+        channels: 2,
+        len,
+        samples: &x,
+    };
+    let mut encoder = Encoder::new(settings, &Limits::default())
+        .unwrap()
+        .numbered_from(3 * BATCH as u64);
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut keep = |f: &[u8]| {
+        frames.push(f.to_vec());
+        Ok(())
+    };
+    encoder.push(&block, &mut keep).unwrap();
+    let summary = encoder.finish(&mut keep).unwrap();
+    // As many as an encoder numbered from 0 writes for them: every sample after the delay.
+    assert_eq!(frames.len(), (len + DELAY).div_ceil(1024));
+    assert_eq!(summary.frames as usize, frames.len());
+    let decoded = decode(&settings, &frames);
+    let snr = snr(&x, &decoded);
+    assert!(snr > 12.0, "{snr}");
+}
+
+#[test]
+fn a_numbered_encoder_keeps_its_adts_headers_asked_for_before_or_after() {
+    let settings = Settings::new(48_000, 2);
+    let x = signal(10_000, 48_000, 2);
+    let block = FloatBlock {
+        sample_rate: 48_000,
+        channels: 2,
+        len: 10_000,
+        samples: &x,
+    };
+    let new = || Encoder::new(settings, &Limits::default()).unwrap();
+    for encoder in [
+        new().adts().numbered_from(32),
+        new().numbered_from(32).adts(),
+    ] {
+        let mut encoder = encoder;
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        let mut keep = |f: &[u8]| {
+            frames.push(f.to_vec());
+            Ok(())
+        };
+        encoder.push(&block, &mut keep).unwrap();
+        encoder.finish(&mut keep).unwrap();
+        assert_eq!(frames.len(), (10_000 + DELAY).div_ceil(1024));
+        for f in &frames {
+            let h = parse_adts(f).unwrap();
+            assert_eq!(h.frame_length, f.len());
+            assert_eq!((h.sample_rate, h.channel_configuration), (48_000, 2));
+        }
+    }
+}
+
+#[test]
+fn a_frame_number_past_any_stream_neither_overflows_nor_panics() {
+    // 44.1 kHz at 128 kbit/s: 2,972 or 2,973 bits a frame, whatever its number.
+    let mut settings = Settings::new(44_100, 2);
+    settings.rate = Rate::Average(128_000);
+    for index in [0, 1 << 40, u64::MAX / 1024, u64::MAX / 2, u64::MAX - 1] {
+        let bits = settings.frame_bits(index);
+        assert!((2_972..=2_973).contains(&bits), "{index}: {bits}");
+    }
+    let x = signal(3_000, 44_100, 2);
+    let block = FloatBlock {
+        sample_rate: 44_100,
+        channels: 2,
+        len: 3_000,
+        samples: &x,
+    };
+    for first in [u64::MAX / 1024, u64::MAX - 2] {
+        let mut encoder = Encoder::new(settings, &Limits::default())
+            .unwrap()
+            .numbered_from(first);
+        let mut frames = 0;
+        encoder
+            .push(&block, |_| {
+                frames += 1;
+                Ok(())
+            })
+            .unwrap();
+        let summary = encoder
+            .finish(|_| {
+                frames += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(summary.frames, frames);
+        assert!(frames >= 1, "{first}");
+    }
+}

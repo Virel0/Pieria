@@ -212,3 +212,24 @@ fn decodes_on_the_processor_only_without_processing() {
     assert_eq!(refused.code, 2);
     assert!(refused.message.contains("--api cpu"), "{}", refused.message);
 }
+
+#[test]
+fn starts_further_than_104_days_from_zero_are_refused() {
+    let line = |starts: &str| {
+        args(&format!(
+            "in.mkv out --video 0 --starts {starts} --codec h264"
+        ))
+    };
+    let o = options(&line(&format!("0,{}", 1i64 << 53))).unwrap();
+    assert!(check_starts(&o).is_ok());
+    // Refused before the file is opened.
+    for starts in [
+        format!("0,{}", (1i64 << 53) + 1),
+        format!("0,{}", i64::MAX),
+        format!("{},0", -(1i64 << 53) - 1),
+    ] {
+        let refused = super::super::run(&line(&starts)).unwrap_err();
+        assert_eq!(refused.code, 2, "{starts}");
+        assert!(refused.message.contains("2^53 ns"), "{}", refused.message);
+    }
+}

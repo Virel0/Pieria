@@ -82,3 +82,50 @@ fn a_constant_bit_rate_carries_the_bits_short_of_a_byte_and_ends_on_its_bits() {
     assert_eq!(bits + out.saved(), own);
     assert!((0..=i64::from(settings.most_bits() - settings.frame_bits(29))).contains(&out.saved()));
 }
+
+#[test]
+fn numbered_from_a_later_frame_each_frame_gets_its_numbers_share() {
+    // 64 kbit/s at 44.1 kHz gives frames 1486 or 1487 bits by their number.
+    let mut settings = Settings::new(44_100, 1);
+    settings.rate = Rate::Average(64_000);
+    let shares: Vec<u32> = (40..56).map(|i| settings.frame_bits(i)).collect();
+    assert_ne!(
+        shares,
+        (0..16).map(|i| settings.frame_bits(i)).collect::<Vec<_>>()
+    );
+    // A planner that planned frames 0 to 39, and one numbered from 40: with no entropy, a
+    // frame's target follows its share and the bits saved alone.
+    let mut whole = Planner::new(settings);
+    whole.plan(&[0.0; 40], 0);
+    let mut later = Planner::new(settings).numbered_from(40);
+    for saved in [0, 3000, 5000] {
+        assert_eq!(later.plan(&[0.0; 16], saved), whole.plan(&[0.0; 16], saved));
+    }
+    // A planner's average entropy starts at its first frame's, whatever its number: at 48 kHz
+    // and 192 kbit/s every frame's share is 4,096 bits.
+    let mut stereo = Settings::new(48_000, 2);
+    stereo.rate = Rate::Average(192_000);
+    let entropy = [900.0, 2_500.0, 400.0, 1_200.0];
+    assert_eq!(
+        Planner::new(stereo).numbered_from(40).plan(&entropy, 4_000),
+        Planner::new(stereo).plan(&entropy, 4_000)
+    );
+    // Silent frames fill the buffer, up to what the frame's share leaves room for.
+    let mut whole = Output::new(settings, false);
+    let mut later = Output::new(settings, false).numbered_from(40);
+    let write = |out: &mut Output| {
+        let mut w = Writer::default();
+        silent(&mut w);
+        out.write(w, &mut |_| Ok(())).unwrap();
+    };
+    for frame in 0..60 {
+        write(&mut whole);
+        if frame >= 40 {
+            write(&mut later);
+        }
+        if frame >= 50 {
+            assert_eq!(later.saved(), whole.saved(), "{frame}");
+        }
+    }
+    assert_eq!(later.frames(), 60);
+}

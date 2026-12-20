@@ -72,7 +72,8 @@ codec of its own:
   host goes too.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
-  decodes on its own and a run from a later segment makes the same segments. That run reads from
+  decodes on its own and a run from a later segment makes the same segments (with the audio's
+  bytes allowed to differ, as **Audio** says). That run reads from
   the last keyframe shown at or before its start and leaves the pictures before the start out.
   The segments are MPEG-TS or fMP4 by `--format` (MPEG-TS for H.264 and fMP4 for H.265 unless it
   says), written by `pieria-ts` and `pieria-fmp4` as `pieria remux` writes its segments: under a
@@ -85,7 +86,8 @@ codec of its own:
   waits for every segment its starts name. A segment is written only once it's whole: the
   decoding side says when the stream has ended, and where it stops without saying so (a read
   or decode error) the segment it was in is neither written nor listed, and the list isn't
-  ended.
+  ended. Starts further than 2^53 ns (about 104 days) from zero are refused with status 2: segment
+  times are written as seconds in 64-bit floats, exact only below that.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder and its AV1 (8 and 10-bit), VA-API's H.264 and H.265, and NVENC's H.264 and H.265
   (8 and 10-bit). AV1 is encoded only when `--encoder vulkan` names it, and refused (status 2)
@@ -121,6 +123,32 @@ codec of its own:
   where its track's leading empty edits end (`pieria-audio` decodes from the first edit that
   shows media, and the video's times include its own edits); each AAC frame 1,024 samples before the audio it carries, as ffmpeg's encoder
   times them. A segment holds the frames shown before the next segment's first picture.
+  Decided 2026-12-19: a run from a later segment shows its frames at exactly the full run's
+  times, on the full run's grid of 1,024 samples counted from where the full run's audio starts,
+  and adds no priming frame of its own; its frames' bytes may differ from the full run's. It
+  encodes a run-in of 512 to 528 frames (about 11 s at 48 kHz) before its segment's start and
+  leaves those frames out. Its encoder starts on a frame of the grid whose number is a multiple
+  of the encoder's 16-frame batch, numbered as that frame (`Encoder::numbered_from`), so its
+  frames are planned in the same batches and given the same shares of the bit rate; a resampler
+  starts on one of its FFT blocks counted from the first segment's start (`Resampler::blocks`),
+  and the resampled samples before the encoder's first frame are dropped. Why: encoding
+  everything from the first segment's start gives the full run's bytes, but made a seek an hour
+  in wait 12.1 to 12.3 s for its first segment's audio; with the run-in it waits 1.2 to 1.3 s,
+  nearly all of it decoding from the stream's start, and the run-in's own work doesn't grow with
+  the segment. A frame's bytes follow from the encoder's saved bits and average entropy, the
+  compressor's gain and the resampler's state; a run-in brings them to the full run's, but the
+  saved bits only when the audio happens to let them meet. Over 800 starts in stereo
+  (`docs/benchmarks/2026-12-19-audio-run-in.md`), 512 frames gave the full run's frames, so its
+  decoded audio, from 794 on. The other 6 were all on noise bursts: at 48 kHz, 62.7 dB under the
+  full run's own coding error over the 3 s after the start; resampled from 50 kHz, at most -15.7
+  dBFS at peak and -51.5 dBFS RMS. 1,024 frames did barely better (798), 256 clearly worse
+  (778). 5.1 meets less often (99 of 160 starts), its differences at 48 kHz at worst 19 dB under
+  the full run's coding error. The run-in also settles `--compress` with releases up to 2 s
+  (Melete's is 250 ms), not with 9 s, the most it takes: then most starts differ, by up to -20.8
+  dBFS. A later run past the audio's end writes its segments without audio, as a run from the
+  first segment does, rather than being refused. A run numbers its fMP4 fragments and counts its
+  MPEG-TS packets from its own first segment, so a later run's segments carry the same pictures
+  and audio times in files that differ in those counters.
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
   thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
   four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
