@@ -293,7 +293,7 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   at the frame's edge, is listed with its partition CDF and worked out by the coder. A
   free thread codes before it finds, the tile with the most symbols left first, since the
   frame is done when its longest chain is; rows are found in turn through the tiles and at
-  most four ahead of a tile's coder, so a frame's symbols are never all held at once. A
+  most four ahead of a tile's coder, so a tile of more rows holds only some at once. A
   list is made of 4 KiB pieces, smaller than any plane, so the largest allocation stays
   what it was. One thread writes each tile straight through, as before, which retires 1 to
   2 % fewer instructions there than two steps would; a frame whose threads stop short is

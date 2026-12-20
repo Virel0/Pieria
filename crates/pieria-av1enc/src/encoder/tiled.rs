@@ -109,9 +109,16 @@ impl Coding<'_> {
             Some(tiles) => tiles,
             None => {
                 let tiles = searched.iter().enumerate();
-                tiles
+                let tiles: Vec<_> = tiles
                     .map(|(n, tile)| self.write_tile(self.layout.rect(n), tile))
-                    .collect::<Result<_, _>>()?
+                    .collect::<Result<_, _>>()?;
+                // Two steps give up only where writing straight through fails too, so tests
+                // can't pass on the straight writer alone.
+                debug_assert!(
+                    self.threads < 2,
+                    "two steps stopped short of a frame written through"
+                );
+                tiles
             }
         };
         // Each tile offers its ending CDFs, so only the update tile's stay.

@@ -80,7 +80,7 @@ struct Coder {
 
 /// How many rows of a tile may have their symbols found, or be on the way, before its coder
 /// has taken them: enough that a coder never waits for a row while threads are free, and
-/// few enough that a frame's symbols aren't all held at once.
+/// few enough that a tile of more rows than that never holds all its symbols at once.
 const AHEAD: usize = 4;
 
 /// How far one tile is.
