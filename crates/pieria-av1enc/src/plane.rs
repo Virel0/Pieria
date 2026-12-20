@@ -129,6 +129,33 @@ pub(crate) trait Samples {
     fn set(&mut self, x: usize, y: usize, value: u16);
     /// [`Samples::row`], to change.
     fn row_mut(&mut self, x: usize, y: usize, len: usize) -> &mut [u16];
+    /// The block of `width` × `rows` samples from column `x` of row `y`, with how far apart
+    /// its rows start: from its first sample to its last, so every row but the last runs on
+    /// past the block. None unless all of it is held, or if it is empty.
+    fn block(&self, x: usize, y: usize, width: usize, rows: usize) -> Option<(&[u16], usize)>;
+    /// [`Samples::block`], to change.
+    fn block_mut(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        rows: usize,
+    ) -> Option<(&mut [u16], usize)>;
+}
+
+/// Where a block of `width` × `rows` samples lies whose first is `dx` columns into the row
+/// at `start`, in samples held `stride` to a row: none if a row doesn't hold its width, or
+/// if the block is empty.
+fn block_span(
+    (start, dx): (usize, usize),
+    stride: usize,
+    width: usize,
+    rows: usize,
+) -> Option<std::ops::Range<usize>> {
+    if width == 0 || dx + width > stride {
+        return None;
+    }
+    Some(start..start + rows.checked_sub(1)? * stride + width)
 }
 
 impl Samples for Plane {
@@ -146,6 +173,22 @@ impl Samples for Plane {
 
     fn row_mut(&mut self, x: usize, y: usize, len: usize) -> &mut [u16] {
         Plane::row_mut(self, x, y, len)
+    }
+
+    fn block(&self, x: usize, y: usize, width: usize, rows: usize) -> Option<(&[u16], usize)> {
+        let span = block_span((self.index(x, y)?, x - self.x0), self.stride, width, rows)?;
+        Some((self.samples.get(span)?, self.stride))
+    }
+
+    fn block_mut(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        rows: usize,
+    ) -> Option<(&mut [u16], usize)> {
+        let span = block_span((self.index(x, y)?, x - self.x0), self.stride, width, rows)?;
+        Some((self.samples.get_mut(span)?, self.stride))
     }
 }
 
@@ -196,6 +239,13 @@ impl Band<'_> {
 }
 
 impl Band<'_> {
+    /// Where the sample at column `x` of row `y` would lie, and how many columns into its
+    /// row; nowhere left of or above the band, or past a row's end.
+    fn first(&self, x: usize, y: usize) -> Option<(usize, usize)> {
+        let (dx, dy) = (x.checked_sub(self.x0)?, y.checked_sub(self.y0)?);
+        (dx < self.stride).then_some((dy * self.stride + dx, dx))
+    }
+
     /// Copies into the band the samples `plane` holds at the band's rows and columns.
     pub(crate) fn copy_from(&mut self, plane: &Plane) {
         let (stride, x0, y0) = (self.stride.max(1), self.x0, self.y0);
@@ -227,6 +277,22 @@ impl Samples for Band<'_> {
     fn row_mut(&mut self, x: usize, y: usize, len: usize) -> &mut [u16] {
         let span = self.span(x, y, len);
         self.samples.get_mut(span).unwrap_or(&mut [])
+    }
+
+    fn block(&self, x: usize, y: usize, width: usize, rows: usize) -> Option<(&[u16], usize)> {
+        let span = block_span(self.first(x, y)?, self.stride, width, rows)?;
+        Some((self.samples.get(span)?, self.stride))
+    }
+
+    fn block_mut(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        rows: usize,
+    ) -> Option<(&mut [u16], usize)> {
+        let span = block_span(self.first(x, y)?, self.stride, width, rows)?;
+        Some((self.samples.get_mut(span)?, self.stride))
     }
 }
 
@@ -271,5 +337,63 @@ mod tests {
                 assert_eq!(plane.at(x, y), new, "at {x}, {y}");
             }
         }
+    }
+
+    /// What [`Samples::block`] gives of `p`, which holds the rows `rows` of `whole`,
+    /// columns 8 to 13.
+    fn check_blocks(p: &impl Samples, whole: &Plane, rows: std::ops::Range<usize>) {
+        // Inside: from its first sample to its last, a row every 6.
+        let (block, stride) = p.block(9, rows.start + 1, 3, 2).unwrap();
+        assert_eq!((block.len(), stride), (9, 6));
+        for row in 0..2 {
+            for col in 0..3 {
+                let held = whole.at(9 + col, rows.start + 1 + row);
+                assert_eq!(i32::from(block[row * 6 + col]), held);
+            }
+        }
+        // All that is held, and nothing wider, lower, further left, higher or empty.
+        assert!(p.block(8, rows.start, 6, rows.len()).is_some());
+        assert!(p.block(8, rows.start, 7, 1).is_none());
+        assert!(p.block(12, rows.start, 3, 1).is_none());
+        assert!(p.block(8, rows.start, 6, rows.len() + 1).is_none());
+        assert!(p.block(8, rows.end, 1, 1).is_none());
+        assert!(p.block(7, rows.start, 2, 1).is_none());
+        assert!(p.block(8, rows.start - 1, 1, 1).is_none());
+        assert!(p.block(8, rows.start, 0, 1).is_none());
+        assert!(p.block(8, rows.start, 1, 0).is_none());
+    }
+
+    #[test]
+    fn a_block_is_given_only_where_all_of_it_is_held() {
+        // A window from column 8 and row 4, 6 samples wide and 12 rows, and its bands.
+        let mut window = Plane::window(8, 4, 6, 12);
+        for y in 4..16 {
+            for x in 8..14 {
+                window.set(x, y, (10 * y + x) as u16);
+            }
+        }
+        let whole = window.clone();
+        check_blocks(&window, &whole, 4..16);
+        for (i, band) in window.bands_mut(4, 4).iter_mut().enumerate() {
+            let rows = 4 + 4 * i..8 + 4 * i;
+            check_blocks(band, &whole, rows.clone());
+            // Changing a block changes those samples of the plane and no others.
+            let (block, stride) = band.block_mut(13, rows.start, 1, 2).unwrap();
+            assert_eq!((block.len(), stride), (7, 6));
+            block[0] = 7;
+            block[6] = 9;
+        }
+        for y in 4..16 {
+            for x in 8..14 {
+                let new = match (x, (y - 4) % 4) {
+                    (13, 0) => 7,
+                    (13, 1) => 9,
+                    _ => whole.at(x, y),
+                };
+                assert_eq!(window.at(x, y), new, "at {x}, {y}");
+            }
+        }
+        let (block, stride) = window.block_mut(8, 15, 6, 1).unwrap();
+        assert_eq!((block.len(), stride), (6, 6));
     }
 }

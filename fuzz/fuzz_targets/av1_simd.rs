@@ -2,7 +2,8 @@
 //! scalar twins on any bytes and checks they agree, bit for bit: the matrix products of the
 //! forward transform, the eight-tap filters of inter prediction, the sums of absolute and
 //! squared differences, the motion search's sums over blocks of 16-bit samples, and the CDEF
-//! filter over a block, at the sizes and in the ranges the encoder uses. Likewise the inverse
+//! filter over a block, and the deblocking filter across the eight lines of an edge, at the
+//! sizes and in the ranges the encoder uses. Likewise the inverse
 //! transform on several rows or columns at once and on one at a time, which must agree on
 //! whether the coefficients stay in range and, when they do, on the residual.
 
@@ -20,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let pair = [bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)];
         i16::from_le_bytes(pair)
     };
-    match kind % 6 {
+    match kind % 7 {
         0 => {
             // A transform's residuals (at most 17 bits) times its bases, then the bases times
             // the result: any finite values of those sizes.
@@ -113,6 +114,46 @@ fuzz_target!(|data: &[u8]| {
                 .collect();
             let window: Vec<u16> = (0..12 * stride).map(|_| next16() as u16 & max).collect();
             if let Some((each, twin)) = twins::cdef(&window, (stride, 2 * stride + 2, n), &taps) {
+                for out in each {
+                    assert_eq!(out, twin);
+                }
+            }
+        }
+        6 => {
+            // Eight lines of samples of 8 or 10 bits across an edge of either direction, at
+            // every size, level and sharpness: any samples, or each line near a level of
+            // its own either side of the edge, as the wide filters need.
+            let vertical = size & 1 == 0;
+            let chroma = size & 2 != 0;
+            let filter_size = [4, 8, if chroma { 8 } else { 16 }][usize::from((size >> 2) % 3)];
+            let depth = if size & 0x10 == 0 { 8 } else { 10 };
+            let max = (1u16 << depth) - 1;
+            let stride = 16 + usize::from(size >> 5);
+            let flat = extra & 0x80 != 0;
+            // Where the edge lies in the block: a register's worth of samples into a row,
+            // or as many rows down as the filter reads.
+            let edge = match (vertical, filter_size) {
+                (true, 16) => 8,
+                (true, _) => 4,
+                (false, 4) => 2,
+                (false, 8) => 4 - usize::from(chroma),
+                (false, _) => 7,
+            };
+            let block: Vec<u16> = (0..16 * stride)
+                .map(|i| {
+                    let v = next16() as u16;
+                    if !flat {
+                        return v & max;
+                    }
+                    let (x, y) = (i % stride, i / stride);
+                    let (line, across) = if vertical { (y, x) } else { (x, y) };
+                    let level = 300 + 16 * (line as u16 % 8) + u16::from(across >= edge) * (v >> 12);
+                    (level + (v & 3) * (v >> 8 & 1)).min(max)
+                })
+                .collect();
+            let strength = (extra & 63, (extra >> 6) & 1 | (size >> 5));
+            let kind = (vertical, filter_size, chroma);
+            if let Some((each, twin)) = twins::deblock(&block, stride, kind, strength, depth) {
                 for out in each {
                     assert_eq!(out, twin);
                 }

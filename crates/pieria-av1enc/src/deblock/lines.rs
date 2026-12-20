@@ -1,30 +1,40 @@
-//! The sample filtering process (7.14.6) for the four lines of samples across one edge at
-//! once. Each line reads and changes only its own samples, so the four are worked out side
-//! by side, every step for all four with no branch between them: loops the compiler turns
-//! into vector instructions. The results are those of [`super::filter_sample`] line by line,
-//! which the tests compare.
+//! The sample filtering process (7.14.6) for several lines of samples across an edge at
+//! once: the four lines of one edge, or the eight of two edges side by side that are
+//! filtered alike. Each line reads and changes only its own samples, so the lines are worked
+//! out side by side, every step for all of them with no branch between them: loops the
+//! compiler turns into vector instructions. A line's values are held in 16 bits, which
+//! every step fits: samples are of 10 bits at most, so the widest filter's sum of 16 of them
+//! and its rounding stays under 2^15, as does three times a difference of two in the narrow
+//! one. The results are those of [`super::filter_sample`] line by line, which the tests
+//! compare.
 
 use super::Strength;
 use crate::plane::Samples;
 
-/// One value for each of an edge's four lines.
+/// One value for each of `N` lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Four(pub(super) [i32; 4]);
+pub(crate) struct Lanes<const N: usize>(pub(crate) [i16; N]);
 
-/// The four lines' samples `p6` to `q6`: index `7 + k` holds those `k` steps past the edge.
-pub(super) type Lines = [Four; 14];
+/// The lines' samples `p6` to `q6`: index `7 + k` holds those `k` steps past the edge.
+pub(crate) type Lines<const N: usize> = [Lanes<N>; 14];
 
-impl Four {
+impl<const N: usize> Lanes<N> {
+    /// `value` in every line.
+    #[inline]
+    fn all(value: i16) -> Self {
+        Self([value; N])
+    }
+
     /// `f` of each line's value.
     #[inline]
-    fn map(self, f: impl Fn(i32) -> i32) -> Self {
+    fn map(self, f: impl Fn(i16) -> i16) -> Self {
         Self(self.0.map(f))
     }
 
     /// `f` of each line's values in `self` and `other`.
     #[inline]
-    fn with(self, other: Self, f: impl Fn(i32, i32) -> i32) -> Self {
-        let mut out = [0; 4];
+    fn with(self, other: Self, f: impl Fn(i16, i16) -> i16) -> Self {
+        let mut out = [0; N];
         for ((o, a), b) in out.iter_mut().zip(self.0).zip(other.0) {
             *o = f(a, b);
         }
@@ -39,8 +49,8 @@ impl Four {
 
     /// All ones in the lines whose value is above `limit`, zero in the others.
     #[inline]
-    fn above(self, limit: i32) -> Self {
-        self.map(|v| -i32::from(v > limit))
+    fn above(self, limit: i16) -> Self {
+        self.map(|v| -i16::from(v > limit))
     }
 
     /// The lines' bits of `self` or of `other`.
@@ -64,7 +74,7 @@ impl Four {
     /// `then` in the lines where `self` is all ones, `other` where it is zero.
     #[inline]
     fn pick(self, then: Self, other: Self) -> Self {
-        let mut out = [0; 4];
+        let mut out = [0; N];
         for (((o, m), a), b) in out.iter_mut().zip(self.0).zip(then.0).zip(other.0) {
             *o = (a & m) | (b & !m);
         }
@@ -80,25 +90,31 @@ impl Four {
 
 /// The samples `k` steps from the edge.
 #[inline]
-fn tap(s: &Lines, k: isize) -> Four {
-    s.get((k + 7) as usize).copied().unwrap_or(Four([0; 4]))
+fn tap<const N: usize>(s: &Lines<N>, k: isize) -> Lanes<N> {
+    s.get((k + 7) as usize).copied().unwrap_or(Lanes::all(0))
 }
 
 /// What the filter mask process (7.14.6.2) finds, a line each.
-struct Masks {
-    hev: Four,
-    filter: Four,
-    flat: Four,
-    flat2: Four,
+struct Masks<const N: usize> {
+    hev: Lanes<N>,
+    filter: Lanes<N>,
+    flat: Lanes<N>,
+    flat2: Lanes<N>,
 }
 
 /// The filter mask process (7.14.6.2) for an edge filtered at `size`.
-fn masks(s: &Lines, size: usize, chroma: bool, st: Strength, bit_depth: u8) -> Masks {
+fn masks<const N: usize>(
+    s: &Lines<N>,
+    size: usize,
+    chroma: bool,
+    st: Strength,
+    bit_depth: u8,
+) -> Masks<N> {
     let shift = u32::from(bit_depth) - 8;
     let q = |i: isize| tap(s, i);
     let p = |i: isize| tap(s, -1 - i);
-    let thresh = st.thresh << shift;
-    let (limit, blimit) = (st.limit << shift, st.blimit << shift);
+    let thresh = (st.thresh << shift) as i16;
+    let (limit, blimit) = ((st.limit << shift) as i16, (st.blimit << shift) as i16);
     let (p10, q10) = (p(1).apart(p(0)), q(1).apart(q(0)));
     let hev = p10.above(thresh).or(q10.above(thresh));
     let across = p(0)
@@ -117,14 +133,14 @@ fn masks(s: &Lines, size: usize, chroma: bool, st: Strength, bit_depth: u8) -> M
     }
     let one = 1 << shift;
     let uneven = |range: std::ops::RangeInclusive<isize>| {
-        let mut over = Four([0; 4]);
+        let mut over = Lanes::all(0);
         for i in range {
             over = over.or(p(i).apart(p(0)).above(one));
             over = over.or(q(i).apart(q(0)).above(one));
         }
         over
     };
-    let none = Four([0; 4]);
+    let none = Lanes::all(0);
     let flat = if size >= 8 {
         uneven(if chroma { 1..=2 } else { 1..=3 }).not()
     } else {
@@ -144,11 +160,11 @@ fn masks(s: &Lines, size: usize, chroma: bool, st: Strength, bit_depth: u8) -> M
 }
 
 /// The narrow filter process (7.14.6.3): the new `p1`, `p0`, `q0` and `q1`.
-fn narrow(s: &Lines, hev: Four, bit_depth: u8) -> [Four; 4] {
+fn narrow<const N: usize>(s: &Lines<N>, hev: Lanes<N>, bit_depth: u8) -> [Lanes<N>; 4] {
     let half = 0x80 << (bit_depth - 8);
     let lo = -(1 << (bit_depth - 1));
     let hi = (1 << (bit_depth - 1)) - 1;
-    let c = |v: Four| v.map(|v| v.clamp(lo, hi));
+    let c = |v: Lanes<N>| v.map(|v| v.clamp(lo, hi));
     let signed = |k: isize| tap(s, k).map(|v| v - half);
     let (ps1, ps0, qs0, qs1) = (signed(-2), signed(-1), signed(0), signed(1));
     let filter = c(ps1.with(qs1, |a, b| a - b)).and(hev);
@@ -156,7 +172,7 @@ fn narrow(s: &Lines, hev: Four, bit_depth: u8) -> [Four; 4] {
     let filter = c(filter.with(step, |a, b| a + b));
     let filter1 = c(filter.map(|v| v + 4)).map(|v| v >> 3);
     let filter2 = c(filter.map(|v| v + 3)).map(|v| v >> 3);
-    let back = |v: Four| v.map(|v| v + half);
+    let back = |v: Lanes<N>| v.map(|v| v + half);
     let p0 = back(c(ps0.with(filter2, |a, b| a + b)));
     let q0 = back(c(qs0.with(filter1, |a, b| a - b)));
     // Without high edge variance the outer samples move by half as much.
@@ -168,10 +184,10 @@ fn narrow(s: &Lines, hev: Four, bit_depth: u8) -> [Four; 4] {
 
 /// The wide filter process (7.14.6.4) with `n` taps each side, `n2` of them doubled, and
 /// `log2_size`: the new samples from `-n` to `n - 1`.
-fn wide(s: &Lines, n: isize, n2: isize, log2_size: u32) -> [Four; 12] {
-    let mut f = [Four([0; 4]); 12];
+fn wide<const N: usize>(s: &Lines<N>, n: isize, n2: isize, log2_size: u32) -> [Lanes<N>; 12] {
+    let mut f = [Lanes::all(0); 12];
     for (i, out) in (-n..n).zip(f.iter_mut()) {
-        let mut t = Four([1 << (log2_size - 1); 4]);
+        let mut t = Lanes::all(1 << (log2_size - 1));
         for j in -n..=n {
             let k = (i + j).clamp(-(n + 1), n);
             let weight = if j.abs() <= n2 { 2 } else { 1 };
@@ -183,7 +199,7 @@ fn wide(s: &Lines, n: isize, n2: isize, log2_size: u32) -> [Four; 12] {
 }
 
 /// Puts `new`, the samples from `-n` on, into `s` in the lines `lines` marks.
-fn put(s: &mut Lines, lines: Four, n: isize, new: &[Four]) {
+fn put<const N: usize>(s: &mut Lines<N>, lines: Lanes<N>, n: isize, new: &[Lanes<N>]) {
     for (k, &v) in (-n..n).zip(new) {
         if let Some(t) = s.get_mut((k + 7) as usize) {
             *t = lines.pick(v, *t);
@@ -191,10 +207,16 @@ fn put(s: &mut Lines, lines: Four, n: isize, new: &[Four]) {
     }
 }
 
-/// The sample filtering process (7.14.6) on the four lines `s` of an edge filtered at `size`
+/// The sample filtering process (7.14.6) on the lines `s` of an edge filtered at `size`
 /// (4, 8 or 16) in a luma or `chroma` plane. Gives how many samples each side of the edge
 /// may have changed: none past that did.
-pub(super) fn filter(s: &mut Lines, size: usize, chroma: bool, st: Strength, depth: u8) -> isize {
+pub(crate) fn filter<const N: usize>(
+    s: &mut Lines<N>,
+    size: usize,
+    chroma: bool,
+    st: Strength,
+    depth: u8,
+) -> isize {
     let m = masks(s, size, chroma, st, depth);
     if !m.filter.any() {
         return 0;
@@ -221,42 +243,41 @@ pub(super) fn filter(s: &mut Lines, size: usize, chroma: bool, st: Strength, dep
     reach
 }
 
-/// Where an edge's four lines lie in a plane.
+/// Where an edge's lines lie in a plane.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct At {
     /// The first line's first sample past the edge (`q0`): its column.
     pub(super) x: usize,
     /// Its row.
     pub(super) y: usize,
-    /// Whether the edge is vertical: the lines are then four rows, else four columns.
+    /// Whether the edge is vertical: the lines are then rows, else columns.
     pub(super) vertical: bool,
     /// How many samples each side of the edge the filter reads.
     pub(super) reach: usize,
 }
 
 /// The four lines at `at` of `p`; none if the plane doesn't hold them all.
-pub(super) fn gather(p: &impl Samples, at: At) -> Option<Lines> {
-    let mut s = [Four([0; 4]); 14];
+pub(super) fn gather(p: &impl Samples, at: At) -> Option<Lines<4>> {
+    const N: usize = 4;
+    let mut s = [Lanes::all(0); 14];
     let first = 7usize.checked_sub(at.reach)?;
     let taps = s.get_mut(first..first + 2 * at.reach)?;
     if at.vertical {
         let x = at.x.checked_sub(at.reach)?;
-        for line in 0..4 {
-            let row = p.row(x, at.y + line, 2 * at.reach);
-            if row.len() != 2 * at.reach {
-                return None;
-            }
+        let (block, stride) = p.block(x, at.y, 2 * at.reach, N)?;
+        for (line, row) in block.chunks(stride).enumerate() {
             for (t, &v) in taps.iter_mut().zip(row) {
                 if let Some(t) = t.0.get_mut(line) {
-                    *t = i32::from(v);
+                    *t = v as i16;
                 }
             }
         }
     } else {
         let y = at.y.checked_sub(at.reach)?;
-        for (k, t) in taps.iter_mut().enumerate() {
-            let row: &[u16; 4] = p.row(at.x, y + k, 4).try_into().ok()?;
-            *t = Four(row.map(i32::from));
+        let (block, stride) = p.block(at.x, y, N, 2 * at.reach)?;
+        for (t, row) in taps.iter_mut().zip(block.chunks(stride)) {
+            let row: &[u16; N] = row.first_chunk()?;
+            *t = Lanes(row.map(|v| v as i16));
         }
     }
     Some(s)
@@ -264,20 +285,28 @@ pub(super) fn gather(p: &impl Samples, at: At) -> Option<Lines> {
 
 /// Puts the samples of `s` up to `changed` each side of the edge back into `p` at `at`,
 /// where [`gather`] took them from.
-pub(super) fn scatter(p: &mut impl Samples, at: At, s: &Lines, changed: usize) {
-    let Some(taps) = s.get(7 - changed.min(7)..7 + changed.min(7)) else {
+pub(super) fn scatter(p: &mut impl Samples, at: At, s: &Lines<4>, changed: usize) {
+    const N: usize = 4;
+    let changed = changed.min(7);
+    let Some(taps) = s.get(7 - changed..7 + changed) else {
         return;
     };
     if at.vertical {
-        for line in 0..4 {
-            let row = p.row_mut(at.x.saturating_sub(changed), at.y + line, 2 * changed);
+        let x = at.x.saturating_sub(changed);
+        let Some((block, stride)) = p.block_mut(x, at.y, 2 * changed, N) else {
+            return;
+        };
+        for (line, row) in block.chunks_mut(stride).enumerate() {
             for (d, t) in row.iter_mut().zip(taps) {
                 *d = t.0.get(line).copied().unwrap_or(0) as u16;
             }
         }
     } else {
-        for (k, t) in taps.iter().enumerate() {
-            let row = p.row_mut(at.x, (at.y + k).saturating_sub(changed), 4);
+        let y = at.y.saturating_sub(changed);
+        let Some((block, stride)) = p.block_mut(at.x, y, N, 2 * changed) else {
+            return;
+        };
+        for (row, t) in block.chunks_mut(stride).zip(taps) {
             for (d, &v) in row.iter_mut().zip(&t.0) {
                 *d = v as u16;
             }
