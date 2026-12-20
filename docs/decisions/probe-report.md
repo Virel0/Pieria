@@ -2,7 +2,7 @@ Decision: The probe's report states what the file and its codecs' headers say, a
 can't tell. Each stream's details come from its codec's own headers first and the container's
 fields second. Speakers use one mask for every codec, with the bit order of DTS-UHD's channel
 mask (ETSI TS 103 491, table B-5); each codec's layout maps onto it only where its specification
-names the positions, so AAC gives a channel count but no speakers. A frame duration stored in
+names the positions. A frame duration stored in
 whole nanoseconds is read as the standard video rate within 0.01% of it. Bit depth is given only
 for codecs that have one (PCM, FLAC, ALAC, TrueHD, DTS). Atmos is true or false where it can be
 told (E-AC-3's joint object coding, and TrueHD's two observed fields when they agree) and
@@ -86,3 +86,12 @@ a guess presented as a fact would do more harm than a gap. A gap is filled by as
 that stream, as the plan's fallback does.
 
 Date: 2026-12-04
+
+Decided 2026-12-19: AAC and MPEG audio give speakers too. AAC's channel configurations 1 to 7
+and 11 take the layouts ffprobe names for them in committed files, with 12 given the 7.1 layout
+as well though no committed file holds it; configuration 0, whose program configuration element
+places the channels, gives none. MPEG audio gives the centre for one channel and a pair for two.
+The positions of AAC's table come from what ffprobe names, a black box, since ISO/IEC 14496-3 is
+paid for (`docs/observations/channel-layouts.md`). Why: an app replacing ffprobe needs a layout
+for its most common codecs, and every mask given matches ffprobe's layout on the committed
+files but one whose programme changes mid-stream, where the first frame's layout is kept.

@@ -158,7 +158,14 @@ fn mpeg_audio_files_by_their_info_frame_or_their_frames() {
     // ffprobe: mp3 (format), mp2, 48000 Hz, stereo, 0.504000 s: 21 frames of 1152 samples.
     let r = report("pieria-audio", "mp2.mp2");
     assert_eq!(r.container, Container::Mp3);
-    let s = (Codec::Mp2, Some(48000), Some(2), None, None, Some(504 * MS));
+    let s = (
+        Codec::Mp2,
+        Some(48000),
+        Some(2),
+        Some(L | R),
+        None,
+        Some(504 * MS),
+    );
     assert_eq!(summary(&r), s);
     // ffprobe: 8000 Hz, mono, 0.200000 s, after an ID3v2 tag.
     let r = report("pieria-probe", "tags.mp3");
