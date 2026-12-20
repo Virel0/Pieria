@@ -5,7 +5,7 @@
 //! read as Apple's QuickTime File Format documents them.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
-use pieria_headers::{aac, config, dolby_vision, esds};
+use pieria_headers::{aac, av1, config, dolby_vision, esds};
 use pieria_mp4::{Entry, EntryKind, Movie, Track};
 
 use crate::mkv::{bit_rate, snap};
@@ -144,7 +144,12 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
             .atom(b"hvcC")
             .and_then(|r| config::parse_hevc_config(r).ok())
             .is_some_and(|c| c.units(33).next().is_none()),
-        Codec::Av1 => e.atom(b"av1C").is_none_or(|r| r.len() <= 4),
+        // AV1's record may hold OBUs other than the sequence header, or none.
+        Codec::Av1 => e.atom(b"av1C").is_none_or(|r| {
+            av1::parse_av1_config(r)
+                .ok()
+                .is_none_or(|c| !matches!(av1::find_sequence_header(&c.config_obus), Ok(Some(_))))
+        }),
         // VP9's bit depth and colour are in its key frames.
         Codec::Vp9 => true,
         _ => false,

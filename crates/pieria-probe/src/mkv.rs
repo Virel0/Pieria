@@ -95,11 +95,12 @@ fn attachments(mkv: &Matroska) -> Vec<Attachment> {
         .collect()
 }
 
-/// Whether a codec keeps its description in its frames rather than its setup data.
+/// Whether a codec keeps its description in its frames rather than its setup data, or may: an
+/// H.264 or AV1 track's codec private data can leave its parameter sets to the frames.
 fn needs_frames(codec: &Codec) -> bool {
     matches!(
         codec,
-        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::Av1
+        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::H264 | Codec::Av1
     )
 }
 

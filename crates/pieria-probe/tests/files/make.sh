@@ -416,3 +416,64 @@ for name in h264-in-stream.mp4 av1-in-stream.mp4; do
   ffprobe -v error -select_streams v:0 -show_entries stream=width,height,extradata_size \
     -of csv=p=0 "$name"
 done > in-stream-ffprobe.txt
+# Two more: AV1 whose `av1C` holds a padding OBU where its sequence header was, and H.264 in
+# Matroska whose codec private data is a record of no parameter sets. Then the same of each, in
+# their own list.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libsvtav1 -preset 12 -crf 60 -g 5 \
+  -pix_fmt yuv420p av1-padded-record.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libx264 -preset veryfast -crf 45 -g 5 \
+  -x264-params repeat-headers=1 h264-in-stream.mkv
+python3 - <<'PY'
+import struct
+
+def resize(data, path, at, end, delta):
+    """Grows or shrinks every atom on `path`, the atoms holding the one being changed."""
+    while at < end:
+        size = int.from_bytes(data[at:at + 4], "big")
+        kind = bytes(data[at + 4:at + 8])
+        if kind == path[0]:
+            struct.pack_into(">I", data, at, size + delta)
+            if len(path) > 1:
+                skip = {b"stsd": 16, b"avc1": 86, b"av01": 86}.get(kind, 8)
+                resize(data, path[1:], at + skip, at + size, delta)
+            return
+        at += size
+
+# AV1: the record's four bytes, then a padding OBU (type 15, with a size field, of no bytes)
+# where its sequence header was.
+data = bytearray(open("av1-padded-record.mp4", "rb").read())
+at = data.find(b"av1C") - 4
+size = int.from_bytes(data[at:at + 4], "big")
+body = data[at + 8:at + size]
+new = bytes(body[:4]) + b"\x7a\x00"
+path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"av01", b"av1C"]
+assert data.find(b"moov") > data.find(b"mdat"), "the movie atom must follow the media"
+resize(data, path, 0, len(data), len(new) - len(body))
+data[at + 8:at + size] = new
+open("av1-padded-record.mp4", "wb").write(data)
+
+# H.264 in Matroska: the track's codec private data cut to a record of no parameter sets, the
+# bytes it leaves filled with a Void element, so no size around it changes.
+data = bytearray(open("h264-in-stream.mkv", "rb").read())
+at = data.find(b"\x63\xa2", data.find(b"V_MPEG4/ISO/AVC"))
+first = data[at + 2]
+n = 1
+while not first & (0x80 >> (n - 1)):
+    n += 1
+size = int.from_bytes(data[at + 2:at + 2 + n], "big") & ((1 << (7 * n)) - 1)
+whole = 2 + n + size
+record = bytes(data[at + 2 + n:at + 2 + n + 5]) + b"\xe0\x00"
+private = b"\x63\xa2" + bytes([0x80 | len(record)]) + record
+gap = whole - len(private)
+assert gap >= 9
+void = b"\xec" + (0x0100000000000000 | (gap - 9)).to_bytes(8, "big") + b"\0" * (gap - 9)
+data[at:at + whole] = private + void
+open("h264-in-stream.mkv", "wb").write(data)
+PY
+for name in av1-padded-record.mp4 h264-in-stream.mkv; do
+  echo "$name"
+  ffprobe -v error -select_streams v:0 -show_entries stream=width,height,extradata_size \
+    -of csv=p=0 "$name"
+done > in-stream-records-ffprobe.txt
