@@ -129,3 +129,38 @@ fn loading_sets_every_count_to_zero_and_keeps_the_values() {
     }
     assert!(seen > 1000, "{seen}");
 }
+
+#[test]
+fn places_name_every_entry_in_flat_order() {
+    let entries = size_of::<Cdfs>() / size_of::<u16>();
+    assert!(entries <= usize::from(u16::MAX), "a place fits 16 bits");
+    let places = Cdfs::places().flat();
+    assert_eq!(places.len(), entries, "every table is listed");
+    assert!(places.iter().copied().eq(0..entries as u16));
+    // A table's entries lie where its places say.
+    let flat = Cdfs::new(100).flat();
+    let (c, p) = (Cdfs::new(100), Cdfs::places());
+    for (table, at) in [
+        (&c.skip[..], p.skip[0]),
+        (&c.coeff.coeff_base[..], p.coeff.coeff_base[0]),
+        (&c.inter.mv.hp[..], p.inter.mv.hp[0]),
+    ] {
+        assert_eq!(&flat[usize::from(at)..][..table.len()], table);
+    }
+}
+
+#[test]
+fn flat_cdfs_come_back_as_they_were() {
+    let mut c = Cdfs::new(61);
+    c.skip[0] = 4321;
+    c.inter.mv.hp[5] = 7;
+    c.coeff.coeff_br[1049] = 31;
+    let flat = c.flat();
+    let back = Cdfs::from_flat(&flat).unwrap();
+    assert_eq!(
+        (back.skip[0], back.inter.mv.hp[5], back.coeff.coeff_br[1049]),
+        (4321, 7, 31)
+    );
+    assert_eq!(back.flat(), flat);
+    assert!(Cdfs::from_flat(&flat[..flat.len() - 1]).is_none());
+}

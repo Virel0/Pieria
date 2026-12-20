@@ -5,7 +5,7 @@
 use pieria_core::Error;
 
 use crate::cdf::{MvCdfs, at};
-use crate::ec::SymbolWriter;
+use crate::ec::Sink;
 use crate::frame::Mv;
 
 /// `CLASS0_SIZE`.
@@ -42,7 +42,7 @@ pub(crate) fn codable(v: i32, allow_hp: bool) -> bool {
 
 /// Writes the difference `diff` (`diffMv`), each component [`codable`].
 pub(crate) fn write(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut MvCdfs,
     diff: Mv,
     allow_hp: bool,
@@ -58,7 +58,7 @@ pub(crate) fn write(
 }
 
 fn component(
-    w: &mut SymbolWriter,
+    w: &mut impl Sink,
     cdfs: &mut MvCdfs,
     comp: usize,
     v: i32,
