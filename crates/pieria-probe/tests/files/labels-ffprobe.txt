@@ -10,3 +10,5 @@ labels.mkv
 0,video,,,0,0,0,0,0
 1,subtitle,eng,Signs,1,0,0,0,0
 2,subtitle,jpn,Full subtitles,0,0,0,0,0
+labels-described.mp4
+0,audio,und,,1,0,0,0,1

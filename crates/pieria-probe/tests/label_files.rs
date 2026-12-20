@@ -94,3 +94,20 @@ fn names_mp4_tracks_from_their_user_data() {
     // Without a role, it's unknown.
     assert_eq!(r.streams[1].commentary, None);
 }
+
+#[test]
+fn reads_an_audio_description_tracks_role() {
+    // ffmpeg's writer gives the track marked for the visually impaired the `description` role,
+    // which ffprobe reads back as that flag.
+    let r = report("pieria-probe", "labels-described.mp4");
+    let listed = &reference()["labels-described.mp4"];
+    assert_eq!((r.streams.len(), listed.len()), (1, 1));
+    let [default, forced, comment, hearing, visual] = listed[0].2;
+    assert!(visual && default && !forced && !comment && !hearing);
+    let s = &r.streams[0];
+    assert_eq!(s.visual_impaired, Some(true));
+    assert!(s.default && !s.forced);
+    assert_eq!(s.title.as_deref(), Some("Audio description"));
+    // Roles the track doesn't name are unknown.
+    assert_eq!((s.commentary, s.hearing_impaired), (None, None));
+}
