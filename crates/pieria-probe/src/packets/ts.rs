@@ -2,7 +2,11 @@
 //! reading starts at a byte position found by bisection: the latest one whose stream's first
 //! PES packet after it is shown at or before the stretch's start, each look a bounded scan.
 //! Where no keyframe comes between there and the start, the search starts again further back,
-//! twice as far each time, down to the file's start.
+//! twice as far each time, down to the file's start. Each try stops at the first packet decoded
+//! after the start, so a stream with few keyframes isn't read to its end at every try.
+//!
+//! Each packet listed is a PES packet. A muxer may put several audio frames in one, which
+//! ffprobe's parser lists one by one: an audio stream's list holds fewer, longer packets here.
 
 use std::ops::ControlFlow;
 
@@ -87,15 +91,17 @@ fn from<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Reading, Error> {
     let (ts, pid, start) = (file.ts, file.pid, file.start);
-    let mut reading = Reading::new(*interval, 0, at == 0, *limits);
-    pieria_ts::each_payload_between(source, ts, pid, at..u64::MAX, limits, |p| {
+    let mut reading = Reading::new(*interval, 0, at == 0, *limits).shown_after_decoded();
+    pieria_ts::each_payload_between(source, ts, pid, at..u64::MAX, limits, |p, marked| {
         let Some(pts) = p.pts else {
             return Ok(ControlFlow::Continue(()));
         };
+        // A keyframe where the muxer marked a random access point or the codec's headers start
+        // one, as `pieria keyframes` tells them.
         reading.push(Raw {
             pts: Some(clock_ns(start, pts)),
             dts: Some(clock_ns(start, p.dts.unwrap_or(pts))),
-            key: is_key(&s.codec, &s.details, &p.data),
+            key: marked || is_key(&s.codec, &s.details, &p.data),
         })
     })?;
     reading.finish()?;

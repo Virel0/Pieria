@@ -34,6 +34,8 @@ struct Open {
     /// Its declared length after its 6-byte start, 0 if unbounded, and how much of it is in.
     declared: usize,
     received: usize,
+    /// Whether its first transport packet's adaptation field marks it a random access point.
+    marked: bool,
 }
 
 impl Open {
@@ -90,6 +92,7 @@ pub fn first_payloads<S: Source + ?Sized>(
                         },
                         declared,
                         received,
+                        marked: p.random_access,
                     },
                 );
             }
@@ -129,22 +132,24 @@ pub fn each_payload<S: Source + ?Sized>(
     ts: &TransportStream,
     pid: u16,
     limits: &Limits,
-    each: impl FnMut(&Payload) -> Result<ControlFlow<()>, Error>,
+    mut each: impl FnMut(&Payload) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    each_payload_between(source, ts, pid, 0..u64::MAX, limits, each)
+    each_payload_between(source, ts, pid, 0..u64::MAX, limits, |p, _| each(p))
 }
 
 /// Calls `each` with every PES packet of stream `pid` that starts in the transport packets
 /// starting within `bytes` of the file, in file order, as [`each_payload`] does for the whole
 /// file: for reading a stretch from a seek point. `bytes.start` is rounded down to a packet's
 /// start. The last packet that starts before `bytes.end` is completed from the packets after it.
+/// `each` is also told whether the PES packet's first transport packet marks it a random access
+/// point, as a muxer marks a keyframe.
 pub fn each_payload_between<S: Source + ?Sized>(
     source: &S,
     ts: &TransportStream,
     pid: u16,
     bytes: std::ops::Range<u64>,
     limits: &Limits,
-    mut each: impl FnMut(&Payload) -> Result<ControlFlow<()>, Error>,
+    mut each: impl FnMut(&Payload, bool) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let size = ts.packet_size.max(1);
     let from = bytes.start / size * size;
@@ -162,7 +167,7 @@ pub fn each_payload_between<S: Source + ?Sized>(
             let keep = o.payload.data.len().saturating_sub(extra);
             o.payload.data.truncate(keep);
         }
-        let flow = each(&o.payload);
+        let flow = each(&o.payload, o.marked);
         *spare = std::mem::take(&mut o.payload.data);
         flow
     };
@@ -196,6 +201,7 @@ pub fn each_payload_between<S: Source + ?Sized>(
                     },
                     declared,
                     received: p.payload.len().saturating_sub(6),
+                    marked: p.random_access,
                 });
             }
         } else if let Some(o) = open.as_mut() {

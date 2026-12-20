@@ -1,8 +1,9 @@
 //! Reads any bytes as an MPEG transport stream, then every stream's random access points and
 //! first payloads, every payload of each stream, and from halfway its payloads and first time:
 //! nothing panics, packets are 188 or 192
-//! bytes, every access point lies on a packet boundary inside the data, and payloads come from
-//! listed streams, in file order, each no larger than the data.
+//! bytes, every access point lies on a packet boundary inside the data, payloads come from
+//! listed streams, in file order, each no larger than the data, and those marked as random
+//! access points are among the points.
 //!
 //! Then writes them: the first bytes as an H.264 configuration record, then as an HEVC one, and
 //! an AAC AudioSpecificConfig, the rest as frames of each stream with times from the data, and
@@ -46,21 +47,32 @@ fuzz_target!(|data: &[u8]| {
             last = Some(p.offset);
             Ok(ControlFlow::Continue(()))
         });
-        if let Ok(points) = random_access_points(data, &ts, stream.pid, &limits) {
+        let points = random_access_points(data, &ts, stream.pid, &limits);
+        if let Ok(points) = &points {
             for point in points {
                 assert!(point.offset % ts.packet_size == 0);
                 assert!(point.offset < data.len() as u64);
             }
         }
-        // From halfway: a stretch's payloads start within it, and a look finds the first's
-        // time, if it has one.
+        // From halfway: a stretch's payloads start within it, a payload marked as a random
+        // access point is one of the points, and a look finds the first's time, if it has one.
         let half = data.len() as u64 / 2;
         let mut first = None;
-        let _ = each_payload_between(data, &ts, stream.pid, half..u64::MAX, &limits, |p| {
-            assert!(p.offset + ts.packet_size > half);
-            first = first.or(Some(p.pts));
-            Ok(ControlFlow::Continue(()))
-        });
+        let _ = each_payload_between(
+            data,
+            &ts,
+            stream.pid,
+            half..u64::MAX,
+            &limits,
+            |p, marked| {
+                assert!(p.offset + ts.packet_size > half);
+                if let (true, Ok(points)) = (marked, &points) {
+                    assert!(points.iter().any(|point| point.offset == p.offset));
+                }
+                first = first.or(Some(p.pts));
+                Ok(ControlFlow::Continue(()))
+            },
+        );
         let look = first_pts_between(data, &ts, stream.pid, half..u64::MAX);
         if let (Some(pts), Ok(found)) = (first.flatten(), look) {
             assert!(

@@ -14,8 +14,12 @@ whether they're keyframes (and the fragments' headers of a fragmented MP4 file);
 file, which has no index, from a packet boundary found by bisection, each look reading a few
 kilobytes for the stream's next PES packet with a time, then scanning forward. Where no
 keyframe comes between that point and the start, the search starts again a second earlier,
-then two, four and so on, down to the file's start. A transport stream packet is a keyframe
-where its codec's headers start one, as `pieria keyframes` tells them.
+then two, four and so on, down to the file's start; each try stops at the first packet decoded
+after the start, as no keyframe after it can be shown at or before the start. A transport
+stream packet is a keyframe where its first transport packet is marked as a random access
+point or its codec's headers start one (H.264, HEVC, MPEG-2 and VC-1), as `pieria keyframes`
+tells them; other video codecs' keyframes are known only by the mark. Each transport stream
+packet listed is a PES packet, which for audio may hold several frames.
 
 Matroska stores no decode times, so they're worked out from the presentation times and the
 stream's reorder count: the packet `n` places into a stretch, `n` at least the count, is
@@ -24,10 +28,12 @@ shown, as ffprobe gives it; the first `count` packets, for which ffprobe gives n
 frames before the earliest, which is where MP4 stores them. AVI gives decode times from its
 frame count and no presentation times, as ffprobe does.
 
-Two of ffprobe's ways aren't followed. A transport stream's stretch starts at the keyframe
+Three of ffprobe's ways aren't followed. A transport stream's stretch starts at the keyframe
 before its start, where ffmpeg starts near the time asked, often at a frame that can't be
 decoded first. A stretch with no start begins at the stream's start, where ffprobe goes on
-from the previous stretch, after the packet that ended it.
+from the previous stretch, after the packet that ended it. A transport stream's audio is listed
+one PES packet at a time, where ffprobe lists each frame it finds in them: three to a PES
+packet in the test file.
 
 Why: Melete copies video into HLS segments that start at keyframes and asks ffprobe for the
 keyframe at or before each segment's start (`START%+#1`), with its decode time. Reading from a

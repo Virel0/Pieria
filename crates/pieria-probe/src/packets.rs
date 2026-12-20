@@ -290,8 +290,9 @@ fn avi<S: Source + ?Sized>(
     Ok(readings)
 }
 
-/// Whether a stream's packets are told apart as keyframes by its codec's headers: video. Every
-/// packet of other streams is one.
+/// Whether a packet's data starts a keyframe by its codec's headers, for video in H.264, HEVC,
+/// MPEG-2 or VC-1. Other video codecs say no here, so that only a muxer's random access marks
+/// tell their keyframes. Every packet of other streams is one.
 fn is_key(codec: &Codec, details: &Details, data: &[u8]) -> bool {
     use pieria_headers::{h264, hevc, mpeg2, vc1};
     if !matches!(details, Details::Video(_)) {

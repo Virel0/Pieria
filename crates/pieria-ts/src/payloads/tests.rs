@@ -210,7 +210,7 @@ fn reads_the_packets_that_start_within_a_stretch() {
         0x101,
         bytes,
         &Limits::default(),
-        |p| {
+        |p, _| {
             got.push((p.offset, p.data.first().copied()));
             Ok(ControlFlow::Continue(()))
         },
@@ -230,5 +230,46 @@ fn reads_the_packets_that_start_within_a_stretch() {
     assert_eq!(
         crate::first_pts_between(&file, &ts, 0x101, 9 * 188..u64::MAX).unwrap(),
         None
+    );
+}
+
+#[test]
+fn tells_which_packets_are_marked_as_random_access_points() {
+    let mut file = Vec::new();
+    for i in 0..4u8 {
+        let mut start = packet(
+            0x101,
+            true,
+            false,
+            &[pes_start(0xE0, 0), vec![i; 4]].concat(),
+        );
+        if i % 2 == 0 {
+            // The adaptation field's flags: random access.
+            start[5] |= 0x40;
+        }
+        file.extend(start);
+        file.extend(packet(0x101, false, false, &[i; 20]));
+    }
+    let mut got = Vec::new();
+    each_payload_between(
+        &file,
+        &ts(&[0x101]),
+        0x101,
+        0..u64::MAX,
+        &Limits::default(),
+        |p, marked| {
+            got.push((p.offset, marked));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        [
+            (0, true),
+            (2 * 188, false),
+            (4 * 188, true),
+            (6 * 188, false)
+        ]
     );
 }

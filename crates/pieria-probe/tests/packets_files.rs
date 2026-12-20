@@ -246,3 +246,93 @@ fn reads_a_stretch_of_a_transport_stream_without_reading_it_whole() {
         "read {stretch} of {size} bytes past the description"
     );
 }
+
+/// `seconds` of H.264 frames of a kilobyte each, 24 a second, written by Pieria's own transport
+/// stream writer, which marks the frames `key` picks as random access points. With `idr` those
+/// frames are IDR slices, as the codec's headers tell; without, plain slices that only the mark
+/// tells apart.
+fn marked_stream(seconds: u32, key: impl Fn(u32) -> bool, idr: bool) -> Vec<u8> {
+    use pieria_ts::{Codec, Frame, StreamSetup, Writer};
+    let record = vec![
+        1, 0x64, 0, 0x0A, 0xFF, 0xE1, 0, 4, 0x67, 0x64, 0, 0x0A, 1, 0, 2, 0x68, 0xEB,
+    ];
+    let setup = StreamSetup {
+        pid: 0x100,
+        codec: Codec::H264 { record },
+        language: None,
+    };
+    let mut w = Writer::new(&[setup]).unwrap();
+    let mut out = Vec::new();
+    w.start_chunk(&mut out);
+    for n in 0..24 * seconds {
+        let keyframe = key(n);
+        let mut unit = vec![if keyframe && idr { 0x65 } else { 0x41 }, 0x88, 0x84];
+        unit.resize(1024, 0x5A);
+        let data = [(unit.len() as u32).to_be_bytes().to_vec(), unit].concat();
+        let t = i64::from(n) * 3750;
+        w.write_frame(
+            &Frame {
+                stream: 0,
+                pts: t,
+                dts: t,
+                keyframe,
+                data: &data,
+            },
+            &mut out,
+        )
+        .unwrap();
+    }
+    w.end_chunk(&mut out);
+    out
+}
+
+#[test]
+fn takes_a_transport_streams_random_access_marks_as_keyframes() {
+    // Keyframes every half second that the H.264 headers don't call keyframes, marked by the
+    // muxer: a stretch 5.25 s in starts at the one at 5 s.
+    let data = marked_stream(10, |n| n % 12 == 0, false);
+    let start = pieria_probe::probe(&data, &Limits::default())
+        .unwrap()
+        .start_ns
+        .unwrap();
+    let interval = Interval {
+        start_ns: Some(start + 5_250_000_000),
+        end: End::Packets(2),
+    };
+    let list = packets(&data, &Limits::default(), None, &[interval]).unwrap();
+    assert_eq!(list.packets.len(), 2);
+    assert_eq!(list.packets[0].pts_ns, Some(start + 5_000_000_000));
+    assert!(list.packets[0].keyframe && !list.packets[1].keyframe);
+}
+
+#[test]
+fn looks_further_back_without_reading_a_transport_stream_to_its_end() {
+    // Ten minutes with one keyframe, the first frame: each search further back for a keyframe
+    // before 5 minutes in stops at the start, not at the file's end.
+    let source = Counted {
+        data: marked_stream(600, |n| n == 0, true),
+        read: Cell::new(0),
+    };
+    let size = source.data.len() as u64;
+    let start = pieria_probe::probe(&source, &Limits::default())
+        .unwrap()
+        .start_ns
+        .unwrap();
+    pieria_ts::read(&source, &Limits::default()).unwrap();
+    let described = source.read.replace(0);
+    let interval = Interval {
+        start_ns: Some(start + 300_250_000_000),
+        end: End::Packets(1),
+    };
+    let list = packets(&source, &Limits::default(), None, &[interval]).unwrap();
+    assert_eq!(list.packets.len(), 1);
+    assert_eq!(list.packets[0].pts_ns, Some(start));
+    assert!(list.packets[0].keyframe);
+    // The searches go back 1, 2, 4… s, together about twice the 5 minutes, and the last one
+    // reads from the file's start to 5 minutes in: well under twice the file.
+    let stretch = source.read.get() - described;
+    assert!(
+        stretch < 2 * size,
+        "read {stretch} bytes past the description of a {size}-byte file"
+    );
+}
