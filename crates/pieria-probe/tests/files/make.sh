@@ -302,8 +302,14 @@ ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=10:d=1 -i "$labels/lines.srt" -i "$
   -metadata:s:s:0 title=Signs -metadata:s:s:0 language=eng -disposition:s:0 default \
   -metadata:s:s:1 "title=Full subtitles" -metadata:s:s:1 language=jpn -disposition:s:1 0 \
   labels.mkv
+# An audio description track: AAC marked for the visually impaired, which ffmpeg's MP4 writer
+# writes as the `description` role.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "sine=d=0.5:r=8000" -c:a aac -b:a 16k \
+  -metadata:s:a:0 "title=Audio description" -disposition:a:0 default+visual_impaired \
+  labels-described.mp4
 rm -r "$labels"
-for name in labels.mp4 labels.opus labels.mkv; do
+for name in labels.mp4 labels.opus labels.mkv labels-described.mp4; do
   echo "$name"
   ffprobe -v error -show_entries \
     stream=index,codec_type:stream_tags=language,title:stream_disposition=default,forced,comment,hearing_impaired,visual_impaired \
