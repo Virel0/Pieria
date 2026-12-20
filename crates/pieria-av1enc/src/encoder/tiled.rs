@@ -1,8 +1,6 @@
 //! A frame's tiles: each searched on its own, as a decoder decodes it, then each written with
 //! its own arithmetic coder from the frame's CDFs, and the tiles put into tile group OBUs.
 
-use std::sync::Mutex;
-
 use pieria_core::Error;
 
 use crate::cdf::Cdfs;
@@ -12,7 +10,6 @@ use crate::forward::Forward;
 use crate::frame::{FrameState, Grid, Node, TileRect};
 use crate::inter::Reference;
 use crate::obu::{self, Header, kind};
-use crate::parallel;
 use crate::plane::Plane;
 use crate::preset::Effort;
 use crate::tiles::{Layout, size_bytes, tile_group};
@@ -38,6 +35,9 @@ pub(super) struct Row {
 /// A tile, searched: each superblock's 4 × 4 block row and column, and its partition, in
 /// coding order.
 pub(super) type Searched = Vec<(usize, usize, Node)>;
+
+/// A tile, written: its bytes and the CDFs it ended with; none past the frame's bound.
+pub(super) type Written = Option<(Vec<u8>, Cdfs)>;
 
 /// Searches and reconstructs every tile of `frame` as `layout` splits it, on up to `threads`
 /// threads, trying what `effort` says, in tile order.
@@ -98,30 +98,32 @@ impl Coding<'_> {
     /// tiles `searched`, and the CDFs the frame saves: those its context update tile ended
     /// with. None if the OBUs would be more than the bound.
     pub(super) fn write(&self, searched: &[Searched]) -> Result<Option<(Vec<u8>, Cdfs)>, Error> {
-        // Each tile offers its ending CDFs as it is written, so only the update tile's stay.
-        let update = Mutex::new(Update::default());
-        let written = parallel::map(searched.len(), self.threads, |n| {
-            let tile = searched.get(n).ok_or(Error::Invalid {
-                at: 0,
-                what: "AV1 encoder: a tile not searched",
-            })?;
-            let Some((bytes, cdfs)) = self.write_tile(self.layout.rect(n), tile)? else {
-                return Ok(None);
-            };
-            if let Ok(mut update) = update.lock() {
-                update.offer(n, bytes.len(), self.layout.carry.then_some(cdfs));
+        // On several threads the tiles' symbols are found by all of them and coded as they
+        // come (`symbols`); one thread, or a frame whose threads stopped, writes each tile
+        // straight through. The bytes are the same.
+        let written = match self.threads {
+            0 | 1 => None,
+            _ => self.in_two_steps(searched),
+        };
+        let written = match written {
+            Some(tiles) => tiles,
+            None => {
+                let tiles = searched.iter().enumerate();
+                tiles
+                    .map(|(n, tile)| self.write_tile(self.layout.rect(n), tile))
+                    .collect::<Result<_, _>>()?
             }
-            Ok(Some(bytes))
-        });
+        };
+        // Each tile offers its ending CDFs, so only the update tile's stay.
+        let mut update = Update::default();
         let mut tiles = Vec::with_capacity(searched.len());
-        for tile in written {
-            let Some(bytes) = tile? else {
+        for (n, tile) in written.into_iter().enumerate() {
+            let Some((bytes, cdfs)) = tile else {
                 return Ok(None);
             };
+            update.offer(n, bytes.len(), self.layout.carry.then_some(cdfs));
             tiles.push(bytes);
         }
-        // A thread that stopped while offering leaves the choice in doubt.
-        let update = update.into_inner().map_err(|_| Error::Thread)?;
         let (update, ended) = update.finish();
         let Some(size_bytes) = size_bytes(self.layout, &tiles) else {
             return Ok(None);
@@ -144,11 +146,7 @@ impl Coding<'_> {
     }
 
     /// Writes the superblocks of `tile` as `searched` decided them; none past the bound.
-    fn write_tile(
-        &self,
-        tile: TileRect,
-        searched: &Searched,
-    ) -> Result<Option<(Vec<u8>, Cdfs)>, Error> {
+    fn write_tile(&self, tile: TileRect, searched: &Searched) -> Result<Written, Error> {
         let frame = self.frame;
         let coded = Frame {
             mi_cols: frame.mi_cols,
