@@ -97,6 +97,13 @@ impl Gop {
         self
     }
 
+    /// The sequence giving each frame's reconstruction, as [`Encoder::with_reconstruction`]
+    /// does; it isn't given at first.
+    pub fn with_reconstruction(mut self) -> Self {
+        self.encoder = self.encoder.with_reconstruction();
+        self
+    }
+
     /// The encoder, for its sequence header and configuration record.
     pub fn encoder(&self) -> &Encoder {
         &self.encoder

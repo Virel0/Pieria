@@ -53,6 +53,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_threads(Threads::new(threads))
         .with_preset(preset)
         .with_rate(rate)?;
+    // The reconstruction is copied out only if it is written.
+    if rest.first().is_some_and(|name| name != "-") {
+        gop = gop.with_reconstruction();
+    }
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let wide = settings.bit_depth > 8;

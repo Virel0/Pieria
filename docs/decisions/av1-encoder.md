@@ -65,6 +65,12 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   which a test holds the encoder to by coding a picture after another and alone. A block's
   working vectors are kept from block to block the same way, and a skipped block holds no
   levels (`docs/benchmarks/2026-12-19-av1-buffers.md`, decided 2026-12-19).
+  Decided: an encoder gives a frame's reconstruction only when asked
+  (`with_reconstruction`), because the copy is a frame of new memory for every frame coded
+  and an app that wants the stream never reads it; `Encoded`'s planes are empty otherwise.
+  The tests, the fuzz target and the benchmark's check against the decoder ask for it; the
+  stream is the same either way (decided 2026-12-19; the numbers are in
+  `docs/benchmarks/2026-12-19-av1-reconstruction.md`).
 - **Entropy coder:** the mirror of the symbol decoder (8.2): the same interval arithmetic and
   CDF adaptation, bytes given out once no later symbol can change them but by a carry, and the
   end written so the exit process finds its trailing one bit at `n - 15` with zeros after it.
