@@ -7,12 +7,13 @@ use pieria_core::Error;
 
 use super::TileWriter;
 use crate::cdf::at;
+use crate::ec::Sink;
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Entry, Inter, inter_mode};
 use crate::mvcode;
 use crate::mvstack;
 use crate::tables::SIZE_GROUP;
 
-impl TileWriter<'_> {
+impl<W: Sink> TileWriter<'_, W> {
     /// The rest of `inter_frame_mode_info( )` for block `b`.
     pub(super) fn inter_frame_mode_info(&mut self, b: &Block) -> Result<(), Error> {
         let above = (b.r > self.tile.row_start).then(|| self.grid.entry(b.r - 1, b.c));
