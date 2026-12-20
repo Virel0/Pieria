@@ -49,7 +49,7 @@ where ffprobe gives a count ffmpeg works out by decoding.
 A video stream's parameter sets are in the stream only where its configuration record holds
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the
-first frame's, and ffprobe's `extradata_size` is the bare record's (7 bytes for H.264, 4 for AV1).
+first frame's (the flag stands where no frame gives them), and ffprobe's `extradata_size` is the bare record's (7 bytes for H.264, 4 for AV1).
 VP9's bit depth and colour come from its first frame, where that frame is a key frame whose
 uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7, 6.2): the bit
 depth, `color_range` as the range, and `color_space` as H.273's matrix. VP9 carries no primaries
