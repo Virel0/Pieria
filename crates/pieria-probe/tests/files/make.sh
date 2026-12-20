@@ -178,3 +178,18 @@ ffmpeg $quiet -f vc1 -framerate 25 -i vc1-display.vc1 -c copy vc1-display.ts
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "sine=frequency=440:duration=0.1:sample_rate=44100" -ac 1 -c:a ac3 \
   -b:a 56k ac3-44k-56.ac3
+
+# Ogg files that don't start at 0, as ffmpeg copies them with their times moved: Opus, Vorbis
+# and FLAC copied with two seconds' offset; then each one's start as ffprobe gives it, and an
+# unmoved Opus file's.
+for target in opus:libopus ogg:vorbis oga:flac; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "sine=d=1.5:r=48000" -ac 2 -b:a 24k -c:a "${target#*:}" -strict -2 \
+    "start.${target%:*}"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "start.${target%:*}" -c copy -output_ts_offset 2 "start-offset.${target%:*}"
+done
+rm start.ogg start.oga
+for name in start.opus start-offset.opus start-offset.ogg start-offset.oga; do
+  echo "$name,$(ffprobe -v error -show_entries format=start_time -of csv=p=0 "$name")"
+done > start-ffprobe.txt
