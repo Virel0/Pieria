@@ -1,7 +1,7 @@
 //! Describes any bytes as a media file and lists its keyframes: nothing panics, a report that
-//! comes back carries the current schema and its streams numbered in order, its JSON, as the
-//! command line prints it, reads back as the same report, and keyframes come in presentation
-//! order.
+//! comes back carries the current schema, its streams numbered in order and its tags' names in
+//! lower case, its JSON, as the command line prints it, reads back as the same report, and
+//! keyframes come in presentation order.
 
 #![no_main]
 
@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
     for (i, stream) in report.streams.iter().enumerate() {
         assert_eq!(stream.index, i);
     }
+    assert!(report.tags.keys().all(|name| *name == name.to_lowercase()));
     let json = serde_json::to_string(&report).expect("a report always serializes");
     let back: pieria_probe::Report = serde_json::from_str(&json).expect("its JSON reads back");
     assert_eq!(back, report);

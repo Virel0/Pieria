@@ -1,6 +1,6 @@
 //! Describing a media file in Pieria's own versioned types ([`Report`]): its container, duration,
-//! chapters and attachments, and each stream's codec and details, read from the container and the
-//! codecs' own headers.
+//! chapters, attachments and tags, and each stream's codec and details, read from the container
+//! and the codecs' own headers.
 //!
 //! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream, Ogg and AVI files, and
 //! files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF, WavPack
@@ -37,6 +37,16 @@ pub use report::{
 
 /// Describes the media file in `source`, within `limits`.
 pub fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
+    let mut report = describe(source, limits)?;
+    if !matches!(report.container, Container::Matroska | Container::WebM) {
+        report.tags = tags::in_lower_case(tags::read(source, limits)?);
+    }
+    Ok(report)
+}
+
+/// The report for `source` from its container's reader, which gives Matroska's tags; the
+/// others' are read apart.
+fn describe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
     let mut magic = [0; 4];
     read_exact_at(source, 0, &mut magic)?;
     match magic {

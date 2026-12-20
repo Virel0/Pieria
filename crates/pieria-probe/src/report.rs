@@ -1,5 +1,7 @@
 //! The description of a file: Pieria's own types, versioned by [`SCHEMA`].
 
+use std::collections::BTreeMap;
+
 use crate::Codec;
 
 /// The version of these types. It goes up when a field changes meaning or goes away; new fields
@@ -29,6 +31,16 @@ pub struct Report {
     pub chapters: Vec<Chapter>,
     /// The attached files, such as fonts and cover art, without their bytes.
     pub attachments: Vec<Attachment>,
+    /// The file's tags, as ffprobe's format tags, each name in lower case so that a host finds
+    /// it whatever letter case the file spells it in: `title`, `artist`, `album`,
+    /// `album_artist`, `composer`, `narrator`, `genre`, `date`, `track` and the others
+    /// [`crate::tags::read`] names, for the files it reads; for Matroska and WebM, the
+    /// segment's title and the tags about the whole file, named as ffmpeg names them (a tag in
+    /// a language as `name-fre`, one nested in another as `parent/name`). Where two names
+    /// differ only in letter case, the later one's value is kept. An Ogg file's are its first
+    /// stream's comments, which ffprobe lists under that stream. Other files give none.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub tags: BTreeMap<String, String>,
 }
 
 /// A name from Pieria's own tables, such as a profile's. Through this alias serde's derive

@@ -27,7 +27,12 @@ and FLAC's Vorbis comments dumped as written.
   frame by its ID (`TBPM`); of an ID3v2.4 frame's several strings, the first. `TSSE` gave the
   encoder.
 - **MP4:** `©nam`, `©ART`, `aART`, `©alb`, `©wrt`, `©day`, `©gen`, `©cmt`, `©grp`, `©lyr` and
-  `cprt` as their names, `trkn` and `disk` as `3/12`, `cpil` as `1`; and the file type's brand,
+  `cprt` as their names, `trkn` and `disk` as `3/12`, `cpil` as `1`; `desc`, `ldes`, `tvsh`,
+  `tven`, `tvnn` and `keyw` as `description`, `synopsis`, `show`, `episode_id`, `network` and
+  `keywords`, and the integers `tves`, `tvsn`, `stik`, `hdvd` and `pgap` as `episode_sort`,
+  `season_number`, `media_type`, `hd_video` and `gapless_playback` in decimal (ffmpeg's own
+  `-metadata` names, written into an M4A file and read back); `©nrt`, which some audiobook
+  tools write for the narrator, isn't read; and the file type's brand,
   version and compatible brands as tags (`major_brand`, `minor_version`, `compatible_brands`),
   which `-map_metadata 0` then copied into FLAC and MP3 files as if they were tags.
 - **Ogg:** the comments are the stream's, not the file's, so `-map_metadata 0` copied none: an

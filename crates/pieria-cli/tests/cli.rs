@@ -65,6 +65,21 @@ fn names_codecs_containers_and_kinds_in_lower_case() {
 }
 
 #[test]
+fn prints_a_files_tags_by_their_lower_case_names() {
+    for name in ["book.mka", "book.mp3", "book.opus"] {
+        let path = file("pieria-probe", name);
+        let out = pieria(&["probe".as_ref(), path.as_os_str()]);
+        assert!(out.status.success(), "{name}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["tags"]["narrator"], "Book Narrator", "{name}");
+        assert_eq!(json["tags"]["album_artist"], "Book Artist", "{name}");
+        let printed: Report = serde_json::from_value(json).unwrap();
+        let direct = probe(&std::fs::File::open(&path).unwrap(), &Limits::default()).unwrap();
+        assert_eq!(printed, direct, "{name}");
+    }
+}
+
+#[test]
 fn prints_raw_audio_reports_with_their_kinds_names() {
     for (crate_name, name, container) in [
         ("pieria-audio", "flac.flac", "flac"),

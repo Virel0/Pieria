@@ -178,3 +178,101 @@ ffmpeg $quiet -f vc1 -framerate 25 -i vc1-display.vc1 -c copy vc1-display.ts
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "sine=frequency=440:duration=0.1:sample_rate=44100" -ac 1 -c:a ac3 \
   -b:a 56k ac3-44k-56.ac3
+
+# An audiobook's tags in each container `pieria probe` reads tags from, a tenth of a second of a
+# tone each, and what ffprobe reads of them: the file's tags, and an Ogg file's first stream's,
+# one `NAME=value` a line after the file's name.
+set -- -metadata "title=Book Title" -metadata "album=Book Album" \
+  -metadata "artist=Book Author" -metadata "album_artist=Book Artist" \
+  -metadata "composer=Book Composer" -metadata "narrator=Book Narrator" \
+  -metadata "genre=Audiobook" -metadata "date=2025" -metadata "comment=Chapter one" \
+  -metadata "description=About the book" -metadata "track=1/9" -metadata "disc=1/1" \
+  -metadata "publisher=A Publisher" -metadata "copyright=2025 Someone" \
+  -metadata "grouping=Series" -metadata "show=A Show" -metadata "network=A Network" \
+  -metadata "media_type=2" -metadata "season_number=1" -metadata "episode_sort=3"
+book='sine=f=440:d=0.1:r=8000'
+for target in flac:flac mp3:libmp3lame m4a:aac opus:libopus mka:flac webm:libopus; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$book" -c:a "${target#*:}" "$@" "book.${target%:*}"
+done
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$book" -ac 2 -c:a vorbis -strict -2 "$@" book.ogg
+
+# Matroska tags as other muxers write them: the segment's title, then tags at several target
+# levels, a name given twice, names ffmpeg renames, tags nested and in a language, and a track's
+# tag, which isn't the file's. ffmpeg's own tags are dropped, and with them the seek head and
+# cues, which would point past the inserted tags.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$book" -c:a flac -map_metadata -1 -metadata "title=Segment Title" \
+  book-plain.mka
+python3 - <<'PY'
+def vint(data, at):
+    n = 1
+    while not data[at] & (0x80 >> (n - 1)):
+        n += 1
+    return int.from_bytes(data[at:at + n], "big") & ((1 << (7 * n)) - 1), n
+
+def element_id(data, at):
+    n = 1
+    while not data[at] & (0x80 >> (n - 1)):
+        n += 1
+    return int.from_bytes(data[at:at + n], "big"), n
+
+def element(eid, body):
+    head = eid.to_bytes((eid.bit_length() + 7) // 8, "big")
+    return head + (0x0100000000000000 | len(body)).to_bytes(8, "big") + body
+
+def simple(name, value, language="und", children=()):
+    body = element(0x45A3, name.encode()) + element(0x447A, language.encode())
+    body += element(0x4487, value.encode())
+    return element(0x67C8, body + b"".join(children))
+
+def tag(level, simples, track=None):
+    targets = element(0x68CA, bytes([level]))
+    if track is not None:
+        targets += element(0x63C5, track.to_bytes(4, "big"))
+    return element(0x7373, element(0x63C0, targets) + b"".join(simples))
+
+tags = element(0x1254C367, b"".join([
+    tag(50, [simple("ARTIST", "First Author"), simple("TITLE", "Album Title"),
+             simple("ARTIST", "Book Author"), simple("NARRATOR", "Book Narrator"),
+             simple("SUMMARY", "Résumé", "fre"),
+             simple("ALBUM", "Book Album", children=[simple("SORT_WITH", "Album, Book")])]),
+    tag(30, [simple("PART_NUMBER", "4"), simple("LEAD_PERFORMER", "A Reader"),
+             simple("ENCODER", "Some muxer")]),
+    tag(30, [simple("LANGUAGE", "eng")], track=1),
+]))
+data = open("book-plain.mka", "rb").read()
+_, n = element_id(data, 0)
+size, m = vint(data, n)
+at = n + m + size
+head = data[:at]
+_, n = element_id(data, at)
+_, m = vint(data, at + n)
+at += n + m
+body, placed = b"", False
+while at < len(data):
+    eid, n = element_id(data, at)
+    size, m = vint(data, at + n)
+    raw = data[at:at + n + m + size]
+    at += n + m + size
+    # Seek head, cues, void and tags out.
+    if eid in (0x114D9B74, 0x1C53BB6B, 0xEC, 0x1254C367):
+        continue
+    if eid == 0x1F43B675 and not placed:
+        body, placed = body + tags, True
+    body += raw
+open("book-tags.mka", "wb").write(head + element(0x18538067, body))
+PY
+rm book-plain.mka
+
+for name in book.flac book.mp3 book.m4a book.opus book.ogg book.mka book.webm book-tags.mka; do
+  echo "$name"
+  case $name in
+    *.opus | *.ogg) entries=stream_tags ;;
+    *) entries=format_tags ;;
+  esac
+  # Not `-of flat`, which writes `-` and `/` in names as `_`.
+  ffprobe -v error -show_entries "$entries" -of default=noprint_wrappers=1 "$name" |
+    sed -E -n 's/^TAG:([^=]*)=(.*)$/\1=\2/p'
+done > book-ffprobe.txt

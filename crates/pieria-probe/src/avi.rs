@@ -55,6 +55,8 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         streams,
         chapters: Vec::new(),
         attachments: Vec::new(),
+        // Read for the whole file once its container is known.
+        tags: std::collections::BTreeMap::new(),
     })
 }
 

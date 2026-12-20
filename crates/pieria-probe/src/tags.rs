@@ -13,12 +13,13 @@
 //! Other files give none. An encoder's own name isn't a tag (the writer puts its own), nor are
 //! pictures, which ffmpeg reads as streams, nor a channel mask, which it reads as the layout.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
 mod id3;
 mod ilst;
+pub(crate) mod matroska;
 #[cfg(test)]
 mod tests;
 mod vorbis;
@@ -124,6 +125,14 @@ fn ogg<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<(String, S
         }
     }
     Ok(Vec::new())
+}
+
+/// `tags` as a report gives them ([`crate::Report::tags`]): each name in lower case, a later
+/// one taking the place of an earlier one.
+pub(crate) fn in_lower_case(tags: Vec<(String, String)>) -> BTreeMap<String, String> {
+    tags.into_iter()
+        .map(|(name, value)| (name.to_lowercase(), value))
+        .collect()
 }
 
 /// Reads up to `buf.len()` bytes at `at`, as many as the source holds there.
