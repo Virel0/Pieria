@@ -81,6 +81,7 @@ pub fn encode_gop(mut gop: Gop, raw: &[u8], settings: Settings) -> (Vec<u8>, Vec
     let wide = settings.bit_depth > 8;
     let bytes = (w * h + 2 * cw * ch) * if wide { 2 } else { 1 };
     let (mut stream, mut decoded) = (Vec::new(), Vec::new());
+    gop = gop.with_reconstruction();
     for frame in raw.chunks_exact(bytes) {
         let samples: Vec<u16> = if wide {
             let pairs = frame.as_chunks::<2>().0;

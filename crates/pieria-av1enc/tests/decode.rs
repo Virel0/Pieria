@@ -19,6 +19,7 @@ use pieria_core::Limits;
 /// the raw format, as the decoder wrote them.
 fn encode(picture: &[u8], settings: Settings) -> (Vec<u8>, Vec<u8>) {
     let encoder = Encoder::new(settings, &Limits::default()).unwrap();
+    let encoder = encoder.with_reconstruction();
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let wide = settings.bit_depth > 8;

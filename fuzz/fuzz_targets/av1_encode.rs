@@ -85,6 +85,7 @@ fuzz_target!(|data: &[u8]| {
     // Bits 2-4 of `c`: the speed preset, 0 to 5 (6 and 7 held to 5).
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())
         .unwrap()
+        .with_reconstruction()
         .with_tools(tools)
         .with_preset(Preset::new((c >> 2) & 7));
     let sized = e & 0x80 != 0;

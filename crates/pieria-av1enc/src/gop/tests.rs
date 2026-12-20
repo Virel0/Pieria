@@ -61,3 +61,28 @@ fn the_reconstruction_is_kept_only_for_an_inter_frame_next() {
     code(&mut gop, &mut reader, 20);
     assert!(gop.reference.is_none(), "a key frame comes next");
 }
+
+#[test]
+fn the_reconstruction_is_given_only_when_asked() {
+    let (y, c) = (vec![90u16; 256], vec![128u16; 64]);
+    let picture = Picture {
+        y: &y,
+        u: &c,
+        v: &c,
+    };
+    let mut plain = Gop::new(SETTINGS, 2, &Limits::default()).unwrap();
+    let mut asking = plain.clone().with_reconstruction();
+    // A key frame, then an inter frame.
+    for _ in 0..2 {
+        let (bare, full) = (
+            plain.encode(&picture).unwrap(),
+            asking.encode(&picture).unwrap(),
+        );
+        assert_eq!(bare.data, full.data, "the stream is the same either way");
+        let sizes = |planes: &[Vec<u16>; 3]| planes.each_ref().map(Vec::len);
+        assert_eq!(sizes(&full.reconstruction), [256, 64, 64]);
+        assert_eq!(sizes(&bare.reconstruction), [0, 0, 0]);
+        // No copy was made: the planes hold no memory.
+        assert!(bare.reconstruction.iter().all(|p| p.capacity() == 0));
+    }
+}

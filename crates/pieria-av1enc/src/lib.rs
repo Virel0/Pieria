@@ -3,7 +3,7 @@
 //!
 //! An [`Encoder`] codes each [`Picture`] (4:2:0, 8 or 10 bits) at a fixed quantizer as a shown
 //! key frame, or as an inter frame predicting from the reconstruction of the frame before, into
-//! a temporal unit of OBUs, and gives back the reconstruction a decoder makes of it; a [`Gop`]
+//! a temporal unit of OBUs, and if asked gives back the reconstruction a decoder makes of it; a [`Gop`]
 //! puts a key frame every so many frames and inter frames between, at the settings' quantizer
 //! or at quantizers sized to a target bit rate ([`Rate`]). Square partitions from
 //! 32 × 32 down to 8 × 8, and 64 × 64 inter blocks without residual; every intra prediction mode

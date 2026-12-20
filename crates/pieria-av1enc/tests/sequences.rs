@@ -45,6 +45,7 @@ fn encode_rated(
 ) -> (Vec<u8>, Vec<u8>) {
     let mut gop = Gop::new(settings, key_interval, &Limits::default())
         .unwrap()
+        .with_reconstruction()
         .with_tools(tools)
         .with_rate(rate)
         .unwrap();
@@ -402,6 +403,7 @@ fn a_target_bit_rate_is_met_over_a_sequence() {
             };
             let mut gop = Gop::new(settings, 20, &Limits::default())
                 .unwrap()
+                .with_reconstruction()
                 .with_tools(tools)
                 .with_rate(rate)
                 .unwrap();

@@ -54,7 +54,10 @@ pub struct Encoded {
     /// header, and a frame OBU, or with several tile groups a frame header OBU and a tile group
     /// OBU for each.
     pub data: Vec<u8>,
-    /// The picture as a decoder reconstructs it, planes laid out as [`Picture`]'s.
+    /// The picture as a decoder reconstructs it, planes laid out as [`Picture`]'s: only from
+    /// an encoder asked for it with [`Encoder::with_reconstruction`] (or
+    /// [`crate::Gop::with_reconstruction`]). Without that, the three planes are empty and
+    /// hold no memory, and no copy is made.
     pub reconstruction: [Vec<u16>; 3],
     /// The frame's `base_q_idx`: the quantizer asked for, or a coarser one if the frame had
     /// to be coded again to stay within its byte bound.
@@ -76,6 +79,8 @@ pub struct Encoder {
     threads: Threads,
     /// How hard the search works.
     preset: Preset,
+    /// Whether each frame's reconstruction is copied out for the caller.
+    reconstruction: bool,
     /// Buffers kept between frames.
     spare: buffers::Spare,
 }
@@ -144,6 +149,7 @@ impl Encoder {
             layout,
             threads: Threads::ONE,
             preset: Preset::SLOWEST,
+            reconstruction: false,
             spare: buffers::Spare::default(),
         })
     }
@@ -167,6 +173,15 @@ impl Encoder {
     /// tried, at first; [`Preset::default`] is what an app wants.
     pub fn with_preset(mut self, preset: Preset) -> Self {
         self.preset = preset;
+        self
+    }
+
+    /// The encoder giving each frame's reconstruction in [`Encoded::reconstruction`], for
+    /// checking against a decoder or predicting with [`Encoder::encode_inter`]. It isn't given
+    /// at first: the copy is a frame of new memory for every frame coded, which an app that
+    /// only wants the stream has no use for. The stream is the same either way.
+    pub fn with_reconstruction(mut self) -> Self {
+        self.reconstruction = true;
         self
     }
 
@@ -246,7 +261,8 @@ impl Encoder {
     }
 
     /// Encodes `picture` as an inter frame predicting from `reference`, which must be the
-    /// reconstruction of the frame a decoder decoded just before (as [`Encoded`] gives it):
+    /// reconstruction of the frame a decoder decoded just before (as [`Encoded`] gives it from
+    /// an encoder [`Encoder::with_reconstruction`]):
     /// the frame refreshes reference slot 0 only, and every reference it names is slot 0, which
     /// the frame before refreshed. It starts from the default CDFs. Its bytes are held to the
     /// same bound as a key frame's.
@@ -359,7 +375,10 @@ impl Encoder {
         data.extend_from_slice(&frame_obus);
         let encoded = Encoded {
             data,
-            reconstruction: std::array::from_fn(|plane| buffers::crop(&frame, plane)),
+            reconstruction: std::array::from_fn(|plane| match self.reconstruction {
+                true => buffers::crop(&frame, plane),
+                false => Vec::new(),
+            }),
             quantizer: qindex,
         };
         let planes = std::mem::take(&mut frame.recon);
