@@ -82,7 +82,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         streams,
         chapters: chapters(&mkv),
         attachments: attachments(&mkv),
-        tags: crate::tags::in_lower_case(crate::tags::matroska::file_tags(&mkv)),
+        tags: crate::tags::in_lower_case(crate::tags::matroska::file_tags(&mkv, limits)?),
     })
 }
 

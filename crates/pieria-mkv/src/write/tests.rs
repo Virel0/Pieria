@@ -131,7 +131,9 @@ fn tags() -> Vec<Tag> {
     let simple = |name: &str, value: TagValue| SimpleTag {
         name: name.to_owned(),
         language: "und".to_owned(),
+        older_language: None,
         default: true,
+        default_flag: None,
         value,
         children: Vec::new(),
     };
@@ -852,7 +854,9 @@ fn every_track_gets_a_uid_of_its_own_and_tags_keep_theirs() {
         simple_tags: vec![SimpleTag {
             name: "TITLE".to_owned(),
             language: "und".to_owned(),
+            older_language: None,
             default: true,
+            default_flag: None,
             value: TagValue::String("Picture".to_owned()),
             children: Vec::new(),
         }],

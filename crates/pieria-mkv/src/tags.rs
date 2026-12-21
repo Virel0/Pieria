@@ -26,20 +26,39 @@ pub struct Tag {
     pub simple_tags: Vec<SimpleTag>,
 }
 
-/// One named value, maybe with tags about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One named value, maybe with tags about it. Two are equal when they say the same, whatever
+/// elements they say it with ([`SimpleTag::older_language`] and [`SimpleTag::default_flag`]).
+#[derive(Debug, Clone)]
 pub struct SimpleTag {
     /// Its name, such as `TITLE` or `DURATION`.
     pub name: String,
     /// Its language as a BCP 47 tag, or Matroska's older code ("und" when unset).
     pub language: String,
+    /// Matroska's older language element as written, if the tag has one, whatever its BCP 47
+    /// tag says: ffprobe names tags by it alone. The writer goes by `language`.
+    pub older_language: Option<String>,
     /// Whether it's the value to use when no language is preferred.
     pub default: bool,
+    /// That flag as written, if the tag has one: ffprobe takes a tag without it as not default.
+    /// The writer goes by `default`.
+    pub default_flag: Option<bool>,
     /// Its value.
     pub value: TagValue,
     /// Tags about this one.
     pub children: Vec<SimpleTag>,
 }
+
+impl PartialEq for SimpleTag {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.language == other.language
+            && self.default == other.default
+            && self.value == other.value
+            && self.children == other.children
+    }
+}
+
+impl Eq for SimpleTag {}
 
 /// A tag's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,7 +144,9 @@ fn simple(
     let mut s = SimpleTag {
         name: String::new(),
         language: "und".to_owned(),
+        older_language: None,
         default: true,
+        default_flag: None,
         value: TagValue::None,
         children: Vec::new(),
     };
@@ -135,9 +156,9 @@ fn simple(
         let (b, at) = (inner.body, inner.at);
         match inner.id {
             ids::TAG_NAME => s.name = utf8(b, at)?,
-            ids::TAG_LANGUAGE => s.language = string(b, at)?,
+            ids::TAG_LANGUAGE => s.older_language = Some(string(b, at)?),
             ids::TAG_LANGUAGE_BCP47 => bcp47 = Some(string(b, at)?),
-            ids::TAG_DEFAULT => s.default = flag(b, at)?,
+            ids::TAG_DEFAULT => s.default_flag = Some(flag(b, at)?),
             ids::TAG_STRING => s.value = TagValue::String(utf8(b, at)?),
             ids::TAG_BINARY => s.value = TagValue::Binary(b.to_vec()),
             ids::SIMPLE_TAG => {
@@ -147,9 +168,10 @@ fn simple(
             _ => {}
         }
     }
-    if let Some(tag) = bcp47 {
+    if let Some(tag) = bcp47.or_else(|| s.older_language.clone()) {
         s.language = tag;
     }
+    s.default = s.default_flag.unwrap_or(true);
     Ok(s)
 }
 

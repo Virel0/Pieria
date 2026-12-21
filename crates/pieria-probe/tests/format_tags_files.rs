@@ -111,3 +111,24 @@ fn files_without_tags_have_none() {
     assert!(report("pieria-mkv", "hevc-hdr10.mkv").tags.is_empty());
     assert!(report("pieria-ts", "hevc-ac3.m2ts").tags.is_empty());
 }
+
+#[test]
+fn names_matroska_tags_in_languages_as_ffprobe_does() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/tags-languages-ffprobe.txt");
+    let want: BTreeMap<String, String> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once('=').unwrap())
+        .map(|(name, value)| (name.to_lowercase(), value.to_owned()))
+        .filter(|(name, _)| !NOT_TAGS.contains(&name.as_str()))
+        .collect();
+    let tags = report("pieria-probe", "tags-languages.mka").tags;
+    assert_eq!(tags, want);
+    // A tag marked as the default comes without its language too, so a host finds `title`.
+    assert_eq!(tags["title"], "Title");
+    assert_eq!(tags["title-eng"], "Title");
+    // The BCP 47 language isn't in the name: ffprobe doesn't read it.
+    assert_eq!(tags["synopsis"], "Synopsis");
+    assert!(!tags.contains_key("synopsis-fr"));
+}

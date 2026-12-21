@@ -922,3 +922,49 @@ for name in hdr10plus.mkv hdr10plus.mp4 hdr10plus.ts hdr10plus-av1.mp4 hdr10plus
     -show_entries stream=nb_read_frames -of csv=p=0 "$name" | head -n 1)
   echo "${name#../../../} $shown $frames"
 done > hdr10plus-ffprobe.txt
+
+# Matroska tags in languages, as other muxers write them, in place of `book-tags.mka`'s: the
+# older language element and the BCP 47 one, alone and together, the default flag written on, off
+# and not at all, names ffmpeg renames, and tags nested in such tags. Then the file's tags as
+# ffprobe names them, one `NAME=value` a line.
+python3 - <<'PY'
+def element(eid, body):
+    head = eid.to_bytes((eid.bit_length() + 7) // 8, "big")
+    return head + (0x0100000000000000 | len(body)).to_bytes(8, "big") + body
+
+def simple(name, value, language=None, bcp47=None, default=None, children=()):
+    body = element(0x45A3, name.encode())
+    if language is not None:
+        body += element(0x447A, language.encode())
+    if bcp47 is not None:
+        body += element(0x447B, bcp47.encode())
+    if default is not None:
+        body += element(0x4484, bytes([default]))
+    return element(0x67C8, body + element(0x4487, value.encode()) + b"".join(children))
+
+tags = element(0x1254C367, element(0x7373, element(0x63C0, element(0x68CA, b"\x32")) + b"".join([
+    # Both languages and the default flag, the fullest a muxer can write.
+    simple("TITLE", "Title", "eng", "en", 1),
+    simple("SUMMARY", "Summary", "eng", "en", 1),
+    simple("SUMMARY", "Résumé", "fre", "fr", 0),
+    simple("SUMMARY", "Zusammenfassung", "ger"),
+    simple("COMMENT", "Commentaire", "fr-CA"),
+    simple("SYNOPSIS", "Synopsis", None, "fr"),
+    simple("SUBJECT", "Subject", "und", "fr", 1),
+    simple("KEYWORDS", "Keywords", ""),
+    simple("part_number", "3", children=[simple("SORT_WITH", "03")]),
+    simple("PART_NUMBER", "4", "fre", None, 0),
+    simple("LEAD_PERFORMER", "Lectrice", "fre", None, 1),
+    simple("ALBUM", "Livre", "fre", None, 1,
+           [simple("PART_NUMBER", "5", "fre", None, 1), simple("SORT_WITH", "Livre, Le")]),
+])))
+data = open("book-tags.mka", "rb").read()
+# The segment and the Tags element have 8-byte sizes, as they were written above.
+segment, at = data.index(b"\x18\x53\x80\x67") + 4, data.index(b"\x12\x54\xC3\x67")
+size = int.from_bytes(data[at + 4:at + 12], "big") & 0x00FFFFFFFFFFFFFF
+body = data[segment + 8:at] + tags + data[at + 12 + size:]
+sized = (0x0100000000000000 | len(body)).to_bytes(8, "big")
+open("tags-languages.mka", "wb").write(data[:segment] + sized + body)
+PY
+ffprobe -v error -show_entries format_tags -of default=nw=1 tags-languages.mka |
+  sed 's/^TAG://' > tags-languages-ffprobe.txt

@@ -194,3 +194,9 @@ Why: Melete and the apps label and choose streams by their HDR format, and HDR10
 ffprobe's frame side data, where a stream otherwise looks like HDR10; the first bytes of a
 registered T.35 message are defined by free specifications and named the same in every stream
 observed, while the metadata after them would need the paid standard.
+
+Decided 2026-12-21: the report's last gaps against ffprobe are closed where its rule could be
+observed or a free specification gives it, and left as unknown elsewhere. A Matroska tag in a
+language is named by its older language element alone, and by its bare name too where its default
+flag is written as set (`docs/observations/matroska-tags.md`); the names a file makes this way
+count against the limits, as they double at each level tags nest.

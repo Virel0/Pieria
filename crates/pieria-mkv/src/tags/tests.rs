@@ -110,3 +110,29 @@ fn reads_a_target_types_name_and_drops_one_that_isnt_ascii() {
     let tags = parse(&untold, 0, &Limits::default()).unwrap();
     assert_eq!(tags[0].target_type, None);
 }
+
+#[test]
+fn tells_a_tags_language_and_default_flag_as_written() {
+    let written = |more: &[Vec<u8>]| {
+        let body = master(ids::TAG, &[simple_tag("TITLE", "A film", more)]);
+        parse(&body, 0, &Limits::default()).unwrap()[0].simple_tags[0].clone()
+    };
+    let bare = written(&[]);
+    assert_eq!(
+        (bare.older_language.clone(), bare.default_flag),
+        (None, None)
+    );
+    assert_eq!((bare.language.as_str(), bare.default), ("und", true));
+    let both = written(&[
+        text(ids::TAG_LANGUAGE, "fre"),
+        text(ids::TAG_LANGUAGE_BCP47, "fr"),
+        u(ids::TAG_DEFAULT, 0),
+    ]);
+    assert_eq!(both.older_language.as_deref(), Some("fre"));
+    assert_eq!((both.language.as_str(), both.default), ("fr", false));
+    assert_eq!(both.default_flag, Some(false));
+    // Saying what the elements' defaults say makes the same tag.
+    let said = written(&[text(ids::TAG_LANGUAGE, "und"), u(ids::TAG_DEFAULT, 1)]);
+    assert_eq!(said, bare);
+    assert_ne!(both, bare);
+}
