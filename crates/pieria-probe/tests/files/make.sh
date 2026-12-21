@@ -690,6 +690,14 @@ void = bytes([0xEC, 0x80 | (end - at - 2)]) + bytes(end - at - 2)
 open("rates-unset.mkv", "wb").write(d[:at] + void + d[end:])
 PY
 rm rates-plain.mkv
+# x264 in a transport stream at 24 frames a second, its timing not said to be fixed as x264
+# writes it: once variable-rate on a 1/1000 s clock, one frame 20 ms late (ffprobe 24/1), and
+# once constant (ffprobe 24/1).
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=24,setpts='N/24/TB+if(gt(N,10),0.02,0)/TB'" \
+  -c:v libx264 -preset ultrafast -crf 45 -enc_time_base 1/1000 -fps_mode vfr rates-vfr-clock.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=24" -c:v libx264 -preset ultrafast -crf 45 rates-cfr-clock.ts
 # What ffprobe gives for each, and for committed files whose rates part: the file, then its
 # first video stream's avg_frame_rate and r_frame_rate.
 for name in rates-vfr.mp4 rates-slow.ts rates-slow-hevc.ts rates-untimed-hevc.ts \

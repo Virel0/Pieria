@@ -150,7 +150,9 @@ timing gives it exactly, by the rules observed in `docs/observations/frame-rates
 track's sample count over its samples' total duration; Matroska's `DefaultDuration`; an AVI
 stream's `dwRate / dwScale`; and in a transport stream the codec's own timing (H.264's and
 HEVC's VUI, MPEG-2's and VC-1's sequence headers, and AV1's timing information, though no AV1
-transport stream was observed), or its presentation times' rate where the codec gives none. Each is the closest fraction to the exact
+transport stream was observed), or its presentation times' rate where the codec gives none; H.264
+timing not said to be fixed counts only where the packets keep to its frames or fields, as
+x264 writes a variable-rate stream's clock there, and otherwise none is given. Each is the closest fraction to the exact
 rate whose terms stay within ffprobe's bound: 2,147,483,647, or 30,000 for Matroska, which was
 seen between 29,893 and 31,221. A Matroska track without `DefaultDuration` gives none, where
 ffprobe estimates one from the frames it reads. The base rate stays the commonest frame

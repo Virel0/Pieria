@@ -19,6 +19,7 @@ use crate::report::{
 };
 use crate::{Codec, audio, video};
 use duration::{duration_ns, last_frame, packet_duration, stream_duration_ns};
+use frame_rate::average_frame_rate;
 
 /// How many of each stream's first PES packets are read: enough for a video stream's frame
 /// rate from their times, and for an audio stream's frames that come in more than one.
@@ -430,15 +431,7 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
         frame_rate: packet_duration(own)
             .map(|d| snap(CLOCK, d))
             .or(facts.frame_rate.map(|(n, d)| snap(n, d))),
-        // ffprobe's average follows the codec's timing where the presentation times differ
-        // from it (`docs/observations/frame-rates.md`).
-        average_frame_rate: facts
-            .frame_rate
-            .and_then(|(n, d)| crate::rates::nearest(n.into(), d.into(), crate::rates::WIDE))
-            .or_else(|| {
-                let d = packet_duration(own)?;
-                crate::rates::nearest(CLOCK.into(), d.into(), crate::rates::WIDE)
-            }),
+        average_frame_rate: average_frame_rate(codec, &facts, &units, own),
         profile: facts.profile,
         profile_name: facts.profile_name,
         level: facts.level,
@@ -464,5 +457,6 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
 
 mod duration;
 mod dvb;
+mod frame_rate;
 #[cfg(test)]
 mod tests;

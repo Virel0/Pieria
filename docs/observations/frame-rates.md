@@ -45,6 +45,15 @@ track's `DefaultDuration`). The rules below are what ffprobe was seen to do.
   25 fps, gave 25/1. HEVC without VUI timing gave the presentation times' rate: 25/2 for
   frames 80 ms apart. The average doesn't follow the rest of the file: H.264 at 12 fps for its
   first second and 24 after gave 24/1, the rate its timing gives.
+- **H.264 timing not said to be fixed** (`fixed_frame_rate_flag` 0, as x264 writes it at a
+  constant rate too): x264's variable-rate streams carry a clock of the encoder's time base
+  for timing. 24 frames a second, one frame 20 ms late, encoded with time bases of 1/60 to
+  1/1000 s, gave an average now of the clock's rate (60/1, 100/1, 200/1, 250/1, 300/1, 400/1),
+  now 24/1 (1/120, 1/240, 1/500, 1/600, 1/1000), with no rule found; the review's case of a
+  1/1000 clock at another rate gave 0/0. Pieria takes such timing only where the packets keep
+  to its frames or fields (`rates-cfr-clock.ts`, `rates-fields.ts`) and gives none otherwise
+  (`rates-vfr-clock.ts`, and `rates-slow.ts`, whose times were doubled by hand, where ffprobe
+  gives the timing's 25/1).
 
 ## Base frame rate
 
