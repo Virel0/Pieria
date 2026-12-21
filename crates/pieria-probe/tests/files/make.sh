@@ -736,6 +736,19 @@ ffmpeg $quiet -f lavfi -i "$tone" -c:a libmp3lame -q:a 4 bit-rates-vbr.mka
 # E-AC-3 7.1, a dependent substream's frames after each independent one, in a transport stream.
 # shellcheck disable=SC2086
 ffmpeg $quiet -i ../../../pieria-ac3/tests/files/7.1.mkv -c copy bit-rates-7.1.ts
+# 16-bit stereo PCM in QuickTime whose sample size is cut by hand from 4 to 1, as QuickTime's
+# own files may give it: ffprobe gives PCM's rate times channels times depth still.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i sine=f=440:d=0.1:r=48000 -ac 2 -c:a pcm_s16le -f mov bit-rates-pcm.mov
+python3 - <<'PY'
+import struct
+d = bytearray(open("bit-rates-pcm.mov", "rb").read())
+at = d.find(b"stsz")
+assert struct.unpack(">I", d[at + 8:at + 12])[0] == 4, "a sample size of 4"
+struct.pack_into(">I", d, at + 8, 1)
+open("bit-rates-pcm-size1.mov", "wb").write(d)
+PY
+rm bit-rates-pcm.mov
 # What ffprobe gives for each stream's bit_rate, a line a file: its path, then each stream's,
 # N/A where it gives none, in order (attachments and pictures left out, and a transport stream's
 # streams listed again under its program).
