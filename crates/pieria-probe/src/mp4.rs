@@ -12,13 +12,17 @@ use crate::mkv::{bit_rate, snap};
 use crate::report::{
     Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
-use crate::{Codec, audio, bit_rates, video};
+use crate::{Codec, audio, bit_rates, hdr10_plus, video};
 use atoms::{colr, fiel, pasp};
 use timing::Timing;
 
 /// The most bytes of a first sample read, for the codecs that describe themselves only in
 /// their frames. A first frame of any of them fits well within it.
 const MAX_SAMPLE: u32 = 1 << 20;
+
+/// The most bytes of an H.264 or HEVC track's first sample read for its SEI messages, which
+/// come before its picture's data.
+const SAMPLE_START: u32 = 64 * 1024;
 
 /// Describes the MP4 or QuickTime file in `source`, within `limits`.
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
@@ -34,6 +38,14 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         let frames = match entry {
             Some(_) if codec == Codec::Aac => first_samples(source, t, aac::SBR_FRAMES, limits)?,
             Some(e) if needs_frame(&codec, e) => {
+                first_sample(source, timing, limits)?.into_iter().collect()
+            }
+            // The SEI messages before the first frame's picture, for HDR10+; AV1's whole first
+            // frame, whose OBUs can't be split once one is cut off.
+            Some(_) if matches!(codec, Codec::H264 | Codec::Hevc) => {
+                sample_start(source, timing, limits)?.into_iter().collect()
+            }
+            Some(_) if codec == Codec::Av1 => {
                 first_sample(source, timing, limits)?.into_iter().collect()
             }
             _ => Vec::new(),
@@ -214,6 +226,25 @@ fn first_sample<S: Source + ?Sized>(
         return Ok(None);
     };
     if size == 0 || size > MAX_SAMPLE {
+        return Ok(None);
+    }
+    let mut data = vec![0; limits.allocation(u64::from(size), offset)?];
+    read_exact_at(source, offset, &mut data)?;
+    Ok(Some(data))
+}
+
+/// The first [`SAMPLE_START`] bytes of the track's first sample, from its tables or its first
+/// fragment, or all of it if it's shorter.
+fn sample_start<S: Source + ?Sized>(
+    source: &S,
+    timing: &Timing,
+    limits: &Limits,
+) -> Result<Option<Vec<u8>>, Error> {
+    let Some((offset, size)) = timing.first else {
+        return Ok(None);
+    };
+    let size = size.min(SAMPLE_START);
+    if size == 0 {
         return Ok(None);
     }
     let mut data = vec![0; limits.allocation(u64::from(size), offset)?];
@@ -421,6 +452,14 @@ fn video_details(
         chroma: facts.chroma,
         colour,
         hdr,
+        hdr10_plus: frame.is_some_and(|f| {
+            let record = [b"avcC", b"hvcC"].iter().find_map(|k| e.atom(k));
+            hdr10_plus::in_frame(
+                codec,
+                f,
+                hdr10_plus::units(codec, record.unwrap_or_default()),
+            )
+        }),
         dolby_vision: [b"dvcC", b"dvvC", b"dvwC"]
             .iter()
             .find_map(|k| e.atom(k))

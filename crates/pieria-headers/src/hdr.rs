@@ -3,7 +3,10 @@
 //! 144; H.265 annex D.2.28 and D.2.35, H.264 annex D.1.29 and D.1.31) and AV1's metadata OBUs
 //! (`METADATA_TYPE_HDR_MDCV` and `METADATA_TYPE_HDR_CLL`, 5.8.4 and 5.8.5). Luminances are
 //! given here in H.265's units, 0.0001 cd/m2, and chromaticities in its steps of 0.00002,
-//! whichever stream they came from.
+//! whichever stream they came from. Also whether HDR10+ dynamic metadata (SMPTE ST 2094-40)
+//! comes with them, as an ITU-T T.35 message: SEI payload type 4 (H.264 D.1.6, H.265 D.2.6) or
+//! AV1's `METADATA_TYPE_ITUT_T35` (5.8.2), told by its first bytes as observed
+//! (`docs/observations/hdr10-plus.md`); its own syntax, in a paid standard, isn't read.
 
 use crate::nal::rbsp;
 
@@ -14,6 +17,13 @@ const CONTENT_LIGHT: u64 = 144;
 const OBU_METADATA: u8 = 5;
 const HDR_CLL: u64 = 1;
 const HDR_MDCV: u64 = 2;
+/// The SEI payload type, and AV1's metadata type, of a message registered by ITU-T T.35.
+const USER_DATA_REGISTERED: u64 = 4;
+const ITUT_T35: u64 = 4;
+/// The first bytes of an ITU-T T.35 message that ffprobe takes as HDR10+: country code 0xB5
+/// (United States, T.35 annex A), terminal provider code 0x003C, terminal provider oriented code
+/// 0x0001 and application identifier 4; any application version follows.
+const HDR10_PLUS: [u8; 6] = [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04];
 
 /// A mastering display, as ST 2086 describes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +55,15 @@ pub struct HdrLight {
     pub mastering: Option<Mastering>,
     /// The content light level, if given.
     pub content: Option<ContentLight>,
+    /// Whether HDR10+ dynamic metadata came with them.
+    pub hdr10_plus: bool,
+}
+
+/// Whether an ITU-T T.35 message, from its country code on, is HDR10+ dynamic metadata, as
+/// ffprobe tells it: by its country, terminal provider, provider oriented code and application
+/// identifier, whatever its application version.
+pub fn is_hdr10_plus(t35: &[u8]) -> bool {
+    t35.len() > HDR10_PLUS.len() && t35.starts_with(&HDR10_PLUS)
 }
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
@@ -107,6 +126,7 @@ pub fn sei_light(payload: &[u8]) -> HdrLight {
                 }
             }
             CONTENT_LIGHT => light.content = content_light(message).or(light.content),
+            USER_DATA_REGISTERED => light.hdr10_plus |= is_hdr10_plus(message),
             _ => {}
         }
         rest = after.get(message.len()..).unwrap_or(&[]);
@@ -160,6 +180,7 @@ pub fn av1_light(obu_type: u8, payload: &[u8]) -> HdrLight {
                 ..m
             });
         }
+        ITUT_T35 => light.hdr10_plus = is_hdr10_plus(data),
         _ => {}
     }
     light
