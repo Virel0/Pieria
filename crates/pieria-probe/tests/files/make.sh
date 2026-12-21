@@ -782,3 +782,140 @@ for name in bit-rates-short-header.mp4 bit-rates-vbr.mka bit-rates-7.1.ts \
     awk -F, '$1 != "" && !seen[$1]++ && $2 != "attachment" && $4 != 1 {printf " %s", $3}
       END {print ""}'
 done > bit-rates-ffprobe.txt
+
+# HDR10+: HEVC whose every frame carries made-up HDR10+ metadata, which x265 reads from a JSON
+# file in its input format and writes as SEI messages, in Matroska, MP4 and a transport stream.
+# The same metadata is then put by hand into AV1 (a metadata OBU after each temporal delimiter)
+# and H.264 (an SEI message before each picture's first slice), as their specifications carry
+# an ITU-T T.35 message, and the committed VP9 WebM file is copied without its block addition
+# mapping. Then how many frames of each ffprobe shows HDR10+ on.
+work=$(mktemp -d)
+python3 -I - "$work/hdr10plus.json" <<'PY'
+import json, sys
+scene = lambda i: {
+    "BezierCurveData": {"Anchors": [256, 512, 768] + [1023] * 6, "KneePointX": 0, "KneePointY": 0},
+    "LuminanceParameters": {"AverageRGB": 1000, "LuminanceDistributions": {
+        "DistributionIndex": [1, 5, 10, 25, 50, 75, 90, 95, 99],
+        "DistributionValues": [0, 10, 100, 1000, 2000, 3000, 4000, 5000, 9000]},
+        "MaxScl": [10000, 10000, 10000]},
+    "NumberOfWindows": 1, "TargetedSystemDisplayMaximumLuminance": 400,
+    "SceneFrameIndex": i, "SceneId": 0, "SequenceFrameIndex": i}
+json.dump({"JSONInfo": {"HDR10plusProfile": "B", "Version": "1.0"},
+           "SceneInfo": [scene(i) for i in range(5)],
+           "SceneInfoSummary": {"SceneFirstFrameIndex": [0], "SceneFrameNumbers": [5]},
+           "ToolInfo": {"Tool": "make.sh", "Version": "1"}}, open(sys.argv[1], "w"))
+PY
+pq='colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc'
+for container in mkv mp4 ts; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=0.5 -c:v libx265 -preset ultrafast -crf 45 \
+    -pix_fmt yuv420p10le -x265-params "log-level=error:info=0:$pq:dhdr10-info=$work/hdr10plus.json" \
+    "hdr10plus.$container"
+done
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hdr10plus.ts -c copy -f hevc "$work/hdr10plus.hevc"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=0.5 -c:v libx264 -preset ultrafast -crf 45 \
+  -f h264 "$work/plain.h264"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=0.5 -c:v libsvtav1 -preset 12 -crf 50 \
+  -svtav1-params log-level=0 -f obu "$work/plain.obu" 2>/dev/null
+python3 -I - "$work" <<'PY'
+import sys
+work = sys.argv[1]
+
+def unescape(b):
+    out, zeros = bytearray(), 0
+    for x in b:
+        if zeros >= 2 and x == 3:
+            zeros = 0
+            continue
+        zeros = zeros + 1 if x == 0 else 0
+        out.append(x)
+    return bytes(out)
+
+def escape(b):
+    out, zeros = bytearray(), 0
+    for x in b:
+        if zeros >= 2 and x <= 3:
+            out.append(3)
+            zeros = 0
+        zeros = zeros + 1 if x == 0 else 0
+        out.append(x)
+    return bytes(out)
+
+def nal_units(d):
+    starts, i = [], 0
+    while (j := d.find(b"\0\0\1", i)) >= 0:
+        starts.append(j + 3)
+        i = j + 3
+    for k, s in enumerate(starts):
+        unit = d[s:starts[k + 1] - 3 if k + 1 < len(starts) else len(d)]
+        yield unit.rstrip(b"\0")
+
+def leb128(n):
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+# The T.35 message of the first HEVC prefix SEI (NAL unit type 39), payload type 4.
+sei = next(unescape(u[2:]) for u in nal_units(open(work + "/hdr10plus.hevc", "rb").read())
+           if (u[0] >> 1) & 0x3F == 39)
+assert sei[0] == 4 and sei[1] < 255
+t35 = sei[2:2 + sei[1]]
+assert t35[:6] == bytes.fromhex("b5003c000104")
+
+# H.264: an SEI NAL unit (type 6) before each picture's first slice (first_mb_in_slice 0).
+unit = b"\0\0\0\1\x06" + escape(bytes([4, len(t35)]) + t35 + b"\x80")
+out = bytearray()
+for u in nal_units(open(work + "/plain.h264", "rb").read()):
+    if u[0] & 0x1F in (1, 5) and u[1] & 0x80:
+        out += unit
+    out += b"\0\0\0\1" + u
+open(work + "/hdr10plus.h264", "wb").write(out)
+
+# AV1: a metadata OBU (type 5, with its size) of METADATA_TYPE_ITUT_T35 after each temporal
+# delimiter (type 2).
+body = leb128(4) + t35 + b"\x80"
+meta = bytes([5 << 3 | 2]) + leb128(len(body)) + body
+d, out, i = open(work + "/plain.obu", "rb").read(), bytearray(), 0
+while i < len(d):
+    head, j, size, shift = d[i], i + 1 + (1 if d[i] & 4 else 0), 0, 0
+    while True:
+        b = d[j]
+        j += 1
+        size |= (b & 0x7F) << shift
+        shift += 7
+        if not b & 0x80:
+            break
+    out += d[i:j + size]
+    if (head >> 3) & 0xF == 2:
+        out += meta
+    i = j + size
+open(work + "/hdr10plus.obu", "wb").write(out)
+
+# VP9 WebM without its BlockAdditionMapping (ID 0x41E4): an EBML Void element in its place.
+w = bytearray(open("../../../pieria-mkv/tests/files/vp9-hdr10plus.webm", "rb").read())
+at = w.find(b"\x41\xe4")
+size = w[at + 2] & 0x7F
+assert w[at + 2] & 0x80, "a one-byte size"
+w[at:at + 3 + size] = bytes([0xEC, 0x80 | (size + 1)]) + bytes(size + 1)
+open("hdr10plus-unmapped.webm", "wb").write(w)
+PY
+# shellcheck disable=SC2086
+ffmpeg $quiet -fflags +genpts -r 10 -f h264 -i "$work/hdr10plus.h264" -c copy hdr10plus-h264.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f obu -i "$work/hdr10plus.obu" -c copy hdr10plus-av1.mp4
+rm -r "$work"
+for name in hdr10plus.mkv hdr10plus.mp4 hdr10plus.ts hdr10plus-av1.mp4 hdr10plus-h264.mkv \
+  hdr10plus-unmapped.webm ../../../pieria-mkv/tests/files/vp9-hdr10plus.webm \
+  ../../../pieria-mkv/tests/files/hevc-hdr10.mkv; do
+  shown=$(ffprobe -v error -select_streams v:0 -show_frames -of json "$name" |
+    grep -c 'SMPTE2094-40' || true)
+  frames=$(ffprobe -v error -select_streams v:0 -count_frames \
+    -show_entries stream=nb_read_frames -of csv=p=0 "$name" | head -n 1)
+  echo "${name#../../../} $shown $frames"
+done > hdr10plus-ffprobe.txt

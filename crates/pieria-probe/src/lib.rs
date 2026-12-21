@@ -13,6 +13,7 @@ mod audio;
 mod avi;
 mod bit_rates;
 mod codec;
+mod hdr10_plus;
 mod keyframes;
 mod mkv;
 mod mp4;

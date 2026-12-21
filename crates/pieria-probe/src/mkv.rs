@@ -55,6 +55,12 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 .collect();
             let mut stream = stream(index, t, &own);
             stream.duration_ns = tagged_duration_ns(&mkv, t);
+            if let (Details::Video(v), Some(first)) = (
+                &mut stream.details,
+                frames.iter().find(|f| f.track == t.number),
+            ) {
+                v.hdr10_plus |= crate::hdr10_plus::in_additions(t, &first.additions);
+            }
             stream
         })
         .collect();
@@ -282,6 +288,10 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         chroma: facts.chroma,
         colour,
         hdr,
+        hdr10_plus: frame.is_some_and(|f| {
+            let units = crate::hdr10_plus::units(codec, &t.codec_private);
+            crate::hdr10_plus::in_frame(codec, f, units)
+        }),
         dolby_vision: dolby_vision_of(t),
         interlaced: facts.interlaced.or(v.and_then(|v| match v.interlacing {
             Interlacing::Interlaced => Some(true),

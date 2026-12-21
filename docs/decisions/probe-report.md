@@ -177,3 +177,20 @@ estimates a rate from the packets it reads (AAC in ADTS files and transport stre
 in transport streams and raw files), Pieria gives none. Why: every rate given matched ffprobe's
 on the committed files, and an estimate would differ from ffprobe's by however many packets each
 read.
+
+Decided 2026-12-21: a video stream says whether HDR10+ dynamic metadata (SMPTE ST 2094-40)
+comes with its first frame (`hdr10_plus`), apart from its PQ transfer, so HDR10+ isn't reported
+as plain HDR10. It is an ITU-T T.35 message whose first bytes are those ffprobe was seen to
+need (`docs/observations/hdr10-plus.md`): country code 0xB5, terminal provider code 0x003C,
+provider oriented code 0x0001 and application identifier 4, any application version after. It
+is looked for in the SEI messages of payload type 4 of H.264 and HEVC (ITU-T H.264 D.1.6,
+H.265 D.2.6), in AV1's metadata OBUs of type `METADATA_TYPE_ITUT_T35` (AV1 specification 5.8.2),
+and in a Matroska block addition that the track maps to BlockAddIDType 4, ITU-T T.35 metadata
+(RFC 9559 and Matroska's block additional mapping registry), or whose BlockAddID is 4 with no
+mapping, as WebM writes it and ffprobe reads it. Only the first frame, or the first 64 KiB of an
+MP4 track's first sample, is read; the metadata's own syntax, defined only in the paid ST
+2094-40, isn't. H.264 with the message is reported as HDR10+ though ffprobe shows none for it.
+Why: Melete and the apps label and choose streams by their HDR format, and HDR10+ shows only in
+ffprobe's frame side data, where a stream otherwise looks like HDR10; the first bytes of a
+registered T.35 message are defined by free specifications and named the same in every stream
+observed, while the metadata after them would need the paid standard.
