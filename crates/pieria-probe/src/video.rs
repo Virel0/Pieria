@@ -89,7 +89,7 @@ pub(crate) fn hevc(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
 
 /// The NAL units in `data`, each after a big-endian length of `size` bytes, as far as the
 /// lengths lead.
-fn length_prefixed(data: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn length_prefixed(data: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
     let mut rest = data;
     std::iter::from_fn(move || {
         let (length, after) = rest

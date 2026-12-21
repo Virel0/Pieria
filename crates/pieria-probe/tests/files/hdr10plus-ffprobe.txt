@@ -1,0 +1,8 @@
+hdr10plus.mkv 5 5
+hdr10plus.mp4 5 5
+hdr10plus.ts 5 5
+hdr10plus-av1.mp4 5 5
+hdr10plus-h264.mkv 0 5
+hdr10plus-unmapped.webm 24 24
+pieria-mkv/tests/files/vp9-hdr10plus.webm 24 24
+pieria-mkv/tests/files/hevc-hdr10.mkv 0 24

@@ -174,6 +174,12 @@ pub struct Video {
     pub hdr: Option<Hdr>,
     /// Dolby Vision's configuration, if the file carries it.
     pub dolby_vision: Option<DolbyVision>,
+    /// Whether HDR10+ dynamic metadata (SMPTE ST 2094-40) comes with the first frame, as an
+    /// ITU-T T.35 message: in an H.264 or HEVC SEI message, an AV1 metadata OBU, or a Matroska
+    /// block addition. HDR10 without it ([`Hdr::Pq`] alone, with or without a mastering
+    /// display) leaves it false; so does a stream whose first frame wasn't read, as in AVI.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub hdr10_plus: bool,
     /// Whether the stream is interlaced, if it or the file says.
     pub interlaced: Option<bool>,
     /// Whether the configuration record carries no parameter sets, leaving them to the stream:

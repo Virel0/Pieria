@@ -437,6 +437,7 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
         chroma: facts.chroma,
         colour: facts.colour,
         hdr,
+        hdr10_plus: crate::hdr10_plus::in_frame(codec, first, crate::hdr10_plus::Units::StartCodes),
         dolby_vision: s
             .descriptors
             .iter()

@@ -219,6 +219,7 @@ fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u
             18 => Some(Hdr::Hlg),
             _ => None,
         }),
+        hdr10_plus: false,
         dolby_vision: None,
         interlaced: facts
             .interlaced

@@ -118,3 +118,41 @@ fn turns_av1s_chromaticities_into_sei_steps() {
     assert_eq!(m.primaries[0], [35_400, 14_600]);
     assert_eq!(m.white, [15_635, 16_450]);
 }
+
+/// An HDR10+ ITU-T T.35 message's first bytes, then made-up metadata.
+const T35: [u8; 10] = [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x01, 0x40, 0x00, 0x0C];
+
+#[test]
+fn tells_hdr10_plus_by_its_t35_header() {
+    assert!(is_hdr10_plus(&T35));
+    // Any application version.
+    let mut version = T35;
+    version[6] = 0;
+    assert!(is_hdr10_plus(&version));
+    // Another country, provider, provider oriented code or application.
+    for at in [0, 2, 4, 5] {
+        let mut other = T35;
+        other[at] ^= 1;
+        assert!(!is_hdr10_plus(&other), "byte {at}");
+    }
+    assert!(!is_hdr10_plus(&T35[..6]), "no application version");
+}
+
+#[test]
+fn finds_hdr10_plus_in_sei_messages_and_metadata_obus() {
+    // An SEI payload of type 4 holding the message, after a content light level.
+    let mut sei = vec![144, 4, 0x03, 0xE8, 0x01, 0x90, 4, T35.len() as u8];
+    sei.extend(T35);
+    sei.push(0x80);
+    let light = sei_light(&sei);
+    assert!(light.hdr10_plus);
+    assert_eq!(light.content.map(|c| c.max_cll), Some(1000));
+    // Another T.35 message, ATSC's captions, isn't HDR10+.
+    assert!(!sei_light(&[4, 4, 0xB5, 0x00, 0x31, 0x47, 0x80]).hdr10_plus);
+    // AV1's METADATA_TYPE_ITUT_T35.
+    let mut obu = vec![4];
+    obu.extend(T35);
+    obu.push(0x80);
+    assert!(av1_light(5, &obu).hdr10_plus);
+    assert!(!av1_light(6, &obu).hdr10_plus, "not a metadata OBU");
+}
