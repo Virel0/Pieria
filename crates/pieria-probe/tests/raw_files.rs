@@ -146,12 +146,26 @@ fn mpeg_audio_files_by_their_info_frame_or_their_frames() {
     // ffprobe: mp3, 32000 Hz, stereo, 0.500000 s, trimmed as its LAME tag says.
     let r = report("pieria-audio", "mp3.mp3");
     assert_eq!(r.container, Container::Mp3);
-    let s = (Codec::Mp3, Some(32000), Some(2), None, None, Some(500 * MS));
+    let s = (
+        Codec::Mp3,
+        Some(32000),
+        Some(2),
+        Some(L | R),
+        None,
+        Some(500 * MS),
+    );
     assert_eq!(summary(&r), s);
     // ffprobe: mp3 (format), mp2, 48000 Hz, stereo, 0.504000 s: 21 frames of 1152 samples.
     let r = report("pieria-audio", "mp2.mp2");
     assert_eq!(r.container, Container::Mp3);
-    let s = (Codec::Mp2, Some(48000), Some(2), None, None, Some(504 * MS));
+    let s = (
+        Codec::Mp2,
+        Some(48000),
+        Some(2),
+        Some(L | R),
+        None,
+        Some(504 * MS),
+    );
     assert_eq!(summary(&r), s);
     // ffprobe: 8000 Hz, mono, 0.200000 s, after an ID3v2 tag.
     let r = report("pieria-probe", "tags.mp3");
@@ -167,7 +181,14 @@ fn adts_streams_by_their_first_frames() {
     // of 1024 samples last 0.544 s.
     let r = report("pieria-audio", "aac.aac");
     assert_eq!(r.container, Container::Adts);
-    let s = (Codec::Aac, Some(32000), Some(6), None, None, Some(544 * MS));
+    let s = (
+        Codec::Aac,
+        Some(32000),
+        Some(6),
+        Some(L | R | C | LS | RS | LFE1),
+        None,
+        Some(544 * MS),
+    );
     assert_eq!(summary(&r), s);
     assert_eq!(audio(&r, 0).profile, Some(AudioProfile::AacLc));
     // ffprobe: HE-AAC, 44100 Hz, stereo; HE-AACv2 likewise.
