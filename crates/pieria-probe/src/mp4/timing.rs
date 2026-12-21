@@ -25,10 +25,18 @@ pub(super) struct Timing {
     pub earliest: Option<i64>,
     /// How many of its first samples have been looked at for that.
     pub looked_at: usize,
+    /// How many samples it has, in its sample tables and fragments.
+    pub samples: u64,
+    /// Their durations' sum, in the media's ticks.
+    pub ticks: u128,
 }
 
 impl Timing {
     fn add(&mut self, duration: u32, count: u64) {
+        self.samples = self.samples.saturating_add(count);
+        self.ticks = self
+            .ticks
+            .saturating_add(u128::from(duration) * u128::from(count));
         if let Some((_, n)) = self.durations.iter_mut().find(|(d, _)| *d == duration) {
             *n = n.saturating_add(count);
         } else if self.durations.len() < MAX_DURATIONS {

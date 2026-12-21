@@ -151,8 +151,20 @@ pub struct Video {
     pub height: u32,
     /// The shape of each sample, width to height, if the stream or file says.
     pub sample_aspect_ratio: Option<(u32, u32)>,
-    /// Frames per second as a fraction, if the file or stream says.
+    /// The base frame rate, frames per second as a fraction, if the file or stream says: the
+    /// rate of its commonest frame duration (Matroska's `DefaultDuration`, an MP4 track's
+    /// commonest sample duration, the commonest gap between a transport stream's first
+    /// presentation times, an AVI stream's header), as ffprobe's `r_frame_rate` for streams
+    /// whose frames keep to one rate.
     pub frame_rate: Option<(u64, u64)>,
+    /// The average frame rate, as ffprobe's `avg_frame_rate`, where the container's timing
+    /// gives it exactly: an MP4 track's sample count over its samples' total duration,
+    /// Matroska's `DefaultDuration`, an AVI stream's header, or a transport stream's codec
+    /// timing (or its presentation times without one). `None` elsewhere, as for a Matroska
+    /// track without `DefaultDuration`, where ffprobe works one out from the frames it reads
+    /// (`docs/decisions/probe-report.md`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub average_frame_rate: Option<(u64, u64)>,
     /// The codec's profile number: H.264's `profile_idc`, HEVC's `general_profile_idc`, AV1's
     /// `seq_profile`.
     pub profile: Option<u32>,

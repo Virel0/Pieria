@@ -642,3 +642,66 @@ for name in chapters.mp3 chapters-v23.mp3 chapters.flac chapters.ogg chapters-ne
   ffprobe -v error -show_entries chapter=start_time,end_time:chapter_tags=title \
     -of csv=p=0 "$name"
 done > chapters-ffprobe.txt
+
+# Frame rates: video whose timing makes ffprobe's average and base rates part, a second of
+# 96x64 each. MP4 at 24 fps for half a second, then 12; H.264, HEVC and MPEG-2 in transport
+# streams presented at another rate than their own timing says (every frame twice as long,
+# interlaced frames a field apart, film's 3:2 pulldown), and HEVC without timing; Matroska with
+# a frame duration rounded to the microsecond, and with none.
+small='testsrc2=s=96x64:d=1'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=24" -vf "select='lt(t\,0.5)+not(mod(n\,2))'" -fps_mode vfr \
+  -c:v libx264 -preset ultrafast -crf 45 rates-vfr.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=25" -c:v libx264 -preset ultrafast -crf 45 \
+  -bsf:v 'setts=pts=PTS*2:dts=DTS*2' rates-slow.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=25" -c:v libx265 -preset ultrafast -crf 45 \
+  -x265-params log-level=error -bsf:v 'setts=pts=PTS*2:dts=DTS*2' rates-slow-hevc.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=25" -c:v libx265 -preset ultrafast -crf 45 \
+  -x265-params vui-timing-info=0:hrd=0:log-level=error -bsf:v 'setts=pts=PTS*2:dts=DTS*2' \
+  rates-untimed-hevc.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=25" -vf setfield=tff -c:v libx264 -preset ultrafast -crf 45 \
+  -flags +ildct+ilme -x264-params tff=1 -f h264 rates-fields.h264
+# shellcheck disable=SC2086
+ffmpeg $quiet -r 50 -f h264 -i rates-fields.h264 -c copy rates-fields.ts
+rm rates-fields.h264
+# Pulldown as a transport stream times it: frames alternately three fields and two long, in
+# 90 kHz ticks.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=24000/1001" -c:v mpeg2video -q:v 31 -bf 0 rates-film.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i rates-film.ts -c copy -bsf:v 'setts=ts=trunc(N/2)*7507+mod(N\,2)*4504' \
+  rates-pulldown.ts
+rm rates-film.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$small:r=24000/1001" -c:v libx264 -preset ultrafast -crf 45 rates-plain.mkv
+python3 - <<'PY'
+# Matroska's DefaultDuration (ID 0x23E383): 41,708,000 ns in one file, an EBML Void element of
+# the same length in the other.
+d = open("rates-plain.mkv", "rb").read()
+at = d.find(b"\x23\xe3\x83")
+size = d[at + 3] & 0x7F
+end = at + 4 + size
+open("rates-rounded.mkv", "wb").write(d[:at + 4] + (41708000).to_bytes(size, "big") + d[end:])
+void = bytes([0xEC, 0x80 | (end - at - 2)]) + bytes(end - at - 2)
+open("rates-unset.mkv", "wb").write(d[:at] + void + d[end:])
+PY
+rm rates-plain.mkv
+# What ffprobe gives for each, and for committed files whose rates part: the file, then its
+# first video stream's avg_frame_rate and r_frame_rate.
+for name in rates-vfr.mp4 rates-slow.ts rates-slow-hevc.ts rates-untimed-hevc.ts \
+  rates-fields.ts rates-pulldown.ts rates-rounded.mkv rates-unset.mkv \
+  ../../../pieria-cli/tests/files/stills/h264-cut-96x64.mp4 \
+  ../../../pieria-remux/tests/files/h264-languages.mp4 \
+  ../../../pieria-fmp4/tests/files/h264-aac.mp4 \
+  ../../../pieria-mp4/tests/files/av1-opus-fragmented.mp4 \
+  ../../../pieria-cli/tests/files/stills/hevc-layers-96x64.mkv \
+  ../../../pieria-avi/tests/files/h264-aac.avi \
+  ../../../pieria-mkv/tests/files/linked.mkv vc1-advanced.ts; do
+  printf '%s ' "${name#../../../}"
+  ffprobe -v error -select_streams V:0 -show_entries stream=avg_frame_rate,r_frame_rate \
+    -of csv=p=0 "$name" | head -n 1 | awk -F, '{print $2, $1}'
+done > rates-ffprobe.txt

@@ -17,6 +17,7 @@ mod mkv;
 mod mp4;
 mod ogg;
 mod packets;
+mod rates;
 mod raw;
 mod report;
 pub mod speakers;

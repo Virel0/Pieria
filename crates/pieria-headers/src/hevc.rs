@@ -81,6 +81,8 @@ pub struct HevcSps {
     pub sample_aspect_ratio: Option<(u16, u16)>,
     /// Colour description and range, if the VUI gives them.
     pub colour: Option<Colour>,
+    /// The VUI's `vui_num_units_in_tick` and `vui_time_scale`, if it gives them.
+    pub timing: Option<(u32, u32)>,
     /// How many pictures may come before another in decoding but after it in output, for the
     /// highest sub-layer: `sps_max_num_reorder_pics`.
     pub max_num_reorder_pics: u32,
@@ -120,6 +122,7 @@ pub fn parse_sps(nal: &[u8]) -> Result<HevcSps, Error> {
         height,
         sample_aspect_ratio: vui.sample_aspect_ratio(),
         colour: vui.colour(),
+        timing: vui.timing.map(|t| (t.num_units_in_tick, t.time_scale)),
         max_num_reorder_pics: u32::from(s.highest_ordering().max_num_reorder_pics),
     })
 }

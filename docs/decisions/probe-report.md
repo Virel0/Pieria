@@ -143,3 +143,20 @@ The positions of AAC's table come from what ffprobe names, a black box, since IS
 paid for (`docs/observations/channel-layouts.md`). Why: an app replacing ffprobe needs a layout
 for its most common codecs, and every mask given matches ffprobe's layout on the committed
 files but one whose programme changes mid-stream, where the first frame's layout is kept.
+
+Decided 2026-12-21: each video stream gives an average frame rate beside its base rate
+(`frame_rate`), as ffprobe gives `avg_frame_rate` beside `r_frame_rate`, where the container's
+timing gives it exactly, by the rules observed in `docs/observations/frame-rates.md`: an MP4
+track's sample count over its samples' total duration; Matroska's `DefaultDuration`; an AVI
+stream's `dwRate / dwScale`; and in a transport stream the codec's own timing (H.264's and
+HEVC's VUI, MPEG-2's and VC-1's sequence headers, and AV1's timing information, though no AV1
+transport stream was observed), or its presentation times' rate where the codec gives none. Each is the closest fraction to the exact
+rate whose terms stay within ffprobe's bound: 2,147,483,647, or 30,000 for Matroska, which was
+seen between 29,893 and 31,221. A Matroska track without `DefaultDuration` gives none, where
+ffprobe estimates one from the frames it reads. The base rate stays the commonest frame
+duration's: ffprobe's `r_frame_rate` is an estimate of the rate every frame falls on, which
+differs from it where durations alternate (24/1 for 672 and 656 ticks at 16,000 a second,
+60000/1001 for pulldown), in 45 of the 167 committed video streams. Why: Melete reads
+`avg_frame_rate` first, and every value given matched ffprobe's on the committed and made files;
+matching `r_frame_rate` where durations alternate would mean copying an estimate whose rules
+weren't pinned down, so the base rate keeps its documented meaning.
