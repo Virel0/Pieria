@@ -5,8 +5,10 @@
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
-//! report's streams, or the first video stream. `pieria packets FILE [STREAM] [--intervals
-//! SPEC]` prints one stream's packets within stretches of time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
+//! report's streams, or the first video stream. `probe-source` and `keyframes-source` ask the host
+//! for the bytes they need over standard input and output (see [`ranges`]).
+//! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
+//! time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
 //! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
 //! --format mkv` chosen streams into a Matroska file (see [`remux::matroska`]). `pieria loudness [--threads N]
 //! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]), and `pieria pcm FILE
@@ -85,6 +87,7 @@ mod opus;
 mod packets;
 mod pcm;
 mod pictures;
+mod ranges;
 mod remux;
 mod silence;
 mod ssim;
@@ -105,6 +108,8 @@ use pieria_core::{Error, Limits};
 const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
        pieria packets FILE [STREAM] [--intervals START%END,...]
+       pieria probe-source
+       pieria keyframes-source [STREAM]
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria subtitles FILE [STREAM] --pictures DIR
        pieria fonts FILE [DIR]
@@ -206,6 +211,15 @@ impl Failure {
 fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
+        [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
+        [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
+        [command, stream] if command == "keyframes-source" => {
+            let stream = stream
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Failure::new(2, USAGE.trim_end()))?;
+            ranges::run(ranges::Job::Keyframes(Some(stream)))
+        }
         [command, file] if command == "keyframes" => keyframes(file, None),
         [command, file, stream] if command == "keyframes" => {
             let stream = stream
