@@ -103,8 +103,6 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
     })
 }
 
-/// A stream's codec and details. A Blu-ray TrueHD stream carries an AC-3 stream alongside in
-/// the same packets, and gives that as a second.
 /// The bit rate a stream's codec headers give, from its first frame: the first packet that
 /// starts with an AC-3 or E-AC-3 frame (alone, or before a TrueHD stream's frames in the same
 /// packets), with the dependent frames after it, or whatever the first packet starts.
@@ -121,6 +119,8 @@ fn header_bit_rate(codec: &Codec, details: &Details, own: &[&Payload]) -> Option
     crate::bit_rates::from_headers(codec, frame, details)
 }
 
+/// A stream's codec and details. A Blu-ray TrueHD stream carries an AC-3 stream alongside in
+/// the same packets, and gives that as a second.
 fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec, Details)> {
     let first = own.first().map(|p| p.data.as_slice()).unwrap_or_default();
     let codec = codec(ts, s, own);

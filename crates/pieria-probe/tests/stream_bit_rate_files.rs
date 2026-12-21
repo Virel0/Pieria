@@ -52,3 +52,11 @@ fn takes_mp4_rates_over_a_media_header_that_ends_first() {
     let r = report("pieria-probe", "bit-rates-short-header.mp4");
     assert_eq!(r.streams[0].bit_rate, Some(30_528));
 }
+
+#[test]
+fn takes_pcm_rates_from_its_format_whatever_its_sample_size() {
+    // 16-bit stereo at 48 kHz in QuickTime, its sample size given as 1, not 4: ffprobe gives
+    // the format's rate, not the samples' bytes over their duration.
+    let r = report("pieria-probe", "bit-rates-pcm-size1.mov");
+    assert_eq!(r.streams[0].bit_rate, Some(1_536_000));
+}

@@ -43,7 +43,9 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         stream.duration_ns = timing::track_duration_ns(&movie, t, timing);
         // ffprobe takes AC-3's, E-AC-3's and DTS's from their frames, the rest from the samples.
         stream.bit_rate = match &stream.codec {
-            Codec::Ac3 | Codec::Eac3 | Codec::Dts => {
+            // PCM's is its rate times channels times depth, whatever its sample sizes say, as
+            // a QuickTime file may give each sample's size as 1.
+            Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::Pcm => {
                 bit_rates::from_headers(&stream.codec, frames.first().copied(), &stream.details)
             }
             // A track without samples, as in an initialization segment: its `esds`'s average.
