@@ -43,5 +43,10 @@ every crate:
   stream's last, gave 0, where that sum gives −13.5 ms (granule position 24312 for 26 packets of
   960), the last page's granule position stopping short as RFC 7845 (4) allows.
 - **FLAC:** 0, also for the moved file.
-- **Vorbis:** 1.978667 s for the moved file, 0 for the others.
-
+- **Vorbis:** 1.978667 s for the moved file, 0 for the others. In samples at 48 kHz the moved
+  file's start, 94976, is its first audio page's granule position less the durations ffprobe lists
+  for the 47 packets that end there (143104 − 48128). Two more files whose first audio page isn't
+  their last gave −1024 and −256 by the same sum, the first packet's time in ffprobe's list, and
+  a start of 0. In another two (`stereo-clicks.ogg` and `surround-q3.ogg` of `pieria-vorbis`) the
+  sum left 768 and 320 where ffprobe's first packet was at −128 and the start 0, which wasn't
+  explained. So the rule isn't settled, and Pieria gives no start for Vorbis.

@@ -101,20 +101,24 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
     a
 }
 
-/// Blu-ray's LPCM, from the header before its samples. Its channel codes were observed with
-/// their counts, not their speakers, so no speakers are given.
+/// Blu-ray's LPCM, from the header before its samples, its speakers by its channel code.
 fn lpcm_bluray_details(packet: &[u8]) -> Option<Audio> {
     let h = lpcm_bluray::parse_header(packet).ok()?;
     Some(Audio {
         sample_rate: Some(h.sample_rate),
         channels: Some(u32::from(h.channels)),
-        speakers: None,
+        speakers: speakers::blu_ray(h.channel_code).map(|order| mask(order.iter().copied())),
         bit_depth: Some(h.bits),
         profile: None,
         encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
+}
+
+/// Speakers listed one a channel, as one mask.
+fn mask(speakers: impl Iterator<Item = u32>) -> u32 {
+    speakers.fold(0, |mask, s| mask | s)
 }
 
 /// AC-3 or E-AC-3: the program the frame starts, its dependent substreams included.

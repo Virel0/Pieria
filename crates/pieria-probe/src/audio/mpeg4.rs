@@ -85,15 +85,25 @@ fn config_details(
             signalled: c.sbr.is_some(),
         },
     )
-    .map(|a| with_aac_speakers(a, c.channel_configuration))
+    .map(|a| with_aac_speakers(a, c.channel_configuration, program))
 }
 
 /// `a` with the speakers of AAC's channel configuration `configuration`, as ffprobe names its
-/// layouts (`crate::speakers::from_aac`); a mono core decoded to stereo feeds a pair.
-fn with_aac_speakers(mut a: Audio, configuration: u8) -> Audio {
-    a.speakers = match (configuration, a.channels) {
-        (1, Some(2)) => Some(speakers::L | speakers::R),
-        (configuration, _) => speakers::from_aac(configuration),
+/// layouts (`crate::speakers::from_aac`), or for configuration 0 those its `program` places,
+/// where one is read; a mono core decoded to stereo feeds a pair.
+fn with_aac_speakers(
+    mut a: Audio,
+    configuration: u8,
+    program: Option<&pieria_aac::Program>,
+) -> Audio {
+    let program = program.filter(|_| configuration == 0);
+    let mono = configuration == 1 || program.is_some_and(|p| p.channels() == 1);
+    a.speakers = if mono && a.channels == Some(2) {
+        Some(speakers::L | speakers::R)
+    } else if let Some(p) = program.filter(|p| a.channels == Some(p.channels() as u32)) {
+        Some(super::mask(speakers::from_aac_program(p.speakers())))
+    } else {
+        speakers::from_aac(configuration)
     };
     a
 }
@@ -113,10 +123,14 @@ pub(super) fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
     let first = first_frame(None, h.sample_rate, h.channel_configuration, raw.clone());
     // Configuration 0: the program configuration the first frame starts with, as ffmpeg's
     // encoder writes it, gives the channels.
-    let channels = h.channels.or_else(|| {
-        let frame = frames.first()?.get(h.header_size..h.frame_length)?;
-        Some(pieria_aac::Program::from_frame(frame)?.ok()?.channels() as u8)
-    });
+    let program = frames
+        .first()
+        .filter(|_| h.channel_configuration == 0)
+        .and_then(|f| f.get(h.header_size..h.frame_length))
+        .and_then(|f| pieria_aac::Program::from_frame(f)?.ok());
+    let channels = h
+        .channels
+        .or_else(|| Some(program.as_ref()?.channels() as u8));
     let sbr = first
         .map(|f| f.sbr)
         .or_else(|| channels.and_then(|ch| aac::sbr_in_frames(ch, raw)));
@@ -129,7 +143,7 @@ pub(super) fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
         signalled: false,
     };
     aac_audio(h.object_type, h.sample_rate, channels, sbr)
-        .map(|a| with_aac_speakers(a, h.channel_configuration))
+        .map(|a| with_aac_speakers(a, h.channel_configuration, program.as_ref()))
 }
 
 /// What the first of `frames` the decoder reads carries, laid out by `program`, the config's

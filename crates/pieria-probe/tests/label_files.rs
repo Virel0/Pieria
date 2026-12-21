@@ -23,8 +23,14 @@ use common::report;
 type Listed = (String, String, [bool; 5]);
 
 fn reference() -> BTreeMap<String, Vec<Listed>> {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/labels-ffprobe.txt");
+    listed_in("labels-ffprobe.txt")
+}
+
+/// ffprobe's streams for each file named in the list `name`.
+fn listed_in(name: &str) -> BTreeMap<String, Vec<Listed>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
     let mut out: BTreeMap<String, Vec<Listed>> = BTreeMap::new();
     let mut file = String::new();
     for line in std::fs::read_to_string(path).unwrap().lines() {
@@ -110,4 +116,52 @@ fn reads_an_audio_description_tracks_role() {
     assert_eq!(s.title.as_deref(), Some("Audio description"));
     // Roles the track doesn't name are unknown.
     assert_eq!((s.commentary, s.hearing_impaired), (None, None));
+}
+
+/// `name`'s languages and roles, each stream's checked against ffprobe's: `und` and an empty
+/// language are none.
+fn languages_and_roles(name: &str) -> Vec<(Option<String>, [Option<bool>; 3])> {
+    let r = report("pieria-probe", name);
+    let listed = &listed_in("labels-untold-ffprobe.txt")[name];
+    assert_eq!(r.streams.len(), listed.len(), "{name}");
+    let mut out = Vec::new();
+    for (s, (language, _, flags)) in r.streams.iter().zip(listed) {
+        let i = s.index;
+        let want = Some(language.as_str()).filter(|l| !l.is_empty() && *l != "und");
+        assert_eq!(s.language.as_deref(), want, "{name} {i}");
+        let [default, forced, roles @ ..] = *flags;
+        assert_eq!((s.default, s.forced), (default, forced), "{name} {i}");
+        let got = [s.commentary, s.hearing_impaired, s.visual_impaired];
+        assert_eq!(got.map(|g| g.unwrap_or(false)), roles, "{name} {i}");
+        out.push((s.language.clone(), got));
+    }
+    out
+}
+
+#[test]
+fn reads_matroskas_roles_and_languages_left_untold() {
+    let yes = Some(true);
+    let language = |l: &str| Some(l.to_owned());
+    assert_eq!(
+        languages_and_roles("labels-roles.mkv"),
+        [
+            // `und`, then an empty language.
+            (None, [None, None, None]),
+            (None, [yes, None, None]),
+            (language("fra"), [None, None, yes]),
+            // Without the element, RFC 9559's default.
+            (language("eng"), [None, None, None]),
+            (language("eng"), [None, yes, None]),
+        ]
+    );
+}
+
+#[test]
+fn reads_transport_stream_languages_left_untold() {
+    let languages: Vec<Option<String>> = languages_and_roles("labels-languages.ts")
+        .into_iter()
+        .map(|(language, _)| language)
+        .collect();
+    // `und`, an empty one and none at all.
+    assert_eq!(languages, [None, None, None, Some("fra".to_owned())]);
 }

@@ -922,3 +922,148 @@ for name in hdr10plus.mkv hdr10plus.mp4 hdr10plus.ts hdr10plus-av1.mp4 hdr10plus
     -show_entries stream=nb_read_frames -of csv=p=0 "$name" | head -n 1)
   echo "${name#../../../} $shown $frames"
 done > hdr10plus-ffprobe.txt
+
+# Matroska tags in languages, as other muxers write them, in place of `book-tags.mka`'s: the
+# older language element and the BCP 47 one, alone and together, the default flag written on, off
+# and not at all, names ffmpeg renames, and tags nested in such tags. Then the file's tags as
+# ffprobe names them, one `NAME=value` a line.
+python3 - <<'PY'
+def element(eid, body):
+    head = eid.to_bytes((eid.bit_length() + 7) // 8, "big")
+    return head + (0x0100000000000000 | len(body)).to_bytes(8, "big") + body
+
+def simple(name, value, language=None, bcp47=None, default=None, children=()):
+    body = element(0x45A3, name.encode())
+    if language is not None:
+        body += element(0x447A, language.encode())
+    if bcp47 is not None:
+        body += element(0x447B, bcp47.encode())
+    if default is not None:
+        body += element(0x4484, bytes([default]))
+    return element(0x67C8, body + element(0x4487, value.encode()) + b"".join(children))
+
+tags = element(0x1254C367, element(0x7373, element(0x63C0, element(0x68CA, b"\x32")) + b"".join([
+    # Both languages and the default flag, the fullest a muxer can write.
+    simple("TITLE", "Title", "eng", "en", 1),
+    simple("SUMMARY", "Summary", "eng", "en", 1),
+    simple("SUMMARY", "Résumé", "fre", "fr", 0),
+    simple("SUMMARY", "Zusammenfassung", "ger"),
+    simple("COMMENT", "Commentaire", "fr-CA"),
+    simple("SYNOPSIS", "Synopsis", None, "fr"),
+    simple("SUBJECT", "Subject", "und", "fr", 1),
+    simple("KEYWORDS", "Keywords", ""),
+    simple("part_number", "3", children=[simple("SORT_WITH", "03")]),
+    simple("PART_NUMBER", "4", "fre", None, 0),
+    simple("LEAD_PERFORMER", "Lectrice", "fre", None, 1),
+    simple("ALBUM", "Livre", "fre", None, 1,
+           [simple("PART_NUMBER", "5", "fre", None, 1), simple("SORT_WITH", "Livre, Le")]),
+])))
+data = open("book-tags.mka", "rb").read()
+# The segment and the Tags element have 8-byte sizes, as they were written above.
+segment, at = data.index(b"\x18\x53\x80\x67") + 4, data.index(b"\x12\x54\xC3\x67")
+size = int.from_bytes(data[at + 4:at + 12], "big") & 0x00FFFFFFFFFFFFFF
+body = data[segment + 8:at] + tags + data[at + 12 + size:]
+sized = (0x0100000000000000 | len(body)).to_bytes(8, "big")
+open("tags-languages.mka", "wb").write(data[:segment] + sized + body)
+PY
+ffprobe -v error -show_entries format_tags -of default=nw=1 tags-languages.mka |
+  sed 's/^TAG://' > tags-languages-ffprobe.txt
+
+# Channel layouts: Blu-ray LPCM in every layout ffmpeg's encoder takes, a millisecond of silence
+# in one transport stream each; and AAC in layouts no channel configuration gives, for which
+# ffmpeg's encoder writes a program configuration, in one MP4 file. Then ffprobe's `index channels
+# layout` of each stream of these and of other crates' AAC files with a program configuration, a
+# line each after the file's name.
+silence() {
+  duration=$1
+  shift
+  for layout in "$@"; do
+    printf ' -f lavfi -i aevalsrc=0:d=%s:s=48000:c=%s' "$duration" "$layout"
+  done
+}
+# shellcheck disable=SC2046,SC2086
+ffmpeg $quiet $(silence 0.001 mono stereo 3.0 4.0 quad 5.0 5.1 7.0 7.1) -map 0 -map 1 -map 2 \
+  -map 3 -map 4 -map 5 -map 6 -map 7 -map 8 -c:a pcm_bluray -sample_fmt s16 \
+  -mpegts_m2ts_mode 1 layouts-lpcm.m2ts
+# shellcheck disable=SC2046,SC2086
+ffmpeg $quiet $(silence 0.02 2.1 quad hexagonal '6.1(back)' '7.1(wide)' octagonal) -map 0 -map 1 \
+  -map 2 -map 3 -map 4 -map 5 -c:a aac layouts-aac.mp4
+for name in pieria-probe/layouts-lpcm.m2ts pieria-probe/layouts-aac.mp4 \
+  pieria-audio/aac-quad.aac pieria-audio/aac-quad.m4a pieria-audio/aac-quad.mka \
+  pieria-aac/ff-hexagonal-32k-chirp.aac pieria-aac/ff-7.1wide-16k-sine.aac \
+  pieria-aac/program-order.aac pieria-aac/program-change.aac pieria-headers/aac-2.1.mp4; do
+  echo "$name"
+  # A transport stream's streams are listed again under its program.
+  ffprobe -v error -show_entries stream=index,channels,channel_layout -of json \
+    "../../../${name%/*}/tests/files/${name#*/}" 2> /dev/null | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["streams"]:
+    print(s["index"], s["channels"], s.get("channel_layout", ""))
+'
+done > layouts-ffprobe.txt
+
+# Languages left untold, and Matroska's roles. Matroska: MP3 tracks marked `und` and default, a
+# commentary with an empty language (NULs written by hand), one for the visually impaired and one
+# without a language element (a Void element written over it), and subtitles for the hard of
+# hearing. A transport stream: MP2 marked `und`, with an empty language (NULs written by hand into
+# its ISO 639 language descriptor), without the descriptor, and French. Then ffprobe's streams, listed as in
+# `labels-ffprobe.txt`.
+work=$(mktemp -d)
+printf '1\n00:00:00,000 --> 00:00:00,200\nHello\n' > "$work/lines.srt"
+tone='-f lavfi -i sine=d=0.2:r=16000'
+# shellcheck disable=SC2086
+ffmpeg $quiet $tone $tone $tone $tone -i "$work/lines.srt" -map 0 -map 1 -map 2 -map 3 -map 4 \
+  -c:a libmp3lame -b:a 8k -c:s srt -metadata:s:0 language=und -metadata:s:1 language=xxa \
+  -metadata:s:2 language=fra -metadata:s:3 language=xxb -metadata:s:4 language=eng \
+  -disposition:0 default -disposition:1 comment -disposition:2 visual_impaired \
+  -disposition:3 0 -disposition:4 hearing_impaired "$work/roles.mkv"
+# shellcheck disable=SC2086
+ffmpeg $quiet $tone $tone $tone $tone -map 0 -map 1 -map 2 -map 3 -c:a mp2 -b:a 8k \
+  -metadata:s:0 language=und -metadata:s:1 language=xxa -metadata:s:3 language=fra "$work/languages.ts"
+python3 - "$work" <<'PY'
+import sys
+work = sys.argv[1]
+d = open(work + "/roles.mkv", "rb").read()
+language = b"\x22\xB5\x9C"
+assert d.count(language + b"\x83xxa") == 1 and d.count(language + b"\x83xxb") == 1
+d = d.replace(language + b"\x83xxa", language + b"\x83\0\0\0")
+d = d.replace(language + b"\x83xxb", b"\xEC\x85" + bytes(5))
+open("labels-roles.mkv", "wb").write(d)
+
+def crc(data):
+    c = 0xFFFFFFFF
+    for b in data:
+        c ^= b << 24
+        for _ in range(8):
+            c = (c << 1 ^ (0x04C11DB7 if c & 0x80000000 else 0)) & 0xFFFFFFFF
+    return c.to_bytes(4, "big")
+
+d = bytearray(open(work + "/languages.ts", "rb").read())
+found = 0
+for at in range(0, len(d), 188):
+    packet = d[at:at + 188]
+    if b"\x0A\x04xxa" not in packet:
+        continue
+    # A program map section, whole in one packet after its pointer byte.
+    assert packet[3] & 0x30 == 0x10 and packet[4] == 0 and packet[5] == 2
+    end = 8 + ((packet[6] & 0x0F) << 8 | packet[7])
+    section = packet[5:end - 4].replace(b"\x0A\x04xxa", b"\x0A\x04\0\0\0")
+    d[at + 5:at + end] = section + crc(section)
+    found += 1
+assert found
+open("labels-languages.ts", "wb").write(d)
+PY
+rm -r "$work"
+for name in labels-roles.mkv labels-languages.ts; do
+  echo "$name"
+  ffprobe -v error -show_entries \
+    stream=index,codec_type:stream_tags=language,title:stream_disposition=default,forced,comment,hearing_impaired,visual_impaired \
+    -of json "$name" | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["streams"]:
+    t, d = s.get("tags", {}), s["disposition"]
+    print(",".join(str(v) for v in (s["index"], s["codec_type"], t.get("language", ""),
+        t.get("title", ""), d["default"], d["forced"], d["comment"], d["hearing_impaired"],
+        d["visual_impaired"])))
+'
+done > labels-untold-ffprobe.txt

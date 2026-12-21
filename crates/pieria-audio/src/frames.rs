@@ -414,7 +414,7 @@ fn blu_ray(
             at: 0,
             what: "a Blu-ray LPCM channel code whose order wasn't observed",
         })?;
-        *layout = Some((code, order));
+        *layout = Some((code, order.to_vec()));
     }
     let block = decoder.decode(data)?;
     let order = layout

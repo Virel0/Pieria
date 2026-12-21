@@ -37,3 +37,24 @@ the seek head and cues removed. The files `crates/pieria-probe/tests/files/make.
 `-metadata` names went into one Tags element with no targets, in capitals (`ALBUM_ARTIST`,
 `NARRATOR`, `SHOW`), the title as the segment's title, `track` as `PART_NUMBER`, plus `ENCODER`;
 each track got a tag of its own with `ENCODER` and `DURATION`.
+
+## Tags in languages
+
+`crates/pieria-probe/tests/files/tags-languages.mka`, made by `make.sh`, keeps these cases, with
+what ffprobe gave in `tags-languages-ffprobe.txt`:
+
+- The language is the older `TagLanguage` element's, as written: `fre`, `fr`, `FRE` and `fr-CA`
+  gave `-fre`, `-fr`, `-FRE` and `-fr-CA`. `und` and an empty one gave no suffix; `UND` did.
+- `TagLanguageBCP47` changed nothing: alone it gave no suffix, and beside `TagLanguage`, before
+  or after it, the older element's stood (`ger` with `fr` gave `-ger`).
+- A tag in a language whose `TagDefault` is written as 1 comes twice, without the suffix and
+  with it: `TITLE` in `eng` gave `TITLE` and `TITLE-eng`. With `TagDefault` 0, or none, though
+  RFC 9559's default is 1, it comes with the suffix alone.
+- A tag nested in one that comes twice comes under both names.
+- `PART_NUMBER` and `LEAD_PERFORMER` are renamed only as a whole name, in any letter case:
+  `PART_NUMBER` in `fre` gave `PART_NUMBER-fre`, with `TagDefault` 1 `track` too; one nested in
+  `ALBUM` gave `ALBUM/PART_NUMBER`, and one with `X` nested in it `track` and `PART_NUMBER/X`.
+
+ffmpeg's writer takes a language off the end of a name: `-metadata summary-fr=x` was written as
+`SUMMARY` in `fre`, which ffprobe gave as `SUMMARY-fre`; so did `summary-fre` and `summary-fra`,
+and `abc-de` gave `ABC-ger`. `x-zz` and `sort-order` stayed whole names.

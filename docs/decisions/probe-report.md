@@ -138,7 +138,8 @@ Date: 2026-12-19
 Decided 2026-12-19: AAC and MPEG audio give speakers too. AAC's channel configurations 1 to 7
 and 11 take the layouts ffprobe names for them in committed files, with 12 given the 7.1 layout
 as well though no committed file holds it; configuration 0, whose program configuration element
-places the channels, gives none. MPEG audio gives the centre for one channel and a pair for two.
+places the channels, gave none until the decision of 2026-12-21 on configuration 0. MPEG audio
+gives the centre for one channel and a pair for two.
 The positions of AAC's table come from what ffprobe names, a black box, since ISO/IEC 14496-3 is
 paid for (`docs/observations/channel-layouts.md`). Why: an app replacing ffprobe needs a layout
 for its most common codecs, and every mask given matches ffprobe's layout on the committed
@@ -194,3 +195,21 @@ Why: Melete and the apps label and choose streams by their HDR format, and HDR10
 ffprobe's frame side data, where a stream otherwise looks like HDR10; the first bytes of a
 registered T.35 message are defined by free specifications and named the same in every stream
 observed, while the metadata after them would need the paid standard.
+
+Decided 2026-12-21: the report's last gaps against ffprobe are closed where its rule could be
+observed or a free specification gives it, and left as unknown elsewhere. A Matroska tag in a
+language is named by its older language element alone, and by its bare name too where its default
+flag is written as set (`docs/observations/matroska-tags.md`); the names a file makes this way
+count against the limits, as they double at each level tags nest. The Matroska writer keeps both
+elements as the source has them, so a copy's tags keep their names in ffprobe. AAC with
+channel configuration 0 gives the speakers its program configuration places, as ffmpeg was
+observed to name them (`docs/observations/aac-program-config.md`), and none where ffmpeg doesn't
+lay the program out by position; Blu-ray LPCM gives those of its channel code
+(`docs/observations/channel-layouts.md`). An Ogg file with a Vorbis stream still
+has no start time: ffprobe's follows from its packets' lengths in some files and not in others
+(`docs/observations/ogg-probe.md`). An AVI stream has no language,
+though its header has a field for one, because ffprobe gives none
+(`docs/observations/stream-languages.md`). A language written as `und` or left empty is none in
+every container, checked on Matroska and transport stream files. Why: a host replacing ffprobe
+looks tags, layouts and languages up as ffprobe gave them, and where no rule explained what
+ffprobe gives, a value would be a guess.

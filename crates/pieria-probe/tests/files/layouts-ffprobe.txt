@@ -1,0 +1,33 @@
+pieria-probe/layouts-lpcm.m2ts
+0 1 mono
+1 2 stereo
+2 3 3.0
+3 4 4.0
+4 4 quad(side)
+5 5 5.0(side)
+6 6 5.1(side)
+7 7 7.0
+8 8 7.1
+pieria-probe/layouts-aac.mp4
+0 3 2.1
+1 4 quad
+2 6 hexagonal
+3 7 6.1(back)
+4 8 7.1(wide)
+5 8 octagonal
+pieria-audio/aac-quad.aac
+0 4 quad
+pieria-audio/aac-quad.m4a
+0 4 quad
+pieria-audio/aac-quad.mka
+0 4 quad
+pieria-aac/ff-hexagonal-32k-chirp.aac
+0 6 hexagonal
+pieria-aac/ff-7.1wide-16k-sine.aac
+0 8 7.1(wide)
+pieria-aac/program-order.aac
+0 10 10 channels (FL+FR+FC+LFE+BL+BR+BC+SL+SR+LFE2)
+pieria-aac/program-change.aac
+0 3 3.0
+pieria-headers/aac-2.1.mp4
+0 3 2.1
