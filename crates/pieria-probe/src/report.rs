@@ -116,6 +116,12 @@ pub struct Stream {
     pub visual_impaired: Option<bool>,
     /// Commentary, if the file says.
     pub commentary: Option<bool>,
+    /// How long the stream lasts, in nanoseconds, where the container says: Matroska's
+    /// `DURATION` tag for its track, an MP4 track's edits or media header, an AVI stream's
+    /// header, an Ogg stream's last granule position, or a transport stream's first and last
+    /// presentation times and its last packet's length; a file without a container's own length.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub duration_ns: Option<u64>,
     /// What kind of stream it is, and its details.
     pub details: Details,
 }

@@ -100,3 +100,11 @@ pub(super) fn duration_ns(
         .max()?;
     (end > 0).then(|| u64::try_from(u128::from(end) * 1_000_000_000 / u128::from(CLOCK)).ok())?
 }
+
+/// How long one stream lasts, in nanoseconds: from its first presentation time to its last,
+/// across the clock's wrap, plus `after` ticks for its last packet.
+pub(super) fn stream_duration_ns(s: &TsStream, after: u64) -> Option<u64> {
+    let ticks = (s.last_pts?.wrapping_sub(s.first_pts?) & CLOCK_MASK).saturating_add(after);
+    (ticks > 0)
+        .then(|| u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(CLOCK)).ok())?
+}
