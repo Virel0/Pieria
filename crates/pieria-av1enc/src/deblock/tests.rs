@@ -230,6 +230,61 @@ fn a_small_step_between_large_blocks_becomes_a_ramp() {
 }
 
 #[test]
+fn neighbouring_edges_of_two_sizes_are_filtered_apart() {
+    // The encoder's blocks lie at multiples of their size, so two chroma edges side by side
+    // are always filtered at one size. Here 16 × 16 blocks start two 4 × 4 columns in,
+    // after a column of 8 × 8 blocks: the horizontal chroma edge at row 4 is filtered over
+    // 4 samples at column 0 and over 8 at column 2, and a pair must not take both at 4.
+    let a = area(64, 32, 8);
+    let mut grid = Grid::new(a.mi_cols, a.mi_rows);
+    for r in [0, 4] {
+        for c in [2, 6, 10] {
+            grid.store(&Block {
+                r,
+                c,
+                bsl: 2,
+                ..Block::default()
+            });
+        }
+    }
+    for r in [0, 2, 4, 6] {
+        for c in [0, 14] {
+            grid.store(&Block {
+                r,
+                c,
+                bsl: 1,
+                ..Block::default()
+            });
+        }
+    }
+    let lf = LoopFilter {
+        level: [20; 4],
+        sharpness: 0,
+    };
+    let job = super::pass::Pass::new(1, 1, &grid, a, lf).unwrap();
+    assert_eq!(job.find(4, 0).0, Some(4));
+    assert_eq!(job.find(4, 2).0, Some(8));
+    // Flat above and below a small step, which the 8-sample filter turns into a ramp and
+    // the 4-sample one doesn't.
+    let mut source = Plane::new(32, 16, 100);
+    for y in 8..16 {
+        source.row_mut(0, y, 32).fill(104);
+    }
+    let mut together = source.clone();
+    filter_plane(&mut together, 1, 1, &grid, a, lf);
+    let mut apart = source.clone();
+    for row in (0..a.mi_rows).step_by(2) {
+        for col in (0..a.mi_cols).step_by(2) {
+            filter_edge(&mut apart, 1, 1, (row, col), &grid, a, lf);
+        }
+    }
+    assert_eq!(samples(&together, 32, 16), samples(&apart, 32, 16));
+    // The two sizes do filter differently here: the comparison can tell them apart.
+    let column = |x: usize| (5..11).map(|y| together.at(x, y)).collect::<Vec<_>>();
+    assert_ne!(column(1), column(5));
+}
+
+#[test]
 fn chosen_levels_bring_a_blocky_picture_nearer_its_source() {
     // A smooth gradient coded as flat 8 × 8 blocks of its means: the levels chosen must
     // filter (a luma level above 0) and leave less squared error than none.
