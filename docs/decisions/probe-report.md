@@ -203,4 +203,6 @@ count against the limits, as they double at each level tags nest. AAC with
 channel configuration 0 gives the speakers its program configuration places, as ffmpeg was
 observed to name them (`docs/observations/aac-program-config.md`), and none where ffmpeg doesn't
 lay the program out by position; Blu-ray LPCM gives those of its channel code
-(`docs/observations/channel-layouts.md`).
+(`docs/observations/channel-layouts.md`). An Ogg file with a Vorbis stream still
+has no start time: ffprobe's follows from its packets' lengths in some files and not in others
+(`docs/observations/ogg-probe.md`).
