@@ -207,4 +207,7 @@ lay the program out by position; Blu-ray LPCM gives those of its channel code
 has no start time: ffprobe's follows from its packets' lengths in some files and not in others
 (`docs/observations/ogg-probe.md`). An AVI stream has no language,
 though its header has a field for one, because ffprobe gives none
-(`docs/observations/stream-languages.md`).
+(`docs/observations/stream-languages.md`). A language written as `und` or left empty is none in
+every container, checked on Matroska and transport stream files. Why: a host replacing ffprobe
+looks tags, layouts and languages up as ffprobe gave them, and where no rule explained what
+ffprobe gives, a value would be a guess.

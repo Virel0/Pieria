@@ -1001,3 +1001,69 @@ for s in json.load(sys.stdin)["streams"]:
     print(s["index"], s["channels"], s.get("channel_layout", ""))
 '
 done > layouts-ffprobe.txt
+
+# Languages left untold, and Matroska's roles. Matroska: MP3 tracks marked `und` and default, a
+# commentary with an empty language (NULs written by hand), one for the visually impaired and one
+# without a language element (a Void element written over it), and subtitles for the hard of
+# hearing. A transport stream: MP2 marked `und`, with an empty language (NULs written by hand into
+# its ISO 639 language descriptor), without the descriptor, and French. Then ffprobe's streams, listed as in
+# `labels-ffprobe.txt`.
+work=$(mktemp -d)
+printf '1\n00:00:00,000 --> 00:00:00,200\nHello\n' > "$work/lines.srt"
+tone='-f lavfi -i sine=d=0.2:r=16000'
+# shellcheck disable=SC2086
+ffmpeg $quiet $tone $tone $tone $tone -i "$work/lines.srt" -map 0 -map 1 -map 2 -map 3 -map 4 \
+  -c:a libmp3lame -b:a 8k -c:s srt -metadata:s:0 language=und -metadata:s:1 language=xxa \
+  -metadata:s:2 language=fra -metadata:s:3 language=xxb -metadata:s:4 language=eng \
+  -disposition:0 default -disposition:1 comment -disposition:2 visual_impaired \
+  -disposition:3 0 -disposition:4 hearing_impaired "$work/roles.mkv"
+# shellcheck disable=SC2086
+ffmpeg $quiet $tone $tone $tone $tone -map 0 -map 1 -map 2 -map 3 -c:a mp2 -b:a 8k \
+  -metadata:s:0 language=und -metadata:s:1 language=xxa -metadata:s:3 language=fra "$work/languages.ts"
+python3 - "$work" <<'PY'
+import sys
+work = sys.argv[1]
+d = open(work + "/roles.mkv", "rb").read()
+language = b"\x22\xB5\x9C"
+assert d.count(language + b"\x83xxa") == 1 and d.count(language + b"\x83xxb") == 1
+d = d.replace(language + b"\x83xxa", language + b"\x83\0\0\0")
+d = d.replace(language + b"\x83xxb", b"\xEC\x85" + bytes(5))
+open("labels-roles.mkv", "wb").write(d)
+
+def crc(data):
+    c = 0xFFFFFFFF
+    for b in data:
+        c ^= b << 24
+        for _ in range(8):
+            c = (c << 1 ^ (0x04C11DB7 if c & 0x80000000 else 0)) & 0xFFFFFFFF
+    return c.to_bytes(4, "big")
+
+d = bytearray(open(work + "/languages.ts", "rb").read())
+found = 0
+for at in range(0, len(d), 188):
+    packet = d[at:at + 188]
+    if b"\x0A\x04xxa" not in packet:
+        continue
+    # A program map section, whole in one packet after its pointer byte.
+    assert packet[3] & 0x30 == 0x10 and packet[4] == 0 and packet[5] == 2
+    end = 8 + ((packet[6] & 0x0F) << 8 | packet[7])
+    section = packet[5:end - 4].replace(b"\x0A\x04xxa", b"\x0A\x04\0\0\0")
+    d[at + 5:at + end] = section + crc(section)
+    found += 1
+assert found
+open("labels-languages.ts", "wb").write(d)
+PY
+rm -r "$work"
+for name in labels-roles.mkv labels-languages.ts; do
+  echo "$name"
+  ffprobe -v error -show_entries \
+    stream=index,codec_type:stream_tags=language,title:stream_disposition=default,forced,comment,hearing_impaired,visual_impaired \
+    -of json "$name" | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["streams"]:
+    t, d = s.get("tags", {}), s["disposition"]
+    print(",".join(str(v) for v in (s["index"], s["codec_type"], t.get("language", ""),
+        t.get("title", ""), d["default"], d["forced"], d["comment"], d["hearing_impaired"],
+        d["visual_impaired"])))
+'
+done > labels-untold-ffprobe.txt
