@@ -524,6 +524,16 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   would save 6 to 9 % of an encode at 2.5 Mbit/s on 16 threads and nothing measurable on
   4, and would need each step's samples handed over by ownership or through locks. Decided
   2026-12-19: not built.
+  Blocks of 8, 16, 32 and 64 samples a side, the sizes the search measures, have code of their
+  own for each size, NEON and SSE4.1 (decided 2026-12-19): a row is a fixed number of
+  registers read from its plane's row without a check for each, and the sums stay in a
+  register between looks at the bound. Finding and bounding each row was the cost, more than
+  the differences. On x86-64 the blocks of 8-bit pictures are summed from bytes, sixteen
+  samples a step with `PSADBW`, though the planes hold them in 16 bits: a reference the
+  encoder reconstructed itself holds no sample past the bit depth, and every sample of a
+  picture is checked against it on the way in. A reference a caller hands to
+  `Encoder::encode_inter` is not taken on trust and is summed in 16 bits. Every stream is the
+  same (`docs/benchmarks/2026-12-19-av1-block-sums.md`).
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

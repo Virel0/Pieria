@@ -3,9 +3,12 @@
 //! of a block at a time. Any 16-bit values give the twins' sums: the differences are taken
 //! in 16 bits without a sign and added in 32-bit lanes. A sum is given modulo 2^32, which
 //! the lanes' sums added together are too, however long the row; it is the sum itself for
-//! rows of up to 65,537 samples, and a block's are 64 at most. SSE4.1 (its SSE2 part) only:
-//! on aarch64 the compiler's own NEON code for the twins, inlined where a block's rows are
-//! gone through, was faster than hand-written NEON a row at a time.
+//! rows of up to 65,537 samples, and a block's are 64 at most. A row on its own has SSE4.1
+//! code (its SSE2 part) only: on aarch64 the compiler's own NEON code for the twins was
+//! faster than hand-written NEON a row at a time. A block of 8, 16, 32 or 64 samples a side
+//! has code of its own for each size on both, which reads its rows without a check for
+//! each and keeps the sums in a register between looks at the bound; on x86-64 a block
+//! whose samples are all under 256 is summed from bytes ([`sad_block_narrow`]).
 
 use super::Level;
 
@@ -80,9 +83,23 @@ pub(crate) const LOOK: usize = 4;
 #[inline]
 pub(crate) fn sad_block(at: Level, pair: &Pair<'_>, stop: u64) -> u64 {
     match at.0 {
+        #[cfg(target_arch = "aarch64")]
+        super::Kind::Neon => super::aarch64::sad_block(pair, stop),
         #[cfg(target_arch = "x86_64")]
         super::Kind::Sse41 => super::x86::sad_block_sse41(pair, stop),
         _ => sad_block_twin(pair, stop),
+    }
+}
+
+/// [`sad_block`] for blocks whose samples are all under 256, as those of a picture of 8 bits
+/// and of its reconstruction are: the same sum, which SSE4.1 (its SSE2 part) makes from
+/// bytes, sixteen samples a step. With a sample of 256 or more the sum may be another.
+#[inline]
+pub(crate) fn sad_block_narrow(at: Level, pair: &Pair<'_>, stop: u64) -> u64 {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        super::Kind::Sse41 => super::x86::sad_block_narrow_sse41(pair, stop),
+        _ => sad_block(at, pair, stop),
     }
 }
 

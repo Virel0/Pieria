@@ -31,6 +31,9 @@ pub(crate) struct Reference<'a> {
     strides: [usize; 3],
     widths: [usize; 3],
     heights: [usize; 3],
+    /// Whether no sample is 256 or more, so that block sums against a picture of 8 bits
+    /// may be made from bytes ([`simd::rows::sad_block_narrow`]).
+    narrow: bool,
 }
 
 impl<'a> Reference<'a> {
@@ -50,6 +53,7 @@ impl<'a> Reference<'a> {
             strides: widths,
             widths,
             heights,
+            narrow: false,
         })
     }
 
@@ -72,7 +76,16 @@ impl<'a> Reference<'a> {
             strides,
             widths,
             heights,
+            narrow: false,
         })
+    }
+
+    /// The reference as one of a frame of `bit_depth` bits that no sample goes past, which
+    /// the encoder's own reconstructions are, for a picture held to the same: at 8 bits,
+    /// block sums are then made from bytes.
+    pub(crate) fn within(mut self, bit_depth: u8) -> Self {
+        self.narrow = bit_depth == 8;
+        self
     }
 
     /// The sample of `plane` at column `x`, row `y`, each clamped into the plane
@@ -164,7 +177,11 @@ impl Reference<'_> {
                 mean_with: (ex + ey > 0).then_some(ex + ey * stride),
                 n,
             };
-            return simd::rows::sad_block(at, &pair, stop);
+            return if self.narrow {
+                simd::rows::sad_block_narrow(at, &pair, stop)
+            } else {
+                simd::rows::sad_block(at, &pair, stop)
+            };
         }
         // Rows whose columns all lie in the plane are read whole, from the plane's first or
         // last row where they lie above or below: what the clamp gives sample by sample.

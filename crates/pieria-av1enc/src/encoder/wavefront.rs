@@ -19,6 +19,9 @@ use crate::search::Search;
 
 use super::tiled::Row;
 
+#[cfg(test)]
+mod waits;
+
 /// What a superblock row has finished, for the row after it.
 #[derive(Default)]
 pub(super) struct Edge {
@@ -62,9 +65,9 @@ pub(super) struct Wave<'a> {
 }
 
 impl Wave<'_> {
-    /// The superblock rows of `tiles` searched on up to `threads` threads, by tile, each
-    /// tile's rows in order; a tile with a row that couldn't finish is searched again on the
-    /// calling thread.
+    /// The superblock rows of `tiles` searched on up to `threads` threads, which take them
+    /// a tile at a time in turn; given by tile, each tile's rows in order. A tile with a row
+    /// that couldn't finish is searched again on the calling thread.
     pub(super) fn search(&self, tiles: &[TileRect], threads: usize) -> Vec<Vec<Row>> {
         let found = self.over(tiles, threads, |_, tile, r, edges| self.row(tile, r, edges));
         let mut out: Vec<Vec<Row>> = tiles.iter().map(|_| Vec::new()).collect();

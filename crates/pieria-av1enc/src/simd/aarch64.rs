@@ -19,6 +19,9 @@ macro_rules! neon {
     };
 }
 
+mod rows;
+pub(super) use rows::sad_block;
+
 /// Loads four lanes from `s` at `i`; zeros past its end.
 #[inline]
 #[target_feature(enable = "neon")]
