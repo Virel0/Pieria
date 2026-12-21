@@ -713,3 +713,72 @@ for name in rates-vfr.mp4 rates-slow.ts rates-slow-hevc.ts rates-untimed-hevc.ts
   ffprobe -v error -select_streams V:0 -show_entries stream=avg_frame_rate,r_frame_rate \
     -of csv=p=0 "$name" | head -n 1 | awk -F, '{print $2, $1}'
 done > rates-ffprobe.txt
+
+# Stream bit rates: an MP4 track whose media header ends before its samples (the header's
+# duration cut by hand to 0.75 s of its 1 s), variable-rate MP3 in Matroska, whose first frame
+# (LAME's information frame) names a rate the rest don't keep to, and E-AC-3 7.1 in a transport
+# stream.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libx264 -preset ultrafast -crf 45 \
+  bit-rates-full.mp4
+python3 - <<'PY'
+import struct
+d = bytearray(open("bit-rates-full.mp4", "rb").read())
+at = d.find(b"mdhd")
+assert d[at + 4] == 0, "a version 0 media header"
+scale, duration = struct.unpack(">II", d[at + 16:at + 24])
+struct.pack_into(">I", d, at + 20, duration * 3 // 4)
+open("bit-rates-short-header.mp4", "wb").write(d)
+PY
+rm bit-rates-full.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -c:a libmp3lame -q:a 4 bit-rates-vbr.mka
+# E-AC-3 7.1, a dependent substream's frames after each independent one, in a transport stream.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i ../../../pieria-ac3/tests/files/7.1.mkv -c copy bit-rates-7.1.ts
+# 16-bit stereo PCM in QuickTime whose sample size is cut by hand from 4 to 1, as QuickTime's
+# own files may give it: ffprobe gives PCM's rate times channels times depth still.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i sine=f=440:d=0.1:r=48000 -ac 2 -c:a pcm_s16le -f mov bit-rates-pcm.mov
+python3 - <<'PY'
+import struct
+d = bytearray(open("bit-rates-pcm.mov", "rb").read())
+at = d.find(b"stsz")
+assert struct.unpack(">I", d[at + 8:at + 12])[0] == 4, "a sample size of 4"
+struct.pack_into(">I", d, at + 8, 1)
+open("bit-rates-pcm-size1.mov", "wb").write(d)
+PY
+rm bit-rates-pcm.mov
+# What ffprobe gives for each stream's bit_rate, a line a file: its path, then each stream's,
+# N/A where it gives none, in order (attachments and pictures left out, and a transport stream's
+# streams listed again under its program).
+for name in bit-rates-short-header.mp4 bit-rates-vbr.mka bit-rates-7.1.ts \
+  ../../../pieria-mp4/tests/files/h264-aac-text.mp4 \
+  ../../../pieria-audio/tests/files/aac.m4a \
+  ../../../pieria-audio/tests/files/ac3.mp4 \
+  ../../../pieria-headers/tests/files/eac3-5.1.mp4 \
+  ../../../pieria-audio/tests/files/dts.mp4 \
+  ../../../pieria-audio/tests/files/xll-core.mp4 \
+  ../../../pieria-mp4/tests/files/av1-opus-fragmented.mp4 \
+  ../../../pieria-mp4/tests/files/h264-aac-fragmented.mp4 \
+  ../../../pieria-remux/tests/files/hevc-aac-mp4.init.mp4 \
+  ../../../pieria-mkv/tests/files/h264-aac-srt.mkv \
+  ../../../pieria-ac3/tests/files/7.1.mkv \
+  ../../../pieria-audio/tests/files/dts.mka \
+  ../../../pieria-audio/tests/files/xll-core.mka \
+  ../../../pieria-audio/tests/files/mp3.mka \
+  ../../../pieria-audio/tests/files/pcm.mka \
+  ../../../pieria-pcm/tests/files/bluray-mono.m2ts \
+  ../../../pieria-ts/tests/files/h264-aac.ts \
+  ../../../pieria-avi/tests/files/h264-aac.avi \
+  ../../../pieria-avi/tests/files/mpeg4-ac3.avi \
+  ../../../pieria-avi/tests/files/mjpeg-pcm.avi \
+  ../../../pieria-audio/tests/files/vorbis.ogg \
+  ../../../pieria-ac3/tests/files/crafted-7.1.eac3 \
+  ../../../pieria-audio/tests/files/pcm.wav; do
+  printf '%s' "${name#../../../}"
+  ffprobe -v error -show_entries stream=index,codec_type,bit_rate:stream_disposition=attached_pic \
+    -of csv=p=0 "$name" |
+    awk -F, '$1 != "" && !seen[$1]++ && $2 != "attachment" && $4 != 1 {printf " %s", $3}
+      END {print ""}'
+done > bit-rates-ffprobe.txt
