@@ -12,7 +12,7 @@ use crate::mkv::{bit_rate, snap};
 use crate::report::{
     Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
-use crate::{Codec, audio, video};
+use crate::{Codec, audio, bit_rates, video};
 use atoms::{colr, fiel, pasp};
 use timing::Timing;
 
@@ -41,6 +41,25 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
         let mut stream = stream(index, t, timing, entry, codec, &frames);
         stream.duration_ns = timing::track_duration_ns(&movie, t, timing);
+        // ffprobe takes AC-3's, E-AC-3's and DTS's from their frames, the rest from the samples.
+        stream.bit_rate = match &stream.codec {
+            Codec::Ac3 | Codec::Eac3 | Codec::Dts => {
+                bit_rates::from_headers(&stream.codec, frames.first().copied(), &stream.details)
+            }
+            // A track without samples, as in an initialization segment: its `esds`'s average.
+            _ if timing.ticks == 0 => entry
+                .and_then(|e| esds::parse_esds(e.atom(b"esds")?).ok())
+                .map(|d| u64::from(d.avg_bit_rate))
+                .filter(|b| *b > 0),
+            // A fragmented file's over all its samples' durations, to the nearest; another's
+            // over its media header's duration, or where the samples end if that's sooner,
+            // rounded down, as observed.
+            _ if movie.fragmented => bit_rates::over(timing.bytes, timing.ticks, t.timescale, true),
+            _ => {
+                let ticks = u128::from(t.media_duration).min(timing.ticks);
+                bit_rates::over(timing.bytes, ticks, t.timescale, false)
+            }
+        };
         // A chapter list's text track is data, not subtitles.
         if chapter_track.is_some_and(|c| c.id == t.id) {
             stream.details = Details::Other;
@@ -138,9 +157,8 @@ fn object_type(e: &Entry) -> Option<u8> {
 /// header to them.
 fn needs_frame(codec: &Codec, e: &Entry) -> bool {
     match codec {
-        Codec::Ac3 => e.atom(b"dac3").is_none(),
-        Codec::Eac3 => e.atom(b"dec3").is_none(),
-        Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
+        // AC-3's and E-AC-3's bit rates are in their frames.
+        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
         // A record with no parameter sets leaves them to the first frame.
         Codec::H264 => e
             .atom(b"avcC")
@@ -231,6 +249,7 @@ fn stream(
         commentary: None,
         // From the track's edits or media header, once the movie's time scale is at hand.
         duration_ns: None,
+        bit_rate: None,
         details,
     }
 }

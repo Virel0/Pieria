@@ -122,6 +122,14 @@ pub struct Stream {
     /// presentation times and its last packet's length; a file without a container's own length.
     #[cfg_attr(feature = "serde", serde(default))]
     pub duration_ns: Option<u64>,
+    /// Its bit rate in bits per second, as ffprobe's stream `bit_rate`, where a header or table
+    /// gives it: the rate AC-3's, E-AC-3's or DTS's first frame names, in every container;
+    /// PCM's rate times its channels times its depth; an MP4 track's sample sizes over its
+    /// duration; MPEG audio's first frame's rate in Matroska and AVI; an AVI audio format's
+    /// average; Vorbis's nominal rate in Ogg. `None` elsewhere, as where ffprobe estimates one
+    /// or gives none (`docs/decisions/probe-report.md`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub bit_rate: Option<u64>,
     /// What kind of stream it is, and its details.
     pub details: Details,
 }

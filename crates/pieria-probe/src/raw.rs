@@ -11,7 +11,7 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 use crate::audio::{self, Setup};
 use crate::mkv::bit_rate;
 use crate::report::{Audio, Container, Details, Report, Stream};
-use crate::{Codec, speakers};
+use crate::{Codec, bit_rates, speakers};
 
 /// What a file without a container is, by its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +171,14 @@ pub(crate) fn probe<S: Source + ?Sized>(
         RawFile::Dts => frames::dts(source)?,
         RawFile::TrueHd => frames::truehd(source)?,
     };
+    let audio = Details::Audio(d.audio.clone());
+    let stream_bit_rate = match kind {
+        RawFile::Ac3 | RawFile::Dts => {
+            bit_rates::from_headers(&d.codec, Some(&frames::read_start(source)?), &audio)
+        }
+        RawFile::Pcm => bit_rates::from_headers(&d.codec, None, &audio),
+        _ => None,
+    };
     Ok(Report {
         schema: crate::SCHEMA,
         container: d.container,
@@ -189,7 +197,8 @@ pub(crate) fn probe<S: Source + ?Sized>(
             visual_impaired: None,
             commentary: None,
             duration_ns: d.duration_ns,
-            details: Details::Audio(d.audio),
+            bit_rate: stream_bit_rate,
+            details: audio,
         }],
         // FLAC and MPEG audio files keep their chapters and pictures in their tags, the pictures
         // after the one stream.

@@ -63,6 +63,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 Details::Subtitle(_) => 0,
                 _ => tail.or_else(|| packet_duration(&own)).unwrap_or(0),
             };
+            let rate = header_bit_rate(&codec, &details, &own);
             streams.push(Stream {
                 index: streams.len(),
                 id: u64::from(s.pid),
@@ -79,6 +80,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 visual_impaired: purpose.visual_impaired,
                 commentary: purpose.commentary,
                 duration_ns: stream_duration_ns(s, after),
+                bit_rate: rate,
                 details,
             });
         }
@@ -104,6 +106,22 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
 
 /// A stream's codec and details. A Blu-ray TrueHD stream carries an AC-3 stream alongside in
 /// the same packets, and gives that as a second.
+/// The bit rate a stream's codec headers give, from its first frame: the first packet that
+/// starts with an AC-3 or E-AC-3 frame (alone, or before a TrueHD stream's frames in the same
+/// packets), with the dependent frames after it, or whatever the first packet starts.
+fn header_bit_rate(codec: &Codec, details: &Details, own: &[&Payload]) -> Option<u64> {
+    let frame = match codec {
+        Codec::Ac3 | Codec::Eac3 => own
+            .iter()
+            .find(|p| ac3_frames(&p.data).0.is_some())
+            .map(|p| p.data.as_slice()),
+        // The only PCM a transport stream carries is Blu-ray's.
+        Codec::Pcm => return crate::bit_rates::blu_ray_lpcm(details),
+        _ => own.first().map(|p| p.data.as_slice()),
+    };
+    crate::bit_rates::from_headers(codec, frame, details)
+}
+
 fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec, Details)> {
     let first = own.first().map(|p| p.data.as_slice()).unwrap_or_default();
     let codec = codec(ts, s, own);
