@@ -180,3 +180,147 @@ fn a_tag_past_the_limits_is_left_unread() {
     };
     assert_eq!(read(file.as_slice(), &limits).unwrap(), []);
 }
+
+#[test]
+fn reads_chapter_comments_in_their_numbers_order() {
+    let tags: Vec<(String, String)> = [
+        ("CHAPTER010", "00:01:00.5"),
+        ("chapter002", "00:00:30.000"),
+        ("Chapter002Name", "Two"),
+        ("CHAPTER001", "00:00:00.000"),
+        ("CHAPTER001NAME", "One"),
+        ("CHAPTER003NAME", "No start"),
+        ("CHAPTER004", "00:61:00.000"),
+        ("CHAPTERS", "not one"),
+        ("CHAPTER005URL", "http://example.com"),
+    ]
+    .iter()
+    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+    .collect();
+    let chapters = chapter_tags::from_comments(&tags, Some(90_000_000_000));
+    let got: Vec<(u64, Option<u64>, Option<&str>)> = chapters
+        .iter()
+        .map(|c| (c.start_ns, c.end_ns, c.title.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (0, Some(30_000_000_000), Some("One")),
+            (30_000_000_000, Some(60_500_000_000), Some("Two")),
+            (60_500_000_000, Some(90_000_000_000), None),
+        ]
+    );
+}
+
+#[test]
+fn reads_id3_chapter_frames_and_steps_over_damaged_ones() {
+    let chap = |id: &[u8], start: u32, end: u32, sub: &[u8]| {
+        let body = [
+            id,
+            &[0],
+            &start.to_be_bytes(),
+            &end.to_be_bytes(),
+            &[0xFF; 8],
+            sub,
+        ]
+        .concat();
+        frame(b"CHAP", syncsafe_bytes(body.len()), [0, 0], &body)
+    };
+    let title = frame(b"TIT2", syncsafe_bytes(4), [0, 0], b"\x03One");
+    let frames = [
+        chap(b"a", 0, 1000, &title),
+        // Cut short: no room for its times.
+        frame(b"CHAP", syncsafe_bytes(3), [0, 0], b"b\x00\x01"),
+        // Ends before it starts: no end.
+        chap(b"c", 2000, 1000, &[]),
+    ]
+    .concat();
+    let got = id3::chapters(&tag(4, 0, &frames));
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        (got[0].start_ns, got[0].end_ns, got[0].title.as_deref()),
+        (0, Some(1_000_000_000), Some("One"))
+    );
+    assert_eq!((got[1].start_ns, got[1].end_ns), (2_000_000_000, None));
+}
+
+#[test]
+fn reads_a_chapter_comments_number_given_twice_as_one_chapter() {
+    let tags: Vec<(String, String)> = [
+        ("CHAPTER002", "00:00:05.000"),
+        ("CHAPTER001", "00:00:01.000"),
+        ("CHAPTER001NAME", "First"),
+        ("chapter001", "00:00:08.000"),
+        ("Chapter001Name", "Later"),
+    ]
+    .iter()
+    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+    .collect();
+    let chapters = chapter_tags::from_comments(&tags, Some(10_000_000_000));
+    let got: Vec<(u64, Option<u64>, Option<&str>)> = chapters
+        .iter()
+        .map(|c| (c.start_ns, c.end_ns, c.title.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (5_000_000_000, Some(8_000_000_000), None),
+            (8_000_000_000, Some(10_000_000_000), Some("Later")),
+        ]
+    );
+}
+
+#[test]
+fn leaves_out_a_chapter_frame_whose_own_frames_run_past_it() {
+    let chap = |id: &[u8], start: u32, sub: &[u8]| {
+        let body = [
+            id,
+            &[0],
+            &start.to_be_bytes(),
+            &(start + 500).to_be_bytes(),
+            &[0xFF; 8],
+            sub,
+        ]
+        .concat();
+        frame(b"CHAP", syncsafe_bytes(body.len()), [0, 0], &body)
+    };
+    let title = frame(b"TIT2", syncsafe_bytes(4), [0, 0], b"\x03One");
+    let overrunning = frame(b"TIT2", syncsafe_bytes(50), [0, 0], b"\x03Two");
+    let frames = [
+        chap(b"a", 0, &title),
+        chap(b"b", 500, &overrunning),
+        // Padding after its title, and a few bytes too short for a frame: both kept.
+        chap(b"c", 1000, &[&title[..], &[0; 12]].concat()),
+        chap(b"d", 1500, &[1, 2, 3, 4, 5, 6, 7]),
+    ]
+    .concat();
+    let starts: Vec<u64> = id3::chapters(&tag(4, 0, &frames))
+        .iter()
+        .map(|c| c.start_ns / 1_000_000)
+        .collect();
+    assert_eq!(starts, [0, 1000, 1500]);
+}
+
+#[test]
+fn more_chapters_than_the_limits_allow_fail() {
+    let mut comments = [&4u32.to_le_bytes()[..], b"test", &3u32.to_le_bytes()].concat();
+    for field in [
+        "CHAPTER001=00:00:00.000",
+        "CHAPTER002=00:00:01.000",
+        "CHAPTER003=00:00:02.000",
+    ] {
+        comments.extend((field.len() as u32).to_le_bytes());
+        comments.extend(field.as_bytes());
+    }
+    let mut file = b"fLaC".to_vec();
+    file.push(0x80 | vorbis::FLAC_BLOCK);
+    file.extend(&(comments.len() as u32).to_be_bytes()[1..]);
+    file.extend(&comments);
+    let roomy = chapters(file.as_slice(), &Limits::default(), None).unwrap();
+    assert_eq!(roomy.len(), 3);
+    let limits = Limits {
+        max_elements: 2,
+        ..Limits::default()
+    };
+    assert!(chapters(file.as_slice(), &limits, None).is_err());
+}

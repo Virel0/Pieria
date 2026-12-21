@@ -320,3 +320,325 @@ for s in json.load(sys.stdin)["streams"]:
                                     tags.get("mimetype", ""), tags.get("filename", ""), size)))
 ' "$sizes"
 done > cover-ffprobe.txt
+# H.264 with two B-frames between references and a keyframe every half second, six seconds of
+# 64x48 at 24 frames a second, with AAC beside it, in each container `pieria packets` reads:
+# Matroska with cues and without (written to a pipe, where ffmpeg writes none), MP4, MPEG-TS and
+# AVI; then ffprobe's video packets for the stretches the packet tests read, one block a file,
+# each line `pts,dts,flags`.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=24:d=6 -f lavfi -i "sine=f=440:d=6:r=8000" \
+  -c:v libx264 -preset veryfast -crf 45 -g 12 -keyint_min 12 -sc_threshold 0 -bf 2 \
+  -pix_fmt yuv420p -c:a aac -b:a 16k packets.mkv
+for out in packets.mp4 packets.ts; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i packets.mkv -c copy "$out"
+done
+# shellcheck disable=SC2086
+ffmpeg $quiet -i packets.mkv -c copy -f matroska - > packets-uncued.mkv
+# AVI encoded apart, at 24 frames a second: a copy would keep Matroska's millisecond clock and
+# fill each gap between frames with empty chunks.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=24:d=6 -c:v libx264 -preset veryfast -crf 45 \
+  -g 12 -keyint_min 12 -sc_threshold 0 -bf 2 -pix_fmt yuv420p packets.avi
+# ffprobe lands a transport stream's seeks on frames near the time asked, not on keyframes, so
+# that file's reference is its whole list, from which the tests pick the keyframe before each
+# start.
+intervals='%+#5,1.95%+#1,2.3%+#1,0%+#1,9%+#1,-5%+#1,1.2%1.5,2.5%+0.3,5.4%'
+for name in packets.mkv packets-uncued.mkv packets.mp4 packets.avi packets.ts; do
+  echo "$name"
+  case $name in
+    *.ts) set -- ;;
+    *) set -- -read_intervals "$intervals" ;;
+  esac
+  ffprobe -v error -select_streams v:0 "$@" -show_entries packet=pts_time,dts_time,flags \
+    -of csv=p=0 "$name" | sed 's/,$//'
+done > packets-ffprobe.txt
+# Ogg files that don't start at 0, as ffmpeg copies them with their times moved: Opus, Vorbis
+# and FLAC copied with two seconds' offset; then each one's start as ffprobe gives it, and an
+# unmoved Opus file's.
+for target in opus:libopus ogg:vorbis oga:flac; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "sine=d=1.5:r=48000" -ac 2 -b:a 24k -c:a "${target#*:}" -strict -2 \
+    "start.${target%:*}"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "start.${target%:*}" -c copy -output_ts_offset 2 "start-offset.${target%:*}"
+done
+rm start.ogg start.oga
+for name in start.opus start-offset.opus start-offset.ogg start-offset.oga; do
+  echo "$name,$(ffprobe -v error -show_entries format=start_time -of csv=p=0 "$name")"
+done > start-ffprobe.txt
+# Parameter sets in the stream only: H.264 with its sequence and picture parameter sets before
+# every keyframe, and AV1 with its sequence header in every key frame, each in an MP4 file whose
+# configuration record is then emptied by hand (H.264's `avcC` of no parameter sets, AV1's
+# `av1C` of no configuration OBUs), as some writers leave them. Then what ffprobe gives of each
+# video stream: `width,height,extradata_size`.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libx264 -preset veryfast -crf 45 -g 5 \
+  -x264-params repeat-headers=1 -bsf:v h264_metadata -f h264 - |
+  ffmpeg $quiet -f h264 -framerate 10 -i - -c copy h264-in-stream.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libsvtav1 -preset 12 -crf 60 -g 5 \
+  -pix_fmt yuv420p av1-in-stream.mp4
+python3 - <<'PY'
+import struct
+
+def resize(data, path, at, end, delta):
+    """Grows or shrinks every atom on `path`, the atoms holding the one being changed."""
+    while at < end:
+        size = int.from_bytes(data[at:at + 4], "big")
+        kind = bytes(data[at + 4:at + 8])
+        if kind == path[0]:
+            struct.pack_into(">I", data, at, size + delta)
+            if len(path) > 1:
+                skip = {b"stsd": 16, b"avc1": 86, b"av01": 86}.get(kind, 8)
+                resize(data, path[1:], at + skip, at + size, delta)
+            return
+        at += size
+
+for name, entry, record, keep in [("h264-in-stream.mp4", b"avc1", b"avcC", 5),
+                                  ("av1-in-stream.mp4", b"av01", b"av1C", 4)]:
+    data = bytearray(open(name, "rb").read())
+    at = data.find(record) - 4
+    size = int.from_bytes(data[at:at + 4], "big")
+    body = data[at + 8:at + size]
+    # H.264: the record's first five bytes, then no SPS (0xE0) and no PPS; AV1: its four.
+    new = bytes(body[:keep]) + (b"\xe0\x00" if record == b"avcC" else b"")
+    delta = len(new) - len(body)
+    path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", entry, record]
+    moov = data.find(b"moov") - 4
+    assert moov > data.find(b"mdat"), "the movie atom must follow the media"
+    resize(data, path, 0, len(data), delta)
+    data[at + 8:at + size] = new
+    open(name, "wb").write(data)
+PY
+for name in h264-in-stream.mp4 av1-in-stream.mp4; do
+  echo "$name"
+  ffprobe -v error -select_streams v:0 -show_entries stream=width,height,extradata_size \
+    -of csv=p=0 "$name"
+done > in-stream-ffprobe.txt
+# Two more: AV1 whose `av1C` holds a padding OBU where its sequence header was, and H.264 in
+# Matroska whose codec private data is a record of no parameter sets. Then the same of each, in
+# their own list.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libsvtav1 -preset 12 -crf 60 -g 5 \
+  -pix_fmt yuv420p av1-padded-record.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=96x64:r=10:d=1 -c:v libx264 -preset veryfast -crf 45 -g 5 \
+  -x264-params repeat-headers=1 h264-in-stream.mkv
+python3 - <<'PY'
+import struct
+
+def resize(data, path, at, end, delta):
+    """Grows or shrinks every atom on `path`, the atoms holding the one being changed."""
+    while at < end:
+        size = int.from_bytes(data[at:at + 4], "big")
+        kind = bytes(data[at + 4:at + 8])
+        if kind == path[0]:
+            struct.pack_into(">I", data, at, size + delta)
+            if len(path) > 1:
+                skip = {b"stsd": 16, b"avc1": 86, b"av01": 86}.get(kind, 8)
+                resize(data, path[1:], at + skip, at + size, delta)
+            return
+        at += size
+
+# AV1: the record's four bytes, then a padding OBU (type 15, with a size field, of no bytes)
+# where its sequence header was.
+data = bytearray(open("av1-padded-record.mp4", "rb").read())
+at = data.find(b"av1C") - 4
+size = int.from_bytes(data[at:at + 4], "big")
+body = data[at + 8:at + size]
+new = bytes(body[:4]) + b"\x7a\x00"
+path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"av01", b"av1C"]
+assert data.find(b"moov") > data.find(b"mdat"), "the movie atom must follow the media"
+resize(data, path, 0, len(data), len(new) - len(body))
+data[at + 8:at + size] = new
+open("av1-padded-record.mp4", "wb").write(data)
+
+# H.264 in Matroska: the track's codec private data cut to a record of no parameter sets, the
+# bytes it leaves filled with a Void element, so no size around it changes.
+data = bytearray(open("h264-in-stream.mkv", "rb").read())
+at = data.find(b"\x63\xa2", data.find(b"V_MPEG4/ISO/AVC"))
+first = data[at + 2]
+n = 1
+while not first & (0x80 >> (n - 1)):
+    n += 1
+size = int.from_bytes(data[at + 2:at + 2 + n], "big") & ((1 << (7 * n)) - 1)
+whole = 2 + n + size
+record = bytes(data[at + 2 + n:at + 2 + n + 5]) + b"\xe0\x00"
+private = b"\x63\xa2" + bytes([0x80 | len(record)]) + record
+gap = whole - len(private)
+assert gap >= 9
+void = b"\xec" + (0x0100000000000000 | (gap - 9)).to_bytes(8, "big") + b"\0" * (gap - 9)
+data[at:at + whole] = private + void
+open("h264-in-stream.mkv", "wb").write(data)
+PY
+for name in av1-padded-record.mp4 h264-in-stream.mkv; do
+  echo "$name"
+  ffprobe -v error -select_streams v:0 -show_entries stream=width,height,extradata_size \
+    -of csv=p=0 "$name"
+done > in-stream-records-ffprobe.txt
+# Track names, languages and roles: an MP4 file of video, two AAC tracks (one commentary) and a
+# timed text track (forced, for the hard of hearing), each named, as ffmpeg's MP4 writer writes
+# names (`udta`'s `name`) and roles (`kind`); an Ogg file of two Opus streams with their own
+# LANGUAGE and TITLE comments; and Matroska subtitles named, one default. Then what ffprobe lists
+# of each stream, one `index,type,language,title,default,forced,comment,hearing_impaired,
+# visual_impaired` a line after the file's name.
+labels=$(mktemp -d)
+printf '1\n00:00:00,000 --> 00:00:00,500\nHello\n' > "$labels/lines.srt"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=10:d=1 -f lavfi -i "sine=d=1:r=8000" \
+  -f lavfi -i "sine=f=220:d=1:r=8000" -i "$labels/lines.srt" -map 0 -map 1 -map 2 -map 3 \
+  -c:v libx264 -preset veryfast -crf 45 -c:a aac -b:a 16k -c:s mov_text \
+  -metadata:s:a:0 "title=Main audio" -metadata:s:a:0 language=eng \
+  -metadata:s:a:1 "title=Director commentary" -disposition:a:1 comment \
+  -metadata:s:s:0 "title=English SDH" -metadata:s:s:0 language=fra \
+  -disposition:s:0 forced+hearing_impaired labels.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "sine=d=0.5:r=8000" -f lavfi -i "sine=f=220:d=0.5:r=8000" -map 0 \
+  -map 1 -c:a libopus -metadata:s:a:0 language=fra -metadata:s:a:0 "title=Français" \
+  -metadata:s:a:1 language=deu -metadata:s:a:1 "title=Deutsch" labels.opus
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=10:d=1 -i "$labels/lines.srt" -i "$labels/lines.srt" \
+  -map 0 -map 1 -map 2 -c:v libx264 -preset veryfast -crf 45 -c:s srt \
+  -metadata:s:s:0 title=Signs -metadata:s:s:0 language=eng -disposition:s:0 default \
+  -metadata:s:s:1 "title=Full subtitles" -metadata:s:s:1 language=jpn -disposition:s:1 0 \
+  labels.mkv
+# An audio description track: AAC marked for the visually impaired, which ffmpeg's MP4 writer
+# writes as the `description` role.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "sine=d=0.5:r=8000" -c:a aac -b:a 16k \
+  -metadata:s:a:0 "title=Audio description" -disposition:a:0 default+visual_impaired \
+  labels-described.mp4
+rm -r "$labels"
+for name in labels.mp4 labels.opus labels.mkv labels-described.mp4; do
+  echo "$name"
+  ffprobe -v error -show_entries \
+    stream=index,codec_type:stream_tags=language,title:stream_disposition=default,forced,comment,hearing_impaired,visual_impaired \
+    -of json "$name" | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["streams"]:
+    t, d = s.get("tags", {}), s["disposition"]
+    print(",".join(str(v) for v in (s["index"], s["codec_type"], t.get("language", ""),
+        t.get("title", ""), d["default"], d["forced"], d["comment"], d["hearing_impaired"],
+        d["visual_impaired"])))
+'
+done > labels-ffprobe.txt
+# Chapters in music files' tags, two seconds of a tone each: ID3v2.4 `CHAP` frames from
+# ffmpeg's MP3 writer and ID3v2.3 ones as other taggers write them; `CHAPTERxxx` comments in
+# FLAC and Ogg Vorbis (names in either case, one chapter without a title); and Nero's `chpl`
+# list, written by hand into M4A files in both versions
+# observed. Then what ffprobe reads of their chapters, and of a Matroska file's, one
+# `start,end,title` a line after the file's name.
+chapters=$(mktemp)
+cat > "$chapters" <<'META'
+;FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=800
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=800
+END=1500
+title=Second part
+[CHAPTER]
+TIMEBASE=1/1000
+START=1500
+END=2000
+title=Lëtzte
+META
+tone2='sine=f=440:d=2:r=8000'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -i "$chapters" -map 0 -map_chapters 1 -c:a libmp3lame \
+  chapters.mp3
+rm -f "$chapters"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -c:a flac -metadata CHAPTER000=00:00:00.000 \
+  -metadata CHAPTER000NAME=Opening -metadata CHAPTER001=00:00:00.800 \
+  -metadata "CHAPTER001NAME=Second part" -metadata CHAPTER002=00:00:01.500 \
+  -metadata CHAPTER002NAME=Lëtzte chapters.flac
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -ac 2 -c:a vorbis -strict -2 \
+  -metadata chapter001=00:00:00.000 -metadata chapter001name=Opening \
+  -metadata CHAPTER002=00:00:00.800 -metadata CHAPTER010=00:00:01.500 \
+  -metadata CHAPTER010NAME=Lëtzte chapters.ogg
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -c:a aac chapters-plain.m4a
+python3 - <<'PY'
+import struct
+
+# ID3v2.3 from the ID3v2.4 tag: the same CHAP frames with plain sizes, the last one's title
+# left out.
+def syncsafe(n):
+    return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+def frame(fid, body):
+    return fid + struct.pack(">I", len(body)) + b"\0\0" + body
+def chap(eid, start, end, title):
+    sub = frame(b"TIT2", b"\1\xff\xfe" + title.encode("utf-16-le") + b"\0\0") if title else b""
+    return frame(b"CHAP", eid + b"\0" + struct.pack(">IIII", start, end, 0xFFFFFFFF,
+                                                    0xFFFFFFFF) + sub)
+frames = frame(b"TIT2", b"\0Book") + chap(b"c1", 800, 1500, "Second part") \
+    + chap(b"c0", 0, 800, "Opening") + chap(b"c2", 1500, 2000, None)
+mp3 = open("chapters.mp3", "rb").read()
+skip = 10 + sum((b & 0x7F) << s for b, s in zip(mp3[6:10], (21, 14, 7, 0)))
+open("chapters-v23.mp3", "wb").write(b"ID3\3\0\0" + syncsafe(len(frames)) + frames + mp3[skip:])
+
+# Nero's chapter list in the movie's user data, which ffmpeg's M4A writer puts after the media.
+def find(data, at, end, kind):
+    while at < end:
+        size = int.from_bytes(data[at:at + 4], "big")
+        if data[at + 4:at + 8] == kind:
+            return at, size
+        at += size
+plain = open("chapters-plain.m4a", "rb").read()
+for version in (0, 1):
+    d = bytearray(plain)
+    moov, moov_size = find(d, 0, len(d), b"moov")
+    udta, udta_size = find(d, moov + 8, moov + moov_size, b"udta")
+    entries = [(0, "Opening"), (8_000_000, "Second part"), (15_000_000, "Lëtzte")]
+    body = bytes([version, 0, 0, 0]) + (b"\0" * 4 if version == 1 else b"") + bytes([3])
+    for start, name in entries:
+        body += struct.pack(">QB", start, len(name.encode())) + name.encode()
+    atom = struct.pack(">I", 8 + len(body)) + b"chpl" + body
+    d[udta + udta_size:udta + udta_size] = atom
+    struct.pack_into(">I", d, udta, udta_size + len(atom))
+    struct.pack_into(">I", d, moov, moov_size + len(atom))
+    open("chapters-nero%d.m4a" % version, "wb").write(d)
+PY
+rm chapters-plain.m4a
+# FLAC comment chapters as a tagger might leave them: numbers out of time order, and one number's
+# start and name each given twice, written by hand in place of ffmpeg's comment block.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone2" -c:a flac chapters-plain.flac
+python3 - <<'PY'
+import struct
+
+fields = ["CHAPTER000=00:00:00.000", "CHAPTER000NAME=Opening", "CHAPTER002=00:00:00.500",
+          "CHAPTER002NAME=Earlier", "CHAPTER001=00:00:00.800", "CHAPTER001=00:00:01.200",
+          "CHAPTER001NAME=First", "CHAPTER001NAME=Later"]
+comments = struct.pack("<I", 4) + b"test" + struct.pack("<I", len(fields))
+for field in fields:
+    comments += struct.pack("<I", len(field.encode())) + field.encode()
+d = open("chapters-plain.flac", "rb").read()
+at, blocks = 4, []
+while True:
+    head, size = d[at], int.from_bytes(d[at + 1:at + 4], "big")
+    blocks.append((head & 0x7F, d[at + 4:at + 4 + size]))
+    at += 4 + size
+    if head & 0x80:
+        break
+out = b"fLaC"
+for i, (kind, body) in enumerate(blocks):
+    body = comments if kind == 4 else body
+    out += bytes([kind | (0x80 if i == len(blocks) - 1 else 0)]) + len(body).to_bytes(3, "big")
+    out += body
+open("chapters-twice.flac", "wb").write(out + d[at:])
+PY
+rm chapters-plain.flac
+for name in chapters.mp3 chapters-v23.mp3 chapters.flac chapters.ogg chapters-nero0.m4a \
+  chapters-nero1.m4a ../../../pieria-mkv/tests/files/h264-aac-srt.mkv chapters-twice.flac; do
+  echo "${name##*/}"
+  ffprobe -v error -show_entries chapter=start_time,end_time:chapter_tags=title \
+    -of csv=p=0 "$name"
+done > chapters-ffprobe.txt

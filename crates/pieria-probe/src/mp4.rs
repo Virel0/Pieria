@@ -5,7 +5,7 @@
 //! read as Apple's QuickTime File Format documents them.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
-use pieria_headers::{aac, config, dolby_vision, esds};
+use pieria_headers::{aac, av1, config, dolby_vision, esds};
 use pieria_mp4::{Entry, EntryKind, Movie, Track};
 
 use crate::mkv::{bit_rate, snap};
@@ -46,6 +46,11 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         }
         streams.push(stream);
     }
+    for labels in pieria_mp4::labels(source, limits)? {
+        if let Some(s) = streams.iter_mut().find(|s| s.id == u64::from(labels.track)) {
+            label(s, &labels);
+        }
+    }
     let duration_ns = duration_ns(&movie, &timings);
     let start_ns = movie
         .tracks
@@ -66,7 +71,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         streams,
         chapters: match chapter_track {
             Some(t) => chapters::chapters(source, t, limits)?,
-            None => Vec::new(),
+            None => chapters::nero(source, limits, duration_ns)?,
         },
         attachments: crate::tags::pictures::attachments(source, limits, movie.tracks.len())?,
         // Read for the whole file once its container is known.
@@ -136,11 +141,20 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
         Codec::Eac3 => e.atom(b"dec3").is_none(),
         Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
         // A record with no parameter sets leaves them to the first frame.
+        Codec::H264 => e
+            .atom(b"avcC")
+            .and_then(|r| config::parse_avc_config(r).ok())
+            .is_some_and(|c| c.sps.is_empty()),
         Codec::Hevc => e
             .atom(b"hvcC")
             .and_then(|r| config::parse_hevc_config(r).ok())
             .is_some_and(|c| c.units(33).next().is_none()),
-        Codec::Av1 => e.atom(b"av1C").is_none_or(|r| r.len() <= 4),
+        // AV1's record may hold OBUs other than the sequence header, or none.
+        Codec::Av1 => e.atom(b"av1C").is_none_or(|r| {
+            av1::parse_av1_config(r)
+                .ok()
+                .is_none_or(|c| !matches!(av1::find_sequence_header(&c.config_obus), Ok(Some(_))))
+        }),
         // VP9's bit depth and colour are in its key frames.
         Codec::Vp9 => true,
         _ => false,
@@ -216,6 +230,28 @@ fn stream(
         commentary: None,
         details,
     }
+}
+
+/// The role scheme of MPEG-DASH, which ffmpeg's writer gives its `kind` atoms.
+const DASH_ROLE: &str = "urn:mpeg:dash:role:2011";
+
+/// A stream's name and roles from its track's user data, as ffmpeg writes them and ffprobe reads
+/// them (`docs/observations/mp4-track-labels.md`): `forced-subtitle` forced, `commentary`,
+/// `caption` for the hard of hearing and `description` for the visually impaired. A role the
+/// track doesn't name stays unknown.
+fn label(s: &mut Stream, labels: &pieria_mp4::Labels) {
+    s.title.clone_from(&labels.name);
+    let has = |role: &str| {
+        labels
+            .kinds
+            .iter()
+            .any(|(scheme, value)| scheme == DASH_ROLE && value == role)
+    };
+    s.forced = has("forced-subtitle");
+    let role = |role: &str| has(role).then_some(true);
+    s.commentary = role("commentary");
+    s.hearing_impaired = role("caption");
+    s.visual_impaired = role("description");
 }
 
 /// The extended language tag if the track has one, else its ISO 639-2 code, Macintosh codes
@@ -311,7 +347,7 @@ fn video_details(
 ) -> Video {
     let record = |kind| e.atom(kind).unwrap_or_default();
     let facts = match codec {
-        Codec::H264 => video::h264(record(b"avcC")),
+        Codec::H264 => video::h264(record(b"avcC"), frame),
         Codec::Hevc => video::hevc(record(b"hvcC"), frame),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
         Codec::Vp9 => video::vp9(frame, entry_colour(e)),

@@ -43,8 +43,16 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         let end = link_end(source, &serials, at, size)?;
         let mut longest = None;
         let mut streams = Vec::with_capacity(logical.len());
+        // The first link's streams are the report's: their comments name them.
+        let comments = match first_link {
+            None => stream_comments(&mut reader, at, &logical)?,
+            Some(_) => Vec::new(),
+        };
         for (index, l) in logical.iter().enumerate() {
-            let stream = stream(index, l);
+            let mut stream = stream(index, l);
+            if let Some(Some(c)) = comments.get(index) {
+                name(&mut stream, c);
+            }
             let last = last_granule(source, l.serial, at, end)?.map(|(g, _)| g);
             longest = longest.max(last.and_then(|g| length_ns(&stream, g)));
             streams.push(stream);
@@ -67,14 +75,64 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         schema: crate::SCHEMA,
         container: Container::Ogg,
         duration_ns,
-        start_ns: None,
+        start_ns: start_ns(source, limits)?,
         bit_rate: bit_rate(Some(size), duration_ns),
         streams,
-        chapters: Vec::new(),
+        chapters: crate::tags::chapters(source, limits, duration_ns)?,
         attachments: Vec::new(),
         // Read for the whole file once its container is known.
         tags: std::collections::BTreeMap::new(),
     })
+}
+
+/// A stream's comments, as (name, value) pairs.
+type Comments = Vec<(String, String)>;
+
+/// How many packets after a link's first are looked at for its streams' comment headers, which
+/// come first, a stream at a time: enough for FLAC's metadata blocks before its comments.
+const HEADER_PACKETS: usize = 64;
+
+/// The comments of each of `logical`'s streams, from the link at `at`: the comment header each
+/// stream's packets start with, if one comes within the first packets.
+fn stream_comments<S: Source + ?Sized>(
+    reader: &mut OggReader<'_, S>,
+    at: u64,
+    logical: &[Logical],
+) -> Result<Vec<Option<Comments>>, Error> {
+    let mut found: Vec<Option<Comments>> = vec![None; logical.len()];
+    reader.seek(at);
+    for _ in 0..HEADER_PACKETS.saturating_add(logical.len()) {
+        if found.iter().all(Option::is_some) {
+            break;
+        }
+        let Some(p) = reader.next_packet()? else {
+            break;
+        };
+        let Some(i) = logical.iter().position(|l| l.serial == p.serial) else {
+            continue;
+        };
+        if p.first || found.get(i).is_some_and(Option::is_some) {
+            continue;
+        }
+        let flac = logical.get(i).is_some_and(|l| l.codec == OggCodec::Flac);
+        if let Some(slot) = found.get_mut(i) {
+            *slot = crate::tags::stream_comments(p.data, flac);
+        }
+    }
+    Ok(found)
+}
+
+/// A stream's language and title from its `LANGUAGE` and `TITLE` comments, which ffprobe gives
+/// as the stream's tags; `und` and an empty language count as none.
+fn name(stream: &mut Stream, comments: &[(String, String)]) {
+    let find = |name: &str| {
+        comments
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    stream.language = find("language").filter(|l| !l.is_empty() && l != "und");
+    stream.title = find("title").filter(|t| !t.is_empty());
 }
 
 /// The logical streams whose first pages start the link at `at`: every first page of a link
@@ -170,4 +228,109 @@ fn length_ns(stream: &Stream, granule: u64) -> Option<u64> {
     let samples = granule.saturating_sub(encoder_delay.map_or(0, u64::from));
     let ns = u128::from(samples) * 1_000_000_000 / u128::from(*rate);
     u64::try_from(ns).ok()
+}
+
+/// How many of a file's first packets are looked at for its start: past every stream's headers
+/// to the first page of each one's audio.
+const START_PACKETS: usize = 256;
+
+/// When the file starts, as ffprobe's `start_time` gives it (`docs/observations/ogg-probe.md`):
+/// for an Opus stream, its first audio page's granule position less the samples of the
+/// packets that end on that page, as their TOC bytes count them (RFC 6716, 3.1), at 48 kHz,
+/// the pre-skip kept in, or 0 where that page is the stream's last; for FLAC, 0, as ffprobe
+/// gives it however its granule positions start. The earliest of the first link's streams, so
+/// unknown where any of them is Vorbis or another codec, as a Vorbis packet's length takes its
+/// setup header's modes, and where an Opus stream's start isn't found among the first packets
+/// or doesn't fit in nanoseconds.
+fn start_ns<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Option<i64>, Error> {
+    let mut reader = OggReader::new(source, *limits);
+    // Each stream: its codec, the samples of its audio packets so far, and its start once its
+    // first audio page is read, `None` in it where that doesn't fit.
+    let mut streams: Vec<(u32, OggCodec, i64, Option<Option<i64>>)> = Vec::new();
+    let mut past_first_pages = false;
+    for _ in 0..START_PACKETS {
+        let Some(p) = reader.next_packet()? else {
+            break;
+        };
+        if p.first {
+            // A link's streams all begin before any of them goes on; a later one is the next
+            // link's.
+            if past_first_pages {
+                break;
+            }
+            limits.elements(u64::try_from(streams.len()).unwrap_or(u64::MAX) + 1, 0)?;
+            streams.push((p.serial, identify(p.data), 0, None));
+            continue;
+        }
+        past_first_pages = true;
+        let Some((_, codec, samples, start)) = streams.iter_mut().find(|s| s.0 == p.serial) else {
+            continue;
+        };
+        if *codec != OggCodec::Opus || start.is_some() || p.data.starts_with(b"OpusTags") {
+            continue;
+        }
+        *samples = samples.saturating_add(opus_samples(p.data));
+        if let Some(granule) = p.granule {
+            // A stream's last page may end short of its packets (RFC 7845, 4), so a stream
+            // whose audio all ends there starts at 0, as ffprobe gives it.
+            let at = i64::try_from(granule)
+                .ok()
+                .map(|g| g.saturating_sub(*samples));
+            *start = Some(if p.last { Some(0) } else { at });
+        }
+        if streams
+            .iter()
+            .all(|s| s.1 != OggCodec::Opus || s.3.is_some())
+        {
+            break;
+        }
+    }
+    let mut earliest: Option<i64> = None;
+    for (_, codec, _, start) in &streams {
+        let ns = match codec {
+            OggCodec::Flac => 0,
+            OggCodec::Opus => {
+                let Some(Some(samples)) = *start else {
+                    return Ok(None);
+                };
+                let Ok(ns) = i64::try_from(i128::from(samples) * 1_000_000_000 / 48_000) else {
+                    return Ok(None);
+                };
+                ns
+            }
+            _ => return Ok(None),
+        };
+        earliest = Some(earliest.map_or(ns, |e| e.min(ns)));
+    }
+    Ok(earliest)
+}
+
+/// How many samples at 48 kHz an Opus packet holds, from its TOC byte (RFC 6716, 3.1): its
+/// configuration's frame length times its frame count.
+fn opus_samples(packet: &[u8]) -> i64 {
+    let Some(&toc) = packet.first() else {
+        return 0;
+    };
+    let config = toc >> 3;
+    let frame = match (config, config % 4) {
+        // SILK: 10, 20, 40 and 60 ms.
+        (0..=11, 0) => 480,
+        (0..=11, 1) => 960,
+        (0..=11, 2) => 1920,
+        (0..=11, _) => 2880,
+        // Hybrid: 10 and 20 ms.
+        (12..=15, 0 | 2) => 480,
+        (12..=15, _) => 960,
+        // CELT: 2.5, 5, 10 and 20 ms.
+        (_, 0) => 120,
+        (_, 1) => 240,
+        (_, 2) => 480,
+        (_, _) => 960,
+    };
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => packet.get(1).map_or(0, |&b| i64::from(b & 0x3F)),
+    };
+    frame * frames
 }

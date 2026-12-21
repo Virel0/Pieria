@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
+pub use chapter_tags::chapters;
+
+mod chapter_tags;
 mod id3;
 mod ilst;
 pub(crate) mod matroska;
@@ -39,12 +42,12 @@ pub fn read<S: Source + ?Sized>(
     let head = head.get(..got).unwrap_or_default();
     let id3 = id3::tag_size(head);
     if head.starts_with(b"fLaC") {
-        return flac(source, 0, limits);
+        return flac(source, 0, limits, vorbis::comments);
     }
     if let Some(size) = id3 {
         let mut marker = [0u8; 4];
         if read_up_to(source, size, &mut marker)? == 4 && &marker == b"fLaC" {
-            return flac(source, size, limits);
+            return flac(source, size, limits, vorbis::comments);
         }
         // A tag larger than the limits allow is left unread, as damage is.
         let Ok(len) = limits.allocation(size, 0) else {
@@ -55,7 +58,7 @@ pub fn read<S: Source + ?Sized>(
         return Ok(id3::frames(&tag));
     }
     if head.starts_with(b"OggS") {
-        return ogg(source, limits);
+        return ogg(source, limits, vorbis::comments);
     }
     if head
         .get(4..8)
@@ -67,11 +70,33 @@ pub fn read<S: Source + ?Sized>(
     Ok(Vec::new())
 }
 
-/// A FLAC file's Vorbis comments, its marker at byte `at`.
+/// The Vorbis comment fields of a FLAC file (an ID3v2 tag before it aside) or an Ogg file's
+/// first stream, each as the file holds it, none renamed or joined, within `limits`; none for
+/// other files.
+pub(crate) fn comment_fields<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+) -> Result<Vec<(String, String)>, Error> {
+    let mut head = [0u8; 10];
+    let got = read_up_to(source, 0, &mut head)?;
+    let head = head.get(..got).unwrap_or_default();
+    let at = id3::tag_size(head).unwrap_or(0);
+    let mut marker = [0u8; 4];
+    if read_up_to(source, at, &mut marker)? == 4 && &marker == b"fLaC" {
+        return flac(source, at, limits, vorbis::fields);
+    }
+    if head.starts_with(b"OggS") {
+        return ogg(source, limits, vorbis::fields);
+    }
+    Ok(Vec::new())
+}
+
+/// A FLAC file's Vorbis comments, its marker at byte `at`, read by `parse`.
 fn flac<S: Source + ?Sized>(
     source: &S,
     at: u64,
     limits: &Limits,
+    parse: vorbis::Parse,
 ) -> Result<Vec<(String, String)>, Error> {
     let mut at = at.saturating_add(4);
     for step in 1.. {
@@ -88,7 +113,7 @@ fn flac<S: Source + ?Sized>(
             };
             let mut body = vec![0u8; len];
             read_exact_at(source, at.saturating_add(4), &mut body)?;
-            return Ok(vorbis::comments(&body));
+            return Ok(parse(&body));
         }
         if kind & 0x80 != 0 {
             break;
@@ -98,8 +123,12 @@ fn flac<S: Source + ?Sized>(
     Ok(Vec::new())
 }
 
-/// The comments of an Ogg file's first stream: the packet after its first.
-fn ogg<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<(String, String)>, Error> {
+/// The comments of an Ogg file's first stream, the packet after its first, read by `parse`.
+fn ogg<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    parse: vorbis::Parse,
+) -> Result<Vec<(String, String)>, Error> {
     let mut reader = pieria_ogg::OggReader::new(source, *limits);
     let mut serial = None;
     let mut flac = false;
@@ -114,7 +143,7 @@ fn ogg<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<(String, S
                 flac = pieria_ogg::identify(packet.data) == pieria_ogg::OggCodec::Flac;
             }
             Some(s) if s == packet.serial => {
-                if let Some(comments) = vorbis::header_comments(packet.data, flac) {
+                if let Some(comments) = vorbis::header_comments(packet.data, flac, parse) {
                     return Ok(comments);
                 }
                 // FLAC in Ogg carries its metadata blocks a packet each, in any order.
@@ -134,6 +163,12 @@ pub(crate) fn in_lower_case(tags: Vec<(String, String)>) -> BTreeMap<String, Str
     tags.into_iter()
         .map(|(name, value)| (name.to_lowercase(), value))
         .collect()
+}
+
+/// The comments of an Ogg stream's packet, if it is the stream's comment header (Vorbis's,
+/// Opus's, or for a FLAC stream, `flac`, a Vorbis comment block), named as [`read`] names them.
+pub(crate) fn stream_comments(packet: &[u8], flac: bool) -> Option<Vec<(String, String)>> {
+    vorbis::header_comments(packet, flac, vorbis::comments)
 }
 
 /// Reads up to `buf.len()` bytes at `at`, as many as the source holds there.

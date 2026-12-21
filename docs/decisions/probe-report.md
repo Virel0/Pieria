@@ -12,17 +12,34 @@ its observed signal is clear, unknown otherwise.
 In MP4 and QuickTime files, a sample description's channel count is used only for codecs whose
 own headers don't give one (PCM, ALAC); AAC files were seen giving 2 there for 5.1 and 7.1, and
 AC-3's carriage says to ignore it. A stream is default when its track is enabled, as ffprobe
-reports it. Macintosh language codes are given as their ISO 639-2/T codes. `colr` gives only its
+reports it. Its title is its track's `name` user data, which ffprobe doesn't read, and its roles
+the `kind` atoms of MPEG-DASH's role scheme ffmpeg writes, as ffprobe reads them
+(`docs/observations/mp4-track-labels.md`): forced, commentary, for the hard of hearing
+(`caption`) and for the visually impaired (`description`); a role a track doesn't name is
+unknown. Macintosh language codes are given as their ISO 639-2/T codes. `colr` gives only its
 three colour codes, as Apple documents them; the range comes from the stream. MPEG-1 and MPEG-2
 audio objects (`mp4a` with object type 0x6B or 0x69) are named MP3, as ffprobe names them, though
 the type doesn't say which layer they are: ffprobe named MP2 in such a track MP3 too, and a host
 reading the report should see what it saw from ffprobe. Decoders read each frame's layer from
 its header. Chapters come from the chapter list Apple's QuickTime File Format
 describes, a text track named by a `chap` reference, with times as the track stores them; that
-track is reported as data, as ffprobe does, not as subtitles. Nero's `chpl` atom, which has no
-free specification, isn't read. A fragmented file lasts until its longest track's samples end
+track is reported as data, as ffprobe does, not as subtitles. A file without one gives the
+chapters of Nero's `chpl` atom in its user data, which has no free specification, as observed
+(`docs/observations/mp4-nero-chapters.md`), each ending where the next starts and the last where
+the movie does. A fragmented file lasts until its longest track's samples end
 in decode time, or as long as its movie header says if that's longer; ffprobe's duration can
 differ from this by a frame or so (`docs/observations/mp4-fragments.md`).
+
+MP3 files give the chapters of their ID3v2 tag's `CHAP` frames (id3.org's ID3v2 Chapter Frame
+Addendum), with the frames' start and end times and `TIT2` titles, in the tag's order, as
+ffprobe gives them, leaving out a frame whose own frames run past it; FLAC and Ogg files those
+of their `CHAPTERxxx` comments, a number's later comments taking the place of its earlier ones,
+in the order of their starts, each ending where the next starts and the last where the file does
+(`docs/observations/tag-chapters.md`). More chapters than `Limits::max_elements` allows fail the
+probe, as Matroska's do. A chapter time's fraction is read as a decimal fraction
+of a second, where ffmpeg reads `.5` as 5 ms, and a `CHAP` frame without a title has none, where
+ffprobe titles it by its element ID. An Ogg file's last chapter ends where Pieria's duration
+does, without Opus's pre-skip.
 
 A file's start time is ffprobe's `start_time`, which Melete subtracts from packet times: a
 transport stream's earliest presentation time, Matroska's earliest first audio or video frame,
@@ -46,6 +63,10 @@ MPEG-1 video's aren't read. Video's reorder count, the frames its decoder holds 
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
 and from MPEG-2's low delay flag as observed; H.264 without the restriction leaves it unknown,
 where ffprobe gives a count ffmpeg works out by decoding.
+A video stream's parameter sets are in the stream only where its configuration record holds
+none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
+`av1C` without a sequence header among its configuration OBUs; its details then come from the
+first frame's (the flag stands where no frame gives them), and ffprobe's `extradata_size` is the bare record's (7 bytes for H.264, 4 for AV1).
 VP9's bit depth and colour come from its first frame, where that frame is a key frame whose
 uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7, 6.2): the bit
 depth, `color_range` as the range, and `color_space` as H.273's matrix. VP9 carries no primaries

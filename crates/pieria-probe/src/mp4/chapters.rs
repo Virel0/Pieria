@@ -68,6 +68,62 @@ pub(super) fn chapters<S: Source + ?Sized>(
     Ok(chapters)
 }
 
+/// The chapters of Nero's chapter list, a `chpl` atom in the movie's user data, as observed
+/// (`docs/observations/mp4-nero-chapters.md`), for files without a QuickTime chapter list: a
+/// version byte, three bytes of flags, four more bytes in version 1, a count of one byte, then
+/// each chapter's start in units of 100 ns (eight bytes), its title's length (one byte) and its
+/// title in UTF-8. Each ends where the next starts, the last where the movie does
+/// (`duration_ns`). A list cut short gives the chapters before the cut.
+pub(super) fn nero<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    duration_ns: Option<u64>,
+) -> Result<Vec<Chapter>, Error> {
+    let Some(atom) = pieria_mp4::user_data(source, limits, b"chpl")? else {
+        return Ok(Vec::new());
+    };
+    let Some((&version, rest)) = atom.split_first() else {
+        return Ok(Vec::new());
+    };
+    let skip = if version == 1 { 7 } else { 3 };
+    let Some((&count, mut rest)) = rest.get(skip..).and_then(<[u8]>::split_first) else {
+        return Ok(Vec::new());
+    };
+    limits.elements(u64::from(count), 0)?;
+    let mut starts = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let Some((start, after)) = rest.split_first_chunk::<8>() else {
+            break;
+        };
+        let Some((&len, after)) = after.split_first() else {
+            break;
+        };
+        let Some((text, after)) = after.split_at_checked(usize::from(len)) else {
+            break;
+        };
+        rest = after;
+        let start_ns = u64::from_be_bytes(*start).saturating_mul(100);
+        let title = String::from_utf8(text.to_vec())
+            .ok()
+            .filter(|t| !t.is_empty());
+        starts.push((start_ns, title));
+    }
+    let ends = starts
+        .iter()
+        .skip(1)
+        .map(|(start, _)| Some(*start))
+        .chain([duration_ns]);
+    Ok(starts
+        .iter()
+        .zip(ends)
+        .map(|((start_ns, title), end_ns)| Chapter {
+            start_ns: *start_ns,
+            end_ns: end_ns.filter(|end| end >= start_ns),
+            title: title.clone(),
+        })
+        .collect())
+}
+
 /// A text sample's text, as a title: UTF-16 after a big-endian byte order mark, else UTF-8,
 /// as Apple's language codes page says Unicode text is stored. None if it's empty, cut short,
 /// or not valid in its encoding.

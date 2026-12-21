@@ -10,7 +10,8 @@
 //! from. [`matrices`] gives each track's display matrix, which turns a picture to be shown.
 //! [`each_sample`] reads the samples' data, for jobs that copy it. [`Movie::gapless`] is
 //! Apple's note of an encoder's priming and padding, as observed in its files
-//! (`docs/observations/m4a-gapless.md`), and [`items`] the movie's metadata items, its tags.
+//! (`docs/observations/m4a-gapless.md`), [`items`] the movie's metadata items, its tags, and
+//! [`user_data`] any other atom of the movie's user data, such as Nero's chapter list.
 //!
 //! Version 1 headers (64-bit times, as used for very long files) aren't described by these
 //! specifications, so they're refused as unsupported. QuickTime's version 1 and 2 sound
@@ -24,6 +25,7 @@ mod fragments;
 mod gapless;
 mod items;
 mod keyframes;
+mod labels;
 mod language;
 mod matrix;
 mod movie;
@@ -36,8 +38,9 @@ pub use atom::FourCc;
 pub use entry::{Entry, EntryKind, ExtraAtom};
 pub use fragments::{FragmentDefaults, FragmentSample, Fragments, fragments};
 pub use gapless::Gapless;
-pub use items::{Item, items};
+pub use items::{Item, items, user_data};
 pub use keyframes::{Keyframe, keyframes};
+pub use labels::{Labels, labels};
 pub use matrix::{Matrix, matrices};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};

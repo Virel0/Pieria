@@ -187,3 +187,89 @@ fn stops_when_asked() {
     .unwrap();
     assert_eq!(got, [vec![0], vec![1]]);
 }
+
+#[test]
+fn reads_the_packets_that_start_within_a_stretch() {
+    let mut file = Vec::new();
+    for i in 0..5u8 {
+        file.extend(packet(
+            0x101,
+            true,
+            false,
+            &[pes_start(0xC0, 0), vec![i; 4]].concat(),
+        ));
+        file.extend(packet(0x101, false, false, &[i; 20]));
+    }
+    let mut got = Vec::new();
+    // From the middle of the second PES packet (its continuation) to the start of the fifth:
+    // the third and fourth, the fourth completed from the packet after it.
+    let bytes = 3 * 188 + 10..8 * 188;
+    each_payload_between(
+        &file,
+        &ts(&[0x101]),
+        0x101,
+        bytes,
+        &Limits::default(),
+        |p, _| {
+            got.push((p.offset, p.data.first().copied()));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(got, [(4 * 188, Some(2)), (6 * 188, Some(3))]);
+    // The first time after a point is the first PES packet start's.
+    let ts = ts(&[0x101]);
+    let found = crate::first_pts_between(&file, &ts, 0x101, 5 * 188..u64::MAX).unwrap();
+    let (pts, _) = crate::pes::timestamps(&pes_start(0xC0, 0));
+    assert_eq!(found, pts);
+    assert!(pts.is_some());
+    assert_eq!(
+        crate::first_pts_between(&file, &ts, 0x102, 0..u64::MAX).unwrap(),
+        None
+    );
+    assert_eq!(
+        crate::first_pts_between(&file, &ts, 0x101, 9 * 188..u64::MAX).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn tells_which_packets_are_marked_as_random_access_points() {
+    let mut file = Vec::new();
+    for i in 0..4u8 {
+        let mut start = packet(
+            0x101,
+            true,
+            false,
+            &[pes_start(0xE0, 0), vec![i; 4]].concat(),
+        );
+        if i % 2 == 0 {
+            // The adaptation field's flags: random access.
+            start[5] |= 0x40;
+        }
+        file.extend(start);
+        file.extend(packet(0x101, false, false, &[i; 20]));
+    }
+    let mut got = Vec::new();
+    each_payload_between(
+        &file,
+        &ts(&[0x101]),
+        0x101,
+        0..u64::MAX,
+        &Limits::default(),
+        |p, marked| {
+            got.push((p.offset, marked));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        [
+            (0, true),
+            (2 * 188, false),
+            (4 * 188, true),
+            (6 * 188, false)
+        ]
+    );
+}

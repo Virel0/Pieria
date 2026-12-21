@@ -95,11 +95,12 @@ fn attachments(mkv: &Matroska) -> Vec<Attachment> {
         .collect()
 }
 
-/// Whether a codec keeps its description in its frames rather than its setup data.
+/// Whether a codec keeps its description in its frames rather than its setup data, or may: an
+/// H.264 or AV1 track's codec private data can leave its parameter sets to the frames.
 fn needs_frames(codec: &Codec) -> bool {
     matches!(
         codec,
-        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::Av1
+        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::H264 | Codec::Av1
     )
 }
 
@@ -178,7 +179,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
     let v = t.video.as_ref();
     let container_colour = track_colour(t);
     let facts = match codec {
-        Codec::H264 => video::h264(&t.codec_private),
+        Codec::H264 => video::h264(&t.codec_private, frame),
         Codec::Hevc => video::hevc(&t.codec_private, frame),
         Codec::Av1 => video::av1(&t.codec_private, frame),
         Codec::Mpeg2Video => {

@@ -139,6 +139,46 @@ pub fn access_points_where<S: Source + ?Sized>(
     Ok(points)
 }
 
+/// How many packets [`first_pts_between`] reads at once: a few kilobytes, as a stream's next
+/// PES packet start is seldom further.
+const LOOK: usize = 32;
+
+/// The presentation time of stream `pid`'s first PES packet that starts in the transport packets
+/// starting within `bytes` of the file (`bytes.start` rounded down to a packet's start), read a
+/// few packets at a time: for finding where a time lies in the file by bisection.
+pub fn first_pts_between<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    pid: u16,
+    bytes: std::ops::Range<u64>,
+) -> Result<Option<u64>, Error> {
+    let framing = Framing::of(ts);
+    let size = framing.size.max(1) as u64;
+    let mut at = bytes.start / size * size;
+    let mut block = vec![0; framing.size * LOOK];
+    while at < bytes.end {
+        let have = fill(source, at, &mut block)?;
+        let packets = block.get(..have).unwrap_or(&[]).chunks_exact(framing.size);
+        for (offset, raw) in (0..).map(|i: u64| at.saturating_add(i * size)).zip(packets) {
+            if offset >= bytes.end {
+                return Ok(None);
+            }
+            let body_at = offset.saturating_add(framing.prefix as u64);
+            let Some(Ok(p)) = raw.get(framing.prefix..).map(|b| packet::parse(b, body_at)) else {
+                continue;
+            };
+            if let (true, (Some(pts), _)) = (p.pid == pid, start_times(&p)) {
+                return Ok(Some(pts));
+            }
+        }
+        if have < block.len() {
+            break;
+        }
+        at = at.saturating_add(have as u64);
+    }
+    Ok(None)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Framing {
     size: usize,
