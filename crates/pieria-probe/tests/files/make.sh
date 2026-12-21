@@ -968,3 +968,36 @@ open("tags-languages.mka", "wb").write(data[:segment] + sized + body)
 PY
 ffprobe -v error -show_entries format_tags -of default=nw=1 tags-languages.mka |
   sed 's/^TAG://' > tags-languages-ffprobe.txt
+
+# Channel layouts: Blu-ray LPCM in every layout ffmpeg's encoder takes, a millisecond of silence
+# in one transport stream each; and AAC in layouts no channel configuration gives, for which
+# ffmpeg's encoder writes a program configuration, in one MP4 file. Then ffprobe's `index channels
+# layout` of each stream of these and of other crates' AAC files with a program configuration, a
+# line each after the file's name.
+silence() {
+  duration=$1
+  shift
+  for layout in "$@"; do
+    printf ' -f lavfi -i aevalsrc=0:d=%s:s=48000:c=%s' "$duration" "$layout"
+  done
+}
+# shellcheck disable=SC2046,SC2086
+ffmpeg $quiet $(silence 0.001 mono stereo 3.0 4.0 quad 5.0 5.1 7.0 7.1) -map 0 -map 1 -map 2 \
+  -map 3 -map 4 -map 5 -map 6 -map 7 -map 8 -c:a pcm_bluray -sample_fmt s16 \
+  -mpegts_m2ts_mode 1 layouts-lpcm.m2ts
+# shellcheck disable=SC2046,SC2086
+ffmpeg $quiet $(silence 0.02 2.1 quad hexagonal '6.1(back)' '7.1(wide)' octagonal) -map 0 -map 1 \
+  -map 2 -map 3 -map 4 -map 5 -c:a aac layouts-aac.mp4
+for name in pieria-probe/layouts-lpcm.m2ts pieria-probe/layouts-aac.mp4 \
+  pieria-audio/aac-quad.aac pieria-audio/aac-quad.m4a pieria-audio/aac-quad.mka \
+  pieria-aac/ff-hexagonal-32k-chirp.aac pieria-aac/ff-7.1wide-16k-sine.aac \
+  pieria-aac/program-order.aac pieria-aac/program-change.aac pieria-headers/aac-2.1.mp4; do
+  echo "$name"
+  # A transport stream's streams are listed again under its program.
+  ffprobe -v error -show_entries stream=index,channels,channel_layout -of json \
+    "../../../${name%/*}/tests/files/${name#*/}" 2> /dev/null | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["streams"]:
+    print(s["index"], s["channels"], s.get("channel_layout", ""))
+'
+done > layouts-ffprobe.txt

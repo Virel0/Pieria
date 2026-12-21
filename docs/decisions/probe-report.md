@@ -138,7 +138,7 @@ Date: 2026-12-19
 Decided 2026-12-19: AAC and MPEG audio give speakers too. AAC's channel configurations 1 to 7
 and 11 take the layouts ffprobe names for them in committed files, with 12 given the 7.1 layout
 as well though no committed file holds it; configuration 0, whose program configuration element
-places the channels, gives none. MPEG audio gives the centre for one channel and a pair for two.
+places the channels, gave none until the last decision below. MPEG audio gives the centre for one channel and a pair for two.
 The positions of AAC's table come from what ffprobe names, a black box, since ISO/IEC 14496-3 is
 paid for (`docs/observations/channel-layouts.md`). Why: an app replacing ffprobe needs a layout
 for its most common codecs, and every mask given matches ffprobe's layout on the committed
@@ -199,4 +199,8 @@ Decided 2026-12-21: the report's last gaps against ffprobe are closed where its 
 observed or a free specification gives it, and left as unknown elsewhere. A Matroska tag in a
 language is named by its older language element alone, and by its bare name too where its default
 flag is written as set (`docs/observations/matroska-tags.md`); the names a file makes this way
-count against the limits, as they double at each level tags nest.
+count against the limits, as they double at each level tags nest. AAC with
+channel configuration 0 gives the speakers its program configuration places, as ffmpeg was
+observed to name them (`docs/observations/aac-program-config.md`), and none where ffmpeg doesn't
+lay the program out by position; Blu-ray LPCM gives those of its channel code
+(`docs/observations/channel-layouts.md`).

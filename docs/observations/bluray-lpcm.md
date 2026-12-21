@@ -35,5 +35,5 @@ next even one × 2 bytes for 16 bits or 3 for 24. That number of samples, at the
 lasts the packet's duration, within the clock's rounding. The padding shows in the sizes: mono
 takes as many bytes as stereo, 3.0 as many as 4.0, 5.0 as 5.1 and 7.0 as 7.1.
 
-Other codes, and nonzero low bits, weren't seen and are refused. The channel codes were
-observed with their counts, not their speakers, so no speaker positions are given.
+Other codes, and nonzero low bits, weren't seen and are refused. The channel codes' speakers
+were observed later, from ffprobe's layouts (`channel-layouts.md`).

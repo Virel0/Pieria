@@ -136,3 +136,17 @@ fn a_configs_program_lays_out_the_first_frame_it_reads() {
         (Some(AudioProfile::HeAac), Some(44_100), Some(2))
     );
 }
+
+#[test]
+fn a_programs_speakers_are_those_its_decoded_channels_feed() {
+    // A mono core with SBR decodes to two channels, the front pair, under a program of one
+    // single too; a program is no layout for channels it doesn't count.
+    let mono = frames("at-he-mono-44k-chirp.aac");
+    let raw: Vec<&[u8]> = mono.iter().map(|f| &f[7..]).collect();
+    let config = [0x13, 0x80, 0x05, 0xC4, 0x00, 0x00, 0x00, 0x00];
+    let a = aac_details(&config, &raw).unwrap();
+    assert_eq!(a.speakers, Some(speakers::L | speakers::R));
+    // Without a frame to tell, one channel or two aren't told apart, nor where they play.
+    let a = aac_details(&config, &[]).unwrap();
+    assert_eq!((a.channels, a.speakers), (None, None));
+}
