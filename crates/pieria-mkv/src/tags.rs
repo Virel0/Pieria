@@ -26,39 +26,27 @@ pub struct Tag {
     pub simple_tags: Vec<SimpleTag>,
 }
 
-/// One named value, maybe with tags about it. Two are equal when they say the same, whatever
-/// elements they say it with ([`SimpleTag::older_language`] and [`SimpleTag::default_flag`]).
-#[derive(Debug, Clone)]
+/// One named value, maybe with tags about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleTag {
     /// Its name, such as `TITLE` or `DURATION`.
     pub name: String,
     /// Its language as a BCP 47 tag, or Matroska's older code ("und" when unset).
     pub language: String,
     /// Matroska's older language element as written, if the tag has one, whatever its BCP 47
-    /// tag says: ffprobe names tags by it alone. The writer goes by `language`.
+    /// tag says: ffprobe names tags by it alone. The writer writes it as it is, and `language`
+    /// as a BCP 47 tag where that says something else.
     pub older_language: Option<String>,
     /// Whether it's the value to use when no language is preferred.
     pub default: bool,
     /// That flag as written, if the tag has one: ffprobe takes a tag without it as not default.
-    /// The writer goes by `default`.
+    /// The writer writes `default`, leaving it out where it's true and this is `None`.
     pub default_flag: Option<bool>,
     /// Its value.
     pub value: TagValue,
     /// Tags about this one.
     pub children: Vec<SimpleTag>,
 }
-
-impl PartialEq for SimpleTag {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.language == other.language
-            && self.default == other.default
-            && self.value == other.value
-            && self.children == other.children
-    }
-}
-
-impl Eq for SimpleTag {}
 
 /// A tag's value.
 #[derive(Debug, Clone, PartialEq, Eq)]

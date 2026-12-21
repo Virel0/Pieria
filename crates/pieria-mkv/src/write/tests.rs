@@ -141,6 +141,7 @@ fn tags() -> Vec<Tag> {
     nested.children = vec![simple("CHARACTER", TagValue::String("Bob".to_owned()))];
     nested.language = "de-AT".to_owned();
     nested.default = false;
+    nested.default_flag = Some(false);
     vec![
         Tag {
             target_type_value: 50,

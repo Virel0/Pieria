@@ -39,6 +39,8 @@ const FILES: &[&str] = &[
     "../pieria-subs/tests/files/pgs.mkv",
     "../pieria-subs/tests/files/vobsub.mkv",
     "../pieria-audio/tests/files/vorbis.mka",
+    // Tags in languages, by the older element, the BCP 47 one and both, some marked as default.
+    "../pieria-probe/tests/files/tags-languages.mka",
 ];
 
 fn bytes(name: &str) -> Vec<u8> {

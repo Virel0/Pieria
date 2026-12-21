@@ -131,8 +131,8 @@ fn tells_a_tags_language_and_default_flag_as_written() {
     assert_eq!(both.older_language.as_deref(), Some("fre"));
     assert_eq!((both.language.as_str(), both.default), ("fr", false));
     assert_eq!(both.default_flag, Some(false));
-    // Saying what the elements' defaults say makes the same tag.
+    // Saying what the elements' defaults say means the same, but isn't written the same.
     let said = written(&[text(ids::TAG_LANGUAGE, "und"), u(ids::TAG_DEFAULT, 1)]);
-    assert_eq!(said, bare);
-    assert_ne!(both, bare);
+    assert_eq!((said.language.as_str(), said.default), ("und", true));
+    assert_ne!(said, bare);
 }

@@ -457,10 +457,17 @@ fn simple(out: &mut Vec<u8>, s: &SimpleTag, depth: u32, limits: &Limits) -> Resu
     limits.depth(depth, 0)?;
     master(out, ids::SIMPLE_TAG, |m| {
         utf8(m, ids::TAG_NAME, &s.name)?;
-        if s.language != "und" {
-            language(m, ids::TAG_LANGUAGE, ids::TAG_LANGUAGE_BCP47, &s.language)?;
+        // As the source has them: readers that know only the older language, and those that take
+        // a tag without the flag as not default, name the tag by them.
+        if let Some(older) = &s.older_language {
+            string(m, ids::TAG_LANGUAGE, older)?;
         }
-        flag(m, ids::TAG_DEFAULT, s.default)?;
+        if s.language != s.older_language.as_deref().unwrap_or("und") {
+            string(m, ids::TAG_LANGUAGE_BCP47, &s.language)?;
+        }
+        if s.default_flag.is_some() || !s.default {
+            flag(m, ids::TAG_DEFAULT, s.default)?;
+        }
         match &s.value {
             TagValue::String(text) => utf8(m, ids::TAG_STRING, text)?,
             TagValue::Binary(data) => bytes(m, ids::TAG_BINARY, data)?,

@@ -118,7 +118,7 @@ fn copies_back(data: &[u8], mkv: &Matroska, limits: &Limits) {
 /// What a copy keeps beside the codecs and frames, as text so that a float that's not a number
 /// compares equal to itself: the segment links, each track's video settings and block addition
 /// mappings, the segment links of the chapters in editions that have any, and the target type
-/// names of tags that hold any.
+/// names and simple tags of tags that hold any.
 fn metadata(m: &Matroska) -> String {
     fn links(chapters: &[Chapter], out: &mut Vec<Option<[u8; 16]>>) {
         for c in chapters {
@@ -135,15 +135,15 @@ fn metadata(m: &Matroska) -> String {
         .iter()
         .map(|t| (&t.video, &t.block_additions))
         .collect();
-    let names: Vec<_> = m
+    let tags: Vec<_> = m
         .tags
         .iter()
         .filter(|t| !t.simple_tags.is_empty())
-        .map(|t| &t.target_type)
+        .map(|t| (&t.target_type, &t.simple_tags))
         .collect();
     format!(
         "{:?}",
-        ((m.segment_uuid, m.prev_uuid, m.next_uuid), tracks, chapters, names)
+        ((m.segment_uuid, m.prev_uuid, m.next_uuid), tracks, chapters, tags)
     )
 }
 
