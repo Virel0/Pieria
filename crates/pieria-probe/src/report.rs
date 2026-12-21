@@ -197,7 +197,7 @@ pub struct Video {
     /// Whether HDR10+ dynamic metadata (SMPTE ST 2094-40) comes with the first frame, as an
     /// ITU-T T.35 message: in an H.264 or HEVC SEI message, an AV1 metadata OBU, or a Matroska
     /// block addition. HDR10 without it ([`Hdr::Pq`] alone, with or without a mastering
-    /// display) leaves it false; so does a stream whose first frame wasn't read, as in AVI.
+    /// display) leaves it false; so does a stream whose first frame wasn't read.
     #[cfg_attr(feature = "serde", serde(default))]
     pub hdr10_plus: bool,
     /// Whether the stream is interlaced, if it or the file says.

@@ -233,7 +233,10 @@ fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u
             18 => Some(Hdr::Hlg),
             _ => None,
         }),
-        hdr10_plus: false,
+        // AVI keeps H.264 and HEVC after start codes.
+        hdr10_plus: frame.is_some_and(|f| {
+            crate::hdr10_plus::in_frame(codec, f, crate::hdr10_plus::Units::StartCodes)
+        }),
         dolby_vision: None,
         interlaced: facts
             .interlaced
