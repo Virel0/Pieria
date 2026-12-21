@@ -191,6 +191,15 @@ fn stream(index: usize, l: &Logical) -> Stream {
         commentary: None,
         // From its last granule position, once that's found.
         duration_ns: None,
+        // Vorbis's nominal rate, from its identification header, as ffprobe gives it.
+        bit_rate: match l.codec {
+            OggCodec::Vorbis => pieria_headers::vorbis::parse_identification(packet)
+                .ok()
+                .and_then(|i| i.bitrate_nominal)
+                .map(u64::from)
+                .filter(|b| *b > 0),
+            _ => None,
+        },
         details,
     }
 }

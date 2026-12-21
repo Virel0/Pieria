@@ -237,7 +237,7 @@ pub(super) fn truehd<S: Source + ?Sized>(source: &S) -> Result<Described, Error>
 }
 
 /// The first [`START`] bytes of `source`, or all of it if it's shorter.
-fn read_start<S: Source + ?Sized>(source: &S) -> Result<Vec<u8>, Error> {
+pub(super) fn read_start<S: Source + ?Sized>(source: &S) -> Result<Vec<u8>, Error> {
     let mut start = vec![0u8; START];
     let got = read_up_to(source, 0, &mut start)?;
     start.truncate(got);

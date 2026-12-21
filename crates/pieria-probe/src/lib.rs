@@ -11,6 +11,7 @@
 
 mod audio;
 mod avi;
+mod bit_rates;
 mod codec;
 mod keyframes;
 mod mkv;

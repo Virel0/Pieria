@@ -143,3 +143,18 @@ The positions of AAC's table come from what ffprobe names, a black box, since IS
 paid for (`docs/observations/channel-layouts.md`). Why: an app replacing ffprobe needs a layout
 for its most common codecs, and every mask given matches ffprobe's layout on the committed
 files but one whose programme changes mid-stream, where the first frame's layout is kept.
+
+Decided 2026-12-21: each stream gives its bit rate where a header or table gives it as ffprobe
+gives a stream's `bit_rate`, by the rules observed in `docs/observations/stream-bit-rates.md`:
+the rate AC-3's frame header names, E-AC-3's first program's size over its samples, and DTS's
+core rate where it has no extension substream, in every container; PCM's rate times its channels
+times its depth, Blu-ray's with an odd channel count padded to even; MPEG audio's first frame's
+rate in Matroska and AVI; an AVI audio format's average bytes a second; Vorbis's nominal rate in
+Ogg; and for every other MP4 track, its sample sizes over its media header's duration or its
+samples' durations' sum where that's shorter, rounded down (in a fragmented file, over all its
+samples' durations, rounded to the nearest; without samples, its `esds` average). A Matroska
+track's `BPS` tag isn't given as the rate, as ffprobe gives it only as a tag. Where ffprobe
+estimates a rate from the packets it reads (AAC in ADTS files and transport streams, MPEG audio
+in transport streams and raw files), Pieria gives none. Why: every rate given matched ffprobe's
+on the committed files, and an estimate would differ from ffprobe's by however many packets each
+read.

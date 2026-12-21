@@ -3,7 +3,7 @@
 //! its first sample is.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_mp4::{Movie, Sample, Track};
+use pieria_mp4::{Movie, Sample, SampleSizes, Track};
 
 /// The most distinct sample durations kept per track; a frame rate needs only the commonest.
 const MAX_DURATIONS: usize = 64;
@@ -25,10 +25,17 @@ pub(super) struct Timing {
     pub earliest: Option<i64>,
     /// How many of its first samples have been looked at for that.
     pub looked_at: usize,
+    /// Its samples' sizes' sum, in its sample tables and fragments.
+    pub bytes: u128,
+    /// Its samples' durations' sum, in the media's ticks.
+    pub ticks: u128,
 }
 
 impl Timing {
     fn add(&mut self, duration: u32, count: u64) {
+        self.ticks = self
+            .ticks
+            .saturating_add(u128::from(duration) * u128::from(count));
         if let Some((_, n)) = self.durations.iter_mut().find(|(d, _)| *d == duration) {
             *n = n.saturating_add(count);
         } else if self.durations.len() < MAX_DURATIONS {
@@ -75,6 +82,7 @@ pub(super) fn timings<S: Source + ?Sized>(
         };
         t.first(&f.sample);
         t.add(f.duration, 1);
+        t.bytes = t.bytes.saturating_add(u128::from(f.sample.size));
         t.end = t
             .end
             .max(f.sample.decode_time.saturating_add(u64::from(f.duration)));
@@ -84,7 +92,13 @@ pub(super) fn timings<S: Source + ?Sized>(
 
 /// A track's timing from its sample tables alone.
 fn tables(t: &Track) -> Result<Timing, Error> {
-    let mut timing = Timing::default();
+    let mut timing = Timing {
+        bytes: match &t.sample_tables.sizes {
+            SampleSizes::Constant { size, count } => u128::from(*size) * u128::from(*count),
+            SampleSizes::Each(sizes) => sizes.iter().map(|s| u128::from(*s)).sum(),
+        },
+        ..Timing::default()
+    };
     for run in &t.sample_tables.times {
         timing.add(run.duration, u64::from(run.count));
         timing.end = timing

@@ -5,6 +5,7 @@ use pieria_core::{Error, Limits, Source};
 use pieria_headers::{aac, dolby_vision, latm};
 use pieria_mkv::{Interlacing, Matroska, TagValue, Track, TrackKind};
 
+use crate::bit_rates;
 use crate::report::{
     Attachment, Chapter, Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream,
     Subtitle, Video,
@@ -224,6 +225,8 @@ fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
         commentary: t.commentary,
         // From the track's tags, which the file holds apart.
         duration_ns: None,
+        bit_rate: bit_rates::from_headers(&codec, frame, &details)
+            .or_else(|| bit_rates::mpeg_frame(&codec, frame)),
         codec,
         details,
     }

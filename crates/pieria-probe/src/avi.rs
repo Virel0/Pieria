@@ -9,6 +9,7 @@ use pieria_avi::{
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{aac, nal};
 
+use crate::bit_rates;
 use crate::mkv::{bit_rate, reduce};
 use crate::report::{Container, Details, Hdr, Report, SCHEMA, Stream, Video};
 use crate::{Codec, audio, video};
@@ -134,6 +135,13 @@ fn stream(place: usize, s: &AviStream, codec: Codec, frames: &[&[u8]]) -> Stream
         Format::Audio(w) => Details::Audio(audio_details(&codec, w, frames)),
         Format::Other(_) => Details::Other,
     };
+    let first = frames.first().copied();
+    let bit_rate = bit_rates::from_headers(&codec, first, &details)
+        .or_else(|| bit_rates::mpeg_frame(&codec, first))
+        .or(match &s.format {
+            Format::Audio(w) => Some(u64::from(w.avg_bytes_per_sec) * 8).filter(|b| *b > 0),
+            _ => None,
+        });
     Stream {
         index: place,
         id: place as u64,
@@ -148,6 +156,7 @@ fn stream(place: usize, s: &AviStream, codec: Codec, frames: &[&[u8]]) -> Stream
         commentary: None,
         // From its header and index, once they're read.
         duration_ns: None,
+        bit_rate,
         details,
     }
 }
