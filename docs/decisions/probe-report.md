@@ -205,4 +205,6 @@ observed to name them (`docs/observations/aac-program-config.md`), and none wher
 lay the program out by position; Blu-ray LPCM gives those of its channel code
 (`docs/observations/channel-layouts.md`). An Ogg file with a Vorbis stream still
 has no start time: ffprobe's follows from its packets' lengths in some files and not in others
-(`docs/observations/ogg-probe.md`).
+(`docs/observations/ogg-probe.md`). An AVI stream has no language,
+though its header has a field for one, because ffprobe gives none
+(`docs/observations/stream-languages.md`).
