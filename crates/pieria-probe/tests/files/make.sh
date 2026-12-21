@@ -769,6 +769,9 @@ PY
 ffmpeg $quiet -fflags +genpts -r 10 -f h264 -i "$work/hdr10plus.h264" -c copy hdr10plus-h264.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -f obu -i "$work/hdr10plus.obu" -c copy hdr10plus-av1.mp4
+# The HEVC stream in AVI, after start codes; ffprobe shows HDR10+ on each of its 5 frames.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hdr10plus.mkv -map 0:v -c copy -tag:v HEVC -bsf:v hevc_mp4toannexb hdr10plus.avi
 rm -r "$work"
 for name in hdr10plus.mkv hdr10plus.mp4 hdr10plus.ts hdr10plus-av1.mp4 hdr10plus-h264.mkv \
   hdr10plus-unmapped.webm ../../../pieria-mkv/tests/files/vp9-hdr10plus.webm \

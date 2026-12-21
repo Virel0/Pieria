@@ -25,7 +25,8 @@ Matroska's block additional mapping registry gives ITU-T T.35 metadata.
 ## What ffprobe takes as HDR10+
 
 - **HEVC:** a prefix SEI message of payload type 4 starting `B5 00 3C 00 01 04`, on every frame
-  that has one (10 of 10 frames), in Matroska, MP4 and transport streams alike. Changing the
+  that has one (10 of 10 frames), in Matroska, MP4 and transport streams alike, and in AVI
+  (`hdr10plus.avi`, the Matroska file's stream after start codes: 5 of 5 frames). Changing the
   country code (0xB4), the provider code (0x003B), the provider oriented code (0x0002) or the
   application identifier (3) left no HDR10+ on any frame; an application version of 0 or 2 was
   still taken, as was 1.

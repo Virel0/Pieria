@@ -53,3 +53,11 @@ fn keeps_hdr10_plus_apart_from_plain_hdr10() {
         assert_eq!((v.hdr, v.hdr10_plus), (Some(Hdr::Pq), plus), "{name}");
     }
 }
+
+#[test]
+fn tells_hdr10_plus_in_avi_from_its_first_frame() {
+    // HEVC after start codes in AVI, whose every frame ffprobe shows HDR10+ on.
+    let r = report("pieria-probe", "hdr10plus.avi");
+    let v = video(&r, 0);
+    assert_eq!((v.hdr, v.hdr10_plus), (Some(Hdr::Pq), true));
+}
