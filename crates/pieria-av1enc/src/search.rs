@@ -46,8 +46,9 @@ struct Trial {
     cost: f64,
 }
 
-/// Vectors a trial works in, kept from one trial to the next: each is cleared and sized by
-/// the trial that uses it, so what it holds between trials is never read.
+/// Vectors a trial works in, kept from one trial to the next: each is sized by the trial
+/// that uses it, which writes all of it before reading any, so what it holds between trials
+/// is never read.
 #[derive(Default)]
 struct Scratch {
     residual: Vec<i32>,
@@ -205,8 +206,10 @@ impl<'a> Search<'a> {
         room.residual.clear();
         room.residual
             .extend(source.iter().zip(pred).map(|(s, p)| s - p));
-        room.coefficients.clear();
-        room.coefficients.resize(n, 0.0);
+        // The transforms write every value of a block they hold whole, so what the trial
+        // before left in their outputs needs no clearing.
+        let whole = tx < 4 && n == (4usize << tx) * (4usize << tx);
+        sized(&mut room.coefficients, n, whole);
         let (residual, coefficients) = (&room.residual, &mut room.coefficients);
         self.forward
             .transform_in(residual, tx, kind, coefficients, &mut room.forward);
@@ -219,11 +222,9 @@ impl<'a> Search<'a> {
         }
         let mut recon = pred.to_vec();
         if end_of_block(&levels, tx) > 0 {
-            room.dequant.clear();
-            room.dequant.resize(n, 0);
+            sized(&mut room.dequant, n, whole);
             self.quantizer.dequantize(&levels, tx, &mut room.dequant);
-            room.inverse.clear();
-            room.inverse.resize(n, 0);
+            sized(&mut room.inverse, n, whole);
             let depth = self.frame.bit_depth;
             if inverse_2d(&room.dequant, tx, kind, depth, &mut room.inverse) {
                 let max = (1i32 << self.frame.bit_depth) - 1;
@@ -377,6 +378,14 @@ fn block_into(plane: &Plane, x: usize, y: usize, w: usize, out: &mut Vec<i32>) {
         out.extend(plane.row(x, y + i, w).iter().map(|&s| i32::from(s)));
     }
     out.resize(w * w, 0);
+}
+
+/// `v` with `n` values: zeros, or if `kept` whatever it held in those it already had.
+fn sized<T: Clone + Default>(v: &mut Vec<T>, n: usize, kept: bool) {
+    if !kept {
+        v.clear();
+    }
+    v.resize(n, T::default());
 }
 
 fn empty() -> Trial {

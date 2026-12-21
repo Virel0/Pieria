@@ -104,11 +104,19 @@ impl Wave<'_> {
             })
             .collect();
         let edges: Vec<Edges> = tiles.iter().map(|tile| new_edges(*tile)).collect();
-        let found = parallel::map(rows.len(), threads, |i| {
+        let order = turns(tiles);
+        let found = parallel::map(order.len(), threads, |n| {
+            let i = order.get(n).copied()?;
             let (t, r) = rows.get(i).copied()?;
             job(i, *tiles.get(t)?, r, edges.get(t)?)
         });
-        rows.iter().map(|&(t, _)| t).zip(found).collect()
+        let mut out: Vec<(usize, Option<T>)> = rows.iter().map(|&(t, _)| (t, None)).collect();
+        for (i, result) in order.into_iter().zip(found) {
+            if let Some(slot) = out.get_mut(i) {
+                slot.1 = result;
+            }
+        }
+        out
     }
 
     /// Searches the superblock row at 4 × 4 block row `r` of `tile`, taking the row before's
@@ -165,6 +173,29 @@ impl Wave<'_> {
         guard.finished = true;
         Some(search.finish())
     }
+}
+
+/// The order threads take the superblock rows of `tiles` in, each numbered as it comes
+/// counting through the tiles: every tile's first row, then every tile's second, and so on.
+/// A row waits only for the row before it in its own tile, which comes before it here too,
+/// so rows of different tiles never hold each other up, where a tile's own rows do wherever
+/// the row before is the slower.
+fn turns(tiles: &[TileRect]) -> Vec<usize> {
+    let counts = tiles
+        .iter()
+        .map(|tile| (tile.row_end.saturating_sub(tile.row_start)).div_ceil(SB4));
+    let counts: Vec<usize> = counts.collect();
+    let mut order = Vec::with_capacity(counts.iter().sum());
+    for k in 0..counts.iter().copied().max().unwrap_or(0) {
+        let mut first = 0;
+        for &count in &counts {
+            if k < count {
+                order.push(first + k);
+            }
+            first += count;
+        }
+    }
+    order
 }
 
 /// The edges of `tile`'s rows, before any is finished.
@@ -253,4 +284,50 @@ fn give(edge: &(Mutex<Edge>, Condvar), state: &mut TileState<'_>, r: usize, c: u
         e.done += 1;
     }
     edge.1.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turns;
+    use crate::frame::{SB4, TileRect};
+
+    #[test]
+    fn rows_are_taken_from_each_tile_in_turn_and_in_their_own_order() {
+        // Tiles of three, one and two superblock rows, their rows listed tile by tile.
+        let tile = |row_start, rows| TileRect {
+            row_start,
+            row_end: row_start + rows * SB4,
+            col_start: 0,
+            col_end: 2 * SB4,
+        };
+        let tiles = [tile(0, 3), tile(0, 1), tile(3 * SB4, 2)];
+        let rows: Vec<(usize, usize)> = tiles
+            .iter()
+            .enumerate()
+            .flat_map(|(t, tile)| {
+                (tile.row_start..tile.row_end)
+                    .step_by(SB4)
+                    .map(move |r| (t, r))
+            })
+            .collect();
+        let order = turns(&tiles);
+        let taken: Vec<(usize, usize)> = order.iter().map(|&i| rows[i]).collect();
+        let fourth = 3 * SB4;
+        assert_eq!(
+            taken,
+            [
+                (0, 0),
+                (1, 0),
+                (2, fourth),
+                (0, SB4),
+                (2, fourth + SB4),
+                (0, 2 * SB4)
+            ]
+        );
+        // A row never comes before the one it waits for, which one thread alone relies on.
+        for t in 0..tiles.len() {
+            let own: Vec<usize> = taken.iter().filter(|x| x.0 == t).map(|x| x.1).collect();
+            assert!(own.is_sorted(), "{own:?}");
+        }
+    }
 }

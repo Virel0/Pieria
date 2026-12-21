@@ -405,7 +405,11 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   - Blocks predicted badly are coded as inter blocks all the same, then tried again as
     intra blocks, which read the samples around them, in a second pass: a wavefront over
     the superblock rows that hold such blocks, the rest only handing their last sample row
-    on. An intra block is kept where it costs less.
+    on. An intra block is kept where it costs less. Threads take the rows a tile at a time
+    in turn, every tile's first row before any tile's second (decided 2026-12-19): a row
+    waits only on its own tile's rows, so four threads then work in four tiles, where they
+    took four rows of one tile, each waiting for the row above
+    (`docs/benchmarks/2026-12-19-av1-wave-turns.md`).
 
   Every thread count still codes the same stream. Key frames are searched as before.
   What it costs is the neighbours' vectors across superblock edges: at the same quantizer,
