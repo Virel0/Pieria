@@ -61,6 +61,9 @@ pub struct H264Sps {
     pub colour: Option<Colour>,
     /// The VUI's `num_units_in_tick` and `time_scale`, if it gives them.
     pub timing: Option<(u32, u32)>,
+    /// The VUI's `fixed_frame_rate_flag`: false where it gives no timing, or where the timing
+    /// is only a clock for variable-rate pictures.
+    pub fixed_frame_rate: bool,
     /// How many frames may come before another in decoding but after it in output: the VUI's
     /// `max_num_reorder_frames`, if its bitstream restriction gives it.
     pub max_num_reorder_frames: Option<u32>,
@@ -142,6 +145,7 @@ pub fn parse_sps(nal: &[u8]) -> Result<H264Sps, Error> {
         sample_aspect_ratio: vui.sample_aspect_ratio,
         colour: vui.colour,
         timing: vui.timing.map(|t| (t.num_units_in_tick, t.time_scale)),
+        fixed_frame_rate: vui.timing.is_some_and(|t| t.fixed_frame_rate),
         max_num_reorder_frames: vui.restriction.map(|r| r.max_num_reorder_frames),
     })
 }

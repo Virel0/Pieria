@@ -388,6 +388,11 @@ fn video_details(
             .unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio.or(e.atom(b"pasp").and_then(pasp)),
         frame_rate: frame_rate(t, timing).or(facts.frame_rate.map(|(n, d)| snap(n, d))),
+        average_frame_rate: crate::rates::nearest(
+            u128::from(timing.samples) * u128::from(t.timescale),
+            timing.ticks,
+            crate::rates::WIDE,
+        ),
         profile: facts.profile,
         profile_name: facts.profile_name,
         level: facts.level,

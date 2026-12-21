@@ -111,7 +111,10 @@ pub(crate) fn hevc_sps(nal: &[u8]) -> Option<Facts> {
         width: Some(sps.width),
         height: Some(sps.height),
         sample_aspect_ratio: sps.sample_aspect_ratio.map(|(w, h)| (w.into(), h.into())),
-        frame_rate: None,
+        frame_rate: sps
+            .timing
+            .filter(|(units, scale)| *units > 0 && *scale > 0)
+            .map(|(units, scale)| (u64::from(scale), u64::from(units))),
         profile: Some(sps.profile_idc.into()),
         profile_name: hevc_profile(sps.profile_idc),
         level: Some(sps.level_idc.into()),

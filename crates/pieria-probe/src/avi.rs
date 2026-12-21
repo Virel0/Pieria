@@ -208,6 +208,11 @@ fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u
         frame_rate: (s.rate > 0 && s.scale > 0)
             .then(|| reduce(u64::from(s.rate), u64::from(s.scale)))
             .or(facts.frame_rate),
+        average_frame_rate: crate::rates::nearest(
+            u128::from(s.rate),
+            u128::from(s.scale),
+            crate::rates::WIDE,
+        ),
         profile: facts.profile,
         profile_name: facts.profile_name,
         level: facts.level,

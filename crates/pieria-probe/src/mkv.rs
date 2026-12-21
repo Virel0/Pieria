@@ -266,6 +266,9 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
             .filter(|d| *d > 0)
             .map(|d| snap(1_000_000_000, d))
             .or(facts.frame_rate.map(|(n, d)| snap(n, d))),
+        average_frame_rate: t.default_duration_ns.and_then(|d| {
+            crate::rates::nearest(1_000_000_000, u128::from(d), crate::rates::MATROSKA)
+        }),
         profile: facts.profile,
         profile_name: facts.profile_name,
         level: facts.level,
