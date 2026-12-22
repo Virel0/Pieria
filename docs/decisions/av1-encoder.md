@@ -300,6 +300,13 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   written the same way, and so is any error reported. The tests that code on one thread
   and on several now also hold the two ways to the same bytes
   (`docs/benchmarks/2026-12-19-av1-two-step-writer.md`).
+- **Coefficient contexts a block at a time** (decided 2026-12-21). The contexts of
+  `coeff_base` and `coeff_br` (8.3.2) add up neighbours coded before the position, which in
+  the scans used here are the whole block's levels to its right and below: every one lies
+  on a later diagonal, which a test holds the scans to. So they are worked out from the
+  block's levels as bytes, a row at a time, with no `unsafe`, in place of one position after
+  another from the levels coded so far (`docs/benchmarks/2026-12-21-av1-contexts.md`). The
+  streams are the same.
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
   time going: the forward transform's two matrix products (a third of the encode before),
   the eight-tap filters of inter prediction, and the sums of absolute and squared differences
