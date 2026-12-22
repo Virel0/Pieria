@@ -61,7 +61,7 @@ fn squares_equal_the_sums_of_wider_samples() {
             let mut row = || -> Vec<u16> { (0..n).map(|_| rng.next() & mask).collect() };
             let (a, b) = (row(), row());
             let wide = |v: &[u16]| v.iter().map(|&s| i32::from(s)).collect::<Vec<_>>();
-            let twin = crate::simd::sse_twin(&wide(&a), &wide(&b));
+            let twin = crate::simd::plain::sse(&wide(&a), &wide(&b));
             assert_eq!(sse(&a, &b), twin, "{n} {mask}");
         }
         // The largest differences, whose sum over 256 samples nearly fills 32 bits.

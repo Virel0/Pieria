@@ -1,5 +1,6 @@
 use super::{along, along_twin, down, down_twin, plain};
-use crate::simd::{filter_columns_twin, filter_rows_twin, levels};
+use crate::simd::levels;
+use crate::simd::plain::{filter_columns, filter_rows};
 use crate::tables::SUBPEL_FILTERS;
 
 /// Numbers from a fixed seed, 0 to `below - 1`.
@@ -49,10 +50,10 @@ fn both_passes_agree(
         .collect();
     let (across, along) = (taps.0.map(i32::from), taps.1.map(i32::from));
     let mut wide = vec![0; w * rows];
-    filter_rows_twin(&window, (w, rows), &across, 3, &mut wide);
+    filter_rows(&window, (w, rows), &across, 3, &mut wide);
     assert!(wide.iter().zip(&first).all(|(&a, &b)| a == i32::from(b)));
     let mut out = vec![0; w * h];
-    filter_columns_twin(&wide, (w, h), &along, (11, i32::from(max)), &mut out);
+    filter_columns(&wide, (w, h), &along, (11, i32::from(max)), &mut out);
     assert!(out.iter().zip(&second).all(|(&a, &b)| a == i32::from(b)));
 }
 
