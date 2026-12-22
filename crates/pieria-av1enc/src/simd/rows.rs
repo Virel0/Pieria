@@ -57,6 +57,24 @@ pub(crate) fn sad_mean_twin(s: &[u16], a: &[u16], b: &[u16]) -> u32 {
     sum
 }
 
+/// The sum of squared differences of `a` and `b`, as long as the shorter, whose samples are
+/// at most 12 bits. The differences are taken in 16 bits, so that the compiler multiplies
+/// 16 bits by 16 and adds in 32-bit lanes on both architectures; a lane's sum over 256
+/// samples stays under 2^32.
+pub(crate) fn sse(a: &[u16], b: &[u16]) -> u64 {
+    let parts = a.chunks(256).zip(b.chunks(256));
+    parts
+        .map(|(a, b)| {
+            let mut sum = 0i32;
+            for (&x, &y) in a.iter().zip(b) {
+                let d = i32::from((x as i16).wrapping_sub(y as i16));
+                sum = sum.wrapping_add(d * d);
+            }
+            u64::from(sum as u32)
+        })
+        .sum()
+}
+
 /// A square block of a plane and the block of another it is measured against: each the
 /// samples from the block's first to its plane's last, a row every `stride`.
 #[derive(Debug, Clone, Copy)]

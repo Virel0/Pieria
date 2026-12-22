@@ -59,7 +59,7 @@ impl Search<'_> {
         let place = self.place(0, x, y, log2, r, c);
         let e = edges(&self.frame.recon[0], &place);
         let source = block(&self.frame.source[0], x, y, 1 << log2);
-        let (y_mode, sad, pred) = nearest(&e, &place, &source, self.lambda.sqrt());
+        let (y_mode, sad, pred) = nearest_mode(&e, &place, &source, self.lambda.sqrt());
         // The quantizer's step in samples.
         let step = (self.quantizer.ac() as u64 / 8).max(1);
         if bsl > 1 && !predicted_whole(sad, source.len() as u64, step) {
@@ -103,13 +103,13 @@ fn predicted_whole(sad: u64, area: u64, step: u64) -> bool {
 /// The mode of [`MODES`] whose prediction from `e` is nearest `source`, by the sum of
 /// absolute differences plus `bit` for each bit the mode is guessed to take, the first on a
 /// tie; with that sum and the prediction.
-fn nearest(e: &Edges, place: &Place, source: &[i32], bit: f64) -> (u8, u64, Vec<i32>) {
+fn nearest_mode(e: &Edges, place: &Place, source: &[u16], bit: f64) -> (u8, u64, Vec<u16>) {
     let mut best = (mode::DC, u64::MAX, f64::MAX);
     let mut kept = vec![0; source.len()];
     let mut pred = vec![0; source.len()];
     for m in MODES {
         predict(e, place, m, 0, &mut pred);
-        let sad = simd::sad(source, &pred);
+        let sad = u64::from(simd::rows::sad(simd::level(), source, &pred));
         // A sum of integers well under 2^53.
         let score = sad as f64 + bit * mode_bits(m);
         if score < best.2 {
@@ -118,6 +118,14 @@ fn nearest(e: &Edges, place: &Place, source: &[i32], bit: f64) -> (u8, u64, Vec<
         }
     }
     (best.0, best.1, kept)
+}
+
+/// [`nearest_mode`] for samples of 32 bits.
+#[cfg(test)]
+fn nearest(e: &Edges, place: &Place, source: &[i32], bit: f64) -> (u8, u64, Vec<i32>) {
+    let source: Vec<u16> = source.iter().map(|&s| s as u16).collect();
+    let (m, sad, kept) = nearest_mode(e, place, &source, bit);
+    (m, sad, kept.into_iter().map(i32::from).collect())
 }
 
 #[cfg(test)]

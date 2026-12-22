@@ -143,7 +143,7 @@ impl Search<'_> {
 
     /// The modes that predict the blocks `blocks` (edges and source) best, by the sum of
     /// absolute differences and a guess at their cost in bits.
-    fn candidates(&self, blocks: &[(&Edges, &Vec<i32>)], place: &Place) -> Vec<u8> {
+    fn candidates(&self, blocks: &[(&Edges, &Vec<u16>)], place: &Place) -> Vec<u8> {
         let mut scored: Vec<(f64, u8)> = Vec::with_capacity(usize::from(mode::COUNT));
         let mut pred = vec![0; blocks.first().map_or(0, |b| b.1.len())];
         for m in 0..mode::COUNT {
@@ -151,7 +151,7 @@ impl Search<'_> {
             for (e, source) in blocks {
                 predict(e, place, m, 0, &mut pred);
                 // A sum of integers well under 2^53: the same in any order.
-                sad += simd::sad(source, &pred) as f64;
+                sad += f64::from(simd::rows::sad(simd::level(), source, &pred));
             }
             scored.push((sad + self.lambda.sqrt() * mode_bits(m), m));
         }

@@ -53,6 +53,26 @@ fn a_mean_rounds_up_and_unequal_lengths_take_the_shortest() {
 }
 
 #[test]
+fn squares_equal_the_sums_of_wider_samples() {
+    use super::sse;
+    let mut rng = Lcg(21);
+    for n in [0, 1, 7, 8, 63, 64, 255, 256, 257, 1024, 4096] {
+        for mask in [255, 1023, 4095] {
+            let mut row = || -> Vec<u16> { (0..n).map(|_| rng.next() & mask).collect() };
+            let (a, b) = (row(), row());
+            let wide = |v: &[u16]| v.iter().map(|&s| i32::from(s)).collect::<Vec<_>>();
+            let twin = crate::simd::sse_twin(&wide(&a), &wide(&b));
+            assert_eq!(sse(&a, &b), twin, "{n} {mask}");
+        }
+        // The largest differences, whose sum over 256 samples nearly fills 32 bits.
+        let (zeros, full) = (vec![0u16; n], vec![4095u16; n]);
+        assert_eq!(sse(&zeros, &full), 4095 * 4095 * n as u64);
+        assert_eq!(sse(&full, &zeros), 4095 * 4095 * n as u64);
+    }
+    assert_eq!(sse(&[9, 9, 9], &[7, 8]), 5);
+}
+
+#[test]
 fn a_sum_past_32_bits_is_the_twins_modulo_2_to_the_32() {
     // 65,537 of the largest difference is the last sum 32 bits hold; past it both wrap.
     for n in [65_537usize, 65_538, 65_544] {
