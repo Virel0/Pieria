@@ -60,6 +60,42 @@ pub fn filters(
     (each, twin)
 }
 
+/// The filters' two passes on samples of 16 bits: `h` rows of `w` outputs from `samples`,
+/// `stride` to a row, along the rows with the first of `taps` and down the columns with the
+/// second, clipped to `max`, no sample over which `samples` may hold; with each instruction
+/// set and then with the twins, both passes' outputs one after the other.
+pub fn taps(
+    samples: &[u16],
+    stride: usize,
+    (w, h): (usize, usize),
+    taps: &[[i16; 8]; 2],
+    max: u16,
+) -> (Vec<Vec<i32>>, Vec<i32>) {
+    let (rows, [across, along]) = (h + 7, taps);
+    let run = |rows_pass: &dyn Fn(&mut [i16]), cols_pass: &dyn Fn(&[i16], &mut [u16])| {
+        let (mut first, mut second) = (vec![0; w * rows], vec![0; w * h]);
+        rows_pass(&mut first);
+        cols_pass(&first, &mut second);
+        let first = first.into_iter().map(i32::from);
+        first.chain(second.into_iter().map(i32::from)).collect()
+    };
+    let from = (samples, stride);
+    let each = simd::levels()
+        .into_iter()
+        .map(|at| {
+            run(
+                &|o| simd::taps::along(at, from, (w, rows), across, max < 256, o),
+                &|i, o| simd::taps::down(at, i, (w, h), along, max, o),
+            )
+        })
+        .collect();
+    let twin = run(
+        &|o| simd::taps::along_twin(from, (w, rows), across, o),
+        &|i, o| simd::taps::down_twin(i, (w, h), along, max, o),
+    );
+    (each, twin)
+}
+
 /// The sums of absolute and of squared differences of `a` and `b` (samples of at most 16
 /// bits) with each instruction set, then with the twins.
 pub fn differences(a: &[i32], b: &[i32]) -> (Vec<(u64, u64)>, (u64, u64)) {

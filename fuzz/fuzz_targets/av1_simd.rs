@@ -1,6 +1,7 @@
 //! Runs pieria-av1enc's vector code with every instruction set the processor has and its
 //! scalar twins on any bytes and checks they agree, bit for bit: the matrix products of the
-//! forward transform, the eight-tap filters of inter prediction, the sums of absolute and
+//! forward transform, the eight-tap filters of inter prediction on samples of 16 and of 32
+//! bits, the sums of absolute and
 //! squared differences, the motion search's sums over blocks of 16-bit samples, and the CDEF
 //! filter over a block, and the deblocking filter across the eight lines of an edge, at the
 //! sizes and in the ranges the encoder uses. Likewise the inverse
@@ -21,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
         let pair = [bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)];
         i16::from_le_bytes(pair)
     };
-    match kind % 7 {
+    match kind % 8 {
         0 => {
             // A transform's residuals (at most 17 bits) times its bases, then the bases times
             // the result: any finite values of those sizes.
@@ -157,6 +158,40 @@ fuzz_target!(|data: &[u8]| {
                 for out in each {
                     assert_eq!(out, twin);
                 }
+            }
+        }
+        7 => {
+            // Rows of samples of 8 or 10 bits for blocks up to 64 × 64, more often of the
+            // sizes with vector code; taps the vector code takes (six, even, of magnitudes
+            // adding up to 256 at most) and ones it leaves to the twins.
+            let side = |v: u8| match v % 8 {
+                0 => 4,
+                k @ 1..=4 => 8 * usize::from(k),
+                5 => 64,
+                _ => 1 + usize::from(v >> 3),
+            };
+            let (w, h) = (side(size), side(extra));
+            let stride = w + 7 + usize::from(size >> 6);
+            let max = if extra & 0x80 != 0 { 1023 } else { 255 };
+            let taps: [[i16; 8]; 2] = std::array::from_fn(|_| {
+                let mut left = 256;
+                std::array::from_fn(|t| {
+                    let v = next16();
+                    if v & 15 == 0 {
+                        return v >> 9;
+                    }
+                    let most = if t == 0 || t == 7 { 0 } else { left / 2 };
+                    let tap = 2 * ((v >> 8) % (most + 1));
+                    left -= tap.abs();
+                    tap
+                })
+            });
+            let samples: Vec<u16> = (0..stride * (h + 7))
+                .map(|_| next16() as u16 & max)
+                .collect();
+            let (each, twin) = twins::taps(&samples, stride, (w, h), &taps, max);
+            for out in each {
+                assert_eq!(out, twin);
             }
         }
         _ => {

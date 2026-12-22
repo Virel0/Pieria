@@ -95,7 +95,7 @@ impl Search<'_> {
             let sub = usize::from(plane > 0);
             block_into(from, x >> sub, y >> sub, n >> sub, out);
         }
-        // The refinement predicts the vector it settles on: the block's luma, kept.
+        // The refinement leaves its prediction for the vector it settles on: the block's luma.
         let (mv, luma) = if sad > work.1 {
             let target = motion::Target {
                 source: &sources[0],
@@ -108,7 +108,7 @@ impl Search<'_> {
             let room = &mut self.scratch.inter;
             motion::refine_kept(reference, &target, (mv, origin), work.0, room)
         } else {
-            (mv, None)
+            (mv, false)
         };
         let candidate = candidate(&stack, origin, mv);
         // Without a transform type to try, the block is coded without residual.
