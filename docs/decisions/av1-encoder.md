@@ -534,6 +534,15 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   picture is checked against it on the way in. A reference a caller hands to
   `Encoder::encode_inter` is not taken on trust and is summed in 16 bits. Every stream is the
   same (`docs/benchmarks/2026-12-19-av1-block-sums.md`).
+  The search of a block works on samples of 16 bits, as the planes hold them (decided
+  2026-12-21): sources, predictions and reconstructions were widened to 32 bits, which
+  halved what a register holds and copied every reference block before it was filtered. The
+  eight-tap filters read the reference plane in place where the block's window lies inside
+  it, keep the first pass in 16 bits, and at 8 bits compute it in 16 bits throughout with
+  taps halved, which being even lose nothing. The refinement stops a vector's sum where it
+  can no longer win, as the search before it does. Every stream is the same
+  (`docs/benchmarks/2026-12-21-av1-16-bit-search.md`). The filters and sums on 32-bit
+  samples are left for the tests and the `av1_simd` fuzz target, which still run them.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

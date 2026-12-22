@@ -12,19 +12,25 @@
 //!   multiplication and one for the addition (no fused multiply-add), so the results are the
 //!   twin's bits. SSE4.1 only: on aarch64 the compiler's NEON code for the twin, whose
 //!   loops are laid out for it, was as fast as hand-written NEON.
-//! - **The eight-tap filters of inter prediction** ([`filter_rows`], [`filter_columns`]),
-//!   7.11.3.4's two passes: 32-bit lanes, whose sums fit (samples of at most 10 bits times taps
-//!   whose magnitudes add up to at most 1024 in the first pass, its results of at most 18 bits
-//!   times the same in the second), so they equal the twin's exactly. NEON so; SSE4.1's
+//! - **The eight-tap filters of inter prediction** ([`taps`]) on 16-bit samples, the first
+//!   pass straight from the reference plane: 16-bit lanes but for the sums, and in 16 bits
+//!   throughout for samples of 8 bits. SSE4.1, and on aarch64 the compiler's NEON code for
+//!   plain loops.
+//! - **The same filters on 32-bit samples** ([`filter_rows_at`], [`filter_columns_at`]), which
+//!   only the tests and the fuzz target run now: 32-bit lanes, whose sums fit (samples of at
+//!   most 10 bits times taps whose magnitudes add up to at most 1024 in the first pass, its
+//!   results of at most 18 bits times the same in the second), so they equal the twin's
+//!   exactly. NEON so; SSE4.1's
 //!   32-bit multiplication was no faster than the twin, so x86-64 multiplies 16 bits by 16,
 //!   two taps at once, where the values and taps fit (inter prediction's always do), and
 //!   runs the twin where they don't.
-//! - **Sums of absolute and squared differences** ([`sad`], [`sse`]) of 32-bit samples, which
-//!   motion search and every trial's distortion take: samples of at most 16 bits, sums in
-//!   64-bit lanes. NEON and SSE4.1.
-//! - **Sums of absolute differences over rows of 16-bit samples** ([`rows`]), which the fast
-//!   motion search takes straight from the planes: differences in 16 bits, sums in 32-bit
-//!   lanes. SSE4.1 (its SSE2 part).
+//! - **Sums of absolute and squared differences** ([`sad_at`], [`sse_at`]) of 32-bit samples,
+//!   likewise for the tests alone: samples of at most 16 bits, sums in 64-bit lanes. NEON and
+//!   SSE4.1.
+//! - **Sums of absolute and squared differences over rows of 16-bit samples** ([`rows`]),
+//!   which the motion search takes straight from the planes and every trial's distortion
+//!   from its blocks: differences in 16 bits, sums in 32-bit lanes. SSE4.1 (its SSE2 part)
+//!   for the absolute ones; the compiler's own code for the squared.
 //! - **The CDEF filter** ([`cdef`]) over a block inside the frame, in 16-bit lanes. NEON
 //!   and SSE4.1.
 //! - **The deblocking filter** ([`deblock`]) across the eight lines of two edges side by
@@ -38,6 +44,7 @@ mod aarch64;
 pub(crate) mod cdef;
 pub(crate) mod deblock;
 pub(crate) mod rows;
+pub(crate) mod taps;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
@@ -127,17 +134,11 @@ pub(crate) fn matmul_twin(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
 /// The first pass of the eight-tap filter: `out[r][c] = Round2(Σt window[r][c + t] ·
 /// taps[t], shift)` for `rows` rows of `w` outputs, `window` holding rows of `w + 7`
 /// samples. Samples are at most 16 bits and `shift` 1 to 16.
-pub(crate) fn filter_rows(
-    window: &[i32],
-    size: (usize, usize),
-    taps: &[i32; 8],
-    shift: u32,
-    out: &mut [i32],
-) {
-    filter_rows_at(level(), window, size, taps, shift, out);
-}
-
-/// [`filter_rows`] with the instructions of `at`, which the processor must have.
+/// With the instructions of `at`, which the processor must have.
+#[allow(
+    dead_code,
+    reason = "blocks are of 16 bits now; the tests and the fuzz target run it"
+)]
 pub(crate) fn filter_rows_at(
     at: Level,
     window: &[i32],
@@ -159,7 +160,7 @@ pub(crate) fn filter_rows_at(
     }
 }
 
-/// [`filter_rows`] in plain Rust: its twin.
+/// [`filter_rows_at`] in plain Rust: its twin.
 pub(crate) fn filter_rows_twin(
     window: &[i32],
     (w, rows): (usize, usize),
@@ -179,17 +180,11 @@ pub(crate) fn filter_rows_twin(
 /// The second pass of the eight-tap filter: `out[r][c] = Clip3(0, max, Round2(Σt
 /// input[r + t][c] · taps[t], shift))` for `h` rows of `w` outputs, `input` holding `h + 7`
 /// rows of `w`. Inputs are at most 18 bits and `shift` 1 to 16.
-pub(crate) fn filter_columns(
-    input: &[i32],
-    size: (usize, usize),
-    taps: &[i32; 8],
-    clip: (u32, i32),
-    out: &mut [i32],
-) {
-    filter_columns_at(level(), input, size, taps, clip, out);
-}
-
-/// [`filter_columns`] with the instructions of `at`, which the processor must have.
+/// With the instructions of `at`, which the processor must have.
+#[allow(
+    dead_code,
+    reason = "blocks are of 16 bits now; the tests and the fuzz target run it"
+)]
 pub(crate) fn filter_columns_at(
     at: Level,
     input: &[i32],
@@ -210,7 +205,7 @@ pub(crate) fn filter_columns_at(
     }
 }
 
-/// [`filter_columns`] in plain Rust: its twin.
+/// [`filter_columns_at`] in plain Rust: its twin.
 pub(crate) fn filter_columns_twin(
     input: &[i32],
     (w, h): (usize, usize),
@@ -233,11 +228,11 @@ pub(crate) fn filter_columns_twin(
 
 /// The sum of absolute differences of `a` and `b`, as long as the shorter, whose samples are
 /// at most 16 bits.
-pub(crate) fn sad(a: &[i32], b: &[i32]) -> u64 {
-    sad_at(level(), a, b)
-}
-
-/// [`sad`] with the instructions of `at`, which the processor must have.
+/// With the instructions of `at`, which the processor must have.
+#[allow(
+    dead_code,
+    reason = "blocks are of 16 bits now; the tests and the fuzz target run it"
+)]
 pub(crate) fn sad_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
     let n = a.len().min(b.len());
     let (Some(a), Some(b)) = (a.get(..n), b.get(..n)) else {
@@ -252,7 +247,7 @@ pub(crate) fn sad_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
     }
 }
 
-/// [`sad`] in plain Rust: its twin.
+/// [`sad_at`] in plain Rust: its twin.
 pub(crate) fn sad_twin(a: &[i32], b: &[i32]) -> u64 {
     a.iter()
         .zip(b)
@@ -262,11 +257,11 @@ pub(crate) fn sad_twin(a: &[i32], b: &[i32]) -> u64 {
 
 /// The sum of squared differences of `a` and `b`, as long as the shorter, whose samples are
 /// at most 16 bits.
-pub(crate) fn sse(a: &[i32], b: &[i32]) -> u64 {
-    sse_at(level(), a, b)
-}
-
-/// [`sse`] with the instructions of `at`, which the processor must have.
+/// With the instructions of `at`, which the processor must have.
+#[allow(
+    dead_code,
+    reason = "blocks are of 16 bits now; the tests and the fuzz target run it"
+)]
 pub(crate) fn sse_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
     let n = a.len().min(b.len());
     let (Some(a), Some(b)) = (a.get(..n), b.get(..n)) else {
@@ -281,7 +276,7 @@ pub(crate) fn sse_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
     }
 }
 
-/// [`sse`] in plain Rust: its twin.
+/// [`sse_at`] in plain Rust: its twin.
 pub(crate) fn sse_twin(a: &[i32], b: &[i32]) -> u64 {
     a.iter()
         .zip(b)

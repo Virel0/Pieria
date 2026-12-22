@@ -222,3 +222,21 @@ fn the_sparse_sum_is_that_of_one_sample_in_sixteen() {
         );
     }
 }
+
+#[test]
+fn a_reference_past_the_bit_depth_is_filtered_to_samples_within_it() {
+    // What a caller may hand in against the documentation: no meaning, but no panic either.
+    let p = planes(32, 32, |x, y| {
+        if (x + y) % 3 == 0 {
+            0
+        } else {
+            u16::MAX - x as u16
+        }
+    });
+    let r = Reference::new(&p, 32, 32).unwrap();
+    for mv in [[0, 6], [2, 0], [-14, 10]] {
+        let mut out = vec![-1; 64];
+        predict(&r, 0, 8, 8, 8, 8, mv, 10, &mut out);
+        assert!(out.iter().all(|s| (0..1024).contains(s)), "{mv:?}");
+    }
+}
