@@ -3,7 +3,7 @@
 //!
 //! All integers are big-endian. The host writes the size (u64). For each read the command
 //! writes R, offset (u64), length (u32) and flushes. The host replies with exactly that many
-//! bytes, or closes its pipe on failure. J introduces the final JSON or WebVTT, delimited by EOF.
+//! bytes, or closes its pipe on failure. J introduces the final JSON, TS or WebVTT, delimited by EOF.
 //! The host limits total traffic and time and accepts the answer only on exit status zero.
 
 use std::cell::{Cell, RefCell};
@@ -20,6 +20,7 @@ pub(crate) enum Job {
     Probe,
     Keyframes(Option<usize>),
     Subtitles(usize),
+    Segment(crate::remux::segment::Request),
 }
 
 /// Reads one job from the host, keeping the standard streams locked for the whole exchange.
@@ -27,6 +28,10 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
     let source = Ranges::new(io::stdin().lock(), io::stdout().lock())?;
     let limits = Limits::default();
     match job {
+        Job::Segment(request) => {
+            let result = crate::remux::segment::copy(&source, request, &limits);
+            source.send(result, |out, bytes| out.write_all(&bytes))
+        }
         Job::Subtitles(stream) => {
             let answer =
                 crate::tracks::read_limited(&source, Some(stream), &limits, 16 * 1024 * 1024)

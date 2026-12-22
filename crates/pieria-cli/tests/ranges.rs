@@ -26,13 +26,25 @@ fn take<const N: usize>(pipe: &mut impl Read) -> [u8; N] {
 }
 
 fn serve(args: &[&str], file: &[u8]) -> Vec<u8> {
+    exchange(args, file).unwrap()
+}
+
+// When a read or cut fails, command output must end after the last range
+// request, before the J marker or any segment data.
+fn exchange(args: &[&str], file: &[u8]) -> Result<Vec<u8>, i32> {
     let mut child = command().args(args).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
     input.write_all(&(file.len() as u64).to_be_bytes()).unwrap();
     let mut requests = 0;
     loop {
-        let kind = take::<1>(&mut output);
+        let mut kind = [0];
+        if output.read(&mut kind).unwrap() == 0 {
+            let result = child.wait_with_output().unwrap();
+            assert!(!result.status.success());
+            assert!(result.stdout.is_empty());
+            return Err(result.status.code().unwrap());
+        }
         if kind == *b"J" {
             break;
         }
@@ -54,7 +66,7 @@ fn serve(args: &[&str], file: &[u8]) -> Vec<u8> {
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
-    answer
+    Ok(answer)
 }
 
 #[test]
@@ -101,6 +113,8 @@ fn incomplete_or_invalid_input_never_produces_a_report() {
         &["subtitles-source", "-1", "--to", "webvtt"][..],
         &["subtitles-source", "2", "--to", "ass"][..],
         &["subtitles-source", "2"][..],
+        &["segment-source", "0", "0", "first", "end"][..],
+        &["segment-source", "0", "none", "2", "1"][..],
         &["probe-source", "extra"][..],
         &["keyframes-source", "-1"][..],
         &["keyframes-source", "1", "2"][..],
@@ -109,4 +123,106 @@ fn incomplete_or_invalid_input_never_produces_a_report() {
         assert_eq!(result.status.code(), Some(2));
         assert!(result.stdout.is_empty());
     }
+}
+
+#[test]
+fn host_segments_contain_aligned_transport_packets() {
+    for (container, name) in [("mp4", "h264-aac-text.mp4"), ("mkv", "h264-aac-srt.mkv")] {
+        let file = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../pieria-{container}/tests/files/{name}")),
+        )
+        .unwrap();
+        for audio in ["none", "1"] {
+            let data = serve(&["segment-source", "0", audio, "first", "end"], &file);
+            assert!(!data.is_empty());
+            assert_eq!(data.len() % 188, 0);
+            assert!(data.as_chunks::<188>().0.iter().all(|p| p[0] == 0x47));
+        }
+    }
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pieria-remux/tests/files")
+            .join(name),
+    )
+    .unwrap()
+}
+
+// Use the same FFmpeg reference segments as remux_ts, dropping the DVB service table.
+fn reference(name: &str) -> Vec<u8> {
+    let data = fixture(name);
+    let (packets, tail) = data.as_chunks::<188>();
+    assert!(tail.is_empty());
+    packets
+        .iter()
+        .filter(|packet| u16::from_be_bytes([packet[1] & 31, packet[2]]) != 0x11)
+        .flatten()
+        .copied()
+        .collect()
+}
+
+#[test]
+fn only_the_requested_keyframe_interval_is_returned() {
+    let data = serve(
+        &["segment-source", "0", "1", "first", "2000000000"],
+        &fixture("h264-bframes.mp4"),
+    );
+    assert!(data == reference("h264-bframes-mp4.0.ts"));
+
+    let mut data = serve(
+        &["segment-source", "0", "1", "1000000000", "2000000000"],
+        &fixture("h264-aac.mkv"),
+    );
+    // Check and undo just the counter reset flags before comparing the whole
+    // segment, including the AAC packets around both cuts.
+    let mut seen = std::collections::BTreeSet::new();
+    let (packets, tail) = data.as_chunks_mut::<188>();
+    assert!(tail.is_empty());
+    for p in packets {
+        let pid = u16::from_be_bytes([p[1] & 31, p[2]]);
+        if !seen.insert(pid) {
+            continue;
+        }
+        assert_ne!(p[3] & 0x20, 0);
+        assert_ne!(p[5] & 0x80, 0);
+        if matches!(pid, 0 | 4096) {
+            assert_eq!(p[4], 1);
+            p[3] &= !0x20;
+            p.copy_within(6..188, 4);
+            p[186..].fill(0xff);
+        } else {
+            p[5] &= !0x80;
+        }
+    }
+    assert_eq!(seen.len(), 4);
+    assert!(data == reference("h264-aac-mkv-from1.0.ts"));
+}
+
+#[test]
+fn bad_cuts_and_failed_reads_never_publish_partial_media() {
+    let file = fixture("h264-aac.mkv");
+    for (start, end) in [("first", "1111000000"), ("1111000000", "end"), ("0", "10")] {
+        assert_eq!(
+            exchange(&["segment-source", "0", "1", start, end], &file),
+            Err(5)
+        );
+    }
+    let mut child = command()
+        .args(["segment-source", "0", "none", "first", "end"])
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&(file.len() as u64).to_be_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(3));
+    assert_eq!(result.stdout.len(), 13);
+    assert_eq!(result.stdout[0], b'R');
+    assert_eq!(result.stderr, b"pieria: can't read the source\n");
 }

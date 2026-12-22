@@ -5,8 +5,8 @@
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
-//! report's streams, or the first video stream. `probe-source`, `keyframes-source`
-//! and `subtitles-source` ask the host
+//! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
+//! `segment-source` and `subtitles-source` ask the host
 //! for the bytes they need over standard input and output (see [`ranges`]).
 //! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
 //! time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
@@ -112,6 +112,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria probe-source
        pieria keyframes-source [STREAM]
        pieria subtitles-source STREAM --to webvtt
+       pieria segment-source VIDEO AUDIO|none first|START_NS end|END_NS
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria subtitles FILE [STREAM] --pictures DIR
        pieria fonts FILE [DIR]
@@ -213,6 +214,10 @@ impl Failure {
 fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
+        [command, rest @ ..] if command == "segment-source" => {
+            let request = remux::segment::parse(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
+            ranges::run(ranges::Job::Segment(request))
+        }
         [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
         [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
         [command, stream] if command == "keyframes-source" => {
