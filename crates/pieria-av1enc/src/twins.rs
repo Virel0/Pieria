@@ -106,6 +106,35 @@ pub fn differences(a: &[i32], b: &[i32]) -> (Vec<(u64, u64)>, (u64, u64)) {
     (each, (simd::sad_twin(a, b), simd::sse_twin(a, b)))
 }
 
+/// The levels of `coefficients` at a step of `step`, with 0.42 of a step added before they are
+/// rounded down, `most` the largest, and those of ±1 dropped that don't save a squared error
+/// of `worth`: with each instruction set, then with the twin.
+pub fn levels_of(
+    coefficients: &[f64],
+    step: f64,
+    most: i32,
+    worth: f64,
+) -> (Vec<Vec<i32>>, Vec<i32>) {
+    let rule = simd::quant::Rule {
+        step,
+        round: 0.42,
+        most,
+        gain: 0.125,
+        worth,
+    };
+    let each = simd::levels()
+        .into_iter()
+        .map(|at| {
+            let mut out = vec![0; coefficients.len()];
+            simd::quant::levels(at, coefficients, &rule, &mut out);
+            out
+        })
+        .collect();
+    let mut twin = vec![0; coefficients.len()];
+    simd::quant::levels_twin(coefficients, &rule, &mut twin);
+    (each, twin)
+}
+
 /// The 2D inverse transform of `dequant` (a square `4 << tx` wide by rows, `tx` 0 to 3) of
 /// type `kind` at `bit_depth`, several rows or columns at a time and then one at a time: for
 /// each, whether every value stayed in range, and the residual.
