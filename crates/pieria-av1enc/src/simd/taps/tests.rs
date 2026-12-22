@@ -106,17 +106,21 @@ fn every_filter_and_block_equals_the_twins() {
 fn the_largest_sums_the_vector_code_takes_stay_in_range() {
     // Taps at the bound of `plain`, and one step past it, where the twins take over; the
     // samples full where a tap is positive, or negative, and none elsewhere.
-    let sets: [[i16; 8]; 6] = [
+    let sets: [[i16; 8]; 9] = [
         [0, 128, 128, 0, 0, 0, 0, 0],
         [0, 0, 0, 0, 0, -128, -128, 0],
         [0, 42, -44, 42, -42, 44, -42, 0],
         [0, 130, -128, 0, 0, 0, 0, 0],
         [2, 0, 0, 126, 0, 0, 0, 0],
         [0, 1, 0, 127, 0, 0, 0, 0],
+        // Halved into signed bytes, −256 and 254 fit, and 256 doesn't.
+        [0, 0, -256, 0, 0, 0, 0, 0],
+        [0, 0, 0, 254, -2, 0, 0, 0],
+        [0, 256, 0, 0, 0, 0, 0, 0],
     ];
     assert_eq!(
         sets.map(|t| plain(&t)),
-        [true, true, true, false, false, false]
+        [true, true, true, false, false, false, true, true, false]
     );
     for taps in &sets {
         for sign in [1i16, -1] {

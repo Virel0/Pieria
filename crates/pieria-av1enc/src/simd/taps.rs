@@ -3,8 +3,9 @@
 //! into samples again.
 //!
 //! Everything stays in 16 bits but the sums. The taps of `Subpel_Filters` the frames here
-//! use have nothing at either end, are all even, and their magnitudes add up to 256 at most
-//! ([`plain`] checks all three, and any other taps go to the twins). Samples are under 1024,
+//! use have nothing at either end, are all even and 254 at most, so that half of one is a
+//! signed byte, and their magnitudes add up to 256 at most ([`plain`] checks all four, and any
+//! other taps go to the twins). Samples are under 1024,
 //! so a first pass's sum is at most 1023 · 256 and its result, an eighth, at most 32,736;
 //! and a second pass's sum of those times taps stays under 2^24.
 //!
@@ -26,7 +27,8 @@ pub(crate) type Source<'a> = (&'a [u16], usize);
 /// Whether the vector code takes `taps`: see the module's bounds.
 fn plain(taps: &[i16; 8]) -> bool {
     let magnitudes: u32 = taps.iter().map(|t| u32::from(t.unsigned_abs())).sum();
-    taps[0] == 0 && taps[7] == 0 && magnitudes <= 256 && taps.iter().all(|t| t % 2 == 0)
+    let halves = taps.iter().all(|t| t % 2 == 0 && *t <= 254);
+    taps[0] == 0 && taps[7] == 0 && magnitudes <= 256 && halves
 }
 
 /// The first pass: `out[r][c] = Round2(Σt source[r][c + t] · taps[t], 3)` for `rows` rows of
