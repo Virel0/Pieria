@@ -475,6 +475,19 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   search in fixed chunks of 8 or 16 samples, which the compiler's own code for the plain
   loop beat or matched. The numbers against SVT-AV1 are in
   `docs/benchmarks/2026-12-18-av1-kernels.md`.
+- **Levels and inverse transforms several at a time** (decided 2026-12-21), with the same
+  streams from every preset (`docs/benchmarks/2026-12-21-av1-levels.md`):
+  - **Quantizing and trimming are one step.** A level of ±1 not worth the bits it takes when
+    it isn't the block's last isn't worth the more it takes when it is, so those go as the
+    levels are made, and only the block's last levels are walked back over. The rule is the
+    `f64` arithmetic it was and decides every level; SSE4.1 code guesses four at a time in
+    `f32`, whose error is bounded, and leaves a coefficient too near an edge between two
+    levels to the rule (`simd/quant.rs`).
+  - **The inverse transform on eight rows or columns in 16 bits** wherever 7.13.3 holds
+    their values to 16: both passes at 8 bits and the columns at 10, from 8 × 8 up. No
+    `unsafe`; the compiler makes the vector instructions.
+  - **A level's bits in the estimate come from a table** worked out with the same formula,
+    in place of a logarithm for each level over 2.
 - **Preset 5 takes CDEF's strengths from the quantizer** (decided 2026-12-18). Measuring four
   pairs of strengths on every block and then filtering on one thread doubled preset 5's time
   on clip B, so CDEF was left out of its comparison with SVT-AV1. Preset 5 now measures

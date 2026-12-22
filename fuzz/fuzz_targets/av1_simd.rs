@@ -73,6 +73,24 @@ fuzz_target!(|data: &[u8]| {
             if ok {
                 assert_eq!(wide, single);
             }
+            // Coefficients as fine as the forward transform's, some a hair's breadth from an
+            // edge between two levels, back to levels.
+            let step = 2.0 + f64::from(extra) * 28.0;
+            let coefficients: Vec<f64> = dequant
+                .iter()
+                .map(|&d| match d & 3 {
+                    0 => f64::from(d >> 2) / 64.0,
+                    1 => (f64::from(d >> 6) - 0.42) * step,
+                    2 => (f64::from(d >> 6) + 0.42) * step * (1.0 + f64::from(d & 63) * 1e-7),
+                    _ => f64::from(d) * 1.37,
+                })
+                .collect();
+            let most = (131_071.0 / step) as i32;
+            let worth = f64::from(size) / 256.0 * step * step / 64.0;
+            let (each, twin) = twins::levels_of(&coefficients, step, most, worth);
+            for out in each {
+                assert_eq!(out, twin);
+            }
         }
         4 => {
             // Two planes of any 16 bits, a block of up to 64 × 64 in each, the means with a

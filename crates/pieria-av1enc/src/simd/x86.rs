@@ -29,6 +29,8 @@ macro_rules! checked {
 
 mod blocks;
 pub(super) use blocks::{sad_block_narrow_sse41, sad_block_sse41};
+mod quant;
+pub(super) use quant::levels_sse41;
 
 /// [`super::matmul`] with SSE4.1.
 pub(super) fn matmul_sse41(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {

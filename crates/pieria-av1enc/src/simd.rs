@@ -25,6 +25,8 @@
 //! - **Sums of absolute differences over rows of 16-bit samples** ([`rows`]), which the fast
 //!   motion search takes straight from the planes: differences in 16 bits, sums in 32-bit
 //!   lanes. SSE4.1 (its SSE2 part).
+//! - **Levels from coefficients** ([`quant`]), small ones dropped: four guessed at a time in
+//!   `f32`, and those too near an edge to tell worked out as the twin does. SSE4.1.
 //! - **The CDEF filter** ([`cdef`]) over a block inside the frame, in 16-bit lanes. NEON
 //!   and SSE4.1.
 //! - **The deblocking filter** ([`deblock`]) across the eight lines of two edges side by
@@ -37,6 +39,7 @@
 mod aarch64;
 pub(crate) mod cdef;
 pub(crate) mod deblock;
+pub(crate) mod quant;
 pub(crate) mod rows;
 #[cfg(target_arch = "x86_64")]
 mod x86;
