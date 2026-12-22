@@ -48,6 +48,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         .min()
         .and_then(|ns| i64::try_from(ns).ok());
     Ok(Report {
+        dts_hd_header: None,
         schema: SCHEMA,
         container: Container::Avi,
         duration_ns,

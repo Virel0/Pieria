@@ -16,6 +16,12 @@ pub struct Report {
     pub schema: u32,
     /// The container.
     pub container: Container,
+    /// Presentation timing for a DTS stream in a DTS-HD file wrapper.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub dts_hd_header: Option<DtsHdHeader>,
     /// How long the file plays, in nanoseconds, if it says.
     pub duration_ns: Option<u64>,
     /// When the file starts, in nanoseconds on its own timeline, as ffprobe's `start_time`: a
@@ -84,7 +90,7 @@ pub enum Container {
     Ac3,
     /// A raw E-AC-3 stream (`.ec3`, `.eac3`).
     Eac3,
-    /// A raw DTS stream (`.dts`).
+    /// A DTS stream, raw (`.dts`) or in a DTS-HD file wrapper (`.dtshd`).
     Dts,
     /// A raw TrueHD stream (`.thd`).
     TrueHd,
@@ -263,6 +269,18 @@ pub struct DolbyVision {
     /// What a player without Dolby Vision gets from the base layer: 0 nothing it can show
     /// right, 1 HDR10, 2 SDR, 4 HLG…
     pub compatibility: u8,
+}
+
+/// The first audio presentation in a DTS-HD file wrapper's AUPR-HDR chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DtsHdHeader {
+    /// Presentation samples per second.
+    pub sample_rate: u32,
+    /// Number of coded frames, including priming and padding.
+    pub frames: u32,
+    /// Samples in one frame at this presentation's rate.
+    pub samples_per_frame: u16,
 }
 
 /// An audio stream.

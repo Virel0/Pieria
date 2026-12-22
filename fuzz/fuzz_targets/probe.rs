@@ -11,6 +11,28 @@ use pieria_core::Limits;
 use pieria_probe::{End, Interval, SCHEMA, keyframes, packets, probe};
 
 fuzz_target!(|data: &[u8]| {
+    // Feed arbitrary directory entries past a valid DTS-HD file signature.
+    // Also wrap a mutated first presentation and frame to reach both readers.
+    let mut file = b"DTSHDHDR".to_vec();
+    file.extend(16u64.to_be_bytes());
+    file.extend([0; 16]);
+    let prefix = &data[..data.len().min(65536)];
+    file.extend(prefix);
+    let _ = probe(&file, &Limits::default());
+    if let Some((timing, payload)) = prefix.split_at_checked(12) {
+        file.truncate(32);
+        file.extend(b"AUPR-HDR");
+        file.extend(12u64.to_be_bytes());
+        file.extend(timing);
+        file.extend(b"STRMDATA");
+        file.extend((payload.len() as u64).to_be_bytes());
+        file.extend(payload);
+        if let Ok(r) = probe(&file, &Limits::default()) {
+            assert!(r.dts_hd_header.is_some());
+            assert!(r.duration_ns.is_some_and(|n| n > 0));
+            assert_eq!(r.streams.len(), 1);
+        }
+    }
     // Stretches from the first bytes: a start in tenths of a second and a packet count.
     let at = |i: usize| i64::from(data.get(i).copied().unwrap_or(0));
     let intervals = [
