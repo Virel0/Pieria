@@ -58,12 +58,16 @@ fn serve(args: &[&str], file: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn both_commands_match_the_local_commands_byte_for_byte() {
+fn commands_match_the_local_commands_byte_for_byte() {
     for (container, name) in [("mp4", "h264-aac-text.mp4"), ("mkv", "h264-aac-srt.mkv")] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../pieria-{container}/tests/files/{name}"));
         let file = std::fs::read(&path).unwrap();
         for (job, args) in [
+            (
+                "subtitles",
+                &["subtitles-source", "2", "--to", "webvtt"][..],
+            ),
             ("probe", &["probe-source"][..]),
             ("keyframes", &["keyframes-source"][..]),
             ("keyframes", &["keyframes-source", "0"][..]),
@@ -94,6 +98,9 @@ fn incomplete_or_invalid_input_never_produces_a_report() {
         assert_eq!(result.stderr, b"pieria: can't read the source\n");
     }
     for args in [
+        &["subtitles-source", "-1", "--to", "webvtt"][..],
+        &["subtitles-source", "2", "--to", "ass"][..],
+        &["subtitles-source", "2"][..],
         &["probe-source", "extra"][..],
         &["keyframes-source", "-1"][..],
         &["keyframes-source", "1", "2"][..],

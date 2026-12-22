@@ -12,6 +12,12 @@ use crate::{Event, Subtitles};
 
 /// `subtitles` as a WebVTT file.
 pub fn to_webvtt(subtitles: &Subtitles) -> String {
+    to_webvtt_limited(subtitles, usize::MAX).unwrap_or_default()
+}
+
+/// As [`to_webvtt`], returning `None` if the header and rendered cues would take more
+/// than `max_bytes` bytes. Check while escaping the text so even a single cue can be stopped.
+pub fn to_webvtt_limited(subtitles: &Subtitles, max_bytes: usize) -> Option<String> {
     let styles = subtitles
         .script
         .as_ref()
@@ -20,6 +26,9 @@ pub fn to_webvtt(subtitles: &Subtitles) -> String {
     let mut events: Vec<&Event> = subtitles.events.iter().collect();
     events.sort_by_key(|e| (e.start_ns, e.read_order));
     let mut out = String::from("WEBVTT\n");
+    if out.len() > max_bytes {
+        return None;
+    }
     for event in events {
         let start = round(event.start_ns, MS);
         let end = start.saturating_add(round(event.duration_ns, MS));
@@ -28,14 +37,22 @@ pub fn to_webvtt(subtitles: &Subtitles) -> String {
         out.push_str(" --> ");
         time::write_vtt(&mut out, end);
         out.push('\n');
-        cue_text(&event.text, styles::find(&styles, &event.style), &mut out);
+        cue_text(
+            &event.text,
+            styles::find(&styles, &event.style),
+            &mut out,
+            max_bytes,
+        )?;
         out.push('\n');
+        if out.len() > max_bytes {
+            return None;
+        }
     }
-    out
+    Some(out)
 }
 
 /// Writes an event's text as a cue's, inside the tags its style's flags call for.
-fn cue_text(text: &str, flags: Flags, out: &mut String) {
+fn cue_text(text: &str, flags: Flags, out: &mut String, max_bytes: usize) -> Option<()> {
     let wrapper: Vec<char> = [
         ('b', flags.bold),
         ('i', flags.italic),
@@ -57,6 +74,9 @@ fn cue_text(text: &str, flags: Flags, out: &mut String) {
     };
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        if cue.out.len() > max_bytes {
+            return None;
+        }
         rest = rest.get(c.len_utf8()..).unwrap_or_default();
         match c {
             '{' => match rest.split_once('}') {
@@ -92,6 +112,7 @@ fn cue_text(text: &str, flags: Flags, out: &mut String) {
     for tag in wrapper.iter().rev() {
         push_tag(out, *tag, true);
     }
+    Some(())
 }
 
 fn push_tag(out: &mut String, tag: char, closing: bool) {

@@ -3,7 +3,7 @@
 //!
 //! All integers are big-endian. The host writes the size (u64). For each read the command
 //! writes R, offset (u64), length (u32) and flushes. The host replies with exactly that many
-//! bytes, or closes its pipe on failure. J introduces the final JSON, delimited by EOF.
+//! bytes, or closes its pipe on failure. J introduces the final JSON or WebVTT, delimited by EOF.
 //! The host limits total traffic and time and accepts the answer only on exit status zero.
 
 use std::cell::{Cell, RefCell};
@@ -19,6 +19,7 @@ const MAX_READ: usize = 256 * 1024;
 pub(crate) enum Job {
     Probe,
     Keyframes(Option<usize>),
+    Subtitles(usize),
 }
 
 /// Reads one job from the host, keeping the standard streams locked for the whole exchange.
@@ -26,6 +27,15 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
     let source = Ranges::new(io::stdin().lock(), io::stdout().lock())?;
     let limits = Limits::default();
     match job {
+        Job::Subtitles(stream) => {
+            let answer =
+                crate::tracks::read_limited(&source, Some(stream), &limits, 16 * 1024 * 1024)
+                    .and_then(|(track, _)| {
+                        pieria_subs::to_webvtt_limited(&track, 8 * 1024 * 1024)
+                            .ok_or(Failure::new(5, "the WebVTT file exceeds 8 MiB"))
+                    });
+            source.send(answer, |out, text| out.write_all(text.as_bytes()))
+        }
         Job::Probe => source.finish(pieria_probe::probe(&source, &limits)),
         Job::Keyframes(stream) => source.finish(pieria_probe::keyframes(&source, &limits, stream)),
     }
@@ -68,17 +78,27 @@ impl<R: Read, W: Write> Ranges<R, W> {
         &self,
         answer: Result<impl serde::Serialize, pieria_core::Error>,
     ) -> Result<(), Failure> {
+        self.send(answer.map_err(failure), |out, value| {
+            serde_json::to_writer(&mut *out, &value).map_err(io::Error::from)?;
+            out.write_all(b"\n")
+        })
+    }
+
+    fn send<T>(
+        &self,
+        answer: Result<T, Failure>,
+        write: impl FnOnce(&mut W, T) -> io::Result<()>,
+    ) -> Result<(), Failure> {
         match self.broken.get() {
             Some(Direction::Input) => return Err(read_failure()),
             Some(Direction::Output) => return Err(write_failure()),
             None => {}
         }
-        let value = answer.map_err(failure)?;
+        let value = answer?;
         let mut pipes = self.pipes.try_borrow_mut().map_err(|_| write_failure())?;
         let out = &mut pipes.1;
         out.write_all(b"J")
-            .and_then(|()| serde_json::to_writer(&mut *out, &value).map_err(io::Error::from))
-            .and_then(|()| out.write_all(b"\n"))
+            .and_then(|()| write(out, value))
             .and_then(|()| out.flush())
             .map_err(|_| write_failure())
     }

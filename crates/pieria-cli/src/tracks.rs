@@ -16,6 +16,17 @@ pub(crate) fn read<S: Source + ?Sized>(
     stream: Option<usize>,
     limits: &Limits,
 ) -> Result<(Subtitles, bool), Failure> {
+    read_limited(file, stream, limits, usize::MAX)
+}
+
+/// Read the selected track with a separate budget for holding all its samples.
+/// Matroska can expand a short stored block into a long subtitle.
+pub(crate) fn read_limited<S: Source + ?Sized>(
+    file: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+    budget: usize,
+) -> Result<(Subtitles, bool), Failure> {
     let report = pieria_probe::probe(file, limits).map_err(failure)?;
     let chosen = match stream {
         Some(index) => report.streams.get(index),
@@ -31,8 +42,8 @@ pub(crate) fn read<S: Source + ?Sized>(
     // Times count from the file's start, as ffmpeg gives them and as Melete plays the file.
     let start = report.start_ns.unwrap_or(0);
     match report.container {
-        Container::Matroska | Container::WebM => matroska(file, chosen.id, start, limits),
-        Container::Mp4 | Container::QuickTime => mp4(file, chosen.id, start, limits),
+        Container::Matroska | Container::WebM => matroska(file, chosen.id, start, limits, budget),
+        Container::Mp4 | Container::QuickTime => mp4(file, chosen.id, start, limits, budget),
         Container::MpegTs => Err(Error::Unsupported {
             at: 0,
             what: "text subtitles in a transport stream",
@@ -62,6 +73,18 @@ pub(crate) fn read<S: Source + ?Sized>(
     .map_err(failure)
 }
 
+/// Charge the entry as well as its payload so empty samples cannot bypass the cap.
+fn charge<T>(budget: &mut usize, _: &[T], bytes: usize) -> Result<(), Error> {
+    *budget = budget
+        .checked_sub(std::mem::size_of::<T>())
+        .and_then(|left| left.checked_sub(bytes))
+        .ok_or(Error::TooLarge {
+            at: 0,
+            limit: pieria_core::Limit::Allocation,
+        })?;
+    Ok(())
+}
+
 /// The subtitles of the Matroska track numbered `number`, times less `start`, and whether
 /// they're ASS or SSA.
 fn matroska<S: Source + ?Sized>(
@@ -69,6 +92,7 @@ fn matroska<S: Source + ?Sized>(
     number: u64,
     start: i64,
     limits: &Limits,
+    mut budget: usize,
 ) -> Result<(Subtitles, bool), Error> {
     let mkv = pieria_mkv::read(file, limits)?;
     let track = mkv
@@ -86,6 +110,7 @@ fn matroska<S: Source + ?Sized>(
         let duration = frame
             .duration
             .map(|d| ns(i64::try_from(d).unwrap_or(i64::MAX)));
+        charge(&mut budget, &frames, frame.data.len())?;
         frames.push((
             ns(frame.timestamp).saturating_sub(start),
             duration,
@@ -123,6 +148,7 @@ fn mp4<S: Source + ?Sized>(
     id: u64,
     start: i64,
     limits: &Limits,
+    mut budget: usize,
 ) -> Result<(Subtitles, bool), Error> {
     let movie = pieria_mp4::read(file, limits)?;
     let track = movie
@@ -152,6 +178,7 @@ fn mp4<S: Source + ?Sized>(
     let mut samples = Vec::new();
     pieria_mp4::each_sample(file, &movie, &[track.id], None, limits, |s| {
         let at = ns(i128::from(s.sample.presentation_time)).saturating_sub(start);
+        charge(&mut budget, &samples, s.data.len())?;
         samples.push((at, ns(i128::from(s.duration)), s.data));
         Ok(ControlFlow::Continue(()))
     })?;

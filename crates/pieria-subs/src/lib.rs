@@ -46,7 +46,7 @@ pub use picture::{Packet, Picture, Rect, Rgba};
 pub use png::png;
 pub use tx3g::{Sample, from_tx3g};
 pub use vobsub::VobSub;
-pub use vtt_out::to_webvtt;
+pub use vtt_out::{to_webvtt, to_webvtt_limited};
 
 /// A subtitle track: its events, and the ASS script they belong to, if it came with one.
 #[derive(Debug, Clone, PartialEq, Eq)]
