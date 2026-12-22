@@ -561,8 +561,10 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   it, keep the first pass in 16 bits, and at 8 bits compute it in 16 bits throughout with
   taps halved, which being even lose nothing. The refinement stops a vector's sum where it
   can no longer win, as the search before it does. Every stream is the same
-  (`docs/benchmarks/2026-12-21-av1-16-bit-search.md`). The filters and sums on 32-bit
-  samples are left for the tests and the `av1_simd` fuzz target, which still run them.
+  (`docs/benchmarks/2026-12-21-av1-16-bit-search.md`). The vector code
+  for 32-bit samples, which nothing but its own tests ran any more, is gone (decided
+  2026-12-22); the plain filters and the plain sum of squares stay for the tests alone
+  (`simd/plain.rs`), as what the 16-bit code is held to.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
