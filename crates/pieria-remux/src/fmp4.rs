@@ -5,6 +5,11 @@ use pieria_core::{Error, Limits, Source};
 use pieria_fmp4::{AudioCodec, SampleEntry, TrackRun, TrackSetup, VideoCodec, setup};
 use pieria_probe::{Codec, Details, Stream};
 
+mod colour;
+mod hevc;
+
+pub use hevc::HevcFragment;
+
 use crate::time::rescale;
 use crate::{Chunk, Clock, File, Frame, Tracks};
 

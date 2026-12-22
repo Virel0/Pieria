@@ -179,7 +179,7 @@ pub(crate) fn mp4_record(entry: &pieria_mp4::Entry) -> Option<DolbyVision> {
 
 /// Whether another track of the file carries a Dolby Vision record without a base layer: an
 /// enhancement layer in a track of its own.
-fn other_layer_track(file: &File<'_>, video: u64) -> bool {
+pub(crate) fn other_layer_track(file: &File<'_>, video: u64) -> bool {
     let el_only = |dv: Option<DolbyVision>| {
         dv.and_then(|d| dolby_vision::parse_config(&d.record).ok())
             .is_some_and(|c| !c.bl_present)

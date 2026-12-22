@@ -118,6 +118,11 @@ fn incomplete_or_invalid_input_never_produces_a_report() {
         &["probe-source", "extra"][..],
         &["keyframes-source", "-1"][..],
         &["keyframes-source", "1", "2"][..],
+        &["init-source", "0", "0"][..],
+        &["init-source", "0", "none", "first"][..],
+        &["fragment-source", "0", "none", "first", "end"][..],
+        &["fragment-source", "0", "none", "first", "end", "0"][..],
+        &["fragment-source", "0", "none", "44", "3", "2"][..],
     ] {
         let result = command().args(args).output().unwrap();
         assert_eq!(result.status.code(), Some(2));
@@ -225,4 +230,81 @@ fn bad_cuts_and_failed_reads_never_publish_partial_media() {
     assert_eq!(result.stdout.len(), 13);
     assert_eq!(result.stdout[0], b'R');
     assert_eq!(result.stderr, b"pieria: can't read the source\n");
+}
+
+fn body<'a>(bytes: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
+    let offset = bytes.windows(4).position(|b| b == kind).unwrap();
+    let len = u32::from_be_bytes(bytes[offset - 4..offset].try_into().unwrap()) as usize;
+    &bytes[offset + 4..offset + len - 4]
+}
+
+#[test]
+fn hevc_init_keeps_transfer_mastering_and_light_levels() {
+    let mkv = include_bytes!("../../pieria-mkv/tests/files/hevc-mastering.mkv");
+    let init = serve(&["init-source", "0", "none"], mkv);
+    assert_eq!(body(&init, b"colr"), b"nclx\0\x09\0\x10\0\x09\0");
+    assert_eq!(body(&init, b"clli"), &[3, 232, 1, 144]);
+    let m = body(&init, b"mdcv");
+    assert_eq!(m.len(), 24);
+    assert_eq!(&m[..2], &13250u16.to_be_bytes());
+    assert_eq!(&m[8..10], &34000u16.to_be_bytes());
+    assert_eq!(&m[16..20], &10000000u32.to_be_bytes());
+    assert_eq!(&m[20..], &1u32.to_be_bytes());
+
+    let mp4 = fixture("hevc-hdr.mp4");
+    let init = serve(&["init-source", "0", "none"], &mp4);
+    for kind in [b"colr", b"clli", b"mdcv"] {
+        assert_eq!(body(&init, kind), body(&mp4, kind));
+    }
+    let media = serve(&["fragment-source", "0", "none", "first", "end", "1"], &mp4);
+    let combined = [init, media].concat();
+    let probe = serve(&["probe-source"], &combined);
+    assert!(String::from_utf8(probe).unwrap().contains(r#""hdr":"pq""#));
+}
+
+#[test]
+fn hevc_fragments_have_stable_timing_and_sequence_regardless_of_request_order() {
+    for file in [fixture("hevc-aac.mp4"), fixture("hevc-aac.mkv")] {
+        let init = serve(&["init-source", "0", "1"], &file);
+        assert_eq!(&init[4..8], b"ftyp");
+        assert!(!body(&init, b"hvcC").is_empty());
+        let second = ["fragment-source", "0", "1", "1000000000", "end", "2"];
+        let later = serve(&second, &file);
+        let first = serve(
+            &["fragment-source", "0", "1", "first", "1000000000", "1"],
+            &file,
+        );
+        assert_eq!(later, serve(&second, &file));
+        let mut previous = 0;
+        for (n, data) in [(1u32, first), (2u32, later)] {
+            assert_eq!(&data[4..8], b"styp");
+            assert_eq!(&body(&data, b"mfhd")[4..], &n.to_be_bytes());
+            assert_eq!(data.windows(4).filter(|b| *b == b"moof").count(), 1);
+            let tfdt = u64::from_be_bytes(body(&data, b"tfdt")[4..].try_into().unwrap());
+            assert!(tfdt > previous);
+            previous = tfdt;
+            assert_eq!(data.windows(4).filter(|b| *b == b"traf").count(), 2);
+            assert!(!body(&data, b"mdat").is_empty());
+        }
+        assert!(
+            exchange(
+                &["fragment-source", "0", "1", "first", "500000000", "1"],
+                &file
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn host_fragments_refuse_dolby_vision_without_publishing_any_bytes() {
+    for name in ["dolby-vision-7-fel.mkv", "dolby-vision-81.mp4"] {
+        let file = fixture(name);
+        for args in [
+            &["init-source", "0", "none"][..],
+            &["fragment-source", "0", "none", "first", "end", "1"][..],
+        ] {
+            assert_eq!(exchange(args, &file), Err(4));
+        }
+    }
 }

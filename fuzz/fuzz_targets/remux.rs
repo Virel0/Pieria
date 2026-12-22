@@ -127,6 +127,12 @@ fuzz_target!(|data: &[u8]| {
     if let Some(f) = &fmp4 {
         let _ = f.init();
     }
+    // Exercise the host HEVC map, sample checks and first segment on the
+    // same arbitrary headers and frames as the local writer.
+    let mut hevc = pieria_remux::HevcFragment::new(data, &file, &tracks, &streams, &limits).ok();
+    if let Some(h) = &hevc {
+        let _ = h.init();
+    }
     for first in [0, 1] {
         let start = match first {
             0 => None,
@@ -152,6 +158,9 @@ fuzz_target!(|data: &[u8]| {
                 }
                 if let Some(t) = ts.as_mut() {
                     let _ = t.chunk(&chunk);
+                }
+                if let Some(h) = hevc.take() {
+                    let _ = h.fragment(chunk, 1);
                 }
             }
         };

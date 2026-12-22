@@ -27,7 +27,7 @@ pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
 pub use dolby_vision::To81;
 pub use elementary::{Elementary, VideoFrame, each_video_frame};
-pub use fmp4::{Fmp4, Streams};
+pub use fmp4::{Fmp4, HevcFragment, Streams};
 pub use input::{
     Clock, File, Packet, Role, Start, Tracks, audio_clock, clocks, each_audio_packet, each_packet,
     edit_shift, start_at,

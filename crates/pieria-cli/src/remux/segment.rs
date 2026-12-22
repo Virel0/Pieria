@@ -1,23 +1,30 @@
-//! A single MPEG-TS segment from host reads. Stop copying once both tracks
-//! are placed through the cut. All times are on the video clock.
+//! A single MPEG-TS segment, HEVC map or fMP4 fragment from host reads. Stop copying
+//! once both tracks are placed through the cut. All times are on the video clock.
 
 use super::*;
 use pieria_core::{Limit, Source};
 use pieria_probe::Container;
-use pieria_remux::Role;
+use pieria_remux::{HevcFragment, Role};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PACKETS: usize = 32_768;
 
+enum Format {
+    Ts,
+    Init,
+    Fragment(u32),
+}
+
 pub(crate) struct Request {
+    format: Format,
     video: usize,
     audio: Option<usize>,
     start: Option<i64>,
     end: Option<i64>,
 }
 
-pub(crate) fn parse(args: &[OsString]) -> Option<Request> {
-    let [video, audio, start, end] = args else {
+pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Request> {
+    let [video, audio, rest @ ..] = args else {
         return None;
     };
     let video = video.to_str()?.parse().ok()?;
@@ -25,6 +32,26 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Request> {
         None
     } else {
         Some(audio.to_str()?.parse().ok()?)
+    };
+    if audio == Some(video) {
+        return None;
+    }
+    let (start, end, format) = match (command.to_str()?, rest) {
+        ("init-source", []) => {
+            return Some(Request {
+                video,
+                audio,
+                start: None,
+                end: None,
+                format: Format::Init,
+            });
+        }
+        ("segment-source", [start, end]) => (start, end, Format::Ts),
+        ("fragment-source", [start, end, seq]) => {
+            let sequence = seq.to_str()?.parse::<u32>().ok().filter(|&n| n > 0)?;
+            (start, end, Format::Fragment(sequence))
+        }
+        _ => return None,
     };
     let start = if start == "first" {
         None
@@ -36,10 +63,11 @@ pub(crate) fn parse(args: &[OsString]) -> Option<Request> {
     } else {
         Some(end.to_str()?.parse().ok()?)
     };
-    if audio == Some(video) || start.zip(end).is_some_and(|(a, b)| a >= b) {
+    if start.zip(end).is_some_and(|(a, b)| a >= b) {
         return None;
     }
     Some(Request {
+        format,
         video,
         audio,
         start,
@@ -84,8 +112,22 @@ pub(crate) fn copy(
         request.video,
         request.audio,
         matches!(file, File::Matroska(_)),
-        Some(false),
+        Some(!matches!(request.format, Format::Ts)),
     )?;
+    let output = match request.format {
+        Format::Ts => Writer::Ts(
+            Ts::new(source, &file, &tracks, &streams, 0, limits).map_err(failure)?,
+            Vec::new(),
+        ),
+        Format::Init | Format::Fragment(_) => {
+            let hevc =
+                HevcFragment::new(source, &file, &tracks, &streams, limits).map_err(failure)?;
+            let Format::Fragment(sequence) = request.format else {
+                return bounded(hevc.init());
+            };
+            Writer::Hevc(hevc, sequence, Chunk::default())
+        }
+    };
     let clocks = clocks(&file, &tracks).map_err(failure)?;
     let ticks = |ns| checked_ticks(ns, clocks.0.timescale).ok_or_else(|| failure(invalid()));
     let start = request.start.map(ticks).transpose()?;
@@ -106,9 +148,8 @@ pub(crate) fn copy(
     let mut cut = Segmenter::new(starts, number, clocks);
     let mut segment = Segment {
         number,
-        mux: Ts::new(source, &file, &tracks, &streams, 0, limits).map_err(failure)?,
+        output,
         chunks: Chunker::new(),
-        data: Vec::new(),
         video: false,
         done: false,
     };
@@ -136,10 +177,23 @@ pub(crate) fn copy(
     }
     let last = segment.chunks.finish();
     segment.write(last).map_err(failure)?;
-    if start.is_some() {
-        mark_restart(&mut segment.data).map_err(failure)?;
+    match segment.output {
+        Writer::Ts(_, mut data) => {
+            if start.is_some() {
+                mark_restart(&mut data).map_err(failure)?;
+            }
+            Ok(data)
+        }
+        Writer::Hevc(mux, sequence, chunk) => bounded(mux.fragment(chunk, sequence)),
     }
-    Ok(segment.data)
+}
+
+fn bounded(result: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Failure> {
+    let bytes = result.map_err(failure)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(failure(large()));
+    }
+    Ok(bytes)
 }
 
 // A fresh muxer starts all four continuity counters over. Some demuxers
@@ -185,11 +239,15 @@ fn mark_restart(data: &mut [u8]) -> Result<(), Error> {
     Ok(())
 }
 
+enum Writer {
+    Ts(Ts, Vec<u8>),
+    Hevc(HevcFragment, u32, Chunk),
+}
+
 struct Segment {
     number: usize,
-    mux: Ts,
+    output: Writer,
     chunks: Chunker,
-    data: Vec<u8>,
     video: bool,
     done: bool,
 }
@@ -215,11 +273,20 @@ impl Segment {
 
     fn write(&mut self, chunks: Vec<Chunk>) -> Result<(), Error> {
         for chunk in chunks {
-            let bytes = self.mux.chunk(&chunk)?;
-            if bytes.len() > MAX_BYTES.saturating_sub(self.data.len()) {
-                return Err(large());
+            match &mut self.output {
+                Writer::Ts(mux, data) => {
+                    let bytes = mux.chunk(&chunk)?;
+                    if bytes.len() > MAX_BYTES.saturating_sub(data.len()) {
+                        return Err(large());
+                    }
+                    data.extend_from_slice(bytes);
+                }
+                Writer::Hevc(_, _, all) => {
+                    // One HLS interval may span several groups of pictures.
+                    all.video.extend(chunk.video);
+                    all.audio.extend(chunk.audio);
+                }
             }
-            self.data.extend_from_slice(bytes);
         }
         Ok(())
     }
@@ -257,8 +324,12 @@ mod tests {
 
     #[test]
     fn reject_bad_segment_requests() {
-        let parse =
-            |s: &str| super::parse(&s.split_whitespace().map(OsString::from).collect::<Vec<_>>());
+        let parse = |s: &str| {
+            super::parse(
+                "segment-source".as_ref(),
+                &s.split_whitespace().map(OsString::from).collect::<Vec<_>>(),
+            )
+        };
         for s in [
             "0 0 first end",
             "0 1 100 99",
