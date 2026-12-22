@@ -24,7 +24,7 @@ use crate::inter::Reference;
 use crate::plane::Plane;
 use crate::predict::Place;
 use crate::preset::Effort;
-use crate::quant::{Quantizer, end_of_block, estimate_bits, trim};
+use crate::quant::{Quantizer, estimate_bits};
 use crate::simd;
 use crate::transform::inverse_2d;
 
@@ -215,14 +215,14 @@ impl<'a> Search<'a> {
         self.forward
             .transform_in(residual, tx, kind, coefficients, &mut room.forward);
         let mut levels = vec![0; n];
-        self.quantizer.quantize(coefficients, tx, &mut levels);
-        let step = f64::from(self.quantizer.ac()) / if tx >= 3 { 2.0 } else { 1.0 };
-        trim(coefficients, &mut levels, tx, step, self.lambda);
+        let quantizer = &self.quantizer;
+        let mut eob = quantizer.quantize_trimmed(coefficients, tx, self.lambda, &mut levels);
         if !self.coefficients {
             levels.fill(0);
+            eob = 0;
         }
         let mut recon = pred.to_vec();
-        if end_of_block(&levels, tx) > 0 {
+        if eob > 0 {
             sized(&mut room.dequant, n, whole);
             self.quantizer.dequantize(&levels, tx, &mut room.dequant);
             sized(&mut room.inverse, n, whole);
@@ -236,11 +236,12 @@ impl<'a> Search<'a> {
                 // Coefficients whose inverse transform leaves the ranges 7.13.2 requires
                 // aren't sent: the block is coded without them, as its prediction.
                 levels.fill(0);
+                eob = 0;
             }
         }
         self.scratch = room;
         let distortion = self.distortion(plane, x, y, &recon, source);
-        let cost = distortion + self.lambda * estimate_bits(&levels, tx);
+        let cost = distortion + self.lambda * estimate_bits(&levels, tx, eob);
         Trial {
             levels,
             recon,

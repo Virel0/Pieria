@@ -29,6 +29,8 @@ macro_rules! checked {
 
 mod blocks;
 pub(super) use blocks::{sad_block_narrow_sse41, sad_block_sse41};
+mod quant;
+pub(super) use quant::levels_sse41;
 mod taps;
 pub(super) use taps::{along_sse41, down_sse41};
 
