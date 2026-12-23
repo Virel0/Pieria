@@ -109,7 +109,8 @@ impl AvcFragment {
             return Err(unsupported("an incomplete AVC interval"));
         }
         for (index, frame) in chunk.video.iter_mut().enumerate() {
-            self.headers.sample(&mut frame.data, frame.keyframe)?;
+            self.headers
+                .sample(&mut frame.data, frame.keyframe, index == 0)?;
             frame.keyframe = index == 0;
         }
         self.mux.sequence = sequence;
@@ -121,7 +122,7 @@ impl AvcFragment {
 impl Headers {
     // avc1 stores parameter sets in the map. Keep the coded picture bytes
     // intact and strip only byte-identical repetitions of those sets.
-    fn sample(&self, data: &mut Vec<u8>, key: bool) -> Result<(), Error> {
+    fn sample(&self, data: &mut Vec<u8>, key: bool, entry: bool) -> Result<(), Error> {
         let invalid = || unsupported("a changing or invalid AVC access unit");
         let size = self.config.nal_length_size;
         let mut previous: Option<h264::SliceHeader> = None;
@@ -134,11 +135,17 @@ impl Headers {
                 1 | 5 => {
                     let slice = h264::parse_slice_header(unit, &self.sps, &self.pps, &self.limits)?;
                     if slice.pic_parameter_set_id != self.pps.pic_parameter_set_id
-                        || key != slice.idr
+                        // The first picture must reset all references. A later
+                        // cued I picture can retain earlier references for
+                        // following B pictures within the same fragment.
+                        || (entry && !slice.idr)
+                        || (slice.idr && !key)
+                        || (key && slice.kind() != h264::SliceKind::I)
                         || previous
                             .as_ref()
                             .map_or(slice.first_mb_in_slice != 0, |prev| {
                                 prev.first_mb_in_slice >= slice.first_mb_in_slice
+                                    || prev.idr != slice.idr
                                     || prev.frame_num != slice.frame_num
                                     || prev.idr_pic_id != slice.idr_pic_id
                                     || prev.pic_order_cnt_lsb != slice.pic_order_cnt_lsb

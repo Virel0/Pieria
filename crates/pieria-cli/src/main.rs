@@ -111,6 +111,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria packets FILE [STREAM] [--intervals START%END,...]
        pieria probe-source
        pieria keyframes-source [STREAM]
+       pieria keyframes-source STREAM --avc-idr
        pieria subtitles-source STREAM --to webvtt
        pieria segment-source VIDEO AUDIO|aac:INDEX|aac51:INDEX|none first|START_NS end|END_NS
        pieria init-source VIDEO AUDIO|aac:INDEX|aac51:INDEX|none [--dolby-vision]
@@ -229,6 +230,13 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
         [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
+        [command, stream, option] if command == "keyframes-source" && option == "--avc-idr" => {
+            let stream = stream
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Failure::new(2, USAGE.trim_end()))?;
+            ranges::run(ranges::Job::AvcIdrs(stream))
+        }
         [command, stream] if command == "keyframes-source" => {
             let stream = stream
                 .to_str()

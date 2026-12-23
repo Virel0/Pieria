@@ -215,6 +215,12 @@ fn seven_one_avc_uses_a_map_and_an_idr() {
             }
         }),
     );
+    let idrs = ["keyframes-source", "0", "--avc-idr"];
+    let all = ["keyframes-source", "0"];
+    assert_eq!(serve(&idrs, &file), serve(&all, &file));
+    assert_eq!(serve(&all, &file), serve(&all, &open));
+    assert!(exchange(&idrs, &open).is_err());
+    assert!(exchange(&["keyframes-source", "1", "--avc-idr"], &file).is_err());
     assert!(exchange(&args, &open).is_err());
     let changed = fixture(
         avc,
@@ -224,4 +230,47 @@ fn seven_one_avc_uses_a_map_and_an_idr() {
         }),
     );
     assert!(exchange(&args, &changed).is_err());
+}
+
+#[test]
+fn avc_index_drops_only_the_non_idr_cue() {
+    let avc = include_bytes!("../../../pieria-mkv/tests/files/h264-aac-srt.mkv").as_slice();
+    let limits = Limits::default();
+    let mkv = read(avc, &limits).unwrap();
+    let video = &mkv.tracks[0];
+    let mut frames = pieria_mkv::first_frames(avc, &mkv, &[video.number], 2, &limits).unwrap();
+    let contents = Contents {
+        tracks: std::slice::from_ref(video),
+        duration_ns: Some(6_000_000_000),
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
+        chapters: &[],
+        tags: &[],
+    };
+    let mut writer = Writer::new(Cursor::new(Vec::new()), &contents, &limits).unwrap();
+    // Mark the second picture as a cue without changing its coded slice.
+    frames.push(frames[0].clone());
+    for (mut frame, at) in frames.into_iter().zip([0, 2000, 4000]) {
+        frame.keyframe = true;
+        frame.timestamp = at;
+        writer.frame(frame).unwrap();
+    }
+    let file = writer.finish().unwrap().into_inner();
+    let times = |args: &[&str]| {
+        let list: pieria_probe::KeyframeList = serde_json::from_slice(&serve(args, &file)).unwrap();
+        assert_eq!(list.stream, 0);
+        list.keyframes.iter().map(|k| k.pts_ns).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        times(&["keyframes-source", "0"]),
+        [0, 2_000_000_000, 4_000_000_000]
+    );
+    assert_eq!(
+        times(&["keyframes-source", "0", "--avc-idr"]),
+        [0, 4_000_000_000]
+    );
 }

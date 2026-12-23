@@ -21,6 +21,7 @@ const MAX_READ: usize = 256 * 1024;
 pub(crate) enum Job {
     Probe,
     Keyframes(Option<usize>),
+    AvcIdrs(usize),
     Subtitles(usize),
     Segment(crate::remux::segment::Request),
 }
@@ -44,6 +45,10 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
         Job::Probe => {
             let source = source()?;
             source.finish(pieria_probe::probe(&source, &limits))
+        }
+        Job::AvcIdrs(stream) => {
+            let source = source()?;
+            source.finish(pieria_probe::avc_idrs(&source, &limits, stream))
         }
         Job::Keyframes(stream) => {
             let source = source()?;

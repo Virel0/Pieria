@@ -30,7 +30,7 @@ mod video;
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
 pub use codec::Codec;
-pub use keyframes::{Keyframe, KeyframeList, keyframes};
+pub use keyframes::{Keyframe, KeyframeList, avc_idrs, keyframes};
 pub use mkv::track_colour;
 pub use mp4::entry_colour;
 pub use packets::{End, Interval, Packet, PacketList, packets};
