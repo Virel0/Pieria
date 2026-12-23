@@ -1,0 +1,140 @@
+//! Interpolation and weighting against the formulas of 8.5.3.3.3 and 8.5.3.3.4.
+
+use pieria_core::Limits;
+
+use super::*;
+
+fn plane(w: usize, h: usize, f: impl Fn(usize, usize) -> u16) -> Plane {
+    let mut p = Plane::new(w, h, 0, &Limits::default()).unwrap();
+    for y in 0..h {
+        for x in 0..w {
+            p.set(x, y, f(x, y));
+        }
+    }
+    p
+}
+
+fn run(
+    src: &Plane,
+    x: i32,
+    y: i32,
+    fx: Option<&[i32; 8]>,
+    fy: Option<&[i32; 8]>,
+    depth: u32,
+) -> (Vec<i16>, bool) {
+    let f = Fetch {
+        x,
+        y,
+        w: 4,
+        h: 4,
+        fx,
+        fy,
+    };
+    let mut out = vec![0; 16];
+    let mut rows = vec![0; 4 * 11];
+    let outside = interpolate(src, &f, depth, &mut out, &mut rows);
+    (out, outside)
+}
+
+#[test]
+fn whole_sample_positions_shift_the_samples_to_14_bits() {
+    let src = plane(16, 16, |x, y| (x * 3 + y * 5) as u16);
+    let (out, outside) = run(&src, 5, 6, None, None, 8);
+    assert!(!outside);
+    assert_eq!(out[0], ((5 * 3 + 6 * 5) << 6) as i16);
+    assert_eq!(out[4 + 2], ((7 * 3 + 7 * 5) << 6) as i16);
+    // At 10 bits the shift is 4.
+    let (out, _) = run(&src, 5, 6, None, None, 10);
+    assert_eq!(out[0], ((5 * 3 + 6 * 5) << 4) as i16);
+}
+
+#[test]
+fn fractional_positions_follow_the_filters() {
+    let src = plane(24, 24, |x, y| ((x * x + 7 * y) % 256) as u16);
+    let at = |x: i32, y: i32| i32::from(src.get(x as usize, y as usize));
+    // Horizontal only, at 8 bits: the sum as it is (shift1 is 0).
+    let (out, _) = run(&src, 8, 9, Some(&LUMA[1]), None, 8);
+    let want: i32 = (0..8).map(|i| LUMA[1][i as usize] * at(8 + i - 3, 9)).sum();
+    assert_eq!(i32::from(out[0]), want);
+    // Vertical only.
+    let (out, _) = run(&src, 8, 9, None, Some(&LUMA[2]), 8);
+    let want: i32 = (0..8).map(|i| LUMA[2][i as usize] * at(8, 9 + i - 3)).sum();
+    assert_eq!(i32::from(out[0]), want);
+    // Both: lines filtered across first, then down, shifted by 6.
+    let (out, _) = run(&src, 8, 9, Some(&LUMA[3]), Some(&LUMA[1]), 8);
+    let line = |y: i32| -> i32 { (0..8).map(|i| LUMA[3][i as usize] * at(8 + i - 3, y)).sum() };
+    let want: i32 = (0..8).map(|i| LUMA[1][i as usize] * line(9 + i - 3)).sum();
+    assert_eq!(i32::from(out[0]), want >> 6);
+    // At 10 bits the first stage shifts by 2.
+    let (out, _) = run(&src, 8, 9, Some(&LUMA[1]), None, 10);
+    let want: i32 = (0..8).map(|i| LUMA[1][i as usize] * at(8 + i - 3, 9)).sum();
+    assert_eq!(i32::from(out[0]), want >> 2);
+    // Every filter sums to 64, so a flat picture stays flat.
+    assert!(
+        LUMA.iter()
+            .chain(&CHROMA)
+            .all(|f| f.iter().sum::<i32>() == 64)
+    );
+    // Chroma's eighth positions mirror each other (table 8-12).
+    for i in 1..8 {
+        let mut mirrored = CHROMA[8 - i];
+        mirrored[2..6].reverse();
+        assert_eq!(CHROMA[i], mirrored);
+    }
+}
+
+#[test]
+fn samples_outside_the_picture_are_its_nearest() {
+    let src = plane(8, 8, |x, y| (10 * y + x) as u16);
+    let (out, outside) = run(&src, -6, -2, None, None, 8);
+    assert!(outside);
+    // Line 0 and 1 of the block are above the picture: its first line; columns left of it,
+    // its first column.
+    assert_eq!(out[0], 0);
+    assert_eq!(out[3 * 4 + 3], (10 << 6) as i16);
+    let (out, outside) = run(&src, 6, 6, None, None, 8);
+    assert!(outside);
+    assert_eq!(out[3 * 4 + 3], (77 << 6) as i16);
+    // A filter reading past the edge counts as outside too, the block itself inside.
+    let (_, outside) = run(&src, 2, 2, Some(&LUMA[2]), None, 8);
+    assert!(outside);
+}
+
+#[test]
+fn explicit_weights_follow_7_4_7_3() {
+    use pieria_headers::hevc::{PredWeight, PredWeightTable};
+    let table = PredWeightTable {
+        luma_log2_weight_denom: 5,
+        delta_chroma_log2_weight_denom: -2,
+        l0: vec![
+            PredWeight {
+                luma: Some((10, -3)),
+                chroma: Some([(4, 20), (-2, -30)]),
+            },
+            PredWeight::default(),
+        ],
+        l1: vec![PredWeight::default()],
+    };
+    let w = Weights::new(&table, 10);
+    assert_eq!(w.log2_denom, [5, 3]);
+    // Luma: 2^5 + 10, the offset scaled to 10 bits.
+    assert_eq!(w.of(0, 0, 0), (42, -12));
+    // Chroma: 2^3 + delta; the offset 128 + delta − ((128 * weight) >> 3), clipped, scaled.
+    assert_eq!(w.of(0, 0, 1), (12, (128 + 20 - ((128 * 12) >> 3)) << 2));
+    assert_eq!(w.of(0, 0, 2), (6, (128 - 30 - ((128 * 6) >> 3)) << 2));
+    // An entry that sends nothing weighs 1: 2^denom, no offset.
+    assert_eq!(w.of(0, 1, 0), (32, 0));
+    assert_eq!(w.of(1, 0, 2), (8, 0));
+    // The offset is clipped to −128..127 before it is scaled.
+    let steep = PredWeightTable {
+        luma_log2_weight_denom: 0,
+        delta_chroma_log2_weight_denom: 0,
+        l0: vec![PredWeight {
+            luma: None,
+            chroma: Some([(-1, 100), (3, -100)]),
+        }],
+        l1: Vec::new(),
+    };
+    let w = Weights::new(&steep, 8);
+    assert_eq!((w.of(0, 0, 1), w.of(0, 0, 2)), ((0, 127), (4, -128)));
+}
