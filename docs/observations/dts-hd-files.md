@@ -34,7 +34,7 @@ channel extension was reported as plain DTS by ffprobe.
 ## Native playback
 
 Complete float32 output on the twelve short files had the same length
-as FFmpeg 9.0.2 on arm64 macOS. The eight Master Audio results matched
+as FFmpeg 9.0.2 on arm64. The eight Master Audio results matched
 byte for byte across 202,564,784 bytes. The other four differed by at
 most 0.00000522 in absolute sample value. For every file, a one-second
 window starting at one second matched that slice of the full native decode.
