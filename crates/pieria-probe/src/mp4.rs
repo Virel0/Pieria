@@ -13,7 +13,7 @@ use crate::report::{
     Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
 use crate::{Codec, audio, bit_rates, hdr10_plus, video};
-use atoms::{colr, fiel, pasp};
+use atoms::{colr, fiel, pasp, vpcc, with_vpcc};
 use timing::Timing;
 
 /// The most bytes of a first sample read, for the codecs that describe themselves only in
@@ -388,9 +388,10 @@ fn setup_atom<'a>(codec: &Codec, e: &'a Entry) -> Option<audio::Setup<'a>> {
 }
 
 /// An MP4 or QuickTime sample entry's own colour description, its `colr` atom's (`nclx` or
-/// `nclc`), in H.273's code points; none where it has none of those.
+/// `nclc`), else what VP9's `vpcC` specifies, in H.273's code points; none where it has none of
+/// those. The range is `vpcC`'s, as `colr`'s isn't read.
 pub fn entry_colour(e: &Entry) -> Option<Colour> {
-    e.atom(b"colr").and_then(colr)
+    with_vpcc(e.atom(b"colr").and_then(colr), vpcc(e))
 }
 
 fn video_details(
@@ -405,7 +406,9 @@ fn video_details(
         Codec::H264 => video::h264(record(b"avcC"), frame),
         Codec::Hevc => video::hevc(record(b"hvcC"), frame),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
-        Codec::Vp9 => video::vp9(frame, entry_colour(e)),
+        Codec::Vp9 => {
+            video::vp9(frame, entry_colour(e)).or_else(|| vpcc(e).as_ref().map(video::vp9_config))
+        }
         Codec::Mpeg2Video => {
             let setup = e
                 .atom(b"esds")

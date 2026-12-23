@@ -169,12 +169,12 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
     })
 }
 
-/// VP9's first key frame, in `frame`, a frame or superframe as a container stores it: its bit
-/// depth and colour configuration (VP9 Bitstream & Decoding Process Specification v0.7, 6.2.2),
-/// read by `pieria-headers`, with what the frame leaves out taken from `container`, the
-/// container's colour description ([`vp9::ColorConfig::colour`]): the primaries and transfer,
-/// and the matrix where `color_space` is unknown or reserved. None where no frame reads, or the
-/// first isn't a key frame.
+/// VP9's first key frame, in `frame`, a frame or superframe as a container stores it: its
+/// profile, bit depth, chroma format and colour configuration (VP9 Bitstream & Decoding Process
+/// Specification v0.7, 6.2 and 6.2.2), read by `pieria-headers`, with what the frame leaves out
+/// taken from `container`, the container's colour description ([`vp9::ColorConfig::colour`]):
+/// the primaries and transfer, and the matrix where `color_space` is unknown or reserved. None
+/// where no frame reads, or the first isn't a key frame.
 pub(crate) fn vp9(frame: Option<&[u8]>, container: Option<Colour>) -> Option<Facts> {
     let mut stream = vp9::Stream::new();
     let header = vp9::frames(frame?)
@@ -185,11 +185,34 @@ pub(crate) fn vp9(frame: Option<&[u8]>, container: Option<Colour>) -> Option<Fac
             _ => None,
         })?;
     let outside = container.map(|c| [c.primaries, c.transfer, c.matrix]);
+    let color = header.color;
     Some(Facts {
-        bit_depth: Some(header.color.bit_depth),
-        colour: Some(colour(header.color.colour(outside))),
-        ..Facts::default()
+        colour: Some(colour(color.colour(outside))),
+        ..vp9_format(header.profile, color.bit_depth, Some(color.subsampling))
     })
+}
+
+/// What MP4's VP9 configuration record says, for a stream whose first frame doesn't: all but the
+/// colour, which is the container's.
+pub(crate) fn vp9_config(c: &vp9::VpConfig) -> Facts {
+    vp9_format(c.profile, c.bit_depth, c.subsampling)
+}
+
+/// VP9's profile, bit depth and chroma format, from `subsampling_x` and `subsampling_y`; 4:4:0
+/// has no name in the report.
+fn vp9_format(profile: u8, bit_depth: u8, subsampling: Option<[bool; 2]>) -> Facts {
+    Facts {
+        profile: Some(profile.into()),
+        profile_name: VP9_PROFILES.get(usize::from(profile)).copied(),
+        bit_depth: Some(bit_depth),
+        chroma: match subsampling {
+            Some([true, true]) => Some(Chroma::Yuv420),
+            Some([true, false]) => Some(Chroma::Yuv422),
+            Some([false, false]) => Some(Chroma::Yuv444),
+            Some([false, true]) | None => None,
+        },
+        ..Facts::default()
+    }
 }
 
 /// MPEG-2 video's sequence header and extensions, and its first picture's coding extension,
@@ -312,6 +335,9 @@ fn vc1_colour((primaries, transfer, matrix): (u8, u8, u8)) -> Colour {
 /// AV1's profile names, by its `seq_profile` (the AV1 specification, annex A).
 const AV1_PROFILES: [&str; 3] = ["Main", "High", "Professional"];
 
+/// VP9's profile names, by its `Profile`, as its specification and ffprobe name them.
+const VP9_PROFILES: [&str; 4] = ["Profile 0", "Profile 1", "Profile 2", "Profile 3"];
+
 /// H.264's profile names (ITU-T H.264, annex A).
 fn h264_profile(idc: u8, constrained: bool) -> Option<&'static str> {
     Some(match (idc, constrained) {
@@ -359,9 +385,9 @@ fn colour(c: HeaderColour) -> Colour {
 }
 
 /// Every profile name the functions above give: H.264's and HEVC's (annex A), AV1's, MPEG-2's
-/// as observed, and VC-1's.
+/// as observed, VC-1's and VP9's.
 #[cfg(any(feature = "serde", test))]
-pub(crate) const PROFILE_NAMES: [&str; 16] = [
+pub(crate) const PROFILE_NAMES: [&str; 20] = [
     "Constrained Baseline",
     "Baseline",
     "Main",
@@ -378,6 +404,10 @@ pub(crate) const PROFILE_NAMES: [&str; 16] = [
     "Simple",
     "4:2:2",
     "Advanced",
+    "Profile 0",
+    "Profile 1",
+    "Profile 2",
+    "Profile 3",
 ];
 
 /// A profile name read back from a report: the same name from [`PROFILE_NAMES`], as only those
@@ -419,6 +449,7 @@ mod tests {
             })
             .flatten()
             .chain(AV1_PROFILES)
+            .chain(VP9_PROFILES)
             .chain((0..=u8::MAX).filter_map(mpeg2::profile_name))
             .chain(
                 [

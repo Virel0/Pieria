@@ -17,10 +17,12 @@ use pieria_core::Error;
 use crate::{Colour, invalid};
 
 mod compressed;
+mod config;
 mod quant;
 mod stream;
 mod uncompressed;
 
+pub use config::{VpConfig, parse_vp_config};
 pub use quant::{ac_q, dc_q, filter_levels, segment_qindex};
 pub use stream::{Decode, Frame, MOST_SLOTS, RefFrame, Stream};
 

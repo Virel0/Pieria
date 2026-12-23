@@ -8,6 +8,7 @@
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::Light;
 use pieria_headers::Colour as Described;
+use pieria_headers::hdr::{self, HdrLight};
 use pieria_headers::vp9::{self, ColorConfig, Frame};
 use pieria_remux::File;
 
@@ -57,11 +58,12 @@ impl Vp9Colour {
 
 /// What a decoder is told beside a video stream. For VP9, what its container says beside its
 /// frames, which they leave out ([`Container::of`]): its own colour description (Matroska's
-/// `Colour`, MP4's `colr`), its bit depth (Matroska's `BitsPerChannel`), and from Matroska's
-/// `Colour` its HDR light, as H.265's SEI messages give theirs: the mastering display's
-/// `LuminanceMax` and `LuminanceMin` (`MasteringMetadata`) and `MaxCLL`. `MaxFALL` isn't
-/// taken, as tone mapping takes no stream's. For VC-1, the colour the probe reads from its
-/// sequence header ([`Container::described`]).
+/// `Colour`, MP4's `colr` or `vpcC`), its bit depth (Matroska's `BitsPerChannel`), and its HDR
+/// light, as H.265's SEI messages give theirs, from Matroska's `Colour` or MP4's `mdcv` and
+/// `clli` (or `SmDm` and `CoLL`): the mastering display's `LuminanceMax` and `LuminanceMin`
+/// (`MasteringMetadata`) and `MaxCLL`. `MaxFALL` isn't taken, as tone mapping takes no
+/// stream's. For VC-1, the colour the probe reads from its sequence header
+/// ([`Container::described`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Container {
     pub(crate) colour: Option<pieria_probe::Colour>,
@@ -99,15 +101,12 @@ impl Container {
                 .iter()
                 .find(|t| t.number == id)
                 .map_or_else(Self::default, Self::of_track),
-            File::Mp4(movie) => Self {
-                colour: movie
-                    .tracks
-                    .iter()
-                    .find(|t| u64::from(t.id) == id)
-                    .and_then(|t| t.entries.first())
-                    .and_then(pieria_probe::entry_colour),
-                ..Self::default()
-            },
+            File::Mp4(movie) => movie
+                .tracks
+                .iter()
+                .find(|t| u64::from(t.id) == id)
+                .and_then(|t| t.entries.first())
+                .map_or_else(Self::default, Self::of_entry),
             File::Avi(..) => Self::default(),
         }
     }
@@ -123,6 +122,25 @@ impl Container {
                 Light::default()
             },
             ..Stream::starting(codec, self.colour.as_ref())
+        }
+    }
+
+    /// What an MP4 track's sample description says: its colour, and its light from the first
+    /// mastering display (`mdcv` or `SmDm`) and content light level (`clli` or `CoLL`) that read,
+    /// taken as an SEI message's are. Its bit depth is left to the frames, which have it.
+    fn of_entry(e: &pieria_mp4::Entry) -> Self {
+        let mut said = HdrLight::default();
+        for atom in &e.extra {
+            let l = hdr::mp4_light(atom.kind.bytes(), &atom.data);
+            said.mastering = said.mastering.or(l.mastering);
+            said.content = said.content.or(l.content);
+        }
+        let mut stream = Stream::default();
+        stream.light(said);
+        Self {
+            colour: pieria_probe::entry_colour(e),
+            bit_depth: None,
+            light: stream.light,
         }
     }
 

@@ -156,3 +156,60 @@ fn finds_hdr10_plus_in_sei_messages_and_metadata_obus() {
     assert!(av1_light(5, &obu).hdr10_plus);
     assert!(!av1_light(6, &obu).hdr10_plus, "not a metadata OBU");
 }
+
+#[test]
+fn reads_mp4s_boxes() {
+    let content = Some(ContentLight {
+        max_cll: 400,
+        max_fall: 100,
+    });
+    let mdcv = mp4_light(*b"mdcv", &P3);
+    assert_eq!(mdcv.mastering, Some(p3()));
+    assert_eq!(
+        mp4_light(*b"clli", &[0x01, 0x90, 0x00, 0x64]).content,
+        content
+    );
+    // The same display in `SmDm`, which ffprobe reads as red 44564/65536 and 20972/65536,
+    // green, blue, white, a peak of 256000/256 and a black of 82/16384.
+    let mut smdm = vec![0, 0, 0, 0];
+    for v in [44564u16, 20972, 17367, 45220, 9830, 3932, 20493, 21561] {
+        smdm.extend(v.to_be_bytes());
+    }
+    smdm.extend(256_000u32.to_be_bytes());
+    smdm.extend(82u32.to_be_bytes());
+    let coll = [0, 0, 0, 0, 0x01, 0x90, 0x00, 0x64];
+    let light = mp4_light(*b"SmDm", &smdm);
+    assert_eq!(
+        light.mastering,
+        Some(Mastering {
+            primaries: [[34000, 16000], [13250, 34500], [7500, 3000]],
+            white: [15635, 16450],
+            max_luminance: 10_000_000,
+            min_luminance: 50,
+        })
+    );
+    assert_eq!(mp4_light(*b"CoLL", &coll).content, content);
+    // Cut short, of another version, or another atom: nothing.
+    let whole: [(&[u8; 4], &[u8]); 4] = [
+        (b"mdcv", &P3),
+        (b"clli", &coll[4..]),
+        (b"SmDm", &smdm),
+        (b"CoLL", &coll),
+    ];
+    for (kind, body) in whole {
+        for len in 0..body.len() {
+            assert_eq!(
+                mp4_light(*kind, &body[..len]),
+                HdrLight::default(),
+                "{kind:?} of {len}"
+            );
+        }
+    }
+    smdm[0] = 1;
+    assert_eq!(mp4_light(*b"SmDm", &smdm), HdrLight::default());
+    assert_eq!(
+        mp4_light(*b"CoLL", &[1, 0, 0, 0, 1, 144, 0, 100]),
+        HdrLight::default()
+    );
+    assert_eq!(mp4_light(*b"colr", &P3), HdrLight::default());
+}

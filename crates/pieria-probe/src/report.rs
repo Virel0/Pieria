@@ -174,7 +174,7 @@ pub struct Video {
     #[cfg_attr(feature = "serde", serde(default))]
     pub average_frame_rate: Option<(u64, u64)>,
     /// The codec's profile number: H.264's `profile_idc`, HEVC's `general_profile_idc`, AV1's
-    /// `seq_profile`.
+    /// `seq_profile`, VP9's `Profile`.
     pub profile: Option<u32>,
     /// The profile's name, for the profiles the codec's specification names.
     #[cfg_attr(
@@ -182,7 +182,8 @@ pub struct Video {
         serde(deserialize_with = "crate::video::deserialize_profile_name")
     )]
     pub profile_name: Option<StaticName>,
-    /// The codec's level number: H.264's and HEVC's `level_idc`, AV1's `seq_level_idx`.
+    /// The codec's level number: H.264's and HEVC's `level_idc`, AV1's `seq_level_idx`. None
+    /// for VP9, whose frames don't give one.
     pub level: Option<u32>,
     /// Bits per luma sample.
     pub bit_depth: Option<u8>,

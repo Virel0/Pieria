@@ -16,12 +16,18 @@ use libfuzzer_sys::fuzz_target;
 use pieria_fmp4::setup;
 use pieria_headers::{
     aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hdr, hevc,
-    lpcm_bluray, mpeg2, nal, opus, truehd, vorbis,
+    lpcm_bluray, mpeg2, nal, opus, truehd, vorbis, vp9,
 };
 
 fuzz_target!(|data: &[u8]| {
     let _ = hdr::sei_light(data);
     let _ = hdr::av1_light(5, data);
+    for kind in [*b"mdcv", *b"clli", *b"SmDm", *b"CoLL"] {
+        let _ = hdr::mp4_light(kind, data);
+    }
+    if let Ok(c) = vp9::parse_vp_config(data) {
+        assert!(c.profile <= 3 && matches!(c.bit_depth, 8 | 10 | 12));
+    }
     if let Ok(c) = config::parse_avc_config(data) {
         assert!((1..=4).contains(&c.nal_length_size));
     }

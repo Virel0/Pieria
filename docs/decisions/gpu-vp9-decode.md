@@ -134,25 +134,26 @@ compressed header's syntax, and keeps what persists from frame to frame;
   as the range, and `color_space` as H.273's matrix (CS_BT_601 and CS_SMPTE_170 6, CS_BT_709 1,
   CS_SMPTE_240 7, CS_BT_2020 9, CS_RGB 0). VP9 carries no primaries or transfer, so those come
   from the container's colour description where the file has one (Matroska's `Colour`, MP4's
-  `colr`, as the probe reads them), and so does the matrix where `color_space` is CS_UNKNOWN
-  (which 7.2.2 says is signalled outside the bitstream) or reserved, and BT.2020's constant
-  luminance, which 7.2.2's note leaves to the container and otherwise takes as non-constant.
+  `colr` or else `vpcC`, as the probe reads them), and so does the matrix where `color_space` is
+  CS_UNKNOWN (which 7.2.2 says is signalled outside the bitstream) or reserved, and BT.2020's
+  constant luminance, which 7.2.2's note leaves to the container and otherwise takes as
+  non-constant.
   Without the container's word a stream isn't PQ or HLG, so tone mapping is refused (status 4).
   Chroma siting is type 0, as VP9 says nothing of it. The light tone mapping takes, which H.265
-  and AV1 carry in their streams, comes from Matroska's `Colour` element for VP9: the mastering
-  display's `LuminanceMax` and `LuminanceMin` (`MasteringMetadata`) and `MaxCLL`, each as H.265's
-  SEI messages give theirs; `MaxFALL` isn't taken, as for every codec, and MP4's `mdcv` and
-  `clli` aren't read (docs/observations/vp9-probe-colour.md). The container's own colour
-  description is what the frames' colour is completed from, not the probe's, which has the
-  first frame's matrix and range in it.
+  and AV1 carry in their streams, comes from the container for VP9: from Matroska's `Colour`
+  element, the mastering display's `LuminanceMax` and `LuminanceMin` (`MasteringMetadata`) and
+  `MaxCLL`, or from MP4's `mdcv` and `clli` boxes, or `SmDm` and `CoLL`, whichever come first
+  (docs/observations/vp9-in-mp4.md), each as H.265's SEI messages give theirs; `MaxFALL` isn't
+  taken, as for every codec. The container's own colour description is what the frames' colour is
+  completed from, not the probe's, which has the first frame's matrix and range in it.
   `transcode` takes the source's bit depth from Matroska's `BitsPerChannel` where it is given,
   else from the header of the first frame from where it starts, rather than the probe's (the
   file's first frame alone), so an 8-bit stream needs no processing and may go through VA-API;
   and it tags its output with the container's own colour description, not the probe's; the
-  stills (`trickplay`, `black-frames`) take their range and matrix from it too. Taking the
-  probe's values there would tag a file whose container says nothing with its frames' matrix
-  and range (and change the stills' luma), and take a file whose first frame doesn't read as
-  8 bits: both are left undecided.
+  stills (`trickplay`, `black-frames`) take their range and matrix from it too. In MP4 the
+  container's range is `vpcC`'s, as `colr`'s isn't read. Taking the probe's values there would tag
+  a file whose container says nothing with its frames' matrix and range (and change the stills'
+  luma), and take a file whose first frame doesn't read as 8 bits: both are left undecided.
 
 Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
 VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and

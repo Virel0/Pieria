@@ -75,13 +75,16 @@ A video stream's parameter sets are in the stream only where its configuration r
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the
 first frame's (the flag stands where no frame gives them), and ffprobe's `extradata_size` is the bare record's (7 bytes for H.264, 4 for AV1).
-VP9's bit depth and colour come from its first frame, where that frame is a key frame whose
-uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7, 6.2): the bit
-depth, `color_range` as the range, and `color_space` as H.273's matrix. VP9 carries no primaries
-or transfer, so those come from the container (Matroska's `Colour`, MP4's `colr`), as does the
-matrix where `color_space` is unknown or reserved, and BT.2020's constant luminance where the
-container says so; the frame's range stands even where every code is unspecified. Only the
-first frame is read, as for AV1's sequence header in its first frame.
+VP9's profile, bit depth, chroma format and colour come from its first frame, where that frame is
+a key frame whose uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7,
+6.2): `Profile`, the bit depth, the subsampling, `color_range` as the range, and `color_space` as
+H.273's matrix. VP9 carries no primaries or transfer, so those come from the container (Matroska's
+`Colour`, MP4's `colr`, or its `vpcC` without one), as does the matrix where `color_space` is
+unknown or reserved, and BT.2020's constant luminance where the container says so; the frame's
+range stands even where every code is unspecified. Only the first frame is read, as for AV1's
+sequence header in its first frame. Where it doesn't read, MP4's `vpcC` gives all of these. Its
+level is never reported: ffmpeg writes one that leaves the frame rate out, and ffprobe gives none
+(`docs/observations/vp9-in-mp4.md`).
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
