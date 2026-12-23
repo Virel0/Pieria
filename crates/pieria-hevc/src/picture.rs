@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits};
 
+use crate::grid::Grid;
 use crate::layout::Layout;
-use crate::plane::{Grid, Plane, Samples};
+use crate::plane::{Plane, Samples};
 use crate::rows::Rows;
 
 /// The motion of a prediction block: a vector and a reference index for each list, the index

@@ -12,9 +12,10 @@ use pieria_headers::hevc::ScalingLists;
 
 use crate::plane::{Plane, Sample, lines_mut, of_either};
 use crate::scan::{diagonal_8, positions};
+use crate::simd;
 
-mod matrix;
-mod stage;
+pub(crate) mod matrix;
+pub(crate) mod stage;
 
 /// `levelScale` (8.6.3).
 const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
@@ -173,8 +174,8 @@ pub(crate) fn inverse(
             let [last_x, last_y] = extent.map(|v| v.min(n - 1));
             // Columns first, only those that hold a coefficient; each stage leaves its output
             // with lines and columns swapped, so the second is the same again.
-            stage::run(kind, coeffs, n, [last_y + 1, last_x + 1], 7, middle);
-            stage::run(kind, middle, n, [last_x + 1, n], shift, residual);
+            simd::stage(kind, coeffs, n, [last_y + 1, last_x + 1], 7, middle);
+            simd::stage(kind, middle, n, [last_x + 1, n], shift, residual);
         }
     }
 }

@@ -10,14 +10,14 @@ use crate::plane::{Plane, Sample, Samples, lines, lines_mut, of_either};
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
 
-mod interp;
+pub(crate) mod interp;
 mod put;
 
 use interp::{Source, Taps};
 use put::{Explicit, Target};
 
 /// The luma interpolation filter by quarter-sample position (table 8-11).
-const LUMA: [[i32; 8]; 4] = [
+pub(crate) const LUMA: [[i32; 8]; 4] = [
     [0, 0, 0, 64, 0, 0, 0, 0],
     [-1, 4, -10, 58, 17, -5, 1, 0],
     [-1, 4, -11, 40, 40, -11, 4, -1],
@@ -26,7 +26,7 @@ const LUMA: [[i32; 8]; 4] = [
 
 /// The chroma interpolation filter by eighth-sample position (table 8-12), its four taps in
 /// the middle of eight so both filters read alike.
-const CHROMA: [[i32; 8]; 8] = [
+pub(crate) const CHROMA: [[i32; 8]; 8] = [
     [0, 0, 0, 64, 0, 0, 0, 0],
     [0, 0, -2, 58, 10, -2, 0, 0],
     [0, 0, -4, 54, 16, -2, 0, 0],

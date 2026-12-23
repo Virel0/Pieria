@@ -9,7 +9,7 @@ use super::Kind;
 use super::matrix::DCT;
 
 /// The inverse DST's coefficients (8-316), by frequency then by sample.
-pub(super) const DST: [[i32; 4]; 4] = [
+pub(crate) const DST: [[i32; 4]; 4] = [
     [29, 55, 74, 84],
     [74, 74, 0, -74],
     [84, -29, -74, 55],
@@ -21,8 +21,8 @@ type Four = [i32; 4];
 
 /// Transforms the first `columns` columns of the `n` by `n` block `input`, whose lines past
 /// the first `used` are zero, rounding by `shift`. The output has lines and columns swapped:
-/// each column transformed is a line of `out`.
-pub(super) fn run(
+/// each column transformed is a line of `out`. The twin of [`crate::simd::stage`].
+pub(crate) fn run(
     kind: Kind,
     input: &[i16],
     n: usize,

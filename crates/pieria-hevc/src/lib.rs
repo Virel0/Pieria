@@ -18,7 +18,7 @@
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): each
 //! picture's planes and grids are allocations within them.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod cabac;
 #[cfg(test)]
@@ -26,6 +26,7 @@ mod craft;
 mod deblock;
 mod decoder;
 mod error;
+mod grid;
 mod inter;
 mod intra;
 mod layout;
@@ -38,9 +39,13 @@ mod rows;
 mod sao;
 mod scan;
 mod scratch;
+#[allow(unsafe_code)]
+mod simd;
 mod slice;
 mod tools;
 mod transform;
+#[doc(hidden)]
+pub mod twins;
 
 pub use decoder::{Decoder, Sink};
 pub use error::DecodeError;

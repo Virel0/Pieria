@@ -94,14 +94,18 @@ command line come after it.
   its sums fit, takes blocks in strips whose width is known when the code is compiled, and has
   a copy of each transform stage for each size. That is plain Rust; vector code by hand is
   weighed against it, not against a loop of single samples.
+- **Vector code by hand only on x86-64,** in `src/simd.rs` (`simd.md`): SSE4.1 for the
+  interpolation filters and for the inverse DCT's stages of 8 samples and more, whose sums of
+  products the compiler doesn't turn into the instructions for them. Everywhere else, and for
+  all of it on aarch64, what the compiler makes of the plain Rust was as fast
+  (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`).
 - **A layout for the later stages.** A finished picture is never written again and is shared by
   reference count; the picture being decoded is owned by one decoder. The later stages change
   this where threads need it: rows handed to other threads as they are filtered, planes shared
-  while they fill as `pieria-h264` shares them (`h264-shared-planes.md`), and kernels in a
-  `simd` module beside their safe twins (`simd.md`).
+  while they fill as `pieria-h264` shares them (`h264-shared-planes.md`).
 - **Speed is not yet what the speed rule asks** (`speed-and-memory.md`): a first timing on one
-  thread is in `docs/benchmarks/2026-12-23-hevc-cpu-first.md`, and one after the changes above
-  in `docs/benchmarks/2026-12-23-hevc-cpu-one-thread.md`. Until vector code and threads close
+  thread is in `docs/benchmarks/2026-12-23-hevc-cpu-first.md`, and one after the changes to how
+  the decoder works in `docs/benchmarks/2026-12-23-hevc-cpu-one-thread.md`. Until threads close
   that gap, and the command line is wired to it, no job is taken over from ffmpeg.
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has

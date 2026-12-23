@@ -2,6 +2,7 @@
 //! filters across, down, and across then down, into 14-bit predictions.
 
 use crate::plane::{Sample, lines};
+use crate::simd;
 
 /// A filter's taps: eight for luma, four for chroma.
 #[derive(Debug, Clone, Copy)]
@@ -49,7 +50,7 @@ pub(crate) struct Source<'a, S> {
 impl<'a, S> Source<'a, S> {
     /// The samples from place `x` of line `y` on.
     #[inline(always)]
-    fn from(&self, y: usize, x: usize) -> &'a [S] {
+    pub(crate) fn from(&self, y: usize, x: usize) -> &'a [S] {
         let at = self.at + y * self.stride + x;
         self.data.get(at..).unwrap_or_default()
     }
@@ -79,17 +80,17 @@ pub(crate) fn block<S: Sample>(
     let shift1 = bit_depth - 8;
     match (fx, fy) {
         (None, None) => whole(src, w, h, 14 - bit_depth, out),
-        (Some(fx), None) => with_taps!(&fx, t => across(src, w, h, t, shift1, out)),
-        (None, Some(fy)) => with_taps!(&fy, t => down(src, [w, h], t, shift1, out)),
+        (Some(fx), None) => with_taps!(&fx, t => S::across(src, [w, h], t, shift1, out)),
+        (None, Some(fy)) => with_taps!(&fy, t => S::down(src, [w, h], t, shift1, out)),
         (Some(fx), Some(fy)) => {
             let count = h + fy.around();
-            with_taps!(&fx, t => across(src, w, count, t, shift1, rows));
+            with_taps!(&fx, t => S::across(src, [w, count], t, shift1, rows));
             let rows = Source {
                 data: &*rows,
                 at: 0,
                 stride: w,
             };
-            with_taps!(&fy, t => down_again(rows, [w, h], t, out));
+            with_taps!(&fy, t => simd::down_again(rows, [w, h], t, out));
         }
     }
 }
@@ -104,11 +105,10 @@ fn whole<S: Sample>(src: Source<'_, S>, w: usize, h: usize, up: u32, out: &mut [
     }
 }
 
-/// Filters across.
-fn across<S: Sample, const N: usize>(
+/// Filters across. The twin of [`simd::across_words`] and [`simd::across_bytes`].
+pub(crate) fn across<S: Sample, const N: usize>(
     src: Source<'_, S>,
-    w: usize,
-    h: usize,
+    [w, h]: [usize; 2],
     taps: &[i16; N],
     shift: u32,
     out: &mut [i16],
@@ -149,8 +149,11 @@ macro_rules! strips {
     }};
 }
 
-/// Filters down.
-fn down<S: Sample, const N: usize>(
+#[cfg(target_arch = "x86_64")]
+pub(crate) use strips;
+
+/// Filters down. The twin of [`simd::down_words`] and [`simd::down_bytes`].
+pub(crate) fn down<S: Sample, const N: usize>(
     src: Source<'_, S>,
     [w, h]: [usize; 2],
     taps: &[i16; N],
@@ -182,8 +185,9 @@ fn down_strip<'a, S: Sample, const N: usize, const L: usize>(
     }
 }
 
-/// Filters down lines another filter left, 14 bits already.
-fn down_again<const N: usize>(
+/// Filters down lines another filter left, 14 bits already. The twin of
+/// [`simd::down_again`].
+pub(crate) fn down_again<const N: usize>(
     src: Source<'_, i16>,
     [w, h]: [usize; 2],
     taps: &[i16; N],
