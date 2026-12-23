@@ -300,6 +300,13 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   written the same way, and so is any error reported. The tests that code on one thread
   and on several now also hold the two ways to the same bytes
   (`docs/benchmarks/2026-12-19-av1-two-step-writer.md`).
+- **Coefficient contexts a block at a time** (decided 2026-12-21). The contexts of
+  `coeff_base` and `coeff_br` (8.3.2) add up neighbours coded before the position, which in
+  the scans used here are the whole block's levels to its right and below: every one lies
+  on a later diagonal, which a test holds the scans to. So they are worked out from the
+  block's levels as bytes, a row at a time, with no `unsafe`, in place of one position after
+  another from the levels coded so far (`docs/benchmarks/2026-12-21-av1-contexts.md`). The
+  streams are the same.
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
   time going: the forward transform's two matrix products (a third of the encode before),
   the eight-tap filters of inter prediction, and the sums of absolute and squared differences
@@ -475,6 +482,19 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   search in fixed chunks of 8 or 16 samples, which the compiler's own code for the plain
   loop beat or matched. The numbers against SVT-AV1 are in
   `docs/benchmarks/2026-12-18-av1-kernels.md`.
+- **Levels and inverse transforms several at a time** (decided 2026-12-21), with the same
+  streams from every preset (`docs/benchmarks/2026-12-21-av1-levels.md`):
+  - **Quantizing and trimming are one step.** A level of ±1 not worth the bits it takes when
+    it isn't the block's last isn't worth the more it takes when it is, so those go as the
+    levels are made, and only the block's last levels are walked back over. The rule is the
+    `f64` arithmetic it was and decides every level; SSE4.1 code guesses four at a time in
+    `f32`, whose error is bounded, and leaves a coefficient too near an edge between two
+    levels to the rule (`simd/quant.rs`).
+  - **The inverse transform on eight rows or columns in 16 bits** wherever 7.13.3 holds
+    their values to 16: both passes at 8 bits and the columns at 10, from 8 × 8 up. No
+    `unsafe`; the compiler makes the vector instructions.
+  - **A level's bits in the estimate come from a table** worked out with the same formula,
+    in place of a logarithm for each level over 2.
 - **Preset 5 takes CDEF's strengths from the quantizer** (decided 2026-12-18). Measuring four
   pairs of strengths on every block and then filtering on one thread doubled preset 5's time
   on clip B, so CDEF was left out of its comparison with SVT-AV1. Preset 5 now measures
@@ -534,6 +554,17 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   picture is checked against it on the way in. A reference a caller hands to
   `Encoder::encode_inter` is not taken on trust and is summed in 16 bits. Every stream is the
   same (`docs/benchmarks/2026-12-19-av1-block-sums.md`).
+  The search of a block works on samples of 16 bits, as the planes hold them (decided
+  2026-12-21): sources, predictions and reconstructions were widened to 32 bits, which
+  halved what a register holds and copied every reference block before it was filtered. The
+  eight-tap filters read the reference plane in place where the block's window lies inside
+  it, keep the first pass in 16 bits, and at 8 bits compute it in 16 bits throughout with
+  taps halved, which being even lose nothing. The refinement stops a vector's sum where it
+  can no longer win, as the search before it does. Every stream is the same
+  (`docs/benchmarks/2026-12-21-av1-16-bit-search.md`). The vector code
+  for 32-bit samples, which nothing but its own tests ran any more, is gone (decided
+  2026-12-22); the plain filters and the plain sum of squares stay for the tests alone
+  (`simd/plain.rs`), as what the 16-bit code is held to.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

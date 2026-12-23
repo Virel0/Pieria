@@ -4,12 +4,13 @@
 
 use pieria_core::Error;
 
+mod contexts;
+
 use crate::cdf::{Cdfs, at};
 use crate::ec::Sink;
 use crate::quant::end_of_block;
 use crate::tables::{
-    COEFF_BASE_CTX_OFFSET, INTER_INV_SET1, INTER_INV_SET2, INTER_INV_SET3, INTRA_INV_SET1,
-    INTRA_INV_SET2, MAG_REF_OFFSET, SIG_REF_DIFF_OFFSET, inter_set, scan,
+    INTER_INV_SET1, INTER_INV_SET2, INTER_INV_SET3, INTRA_INV_SET1, INTRA_INV_SET2, inter_set, scan,
 };
 
 /// `NUM_BASE_LEVELS + COEFF_BASE_RANGE` (3): levels above it continue in Exp-Golomb.
@@ -23,6 +24,8 @@ pub(crate) struct Contexts {
     above_dc: [Vec<u8>; 3],
     left_level: [Vec<u8>; 3],
     left_dc: [Vec<u8>; 3],
+    /// Where a block's coefficient contexts are worked out.
+    room: contexts::Room,
 }
 
 impl Contexts {
@@ -36,6 +39,7 @@ impl Contexts {
             above_dc: std::array::from_fn(|_| vec![0; cols]),
             left_level: std::array::from_fn(|_| vec![0; rows]),
             left_dc: std::array::from_fn(|_| vec![0; rows]),
+            room: contexts::Room::default(),
         }
     }
 
@@ -148,10 +152,16 @@ pub(crate) fn write(
         transform_type(w, cdfs, f, b)?;
     }
     write_eob(w, cdfs, tx, ptype, eob)?;
-    let order = scan(tx);
-    let mut quant = vec![0u32; w4 * w4 * 16];
-    for c in (0..eob).rev() {
-        let pos = usize::from(order.get(c).copied().unwrap_or(0));
+    let order = scan(tx).get(..eob).unwrap_or(&[]);
+    let last = usize::from(order.last().copied().unwrap_or(0));
+    let [base_contexts, br_contexts] = ctx.room.contexts(b.levels, tx, last);
+    let context = |of: &[u8], pos: usize| usize::from(of.get(pos).copied().unwrap_or(0));
+    // The CDFs of this size and plane type.
+    let kind = tx * 2 + ptype;
+    let base_cdfs = at(&mut cdfs.coeff.coeff_base, kind, 42 * 5)?;
+    let br_cdfs = at(&mut cdfs.coeff.coeff_br, kind, 21 * 5)?;
+    for (c, &pos) in order.iter().enumerate().rev() {
+        let pos = usize::from(pos);
         let level = b.levels.get(pos).copied().unwrap_or(0).unsigned_abs();
         if c == eob - 1 {
             let n = (4 << tx) * (4 << tx);
@@ -164,38 +174,23 @@ pub(crate) fn write(
             } else {
                 3
             };
-            let cdf = at(
-                &mut cdfs.coeff.coeff_base_eob,
-                (tx * 2 + ptype) * 4 + ctx,
-                4,
-            )?;
+            let cdf = at(&mut cdfs.coeff.coeff_base_eob, kind * 4 + ctx, 4)?;
             w.symbol(level.min(3) as usize - 1, cdf);
         } else {
-            let ctx = base_context(&quant, tx, pos);
-            let cdf = at(&mut cdfs.coeff.coeff_base, (tx * 2 + ptype) * 42 + ctx, 5)?;
+            let cdf = at(base_cdfs, context(base_contexts, pos), 5)?;
             w.symbol(level.min(3) as usize, cdf);
         }
         if level > 2 {
-            let ctx = br_context(&quant, tx, pos);
+            let cdf = at(br_cdfs, context(br_contexts, pos), 5)?;
             let mut rest = level - 3;
             for _ in 0..4 {
                 let br = rest.min(3);
-                w.symbol(
-                    br as usize,
-                    at(
-                        &mut cdfs.coeff.coeff_br,
-                        (tx.min(3) * 2 + ptype) * 21 + ctx,
-                        5,
-                    )?,
-                );
+                w.symbol(br as usize, cdf);
                 rest -= br;
                 if br < 3 {
                     break;
                 }
             }
-        }
-        if let Some(q) = quant.get_mut(pos) {
-            *q = level.min(GOLOMB_ABOVE + 1);
         }
     }
     let (cul_level, dc_category) = signs(w, cdfs, ctx, f, b, eob)?;
@@ -392,54 +387,5 @@ fn dc_sign_context(ctx: &Contexts, f: Frame, b: &Coded<'_>) -> usize {
         s if s < 0 => 1,
         s if s > 0 => 2,
         _ => 0,
-    }
-}
-
-/// `get_coeff_base_ctx( )` (8.3.2) of the 2D class, not at the end of block.
-fn base_context(quant: &[u32], tx: usize, pos: usize) -> usize {
-    let bwl = tx + 2;
-    let size = 1usize << bwl;
-    let (row, col) = (pos >> bwl, pos & (size - 1));
-    if row == 0 && col == 0 {
-        return 0;
-    }
-    let mut mag = 0;
-    for &[dr, dc] in SIG_REF_DIFF_OFFSET.as_chunks::<2>().0.iter().take(5) {
-        let (rr, rc) = (row + usize::from(dr), col + usize::from(dc));
-        if rr < size && rc < size {
-            mag += quant.get((rr << bwl) + rc).copied().unwrap_or(0).min(3);
-        }
-    }
-    let ctx = ((mag + 1) >> 1).min(4) as usize;
-    let offset = COEFF_BASE_CTX_OFFSET
-        .get(tx * 25 + row.min(4) * 5 + col.min(4))
-        .copied()
-        .unwrap_or(0);
-    ctx + usize::from(offset)
-}
-
-/// The `coeff_br` context (8.3.2) of the 2D class.
-fn br_context(quant: &[u32], tx: usize, pos: usize) -> usize {
-    let bwl = tx + 2;
-    let size = 1usize << bwl;
-    let (row, col) = (pos >> bwl, pos & (size - 1));
-    let mut mag = 0;
-    for &[dr, dc] in MAG_REF_OFFSET.as_chunks::<2>().0.iter().take(3) {
-        let (rr, rc) = (row + usize::from(dr), col + usize::from(dc));
-        if rr < size && rc < size {
-            mag += quant
-                .get(rr * size + rc)
-                .copied()
-                .unwrap_or(0)
-                .min(GOLOMB_ABOVE + 1);
-        }
-    }
-    let mag = ((mag + 1) >> 1).min(6) as usize;
-    if pos == 0 {
-        mag
-    } else if row < 2 && col < 2 {
-        mag + 7
-    } else {
-        mag + 14
     }
 }

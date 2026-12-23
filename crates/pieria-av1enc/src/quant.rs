@@ -2,6 +2,9 @@
 //! dequantization of 7.12.3 that the decoder applies to them, with the specification's
 //! `Dc_Qlookup` and `Ac_Qlookup` steps and no quantizer matrices.
 
+use std::sync::LazyLock;
+
+use crate::simd::{self, quant::Rule};
 use crate::tables::{ac_q, dc_q, scan};
 
 /// How far below a half a coefficient may be and still round up: a dead zone, which trades a
@@ -10,6 +13,11 @@ const ROUND_DC: f64 = 0.45;
 /// See [`ROUND_DC`], for the other coefficients; [`trim`] drops the levels of ±1 that don't
 /// pay for themselves.
 const ROUND_AC: f64 = 0.42;
+
+/// The bits a level of ±1 that is not the block's last is taken to cost [`trim`].
+const BITS_ONE: f64 = 1.6;
+/// The same of one that is, which moves the end of block too.
+const BITS_LAST: f64 = 3.5;
 
 /// The quantizer steps of one frame.
 #[derive(Debug, Clone, Copy)]
@@ -67,8 +75,69 @@ impl Quantizer {
         }
     }
 
+    /// [`Quantizer::quantize`]'s levels as [`trim`] leaves them with `lambda`, and their end of
+    /// block. A level of ±1 not worth [`BITS_ONE`] goes whether it is the last or not, so
+    /// those go as the levels are made, and only the last ones are left to walk back over.
+    pub(crate) fn quantize_trimmed(
+        &self,
+        coefficients: &[f64],
+        tx: usize,
+        lambda: f64,
+        levels: &mut [i32],
+    ) -> usize {
+        let denominator = denominator(tx);
+        let step = f64::from(self.ac) / f64::from(denominator);
+        let rule = Rule {
+            step,
+            round: ROUND_AC,
+            most: self.most(1, denominator),
+            gain: gain(tx),
+            worth: lambda * BITS_ONE,
+        };
+        simd::quant::levels(simd::level(), coefficients, &rule, levels);
+        if let (Some(x), Some(first)) = (coefficients.get(..1), levels.get_mut(..1)) {
+            self.quantize(x, tx, first);
+        }
+        let mut end = end_of_block(levels, tx);
+        for &p in scan(tx).iter().take(end).rev() {
+            let p = usize::from(p);
+            let (Some(level), Some(&x)) = (levels.get_mut(p), coefficients.get(p)) else {
+                break;
+            };
+            if *level != 0 {
+                if level.abs() != 1 || p == 0 || rule.saved(x.abs()) >= lambda * BITS_LAST {
+                    break;
+                }
+                *level = 0;
+            }
+            end -= 1;
+        }
+        end
+    }
+
     /// `Dequant` from `levels`, by rows: the first of 7.12.3's ordered steps.
     pub(crate) fn dequantize(&self, levels: &[i32], tx: usize, out: &mut [i32]) {
+        // Levels of 16 bits, as nearly every block's are: the steps have 15 bits, so the
+        // products fit 32, and the compiler takes several at a time.
+        let small = |&l: &i32| l == i32::from(l as i16);
+        if levels.iter().fold(true, |all, l| all & small(l)) {
+            let limit = 1i32 << (7 + self.bit_depth);
+            let (halved, ac) = (denominator(tx) - 1, self.ac as i16);
+            for (&level, o) in levels.iter().zip(out.iter_mut()) {
+                let dq = i32::from(level as i16) * i32::from(ac);
+                let (sign, magnitude) = (dq >> 31, (dq.abs() & 0xFF_FFFF) >> halved);
+                *o = ((magnitude ^ sign) - sign).clamp(-limit, limit - 1);
+            }
+            if let (Some(first), Some(o)) = (levels.get(..1), out.get_mut(..1)) {
+                self.dequantize_any(first, tx, o);
+            }
+        } else {
+            self.dequantize_any(levels, tx, out);
+        }
+    }
+
+    /// [`Quantizer::dequantize`] for levels of any size, one at a time.
+    fn dequantize_any(&self, levels: &[i32], tx: usize, out: &mut [i32]) {
         let denominator = denominator(tx);
         let limit = 1i32 << (7 + self.bit_depth);
         for (i, (&level, o)) in levels.iter().zip(out.iter_mut()).enumerate() {
@@ -83,10 +152,10 @@ impl Quantizer {
 /// Drops the levels of ±1 whose few bits buy less than they cost: going backwards in scan
 /// order, a level of ±1 becomes 0 where the squared error it saves, in samples, is under
 /// `lambda` times the bits it takes (more for the last one, which also moves the end of block).
+/// [`Quantizer::quantize_trimmed`] does it as it makes the levels; this is what it must match.
+#[cfg(test)]
 pub(crate) fn trim(coefficients: &[f64], levels: &mut [i32], tx: usize, step: f64, lambda: f64) {
-    // A coefficient unit moves the samples by 1/8 of a unit (1/4 at 32 × 32, whose units are
-    // halved by dqDenom), as a root of the sum of squares.
-    let gain = if tx >= 3 { 0.25 } else { 0.125 };
+    let gain = gain(tx);
     let order = scan(tx);
     let mut last = true;
     for &p in order.iter().rev() {
@@ -100,7 +169,7 @@ pub(crate) fn trim(coefficients: &[f64], levels: &mut [i32], tx: usize, step: f6
         if level.abs() == 1 && p != 0 {
             let x = x.abs();
             let saved = (x * x - (x - step) * (x - step)) * gain * gain;
-            let bits = if last { 3.5 } else { 1.6 };
+            let bits = if last { BITS_LAST } else { BITS_ONE };
             if saved < lambda * bits {
                 *level = 0;
                 continue;
@@ -108,6 +177,12 @@ pub(crate) fn trim(coefficients: &[f64], levels: &mut [i32], tx: usize, step: f6
         }
         last = false;
     }
+}
+
+/// How far a coefficient unit moves the samples: by 1/8 of a unit (1/4 at 32 × 32, whose units
+/// are halved by dqDenom), as a root of the sum of squares.
+fn gain(tx: usize) -> f64 {
+    if tx >= 3 { 0.25 } else { 0.125 }
 }
 
 /// `dqDenom` (7.12.3) of the square transform `4 << tx` wide.
@@ -124,14 +199,29 @@ pub(crate) fn end_of_block(levels: &[i32], tx: usize) -> usize {
         .map_or(0, |c| c + 1)
 }
 
-/// A rough count of the bits coding `levels` takes, for choosing between ways to code a
-/// block: the end of block's position, and per coefficient up to it its level and sign.
-pub(crate) fn estimate_bits(levels: &[i32], tx: usize) -> f64 {
-    let eob = end_of_block(levels, tx);
+/// What [`estimate_bits`] counts for a level of magnitude `level`.
+fn level_bits(level: u32) -> f64 {
+    match level {
+        0 => 0.6,
+        1 => 2.2,
+        2 => 3.4,
+        l => 4.2 + 2.0 * f64::from(l - 2).log2(),
+    }
+}
+
+/// [`level_bits`] of the magnitudes nearly every level has.
+static LEVEL_BITS: LazyLock<[f64; 256]> =
+    LazyLock::new(|| std::array::from_fn(|level| level_bits(level as u32)));
+
+/// A rough count of the bits coding `levels`, whose end of block is `eob`, takes, for
+/// choosing between ways to code a block: the end of block's position, and per coefficient
+/// up to it its level and sign.
+pub(crate) fn estimate_bits(levels: &[i32], tx: usize, eob: usize) -> f64 {
     if eob == 0 {
         return 1.0;
     }
     let order = scan(tx);
+    let table = &*LEVEL_BITS;
     let mut bits = 2.0 + (eob as f64).log2();
     for &p in order.iter().take(eob) {
         let level = levels
@@ -139,11 +229,9 @@ pub(crate) fn estimate_bits(levels: &[i32], tx: usize) -> f64 {
             .copied()
             .unwrap_or(0)
             .unsigned_abs();
-        bits += match level {
-            0 => 0.6,
-            1 => 2.2,
-            2 => 3.4,
-            l => 4.2 + 2.0 * f64::from(l - 2).log2(),
+        bits += match table.get(level as usize) {
+            Some(&bits) => bits,
+            None => level_bits(level),
         };
     }
     bits
