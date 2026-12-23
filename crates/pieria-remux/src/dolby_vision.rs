@@ -67,12 +67,16 @@ impl To81 {
         if packet.role != Role::Video {
             return Ok(());
         }
+        self.rewrite(&mut packet.data)
+    }
+
+    pub(crate) fn rewrite(&mut self, data: &mut Vec<u8>) -> Result<(), Error> {
         let size = usize::from(self.length_size);
         let mut out = std::mem::take(&mut self.spare);
         out.clear();
-        out.reserve(packet.data.len());
+        out.reserve(data.len());
         let mut rpus = 0;
-        for unit in pieria_headers::nal::length_prefixed(&packet.data, self.length_size)? {
+        for unit in pieria_headers::nal::length_prefixed(data, self.length_size)? {
             let kind = unit.first().map_or(0, |b| (b >> 1) & 0x3F);
             let rewritten;
             let unit = match kind {
@@ -99,7 +103,7 @@ impl To81 {
                 what: "a Dolby Vision profile 7 frame without exactly one RPU",
             });
         }
-        self.spare = std::mem::replace(&mut packet.data, out);
+        self.spare = std::mem::replace(data, out);
         Ok(())
     }
 }

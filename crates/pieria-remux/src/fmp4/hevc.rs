@@ -16,7 +16,7 @@ mod vision;
 pub struct HevcFragment {
     mux: Fmp4,
     config: config::HevcConfig,
-    vision: Option<vision::State>,
+    vision: vision::Pictures,
 }
 
 impl HevcFragment {
@@ -41,10 +41,10 @@ impl HevcFragment {
             ));
         }
         let vision = streams.dolby_vision;
-        if streams.dolby_vision_to_81
-            || dolby_vision::other_layer_track(file, tracks.video)
+        let record = dolby_vision::source_record(file, tracks.video)?;
+        if dolby_vision::other_layer_track(file, tracks.video)
             || vision != v.dolby_vision.is_some()
-            || vision != dolby_vision::source_record(file, tracks.video)?.is_some()
+            || vision != record.is_some()
         {
             return Err(unsupported(
                 "missing, layered or unrequested Dolby Vision in a host fragment",
@@ -52,6 +52,15 @@ impl HevcFragment {
         }
         if streams.video.codec != Codec::Hevc || (v.parameter_sets_in_stream_only && !vision) {
             return Err(unsupported("a host fragment without configured HEVC"));
+        }
+        if let Some((dv, _)) = &record {
+            vision::record(dv, v)?;
+        }
+        let convert = crate::To81::new(file, tracks, streams)?;
+        if streams.dolby_vision_to_81 && convert.is_none() {
+            return Err(unsupported(
+                "Profile 8.1 conversion requires Dolby Vision Profile 7",
+            ));
         }
         let mut first = None;
         let missing = || unsupported("an unknown HEVC track");
@@ -103,22 +112,20 @@ impl HevcFragment {
         else {
             return Err(missing());
         };
-        if let Some(record) = dolby_vision {
-            vision::record(record, v)?;
-            if v.parameter_sets_in_stream_only {
-                let picture = first.as_deref().ok_or_else(missing)?;
-                *config = vision::recover(config, picture, limits)?;
-            }
+        if dolby_vision.is_some() && v.parameter_sets_in_stream_only {
+            let picture = first.as_deref().ok_or_else(missing)?;
+            *config = vision::recover(config, picture, limits)?;
         }
         let config = complete(config)?;
-        let state = || v.dolby_vision.map(|dv| vision::State::new(dv.profile));
+        let profile = v.dolby_vision.map(|dv| dv.profile);
         if let Some(mut picture) = first {
-            sample(&mut picture, &config, true, state().as_mut())?;
+            // Don't prime a later fragment with this first picture's metadata.
+            vision::Pictures::new(profile, convert.clone()).check(&mut picture, &config, true)?;
         }
         Ok(Self {
             mux,
             config,
-            vision: state(),
+            vision: vision::Pictures::new(profile, convert),
         })
     }
 
@@ -169,12 +176,8 @@ impl HevcFragment {
             ));
         }
         for (index, frame) in chunk.video.iter_mut().enumerate() {
-            sample(
-                &mut frame.data,
-                &self.config,
-                frame.keyframe,
-                self.vision.as_mut(),
-            )?;
+            self.vision
+                .check(&mut frame.data, &self.config, frame.keyframe)?;
             // The host seeks by HLS interval. Advertise only its entry point
             // as independently seekable in our single-run fragment.
             frame.keyframe = index == 0;
@@ -292,10 +295,13 @@ fn sample(
             }
             picture = true;
         }
-        if (32..=34).contains(&h.nal_unit_type) {
-            if config.units(h.nal_unit_type).next() != Some(unit) {
-                return Err(unsupported("changing HEVC parameter sets"));
-            }
+        let parameter = (32..=34).contains(&h.nal_unit_type);
+        if parameter && config.units(h.nal_unit_type).next() != Some(unit) {
+            return Err(unsupported("changing HEVC parameter sets"));
+        }
+        if parameter
+            || (matches!(h.nal_unit_type, 62 | 63) && vision.as_ref().is_some_and(|v| v.base))
+        {
             if rewritten.is_none() {
                 rewritten = Some(data.get(..at).unwrap_or_default().to_vec());
             }

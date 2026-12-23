@@ -20,9 +20,16 @@ enum Format {
     Fragment(u32),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Vision {
+    Original,
+    Convert81,
+    Base,
+}
+
 pub(crate) struct Request {
     format: Format,
-    dolby_vision: bool,
+    vision: Option<Vision>,
     video: usize,
     audio: Option<usize>,
     pub(crate) aac: Option<HostAac>,
@@ -34,11 +41,14 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
     let [video, audio, rest @ ..] = args else {
         return None;
     };
-    let (rest, dolby_vision) = match rest {
-        [args @ .., flag] if flag == "--dolby-vision" && command != "segment-source" => {
-            (args, true)
-        }
-        _ => (rest, false),
+    let (rest, vision) = match rest {
+        [args @ .., flag] if command != "segment-source" => match flag.to_str()? {
+            "--dolby-vision" => (args, Some(Vision::Original)),
+            "--dolby-vision-81" => (args, Some(Vision::Convert81)),
+            "--dolby-vision-base" => (args, Some(Vision::Base)),
+            _ => (rest, None),
+        },
+        _ => (rest, None),
     };
     let video = video.to_str()?.parse().ok()?;
     let arg = audio.to_str()?;
@@ -61,7 +71,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
                 start: None,
                 end: None,
                 format: Format::Init,
-                dolby_vision,
+                vision,
             });
         }
         ("segment-source", [start, end]) => (start, end, Format::Ts),
@@ -86,7 +96,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
     }
     Some(Request {
         format,
-        dolby_vision,
+        vision,
         video,
         audio,
         aac,
@@ -135,7 +145,8 @@ pub(crate) fn copy(
         matches!(file, File::Matroska(_)),
         Some(!matches!(request.format, Format::Ts)),
     )?;
-    streams.dolby_vision = request.dolby_vision;
+    streams.dolby_vision = request.vision.is_some();
+    streams.dolby_vision_to_81 = request.vision == Some(Vision::Convert81);
     let output = match (request.format, request.aac) {
         (Format::Ts, Some(layout)) => {
             let stream = converted
@@ -152,6 +163,9 @@ pub(crate) fn copy(
         (Format::Init | Format::Fragment(_), aac) => {
             let mut hevc =
                 HevcFragment::new(source, &file, &tracks, &streams, limits).map_err(failure)?;
+            if request.vision == Some(Vision::Base) {
+                hevc = hevc.base_layer(limits).map_err(failure)?;
+            }
             if let (Some(index), Some(layout)) = (converted, aac) {
                 let language = report
                     .streams
@@ -165,7 +179,7 @@ pub(crate) fn copy(
             Writer::Hevc(hevc, sequence, Chunk::default())
         }
     };
-    let cap = if request.dolby_vision {
+    let cap = if request.vision.is_some() {
         MAX_VISION_BYTES
     } else {
         MAX_BYTES
@@ -204,7 +218,7 @@ fn collect(
         .map(|at| {
             let mut seek = start_at(source, file, tracks.video, at, limits)?;
             if let (true, File::Mp4(movie), Some(audio)) =
-                (request.dolby_vision, file, tracks.audio)
+                (request.vision.is_some(), file, tracks.audio)
             {
                 seek.at = interleaved_start(movie, tracks.video, audio, seek.at)?;
             }
@@ -478,6 +492,30 @@ mod tests {
         assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 164);
         movie.tracks[1].sample_tables.chunk_offsets = vec![600];
         assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 532);
+    }
+
+    #[test]
+    fn one_vision_mode_per_fragment_or_map() {
+        let flags = ["--dolby-vision", "--dolby-vision-81", "--dolby-vision-base"];
+        for (command, args) in [
+            ("init-source", "0 none"),
+            ("fragment-source", "0 none first end 1"),
+            ("segment-source", "0 none first end"),
+        ] {
+            for first in flags {
+                let mut words: Vec<_> = args.split_whitespace().map(OsString::from).collect();
+                words.push(first.into());
+                assert_eq!(
+                    super::parse(command.as_ref(), &words).is_some(),
+                    command != "segment-source"
+                );
+                for second in flags {
+                    words.push(second.into());
+                    assert!(super::parse(command.as_ref(), &words).is_none());
+                    words.pop();
+                }
+            }
+        }
     }
 
     #[test]

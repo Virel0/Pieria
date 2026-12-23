@@ -1,4 +1,4 @@
-//! Keep Dolby Vision metadata unchanged in a single HEVC track.
+//! Check Dolby Vision metadata in a single HEVC track.
 //! The record belongs to the initialization map and every RPU to its picture.
 //! A fragment must be self-contained with respect to prior RPU predictions.
 
@@ -119,9 +119,44 @@ pub(super) fn recover(bytes: &[u8], first: &[u8], limits: &Limits) -> Result<Vec
     config::write_hevc_config(vps, sps, pps, limits)
 }
 
+/// Validate both the source and any rewritten output. Even when dropping
+/// the enhancement layer we refuse malformed or incomplete dual-layer input.
+/// Prediction history is local to one fragment, including after a seek.
+pub(super) struct Pictures {
+    source: Option<State>,
+    conversion: Option<Box<(crate::To81, State)>>,
+}
+
+impl Pictures {
+    pub(super) fn new(profile: Option<u8>, convert: Option<crate::To81>) -> Self {
+        Self {
+            source: profile.map(State::new),
+            conversion: convert.map(|writer| Box::new((writer, State::new(8)))),
+        }
+    }
+
+    pub(super) fn check(
+        &mut self,
+        data: &mut Vec<u8>,
+        config: &config::HevcConfig,
+        key: bool,
+    ) -> Result<(), Error> {
+        super::sample(data, config, key, self.source.as_mut())?;
+        if self.source.as_ref().is_some_and(|s| s.base) {
+            return super::sample(data, config, key, None);
+        }
+        if let Some((writer, output)) = self.conversion.as_deref_mut() {
+            writer.rewrite(data)?;
+            super::sample(data, config, key, Some(output))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) dual: bool,
+    pub(super) base: bool,
     sequence: Option<rpu::Sequence>,
     predictions: u16,
     enhancement_pps: Option<u8>,
@@ -220,5 +255,64 @@ impl Enhancement {
             return Err(invalid());
         }
         Ok(())
+    }
+}
+
+impl super::HevcFragment {
+    /// Return a plain hvc1 stream only when the Dolby Vision record, the
+    /// sequence header and the output colour box agree on PQ or HLG.
+    /// This keeps the original HEVC base pixels and does no tone mapping.
+    /// Call before initialization and independently on every media request.
+    pub fn base_layer(mut self, limits: &Limits) -> Result<Self, Error> {
+        use pieria_fmp4::{SampleEntry, VideoCodec};
+        let invalid =
+            || unsupported("Dolby Vision without an independently signalled HDR base layer");
+        let video = self.mux.tracks.first_mut().ok_or_else(invalid)?;
+        let SampleEntry::Video {
+            codec: VideoCodec::Hevc { dolby_vision, .. },
+            ..
+        } = &mut video.entry
+        else {
+            return Err(invalid());
+        };
+        let record = dolby_vision.take().ok_or_else(invalid)?;
+        let c = dolby_vision::parse_config(&record.record)?;
+        let transfer = match (c.profile, c.bl_signal_compatibility_id) {
+            (7, 6) | (8, 1) => 16,
+            (8, 4) => 18,
+            _ => return Err(invalid()),
+        };
+        let sps = hevc::parse_sequence(self.config.units(33).next().ok_or_else(invalid)?, limits)?;
+        let colour = sps
+            .vui
+            .as_ref()
+            .and_then(hevc::Vui::colour)
+            .ok_or_else(invalid)?;
+        if (
+            sps.bit_depth_luma_minus8,
+            sps.bit_depth_chroma_minus8,
+            sps.chroma_format_idc,
+        ) != (2, 2, 1)
+            || (
+                colour.primaries,
+                colour.transfer,
+                colour.matrix,
+                colour.full_range,
+            ) != (9, transfer, 9, false)
+            || self.vision.conversion.is_some()
+        {
+            return Err(invalid());
+        }
+        let mut boxes = video.extra.iter().filter(|extra| extra.kind == *b"colr");
+        let body = &boxes.next().ok_or_else(invalid)?.body;
+        if boxes.next().is_some()
+            || !matches!(body.as_slice(),
+                [b'n',b'c',b'l',b'x',0,9,0,t,0,9,0] | [b'n',b'c',b'l',b'c',0,9,0,t,0,9] if *t==transfer
+            )
+        {
+            return Err(invalid());
+        }
+        self.vision.source.as_mut().ok_or_else(invalid)?.base = true;
+        Ok(self)
     }
 }
