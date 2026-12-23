@@ -1,10 +1,11 @@
 # Where ffmpeg's HEVC decoder filters otherwise than H.265 says, as observed
 
 `pieria-hevc` is tested by comparing every frame with ffmpeg's software HEVC decoder
-(`docs/decisions/hevc-cpu-decoder.md`). On a few kinds of stream the two differ in a handful of
-samples, always in the loop filters, and each time a second reference sides with Pieria. This
-note records what was seen, from outside: ffmpeg's source was not read, so what ffmpeg does
-inside is not known, only where its output differs.
+(`docs/decisions/hevc-cpu-decoder.md`). On a few kinds of stream the two differ, in a handful of
+samples of the loop filters or, in one case, all over the picture in intra prediction, and each
+time a second reference sides with Pieria. This note records what was seen, from outside:
+ffmpeg's source was not read, so what ffmpeg does inside is not known, only where its output
+differs.
 
 ## Method
 
@@ -18,8 +19,8 @@ writes with `--recon`, the pictures the encoder itself predicts from.
 
 ## What differs
 
-Each case below was found on streams differing from ffmpeg's output in a few samples only, with
-every header and every other sample the same.
+Each case below but the last was found on streams differing from ffmpeg's output in a few
+samples only, with every header and every other sample the same.
 
 - **Sample adaptive offset beside coding units the filters must leave alone.** H.265 (8.7.3.2)
   leaves a sample as it is when its coding unit is lossless (`cu_transquant_bypass_flag`) or
@@ -38,8 +39,22 @@ every header and every other sample the same.
   offset reads across their boundary. ffmpeg's output differs in samples along such boundaries.
 - **Sample adaptive offset with deblocking at the corners of 16x16 coding tree blocks.** One
   or two samples a picture differ, at a block's corner, where an edge offset reads a diagonal
-  neighbour in another block. Seen on crafted streams only: x265's streams with 16x16 blocks
-  and both filters decode the same in all three decoders.
+  neighbour in another block. Seen on crafted streams, and on one x265 stream of 107 made for a
+  second check (`ctu=16:max-tu-size=4:tu-inter-depth=1:tu-intra-depth=1`, preset slower): 8
+  chroma samples in 20 pictures, on a block's last line, where Pieria's output equals x265's
+  reconstruction and the hardware decoder's. x265's other streams with 16x16 blocks and both
+  filters decode the same in all three decoders.
+- **Constrained intra prediction, mostly with a smallest coding block of 16x16.** This one is
+  not in the loop filters, and not small: whole areas of luma differ, from the first picture on.
+  An x265 stream shows it (`--constrained-intra --min-cu-size 16 --ctu 64 --preset slower --qp
+  24`, 20 pictures of 400x224): 1.75 million of ffmpeg's samples differ from x265's
+  reconstruction, and none of Pieria's. With 32x32 coding tree blocks at the medium preset all
+  three agree, so something more than the two settings is needed. In a picture of I slices alone
+  the flag can change nothing, as every neighbour is intra (8.4.4.2.2); on 28 random streams
+  that showed it, ffmpeg decodes the first picture otherwise with the flag than without it, and
+  without it gives Pieria's samples. One more random stream, with 8x8 as its smallest coding
+  block, differs in three of its inter pictures only, and not at all once the flag is cleared;
+  the hardware decoder gives Pieria's samples for it.
 
 Of 112 crafted streams made to combine three features each, 92 decode to ffmpeg's samples and
 20 differ, every one in the ways above; the hardware decoder gives Pieria's samples for all 20.
@@ -57,4 +72,4 @@ tiles together with wavefronts, which the Main profiles don't allow and Pieria r
   their reference: no lossless or unfiltered PCM units with the offset filter, and slices that
   share their filter settings.
 - Where ffmpeg and H.265 differ in these cases, Pieria follows H.265. A file that holds them
-  decodes to pictures a few samples apart from ffmpeg's.
+  decodes to pictures a few samples apart from ffmpeg's, or far apart in the last case.
