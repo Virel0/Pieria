@@ -57,6 +57,28 @@ pub fn from_dts(mask: u16) -> u32 {
     map(u32::from(mask), &pairs.map(|(a, b)| (u32::from(a), b)))
 }
 
+/// DTS core arrangements in ETSI TS 102 114 table 5-4. The XCH extension supplies
+/// one centre surround on top of the 2/2 or 3/2 bed. XXCH names its own speakers.
+pub(crate) fn from_dts_core(core: dts::DtsCore) -> Option<u32> {
+    let front = L | R;
+    let bed = match core.amode {
+        0 => C,
+        1..=4 => front,
+        5 => front | C,
+        6 => front | CS,
+        7 => front | C | CS,
+        8 => front | LS | RS,
+        9 => front | C | LS | RS,
+        _ => return None,
+    };
+    let extension = match core.extension {
+        Some(0) if matches!(core.amode, 8 | 9) => CS,
+        None | Some(2) => 0,
+        _ => return None,
+    };
+    Some(bed | extension | if core.lfe { LFE1 } else { 0 })
+}
+
 /// The speakers of an AAC channel configuration, as ffprobe names their layouts in the files
 /// observed (`docs/observations/channel-layouts.md`), ISO's own table being paid for: 1 mono,
 /// 2 stereo, 3 `3.0`, 4 `4.0`, 5 `5.0`, 6 `5.1`, 7 and 12 `7.1`, 11 `6.1(back)`. A back pair is

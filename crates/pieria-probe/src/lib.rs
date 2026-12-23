@@ -4,8 +4,8 @@
 //!
 //! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream, Ogg and AVI files, and
 //! files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF, WavPack
-//! and MPEG audio files, and raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams. [`keyframes`] lists
-//! a video stream's keyframes in the containers.
+//! and MPEG audio files, DTS-HD files and raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams.
+//! [`keyframes`] lists a video stream's keyframes in the containers.
 
 #![forbid(unsafe_code)]
 
@@ -34,10 +34,10 @@ pub use keyframes::{Keyframe, KeyframeList, keyframes};
 pub use mkv::track_colour;
 pub use mp4::entry_colour;
 pub use packets::{End, Interval, Packet, PacketList, packets};
-pub use raw::{RawFile, id3_end};
+pub use raw::{DtsHdStream, RawFile, dts_hd_stream, id3_end};
 pub use report::{
-    Attachment, Audio, AudioProfile, Chapter, Chroma, Colour, Container, Details, DolbyVision, Hdr,
-    Report, SCHEMA, Stream, Subtitle, Video,
+    Attachment, Audio, AudioProfile, Chapter, Chroma, Colour, Container, Details, DolbyVision,
+    DtsHdHeader, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
 
 /// Describes the media file in `source`, within `limits`.
@@ -57,6 +57,7 @@ fn describe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, E
     match magic {
         [0x1A, 0x45, 0xDF, 0xA3] => mkv::probe(source, limits),
         [b'O', b'g', b'g', b'S'] => ogg::probe(source, limits),
+        [b'D', b'T', b'S', b'H'] => raw::dtshd(source, limits),
         [b'R', b'I', b'F', b'F'] if is_avi(source) => avi::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),

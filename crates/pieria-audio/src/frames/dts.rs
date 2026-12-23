@@ -9,6 +9,8 @@ use crate::sink::Sink;
 /// A DTS stream's decoders, and the speakers of the channels last decoded.
 #[derive(Default)]
 pub(crate) struct DtsFrames {
+    /// Wrapper trim counts every coded frame. A gap would shift the whole presentation.
+    pub(super) exact: bool,
     core: pieria_dts::Decoder,
     /// The core in the fixed-point arithmetic lossless channels over it were coded against.
     fixed: pieria_dts::FixedDecoder,
@@ -43,6 +45,15 @@ impl super::Frames {
     pub(crate) fn seek_dts(&mut self, indexed: bool) {
         if indexed && let Self::Dts(frames) = self {
             frames.buffer = pieria_dts::LosslessBuffer::after_seek();
+        }
+    }
+}
+
+impl DtsFrames {
+    pub(super) fn carrier() -> Self {
+        Self {
+            exact: true,
+            ..Self::default()
         }
     }
 }
@@ -185,6 +196,21 @@ pub(super) fn dts(
             .send(&Audio::Int(frame.audio), &frames.speakers.1)
             .map(|flow| (flow, found.size)));
     }
+    lossy(frames, data, has_core, sink)
+}
+
+fn lossy(
+    frames: &mut DtsFrames,
+    data: &[u8],
+    has_core: bool,
+    sink: &mut Sink<'_, '_>,
+) -> Result<Sent, Error> {
+    if frames.exact && frames.lossless_seen {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "a DTS-HD lossless frame without its lossless data",
+        });
+    }
     let (frame, used) = frames.core.decode(data)?;
     // ffmpeg decodes what the decoder steps over too, to more channels, more resolution or
     // lossless audio, so the rest alone wouldn't be the same audio.
@@ -199,6 +225,12 @@ pub(super) fn dts(
     }
     if frames.order != frame.speakers {
         frames.order = frame.speakers.to_vec();
+    }
+    if frame.damaged && frames.exact {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "damaged extensions in a DTS presentation",
+        });
     }
     if frame.damaged {
         sink.damaged();

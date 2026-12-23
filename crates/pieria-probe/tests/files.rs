@@ -184,5 +184,6 @@ fn truehd_without_atmos() {
         (a.sample_rate, a.channels, a.bit_depth),
         (Some(48_000), Some(6), Some(24))
     );
+    assert_eq!(a.speakers, Some(L | R | C | LFE1 | LS | RS));
     assert_eq!(a.atmos, Some(false));
 }

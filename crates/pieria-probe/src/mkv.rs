@@ -71,6 +71,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         .map(|f| f.timestamp.saturating_mul(scale))
         .min();
     Ok(Report {
+        dts_hd_header: None,
         schema: SCHEMA,
         container: match mkv.doc_type {
             pieria_mkv::DocType::WebM => Container::WebM,
