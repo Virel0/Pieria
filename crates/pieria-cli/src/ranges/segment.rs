@@ -20,7 +20,7 @@ pub(super) fn run(
     let ranges = Ranges::new(input, output)?;
     let source = Segment {
         size: ranges.size,
-        state: Mutex::new((ranges, request.aac.then(BTreeMap::new))),
+        state: Mutex::new((ranges, request.aac.is_some().then(BTreeMap::new))),
     };
     let result = copy(&source, request, &Limits::default());
     let (ranges, _) = source.state.into_inner().map_err(|_| read_failure())?;

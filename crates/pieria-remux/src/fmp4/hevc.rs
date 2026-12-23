@@ -125,6 +125,16 @@ impl HevcFragment {
     /// Add an independently encoded AAC LC stereo track to a video-only selection.
     /// Supply raw AAC frames with PTS and duration in 48 kHz ticks in the chunk.
     pub fn add_stereo_aac(&mut self, language: Option<&str>) -> Result<(), Error> {
+        self.add_host_aac(language, crate::HostAac::Stereo)
+    }
+
+    /// Add raw AAC LC in the chosen layout to a video-only selection.
+    /// Count the supplied frames' timestamps and durations at 48 kHz.
+    pub fn add_host_aac(
+        &mut self,
+        language: Option<&str>,
+        layout: crate::HostAac,
+    ) -> Result<(), Error> {
         if self.mux.tracks.len() != 1 {
             return Err(unsupported("two audio tracks in a host fragment"));
         }
@@ -135,10 +145,9 @@ impl HevcFragment {
             language: language.and_then(super::language),
             entry: SampleEntry::Audio {
                 sample_rate: rate,
-                channels: 2,
+                channels: u16::from(layout.channels()),
                 sample_size: 16,
-                // ISO 14496-3 AudioSpecificConfig, AAC LC at 48 kHz, stereo.
-                codec: super::matroska_audio(&Codec::Aac, &[0x11, 0x90], || Ok(Vec::new()))?,
+                codec: super::matroska_audio(&Codec::Aac, &layout.config(), || Ok(Vec::new()))?,
             },
             extra: Vec::new(),
         });

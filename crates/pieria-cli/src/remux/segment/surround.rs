@@ -1,4 +1,4 @@
-//! Decode only the requested audio window, fold the bed to stereo and encode raw
+//! Decode only the requested audio window, select the bed and encode raw
 //! AAC LC. Absolute AAC boundaries make adjacent requests agree even after seeks.
 
 use super::*;
@@ -23,9 +23,9 @@ fn unsupported_audio() -> Error {
 }
 
 pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usize>, Failure> {
-    if !request.aac {
+    let Some(layout) = request.aac else {
         return Ok(None);
-    }
+    };
     let stream = request
         .audio
         .and_then(|i| report.streams.get(i))
@@ -35,8 +35,11 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
     let mp4 = matches!(report.container, Container::Mp4 | Container::QuickTime);
     if !matches!(stream.codec, Codec::TrueHd)
         || !matches!(&stream.details, Details::Audio(a)
-            if a.sample_rate == Some(RATE)
-                && (matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none())))
+        if a.sample_rate == Some(RATE)
+            && match layout {
+                HostAac::Stereo => matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none()),
+                HostAac::Surround51 => a.channels == Some(6) && a.atmos == Some(false),
+            })
     {
         return Err(failure(unsupported_audio()));
     }
@@ -61,7 +64,8 @@ pub(super) fn render(
         .end
         .or_else(|| duration_ns.and_then(|v| i64::try_from(v).ok()))
         .ok_or_else(invalid)?;
-    let mut window = Window::new(from, to)?;
+    let output = request.aac.ok_or_else(unsupported_audio)?;
+    let mut window = Window::new(from, to, output)?;
     let seek = (window.begin * 1000 / i64::from(RATE)) as u64 * 1_000_000;
     let mut mixer = Mixing::new(Layout::Stereo, Levels::DEFAULT);
     let mut layout = None;
@@ -85,6 +89,9 @@ pub(super) fn render(
             {
                 return Err(unsupported_audio());
             }
+            if output == HostAac::Surround51 {
+                return window.add(audio, at, &surround_order(speakers)?);
+            }
             let mixed = if channels > 2 {
                 Some(
                     mixer
@@ -96,7 +103,11 @@ pub(super) fn render(
             } else {
                 None
             };
-            window.add(mixed.as_ref().unwrap_or(audio), at)
+            window.add(
+                mixed.as_ref().unwrap_or(audio),
+                at,
+                &[0, usize::from(channels > 1)],
+            )
         },
     )?;
     if decoded.damaged > 0 || !matches!(decoded.codec, Codec::TrueHd) {
@@ -105,7 +116,25 @@ pub(super) fn render(
     window.encode(limits, request.end.is_none())
 }
 
+// A channel count alone cannot distinguish the intended bed from a height
+// pair, an extra centre or a second LFE. AAC configuration 6 codes centre first.
+fn surround_order(speakers: &[u32]) -> Result<[usize; 6], Error> {
+    use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
+    let mut order = [0; 6];
+    if speakers.len() != order.len() {
+        return Err(unsupported_audio());
+    }
+    for (plane, speaker) in order.iter_mut().zip([C, L, R, LS, RS, LFE1]) {
+        *plane = speakers
+            .iter()
+            .position(|&s| s == speaker)
+            .ok_or_else(unsupported_audio)?;
+    }
+    Ok(order)
+}
+
 struct Window {
+    output: HostAac,
     begin: i64,
     first: i64,
     end: i64,
@@ -115,7 +144,7 @@ struct Window {
 }
 
 impl Window {
-    fn new(from: i64, to: i64) -> Result<Self, Error> {
+    fn new(from: i64, to: i64, output: HostAac) -> Result<Self, Error> {
         if from < 0 || to <= from || to - from > MAX_WINDOW {
             return Err(invalid());
         }
@@ -128,16 +157,25 @@ impl Window {
         let begin = (first - 4 * FRAME).max(0);
         let len = usize::try_from(end + FRAME - begin).map_err(|_| large())?;
         Ok(Self {
+            output,
             begin,
             first,
             end,
             next: begin,
             len,
-            samples: vec![0.0; len * 2],
+            samples: vec![0.0; len * usize::from(output.channels())],
         })
     }
 
-    fn add(&mut self, audio: &Audio<'_>, at: i64) -> Result<ControlFlow<()>, Error> {
+    fn add(
+        &mut self,
+        audio: &Audio<'_>,
+        at: i64,
+        order: &[usize],
+    ) -> Result<ControlFlow<()>, Error> {
+        if order.len() != usize::from(self.output.channels()) {
+            return Err(unsupported_audio());
+        }
         let stop = self.end + FRAME;
         let end = at.saturating_add(audio.len() as i64).min(stop);
         let start = self.next.max(at);
@@ -154,7 +192,7 @@ impl Window {
             }
             let count = (end - start) as usize;
             let skip = (start - at) as usize;
-            for channel in 0..2 {
+            for (channel, &plane) in order.iter().enumerate() {
                 let offset = channel * self.len + (start - self.begin) as usize;
                 let out = self
                     .samples
@@ -163,15 +201,13 @@ impl Window {
                 match audio {
                     Audio::Float(b) => {
                         let samples = b
-                            .channel(channel.min(usize::from(b.channels - 1)))
+                            .channel(plane)
                             .and_then(|s| s.get(skip..skip + count))
                             .ok_or_else(invalid)?;
                         out.copy_from_slice(samples);
                     }
                     Audio::Int(b) => {
-                        let samples = b
-                            .channel_f32(channel.min(usize::from(b.channels - 1)))
-                            .ok_or_else(invalid)?;
+                        let samples = b.channel_f32(plane).ok_or_else(invalid)?;
                         for (dst, sample) in out.iter_mut().zip(samples.skip(skip)) {
                             *dst = sample;
                         }
@@ -194,8 +230,11 @@ impl Window {
         if self.next <= self.first || self.next < self.end - pad {
             return Err(unsupported_audio());
         }
-        let mut settings = Settings::new(RATE, 2);
-        settings.rate = Rate::Average(192_000);
+        let mut settings = Settings::new(RATE, self.output.channels());
+        settings.rate = Rate::Average(match self.output {
+            HostAac::Stereo => 192_000,
+            HostAac::Surround51 => 384_000,
+        });
         let mut encoder =
             Encoder::new(settings, limits)?.numbered_from((self.begin / FRAME) as u64);
         let mut frames = Vec::new();
@@ -216,7 +255,7 @@ impl Window {
         encoder.push(
             &FloatBlock {
                 sample_rate: RATE,
-                channels: 2,
+                channels: self.output.channels(),
                 len: self.len,
                 samples: &self.samples,
             },
@@ -233,6 +272,55 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aac51_requires_a_plain_bed_and_preserves_each_plane() {
+        use pieria_probe::speakers::{C, L, LFE1, LH, LS, R, RH, RS};
+        let order = surround_order(&[L, R, C, LFE1, LS, RS]).unwrap();
+        assert_eq!(order, [2, 0, 1, 4, 5, 3]);
+        for unsupported in [
+            &[L, R][..],
+            &[L, R, C, LFE1, LH, RH],
+            &[L, R, C, LS, LS, RS],
+            &[L, R, C, LFE1, LS, RS, LH, RH],
+        ] {
+            assert!(surround_order(unsupported).is_err());
+        }
+        let mut window = Window::new(0, SECOND, HostAac::Surround51).unwrap();
+        let samples = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+        let block = Audio::Float(FloatBlock {
+            sample_rate: RATE,
+            channels: 6,
+            len: 1,
+            samples: &samples,
+        });
+        assert!(window.add(&block, 0, &order).unwrap().is_continue());
+        let planes: Vec<_> = window.samples.iter().step_by(window.len).copied().collect();
+        assert_eq!(planes, [0.3, 0.1, 0.2, 0.5, 0.6, 0.4]);
+    }
+
+    #[test]
+    fn aac51_rejects_uncertain_or_object_audio_before_writing_a_map() {
+        let source =
+            include_bytes!("../../../../pieria-headers/tests/files/truehd-5.1.mkv").as_slice();
+        let mut report = pieria_probe::probe(source, &Limits::default()).unwrap();
+        let request = parse("init-source".as_ref(), &["1".into(), "aac51:0".into()]).unwrap();
+        assert!(matches!(selection(&request, &report), Ok(Some(0))));
+        for (channels, atmos) in [
+            (None, Some(false)),
+            (Some(2), Some(false)),
+            (Some(8), Some(false)),
+            (Some(6), Some(true)),
+            (Some(6), None),
+        ] {
+            let Details::Audio(a) = &mut report.streams[0].details else {
+                unreachable!()
+            };
+            a.channels = channels;
+            a.atmos = atmos;
+            assert!(selection(&request, &report).is_err());
+        }
+    }
 
     #[test]
     fn mp4_can_declare_the_channel_bed_in_the_truehd_frames() {
@@ -262,7 +350,7 @@ mod tests {
     fn intervals_share_an_absolute_clock_and_never_emit_warmup() {
         let mut previous = 0;
         for (from, to) in [(0, 67_000_000), (67_000_000, 144_000_000)] {
-            let mut w = Window::new(from, to).unwrap();
+            let mut w = Window::new(from, to, HostAac::Stereo).unwrap();
             let samples = vec![0.1; w.len];
             let mono = Audio::Float(FloatBlock {
                 sample_rate: RATE,
@@ -270,7 +358,7 @@ mod tests {
                 len: w.len,
                 samples: &samples,
             });
-            assert!(w.add(&mono, w.begin).unwrap().is_break());
+            assert!(w.add(&mono, w.begin, &[0, 0]).unwrap().is_break());
             let frames = w.encode(&Limits::default(), false).unwrap();
             assert_eq!(frames.first().unwrap().pts, previous);
             previous = frames.last().unwrap().pts + FRAME;
@@ -280,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_short_track_cannot_replace_missing_audio_in_an_intermediate_cut() {
-        let mut window = Window::new(0, SECOND).unwrap();
+        let mut window = Window::new(0, SECOND, HostAac::Stereo).unwrap();
         let samples = vec![0.1; RATE as usize - 1000];
         let audio = Audio::Float(FloatBlock {
             sample_rate: RATE,
@@ -288,18 +376,18 @@ mod tests {
             len: samples.len(),
             samples: &samples,
         });
-        assert!(window.add(&audio, 0).unwrap().is_continue());
+        assert!(window.add(&audio, 0, &[0, 0]).unwrap().is_continue());
         assert!(window.encode(&Limits::default(), false).is_err());
-        let mut gap = Window::new(0, SECOND).unwrap();
-        assert!(gap.add(&audio, 12_001).is_err());
+        let mut gap = Window::new(0, SECOND, HostAac::Stereo).unwrap();
+        assert!(gap.add(&audio, 12_001, &[0, 0]).is_err());
     }
 
     #[test]
     fn refuse_invalid_or_empty_windows() {
-        assert!(Window::new(0, MAX_WINDOW + 1).is_err());
-        assert!(Window::new(1, 2).is_err());
-        assert!(Window::new(-1, i64::MAX).is_err());
-        let w = Window::new(0, SECOND).unwrap();
+        assert!(Window::new(0, MAX_WINDOW + 1, HostAac::Stereo).is_err());
+        assert!(Window::new(1, 2, HostAac::Stereo).is_err());
+        assert!(Window::new(-1, i64::MAX, HostAac::Stereo).is_err());
+        let w = Window::new(0, SECOND, HostAac::Stereo).unwrap();
         assert!(w.encode(&Limits::default(), false).is_err());
     }
 }

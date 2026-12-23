@@ -6,13 +6,14 @@ mod surround;
 use super::*;
 use pieria_core::{Limit, Source};
 use pieria_probe::Container;
-use pieria_remux::{HevcFragment, Role};
+use pieria_remux::{HevcFragment, HostAac, Role};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 // One high-bitrate Dolby Vision group can exceed the regular interval cap.
 const MAX_VISION_BYTES: usize = 24 * 1024 * 1024;
 const MAX_PACKETS: usize = 32_768;
 
+#[derive(Clone, Copy)]
 enum Format {
     Ts,
     Init,
@@ -24,7 +25,7 @@ pub(crate) struct Request {
     dolby_vision: bool,
     video: usize,
     audio: Option<usize>,
-    pub(crate) aac: bool,
+    pub(crate) aac: Option<HostAac>,
     start: Option<i64>,
     end: Option<i64>,
 }
@@ -41,12 +42,12 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
     };
     let video = video.to_str()?.parse().ok()?;
     let arg = audio.to_str()?;
-    let converted = arg.strip_prefix("aac:");
-    let aac = converted.is_some();
-    let audio = if audio == "none" {
-        None
-    } else {
-        Some(converted.unwrap_or(arg).parse().ok()?)
+    let (aac, audio) = match arg.split_once(':') {
+        Some(("aac", index)) => (Some(HostAac::Stereo), Some(index.parse().ok()?)),
+        Some(("aac51", index)) => (Some(HostAac::Surround51), Some(index.parse().ok()?)),
+        Some(_) => return None,
+        None if arg == "none" => (None, None),
+        None => (None, Some(arg.parse().ok()?)),
     };
     if audio == Some(video) {
         return None;
@@ -135,28 +136,28 @@ pub(crate) fn copy(
         Some(!matches!(request.format, Format::Ts)),
     )?;
     streams.dolby_vision = request.dolby_vision;
-    let output = match request.format {
-        Format::Ts if converted.is_some() => {
+    let output = match (request.format, request.aac) {
+        (Format::Ts, Some(layout)) => {
             let stream = converted
                 .and_then(|i| report.streams.get(i))
                 .ok_or_else(|| failure(invalid()))?;
-            let mux = Ts::stereo_aac(source, &file, &tracks, &streams, limits, stream)
+            let mux = Ts::host_aac(source, &file, &tracks, &streams, limits, stream, layout)
                 .map_err(failure)?;
             Writer::AacTs(mux, Chunk::default())
         }
-        Format::Ts => Writer::Ts(
+        (Format::Ts, None) => Writer::Ts(
             Ts::new(source, &file, &tracks, &streams, 0, limits).map_err(failure)?,
             Vec::new(),
         ),
-        Format::Init | Format::Fragment(_) => {
+        (Format::Init | Format::Fragment(_), aac) => {
             let mut hevc =
                 HevcFragment::new(source, &file, &tracks, &streams, limits).map_err(failure)?;
-            if let Some(index) = converted {
+            if let (Some(index), Some(layout)) = (converted, aac) {
                 let language = report
                     .streams
                     .get(index)
                     .and_then(|s| s.language.as_deref());
-                hevc.add_stereo_aac(language).map_err(failure)?;
+                hevc.add_host_aac(language, layout).map_err(failure)?;
             }
             let Format::Fragment(sequence) = request.format else {
                 return bounded(hevc.init(), MAX_BYTES);
@@ -495,6 +496,9 @@ mod tests {
             "0 aac:0 first end",
             "0 aac:none first end",
             "0 aac:1:2 first end",
+            "0 aac51:0 first end",
+            "0 aac51:1:2 first end",
+            "0 aac71:1 first end",
             "0 none first",
             "0 none end first",
             "0 none first end --dolby-vision",

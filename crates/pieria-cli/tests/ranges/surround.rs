@@ -132,3 +132,29 @@ fn missing_or_unselected_audio_cannot_succeed_as_video_alone() {
         .is_err()
     );
 }
+
+#[test]
+fn six_speakers_need_an_explicit_request_on_both_muxers() {
+    let hevc = include_bytes!("../../../pieria-remux/tests/files/hevc-aac.mkv");
+    let avc = include_bytes!("../../../pieria-mkv/tests/files/h264-aac-srt.mkv");
+    assert!(exchange(&["init-source", "0", "aac51:1"], hevc).is_err());
+    let mkv = clip(hevc, true);
+    let map = serve(&["init-source", "0", "aac51:1"], &mkv);
+    let args = &["fragment-source", "0", "aac51:1", "first", "end", "1"];
+    let fragment = serve(args, &mkv);
+    assert_eq!(fragment, serve(args, &mkv));
+    assert_eq!(fragment.windows(4).filter(|w| *w == b"traf").count(), 2);
+    assert!(exchange(args, &clip(hevc, false)).is_err());
+    let args = &["segment-source", "0", "aac51:1", "first", "end"];
+    let ts = serve(args, &clip(avc, true));
+    assert!(exchange(args, &clip(avc, false)).is_err());
+    for file in [map, ts] {
+        let report = pieria_probe::probe(&file, &Limits::default()).unwrap();
+        assert_eq!(report.streams.len(), 2);
+        assert_eq!(report.streams[1].codec, pieria_probe::Codec::Aac);
+        let pieria_probe::Details::Audio(a) = &report.streams[1].details else {
+            unreachable!()
+        };
+        assert_eq!((a.sample_rate, a.channels), (Some(48_000), Some(6)));
+    }
+}
