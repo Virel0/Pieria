@@ -62,7 +62,9 @@ impl Decoder {
         sink: &mut Sink<'_>,
     ) -> Result<(), DecodeError> {
         supported(&sps, &pps)?;
-        let begun = match self.dpb.begin_picture(&sps, header) {
+        // Before the buffer begins the picture: a layout past the limits leaves nothing begun.
+        let shared = self.share(sps, pps)?;
+        let begun = match self.dpb.begin_picture(&shared.sps, header) {
             Ok(Some(begun)) => begun,
             Ok(None) => {
                 self.stats.skipped_pictures += 1;
@@ -76,7 +78,6 @@ impl Decoder {
             }
         };
         self.output(&begun.output, sink)?;
-        let shared = self.share(sps, pps)?;
         let depth = u32::from(shared.sps.bit_depth_luma_minus8) + 8;
         let made = Current::new(&shared.layout, depth, &self.limits);
         let slot = usize::from(begun.slot);
@@ -343,3 +344,6 @@ fn conceal(pic: &mut Current, layout: &Layout, from: Option<&Picture>) -> u64 {
     }
     count
 }
+
+#[cfg(test)]
+mod tests;
