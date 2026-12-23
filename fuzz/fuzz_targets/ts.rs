@@ -3,7 +3,8 @@
 //! nothing panics, packets are 188 or 192
 //! bytes, every access point lies on a packet boundary inside the data, payloads come from
 //! listed streams, in file order, each no larger than the data, and those marked as random
-//! access points are among the points.
+//! access points are among the points. The strict reader of short clips, given the same bytes,
+//! doesn't panic either, and its payloads lie on packet boundaries and hold no more than the data.
 //!
 //! Then writes them: the first bytes as an H.264 configuration record, then as an HEVC one, and
 //! an AAC AudioSpecificConfig, the rest as frames of each stream with times from the data, and
@@ -17,13 +18,18 @@ use pieria_core::Limits;
 use std::ops::ControlFlow;
 
 use pieria_ts::{
-    Codec, Frame, StreamSetup, Writer, each_payload, each_payload_between, first_payloads,
-    first_pts_between, random_access_points, read,
+    Codec, Frame, StreamSetup, Writer, avc_clip, each_payload, each_payload_between,
+    first_payloads, first_pts_between, random_access_points, read,
 };
 
 fuzz_target!(|data: &[u8]| {
     write(data);
     let limits = Limits::default();
+    if let Ok(tracks) = avc_clip(data, &limits) {
+        let payloads = || tracks.iter().flatten();
+        assert!(payloads().all(|p| p.offset % 192 == 0 && p.offset < data.len() as u64));
+        assert!(payloads().map(|p| p.data.len()).sum::<usize>() < data.len());
+    }
     let Ok(ts) = read(data, &limits) else {
         return;
     };
