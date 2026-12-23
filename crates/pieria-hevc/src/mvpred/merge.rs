@@ -44,6 +44,9 @@ impl SliceDecoder<'_> {
     /// The motion of the merged prediction block `b`, candidate `merge_idx` (8.5.3.2.2).
     pub(crate) fn merge_motion(&mut self, b: &Block, merge_idx: usize) -> Motion {
         let small = b.w + b.h == 12;
+        if self.p.merge_level > 2 {
+            self.tools.hit(Tool::MergeParallel);
+        }
         // Under a parallel merge level, an 8x8 coding block's blocks share its candidates.
         let shared = Block {
             x: b.cb[0],

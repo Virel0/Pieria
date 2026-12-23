@@ -19,7 +19,7 @@ pub(super) fn nal(kind: u8, rbsp: &[u8]) -> Vec<u8> {
 }
 
 /// `profile_tier_level( 1, 0 )`: Main, or Main 10 above 8 bits, at level 4.
-fn profile_tier_level(w: &mut Writer, bit_depth: u32) {
+pub(super) fn profile_tier_level(w: &mut Writer, bit_depth: u32) {
     let profile = if bit_depth > 8 { 2 } else { 1 };
     w.put(profile, 8); // general_profile_space, general_tier_flag, general_profile_idc
     w.put(0x6000_0000 >> (profile - 1) & 0x6000_0000 | 0x2000_0000, 32);
@@ -28,25 +28,32 @@ fn profile_tier_level(w: &mut Writer, bit_depth: u32) {
     w.put(120, 8);
 }
 
-/// The video, sequence and picture parameter sets of `c`'s stream.
-pub(crate) fn parameter_sets(c: &Config) -> Vec<Vec<u8>> {
+/// A video parameter set for `bit_depth`, with up to `buffered` pictures kept besides the one
+/// being decoded and as many put out later than they are decoded as H.265 allows with them, 4
+/// at most.
+pub(super) fn video_parameter_set(bit_depth: u32, buffered: u64) -> Vec<u8> {
     let mut v = Writer::default();
     v.put(0, 4);
     v.put(0b11, 2);
     v.put(0, 6 + 3);
     v.flag(true);
     v.put(0xFFFF, 16);
-    profile_tier_level(&mut v, c.bit_depth);
+    profile_tier_level(&mut v, bit_depth);
     v.flag(true);
-    for value in [0, 0, 0] {
-        v.ue(value); // one picture buffered, none reordered, no latency limit
-    }
+    v.ue(buffered);
+    v.ue(buffered.min(4));
+    v.ue(0); // no latency limit
     v.put(0, 6);
     v.ue(0);
     v.put(0, 2); // no timing, no extension
     v.trailing();
+    nal(VPS, &v.bytes)
+}
+
+/// The video, sequence and picture parameter sets of `c`'s stream.
+pub(crate) fn parameter_sets(c: &Config) -> Vec<Vec<u8>> {
     vec![
-        nal(VPS, &v.bytes),
+        video_parameter_set(c.bit_depth, 0),
         nal(SPS, &sequence(c).bytes),
         nal(PPS, &picture(c).bytes),
     ]
