@@ -25,9 +25,9 @@ core only in real numbers (C.3), so the decoder takes the core's integer samples
 bands past the first (rates above 96 kHz), channel sets of different rates or widths,
 replacement sets, channels that aren't speaker feeds, speakers placed by angle, channel sets
 outside the hierarchy and parallel downmixes (ffmpeg's decoder refuses both), downmixes embedded
-other than into the primary sets, widths above 24 bits, syntax versions past the first, and
-lossless frames split across substreams by a peak bit rate buffer (found from the asset's sync
-fields, or from a frame whose `nLLFrameSize` runs past the asset's lossless data). A frame is
+other than into the primary sets, widths above 24 bits, syntax versions past the first and schedules
+outside the [peak bitrate buffer](dts-lossless-buffer.md). The single-packet reader still
+refuses split lossless frames. A frame is
 refused only once the substream header's and the lossless headers' CRCs pass, and in a raw or
 transport stream a refused frame ends the job, as in a container, rather than leave a gap. A negative downmix scale is
 read with its sign, as C.9 gives it; ffmpeg's decoder drops the sign, and no stream observed has

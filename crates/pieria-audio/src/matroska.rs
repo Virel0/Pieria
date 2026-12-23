@@ -47,6 +47,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         Some(ns) => cluster_before(source, &mkv, number, ns / scale.max(1), limits)?,
         None => None,
     };
+    frames.seek_dts(from.is_some());
     // Read from a cluster midway, the codec's delay is behind: the blocks' times place them.
     let trim = Trim {
         skip: if from.is_some() { 0 } else { skip },

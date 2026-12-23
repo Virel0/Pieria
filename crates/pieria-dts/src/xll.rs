@@ -352,6 +352,50 @@ fn core_speaker(core: u32, set: u32, speaker: u32) -> u32 {
 /// lossless frames don't each start and end in one substream (`nuExSSXLLSyncOffset` past 0, or
 /// a decoding delay, for a peak bit rate buffer) is [`Error::Unsupported`].
 pub fn lossless_data(data: &[u8]) -> Result<Option<LosslessData<'_>>, Error> {
+    let Some(Part {
+        data: found,
+        sync,
+        start,
+    }) = part(data)?
+    else {
+        return Ok(None);
+    };
+    let xll = found.xll;
+    let split = Error::Unsupported {
+        at: 0,
+        what: "DTS-HD lossless frames split across substreams",
+    };
+    if sync.is_some_and(|sync| sync != (0, 0)) {
+        return Err(split);
+    }
+    if xll.first_chunk::<4>().map(|s| u32::from_be_bytes(*s)) != Some(header::SYNC) {
+        // Without a sync word here the asset's data go on from a frame before; with one said to
+        // be at the start but missing, the data are damaged.
+        if sync.is_none() {
+            return Err(split);
+        }
+        return Err(Error::Invalid {
+            at: start as u64,
+            what: "DTS-HD lossless data without the sync word its asset gives",
+        });
+    }
+    // A frame that runs on past this substream's lossless data goes on in the next one.
+    if header::Common::read(xll)?.frame_size > xll.len() {
+        return Err(split);
+    }
+    Ok(Some(found))
+}
+
+mod buffer;
+pub use buffer::{BufferedXll, LosslessBuffer};
+
+struct Part<'a> {
+    start: usize,
+    data: LosslessData<'a>,
+    sync: Option<(usize, u32)>,
+}
+
+fn part(data: &[u8]) -> Result<Option<Part<'_>>, Error> {
     let whole = pieria_headers::dts::describe(data)?;
     let Some(substream) = &whole.substream else {
         return Ok(None);
@@ -381,13 +425,6 @@ pub fn lossless_data(data: &[u8]) -> Result<Option<LosslessData<'_>>, Error> {
             what: "a DTS-HD substream header whose CRC doesn't match",
         });
     }
-    let split = Error::Unsupported {
-        at: 0,
-        what: "DTS-HD lossless frames split across substreams",
-    };
-    if place.sync.is_some_and(|sync| sync != (0, 0)) {
-        return Err(split);
-    }
     let start = substream_at + substream.header_size + place.offset;
     let end = start.saturating_add(place.size);
     if place.offset.saturating_add(place.size) > asset.size || end > whole.size() {
@@ -399,25 +436,14 @@ pub fn lossless_data(data: &[u8]) -> Result<Option<LosslessData<'_>>, Error> {
     let xll = data.get(start..end).ok_or(Error::Truncated {
         at: data.len() as u64,
     })?;
-    if xll.first_chunk::<4>().map(|s| u32::from_be_bytes(*s)) != Some(header::SYNC) {
-        // Without a sync word here the asset's data go on from a frame before; with one said to
-        // be at the start but missing, the data are damaged.
-        if place.sync.is_none() {
-            return Err(split);
-        }
-        return Err(Error::Invalid {
-            at: start as u64,
-            what: "DTS-HD lossless data without the sync word its asset gives",
-        });
-    }
-    // A frame that runs on past this substream's lossless data goes on in the next one.
-    if header::Common::read(xll)?.frame_size > xll.len() {
-        return Err(split);
-    }
-    Ok(Some(LosslessData {
-        xll,
-        one_to_one: asset.one_to_one,
-        size: whole.size(),
+    Ok(Some(Part {
+        start,
+        data: LosslessData {
+            xll,
+            one_to_one: asset.one_to_one,
+            size: whole.size(),
+        },
+        sync: place.sync,
     }))
 }
 
