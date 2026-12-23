@@ -2,7 +2,7 @@
 //! slices the offsets may or may not cross.
 
 use pieria_core::Limits;
-use pieria_headers::hevc::{Pps, Sps, parse_picture, parse_sequence};
+use pieria_headers::hevc::{Pcm, Pps, Sps, parse_picture, parse_sequence};
 
 use super::*;
 use crate::craft::{Config, parameter_sets};
@@ -160,4 +160,43 @@ fn neighbours_follow_table_8_13() {
     assert_eq!(NEIGHBOURS[1], [[0, -1], [0, 1]]);
     assert_eq!(NEIGHBOURS[2], [[-1, -1], [1, 1]]);
     assert_eq!(NEIGHBOURS[3], [[1, -1], [-1, 1]]);
+}
+
+#[test]
+fn samples_the_filters_must_leave_alone_stay_and_still_serve_as_neighbours() {
+    // 8.7.3.2: a PCM coding unit's samples stay where its loop filter is off; the samples
+    // beside it are offset as ever, compared with its samples.
+    let (mut sps, pps, lay, mut pic) = setup();
+    sps.pcm = Some(Pcm {
+        pcm_sample_bit_depth_luma_minus1: 7,
+        pcm_sample_bit_depth_chroma_minus1: 7,
+        log2_min_pcm_luma_coding_block_size_minus3: 0,
+        log2_diff_max_min_pcm_luma_coding_block_size: 0,
+        pcm_loop_filter_disabled: true,
+    });
+    for x in 0..32 {
+        for y in 0..16 {
+            pic.planes[0].set(x, y, [100u16, 90, 100, 110][x % 4]);
+        }
+    }
+    // The unfiltered unit: columns 4 to 7 of the first four rows.
+    pic.cells.at(1, 0).unwrap().flags |= Cell::UNFILTERED;
+    for kind in [1, 2] {
+        pic.sao[0] = Sao {
+            kind: [kind, 0, 0],
+            // Values 88 to 119, every one the picture holds.
+            band: [11, 0, 0],
+            offsets: [[4, 4, 4, 4], [0; 4], [0; 4]],
+            ..Sao::default()
+        };
+        let before = pic.planes[0].clone();
+        run(&sps, &pps, &lay, &mut pic);
+        let luma = &pic.planes[0];
+        for x in 4..8 {
+            assert_eq!(luma.get(x, 1), before.get(x, 1), "kind {kind}, column {x}");
+        }
+        // Column 3, a peak against column 4 inside the unit; column 5 in the row below it.
+        assert_eq!(luma.get(3, 1), before.get(3, 1) + 4, "kind {kind}");
+        assert_eq!(luma.get(5, 4), before.get(5, 4) + 4, "kind {kind}");
+    }
 }

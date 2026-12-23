@@ -177,3 +177,6 @@ impl SliceDecoder<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,10 @@
-//! A picture's beginning where it goes wrong.
+//! A picture's beginning where it goes wrong, and what its slices are told of their references.
 
 use pieria_core::{Error, Limits};
+use pieria_headers::hevc::{
+    LongTermPic, NalHeader, RpsEntry, ShortTermRps, SliceType, parse_picture, parse_sequence,
+    parse_slice_header,
+};
 use pieria_headers::nal::annex_b;
 
 use super::*;
@@ -38,4 +42,66 @@ fn a_picture_refused_for_its_layout_leaves_the_decoder_usable() {
     }
     d.finish(&mut sink).unwrap();
     assert_eq!((d.stats().dropped_pictures, frames), (0, 1));
+}
+
+#[test]
+fn a_slices_references_carry_their_marking() {
+    // Two pictures, then a P slice referring to the second as a short-term picture and to the
+    // first as a long-term one: 8.5.3.2.7 to 8.5.3.2.9 ask which is which.
+    let limits = Limits::default();
+    let bytes = stream(&Config::default());
+    let units = annex_b(&bytes);
+    let mut sps = parse_sequence(units[1], &limits).unwrap();
+    for s in &mut sps.sub_layer_ordering {
+        s.max_dec_pic_buffering_minus1 = 4;
+    }
+    let pps = Arc::new(parse_picture(units[2], &sps).unwrap());
+    let sps = Arc::new(sps);
+    let idr = parse_slice_header(units[3], &sps, &pps, None, &limits).unwrap();
+    let after = |lsb: u32, negative: &[i32], long_term: &[u32]| {
+        let mut h = idr.clone();
+        h.nal.nal_unit_type = NalHeader::TRAIL_R;
+        h.slice_type = SliceType::P;
+        h.slice_pic_order_cnt_lsb = lsb;
+        h.num_ref_idx_l0_active_minus1 = (negative.len() + long_term.len() - 1) as u8;
+        h.short_term_ref_pic_set = Some(ShortTermRps {
+            negative: negative
+                .iter()
+                .map(|&delta_poc| RpsEntry {
+                    delta_poc,
+                    used_by_curr_pic: true,
+                })
+                .collect(),
+            ..ShortTermRps::default()
+        });
+        h.long_term = long_term
+            .iter()
+            .map(|&poc_lsb_lt| LongTermPic {
+                lt_idx_sps: 0,
+                poc_lsb_lt,
+                used_by_curr_pic_lt: true,
+                delta_poc_msb_present: false,
+                delta_poc_msb_cycle_lt: 0,
+            })
+            .collect();
+        h
+    };
+    let mut d = Decoder::new(&limits);
+    let mut sink = |_: &Frame<'_>| Ok(());
+    for h in [idr.clone(), after(1, &[-1], &[])] {
+        d.begin_picture(sps.clone(), pps.clone(), &h, &mut sink)
+            .unwrap();
+        d.end_picture(&mut sink).unwrap();
+    }
+    let header = after(2, &[-1], &[0]);
+    d.begin_picture(sps, pps, &header, &mut sink).unwrap();
+    let current = d.current.take().unwrap();
+    let refs = d.references(&current, &header).unwrap();
+    let described: Vec<(i32, bool)> = refs.entries[0]
+        .iter()
+        .take(2)
+        .map(|e| (e.poc, e.long_term))
+        .collect();
+    assert_eq!(described, [(1, false), (0, true)]);
+    assert_eq!(d.stats().missing_references, 0);
 }

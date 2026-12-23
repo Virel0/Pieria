@@ -1,8 +1,11 @@
 //! The deblocking filter's thresholds, strengths and sample filters against 8.7.2.
 
 use pieria_core::Limits;
+use pieria_headers::hevc::{parse_picture, parse_sequence};
 
 use super::*;
+use crate::craft::{Config, parameter_sets};
+use crate::picture::SliceInfo;
 
 #[test]
 fn thresholds_follow_table_8_12() {
@@ -162,4 +165,58 @@ fn horizontal_edges_filter_down_the_columns() {
     );
     let column: Vec<u16> = (4..12).map(|y| plane.get(3, y)).collect();
     assert_eq!(column, [60, 61, 61, 62, 63, 63, 64, 64]);
+}
+
+#[test]
+fn the_slice_of_q0_gives_an_edges_offsets() {
+    // Two 16x16 coding tree blocks, each a slice: 8-348, 8-350 and 8-383 take the offsets of
+    // the slice holding q0,0, the block right of the edge, for luma and for chroma.
+    let limits = Limits::default();
+    let sets = parameter_sets(&Config {
+        size: [32, 16],
+        ..Config::default()
+    });
+    let sps = parse_sequence(&sets[1], &limits).unwrap();
+    let pps = parse_picture(&sets[2], &sps).unwrap();
+    assert_eq!(pps.pps_cb_qp_offset, 2);
+    let lay = Layout::new(&sps, &pps, &limits).unwrap();
+    let filtered = |tc_offsets: [i32; 2]| {
+        let mut pic = Current::new(&lay, 8, &limits).unwrap();
+        pic.ctb_slice = vec![0, 1];
+        pic.slices = tc_offsets
+            .map(|tc_offset| SliceInfo {
+                tc_offset,
+                ..SliceInfo::default()
+            })
+            .to_vec();
+        for y in 0..4 {
+            for x in 0..8 {
+                let cell = pic.cells.at(x, y).unwrap();
+                (cell.flags, cell.qp) = (Cell::INTRA, 30);
+                if x == 4 {
+                    cell.edges = Cell::LEFT | Cell::LEFT_TRANSFORM;
+                }
+            }
+        }
+        for y in 0..8 {
+            for x in 0..16 {
+                pic.planes[1].set(x, y, if x < 8 { 100 } else { 120 });
+                pic.planes[0].set(x, y, 100);
+                pic.planes[0].set(x + 16, y, 108);
+            }
+        }
+        Deblock {
+            lay: &lay,
+            pps: &pps,
+            tools: &mut Tools::default(),
+        }
+        .run(&mut pic);
+        let [luma, cb, _] = &pic.planes;
+        [luma.get(15, 1), luma.get(16, 1), cb.get(7, 1), cb.get(8, 1)]
+    };
+    // Luma: Q = 30 + 2 + 2 * 3 = 38, tC 5, a jump of 8 under (5 * 5 + 1) >> 1: the strong
+    // filter's ramp. Chroma: QpC(30 + 2) = 31, Q = 31 + 2 + 2 * 3 = 39, tC 5, Δ 8 clipped to 5.
+    assert_eq!(filtered([-3, 3]), [103, 105, 105, 115]);
+    // The other way round, Q = 26 and 27: tC 1 and 2.
+    assert_eq!(filtered([3, -3]), [101, 107, 102, 118]);
 }
