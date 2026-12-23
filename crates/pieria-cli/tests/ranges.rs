@@ -6,6 +6,8 @@
     reason = "a test stops at the first surprise"
 )]
 
+#[path = "ranges/fallback.rs"]
+mod fallback;
 #[path = "ranges/surround.rs"]
 mod surround;
 
