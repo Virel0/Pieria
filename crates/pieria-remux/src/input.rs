@@ -147,10 +147,8 @@ pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
     }
 }
 
-/// Where a copy starting at the video keyframe shown at `keyframe_pts` (in the video's ticks,
-/// on the file's timeline) starts reading: the cluster its cue point names in Matroska, its
-/// sample's offset in MP4, its chunk's data in AVI. A keyframe the index doesn't list is
-/// refused.
+/// Locate an indexed keyframe by presentation time in video ticks on the file's timeline.
+/// Reading starts at its Matroska cluster, MP4 sample or AVI chunk data.
 pub fn start_at<S: Source + ?Sized>(
     source: &S,
     file: &File<'_>,
@@ -176,10 +174,23 @@ pub fn start_at<S: Source + ?Sized>(
         File::Mp4(movie) => {
             let track = mp4_track(movie, video)?;
             let shift = edit_shift(movie, track)?;
-            pieria_mp4::keyframes(&track.sample_tables, limits)?
+            let matches = |pts: i64| pts.checked_add(shift) == Some(keyframe_pts);
+            let mut offset = pieria_mp4::keyframes(&track.sample_tables, limits)?
                 .iter()
-                .find(|k| k.presentation_time.saturating_add(shift) == keyframe_pts)
-                .map(|k| k.offset)
+                .find(|k| matches(k.presentation_time))
+                .map(|k| k.offset);
+            // Fragment sync samples can follow a nonempty movie index. Walk only
+            // the chosen track's metadata and stop at the matching keyframe.
+            if movie.fragmented && offset.is_none() {
+                for sample in pieria_mp4::fragments(source, movie, limits).only(&[track.id]) {
+                    let sample = sample?.sample;
+                    if sample.sync && matches(sample.presentation_time) {
+                        offset = Some(sample.offset);
+                        break;
+                    }
+                }
+            }
+            offset
         }
     };
     Ok(Start {

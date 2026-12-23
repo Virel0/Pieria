@@ -4,6 +4,8 @@
 //! FLAC's STREAMINFO, the WAV or AIFF header, the first WavPack block, the first frames of the
 //! others. `docs/decisions/probe-raw-audio.md` says how long each lasts.
 
+mod dtshd;
+pub use dtshd::{DtsHdStream, dts_hd_stream};
 mod frames;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
@@ -171,9 +173,25 @@ pub(crate) fn probe<S: Source + ?Sized>(
         RawFile::Dts => frames::dts(source)?,
         RawFile::TrueHd => frames::truehd(source)?,
     };
-    let audio = Details::Audio(d.audio.clone());
+    report(source, limits, kind, d, None)
+}
+
+/// Read the DTS-HD presentation clock without treating the wrapper as a core frame.
+pub(crate) fn dtshd<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
+    let (d, header) = dtshd::read(source, limits)?;
+    report(source, limits, RawFile::Dts, d, Some(header))
+}
+
+fn report<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    kind: RawFile,
+    d: Described,
+    dts_hd_header: Option<crate::DtsHdHeader>,
+) -> Result<Report, Error> {
+    let audio = Details::Audio(d.audio);
     let stream_bit_rate = match kind {
-        RawFile::Ac3 | RawFile::Dts => {
+        RawFile::Ac3 | RawFile::Dts if dts_hd_header.is_none() => {
             bit_rates::from_headers(&d.codec, Some(&frames::read_start(source)?), &audio)
         }
         RawFile::Pcm => bit_rates::from_headers(&d.codec, None, &audio),
@@ -181,6 +199,7 @@ pub(crate) fn probe<S: Source + ?Sized>(
     };
     Ok(Report {
         schema: crate::SCHEMA,
+        dts_hd_header,
         container: d.container,
         duration_ns: d.duration_ns,
         start_ns: d.start_ns,

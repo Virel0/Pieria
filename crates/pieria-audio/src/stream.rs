@@ -59,6 +59,7 @@ impl ByteStream {
                         return Ok(flow);
                     }
                 }
+                Err(e) if frames.exact() => return Err(e),
                 Err(Error::Truncated { .. }) if end && !frames.checked() => {
                     return Ok(ControlFlow::Continue(()));
                 }

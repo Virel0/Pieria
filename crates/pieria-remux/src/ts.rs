@@ -40,7 +40,65 @@ impl Ts {
         offset_ns: i64,
         limits: &Limits,
     ) -> Result<Self, Error> {
-        let (video_clock, audio_clock) = crate::clocks(file, tracks)?;
+        Self::build(source, file, tracks, streams, offset_ns, limits, None)
+    }
+
+    /// Pair a video-only selection with new raw AAC LC stereo frames in the
+    /// supplied chunks. Count their times in samples on a 48 kHz clock.
+    pub fn stereo_aac<S: Source + ?Sized>(
+        source: &S,
+        file: &File<'_>,
+        tracks: &Tracks,
+        streams: &Streams<'_>,
+        limits: &Limits,
+        audio: &pieria_probe::Stream,
+    ) -> Result<Self, Error> {
+        Self::host_aac(
+            source,
+            file,
+            tracks,
+            streams,
+            limits,
+            audio,
+            crate::HostAac::Stereo,
+        )
+    }
+
+    /// Pair copied AVC with raw AAC LC frames in the chosen layout.
+    /// The caller supplies the audio clock in 48 kHz samples.
+    pub fn host_aac<S: Source + ?Sized>(
+        source: &S,
+        file: &File<'_>,
+        tracks: &Tracks,
+        streams: &Streams<'_>,
+        limits: &Limits,
+        audio: &pieria_probe::Stream,
+        layout: crate::HostAac,
+    ) -> Result<Self, Error> {
+        if tracks.audio.is_some() || streams.audio.is_some() || streams.video.codec != Codec::H264 {
+            return Err(unsupported("host AAC requires video-only AVC for MPEG-TS"));
+        }
+        Self::build(
+            source,
+            file,
+            tracks,
+            streams,
+            0,
+            limits,
+            Some((audio, layout)),
+        )
+    }
+
+    fn build<S: Source + ?Sized>(
+        source: &S,
+        file: &File<'_>,
+        tracks: &Tracks,
+        streams: &Streams<'_>,
+        offset_ns: i64,
+        limits: &Limits,
+        converted: Option<(&pieria_probe::Stream, crate::HostAac)>,
+    ) -> Result<Self, Error> {
+        let (video_clock, mut audio_clock) = crate::clocks(file, tracks)?;
         let id = tracks.video;
         let codec = match (&streams.video.codec, file) {
             (Codec::H264, File::Avi(avi, index)) => TsCodec::H264 {
@@ -72,6 +130,19 @@ impl Ts {
                 codec: audio(file, id, stream)?,
                 language: language(file, id, stream),
             });
+        }
+        if let Some((stream, layout)) = converted {
+            if layout == crate::HostAac::Surround71 {
+                return Err(unsupported("AAC configuration 12 in ADTS"));
+            }
+            setups.push(StreamSetup {
+                pid: AUDIO_PID,
+                codec: TsCodec::Aac {
+                    config: layout.config().to_vec(),
+                },
+                language: language(file, stream.id, stream),
+            });
+            audio_clock = Some(Clock { timescale: 48_000 });
         }
         Ok(Self {
             writer: Writer::new(&setups)?,

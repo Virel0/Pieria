@@ -66,7 +66,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         (Codec::Dts, _) => frame.and_then(dts_details),
         (Codec::Mp1 | Codec::Mp2 | Codec::Mp3, _) => frame.and_then(mpeg_details),
         (Codec::DtsUhd, Setup::Udts(d)) => udts_details(d),
-        (Codec::TrueHd, _) => frame.and_then(truehd_details),
+        (Codec::TrueHd, _) => frames.iter().find_map(|frame| truehd_details(frame)),
         (Codec::Opus, Setup::OpusHead(d)) => opus_details(opus::parse_opus_head(d).ok()),
         (Codec::Opus, Setup::Dops(d)) => opus_details(opus::parse_dops(d).ok()),
         (Codec::Vorbis, Setup::VorbisIdentification(d)) => {
@@ -214,9 +214,15 @@ fn mpeg_details(frame: &[u8]) -> Option<Audio> {
 
 /// DTS: its DTS-HD substream's first asset when there is one, else its core.
 fn dts_details(frame: &[u8]) -> Option<Audio> {
-    let f = dts::describe(frame).ok()?;
+    Some(dts_frame(&dts::describe(frame).ok()?))
+}
+
+/// A DTS frame already read from its raw, packed or wrapped representation.
+pub(crate) fn dts_frame(f: &dts::DtsFrame) -> Audio {
     let profile = match f.kind() {
         dts::DtsKind::Core => AudioProfile::Dts,
+        // An ES mastering flag alone does not add a discrete channel.
+        dts::DtsKind::Es if f.core.is_some_and(|c| c.extension.is_none()) => AudioProfile::Dts,
         dts::DtsKind::Es => AudioProfile::DtsEs,
         dts::DtsKind::Core96 => AudioProfile::Dts96,
         dts::DtsKind::HdHighResolution => AudioProfile::DtsHdHra,
@@ -236,10 +242,14 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
             a.bit_depth,
             a.speakers.map(speakers::from_dts),
         ),
-        (None, Some(c)) => (Some(c.sample_rate), c.channels, c.source_bits, None),
+        (None, Some(c)) => {
+            let mask = speakers::from_dts_core(c);
+            let count = mask.map(u32::count_ones).or(c.channels);
+            (Some(c.sample_rate), count, c.source_bits, mask)
+        }
         (None, None) => (None, None, None, None),
     };
-    Some(Audio {
+    Audio {
         sample_rate,
         channels,
         speakers,
@@ -248,17 +258,28 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
         encoder_delay: None,
         atmos: Some(false),
         dts_x,
-    })
+    }
 }
 
-/// TrueHD: whether it carries Atmos, from its first major sync; the rest from the container.
+/// A PES packet may begin with dependent units. Decode just the first major-sync
+/// unit for the speaker bed, leaving object metadata to the independent Atmos test.
+/// If decoding fails the container can still supply the rate, channels and precision.
 fn truehd_details(frame: &[u8]) -> Option<Audio> {
-    let sync = truehd::find_major_sync(frame).ok()??;
+    let unit = truehd::access_units(frame)
+        .map_while(Result::ok)
+        .find(|u| u.get(4..8) == Some(&truehd::MAJOR_SYNC[..]))?;
+    let sync = truehd::parse_major_sync(unit.get(4..)?).ok()?;
+    let mut decoder = pieria_truehd::Decoder::new();
+    let bed = decoder.decode(unit).ok().map(|(frame, _)| frame);
     Some(Audio {
-        sample_rate: None,
-        channels: None,
-        speakers: None,
-        bit_depth: None,
+        sample_rate: bed.as_ref().map(|f| f.block.sample_rate),
+        channels: bed.as_ref().map(|f| u32::from(f.block.channels)),
+        speakers: bed.as_ref().map(|f| {
+            f.speakers
+                .iter()
+                .fold(0, |m, &s| m | speakers::from_truehd(s))
+        }),
+        bit_depth: bed.as_ref().map(|f| f.block.bits_per_sample),
         profile: None,
         encoder_delay: None,
         atmos: sync.atmos,

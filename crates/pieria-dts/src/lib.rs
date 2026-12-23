@@ -44,4 +44,6 @@ pub use decoder::{Decoder, FloatBlock, Frame, Options};
 pub use fixed::{FixedDecoder, FixedFrame};
 pub use layout::Layout;
 pub use lbr::{LbrDecoder, LbrFrame};
-pub use xll::{Core, Lossless, LosslessData, LosslessFrame, lossless_data};
+pub use xll::{
+    BufferedXll, Core, Lossless, LosslessBuffer, LosslessData, LosslessFrame, lossless_data,
+};

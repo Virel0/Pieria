@@ -91,6 +91,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         i64::try_from(u128::from(t) * 1_000_000_000 / u128::from(CLOCK)).unwrap_or(i64::MAX)
     });
     Ok(Report {
+        dts_hd_header: None,
         schema: SCHEMA,
         container: Container::MpegTs,
         duration_ns,

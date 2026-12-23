@@ -67,7 +67,12 @@ fn check(frame: &LosslessFrame) {
     let bits = u32::from(audio.bits_per_sample);
     assert!((1..=24).contains(&bits));
     let limit = 1i64 << (bits - 1);
-    assert!(audio.samples.iter().all(|&s| (-limit..limit).contains(&i64::from(s))));
+    assert!(
+        audio
+            .samples
+            .iter()
+            .all(|&s| (-limit..limit).contains(&i64::from(s)))
+    );
 }
 
 /// Decodes `data` without a core and with a silent one.
@@ -96,6 +101,23 @@ fuzz_target!(|data: &[u8]| {
         fixed[..4].copy_from_slice(&0x41A2_9547u32.to_be_bytes());
         repair(&mut fixed);
         decode(&mut decoder, &fixed, &silence);
+    }
+    for mut buffer in [
+        pieria_dts::LosslessBuffer::default(),
+        pieria_dts::LosslessBuffer::after_seek(),
+    ] {
+        let mut rest = data;
+        for _ in 0..64 {
+            let Ok(Some(packet)) = buffer.push(rest) else {
+                break;
+            };
+            assert!(packet.size > 0 && packet.size <= rest.len());
+            if let Some(frame) = packet.xll {
+                assert!(frame.len() <= 64 * 1024);
+                decode(&mut decoder, frame, &silence);
+            }
+            rest = &rest[packet.size..];
+        }
     }
     if let Ok(Some(found)) = lossless_data(data) {
         assert!(found.size <= data.len() && found.xll.len() <= found.size);

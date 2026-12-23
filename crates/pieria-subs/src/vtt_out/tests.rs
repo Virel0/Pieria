@@ -123,3 +123,17 @@ fn reads_style_flags_as_whole_numbers_and_names_as_written() {
         "WEBVTT\n\n00:00.000 --> 00:01.000\njunk\n\n00:02.000 --> 00:03.000\n<b>star</b>\n"
     );
 }
+
+#[test]
+fn the_limit_includes_escaping_and_the_final_newline() {
+    let track = Subtitles {
+        script: None,
+        events: vec![Event::plain(0, 1_000_000_000, "&".repeat(64))],
+    };
+    let text = to_webvtt(&track);
+    assert!(text.contains("&amp;"));
+    assert_eq!(to_webvtt_limited(&track, 6), None);
+    assert_eq!(to_webvtt_limited(&track, 64), None);
+    assert_eq!(to_webvtt_limited(&track, text.len() - 1), None);
+    assert_eq!(to_webvtt_limited(&track, text.len()), Some(text));
+}

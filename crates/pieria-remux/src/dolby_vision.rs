@@ -67,12 +67,16 @@ impl To81 {
         if packet.role != Role::Video {
             return Ok(());
         }
+        self.rewrite(&mut packet.data)
+    }
+
+    pub(crate) fn rewrite(&mut self, data: &mut Vec<u8>) -> Result<(), Error> {
         let size = usize::from(self.length_size);
         let mut out = std::mem::take(&mut self.spare);
         out.clear();
-        out.reserve(packet.data.len());
+        out.reserve(data.len());
         let mut rpus = 0;
-        for unit in pieria_headers::nal::length_prefixed(&packet.data, self.length_size)? {
+        for unit in pieria_headers::nal::length_prefixed(data, self.length_size)? {
             let kind = unit.first().map_or(0, |b| (b >> 1) & 0x3F);
             let rewritten;
             let unit = match kind {
@@ -99,7 +103,7 @@ impl To81 {
                 what: "a Dolby Vision profile 7 frame without exactly one RPU",
             });
         }
-        self.spare = std::mem::replace(&mut packet.data, out);
+        self.spare = std::mem::replace(data, out);
         Ok(())
     }
 }
@@ -179,7 +183,7 @@ pub(crate) fn mp4_record(entry: &pieria_mp4::Entry) -> Option<DolbyVision> {
 
 /// Whether another track of the file carries a Dolby Vision record without a base layer: an
 /// enhancement layer in a track of its own.
-fn other_layer_track(file: &File<'_>, video: u64) -> bool {
+pub(crate) fn other_layer_track(file: &File<'_>, video: u64) -> bool {
     let el_only = |dv: Option<DolbyVision>| {
         dv.and_then(|d| dolby_vision::parse_config(&d.record).ok())
             .is_some_and(|c| !c.bl_present)

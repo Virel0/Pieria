@@ -28,10 +28,10 @@ E.1.3.1.2), as other independent substreams are other programs of the same time.
 long as its bytes take at the nominal bit rate of its first frame, which every frame of the
 stream shares: exact where its frames are of one size, and within a frame at 44.1 kHz, where
 they differ by a word. A DTS core without an extension substream lasts as many of its first
-frame as the file holds, as its frames are of one size. DTS with an extension substream, whose
-frames vary in size, and TrueHD have no length, as ffprobe gives TrueHD none. Not described, so
-still refused: MLP, DTS in its 14-bit and little-endian forms, DTS-HD files with their own file
-header, and Monkey's Audio, Musepack and other formats.
+frame as the file holds, as its frames are of one size. Raw DTS with an extension substream, whose
+frames vary in size, and TrueHD have no length. DTS-HD file wrappers are
+covered by `probe-surround-audio.md`. Raw 14-bit and little-endian DTS, MLP, Monkey's Audio
+and Musepack remain unsupported.
 
 Why: Melete probes every file with ffprobe, music included, and its Atmos probe reads raw
 `.ac3`, `.ec3` and `.thd` files; these formats gave "a container Pieria doesn't describe yet".

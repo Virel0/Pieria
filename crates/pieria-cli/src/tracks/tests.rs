@@ -51,3 +51,21 @@ fn shows_a_last_block_whose_segment_seems_to_end_before_it() {
     let (subtitles, _) = super::read(&file, None, &Limits::default()).unwrap();
     assert_eq!(subtitles.events[0].duration_ns, i64::MAX - 4_000_000_000);
 }
+
+#[test]
+fn a_limited_read_charges_every_sample_and_its_table_entry() {
+    let track = Subtitle {
+        codec_id: "S_TEXT/UTF8",
+        private: Vec::new(),
+        default_duration_ns: None,
+        blocks: vec![
+            (0, Some(500), vec![b'a'; 256]),
+            (500, Some(500), vec![b'b'; 256]),
+        ],
+    };
+    let path = saved("tracks-limited.mkv", &matroska(None, &track, &[]));
+    let file = std::fs::File::open(&*path).unwrap();
+    let read = |budget| super::read_limited(&file, None, &Limits::default(), budget);
+    assert!(read(512).is_err());
+    assert_eq!(read(1024).unwrap().0.events.len(), 2);
+}

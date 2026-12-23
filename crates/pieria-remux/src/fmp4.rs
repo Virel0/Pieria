@@ -5,6 +5,13 @@ use pieria_core::{Error, Limits, Source};
 use pieria_fmp4::{AudioCodec, SampleEntry, TrackRun, TrackSetup, VideoCodec, setup};
 use pieria_probe::{Codec, Details, Stream};
 
+mod avc;
+mod colour;
+mod hevc;
+
+pub use avc::AvcFragment;
+pub use hevc::HevcFragment;
+
 use crate::time::rescale;
 use crate::{Chunk, Clock, File, Frame, Tracks};
 
@@ -81,6 +88,27 @@ impl Fmp4 {
             out: Vec::new(),
             ends: [None; 2],
         })
+    }
+
+    fn add_host_aac(&mut self, tag: Option<&str>, layout: crate::HostAac) -> Result<(), Error> {
+        if self.tracks.len() != 1 {
+            return Err(unsupported("two audio tracks in a host fragment"));
+        }
+        let rate = 48_000;
+        self.tracks.push(pieria_fmp4::TrackSetup {
+            id: AUDIO_ID,
+            timescale: rate,
+            language: tag.and_then(language),
+            entry: SampleEntry::Audio {
+                sample_rate: rate,
+                channels: u16::from(layout.channels()),
+                sample_size: 16,
+                codec: matroska_audio(&Codec::Aac, &layout.config(), || Ok(Vec::new()))?,
+            },
+            extra: Vec::new(),
+        });
+        self.clocks[1] = (crate::Clock { timescale: rate }, rate);
+        Ok(())
     }
 
     /// The init segment.

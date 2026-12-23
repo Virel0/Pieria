@@ -14,7 +14,7 @@
 
 use std::ops::ControlFlow;
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Source};
 use pieria_probe::Details;
 use pieria_remux::{File, Role, Segmenter, Tracks, clocks, each_packet, start_at};
 
@@ -138,6 +138,90 @@ fn h264_with_b_frames_from_matroska_works_its_decode_times_out() {
 fn h264_with_b_frames_from_mp4_uses_its_stored_decode_times() {
     // Ticks of 1/16000 s for the video and 1/48000 s for the audio.
     check("h264-bframes.mp4", [24, 87, 24, 102], (29_328, 88_072));
+}
+
+#[test]
+fn restart_at_a_sync_sample_in_a_movie_fragment() {
+    let name = "h264-tracks-apart.mp4";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let source = std::fs::File::open(path).unwrap();
+    let limits = Limits::default();
+    let movie = pieria_mp4::read(&source, &limits).unwrap();
+    let video = &movie.tracks[0];
+    assert!(movie.fragmented);
+    assert!(
+        pieria_mp4::keyframes(&video.sample_tables, &limits)
+            .unwrap()
+            .is_empty()
+    );
+    let file = File::Mp4(&movie);
+    let frames = pieria_mp4::fragments(&source, &movie, &limits)
+        .only(&[video.id])
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let shift = pieria_remux::edit_shift(&movie, video).unwrap();
+    let offset = |sample: &pieria_mp4::FragmentSample| {
+        start_at(
+            &source,
+            &file,
+            u64::from(video.id),
+            sample.sample.presentation_time + shift,
+            &limits,
+        )
+    };
+    let second = frames.iter().filter(|s| s.sample.sync).nth(1).unwrap();
+    assert_eq!(offset(second).unwrap().at, second.sample.offset);
+    assert!(offset(frames.iter().find(|s| !s.sample.sync).unwrap()).is_err());
+
+    // A host might only have the fragment headers, with the earlier video
+    // evicted and later fragments unavailable. Seeking needs neither.
+    struct Headers<'a> {
+        source: &'a std::fs::File,
+        samples: &'a [pieria_mp4::FragmentSample],
+        end: u64,
+    }
+
+    impl Source for Headers<'_> {
+        fn size(&self) -> Option<u64> {
+            self.source.size()
+        }
+
+        fn read_at(&self, at: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let end = at + buf.len() as u64;
+            assert!(end <= self.end);
+            for frame in self.samples {
+                let sample = frame.sample;
+                assert!(end <= sample.offset || at >= sample.offset + u64::from(sample.size));
+            }
+            self.source.read_at(at, buf)
+        }
+    }
+    let headers = Headers {
+        source: &source,
+        samples: &frames,
+        end: second.sample.offset,
+    };
+    let time = second.sample.presentation_time + shift;
+    let seek = |limits| start_at(&headers, &file, u64::from(video.id), time, limits);
+    assert_eq!(seek(&limits).unwrap().at, second.sample.offset);
+    let tight = Limits {
+        max_elements: 1,
+        ..limits
+    };
+    assert!(matches!(
+        seek(&tight),
+        Err(pieria_core::Error::TooLarge { .. })
+    ));
+
+    let (whole, _) = copy(name, 0);
+    let (restarted, _) = copy(name, 1);
+    assert!(!restarted.is_empty());
+    assert_eq!(
+        restarted,
+        whole.into_iter().filter(|p| p.0 == 1).collect::<Placed>()
+    );
 }
 
 #[test]

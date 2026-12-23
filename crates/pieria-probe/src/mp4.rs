@@ -94,6 +94,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         .filter_map(|(t, timing)| track_start(&movie, t, timing))
         .min();
     Ok(Report {
+        dts_hd_header: None,
         schema: SCHEMA,
         container: match movie.major_brand.map(|b| b.bytes()) {
             Some(brand) if &brand != b"qt  " => Container::Mp4,

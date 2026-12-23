@@ -183,12 +183,7 @@ fn first_program(data: &[u8]) -> Result<(ac3::SyncFrame, bool), Error> {
 pub(super) fn dts<S: Source + ?Sized>(source: &S) -> Result<Described, Error> {
     let start = read_start(source)?;
     let frame = dts::describe(&start)?;
-    let details = audio::audio(
-        &Codec::Dts,
-        Setup::None,
-        &[&start],
-        audio::Container::default(),
-    );
+    let details = audio::dts_frame(&frame);
     let duration_ns = match (frame.core, &frame.substream) {
         (Some(core), None) => {
             of_first(source, core.size, u64::from(core.samples), core.sample_rate)
@@ -209,24 +204,12 @@ pub(super) fn dts<S: Source + ?Sized>(source: &S) -> Result<Described, Error> {
 /// presentation it gives; where that unit doesn't decode, they aren't told.
 pub(super) fn truehd<S: Source + ?Sized>(source: &S) -> Result<Described, Error> {
     let start = read_start(source)?;
-    let mut details = audio::audio(
+    let details = audio::audio(
         &Codec::TrueHd,
         Setup::None,
         &[&start],
         audio::Container::default(),
     );
-    let mut decoder = pieria_truehd::Decoder::new();
-    if let Ok((frame, _)) = decoder.decode(&start) {
-        details.sample_rate = Some(frame.block.sample_rate);
-        details.channels = Some(u32::from(frame.block.channels));
-        details.bit_depth = Some(frame.block.bits_per_sample);
-        details.speakers = Some(
-            frame
-                .speakers
-                .iter()
-                .fold(0, |m, &s| m | crate::speakers::from_truehd(s)),
-        );
-    }
     Ok(Described {
         container: Container::TrueHd,
         codec: Codec::TrueHd,

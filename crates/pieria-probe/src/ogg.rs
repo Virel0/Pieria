@@ -73,6 +73,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         what: "an Ogg file without a stream",
     })?;
     Ok(Report {
+        dts_hd_header: None,
         schema: crate::SCHEMA,
         container: Container::Ogg,
         duration_ns,

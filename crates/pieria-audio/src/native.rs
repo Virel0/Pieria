@@ -9,6 +9,8 @@ use crate::frames::{AHEAD, ByteStream, Frames, Tally};
 use crate::sink::{Sink, Trim};
 use crate::speakers;
 
+mod carrier;
+
 /// A native FLAC file, its frames decoded on `threads` threads, in the order RFC 9639 gives its
 /// channels.
 pub(crate) fn flac<S: Source + Sync + ?Sized>(
@@ -90,6 +92,8 @@ pub(crate) enum Native {
     Ac3,
     /// A DTS core frame (big-endian, 16-bit words), or a DTS-HD substream.
     Dts,
+    /// A DTS-HD STRMDATA payload with declared sample boundaries.
+    Carrier(carrier::Carrier),
     /// An MP3 frame, perhaps after an ID3v2 tag.
     Mp3,
     /// An MPEG audio Layer II frame (MP2), likewise.
@@ -116,7 +120,7 @@ impl Native {
         limits: &Limits,
     ) -> Result<Option<Self>, Error> {
         let Some(raw) = RawFile::sniff(source)? else {
-            return Ok(None);
+            return Ok(carrier::Carrier::dtshd(source, limits)?.map(Self::Carrier));
         };
         let mut sync = [0u8; 1];
         if read_at(source, 4, &mut sync)? == 1
@@ -139,6 +143,9 @@ impl Native {
     /// Where the stream's frames start and how to trim them: for MP3, past an ID3v2 tag and a
     /// Xing or Info frame, trimmed as that frame says.
     pub(crate) fn start<S: Source + ?Sized>(self, source: &S) -> Result<(u64, Trim), Error> {
+        if let Self::Carrier(c) = self {
+            return Ok((0, c.trim));
+        }
         if self != Self::Mp3 {
             return Ok((0, Trim::default()));
         }
@@ -183,6 +190,7 @@ impl Native {
             Self::Pcm => pcm(source, limits, sink),
             Self::Ac3 => raw(source, Frames::ac3(), start, limits, sink),
             Self::Dts => raw(source, Frames::dts(), start, limits, sink),
+            Self::Carrier(c) => c.decode(source, limits, sink),
             Self::Mp3 | Self::Mp2 | Self::Mp1 => raw(source, Frames::mp3(), start, limits, sink),
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
             Self::WavPack => wavpack(source, limits, threads, sink),

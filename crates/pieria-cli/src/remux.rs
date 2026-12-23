@@ -45,6 +45,7 @@ use crate::{Failure, failure, open};
 mod audio;
 pub(crate) mod matroska;
 pub(crate) mod output;
+pub(crate) mod segment;
 
 use output::{Output, write_atomically, write_failure};
 
@@ -186,7 +187,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
         _ => None,
     };
     let offset_ns = o.offset_ms.saturating_mul(1_000_000);
-    let fmp4 = fmp4(o, streams.video);
+    let fmp4 = fmp4(o.fmp4, streams.video);
     let muxer = if fmp4 {
         Muxer::Fmp4(
             Fmp4::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?,
@@ -343,13 +344,25 @@ pub(crate) fn choose<'r>(
     o: &Options,
     matroska: bool,
 ) -> Result<(Tracks, Streams<'r>), Failure> {
+    let (tracks, mut streams) = select(report, o.video, o.audio, matroska, o.fmp4)?;
+    streams.dolby_vision = o.dolby_vision;
+    streams.dolby_vision_to_81 = o.dolby_vision_81;
+    Ok((tracks, streams))
+}
+
+fn select(
+    report: &Report,
+    video_index: usize,
+    audio_index: Option<usize>,
+    matroska: bool,
+    use_fmp4: Option<bool>,
+) -> Result<(Tracks, Streams<'_>), Failure> {
     let usage = || Failure::new(2, "--video or --audio names a stream the file doesn't have");
-    let video = report.streams.get(o.video).ok_or_else(usage)?;
+    let video = report.streams.get(video_index).ok_or_else(usage)?;
     let Details::Video(v) = &video.details else {
         return Err(Failure::new(2, "--video names a stream that isn't video"));
     };
-    let audio = o
-        .audio
+    let audio = audio_index
         .map(|i| report.streams.get(i).ok_or_else(usage))
         .transpose()?;
     if audio.is_some_and(|a| !matches!(a.details, Details::Audio(_))) {
@@ -372,21 +385,21 @@ pub(crate) fn choose<'r>(
         // Counted in samples, as ffmpeg's copies time them, but for MP4 into fMP4, where its
         // copies keep the stored times.
         audio_samples: audio
-            .filter(|_| matroska || !fmp4(o, video))
+            .filter(|_| matroska || !fmp4(use_fmp4, video))
             .and_then(audio_samples),
     };
     let streams = Streams {
         video,
         audio,
-        dolby_vision: o.dolby_vision,
-        dolby_vision_to_81: o.dolby_vision_81,
+        dolby_vision: false,
+        dolby_vision_to_81: false,
     };
     Ok((tracks, streams))
 }
 
 /// Whether the copy writes fMP4: as `--format` says, or for HEVC, as Melete chooses.
-fn fmp4(o: &Options, video: &pieria_probe::Stream) -> bool {
-    o.fmp4.unwrap_or(video.codec == pieria_probe::Codec::Hevc)
+fn fmp4(format: Option<bool>, video: &pieria_probe::Stream) -> bool {
+    format.unwrap_or(video.codec == pieria_probe::Codec::Hevc)
 }
 
 fn unsupported(what: &'static str) -> Failure {
@@ -395,7 +408,11 @@ fn unsupported(what: &'static str) -> Failure {
 
 /// Nanoseconds in a clock's ticks, rounded to the nearest.
 fn rescale_ns(ns: i64, timescale: u32) -> i64 {
+    checked_ticks(ns, timescale).unwrap_or(0)
+}
+
+fn checked_ticks(ns: i64, timescale: u32) -> Option<i64> {
     let scaled = i128::from(ns) * i128::from(timescale);
     let rounded = (scaled + scaled.signum() * 500_000_000) / 1_000_000_000;
-    i64::try_from(rounded).unwrap_or(0)
+    i64::try_from(rounded).ok()
 }

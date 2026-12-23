@@ -27,7 +27,7 @@ pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
 pub use dolby_vision::To81;
 pub use elementary::{Elementary, VideoFrame, each_video_frame};
-pub use fmp4::{Fmp4, Streams};
+pub use fmp4::{AvcFragment, Fmp4, HevcFragment, Streams};
 pub use input::{
     Clock, File, Packet, Role, Start, Tracks, audio_clock, clocks, each_audio_packet, each_packet,
     edit_shift, start_at,
@@ -36,3 +36,45 @@ pub use matroska::to_matroska;
 pub use sample_times::audio_samples;
 pub use segments::Segmenter;
 pub use ts::Ts;
+
+/// The AAC LC bed carried by new 48 kHz frames in a video copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostAac {
+    /// A left and right pair.
+    Stereo,
+    /// Centre, front pair, surround pair and low-frequency channel.
+    Surround51,
+    /// Centre, front, side and rear pairs and LFE in fragmented MP4.
+    Surround71,
+}
+
+impl HostAac {
+    /// Number of decoded channels.
+    pub fn channels(self) -> u8 {
+        match self {
+            Self::Stereo => 2,
+            Self::Surround51 => 6,
+            Self::Surround71 => 8,
+        }
+    }
+
+    // AudioSpecificConfig for AAC LC (2), 48 kHz (3), then channel configuration.
+    fn config(self) -> [u8; 2] {
+        let configuration = match self {
+            Self::Surround71 => 12,
+            _ => self.channels(),
+        };
+        [0x11, 0x80 | (configuration << 3)]
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    #[test]
+    fn use_configuration_twelve_for_distinct_side_and_rear_pairs() {
+        assert_eq!(HostAac::Stereo.config(), [0x11, 0x90]);
+        assert_eq!(HostAac::Surround51.config(), [0x11, 0xb0]);
+        assert_eq!(HostAac::Surround71.config(), [0x11, 0xe0]);
+    }
+}

@@ -13,7 +13,7 @@
 //! - **AC-3 and E-AC-3** (`pieria-ac3`): raw streams, and in Matroska, MP4 and transport
 //!   streams.
 //! - **DTS** (`pieria-dts`): the core with its XCH, XXCH and X96 extensions, and DTS-HD Master
-//!   Audio's lossless audio, raw and in Matroska, MP4 and transport streams.
+//!   Audio's lossless audio, raw and in DTS-HD files, Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
 //! - **Opus** (`pieria-opus`): in Ogg, chained links included, and in Matroska, WebM, MP4 and
 //!   transport streams; channel mapping families 0, 1 and 255.
@@ -157,7 +157,7 @@ fn choose<S: Source + ?Sized>(
             Native::Flac => Codec::Flac,
             Native::Pcm => Codec::Pcm,
             Native::Ac3 => Codec::Ac3,
-            Native::Dts => Codec::Dts,
+            Native::Dts | Native::Carrier(_) => Codec::Dts,
             Native::Mp3 => Codec::Mp3,
             Native::Mp2 => Codec::Mp2,
             Native::Mp1 => Codec::Mp1,

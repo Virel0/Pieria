@@ -150,3 +150,33 @@ fn a_programs_speakers_are_those_its_decoded_channels_feed() {
     let a = aac_details(&config, &[]).unwrap();
     assert_eq!((a.channels, a.speakers), (None, None));
 }
+
+#[test]
+fn truehd_bed_starts_at_the_major_sync_even_after_dependent_units() {
+    let data = include_bytes!("../../../pieria-truehd/tests/files/surround24.thd");
+    let first = truehd::access_units(data).next().unwrap().unwrap();
+    let mut packet = vec![0, 2, 0, 0];
+    packet.extend(first);
+    let a = audio(
+        &Codec::TrueHd,
+        Setup::None,
+        &[&packet],
+        Container::default(),
+    );
+    use speakers::{C, L, LFE1, LS, R, RS};
+    assert_eq!(
+        (a.sample_rate, a.channels, a.bit_depth),
+        (Some(96_000), Some(6), Some(24))
+    );
+    assert_eq!(a.speakers, Some(L | R | C | LFE1 | LS | RS));
+
+    // A major sync with a damaged check nibble still identifies the stream.
+    packet[4] ^= 0x10;
+    let fallback = Container {
+        sample_rate: Some(96_000),
+        channels: Some(6),
+        bit_depth: None,
+    };
+    let b = audio(&Codec::TrueHd, Setup::None, &[&packet], fallback);
+    assert_eq!((b.channels, b.speakers, b.atmos), (Some(6), None, a.atmos));
+}

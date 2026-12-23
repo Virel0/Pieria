@@ -3,7 +3,7 @@ use crate::Decoder;
 use crate::bits::Bits;
 use pieria_headers::aac::parse_adts;
 
-/// A test signal: a tone and noise, quiet for its first third, then a click; in 5.1's
+/// A test signal: a tone and noise, quiet for its first third, then a click; in a surround bed's
 /// low-frequency channel, a 50 Hz tone alone.
 fn signal(len: usize, rate: u32, channels: usize) -> Vec<f32> {
     let mut x = 0x1234_5678u32;
@@ -18,7 +18,7 @@ fn signal(len: usize, rate: u32, channels: usize) -> Vec<f32> {
             let tone = (std::f32::consts::TAU * (440.0 + 110.0 * c as f32) * t).sin();
             let level = if n < len / 3 { 0.001 } else { 1.0 };
             let click = if n == 2 * len / 3 { 0.9 } else { 0.0 };
-            out[c * len + n] = if channels == 6 && c == 5 {
+            out[c * len + n] = if matches!(channels, 6 | 8) && c + 1 == channels {
                 level * 0.5 * (std::f32::consts::TAU * 50.0 * t).sin()
             } else {
                 level * (0.3 * tone + 0.1 * noise) + click
@@ -126,7 +126,7 @@ fn per_channel(rate: u32) -> u32 {
 #[test]
 fn every_rate_and_channel_count_decodes_to_the_input() {
     for &rate in &psycho::RATES {
-        for channels in [1u8, 2, 3, 5, 6] {
+        for channels in [1u8, 2, 3, 5, 6, 8] {
             let mut settings = Settings::new(rate, channels);
             settings.rate = Rate::Constant(per_channel(rate) * u32::from(channels));
             let len = 6 * 1024;

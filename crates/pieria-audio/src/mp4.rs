@@ -75,6 +75,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         }
         None => {
             let (start, empty_ns) = seek_start(seek, &movie, track, edit.start)?;
+            frames.seek_dts(start.is_some());
             let skip = if start.is_some() { 0 } else { skip };
             let mut sink = Sink::new(each, Trim { skip, keep: None });
             seek.tell(&mut sink);
