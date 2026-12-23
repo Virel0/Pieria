@@ -7,6 +7,8 @@ use pieria_probe::Container;
 use pieria_remux::{HevcFragment, Role};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+// One high-bitrate Dolby Vision group can exceed the regular interval cap.
+const MAX_VISION_BYTES: usize = 24 * 1024 * 1024;
 const MAX_PACKETS: usize = 32_768;
 
 enum Format {
@@ -17,6 +19,7 @@ enum Format {
 
 pub(crate) struct Request {
     format: Format,
+    dolby_vision: bool,
     video: usize,
     audio: Option<usize>,
     start: Option<i64>,
@@ -26,6 +29,12 @@ pub(crate) struct Request {
 pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Request> {
     let [video, audio, rest @ ..] = args else {
         return None;
+    };
+    let (rest, dolby_vision) = match rest {
+        [args @ .., flag] if flag == "--dolby-vision" && command != "segment-source" => {
+            (args, true)
+        }
+        _ => (rest, false),
     };
     let video = video.to_str()?.parse().ok()?;
     let audio = if audio == "none" {
@@ -44,6 +53,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
                 start: None,
                 end: None,
                 format: Format::Init,
+                dolby_vision,
             });
         }
         ("segment-source", [start, end]) => (start, end, Format::Ts),
@@ -68,6 +78,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
     }
     Some(Request {
         format,
+        dolby_vision,
         video,
         audio,
         start,
@@ -107,13 +118,14 @@ pub(crate) fn copy(
         }
         _ => return Err(unsupported("a host segment from this container")),
     };
-    let (tracks, streams) = select(
+    let (tracks, mut streams) = select(
         &report,
         request.video,
         request.audio,
         matches!(file, File::Matroska(_)),
         Some(!matches!(request.format, Format::Ts)),
     )?;
+    streams.dolby_vision = request.dolby_vision;
     let output = match request.format {
         Format::Ts => Writer::Ts(
             Ts::new(source, &file, &tracks, &streams, 0, limits).map_err(failure)?,
@@ -123,7 +135,7 @@ pub(crate) fn copy(
             let hevc =
                 HevcFragment::new(source, &file, &tracks, &streams, limits).map_err(failure)?;
             let Format::Fragment(sequence) = request.format else {
-                return bounded(hevc.init());
+                return bounded(hevc.init(), MAX_BYTES);
             };
             Writer::Hevc(hevc, sequence, Chunk::default())
         }
@@ -136,7 +148,15 @@ pub(crate) fn copy(
         return Err(failure(invalid()));
     }
     let seek = start
-        .map(|at| start_at(source, &file, tracks.video, at, limits))
+        .map(|at| {
+            let mut seek = start_at(source, &file, tracks.video, at, limits)?;
+            if let (true, File::Mp4(movie), Some(audio)) =
+                (request.dolby_vision, &file, tracks.audio)
+            {
+                seek.at = interleaved_start(movie, tracks.video, audio, seek.at)?;
+            }
+            Ok(seek)
+        })
         .transpose()
         .map_err(failure)?;
     // The first segment keeps leading audio. A seek discards pre-roll before
@@ -153,7 +173,12 @@ pub(crate) fn copy(
         video: false,
         done: false,
     };
-    let mut remaining = MAX_BYTES;
+    let cap = if request.dolby_vision {
+        MAX_VISION_BYTES
+    } else {
+        MAX_BYTES
+    };
+    let mut remaining = cap;
     let mut packets = MAX_PACKETS;
     each_packet(source, &file, &tracks, seek, limits, |packet| {
         remaining = remaining.checked_sub(packet.data.len()).ok_or_else(large)?;
@@ -177,20 +202,61 @@ pub(crate) fn copy(
     }
     let last = segment.chunks.finish();
     segment.write(last).map_err(failure)?;
-    match segment.output {
+    complete(segment.output, start.is_some(), cap)
+}
+
+fn complete(output: Writer, restart: bool, cap: usize) -> Result<Vec<u8>, Failure> {
+    match output {
         Writer::Ts(_, mut data) => {
-            if start.is_some() {
+            if restart {
                 mark_restart(&mut data).map_err(failure)?;
             }
             Ok(data)
         }
-        Writer::Hevc(mux, sequence, chunk) => bounded(mux.fragment(chunk, sequence)),
+        Writer::Hevc(mux, sequence, chunk) => bounded(mux.fragment(chunk, sequence), cap),
     }
 }
 
-fn bounded(result: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Failure> {
+// A Dolby Vision keyframe may follow some of its audio on disk. Read from
+// the first sample due on or after the video decode time, even if it precedes
+// the keyframe in the file. The segmenter still discards earlier pictures.
+fn interleaved_start(
+    movie: &pieria_mp4::Movie,
+    video: u64,
+    audio: u64,
+    offset: u64,
+) -> Result<u64, Error> {
+    let track = |id| {
+        movie
+            .tracks
+            .iter()
+            .find(|t| u64::from(t.id) == id)
+            .ok_or_else(invalid)
+    };
+    let v = track(video)?;
+    let a = track(audio)?;
+    let video_shift = i128::from(pieria_remux::edit_shift(movie, v)?);
+    let audio_shift = i128::from(pieria_remux::edit_shift(movie, a)?);
+    for sample in pieria_mp4::samples(&v.sample_tables)? {
+        let sample = sample?;
+        if sample.offset != offset || !sample.sync {
+            continue;
+        }
+        let key = (i128::from(sample.decode_time) + video_shift) * i128::from(a.timescale);
+        for sound in pieria_mp4::samples(&a.sample_tables)? {
+            let sound = sound?;
+            if (i128::from(sound.decode_time) + audio_shift) * i128::from(v.timescale) >= key {
+                return Ok(offset.min(sound.offset));
+            }
+        }
+        break;
+    }
+    Ok(offset)
+}
+
+fn bounded(result: Result<Vec<u8>, Error>, cap: usize) -> Result<Vec<u8>, Failure> {
     let bytes = result.map_err(failure)?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > cap {
         return Err(failure(large()));
     }
     Ok(bytes)
@@ -323,6 +389,43 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_can_put_the_first_audio_after_a_cut_before_the_keyframe_on_disk() {
+        use pieria_mp4::{ChunkRun, SampleSizes, TimeRun};
+        let data = include_bytes!("../../../pieria-remux/tests/files/hevc-aac.mp4");
+        let mut movie = pieria_mp4::read(data.as_slice(), &Limits::default()).unwrap();
+        let [v, a] = movie.tracks.as_mut_slice() else {
+            unreachable!()
+        };
+        for (t, scale, start) in [(&mut *v, 90_000, 500), (&mut *a, 48_000, 100)] {
+            t.timescale = scale;
+            t.edits.clear();
+            let table = &mut t.sample_tables;
+            *table = Default::default();
+            table.sizes = SampleSizes::Constant { size: 32, count: 3 };
+            table.times = vec![TimeRun {
+                count: 3,
+                duration: scale,
+            }];
+            table.chunks = vec![ChunkRun {
+                first_chunk: 1,
+                samples_per_chunk: 3,
+                description: 1,
+            }];
+            table.chunk_offsets = vec![start];
+        }
+        let (video, audio) = (u64::from(v.id), u64::from(a.id));
+        assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 132);
+        movie.tracks[1].edits.push(pieria_mp4::Edit {
+            duration: 1000,
+            media_time: Some(100),
+            rate: 65536,
+        });
+        assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 164);
+        movie.tracks[1].sample_tables.chunk_offsets = vec![600];
+        assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 532);
+    }
+
+    #[test]
     fn reject_bad_segment_requests() {
         let parse = |s: &str| {
             super::parse(
@@ -337,6 +440,7 @@ mod tests {
             "0 -1 first end",
             "0 none first",
             "0 none end first",
+            "0 none first end --dolby-vision",
         ] {
             assert!(parse(s).is_none());
         }

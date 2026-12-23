@@ -113,8 +113,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes-source [STREAM]
        pieria subtitles-source STREAM --to webvtt
        pieria segment-source VIDEO AUDIO|none first|START_NS end|END_NS
-       pieria init-source VIDEO AUDIO|none
-       pieria fragment-source VIDEO AUDIO|none first|START_NS end|END_NS SEQUENCE
+       pieria init-source VIDEO AUDIO|none [--dolby-vision]
+       pieria fragment-source VIDEO AUDIO|none first|START_NS end|END_NS SEQUENCE [--dolby-vision]
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria subtitles FILE [STREAM] --pictures DIR
        pieria fonts FILE [DIR]

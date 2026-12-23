@@ -129,7 +129,12 @@ fuzz_target!(|data: &[u8]| {
     }
     // Exercise the host HEVC map, sample checks and first segment on the
     // same arbitrary headers and frames as the local writer.
-    let mut hevc = pieria_remux::HevcFragment::new(data, &file, &tracks, &streams, &limits).ok();
+    let host = Streams {
+        dolby_vision: matches!(&streams.video.details, Details::Video(v) if v.dolby_vision.is_some()),
+        dolby_vision_to_81: false,
+        ..streams
+    };
+    let mut hevc = pieria_remux::HevcFragment::new(data, &file, &tracks, &host, &limits).ok();
     if let Some(h) = &hevc {
         let _ = h.init();
     }

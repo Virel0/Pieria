@@ -9,15 +9,18 @@ use pieria_probe::{Codec, Details};
 use super::{Fmp4, Streams, colour, unsupported};
 use crate::{Chunk, File, Tracks, dolby_vision};
 
+mod vision;
+
 /// A single independently requested HEVC fragment or its initialization segment.
 /// The source timeline moves forward ten seconds to hold leading decode times.
 pub struct HevcFragment {
     mux: Fmp4,
     config: config::HevcConfig,
+    vision: Option<vision::State>,
 }
 
 impl HevcFragment {
-    /// Prepare an hvc1 description for the same selection on every request.
+    /// Prepare an hvc1 or explicitly requested dvh1 description for the same selection on every request.
     /// Refuse layers, side data or codecs that this copy cannot preserve.
     pub fn new<S: Source + ?Sized>(
         source: &S,
@@ -37,15 +40,20 @@ impl HevcFragment {
                 "host fragment audio other than AAC, AC-3 or E-AC-3",
             ));
         }
-        if v.dolby_vision.is_some()
+        let vision = streams.dolby_vision;
+        if streams.dolby_vision_to_81
             || dolby_vision::other_layer_track(file, tracks.video)
-            || dolby_vision::source_record(file, tracks.video)?.is_some()
+            || vision != v.dolby_vision.is_some()
+            || vision != dolby_vision::source_record(file, tracks.video)?.is_some()
         {
-            return Err(unsupported("Dolby Vision in a host fragment"));
+            return Err(unsupported(
+                "missing, layered or unrequested Dolby Vision in a host fragment",
+            ));
         }
-        if streams.video.codec != Codec::Hevc || v.parameter_sets_in_stream_only {
+        if streams.video.codec != Codec::Hevc || (v.parameter_sets_in_stream_only && !vision) {
             return Err(unsupported("a host fragment without configured HEVC"));
         }
+        let mut first = None;
         let missing = || unsupported("an unknown HEVC track");
         let extra = match file {
             File::Matroska(mkv) => {
@@ -54,8 +62,13 @@ impl HevcFragment {
                     .iter()
                     .find(|t| t.number == tracks.video)
                     .ok_or_else(missing)?;
-                if !t.block_additions.is_empty() || t.max_block_addition_id != 0 {
+                if t.block_additions.len() != usize::from(vision) || t.max_block_addition_id != 0 {
                     return Err(unsupported("Matroska block additions in a host fragment"));
+                }
+                if vision {
+                    // A configuration can advertise an enhancement layer even
+                    // when the actual access unit is empty or malformed.
+                    first = Some(vision::first_matroska(source, mkv, t.number, limits)?);
                 }
                 colour::matroska(t.video.as_ref().and_then(|v| v.colour), v.colour)?
             }
@@ -68,8 +81,9 @@ impl HevcFragment {
                 let [entry] = t.entries.as_slice() else {
                     return Err(unsupported("changing HEVC sample descriptions"));
                 };
-                if !matches!(&entry.format.0, b"hvc1" | b"hev1") {
-                    return Err(unsupported("a host fragment outside hvc1 or hev1"));
+                vision::check_entry(entry, vision)?;
+                if vision {
+                    first = Some(vision::first(source, t, limits)?);
                 }
                 colour::mp4(entry, v.colour)?
             }
@@ -79,14 +93,33 @@ impl HevcFragment {
         let video = mux.tracks.first_mut().ok_or_else(missing)?;
         video.extra = extra;
         let SampleEntry::Video {
-            codec: VideoCodec::Hevc { config, .. },
+            codec:
+                VideoCodec::Hevc {
+                    config,
+                    dolby_vision,
+                },
             ..
         } = &mut video.entry
         else {
             return Err(missing());
         };
+        if let Some(record) = dolby_vision {
+            vision::record(record, v)?;
+            if v.parameter_sets_in_stream_only {
+                let picture = first.as_deref().ok_or_else(missing)?;
+                *config = vision::recover(config, picture, limits)?;
+            }
+        }
         let config = complete(config)?;
-        Ok(Self { mux, config })
+        let state = || v.dolby_vision.map(|dv| vision::State::new(dv.profile));
+        if let Some(mut picture) = first {
+            sample(&mut picture, &config, true, state().as_mut())?;
+        }
+        Ok(Self {
+            mux,
+            config,
+            vision: state(),
+        })
     }
 
     /// The ftyp and moov for this track selection.
@@ -103,7 +136,12 @@ impl HevcFragment {
             ));
         }
         for (index, frame) in chunk.video.iter_mut().enumerate() {
-            sample(&mut frame.data, &self.config, frame.keyframe)?;
+            sample(
+                &mut frame.data,
+                &self.config,
+                frame.keyframe,
+                self.vision.as_mut(),
+            )?;
             // The host seeks by HLS interval. Advertise only its entry point
             // as independently seekable in our single-run fragment.
             frame.keyframe = index == 0;
@@ -114,8 +152,7 @@ impl HevcFragment {
     }
 }
 
-fn check(unit: &[u8]) -> Result<hevc::NalHeader, Error> {
-    let h = hevc::nal_header(unit)?;
+fn check(h: hevc::NalHeader) -> Result<hevc::NalHeader, Error> {
     if h.nuh_layer_id != 0 || matches!(h.nal_unit_type, 62 | 63) {
         return Err(unsupported(
             "Dolby Vision or layered HEVC in a host fragment",
@@ -136,7 +173,7 @@ fn complete(bytes: &mut [u8]) -> Result<config::HevcConfig, Error> {
         }
         at += 3;
         for unit in &a.units {
-            if check(unit)?.nal_unit_type != a.nal_type {
+            if check(hevc::nal_header(unit)?)?.nal_unit_type != a.nal_type {
                 return Err(invalid());
             }
             at += 2 + unit.len();
@@ -168,16 +205,53 @@ fn complete(bytes: &mut [u8]) -> Result<config::HevcConfig, Error> {
 
 // hvc1 carries the parameter sets in the map. Remove exact repetitions
 // only. A replacement needs a new map and must never be silently dropped.
-fn sample(data: &mut Vec<u8>, config: &config::HevcConfig, key: bool) -> Result<(), Error> {
+fn sample(
+    data: &mut Vec<u8>,
+    config: &config::HevcConfig,
+    key: bool,
+    mut vision: Option<&mut vision::State>,
+) -> Result<(), Error> {
     let size = usize::from(config.nal_length_size);
     let units = nal::length_prefixed(data, config.nal_length_size)?;
     let mut rewritten = None;
     let mut at = 0;
     let mut picture = false;
+    let mut metadata = false;
+    let mut enhancement = None;
+    let dual = vision.as_ref().is_some_and(|state| state.dual);
     for unit in units {
-        let h = check(unit)?;
+        let h = hevc::nal_header(unit)?;
+        if h.nal_unit_type == 63
+            && dual
+            && picture
+            && !metadata
+            && let Some(state) = vision.as_deref_mut()
+        {
+            enhancement
+                .get_or_insert_with(vision::Enhancement::default)
+                .push(unit, key, state)?;
+        } else if h.nal_unit_type == 62
+            && !metadata
+            && picture
+            && let Some(state) = vision.as_deref_mut()
+        {
+            state.rpu(unit)?;
+            metadata = true;
+        } else {
+            check(h)?;
+        }
         let end = at + size + unit.len();
         if h.is_slice() {
+            if vision.is_some() && unit.get(2).map(|byte| byte & 0x80 != 0) != Some(!picture) {
+                return Err(unsupported(
+                    "an incomplete or repeated Dolby Vision base picture",
+                ));
+            }
+            if metadata || enhancement.is_some() {
+                return Err(unsupported(
+                    "Dolby Vision data preceding the end of a base picture",
+                ));
+            }
             if !picture && key && !h.is_irap() {
                 return Err(unsupported(
                     "an HEVC keyframe without a random access point",
@@ -196,6 +270,12 @@ fn sample(data: &mut Vec<u8>, config: &config::HevcConfig, key: bool) -> Result<
             out.extend_from_slice(data.get(at..end).unwrap_or_default());
         }
         at = end;
+    }
+    if dual && !enhancement.is_some_and(|layer| layer.picture) {
+        return Err(unsupported("missing Dolby Vision enhancement picture"));
+    }
+    if vision.is_some() && !metadata {
+        return Err(unsupported("missing Dolby Vision RPU in a host fragment"));
     }
     if !picture {
         return Err(unsupported("an HEVC sample without a picture"));
@@ -221,6 +301,27 @@ mod tests {
     }
 
     #[test]
+    fn in_band_dvhe_needs_an_unambiguous_complete_sync_sample() {
+        let config = complete(&mut record()).unwrap();
+        let mut empty = record();
+        empty.truncate(23);
+        empty[22] = 0;
+        let sets: Vec<_> = (32..=34)
+            .map(|kind| prefixed(config.units(kind).next().unwrap()))
+            .collect();
+        let data = sets.concat();
+        let get = |picture: &[u8]| vision::recover(&empty, picture, &Limits::default());
+        let rebuilt = complete(&mut get(&data).unwrap()).unwrap();
+        for kind in 32..=34 {
+            assert_eq!(rebuilt.units(kind).next(), config.units(kind).next());
+        }
+        assert!(get(&sets[1..].concat()).is_err());
+        assert!(get(&[sets[1].clone(), data.clone()].concat()).is_err());
+        assert!(get(&[prefixed(&[38, 1, 0x80]), data.clone()].concat()).is_err());
+        assert!(vision::recover(&record(), &data, &Limits::default()).is_err());
+    }
+
+    #[test]
     fn hvc1_removes_only_identical_parameter_sets_and_keeps_sei() {
         let mut bytes = record();
         bytes[23] &= 0x7f;
@@ -230,11 +331,11 @@ mod tests {
         let sei = prefixed(&[78, 1, 144, 4, 3, 232, 1, 144, 0x80]);
         let vps = prefixed(config.units(32).next().unwrap());
         let mut data = [vps.clone(), sei.clone(), idr.clone()].concat();
-        sample(&mut data, &config, true).unwrap();
+        sample(&mut data, &config, true, None).unwrap();
         assert_eq!(data, [sei, idr.clone()].concat());
         let mut changed = [vps, idr].concat();
         changed[6] ^= 1;
-        assert!(sample(&mut changed, &config, true).is_err());
+        assert!(sample(&mut changed, &config, true, None).is_err());
     }
 
     #[test]
@@ -262,7 +363,71 @@ mod tests {
             prefixed(&[2, 1, 0x80]),
             vec![0, 0, 0, 127, 38, 1],
         ] {
-            assert!(sample(&mut bytes, &c, true).is_err());
+            assert!(sample(&mut bytes, &c, true, None).is_err());
+        }
+    }
+
+    fn layer(unit: &[u8]) -> Vec<u8> {
+        prefixed(&[&[0x7e, 1][..], unit].concat())
+    }
+
+    #[test]
+    fn profile_7_preserves_both_layers_and_needs_an_independent_enhancement_picture() {
+        // Borrow a valid RPU from the synthetic profile 7 fixture. Its own
+        // dummy type 63 payload is deliberately not an HEVC access unit.
+        let fixture = include_bytes!("../../tests/files/dolby-vision-7-mel.mp4");
+        let movie = pieria_mp4::read(fixture.as_slice(), &Limits::default()).unwrap();
+        let t = &movie.tracks[0];
+        let frame = pieria_mp4::samples(&t.sample_tables)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let start = frame.offset as usize;
+        let data = &fixture[start..start + frame.size as usize];
+        let rpu = prefixed(
+            nal::length_prefixed(data, 4)
+                .unwrap()
+                .into_iter()
+                .find(|u| u[0] == 124)
+                .unwrap(),
+        );
+
+        let config = complete(&mut record()).unwrap();
+        let base = prefixed(&[38, 1, 0xa0]);
+        let sets: Vec<_> = (32..=34)
+            .map(|kind| layer(config.units(kind).next().unwrap()))
+            .collect();
+        let mut wrong_vps = sets.clone();
+        wrong_vps[0][8] ^= 0x10;
+        let mut wrong_pps = sets.clone();
+        wrong_pps[2] = layer(&[68, 1, 0xa0]); // PPS 0 names SPS 1.
+        let sets = sets.concat();
+        let slice = layer(&[38, 1, 0xa0]);
+        let valid = [&base[..], &sets, &slice, &rpu].concat();
+        let mut out = valid.clone();
+        let check = |bytes: &mut Vec<u8>, profile| {
+            sample(bytes, &config, true, Some(&mut vision::State::new(profile)))
+        };
+        check(&mut out, 7).unwrap();
+        assert_eq!(out, valid);
+        assert!(check(&mut out, 8).is_err());
+        for mut invalid in [
+            [&base[..], &base, &sets, &slice, &rpu].concat(),
+            [&base[..], &wrong_vps.concat(), &slice, &rpu].concat(),
+            [&base[..], &wrong_pps.concat(), &slice, &rpu].concat(),
+            [&base[..], &sets, &layer(&[38, 1, 0x90]), &rpu].concat(),
+            [&base[..], &rpu].concat(),
+            [&base[..], &sets, &rpu].concat(),
+            [&base[..], &slice, &rpu].concat(),
+            [&base[..], &sets, &slice, &slice, &rpu].concat(),
+            [&base[..], &sets, &layer(&[2, 1, 0x80]), &rpu].concat(),
+            [&base[..], &sets, &layer(&[126, 1, 0x80]), &rpu].concat(),
+            [&base[..], &sets, &layer(&[38, 1]), &rpu].concat(),
+            [&base[..], &sets, &slice].concat(),
+            [&base[..], &rpu, &sets, &slice].concat(),
+        ] {
+            assert!(check(&mut invalid, 7).is_err());
         }
     }
 }

@@ -308,3 +308,77 @@ fn host_fragments_refuse_dolby_vision_without_publishing_any_bytes() {
         }
     }
 }
+
+#[test]
+fn opt_in_dolby_vision_preserves_the_record_and_each_picture_with_its_rpu() {
+    let file = fixture("dolby-vision-81.mp4");
+    let init = serve(&["init-source", "0", "none", "--dolby-vision"], &file);
+    assert!(init.windows(4).any(|b| b == b"dvh1"));
+    assert_eq!(body(&init, b"dvvC"), body(&file, b"dvvC"));
+    let frag = serve(
+        &[
+            "fragment-source",
+            "0",
+            "none",
+            "first",
+            "end",
+            "1",
+            "--dolby-vision",
+        ],
+        &file,
+    );
+    assert_eq!(body(&frag, b"mdat"), body(&file, b"mdat"));
+    let report = serve(&["probe-source"], &[init, frag].concat());
+    assert!(
+        String::from_utf8(report)
+            .unwrap()
+            .contains(r#""dolby_vision":{"profile":8,"level":1,"compatibility":1}"#)
+    );
+}
+
+#[test]
+fn no_partial_result_on_missing_layer_metadata_or_damaged_rpu() {
+    let args = &["init-source", "0", "none", "--dolby-vision"];
+    for name in [
+        "hevc-hdr.mp4",
+        "dolby-vision-7-fel.mkv",
+        "dolby-vision-7-mel.mp4",
+    ] {
+        assert!(exchange(args, &fixture(name)).is_err());
+    }
+    let file = fixture("dolby-vision-81.mp4");
+    let record = file.windows(4).position(|s| s == b"dvvC").unwrap() + 4;
+    let rpu = file.windows(3).position(|s| s == [124, 1, 25]).unwrap();
+    for (at, flip) in [
+        (record + 3, 2),
+        (record + 3, 4),
+        (record + 4, 4),
+        (rpu, 2),
+        (rpu, 252),
+        (rpu + 6, 1),
+    ] {
+        let mut broken = file.clone();
+        broken[at] ^= flip;
+        assert!(exchange(args, &broken).is_err());
+    }
+    let mut late = file.clone();
+    let last = file.windows(3).rposition(|s| s == [124, 1, 25]).unwrap();
+    assert!(last > rpu);
+    late[last + 7] ^= 1;
+    assert!(exchange(args, &late).is_ok());
+    assert!(
+        exchange(
+            &[
+                "fragment-source",
+                "0",
+                "none",
+                "first",
+                "end",
+                "1",
+                "--dolby-vision"
+            ],
+            &late
+        )
+        .is_err()
+    );
+}
