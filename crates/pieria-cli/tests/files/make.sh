@@ -94,6 +94,14 @@ ffmpeg $quiet \
 setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084,\
 format=yuv420p10le" \
   -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 200k vp9-pq-mastering-256x144.webm
+# That file, the BT.709 full-range one and the 4:4:4 one copied into MP4, whose sample
+# descriptions say it in `vpcC`, `colr`, `mdcv` and `clli` (docs/observations/vp9-in-mp4.md).
+for name in pq-mastering-256x144 four-four-four; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "vp9-$name.webm" -c copy "vp9-$name.mp4"
+done
+# shellcheck disable=SC2086
+ffmpeg $quiet -i vp9-bt709-full-256x144.webm -c copy vp9-bt709-full-colr-256x144.mp4
 
 # Audio that starts 0.1 s after the video, for checking the two line up: H.264 with B-frames
 # (an edit list in MP4) and AAC delayed by -itsoffset, which ffmpeg's MP4 muxer writes as an

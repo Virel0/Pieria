@@ -3,7 +3,8 @@
 //! 144; H.265 annex D.2.28 and D.2.35, H.264 annex D.1.29 and D.1.31) and AV1's metadata OBUs
 //! (`METADATA_TYPE_HDR_MDCV` and `METADATA_TYPE_HDR_CLL`, 5.8.4 and 5.8.5). Luminances are
 //! given here in H.265's units, 0.0001 cd/m2, and chromaticities in its steps of 0.00002,
-//! whichever stream they came from. Also whether HDR10+ dynamic metadata (SMPTE ST 2094-40)
+//! whichever stream they came from. MP4's boxes for them, `mdcv` and `clli` or `SmDm` and
+//! `CoLL`, are read too, as observed (`docs/observations/vp9-in-mp4.md`). Also whether HDR10+ dynamic metadata (SMPTE ST 2094-40)
 //! comes with them, as an ITU-T T.35 message: SEI payload type 4 (H.264 D.1.6, H.265 D.2.6) or
 //! AV1's `METADATA_TYPE_ITUT_T35` (5.8.2), told by its first bytes as observed
 //! (`docs/observations/hdr10-plus.md`); its own syntax, in a paid standard, isn't read.
@@ -29,7 +30,8 @@ const HDR10_PLUS: [u8; 6] = [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mastering {
     /// The x and y chromaticities of its three primaries, in steps of 0.00002 (G, B, R in
-    /// SEI messages; R, G, B in AV1's, whose 0.16 fixed point is turned into these steps).
+    /// SEI messages; R, G, B in AV1's and `SmDm` boxes, whose 0.16 fixed point is turned into
+    /// these steps).
     pub primaries: [[u16; 2]; 3],
     /// The x and y chromaticities of its white, in steps of 0.00002 likewise.
     pub white: [u16; 2],
@@ -153,6 +155,21 @@ fn chromaticity_steps(value: u16) -> u16 {
     u16::try_from((u32::from(value) * 50_000 + 32_768) / 65_536).unwrap_or(u16::MAX)
 }
 
+/// A mastering display in AV1's units.
+fn fixed_point_mastering(data: &[u8]) -> Option<Mastering> {
+    let m = mastering(data, |max, min| {
+        (
+            u64::from(max) * 10_000 / 256,
+            u64::from(min) * 10_000 / 16_384,
+        )
+    })?;
+    Some(Mastering {
+        primaries: m.primaries.map(|xy| xy.map(chromaticity_steps)),
+        white: m.white.map(chromaticity_steps),
+        ..m
+    })
+}
+
 /// The HDR light an AV1 OBU gives, if it is a metadata OBU of an HDR type: `payload` is what
 /// follows its header and size. AV1 codes the mastering display's peak in 1/256 cd/m2 and its
 /// black in 1/16384, both turned into 0.0001 cd/m2, rounding down, and its chromaticities in
@@ -167,20 +184,25 @@ pub fn av1_light(obu_type: u8, payload: &[u8]) -> HdrLight {
     };
     match kind {
         HDR_CLL => light.content = content_light(data),
-        HDR_MDCV => {
-            light.mastering = mastering(data, |max, min| {
-                (
-                    u64::from(max) * 10_000 / 256,
-                    u64::from(min) * 10_000 / 16_384,
-                )
-            })
-            .map(|m| Mastering {
-                primaries: m.primaries.map(|xy| xy.map(chromaticity_steps)),
-                white: m.white.map(chromaticity_steps),
-                ..m
-            });
-        }
+        HDR_MDCV => light.mastering = fixed_point_mastering(data),
         ITUT_T35 => light.hdr10_plus = is_hdr10_plus(data),
+        _ => {}
+    }
+    light
+}
+
+/// The HDR light an atom of an MP4 sample description gives, if `kind` is one that does: `mdcv`
+/// and `clli` hold what H.265's SEI messages do; `SmDm` and `CoLL`, after a version of 0 and
+/// flags, the same with the mastering display in AV1's order and units. One too short for its
+/// fields, or of another version, gives nothing.
+pub fn mp4_light(kind: [u8; 4], data: &[u8]) -> HdrLight {
+    let versioned = || data.strip_prefix(&[0]).and_then(|d| d.get(3..));
+    let mut light = HdrLight::default();
+    match &kind {
+        b"mdcv" => light.mastering = mastering(data, |max, min| (max.into(), min.into())),
+        b"clli" => light.content = content_light(data),
+        b"SmDm" => light.mastering = versioned().and_then(fixed_point_mastering),
+        b"CoLL" => light.content = versioned().and_then(content_light),
         _ => {}
     }
     light

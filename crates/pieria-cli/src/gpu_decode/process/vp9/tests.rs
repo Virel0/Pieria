@@ -229,3 +229,65 @@ fn takes_matroskas_bit_depth_and_passes_over_a_max_cll_of_0() {
     assert_eq!(said.light.max_cll, None);
     assert_eq!(said.light.mastering_peak, Some(1000.0));
 }
+
+/// The sample description of `crates/pieria-cli/tests/files/NAME`, an MP4 file.
+fn entry_of(name: &str) -> pieria_mp4::Entry {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let file = std::fs::File::open(path).unwrap();
+    let mut movie = pieria_mp4::read(&file, &Limits::default()).unwrap();
+    movie.tracks[0].entries.remove(0)
+}
+
+#[test]
+fn takes_mp4s_colour_and_light_as_matroskas() {
+    // The MP4 copy says in `colr`, `mdcv` and `clli` what the WebM file's Colour element does.
+    let webm = container_of("vp9-pq-mastering-256x144.webm");
+    assert_eq!(container_of("vp9-pq-mastering-256x144.mp4"), webm);
+    assert_eq!(webm.light.max_cll, Some(400.0));
+    // Full range is `vpcC`'s.
+    assert_eq!(
+        container_of("vp9-bt709-full-colr-256x144.mp4"),
+        container_of("vp9-bt709-full-256x144.webm")
+    );
+    // Without `colr`, `vpcC` says the same.
+    let mut entry = entry_of("vp9-pq-mastering-256x144.mp4");
+    entry.extra.retain(|a| &a.kind.bytes() != b"colr");
+    assert_eq!(Container::of_entry(&entry), webm);
+    // Without either, there's no transfer to tone-map from.
+    entry.extra.retain(|a| &a.kind.bytes() != b"vpcC");
+    assert_eq!(Container::of_entry(&entry).colour, None);
+}
+
+#[test]
+fn takes_the_first_light_that_reads() {
+    let mut entry = entry_of("vp9-pq-mastering-256x144.mp4");
+    let kind = entry.extra[0].kind;
+    let atom = |name: &[u8; 4], data: Vec<u8>| {
+        let mut kind = kind;
+        kind.0 = *name;
+        pieria_mp4::ExtraAtom { kind, data }
+    };
+    // A display of 0 to 4000 cd/m2 and a MaxCLL of 777.
+    let mut smdm = vec![0; 20];
+    smdm.extend((4000u32 * 256).to_be_bytes());
+    smdm.extend([0; 4]);
+    let coll = vec![0, 0, 0, 0, 0x03, 0x09, 0, 55];
+    let other = Light {
+        mastering_peak: Some(4000.0),
+        mastering_black: Some(0.0),
+        max_cll: Some(777.0),
+    };
+    let own = Container::of_entry(&entry).light;
+    // After `mdcv` and `clli`, they add nothing; before them, they're taken, as ffprobe does.
+    let added = [atom(b"SmDm", smdm.clone()), atom(b"CoLL", coll)];
+    entry.extra.extend(added.clone());
+    assert_eq!(Container::of_entry(&entry).light, own);
+    entry.extra.splice(0..0, added);
+    assert_eq!(Container::of_entry(&entry).light, other);
+    // One cut short is passed over.
+    entry.extra[0].data.truncate(27);
+    entry.extra[1].data.truncate(7);
+    assert_eq!(Container::of_entry(&entry).light, own);
+}

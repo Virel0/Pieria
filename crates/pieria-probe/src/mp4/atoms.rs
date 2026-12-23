@@ -1,5 +1,9 @@
 //! The atoms an MP4 or QuickTime sample description carries besides a codec's own, as Apple's
-//! QuickTime File Format documents them: `colr`, `pasp` and `fiel`.
+//! QuickTime File Format documents them: `colr`, `pasp` and `fiel`. Also VP9's `vpcC`, for the
+//! colour it holds.
+
+use pieria_headers::vp9::{VpConfig, parse_vp_config};
+use pieria_mp4::Entry;
 
 use crate::mkv::reduce;
 use crate::report::Colour;
@@ -20,6 +24,29 @@ pub(super) fn colr(data: &[u8]) -> Option<Colour> {
         transfer: code(t0, t1),
         matrix: code(m0, m1),
         full_range: None,
+    })
+}
+
+/// VP9's configuration record, if `e` has one that reads.
+pub(super) fn vpcc(e: &Entry) -> Option<VpConfig> {
+    parse_vp_config(e.atom(b"vpcC")?).ok()
+}
+
+/// `colr`'s colour with the range `vpcc` gives, or without `colr` the colour `vpcc` specifies.
+pub(super) fn with_vpcc(colr: Option<Colour>, vpcc: Option<VpConfig>) -> Option<Colour> {
+    let Some(c) = vpcc else {
+        return colr;
+    };
+    let full_range = Some(c.full_range);
+    if let Some(own) = colr {
+        return Some(Colour { full_range, ..own });
+    }
+    let [primaries, transfer, matrix] = c.described()?;
+    Some(Colour {
+        primaries,
+        transfer,
+        matrix,
+        full_range,
     })
 }
 

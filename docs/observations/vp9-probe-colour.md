@@ -70,5 +70,6 @@ same light, and both transcodes were tagged BT.709.
 
 ## What wasn't covered
 
-MP4's `mdcv` and `clli` boxes aren't read for VP9, and no file here has them. A file whose first
+MP4's `mdcv` and `clli` boxes weren't read for VP9 then, and no file here had them; they are
+since `vp9-in-mp4.md`. A file whose first
 frame isn't a key frame that reads gets no depth or colour from the probe, and none was tried.
