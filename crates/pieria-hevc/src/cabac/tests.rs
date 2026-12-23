@@ -6,6 +6,8 @@ use pieria_headers::hevc::SliceType;
 use super::*;
 use crate::craft::{Encoder, Random, Writer};
 
+mod plain;
+
 /// One bin to code: with a context, bypass, or before termination.
 #[derive(Debug, Clone, Copy)]
 enum Bin {
@@ -98,6 +100,43 @@ fn reading_past_the_data_is_noticed_and_bounded() {
     }
     assert!(dec.overrun());
     assert!(dec.check().is_err());
+}
+
+#[test]
+fn it_reads_and_stops_as_the_plain_engine_does() {
+    // Random bytes, read from a random place to well past their end: every bin, the byte
+    // reached and whether the data is overrun are the same after each.
+    for seed in 1..400u64 {
+        let mut r = Random(seed * 0x9E37_79B9);
+        let data: Vec<u8> = (0..r.below(40)).map(|_| r.below(256) as u8).collect();
+        let at = r.below(data.len() as u64 + 1) as usize;
+        let contexts = initial(SliceType::P, false, 26);
+        // Mostly one kind of bin or the other, so that both reach the words' ends.
+        let bypasses = r.below(11);
+        let mut dec = Cabac::new(&data, contexts);
+        dec.start(at);
+        let mut plain = plain::Plain::new(&data, at, contexts);
+        for i in 0..2000 {
+            let [got, want] = if r.below(10) < bypasses {
+                [dec.bypass(), plain.bypass()]
+            } else if r.one_in(20) {
+                let ended = [dec.terminate(), plain.terminate()];
+                assert_eq!(dec.next_byte(), plain.next_byte(), "seed {seed}, bin {i}");
+                assert_eq!(dec.overrun(), plain.overrun(), "seed {seed}, bin {i}");
+                if ended == [true, true] {
+                    break;
+                }
+                ended
+            } else {
+                let at = r.below(CONTEXTS as u64) as usize;
+                [dec.decision(at), plain.decision(at)]
+            };
+            assert_eq!(got, want, "seed {seed}, bin {i}");
+            assert_eq!(dec.next_byte(), plain.next_byte(), "seed {seed}, bin {i}");
+            assert_eq!(dec.overrun(), plain.overrun(), "seed {seed}, bin {i}");
+        }
+        assert_eq!(dec.contexts, plain.contexts, "seed {seed}");
+    }
 }
 
 #[test]

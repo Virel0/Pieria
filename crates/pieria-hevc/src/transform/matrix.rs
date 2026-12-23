@@ -2,7 +2,7 @@
 
 /// `transMatrix`, by frequency then by sample: the 32-point transform's basis functions. An
 /// N-point transform uses every (32 / N)th of them, at its first N samples.
-pub(super) const DCT: [[i8; 32]; 32] = [
+pub(super) static DCT: [[i8; 32]; 32] = [
     [
         64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
         64, 64, 64, 64, 64, 64, 64, 64, 64,

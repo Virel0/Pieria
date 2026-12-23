@@ -31,8 +31,9 @@ fn setup() -> (Sps, Pps, Layout, Current) {
 }
 
 fn run(sps: &Sps, pps: &Pps, lay: &Layout, pic: &mut Current) {
-    let mut before = Default::default();
-    SampleOffset { lay, sps, pps }.run(pic, &mut before);
+    SampleOffset { lay, sps, pps }.run(pic, 0..lay.height);
+    // The tests look at the finished samples where they put the ones before.
+    std::mem::swap(&mut pic.planes, &mut pic.out);
 }
 
 #[test]

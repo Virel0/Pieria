@@ -34,6 +34,7 @@ mod output;
 mod picture;
 mod plane;
 mod residual;
+mod rows;
 mod sao;
 mod scan;
 mod scratch;

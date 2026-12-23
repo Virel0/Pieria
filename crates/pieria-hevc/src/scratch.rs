@@ -10,11 +10,11 @@ pub(crate) const PREDICTION: usize = 64 * (64 + 7);
 /// The buffers.
 #[derive(Debug)]
 pub(crate) struct Scratch {
-    /// A transform block's coefficient levels, a line after another.
-    pub(crate) coeffs: Vec<i32>,
+    /// A transform block's coefficients, a line after another; all zero between blocks.
+    pub(crate) coeffs: Vec<i16>,
     /// Its residual, and what the first transform stage leaves the second.
-    pub(crate) residual: Vec<i32>,
-    pub(crate) middle: Vec<i32>,
+    pub(crate) residual: Vec<i16>,
+    pub(crate) middle: Vec<i16>,
     /// A prediction block's samples from each reference list before weighting, and the lines
     /// a two-dimensional interpolation filters first.
     pub(crate) predicted: [Vec<i16>; 2],

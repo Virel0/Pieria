@@ -67,18 +67,41 @@ command line come after it.
   streams prove nothing by themselves: ffmpeg's decoder is what they are compared with.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the eleven
   committed streams and fails if any of 70 tools and cases goes unused.
-- **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
-  serves 8 and 10 bits; whether 8-bit pictures should go back to bytes is a question for the
-  stage that measures speed. A finished picture is never written again and is shared by
-  reference count; the picture being decoded is owned by one decoder, and the loop filters run
-  over it once every slice segment is in. The later stages change this where threads need it:
-  rows handed to other threads as they are filtered, planes shared while they fill as
-  `pieria-h264` shares them (`h264-shared-planes.md`), and kernels in a `simd` module beside
-  their safe twins (`simd.md`). The kernels that will go there are already apart: the inverse
-  transforms, the interpolation filters and weighting, the intra predictors, the deblocking
-  filter's edge segments, and the offset filter.
+- **Bytes at 8 bits, 16-bit words at 10.** A plane holds one or the other, and what works on
+  samples is generic over the two, compiled for each. A stage's code is still written once;
+  bytes halve what the caches have to hold and double what a vector does.
+- **A row of coding tree blocks at a time.** Once a row and those above it are decoded, the
+  deblocking filter runs on it, then sample adaptive offset on the lines no later edge
+  changes, which writes them to the finished picture (`src/rows.rs`). The picture being
+  decoded holds only the lines still needed, about two rows, and no picture is copied for the
+  offset filter to compare with. The last line of each row is kept as it was before deblocking,
+  because intra prediction in the next row reads it so. The samples are those of filtering the
+  whole picture at once, whatever order its slices and tiles come in.
+- **Buffers go round.** A picture nobody holds any more gives its planes and motion to a
+  later one. What a picture reads before writing is cleared: its motion is, because a damaged
+  picture's blocks may never be decoded and later pictures read their motion, which would
+  otherwise be another picture's.
+- **The arithmetic decoder** is `pieria-h264`'s engine, one 64-bit register with the offset at
+  a fixed place and no branch on a context-coded bin, copied into locals while a block's levels
+  are read. It gives up on damaged data at the bin the first stage's engine did, so that damaged
+  streams keep their samples: how many words had been read depended on the kind of bin that
+  took a word's last bit, and the engine notes that. A test compares it with that first engine,
+  bin by bin and past the end of the data.
+- **Levels are scaled as they are read** and kept in 16 bits. A transform runs only over the
+  columns and lines that hold a level, in 32-bit sums, and a block with a first level alone is
+  filled with one value.
+- **Loops the compiler can turn into vectors.** What runs on samples works in 16 bits wherever
+  its sums fit, takes blocks in strips whose width is known when the code is compiled, and has
+  a copy of each transform stage for each size. That is plain Rust; vector code by hand is
+  weighed against it, not against a loop of single samples.
+- **A layout for the later stages.** A finished picture is never written again and is shared by
+  reference count; the picture being decoded is owned by one decoder. The later stages change
+  this where threads need it: rows handed to other threads as they are filtered, planes shared
+  while they fill as `pieria-h264` shares them (`h264-shared-planes.md`), and kernels in a
+  `simd` module beside their safe twins (`simd.md`).
 - **Speed is not yet what the speed rule asks** (`speed-and-memory.md`): a first timing on one
-  thread is in `docs/benchmarks/2026-12-23-hevc-cpu-first.md`. Until the later stages close
+  thread is in `docs/benchmarks/2026-12-23-hevc-cpu-first.md`, and one after the changes above
+  in `docs/benchmarks/2026-12-23-hevc-cpu-one-thread.md`. Until vector code and threads close
   that gap, and the command line is wired to it, no job is taken over from ffmpeg.
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has

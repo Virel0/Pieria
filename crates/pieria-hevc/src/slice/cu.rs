@@ -5,6 +5,7 @@ use super::SliceDecoder;
 use crate::cabac::{Cabac, ctx};
 use crate::error::Corrupt;
 use crate::picture::Cell;
+use crate::plane::{Sample, lines_mut, of_either};
 use crate::tools::Tool;
 
 /// `PartMode` (table 7-10).
@@ -254,11 +255,12 @@ impl SliceDecoder<'_> {
             };
             let (px, py, n) = (cu.x >> sub, cu.y >> sub, size >> sub);
             let shift = self.p.bit_depth.saturating_sub(bits);
-            for row in 0..n {
-                for s in plane.row_mut(px, py + row, n) {
-                    *s = raw.read(bits) << shift;
+            let (at, stride) = (plane.at(px, py), plane.width);
+            of_either!(&mut plane.samples, d => {
+                for s in lines_mut(d, at, stride, n).take(n).flatten() {
+                    *s = Sample::new(i32::from(raw.read(bits) << shift));
                 }
-            }
+            });
         }
         if pcm.pcm_loop_filter_disabled {
             let n = size >> 2;

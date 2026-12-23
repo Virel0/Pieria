@@ -2,14 +2,20 @@
 //! neighbours and for the loop filters, and a finished one kept for reference and output
 //! ([`Picture`]).
 //!
-//! Samples are held as 16-bit values at every bit depth, planes apart, so one code path
-//! serves 8 and 10 bits; a finished picture is never written again, and is shared by
-//! reference count with the pictures that predict from it.
+//! A picture is decoded into planes that hold only the lines still worked on; its lines are
+//! copied to the finished picture's planes as the loop filters are done with them
+//! ([`crate::rows`]). A finished picture is never written again, and is shared by reference
+//! count with the pictures that predict from it; its planes go back to a pool when the last
+//! of them lets it go, so a stream doesn't allocate a picture's worth of memory for every
+//! picture.
+
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits};
 
 use crate::layout::Layout;
-use crate::plane::{Grid, Plane};
+use crate::plane::{Grid, Plane, Samples};
+use crate::rows::Rows;
 
 /// The motion of a prediction block: a vector and a reference index for each list, the index
 /// negative where the list isn't used. Intra blocks use neither list.
@@ -127,40 +133,125 @@ pub(crate) struct Sao {
 /// No slice of the picture has decoded this coding tree block.
 pub(crate) const NO_SLICE: u32 = u32::MAX;
 
+/// The planes and motion of pictures no longer needed, for later pictures to take.
+pub(crate) type Pool = Arc<Mutex<Vec<([Plane; 3], Grid<Motion>)>>>;
+
 /// The picture being decoded.
 #[derive(Debug, Default)]
 pub(crate) struct Current {
+    /// The samples being decoded and filtered: only the lines still needed.
     pub(crate) planes: [Plane; 3],
     pub(crate) bit_depth: u32,
-    /// A [`Cell`] and a [`Motion`] for each 4x4 luma block.
+    /// A [`Cell`] and a [`Motion`] for each 4x4 luma block. A block that is intra, or not
+    /// decoded, has no motion, unless a damaged segment left some there in this picture.
     pub(crate) cells: Grid<Cell>,
     pub(crate) motion: Grid<Motion>,
     /// For each coding tree block in raster order, which of `slices` decoded it.
     pub(crate) ctb_slice: Vec<u32>,
     pub(crate) slices: Vec<SliceInfo>,
     pub(crate) sao: Vec<Sao>,
+    /// How far its rows of coding tree blocks have got.
+    pub(crate) rows: Rows,
+    /// The last line of each plane in the last row of coding tree blocks deblocked, as it was
+    /// before: what intra prediction reads in the row below.
+    above: [Samples; 3],
+    /// The finished picture's planes, filled from the top.
+    pub(crate) out: [Plane; 3],
+    /// The finished picture's motion.
+    kept: Grid<Motion>,
+    /// The value samples have before they are decoded, if it can be seen: where no picture
+    /// is there to conceal lost blocks from.
+    grey: Option<u16>,
 }
 
 impl Current {
-    /// An empty picture of `layout`'s size at `bit_depth`, within `limits`.
+    /// An empty picture of `layout`'s size at `bit_depth`, within `limits`, holding every line.
+    #[cfg(test)]
     pub(crate) fn new(layout: &Layout, bit_depth: u32, limits: &Limits) -> Result<Self, Error> {
+        let mut pic = Self::default();
+        pic.begin(layout, bit_depth, limits, true, &Pool::default())?;
+        pic.cover(layout.height);
+        Ok(pic)
+    }
+
+    /// Makes this an empty picture of `layout`'s size at `bit_depth`, within `limits`, in the
+    /// room the last picture leaves and in buffers from `pool`; with `grey`, samples are
+    /// mid-grey until they are decoded.
+    pub(crate) fn begin(
+        &mut self,
+        layout: &Layout,
+        bit_depth: u32,
+        limits: &Limits,
+        grey: bool,
+        pool: &Pool,
+    ) -> Result<(), Error> {
         let (w, h) = (layout.width, layout.height);
-        let grey = 1u16 << (bit_depth - 1);
         let ctbs = layout.ctbs();
         limits.allocation(ctbs as u64 * size_of::<Sao>() as u64, 0)?;
-        Ok(Self {
-            planes: [
-                Plane::new(w, h, grey, limits)?,
-                Plane::new(w / 2, h / 2, grey, limits)?,
-                Plane::new(w / 2, h / 2, grey, limits)?,
-            ],
-            bit_depth,
-            cells: Grid::new(w.div_ceil(4), h.div_ceil(4), limits)?,
-            motion: Grid::new(w.div_ceil(4), h.div_ceil(4), limits)?,
-            ctb_slice: vec![NO_SLICE; ctbs],
-            slices: Vec::new(),
-            sao: vec![Sao::default(); ctbs],
-        })
+        self.bit_depth = bit_depth;
+        self.grey = grey.then_some(1 << (bit_depth - 1));
+        let sizes = [(w, h), (w / 2, h / 2), (w / 2, h / 2)];
+        for (plane, (w, h)) in self.planes.iter_mut().zip(sizes) {
+            plane.reset(w, h, bit_depth, limits)?;
+        }
+        let (wide4, high4) = (w.div_ceil(4), h.div_ceil(4));
+        self.cells.reset(wide4, high4, limits)?;
+        self.cells.clear();
+        self.motion.reset(wide4, high4, limits)?;
+        // A block never decoded has no motion, whatever picture the grid held before.
+        self.motion.clear();
+        (self.out, self.kept) = spare(pool, w, h, bit_depth).unwrap_or_default();
+        for (plane, (w, h)) in self.out.iter_mut().zip(sizes) {
+            plane.reset(w, h, bit_depth, limits)?;
+            plane.hold_all();
+        }
+        self.kept
+            .reset(wide4.div_ceil(4), high4.div_ceil(4), limits)?;
+        for (line, (w, _)) in self.above.iter_mut().zip(sizes) {
+            line.make(w, bit_depth);
+        }
+        self.ctb_slice.clear();
+        self.ctb_slice.resize(ctbs, NO_SLICE);
+        self.slices.clear();
+        self.sao.clear();
+        self.sao.resize(ctbs, Sao::default());
+        self.rows.reset(layout);
+        Ok(())
+    }
+
+    /// Makes the planes hold their lines down to luma line `end`.
+    #[inline]
+    pub(crate) fn cover(&mut self, end: usize) {
+        let [luma, cb, cr] = &mut self.planes;
+        luma.cover(end, self.grey);
+        cb.cover(end / 2, self.grey);
+        cr.cover(end / 2, self.grey);
+    }
+
+    /// Keeps line `y` of each plane's `ys` as it is before the deblocking filter changes it.
+    pub(crate) fn keep_line(&mut self, ys: [usize; 3]) {
+        for ((line, plane), y) in self.above.iter_mut().zip(&self.planes).zip(ys) {
+            line.copy(0, &plane.samples, plane.at(0, y), plane.width);
+        }
+    }
+
+    /// The samples of component `c`'s line `y` before the deblocking filter, and where the
+    /// line starts among them; its coding tree blocks are
+    /// `1 << ctb_log2` of its samples across.
+    #[inline]
+    pub(crate) fn undeblocked(&self, c: usize, y: usize, ctb_log2: u32) -> (&Samples, usize) {
+        let [luma, cb, cr] = &self.planes;
+        let [above, above_cb, above_cr] = &self.above;
+        let (plane, above) = match c {
+            0 => (luma, above),
+            1 => (cb, above_cb),
+            _ => (cr, above_cr),
+        };
+        if y >> ctb_log2 < self.rows.deblocked {
+            (above, 0)
+        } else {
+            (&plane.samples, plane.at(0, y))
+        }
     }
 
     /// The [`Cell`] of the 4x4 block holding luma sample (`x`, `y`).
@@ -169,7 +260,7 @@ impl Current {
         self.cells.get(x >> 2, y >> 2)
     }
 
-    /// The [`Motion`] of the 4x4 block holding luma sample (`x`, `y`).
+    /// The [`Motion`] of the 4x4 block holding luma sample (`x`, `y`), which isn't intra.
     #[inline]
     pub(crate) fn motion_at(&self, x: usize, y: usize) -> Motion {
         self.motion.get(x >> 2, y >> 2)
@@ -182,36 +273,46 @@ impl Current {
         self.slices.get(i as usize)
     }
 
-    /// The finished picture: its samples, and its motion kept for every 16x16 block, which is
-    /// all a later picture reads of it (8.5.3.2.8).
-    pub(crate) fn finish(self, layout: &Layout, poc: i32, limits: &Limits) -> Picture {
-        let (w, h) = (
-            self.motion.width.div_ceil(4),
-            self.motion.height.div_ceil(4),
-        );
-        let mut motion = Grid::new(w, h, limits).unwrap_or_default();
-        for y in 0..h {
-            for x in 0..w {
-                if let Some(m) = motion.at(x, y) {
-                    *m = self.motion.get(x * 4, y * 4);
-                }
+    /// The finished picture, all its lines filtered: its samples, and its motion kept for
+    /// every 16x16 block, which is all a later picture reads of it (8.5.3.2.8). Its buffers go
+    /// to `pool` once nothing needs it. What the picture was decoded in stays for the next.
+    pub(crate) fn finish(&mut self, layout: &Layout, poc: i32, pool: &Pool) -> Picture {
+        let mut motion = std::mem::take(&mut self.kept);
+        for y in 0..motion.height {
+            let from = self.motion.row(y * 4).iter().step_by(4);
+            for (to, m) in motion.row_mut(y).iter_mut().zip(from) {
+                *to = *m;
             }
         }
         Picture {
-            planes: self.planes,
+            planes: std::mem::take(&mut self.out),
             bit_depth: self.bit_depth,
             poc,
             motion,
-            ctb_slice: self.ctb_slice,
-            slices: self.slices,
+            ctb_slice: std::mem::take(&mut self.ctb_slice),
+            slices: std::mem::take(&mut self.slices),
             ctb_log2: layout.ctb_log2,
             ctbs_wide: layout.ctbs_wide,
+            pool: Some(Arc::clone(pool)),
         }
     }
 }
 
+/// Buffers from `pool` for a picture of `w` by `h` luma samples at `bit_depth`; those of other
+/// pictures it holds are dropped.
+fn spare(pool: &Pool, w: usize, h: usize, bit_depth: u32) -> Option<([Plane; 3], Grid<Motion>)> {
+    let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Some(spare) = pool.pop() {
+        let ([luma, ..], _) = &spare;
+        if luma.is_of(w, h, bit_depth) {
+            return Some(spare);
+        }
+    }
+    None
+}
+
 /// A decoded picture, kept for reference and output.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Picture {
     pub(crate) planes: [Plane; 3],
     pub(crate) bit_depth: u32,
@@ -222,14 +323,32 @@ pub(crate) struct Picture {
     slices: Vec<SliceInfo>,
     ctb_log2: u32,
     ctbs_wide: usize,
+    /// Where its buffers go once it isn't needed.
+    pool: Option<Pool>,
 }
 
 impl Picture {
     /// A picture of `layout`'s size with every sample mid-grey and no motion, standing for a
     /// reference picture the stream doesn't hold (8.3.3.2).
     pub(crate) fn grey(layout: &Layout, bit_depth: u32, limits: &Limits) -> Result<Self, Error> {
-        let poc = 0;
-        Ok(Current::new(layout, bit_depth, limits)?.finish(layout, poc, limits))
+        let (w, h) = (layout.width, layout.height);
+        let mut planes: [Plane; 3] = Default::default();
+        let sizes = [(w, h), (w / 2, h / 2), (w / 2, h / 2)];
+        for (plane, (w, h)) in planes.iter_mut().zip(sizes) {
+            plane.reset(w, h, bit_depth, limits)?;
+            plane.cover(h, Some(1 << (bit_depth - 1)));
+        }
+        Ok(Self {
+            planes,
+            bit_depth,
+            poc: 0,
+            motion: Grid::default(),
+            ctb_slice: Vec::new(),
+            slices: Vec::new(),
+            ctb_log2: layout.ctb_log2,
+            ctbs_wide: layout.ctbs_wide,
+            pool: None,
+        })
     }
 
     /// The motion of the block covering luma sample (`x`, `y`) rounded down to a multiple of
@@ -248,6 +367,53 @@ impl Picture {
     /// Whether its planes are `width` by `height` luma samples at `bit_depth`.
     pub(crate) fn fits(&self, width: usize, height: usize, bit_depth: u32) -> bool {
         let [luma, ..] = &self.planes;
-        luma.width == width && luma.height == height && self.bit_depth == bit_depth
+        luma.is_of(width, height, bit_depth) && self.bit_depth == bit_depth
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            let planes = std::mem::take(&mut self.planes);
+            let motion = std::mem::take(&mut self.motion);
+            let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
+            pool.push((planes, motion));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pieria_headers::hevc::{parse_picture, parse_sequence};
+
+    use super::*;
+    use crate::craft::{Config, parameter_sets};
+
+    #[test]
+    fn a_picture_starts_with_no_motion_from_the_one_before() {
+        let (limits, pool) = (Limits::default(), Pool::default());
+        let sets = parameter_sets(&Config {
+            size: [64, 64],
+            ..Config::default()
+        });
+        let sps = parse_sequence(&sets[1], &limits).unwrap();
+        let pps = parse_picture(&sets[2], &sps).unwrap();
+        let layout = Layout::new(&sps, &pps, &limits).unwrap();
+        let mut pic = Current::default();
+        let begin = |pic: &mut Current| pic.begin(&layout, 8, &limits, false, &pool);
+        begin(&mut pic).unwrap();
+        let moved = Motion {
+            mv: [[5, -7]; 2],
+            ref_idx: [0, 1],
+        };
+        pic.motion.each(0, 0, 16, 16, |m| *m = moved);
+        let before = pic.finish(&layout, 0, &pool);
+        assert_eq!(before.motion.get(1, 2), moved);
+        // Its buffers go back to the pool, and the next picture takes them.
+        drop(before);
+        begin(&mut pic).unwrap();
+        assert_eq!(pic.motion_at(20, 40), Motion::default());
+        let after = pic.finish(&layout, 1, &pool);
+        assert_eq!(after.motion.get(1, 2), Motion::default());
     }
 }

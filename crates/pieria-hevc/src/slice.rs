@@ -11,6 +11,7 @@ use crate::error::Corrupt;
 use crate::inter::Weights;
 use crate::layout::Layout;
 use crate::picture::{Current, NO_SLICE, Picture, RefEntry};
+use crate::rows::Filters;
 use crate::scratch::Scratch;
 use crate::tools::{Tool, Tools};
 use crate::transform::Factors;
@@ -266,6 +267,7 @@ impl SliceDecoder<'_> {
                 self.carried.last_qp = self.p.slice_qp;
             }
             let (x, y) = (rs % lay.ctbs_wide, rs / lay.ctbs_wide);
+            self.pic.cover((y + 1) << self.p.ctb_log2);
             let unit = self
                 .coding_tree_unit(x << self.p.ctb_log2, y << self.p.ctb_log2, rs)
                 .and_then(|()| self.cabac.check());
@@ -274,6 +276,15 @@ impl SliceDecoder<'_> {
                     *slot = NO_SLICE;
                 }
                 return Err(Corrupt);
+            }
+            if self.pic.rows.count(y) {
+                Filters {
+                    lay,
+                    sps: self.sps,
+                    pps: self.pps,
+                    tools: self.tools,
+                }
+                .run(self.pic);
             }
             let end = self.cabac.terminate();
             let second = rs % lay.ctbs_wide == 1

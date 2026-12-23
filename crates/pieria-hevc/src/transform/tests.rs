@@ -1,7 +1,35 @@
 //! The inverse transforms against the cosine and sine sums they approximate, and scaling
 //! against its formula.
 
+use super::stage::DST;
 use super::*;
+
+/// [`super::inverse`] on wider numbers, which these tests work in.
+fn inverse(
+    kind: Kind,
+    coeffs: &[i32],
+    residual: &mut [i32],
+    middle: &mut [i32],
+    log2: u32,
+    bit_depth: u32,
+    extent: [usize; 2],
+) {
+    let narrow = |v: &[i32]| -> Vec<i16> { v.iter().map(|&v| v as i16).collect() };
+    let (coeffs, mut out, mut room) = (narrow(coeffs), narrow(residual), narrow(middle));
+    super::inverse(kind, &coeffs, &mut out, &mut room, log2, bit_depth, extent);
+    residual
+        .iter_mut()
+        .zip(out)
+        .for_each(|(r, v)| *r = i32::from(v));
+}
+
+/// Scales every level of `coeffs` in place.
+fn scale(coeffs: &mut [i32], log2: u32, qp: i32, bit_depth: u32, factors: Option<&[u8]>) {
+    let scale = Scale::new(log2, qp, bit_depth, factors);
+    for (at, c) in coeffs.iter_mut().enumerate() {
+        *c = i32::from(scale.of(*c, at));
+    }
+}
 
 /// The inverse DCT in floating point: what the integer transform approximates, for
 /// coefficients already scaled, at 8 bits (both stages' shifts together divide by 2^19 less

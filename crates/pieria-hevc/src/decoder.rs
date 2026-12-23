@@ -12,8 +12,7 @@ use pieria_headers::hevc::{
 use crate::error::DecodeError;
 use crate::layout::Layout;
 use crate::output::{Frame, Stats, write};
-use crate::picture::Picture;
-use crate::plane::Plane;
+use crate::picture::{Current, Picture, Pool};
 use crate::scratch::Scratch;
 use crate::tools::Tools;
 use crate::transform::Factors;
@@ -86,8 +85,10 @@ pub struct Decoder {
     /// A mid-grey picture that missing references stand for.
     grey: Option<Arc<Picture>>,
     scratch: Scratch,
-    /// The deblocked planes the sample adaptive offset reads.
-    before: [Plane; 3],
+    /// What the last picture was decoded in, for the next.
+    room: Current,
+    /// Buffers of finished pictures no longer needed.
+    pool: Pool,
     tools: Tools,
     /// The sink's error, once it failed: the decoder is finished.
     failed: Option<std::io::ErrorKind>,
@@ -115,7 +116,8 @@ impl Decoder {
             last: None,
             grey: None,
             scratch: Scratch::default(),
-            before: Default::default(),
+            room: Current::default(),
+            pool: Pool::default(),
             tools: Tools::default(),
             failed: None,
             out: Vec::new(),

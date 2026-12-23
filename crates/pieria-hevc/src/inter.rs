@@ -6,9 +6,15 @@ use pieria_headers::hevc::{PredWeight, PredWeightTable};
 
 use crate::mvpred::Block;
 use crate::picture::Motion;
-use crate::plane::Plane;
+use crate::plane::{Plane, Sample, Samples, lines, lines_mut, of_either};
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
+
+mod interp;
+mod put;
+
+use interp::{Source, Taps};
+use put::{Explicit, Target};
 
 /// The luma interpolation filter by quarter-sample position (table 8-11).
 const LUMA: [[i32; 8]; 4] = [
@@ -94,6 +100,9 @@ struct Fetch<'a> {
     fy: Option<&'a [i32; 8]>,
 }
 
+/// The most samples across, or lines, a block and what its filters read around it take.
+const WINDOW: usize = 64 + 7;
+
 /// Interpolates `f` from `src` into `out`, a line of `f.w` after another, at 14 bits
 /// (8.5.3.3.3); `rows` is room for the lines the vertical filter reads. Says whether the
 /// block reached outside the plane.
@@ -104,175 +113,226 @@ fn interpolate(
     out: &mut [i16],
     rows: &mut [i16],
 ) -> bool {
-    let (shift1, shift3) = (bit_depth - 8, 14 - bit_depth);
-    let (w, h) = (f.w, f.h);
-    let (first, count) = if f.fy.is_some() {
-        (f.y - 3, h + 7)
-    } else {
-        (f.y, h)
-    };
-    let left = f.x - 3;
-    let inside = left >= 0
-        && first >= 0
-        && left as usize + w + 7 <= src.width
-        && first as usize + count <= src.height;
-    let mut line = [0u16; 64 + 7];
-    for (r, row) in rows.chunks_exact_mut(w).take(count).enumerate() {
-        let y = first + r as i32;
+    let taps = [f.fx, f.fy].map(|t| t.map(Taps::of));
+    let [before, around] =
+        [Taps::before, Taps::around].map(|n| taps.map(|t| t.as_ref().map_or(0, n)));
+    let (x, y) = (f.x - before[0] as i32, f.y - before[1] as i32);
+    let (w, h) = (f.w + around[0], f.h + around[1]);
+    let inside = x >= 0 && y >= 0 && x as usize + w <= src.width && y as usize + h <= src.height;
+    of_either!(&src.samples, d => {
         if inside {
-            let from = src.row(left as usize, y as usize, w + 7);
-            if let Some(to) = line.get_mut(..from.len()) {
-                to.copy_from_slice(from);
-            }
+            let from = Source { data: d, at: src.at(x as usize, y as usize), stride: src.width };
+            interp::block(from, [f.w, f.h], taps, bit_depth, out, rows);
         } else {
-            for (i, s) in line.iter_mut().take(w + 7).enumerate() {
-                *s = src.clamped(left + i as i32, y);
-            }
+            let mut window = [Default::default(); WINDOW * WINDOW];
+            surround(d, src, [x, y], [w, h], &mut window);
+            let from = Source { data: &window, at: 0, stride: w };
+            interp::block(from, [f.w, f.h], taps, bit_depth, out, rows);
         }
-        for (v, taps) in row.iter_mut().zip(line.windows(8)) {
-            *v = match f.fx {
-                Some(fx) => {
-                    let sum: i32 = fx.iter().zip(taps).map(|(&c, &s)| c * i32::from(s)).sum();
-                    (sum >> shift1) as i16
-                }
-                None => taps.get(3).copied().unwrap_or(0) as i16,
-            };
-        }
-    }
-    let Some(fy) = f.fy else {
-        let up = if f.fx.is_some() { 0 } else { shift3 };
-        for (o, &v) in out.iter_mut().zip(rows.iter()).take(w * h) {
-            *o = v << up;
-        }
-        return !inside;
-    };
-    let shift = if f.fx.is_some() { 6 } else { shift1 };
-    for (y, line) in out.chunks_exact_mut(w).take(h).enumerate() {
-        for (x, o) in line.iter_mut().enumerate() {
-            let mut sum = 0i32;
-            for (i, &c) in fy.iter().enumerate() {
-                sum += c * i32::from(rows.get((y + i) * w + x).copied().unwrap_or(0));
-            }
-            *o = (sum >> shift) as i16;
-        }
-    }
+    });
     !inside
+}
+
+/// Copies the `w` by `h` samples from (`x`, `y`) of `src`, whose samples are `data`, to
+/// `window`, a line after another, the nearest samples of the plane standing for those outside
+/// it (8.5.3.3.3).
+fn surround<S: Sample>(
+    data: &[S],
+    src: &Plane,
+    [x, y]: [i32; 2],
+    [w, h]: [usize; 2],
+    window: &mut [S],
+) {
+    let (last_x, last_y) = (src.width as i32 - 1, src.height as i32 - 1);
+    // The columns left of the plane, and those before the ones right of it.
+    let left = (-x).clamp(0, w as i32) as usize;
+    let right = (last_x + 1 - x).clamp(0, w as i32) as usize;
+    for (line, to) in window.chunks_exact_mut(w).take(h).enumerate() {
+        let line = (y + line as i32).clamp(0, last_y) as usize;
+        let from = src.at(0, line);
+        let Some(from) = data.get(from..from + src.width) else {
+            return;
+        };
+        let start = x.clamp(0, last_x) as usize;
+        for (i, s) in to.iter_mut().enumerate() {
+            let at = if i < left {
+                0
+            } else if i < right {
+                start + i - left
+            } else {
+                last_x as usize
+            };
+            *s = from.get(at).copied().unwrap_or_default();
+        }
+    }
 }
 
 impl SliceDecoder<'_> {
     /// Predicts block `b` with motion `m`, each component from its reference pictures.
     pub(crate) fn predict_inter(&mut self, b: &Block, m: &Motion) {
-        let depth = self.p.bit_depth;
         let bi = m.uses(0) && m.uses(1);
         self.tools.hit(if bi { Tool::Bi } else { Tool::Uni });
         for c in 0..3 {
             let sub = usize::from(c > 0);
-            let (x, y, w, h) = (b.x >> sub, b.y >> sub, b.w >> sub, b.h >> sub);
+            let area = [b.x >> sub, b.y >> sub, b.w >> sub, b.h >> sub];
+            let mut copied = false;
             for list in 0..2 {
-                if !m.uses(list) {
-                    continue;
-                }
-                let (mv, idx) = m.of(list);
-                let entry = self.refs.entry(list, idx);
-                let Some(picture) = self.refs.lists.get(list).and_then(|l| l.get(idx)) else {
-                    continue;
-                };
-                let (Some(src), Some(out)) =
-                    (picture.planes.get(c), self.scratch.predicted.get_mut(list))
-                else {
-                    continue;
-                };
-                let (bits, mask, filters) = if c == 0 {
-                    (2, 3, &LUMA[..])
-                } else {
-                    (3, 7, &CHROMA[..])
-                };
-                let [fx, fy] =
-                    mv.map(|v| filters.get((v & mask) as usize).filter(|_| v & mask != 0));
-                let fetch = Fetch {
-                    x: x as i32 + (i32::from(mv[0]) >> bits),
-                    y: y as i32 + (i32::from(mv[1]) >> bits),
-                    w,
-                    h,
-                    fx,
-                    fy,
-                };
-                let outside = interpolate(src, &fetch, depth, out, &mut self.scratch.rows);
-                if outside {
-                    self.tools.hit(Tool::OutsideReference);
-                }
-                if fx.is_some() || fy.is_some() {
-                    self.tools.hit(if c == 0 {
-                        Tool::LumaFraction
-                    } else {
-                        Tool::ChromaFraction
-                    });
-                }
-                if entry.long_term {
-                    self.tools.hit(Tool::LongTerm);
+                if m.uses(list) {
+                    copied = self.predict_from(m, list, c, area, !bi);
                 }
             }
-            self.weight(m, c, [x, y, w, h]);
+            if !copied {
+                self.weight(m, c, area);
+            }
         }
+    }
+
+    /// Predicts component `c` of the block at `area` from `list`'s picture into the scratch
+    /// predictions; or, where the block is the picture's samples as they are, with whole
+    /// vectors, no weights and as the `only` prediction, copies them to their place and says so.
+    fn predict_from(
+        &mut self,
+        m: &Motion,
+        list: usize,
+        c: usize,
+        [x, y, w, h]: [usize; 4],
+        only: bool,
+    ) -> bool {
+        let (mv, idx) = m.of(list);
+        let Some(picture) = self.refs.lists.get(list).and_then(|l| l.get(idx)) else {
+            return false;
+        };
+        let (Some(src), Some(out)) = (picture.planes.get(c), self.scratch.predicted.get_mut(list))
+        else {
+            return false;
+        };
+        let (bits, mask, filters) = if c == 0 {
+            (2, 3, &LUMA[..])
+        } else {
+            (3, 7, &CHROMA[..])
+        };
+        let [fx, fy] = mv.map(|v| filters.get((v & mask) as usize).filter(|_| v & mask != 0));
+        let fetch = Fetch {
+            x: x as i32 + (i32::from(mv[0]) >> bits),
+            y: y as i32 + (i32::from(mv[1]) >> bits),
+            w,
+            h,
+            fx,
+            fy,
+        };
+        if fx.is_some() || fy.is_some() {
+            self.tools.hit(if c == 0 {
+                Tool::LumaFraction
+            } else {
+                Tool::ChromaFraction
+            });
+        }
+        if self.refs.entry(list, idx).long_term {
+            self.tools.hit(Tool::LongTerm);
+        }
+        if only
+            && fx.is_none()
+            && fy.is_none()
+            && self.refs.weights.is_none()
+            && let Some(plane) = self.pic.planes.get_mut(c)
+            && copy(src, &fetch, plane, [x, y])
+        {
+            return true;
+        }
+        if interpolate(src, &fetch, self.p.bit_depth, out, &mut self.scratch.rows) {
+            self.tools.hit(Tool::OutsideReference);
+        }
+        false
     }
 
     /// Writes the block at (`x`, `y`) of component `c` from the predictions of the lists `m`
     /// uses, weighted by default or as the slice says (8.5.3.3.4).
     fn weight(&mut self, m: &Motion, c: usize, [x, y, w, h]: [usize; 4]) {
         let depth = self.p.bit_depth;
-        let most = (1i32 << depth) - 1;
-        let shift1 = 14 - depth;
         let [p0, p1] = &self.scratch.predicted;
         let Some(plane) = self.pic.planes.get_mut(c) else {
             return;
         };
-        let (use0, use1) = (m.uses(0), m.uses(1));
-        let one = if use0 { p0 } else { p1 };
-        let explicit = self.refs.weights.as_ref().map(|t| {
-            let log2 = t.log2_denom.get(usize::from(c > 0)).copied().unwrap_or(0) + shift1;
-            (log2, t.of(0, m.of(0).1, c), t.of(1, m.of(1).1, c))
+        let (Some(p0), Some(p1)) = (p0.get(..w * h), p1.get(..w * h)) else {
+            return;
+        };
+        let explicit = self.refs.weights.as_ref().map(|t| Explicit {
+            log2: t.log2_denom.get(usize::from(c > 0)).copied().unwrap_or(0) + 14 - depth,
+            lists: [t.of(0, m.of(0).1, c), t.of(1, m.of(1).1, c)],
         });
-        for line in 0..h {
-            let at = line * w;
-            let row = plane.row_mut(x, y + line, w);
-            let a = one.get(at..at + w).unwrap_or_default();
-            let b = p1.get(at..at + w).unwrap_or_default();
-            match (explicit, use0 && use1) {
-                (None, false) => {
-                    for (s, &p) in row.iter_mut().zip(a) {
-                        *s = ((i32::from(p) + (1 << (shift1 - 1))) >> shift1).clamp(0, most) as u16;
-                    }
-                }
-                (None, true) => {
-                    for (s, (&p, &q)) in row.iter_mut().zip(a.iter().zip(b)) {
-                        let sum = i32::from(p) + i32::from(q) + (1 << shift1);
-                        *s = (sum >> (shift1 + 1)).clamp(0, most) as u16;
-                    }
-                }
-                (Some((log2, w0, w1)), false) => {
-                    let (weight, offset) = if use0 { w0 } else { w1 };
-                    for (s, &p) in row.iter_mut().zip(a) {
-                        let v = ((i32::from(p) * weight + (1 << (log2 - 1))) >> log2) + offset;
-                        *s = v.clamp(0, most) as u16;
-                    }
-                }
-                (Some((log2, w0, w1)), true) => {
-                    for (s, (&p, &q)) in row.iter_mut().zip(a.iter().zip(b)) {
-                        let v =
-                            i32::from(p) * w0.0 + i32::from(q) * w1.0 + ((w0.1 + w1.1 + 1) << log2);
-                        *s = (v >> (log2 + 1)).clamp(0, most) as u16;
-                    }
-                }
+        let (at, stride) = (plane.at(x, y), plane.width);
+        of_either!(&mut plane.samples, data => {
+            let to = Target { data, at, stride };
+            match (explicit, m.uses(0), m.uses(1)) {
+                (None, true, true) => put::mean(to, p0, p1, w, depth),
+                (None, true, _) => put::one(to, p0, w, depth),
+                (None, ..) => put::one(to, p1, w, depth),
+                (Some(e), true, true) => put::weighted_mean(to, p0, p1, w, depth, e),
+                (Some(e), true, _) => put::weighted(to, p0, w, depth, e.log2, e.lists[0]),
+                (Some(e), ..) => put::weighted(to, p1, w, depth, e.log2, e.lists[1]),
             }
-        }
+        });
         if explicit.is_some() {
-            self.tools.hit(if use0 && use1 {
+            self.tools.hit(if m.uses(0) && m.uses(1) {
                 Tool::WeightedBi
             } else {
                 Tool::WeightedUni
             });
         }
     }
+}
+
+/// Copies the block `f`, at whole places of `src`, to (`x`, `y`) of `plane`; false, with nothing
+/// copied, if it reaches outside `src`.
+fn copy(src: &Plane, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
+    fn copy<S: Sample>(from: Source<'_, S>, to: Target<'_, S>, w: usize, h: usize) {
+        let from = lines(from.data, from.at, from.stride, w);
+        for (to, from) in lines_mut(to.data, to.at, to.stride, w).zip(from).take(h) {
+            for (t, &s) in to.iter_mut().zip(from) {
+                *t = s;
+            }
+        }
+    }
+    let (Ok(fx), Ok(fy)) = (usize::try_from(f.x), usize::try_from(f.y)) else {
+        return false;
+    };
+    if fx + f.w > src.width || fy + f.h > src.height {
+        return false;
+    }
+    let (at, stride) = (src.at(fx, fy), src.width);
+    let (to, to_stride) = (plane.at(x, y), plane.width);
+    match (&src.samples, &mut plane.samples) {
+        (Samples::Bytes(from), Samples::Bytes(data)) => copy(
+            Source {
+                data: from,
+                at,
+                stride,
+            },
+            Target {
+                data,
+                at: to,
+                stride: to_stride,
+            },
+            f.w,
+            f.h,
+        ),
+        (Samples::Words(from), Samples::Words(data)) => copy(
+            Source {
+                data: from,
+                at,
+                stride,
+            },
+            Target {
+                data,
+                at: to,
+                stride: to_stride,
+            },
+            f.w,
+            f.h,
+        ),
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! its pictures ([`Stats`]).
 
 use crate::picture::Picture;
+use crate::plane::{Samples, lines};
 
 /// A decoded picture, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -53,26 +54,44 @@ pub(crate) type Crop = [usize; 4];
 pub(crate) fn write(picture: &Picture, crop: Crop, out: &mut Vec<u8>) {
     let [left, top, w, h] = crop;
     let [luma, cb, cr] = &picture.planes;
-    let wide = picture.bit_depth > 8;
-    let up = 16u32.saturating_sub(picture.bit_depth);
-    out.clear();
-    let put = |out: &mut Vec<u8>, s: u16| {
-        if wide {
-            out.extend_from_slice(&(s << up).to_le_bytes());
-        } else {
-            out.push(s as u8);
-        }
-    };
-    for y in top..top + h {
-        for &s in luma.row(left, y, w) {
-            put(out, s);
-        }
-    }
     let (cl, ct, cw, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
-    for y in ct..ct + ch {
-        for (&u, &v) in cb.row(cl, y, cw).iter().zip(cr.row(cl, y, cw)) {
-            put(out, u);
-            put(out, v);
+    let each = if picture.bit_depth > 8 { 2 } else { 1 };
+    out.resize((w * h + 2 * cw * ch) * each, 0);
+    let (y_out, uv_out) = out.split_at_mut(w * h * each);
+    let (y_out, uv_out) = (
+        y_out.chunks_exact_mut((w * each).max(1)),
+        uv_out.chunks_exact_mut((2 * cw * each).max(1)),
+    );
+    let (at, cat) = (luma.at(left, top), cb.at(cl, ct));
+    match (&luma.samples, &cb.samples, &cr.samples) {
+        (Samples::Bytes(y), Samples::Bytes(u), Samples::Bytes(v)) => {
+            for (to, from) in y_out.zip(lines(y, at, luma.width, w)) {
+                for (to, &s) in to.iter_mut().zip(from) {
+                    *to = s;
+                }
+            }
+            let chroma = lines(u, cat, cb.width, cw).zip(lines(v, cat, cr.width, cw));
+            for (to, (u, v)) in uv_out.zip(chroma) {
+                for (to, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
+                    *to = [u, v];
+                }
+            }
         }
+        (Samples::Words(y), Samples::Words(u), Samples::Words(v)) => {
+            let up = 16u32.saturating_sub(picture.bit_depth);
+            for (to, from) in y_out.zip(lines(y, at, luma.width, w)) {
+                for (to, &s) in to.as_chunks_mut().0.iter_mut().zip(from) {
+                    *to = (s << up).to_le_bytes();
+                }
+            }
+            let chroma = lines(u, cat, cb.width, cw).zip(lines(v, cat, cr.width, cw));
+            for (to, (u, v)) in uv_out.zip(chroma) {
+                for (to, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
+                    let ([a, b], [c, d]) = ((u << up).to_le_bytes(), (v << up).to_le_bytes());
+                    *to = [a, b, c, d];
+                }
+            }
+        }
+        _ => {}
     }
 }

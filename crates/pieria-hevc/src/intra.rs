@@ -3,6 +3,7 @@
 //! predictors, written in the block's place.
 
 use crate::picture::Cell;
+use crate::plane::{Sample, lines_mut, of_either};
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
 
@@ -26,24 +27,13 @@ pub(crate) struct Around {
 }
 
 impl Around {
-    /// p[−1][y], for y from −1.
+    /// The samples up the left side from p[−1][2n − 1] to p[−1][0], the corner, and those
+    /// along the top.
     #[inline]
-    fn left(&self, y: isize) -> i32 {
-        self.at(2 * self.n as isize - 1 - y)
-    }
-
-    /// p[x][−1], for x from −1.
-    #[inline]
-    fn top(&self, x: isize) -> i32 {
-        self.at(2 * self.n as isize + 1 + x)
-    }
-
-    #[inline]
-    fn at(&self, i: isize) -> i32 {
-        usize::try_from(i)
-            .ok()
-            .and_then(|i| self.line.get(i))
-            .map_or(0, |&v| i32::from(v))
+    fn sides(&self) -> (&[u16], u16, &[u16]) {
+        let (left, rest) = self.line.split_at((2 * self.n).min(64));
+        let (&corner, top) = rest.split_first().unwrap_or((&0, &[]));
+        (left, corner, top.get(..2 * self.n).unwrap_or_default())
     }
 
     /// Fills the samples not `available` from the nearest available one before them, or the
@@ -69,33 +59,32 @@ impl Around {
     /// Says whether the strong filter ran.
     pub(crate) fn smooth(&mut self, strong: bool, bit_depth: u32) -> bool {
         let n = self.n;
-        let (corner, end_left, end_top) =
-            (self.at(2 * n as isize), self.at(0), self.at(4 * n as isize));
+        let (left, corner, top) = self.sides();
+        let corner = i32::from(corner);
+        let ends = [left.first(), top.last()].map(|s| s.map_or(0, |&s| i32::from(s)));
+        let middles = [left.get(n), top.get(n - 1)].map(|s| s.map_or(0, |&s| i32::from(s)));
         let flat = |end: i32, middle: i32| (corner + end - 2 * middle).abs() < 1 << (bit_depth - 5);
-        if strong
-            && flat(end_top, self.top(n as isize - 1))
-            && flat(end_left, self.left(n as isize - 1))
-        {
-            for i in 0..63 {
-                let ramp = |end: i32| (((63 - i) * corner + (i + 1) * end + 32) >> 6) as u16;
-                let (l, t) = (2 * n - 1 - i as usize, 2 * n + 1 + i as usize);
-                if let Some(s) = self.line.get_mut(l) {
-                    *s = ramp(end_left);
-                }
-                if let Some(s) = self.line.get_mut(t) {
-                    *s = ramp(end_top);
-                }
+        if strong && flat(ends[0], middles[0]) && flat(ends[1], middles[1]) {
+            let (left, right) = self.line.split_at_mut(64);
+            let ramp = |i: i32, end: i32| (((64 - i) * corner + i * end + 32) >> 6) as u16;
+            for ((i, l), t) in (0..64)
+                .zip(left.iter_mut().rev())
+                .zip(right.iter_mut().skip(1))
+            {
+                (*l, *t) = (ramp(i + 1, ends[0]), ramp(i + 1, ends[1]));
             }
             return true;
         }
-        let mut before = end_left;
-        for i in 1..4 * n {
-            let here = self.at(i as isize);
-            let after = self.at(i as isize + 1);
-            if let Some(s) = self.line.get_mut(i) {
-                *s = ((before + 2 * here + after + 2) >> 2) as u16;
-            }
-            before = here;
+        let before = self.line;
+        for (s, near) in self
+            .line
+            .iter_mut()
+            .skip(1)
+            .zip(before.array_windows())
+            .take(4 * n - 1)
+        {
+            let [a, b, c] = near.map(u32::from);
+            *s = ((a + 2 * b + c + 2) >> 2) as u16;
         }
         false
     }
@@ -103,97 +92,154 @@ impl Around {
     /// The block predicted in `mode` (8.4.4.2.4 to 8.4.4.2.6), a line after another in `out`;
     /// `edge` says whether the DC, horizontal and vertical modes filter their first line and
     /// column (luma blocks under 32 samples).
-    pub(crate) fn predict(&self, mode: u8, edge: bool, bit_depth: u32, out: &mut [u16]) {
-        let n = self.n;
-        let most = (1i32 << bit_depth) - 1;
-        let mut put = |x: usize, y: usize, v: i32| {
-            if let Some(s) = out.get_mut(y * n + x) {
-                *s = v as u16;
-            }
-        };
+    pub(crate) fn predict<S: Sample>(&self, mode: u8, edge: bool, bit_depth: u32, out: &mut [S]) {
         match mode {
-            0 => {
-                let shift = n.trailing_zeros() + 1;
-                let (right, bottom) = (self.top(n as isize), self.left(n as isize));
-                for y in 0..n {
-                    for x in 0..n {
-                        let (xi, yi, ni) = (x as i32, y as i32, n as i32);
-                        let v = (ni - 1 - xi) * self.left(y as isize)
-                            + (xi + 1) * right
-                            + (ni - 1 - yi) * self.top(x as isize)
-                            + (yi + 1) * bottom
-                            + ni;
-                        put(x, y, v >> shift);
-                    }
-                }
-            }
-            1 => {
-                let sum: i32 = (0..n as isize).map(|i| self.top(i) + self.left(i)).sum();
-                let dc = (sum + n as i32) >> (n.trailing_zeros() + 1);
-                for y in 0..n {
-                    for x in 0..n {
-                        put(x, y, dc);
-                    }
-                }
-                if edge {
-                    put(0, 0, (self.left(0) + 2 * dc + self.top(0) + 2) >> 2);
-                    for i in 1..n {
-                        put(i, 0, (self.top(i as isize) + 3 * dc + 2) >> 2);
-                        put(0, i, (self.left(i as isize) + 3 * dc + 2) >> 2);
-                    }
-                }
-            }
-            _ => self.angular(mode, edge, most, &mut put),
+            0 => self.planar(out),
+            1 => self.dc(edge, out),
+            _ => self.angular(mode, edge, (1 << bit_depth) - 1, out),
         }
     }
 
-    /// The angular modes, 2 to 34 (8.4.4.2.6).
-    fn angular(&self, mode: u8, edge: bool, most: i32, put: &mut impl FnMut(usize, usize, i32)) {
-        let n = self.n as isize;
+    /// The planar mode, 0 (8.4.4.2.4).
+    fn planar<S: Sample>(&self, out: &mut [S]) {
+        let n = self.n;
+        let shift = n.trailing_zeros() + 1;
+        let (left, _, top) = self.sides();
+        let (bottom_left, left) = left.split_at(n);
+        let bottom = bottom_left.last().copied().unwrap_or(0);
+        let right = top.get(n).copied().unwrap_or(0);
+        let lines = out.chunks_exact_mut(n).zip(left.iter().rev());
+        // Every sum is of weights that add to 2n, 64 at most, times samples of 10 bits at most,
+        // and n: 65504, which 16 bits hold.
+        for (y, (line, &left)) in (0..n as u16).zip(lines) {
+            let down = n as u16 - 1 - y;
+            // What doesn't change along the line, and the rounding.
+            let level = (y + 1) * bottom + n as u16;
+            for (x, (s, &top)) in (0..n as u16).zip(line.iter_mut().zip(top)) {
+                let across = (n as u16 - 1 - x) * left + (x + 1) * right;
+                *s = S::from_short(((across + down * top + level) >> shift) as i16);
+            }
+        }
+    }
+
+    /// The DC mode, 1 (8.4.4.2.5).
+    fn dc<S: Sample>(&self, edge: bool, out: &mut [S]) {
+        let n = self.n;
+        let (left, _, top) = self.sides();
+        let left = left.get(n..).unwrap_or_default();
+        let sum: i32 = left
+            .iter()
+            .chain(top.iter().take(n))
+            .map(|&s| i32::from(s))
+            .sum();
+        let dc = (sum + n as i32) >> (n.trailing_zeros() + 1);
+        out.iter_mut().take(n * n).for_each(|s| *s = S::new(dc));
+        if !edge {
+            return;
+        }
+        for (s, &t) in out.iter_mut().zip(top).take(n) {
+            *s = S::new((i32::from(t) + 3 * dc + 2) >> 2);
+        }
+        for (line, &l) in out.chunks_exact_mut(n).zip(left.iter().rev()) {
+            if let Some(s) = line.first_mut() {
+                *s = S::new((i32::from(l) + 3 * dc + 2) >> 2);
+            }
+        }
+        if let (Some(s), Some(&l), Some(&t)) = (out.first_mut(), left.last(), top.first()) {
+            *s = S::new((i32::from(l) + 2 * dc + i32::from(t) + 2) >> 2);
+        }
+    }
+
+    /// The angular modes, 2 to 34 (8.4.4.2.6). The horizontal ones, 2 to 17, are the vertical
+    /// ones with the two sides, and then the block's lines and columns, swapped.
+    fn angular<S: Sample>(&self, mode: u8, edge: bool, most: i32, out: &mut [S]) {
+        let n = self.n;
         let angle = ANGLE
             .get(usize::from(mode).wrapping_sub(2))
             .copied()
             .unwrap_or(0);
         let vertical = mode >= 18;
-        // The main side read along, and the other, which lends samples before its start.
-        let main = |i: isize| if vertical { self.top(i) } else { self.left(i) };
-        let side = |i: isize| if vertical { self.left(i) } else { self.top(i) };
-        let inverse = INVERSE_ANGLE
-            .get(usize::from(mode).wrapping_sub(11))
-            .copied()
-            .unwrap_or(0) as isize;
-        let reference = |i: isize| {
-            if i >= 0 {
-                main(i - 1)
-            } else {
-                side(-1 + ((i * inverse + 128) >> 8))
-            }
-        };
-        for along in 0..n {
-            let step = (along + 1) * angle as isize;
-            let (idx, fact) = (step >> 5, (step & 31) as i32);
-            for across in 0..n {
-                let a = reference(across + idx + 1);
-                let v = if fact == 0 {
-                    a
-                } else {
-                    ((32 - fact) * a + fact * reference(across + idx + 2) + 16) >> 5
-                };
-                let (x, y) = if vertical {
-                    (across, along)
-                } else {
-                    (along, across)
-                };
-                put(x as usize, y as usize, v);
+        // `ref`, from ref[ −n ] on: the main side from the corner on, and before it the
+        // samples of the other side the angle reaches.
+        let mut main = [0u16; 32 + 65];
+        let mut other = [0u16; 65];
+        let (left, corner, top) = self.sides();
+        let (before, from) = main.split_at_mut(n);
+        for line in [&mut *from, &mut other[..]] {
+            if let Some(s) = line.first_mut() {
+                *s = corner;
             }
         }
-        if edge && angle == 0 {
-            let corner = self.top(-1);
-            for i in 0..n {
-                let v = (main(0) + ((side(i) - corner) >> 1)).clamp(0, most);
-                let (x, y) = if vertical { (0, i) } else { (i, 0) };
-                put(x as usize, y as usize, v);
+        let up = left.iter().rev();
+        if vertical {
+            from.iter_mut().skip(1).zip(top).for_each(|(s, &t)| *s = t);
+            other.iter_mut().skip(1).zip(up).for_each(|(s, &l)| *s = l);
+        } else {
+            from.iter_mut().skip(1).zip(up).for_each(|(s, &l)| *s = l);
+            other.iter_mut().skip(1).zip(top).for_each(|(s, &t)| *s = t);
+        }
+        if angle < 0 {
+            let inverse = INVERSE_ANGLE
+                .get(usize::from(mode).wrapping_sub(11))
+                .copied()
+                .unwrap_or(0);
+            let reached = (-(n as i32 * angle) >> 5) as usize;
+            for (i, s) in (1..=reached as i32).zip(before.iter_mut().rev()) {
+                let at = (-i * inverse + 128) >> 8;
+                *s = other.get(at as usize).copied().unwrap_or(0);
             }
+        }
+        if vertical {
+            along(&main, n, angle, out);
+        } else {
+            let mut block = [S::default(); 32 * 32];
+            along(&main, n, angle, &mut block);
+            transpose(&block, n, out);
+        }
+        if edge && angle == 0 {
+            // The first column of mode 26, or line of mode 10, follows the other side's slope.
+            let first = main.get(n + 1).map_or(0, |&s| i32::from(s));
+            let slope = |s: u16| first + ((i32::from(s) - i32::from(corner)) >> 1);
+            let step = if vertical { n } else { 1 };
+            for (s, &o) in out
+                .iter_mut()
+                .step_by(step)
+                .zip(other.iter().skip(1))
+                .take(n)
+            {
+                *s = S::new(slope(o).clamp(0, most));
+            }
+        }
+    }
+}
+
+/// The lines of an angular mode's block: line `y` reads `refs`, `ref` from ref[ −n ] on, at
+/// (`y` + 1) * `angle` thirty-seconds of a sample further than the line's own places.
+fn along<S: Sample>(refs: &[u16; 97], n: usize, angle: i32, out: &mut [S]) {
+    for (y, line) in (1..).zip(out.chunks_exact_mut(n).take(n)) {
+        let (idx, fact) = ((y * angle) >> 5, (y * angle) & 31);
+        let from = (n as i32 + 1 + idx) as usize;
+        let near = refs.get(from..).unwrap_or_default();
+        if fact == 0 {
+            for (s, &a) in line.iter_mut().zip(near) {
+                *s = S::from_short(a as i16);
+            }
+            continue;
+        }
+        let far = near.get(1..).unwrap_or_default();
+        for (s, (&a, &b)) in line.iter_mut().zip(near.iter().zip(far)) {
+            // Below 2^15 with samples of 10 bits, so 16-bit lanes hold it.
+            let sum = (32 - fact) as u16 * a + fact as u16 * b + 16;
+            *s = S::from_short((sum >> 5) as i16);
+        }
+    }
+}
+
+/// Swaps the lines and columns of an `n` by `n` block.
+fn transpose<S: Sample>(block: &[S], n: usize, out: &mut [S]) {
+    for (y, line) in block.chunks_exact(n).take(n).enumerate() {
+        for (to, &s) in out.iter_mut().skip(y).step_by(n).zip(line) {
+            *to = s;
         }
     }
 }
@@ -203,56 +249,8 @@ impl SliceDecoder<'_> {
     /// in intra `mode`, from the samples decoded around it.
     pub(crate) fn predict_intra(&mut self, c: usize, x: usize, y: usize, log2: u32, mode: u8) {
         let n = 1usize << log2;
-        let sub = usize::from(c > 0);
-        let mut around = Around { line: [0; 129], n };
-        let mut available = [false; 129];
-        // A neighbouring sample at (`sx`, `sy`) of the component, if it may be used.
-        let constrained = self.pps.constrained_intra_pred;
-        let mut hidden = false;
-        let Some(plane) = self.pic.planes.get(c) else {
-            return;
-        };
-        let unit = 4 >> sub;
-        let mut gather = |start: usize, len: usize, sx: isize, sy: isize, dx: isize, dy: isize| {
-            let (xl, yl) = ((sx << sub) as i32, (sy << sub) as i32);
-            let mut ok = self.available(x << sub, y << sub, xl, yl);
-            if ok && constrained && !self.pic.cell(xl as usize, yl as usize).has(Cell::INTRA) {
-                ok = false;
-                hidden = true;
-            }
-            if !ok {
-                return;
-            }
-            for i in 0..len {
-                let (px, py) = (sx + dx * i as isize, sy + dy * i as isize);
-                if let (Some(s), Some(a)) =
-                    (around.line.get_mut(start + i), available.get_mut(start + i))
-                {
-                    *s = plane.get(px as usize, py as usize);
-                    *a = true;
-                }
-            }
-        };
-        let (xi, yi) = (x as isize, y as isize);
-        // Up the left side in units of 4 luma samples, the corner, then along the top.
-        for u in 0..2 * n / unit {
-            let bottom = yi + (2 * n - 1 - u * unit) as isize;
-            gather(u * unit, unit, xi - 1, bottom, 0, -1);
-            gather(
-                2 * n + 1 + u * unit,
-                unit,
-                xi + (u * unit) as isize,
-                yi - 1,
-                1,
-                0,
-            );
-        }
-        gather(2 * n, 1, xi - 1, yi - 1, 0, 0);
-        if hidden {
-            self.tools.hit(Tool::ConstrainedIntra);
-        }
         let depth = self.p.bit_depth;
-        around.substitute(&available, depth);
+        let mut around = self.around(c, x, y, n);
         let distance = (i32::from(mode) - 26)
             .abs()
             .min((i32::from(mode) - 10).abs());
@@ -270,14 +268,126 @@ impl SliceDecoder<'_> {
             };
             self.tools.hit(tool);
         }
-        let mut block = [0u16; 32 * 32];
-        around.predict(mode, c == 0 && n < 32, depth, &mut block);
         if let Some(plane) = self.pic.planes.get_mut(c) {
-            for (line, row) in block.chunks_exact(n).take(n).enumerate() {
-                plane.row_mut(x, y + line, n).copy_from_slice(row);
-            }
+            let (at, stride) = (plane.at(x, y), plane.width);
+            of_either!(&mut plane.samples, d => {
+                let mut block = [Default::default(); 32 * 32];
+                around.predict(mode, c == 0 && n < 32, depth, &mut block);
+                for (to, from) in lines_mut(d, at, stride, n).zip(block.chunks_exact(n)).take(n) {
+                    for (t, &s) in to.iter_mut().zip(from) {
+                        *t = s;
+                    }
+                }
+            });
         }
         self.count_intra(mode, n);
+    }
+
+    /// The samples around the block of `n` samples at (`x`, `y`) of component `c`, those that
+    /// may not be used filled in (8.4.4.2.2).
+    fn around(&mut self, c: usize, x: usize, y: usize, n: usize) -> Around {
+        let sub = usize::from(c > 0);
+        let mut around = Around { line: [0; 129], n };
+        let Some(plane) = self.pic.planes.get(c) else {
+            return around;
+        };
+        // Whether the sample at (`sx`, `sy`) of the component is decoded and in the slice and
+        // tile.
+        let there = |sx: usize, sy: usize| {
+            self.available(x << sub, y << sub, (sx << sub) as i32, (sy << sub) as i32)
+        };
+        // The blocks of `n` around are each one of the quadtree's, so decoded whole or not at
+        // all: how many samples there are to use below left, left, above and above right.
+        let (left, top) = (x > 0 && there(x - 1, y), y > 0 && there(x, y - 1));
+        let corner = x > 0 && y > 0 && there(x - 1, y - 1);
+        let below = x > 0 && there(x - 1, y + n);
+        let right = y > 0 && there(x + n, y - 1);
+        let below = if below {
+            n.min(plane.height - y - n)
+        } else {
+            0
+        };
+        let right = if right { n.min(plane.width - x - n) } else { 0 };
+        let counts = [
+            below,
+            if left { n } else { 0 },
+            usize::from(corner),
+            if top { n } else { 0 },
+            right,
+        ];
+        let starts = [n - below, n, 2 * n, 2 * n + 1, 3 * n + 1];
+        if left {
+            let at = plane.at(x - 1, y);
+            of_either!(&plane.samples, d => {
+                let column = d.get(at..).unwrap_or_default().iter().step_by(plane.width);
+                let to = around.line.iter_mut().take(2 * n).rev();
+                for (s, v) in to.zip(column).take(n + below) {
+                    *s = v.int() as u16;
+                }
+            });
+        }
+        if y > 0 {
+            let (above, at) = self.pic.undeblocked(c, y - 1, self.p.ctb_log2 - sub as u32);
+            let (from, len) = (x - usize::from(corner), 2 * n + 1);
+            let to = around
+                .line
+                .iter_mut()
+                .skip(2 * n + 1 - usize::from(corner))
+                .take(len);
+            of_either!(above, d => {
+                let line = d.get(at + from..at + plane.width).unwrap_or_default();
+                for (s, v) in to.zip(line) {
+                    *s = v.int() as u16;
+                }
+            });
+        }
+        let whole = counts.iter().sum::<usize>() == 4 * n + 1;
+        if whole && !self.pps.constrained_intra_pred {
+            return around;
+        }
+        let mut available = [false; 129];
+        for (start, count) in starts.into_iter().zip(counts) {
+            available
+                .iter_mut()
+                .skip(start)
+                .take(count)
+                .for_each(|a| *a = true);
+        }
+        if self.pps.constrained_intra_pred {
+            self.hide_inter(&mut available, [x, y], sub, n);
+        }
+        around.substitute(&available, self.p.bit_depth);
+        around
+    }
+
+    /// Takes out of the `available` samples around a block those that aren't intra predicted,
+    /// which constrained intra prediction may not use.
+    fn hide_inter(
+        &mut self,
+        available: &mut [bool; 129],
+        [x, y]: [usize; 2],
+        sub: usize,
+        n: usize,
+    ) {
+        let mut hidden = false;
+        for (i, a) in available
+            .iter_mut()
+            .enumerate()
+            .take(4 * n + 1)
+            .filter(|(_, a)| **a)
+        {
+            let (sx, sy) = if i < 2 * n {
+                (x.wrapping_sub(1), y + 2 * n - 1 - i)
+            } else {
+                ((x + i).wrapping_sub(2 * n + 1), y.wrapping_sub(1))
+            };
+            if !self.pic.cell(sx << sub, sy << sub).has(Cell::INTRA) {
+                (*a, hidden) = (false, true);
+            }
+        }
+        if hidden {
+            self.tools.hit(Tool::ConstrainedIntra);
+        }
     }
 
     fn count_intra(&mut self, mode: u8, n: usize) {

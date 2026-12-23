@@ -8,12 +8,11 @@ use pieria_headers::nal::rbsp;
 
 use super::checks::supported;
 use super::{Decoder, Shared, Sink};
-use crate::deblock::Deblock;
 use crate::error::DecodeError;
 use crate::inter::Weights;
 use crate::layout::Layout;
 use crate::picture::{Current, NO_SLICE, Picture, RefEntry, SliceInfo};
-use crate::sao::SampleOffset;
+use crate::rows::Filters;
 use crate::slice::{self, Carried, Refs, Segment};
 use crate::tools::Tool;
 use crate::transform::Factors;
@@ -79,17 +78,17 @@ impl Decoder {
         };
         self.output(&begun.output, sink)?;
         let depth = u32::from(shared.sps.bit_depth_luma_minus8) + 8;
-        let made = Current::new(&shared.layout, depth, &self.limits);
         let slot = usize::from(begun.slot);
-        let picture = match made {
-            Ok(p) => p,
-            Err(e) => {
-                // The buffer has begun the picture: end it there, with nothing in its slot.
-                self.unfill(slot);
-                let _ = self.dpb.end_picture();
-                return Err(e.into());
-            }
-        };
+        let mut picture = std::mem::take(&mut self.room);
+        let (w, h) = (shared.layout.width, shared.layout.height);
+        // Lost blocks show the last picture's samples, or what theirs were before decoding.
+        let grey = self.last.as_ref().is_none_or(|p| !p.fits(w, h, depth));
+        if let Err(e) = picture.begin(&shared.layout, depth, &self.limits, grey, &self.pool) {
+            // The buffer has begun the picture: end it there, with nothing in its slot.
+            self.unfill(slot);
+            let _ = self.dpb.end_picture();
+            return Err(e.into());
+        }
         // Pictures 8.3.3 makes up for references the stream doesn't hold are grey.
         for r in begun.references.iter().filter(|r| r.generated) {
             let at = usize::from(r.slot);
@@ -260,22 +259,19 @@ impl Decoder {
         };
         let shared = current.shared;
         let layout = &*shared.layout;
-        self.stats.concealed_blocks += conceal(&mut current.picture, layout, self.last.as_deref());
-        Deblock {
+        let picture = &mut current.picture;
+        picture.cover(layout.height);
+        self.stats.concealed_blocks += conceal(picture, layout, self.last.as_deref());
+        picture.rows.count_all();
+        Filters {
             lay: layout,
+            sps: &shared.sps,
             pps: &shared.pps,
             tools: &mut self.tools,
         }
-        .run(&mut current.picture);
-        if shared.sps.sample_adaptive_offset_enabled {
-            SampleOffset {
-                lay: layout,
-                sps: &shared.sps,
-                pps: &shared.pps,
-            }
-            .run(&mut current.picture, &mut self.before);
-        }
-        let picture = Arc::new(current.picture.finish(layout, current.poc, &self.limits));
+        .run(picture);
+        let picture = Arc::new(picture.finish(layout, current.poc, &self.pool));
+        self.room = current.picture;
         let slot = current.slot;
         let window = shared.sps.conformance_window.unwrap_or([0; 4]);
         let [left, right, top, bottom] = window.map(|v| v as usize * 2);
@@ -337,8 +333,8 @@ fn conceal(pic: &mut Current, layout: &Layout, from: Option<&Picture>) -> u64 {
             let (px, py, n) = (x >> sub, y >> sub, size >> sub);
             let w = n.min(to.width.saturating_sub(px));
             for line in py..(py + n).min(to.height) {
-                to.row_mut(px, line, w)
-                    .copy_from_slice(src.row(px, line, w));
+                let at = to.at(px, line);
+                to.samples.copy(at, &src.samples, src.at(px, line), w);
             }
         }
     }
