@@ -114,7 +114,7 @@ fn the_sum_of_absolute_differences_reads_what_a_window_would() {
 #[test]
 fn whole_sample_components_predict_as_both_filters_would() {
     use super::{ROUND0, ROUND1, SCALE_SUBPEL_BITS, taps};
-    use crate::simd;
+    use crate::simd::plain;
     let p = planes(40, 36, |x, y| {
         (((x * 37 + y * 101) * 2654435761) >> 7) as u16 % 1024
     });
@@ -145,9 +145,9 @@ fn whole_sample_components_predict_as_both_filters_would() {
                 let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
                 let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
                 let mut mid = vec![0; w * (h + 7)];
-                simd::filter_rows_twin(&window, (w, h + 7), &hf, ROUND0, &mut mid);
+                plain::filter_rows(&window, (w, h + 7), &hf, ROUND0, &mut mid);
                 let mut want = vec![0; w * h];
-                simd::filter_columns_twin(&mid, (w, h), &vf, (ROUND1, 1023), &mut want);
+                plain::filter_columns(&mid, (w, h), &vf, (ROUND1, 1023), &mut want);
                 assert_eq!(got, want, "plane {plane}, {w} x {h}, {mv:?}");
             }
         }
@@ -157,7 +157,7 @@ fn whole_sample_components_predict_as_both_filters_would() {
 #[test]
 fn whole_sample_components_predict_chroma_that_varies_as_both_filters_would() {
     use super::{ROUND0, ROUND1, SCALE_SUBPEL_BITS, taps};
-    use crate::simd;
+    use crate::simd::plain;
     // Every plane varies from sample to sample, so a chroma block predicted through the
     // wrong pass differs from the two passes in full.
     let hash = |x: usize, y: usize, k: usize| (((x * 37 + y * 101 + k) * 2654435761) >> 7) as u16;
@@ -182,9 +182,9 @@ fn whole_sample_components_predict_chroma_that_varies_as_both_filters_would() {
                 let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
                 let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
                 let mut mid = vec![0; w * (h + 7)];
-                simd::filter_rows_twin(&window, (w, h + 7), &hf, ROUND0, &mut mid);
+                plain::filter_rows(&window, (w, h + 7), &hf, ROUND0, &mut mid);
                 let mut want = vec![0; w * h];
-                simd::filter_columns_twin(&mid, (w, h), &vf, (ROUND1, 1023), &mut want);
+                plain::filter_columns(&mid, (w, h), &vf, (ROUND1, 1023), &mut want);
                 assert_eq!(got, want, "plane {plane}, {w} x {h}, {mv:?}");
             }
         }
@@ -220,5 +220,23 @@ fn the_sparse_sum_is_that_of_one_sample_in_sixteen() {
             want,
             "{dx}, {dy}"
         );
+    }
+}
+
+#[test]
+fn a_reference_past_the_bit_depth_is_filtered_to_samples_within_it() {
+    // What a caller may hand in against the documentation: no meaning, but no panic either.
+    let p = planes(32, 32, |x, y| {
+        if (x + y) % 3 == 0 {
+            0
+        } else {
+            u16::MAX - x as u16
+        }
+    });
+    let r = Reference::new(&p, 32, 32).unwrap();
+    for mv in [[0, 6], [2, 0], [-14, 10]] {
+        let mut out = vec![-1; 64];
+        predict(&r, 0, 8, 8, 8, 8, mv, 10, &mut out);
+        assert!(out.iter().all(|s| (0..1024).contains(s)), "{mv:?}");
     }
 }

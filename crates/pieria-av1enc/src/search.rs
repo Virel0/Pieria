@@ -24,7 +24,7 @@ use crate::inter::Reference;
 use crate::plane::Plane;
 use crate::predict::Place;
 use crate::preset::Effort;
-use crate::quant::{Quantizer, end_of_block, estimate_bits, trim};
+use crate::quant::{Quantizer, estimate_bits};
 use crate::simd;
 use crate::transform::inverse_2d;
 
@@ -42,7 +42,7 @@ pub(crate) fn lambda(quantizer: &Quantizer) -> f64 {
 /// The result of coding one transform block one way.
 struct Trial {
     levels: Vec<i32>,
-    recon: Vec<i32>,
+    recon: Vec<u16>,
     cost: f64,
 }
 
@@ -59,9 +59,9 @@ struct Scratch {
     /// Room for an inter prediction's two passes.
     inter: crate::inter::Room,
     /// A block's source samples, by plane, while it is decided.
-    sources: [Vec<i32>; 3],
+    sources: [Vec<u16>; 3],
     /// The vectors of the last block's predictions, for the next block's.
-    preds: [Vec<i32>; 3],
+    preds: [Vec<u16>; 3],
 }
 
 /// What a square's coding changes, to put back when another way wins.
@@ -198,14 +198,15 @@ impl<'a> Search<'a> {
         y: usize,
         tx: usize,
         kind: u8,
-        pred: &[i32],
-        source: &[i32],
+        pred: &[u16],
+        source: &[u16],
     ) -> Trial {
         let n = pred.len();
         let mut room = std::mem::take(&mut self.scratch);
         room.residual.clear();
+        let differences = source.iter().zip(pred);
         room.residual
-            .extend(source.iter().zip(pred).map(|(s, p)| s - p));
+            .extend(differences.map(|(&s, &p)| i32::from(s) - i32::from(p)));
         // The transforms write every value of a block they hold whole, so what the trial
         // before left in their outputs needs no clearing.
         let whole = tx < 4 && n == (4usize << tx) * (4usize << tx);
@@ -214,14 +215,14 @@ impl<'a> Search<'a> {
         self.forward
             .transform_in(residual, tx, kind, coefficients, &mut room.forward);
         let mut levels = vec![0; n];
-        self.quantizer.quantize(coefficients, tx, &mut levels);
-        let step = f64::from(self.quantizer.ac()) / if tx >= 3 { 2.0 } else { 1.0 };
-        trim(coefficients, &mut levels, tx, step, self.lambda);
+        let quantizer = &self.quantizer;
+        let mut eob = quantizer.quantize_trimmed(coefficients, tx, self.lambda, &mut levels);
         if !self.coefficients {
             levels.fill(0);
+            eob = 0;
         }
         let mut recon = pred.to_vec();
-        if end_of_block(&levels, tx) > 0 {
+        if eob > 0 {
             sized(&mut room.dequant, n, whole);
             self.quantizer.dequantize(&levels, tx, &mut room.dequant);
             sized(&mut room.inverse, n, whole);
@@ -229,17 +230,18 @@ impl<'a> Search<'a> {
             if inverse_2d(&room.dequant, tx, kind, depth, &mut room.inverse) {
                 let max = (1i32 << self.frame.bit_depth) - 1;
                 for (r, d) in recon.iter_mut().zip(&room.inverse) {
-                    *r = (*r + d).clamp(0, max);
+                    *r = (i32::from(*r) + d).clamp(0, max) as u16;
                 }
             } else {
                 // Coefficients whose inverse transform leaves the ranges 7.13.2 requires
                 // aren't sent: the block is coded without them, as its prediction.
                 levels.fill(0);
+                eob = 0;
             }
         }
         self.scratch = room;
         let distortion = self.distortion(plane, x, y, &recon, source);
-        let cost = distortion + self.lambda * estimate_bits(&levels, tx);
+        let cost = distortion + self.lambda * estimate_bits(&levels, tx, eob);
         Trial {
             levels,
             recon,
@@ -249,9 +251,12 @@ impl<'a> Search<'a> {
 
     /// The squared error of `recon` against `source`, square blocks of `plane` at `x`, `y`,
     /// over the samples inside the visible frame.
-    fn distortion(&self, plane: usize, x: usize, y: usize, recon: &[i32], source: &[i32]) -> f64 {
+    fn distortion(&self, plane: usize, x: usize, y: usize, recon: &[u16], source: &[u16]) -> f64 {
         let w = recon.len().isqrt();
         let (vw, vh) = self.frame.visible(plane);
+        if x + w <= vw && y + w <= vh {
+            return simd::rows::sse(recon, source) as f64;
+        }
         let mut distortion = 0.0;
         for (i, (rs, ss)) in recon.chunks(w).zip(source.chunks(w)).enumerate() {
             if y + i >= vh {
@@ -263,7 +268,7 @@ impl<'a> Search<'a> {
                 ss.get(..visible).unwrap_or(ss),
             );
             // A sum of integers well under 2^53: the same in any order.
-            distortion += simd::sse(rs, ss) as f64;
+            distortion += simd::rows::sse(rs, ss) as f64;
         }
         distortion
     }
@@ -290,11 +295,13 @@ impl<'a> Search<'a> {
     }
 
     /// Writes `recon`, `w` samples square, into `plane` at `x`, `y`.
-    fn apply(&mut self, plane: usize, x: usize, y: usize, w: usize, recon: &[i32]) {
+    fn apply(&mut self, plane: usize, x: usize, y: usize, w: usize, recon: &[u16]) {
         if let Some(p) = self.frame.recon.get_mut(plane) {
             for (i, line) in recon.chunks(w).enumerate() {
-                for (dst, &v) in p.row_mut(x, y + i, w).iter_mut().zip(line) {
-                    *dst = v as u16;
+                let row = p.row_mut(x, y + i, w);
+                let held = row.len().min(line.len());
+                if let (Some(row), Some(line)) = (row.get_mut(..held), line.get(..held)) {
+                    row.copy_from_slice(line);
                 }
             }
         }
@@ -364,18 +371,18 @@ fn region(plane: usize, r: usize, c: usize, n: usize) -> (usize, usize, usize) {
 }
 
 /// The `w` × `w` samples of `plane` at `x`, `y`, by rows.
-fn block(plane: &Plane, x: usize, y: usize, w: usize) -> Vec<i32> {
+fn block(plane: &Plane, x: usize, y: usize, w: usize) -> Vec<u16> {
     let mut out = Vec::new();
     block_into(plane, x, y, w, &mut out);
     out
 }
 
 /// [`block`]'s samples in place of what `out` holds.
-fn block_into(plane: &Plane, x: usize, y: usize, w: usize, out: &mut Vec<i32>) {
+fn block_into(plane: &Plane, x: usize, y: usize, w: usize, out: &mut Vec<u16>) {
     out.clear();
     out.reserve(w * w);
     for i in 0..w {
-        out.extend(plane.row(x, y + i, w).iter().map(|&s| i32::from(s)));
+        out.extend_from_slice(plane.row(x, y + i, w));
     }
     out.resize(w * w, 0);
 }

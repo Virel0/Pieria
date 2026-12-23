@@ -12,6 +12,9 @@
 //! bits before a fifth is added). After it the values may wrap, and the result is thrown
 //! away, as the single transform's is.
 
+mod narrow;
+
+use self::narrow::Narrow;
 use super::{Steps, cos128, iadst_steps, idct_steps, inverse_2d_single, round2, sin128};
 use crate::tables::{TRANSFORM_ROW_SHIFT, tx_type};
 
@@ -179,8 +182,8 @@ impl Steps for Wide {
 /// them make a stream that isn't conformant, which decoders may reconstruct differently, so
 /// an encoder must not send them; `residual` is then of no use.
 ///
-/// Rows, then columns, go through the 1D transform [`LANES`] at a time; rows of
-/// zeros, which give zeros, are left out. Coefficients beyond the bits 7.12.3 clamps them
+/// Rows, then columns, go through the 1D transform [`LANES`] at a time, or
+/// [`narrow::LANES`] where their values have 16 bits; rows of zeros, which give zeros, are left out. Coefficients beyond the bits 7.12.3 clamps them
 /// to, which the lanes don't hold, go through [`inverse_2d_single`].
 #[must_use]
 pub(crate) fn inverse_2d(
@@ -203,40 +206,122 @@ pub(crate) fn inverse_2d(
     let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
     let row_adst = matches!(kind, tx_type::DCT_ADST | tx_type::ADST_ADST);
     let (lo, hi) = (-(1i32 << (col_clamp - 1)), (1i32 << (col_clamp - 1)) - 1);
+    // Eight at a time in 16 bits where the pass is held to those, four in 32 otherwise.
+    let eight = |clamp: u32| clamp == 16 && w >= narrow::LANES;
     let mut ok = true;
-    let bands = dequant
-        .chunks(w * LANES)
-        .zip(residual.chunks_mut(w * LANES));
-    for (input, output) in bands.take(w / LANES) {
+    let band = w * if eight(row_clamp) {
+        narrow::LANES
+    } else {
+        LANES
+    };
+    for (input, output) in dequant
+        .chunks(band)
+        .zip(residual.chunks_mut(band))
+        .take(w * w / band)
+    {
         if input.iter().all(|&d| d == 0) {
             output.fill(0);
             continue;
         }
-        let mut wide = Wide::new(row_clamp);
-        for (l, row) in input.chunks(w).enumerate() {
-            for (t, &d) in wide.t.iter_mut().zip(row) {
-                t.get_mut(l).into_iter().for_each(|t| *t = d);
-            }
+        let rounded = |v: i32| round2(v, row_shift).clamp(lo, hi);
+        ok &= if eight(row_clamp) {
+            narrow_rows(input, output, (n, row_adst), rounded)
+        } else {
+            wide_rows(input, output, (n, row_adst, row_clamp), rounded)
+        };
+    }
+    if eight(col_clamp) {
+        for j in (0..w).step_by(narrow::LANES) {
+            ok &= narrow_columns(residual, j, (n, column_adst));
         }
-        ok &= wide.inverse(n, row_adst);
-        for (l, row) in output.chunks_mut(w).enumerate() {
-            for (o, t) in row.iter_mut().zip(&wide.t) {
-                *o = round2(t.get(l).copied().unwrap_or(0), row_shift).clamp(lo, hi);
-            }
+    } else {
+        for j in (0..w).step_by(LANES) {
+            ok &= wide_columns(residual, j, (n, column_adst, col_clamp));
         }
     }
-    for j in (0..w).step_by(LANES) {
-        let mut wide = Wide::new(col_clamp);
-        for (t, row) in wide.t.iter_mut().zip(residual.chunks(w)) {
-            if let Some(src) = row.get(j..j + LANES) {
-                t.copy_from_slice(src);
-            }
+    ok
+}
+
+/// The 1D transform (`n` and whether it is the ADST) of the [`LANES`] rows of `input`, held
+/// to the bits given, into `output` through `rounded`; and whether every value stayed in range.
+fn wide_rows(
+    input: &[i32],
+    output: &mut [i32],
+    (n, adst, bits): (u32, bool, u32),
+    rounded: impl Fn(i32) -> i32,
+) -> bool {
+    let w = 1usize << n;
+    let mut wide = Wide::new(bits);
+    for (l, row) in input.chunks(w).enumerate() {
+        for (t, &d) in wide.t.iter_mut().zip(row) {
+            t.get_mut(l).into_iter().for_each(|t| *t = d);
         }
-        ok &= wide.inverse(n, column_adst);
-        for (t, row) in wide.t.iter().zip(residual.chunks_mut(w)) {
-            for (o, &v) in row.iter_mut().skip(j).zip(t) {
-                *o = round2(v, 4);
-            }
+    }
+    let ok = wide.inverse(n, adst);
+    for (l, row) in output.chunks_mut(w).enumerate() {
+        for (o, t) in row.iter_mut().zip(&wide.t) {
+            *o = rounded(t.get(l).copied().unwrap_or(0));
+        }
+    }
+    ok
+}
+
+/// [`wide_rows`] of the [`narrow::LANES`] rows of `input`, of values of 16 bits.
+fn narrow_rows(
+    input: &[i32],
+    output: &mut [i32],
+    (n, adst): (u32, bool),
+    rounded: impl Fn(i32) -> i32,
+) -> bool {
+    let w = 1usize << n;
+    let mut wide = Narrow::new();
+    for (l, row) in input.chunks(w).enumerate() {
+        for (t, &d) in wide.t.iter_mut().zip(row) {
+            t.get_mut(l).into_iter().for_each(|t| *t = d as i16);
+        }
+    }
+    let ok = wide.inverse(n, adst);
+    for (x, t) in wide.rows().take(w).enumerate() {
+        let t = t.map(&rounded);
+        for (row, v) in output.chunks_mut(w).zip(t) {
+            row.get_mut(x).into_iter().for_each(|o| *o = v);
+        }
+    }
+    ok
+}
+
+/// The 1D transform of the [`LANES`] columns of `residual` from column `j`, and 7.13.3's last
+/// rounding, in place; and whether every value stayed in range.
+fn wide_columns(residual: &mut [i32], j: usize, (n, adst, bits): (u32, bool, u32)) -> bool {
+    let w = 1usize << n;
+    let mut wide = Wide::new(bits);
+    for (t, row) in wide.t.iter_mut().zip(residual.chunks(w)) {
+        if let Some(src) = row.get(j..j + LANES) {
+            t.copy_from_slice(src);
+        }
+    }
+    let ok = wide.inverse(n, adst);
+    for (t, row) in wide.t.iter().zip(residual.chunks_mut(w)) {
+        for (o, &v) in row.iter_mut().skip(j).zip(t) {
+            *o = round2(v, 4);
+        }
+    }
+    ok
+}
+
+/// [`wide_columns`] of [`narrow::LANES`] columns of values of 16 bits.
+fn narrow_columns(residual: &mut [i32], j: usize, (n, adst): (u32, bool)) -> bool {
+    let w = 1usize << n;
+    let mut wide = Narrow::new();
+    for (t, row) in wide.t.iter_mut().zip(residual.chunks(w)) {
+        for (t, &v) in t.iter_mut().zip(row.iter().skip(j)) {
+            *t = v as i16;
+        }
+    }
+    let ok = wide.inverse(n, adst);
+    for (t, row) in wide.rows().zip(residual.chunks_mut(w)) {
+        for (o, v) in row.iter_mut().skip(j).zip(t) {
+            *o = round2(v, 4);
         }
     }
     ok

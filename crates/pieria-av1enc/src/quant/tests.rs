@@ -66,3 +66,83 @@ fn trimming_drops_a_lone_small_level_and_keeps_a_large_one() {
     trim(&coefficients, &mut levels, 0, 100.0, 10.0);
     assert_eq!(levels[15], 4);
 }
+
+/// Numbers from a fixed seed, 0 to `below - 1`.
+fn random(state: &mut u64, below: u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 33) % below
+}
+
+#[test]
+fn trimmed_levels_are_those_quantized_then_trimmed() {
+    use super::trim;
+    let mut state = 17;
+    for (depth, qindex) in [(8, 1), (8, 40), (8, 120), (8, 255), (10, 90), (10, 255)] {
+        let q = Quantizer::new(depth, qindex);
+        for tx in 0..4 {
+            let n = (4usize << tx) * (4 << tx);
+            let step = f64::from(q.ac) / if tx >= 3 { 2.0 } else { 1.0 };
+            for (round, reach) in [0.4, 1.0, 1.4, 3.0, 40.0, 1e5].into_iter().enumerate() {
+                for lambda in [0.0, 0.01, 0.12, 0.5] {
+                    let lambda = lambda * f64::from(q.ac).powi(2) / 64.0;
+                    let coefficients: Vec<f64> = (0..n)
+                        .map(|i| {
+                            let share = random(&mut state, 1 << 30) as f64 / f64::from(1 << 29);
+                            // Nothing in the last rows for some, so that blocks end early.
+                            let held = i < n / (1 + round % 3);
+                            f64::from(u8::from(held)) * (share - 1.0) * reach * step
+                        })
+                        .collect();
+                    let mut expected = vec![0; n];
+                    q.quantize(&coefficients, tx, &mut expected);
+                    trim(&coefficients, &mut expected, tx, step, lambda);
+                    let mut levels = vec![5; n];
+                    let eob = q.quantize_trimmed(&coefficients, tx, lambda, &mut levels);
+                    assert_eq!(levels, expected, "{depth} {qindex} {tx} {reach} {lambda}");
+                    assert_eq!(eob, end_of_block(&expected, tx));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn small_levels_dequantize_as_any_do() {
+    let mut state = 23;
+    for (depth, qindex) in [(8, 0), (8, 100), (8, 255), (10, 200), (10, 255)] {
+        let q = Quantizer::new(depth, qindex);
+        for tx in 0..4 {
+            let n = (4usize << tx) * (4 << tx);
+            // Within 16 bits, at their ends, and past them.
+            for reach in [3, 1000, 32_767, 32_768, 1 << 20] {
+                let mut levels: Vec<i32> = (0..n)
+                    .map(|_| random(&mut state, 2 * reach + 1) as i32 - reach as i32)
+                    .collect();
+                levels[n - 1] = -(reach as i32);
+                levels[n / 2] = reach as i32;
+                let (mut out, mut expected) = (vec![1; n], vec![2; n]);
+                q.dequantize(&levels, tx, &mut out);
+                q.dequantize_any(&levels, tx, &mut expected);
+                assert_eq!(out, expected, "{depth} {qindex} {tx} {reach}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_table_of_bits_holds_what_is_counted() {
+    use super::{LEVEL_BITS, estimate_bits, level_bits};
+    assert_eq!(level_bits(2).to_bits(), 3.4f64.to_bits());
+    assert_eq!(level_bits(3), 4.2);
+    assert_eq!(level_bits(6), 8.2);
+    assert_eq!(LEVEL_BITS[255].to_bits(), level_bits(255).to_bits());
+    let mut levels = [0; 16];
+    assert_eq!(estimate_bits(&levels, 0, 0), 1.0);
+    // Default_Scan_4x4 starts 0, 1, 4: levels past the table's end are counted too.
+    levels[0] = -300;
+    levels[4] = 1;
+    let bits = 2.0 + 3f64.log2() + (4.2 + 2.0 * 298f64.log2()) + 0.6 + 2.2;
+    assert_eq!(estimate_bits(&levels, 0, 3), bits);
+}

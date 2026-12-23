@@ -112,7 +112,7 @@ pub(crate) fn edges(frame: &Plane, place: &Place) -> Edges {
 
 /// Predicts a square block `1 << log2` wide with `mode` and `angle_delta` (for the
 /// directional modes, -3 to 3) into `out`, by rows.
-pub(crate) fn predict(e: &Edges, place: &Place, mode: u8, angle_delta: i32, out: &mut [i32]) {
+pub(crate) fn predict(e: &Edges, place: &Place, mode: u8, angle_delta: i32, out: &mut [u16]) {
     let w = 1usize << place.log2;
     if mode::directional(mode) {
         let angle = i32::from(MODE_TO_ANGLE.get(usize::from(mode)).copied().unwrap_or(0));
@@ -127,14 +127,14 @@ pub(crate) fn predict(e: &Edges, place: &Place, mode: u8, angle_delta: i32, out:
 }
 
 /// The directional process (7.11.2.4) with neither edge upsampled.
-fn directional(e: &Edges, w: usize, angle: i32, out: &mut [i32]) {
+fn directional(e: &Edges, w: usize, angle: i32, out: &mut [u16]) {
     let h = w;
     let derivative = |i: i32| i64::from(DR_INTRA_DERIVATIVE.get(i as usize).copied().unwrap_or(0));
     for (i, line) in out.chunks_mut(w).enumerate().take(h) {
         let i = i as i64;
         for (j, p) in line.iter_mut().enumerate() {
             let j = j as i64;
-            *p = if angle < 90 {
+            let v = if angle < 90 {
                 let dx = derivative(angle);
                 let idx = (i + 1) * dx;
                 let base = (idx >> 6) + j;
@@ -166,6 +166,7 @@ fn directional(e: &Edges, w: usize, angle: i32, out: &mut [i32]) {
             } else {
                 e.left(i)
             };
+            *p = v as u16;
         }
     }
 }
@@ -177,7 +178,7 @@ fn blend(a: i32, b: i32, shift: i64) -> i32 {
 }
 
 /// The DC process (7.11.2.5).
-fn dc(e: &Edges, place: &Place, out: &mut [i32]) {
+fn dc(e: &Edges, place: &Place, out: &mut [u16]) {
     let w = 1i64 << place.log2;
     let sum = |f: &dyn Fn(i64) -> i32| (0..w).map(|k| i64::from(f(k))).sum::<i64>();
     let max = (1i64 << place.bit_depth) - 1;
@@ -192,11 +193,11 @@ fn dc(e: &Edges, place: &Place, out: &mut [i32]) {
     };
     out.iter_mut()
         .take((w * w) as usize)
-        .for_each(|p| *p = value as i32);
+        .for_each(|p| *p = value as u16);
 }
 
 /// The smooth processes (7.11.2.6).
-fn smooth(e: &Edges, log2: u32, mode: u8, out: &mut [i32]) {
+fn smooth(e: &Edges, log2: u32, mode: u8, out: &mut [u16]) {
     let weights: &[u16] = match log2 {
         2 => &SM_WEIGHTS_4,
         3 => &SM_WEIGHTS_8,
@@ -211,17 +212,18 @@ fn smooth(e: &Edges, log2: u32, mode: u8, out: &mut [i32]) {
             let (wy, wx) = (weight(i), weight(j));
             let vertical = wy * e.above(j as i64) + (256 - wy) * e.left(last);
             let horizontal = wx * e.left(i as i64) + (256 - wx) * e.above(last);
-            *p = match mode {
+            let v = match mode {
                 mode::SMOOTH => (vertical + horizontal + 256) >> 9,
                 mode::SMOOTH_V => (vertical + 128) >> 8,
                 _ => (horizontal + 128) >> 8,
             };
+            *p = v as u16;
         }
     }
 }
 
 /// The Paeth predictor of the basic process (7.11.2.2).
-fn paeth(e: &Edges, w: usize, out: &mut [i32]) {
+fn paeth(e: &Edges, w: usize, out: &mut [u16]) {
     let corner = e.above(-1);
     for (i, line) in out.chunks_mut(w).enumerate().take(w) {
         let left = e.left(i as i64);
@@ -233,13 +235,14 @@ fn paeth(e: &Edges, w: usize, out: &mut [i32]) {
                 (base - top).abs(),
                 (base - corner).abs(),
             );
-            *p = if p_left <= p_top && p_left <= p_corner {
+            let v = if p_left <= p_top && p_left <= p_corner {
                 left
             } else if p_top <= p_corner {
                 top
             } else {
                 corner
             };
+            *p = v as u16;
         }
     }
 }
