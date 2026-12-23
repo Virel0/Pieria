@@ -7,7 +7,7 @@
 
 use crate::frame::Mv;
 use crate::plane::Plane;
-use crate::simd;
+use crate::simd::{self, taps::Source};
 use crate::tables::SUBPEL_FILTERS;
 
 /// `REF_SCALE_SHIFT`.
@@ -106,7 +106,15 @@ impl<'a> Reference<'a> {
 
     /// Copies the `w` × `h` samples of `plane` whose top left is at `x`, `y` (which may lie
     /// outside the plane) into `out`, by rows.
-    pub(crate) fn window(&self, plane: usize, x: i64, y: i64, w: usize, h: usize, out: &mut [i32]) {
+    pub(crate) fn window<S: From<u16>>(
+        &self,
+        plane: usize,
+        x: i64,
+        y: i64,
+        w: usize,
+        h: usize,
+        out: &mut [S],
+    ) {
         let (Some(&pw), Some(&ph), Some(p), Some(&stride)) = (
             self.widths.get(plane),
             self.heights.get(plane),
@@ -125,15 +133,41 @@ impl<'a> Reference<'a> {
                 let start = row * stride + x as usize;
                 if let Some(src) = p.get(start..start + w) {
                     for (d, &s) in line.iter_mut().zip(src) {
-                        *d = i32::from(s);
+                        *d = s.into();
                     }
                 }
             } else {
                 for (j, d) in line.iter_mut().enumerate() {
-                    *d = self.at(plane, x + j as i64, y + i as i64);
+                    *d = (self.at(plane, x + j as i64, y + i as i64) as u16).into();
                 }
             }
         }
+    }
+
+    /// The `w` × `h` samples of `plane` whose top left is at `x`, `y`: where they lie in the
+    /// plane if it holds them all, else gathered in `room` as [`Reference::window`] does.
+    fn samples<'b>(
+        &'b self,
+        plane: usize,
+        (x, y): (i64, i64),
+        (w, h): (usize, usize),
+        room: &'b mut Vec<u16>,
+    ) -> Source<'b> {
+        if let (Some(&pw), Some(&ph), Some(p), Some(&stride)) = (
+            self.widths.get(plane),
+            self.heights.get(plane),
+            self.planes.get(plane),
+            self.strides.get(plane),
+        ) && let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y))
+            && x + w <= pw
+            && y + h <= ph
+        {
+            return (p.get(y * stride + x..).unwrap_or(&[]), stride);
+        }
+        room.clear();
+        room.resize(w * h, 0);
+        self.window(plane, x, y, w, h, room);
+        (room, w)
     }
 }
 
@@ -271,15 +305,16 @@ fn start(pos: usize, mv: i32, sub: u32) -> i64 {
 }
 
 /// The taps of `Subpel_Filters[ filter ][ phase ]`.
-fn taps(filter: usize, phase: usize) -> [i32; 8] {
-    let mut out = [0; 8];
+fn taps_16(filter: usize, phase: usize) -> [i16; 8] {
     let from = (filter * 16 + phase) * 8;
-    if let Some(t) = SUBPEL_FILTERS.get(from..from + 8) {
-        for (o, &v) in out.iter_mut().zip(t) {
-            *o = i32::from(v);
-        }
-    }
-    out
+    let taps = SUBPEL_FILTERS.get(from..).and_then(|t| t.first_chunk());
+    taps.copied().unwrap_or([0; 8])
+}
+
+/// [`taps_16`] in 32 bits.
+#[cfg(test)]
+fn taps(filter: usize, phase: usize) -> [i32; 8] {
+    taps_16(filter, phase).map(i32::from)
 }
 
 /// Vectors the two passes of a prediction work in, kept from one prediction to the next:
@@ -287,14 +322,19 @@ fn taps(filter: usize, phase: usize) -> [i32; 8] {
 /// read.
 #[derive(Debug, Default)]
 pub(crate) struct Room {
-    /// The reference samples the first pass filters.
-    window: Vec<i32>,
-    /// The first pass's rows.
-    rows: Vec<i32>,
+    /// The reference samples the first pass filters, where the plane doesn't hold them all.
+    window: Vec<u16>,
+    /// The first pass's rows, at most 15 bits and a sign (`simd::taps`).
+    rows: Vec<i16>,
+    /// The rows of the last [`Column`] given back.
+    column: Vec<i16>,
+    /// Predictions a refinement measures one after another, and the best of them.
+    pub(crate) tried: Vec<u16>,
+    pub(crate) kept: Vec<u16>,
 }
 
-/// Predicts the `w` × `h` block of `plane` at `x`, `y` from `reference` moved by `mv`, into
-/// `out` by rows: the block inter prediction process (7.11.3.4) and the clip of 7.11.3.1.
+/// [`predict_in`] into samples of 32 bits.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments, reason = "the process's own inputs")]
 pub(crate) fn predict(
     reference: &Reference<'_>,
@@ -307,19 +347,32 @@ pub(crate) fn predict(
     bit_depth: u8,
     out: &mut [i32],
 ) {
-    let room = &mut Room::default();
-    predict_in(reference, (plane, x, y), (w, h), mv, bit_depth, out, room);
+    let (mut samples, room) = (vec![0; w * h], &mut Room::default());
+    let samples = samples.as_mut_slice();
+    predict_in(
+        reference,
+        (plane, x, y),
+        (w, h),
+        mv,
+        bit_depth,
+        samples,
+        room,
+    );
+    for (d, &s) in out.iter_mut().zip(&*samples) {
+        *d = i32::from(s);
+    }
 }
 
-/// [`predict`] for the block at `at` (its plane, `x` and `y`) of `size` (`w` and `h`),
-/// working in `room`.
+/// Predicts the `w` × `h` block of `plane` at `x`, `y` from `reference` moved by `mv`, into
+/// `out` by rows, working in `room`: the block inter prediction process (7.11.3.4) and the
+/// clip of 7.11.3.1.
 pub(crate) fn predict_in(
     reference: &Reference<'_>,
     (plane, x, y): (usize, usize, usize),
     (w, h): (usize, usize),
     mv: Mv,
     bit_depth: u8,
-    out: &mut [i32],
+    out: &mut [u16],
     room: &mut Room,
 ) {
     let sub = u32::from(plane > 0);
@@ -334,7 +387,7 @@ pub(crate) fn predict_in(
     // The rows the first pass makes: all the second filters from, or the block's own.
     let (rows, top) = if fy == 0 { (h, iy) } else { (h + 7, iy - 3) };
     first_pass(reference, plane, (ix, fx), (top, rows), (w, room));
-    second_pass(&room.rows, (w, h), fy, (1 << bit_depth) - 1, out);
+    second_pass(&room.rows, (w, h), fy, bit_depth, out);
 }
 
 /// The first pass of 7.11.3.4 for a block `w` wide whose first column is `ix` and whose
@@ -351,92 +404,50 @@ fn first_pass(
     (top, rows): (i64, usize),
     (w, room): (usize, &mut Room),
 ) {
-    let Room {
-        window,
-        rows: intermediate,
-    } = room;
-    intermediate.clear();
-    intermediate.resize(w * rows, 0);
+    // Whatever an earlier pass left in the rows is written over.
+    room.rows.resize(w * rows, 0);
     if fx == 0 {
-        reference.window(plane, ix, top, w, rows, intermediate);
-        for v in intermediate {
-            *v <<= 7 - ROUND0;
+        let (samples, stride) = reference.samples(plane, (ix, top), (w, rows), &mut room.window);
+        for (line, row) in room.rows.chunks_mut(w).zip(samples.chunks(stride)) {
+            for (d, &s) in line.iter_mut().zip(row) {
+                *d = (s << (7 - ROUND0)) as i16;
+            }
         }
     } else {
-        let ww = w + 7;
-        window.clear();
-        window.resize(ww * rows, 0);
-        reference.window(plane, ix - 3, top, ww, rows, window);
+        let source = reference.samples(plane, (ix - 3, top), (w + 7, rows), &mut room.window);
         // EIGHTTAP, or its four-tap form (filter 4) for a side of 4 or less.
-        let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
-        simd::filter_rows(window, (w, rows), &hf, ROUND0, intermediate);
+        let hf = taps_16(if w <= 4 { 4 } else { 0 }, fx);
+        let (at, narrow) = (simd::level(), reference.narrow);
+        simd::taps::along(at, source, (w, rows), &hf, narrow, &mut room.rows);
     }
 }
 
-/// The second pass of 7.11.3.4 and the clip to `max` of 7.11.3.1, into `out`: the `w` × `h`
-/// block filtered down the columns with the filter of phase `fy` from `intermediate`, the
-/// first pass's rows from 3 above the block's first, or from its first if `fy` is 0.
-fn second_pass(intermediate: &[i32], (w, h): (usize, usize), fy: usize, max: i32, out: &mut [i32]) {
+/// The second pass of 7.11.3.4 and the clip of 7.11.3.1 to `bit_depth` bits, into `out`: the
+/// `w` × `h` block filtered down the columns with the filter of phase `fy` from
+/// `intermediate`, the first pass's rows from 3 above the block's first, or from its first if
+/// `fy` is 0.
+fn second_pass(
+    intermediate: &[i16],
+    (w, h): (usize, usize),
+    fy: usize,
+    bit_depth: u8,
+    out: &mut [u16],
+) {
+    let max = (1u16 << bit_depth) - 1;
     if fy == 0 {
         let (shift, round) = (ROUND1 - 7, 1 << (ROUND1 - 8));
         for (d, &v) in out.iter_mut().zip(intermediate).take(w * h) {
-            *d = ((v + round) >> shift).clamp(0, max);
+            // Wrapping only for a caller's reference with samples past the bit depth.
+            *d = (v.wrapping_add(round) >> shift).clamp(0, max as i16) as u16;
         }
     } else {
-        let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
-        simd::filter_columns(intermediate, (w, h), &vf, (ROUND1, max), out);
+        let vf = taps_16(if h <= 4 { 4 } else { 0 }, fy);
+        simd::taps::down(simd::level(), intermediate, (w, h), &vf, max, out);
     }
 }
 
-/// The first pass of a luma block's prediction, kept for vectors that differ in their row
-/// component alone: they filter the same rows of the reference along the row, so the pass
-/// is made once, over the rows any of them needs, and each takes its own from it.
-pub(crate) struct Column {
-    /// The first pass's rows, `n` wide.
-    intermediate: Vec<i32>,
-    /// The reference row the first of them was made from.
-    top: i64,
-    /// The block's first row and its side.
-    y: usize,
-    n: usize,
-}
-
-impl Column {
-    /// The first pass for the `n` × `n` luma block at `x`, `y` moved by vectors whose column
-    /// component is `mv_column` and whose row components run from `rows.0` to `rows.1`.
-    pub(crate) fn new(
-        reference: &Reference<'_>,
-        (x, y, n): (usize, usize, usize),
-        mv_column: i32,
-        rows: (i32, i32),
-    ) -> Self {
-        let sx = start(x, mv_column, 0);
-        let (ix, fx) = (sx >> SCALE_SUBPEL_BITS, ((sx >> 6) & 15) as usize);
-        let first = start(y, rows.0, 0) >> SCALE_SUBPEL_BITS;
-        let last = start(y, rows.1, 0) >> SCALE_SUBPEL_BITS;
-        let top = first.min(last) - 3;
-        let count = (first.max(last) - top) as usize + n + 4;
-        let mut room = Room::default();
-        first_pass(reference, 0, (ix, fx), (top, count), (n, &mut room));
-        Self {
-            intermediate: room.rows,
-            top,
-            y,
-            n,
-        }
-    }
-
-    /// The block's prediction moved by the row component `mv_row`, which must lie in the
-    /// range the first pass was made for, into `out`: [`predict`]'s, sample for sample.
-    pub(crate) fn predict(&self, mv_row: i32, bit_depth: u8, out: &mut [i32]) {
-        let sy = start(self.y, mv_row, 0);
-        let (iy, fy) = (sy >> SCALE_SUBPEL_BITS, ((sy >> 6) & 15) as usize);
-        let from = if fy == 0 { iy } else { iy - 3 };
-        let skip = usize::try_from(from - self.top).unwrap_or(0) * self.n;
-        let rows = self.intermediate.get(skip..).unwrap_or(&[]);
-        second_pass(rows, (self.n, self.n), fy, (1 << bit_depth) - 1, out);
-    }
-}
+mod column;
+pub(crate) use column::Column;
 
 #[cfg(test)]
 mod edges;

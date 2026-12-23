@@ -9,7 +9,7 @@
 mod bound;
 
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
-use crate::inter::{Column, Reference, Room, predict, predict_in};
+use crate::inter::{Column, Reference, Room, predict_in};
 use crate::mvcode;
 use crate::plane::Plane;
 use crate::simd;
@@ -22,9 +22,9 @@ const MARGIN: i32 = 16;
 const MV_LIMIT: i32 = (1 << 14) - 8;
 
 /// The block searched for: its luma samples and where they lie.
-pub(crate) struct Target<'a> {
+pub(crate) struct Target<'a, S = u16> {
     /// The source samples, `n` × `n` by rows.
-    pub(crate) source: &'a [i32],
+    pub(crate) source: &'a [S],
     /// The top left sample's column.
     pub(crate) x: usize,
     /// Its row.
@@ -37,6 +37,30 @@ pub(crate) struct Target<'a> {
     pub(crate) bit_depth: u8,
 }
 
+#[cfg(test)]
+impl Target<'_, i32> {
+    /// `f` of the same target with samples of 16 bits.
+    fn narrowed<T>(&self, f: impl FnOnce(&Target<'_>) -> T) -> T {
+        let source: Vec<u16> = self.source.iter().map(|&s| s as u16).collect();
+        let Self {
+            x,
+            y,
+            n,
+            frame,
+            bit_depth,
+            ..
+        } = *self;
+        f(&Target {
+            source: &source,
+            x,
+            y,
+            n,
+            frame,
+            bit_depth,
+        })
+    }
+}
+
 /// The search's state: the best vector and its cost so far.
 struct Best {
     mv: Mv,
@@ -45,8 +69,13 @@ struct Best {
 
 /// [`search_with`] whose diamond starts at a step of 16 samples.
 #[cfg(test)]
-pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], rate: f64) -> Mv {
-    search_with(reference, t, starts, (rate, 16, true))
+pub(crate) fn search(
+    reference: &Reference<'_>,
+    t: &Target<'_, i32>,
+    starts: &[Mv],
+    rate: f64,
+) -> Mv {
+    t.narrowed(|t| search_with(reference, t, starts, (rate, 16, true)))
 }
 
 /// The best vector for `t`, starting from `starts` (in eighths of a sample, rounded to whole
@@ -74,7 +103,8 @@ pub(crate) fn search_with(
     let (lo, hi) = (lo.map(|v| v.max(-MV_LIMIT)), hi.map(|v| v.min(MV_LIMIT)));
     let clamp = |mv: Mv| [mv[0].clamp(lo[0], hi[0]), mv[1].clamp(lo[1], hi[1])];
     let mut buffer = vec![0; t.n * t.n];
-    let cost = |mv: Mv, buffer: &mut Vec<i32>| {
+    let mut room = Room::default();
+    let mut cost = |mv: Mv, buffer: &mut Vec<u16>| {
         let diff = [mv[0] - origin[0], mv[1] - origin[1]];
         if !diff
             .iter()
@@ -86,9 +116,11 @@ pub(crate) fn search_with(
             let (dx, dy) = (i64::from(mv[1] / 8), i64::from(mv[0] / 8));
             reference.window(0, t.x as i64 + dx, t.y as i64 + dy, t.n, t.n, buffer);
         } else {
-            predict(reference, 0, t.x, t.y, t.n, t.n, mv, t.bit_depth, buffer);
+            let (at, size) = ((0, t.x, t.y), (t.n, t.n));
+            predict_in(reference, at, size, mv, t.bit_depth, buffer, &mut room);
         }
-        simd::sad(t.source, buffer) as f64 + rate * mvcode::estimate_bits(diff)
+        f64::from(simd::rows::sad(simd::level(), t.source, buffer))
+            + rate * mvcode::estimate_bits(diff)
     };
     let mut best = Best {
         mv: [0, 0],
@@ -290,20 +322,25 @@ pub(crate) fn search_within(
 
 /// The vector among `mv` and the four quarter-sample neighbours beside it that predicts `t`
 /// best, each predicted through the decoder's own interpolation,
-/// with `rate` times the bits of its difference from `origin`; and that prediction, if any
-/// of the five could be coded. The three in `mv`'s column share the interpolation's first
-/// pass ([`Column`]); the others work in `room`.
+/// with `rate` times the bits of its difference from `origin`; and whether any of the five
+/// could be coded, the best one's prediction then being left in `room`'s `kept`. The three
+/// in `mv`'s column share the interpolation's first pass ([`Column`]). A vector's sum is
+/// only finished where it can still beat the best before it.
 pub(crate) fn refine_kept(
     reference: &Reference<'_>,
     t: &Target<'_>,
     (mv, origin): (Mv, Mv),
     rate: f64,
     room: &mut Room,
-) -> (Mv, Option<Vec<i32>>) {
-    let mut buffer = vec![0; t.n * t.n];
-    let mut kept = vec![0; t.n * t.n];
+) -> (Mv, bool) {
+    // Every prediction is written whole, so what these held before doesn't matter.
+    let mut buffer = std::mem::take(&mut room.tried);
+    let mut kept = std::mem::take(&mut room.kept);
+    buffer.resize(t.n * t.n, 0);
+    kept.resize(t.n * t.n, 0);
     let mut best = (mv, f64::MAX);
-    let column = Column::new(reference, (t.x, t.y, t.n), mv[1], (mv[0] - 2, mv[0] + 2));
+    let rows = (mv[0] - 2, mv[0] + 2);
+    let column = Column::new(reference, (t.x, t.y, t.n), mv[1], rows, room);
     for dr in -1..=1 {
         for dc in -1..=1 {
             if dr != 0 && dc != 0 {
@@ -321,20 +358,39 @@ pub(crate) fn refine_kept(
                 let (at, size) = ((0, t.x, t.y), (t.n, t.n));
                 predict_in(reference, at, size, v, t.bit_depth, &mut buffer, room);
             }
-            let cost = simd::sad(t.source, &buffer) as f64 + rate * mvcode::estimate_bits(diff);
+            let bits = rate * mvcode::estimate_bits(diff);
+            let pair = simd::rows::Pair {
+                block: (t.source, t.n),
+                against: (&buffer, t.n),
+                mean_with: None,
+                n: t.n,
+            };
+            let (at, stop) = (simd::level(), bound::losing(best.1, bits));
+            let sad = match t.bit_depth {
+                8 => simd::rows::sad_block_narrow(at, &pair, stop),
+                _ => simd::rows::sad_block(at, &pair, stop),
+            };
+            let cost = sad as f64 + bits;
             if cost < best.1 {
                 best = (v, cost);
                 std::mem::swap(&mut kept, &mut buffer);
             }
         }
     }
-    (best.0, (best.1 < f64::MAX).then_some(kept))
+    column.give_back(room);
+    (room.tried, room.kept) = (buffer, kept);
+    (best.0, best.1 < f64::MAX)
 }
 
 /// [`refine_kept`]'s vector alone.
 #[cfg(test)]
-pub(crate) fn refine(reference: &Reference<'_>, t: &Target<'_>, from: (Mv, Mv), rate: f64) -> Mv {
-    refine_kept(reference, t, from, rate, &mut Room::default()).0
+pub(crate) fn refine(
+    reference: &Reference<'_>,
+    t: &Target<'_, i32>,
+    from: (Mv, Mv),
+    rate: f64,
+) -> Mv {
+    t.narrowed(|t| refine_kept(reference, t, from, rate, &mut Room::default()).0)
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ pub(super) struct Choice {
     tx_type: u8,
     pub(super) skip: bool,
     levels: [Vec<i32>; 3],
-    recon: [Vec<i32>; 3],
+    recon: [Vec<u16>; 3],
     pub(super) cost: f64,
 }
 
@@ -105,7 +105,7 @@ impl Search<'_> {
                 continue;
             }
             tried.push(candidate.inter.mv);
-            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, (first, None));
+            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, (first, false));
             if best.as_ref().is_none_or(|(b, _)| choice.cost < b.cost) {
                 best = Some((choice, i));
             }
@@ -113,7 +113,7 @@ impl Search<'_> {
         if let (Some((b, i)), false) = (best.as_ref(), rest.is_empty())
             && let Some(candidate) = candidates.get(*i)
         {
-            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, (rest, None));
+            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, (rest, false));
             if choice.cost < b.cost {
                 best = Some((choice, *i));
             }
@@ -139,7 +139,7 @@ impl Search<'_> {
         &self,
         stack: &Stack,
         reference: &Reference<'_>,
-        source: &[i32],
+        source: &[u16],
         x: usize,
         y: usize,
         n: usize,
@@ -207,28 +207,27 @@ impl Search<'_> {
 
     /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
     /// cheaper of without residual and with, its luma with each transform type of `kinds`;
-    /// without residual if `kinds` is empty. `luma` is the candidate's luma prediction, if
-    /// the caller has made it already.
+    /// without residual if `kinds` is empty. If `luma`, the candidate's luma prediction is
+    /// the one a refinement left ([`motion::refine_kept`]).
     pub(super) fn evaluate(
         &mut self,
         candidate: &Candidate,
         (x, y, bsl): (usize, usize, u32),
         reference: &Reference<'_>,
-        sources: &[Vec<i32>; 3],
-        (kinds, luma): (&[u8], Option<Vec<i32>>),
+        sources: &[Vec<u16>; 3],
+        (kinds, luma): (&[u8], bool),
     ) -> Choice {
         let n = 4usize << bsl;
         let bit_depth = self.frame.bit_depth;
-        let mut luma = luma;
         // In the vectors the last block's predictions were made in.
         let mut preds = std::mem::take(&mut self.scratch.preds);
         for (plane, out) in preds.iter_mut().enumerate() {
-            if let (0, Some(made)) = (plane, luma.take()) {
-                *out = made;
+            if plane == 0 && luma {
+                std::mem::swap(out, &mut self.scratch.inter.kept);
                 continue;
             }
             let (side, sub) = if plane == 0 { (n, 0) } else { (n / 2, 1) };
-            out.clear();
+            // The prediction writes every sample.
             out.resize(side * side, 0);
             let (at, mv) = ((plane, x >> sub, y >> sub), candidate.inter.mv);
             let room = &mut self.scratch.inter;

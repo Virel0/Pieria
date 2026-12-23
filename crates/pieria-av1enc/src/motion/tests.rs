@@ -218,3 +218,67 @@ fn the_scout_finds_a_far_move_to_within_two_samples() {
     let mv = scout(&r, &moved, &far, 0);
     assert!(mv.iter().all(|v| v.abs() <= APART_LIMIT), "{mv:?}");
 }
+
+#[test]
+fn the_refinement_keeps_the_prediction_of_the_cheapest_vector() {
+    use super::refine_kept;
+    use crate::inter::{Room, predict_in};
+    use crate::mvcode;
+    let (w, h) = (64usize, 64usize);
+    let mut room = Room::default();
+    for (bit_depth, scale) in [(8u8, 1u16), (10, 4)] {
+        let plane = |dx: f64, dy: f64| -> Vec<u16> {
+            let at = move |x: usize, y: usize| pattern(x as f64 + dx, y as f64 + dy) * scale;
+            (0..h).flat_map(|y| (0..w).map(move |x| at(x, y))).collect()
+        };
+        let chroma = vec![128; w * h / 4];
+        let planes = [plane(0.0, 0.0), chroma.clone(), chroma];
+        let r = Reference::new(&planes, w, h).unwrap().within(bit_depth);
+        let current = plane(1.6, -0.8);
+        // Inside the frame, at its corners and past them, each size in the room the one
+        // before left.
+        for (x, y, n) in [(24, 24, 16), (0, 0, 8), (56, 56, 8), (0, 32, 32)] {
+            let source: Vec<u16> = (y..y + n)
+                .flat_map(|y| current[y * w + x..y * w + x + n].to_vec())
+                .collect();
+            let t = Target {
+                source: &source[..],
+                x,
+                y,
+                n,
+                frame: (w, h),
+                bit_depth,
+            };
+            for (mv, rate) in [
+                ([-4, 12], 0.0),
+                ([-8, 12], 3.5),
+                ([0, 0], 90.0),
+                ([-20, -36], 1.0),
+            ] {
+                let mut one = |v: [i32; 2]| {
+                    let mut out = vec![0u16; n * n];
+                    predict_in(&r, (0, x, y), (n, n), v, bit_depth, &mut out, &mut room);
+                    out
+                };
+                let mut best = (mv, f64::MAX, Vec::new());
+                for (dr, dc) in [(-2, 0), (0, -2), (0, 0), (0, 2), (2, 0)] {
+                    let v = [mv[0] + dr, mv[1] + dc];
+                    let out = one(v);
+                    let sad: u32 = out
+                        .iter()
+                        .zip(&source)
+                        .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                        .sum();
+                    let cost = f64::from(sad) + rate * mvcode::estimate_bits(v);
+                    if cost < best.1 {
+                        best = (v, cost, out);
+                    }
+                }
+                let (found, any) = refine_kept(&r, &t, (mv, [0, 0]), rate, &mut room);
+                assert!(any);
+                assert_eq!(found, best.0, "{x} {y} {n} {mv:?}");
+                assert_eq!(room.kept, best.2, "{x} {y} {n} {mv:?}");
+            }
+        }
+    }
+}

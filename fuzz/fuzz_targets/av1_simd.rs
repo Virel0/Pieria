@@ -1,11 +1,11 @@
 //! Runs pieria-av1enc's vector code with every instruction set the processor has and its
 //! scalar twins on any bytes and checks they agree, bit for bit: the matrix products of the
-//! forward transform, the eight-tap filters of inter prediction, the sums of absolute and
-//! squared differences, the motion search's sums over blocks of 16-bit samples, and the CDEF
-//! filter over a block, and the deblocking filter across the eight lines of an edge, at the
-//! sizes and in the ranges the encoder uses. Likewise the inverse
-//! transform on several rows or columns at once and on one at a time, which must agree on
-//! whether the coefficients stay in range and, when they do, on the residual.
+//! forward transform, the eight-tap filters of inter prediction, the motion search's sums of
+//! absolute differences over blocks, the CDEF filter over a block, and the deblocking filter
+//! across the eight lines of an edge, at the sizes and in the ranges the encoder uses.
+//! Likewise the inverse transform on several rows or columns at once and on one at a time,
+//! which must agree on whether the coefficients stay in range and, when they do, on the
+//! residual.
 
 #![no_main]
 
@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         let pair = [bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)];
         i16::from_le_bytes(pair)
     };
-    match kind % 7 {
+    match kind % 6 {
         0 => {
             // A transform's residuals (at most 17 bits) times its bases, then the bases times
             // the result: any finite values of those sizes.
@@ -36,20 +36,6 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         1 => {
-            // A window of samples of at most 10 bits and any taps of 8 bits.
-            let w = 1 + usize::from(size % 64);
-            let h = 1 + usize::from(extra % 64);
-            let taps: [i32; 8] = std::array::from_fn(|_| i32::from(next16() >> 8));
-            let window: Vec<i32> = (0..(w + 7) * (h + 7))
-                .map(|_| i32::from(next16()) & 1023)
-                .collect();
-            let max = if extra & 0x80 != 0 { 1023 } else { 255 };
-            let (each, twin) = twins::filters(&window, (w, h), &taps, max);
-            for out in each {
-                assert_eq!(out, twin);
-            }
-        }
-        3 => {
             // Coefficients of any 18 bits, or held to the clamp of 7.12.3 or to small values,
             // for every size, the four transform types and both bit depths.
             let tx = usize::from(size % 4);
@@ -73,8 +59,26 @@ fuzz_target!(|data: &[u8]| {
             if ok {
                 assert_eq!(wide, single);
             }
+            // Coefficients as fine as the forward transform's, some a hair's breadth from an
+            // edge between two levels, back to levels.
+            let step = 2.0 + f64::from(extra) * 28.0;
+            let coefficients: Vec<f64> = dequant
+                .iter()
+                .map(|&d| match d & 3 {
+                    0 => f64::from(d >> 2) / 64.0,
+                    1 => (f64::from(d >> 6) - 0.42) * step,
+                    2 => (f64::from(d >> 6) + 0.42) * step * (1.0 + f64::from(d & 63) * 1e-7),
+                    _ => f64::from(d) * 1.37,
+                })
+                .collect();
+            let most = (131_071.0 / step) as i32;
+            let worth = f64::from(size) / 256.0 * step * step / 64.0;
+            let (each, twin) = twins::levels_of(&coefficients, step, most, worth);
+            for out in each {
+                assert_eq!(out, twin);
+            }
         }
-        4 => {
+        2 => {
             // Two planes of any 16 bits, a block of up to 64 × 64 in each, the means with a
             // sample up to a row and one away, and a bound to stop at, often within reach.
             let n = 1 + usize::from(size % 64);
@@ -93,7 +97,7 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(out, twin);
             }
         }
-        5 => {
+        3 => {
             // A window of 12 rows of samples of at most 10 bits around a block of 4 × 4 or
             // 8 × 8, and up to 12 neighbours as a filter has them: weights that add up to at
             // most 24, strengths of 1 to 60, shifts up to 8, places up to 2 samples away.
@@ -119,7 +123,7 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
         }
-        6 => {
+        4 => {
             // Eight lines of samples of 8 or 10 bits across an edge of either direction, at
             // every size, level and sharpness: any samples, or each line near a level of
             // its own either side of the edge, as the wide filters need.
@@ -160,11 +164,35 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         _ => {
-            // Blocks of samples of 16 bits.
-            let n = usize::from(size) * 17 + usize::from(extra);
-            let a: Vec<i32> = (0..n).map(|_| i32::from(next16() as u16)).collect();
-            let b: Vec<i32> = (0..n).map(|_| i32::from(next16() as u16)).collect();
-            let (each, twin) = twins::differences(&a, &b);
+            // Rows of samples of 8 or 10 bits for blocks up to 64 × 64, more often of the
+            // sizes with vector code; taps the vector code takes (six, even, of magnitudes
+            // adding up to 256 at most) and ones it leaves to the twins.
+            let side = |v: u8| match v % 8 {
+                0 => 4,
+                k @ 1..=4 => 8 * usize::from(k),
+                5 => 64,
+                _ => 1 + usize::from(v >> 3),
+            };
+            let (w, h) = (side(size), side(extra));
+            let stride = w + 7 + usize::from(size >> 6);
+            let max = if extra & 0x80 != 0 { 1023 } else { 255 };
+            let taps: [[i16; 8]; 2] = std::array::from_fn(|_| {
+                let mut left = 256;
+                std::array::from_fn(|t| {
+                    let v = next16();
+                    if v & 15 == 0 {
+                        return v >> 9;
+                    }
+                    let most = if t == 0 || t == 7 { 0 } else { left / 2 };
+                    let tap = 2 * ((v >> 8) % (most + 1));
+                    left -= tap.abs();
+                    tap
+                })
+            });
+            let samples: Vec<u16> = (0..stride * (h + 7))
+                .map(|_| next16() as u16 & max)
+                .collect();
+            let (each, twin) = twins::taps(&samples, stride, (w, h), &taps, max);
             for out in each {
                 assert_eq!(out, twin);
             }
