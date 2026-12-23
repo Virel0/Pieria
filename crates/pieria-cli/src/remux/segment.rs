@@ -178,8 +178,12 @@ pub(crate) fn copy(
         // An unrelated track can continue for minutes past the selected movie.
         // Finish this preview on the video timeline when its duration is known.
         let duration = streams.video.duration_ns.or(report.duration_ns);
-        chunk.audio =
-            surround::render(source, index, limits, &request, duration).map_err(failure)?;
+        let selected = report
+            .streams
+            .get(index)
+            .ok_or_else(|| failure(invalid()))?;
+        chunk.audio = surround::render(source, index, &selected.codec, limits, &request, duration)
+            .map_err(failure)?;
     }
     complete(output, request.start.is_some(), cap)
 }

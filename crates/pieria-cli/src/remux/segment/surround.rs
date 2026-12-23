@@ -7,7 +7,7 @@ use pieria_aac::encoder::{DELAY, Encoder, Rate, Settings};
 use pieria_audio::Audio;
 use pieria_core::audio::FloatBlock;
 use pieria_downmix::{Layout, Levels};
-use pieria_probe::Codec;
+use pieria_probe::{AudioProfile, Codec};
 use pieria_remux::Frame;
 
 const RATE: u32 = 48_000;
@@ -33,14 +33,26 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
     // MP4 may leave the channel bed to the TrueHD major sync. The
     // decoder must still supply a supported layout on every block.
     let mp4 = matches!(report.container, Container::Mp4 | Container::QuickTime);
-    if !matches!(stream.codec, Codec::TrueHd)
-        || !matches!(&stream.details, Details::Audio(a)
-        if a.sample_rate == Some(RATE)
-            && match layout {
-                HostAac::Stereo => matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none()),
-                HostAac::Surround51 => a.channels == Some(6) && a.atmos == Some(false),
-            })
-    {
+    let Details::Audio(a) = &stream.details else {
+        return Err(failure(unsupported_audio()));
+    };
+    let compatible = match stream.codec {
+        Codec::TrueHd => match layout {
+            HostAac::Stereo => matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none()),
+            HostAac::Surround51 => a.channels == Some(6) && a.atmos == Some(false),
+        },
+        // The channel count alone cannot distinguish a normal surround bed
+        // from a height pair. Leave DTS:X and uncertain layouts to the caller.
+        Codec::Dts => {
+            a.profile == Some(AudioProfile::DtsHdMa)
+                && a.dts_x == Some(false)
+                && matches!(a.bit_depth, Some(16 | 24))
+                && a.channels == Some(u32::from(layout.channels()))
+                && a.speakers == pieria_probe::speakers::from_aac(layout.channels())
+        }
+        _ => false,
+    };
+    if a.sample_rate != Some(RATE) || !compatible {
         return Err(failure(unsupported_audio()));
     }
     Ok(request.audio)
@@ -55,6 +67,7 @@ fn boundary(ns: i64) -> i64 {
 pub(super) fn render(
     source: &(impl Source + Sync),
     stream: usize,
+    codec: &Codec,
     limits: &Limits,
     request: &Request,
     duration_ns: Option<u64>,
@@ -65,7 +78,7 @@ pub(super) fn render(
         .or_else(|| duration_ns.and_then(|v| i64::try_from(v).ok()))
         .ok_or_else(invalid)?;
     let output = request.aac.ok_or_else(unsupported_audio)?;
-    let mut window = Window::new(from, to, output)?;
+    let mut window = Window::new(from, to, output, limits)?;
     let seek = (window.begin * 1000 / i64::from(RATE)) as u64 * 1_000_000;
     let mut mixer = Mixing::new(Layout::Stereo, Levels::DEFAULT);
     let mut layout = None;
@@ -78,10 +91,19 @@ pub(super) fn render(
         |_| {},
         |audio, speakers, at| {
             left = left.checked_sub(audio.len()).ok_or_else(large)?;
-            let (rate, channels) = match audio {
-                Audio::Int(b) => (b.sample_rate, b.channels),
-                Audio::Float(b) => (b.sample_rate, b.channels),
+            // Both lossless decoders supply integers. A floating-point
+            // block would indicate a switch to the lossy DTS core.
+            let Audio::Int(block) = audio else {
+                return Err(unsupported_audio());
             };
+            let (rate, channels) = (block.sample_rate, block.channels);
+            if *codec == Codec::Dts
+                && (channels != output.channels()
+                    || (output == HostAac::Stereo
+                        && speakers != [pieria_probe::speakers::L, pieria_probe::speakers::R]))
+            {
+                return Err(unsupported_audio());
+            }
             if rate != RATE
                 || !(1..=8).contains(&channels)
                 || speakers.len() != usize::from(channels)
@@ -110,10 +132,10 @@ pub(super) fn render(
             )
         },
     )?;
-    if decoded.damaged > 0 || !matches!(decoded.codec, Codec::TrueHd) {
+    if decoded.damaged > 0 || decoded.codec != *codec {
         return Err(unsupported_audio());
     }
-    window.encode(limits, request.end.is_none())
+    window.encode(request.end.is_none())
 }
 
 // A channel count alone cannot distinguish the intended bed from a height
@@ -141,10 +163,36 @@ struct Window {
     next: i64,
     len: usize,
     samples: Vec<f32>,
+    base: i64,
+    encoder: Encoder,
+    encoded: Encoded,
+}
+
+struct Encoded {
+    first: i64,
+    end: i64,
+    pts: i64,
+    frames: Vec<Frame>,
+}
+
+impl Encoded {
+    fn add(&mut self, data: &[u8]) -> Result<(), Error> {
+        if (self.first..self.end).contains(&self.pts) {
+            self.frames.push(Frame {
+                pts: self.pts,
+                dts: self.pts,
+                duration: FRAME as u64,
+                keyframe: true,
+                data: data.to_vec(),
+            });
+        }
+        self.pts += FRAME;
+        Ok(())
+    }
 }
 
 impl Window {
-    fn new(from: i64, to: i64, output: HostAac) -> Result<Self, Error> {
+    fn new(from: i64, to: i64, output: HostAac, limits: &Limits) -> Result<Self, Error> {
         if from < 0 || to <= from || to - from > MAX_WINDOW {
             return Err(invalid());
         }
@@ -155,7 +203,15 @@ impl Window {
         // Warm up the transform before the first wanted frame and let it see
         // the following frame past a cut. At EOF the short tail stays zero.
         let begin = (first - 4 * FRAME).max(0);
-        let len = usize::try_from(end + FRAME - begin).map_err(|_| large())?;
+        // Stage at most eight frames of planar samples. The encoder keeps
+        // its own transform history and never sees a gap between batches.
+        let len = usize::try_from((end + FRAME - begin).min(8 * FRAME)).map_err(|_| large())?;
+        let mut settings = Settings::new(RATE, output.channels());
+        settings.rate = Rate::Average(match output {
+            HostAac::Stereo => 192_000,
+            HostAac::Surround51 => 384_000,
+        });
+        let encoder = Encoder::new(settings, limits)?.numbered_from((begin / FRAME) as u64);
         Ok(Self {
             output,
             begin,
@@ -164,6 +220,14 @@ impl Window {
             next: begin,
             len,
             samples: vec![0.0; len * usize::from(output.channels())],
+            base: begin,
+            encoder,
+            encoded: Encoded {
+                first,
+                end,
+                pts: begin - DELAY as i64,
+                frames: Vec::new(),
+            },
         })
     }
 
@@ -190,29 +254,38 @@ impl Window {
             if start - self.next > tolerance {
                 return Err(unsupported_audio());
             }
-            let count = (end - start) as usize;
-            let skip = (start - at) as usize;
-            for (channel, &plane) in order.iter().enumerate() {
-                let offset = channel * self.len + (start - self.begin) as usize;
-                let out = self
-                    .samples
-                    .get_mut(offset..offset + count)
-                    .ok_or_else(invalid)?;
-                match audio {
-                    Audio::Float(b) => {
-                        let samples = b
-                            .channel(plane)
-                            .and_then(|s| s.get(skip..skip + count))
-                            .ok_or_else(invalid)?;
-                        out.copy_from_slice(samples);
-                    }
-                    Audio::Int(b) => {
-                        let samples = b.channel_f32(plane).ok_or_else(invalid)?;
-                        for (dst, sample) in out.iter_mut().zip(samples.skip(skip)) {
-                            *dst = sample;
+            let mut start = start;
+            while start < end {
+                let edge = self.base + self.len as i64;
+                if start >= edge {
+                    self.flush()?;
+                    continue;
+                }
+                let count = (end.min(edge) - start) as usize;
+                let skip = (start - at) as usize;
+                for (channel, &plane) in order.iter().enumerate() {
+                    let offset = channel * self.len + (start - self.base) as usize;
+                    let out = self
+                        .samples
+                        .get_mut(offset..offset + count)
+                        .ok_or_else(invalid)?;
+                    match audio {
+                        Audio::Float(b) => {
+                            let samples = b
+                                .channel(plane)
+                                .and_then(|s| s.get(skip..skip + count))
+                                .ok_or_else(invalid)?;
+                            out.copy_from_slice(samples);
+                        }
+                        Audio::Int(b) => {
+                            let samples = b.channel_f32(plane).ok_or_else(invalid)?;
+                            for (dst, sample) in out.iter_mut().zip(samples.skip(skip)) {
+                                *dst = sample;
+                            }
                         }
                     }
                 }
+                start += count as i64;
             }
             self.next = end;
         }
@@ -223,55 +296,111 @@ impl Window {
         })
     }
 
-    fn encode(self, limits: &Limits, terminal: bool) -> Result<Vec<Frame>, Error> {
-        // A final track offset is possible. A missing tail in the middle
-        // of playback must never turn into a successful silent cut.
-        let pad = if terminal { 12_000 } else { 0 };
-        if self.next <= self.first || self.next < self.end - pad {
-            return Err(unsupported_audio());
-        }
-        let mut settings = Settings::new(RATE, self.output.channels());
-        settings.rate = Rate::Average(match self.output {
-            HostAac::Stereo => 192_000,
-            HostAac::Surround51 => 384_000,
-        });
-        let mut encoder =
-            Encoder::new(settings, limits)?.numbered_from((self.begin / FRAME) as u64);
-        let mut frames = Vec::new();
-        let mut pts = self.begin - DELAY as i64;
-        let mut push = |data: &[u8]| {
-            if (self.first..self.end).contains(&pts) {
-                frames.push(Frame {
-                    pts,
-                    dts: pts,
-                    duration: FRAME as u64,
-                    keyframe: true,
-                    data: data.to_vec(),
-                });
-            }
-            pts += FRAME;
-            Ok(())
-        };
-        encoder.push(
+    fn flush(&mut self) -> Result<(), Error> {
+        self.encoder.push(
             &FloatBlock {
                 sample_rate: RATE,
                 channels: self.output.channels(),
                 len: self.len,
                 samples: &self.samples,
             },
-            &mut push,
+            |data| self.encoded.add(data),
         )?;
-        encoder.finish(push)?;
-        if frames.len() as i64 * FRAME != self.end - self.first {
+        self.base += self.len as i64;
+        let left = usize::try_from(self.end + FRAME - self.base).map_err(|_| invalid())?;
+        self.len = self.len.min(left);
+        self.samples.fill(0.);
+        Ok(())
+    }
+
+    fn encode(mut self, terminal: bool) -> Result<Vec<Frame>, Error> {
+        // A final track offset is possible. A missing tail in the middle
+        // of playback must never turn into a successful silent cut.
+        let pad = if terminal { 12_000 } else { 0 };
+        if self.next <= self.first || self.next < self.end - pad {
+            return Err(unsupported_audio());
+        }
+        while self.len != 0 {
+            self.flush()?;
+        }
+        self.encoder.finish(|data| self.encoded.add(data))?;
+        if self.encoded.frames.len() as i64 * FRAME != self.end - self.first {
             return Err(invalid());
         }
-        Ok(frames)
+        Ok(self.encoded.frames)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_audio_needs_a_known_plain_bed_and_matching_output() {
+        let source =
+            include_bytes!("../../../../pieria-dts/tests/files/xll-prediction.dtshd").as_slice();
+        let report = pieria_probe::probe(source, &Limits::default()).unwrap();
+        let request = parse("init-source".as_ref(), &["1".into(), "aac51:0".into()]).unwrap();
+        let stereo = parse("init-source".as_ref(), &["1".into(), "aac:0".into()]).unwrap();
+        assert!(matches!(selection(&request, &report), Ok(Some(0))));
+        assert!(selection(&stereo, &report).is_err());
+        let reject = |change: fn(&mut pieria_probe::Audio)| {
+            let mut copy = report.clone();
+            let Details::Audio(a) = &mut copy.streams[0].details else {
+                unreachable!()
+            };
+            change(a);
+            assert!(selection(&request, &copy).is_err());
+        };
+        reject(|a| a.profile = Some(AudioProfile::DtsHdHra));
+        reject(|a| a.profile = Some(AudioProfile::Dts));
+        reject(|a| a.dts_x = Some(true));
+        reject(|a| a.dts_x = None);
+        reject(|a| a.channels = Some(8));
+        reject(|a| a.speakers = None);
+        reject(|a| a.speakers = Some(1959));
+        reject(|a| a.sample_rate = Some(96_000));
+        reject(|a| a.bit_depth = None);
+
+        let source =
+            include_bytes!("../../../../pieria-dts/tests/files/xll-stereo.dtshd").as_slice();
+        let report = pieria_probe::probe(source, &Limits::default()).unwrap();
+        assert!(matches!(selection(&stereo, &report), Ok(Some(0))));
+        assert!(selection(&request, &report).is_err());
+    }
+
+    #[test]
+    fn master_audio_decodes_the_lossless_bed_for_both_layouts() {
+        for (source, choice) in [
+            (
+                include_bytes!("../../../../pieria-dts/tests/files/xll-prediction.dtshd")
+                    .as_slice(),
+                "aac51:0",
+            ),
+            (
+                include_bytes!("../../../../pieria-dts/tests/files/xll-stereo.dtshd").as_slice(),
+                "aac:0",
+            ),
+        ] {
+            let limits = Limits::default();
+            let request = parse(
+                "segment-source".as_ref(),
+                &["1".into(), choice.into(), "first".into(), "end".into()],
+            )
+            .unwrap();
+            let frames = render(
+                &source.to_vec(),
+                0,
+                &Codec::Dts,
+                &limits,
+                &request,
+                Some(20_000_000),
+            )
+            .unwrap();
+            assert_eq!(frames.len(), 1);
+            assert!(!frames[0].data.is_empty());
+        }
+    }
 
     #[test]
     fn aac51_requires_a_plain_bed_and_preserves_each_plane() {
@@ -286,7 +415,7 @@ mod tests {
         ] {
             assert!(surround_order(unsupported).is_err());
         }
-        let mut window = Window::new(0, SECOND, HostAac::Surround51).unwrap();
+        let mut window = Window::new(0, SECOND, HostAac::Surround51, &Limits::default()).unwrap();
         let samples = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
         let block = Audio::Float(FloatBlock {
             sample_rate: RATE,
@@ -337,7 +466,15 @@ mod tests {
         };
         a.channels = None;
         assert!(matches!(selection(&request, &report), Ok(Some(0))));
-        let frames = render(&source, 0, &limits, &request, report.duration_ns).unwrap();
+        let frames = render(
+            &source,
+            0,
+            &Codec::TrueHd,
+            &limits,
+            &request,
+            report.duration_ns,
+        )
+        .unwrap();
         assert_eq!(frames.len(), 24);
         let Details::Audio(a) = &mut report.streams[0].details else {
             unreachable!()
@@ -350,7 +487,7 @@ mod tests {
     fn intervals_share_an_absolute_clock_and_never_emit_warmup() {
         let mut previous = 0;
         for (from, to) in [(0, 67_000_000), (67_000_000, 144_000_000)] {
-            let mut w = Window::new(from, to, HostAac::Stereo).unwrap();
+            let mut w = Window::new(from, to, HostAac::Stereo, &Limits::default()).unwrap();
             let samples = vec![0.1; w.len];
             let mono = Audio::Float(FloatBlock {
                 sample_rate: RATE,
@@ -359,7 +496,7 @@ mod tests {
                 samples: &samples,
             });
             assert!(w.add(&mono, w.begin, &[0, 0]).unwrap().is_break());
-            let frames = w.encode(&Limits::default(), false).unwrap();
+            let frames = w.encode(false).unwrap();
             assert_eq!(frames.first().unwrap().pts, previous);
             previous = frames.last().unwrap().pts + FRAME;
             assert_eq!(previous, boundary(to));
@@ -367,8 +504,42 @@ mod tests {
     }
 
     #[test]
+    fn short_batches_match_a_single_push_even_with_a_late_start() {
+        let samples = (0..24_000)
+            .map(|i| (i as f32 * 0.05).sin() * 0.1)
+            .collect::<Vec<_>>();
+        let encode = |single| {
+            let mut w = Window::new(0, 600_000_000, HostAac::Stereo, &Limits::default()).unwrap();
+            assert_eq!(w.samples.len(), 2 * 8 * FRAME as usize);
+            if single {
+                w.len = (w.end + FRAME - w.begin) as usize;
+                w.samples.resize(2 * w.len, 0.);
+            }
+            let mut at = 9000;
+            for part in samples.chunks(if single { samples.len() } else { 931 }) {
+                let audio = Audio::Float(FloatBlock {
+                    sample_rate: RATE,
+                    channels: 1,
+                    len: part.len(),
+                    samples: part,
+                });
+                if w.add(&audio, at, &[0, 0]).unwrap().is_break() {
+                    break;
+                }
+                at += part.len() as i64;
+            }
+            w.encode(false)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.pts, f.data))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(encode(false), encode(true));
+    }
+
+    #[test]
     fn a_short_track_cannot_replace_missing_audio_in_an_intermediate_cut() {
-        let mut window = Window::new(0, SECOND, HostAac::Stereo).unwrap();
+        let mut window = Window::new(0, SECOND, HostAac::Stereo, &Limits::default()).unwrap();
         let samples = vec![0.1; RATE as usize - 1000];
         let audio = Audio::Float(FloatBlock {
             sample_rate: RATE,
@@ -377,17 +548,17 @@ mod tests {
             samples: &samples,
         });
         assert!(window.add(&audio, 0, &[0, 0]).unwrap().is_continue());
-        assert!(window.encode(&Limits::default(), false).is_err());
-        let mut gap = Window::new(0, SECOND, HostAac::Stereo).unwrap();
+        assert!(window.encode(false).is_err());
+        let mut gap = Window::new(0, SECOND, HostAac::Stereo, &Limits::default()).unwrap();
         assert!(gap.add(&audio, 12_001, &[0, 0]).is_err());
     }
 
     #[test]
     fn refuse_invalid_or_empty_windows() {
-        assert!(Window::new(0, MAX_WINDOW + 1, HostAac::Stereo).is_err());
-        assert!(Window::new(1, 2, HostAac::Stereo).is_err());
-        assert!(Window::new(-1, i64::MAX, HostAac::Stereo).is_err());
-        let w = Window::new(0, SECOND, HostAac::Stereo).unwrap();
-        assert!(w.encode(&Limits::default(), false).is_err());
+        assert!(Window::new(0, MAX_WINDOW + 1, HostAac::Stereo, &Limits::default()).is_err());
+        assert!(Window::new(1, 2, HostAac::Stereo, &Limits::default()).is_err());
+        assert!(Window::new(-1, i64::MAX, HostAac::Stereo, &Limits::default()).is_err());
+        let w = Window::new(0, SECOND, HostAac::Stereo, &Limits::default()).unwrap();
+        assert!(w.encode(false).is_err());
     }
 }
