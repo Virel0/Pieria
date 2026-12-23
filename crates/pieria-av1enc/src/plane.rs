@@ -32,10 +32,11 @@ impl Plane {
         }
     }
 
-    /// Makes this an empty window whose rows start at column 0, the first at row `y0`, in
-    /// the memory it has.
-    pub(crate) fn start(&mut self, y0: usize) {
+    /// Makes this an empty window whose rows start at column 0, the first at row `y0`, with
+    /// room for `samples` samples and no more than it had or they take.
+    pub(crate) fn start(&mut self, y0: usize, samples: usize) {
         self.samples.clear();
+        self.samples.reserve_exact(samples);
         (self.stride, self.x0, self.y0) = (0, 0, y0);
     }
 
@@ -52,7 +53,7 @@ impl Plane {
     /// A window of those of `rows` this holds, from its first column on.
     pub(crate) fn part(&self, rows: std::ops::Range<usize>) -> Self {
         let mut part = Self::default();
-        part.start(rows.start);
+        part.start(rows.start, rows.len() * self.stride);
         part.append(self, rows);
         part
     }
@@ -367,6 +368,28 @@ impl Samples for Band<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Plane, Samples};
+
+    #[test]
+    fn a_window_joined_from_bands_takes_no_more_than_its_samples() {
+        // Rows 6 to 19 of a plane in bands of eight, as a row's filters copy theirs: a part
+        // of the first band, the second whole and a part of the third.
+        let mut plane = Plane::new(6, 24, 0);
+        for y in 0..24 {
+            plane.row_mut(0, y, 6).fill(y as u16);
+        }
+        let mut window = Plane::default();
+        window.start(6, 14 * 6);
+        for band in plane.bands_mut(8, 8) {
+            window.append(&band, 6..20);
+        }
+        assert_eq!(window.samples.capacity(), 14 * 6);
+        assert_eq!((window.y0, window.rows(), window.width()), (6, 14, 6));
+        for y in 6..20 {
+            assert_eq!(window.row(0, y, 6), [y as u16; 6]);
+        }
+        let part = window.part(8..10);
+        assert_eq!((part.y0, part.rows(), part.samples.capacity()), (8, 2, 12));
+    }
 
     #[test]
     fn bands_hold_their_rows_of_the_plane_and_nothing_else() {

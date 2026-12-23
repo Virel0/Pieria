@@ -120,7 +120,10 @@ impl<'a> FilterRows<'a> {
         // To the end of the superblocks, which may lie past the frame's last block row.
         let (top, end) = (first.saturating_sub(PAST), first + SB4);
         let rows = samples(top..end + PAST);
-        window.start(rows.start);
+        // Of its full size at once: there is a window for each thread, and one grown row by
+        // row takes up to twice its samples.
+        let across = (area.mi_cols.div_ceil(SB4) * 64) >> sub;
+        window.start(rows.start, rows.len() * across);
         for row in frame.iter().take(k + 2).skip(k.saturating_sub(1)) {
             row.get(plane)?.unfiltered(window, &rows)?;
         }
