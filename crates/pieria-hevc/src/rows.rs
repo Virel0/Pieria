@@ -1,7 +1,7 @@
 //! How far a picture's decoding has got, a row of coding tree blocks at a time, and the loop
 //! filters run on each row as soon as it can be: the deblocking filter once every block of the
 //! row and of those above is decoded, sample adaptive offset on the lines no later edge
-//! changes, which it copies to the finished picture.
+//! changes, which it writes to the picture others read ([`crate::finished::Picture`]).
 //!
 //! The deblocking filter changes up to three luma lines above a horizontal edge and one of
 //! chroma, and an edge offset reads a line further, so the last four luma lines of a row (two
@@ -96,12 +96,20 @@ impl Filters<'_> {
                 pps: self.pps,
             }
             .run(pic, from..to);
+            pic.hand_on_motion(end.min(lay.height), row + 1, lay);
+            if let Some(out) = &pic.out {
+                out.publish(to);
+            }
             pic.rows.finished = to;
             // The next lines' edge offsets still read the line above them.
             let [luma, cb, cr] = &mut pic.planes;
             luma.let_go(to - 1);
             cb.let_go(to / 2 - 1);
             cr.let_go(to / 2 - 1);
+            // Of the blocks, the last line: the next row's blocks have it above them, and its
+            // last samples aren't finished.
+            pic.cells.let_go(end / 4 - 1);
+            pic.motion.let_go(end / 4 - 1);
         }
     }
 }

@@ -32,7 +32,12 @@ fn run(
     };
     let mut out = vec![0; 16];
     let mut rows = vec![0; 4 * 11];
-    let outside = interpolate(src, &f, depth, &mut out, &mut rows);
+    let view = View {
+        samples: src.samples.part(),
+        width: src.width,
+        height: src.height,
+    };
+    let outside = interpolate(view, &f, depth, &mut out, &mut rows);
     (out, outside)
 }
 

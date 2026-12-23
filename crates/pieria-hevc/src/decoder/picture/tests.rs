@@ -105,3 +105,25 @@ fn a_slices_references_carry_their_marking() {
     assert_eq!(described, [(1, false), (0, true)]);
     assert_eq!(d.stats().missing_references, 0);
 }
+
+#[test]
+fn a_picture_dropped_undecoded_is_given_up() {
+    // A job dropped without a worker running it, as when every worker has stopped and the
+    // queue goes with it, leaves its picture finished, if empty, rather than waited for.
+    let limits = Limits::default();
+    let bytes = stream(&Config::default());
+    let units = annex_b(&bytes);
+    let sps = parse_sequence(units[1], &limits).unwrap();
+    let pps = parse_picture(units[2], &sps).unwrap();
+    let header = parse_slice_header(units[3], &sps, &pps, None, &limits).unwrap();
+    let mut d = Decoder::new(&limits);
+    let mut sink = |_: &Frame<'_>| Ok(());
+    d.begin_picture(Arc::new(sps), Arc::new(pps), &header, &mut sink)
+        .unwrap();
+    let current = d.current.take().unwrap();
+    let job = d.job(current);
+    let picture = Arc::clone(&job.picture);
+    assert!(!picture.finished());
+    drop(job);
+    assert!(picture.finished());
+}

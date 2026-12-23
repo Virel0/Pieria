@@ -1,6 +1,7 @@
 //! [`Decoder`]: an HEVC stream taken a NAL unit at a time, decoded picture by picture, and the
 //! pictures handed on in output order through the decoded picture buffer of `pieria-headers`.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use pieria_core::Limits;
@@ -10,17 +11,23 @@ use pieria_headers::hevc::{
 };
 
 use crate::error::DecodeError;
+use crate::finished::{Picture, Pool};
 use crate::layout::Layout;
-use crate::output::{Frame, Stats, write};
-use crate::picture::{Current, Picture, Pool};
-use crate::scratch::Scratch;
+use crate::output::{Crop, Frame, Stats, write};
 use crate::tools::Tools;
 use crate::transform::Factors;
 
 mod checks;
+mod job;
+mod ledger;
 mod picture;
+mod threaded;
 
+use job::{Done, Worker};
+use ledger::Ledger;
 use picture::Pending;
+use threaded::Workers;
+pub use threaded::{decode_threaded, default_threads};
 
 /// The largest parameter set IDs, plus one.
 const SPS_IDS: usize = 16;
@@ -58,7 +65,8 @@ struct Shared {
 /// is stood for by a grey one, which is counted. Only the base layer is decoded.
 ///
 /// Once the sink fails, the decoder is finished: every later `push` and `finish` gives the
-/// sink's error again and does nothing.
+/// sink's error again and does nothing, and the stats stay as they were when it failed, on any
+/// number of threads.
 #[derive(Debug)]
 pub struct Decoder {
     limits: Limits,
@@ -84,14 +92,22 @@ pub struct Decoder {
     last: Option<Arc<Picture>>,
     /// A mid-grey picture that missing references stand for.
     grey: Option<Arc<Picture>>,
-    scratch: Scratch,
-    /// What the last picture was decoded in, for the next.
-    room: Current,
+    /// What decodes pictures on the calling thread, with no workers.
+    worker: Worker,
+    /// The worker threads pictures go to, if any.
+    workers: Option<Workers>,
+    /// Pictures put out, to hand on in order once each is finished.
+    ready: VecDeque<Ready>,
+    /// What each picture's decoding found.
+    ledger: Ledger,
     /// Buffers of finished pictures no longer needed.
     pool: Pool,
     tools: Tools,
     /// The sink's error, once it failed: the decoder is finished.
     failed: Option<std::io::ErrorKind>,
+    /// For tests: every picture's worker panics.
+    #[cfg(test)]
+    panic_jobs: bool,
     out: Vec<u8>,
     stats: Stats,
 }
@@ -115,11 +131,15 @@ impl Decoder {
             shared: None,
             last: None,
             grey: None,
-            scratch: Scratch::default(),
-            room: Current::default(),
+            worker: Worker::default(),
+            workers: None,
+            ready: VecDeque::new(),
+            ledger: Ledger::default(),
             pool: Pool::default(),
             tools: Tools::default(),
             failed: None,
+            #[cfg(test)]
+            panic_jobs: false,
             out: Vec::new(),
             stats: Stats::default(),
         }
@@ -132,9 +152,17 @@ impl Decoder {
         self.tag = tag;
     }
 
-    /// What the stream held besides its pictures, so far.
+    /// What the stream held besides its pictures, so far. On several threads, the damaged
+    /// slices and concealed blocks of pictures still with the workers aren't counted yet; once
+    /// the stream is finished the totals are those of one thread.
     pub fn stats(&self) -> Stats {
-        self.stats
+        // With the damage found so far in a picture being decoded on this thread.
+        let found = self.worker.found;
+        Stats {
+            damaged_slices: self.stats.damaged_slices + found.damaged_slices,
+            concealed_blocks: self.stats.concealed_blocks + found.concealed_blocks,
+            ..self.stats
+        }
     }
 
     /// How often the stream so far used `tool`, in debug builds, which count them.
@@ -151,6 +179,15 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
+        let result = self.take(nal, sink);
+        if let Err(e) = &result {
+            self.settle(sink, e);
+        }
+        result
+    }
+
+    /// Takes one NAL unit, as [`Decoder::push`] says.
+    fn take(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         let Ok(header) = nal_header(nal) else {
             return Ok(());
         };
@@ -175,13 +212,35 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        self.end_picture(sink)?;
+        if let Err(e) = self.end_picture(sink) {
+            self.settle(sink, &e);
+            return Err(e);
+        }
+        if let Some(w) = self.workers.as_mut() {
+            w.drain()?.into_iter().for_each(|d| self.take_back(&d));
+        }
         let flushed = self.dpb.flush();
         self.output(&flushed, sink)?;
+        self.hand_on(sink, true)?;
         self.stores.iter_mut().for_each(|s| *s = None);
         self.decoded = [false; MOST_SLOTS];
         self.last = None;
         Ok(())
+    }
+
+    /// Before `error` ends the stream: one thread would have decoded and handed on every
+    /// picture before it, so the workers finish theirs, and what is queued is handed on as far
+    /// as that goes without a further error. A sink that failed isn't called again.
+    fn settle(&mut self, sink: &mut Sink<'_>, error: &DecodeError) {
+        let Some(workers) = self.workers.as_mut() else {
+            return;
+        };
+        if let Ok(found) = workers.drain() {
+            found.into_iter().for_each(|d| self.take_back(&d));
+        }
+        if !matches!(error, DecodeError::Write(_)) {
+            let _ = self.hand_on(sink, true);
+        }
     }
 
     /// Keeps a sequence parameter set; a changed one replaces the old, and the picture
@@ -246,7 +305,7 @@ impl Decoder {
         Some((Arc::clone(&sps.set), Arc::clone(&pps.set)))
     }
 
-    /// Takes a slice segment: begins its picture if it is the picture's first, then decodes
+    /// Takes a slice segment: begins its picture if it is the picture's first, then takes
     /// it into the picture.
     fn segment(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         // first_slice_segment_in_pic_flag, the payload's first bit.
@@ -262,7 +321,7 @@ impl Decoder {
                 return Ok(());
             };
             self.begin_picture(sps, pps, &header, sink)?;
-            self.decode_segment(nal, header);
+            self.take_segment(nal, header);
             return Ok(());
         }
         let Some(current) = self.current.as_mut() else {
@@ -273,18 +332,19 @@ impl Decoder {
         };
         // A dependent segment continues the segment before it, so once one is lost the
         // dependent ones after it are too, until an independent segment comes.
-        let independent = current.independent.as_ref();
+        let independent = current.independent();
         let (sps, pps) = (&current.shared.sps, &current.shared.pps);
         let Ok(header) = parse_slice_header(nal, sps, pps, independent, &self.limits) else {
-            current.independent = None;
+            current.lose_slice();
             self.stats.skipped_slices += 1;
             return Ok(());
         };
-        self.decode_segment(nal, header);
+        self.take_segment(nal, header);
         Ok(())
     }
 
-    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture.
+    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture: each
+    /// joins the queue of pictures to hand on, which goes out in order as they are finished.
     fn output(&mut self, out: &[Output], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         for o in out {
             let slot = usize::from(o.slot);
@@ -295,20 +355,91 @@ impl Decoder {
             else {
                 continue;
             };
-            write(picture, crop, &mut self.out);
-            let frame = Frame {
-                size: [crop[2] as u32, crop[3] as u32],
-                bit_depth: picture.bit_depth as u8,
-                data: &self.out,
+            self.ready.push_back(Ready {
+                picture: Arc::clone(picture),
+                crop,
                 order: o.poc,
                 tag: self.tags.get(slot).copied().flatten(),
+                stats: self.stats,
+                decoded: self.ledger.next(),
+            });
+        }
+        self.hand_on(sink, false)
+    }
+
+    /// Hands on the queued pictures from the front that are finished, waiting for the front
+    /// one while more are queued than may be decoding, or for all of them when `all`.
+    fn hand_on(&mut self, sink: &mut Sink<'_>, all: bool) -> Result<(), DecodeError> {
+        // As many as may be decoding at once wait for the front one: fewer stall the workers,
+        // more hold more pictures.
+        let most = self.workers.as_ref().map_or(0, Workers::window);
+        while let Some(front) = self.ready.front() {
+            let wait = all || self.ready.len() > most;
+            if !wait && !front.picture.finished() {
+                return Ok(());
+            }
+            let Some(r) = self.ready.pop_front() else {
+                return Ok(());
+            };
+            r.picture.wait_all();
+            write(&r.picture, r.crop, &mut self.out);
+            let [_, _, width, height] = r.crop;
+            let frame = Frame {
+                size: [width as u32, height as u32],
+                bit_depth: r.picture.bit_depth as u8,
+                data: &self.out,
+                order: r.order,
+                tag: r.tag,
             };
             if let Err(e) = sink(&frame) {
+                self.failed_at(&r);
                 self.failed = Some(e.kind());
                 return Err(DecodeError::Write(e.kind()));
             }
             self.stats.frames += 1;
+            self.ledger
+                .settle_before(self.ready.front().map_or(r.decoded, |f| f.decoded));
         }
         Ok(())
     }
+
+    /// Adds what a picture's decoding found to the stats.
+    fn take_back(&mut self, d: &Done) {
+        self.stats.damaged_slices += d.found.damaged_slices;
+        self.stats.concealed_blocks += d.found.concealed_blocks;
+        self.tools.add(&d.tools);
+        self.ledger.record(d.index, d.found);
+        // Only pictures from the first one waiting to be handed on may be asked about apart,
+        // so the ledger holds no more than the pictures in flight and waiting.
+        let first = self.ready.front().map_or(self.ledger.next(), |r| r.decoded);
+        self.ledger.settle_before(first);
+    }
+
+    /// Sets the stats to what they were when `r`, whose handing on just failed, was put out,
+    /// as one thread stops there: pictures decoded on threads after it don't count.
+    fn failed_at(&mut self, r: &Ready) {
+        if let Some(Ok(done)) = self.workers.as_mut().map(Workers::drain) {
+            done.into_iter().for_each(|d| self.take_back(&d));
+        }
+        let found = self.ledger.sum_before(r.decoded);
+        self.stats = Stats {
+            frames: self.stats.frames,
+            damaged_slices: found.damaged_slices,
+            concealed_blocks: found.concealed_blocks,
+            ..r.stats
+        };
+    }
+}
+
+/// A picture the decoded picture buffer put out, waiting to be handed on.
+#[derive(Debug)]
+struct Ready {
+    picture: Arc<Picture>,
+    crop: Crop,
+    order: i32,
+    tag: Option<u64>,
+    /// The stats when it was put out, but for what pictures' decoding found.
+    stats: Stats,
+    /// How many pictures had been begun by then.
+    decoded: u64,
 }

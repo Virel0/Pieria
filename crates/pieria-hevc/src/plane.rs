@@ -201,8 +201,22 @@ impl Default for Samples {
     }
 }
 
-/// Runs `$body` with `$d` the samples of `$samples`, whichever kind they are.
+/// Samples of a plane others read, as [`Samples`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Part<'a> {
+    Bytes(&'a [u8]),
+    Words(&'a [u16]),
+}
+
+/// Runs `$body` with `$d` the samples of `$samples`, whichever kind they are; those of a
+/// [`Part`] after `part`.
 macro_rules! of_either {
+    (part $samples:expr, $d:ident => $body:expr) => {
+        match $samples {
+            $crate::plane::Part::Bytes($d) => $body,
+            $crate::plane::Part::Words($d) => $body,
+        }
+    };
     ($samples:expr, $d:ident => $body:expr) => {
         match $samples {
             $crate::plane::Samples::Bytes($d) => $body,
@@ -223,7 +237,7 @@ impl Samples {
     }
 
     /// Whether they are the kind `bit_depth` takes.
-    fn suits(&self, bit_depth: u32) -> bool {
+    pub(crate) fn suits(&self, bit_depth: u32) -> bool {
         matches!(self, Self::Words(_)) == (bit_depth > 8)
     }
 
@@ -233,6 +247,22 @@ impl Samples {
             *self = Self::none(bit_depth);
         }
         self.resize(len, 0);
+    }
+
+    /// The 16-bit samples, none if they are bytes.
+    pub(crate) fn into_words(self) -> Vec<u16> {
+        match self {
+            Self::Words(d) => d,
+            Self::Bytes(_) => Vec::new(),
+        }
+    }
+
+    /// The samples as one to read.
+    pub(crate) fn part(&self) -> Part<'_> {
+        match self {
+            Self::Bytes(d) => Part::Bytes(d),
+            Self::Words(d) => Part::Words(d),
+        }
     }
 
     /// How many there are.
@@ -253,15 +283,15 @@ impl Samples {
 
     /// Sets the samples from `at` on to those of `from` from `start` on, `n` of them, if both
     /// hold them and are of one kind.
-    pub(crate) fn copy(&mut self, at: usize, from: &Self, start: usize, n: usize) {
+    pub(crate) fn copy(&mut self, at: usize, from: Part<'_>, start: usize, n: usize) {
         fn copy<S: Copy>(to: &mut [S], at: usize, from: &[S], start: usize, n: usize) {
             if let (Some(to), Some(from)) = (to.get_mut(at..at + n), from.get(start..start + n)) {
                 to.copy_from_slice(from);
             }
         }
         match (self, from) {
-            (Self::Bytes(to), Self::Bytes(from)) => copy(to, at, from, start, n),
-            (Self::Words(to), Self::Words(from)) => copy(to, at, from, start, n),
+            (Self::Bytes(to), Part::Bytes(from)) => copy(to, at, from, start, n),
+            (Self::Words(to), Part::Words(from)) => copy(to, at, from, start, n),
             _ => {}
         }
     }
@@ -372,24 +402,6 @@ impl Plane {
             });
         }
         self.held = end;
-    }
-
-    /// Makes the plane hold every line, whatever is in them.
-    pub(crate) fn hold_all(&mut self) {
-        let len = self.width * self.height;
-        if self.samples.len() != len {
-            // Fresh from the system, whose pages come zeroed as they are first written.
-            self.samples = match self.samples {
-                Samples::Bytes(_) => Samples::Bytes(vec![0; len]),
-                Samples::Words(_) => Samples::Words(vec![0; len]),
-            };
-        }
-        self.held = self.height;
-    }
-
-    /// Whether it is `width` by `height` samples of the kind `bit_depth` takes.
-    pub(crate) fn is_of(&self, width: usize, height: usize, bit_depth: u32) -> bool {
-        self.width == width && self.height == height && self.samples.suits(bit_depth)
     }
 
     /// Says the lines above `line` are no longer needed.

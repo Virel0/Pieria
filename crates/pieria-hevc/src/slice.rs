@@ -8,9 +8,10 @@ use pieria_headers::hevc::{Pps, SliceHeader, SliceType, Sps};
 
 use crate::cabac::{Cabac, Contexts, initial};
 use crate::error::Corrupt;
+use crate::finished::Picture;
 use crate::inter::Weights;
 use crate::layout::Layout;
-use crate::picture::{Current, NO_SLICE, Picture, RefEntry};
+use crate::picture::{Current, NO_SLICE, RefEntry};
 use crate::rows::Filters;
 use crate::scratch::Scratch;
 use crate::tools::{Tool, Tools};
@@ -37,6 +38,8 @@ pub(crate) struct Refs {
     pub(crate) no_backward: bool,
     /// Its explicit prediction weights, if it uses them.
     pub(crate) weights: Option<Weights>,
+    /// Whether a picture its lists name isn't there.
+    pub(crate) missing: bool,
 }
 
 impl Refs {
@@ -56,7 +59,11 @@ impl Refs {
 pub(crate) struct Segment<'a> {
     pub(crate) sps: &'a Sps,
     pub(crate) pps: &'a Pps,
+    /// The header of the independent segment its slice starts with, which it shares.
     pub(crate) header: &'a SliceHeader,
+    /// Whether it is a dependent segment, and `slice_segment_address`.
+    pub(crate) dependent: bool,
+    pub(crate) address: u32,
     pub(crate) layout: &'a Layout,
     pub(crate) refs: &'a Refs,
     /// The scaling factors, where scaling lists are on.
@@ -166,8 +173,8 @@ pub(crate) fn decode(
 ) -> Result<(), Corrupt> {
     let p = Params::new(&seg);
     let sh = seg.header;
-    let first = sh.slice_segment_address as usize;
-    if !sh.dependent_slice_segment {
+    let first = seg.address as usize;
+    if !seg.dependent {
         carried.last_qp = p.slice_qp;
     }
     let fresh = initial(sh.slice_type, sh.cabac_init, p.slice_qp);
@@ -191,12 +198,12 @@ pub(crate) fn decode(
         delta_coded: false,
         cu_qp_delta: 0,
     };
-    d.count_slice(first);
+    d.count_slice(first, seg.dependent);
     let starts_tile = d.lay.starts_tile.get(first) == Some(&true);
     if !starts_tile {
         if d.starts_wavefront_row(first) {
             d.cabac.contexts = d.wavefront_contexts(first, fresh);
-        } else if sh.dependent_slice_segment {
+        } else if seg.dependent {
             d.cabac.contexts = d.carried.ended.ok_or(Corrupt)?;
         }
     }
@@ -204,13 +211,13 @@ pub(crate) fn decode(
 }
 
 impl SliceDecoder<'_> {
-    fn count_slice(&mut self, first: usize) {
+    fn count_slice(&mut self, first: usize, dependent: bool) {
         self.tools.hit(match self.sh.slice_type {
             SliceType::I => Tool::SliceI,
             SliceType::P => Tool::SliceP,
             SliceType::B => Tool::SliceB,
         });
-        if self.sh.dependent_slice_segment {
+        if dependent {
             self.tools.hit(Tool::DependentSegment);
         } else if first != 0 {
             self.tools.hit(Tool::LaterSlice);

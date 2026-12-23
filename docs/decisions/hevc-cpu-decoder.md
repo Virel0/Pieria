@@ -2,9 +2,9 @@ Decision: Pieria decodes HEVC on the processor in its own crate, `pieria-hevc`, 
 ITU-T H.265's free 01/2026 edition, with no other decoder's or encoder's code read, so servers
 with no usable GPU can transcode it. It reuses `pieria-headers` for everything before the slice
 data: parameter sets, slice segment headers, picture order counts, reference picture sets and
-lists, and the decoded picture buffer (`hevc-headers.md`, `hevc-dpb.md`). This first stage
-decodes on one thread in safe Rust and aims at being right; threads, vector code and the
-command line come after it.
+lists, and the decoded picture buffer (`hevc-headers.md`, `hevc-dpb.md`). Its first stage
+decoded on one thread in safe Rust and aimed at being right; speed, vector code and threads
+came after it, and the command line comes next.
 
 - **Scope:** the Main and Main 10 profiles, 4:2:0 at 8 or 10 bits: CABAC and all of the slice
   data syntax; coding tree blocks of 16 to 64 samples; every intra mode with reference sample
@@ -99,14 +99,30 @@ command line come after it.
   products the compiler doesn't turn into the instructions for them. Everywhere else, and for
   all of it on aarch64, what the compiler makes of the plain Rust was as fast
   (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`).
-- **A layout for the later stages.** A finished picture is never written again and is shared by
-  reference count; the picture being decoded is owned by one decoder. The later stages change
-  this where threads need it: rows handed to other threads as they are filtered, planes shared
-  while they fill as `pieria-h264` shares them (`h264-shared-planes.md`).
-- **Speed is not yet what the speed rule asks** (`speed-and-memory.md`): a first timing on one
-  thread is in `docs/benchmarks/2026-12-23-hevc-cpu-first.md`, and one after the changes to how
-  the decoder works in `docs/benchmarks/2026-12-23-hevc-cpu-one-thread.md`. Until threads close
-  that gap, and the command line is wired to it, no job is taken over from ffmpeg.
+- **Pictures on worker threads** (`decode_threaded`, `threads.md`), as `pieria-h264` decodes
+  them: a picture goes to a worker whole, once its last slice segment is in, and one predicting
+  from it waits, block by block, for the lines its vectors reach. Lines are published once
+  sample adaptive offset has written them, a row's motion and slices once it is decoded. A
+  picture given up, by an error or a worker that stopped, says so to those waiting, so none
+  waits forever. One thread decodes each slice segment as it is pushed and starts no thread.
+  - **The shared planes** (`src/shared.rs`, the crate's `unsafe` outside `simd`) are those of
+    `h264-shared-planes.md` with one difference: the filter writes its results into the part
+    not yet published, where they stay, instead of a copy of them. One thread and several
+    decode through the same code, so its twin is one thread, where nothing is read while it is
+    written.
+  - **Memory is bounded** by the pictures in flight, one more than the threads, and by 64 MiB
+    of slice data waiting for workers. A picture keeps at most one slice segment for each of
+    its coding tree blocks and one more, which only a stream that isn't valid passes.
+  - **The grids hold two rows,** as the planes do: the motion and coding choices of blocks above
+    them go to the finished picture or nowhere.
+  - Wavefronts and tiles aren't decoded in parallel within a picture: at the default count
+    pictures alone keep the processors busy, and most streams have neither.
+- **Speed is not yet what the speed rule asks everywhere** (`speed-and-memory.md`). At the
+  default threads the decoder takes less time and memory than ffmpeg's on aarch64; on x86-64 it
+  takes less memory and 8 to 23 % more time (`docs/benchmarks/2026-12-23-hevc-cpu-threads.md`,
+  after `2026-12-23-hevc-cpu-first.md`, `2026-12-23-hevc-cpu-one-thread.md` and
+  `2026-12-23-hevc-cpu-sse41.md`). Until that gap is closed and the command line is wired to
+  the decoder, no job is taken over from ffmpeg.
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has
 only the processor to decode them with. Writing the decoder from the specification keeps

@@ -4,9 +4,10 @@
 
 use pieria_headers::hevc::{PredWeight, PredWeightTable};
 
+use crate::finished::View;
 use crate::mvpred::Block;
 use crate::picture::Motion;
-use crate::plane::{Plane, Sample, Samples, lines, lines_mut, of_either};
+use crate::plane::{Part, Plane, Sample, Samples, lines, lines_mut, of_either};
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
 
@@ -107,7 +108,7 @@ const WINDOW: usize = 64 + 7;
 /// (8.5.3.3.3); `rows` is room for the lines the vertical filter reads. Says whether the
 /// block reached outside the plane.
 fn interpolate(
-    src: &Plane,
+    src: View<'_>,
     f: &Fetch<'_>,
     bit_depth: u32,
     out: &mut [i16],
@@ -119,7 +120,7 @@ fn interpolate(
     let (x, y) = (f.x - before[0] as i32, f.y - before[1] as i32);
     let (w, h) = (f.w + around[0], f.h + around[1]);
     let inside = x >= 0 && y >= 0 && x as usize + w <= src.width && y as usize + h <= src.height;
-    of_either!(&src.samples, d => {
+    of_either!(part src.samples, d => {
         if inside {
             let from = Source { data: d, at: src.at(x as usize, y as usize), stride: src.width };
             interp::block(from, [f.w, f.h], taps, bit_depth, out, rows);
@@ -138,7 +139,7 @@ fn interpolate(
 /// it (8.5.3.3.3).
 fn surround<S: Sample>(
     data: &[S],
-    src: &Plane,
+    src: View<'_>,
     [x, y]: [i32; 2],
     [w, h]: [usize; 2],
     window: &mut [S],
@@ -154,16 +155,13 @@ fn surround<S: Sample>(
             return;
         };
         let start = x.clamp(0, last_x) as usize;
-        for (i, s) in to.iter_mut().enumerate() {
-            let at = if i < left {
-                0
-            } else if i < right {
-                start + i - left
-            } else {
-                last_x as usize
-            };
-            *s = from.get(at).copied().unwrap_or_default();
+        let (before, rest) = to.split_at_mut(left.min(to.len()));
+        let (inside, after) = rest.split_at_mut(right.saturating_sub(left));
+        before.fill(from.first().copied().unwrap_or_default());
+        if let Some(from) = from.get(start..start + inside.len()) {
+            inside.copy_from_slice(from);
         }
+        after.fill(from.last().copied().unwrap_or_default());
     }
 }
 
@@ -171,6 +169,7 @@ impl SliceDecoder<'_> {
     /// Predicts block `b` with motion `m`, each component from its reference pictures.
     pub(crate) fn predict_inter(&mut self, b: &Block, m: &Motion) {
         let bi = m.uses(0) && m.uses(1);
+        self.wait_for(b, m);
         self.tools.hit(if bi { Tool::Bi } else { Tool::Uni });
         for c in 0..3 {
             let sub = usize::from(c > 0);
@@ -183,6 +182,22 @@ impl SliceDecoder<'_> {
             }
             if !copied {
                 self.weight(m, c, area);
+            }
+        }
+    }
+
+    /// Waits for the lines of its reference pictures that predicting `b` with motion `m` reads,
+    /// where other threads are still decoding them.
+    fn wait_for(&self, b: &Block, m: &Motion) {
+        for (list, pictures) in self.refs.lists.iter().enumerate() {
+            let ([_, down], idx) = m.of(list);
+            if m.uses(list)
+                && let Some(picture) = pictures.get(idx)
+            {
+                // The luma filter reads four lines past the block, and chroma's two of its own.
+                let end = (b.y + b.h + 4) as i32 + (i32::from(down) >> 2);
+                // A block above the picture reads its first line.
+                picture.wait(end.max(1) as usize);
             }
         }
     }
@@ -202,10 +217,10 @@ impl SliceDecoder<'_> {
         let Some(picture) = self.refs.lists.get(list).and_then(|l| l.get(idx)) else {
             return false;
         };
-        let (Some(src), Some(out)) = (picture.planes.get(c), self.scratch.predicted.get_mut(list))
-        else {
+        let Some(out) = self.scratch.predicted.get_mut(list) else {
             return false;
         };
+        let src = picture.view(c);
         let (bits, mask, filters) = if c == 0 {
             (2, 3, &LUMA[..])
         } else {
@@ -284,7 +299,7 @@ impl SliceDecoder<'_> {
 
 /// Copies the block `f`, at whole places of `src`, to (`x`, `y`) of `plane`; false, with nothing
 /// copied, if it reaches outside `src`.
-fn copy(src: &Plane, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
+fn copy(src: View<'_>, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
     fn copy<S: Sample>(from: Source<'_, S>, to: Target<'_, S>, w: usize, h: usize) {
         let from = lines(from.data, from.at, from.stride, w);
         for (to, from) in lines_mut(to.data, to.at, to.stride, w).zip(from).take(h) {
@@ -301,8 +316,8 @@ fn copy(src: &Plane, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bo
     }
     let (at, stride) = (src.at(fx, fy), src.width);
     let (to, to_stride) = (plane.at(x, y), plane.width);
-    match (&src.samples, &mut plane.samples) {
-        (Samples::Bytes(from), Samples::Bytes(data)) => copy(
+    match (src.samples, &mut plane.samples) {
+        (Part::Bytes(from), Samples::Bytes(data)) => copy(
             Source {
                 data: from,
                 at,
@@ -316,7 +331,7 @@ fn copy(src: &Plane, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bo
             f.w,
             f.h,
         ),
-        (Samples::Words(from), Samples::Words(data)) => copy(
+        (Part::Words(from), Samples::Words(data)) => copy(
             Source {
                 data: from,
                 at,

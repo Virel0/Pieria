@@ -12,8 +12,12 @@
 //! buffer, the parameter sets and the slice segment headers are `pieria-headers`'.
 //!
 //! What it doesn't decode is refused as unsupported: other chroma formats and bit depths, the
-//! range extensions' tools, and tiles together with wavefronts. Damaged slice data doesn't stop it: what a picture's slice
-//! segments didn't decode is concealed from the picture before, and counted.
+//! range extensions' tools, and tiles together with wavefronts. Damaged slice data doesn't stop
+//! it: what a picture's slice segments didn't decode is concealed from the picture before, and
+//! counted.
+//!
+//! [`decode_threaded`] decodes several pictures at once on worker threads, with the same frames
+//! in the same order (`docs/decisions/threads.md`).
 //!
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): each
 //! picture's planes and grids are allocations within them.
@@ -26,6 +30,7 @@ mod craft;
 mod deblock;
 mod decoder;
 mod error;
+mod finished;
 mod grid;
 mod inter;
 mod intra;
@@ -39,6 +44,7 @@ mod rows;
 mod sao;
 mod scan;
 mod scratch;
+mod shared;
 #[allow(unsafe_code)]
 mod simd;
 mod slice;
@@ -47,7 +53,7 @@ mod transform;
 #[doc(hidden)]
 pub mod twins;
 
-pub use decoder::{Decoder, Sink};
+pub use decoder::{Decoder, Sink, decode_threaded, default_threads};
 pub use error::DecodeError;
 pub use output::{Frame, Stats};
 pub use tools::Tool;

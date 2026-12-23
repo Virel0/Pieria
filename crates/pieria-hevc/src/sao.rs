@@ -1,15 +1,17 @@
 //! Sample adaptive offset (ITU-T H.265, 8.7.3): each coding tree block's samples, after
 //! deblocking, moved by a band offset or an edge offset as its parameters say. The offsets are
-//! worked out from the planes the picture is decoded in and written to the finished picture's,
+//! worked out from the planes the picture is decoded in and written to the picture others read,
 //! so every sample is compared with its neighbours as deblocking left them.
 
 use std::ops::Range;
 
 use pieria_headers::hevc::{Pps, Sps};
 
+use crate::finished::Planes;
 use crate::layout::Layout;
 use crate::picture::{Cell, Current, NO_SLICE, Sao};
-use crate::plane::{Sample, Samples, lines, lines_mut};
+use crate::plane::{Plane, Sample, Samples, lines, lines_mut};
+use crate::shared::Filled;
 
 /// `hPos` and `vPos` by `SaoEoClass` (table 8-13): the two neighbours an edge offset compares
 /// a sample with.
@@ -28,17 +30,44 @@ pub(crate) struct SampleOffset<'a> {
 }
 
 impl SampleOffset<'_> {
-    /// Copies luma lines `ys` of `pic` and chroma's lines beside them to the finished picture,
-    /// each coding tree block's offsets applied.
-    pub(crate) fn run(&self, pic: &mut Current, ys: Range<usize>) {
-        for c in 0..3 {
-            let sub = usize::from(c > 0);
-            let (from, to) = (ys.start >> sub, ys.end >> sub);
-            if let (Some(out), Some(src)) = (pic.out.get_mut(c), pic.planes.get(c)) {
-                let n = (to - from) * src.width;
-                out.samples
-                    .copy(out.at(0, from), &src.samples, src.at(0, from), n);
+    /// Writes luma lines `ys` of `pic` and chroma's lines beside them to the picture others
+    /// read, each coding tree block's offsets applied. The lines above must be there already.
+    pub(crate) fn run(&self, pic: &Current, ys: Range<usize>) {
+        let Some(out) = &pic.out else {
+            return;
+        };
+        let [luma, cb, cr] = &pic.planes;
+        let [w, cw] = [luma.width, cb.width];
+        let ends = [ys.end * w, ys.end / 2 * cw, ys.end / 2 * cw];
+        match (&out.planes, &luma.samples, &cb.samples, &cr.samples) {
+            (Planes::Bytes(to), Samples::Bytes(y), Samples::Bytes(u), Samples::Bytes(v)) => {
+                filled(to, ends, |to| self.write(pic, [y, u, v], to, &ys));
             }
+            (Planes::Words(to), Samples::Words(y), Samples::Words(u), Samples::Words(v)) => {
+                filled(to, ends, |to| self.write(pic, [y, u, v], to, &ys));
+            }
+            _ => {}
+        }
+    }
+
+    /// [`SampleOffset::run`] from the samples `src` of `pic`'s planes to `out`, the lines `ys`
+    /// of the picture others read.
+    fn write<S: Sample>(
+        &self,
+        pic: &Current,
+        [y, cb, cr]: [&[S]; 3],
+        [to_y, to_cb, to_cr]: [&mut [S]; 3],
+        ys: &Range<usize>,
+    ) {
+        let [luma, plane_cb, plane_cr] = &pic.planes;
+        let halves = ys.start / 2..ys.end / 2;
+        let mut parts = [
+            Part::new(luma, y, to_y, ys.clone()),
+            Part::new(plane_cb, cb, to_cb, halves.clone()),
+            Part::new(plane_cr, cr, to_cr, halves),
+        ];
+        for p in &mut parts {
+            p.copy_all();
         }
         if !self.sps.sample_adaptive_offset_enabled {
             return;
@@ -54,14 +83,13 @@ impl SampleOffset<'_> {
                     continue;
                 }
                 let crossing = self.crossing(pic, rs);
-                for c in 0..3 {
-                    let sub = usize::from(c > 0);
-                    let Some(b) = self.block(rs, c, ys.start >> sub..ys.end >> sub) else {
+                for (c, part) in parts.iter_mut().enumerate() {
+                    let Some(b) = self.block(rs, c, part.ys.clone()) else {
                         continue;
                     };
-                    self.offset(pic, &b, &sao, crossing);
+                    offset(part, &b, &sao, crossing, pic.bit_depth);
                     if exempt {
-                        restore(pic, &b);
+                        restore(pic, part, &b);
                     }
                 }
             }
@@ -124,39 +152,83 @@ impl SampleOffset<'_> {
             cut: [x + (1 << log2) > wide, y + (1 << log2) > high],
         })
     }
+}
 
-    /// Offsets `b`'s samples, copied to the finished picture before, as `sao` says; `crossing`
-    /// tells which coding tree blocks around its own edge offsets may read.
-    fn offset(&self, pic: &mut Current, b: &Block, sao: &Sao, crossing: [[bool; 3]; 3]) {
-        let (Some(src), Some(out)) = (pic.planes.get(b.c), pic.out.get_mut(b.c)) else {
-            return;
-        };
-        let (Some(&kind), Some(&band), Some(&class), Some(&offsets)) = (
-            sao.kind.get(b.c),
-            sao.band.get(b.c),
-            sao.class.get(b.c),
-            sao.offsets.get(b.c),
-        ) else {
-            return;
-        };
-        let (at, to, stride) = (src.at(b.x, b.from), out.at(b.x, b.from), src.width);
-        let depth = pic.bit_depth;
-        match (kind, &src.samples, &mut out.samples) {
-            (0, ..) => {}
-            (1, Samples::Bytes(s), Samples::Bytes(d)) => {
-                band_offset(s, at, d, to, stride, b, (band, offsets), depth);
-            }
-            (1, Samples::Words(s), Samples::Words(d)) => {
-                band_offset(s, at, d, to, stride, b, (band, offsets), depth);
-            }
-            (_, Samples::Bytes(s), Samples::Bytes(d)) => {
-                edge_offset(s, at, d, to, stride, b, (class, offsets), (crossing, depth));
-            }
-            (_, Samples::Words(s), Samples::Words(d)) => {
-                edge_offset(s, at, d, to, stride, b, (class, offsets), (crossing, depth));
-            }
-            _ => {}
+/// Has `write` fill in the numbers of the planes `to` up to `ends`.
+fn filled<S: Sample>(to: &[Filled<S>; 3], ends: [usize; 3], write: impl FnOnce([&mut [S]; 3])) {
+    let ([y, cb, cr], [y_end, cb_end, cr_end]) = (to, ends);
+    y.fill(y_end, |_, y| {
+        cb.fill(cb_end, |_, cb| {
+            cr.fill(cr_end, |_, cr| write([y, cb, cr]));
+        });
+    });
+}
+
+/// Lines of one component: where the filter reads them and where it writes them.
+struct Part<'a, S> {
+    /// The plane they are read from, and its samples.
+    plane: &'a Plane,
+    src: &'a [S],
+    /// Where they go, starting at the first of them.
+    out: &'a mut [S],
+    ys: Range<usize>,
+}
+
+impl<'a, S: Sample> Part<'a, S> {
+    fn new(plane: &'a Plane, src: &'a [S], out: &'a mut [S], ys: Range<usize>) -> Self {
+        debug_assert_eq!(out.len(), ys.len() * plane.width, "lines missing above");
+        Self {
+            plane,
+            src,
+            out,
+            ys,
         }
+    }
+
+    /// Where sample (`x`, `y`) lies in `src` and in `out`.
+    fn at(&self, x: usize, y: usize) -> (usize, usize) {
+        let to = (y - self.ys.start) * self.plane.width + x;
+        (self.plane.at(x, y), to)
+    }
+
+    /// Copies `n` samples from (`x`, `y`) on as they are.
+    fn copy(&mut self, x: usize, y: usize, n: usize) {
+        let (from, to) = self.at(x, y);
+        if let (Some(to), Some(from)) = (self.out.get_mut(to..to + n), self.src.get(from..from + n))
+        {
+            to.copy_from_slice(from);
+        }
+    }
+
+    /// Copies every line as it is.
+    fn copy_all(&mut self) {
+        self.copy(0, self.ys.start, self.out.len());
+    }
+}
+
+/// Offsets `b`'s samples, copied before, as `sao` says; `crossing` tells which coding tree
+/// blocks around its own edge offsets may read.
+fn offset<S: Sample>(
+    part: &mut Part<'_, S>,
+    b: &Block,
+    sao: &Sao,
+    crossing: [[bool; 3]; 3],
+    depth: u32,
+) {
+    let (Some(&kind), Some(&band), Some(&class), Some(&offsets)) = (
+        sao.kind.get(b.c),
+        sao.band.get(b.c),
+        sao.class.get(b.c),
+        sao.offsets.get(b.c),
+    ) else {
+        return;
+    };
+    let ((at, to), stride) = (part.at(b.x, b.from), part.plane.width);
+    let (s, d) = (part.src, &mut *part.out);
+    match kind {
+        0 => {}
+        1 => band_offset(s, at, d, to, stride, b, (band, offsets), depth),
+        _ => edge_offset(s, at, d, to, stride, b, (class, offsets), (crossing, depth)),
     }
 }
 
@@ -294,17 +366,12 @@ fn edge_line<S: Sample>(
 
 /// Puts back the samples of `b` that the loop filters leave as they are: in a PCM coding unit
 /// with its loop filter off, or a lossless one.
-fn restore(pic: &mut Current, b: &Block) {
-    let sub = usize::from(b.c > 0);
-    let unit = 4 >> sub;
-    let (Some(src), Some(out)) = (pic.planes.get(b.c), pic.out.get_mut(b.c)) else {
-        return;
-    };
+fn restore<S: Sample>(pic: &Current, part: &mut Part<'_, S>, b: &Block) {
+    let unit = 4 >> usize::from(b.c > 0);
     for y in b.from..b.to {
         for x in (b.x..b.x + b.w).step_by(unit) {
             if pic.cells.get(x / unit, y / unit).has(Cell::UNFILTERED) {
-                out.samples
-                    .copy(out.at(x, y), &src.samples, src.at(x, y), unit);
+                part.copy(x, y, unit);
             }
         }
     }

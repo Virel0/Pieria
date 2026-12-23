@@ -1,11 +1,14 @@
 //! Sample adaptive offset against 8.7.3.2, on a picture of one coding tree block and on two
 //! slices the offsets may or may not cross.
 
+use std::sync::Arc;
+
 use pieria_core::Limits;
 use pieria_headers::hevc::{Pcm, Pps, Sps, parse_picture, parse_sequence};
 
 use super::*;
 use crate::craft::{Config, parameter_sets};
+use crate::finished::{Picture, Pool};
 use crate::picture::{Sao, SliceInfo};
 
 /// A picture of 32x16 samples in two 16x16 coding tree blocks, each a slice of its own.
@@ -31,9 +34,15 @@ fn setup() -> (Sps, Pps, Layout, Current) {
 }
 
 fn run(sps: &Sps, pps: &Pps, lay: &Layout, pic: &mut Current) {
+    let out = Picture::new(lay, 8, 0, &Limits::default(), &Pool::default()).unwrap();
+    pic.out = Some(Arc::new(out));
     SampleOffset { lay, sps, pps }.run(pic, 0..lay.height);
     // The tests look at the finished samples where they put the ones before.
-    std::mem::swap(&mut pic.planes, &mut pic.out);
+    let out = pic.out.take().unwrap();
+    for (c, plane) in pic.planes.iter_mut().enumerate() {
+        let n = plane.width * plane.height;
+        plane.samples.copy(0, out.view(c).samples, 0, n);
+    }
 }
 
 #[test]
