@@ -19,9 +19,12 @@ pub(crate) struct DtsFrames {
     /// Whether a core frame was decoded for lossless audio.
     core_seen: bool,
     /// Where the frame about to be decoded starts, as the caller knows it, and where the next
-    /// core frame should start after the last one decoded, give or take the second value.
+    /// frame should start after the last one decoded, give or take the second value.
     pub(super) place: Option<Place>,
     next: Option<(Place, u64)>,
+    /// How long the last lossless frame without a core lasted: its samples and their rate. Such
+    /// a stream has no core header to say where its next frame starts.
+    lasted: Option<(u32, u32)>,
     /// Where the substream of the last core frame decoded starts in a raw stream: stepped onto
     /// after the frame fails, it isn't lossless audio without its core.
     substream: Option<Place>,
@@ -45,6 +48,15 @@ impl super::Frames {
     pub(crate) fn seek_dts(&mut self, indexed: bool) {
         if indexed && let Self::Dts(frames) = self {
             frames.buffer = pieria_dts::LosslessBuffer::after_seek();
+        }
+    }
+
+    /// [`place`](Self::place) by a container's clock of `per_second` ticks a second, where it
+    /// tells half a frame (5 ms) apart, so that its rounding is never taken for a lost frame.
+    pub(crate) fn place_at_time(&mut self, ticks: u64, per_second: u32) {
+        if per_second >= 600 {
+            let ns = u128::from(ticks) * 1_000_000_000 / u128::from(per_second);
+            self.place(Place::Time(u64::try_from(ns).unwrap_or(u64::MAX)));
         }
     }
 }
@@ -88,6 +100,20 @@ fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Opt
     }
 }
 
+/// [`after`] for a frame of `size` bytes without a core, once one was decoded that `lasted` so
+/// many samples at a rate.
+fn follow(at: Option<Place>, size: usize, lasted: Option<(u32, u32)>) -> Option<(Place, u64)> {
+    lasted.and_then(|(samples, rate)| after(at, Some(size), samples, rate))
+}
+
+/// Keeps the speakers `mask`'s bits stand for, in order, worked out again when they change.
+fn order(speakers: &mut (u32, Vec<u32>), mask: u32) {
+    if speakers.0 != mask || speakers.1.is_empty() {
+        let bits = (0..32).map(|b| 1u32 << b);
+        *speakers = (mask, bits.filter(|b| mask & b != 0).collect());
+    }
+}
+
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
 /// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
 /// `pieria_dts::FixedDecoder` decodes it, with its XCH, XXCH and XBR extensions, at 96 kHz under
@@ -105,7 +131,7 @@ pub(super) fn dts(
     frames.refused = false;
     let at = frames.place.take();
     if gap(at, frames.next) {
-        frames.buffer = Default::default();
+        frames.buffer.missed();
     }
     let found = frames.buffer.push(data);
     // Once the stream has shown lossless audio, its core is decoded in fixed point in every
@@ -128,17 +154,15 @@ pub(super) fn dts(
             what: "DTS-HD lossless audio without the core frame it lies over",
         });
     }
+    // A frame laced into a container's block after its first has no timestamp of its own: it
+    // starts where the one before it should have ended.
+    let laced = frames.next.map(|(next, _)| next);
+    let from = at.or(laced.filter(|n| matches!(n, Place::Time(_))));
     let fixed = (frames.lossless_seen && has_core).then(|| {
         frames.core_seen = true;
         // The frame's size only where the substream's CRCs vouch for it.
         let size = found.as_ref().ok().and_then(Option::as_ref).map(|f| f.size);
         let core = pieria_headers::dts::parse_core(data).ok();
-        // A frame laced into a container's block after its first has no timestamp of its own:
-        // it starts where the one before it should have ended.
-        let from = at.or(frames
-            .next
-            .map(|(next, _)| next)
-            .filter(|n| matches!(n, Place::Time(_))));
         frames.next = core.and_then(|c| after(from, size, c.samples, c.sample_rate));
         frames.substream = match (at, core) {
             (Some(Place::Byte(at)), Some(c)) => Some(Place::Byte(at + c.size as u64)),
@@ -166,9 +190,12 @@ pub(super) fn dts(
             Some(Ok(_) | Err(Error::Unsupported { .. })) | None => None,
             Some(Err(e)) => return Err(e),
         };
-        // Prime core history while the first frame after a seek is still
+        // Prime core history while the first frame after a seek or a loss is still
         // arriving. The container places the first complete block.
         let Some(xll) = found.xll else {
+            if !has_core {
+                frames.next = follow(from, found.size, frames.lasted);
+            }
             return Ok(Ok((std::ops::ControlFlow::Continue(()), found.size)));
         };
         let decoded = match frames.one_to_one {
@@ -185,13 +212,11 @@ pub(super) fn dts(
             }
             frame => frame?,
         };
-        if frames.speakers.0 != frame.speakers || frames.speakers.1.is_empty() {
-            let bits = (0..32).map(|b| 1u32 << b);
-            frames.speakers = (
-                frame.speakers,
-                bits.filter(|b| frame.speakers & b != 0).collect(),
-            );
+        if !has_core {
+            frames.lasted = Some((frame.audio.len as u32, frame.audio.sample_rate));
+            frames.next = follow(from, found.size, frames.lasted);
         }
+        order(&mut frames.speakers, frame.speakers);
         return Ok(sink
             .send(&Audio::Int(frame.audio), &frames.speakers.1)
             .map(|flow| (flow, found.size)));

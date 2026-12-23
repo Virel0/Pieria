@@ -26,8 +26,8 @@ blocks sit exactly where they say, after the track's leading empty edits, which 
 the movie's timeline. Matroska's are milliseconds, which a muxer may round twice (the frame's time
 and the codec delay's): each block's time bounds where it can sit to within a millisecond, and
 the bounds of every block read since (moved on by the samples decoded) narrow that down; for
-codecs whose frames all last the same (AAC, AC-3, E-AC-3, DTS, MP3, Opus), a block sits at the one
-frame start those bounds hold, counted from the track's first block (where decoding from the
+codecs whose frames all last the same (AAC, AC-3, E-AC-3, DTS, TrueHD, MP3, Opus), a block sits at
+the one frame start those bounds hold, counted from the track's first block (where decoding from the
 start puts it, though the track may start after the picture), so a window
 cut after a seek holds the same samples in the same places as one cut from the start. A block whose
 time can't follow on starts the narrowing again. Read from the start, a stream's blocks are

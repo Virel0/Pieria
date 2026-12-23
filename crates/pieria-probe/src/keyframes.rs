@@ -12,6 +12,9 @@ use pieria_ts::TransportStream;
 
 use pieria_headers::{h264, hevc, mpeg2, vc1};
 
+mod avc;
+pub use avc::{avc_idrs, avc_mp4_track};
+
 use crate::Codec;
 use crate::report::{Container, Details, Report, SCHEMA};
 

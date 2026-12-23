@@ -137,3 +137,24 @@ fn the_limit_includes_escaping_and_the_final_newline() {
     assert_eq!(to_webvtt_limited(&track, text.len() - 1), None);
     assert_eq!(to_webvtt_limited(&track, text.len()), Some(text));
 }
+
+#[test]
+fn markup_that_never_closes_takes_time_in_proportion() {
+    // Searching the rest of the text at each took over four minutes.
+    let started = std::time::Instant::now();
+    let track = Subtitles {
+        script: None,
+        events: vec![Event::plain(0, 1_000_000_000, "{".repeat(2_000_000))],
+    };
+    assert!(to_webvtt(&track).len() > 2_000_000);
+    for open in ["{\\", "<i "] {
+        let file = format!(
+            "1\n00:00:00,000 --> 00:00:01,000\n{}\n",
+            open.repeat(2_000_000)
+        );
+        let track = crate::read_file(file.as_bytes(), &pieria_core::Limits::default()).unwrap();
+        assert!(track.events[0].text.len() > 2_000_000);
+    }
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}

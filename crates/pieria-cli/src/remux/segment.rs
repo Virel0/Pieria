@@ -1,9 +1,12 @@
 //! A single MPEG-TS segment, initialization map or fMP4 fragment from host reads. Stop copying
 //! once both tracks are placed through the cut. All times are on the video clock.
 
+mod lead;
+mod sound;
 mod surround;
 
 use super::*;
+use lead::Lead;
 use pieria_core::{Limit, Source};
 use pieria_probe::Container;
 use pieria_remux::{AvcFragment, HevcFragment, HostAac, Role};
@@ -214,14 +217,7 @@ pub(crate) fn copy(
         else {
             return Err(failure(invalid()));
         };
-        // An unrelated track can continue for minutes past the selected movie.
-        // Finish this preview on the video timeline when its duration is known.
-        let duration = streams.video.duration_ns.or(report.duration_ns);
-        let selected = report
-            .streams
-            .get(index)
-            .ok_or_else(|| failure(invalid()))?;
-        chunk.audio = surround::render(source, index, &selected.codec, limits, &request, duration)
+        chunk.audio = sound::convert(source, &file, &tracks, &report, index, &request, limits)
             .map_err(failure)?;
     }
     complete(output, request.start.is_some(), cap)
@@ -243,7 +239,7 @@ fn collect(
     if start.zip(end).is_some_and(|(a, b)| a >= b) {
         return Err(failure(invalid()));
     }
-    let seek = start
+    let mut seek = start
         .map(|at| {
             let mut seek = start_at(source, file, tracks.video, at, limits)?;
             if let (true, File::Mp4(movie), Some(audio)) =
@@ -261,7 +257,6 @@ fn collect(
     let mut starts = vec![0];
     starts.extend(start);
     starts.extend(end);
-    let mut cut = Segmenter::new(starts, number, clocks);
     let mut segment = Segment {
         number,
         output,
@@ -269,22 +264,47 @@ fn collect(
         video: false,
         done: false,
     };
+    let mut lead = match (file, seek) {
+        (File::Matroska(mkv), Some(seek)) => Some(Lead::new(mkv, tracks, clocks, seek.at)),
+        _ => None,
+    };
     let mut remaining = cap;
     let mut packets = MAX_PACKETS;
-    each_packet(source, file, tracks, seek, limits, |packet| {
-        remaining = remaining.checked_sub(packet.data.len()).ok_or_else(large)?;
-        packets = packets.checked_sub(1).ok_or(Error::TooLarge {
-            at: 0,
-            limit: Limit::Elements,
-        })?;
-        segment.place(cut.push(packet))?;
-        Ok(if segment.done {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
+    let mut cut;
+    loop {
+        cut = Segmenter::new(starts.clone(), number, clocks);
+        let mut earlier = None;
+        each_packet(source, file, tracks, seek, limits, |packet| {
+            remaining = remaining.checked_sub(packet.data.len()).ok_or_else(large)?;
+            packets = packets.checked_sub(1).ok_or(Error::TooLarge {
+                at: 0,
+                limit: Limit::Elements,
+            })?;
+            if let Some(l) = &mut lead
+                && let Some(missing) = l.missing(&packet)
+            {
+                // Nothing is placed until both tracks have come, so the copy can start over.
+                let l = lead.take();
+                if missing && let Some(l) = l {
+                    earlier = l.cluster_before(source, limits)?;
+                    if earlier.is_some() {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                }
+            }
+            segment.place(cut.push(packet))?;
+            Ok(if segment.done {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
         })
-    })
-    .map_err(failure)?;
+        .map_err(failure)?;
+        match (earlier, &mut seek) {
+            (Some(at), Some(seek)) => seek.at = at,
+            _ => break,
+        }
+    }
     if !segment.done {
         segment.place(cut.finish()).map_err(failure)?;
     }
@@ -523,6 +543,76 @@ mod tests {
         assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 164);
         movie.tracks[1].sample_tables.chunk_offsets = vec![600];
         assert_eq!(interleaved_start(&movie, video, audio, 532).unwrap(), 532);
+    }
+
+    /// Samples of `size` bytes, each a slice of an ordinary picture, and the bytes read of them.
+    struct Slices {
+        size: u32,
+        read: std::cell::Cell<usize>,
+    }
+
+    impl Source for Slices {
+        fn size(&self) -> Option<u64> {
+            Some(1 << 30)
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            let size = u64::from(self.size);
+            let length = (self.size - 4).to_be_bytes();
+            for (at, byte) in (offset..).zip(buf.iter_mut()) {
+                *byte = match (at % size) as usize {
+                    at @ 0..4 => length[at],
+                    4 => 0x41,
+                    _ => 0xff,
+                };
+            }
+            self.read.set(self.read.get() + buf.len());
+            Ok(buf.len())
+        }
+    }
+
+    #[test]
+    fn a_segment_past_a_limit_is_refused_as_soon_as_it_is_reached() {
+        let data = include_bytes!("../../../pieria-remux/tests/files/h264-bframes.mp4").as_slice();
+        let limits = Limits::default();
+        let report = pieria_probe::probe(data, &limits).unwrap();
+        let mut movie = pieria_mp4::read(data, &limits).unwrap();
+        let args = ["0", "none", "first", "end"].map(OsString::from);
+        let request = parse("segment-source".as_ref(), &args).unwrap();
+        let mut copy = |size, count| {
+            let table = &mut movie.tracks[0].sample_tables;
+            *table = Default::default();
+            table.sync_samples = Some(vec![1]);
+            table.sizes = pieria_mp4::SampleSizes::Constant { size, count };
+            table.times = vec![pieria_mp4::TimeRun { count, duration: 1 }];
+            table.chunks = vec![pieria_mp4::ChunkRun {
+                first_chunk: 1,
+                samples_per_chunk: count,
+                description: 1,
+            }];
+            table.chunk_offsets = vec![0];
+            let source = Slices {
+                size,
+                read: Default::default(),
+            };
+            let file = File::Mp4(&movie);
+            let (tracks, streams) = select(&report, 0, None, false, Some(false)).unwrap();
+            let mux = Ts::new(&source, &file, &tracks, &streams, 0, &limits).unwrap();
+            let output = Writer::Ts(mux, Vec::new());
+            let copied = collect(
+                &source, &file, &tracks, &request, &limits, output, MAX_BYTES,
+            );
+            (copied.err(), source.read.get())
+        };
+        const MIB: usize = 1024 * 1024;
+        let too_large = || Some(failure(large()));
+        assert_eq!(copy(MIB as u32, 15), (None, 15 * MIB));
+        // Transport packets take it past the limit; then its samples do.
+        assert_eq!(copy(MIB as u32, 16), (too_large(), 16 * MIB));
+        assert_eq!(copy(MIB as u32, 100), (too_large(), 17 * MIB));
+        let (refused, read) = copy(8, 100_000);
+        assert_eq!(refused.map(|f| f.code), Some(5));
+        assert_eq!(read, 8 * (MAX_PACKETS + 1));
     }
 
     #[test]

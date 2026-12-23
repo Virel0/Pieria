@@ -127,3 +127,189 @@ fn seeking_cannot_skip_unlimited_continuations() {
     }
     assert!(buffer.push(&c).is_err());
 }
+
+const OVER_CORE: &[u8] = include_bytes!("../../pieria-dts/tests/files/xll-core.dtshd");
+
+/// `packet` for `template`, a DTS frame `xll_writer.py` wrote, perhaps with a core before its
+/// substream: the core stays, and the descriptor's later fields sit 14 bits on (two more
+/// channel flags and the coding components).
+fn repacked(template: &[u8], data: &[u8], sync: Option<(usize, usize)>) -> Vec<u8> {
+    let frame = pieria_headers::dts::describe(template).unwrap();
+    let core = frame.core.map_or(0, |c| c.size);
+    let size = frame.substream.unwrap().header_size;
+    let on = if core > 0 { 14 } else { 0 };
+    let mut header = template[core..core + size].to_vec();
+    put(&mut header, 51, 16, size + data.len() - 1);
+    for offset in [90, 165 + on] {
+        put(&mut header, offset, 16, data.len() - 1);
+    }
+    put(&mut header, 181 + on, 1, usize::from(sync.is_some()));
+    let (offset, delay) = sync.unwrap_or_default();
+    put(&mut header, 191 + on, 1, delay);
+    put(&mut header, 192 + on, 16, offset);
+    let crc = header[5..size - 2].iter().fold(0xffffu16, |crc, b| {
+        (0..8).fold(crc ^ (u16::from(*b) << 8), |c, _| {
+            (c << 1) ^ if c & 0x8000 != 0 { 0x1021 } else { 0 }
+        })
+    });
+    header[size - 2..].copy_from_slice(&crc.to_be_bytes());
+    [&template[..core], &header, data].concat()
+}
+
+/// `source`'s frames `times` over, whole, and the same with half of each lossless frame sent a
+/// packet early, so that no packet after the first holds one whole.
+fn sent_early(source: &[u8], times: usize) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let (mut whole, mut at) = (Vec::new(), 0);
+    while at < source.len() {
+        let size = lossless_data(&source[at..]).unwrap().unwrap().size;
+        whole.push(source[at..at + size].to_vec());
+        at += size;
+    }
+    let whole: Vec<Vec<u8>> = whole
+        .iter()
+        .cycle()
+        .take(whole.len() * times)
+        .cloned()
+        .collect();
+    let frames: Vec<&[u8]> = whole
+        .iter()
+        .map(|w| lossless_data(w).unwrap().unwrap().xll)
+        .collect();
+    let early = |i: usize| frames.get(i).map_or(&[][..], |f| &f[..f.len() / 2]);
+    let split = (0..frames.len())
+        .map(|i| {
+            let due = &frames[i][if i == 0 { 0 } else { early(i).len() }..];
+            let sync = match i {
+                0 => Some((0, 0)),
+                _ if i + 1 < frames.len() => Some((due.len(), 1)),
+                _ => None,
+            };
+            repacked(&whole[i], &[due, early(i + 1)].concat(), sync)
+        })
+        .collect();
+    (whole, split)
+}
+
+/// Which of `whole`'s frames `data` decodes to, by their samples, in order.
+fn given(data: &[u8], whole: &[Vec<u8>]) -> Vec<Option<usize>> {
+    let all = pcm(&whole.concat());
+    let size = all.len() / whole.len();
+    // The sources repeat, but not their cores' decode: the frame is the first from the last on.
+    let mut from = 0;
+    pcm(data)
+        .chunks(size)
+        .map(|c| {
+            let found = all.chunks(size).skip(from).position(|w| w == c)?;
+            from += found + 1;
+            Some(from - 1)
+        })
+        .collect()
+}
+
+#[test]
+fn residuals_sent_early_join_the_core_of_their_own_packet() {
+    let (whole, split) = sent_early(OVER_CORE, 2);
+    assert_eq!(whole.len(), 6);
+    assert_eq!(pcm(&split.concat()), pcm(&whole.concat()));
+}
+
+#[test]
+fn a_split_stream_is_picked_up_again_after_a_damaged_packet() {
+    for source in [SOURCE, OVER_CORE] {
+        let (whole, mut split) = sent_early(source, 5);
+        // A byte of the fourth packet's substream header, under its CRC.
+        let core = pieria_headers::dts::describe(&split[3]).unwrap();
+        let at = core.core.map_or(0, |c| c.size) + 6;
+        split[3][at] ^= 1;
+        let got = given(&split.concat(), &whole);
+        let want: Vec<_> = (0..3).chain(5..15).map(Some).collect();
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn a_frame_whole_in_its_packet_needs_no_schedule() {
+    // Each packet's one frame followed by padding, without a word of where it starts, and at
+    // 96 kHz, which the buffer doesn't take: all as the single-packet reader takes them.
+    let wide = include_bytes!("../../pieria-dts/tests/files/xll-96k.dtshd").as_slice();
+    for (source, sync) in [(SOURCE, Some((0, 0))), (SOURCE, None), (wide, Some((0, 0)))] {
+        let (whole, _) = sent_early(source, 1);
+        let padded: Vec<Vec<u8>> = whole
+            .iter()
+            .map(|w| {
+                let xll = lossless_data(w).unwrap().unwrap().xll;
+                repacked(w, &[xll, &[0; 8]].concat(), sync)
+            })
+            .collect();
+        assert_eq!(pcm(&padded.concat()), pcm(source));
+        // After a seek too.
+        let mut buffer = LosslessBuffer::after_seek();
+        assert!(buffer.push(&padded[1]).unwrap().unwrap().xll.is_some());
+    }
+}
+
+/// An EBML element: its ID, an eight-byte size, its body.
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    let size = (body.len() as u64 | 1 << 56).to_be_bytes();
+    [id, &size, body].concat()
+}
+
+/// A Matroska file of one DTS track holding `packets` by their number, 512 samples each at 48
+/// kHz, in millisecond timestamps.
+fn matroska(packets: &[(usize, &[u8])]) -> Vec<u8> {
+    let audio = [
+        element(&[0xB5], &48_000f64.to_be_bytes()),
+        element(&[0x9F], &[2]),
+    ]
+    .concat();
+    let track = [
+        element(&[0xD7], &[1]),
+        element(&[0x73, 0xC5], &[1]),
+        element(&[0x83], &[2]),
+        element(&[0x86], b"A_DTS"),
+        element(&[0xE1], &audio),
+    ]
+    .concat();
+    let mut cluster = element(&[0xE7], &[0]);
+    for (number, packet) in packets {
+        let [hi, lo] = ((number * 32 / 3) as i16).to_be_bytes();
+        cluster.extend(element(&[0xA3], &[&[0x81, hi, lo, 0x80], *packet].concat()));
+    }
+    let segment = [
+        element(
+            &[0x15, 0x49, 0xA9, 0x66],
+            &element(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()),
+        ),
+        element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &track)),
+        element(&[0x1F, 0x43, 0xB6, 0x75], &cluster),
+    ]
+    .concat();
+    [
+        element(
+            &[0x1A, 0x45, 0xDF, 0xA3],
+            &element(&[0x42, 0x82], b"matroska"),
+        ),
+        element(&[0x18, 0x53, 0x80, 0x67], &segment),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_packet_missing_from_a_container_never_joins_two_frames() {
+    // Without the second packet the queued start of the second frame would run on into the end
+    // of the third, whose packet announces nothing.
+    let [a, b, c] = split();
+    let whole = pcm(SOURCE);
+    assert_eq!(pcm(&matroska(&[(0, &a), (1, &b), (2, &c)])), whole);
+    assert_eq!(pcm(&matroska(&[(0, &a), (2, &c)])), whole[..1024]);
+    // A longer stream is picked up again.
+    let (whole, split) = sent_early(SOURCE, 5);
+    let left: Vec<_> = split
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != 3)
+        .map(|(i, p)| (i, p.as_slice()))
+        .collect();
+    let want: Vec<_> = (0..3).chain(5..15).map(Some).collect();
+    assert_eq!(given(&matroska(&left), &whole), want);
+}

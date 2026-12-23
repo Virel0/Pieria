@@ -8,7 +8,7 @@ const MAX_DELAY: u32 = 32;
 
 /// Lossless audio scheduled for this DTS packet, or indexed seek pre-roll.
 pub struct BufferedXll<'a> {
-    /// A complete XLL frame. Absent only while synchronizing after a seek.
+    /// A complete XLL frame. Absent only while synchronizing after a seek or a loss.
     pub xll: Option<&'a [u8]>,
     /// The asset's speaker mapping flag when present.
     pub one_to_one: Option<bool>,
@@ -24,6 +24,11 @@ pub struct LosslessBuffer {
     used: usize,
     seeking: bool,
     wait: u32,
+    /// Whether the stream may be joined midway: after an indexed seek, or once a frame of it
+    /// came out whole.
+    joined: bool,
+    /// Whether `seeking` is after a loss rather than an indexed seek.
+    lost: bool,
 }
 
 fn unsupported() -> Error {
@@ -33,25 +38,53 @@ fn unsupported() -> Error {
     }
 }
 
+/// The frame of a packet that holds one whole and nothing of the next, due with it: what
+/// [`super::lossless_data`] takes. It needs no buffer, so its rate isn't held to the buffer's,
+/// and bytes after it that start no frame are padding.
+fn alone<'a>(part: &Part<'a>) -> Option<&'a [u8]> {
+    if part.sync.is_some_and(|sync| sync != (0, 0)) {
+        return None;
+    }
+    let size = header::Common::read(part.data.xll).ok()?.frame_size;
+    let (frame, rest) = part.data.xll.split_at_checked(size)?;
+    let sync = header::SYNC.to_be_bytes();
+    let next = !rest.is_empty() && rest.iter().zip(&sync).all(|(a, b)| a == b);
+    (!next && size <= MAX_BYTES).then_some(frame)
+}
+
 impl LosslessBuffer {
     /// Allow a continuation and decoder lead-in at an indexed seek point.
     #[must_use]
     pub fn after_seek() -> Self {
         Self {
             seeking: true,
+            joined: true,
             ..Self::default()
         }
+    }
+
+    /// Say that packets are missing before the next one, or that one was damaged. What is
+    /// queued goes, as nothing tells which core it belongs to. A stream under way is picked up
+    /// again at the next announced sync, its delay saying which packet that frame is due with;
+    /// one that never started still has to start cleanly.
+    pub fn missed(&mut self) {
+        *self = Self {
+            seeking: self.joined,
+            joined: self.joined,
+            lost: self.joined,
+            ..Self::default()
+        };
     }
 
     /// Accept the first DTS packet in `data`. Return `None` for a packet
     /// without XLL. A split frame needs a continuous stream of packets,
     /// at most 64 KiB of buffered data and at most 32 packets of delay.
-    pub fn push(&mut self, data: &[u8]) -> Result<Option<BufferedXll<'_>>, Error> {
+    pub fn push<'a>(&'a mut self, data: &'a [u8]) -> Result<Option<BufferedXll<'a>>, Error> {
         let part = match part(data) {
             Ok(Some(found)) => found,
             other => {
                 let pending = self.used < self.data.len() || self.wait > 0;
-                *self = Self::default();
+                self.missed();
                 other?;
                 return if pending {
                     Err(unsupported())
@@ -60,8 +93,20 @@ impl LosslessBuffer {
                 };
             }
         };
+        let queued = self.used < self.data.len() || self.wait > 0 && !self.seeking;
+        if let Some(xll) = alone(&part).filter(|_| !queued) {
+            *self = Self {
+                joined: true,
+                ..Self::default()
+            };
+            return Ok(Some(BufferedXll {
+                xll: Some(xll),
+                one_to_one: part.data.one_to_one,
+                size: part.data.size,
+            }));
+        }
         if let Err(e) = self.accept(&part) {
-            *self = Self::default();
+            self.missed();
             return Err(e);
         }
         let frame = self.data.get(..self.used).filter(|s| !s.is_empty());
@@ -79,6 +124,12 @@ impl LosslessBuffer {
         let mut described = part.sync;
         if self.seeking {
             let Some((offset, delay)) = described else {
+                if self.lost {
+                    return Err(Error::Invalid {
+                        at: part.start as u64,
+                        what: "DTS-HD lossless data going on from a frame that was lost",
+                    });
+                }
                 // A seek can land in a continuation. A stream that never
                 // advertises a sync must not consume unbounded pre-roll.
                 if self.wait >= MAX_DELAY {
@@ -90,6 +141,7 @@ impl LosslessBuffer {
             bytes = bytes.get(offset..).ok_or_else(unsupported)?;
             self.wait = delay;
             self.seeking = false;
+            self.lost = false;
             described = Some((0, delay));
         }
         let queued = self.data.len();
@@ -131,6 +183,7 @@ impl LosslessBuffer {
             return Err(unsupported());
         }
         self.used = size;
+        self.joined = true;
         Ok(())
     }
 }

@@ -5,7 +5,9 @@ that every track's fragments come one after another, the first track's all befor
 rather than interleaved by time. The fragment random access atom (`mfra`), whose offsets the move
 would make wrong, is left out.
 
-    tracks-apart.py IN.mp4 OUT.mp4
+    tracks-apart.py IN.mp4 OUT.mp4 [last-first]
+
+With last-first, the last track's fragments come first.
 
 Standard library only.
 """
@@ -30,7 +32,7 @@ def track_of(moof):
     raise ValueError("a movie fragment without a track fragment header")
 
 
-def main(source, target):
+def main(source, target, order=None):
     data = open(source, "rb").read()
     head, fragments = [], []
     pending = None
@@ -43,9 +45,9 @@ def main(source, target):
         elif kind != b"mfra":
             head.append(atom)
     # Sorted by track alone: each track's fragments keep their order.
-    fragments.sort(key=lambda f: f[0])
+    fragments.sort(key=lambda f: f[0], reverse=order == "last-first")
     with open(target, "wb") as out:
         out.write(b"".join(head) + b"".join(f[1] for f in fragments))
 
 
-main(sys.argv[1], sys.argv[2])
+main(*sys.argv[1:])

@@ -1,6 +1,6 @@
 Decision: `pieria-aac` encodes AAC LC with an encoder of its own. It takes planar `f32` blocks of
-any length, full scale at 1, in mono, stereo, 3.0, 5.0 or 5.1 (channel configurations 1, 2, 3, 5
-and 6, the channels in the order the frames code them), at any of AAC's 13 sample rates from 7350
+any length, full scale at 1, in mono, stereo, 3.0, 5.0, 5.1 or 7.1 (channel configurations 1, 2, 3,
+5, 6 and 12, the channels in the order the frames code them), at any of AAC's 13 sample rates from 7350
 to 96000 Hz; at a constant or an average bit rate, or by a quality from 0 (best) to 9; with long,
 start, short and stop windows and mid/side stereo band by band. It hands out raw data blocks (MP4
 samples, with the 2-byte AudioSpecificConfig Apple's encoder writes) or ADTS frames. Samples past

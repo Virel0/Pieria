@@ -8,11 +8,11 @@ use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
-use crate::budget::Budget;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
 mod laces;
+mod mp4;
 
 use laces::Laces;
 
@@ -218,16 +218,8 @@ pub fn each_packet<S: Source + ?Sized>(
             matroska(source, mkv, wanted, start, limits, counted, &mut each)
         }
         File::Mp4(movie) => {
-            let from = start.map(|s| s.at);
-            mp4(
-                source,
-                movie,
-                wanted,
-                from,
-                limits,
-                counted.as_mut(),
-                &mut each,
-            )
+            let counted = counted.as_mut();
+            mp4::each(source, movie, wanted, start, limits, counted, &mut each)
         }
         // AVI's audio is stored a frame or a set number of samples a chunk: its times count
         // samples already.
@@ -269,7 +261,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
     };
     match file {
         File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
-        File::Mp4(movie) => mp4(source, movie, wanted, None, limits, None, &mut each),
+        File::Mp4(movie) => mp4::each(source, movie, wanted, None, limits, None, &mut each),
         File::Avi(a, index) => avi::each(source, a, index, wanted, None, limits, &mut each),
     }
 }
@@ -447,53 +439,5 @@ pub fn edit_shift(movie: &Movie, track: &Track) -> Result<i64, Error> {
     i64::try_from(empty_ticks - i128::from(media_time)).map_err(|_| Error::Invalid {
         at: 0,
         what: "an edit list moving times further than a timestamp holds",
-    })
-}
-
-fn mp4<S: Source + ?Sized>(
-    source: &S,
-    movie: &Movie,
-    tracks: Wanted,
-    from: Option<u64>,
-    limits: &Limits,
-    mut counted: Option<&mut Counted>,
-    each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
-) -> Result<(), Error> {
-    let id = |n: u64| {
-        u32::try_from(n).map_err(|_| Error::Invalid {
-            at: 0,
-            what: "a track ID out of range",
-        })
-    };
-    let video = tracks.video.map(id).transpose()?;
-    let audio = tracks.audio.map(id).transpose()?;
-    let shift = |n: u32| mp4_track(movie, u64::from(n)).and_then(|t| edit_shift(movie, t));
-    let shifts = (
-        video.map(shift).transpose()?.unwrap_or(0),
-        audio.map(shift).transpose()?.unwrap_or(0),
-    );
-    let ids: Vec<u32> = video.into_iter().chain(audio).collect();
-    // What's read from the file is counted, so an index can't copy its bytes many times over.
-    let mut budget = Budget::of(source);
-    pieria_mp4::each_sample(source, movie, &ids, from, limits, |s| {
-        budget.take(u64::from(s.sample.size), s.sample.offset)?;
-        let (role, shift) = if Some(s.track) == video {
-            (Role::Video, shifts.0)
-        } else {
-            (Role::Audio, shifts.1)
-        };
-        let dts = i64::try_from(s.sample.decode_time).unwrap_or(i64::MAX);
-        let mut packet = Packet {
-            role,
-            pts: s.sample.presentation_time.saturating_add(shift),
-            dts: dts.saturating_add(shift),
-            duration: Some(u64::from(s.duration)),
-            keyframe: s.sample.sync,
-            data: s.data,
-        };
-        if let (Role::Audio, Some(c)) = (role, counted.as_deref_mut()) {
-            c.count(&mut packet);
-        }
-        each(packet)
     })
 }

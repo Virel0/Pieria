@@ -135,3 +135,18 @@ fn short_host_reads_stay_inside_the_first_stream() {
     let remote = Remote(&file[..end]);
     assert_eq!(integers(&remote).unwrap(), integers(&file).unwrap());
 }
+
+#[test]
+fn trim_counted_at_another_rate_than_the_decoded_one() {
+    // A header at 96 kHz over a stream that decodes at 48: twice the samples for the same trim.
+    let payload = raw("xll-core.dtshd").repeat(6);
+    let plain = integers(&payload).unwrap();
+    let mut file = wrapper(&payload, 18, 2048, 16_200);
+    let timing = file.windows(8).position(|w| w == b"AUPR-HDR").unwrap() + 16;
+    file[timing + 3..timing + 6].copy_from_slice(&96_000u32.to_be_bytes()[1..]);
+    file[timing + 10..timing + 12].copy_from_slice(&1024u16.to_be_bytes());
+    let trimmed = integers(&file).unwrap();
+    for (a, b) in plain.iter().zip(&trimmed) {
+        assert_eq!(&a[1024..9124], b);
+    }
+}

@@ -64,6 +64,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             | Codec::Ac3
             | Codec::Eac3
             | Codec::Dts
+            | Codec::TrueHd
             | Codec::Mp3
             | Codec::Mp2
             | Codec::Mp1

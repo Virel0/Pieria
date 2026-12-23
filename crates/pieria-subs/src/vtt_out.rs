@@ -73,18 +73,23 @@ fn cue_text(text: &str, flags: Flags, out: &mut String, max_bytes: usize) -> Opt
         newline: false,
     };
     let mut rest = text;
+    // Once no `}` is left, later braces don't search the rest of the text for one again.
+    let mut closes = true;
     while let Some(c) = rest.chars().next() {
         if cue.out.len() > max_bytes {
             return None;
         }
         rest = rest.get(c.len_utf8()..).unwrap_or_default();
         match c {
-            '{' => match rest.split_once('}') {
+            '{' => match closes.then(|| rest.split_once('}')).flatten() {
                 Some((block, after)) => {
                     rest = after;
                     cue.overrides(block);
                 }
-                None => cue.text('{'),
+                None => {
+                    closes = false;
+                    cue.text('{');
+                }
             },
             '\\' => {
                 let next = rest.chars().next();

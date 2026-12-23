@@ -48,7 +48,8 @@ pub struct DtsHdStream {
     pub payload: std::ops::Range<u64>,
     /// Coded timing including any priming and padding.
     pub header: DtsHdHeader,
-    /// Priming samples per channel to drop.
+    /// Priming samples per channel to drop, as the header says: it may be more than the stream
+    /// codes, and so may `keep`.
     pub skip: u16,
     /// Samples per channel to keep after priming, where specified.
     pub keep: Option<u64>,
@@ -106,10 +107,6 @@ pub fn dts_hd_stream<S: Source + ?Sized>(
                     || header.frames == 0
                     || header.samples_per_frame == 0
                 {
-                    return Err(invalid(at));
-                }
-                let coded = u64::from(header.frames) * u64::from(header.samples_per_frame);
-                if u64::from(skip) >= coded || keep.is_some_and(|n| n + u64::from(skip) > coded) {
                     return Err(invalid(at));
                 }
                 return Ok(DtsHdStream {

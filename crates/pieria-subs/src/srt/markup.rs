@@ -13,6 +13,8 @@ pub(super) fn to_ass(text: &str) -> String {
     let mut fonts: Vec<Vec<Attribute>> = Vec::new();
     let mut aligned = false;
     let mut rest = text;
+    // Once no `}` is left, later braces don't search the rest of the text for one again.
+    let mut closes = true;
     while let Some(c) = rest.chars().next() {
         if c == '<'
             && let Some((tag, after)) = Tag::read(rest)
@@ -21,9 +23,9 @@ pub(super) fn to_ass(text: &str) -> String {
             rest = after;
             continue;
         }
-        if rest.starts_with("{\\")
-            && let Some((block, after)) = rest.split_once('}')
-        {
+        let block = (closes && rest.starts_with("{\\")).then(|| rest.split_once('}'));
+        closes &= block != Some(None);
+        if let Some((block, after)) = block.flatten() {
             let alignment = block
                 .strip_prefix("{\\an")
                 .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
@@ -69,10 +71,9 @@ impl<'a> Tag<'a> {
         if name.is_empty() || !after.starts_with(['>', ' ', '\t']) {
             return None;
         }
-        let (attributes, rest) = after.split_once('>')?;
-        if attributes.contains('<') {
-            return None;
-        }
+        // Up to the first of either, so a tag that never closes isn't searched past the next.
+        let (attributes, rest) = after.split_at_checked(after.find(['<', '>'])?)?;
+        let rest = rest.strip_prefix('>')?;
         let tag = Self {
             name: name.to_ascii_lowercase(),
             closing,

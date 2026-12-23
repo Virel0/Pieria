@@ -236,3 +236,76 @@ fn lossy_frames_follow_the_track_s_own_first_block() {
         assert!(worst < 1e-5, "from {from_ns}: {worst}");
     }
 }
+
+/// Eight seconds of TrueHD in Matroska, past the first cluster's five: the half second of
+/// `truehd.mka` over again, each access unit of 40 samples in a block timed to the nearest
+/// millisecond.
+fn truehd_blocks() -> Vec<u8> {
+    let (file, limits) = (read("truehd.mka"), Limits::default());
+    let mkv = pieria_mkv::read(file.as_slice(), &limits).unwrap();
+    let mut units = Vec::new();
+    pieria_mkv::each_frame(file.as_slice(), &mkv, &[1], None, &limits, |frame| {
+        units.push(frame);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    let contents = pieria_mkv::Contents {
+        tracks: &mkv.tracks,
+        duration_ns: Some(8_000_000_000),
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
+        chapters: &[],
+        tags: &[],
+    };
+    let out = std::io::Cursor::new(Vec::new());
+    let mut writer = pieria_mkv::Writer::new(out, &contents, &limits).unwrap();
+    for (n, unit) in units.iter().cycle().take(16 * units.len()).enumerate() {
+        let mut frame = unit.clone();
+        frame.timestamp = (n as i64 * 40 + 24) / 48;
+        writer.frame(frame).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// Every sample of channel 0 of a lossless stream decoded from `from_ns`, by its position.
+fn whole_numbers(data: &[u8], from_ns: u64) -> std::collections::BTreeMap<i64, i32> {
+    let mut out = std::collections::BTreeMap::new();
+    each_block_from(
+        data,
+        None,
+        &Limits::default(),
+        from_ns,
+        |_| {},
+        |audio, _, at| {
+            let Audio::Int(b) = audio else {
+                panic!("TrueHD decodes to integers")
+            };
+            for (i, &x) in b.channel(0).unwrap().iter().enumerate() {
+                out.insert(at + i as i64, x);
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn truehd_windows_sit_on_their_access_units() {
+    // The rounded times of 40-sample units are up to 24 samples after them and 16 before, so
+    // the middle of what they allow is 4 samples off; the units' own grid isn't.
+    let half = whole_numbers(&read("truehd.mka"), 0);
+    let seeked = whole_numbers(&truehd_blocks(), 7_000_000_000);
+    let first = *seeked.keys().next().unwrap();
+    assert!(first > 48_000, "the seek read from {first}");
+    // Inside one half second: the unit where the stream starts over doesn't decode.
+    let settled = 340_800..355_200;
+    assert_eq!(seeked.range(settled.clone()).count(), 14_400);
+    for (at, x) in seeked.range(settled) {
+        assert_eq!(*x, half[&(at % 24_000)], "at {at}");
+    }
+}

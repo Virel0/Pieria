@@ -452,4 +452,45 @@ mod tests {
             assert!(check(&mut invalid, 7).is_err());
         }
     }
+
+    /// The RPU of an MP4 fixture's first picture.
+    fn first_rpu(file: &[u8]) -> Vec<u8> {
+        let movie = pieria_mp4::read(file, &Limits::default()).unwrap();
+        let data = vision::first(file, &movie.tracks[0], &Limits::default()).unwrap();
+        let units = nal::length_prefixed(&data, 4).unwrap();
+        units.into_iter().find(|u| u[0] == 124).unwrap().to_vec()
+    }
+
+    #[test]
+    fn an_rpu_may_only_lean_on_one_sent_in_its_own_fragment() {
+        use pieria_headers::dolby_vision::rpu::{Prediction, Rpu};
+        let sent = first_rpu(include_bytes!("../../tests/files/dolby-vision-81.mp4"));
+        let mut rpu = Rpu::parse(&nal::rbsp(&sent[2..]), None).unwrap();
+        let Prediction::Sent(frame) = &rpu.prediction else {
+            unreachable!()
+        };
+        let id = frame.vdr_rpu_id;
+        let mut leaning = |id| {
+            rpu.prediction = Prediction::Previous(id);
+            let payload = nal::emulation_prevented(&rpu.write(None).unwrap());
+            [&[124, 1][..], &payload].concat()
+        };
+        let (known, unknown) = (leaning(id), leaning(id + 1));
+        // The first picture of a fragment, whatever an earlier fragment sent.
+        assert!(vision::State::new(8).rpu(&known).is_err());
+        let mut state = vision::State::new(8);
+        state.rpu(&sent).unwrap();
+        state.rpu(&known).unwrap();
+        assert!(state.rpu(&unknown).is_err());
+    }
+
+    #[test]
+    fn an_rpu_that_disagrees_with_the_record_about_the_enhancement_layer_is_refused() {
+        let single = first_rpu(include_bytes!("../../tests/files/dolby-vision-81.mp4"));
+        let dual = first_rpu(include_bytes!("../../tests/files/dolby-vision-7-mel.mp4"));
+        assert!(vision::State::new(8).rpu(&single).is_ok());
+        assert!(vision::State::new(7).rpu(&dual).is_ok());
+        assert!(vision::State::new(7).rpu(&single).is_err());
+        assert!(vision::State::new(8).rpu(&dual).is_err());
+    }
 }

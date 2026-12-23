@@ -86,6 +86,11 @@ A segment made by Pieria and one made by ffmpeg don't share an init segment (tim
 few header fields differ), so a host should make all of one session's segments with the same
 tool.
 
+Decided 2026-12-23: a copy from a later keyframe of an MP4 file reads the audio from its first
+sample decoded at or after the keyframe, wherever the file stores it, as copies from AVI do. A
+muxer that writes a chunk of each track at a time can put the audio's chunk before the video's,
+and reading both from the keyframe's offset lost up to a chunk of audio at the restart.
+
 Why: Melete serves a session's segments from whichever copy made them, so a segment has to be the
 same whether the copy started with the file or at a seek. ffmpeg's restart breaks that for open
 groups of pictures; Pieria doesn't.

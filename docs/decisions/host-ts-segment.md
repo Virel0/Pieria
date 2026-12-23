@@ -17,6 +17,12 @@ cut. A missing boundary or exceeded budget gives status 5 before J.
 Probing and finding an index can require ranges outside the segment.
 The host still bounds aggregate reads and elapsed time.
 
+Every segment holds all the audio decoded from its keyframe on. A file may
+store some of it ahead of the keyframe. MP4's tables say where. In Matroska
+the command reads on from the keyframe's cluster until the first audio frame,
+and if one is missing before that, starts over from the cue before. Those
+files cost up to one more cue interval of reads for each segment after a seek.
+
 Each call starts the transport counters afresh. Mark discontinuities
 between independent segments in the playlist. For a seek the command
 also signals the counter reset on the first packet of each PID.

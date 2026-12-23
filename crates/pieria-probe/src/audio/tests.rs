@@ -180,3 +180,18 @@ fn truehd_bed_starts_at_the_major_sync_even_after_dependent_units() {
     let b = audio(&Codec::TrueHd, Setup::None, &[&packet], fallback);
     assert_eq!((b.channels, b.speakers, b.atmos), (Some(6), None, a.atmos));
 }
+
+#[test]
+fn channels_an_xxch_extension_adds_arent_left_out_of_the_count() {
+    // A 5.1 core with two more channels in XXCH, which ffprobe gives as eight: the core's own
+    // six are no count of the stream's, and a container's is taken instead.
+    let frame = include_bytes!("../../../pieria-dts/tests/files/ext-xxch.dts");
+    let a = dts_details(frame).unwrap();
+    assert_eq!((a.channels, a.speakers), (None, None));
+    let container = Container {
+        channels: Some(8),
+        ..Container::default()
+    };
+    let a = audio(&Codec::Dts, Setup::None, &[frame], container);
+    assert_eq!(a.channels, Some(8));
+}
