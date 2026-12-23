@@ -122,6 +122,30 @@ impl HevcFragment {
         })
     }
 
+    /// Add an independently encoded AAC LC stereo track to a video-only selection.
+    /// Supply raw AAC frames with PTS and duration in 48 kHz ticks in the chunk.
+    pub fn add_stereo_aac(&mut self, language: Option<&str>) -> Result<(), Error> {
+        if self.mux.tracks.len() != 1 {
+            return Err(unsupported("two audio tracks in a host fragment"));
+        }
+        let rate = 48_000;
+        self.mux.tracks.push(pieria_fmp4::TrackSetup {
+            id: super::AUDIO_ID,
+            timescale: rate,
+            language: language.and_then(super::language),
+            entry: SampleEntry::Audio {
+                sample_rate: rate,
+                channels: 2,
+                sample_size: 16,
+                // ISO 14496-3 AudioSpecificConfig, AAC LC at 48 kHz, stereo.
+                codec: super::matroska_audio(&Codec::Aac, &[0x11, 0x90], || Ok(Vec::new()))?,
+            },
+            extra: Vec::new(),
+        });
+        self.mux.clocks[1] = (crate::Clock { timescale: rate }, rate);
+        Ok(())
+    }
+
     /// The ftyp and moov for this track selection.
     pub fn init(&self) -> Result<Vec<u8>, Error> {
         self.mux.init()

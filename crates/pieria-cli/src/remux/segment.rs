@@ -1,6 +1,8 @@
 //! A single MPEG-TS segment, HEVC map or fMP4 fragment from host reads. Stop copying
 //! once both tracks are placed through the cut. All times are on the video clock.
 
+mod surround;
+
 use super::*;
 use pieria_core::{Limit, Source};
 use pieria_probe::Container;
@@ -22,6 +24,7 @@ pub(crate) struct Request {
     dolby_vision: bool,
     video: usize,
     audio: Option<usize>,
+    pub(crate) aac: bool,
     start: Option<i64>,
     end: Option<i64>,
 }
@@ -37,10 +40,13 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
         _ => (rest, false),
     };
     let video = video.to_str()?.parse().ok()?;
+    let arg = audio.to_str()?;
+    let converted = arg.strip_prefix("aac:");
+    let aac = converted.is_some();
     let audio = if audio == "none" {
         None
     } else {
-        Some(audio.to_str()?.parse().ok()?)
+        Some(converted.unwrap_or(arg).parse().ok()?)
     };
     if audio == Some(video) {
         return None;
@@ -50,6 +56,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
             return Some(Request {
                 video,
                 audio,
+                aac,
                 start: None,
                 end: None,
                 format: Format::Init,
@@ -81,6 +88,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
         dolby_vision,
         video,
         audio,
+        aac,
         start,
         end,
     })
@@ -101,7 +109,7 @@ fn large() -> Error {
 }
 
 pub(crate) fn copy(
-    source: &impl Source,
+    source: &(impl Source + Sync),
     request: Request,
     limits: &Limits,
 ) -> Result<Vec<u8>, Failure> {
@@ -118,29 +126,73 @@ pub(crate) fn copy(
         }
         _ => return Err(unsupported("a host segment from this container")),
     };
+    let converted = surround::selection(&request, &report)?;
     let (tracks, mut streams) = select(
         &report,
         request.video,
-        request.audio,
+        request.audio.filter(|_| converted.is_none()),
         matches!(file, File::Matroska(_)),
         Some(!matches!(request.format, Format::Ts)),
     )?;
     streams.dolby_vision = request.dolby_vision;
     let output = match request.format {
+        Format::Ts if converted.is_some() => {
+            let stream = converted
+                .and_then(|i| report.streams.get(i))
+                .ok_or_else(|| failure(invalid()))?;
+            let mux = Ts::stereo_aac(source, &file, &tracks, &streams, limits, stream)
+                .map_err(failure)?;
+            Writer::AacTs(mux, Chunk::default())
+        }
         Format::Ts => Writer::Ts(
             Ts::new(source, &file, &tracks, &streams, 0, limits).map_err(failure)?,
             Vec::new(),
         ),
         Format::Init | Format::Fragment(_) => {
-            let hevc =
+            let mut hevc =
                 HevcFragment::new(source, &file, &tracks, &streams, limits).map_err(failure)?;
+            if let Some(index) = converted {
+                let language = report
+                    .streams
+                    .get(index)
+                    .and_then(|s| s.language.as_deref());
+                hevc.add_stereo_aac(language).map_err(failure)?;
+            }
             let Format::Fragment(sequence) = request.format else {
                 return bounded(hevc.init(), MAX_BYTES);
             };
             Writer::Hevc(hevc, sequence, Chunk::default())
         }
     };
-    let clocks = clocks(&file, &tracks).map_err(failure)?;
+    let cap = if request.dolby_vision {
+        MAX_VISION_BYTES
+    } else {
+        MAX_BYTES
+    };
+    let mut output = collect(source, &file, &tracks, &request, limits, output, cap)?;
+    if let Some(index) = converted {
+        let (Writer::Hevc(_, _, chunk) | Writer::AacTs(_, chunk)) = &mut output else {
+            return Err(failure(invalid()));
+        };
+        // An unrelated track can continue for minutes past the selected movie.
+        // Finish this preview on the video timeline when its duration is known.
+        let duration = streams.video.duration_ns.or(report.duration_ns);
+        chunk.audio =
+            surround::render(source, index, limits, &request, duration).map_err(failure)?;
+    }
+    complete(output, request.start.is_some(), cap)
+}
+
+fn collect(
+    source: &impl Source,
+    file: &File<'_>,
+    tracks: &Tracks,
+    request: &Request,
+    limits: &Limits,
+    output: Writer,
+    cap: usize,
+) -> Result<Writer, Failure> {
+    let clocks = clocks(file, tracks).map_err(failure)?;
     let ticks = |ns| checked_ticks(ns, clocks.0.timescale).ok_or_else(|| failure(invalid()));
     let start = request.start.map(ticks).transpose()?;
     let end = request.end.map(ticks).transpose()?;
@@ -149,9 +201,9 @@ pub(crate) fn copy(
     }
     let seek = start
         .map(|at| {
-            let mut seek = start_at(source, &file, tracks.video, at, limits)?;
+            let mut seek = start_at(source, file, tracks.video, at, limits)?;
             if let (true, File::Mp4(movie), Some(audio)) =
-                (request.dolby_vision, &file, tracks.audio)
+                (request.dolby_vision, file, tracks.audio)
             {
                 seek.at = interleaved_start(movie, tracks.video, audio, seek.at)?;
             }
@@ -173,14 +225,9 @@ pub(crate) fn copy(
         video: false,
         done: false,
     };
-    let cap = if request.dolby_vision {
-        MAX_VISION_BYTES
-    } else {
-        MAX_BYTES
-    };
     let mut remaining = cap;
     let mut packets = MAX_PACKETS;
-    each_packet(source, &file, &tracks, seek, limits, |packet| {
+    each_packet(source, file, tracks, seek, limits, |packet| {
         remaining = remaining.checked_sub(packet.data.len()).ok_or_else(large)?;
         packets = packets.checked_sub(1).ok_or(Error::TooLarge {
             at: 0,
@@ -202,19 +249,25 @@ pub(crate) fn copy(
     }
     let last = segment.chunks.finish();
     segment.write(last).map_err(failure)?;
-    complete(segment.output, start.is_some(), cap)
+    Ok(segment.output)
 }
 
 fn complete(output: Writer, restart: bool, cap: usize) -> Result<Vec<u8>, Failure> {
-    match output {
-        Writer::Ts(_, mut data) => {
-            if restart {
-                mark_restart(&mut data).map_err(failure)?;
+    let mut data = match output {
+        Writer::Ts(_, data) => data,
+        Writer::AacTs(mut mux, chunk) => {
+            let bytes = mux.chunk(&chunk).map_err(failure)?;
+            if bytes.len() > cap {
+                return Err(failure(large()));
             }
-            Ok(data)
+            bytes.to_vec()
         }
-        Writer::Hevc(mux, sequence, chunk) => bounded(mux.fragment(chunk, sequence), cap),
+        Writer::Hevc(mux, sequence, chunk) => return bounded(mux.fragment(chunk, sequence), cap),
+    };
+    if restart {
+        mark_restart(&mut data).map_err(failure)?;
     }
+    Ok(data)
 }
 
 // A Dolby Vision keyframe may follow some of its audio on disk. Read from
@@ -307,6 +360,7 @@ fn mark_restart(data: &mut [u8]) -> Result<(), Error> {
 
 enum Writer {
     Ts(Ts, Vec<u8>),
+    AacTs(Ts, Chunk),
     Hevc(HevcFragment, u32, Chunk),
 }
 
@@ -347,7 +401,7 @@ impl Segment {
                     }
                     data.extend_from_slice(bytes);
                 }
-                Writer::Hevc(_, _, all) => {
+                Writer::Hevc(_, _, all) | Writer::AacTs(_, all) => {
                     // One HLS interval may span several groups of pictures.
                     all.video.extend(chunk.video);
                     all.audio.extend(chunk.audio);
@@ -438,6 +492,9 @@ mod tests {
             "0 1 100 99",
             "0 1 4 4",
             "0 -1 first end",
+            "0 aac:0 first end",
+            "0 aac:none first end",
+            "0 aac:1:2 first end",
             "0 none first",
             "0 none end first",
             "0 none first end --dolby-vision",

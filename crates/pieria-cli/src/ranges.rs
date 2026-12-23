@@ -6,6 +6,8 @@
 //! bytes, or closes its pipe on failure. J introduces the final JSON, TS, fMP4 or WebVTT, delimited by EOF.
 //! The host limits total traffic and time and accepts the answer only on exit status zero.
 
+mod segment;
+
 use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};
 
@@ -23,16 +25,14 @@ pub(crate) enum Job {
     Segment(crate::remux::segment::Request),
 }
 
-/// Reads one job from the host, keeping the standard streams locked for the whole exchange.
+/// Read one job from the host. Segment jobs also serve decoder threads.
 pub(crate) fn run(job: Job) -> Result<(), Failure> {
-    let source = Ranges::new(io::stdin().lock(), io::stdout().lock())?;
+    let source = || Ranges::new(io::stdin().lock(), io::stdout().lock());
     let limits = Limits::default();
     match job {
-        Job::Segment(request) => {
-            let result = crate::remux::segment::copy(&source, request, &limits);
-            source.send(result, |out, bytes| out.write_all(&bytes))
-        }
+        Job::Segment(request) => segment::run(io::stdin(), io::stdout(), request),
         Job::Subtitles(stream) => {
+            let source = source()?;
             let answer =
                 crate::tracks::read_limited(&source, Some(stream), &limits, 16 * 1024 * 1024)
                     .and_then(|(track, _)| {
@@ -41,8 +41,14 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
                     });
             source.send(answer, |out, text| out.write_all(text.as_bytes()))
         }
-        Job::Probe => source.finish(pieria_probe::probe(&source, &limits)),
-        Job::Keyframes(stream) => source.finish(pieria_probe::keyframes(&source, &limits, stream)),
+        Job::Probe => {
+            let source = source()?;
+            source.finish(pieria_probe::probe(&source, &limits))
+        }
+        Job::Keyframes(stream) => {
+            let source = source()?;
+            source.finish(pieria_probe::keyframes(&source, &limits, stream))
+        }
     }
 }
 

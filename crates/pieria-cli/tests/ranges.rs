@@ -6,6 +6,9 @@
     reason = "a test stops at the first surprise"
 )]
 
+#[path = "ranges/surround.rs"]
+mod surround;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
