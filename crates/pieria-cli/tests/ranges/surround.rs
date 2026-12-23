@@ -274,3 +274,50 @@ fn avc_index_drops_only_the_non_idr_cue() {
         [0, 4_000_000_000]
     );
 }
+
+#[test]
+fn mp4_avc_cuts_keep_the_edit_and_drop_an_open_group() {
+    let file = include_bytes!("../../../pieria-remux/tests/files/h264-bframes.mp4").as_slice();
+    let args = ["keyframes-source", "0", "--avc-idr"];
+    let index = |args: &[&str], bytes: &[u8]| {
+        serde_json::from_slice::<pieria_probe::KeyframeList>(&serve(args, bytes)).unwrap()
+    };
+    let list = index(&args, file);
+    assert_eq!(list, index(&["keyframes-source", "0"], file));
+    assert_eq!(list.keyframes.len(), 2);
+    assert_eq!(list.keyframes[0].pts_ns, 0);
+    assert_eq!(list.keyframes[0].dts_ns, Some(-167_000_000));
+    assert_eq!(list.keyframes[1].pts_ns, 2_000_000_000);
+
+    let limits = Limits::default();
+    let movie = pieria_mp4::read(file, &limits).unwrap();
+    let keys = pieria_mp4::keyframes(&movie.tracks[0].sample_tables, &limits).unwrap();
+    let mut changed = file.to_vec();
+    let at = keys[1].offset as usize + 4;
+    assert_eq!(changed[at] & 31, 5);
+    changed[at] = 0x61;
+    assert_eq!(index(&args, &changed).keyframes, list.keyframes[..1]);
+    assert_eq!(index(&["keyframes-source", "0"], &changed), list);
+    // An open group at the beginning has no earlier references available.
+    let start = keys[0].offset as usize;
+    let sei = u32::from_be_bytes(changed[start..start + 4].try_into().unwrap());
+    let first = start + 8 + sei as usize;
+    assert_eq!(changed[first] & 31, 5);
+    changed[first] = 0x61;
+    assert!(exchange(&args, &changed).is_err());
+    let fragmented = include_bytes!("../../../pieria-mp4/tests/files/h264-aac-fragmented.mp4");
+    assert!(exchange(&args, fragmented).is_err());
+}
+
+#[test]
+fn mp4_avc_rejects_broken_sync_tables_without_an_answer() {
+    let original = include_bytes!("../../../pieria-remux/tests/files/h264-bframes.mp4");
+    let args = ["keyframes-source", "0", "--avc-idr"];
+    let at = original.windows(4).position(|v| v == b"stss").unwrap() + 12;
+    for (first, second) in [(0u32, 25u32), (2, 25), (1, 1), (1, 49)] {
+        let mut file = original.to_vec();
+        file[at..at + 4].copy_from_slice(&first.to_be_bytes());
+        file[at + 4..at + 8].copy_from_slice(&second.to_be_bytes());
+        assert!(exchange(&args, &file).is_err());
+    }
+}

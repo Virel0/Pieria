@@ -23,7 +23,7 @@ struct Headers {
 }
 
 impl AvcFragment {
-    /// Use the indexed Matroska video and a separately verified eight-speaker
+    /// Use the indexed Matroska or MP4 video and a separately verified eight-speaker
     /// track. As for HEVC, reserve ten seconds for leading decode times.
     pub fn new<S: Source + ?Sized>(
         source: &S,
@@ -34,14 +34,9 @@ impl AvcFragment {
         language: Option<&str>,
     ) -> Result<Self, Error> {
         let invalid = || unsupported("an unconfigured, layered or unsupported AVC selection");
-        let (File::Matroska(mkv), Details::Video(v)) = (file, &streams.video.details) else {
+        let Details::Video(v) = &streams.video.details else {
             return Err(invalid());
         };
-        let track = mkv
-            .tracks
-            .iter()
-            .find(|t| t.number == tracks.video)
-            .ok_or_else(invalid)?;
         if streams.video.codec != Codec::H264
             || streams.video.id != tracks.video
             || streams.audio.is_some()
@@ -51,14 +46,38 @@ impl AvcFragment {
             || v.dolby_vision.is_some()
             || v.hdr.is_some()
             || v.parameter_sets_in_stream_only
-            || !track.block_additions.is_empty()
-            || track.max_block_addition_id != 0
         {
             return Err(invalid());
         }
         let mut mux = Fmp4::new(source, file, tracks, streams, 10_000_000_000, limits)?;
         let video = mux.tracks.first_mut().ok_or_else(invalid)?;
-        video.extra = colour::matroska(track.video.as_ref().and_then(|v| v.colour), v.colour)?;
+        video.extra = match file {
+            File::Matroska(mkv) => {
+                let track = mkv
+                    .tracks
+                    .iter()
+                    .find(|t| t.number == tracks.video)
+                    .ok_or_else(invalid)?;
+                if !track.block_additions.is_empty() || track.max_block_addition_id != 0 {
+                    return Err(invalid());
+                }
+                colour::matroska(track.video.as_ref().and_then(|v| v.colour), v.colour)?
+            }
+            File::Mp4(movie) => {
+                let track = pieria_probe::avc_mp4_track(movie, tracks.video, limits)?;
+                // The output uses the identity transform. Never silently
+                // turn a portrait or mirrored picture into a different one.
+                let rotation = pieria_mp4::matrices(source, limits)?
+                    .into_iter()
+                    .find(|m| m.track == track.id)
+                    .and_then(|m| m.rotation());
+                if rotation != Some(0) {
+                    return Err(invalid());
+                }
+                colour::mp4(track.entries.first().ok_or_else(invalid)?, v.colour)?
+            }
+            File::Avi(..) => return Err(invalid()),
+        };
         let SampleEntry::Video {
             codec: VideoCodec::Avc { config },
             ..
