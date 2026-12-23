@@ -135,24 +135,7 @@ impl HevcFragment {
         language: Option<&str>,
         layout: crate::HostAac,
     ) -> Result<(), Error> {
-        if self.mux.tracks.len() != 1 {
-            return Err(unsupported("two audio tracks in a host fragment"));
-        }
-        let rate = 48_000;
-        self.mux.tracks.push(pieria_fmp4::TrackSetup {
-            id: super::AUDIO_ID,
-            timescale: rate,
-            language: language.and_then(super::language),
-            entry: SampleEntry::Audio {
-                sample_rate: rate,
-                channels: u16::from(layout.channels()),
-                sample_size: 16,
-                codec: super::matroska_audio(&Codec::Aac, &layout.config(), || Ok(Vec::new()))?,
-            },
-            extra: Vec::new(),
-        });
-        self.mux.clocks[1] = (crate::Clock { timescale: rate }, rate);
-        Ok(())
+        self.mux.add_host_aac(language, layout)
     }
 
     /// The ftyp and moov for this track selection.

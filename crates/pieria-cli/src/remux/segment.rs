@@ -1,4 +1,4 @@
-//! A single MPEG-TS segment, HEVC map or fMP4 fragment from host reads. Stop copying
+//! A single MPEG-TS segment, initialization map or fMP4 fragment from host reads. Stop copying
 //! once both tracks are placed through the cut. All times are on the video clock.
 
 mod surround;
@@ -6,7 +6,7 @@ mod surround;
 use super::*;
 use pieria_core::{Limit, Source};
 use pieria_probe::Container;
-use pieria_remux::{HevcFragment, HostAac, Role};
+use pieria_remux::{AvcFragment, HevcFragment, HostAac, Role};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 // One high-bitrate Dolby Vision group can exceed the regular interval cap.
@@ -140,6 +140,26 @@ pub(crate) fn copy(
     )?;
     streams.dolby_vision = request.dolby_vision;
     let output = match (request.format, request.aac) {
+        (Format::Init | Format::Fragment(_), Some(HostAac::Surround71))
+            if streams.video.codec == pieria_probe::Codec::H264 =>
+        {
+            let audio = converted
+                .and_then(|i| report.streams.get(i))
+                .ok_or_else(|| failure(invalid()))?;
+            let avc = AvcFragment::new(
+                source,
+                &file,
+                &tracks,
+                &streams,
+                limits,
+                audio.language.as_deref(),
+            )
+            .map_err(failure)?;
+            let Format::Fragment(sequence) = request.format else {
+                return bounded(avc.init(), MAX_BYTES);
+            };
+            Writer::Avc(avc, sequence, Chunk::default())
+        }
         (Format::Ts, Some(layout)) => {
             let stream = converted
                 .and_then(|i| report.streams.get(i))
@@ -175,7 +195,9 @@ pub(crate) fn copy(
     };
     let mut output = collect(source, &file, &tracks, &request, limits, output, cap)?;
     if let Some(index) = converted {
-        let (Writer::Hevc(_, _, chunk) | Writer::AacTs(_, chunk)) = &mut output else {
+        let (Writer::Avc(_, _, chunk) | Writer::Hevc(_, _, chunk) | Writer::AacTs(_, chunk)) =
+            &mut output
+        else {
             return Err(failure(invalid()));
         };
         // An unrelated track can continue for minutes past the selected movie.
@@ -270,6 +292,7 @@ fn complete(output: Writer, restart: bool, cap: usize) -> Result<Vec<u8>, Failur
             }
             bytes.to_vec()
         }
+        Writer::Avc(mux, sequence, chunk) => return bounded(mux.fragment(chunk, sequence), cap),
         Writer::Hevc(mux, sequence, chunk) => return bounded(mux.fragment(chunk, sequence), cap),
     };
     if restart {
@@ -369,6 +392,7 @@ fn mark_restart(data: &mut [u8]) -> Result<(), Error> {
 enum Writer {
     Ts(Ts, Vec<u8>),
     AacTs(Ts, Chunk),
+    Avc(AvcFragment, u32, Chunk),
     Hevc(HevcFragment, u32, Chunk),
 }
 
@@ -409,7 +433,7 @@ impl Segment {
                     }
                     data.extend_from_slice(bytes);
                 }
-                Writer::Hevc(_, _, all) | Writer::AacTs(_, all) => {
+                Writer::Avc(_, _, all) | Writer::Hevc(_, _, all) | Writer::AacTs(_, all) => {
                     // One HLS interval may span several groups of pictures.
                     all.video.extend(chunk.video);
                     all.audio.extend(chunk.audio);

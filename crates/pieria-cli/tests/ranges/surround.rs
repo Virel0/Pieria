@@ -1,4 +1,4 @@
-//! Assemble a short AVC or HEVC clip with our TrueHD fixture in memory. All
+//! Assemble a short AVC or HEVC clip with TrueHD or DTS-HD audio in memory. All
 //! subprocess reads still use the binary range protocol.
 use super::{exchange, serve};
 use pieria_core::Limits;
@@ -7,6 +7,10 @@ use std::io::Cursor;
 use std::ops::ControlFlow;
 
 fn clip(video: &[u8], include_audio: bool) -> Vec<u8> {
+    fixture(video, include_audio, None)
+}
+
+fn fixture(video: &[u8], include_audio: bool, avc71: Option<fn(&mut Vec<u8>)>) -> Vec<u8> {
     let audio = include_bytes!("../../../pieria-headers/tests/files/truehd-5.1.mkv").as_slice();
     let limits = Limits::default();
     let v = read(video, &limits).unwrap();
@@ -15,6 +19,12 @@ fn clip(video: &[u8], include_audio: bool) -> Vec<u8> {
     let mut tracks = [v.tracks[0].clone(), a.tracks[0].clone()];
     tracks[1].number = 2;
     tracks[0].uid = Some(100);
+    if avc71.is_some() {
+        tracks[1].codec_id = "A_DTS".into();
+        let info = tracks[1].audio.as_mut().unwrap();
+        info.channels = 8;
+        info.bit_depth = Some(16);
+    }
     // An unselected track can outlast the video. A preview that used
     // the container duration would exceed the 15-second conversion cap.
     let tags = [Tag {
@@ -55,6 +65,9 @@ fn clip(video: &[u8], include_audio: bool) -> Vec<u8> {
         &limits,
         |mut frame| {
             frame.timestamp = 0;
+            if let Some(edit) = avc71 {
+                edit(&mut frame.data);
+            }
             writer.frame(frame).unwrap();
             Ok(ControlFlow::Break(()))
         },
@@ -69,6 +82,16 @@ fn clip(video: &[u8], include_audio: bool) -> Vec<u8> {
             &limits,
             |mut frame| {
                 frame.track = 2;
+                if avc71.is_some() {
+                    let data = include_bytes!("../../../pieria-dts/tests/files/xll-71.dtshd");
+                    for n in 0..12 {
+                        frame.timestamp = (n * 512 + 24) / 48;
+                        // Four identical 512-sample frames in this fixture.
+                        frame.data = data[..data.len() / 4].to_vec();
+                        writer.frame(frame.clone()).unwrap();
+                    }
+                    return Ok(ControlFlow::Break(()));
+                }
                 writer.frame(frame).unwrap();
                 Ok(ControlFlow::Continue(()))
             },
@@ -157,4 +180,48 @@ fn six_speakers_need_an_explicit_request_on_both_muxers() {
         };
         assert_eq!((a.sample_rate, a.channels), (Some(48_000), Some(6)));
     }
+}
+
+#[test]
+fn seven_one_avc_uses_a_map_and_an_idr() {
+    let avc = include_bytes!("../../../pieria-mkv/tests/files/h264-aac-srt.mkv");
+    let file = fixture(avc, true, Some(|_| {}));
+    let init = ["init-source", "0", "aac71:1"];
+    let map = serve(&init, &file);
+    for tag in [b"avc1", b"avcC", b"mp4a"] {
+        assert!(map.windows(4).any(|w| w == tag));
+    }
+    let args = ["fragment-source", "0", "aac71:1", "first", "end", "2"];
+    let fragment = serve(&args, &file);
+    assert_eq!(fragment, serve(&args, &file));
+    assert_eq!(fragment.windows(4).filter(|w| *w == b"traf").count(), 2);
+    assert!(exchange(&init, &clip(avc, true)).is_err());
+    assert!(exchange(&["init-source", "0", "aac71:1", "--dolby-vision"], &file).is_err());
+    assert!(exchange(&["init-source", "0", "none"], &file).is_err());
+
+    // A Matroska cue alone need not be independently decodable.
+    let open = fixture(
+        avc,
+        true,
+        Some(|data| {
+            let mut rest = data.as_mut_slice();
+            loop {
+                let size = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+                if rest[4] & 31 == 5 {
+                    rest[4] = 0x61;
+                    break;
+                }
+                rest = &mut rest[size + 4..];
+            }
+        }),
+    );
+    assert!(exchange(&args, &open).is_err());
+    let changed = fixture(
+        avc,
+        true,
+        Some(|data| {
+            data.splice(0..0, [0, 0, 0, 2, 0x67, 0]);
+        }),
+    );
+    assert!(exchange(&args, &changed).is_err());
 }
