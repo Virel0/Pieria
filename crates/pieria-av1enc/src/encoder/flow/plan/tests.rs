@@ -162,3 +162,23 @@ fn a_frame_that_fails_stops_every_thread_and_gives_no_tiles() {
 fn a_frame_not_done_gives_no_tiles() {
     assert!(plan(&rects(), 5).lanes().is_none());
 }
+
+#[test]
+fn a_thread_that_fails_after_the_last_job_is_handed_out_gives_no_tiles() {
+    // Nobody waits for a row being filtered, so it can fail with every tile written.
+    for fails in [false, true] {
+        let mut plan = plan(&rects(), 5);
+        let mut left = Left::default();
+        loop {
+            match plan.step() {
+                Step::Stop => break,
+                step => finish(&mut plan, step, &mut left),
+            }
+        }
+        assert_eq!((left.coded.len(), left.filtered.len()), (10, 5));
+        if fails {
+            plan.fail();
+        }
+        assert_eq!(plan.lanes().is_none(), fails);
+    }
+}
