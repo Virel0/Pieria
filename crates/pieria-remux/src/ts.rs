@@ -132,6 +132,9 @@ impl Ts {
             });
         }
         if let Some((stream, layout)) = converted {
+            if layout == crate::HostAac::Surround71 {
+                return Err(unsupported("AAC configuration 12 in ADTS"));
+            }
             setups.push(StreamSetup {
                 pid: AUDIO_PID,
                 codec: TsCodec::Aac {

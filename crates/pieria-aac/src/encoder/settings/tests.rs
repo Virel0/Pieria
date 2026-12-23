@@ -57,3 +57,21 @@ fn the_bandwidth_grows_with_the_bit_rate() {
     assert_eq!(at(320, 44100), 0.95 * 22050.0);
     assert_eq!(at(64, 16000), 0.95 * 8000.0);
 }
+
+#[test]
+fn eight_channels_use_configuration_twelve_when_the_container_allows_it() {
+    for &rate in &RATES {
+        let settings = Settings::new(rate, 8);
+        settings.check().unwrap();
+        let asc = parse_audio_specific_config(&settings.audio_specific_config()).unwrap();
+        assert_eq!(
+            (asc.object_type, asc.channel_configuration, asc.channels),
+            (2, 12, Some(8))
+        );
+        assert_eq!(asc.sample_rate, rate);
+        let adts = parse_adts(&settings.adts_header(300)).unwrap();
+        assert_eq!((adts.channel_configuration, adts.channels), (7, Some(8)));
+        assert_eq!(adts.sample_rate, rate);
+        assert_eq!(adts.frame_length, 300);
+    }
+}

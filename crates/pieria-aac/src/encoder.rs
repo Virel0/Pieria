@@ -123,6 +123,9 @@ impl Encoder {
     }
 
     /// Puts an ADTS header before every frame, as a raw `.aac` stream has them.
+    /// Eight channels use ADTS configuration 7, which some players present as
+    /// wide. For explicit side and rear pairs, use the raw frames with
+    /// [`Settings::audio_specific_config`] in MP4.
     pub fn adts(mut self) -> Self {
         self.output = Output::new(self.settings, true).numbered_from(self.first);
         self

@@ -45,6 +45,9 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
     let (aac, audio) = match arg.split_once(':') {
         Some(("aac", index)) => (Some(HostAac::Stereo), Some(index.parse().ok()?)),
         Some(("aac51", index)) => (Some(HostAac::Surround51), Some(index.parse().ok()?)),
+        Some(("aac71", index)) if command != "segment-source" => {
+            (Some(HostAac::Surround71), Some(index.parse().ok()?))
+        }
         Some(_) => return None,
         None if arg == "none" => (None, None),
         None => (None, Some(arg.parse().ok()?)),

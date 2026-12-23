@@ -183,6 +183,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria nmr [--threads N] [--delay SAMPLES] --channels C --rate HZ REFERENCE COPY
        pieria licences
        pieria --version
+
+For 7.1 AAC, init-source and fragment-source also accept aac71:INDEX for AUDIO.
 ";
 
 fn main() -> ExitCode {

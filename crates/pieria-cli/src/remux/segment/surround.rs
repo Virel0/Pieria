@@ -40,6 +40,7 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
         Codec::TrueHd => match layout {
             HostAac::Stereo => matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none()),
             HostAac::Surround51 => a.channels == Some(6) && a.atmos == Some(false),
+            HostAac::Surround71 => a.atmos == Some(false) && seven_one(a),
         },
         // The channel count alone cannot distinguish a normal surround bed
         // from a height pair. Leave DTS:X and uncertain layouts to the caller.
@@ -48,7 +49,10 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
                 && a.dts_x == Some(false)
                 && matches!(a.bit_depth, Some(16 | 24))
                 && a.channels == Some(u32::from(layout.channels()))
-                && a.speakers == pieria_probe::speakers::from_aac(layout.channels())
+                && match layout {
+                    HostAac::Surround71 => seven_one(a),
+                    _ => a.speakers == pieria_probe::speakers::from_aac(layout.channels()),
+                }
         }
         _ => false,
     };
@@ -56,6 +60,40 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
         return Err(failure(unsupported_audio()));
     }
     Ok(request.audio)
+}
+
+// Some streams call their side pair surrounds. Only accept those
+// positions as sides in the presence of an explicit rear pair.
+fn seven_one(a: &pieria_probe::Audio) -> bool {
+    a.channels == Some(8)
+        && matches!(a.bit_depth, Some(16 | 24))
+        && a.speakers.is_some_and(|s| positions(s).is_some())
+}
+
+fn positions(mask: u32) -> Option<[u32; 8]> {
+    use pieria_probe::speakers::{C, L, LFE1, LS, LSR, LSS, R, RS, RSR, RSS};
+    [
+        [C, L, R, LSS, RSS, LSR, RSR, LFE1],
+        [C, L, R, LS, RS, LSR, RSR, LFE1],
+    ]
+    .into_iter()
+    .find(|bed| bed.iter().fold(0, |m, s| m | s) == mask)
+}
+
+fn seven_order(speakers: &[u32]) -> Result<[usize; 8], Error> {
+    let mut order = [0; 8];
+    if speakers.len() != order.len() {
+        return Err(unsupported_audio());
+    }
+    let expected =
+        positions(speakers.iter().fold(0, |m, s| m | s)).ok_or_else(unsupported_audio)?;
+    for (plane, speaker) in order.iter_mut().zip(expected) {
+        *plane = speakers
+            .iter()
+            .position(|&s| s == speaker)
+            .ok_or_else(unsupported_audio)?;
+    }
+    Ok(order)
 }
 
 fn boundary(ns: i64) -> i64 {
@@ -110,6 +148,9 @@ pub(super) fn render(
                 || layout.get_or_insert_with(|| speakers.to_vec()) != speakers
             {
                 return Err(unsupported_audio());
+            }
+            if output == HostAac::Surround71 {
+                return window.add(audio, at, &seven_order(speakers)?);
             }
             if output == HostAac::Surround51 {
                 return window.add(audio, at, &surround_order(speakers)?);
@@ -210,6 +251,7 @@ impl Window {
         settings.rate = Rate::Average(match output {
             HostAac::Stereo => 192_000,
             HostAac::Surround51 => 384_000,
+            HostAac::Surround71 => 512_000,
         });
         let encoder = Encoder::new(settings, limits)?.numbered_from((begin / FRAME) as u64);
         Ok(Self {
@@ -334,6 +376,94 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seven_one_accepts_only_an_explicit_side_and_rear_bed() {
+        use pieria_probe::speakers::{C, L, LFE1, LH, LS, LSR, LSS, R, RH, RS, RSR, RSS};
+        for pair in [[LS, RS], [LSS, RSS]] {
+            let speakers = [L, R, C, LFE1, LSR, RSR, pair[0], pair[1]];
+            assert_eq!(seven_order(&speakers).unwrap(), [2, 0, 1, 6, 7, 4, 5, 3]);
+        }
+        for bad in [
+            &[L, R, C, LFE1, LS, RS][..],
+            &[L, R, C, LFE1, LSS, RSS, LS, RS],
+            &[L, R, C, LFE1, LSS, RSS, LSR, LSR],
+            &[L, R, C, LFE1, LH, RH, LSR, RSR],
+            &[L, R, C, LFE1, LS, RSS, LSR, RSR],
+        ] {
+            assert!(seven_order(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn seven_one_requires_fragments_and_a_plain_lossless_track() {
+        let source = include_bytes!("../../../../pieria-dts/tests/files/xll-71.dtshd").as_slice();
+        let report = pieria_probe::probe(source, &Limits::default()).unwrap();
+        let request = parse("init-source".as_ref(), &["1".into(), "aac71:0".into()]).unwrap();
+        assert!(matches!(selection(&request, &report), Ok(Some(0))));
+        assert!(
+            parse(
+                "segment-source".as_ref(),
+                &["1".into(), "aac71:0".into(), "first".into(), "end".into()]
+            )
+            .is_none()
+        );
+        assert_eq!(HostAac::Surround71.channels(), 8);
+        for codec in [Codec::Dts, Codec::TrueHd] {
+            let mut plain = report.clone();
+            plain.streams[0].codec = codec.clone();
+            let Details::Audio(a) = &mut plain.streams[0].details else {
+                unreachable!()
+            };
+            if codec == Codec::TrueHd {
+                a.profile = None;
+            }
+            assert!(selection(&request, &plain).is_ok());
+            let reject = |change: fn(&mut pieria_probe::Audio)| {
+                let mut copy = plain.clone();
+                let Details::Audio(a) = &mut copy.streams[0].details else {
+                    unreachable!()
+                };
+                change(a);
+                assert!(selection(&request, &copy).is_err());
+            };
+            reject(|a| a.speakers = None);
+            reject(|a| a.speakers = Some(393279));
+            reject(|a| a.channels = Some(6));
+            reject(|a| a.bit_depth = None);
+            reject(|a| a.sample_rate = Some(96000));
+            reject(|a| {
+                a.atmos = Some(true);
+                a.dts_x = Some(true);
+            });
+            reject(|a| {
+                a.atmos = None;
+                a.dts_x = None;
+            });
+        }
+        let request = parse(
+            "fragment-source".as_ref(),
+            &[
+                "1".into(),
+                "aac71:0".into(),
+                "first".into(),
+                "end".into(),
+                "1".into(),
+            ],
+        )
+        .unwrap();
+        let frames = render(
+            &source.to_vec(),
+            0,
+            &Codec::Dts,
+            &Limits::default(),
+            &request,
+            Some(40_000_000),
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 2);
+        assert!(frames.iter().all(|f| !f.data.is_empty()));
+    }
 
     #[test]
     fn master_audio_needs_a_known_plain_bed_and_matching_output() {

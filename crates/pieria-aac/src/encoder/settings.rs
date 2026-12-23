@@ -60,8 +60,9 @@ pub enum Rate {
 pub struct Settings {
     /// Samples per second: one of AAC's 13 rates, 7350 to 96000.
     pub sample_rate: u32,
-    /// 1, 2, 3 (3.0), 5 (5.0) or 6 (5.1), in the order the frames code them: the centre, front
-    /// left and right, surround left and right, then the low-frequency channel; mono and
+    /// 1, 2, 3 (3.0), 5 (5.0), 6 (5.1) or 8 (7.1), in the order the frames code them: the centre, front
+    /// left and right, surround left and right (side pair, then rear pair for 7.1),
+    /// then the low-frequency channel; mono and
     /// stereo as they are.
     pub channels: u8,
     /// The bit rate or quality.
@@ -100,7 +101,7 @@ impl Settings {
             return fail("a sample rate AAC doesn't have");
         }
         if self.configuration().is_none() {
-            return fail("other than 1, 2, 3, 5 or 6 channels");
+            return fail("other than 1, 2, 3, 5, 6 or 8 channels");
         }
         match self.rate {
             Rate::Constant(bits) | Rate::Average(bits)
@@ -127,9 +128,13 @@ impl Settings {
         RATES.iter().position(|&r| r == self.sample_rate)
     }
 
-    /// The channel configuration: as many as the channels, but 6 for 5.1.
+    /// The three-bit configuration used by ADTS. Apple uses 7 for eight channels.
     pub(crate) fn configuration(&self) -> Option<u8> {
-        matches!(self.channels, 1 | 2 | 3 | 5 | 6).then_some(self.channels)
+        match self.channels {
+            1 | 2 | 3 | 5 | 6 => Some(self.channels),
+            8 => Some(7),
+            _ => None,
+        }
     }
 
     /// The elements a frame holds, in order.
@@ -141,6 +146,7 @@ impl Settings {
             3 => &[Single, Pair],
             5 => &[Single, Pair, Pair],
             6 => &[Single, Pair, Pair, Low],
+            8 => &[Single, Pair, Pair, Pair, Low],
             _ => &[],
         }
     }
@@ -211,16 +217,22 @@ impl Settings {
 
     /// The AudioSpecificConfig: object type 2 (AAC LC), the rate index, the channel
     /// configuration and three zero bits, as Apple's encoder writes it
-    /// (`docs/observations/aac-setup-data.md`).
+    /// (`docs/observations/aac-setup-data.md`). For 7.1 use configuration 12,
+    /// which explicitly locates the side and rear pairs.
     pub fn audio_specific_config(&self) -> [u8; 2] {
         let index = self.rate_index().unwrap_or(4) as u16;
-        let configuration = u16::from(self.configuration().unwrap_or(2));
+        let configuration = match self.channels {
+            8 => 12,
+            _ => u16::from(self.configuration().unwrap_or(2)),
+        };
         (2 << 11 | index << 7 | configuration << 3).to_be_bytes()
     }
 
     /// The ADTS header of a frame of `bytes` bytes (the header's own 7 included), as ffmpeg's
     /// encoder writes it: MPEG-4, no CRC, object type 2, the rate index and configuration, and a
-    /// buffer fullness of all ones.
+    /// buffer fullness of all ones. For eight channels use configuration 7 only
+    /// with players known to interpret it as side and rear pairs. Prefer raw
+    /// frames with the explicit configuration 12 in MP4 for other players.
     pub fn adts_header(&self, bytes: usize) -> [u8; 7] {
         let index = self.rate_index().unwrap_or(4) as u64;
         let configuration = u64::from(self.configuration().unwrap_or(2));

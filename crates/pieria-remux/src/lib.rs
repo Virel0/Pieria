@@ -44,19 +44,37 @@ pub enum HostAac {
     Stereo,
     /// Centre, front pair, surround pair and low-frequency channel.
     Surround51,
+    /// Centre, front, side and rear pairs and LFE in fragmented MP4.
+    Surround71,
 }
 
 impl HostAac {
-    /// Number of channels, also the AAC channel configuration for these layouts.
+    /// Number of decoded channels.
     pub fn channels(self) -> u8 {
         match self {
             Self::Stereo => 2,
             Self::Surround51 => 6,
+            Self::Surround71 => 8,
         }
     }
 
     // AudioSpecificConfig for AAC LC (2), 48 kHz (3), then channel configuration.
     fn config(self) -> [u8; 2] {
-        [0x11, 0x80 | (self.channels() << 3)]
+        let configuration = match self {
+            Self::Surround71 => 12,
+            _ => self.channels(),
+        };
+        [0x11, 0x80 | (configuration << 3)]
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    #[test]
+    fn use_configuration_twelve_for_distinct_side_and_rear_pairs() {
+        assert_eq!(HostAac::Stereo.config(), [0x11, 0x90]);
+        assert_eq!(HostAac::Surround51.config(), [0x11, 0xb0]);
+        assert_eq!(HostAac::Surround71.config(), [0x11, 0xe0]);
     }
 }
