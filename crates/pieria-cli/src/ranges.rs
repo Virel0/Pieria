@@ -6,6 +6,7 @@
 //! bytes, or closes its pipe on failure. J introduces the final JSON, TS, fMP4 or WebVTT, delimited by EOF.
 //! The host limits total traffic and time and accepts the answer only on exit status zero.
 
+mod m2ts;
 mod segment;
 
 use std::cell::{Cell, RefCell};
@@ -20,6 +21,7 @@ const MAX_READ: usize = 256 * 1024;
 /// Which answer to return when the host has served the last read.
 pub(crate) enum Job {
     Probe,
+    M2ts(Option<(Option<i64>, Option<i64>)>),
     Keyframes(Option<usize>),
     AvcIdrs(usize),
     Subtitles(usize),
@@ -42,6 +44,17 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
                     });
             source.send(answer, |out, text| out.write_all(text.as_bytes()))
         }
+        Job::M2ts(cut) => {
+            let source = source()?;
+            let clip = m2ts::Clip::read(&source, &limits);
+            match cut {
+                None => source.finish(clip.map(|c| c.index)),
+                Some((a, b)) => source.send(
+                    clip.and_then(|c| c.segment(a, b)).map_err(failure),
+                    |out, bytes| out.write_all(&bytes),
+                ),
+            }
+        }
         Job::Probe => {
             let source = source()?;
             source.finish(pieria_probe::probe(&source, &limits))
@@ -54,6 +67,36 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
             let source = source()?;
             source.finish(pieria_probe::keyframes(&source, &limits, stream))
         }
+    }
+}
+
+pub(crate) fn m2ts_job(
+    command: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+) -> Result<(), Failure> {
+    let invalid = || Failure::new(2, crate::USAGE.trim_end());
+    let boundary = |value: &std::ffi::OsString, sentinel: &str| {
+        if value == sentinel {
+            Ok(None)
+        } else {
+            value
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .map(Some)
+                .ok_or_else(invalid)
+        }
+    };
+    match args {
+        [video] if command == "keyframes-source" && video == "0" => run(Job::M2ts(None)),
+        [video, audio, start, end]
+            if command == "segment-source" && video == "0" && audio == "1" =>
+        {
+            run(Job::M2ts(Some((
+                boundary(start, "first")?,
+                boundary(end, "end")?,
+            ))))
+        }
+        _ => Err(invalid()),
     }
 }
 

@@ -6,6 +6,9 @@
     reason = "a test stops at the first surprise"
 )]
 
+#[path = "ranges/m2ts.rs"]
+mod m2ts;
+
 #[path = "ranges/surround.rs"]
 mod surround;
 
