@@ -107,6 +107,16 @@ impl Frames {
         Self::Dts(Box::default())
     }
 
+    /// DTS in a file with declared frame and sample boundaries.
+    pub(crate) fn dts_carrier() -> Self {
+        Self::Dts(Box::new(DtsFrames::carrier()))
+    }
+
+    /// Whether a gap in this stream would invalidate its sample boundaries.
+    pub(crate) fn exact(&self) -> bool {
+        matches!(self,Self::Dts(frames) if frames.exact)
+    }
+
     /// A TrueHD decoder.
     pub(crate) fn truehd() -> Self {
         Self::TrueHd(Box::default(), Vec::new())

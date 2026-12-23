@@ -34,7 +34,7 @@ pub use keyframes::{Keyframe, KeyframeList, keyframes};
 pub use mkv::track_colour;
 pub use mp4::entry_colour;
 pub use packets::{End, Interval, Packet, PacketList, packets};
-pub use raw::{RawFile, id3_end};
+pub use raw::{DtsHdStream, RawFile, dts_hd_stream, id3_end};
 pub use report::{
     Attachment, Audio, AudioProfile, Chapter, Chroma, Colour, Container, Details, DolbyVision,
     DtsHdHeader, Hdr, Report, SCHEMA, Stream, Subtitle, Video,

@@ -5,6 +5,7 @@
 //! others. `docs/decisions/probe-raw-audio.md` says how long each lasts.
 
 mod dtshd;
+pub use dtshd::{DtsHdStream, dts_hd_stream};
 mod frames;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};

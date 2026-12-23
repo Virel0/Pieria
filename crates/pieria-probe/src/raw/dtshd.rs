@@ -8,14 +8,62 @@ use super::{Described, duration_ns, frames};
 use crate::audio;
 use crate::{Codec, Container, DtsHdHeader};
 
-/// Directory lengths are 64-bit. Skip unknown chunks by offset and bound the
-/// number of reads even for empty chunks on a remote source.
 pub(super) fn read<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
 ) -> Result<(Described, DtsHdHeader), Error> {
+    let DtsHdStream {
+        payload: body_range,
+        header,
+        ..
+    } = dts_hd_stream(source, limits)?;
+    let body = body_range.start;
+    let size = body_range.end - body;
+    let samples = u64::from(header.frames) * u64::from(header.samples_per_frame);
+    let duration = duration_ns(samples, header.sample_rate)
+        .filter(|&n| n > 0)
+        .ok_or(invalid(body))?;
+    let len = limits.allocation(size.min(frames::START as u64), body)?;
+    let mut prefix = vec![0; len];
+    read_exact_at(source, body, &mut prefix)?;
+    let frame = dts::describe(&prefix)?;
+    if frame.size() > len {
+        return Err(Error::Truncated { at: body });
+    }
+    let audio = audio::dts_frame(&frame);
+    let d = Described {
+        container: Container::Dts,
+        codec: Codec::Dts,
+        audio,
+        duration_ns: Some(duration),
+        start_ns: Some(0),
+    };
+    Ok((d, header))
+}
+
+/// Byte and sample boundaries of a DTS-HD file's first audio presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DtsHdStream {
+    /// The byte range of STRMDATA.
+    pub payload: std::ops::Range<u64>,
+    /// Coded timing including any priming and padding.
+    pub header: DtsHdHeader,
+    /// Priming samples per channel to drop.
+    pub skip: u16,
+    /// Samples per channel to keep after priming, where specified.
+    pub keep: Option<u64>,
+}
+
+/// Locate the DTS-HD wrapper's first STRMDATA chunk and first presentation.
+/// The half-open range excludes all chunk headers and trailing authoring data.
+/// Unknown chunks are skipped by offset with at most 64 directory reads.
+pub fn dts_hd_stream<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+) -> Result<DtsHdStream, Error> {
     let mut at = 0;
     let mut header = None;
+    let (mut skip, mut keep) = (0, None);
     for index in 0..64 {
         limits.elements(index + 1, at)?;
         let mut chunk = [0; 16];
@@ -42,29 +90,34 @@ pub(super) fn read<S: Source + ?Sized>(
                     frames: u32::from_be_bytes([d, e, f, g]),
                     samples_per_frame: u16::from_be_bytes([h, i]),
                 });
+                if size >= 21 {
+                    let mut fields = [0; 9];
+                    read_exact_at(source, body + 12, &mut fields)?;
+                    let [a, b, c, d, e, _, _, hi, lo] = fields;
+                    let samples = u64::from_be_bytes([0, 0, 0, a, b, c, d, e]);
+                    keep = (samples != 0).then_some(samples);
+                    skip = u16::from_be_bytes([hi, lo]);
+                }
             }
             b"STRMDATA" => {
                 let header = header.ok_or(invalid(at))?;
-                let samples = u64::from(header.frames) * u64::from(header.samples_per_frame);
-                let duration = duration_ns(samples, header.sample_rate)
-                    .filter(|&n| n > 0)
-                    .ok_or(invalid(at))?;
-                let len = limits.allocation(size.min(frames::START as u64), body)?;
-                let mut prefix = vec![0; len];
-                read_exact_at(source, body, &mut prefix)?;
-                let frame = dts::describe(&prefix)?;
-                if frame.size() > len {
-                    return Err(Error::Truncated { at: body });
+                if size == 0
+                    || header.sample_rate == 0
+                    || header.frames == 0
+                    || header.samples_per_frame == 0
+                {
+                    return Err(invalid(at));
                 }
-                let audio = audio::dts_frame(&frame);
-                let d = Described {
-                    container: Container::Dts,
-                    codec: Codec::Dts,
-                    audio,
-                    duration_ns: Some(duration),
-                    start_ns: Some(0),
-                };
-                return Ok((d, header));
+                let coded = u64::from(header.frames) * u64::from(header.samples_per_frame);
+                if u64::from(skip) >= coded || keep.is_some_and(|n| n + u64::from(skip) > coded) {
+                    return Err(invalid(at));
+                }
+                return Ok(DtsHdStream {
+                    payload: body..end,
+                    header,
+                    skip,
+                    keep,
+                });
             }
             _ => {}
         }

@@ -19,6 +19,29 @@ fuzz_target!(|data: &[u8]| {
         max_elements: 1 << 14,
         ..Limits::default()
     };
+    // Drive the exact-frame DTS reader beyond valid authoring metadata
+    // with arbitrary compressed payloads and independently varying trim.
+    if let Some((trim, bytes)) = data.split_at_checked(4) {
+        let bytes = &bytes[..bytes.len().min(131072)];
+        let mut file = b"DTSHDHDR".to_vec();
+        file.extend(16u64.to_be_bytes());
+        file.extend([0; 16]);
+        file.extend(b"AUPR-HDR");
+        file.extend(21u64.to_be_bytes());
+        file.extend([0, 0, 5, 0, 0xbb, 0x80, 0, 0, 1, 0, 2, 0, 0, 0, 0]);
+        file.extend(&trim[..2]);
+        file.extend([0, 0]);
+        file.extend(&trim[2..]);
+        file.extend(b"STRMDATA");
+        file.extend((bytes.len() as u64).to_be_bytes());
+        file.extend(bytes);
+        let keep = u16::from_be_bytes([trim[0], trim[1]]);
+        if let Ok(d) =
+            pieria_audio::each_block(&file, None, &limits, |_, _| Ok(ControlFlow::Continue(())))
+        {
+            assert!(keep == 0 || d.samples == u64::from(keep));
+        }
+    }
     let mut counted = 0u64;
     let decoded = pieria_audio::each_block(data, None, &limits, |audio, speakers| {
         let (channels, len) = match audio {
