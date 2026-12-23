@@ -38,9 +38,9 @@ struct Edge {
 type Edges = Vec<(Mutex<Edge>, Condvar)>;
 
 /// Marks a row abandoned if it stops before finishing, so the row after stops waiting.
-struct Abandon<'a> {
+pub(super) struct Abandon<'a> {
     edge: &'a (Mutex<Edge>, Condvar),
-    finished: bool,
+    pub(super) finished: bool,
 }
 
 impl Drop for Abandon<'_> {
@@ -72,6 +72,20 @@ impl Tile {
     /// How many superblock rows it holds.
     pub(super) fn rows(&self) -> usize {
         self.edges.len()
+    }
+
+    /// What marks row `k` abandoned unless told that the row is finished.
+    pub(super) fn abandon(&self, k: usize) -> Option<Abandon<'_>> {
+        Some(Abandon {
+            edge: self.edges.get(k)?,
+            finished: false,
+        })
+    }
+
+    /// Whether row `k` stopped before it was finished.
+    #[cfg(test)]
+    pub(super) fn abandoned(&self, k: usize) -> bool {
+        self.edges[k].0.lock().unwrap().abandoned
     }
 }
 

@@ -280,6 +280,10 @@ impl Hand<'_> {
     /// The symbols of tile `t`'s row `k`, whose blocks are then let go.
     fn find(&self, t: usize, k: usize) -> Option<Tokens> {
         let (tile, r) = self.top(t, k)?;
+        let of_tile = self.tiles.get(t)?;
+        // The row after may wait for this one from now on, so it is told if this one stops
+        // before its symbols are begun.
+        let mut guard = of_tile.abandon(k)?;
         let grid = self.grid(TileRect {
             row_start: r.saturating_sub(ROWS_ABOVE).max(tile.row_start),
             row_end: (r + SB4).min(tile.row_end),
@@ -291,9 +295,9 @@ impl Hand<'_> {
             nodes.push((r, c, cell.as_mut()?.node.take()?));
         }
         let of = (&grid, nodes.as_slice());
-        self.flow
-            .coding
-            .row(self.tiles.get(t)?, of, k, &self.places)
+        let tokens = self.flow.coding.row(of_tile, of, k, &self.places)?;
+        guard.finished = true;
+        Some(tokens)
     }
 
     /// Filters the frame's superblock row `k`.
@@ -421,3 +425,6 @@ impl Encoder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
