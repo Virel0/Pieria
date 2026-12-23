@@ -17,7 +17,7 @@ use crate::coeffs::Frame;
 use crate::deblock::Area;
 use crate::ec::SymbolWriter;
 use crate::ec::tokens::Tokens;
-use crate::frame::{SB4, TileRect};
+use crate::frame::{Grid, Node, SB4, TileRect};
 use crate::restore::code::Refs;
 use crate::write::TileWriter;
 use crate::write::row::{Below, restoration_refs};
@@ -55,27 +55,30 @@ impl Drop for Abandon<'_> {
 }
 
 /// One tile to find the symbols of.
-struct Tile<'a> {
-    rect: TileRect,
-    /// Its superblocks, in coding order.
-    searched: &'a Searched,
+pub(super) struct Tile {
+    pub(super) rect: TileRect,
     /// The loop restoration references each of its rows starts from.
     refs: Vec<[Refs; 3]>,
     /// What each of its rows leaves for the next.
     edges: Edges,
 }
 
-impl Tile<'_> {
+impl Tile {
     /// How many superblocks a row holds.
     fn across(&self) -> usize {
         (self.rect.col_end - self.rect.col_start).div_ceil(SB4)
     }
+
+    /// How many superblock rows it holds.
+    pub(super) fn rows(&self) -> usize {
+        self.edges.len()
+    }
 }
 
 /// A tile's arithmetic coder and the CDFs it adapts, laid out as [`Cdfs::flat`] does.
-struct Coder {
-    writer: SymbolWriter,
-    cdfs: Vec<u16>,
+pub(super) struct Coder {
+    pub(super) writer: SymbolWriter,
+    pub(super) cdfs: Vec<u16>,
 }
 
 /// How many rows of a tile may have their symbols found, or be on the way, before its coder
@@ -85,9 +88,12 @@ const AHEAD: usize = 4;
 
 /// How far one tile is.
 #[derive(Default)]
-struct Lane {
+pub(super) struct Lane {
     /// Each row's symbols, from when they are found until they are coded.
-    ready: Vec<Option<Tokens>>,
+    pub(super) ready: Vec<Option<Tokens>>,
+    /// How many rows, the last ones, can't have their symbols found yet: their blocks
+    /// aren't all decided.
+    pub(super) shut: usize,
     /// How many rows are handed out to have their symbols found.
     handed: usize,
     /// How many rows have their symbols found, and how many symbols those are.
@@ -99,6 +105,15 @@ struct Lane {
 }
 
 impl Lane {
+    /// The lane of a tile of `rows` rows, none of them found, which `coder` codes.
+    pub(super) fn new(rows: usize, coder: Coder) -> Self {
+        Self {
+            ready: (0..rows).map(|_| None).collect(),
+            coder: Some(coder),
+            ..Self::default()
+        }
+    }
+
     /// A guess at the symbols still to code: those found, and for each row not found yet
     /// as many as the rows found hold on average.
     fn left(&self) -> usize {
@@ -111,13 +126,13 @@ impl Lane {
 /// What the threads share: every tile's lane, and whether a thread stopped short, which
 /// ends the work for all of them.
 #[derive(Default)]
-struct Shared {
-    lanes: Vec<Lane>,
-    failed: bool,
+pub(super) struct Shared {
+    pub(super) lanes: Vec<Lane>,
+    pub(super) failed: bool,
 }
 
 /// What a thread does next.
-enum Step {
+pub(super) enum Step {
     /// Codes the next row's symbols of that tile.
     Code(usize, Coder, Tokens),
     /// Finds the symbols of that tile's row of that number.
@@ -131,7 +146,7 @@ enum Step {
 impl Shared {
     /// The tile to code a row of: of those with a row ready and their coder free, the one
     /// with the most symbols left, and of those the first.
-    fn to_code(&self) -> Option<usize> {
+    pub(super) fn to_code(&self) -> Option<usize> {
         let codes = |lane: &Lane| {
             let next = lane.ready.get(lane.coded.0);
             lane.coder.is_some() && next.is_some_and(Option::is_some)
@@ -147,9 +162,10 @@ impl Shared {
 
     /// The tile to find a row of: of those with rows left that aren't [`AHEAD`] of their
     /// coder, the one with the fewest handed out, and of those the first.
-    fn to_find(&self) -> Option<usize> {
-        let finds =
-            |lane: &Lane| lane.handed < lane.ready.len() && lane.handed - lane.coded.0 < AHEAD;
+    pub(super) fn to_find(&self) -> Option<usize> {
+        let finds = |lane: &Lane| {
+            lane.handed + lane.shut < lane.ready.len() && lane.handed - lane.coded.0 < AHEAD
+        };
         let open = self
             .lanes
             .iter()
@@ -159,11 +175,18 @@ impl Shared {
         turn.map(|(t, _)| t)
     }
 
+    /// Whether the row [`Shared::to_find`] gives waits for no other: the rows of its tile
+    /// handed out before it are found.
+    pub(super) fn finds_clear(&self) -> bool {
+        let lane = self.to_find().and_then(|t| self.lanes.get(t));
+        lane.is_some_and(|lane| lane.handed == lane.found.0)
+    }
+
     /// The next thing to do. Coding comes first, since a tile's coder is the one chain
     /// nothing else can shorten and the frame is done when the longest is. Rows are found
     /// in turn through the tiles, which gives every coder rows early and keeps two rows of
     /// one tile from waiting on each other.
-    fn step(&mut self) -> Step {
+    pub(super) fn step(&mut self) -> Step {
         if self.failed {
             return Step::Stop;
         }
@@ -188,7 +211,7 @@ impl Shared {
     }
 
     /// Takes back tile `t`'s coder after a row of `symbols` symbols.
-    fn coded(&mut self, t: usize, coder: Coder, symbols: usize) -> Option<()> {
+    pub(super) fn coded(&mut self, t: usize, coder: Coder, symbols: usize) -> Option<()> {
         let lane = self.lanes.get_mut(t)?;
         lane.coder = Some(coder);
         lane.coded = (lane.coded.0 + 1, lane.coded.1 + symbols);
@@ -196,7 +219,7 @@ impl Shared {
     }
 
     /// Takes the symbols found for row `k` of tile `t`.
-    fn found(&mut self, t: usize, k: usize, tokens: Tokens) -> Option<()> {
+    pub(super) fn found(&mut self, t: usize, k: usize, tokens: Tokens) -> Option<()> {
         let lane = self.lanes.get_mut(t)?;
         lane.found = (lane.found.0 + 1, lane.found.1 + tokens.len());
         *lane.ready.get_mut(k)? = Some(tokens);
@@ -221,53 +244,69 @@ impl Drop for Fail<'_> {
     }
 }
 
+/// Every tile written, from the lanes of a frame whose rows are all coded; none if one isn't.
+pub(super) fn written(lanes: Vec<Lane>) -> Option<Vec<Written>> {
+    let mut written = Vec::with_capacity(lanes.len());
+    for lane in lanes {
+        let coder = lane.coder.filter(|_| lane.coded.0 == lane.ready.len())?;
+        let cdfs = Cdfs::from_flat(&coder.cdfs)?;
+        written.push(coder.writer.finish().map(|bytes| (bytes, cdfs)));
+    }
+    Some(written)
+}
+
 impl Coding<'_> {
+    /// The frame's tiles, none of their rows found.
+    pub(super) fn tiles(&self) -> Vec<Tile> {
+        let area = Area::of(self.frame);
+        let tile = |n| {
+            let rect = self.layout.rect(n);
+            let lr = self.filters.lr.as_ref();
+            let rows = (rect.row_start..rect.row_end).step_by(SB4);
+            let edge = |_| {
+                let below = Below::new(rect);
+                (
+                    Mutex::new(Edge {
+                        done: 0,
+                        abandoned: false,
+                        below,
+                    }),
+                    Condvar::new(),
+                )
+            };
+            Tile {
+                rect,
+                refs: lr.map_or_else(Vec::new, |lr| restoration_refs(lr, area, rect)),
+                edges: rows.map(edge).collect(),
+            }
+        };
+        (0..self.layout.count()).map(tile).collect()
+    }
+
+    /// The lanes of `tiles`, nothing written yet.
+    pub(super) fn lanes(&self, tiles: &[Tile]) -> Vec<Lane> {
+        let start = self.cdfs.flat();
+        let lane = |tile: &Tile| {
+            let coder = Coder {
+                writer: SymbolWriter::new(true, self.bound),
+                cdfs: start.clone(),
+            };
+            Lane::new(tile.rows(), coder)
+        };
+        tiles.iter().map(lane).collect()
+    }
+
     /// Every tile of `searched` written on the frame's threads; none if a thread stopped
     /// short or a row couldn't be written, which [`Coding::write_tile`] then reports.
     pub(super) fn in_two_steps(&self, searched: &[Searched]) -> Option<Vec<Written>> {
-        let area = Area::of(self.frame);
-        let tiles: Vec<Tile<'_>> = searched
-            .iter()
-            .enumerate()
-            .map(|(n, searched)| {
-                let rect = self.layout.rect(n);
-                let lr = self.filters.lr.as_ref();
-                let rows = (rect.row_start..rect.row_end).step_by(SB4);
-                let edge = |_| {
-                    let below = Below::new(rect);
-                    (
-                        Mutex::new(Edge {
-                            done: 0,
-                            abandoned: false,
-                            below,
-                        }),
-                        Condvar::new(),
-                    )
-                };
-                Tile {
-                    rect,
-                    searched,
-                    refs: lr.map_or_else(Vec::new, |lr| restoration_refs(lr, area, rect)),
-                    edges: rows.map(edge).collect(),
-                }
-            })
-            .collect();
-        let start = self.cdfs.flat();
-        let lanes = tiles.iter().map(|tile| Lane {
-            ready: tile.edges.iter().map(|_| None).collect(),
-            coder: Some(Coder {
-                writer: SymbolWriter::new(true, self.bound),
-                cdfs: start.clone(),
-            }),
-            ..Lane::default()
-        });
+        let tiles = self.tiles();
         let shared = Shared {
-            lanes: lanes.collect(),
+            lanes: self.lanes(&tiles),
             failed: false,
         };
         let shared = (Mutex::new(shared), Condvar::new());
         let places = Cdfs::places();
-        let work = || self.work(&tiles, &shared, &places);
+        let work = || self.work((&tiles, searched), &shared, &places);
         let rows: usize = tiles.iter().map(|tile| tile.edges.len()).sum();
         thread::scope(|scope| {
             let handles: Vec<_> = (1..self.threads.min(rows))
@@ -280,22 +319,13 @@ impl Coding<'_> {
             }
         });
         let shared = shared.0.into_inner().ok()?;
-        if shared.failed {
-            return None;
-        }
-        let mut written = Vec::with_capacity(tiles.len());
-        for lane in shared.lanes {
-            let coder = lane.coder.filter(|_| lane.coded.0 == lane.ready.len())?;
-            let cdfs = Cdfs::from_flat(&coder.cdfs)?;
-            written.push(coder.writer.finish().map(|bytes| (bytes, cdfs)));
-        }
-        Some(written)
+        (!shared.failed).then_some(shared.lanes).and_then(written)
     }
 
     /// One thread's share: steps from `shared` until none is left.
     fn work(
         &self,
-        tiles: &[Tile<'_>],
+        (tiles, searched): (&[Tile], &[Searched]),
         shared: &(Mutex<Shared>, Condvar),
         places: &Cdfs,
     ) -> Option<()> {
@@ -320,7 +350,11 @@ impl Coding<'_> {
                     shared.0.lock().ok()?.coded(t, coder, symbols)?;
                 }
                 Step::Find(t, k) => {
-                    let tokens = self.row(tiles.get(t)?, k, places)?;
+                    let tile = tiles.get(t)?;
+                    let nodes = searched.get(t)?.get(k * tile.across()..)?;
+                    let nodes = nodes.get(..tile.across().min(nodes.len()))?;
+                    let of = (&self.frame.grid, nodes);
+                    let tokens = self.row(tile, of, k, places)?;
                     shared.0.lock().ok()?.found(t, k, tokens)?;
                 }
                 Step::Wait | Step::Stop => break,
@@ -332,10 +366,16 @@ impl Coding<'_> {
         Some(())
     }
 
-    /// The symbols of row `k` of `tile`, taking what the row before leaves as it needs it
-    /// and leaving its own; none if the row before stopped or a superblock couldn't be
-    /// written.
-    fn row(&self, tile: &Tile<'_>, k: usize, places: &Cdfs) -> Option<Tokens> {
+    /// The symbols of row `k` of `tile`, whose superblocks are `nodes` and whose blocks and
+    /// those above `grid` holds, taking what the row before leaves as it needs it and
+    /// leaving its own; none if the row before stopped or a superblock couldn't be written.
+    pub(super) fn row(
+        &self,
+        tile: &Tile,
+        (grid, nodes): (&Grid, &[(usize, usize, Node)]),
+        k: usize,
+        places: &Cdfs,
+    ) -> Option<Tokens> {
         let frame = self.frame;
         let coded = Frame {
             mi_cols: frame.mi_cols,
@@ -348,14 +388,10 @@ impl Coding<'_> {
             finished: false,
         };
         let before = k.checked_sub(1).and_then(|j| tile.edges.get(j));
-        let across = tile.across();
-        let nodes = tile.searched.get(k * across..)?;
-        let nodes = nodes.get(..across.min(nodes.len()))?;
         let top = tile.rect.row_start + k * SB4;
         let refs = tile.refs.get(k).copied().unwrap_or_default();
         let start = (places.clone(), refs);
-        let mut writer =
-            TileWriter::of_row(&frame.grid, coded, (tile.rect, top), start, self.inter);
+        let mut writer = TileWriter::of_row(grid, coded, (tile.rect, top), start, self.inter);
         if let Some((cdef, choices)) = &self.filters.cdef {
             writer = writer.with_cdef(cdef.bits, choices);
         }

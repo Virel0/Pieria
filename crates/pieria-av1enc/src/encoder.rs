@@ -2,6 +2,7 @@
 
 mod apart;
 mod buffers;
+mod flow;
 mod symbols;
 mod tiled;
 mod wavefront;
@@ -340,8 +341,19 @@ impl Encoder {
         coefficients: bool,
         from: Option<(&Reference<'_>, Option<&Cdfs>)>,
     ) -> Result<Option<Coded>, Error> {
-        let mut frame = self.frame(picture, qindex)?;
+        let cdfs = match from.and_then(|(_, c)| c) {
+            Some(saved) => saved.loaded(),
+            None => Cdfs::new(qindex),
+        };
+        let carried = from.is_some_and(|(_, c)| c.is_some());
         let reference = from.map(|(r, _)| r);
+        if let Some(reference) = reference
+            && let Some(done) =
+                self.flow(picture, qindex, coefficients, (reference, &cdfs, carried))?
+        {
+            return Ok(done);
+        }
+        let mut frame = self.frame(picture, qindex)?;
         let threads = self.threads.get();
         let searched = tiled::search(
             &mut frame,
@@ -351,28 +363,32 @@ impl Encoder {
             reference,
         );
         let filters = self.filter(&mut frame)?;
-        let stream = self.stream();
-        let bound = obu::max_frame_bytes(stream.width, stream.height);
-        let bound = usize::try_from(bound).unwrap_or(usize::MAX);
-        let cdfs = match from.and_then(|(_, c)| c) {
-            Some(saved) => saved.loaded(),
-            None => Cdfs::new(qindex),
-        };
         let coding = tiled::Coding {
             frame: &frame,
             layout: &self.layout,
             filters: &filters,
             cdfs: &cdfs,
-            bound,
+            bound: self.bound(),
             inter: reference.is_some(),
-            carried: from.is_some_and(|(_, c)| c.is_some()),
+            carried,
             threads,
         };
         let Some((frame_obus, saved)) = coding.write(&searched)? else {
             self.keep_frame(frame);
             return Ok(None);
         };
-        let sequence_header = obu::sequence_header_at(&stream, self.tools, self.level);
+        Ok(Some(self.coded(frame, frame_obus, saved)))
+    }
+
+    /// The most bytes a frame's OBUs may take.
+    fn bound(&self) -> usize {
+        let bound = obu::max_frame_bytes(self.settings.width, self.settings.height);
+        usize::try_from(bound).unwrap_or(usize::MAX)
+    }
+
+    /// What `frame` coded in `frame_obus` gives, saving the CDFs `saved`.
+    fn coded(&self, mut frame: FrameState, frame_obus: Vec<u8>, saved: Cdfs) -> Coded {
+        let sequence_header = obu::sequence_header_at(&self.stream(), self.tools, self.level);
         let mut data = Vec::with_capacity(frame_obus.len() + sequence_header.len() + 8);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
         obu::obu(kind::SEQUENCE_HEADER, &sequence_header, &mut data);
@@ -383,11 +399,11 @@ impl Encoder {
                 true => buffers::crop(&frame, plane),
                 false => Vec::new(),
             }),
-            quantizer: qindex,
+            quantizer: frame.qindex,
         };
         let planes = std::mem::take(&mut frame.recon);
         self.keep_frame(frame);
-        Ok(Some((encoded, saved, planes)))
+        (encoded, saved, planes)
     }
 
     /// Keeps the buffers of `frame`, which is coded or given up, for a later frame.
@@ -398,11 +414,14 @@ impl Encoder {
             grid,
             ..
         } = frame;
-        self.spare.keep(source);
-        if recon.iter().any(|p| p.width() > 0) {
-            self.spare.keep(recon);
+        for planes in [source, recon] {
+            if planes.iter().any(|p| p.width() > 0) {
+                self.spare.keep(planes);
+            }
         }
-        self.spare.keep_grid(grid);
+        if grid.dims() != (0, 0) {
+            self.spare.keep_grid(grid);
+        }
     }
 
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and

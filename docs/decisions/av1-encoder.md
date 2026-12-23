@@ -300,6 +300,33 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   written the same way, and so is any error reported. The tests that code on one thread
   and on several now also hold the two ways to the same bytes
   (`docs/benchmarks/2026-12-19-av1-two-step-writer.md`).
+- **Preset 5's inter frames coded as one flow** (decided 2026-12-23). On 16 threads a third
+  or more of the threads' time went on waiting: a frame's steps ran one after another, each
+  as long as its longest chain, a heavy tile's coder or the rows with blocks to try again,
+  with nothing for the other threads to do. At preset 5 no step needs the whole of the one
+  before. A superblock is searched from the two pictures alone, the filters' strengths come
+  from the quantizer, and a row's symbols follow from its blocks and those just above. So on
+  two threads or more an inter frame is one set of jobs, handed out as soon as what they
+  read is there, to threads started once for the frame (`encoder/flow.rs`): a superblock
+  searched, a tile's superblock row tried again as intra blocks, its symbols found, its
+  symbols coded, and a superblock row of the frame filtered. A free thread takes a tile's
+  coding first, then what brings a coder its rows, then searches, then filters.
+  - A row is filtered once it and the rows beside it have been tried again. Deblocking and
+    CDEF read at most 8 luma rows past a superblock row and take from there only samples no
+    edge further out changes, so a row is filtered alone, in a window with 8 rows more at its
+    top and bottom, and put back in the reconstruction's place. Its outermost 8 rows are
+    copied first, as they were, for the rows beside it. The second set of planes CDEF was
+    made in is not needed.
+  - The picture isn't copied whole: each job copies the part it works on, and a superblock's
+    samples are checked against the bit depth before it is searched.
+  - What one job leaves for others lies behind a lock of its own, with no `unsafe`. A job
+    waits inside itself only for the row before in its tile, which was handed out earlier, so
+    the first row in hand never waits. A thread that stops short ends the flow, and the frame
+    is coded again step by step.
+
+  One thread, key frames, other presets and loop restoration, whose choices need the whole
+  filtered frame, go step by step as before, and the tests hold the two ways to the same
+  bytes. Every stream is the same (`docs/benchmarks/2026-12-23-av1-flow.md`).
 - **Coefficient contexts a block at a time** (decided 2026-12-21). The contexts of
   `coeff_base` and `coeff_br` (8.3.2) add up neighbours coded before the position, which in
   the scans used here are the whole block's levels to its right and below: every one lies
@@ -543,7 +570,8 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   frame's steps pay for starting their own threads: a set of workers kept for the frame
   would save 6 to 9 % of an encode at 2.5 Mbit/s on 16 threads and nothing measurable on
   4, and would need each step's samples handed over by ownership or through locks. Decided
-  2026-12-19: not built.
+  2026-12-19: not built. Since 2026-12-23 preset 5's inter frames start their threads once,
+  not to save those starts but to let the steps overlap (the flow, above).
   Blocks of 8, 16, 32 and 64 samples a side, the sizes the search measures, have code of their
   own for each size, NEON and SSE4.1 (decided 2026-12-19): a row is a fixed number of
   registers read from its plane's row without a check for each, and the sums stay in a

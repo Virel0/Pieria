@@ -365,6 +365,12 @@ pub(crate) struct FrameState {
 }
 
 impl FrameState {
+    /// The width and height of the luma plane extended to whole superblocks.
+    pub(crate) fn padded(&self) -> (usize, usize) {
+        let whole = |blocks: usize| blocks.div_ceil(SB4) * 64;
+        (whole(self.mi_cols), whole(self.mi_rows))
+    }
+
     /// The visible size of `plane`: the frame's, or half of it rounded up for chroma.
     pub(crate) fn visible(&self, plane: usize) -> (usize, usize) {
         if plane == 0 {
