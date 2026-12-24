@@ -22,9 +22,27 @@ fn workers_that_all_stop_end_the_decode_rather_than_hang_it() {
     }
 }
 
+#[test]
+fn a_picture_queued_when_every_worker_has_stopped_is_given_up() {
+    // Whether one is still queued then hangs on the stream's order and the count, so every
+    // committed stream is tried.
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files");
+    let mut tried = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".h264") {
+            for threads in 2..=6 {
+                ends(&format!("pieria-h264/tests/files/{name}"), threads);
+                tried += 1;
+            }
+        }
+    }
+    assert!(tried >= 100, "{tried}");
+}
+
 /// Decodes the stream `name` on `threads` threads whose workers all panic, and checks the
 /// decode ends with `Error::Thread` within 30 seconds.
-fn ends(name: &'static str, threads: usize) {
+fn ends(name: &str, threads: usize) {
     let path = format!("{}/../{name}", env!("CARGO_MANIFEST_DIR"));
     let data = std::fs::read(path).unwrap();
     let (tx, rx) = mpsc::channel();

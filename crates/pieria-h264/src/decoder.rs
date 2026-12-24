@@ -170,16 +170,7 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        let result = self.take(nal, sink);
-        if let Err(e) = &result
-            && self.workers.is_some()
-        {
-            // One thread would have decoded and handed on every picture before the error: so
-            // do the workers, before the error ends the stream.
-            let hand_on = !matches!(e, DecodeError::Write(_));
-            self.settle(sink, hand_on);
-        }
-        result
+        self.take(nal, sink).map_err(|e| self.settle(sink, e))
     }
 
     /// Takes one NAL unit, as [`Decoder::push`] says.
@@ -210,16 +201,21 @@ impl Decoder {
         }
     }
 
-    /// Waits for the pictures with the workers and, if `hand_on`, hands on every finished
-    /// picture queued, as far as that goes without a further error. A sink that failed isn't
-    /// called again: one thread would have stopped at its failure.
-    fn settle(&mut self, sink: &mut Sink<'_>, hand_on: bool) {
-        if let Some(Ok(found)) = self.workers.as_mut().map(Workers::drain) {
+    /// Before `error` ends the stream: one thread would have decoded and handed on every
+    /// picture before it, so the workers finish theirs, and what is queued is handed on as far
+    /// as that goes. Gives the error to end with: the sink's if it fails at one of those, as
+    /// one thread would have met it first. A sink that failed isn't called again.
+    fn settle(&mut self, sink: &mut Sink<'_>, error: DecodeError) -> DecodeError {
+        if self.failed.is_some() {
+            return error;
+        }
+        let Some(workers) = self.workers.as_mut() else {
+            return error;
+        };
+        if let Ok(found) = workers.drain() {
             found.into_iter().for_each(|d| self.take_back(Some(d)));
         }
-        if hand_on {
-            let _ = self.hand_on(sink, true);
-        }
+        self.hand_on(sink, true).err().unwrap_or(error)
     }
 
     /// Ends the stream: decodes the last picture and hands on every picture still waiting.
@@ -227,12 +223,7 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        if let Err(e) = self.end_picture(sink) {
-            if self.workers.is_some() {
-                self.settle(sink, !matches!(e, DecodeError::Write(_)));
-            }
-            return Err(e);
-        }
+        self.end_picture(sink).map_err(|e| self.settle(sink, e))?;
         if let Some(w) = self.workers.as_mut() {
             w.drain()?.into_iter().for_each(|d| self.take_back(Some(d)));
         }
@@ -363,7 +354,7 @@ impl Decoder {
                 tag: r.tag,
             };
             if let Err(e) = sink(&frame) {
-                self.failed_at(&r);
+                self.failed_at(r);
                 self.failed = Some(e.kind());
                 return Err(DecodeError::Write(e.kind()));
             }
@@ -389,17 +380,21 @@ impl Decoder {
 
     /// Sets the stats to what they were when `r`, whose handing on just failed, was put out,
     /// as one thread stops there: pictures decoded on threads after it don't count.
-    fn failed_at(&mut self, r: &Ready) {
+    fn failed_at(&mut self, r: Ready) {
+        let (stats, decoded) = (r.stats, r.decoded);
+        // Waiting again, it keeps the ledger from summing the pictures after it into those before.
+        self.ready.push_front(r);
         if let Some(Ok(found)) = self.workers.as_mut().map(Workers::drain) {
             found.into_iter().for_each(|d| self.take_back(Some(d)));
         }
-        let found = self.ledger.sum_before(r.decoded);
+        let found = self.ledger.sum_before(decoded);
         self.stats = Stats {
             frames: self.stats.frames,
             damaged_slices: found.damaged_slices,
             concealed_macroblocks: found.concealed_macroblocks,
-            ..r.stats
+            ..stats
         };
+        self.ready.clear();
     }
 }
 
