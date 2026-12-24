@@ -10,11 +10,9 @@
 //!
 //! The taps that are 0 at every position of a filter are left out too.
 
-use std::array::from_fn;
-
 use super::Rounding;
 use crate::plane::Sample;
-use crate::util::at;
+use crate::simd::interp::{Last, Shape, Source};
 
 /// How far before a sample its filter's first tap lies, and how many samples more than its
 /// own a block reads each way.
@@ -37,89 +35,14 @@ pub(super) struct From<'a, T> {
     pub(super) at: usize,
 }
 
-/// A last rounding: `Round2( x, shift )`, less the bias a prediction is held with.
-#[derive(Debug, Clone, Copy)]
-struct Last {
-    shift: u32,
-    bias: i32,
-}
-
-/// One row filtered: `lines[k]` holds the samples tap `k` is applied to.
-#[inline(always)]
-fn row<T: Copy + Into<i32>, const L: usize, const N: usize>(
-    lines: [&[T]; N],
-    taps: [i32; N],
-    last: Last,
-    out: &mut [i16],
-) {
-    let start = ((1 << last.shift) >> 1) - (last.bias << last.shift);
-    for (x, out) in out.as_chunks_mut::<L>().0.iter_mut().enumerate() {
-        let mut sums = [start; L];
-        for (line, tap) in lines.iter().zip(taps) {
-            let samples = line.get(x * L..).and_then(|line| line.first_chunk::<L>());
-            for (sum, &s) in sums.iter_mut().zip(samples.into_iter().flatten()) {
-                *sum += tap * s.into();
-            }
-        }
-        for (out, sum) in out.iter_mut().zip(sums) {
-            *out = (sum >> last.shift) as i16;
-        }
-    }
-}
-
-/// Which samples a filter runs over: rows of `w` samples `stride` apart, the samples of one
-/// filter `step` apart.
-#[derive(Debug, Clone, Copy)]
-struct Shape {
-    w: usize,
-    stride: usize,
-    step: usize,
-}
-
-/// The filter of `N` taps from tap `FIRST` on over the rows of `out`, `L` samples at once.
-/// `data` starts at the sample the first of eight taps is applied to for the first of `out`.
-#[inline(always)]
-fn rows<T: Copy + Into<i32>, const L: usize, const FIRST: usize, const N: usize>(
-    data: &[T],
-    shape: Shape,
-    taps: &[i16; 8],
-    last: Last,
-    out: &mut [i16],
-) {
-    let taps = from_fn(|k| i32::from(at(taps, FIRST + k)));
-    for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
-        let lines: [&[T]; N] = from_fn(|k| {
-            let from = y * shape.stride + (FIRST + k) * shape.step;
-            data.get(from..).unwrap_or_default()
-        });
-        row::<T, L, N>(lines, taps, last, out);
-    }
-}
-
-/// [`rows`] with as many samples at once as the width allows.
-fn by_width<T: Copy + Into<i32>, const FIRST: usize, const N: usize>(
-    data: &[T],
-    shape: Shape,
-    taps: &[i16; 8],
-    last: Last,
-    out: &mut [i16],
-) {
-    match shape.w {
-        2 => rows::<T, 2, FIRST, N>(data, shape, taps, last, out),
-        4 => rows::<T, 4, FIRST, N>(data, shape, taps, last, out),
-        8 => rows::<T, 8, FIRST, N>(data, shape, taps, last, out),
-        16 | 32 | 64 | 128 => rows::<T, 16, FIRST, N>(data, shape, taps, last, out),
-        _ => rows::<T, 1, FIRST, N>(data, shape, taps, last, out),
-    }
-}
-
-/// [`by_width`] with the taps of the filter that aren't always 0.
-fn pass<T: Copy + Into<i32>>(data: &[T], shape: Shape, taps: &Taps, last: Last, out: &mut [i16]) {
+/// Filters the rows of `out` with the taps of the filter that aren't always 0
+/// ([`Source::filter`]).
+fn pass<T: Source>(data: &[T], shape: Shape, taps: &Taps, last: Last, out: &mut [i16]) {
     match taps.filter {
-        0 | 1 => by_width::<T, 1, 6>(data, shape, &taps.taps, last, out),
-        2 => by_width::<T, 0, 8>(data, shape, &taps.taps, last, out),
-        3 => by_width::<T, 3, 2>(data, shape, &taps.taps, last, out),
-        _ => by_width::<T, 2, 4>(data, shape, &taps.taps, last, out),
+        0 | 1 => T::filter::<1, 6>(data, shape, &taps.taps, last, out),
+        2 => T::filter::<0, 8>(data, shape, &taps.taps, last, out),
+        3 => T::filter::<3, 2>(data, shape, &taps.taps, last, out),
+        _ => T::filter::<2, 4>(data, shape, &taps.taps, last, out),
     }
 }
 

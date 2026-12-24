@@ -286,7 +286,7 @@ fn put_single<T: Sample>(to: &mut Picture<T>, call: &InterCall, pred: &[i16]) {
     let max = (1 << to.bit_depth) - 1;
     for (to, p) in to.block(call).zip(pred.chunks_exact(call.w)) {
         for (to, &p) in to.iter_mut().zip(p) {
-            *to = T::new(p.max(0).min(max).into());
+            *to = T::narrow(p.max(0).min(max));
         }
     }
 }
@@ -300,13 +300,27 @@ fn put_pair<T: Sample>(
     rounding: Rounding,
 ) {
     let max = (1 << to.bit_depth) - 1;
+    let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
+    let rows = to.block(call).zip(preds);
+    if fwd == back {
+        // In 16 bits: half the sum of the two rounded down, which the last rounding takes no
+        // notice of, and the bias given back. What saturates is past any sample.
+        let start = (rounding.bias + ((1 << rounding.post) >> 1)) as i16;
+        for (to, (p0, p1)) in rows {
+            for ((to, &a), &b) in to.iter_mut().zip(p0).zip(p1) {
+                let half = (a & b) + ((a ^ b) >> 1);
+                let mean = half.saturating_add(start) >> rounding.post;
+                *to = T::narrow(mean.max(0).min(max));
+            }
+        }
+        return;
+    }
     let shift = 4 + rounding.post;
     let start = ((1 << shift) >> 1) + 16 * rounding.bias;
-    let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
-    for (to, (p0, p1)) in to.block(call).zip(preds) {
+    for (to, (p0, p1)) in rows {
         for ((to, &a), &b) in to.iter_mut().zip(p0).zip(p1) {
             let sum = fwd * i32::from(a) + back * i32::from(b) + start;
-            *to = T::new((sum >> shift).max(0).min(max));
+            *to = T::new((sum >> shift).max(0).min(max.into()));
         }
     }
 }

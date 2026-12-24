@@ -4,9 +4,10 @@ Alliance for Open Media publishes it), with no other decoder's or encoder's code
 servers with no usable GPU can transcode it. It reuses `pieria-headers` for everything before
 the tile data: OBUs, sequence and frame headers, tile groups and the reference slots
 (`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). This first stage decodes on one
-thread in safe Rust and aims at being right; threads, vector code and the command line come
-after it. It was built in three parts, each checked on its own: intra frames, then inter
-frames with intra block copy, then the loop filters, superres and film grain.
+thread in safe Rust and aims at being right; vector code came after it, and threads and the
+command line are still to come. It was built in three parts, each checked on its own: intra
+frames, then inter frames with intra block copy, then the loop filters, superres and film
+grain.
 
 - **Scope:** the Main profile, 4:2:0 and monochrome at 8 or 10 bits.
   Intra: superblocks of 64 and 128 samples with every partition type and block size; every
@@ -86,9 +87,10 @@ frames with intra block copy, then the loop filters, superres and film grain.
   past it stops, and a Golomb code's prefix is read to 32 bits at most. Reads outside a plane,
   a grid or a table give a default and writes there do nothing, a CDF index past its array
   takes the array's last CDF, and a segment or level a conformant stream can't hold is
-  clamped, so nothing reaches past what it was given. There is no `unsafe`: the crate forbids
-  it. The `av1_cpu` fuzz target checks that nothing panics or hangs, that every frame is a
-  whole picture of its size, and that decoding the same bytes twice gives the same frames.
+  clamped, so nothing reaches past what it was given. `unsafe` is denied outside the crate's
+  `simd` module. The `av1_cpu` fuzz target checks that nothing panics or hangs, that every
+  frame is a whole picture of its size, and that decoding the same bytes twice gives the same
+  frames.
 - **Checked against dav1d**, used as a black box, frame for frame and sample for sample.
   SVT-AV1 writes the encoder-made streams; it reaches most of the tools but not 128x128
   superblocks, monochrome, chroma palettes, loop filter deltas or film grain taken from a
@@ -141,6 +143,19 @@ frames with intra block copy, then the loop filters, superres and film grain.
     samples isn't filtered: its filter would give the samples back. A block whose samples all
     lie within the reference is read where it is, and only one that reaches past an edge is
     copied, with the edge repeated.
+- **Vector code** (`src/simd`, under `simd.md`'s rules) is kept to the loops where a benchmark
+  showed a gain over plain Rust (`docs/benchmarks/2026-12-23-av1-cpu-vector.md`): the CDEF
+  filter in NEON and SSE4.1, and the interpolation filters and the two passes of the Wiener
+  filter in SSE4.1. On aarch64 the compiler's own code for the last two was left as it is.
+  - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
+    asking the processor for them, and loading or storing an array whose type gives its length.
+    No row of a plane is reached through a pointer.
+  - Every sum fits its lanes, which the kernels rely on: CDEF's in 16 bits, as a strength is 60
+    at most; the interpolation filters' from 8 bits in 16, with halved taps, as every tap is
+    even; the others in 32. A neighbour outside the frame is held as 0xC000, whose difference
+    from any sample gives nothing.
+  - Each has a twin in plain Rust. The crate's tests and the `av1dec_simd` fuzz target compare
+    the two, through a `twins` feature that only the fuzz target turns on.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
 - **A layout for the later stages.** A picture holds bytes at 8 bits and 16-bit numbers at

@@ -19,7 +19,7 @@ pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
 pieria-ass = { path = "../crates/pieria-ass" }
 pieria-audio = { path = "../crates/pieria-audio" }
-pieria-av1dec = { path = "../crates/pieria-av1dec" }
+pieria-av1dec = { path = "../crates/pieria-av1dec", features = ["twins"] }
 pieria-av1enc = { path = "../crates/pieria-av1enc", features = ["twins"] }
 pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
@@ -378,6 +378,13 @@ bench = false
 [[bin]]
 name = "av1_encode"
 path = "fuzz_targets/av1_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "av1dec_simd"
+path = "fuzz_targets/av1dec_simd.rs"
 test = false
 doc = false
 bench = false

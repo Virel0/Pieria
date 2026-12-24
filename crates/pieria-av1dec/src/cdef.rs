@@ -6,14 +6,38 @@
 //! before it is filtered, with the two rows below, and the last two of them serve the next
 //! line, whose rows above have changed by then.
 
-use pieria_av1_tables::{CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR, DIV_TABLE};
+use pieria_av1_tables::{CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR};
 use pieria_core::{Error, Limits};
 
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane, Sample};
+use crate::simd::cdef::{ABSENT, Block, Taps, filter};
 use crate::tools::{Tool, Tools};
 use crate::util::{at, floor_log2};
+
+/// What the square of the sum of each line of a direction is multiplied by: 840 over how many
+/// samples the line has, as `Div_Table` holds it, for the directions along rows or columns,
+/// the diagonal ones and those between.
+const STRAIGHT: [i32; 16] = [
+    105, 105, 105, 105, 105, 105, 105, 105, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const DIAGONAL: [i32; 16] = [
+    840, 420, 280, 210, 168, 140, 120, 105, 120, 140, 168, 210, 280, 420, 840, 0,
+];
+const BETWEEN: [i32; 16] = [
+    420, 210, 140, 105, 105, 105, 105, 105, 140, 210, 420, 0, 0, 0, 0, 0,
+];
+
+/// Adds eight values to those of `line` from `from` on.
+#[inline(always)]
+fn add_eight(line: &mut [i16; 16], from: usize, values: &[i16; 8]) {
+    let line = line.get_mut(from..).and_then(|line| line.first_chunk_mut());
+    let line: Option<&mut [i16; 8]> = line;
+    if let Some(line) = line {
+        line.iter_mut().zip(values).for_each(|(p, &v)| *p += v);
+    }
+}
 
 /// The CDEF direction process: `yDir` and `var` of the 8x8 luma block at (`x0`, `y0`).
 pub(crate) fn direction<T: Sample>(
@@ -31,46 +55,33 @@ pub(crate) fn direction<T: Sample>(
             let s: u16 = s.into();
             *x = (s >> (depth - 8)) as i16 - 128;
         }
-        let pairs = [
-            row[0] + row[1],
-            row[2] + row[3],
-            row[4] + row[5],
-            row[6] + row[7],
-        ];
-        let mut back = row;
-        back.reverse();
-        let mut pairs_back = pairs;
-        pairs_back.reverse();
-        let add = |line: &mut [i16; 16], from: usize, values: &[i16]| {
-            let line = line.get_mut(from..).unwrap_or_default();
-            line.iter_mut().zip(values).for_each(|(p, &v)| *p += v);
-        };
+        let [a, b, c, d, e, f, g, h] = row;
+        let pairs = [a + b, c + d, e + f, g + h, 0, 0, 0, 0];
+        let pairs_back = [g + h, e + f, c + d, a + b, 0, 0, 0, 0];
+        let back = [h, g, f, e, d, c, b, a];
         let [p0, p1, p2, p3, p4, p5, p6, p7] = &mut partial;
-        add(p0, i, &row);
-        add(p1, i, &pairs);
-        add(p2, i, &[row.iter().sum()]);
-        add(p3, i, &pairs_back);
-        add(p4, i, &back);
-        add(p5, 3 - i / 2, &row);
-        add(p6, 0, &row);
-        add(p7, i / 2, &row);
+        add_eight(p0, i, &row);
+        add_eight(p1, i, &pairs);
+        p2.iter_mut()
+            .skip(i)
+            .take(1)
+            .for_each(|p| *p = row.iter().sum());
+        add_eight(p3, i, &pairs_back);
+        add_eight(p4, i, &back);
+        add_eight(p5, 3 - i / 2, &row);
+        add_eight(p6, 0, &row);
+        add_eight(p7, i / 2, &row);
     }
-    let div = |i: usize| i32::from(at(&DIV_TABLE, i));
-    let square = |line: &[i16; 16], i: usize| i32::from(at(line, i)).pow(2);
     let mut cost = [0i32; 8];
     for (d, (cost, line)) in cost.iter_mut().zip(&partial).enumerate() {
-        *cost = match d {
-            2 | 6 => (0..8).map(|i| square(line, i)).sum::<i32>() * div(8),
-            0 | 4 => {
-                let ends = |i: usize| (square(line, i) + square(line, 14 - i)) * div(i + 1);
-                (0..7).map(ends).sum::<i32>() + square(line, 7) * div(8)
-            }
-            _ => {
-                let ends = |j: usize| (square(line, j) + square(line, 10 - j)) * div(2 * j + 2);
-                let middle: i32 = (0..5).map(|j| square(line, 3 + j)).sum();
-                middle * div(8) + (0..3).map(ends).sum::<i32>()
-            }
+        let weights = match d {
+            2 | 6 => &STRAIGHT,
+            0 | 4 => &DIAGONAL,
+            _ => &BETWEEN,
         };
+        for (&p, &weight) in line.iter().zip(weights) {
+            *cost += i32::from(p) * i32::from(p) * weight;
+        }
     }
     let (mut best, mut dir) = (0, 0);
     for (i, &c) in cost.iter().enumerate() {
@@ -92,110 +103,57 @@ struct Strengths {
     up: u32,
 }
 
-/// What stands for a sample that isn't in the frame. `constrain( )` gives 0 for its
-/// difference from any sample, whatever the strength; it is larger than any sample as an
-/// unsigned number and smaller as a signed one, so neither limit takes it up.
-const ABSENT: u16 = 0x8000;
-
-/// `constrain( diff, threshold, damping )` of the difference of `p` from `x`, `shift` being
-/// the damping less the threshold's logarithm.
-#[inline(always)]
-fn constrained(p: u16, x: u16, threshold: u16, shift: u32) -> i16 {
-    let diff = p.abs_diff(x);
-    let kept = threshold.saturating_sub(diff >> shift).min(diff) as i16;
-    if p < x { -kept } else { kept }
-}
-
 /// The damping of a strength as [`constrained`] takes it.
 fn fall(threshold: i32, damping: i32) -> u32 {
     (damping - floor_log2(threshold as u32) as i32).clamp(0, 15) as u32
 }
 
-/// The CDEF filter process for `W` samples of each row of a block. `lines` holds the samples
-/// before CDEF, rows `stride` apart, the block starting at `from`; the rows of `to` take the
-/// result. `PRI` and `SEC` say which strengths aren't 0.
-///
-/// With one of the two alone the limits are left out: the taps of either sum to 12 of 16, so
-/// the result lies among the samples it was made of.
-#[inline(always)]
-fn filter_rows<'a, T: Sample, const W: usize, const PRI: bool, const SEC: bool>(
-    lines: &[u16],
-    stride: usize,
-    from: usize,
+/// The CDEF filter process for a block `W` samples wide, by the strengths `s`, not both 0:
+/// its rows take the result.
+fn filter_block<'a, T: Sample, const W: usize>(
+    block: &Block<'_>,
     to: impl Iterator<Item = &'a mut [T]>,
     s: Strengths,
 ) {
     let parity = ((s.pri >> s.up) & 1) as usize;
-    let (pri_shift, sec_shift) = (fall(s.pri, s.damping), fall(s.sec, s.damping));
     // How far the two samples along direction `dir` lie from the one filtered.
     let steps = |dir: usize| {
         [0, 1].map(|k| {
             let entry = |i: usize| isize::from(at(&CDEF_DIRECTIONS, ((dir & 7) * 2 + k) * 2 + i));
-            entry(0) * stride as isize + entry(1)
+            entry(0) * block.stride as isize + entry(1)
         })
     };
-    let (along, before, after) = (steps(s.dir), steps(s.dir + 6), steps(s.dir + 2));
-    let taps = |table: &[u8], k: usize| i16::from(at(table, parity * 2 + k));
-    for (i, to) in to.enumerate() {
-        let start = from + i * stride;
-        let row = |step: isize| -> [u16; W] {
-            let row = lines.get(start.wrapping_add_signed(step)..);
-            row.and_then(|r| r.first_chunk()).copied().unwrap_or([0; W])
-        };
-        let x = row(0);
-        let (mut sum, mut max, mut min) = ([0i16; W], x.map(|v| v as i16), x);
-        let mut take = |step: isize, tap: i16, strength: i32, shift: u32| {
-            for step in [step, -step] {
-                let p = row(step);
-                for (((sum, max), min), (&p, &x)) in sum
-                    .iter_mut()
-                    .zip(&mut max)
-                    .zip(&mut min)
-                    .zip(p.iter().zip(&x))
-                {
-                    *sum += tap * constrained(p, x, strength as u16, shift);
-                    if PRI && SEC {
-                        *max = (*max).max(p as i16);
-                        *min = (*min).min(p);
-                    }
-                }
-            }
-        };
-        for k in 0..2 {
-            if PRI {
-                take(at(&along, k), taps(&CDEF_PRI_TAPS, k), s.pri, pri_shift);
-            }
-            if SEC {
-                let tap = taps(&CDEF_SEC_TAPS, k);
-                take(at(&before, k), tap, s.sec, sec_shift);
-                take(at(&after, k), tap, s.sec, sec_shift);
-            }
-        }
-        let limits = max.iter().zip(&min);
-        for ((to, &x), (&sum, (&max, &min))) in to.iter_mut().zip(&x).zip(sum.iter().zip(limits)) {
-            let filtered = x as i16 + ((8 + sum - i16::from(sum < 0)) >> 4);
-            let limited = if PRI && SEC {
-                filtered.min(max).max(min as i16)
-            } else {
-                filtered
-            };
-            *to = T::new(limited.into());
-        }
-    }
-}
-
-/// [`filter_rows`] for the strengths `s`, not both 0, of a block `W` samples wide.
-fn filter_block<'a, T: Sample, const W: usize>(
-    lines: &[u16],
-    stride: usize,
-    from: usize,
-    to: impl Iterator<Item = &'a mut [T]>,
-    s: Strengths,
-) {
+    let weights = |table: &[u8]| [0, 1].map(|k| i16::from(at(table, parity * 2 + k)));
+    let [near, far] = steps(s.dir);
+    let pri = Taps {
+        places: [[near], [far]],
+        weights: weights(&CDEF_PRI_TAPS),
+        strength: s.pri as u16,
+        shift: fall(s.pri, s.damping),
+    };
+    let ([near, far], [near_after, far_after]) = (steps(s.dir + 6), steps(s.dir + 2));
+    let sec = Taps {
+        places: [[near, near_after], [far, far_after]],
+        weights: weights(&CDEF_SEC_TAPS),
+        strength: s.sec as u16,
+        shift: fall(s.sec, s.damping),
+    };
+    let mut out = [[0; 8]; 8];
     match (s.pri != 0, s.sec != 0) {
-        (true, true) => filter_rows::<T, W, true, true>(lines, stride, from, to, s),
-        (true, false) => filter_rows::<T, W, true, false>(lines, stride, from, to, s),
-        _ => filter_rows::<T, W, false, true>(lines, stride, from, to, s),
+        (true, true) => filter::<W, true, true>(block, &pri, &sec, &mut out),
+        (true, false) => filter::<W, true, false>(block, &pri, &sec, &mut out),
+        _ => filter::<W, false, true>(block, &pri, &sec, &mut out),
+    }
+    for (to, out) in to.zip(&out) {
+        if let (Some(to), Some(out)) = (to.first_chunk_mut::<W>(), out.first_chunk::<W>()) {
+            for (to, &s) in to.iter_mut().zip(out) {
+                *to = T::narrow(s as i16);
+            }
+        } else {
+            to.iter_mut()
+                .zip(out)
+                .for_each(|(to, &s)| *to = T::narrow(s as i16));
+        }
     }
 }
 
@@ -378,10 +336,16 @@ impl Cdef {
                 let (x, w) = ((c * 4) >> sub_x, 8 >> sub_x);
                 let from = REACH * before.stride + MARGIN + x;
                 let rows = to.rows_mut(x, line * before.rows, w, before.rows);
+                let block = Block {
+                    lines: &before.lines,
+                    stride: before.stride,
+                    from,
+                    height: before.rows,
+                };
                 if w == 8 {
-                    filter_block::<T, 8>(&before.lines, before.stride, from, rows, s);
+                    filter_block::<T, 8>(&block, rows, s);
                 } else {
-                    filter_block::<T, 4>(&before.lines, before.stride, from, rows, s);
+                    filter_block::<T, 4>(&block, rows, s);
                 }
             }
         }

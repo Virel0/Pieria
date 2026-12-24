@@ -4,11 +4,12 @@
 use pieria_av1_tables::{CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR, DIV_TABLE};
 use pieria_core::Limits;
 
-use super::{Cdef, Strengths, constrained, direction, fall};
+use super::{Cdef, Strengths, direction, fall};
 use crate::craft::test_frame_with;
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane};
+use crate::simd::cdef::constrained;
 use crate::tools::Tools;
 use crate::util::{at, floor_log2};
 
@@ -281,7 +282,10 @@ fn a_sample_outside_the_frame_adds_nothing() {
     for x in 0..1024 {
         for strength in [1, 15, 60] {
             for shift in 0..8 {
-                assert_eq!(constrained(super::ABSENT, x, strength, shift), 0);
+                assert_eq!(
+                    constrained(crate::simd::cdef::ABSENT, x, strength, shift),
+                    0
+                );
             }
         }
     }

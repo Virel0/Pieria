@@ -7,12 +7,16 @@
 
 use pieria_core::{Error, Limits};
 
+use crate::simd::interp::Source;
+
 /// A sample as a plane holds it: a byte at 8 bits, a 16-bit number above.
 pub(crate) trait Sample:
-    Copy + Default + PartialEq + std::fmt::Debug + Into<u16> + Into<i32> + Into<u32> + 'static
+    Copy + Default + PartialEq + std::fmt::Debug + Into<u16> + Into<i32> + Into<u32> + Source + 'static
 {
     /// The sample `v`, which is within the bit depth.
     fn new(v: i32) -> Self;
+    /// [`Sample::new`] of a 16-bit number, for loops that stay in 16-bit lanes.
+    fn narrow(v: i16) -> Self;
 }
 
 impl Sample for u8 {
@@ -20,11 +24,21 @@ impl Sample for u8 {
     fn new(v: i32) -> Self {
         v as Self
     }
+
+    #[inline(always)]
+    fn narrow(v: i16) -> Self {
+        v as Self
+    }
 }
 
 impl Sample for u16 {
     #[inline(always)]
     fn new(v: i32) -> Self {
+        v as Self
+    }
+
+    #[inline(always)]
+    fn narrow(v: i16) -> Self {
         v as Self
     }
 }
@@ -121,7 +135,7 @@ impl<T: Sample> Plane<T> {
     }
 
     /// Writes the sample at (`x`, `y`); nothing outside the plane.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn set(&mut self, x: usize, y: usize, value: T) {
         if x < self.width
             && let Some(s) = self.data.get_mut(y * self.width + x)

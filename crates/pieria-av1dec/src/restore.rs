@@ -7,6 +7,8 @@
 //! of it as they were before the block there was restored. The rows just outside a stripe are
 //! kept from before CDEF ([`Restoration::keep`]).
 
+use std::array::from_fn;
+
 use pieria_core::{Error, Limits};
 
 mod self_guided;
@@ -15,8 +17,9 @@ use self::self_guided::{Sums, self_guided_block};
 use crate::frame::FrameCtx;
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane, Sample};
+use crate::simd::rows::{Wiener, seven_taps};
 use crate::tools::{Tool, Tools};
-use crate::util::{at, round2};
+use crate::util::at;
 
 /// Restoration types: `RESTORE_NONE`, `RESTORE_WIENER` and `RESTORE_SGRPROJ`; a frame's
 /// plane may also have `RESTORE_SWITCHABLE`, 3, and its units then choose.
@@ -222,8 +225,8 @@ fn fill<T: Sample>(row: &mut [u16], missing: usize, from: &[T]) {
 
 /// The Wiener coefficient process (7.17.5) for one direction: the taps from the outer one to
 /// the middle one, whose filter is symmetric.
-fn wiener_taps(coded: [i8; 3]) -> [i32; 4] {
-    let [a, b, c] = coded.map(i32::from);
+fn wiener_taps(coded: [i8; 3]) -> [i16; 4] {
+    let [a, b, c] = coded.map(i16::from);
     [a, b, c, 128 - 2 * (a + b + c)]
 }
 
@@ -238,35 +241,29 @@ fn wiener_block<'a, T: Sample>(
     let (vertical, horizontal) = (wiener_taps(unit.wiener[0]), wiener_taps(unit.wiener[1]));
     let offset = 1 << (depth + FILTER_BITS - ROUND0 - 1);
     let limit = (1 << (depth + 1 + FILTER_BITS - ROUND0)) - 1;
+    let across = Wiener {
+        taps: horizontal,
+        shift: ROUND0,
+        low: -offset as i16,
+        high: (limit - offset) as i16,
+    };
     for (row, window) in work.rows.iter_mut().zip(&work.window).take(work.h + 6) {
-        let line = |t: usize| window.get(t..t + w).unwrap_or_default().iter();
-        let [a, b, c, d] = horizontal;
-        let outer = line(0).zip(line(6)).zip(line(1).zip(line(5)));
-        let inner = line(2).zip(line(4)).zip(line(3));
-        for (out, (outer, inner)) in row.iter_mut().zip(outer.zip(inner)) {
-            let ((&s0, &s6), (&s1, &s5)) = outer;
-            let ((&s2, &s4), &s3) = inner;
-            let pair = |s: u16, t: u16| i32::from(s) + i32::from(t);
-            let sum = a * pair(s0, s6) + b * pair(s1, s5) + c * pair(s2, s4) + d * i32::from(s3);
-            *out = round2(sum, ROUND0).max(-offset).min(limit - offset) as i16;
-        }
+        let lines = from_fn(|t| window.get(t..t + BLOCK).unwrap_or_default());
+        seven_taps(lines, across, row.get_mut(..w).unwrap_or_default());
     }
-    let max = (1 << depth) - 1;
+    let down = Wiener {
+        taps: vertical,
+        shift: ROUND1,
+        low: 0,
+        high: (1 << depth) - 1,
+    };
+    let mut out = [0; BLOCK];
     for (r, to) in to.enumerate().take(work.h) {
-        let line = |t: usize| {
-            let row = work.rows.get(r + t).and_then(|row| row.get(..w));
-            row.unwrap_or_default().iter()
-        };
-        let [a, b, c, d] = vertical;
-        let outer = line(0).zip(line(6)).zip(line(1).zip(line(5)));
-        let inner = line(2).zip(line(4)).zip(line(3));
-        for (out, (outer, inner)) in to.iter_mut().zip(outer.zip(inner)) {
-            let ((&s0, &s6), (&s1, &s5)) = outer;
-            let ((&s2, &s4), &s3) = inner;
-            let pair = |s: i16, t: i16| i32::from(s) + i32::from(t);
-            let sum = a * pair(s0, s6) + b * pair(s1, s5) + c * pair(s2, s4) + d * i32::from(s3);
-            *out = T::new(round2(sum, ROUND1).max(0).min(max));
-        }
+        let lines = from_fn(|t| work.rows.get(r + t).map_or(&[][..], |row| &row[..]));
+        seven_taps(lines, down, out.get_mut(..w).unwrap_or_default());
+        to.iter_mut()
+            .zip(&out)
+            .for_each(|(to, &v)| *to = T::narrow(v));
     }
 }
 

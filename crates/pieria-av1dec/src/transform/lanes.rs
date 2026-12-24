@@ -71,6 +71,18 @@ fn put_rows<T: Copy + Default, const N: usize>(
     }
 }
 
+/// The rows of `block` turned into its columns.
+#[inline(always)]
+fn transpose(block: &[[i16; 8]; 8]) -> [[i16; 8]; 8] {
+    let mut out = [[0; 8]; 8];
+    for (i, row) in block.iter().enumerate() {
+        for (out, &v) in out.iter_mut().zip(row) {
+            out.iter_mut().skip(i).take(1).for_each(|o| *o = v);
+        }
+    }
+    out
+}
+
 /// Four rows or columns, each value in 32 bits.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Wide([i32; 4]);
@@ -150,9 +162,14 @@ impl Lanes for Wide {
 
     #[inline(always)]
     fn add_to<T: Sample>(self, samples: &mut [T], max: u16) {
-        for (s, v) in samples.iter_mut().zip(self.0) {
+        let add = |s: &mut T, v: i32| {
             let sum = Into::<i32>::into(*s) + ((v + 8) >> 4);
-            *s = T::new(sum.clamp(0, i32::from(max)));
+            *s = T::new(sum.max(0).min(max.into()));
+        };
+        if let Some(samples) = samples.first_chunk_mut::<4>() {
+            samples.iter_mut().zip(self.0).for_each(|(s, v)| add(s, v));
+        } else {
+            samples.iter_mut().zip(self.0).for_each(|(s, v)| add(s, v));
         }
     }
 }
@@ -231,21 +248,39 @@ impl Lanes for Narrow {
     #[inline(always)]
     fn put_mids(t: &[Self], reversed: bool, shift: u32, mids: &mut [i16], stride: usize) {
         let half = (1 << shift) >> 1;
-        let mut out = [[0i16; 8]; 64];
-        for (o, t) in out.iter_mut().zip(t) {
-            *o = t.0.map(|v| v.wrapping_add(half) >> shift);
+        let w = t.len();
+        // The values of eight places of the rows, turned into eight rows.
+        for to in (0..w).step_by(8) {
+            let mut block = [[0i16; 8]; 8];
+            for (k, block) in block.iter_mut().enumerate().take(w - to) {
+                let from = if reversed { w - 1 - to - k } else { to + k };
+                let t = t.get(from).copied().unwrap_or_default();
+                *block = t.0.map(|v| v.wrapping_add(half) >> shift);
+            }
+            let rows = mids.chunks_mut(stride).zip(transpose(&block));
+            for (row, values) in rows {
+                let row = row.get_mut(to..).unwrap_or_default();
+                if let Some(row) = row.first_chunk_mut() {
+                    *row = values;
+                } else {
+                    row.iter_mut().zip(values).for_each(|(o, v)| *o = v);
+                }
+            }
         }
-        let out = out.get(..t.len()).unwrap_or_default();
-        put_rows(out, reversed, mids, stride, |v| v);
     }
 
     #[inline(always)]
     fn add_to<T: Sample>(self, samples: &mut [T], max: u16) {
-        for (s, v) in samples.iter_mut().zip(self.0) {
-            // A sample of up to 10 bits and a residual of 12: 16 bits hold the sum.
+        // A sample of up to 10 bits and a residual of 12: 16 bits hold the sum.
+        let add = |s: &mut T, v: i16| {
             let sample: u16 = (*s).into();
             let sum = (sample as i16).wrapping_add(v.wrapping_add(8) >> 4);
-            *s = T::new(sum.max(0).min(max as i16).into());
+            *s = T::narrow(sum.max(0).min(max as i16));
+        };
+        if let Some(samples) = samples.first_chunk_mut::<8>() {
+            samples.iter_mut().zip(self.0).for_each(|(s, v)| add(s, v));
+        } else {
+            samples.iter_mut().zip(self.0).for_each(|(s, v)| add(s, v));
         }
     }
 }
