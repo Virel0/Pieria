@@ -127,10 +127,35 @@ impl Dequant<'_> {
             None => q,
         };
         let magnitude = ((u64::from(level) * q2 as u64) & 0xFF_FFFF) as i32 >> self.shift;
-        if negative {
-            (-magnitude).max(-self.limit)
-        } else {
-            magnitude.min(self.limit - 1)
-        }
+        // Without a branch, as nobody can foresee a sign: from `-limit` to `limit - 1`.
+        let sign = -i32::from(negative);
+        (magnitude.min(self.limit - 1 - sign) ^ sign) - sign
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_coefficient_is_held_to_the_range_of_its_sign() {
+        let limit = 1 << 15;
+        let dequant = Dequant {
+            dc_q: 1,
+            ac_q: 4,
+            matrix: None,
+            bwl: 2,
+            shift: 0,
+            limit,
+        };
+        let both = |place, level| [false, true].map(|sign| dequant.coef(place, level, sign));
+        assert_eq!(both(0, 0), [0, 0]);
+        assert_eq!(both(0, 7), [7, -7]);
+        assert_eq!(both(1, 7), [28, -28]);
+        assert_eq!(both(0, 32767), [32767, -32767]);
+        assert_eq!(both(0, 32768), [limit - 1, -limit]);
+        assert_eq!(both(0, 40000), [limit - 1, -limit]);
+        assert_eq!(both(1, 8191), [32764, -32764]);
+        assert_eq!(both(1, 8192), [limit - 1, -limit]);
     }
 }

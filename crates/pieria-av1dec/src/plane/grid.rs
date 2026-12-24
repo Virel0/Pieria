@@ -85,6 +85,14 @@ pub(crate) struct Cell {
     pub(crate) lf_tx: [u8; 3],
 }
 
+impl Cell {
+    /// Whether the value kept for this cell is the one kept for `other`.
+    #[inline(always)]
+    pub(crate) fn is_with(&self, other: &Self) -> bool {
+        self.block == other.block
+    }
+}
+
 impl Value for Mi {
     type Cell = Cell;
 

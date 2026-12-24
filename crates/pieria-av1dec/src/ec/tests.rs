@@ -137,3 +137,20 @@ fn the_window_gives_the_symbols_of_a_bit_at_a_time() {
     }
     assert!(ended.iter().all(|&n| n > 100), "{ended:?}");
 }
+
+#[test]
+fn a_bool_leaves_the_range_its_length_would() {
+    // Of every range, both parts, as `RenormalizeSymbolDecoder` shifts them.
+    for range in 1 << 15..1 << 16 {
+        let cur = ((range >> 8) << 7) + 4;
+        for (value, left) in [(cur - 1, cur), (cur, range - cur)] {
+            let mut reader = Reader::new(&[0; 16], false);
+            (reader.range, reader.window) = (range, u64::from(value) << VALUE_AT);
+            let ahead = reader.ahead;
+            assert_eq!(reader.bool(), value < cur, "{range}");
+            let bits = 15 - left.ilog2();
+            assert_eq!(reader.range, left << bits, "{range} {value}");
+            assert_eq!((reader.ahead - (ahead - bits as i32)) & 7, 0);
+        }
+    }
+}

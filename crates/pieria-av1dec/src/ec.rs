@@ -229,7 +229,13 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     fn take(&mut self, cur: u32, prev: u32) {
         let range = prev.wrapping_sub(cur) & 0xFFFF;
-        let bits = (range | 1).ilog2() ^ 15;
+        self.shift(cur, range, (range | 1).ilog2() ^ 15);
+    }
+
+    /// Takes a symbol whose part of the range starts at `cur` and has `range`, which `bits`
+    /// bring back to 32768 at least.
+    #[inline(always)]
+    fn shift(&mut self, cur: u32, range: u32, bits: u32) {
         self.range = range << bits;
         self.window = self.window.wrapping_sub(u64::from(cur) << VALUE_AT) << bits;
         self.ahead -= bits as i32;
@@ -317,7 +323,9 @@ impl Symbols for Reader<'_> {
         let cur = ((self.range >> 8) << 7) + EC_MIN_PROB;
         let second = value < cur;
         let (cur, prev) = if second { (0, cur) } else { (cur, self.range) };
-        self.take(cur, prev);
+        // Either part is about half of the range: from 16380 to 32891.
+        let range = prev - cur;
+        self.shift(cur, range, 2 - (range >> 14));
         second
     }
 
