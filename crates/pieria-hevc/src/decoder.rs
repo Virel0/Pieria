@@ -179,11 +179,7 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        let result = self.take(nal, sink);
-        if let Err(e) = &result {
-            self.settle(sink, e);
-        }
-        result
+        self.take(nal, sink).map_err(|e| self.settle(sink, e))
     }
 
     /// Takes one NAL unit, as [`Decoder::push`] says.
@@ -212,10 +208,7 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        if let Err(e) = self.end_picture(sink) {
-            self.settle(sink, &e);
-            return Err(e);
-        }
+        self.end_picture(sink).map_err(|e| self.settle(sink, e))?;
         if let Some(w) = self.workers.as_mut() {
             w.drain()?.into_iter().for_each(|d| self.take_back(&d));
         }
@@ -230,17 +223,19 @@ impl Decoder {
 
     /// Before `error` ends the stream: one thread would have decoded and handed on every
     /// picture before it, so the workers finish theirs, and what is queued is handed on as far
-    /// as that goes without a further error. A sink that failed isn't called again.
-    fn settle(&mut self, sink: &mut Sink<'_>, error: &DecodeError) {
+    /// as that goes. Gives the error to end with: the sink's if it fails at one of those, as
+    /// one thread would have met it first. A sink that failed isn't called again.
+    fn settle(&mut self, sink: &mut Sink<'_>, error: DecodeError) -> DecodeError {
+        if self.failed.is_some() {
+            return error;
+        }
         let Some(workers) = self.workers.as_mut() else {
-            return;
+            return error;
         };
         if let Ok(found) = workers.drain() {
             found.into_iter().for_each(|d| self.take_back(&d));
         }
-        if !matches!(error, DecodeError::Write(_)) {
-            let _ = self.hand_on(sink, true);
-        }
+        self.hand_on(sink, true).err().unwrap_or(error)
     }
 
     /// Keeps a sequence parameter set; a changed one replaces the old, and the picture
@@ -392,7 +387,7 @@ impl Decoder {
                 tag: r.tag,
             };
             if let Err(e) = sink(&frame) {
-                self.failed_at(&r);
+                self.failed_at(r);
                 self.failed = Some(e.kind());
                 return Err(DecodeError::Write(e.kind()));
             }
@@ -417,17 +412,21 @@ impl Decoder {
 
     /// Sets the stats to what they were when `r`, whose handing on just failed, was put out,
     /// as one thread stops there: pictures decoded on threads after it don't count.
-    fn failed_at(&mut self, r: &Ready) {
+    fn failed_at(&mut self, r: Ready) {
+        let (stats, decoded) = (r.stats, r.decoded);
+        // Waiting again, it keeps the ledger from summing the pictures after it into those before.
+        self.ready.push_front(r);
         if let Some(Ok(done)) = self.workers.as_mut().map(Workers::drain) {
             done.into_iter().for_each(|d| self.take_back(&d));
         }
-        let found = self.ledger.sum_before(r.decoded);
+        let found = self.ledger.sum_before(decoded);
         self.stats = Stats {
             frames: self.stats.frames,
             damaged_slices: found.damaged_slices,
             concealed_blocks: found.concealed_blocks,
-            ..r.stats
+            ..stats
         };
+        self.ready.clear();
     }
 }
 

@@ -129,6 +129,40 @@ fn a_failing_sink_ends_the_stream_with_the_stats_of_one_thread() {
 }
 
 #[test]
+fn a_failing_sink_leaves_later_damage_uncounted() {
+    // Damage after the frame the sink fails at is found on threads and never on one.
+    let mut counted = 0;
+    for path in streams() {
+        let mut data = std::fs::read(&path).unwrap();
+        for at in (300..data.len()).step_by(397) {
+            data[at] ^= 0x55;
+        }
+        let what = path.display().to_string();
+        for fail_at in 0..6 {
+            let _ = same(&data, Some(fail_at), &what);
+            counted += decode(&data, 1, Some(fail_at)).2.damaged_slices;
+        }
+    }
+    assert!(counted > 0);
+}
+
+#[test]
+fn a_sink_that_fails_before_a_refusal_is_what_ends_the_stream() {
+    // The stream after it is refused, which threads may find out before the frame is handed on.
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let read = |path: &str| std::fs::read(crates.join(path)).unwrap();
+    let mut data = read("pieria-hevc/tests/files/inter-32.hevc");
+    data.extend_from_slice(&read("pieria-headers/tests/files/hevc-422.h265"));
+    let frames = decode(&data, 1, None).0.len();
+    assert!(frames > 3, "{frames}");
+    for fail_at in 0..frames {
+        let (_, result) = same(&data, Some(fail_at), "both");
+        let full = DecodeError::Write(std::io::ErrorKind::StorageFull);
+        assert_eq!(result, Err(full), "failing at {fail_at}");
+    }
+}
+
+#[test]
 fn a_refusal_comes_after_the_frames_before_it() {
     // A stream decoded, then one in 4:2:2, which is refused: the first's frames that one
     // thread hands on before it finds out come out on any count, then the error.
