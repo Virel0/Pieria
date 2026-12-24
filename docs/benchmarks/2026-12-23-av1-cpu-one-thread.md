@@ -1,9 +1,13 @@
 # AV1 decoding on the processor, one thread, 2026-12-23
 
-`pieria-av1dec` before and after the first of the steps that make it faster without vector
-code or threads (`docs/decisions/av1-cpu-decoder.md`), against dav1d and ffmpeg's AV1 decoding
-(which is dav1d) on one thread. This step is the reading of symbols and coefficients and the
-inverse transforms; prediction and the filters are as they were.
+`pieria-av1dec` before and after each of the steps that make it faster without vector code or
+threads (`docs/decisions/av1-cpu-decoder.md`), against dav1d and ffmpeg's AV1 decoding (which
+is dav1d) on one thread:
+
+1. **Reading:** symbols and coefficients read faster, and the inverse transforms on several
+   rows or columns at once.
+2. **Filters:** the filters after the tiles in place, in steps of 64 rows, with no copy of the
+   frame, each on several samples at once.
 
 ## Method
 
@@ -21,7 +25,7 @@ nothing else is said, preset 8:
 
 Pieria ran as a small program that pushes each temporal unit to `pieria_av1dec::Decoder` and
 drops the frames it hands on (a release build with link-time optimization), built from the
-stage before and from this one. dav1d ran as `dav1d --threads 1 --muxer yuv -o /dev/null` and
+first stage and from each step. dav1d ran as `dav1d --threads 1 --muxer yuv -o /dev/null` and
 ffmpeg as `ffmpeg -threads 1 -c:v libdav1d -i IN -f null -`, both with their vector code. They
 took turns. The tables give the median wall time and the largest peak memory; processor time
 was within 1 % of wall time for Pieria.
@@ -35,34 +39,36 @@ was within 1 % of wall time for Pieria.
 
 x86-64, seconds and peak MB:
 
-| | Before | This step | dav1d | ffmpeg |
-|---|---|---|---|---|
-| Flat | 7.22, 89 MB | 5.73, 89 MB | 0.46, 34 MB | 0.52, 88 MB |
-| Noisy | 11.12, 88 MB | 9.71, 89 MB | 0.57, 34 MB | 0.63, 88 MB |
-| Zoom | 9.98, 88 MB | 9.01, 88 MB | 0.62, 34 MB | 0.68, 88 MB |
-| Intra | 11.76, 37 MB | 9.39, 38 MB | 0.46, 15 MB | 0.55, 65 MB |
-| Zoom, 10 bits | 11.73, 92 MB | 10.39, 92 MB | 0.84, 63 MB | 0.88, 116 MB |
-| Grain, 10 bits | 8.33, 85 MB | 7.39, 85 MB | 0.55, 69 MB | 0.63, 126 MB |
-| High rate | 15.79, 103 MB | 9.20, 104 MB | 2.13, 37 MB | 2.27, 96 MB |
+| | First stage | Reading | Filters | dav1d | ffmpeg |
+|---|---|---|---|---|---|
+| Flat | 7.22, 89 MB | 5.73, 89 MB | 4.08, 78 MB | 0.46, 34 MB | 0.52, 88 MB |
+| Noisy | 11.12, 88 MB | 9.71, 89 MB | 5.52, 78 MB | 0.57, 34 MB | 0.63, 88 MB |
+| Zoom | 9.98, 88 MB | 9.01, 88 MB | 5.91, 77 MB | 0.62, 34 MB | 0.68, 88 MB |
+| Intra | 11.76, 37 MB | 9.39, 38 MB | 2.57, 32 MB | 0.46, 15 MB | 0.55, 65 MB |
+| Zoom, 10 bits | 11.73, 92 MB | 10.39, 92 MB | 6.95, 82 MB | 0.84, 63 MB | 0.88, 116 MB |
+| Grain, 10 bits | 8.33, 85 MB | 7.39, 85 MB | 4.44, 81 MB | 0.55, 69 MB | 0.63, 126 MB |
+| High rate | 15.79, 103 MB | 9.20, 104 MB | 6.70, 98 MB | 2.13, 37 MB | 2.27, 96 MB |
 
 aarch64, seconds and peak MB:
 
-| | Before | This step | dav1d |
-|---|---|---|---|
-| Flat | 1.79, 110 MB | 1.39, 113 MB | 0.20, 33 MB |
-| Noisy | 2.73, 112 MB | 2.34, 115 MB | 0.21, 33 MB |
-| Zoom | 2.40, 114 MB | 2.12, 115 MB | 0.23, 33 MB |
-| Intra | 2.68, 57 MB | 2.10, 56 MB | 0.17, 10 MB |
-| Zoom, 10 bits | 2.85, 121 MB | 2.43, 109 MB | 0.33, 60 MB |
-| Grain, 10 bits | 2.12, 110 MB | 1.86, 108 MB | 0.20, 66 MB |
-| High rate | 4.90, 118 MB | 2.51, 114 MB | 1.18, 39 MB |
+| | First stage | Reading | Filters | dav1d |
+|---|---|---|---|---|
+| Flat | 1.79, 110 MB | 1.39, 113 MB | 1.08, 89 MB | 0.20, 33 MB |
+| Noisy | 2.73, 112 MB | 2.34, 115 MB | 1.52, 85 MB | 0.21, 33 MB |
+| Zoom | 2.40, 114 MB | 2.12, 115 MB | 1.71, 78 MB | 0.23, 33 MB |
+| Intra | 2.68, 57 MB | 2.10, 56 MB | 1.13, 34 MB | 0.17, 10 MB |
+| Zoom, 10 bits | 2.85, 121 MB | 2.43, 109 MB | 1.86, 92 MB | 0.33, 60 MB |
+| Grain, 10 bits | 2.12, 110 MB | 1.86, 108 MB | 1.27, 85 MB | 0.20, 66 MB |
+| High rate | 4.90, 118 MB | 2.51, 114 MB | 1.98, 100 MB | 1.18, 39 MB |
 
 ## What this says
 
-On x86-64 the step takes 10 to 21 % off the streams at an ordinary rate and 42 % off the one
-at a high rate, where coefficients are most of the work. The decoder still takes 4 to 21 times
-dav1d's time there, and the speed rule (`docs/decisions/speed-and-memory.md`) isn't met.
+On x86-64 the first step takes 10 to 21 % off the streams at an ordinary rate and 42 % off the
+one at a high rate, where coefficients are most of the work. The second takes a further 27 to
+43 % off, and 73 % off the stream of intra frames, where little else was left. The decoder
+still takes 3 to 10 times dav1d's time there, and the speed rule
+(`docs/decisions/speed-and-memory.md`) isn't met.
 
-What is left is mostly the filters and prediction. In a profile of the noisy stream on aarch64
-CDEF takes about 34 % of the time, inter prediction 23 % and the copies and loops around the
-filters 12 %; reading and the transforms are now small.
+What is left is mostly prediction. In a profile of the noisy stream on aarch64 the
+interpolation filters take about 40 % of the time, CDEF nearly 20 % and writing out the frame 9 %;
+the other filters after the tiles are at most 9 %.

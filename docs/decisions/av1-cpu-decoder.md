@@ -123,6 +123,18 @@ frames with intra block copy, then the loop filters, superres and film grain.
     columns of zeros are left out, and a DC coefficient alone gives one value.
   - The transforms as the specification lists them stay in the tests: there every transform
     of every stream decoded runs both ways and must give the same samples.
+  - The filters after the tiles go over the frame together, in steps of 64 luma rows and in
+    place, in place of one whole frame after another: no copy of the frame is made, and its
+    samples are still in the caches from one filter to the next. A step ends for each filter
+    where the rows it reads are final (`decoder/filters.rs`): the loop filter at the step's
+    end, CDEF and a restoration stripe 8 luma rows before it. What a filter changes and
+    another still reads is kept: the two rows above a line of blocks for CDEF, the two rows
+    either side of a stripe's end from before CDEF for loop restoration, and the three columns
+    left of a block being restored. A frame with superres still takes a second picture, at
+    its upscaled width. All of the frame's tiles are decoded, and the damaged ones concealed,
+    before its first step.
+  - Each of these filters works on whole rows, or on four places of an edge at once, and is
+    compared in the tests with the specification's listing.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
 - **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
@@ -133,10 +145,9 @@ frames with intra block copy, then the loop filters, superres and film grain.
   order with the prediction and reconstruction kernels apart from the parsing (the inverse
   transforms, the intra predictors and edge filters, the interpolation and warp filters, the
   blends), where vector code beside safe twins will go (`simd.md`). A frame's motion field
-  is worked out before its tiles and only read by them. The filters after the tiles each
-  read one whole frame and write another, in the specification's order, so they can be cut
-  into rows of superblocks later; loop restoration already works a stripe of a restoration
-  unit at a time.
+  is worked out before its tiles and only read by them. A step of the filters after the
+  tiles needs the step before it done and its own rows decoded, so it can follow the tiles
+  down the frame.
 
 Why: Much of what a video library gains today is AV1, and a server without a usable GPU has
 only the processor to decode it with. Writing the decoder from the specification keeps

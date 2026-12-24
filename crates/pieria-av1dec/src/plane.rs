@@ -51,6 +51,24 @@ impl Plane {
         self.data.get_mut(at..at + len).unwrap_or_default()
     }
 
+    /// The rows of the `w` by `h` samples from (`x`, `y`), to write, as far as the plane holds
+    /// them.
+    pub(crate) fn rows_mut(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+    ) -> impl Iterator<Item = &mut [u16]> {
+        let from = (y * self.width).min(self.data.len());
+        let rows = self.data.get_mut(from..).unwrap_or_default();
+        let rows = rows.chunks_exact_mut(self.width.max(1)).take(h);
+        rows.map(move |row| {
+            let end = (x + w).min(row.len());
+            row.get_mut(x..end).unwrap_or_default()
+        })
+    }
+
     /// The sample at (`x`, `y`), 0 outside the plane.
     #[inline]
     pub(crate) fn get(&self, x: usize, y: usize) -> u16 {
@@ -111,6 +129,15 @@ impl<T: Copy + Default> Grid<T> {
             .get(y / BAND)
             .and_then(|band| band.get((y % BAND) * self.width + x))
             .copied()
+            .unwrap_or_default()
+    }
+
+    /// The values of row `y`; none outside the grid.
+    #[inline]
+    pub(crate) fn row(&self, y: usize) -> &[T] {
+        let at = (y % BAND) * self.width;
+        let band = self.bands.get(y / BAND);
+        band.and_then(|band| band.get(at..at + self.width))
             .unwrap_or_default()
     }
 

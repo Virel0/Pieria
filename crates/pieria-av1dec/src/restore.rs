@@ -1,15 +1,22 @@
-//! Loop restoration (7.17): each restoration unit's Wiener or self guided filter, applied a
-//! 4x4 block at a time over stripes of 64 luma rows, reading the frame after CDEF inside a
-//! stripe and the frame before it just outside.
+//! Loop restoration (7.17): each restoration unit's Wiener or self guided filter, over
+//! stripes of 64 luma rows, reading the frame after CDEF inside a stripe and the frame before
+//! it just outside.
+//!
+//! The frame is restored in place, a stripe after another and in blocks up to 64 samples
+//! wide: a block's samples and the three either side are copied to a window first, those left
+//! of it as they were before the block there was restored. The rows just outside a stripe are
+//! kept from before CDEF ([`Restoration::keep`]).
 
-use pieria_av1_tables::SGR_PARAMS;
 use pieria_core::{Error, Limits};
 
+mod self_guided;
+
+use self::self_guided::{Sums, self_guided_block};
 use crate::frame::FrameCtx;
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane};
 use crate::tools::{Tool, Tools};
-use crate::util::{at, clip1, round2};
+use crate::util::{at, round2};
 
 /// Restoration types: `RESTORE_NONE`, `RESTORE_WIENER` and `RESTORE_SGRPROJ`; a frame's
 /// plane may also have `RESTORE_SWITCHABLE`, 3, and its units then choose.
@@ -17,12 +24,6 @@ pub(crate) const NONE: u8 = 0;
 pub(crate) const WIENER: u8 = 1;
 pub(crate) const SGRPROJ: u8 = 2;
 
-/// `SGRPROJ_RST_BITS` and the constants beside it.
-const RST_BITS: u32 = 4;
-const PRJ_BITS: u32 = 7;
-const MTABLE_BITS: u32 = 20;
-const RECIP_BITS: u32 = 12;
-const SGR_BITS: u32 = 8;
 /// `FILTER_BITS`, and `InterRound0` and `InterRound1` of a single prediction.
 const FILTER_BITS: u32 = 7;
 const ROUND0: u32 = 3;
@@ -93,314 +94,315 @@ impl FrameCtx<'_> {
     }
 }
 
-/// What a block is restored from: the plane after CDEF and the plane before it, the plane's
-/// last sample each way, and the stripe the block lies in.
-struct Source<'a> {
-    cdef: &'a Plane,
-    deblocked: &'a Plane,
-    end_x: i32,
-    end_y: i32,
-    stripe_start: i32,
-    stripe_end: i32,
-}
+/// How far past a block its filters read, and the widest block restored at once.
+const REACH: usize = 3;
+const BLOCK: usize = 64;
+/// A window's row, and how many rows one has at most: those of a stripe and the ones around.
+const STRIDE: usize = BLOCK + 2 * REACH;
+const WINDOW_ROWS: usize = 64 + 2 * REACH;
 
-impl Source<'_> {
-    /// The get source sample process (7.17.6).
-    fn get(&self, x: i32, y: i32) -> i32 {
-        let x = x.clamp(0, self.end_x) as usize;
-        let y = y.clamp(0, self.end_y);
-        let sample = if y < self.stripe_start {
-            self.deblocked
-                .get(x, y.max(self.stripe_start - 2).max(0) as usize)
-        } else if y > self.stripe_end {
-            self.deblocked.get(x, y.min(self.stripe_end + 2) as usize)
-        } else {
-            self.cdef.get(x, y as usize)
-        };
-        i32::from(sample)
-    }
-}
-
-/// A block to restore: where it lies in its plane, and its size. Every sample of it lies
-/// in one restoration unit and one stripe, and it starts on an even row.
-#[derive(Debug, Clone, Copy)]
-struct Area {
-    x: usize,
-    y: usize,
+/// A block of up to [`BLOCK`] samples each way being restored, and what the filters work in.
+#[derive(Debug)]
+pub(crate) struct Work {
+    /// The block's samples and the [`REACH`] around it, a row after
+    /// another.
+    window: Vec<[u16; STRIDE]>,
     w: usize,
     h: usize,
-}
-
-/// What the filters work in, kept from block to block.
-#[derive(Debug, Default)]
-struct Work {
     /// The Wiener filter's rows after its horizontal pass.
-    rows: Vec<i32>,
-    /// `A` and `B` of the box filter, with one more sample all round the block.
-    a: Vec<i32>,
-    b: Vec<i32>,
-    /// `flt0` and `flt1`.
-    flt: [Vec<i32>; 2],
+    rows: Vec<[i16; BLOCK]>,
+    sums: Box<Sums>,
 }
 
-/// The Wiener filter process (7.17.4) with the Wiener coefficient process (7.17.5).
-fn wiener(
-    src: &Source<'_>,
-    unit: &LrUnit,
-    area: Area,
-    depth: u32,
-    out: &mut Plane,
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            window: vec![[0; STRIDE]; WINDOW_ROWS],
+            w: 0,
+            h: 0,
+            rows: vec![[0; BLOCK]; WINDOW_ROWS],
+            sums: Box::default(),
+        }
+    }
+}
+
+impl Work {
+    /// The last samples of each row of the block, which are left of the next one.
+    fn last_columns(&self) -> Left {
+        let mut left = [[0; REACH]; 64];
+        let rows = self.window.iter().skip(REACH);
+        for (to, row) in left.iter_mut().zip(rows) {
+            if let Some(from) = row.get(self.w..).and_then(|row| row.first_chunk()) {
+                *to = *from;
+            }
+        }
+        left
+    }
+
+    /// Row `y` of the window, counted from the block's first row less [`REACH`].
+    fn window_row(&mut self, y: usize) -> &mut [u16] {
+        self.window.get_mut(y).map_or(&mut [], |row| &mut row[..])
+    }
+}
+
+/// The three samples left of each row of a block.
+type Left = [[u16; REACH]; 64];
+
+/// The stripe of a plane being restored: its rows, and what lies either side of them.
+struct Stripe<'a> {
+    edges: &'a Edges,
+    start: usize,
+    end: usize,
+    /// The plane's size.
+    width: usize,
+    height: usize,
+}
+
+impl Stripe<'_> {
+    /// Fills the window of `work` for the block of `w` samples from `x` of the stripe, by the
+    /// get source sample process (7.17.6). `left` holds the samples left of the block if
+    /// those of `plane` are restored already.
+    fn load(&self, plane: &Plane, [x, w]: [usize; 2], left: Option<&Left>, work: &mut Work) {
+        (work.w, work.h) = (w, self.end - self.start);
+        let first = x.saturating_sub(REACH);
+        let missing = REACH - (x - first);
+        let len = (x + w + REACH).min(self.width) - first;
+        let last_row = self.height - 1;
+        for i in 0..work.h + 2 * REACH {
+            let y = (self.start + i).saturating_sub(REACH).min(last_row);
+            let from = if y < self.start {
+                // The third row above a stripe is the second again, and so below.
+                let [above, below] = &self.edges.above;
+                let row = if y + 1 == self.start { below } else { above };
+                row.get(first..first + len)
+            } else if y >= self.end {
+                let [_, _, above, below] = &self.edges.end;
+                let row = if y == self.end { above } else { below };
+                row.get(first..first + len)
+            } else {
+                Some(plane.row(first, y, len))
+            };
+            let from = from.unwrap_or_default();
+            let row = work.window_row(i);
+            let (Some(&before), Some(&after)) = (from.first(), from.last()) else {
+                continue;
+            };
+            if let Some(to) = row.get_mut(missing..missing + len) {
+                to.copy_from_slice(from);
+            }
+            row.iter_mut().take(missing).for_each(|s| *s = before);
+            row.iter_mut().skip(missing + len).for_each(|s| *s = after);
+            if let (Some(left), true) = (left, (self.start..self.end).contains(&y)) {
+                let left = at(left, y - self.start);
+                row.iter_mut().zip(left).for_each(|(s, v)| *s = v);
+            }
+        }
+    }
+}
+
+/// The Wiener coefficient process (7.17.5) for one direction: the taps from the outer one to
+/// the middle one, whose filter is symmetric.
+fn wiener_taps(coded: [i8; 3]) -> [i32; 4] {
+    let [a, b, c] = coded.map(i32::from);
+    [a, b, c, 128 - 2 * (a + b + c)]
+}
+
+/// The Wiener filter process (7.17.4) over the block of `work`, into the rows of `to`.
+fn wiener_block<'a>(
     work: &mut Work,
+    unit: &LrUnit,
+    depth: u32,
+    to: impl Iterator<Item = &'a mut [u16]>,
 ) {
-    let full = |coded: [i8; 3]| {
-        let c = coded.map(i32::from);
-        [
-            c[0],
-            c[1],
-            c[2],
-            128 - 2 * (c[0] + c[1] + c[2]),
-            c[2],
-            c[1],
-            c[0],
-        ]
-    };
-    let (vfilter, hfilter) = (full(unit.wiener[0]), full(unit.wiener[1]));
+    let w = work.w;
+    let (vertical, horizontal) = (wiener_taps(unit.wiener[0]), wiener_taps(unit.wiener[1]));
     let offset = 1 << (depth + FILTER_BITS - ROUND0 - 1);
     let limit = (1 << (depth + 1 + FILTER_BITS - ROUND0)) - 1;
-    let (x, y) = (area.x as i32, area.y as i32);
-    work.rows.clear();
-    for r in 0..area.h + 6 {
-        for c in 0..area.w {
-            let s: i32 = hfilter
-                .iter()
-                .enumerate()
-                .map(|(t, &tap)| tap * src.get(x + c as i32 + t as i32 - 3, y + r as i32 - 3))
-                .sum();
-            work.rows
-                .push(round2(s, ROUND0).clamp(-offset, limit - offset));
+    for (row, window) in work.rows.iter_mut().zip(&work.window).take(work.h + 6) {
+        let line = |t: usize| window.get(t..t + w).unwrap_or_default().iter();
+        let [a, b, c, d] = horizontal;
+        let outer = line(0).zip(line(6)).zip(line(1).zip(line(5)));
+        let inner = line(2).zip(line(4)).zip(line(3));
+        for (out, (outer, inner)) in row.iter_mut().zip(outer.zip(inner)) {
+            let ((&s0, &s6), (&s1, &s5)) = outer;
+            let ((&s2, &s4), &s3) = inner;
+            let pair = |s: u16, t: u16| i32::from(s) + i32::from(t);
+            let sum = a * pair(s0, s6) + b * pair(s1, s5) + c * pair(s2, s4) + d * i32::from(s3);
+            *out = round2(sum, ROUND0).max(-offset).min(limit - offset) as i16;
         }
     }
-    for r in 0..area.h {
-        for c in 0..area.w {
-            let s: i32 = vfilter
-                .iter()
-                .enumerate()
-                .map(|(t, &tap)| tap * at(&work.rows, (r + t) * area.w + c))
-                .sum();
-            out.set(area.x + c, area.y + r, clip1(round2(s, ROUND1), depth));
+    let max = (1 << depth) - 1;
+    for (r, to) in to.enumerate().take(work.h) {
+        let line = |t: usize| {
+            let row = work.rows.get(r + t).and_then(|row| row.get(..w));
+            row.unwrap_or_default().iter()
+        };
+        let [a, b, c, d] = vertical;
+        let outer = line(0).zip(line(6)).zip(line(1).zip(line(5)));
+        let inner = line(2).zip(line(4)).zip(line(3));
+        for (out, (outer, inner)) in to.iter_mut().zip(outer.zip(inner)) {
+            let ((&s0, &s6), (&s1, &s5)) = outer;
+            let ((&s2, &s4), &s3) = inner;
+            let pair = |s: i16, t: i16| i32::from(s) + i32::from(t);
+            let sum = a * pair(s0, s6) + b * pair(s1, s5) + c * pair(s2, s4) + d * i32::from(s3);
+            *out = round2(sum, ROUND1).max(0).min(max) as u16;
         }
     }
 }
 
-/// `Round2( x, n )` for the box filter's wider sums.
-fn round2_wide(x: i64, n: u32) -> i64 {
-    if n == 0 { x } else { (x + (1 << (n - 1))) >> n }
+/// Rows of a plane as they were before CDEF, at its upscaled width.
+#[derive(Debug, Default)]
+struct Edges {
+    /// The two rows above the stripe being restored.
+    above: [Vec<u16>; 2],
+    /// The two last rows of the stripe, which are above the next, and the two below it.
+    end: [Vec<u16>; 4],
 }
 
-/// The box filter process (7.17.3) for one pass, into `work.flt[pass]`, a row of the block
-/// after another. Gives whether the pass runs: its radius isn't 0.
-fn box_filter(
-    src: &Source<'_>,
-    set: usize,
-    pass: usize,
-    area: Area,
-    depth: u32,
-    work: &mut Work,
-) -> bool {
-    let r = i32::from(at(&SGR_PARAMS, set * 4 + pass * 2));
-    if r == 0 {
-        return false;
-    }
-    let eps = i64::from(at(&SGR_PARAMS, set * 4 + pass * 2 + 1));
-    let n = i64::from((2 * r + 1) * (2 * r + 1));
-    let n2e = n * n * eps;
-    let s = ((1i64 << MTABLE_BITS) + n2e / 2) / n2e;
-    let one_over_n = ((1i64 << RECIP_BITS) + n / 2) / n;
-    let stride = area.w + 2;
-    work.a.clear();
-    work.b.clear();
-    for i in 0..area.h + 2 {
-        for j in 0..stride {
-            let (mut a, mut b) = (0i64, 0i64);
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    let x = area.x as i32 + j as i32 - 1 + dx;
-                    let c = i64::from(src.get(x, area.y as i32 + i as i32 - 1 + dy));
-                    a += c * c;
-                    b += c;
-                }
+/// What a frame's loop restoration keeps from one stripe to the next. A plane's stripes are 64
+/// luma rows high and start 8 rows above a multiple of 64.
+#[derive(Debug, Default)]
+pub(crate) struct Restoration {
+    edges: [Edges; 3],
+    work: Work,
+}
+
+/// Where stripe `number` of a plane ends: the row after its last, which may lie past the
+/// plane's.
+fn stripe_end(number: usize, sub_y: usize) -> usize {
+    (number * 64 + 56) >> sub_y
+}
+
+impl Restoration {
+    /// What the loop restoration of the frame `f` describes needs.
+    pub(crate) fn new(f: &FrameCtx<'_>, limits: &Limits) -> Result<Self, Error> {
+        let mut restoration = Self::default();
+        for (plane, edges) in restoration.edges.iter_mut().enumerate().take(f.num_planes) {
+            if f.restoration_type(plane) == NONE {
+                continue;
             }
-            let a = round2_wide(a, 2 * (depth - 8));
-            let d = round2_wide(b, depth - 8);
-            let p = (a * n - d * d).max(0);
-            let z = round2_wide(p * s, MTABLE_BITS);
-            let a2 = if z >= 255 {
-                256
-            } else if z == 0 {
-                1
-            } else {
-                ((z << SGR_BITS) + z / 2) / (z + 1)
-            };
-            let b2 = ((1 << SGR_BITS) - a2) * b * one_over_n;
-            work.a.push(a2 as i32);
-            work.b.push(round2_wide(b2, RECIP_BITS) as i32);
-        }
-    }
-    let Some(out) = work.flt.get_mut(pass) else {
-        return false;
-    };
-    out.clear();
-    for i in 0..area.h {
-        let shift = if pass == 0 && i & 1 == 1 { 4 } else { 5 };
-        for j in 0..area.w {
-            let (mut a, mut b) = (0i64, 0i64);
-            for dy in 0..3usize {
-                for dx in 0..3usize {
-                    // The first pass reads the rows above and below every other row only.
-                    let weight = match (pass, (i + dy) & 1, dx == 1 || (pass == 1 && dy == 1)) {
-                        (0, 1, _) => 0,
-                        (0, _, true) => 6,
-                        (0, _, false) => 5,
-                        (_, _, true) => 4,
-                        (_, _, false) => 3,
-                    };
-                    let place = (i + dy) * stride + j + dx;
-                    a += weight * i64::from(at(&work.a, place));
-                    b += weight * i64::from(at(&work.b, place));
-                }
+            let [width, _] = f.upscaled_plane_size(plane);
+            limits.allocation(width as u64 * 2, 0)?;
+            for row in edges.above.iter_mut().chain(&mut edges.end) {
+                row.resize(width, 0);
             }
-            let v = a * i64::from(src.cdef.get(area.x + j, area.y + i)) + b;
-            out.push(round2_wide(v, SGR_BITS + shift - RST_BITS) as i32);
+        }
+        Ok(restoration)
+    }
+
+    /// Goes on to stripe `number` of each plane restored: keeps the rows either side of its
+    /// end. `row( plane, y, to )` gives row `y` of a plane before CDEF, at its upscaled width.
+    pub(crate) fn keep(
+        &mut self,
+        f: &FrameCtx<'_>,
+        number: usize,
+        mut row: impl FnMut(usize, usize, &mut [u16]),
+    ) {
+        for (plane, edges) in self.edges.iter_mut().enumerate().take(f.num_planes) {
+            if f.restoration_type(plane) == NONE {
+                continue;
+            }
+            let [first, second, ..] = &mut edges.end;
+            let [above, below] = &mut edges.above;
+            std::mem::swap(above, first);
+            std::mem::swap(below, second);
+            let (_, sub_y) = f.sub(plane);
+            let [_, height] = f.upscaled_plane_size(plane);
+            let first = stripe_end(number, sub_y) - 2;
+            for (to, y) in edges.end.iter_mut().zip(first..height) {
+                row(plane, y, to);
+            }
         }
     }
-    true
-}
 
-/// The self guided filter process (7.17.2).
-fn self_guided(
-    src: &Source<'_>,
-    unit: &LrUnit,
-    area: Area,
-    depth: u32,
-    out: &mut Plane,
-    work: &mut Work,
-) {
-    let set = usize::from(unit.sgr_set);
-    let ran = [
-        box_filter(src, set, 0, area, depth, work),
-        box_filter(src, set, 1, area, depth, work),
-    ];
-    let (w0, w1) = (i32::from(unit.sgr_xqd[0]), i32::from(unit.sgr_xqd[1]));
-    let w2 = (1 << PRJ_BITS) - w0 - w1;
-    let [flt0, flt1] = &work.flt;
-    for i in 0..area.h {
-        for j in 0..area.w {
-            let u = i32::from(src.cdef.get(area.x + j, area.y + i)) << RST_BITS;
-            let place = i * area.w + j;
-            let mut v = w1 * u;
-            v += w0 * if ran[0] { at(flt0, place) } else { u };
-            v += w2 * if ran[1] { at(flt1, place) } else { u };
-            out.set(
-                area.x + j,
-                area.y + i,
-                clip1(round2(v, RST_BITS + PRJ_BITS), depth),
-            );
+    /// Restores stripe `number` of each plane of `picture`, whose rows hold the upscaled frame
+    /// after CDEF; [`Restoration::keep`] went on to it before.
+    pub(crate) fn stripe(
+        &mut self,
+        f: &FrameCtx<'_>,
+        units: &LrUnits,
+        picture: &mut Picture,
+        number: usize,
+        tools: &mut Tools,
+    ) {
+        for (plane, to) in picture.planes.iter_mut().enumerate().take(f.num_planes) {
+            if f.restoration_type(plane) == NONE {
+                continue;
+            }
+            if let (Some(edges), Some(units)) = (self.edges.get(plane), units.planes.get(plane)) {
+                restore_stripe(f, units, edges, to, [plane, number], &mut self.work, tools);
+            }
         }
     }
 }
 
-/// Restores one plane: the loop restore block process (7.17.1) for each of its blocks. The
-/// process takes blocks of 4x4 luma samples; larger ones give the same where each lies in
-/// one stripe and one restoration unit, and a plane is cut into those here.
-fn restore_plane(
+/// Restores stripe `number` of plane `plane`.
+fn restore_stripe(
     f: &FrameCtx<'_>,
     units: &Grid<LrUnit>,
-    frames: [&Plane; 2],
-    out: &mut Plane,
-    plane: usize,
+    edges: &Edges,
+    to: &mut Plane,
+    [plane, number]: [usize; 2],
+    work: &mut Work,
     tools: &mut Tools,
 ) {
     let (_, sub_y) = f.sub(plane);
     let unit_size = f.restoration_size(plane);
     let [unit_cols, unit_rows] = f.restoration_units(plane);
     let [plane_w, plane_h] = f.upscaled_plane_size(plane);
-    let [cdef, deblocked] = frames;
-    let mut work = Work::default();
-    // Stripes are 64 luma rows high and start 8 rows above a multiple of 64.
-    let stripe_h = 64 >> sub_y;
-    let first = 8 >> sub_y;
-    let mut y = 0;
-    while y < plane_h {
-        let stripe = (y + first) / stripe_h;
-        let stripe_start = (stripe * stripe_h) as i32 - first as i32;
-        let end = ((stripe + 1) * stripe_h - first).min(plane_h);
-        let unit_row = (unit_rows - 1).min((y + first) / unit_size);
-        let src = Source {
-            cdef,
-            deblocked,
-            end_x: plane_w as i32 - 1,
-            end_y: plane_h as i32 - 1,
-            stripe_start,
-            stripe_end: stripe_start + stripe_h as i32 - 1,
-        };
-        let mut x = 0;
-        while x < plane_w {
-            let unit_col = (unit_cols - 1).min(x / unit_size);
-            // The last unit of a row takes what is left of it.
-            let next = if unit_col + 1 == unit_cols {
-                plane_w
-            } else {
-                (unit_col + 1) * unit_size
-            };
-            let area = Area {
-                x,
-                y,
-                w: next.min(plane_w) - x,
-                h: end - y,
-            };
-            let unit = units.get(unit_col, unit_row);
-            match unit.kind {
-                WIENER => {
-                    tools.hit(Tool::Wiener);
-                    wiener(&src, &unit, area, f.bit_depth, out, &mut work);
-                }
-                SGRPROJ => {
-                    tools.hit(Tool::SelfGuided);
-                    self_guided(&src, &unit, area, f.bit_depth, out, &mut work);
-                }
-                _ => {}
-            }
-            x += area.w.max(1);
-        }
-        y = end.max(y + 1);
+    let end = stripe_end(number, sub_y).min(plane_h);
+    let start = number
+        .checked_sub(1)
+        .map_or(0, |above| stripe_end(above, sub_y));
+    if start >= end {
+        return;
     }
-}
-
-/// The loop restoration process: `out`, a copy of the upscaled frame after CDEF (`frames[0]`),
-/// takes the restored samples; `frames[1]` is the upscaled frame before CDEF.
-pub(crate) fn loop_restoration(
-    f: &FrameCtx<'_>,
-    units: &LrUnits,
-    frames: [&Picture; 2],
-    out: &mut Picture,
-    tools: &mut Tools,
-) {
-    let [cdef, deblocked] = frames;
-    for plane in 0..f.num_planes {
-        if f.restoration_type(plane) == NONE {
+    let unit_row = (unit_rows - 1).min((start + (8 >> sub_y)) / unit_size);
+    let stripe = Stripe {
+        edges,
+        start,
+        end,
+        width: plane_w,
+        height: plane_h,
+    };
+    // The samples left of a block, as they were before the block there was restored.
+    let mut left = None;
+    let mut unit_before = usize::MAX;
+    // Every unit starts at a multiple of the block's width; the last one of a row takes what
+    // is left of it.
+    for x in (0..plane_w).step_by(BLOCK.min(unit_size)) {
+        let unit_col = (unit_cols - 1).min(x / unit_size);
+        let unit = units.get(unit_col, unit_row);
+        if unit.kind != WIENER && unit.kind != SGRPROJ {
+            left = None;
             continue;
         }
-        let (Some(units), Some(cdef), Some(deblocked), Some(out)) = (
-            units.planes.get(plane),
-            cdef.planes.get(plane),
-            deblocked.planes.get(plane),
-            out.planes.get_mut(plane),
-        ) else {
-            continue;
-        };
-        restore_plane(f, units, [cdef, deblocked], out, plane, tools);
+        if unit_col != unit_before {
+            tools.hit(if unit.kind == WIENER {
+                Tool::Wiener
+            } else {
+                Tool::SelfGuided
+            });
+            unit_before = unit_col;
+        }
+        let w = BLOCK.min(unit_size).min(plane_w - x);
+        stripe.load(to, [x, w], left.as_ref(), work);
+        left = Some(work.last_columns());
+        let rows = to.rows_mut(x, start, work.w, work.h);
+        if unit.kind == WIENER {
+            wiener_block(work, &unit, f.bit_depth, rows);
+        } else {
+            self_guided_block(work, &unit, f.bit_depth, rows);
+        }
     }
 }
 
 #[cfg(test)]
+use by_the_book::{Area, Source, self_guided, wiener};
+
+#[cfg(test)]
+mod by_the_book;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;

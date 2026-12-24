@@ -1,6 +1,10 @@
 //! The loop filter (7.14): the deblocking of a frame's transform block edges, the vertical
-//! ones of the whole frame and then the horizontal ones, each with a filter as wide as the
-//! blocks either side allow and as strong as their modes, segments and deltas say.
+//! ones and then the horizontal ones, each with a filter as wide as the blocks either side
+//! allow and as strong as their modes, segments and deltas say.
+
+mod lines;
+
+use std::ops::Range;
 
 use crate::consts::{
     MAX_LOOP_FILTER, block_height, block_width, imode, refs, subsampled_size, tx_height, tx_width,
@@ -9,13 +13,14 @@ use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane};
 use crate::tools::{Tool, Tools};
-use crate::util::at;
+use crate::util::{at, put};
+use lines::{EDGE, Lines, Used, filter, reach};
 
 /// `SEG_LVL_ALT_LF_Y_V`, the first of the four segment features that change a filter level.
 const SEG_LVL_ALT_LF_Y_V: usize = 1;
 
 /// The strength of the filter along one edge: `lvl`, `limit`, `blimit` and `thresh` (7.14.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Strength {
     pub(crate) lvl: i32,
     pub(crate) limit: i32,
@@ -57,9 +62,8 @@ impl FrameCtx<'_> {
         lvl
     }
 
-    /// The adaptive filter strength process for a block.
-    pub(crate) fn filter_strength(&self, mi: &Mi, plane: usize, pass: usize) -> Strength {
-        let lvl = self.filter_level(mi, plane, pass);
+    /// What the adaptive filter strength process makes of level `lvl`.
+    fn filter_strength(&self, lvl: i32) -> Strength {
         let sharpness = i32::from(self.hdr.loop_filter.loop_filter_sharpness);
         let shift = match sharpness {
             5.. => 2,
@@ -80,247 +84,197 @@ impl FrameCtx<'_> {
     }
 }
 
-/// The samples across an edge: `p6` to `p0` before it and `q0` to `q6` after, read and
-/// written along a step of the plane's data.
-struct Across<'a> {
-    data: &'a mut [u16],
-    /// Where `q0` lies, and how far apart the samples across the edge are.
-    at: usize,
-    step: usize,
-}
-
-impl Across<'_> {
-    /// The sample `i` places after the edge; before it for a negative `i`.
-    #[inline(always)]
-    fn get(&self, i: i32) -> i32 {
-        let place = self.at as i64 + i64::from(i) * self.step as i64;
-        i32::from(at(self.data, place.max(0) as usize))
-    }
-
-    #[inline(always)]
-    fn set(&mut self, i: i32, value: i32) {
-        let place = self.at as i64 + i64::from(i) * self.step as i64;
-        if let Some(s) = self.data.get_mut(place.max(0) as usize) {
-            *s = value as u16;
-        }
-    }
-}
-
-/// What the filter mask process finds across an edge: `hevMask`, `filterMask`, `flatMask`
-/// and `flatMask2`.
-struct Masks {
-    hev: bool,
-    filter: bool,
-    flat: bool,
-    flat2: bool,
-}
-
-/// The filter mask process (7.14.6.2).
-fn masks(a: &Across<'_>, s: &Strength, size: usize, chroma: bool, depth: u32) -> Masks {
-    let up = depth - 8;
-    let diff = |i: i32, j: i32| (a.get(i) - a.get(j)).abs();
-    // p0 is at -1, p1 at -2 and so on; q0 at 0.
-    let (p1p0, q1q0) = (diff(-2, -1), diff(1, 0));
-    let hev = p1p0 > s.thresh << up || q1q0 > s.thresh << up;
-    let filter_len = match (size, chroma) {
-        (4, _) => 4,
-        (_, true) => 6,
-        (8, _) => 8,
-        _ => 16,
-    };
-    let (limit, blimit) = (s.limit << up, s.blimit << up);
-    let mut over = p1p0 > limit || q1q0 > limit || diff(-1, 0) * 2 + diff(-2, 1) / 2 > blimit;
-    if filter_len >= 6 {
-        over |= diff(-3, -2) > limit || diff(2, 1) > limit;
-    }
-    if filter_len >= 8 {
-        over |= diff(-4, -3) > limit || diff(3, 2) > limit;
-    }
-    let one = 1 << up;
-    let mut flat = false;
-    if size >= 8 {
-        let mut rough = p1p0 > one || q1q0 > one || diff(-3, -1) > one || diff(2, 0) > one;
-        if filter_len >= 8 {
-            rough |= diff(-4, -1) > one || diff(3, 0) > one;
-        }
-        flat = !rough;
-    }
-    let flat2 = size >= 16 && !(4..=6).any(|i| diff(-1 - i, -1) > one || diff(i, 0) > one);
-    Masks {
-        hev,
-        filter: !over,
-        flat,
-        flat2,
-    }
-}
-
-/// The narrow filter process (7.14.6.3).
-fn narrow(a: &mut Across<'_>, hev: bool, depth: u32) {
-    let offset = 0x80 << (depth - 8);
-    let clamp = |v: i32| v.clamp(-(1 << (depth - 1)), (1 << (depth - 1)) - 1);
-    let (ps1, ps0) = (a.get(-2) - offset, a.get(-1) - offset);
-    let (qs0, qs1) = (a.get(0) - offset, a.get(1) - offset);
-    let base = if hev { clamp(ps1 - qs1) } else { 0 };
-    let filter = clamp(base + 3 * (qs0 - ps0));
-    let filter1 = clamp(filter + 4) >> 3;
-    let filter2 = clamp(filter + 3) >> 3;
-    a.set(0, clamp(qs0 - filter1) + offset);
-    a.set(-1, clamp(ps0 + filter2) + offset);
-    if !hev {
-        let filter = (filter1 + 1) >> 1;
-        a.set(1, clamp(qs1 - filter) + offset);
-        a.set(-2, clamp(ps1 + filter) + offset);
-    }
-}
-
-/// The wide filter process (7.14.6.4).
-fn wide(a: &mut Across<'_>, log2_size: u32, chroma: bool) {
-    let n: i32 = match (log2_size, chroma) {
-        (4, _) => 6,
-        (_, false) => 3,
-        _ => 2,
-    };
-    let n2 = i32::from(log2_size == 4 || chroma);
-    let mut filtered = [0i32; 12];
-    for (slot, i) in filtered.iter_mut().zip(-n..n) {
-        let mut t = 0;
-        for j in -n..=n {
-            let p = (i + j).clamp(-(n + 1), n);
-            let tap = if j.abs() <= n2 { 2 } else { 1 };
-            t += a.get(p) * tap;
-        }
-        *slot = (t + (1 << (log2_size - 1))) >> log2_size;
-    }
-    for (&value, i) in filtered.iter().zip(-n..n) {
-        a.set(i, value);
-    }
-}
-
-/// The sample filtering process (7.14.6.1) across one place of an edge. Gives what was
-/// used: 0 for nothing, else the samples the filter spans.
-fn filter_samples(
-    a: &mut Across<'_>,
+/// The samples across the vertical edge at (`x`, `y`) of a plane, on the four rows from
+/// there, filtered by filters of up to `LEN` samples.
+fn across_rows<const LEN: usize>(
+    plane: &mut Plane,
+    [x, y]: [usize; 2],
     s: &Strength,
-    size: usize,
-    chroma: bool,
     depth: u32,
-) -> usize {
-    let m = masks(a, s, size, chroma, depth);
-    if !m.filter {
-        0
-    } else if size == 4 || !m.flat {
-        narrow(a, m.hev, depth);
-        4
-    } else if size == 8 || !m.flat2 {
-        wide(a, 3, chroma);
-        8
-    } else {
-        wide(a, 4, chroma);
-        16
-    }
-}
-
-/// The edge loop filter process (7.14.2) for the 4x4 block at (`row`, `col`) of the frame.
-fn filter_edge(
-    f: &FrameCtx<'_>,
-    mi: &Grid<Mi>,
-    plane_data: &mut Plane,
-    plane: usize,
-    pass: usize,
-    at4: [usize; 2],
-    tools: &mut Tools,
-) {
-    let (sub_x, sub_y) = f.sub(plane);
-    let [row, col] = at4;
-    let (x, y) = (col * 4, row * 4);
-    let size = &f.hdr.size;
-    let on_screen = x < size.frame_width as usize
-        && y < size.frame_height as usize
-        && !(pass == 0 && x == 0)
-        && !(pass == 1 && y == 0);
-    if !on_screen {
-        return;
-    }
-    let (row, col) = (row | sub_y, col | sub_x);
-    let (xp, yp) = (x >> sub_x, y >> sub_y);
-    let (dx, dy) = if pass == 0 { (1, 0) } else { (0, 1) };
-    let prev_row = row.saturating_sub(dy << sub_y);
-    let prev_col = col.saturating_sub(dx << sub_x);
-    let here = mi.get(col, row);
-    let prev = mi.get(prev_col, prev_row);
-    let tx_size = usize::from(at(&mi.get(col >> sub_x, row >> sub_y).lf_tx, plane));
-    let prev_tx = usize::from(at(
-        &mi.get(prev_col >> sub_x, prev_row >> sub_y).lf_tx,
-        plane,
-    ));
-    let plane_size = subsampled_size(usize::from(here.size), sub_x, sub_y);
-    let (block_edge, tx_edge, base) = if pass == 0 {
-        (
-            xp.is_multiple_of(block_width(plane_size)),
-            xp.is_multiple_of(tx_width(tx_size)),
-            tx_width(prev_tx).min(tx_width(tx_size)),
-        )
-    } else {
-        (
-            yp.is_multiple_of(block_height(plane_size)),
-            yp.is_multiple_of(tx_height(tx_size)),
-            tx_height(prev_tx).min(tx_height(tx_size)),
-        )
-    };
-    let is_intra = here.ref_frame[0] <= refs::INTRA;
-    if !(tx_edge && (block_edge || !here.skip || is_intra)) {
-        return;
-    }
-    let filter_size = base.min(if plane == 0 { 16 } else { 8 });
-    let mut strength = f.filter_strength(&here, plane, pass);
-    if strength.lvl == 0 {
-        strength = f.filter_strength(&prev, plane, pass);
-    }
-    if strength.lvl == 0 {
-        return;
-    }
-    let width = plane_data.width;
+) -> Used {
+    let r = reach(LEN);
+    let mut lines: Lines = [[0; 4]; 14];
     for i in 0..4 {
-        let (sx, sy) = (xp + dy * i, yp + dx * i);
-        if sx >= width || sy >= plane_data.height {
-            continue;
+        let row = plane.row(x.saturating_sub(r), y + i, 2 * r);
+        for (line, &v) in lines.iter_mut().skip(EDGE - r).zip(row) {
+            put(line, i, v as i16);
         }
-        let mut across = Across {
-            data: &mut plane_data.data,
-            at: sy * width + sx,
-            step: if pass == 0 { 1 } else { width },
+    }
+    let used = filter::<LEN>(&mut lines, s, depth);
+    if used != [false; 3] {
+        for i in 0..4 {
+            let row = plane.row_mut(x.saturating_sub(r), y + i, 2 * r);
+            for (line, v) in lines.iter().skip(EDGE - r).zip(row) {
+                *v = at(line, i) as u16;
+            }
+        }
+    }
+    used
+}
+
+/// As [`across_rows`] for the horizontal edge at (`x`, `y`), on the four columns from there.
+fn across_columns<const LEN: usize>(
+    plane: &mut Plane,
+    [x, y]: [usize; 2],
+    s: &Strength,
+    depth: u32,
+) -> Used {
+    let r = reach(LEN);
+    let mut lines: Lines = [[0; 4]; 14];
+    let inner = || (EDGE - r..EDGE + r).zip(y.saturating_sub(r)..);
+    for (i, y) in inner() {
+        if let (Some(line), Some(row)) = (lines.get_mut(i), plane.row(x, y, 4).first_chunk()) {
+            *line = row.map(|v| v as i16);
+        }
+    }
+    let used = filter::<LEN>(&mut lines, s, depth);
+    if used != [false; 3] {
+        for (i, y) in inner() {
+            let row = plane.row_mut(x, y, 4);
+            row.iter_mut()
+                .zip(at(&lines, i))
+                .for_each(|(v, l)| *v = l as u16);
+        }
+    }
+    used
+}
+
+/// The loop filter of one plane and one direction of its edges.
+struct Edges<'a> {
+    f: &'a FrameCtx<'a>,
+    mi: &'a Grid<Mi>,
+    plane: usize,
+    /// 0 for the vertical edges, 1 for the horizontal ones.
+    pass: usize,
+    /// The strength of each level.
+    strengths: &'a [Strength; MAX_LOOP_FILTER as usize + 1],
+}
+
+impl Edges<'_> {
+    /// The edge loop filter process (7.14.2) for the plane's 4x4 blocks on row `row` of the
+    /// frame's.
+    fn row(&self, to: &mut Plane, row: usize, tools: &mut Tools) {
+        let &Self { f, plane, pass, .. } = self;
+        let (sub_x, sub_y) = f.sub(plane);
+        let size = &f.hdr.size;
+        if row * 4 >= size.frame_height as usize || (pass == 1 && row == 0) {
+            return;
+        }
+        let y = (row * 4) >> sub_y;
+        let row = row | sub_y;
+        // The blocks either side of an edge, and the transform sizes over them.
+        let up = if pass == 1 { 1 << sub_y } else { 0 };
+        let (blocks, blocks_before) = (self.mi.row(row), self.mi.row(row - up));
+        let sizes = self.mi.row(row >> sub_y);
+        let sizes_before = self.mi.row((row - up) >> sub_y);
+        let left = 1 - pass;
+        let cols = f.mi_cols.min((size.frame_width as usize).div_ceil(4));
+        for col in (left << sub_x..cols).step_by(1 << sub_x) {
+            let (at4, col) = (col >> sub_x, col | sub_x);
+            let (Some(here), Some(tx)) = (blocks.get(col), sizes.get(at4)) else {
+                break;
+            };
+            let tx_size = usize::from(at(&tx.lf_tx, plane));
+            // Where the edge lies across its direction.
+            let (place, tx_length) = if pass == 0 {
+                (at4 * 4, tx_width(tx_size))
+            } else {
+                (y, tx_height(tx_size))
+            };
+            if !place.is_multiple_of(tx_length) {
+                continue;
+            }
+            // Inside an inter block without a residual only the block's own edges count.
+            if here.skip && here.ref_frame[0] > refs::INTRA {
+                let plane_size = subsampled_size(usize::from(here.size), sub_x, sub_y);
+                let length = if pass == 0 {
+                    block_width(plane_size)
+                } else {
+                    block_height(plane_size)
+                };
+                if !place.is_multiple_of(length) {
+                    continue;
+                }
+            }
+            let before = blocks_before.get(col - (left << sub_x));
+            let tx_before = sizes_before.get(at4 - left);
+            let (Some(before), Some(tx_before)) = (before, tx_before) else {
+                continue;
+            };
+            let tx_before = usize::from(at(&tx_before.lf_tx, plane));
+            let length = tx_length.min(if pass == 0 {
+                tx_width(tx_before)
+            } else {
+                tx_height(tx_before)
+            });
+            let mut level = f.filter_level(here, plane, pass);
+            if level == 0 {
+                level = f.filter_level(before, plane, pass);
+            }
+            if level != 0 {
+                let strength = at(self.strengths, level as usize);
+                self.edge(to, [at4 * 4, y], length, &strength, tools);
+            }
+        }
+    }
+
+    /// Filters four places along the edge at (`x`, `y`) between transform blocks of which the
+    /// shorter is `length` samples across the edge.
+    fn edge(&self, to: &mut Plane, at: [usize; 2], length: usize, s: &Strength, tools: &mut Tools) {
+        let depth = self.f.bit_depth;
+        let [narrow, wide, widest] = match (self.pass, length, self.plane) {
+            (0, 4, _) => across_rows::<4>(to, at, s, depth),
+            (0, _, 1..) => across_rows::<6>(to, at, s, depth),
+            (0, 8, _) => across_rows::<8>(to, at, s, depth),
+            (0, ..) => across_rows::<16>(to, at, s, depth),
+            (_, 4, _) => across_columns::<4>(to, at, s, depth),
+            (_, _, 1..) => across_columns::<6>(to, at, s, depth),
+            (_, 8, _) => across_columns::<8>(to, at, s, depth),
+            _ => across_columns::<16>(to, at, s, depth),
         };
-        match filter_samples(&mut across, &strength, filter_size, plane > 0, f.bit_depth) {
-            4 => tools.hit(Tool::DeblockNarrow),
-            8 => tools.hit(Tool::DeblockWide8),
-            16 => tools.hit(Tool::DeblockWide16),
-            _ => {}
-        }
+        tools.hit_if(narrow, Tool::DeblockNarrow);
+        tools.hit_if(wide, Tool::DeblockWide8);
+        tools.hit_if(widest, Tool::DeblockWide16);
     }
 }
 
-/// The loop filter process over a whole frame.
+/// The loop filter process over the rows `rows` of 4x4 blocks, those of one step of 64 luma
+/// rows. The specification filters the vertical edges of the whole frame before the
+/// horizontal ones; a step after another gives the same, since the horizontal edges of a step
+/// reach no row of the next one.
 pub(crate) fn loop_filter(
     f: &FrameCtx<'_>,
     mi: &Grid<Mi>,
     picture: &mut Picture,
+    rows: Range<usize>,
     tools: &mut Tools,
 ) {
     let levels = &f.hdr.loop_filter.loop_filter_level;
+    let strengths = &std::array::from_fn(|lvl| f.filter_strength(lvl as i32));
     for (plane, data) in picture.planes.iter_mut().enumerate().take(f.num_planes) {
         if plane > 0 && at(levels, 1 + plane) == 0 {
             continue;
         }
-        let (sub_x, sub_y) = f.sub(plane);
+        let (_, sub_y) = f.sub(plane);
         for pass in 0..2 {
-            for row in (0..f.mi_rows).step_by(1 << sub_y) {
-                for col in (0..f.mi_cols).step_by(1 << sub_x) {
-                    filter_edge(f, mi, data, plane, pass, [row, col], tools);
-                }
+            let edges = Edges {
+                f,
+                mi,
+                plane,
+                pass,
+                strengths,
+            };
+            for row in rows.clone().step_by(1 << sub_y) {
+                edges.row(data, row, tools);
             }
         }
     }
 }
 
+#[cfg(test)]
+use by_the_book::{Across, filter_samples, narrow, wide};
+
+#[cfg(test)]
+mod by_the_book;
 #[cfg(test)]
 mod tests;
