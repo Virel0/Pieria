@@ -1,0 +1,21 @@
+[package]
+name = "pieria-av1dec"
+description = "Decoding AV1 video on the processor, from the published specification."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-av1-tables = { path = "../pieria-av1-tables" }
+pieria-core = { path = "../pieria-core" }
+pieria-headers = { path = "../pieria-headers" }
+
+[dev-dependencies]
+pieria-av1enc = { path = "../pieria-av1enc" }
+pieria-bits = { path = "../pieria-bits" }
+
+[lints]
+workspace = true
