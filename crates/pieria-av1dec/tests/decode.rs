@@ -258,3 +258,14 @@ fn other_profiles_are_refused_as_unsupported() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn film_grain_is_refused_and_not_left_out() {
+    // A key frame SVT-AV1 made with `film-grain=30`, every loop filter off.
+    let refused = decode(&own("svt-grain")).unwrap_err();
+    let unsupported = matches!(
+        refused,
+        DecodeError::Stream(Error::Unsupported { what, .. }) if what == "AV1 film grain"
+    );
+    assert!(unsupported, "{refused:?}");
+}

@@ -27,7 +27,8 @@ frames with intra block copy, then the loop filters, superres and film grain.
 - **Refused as unsupported** (`Error::Unsupported`), as the first frame needing it comes: the
   High and Professional profiles (so 4:4:4, 4:2:2 and 12 bits) and large scale tile decoding,
   which stay refused; and until the third part is built, the deblocking filter, CDEF, loop
-  restoration and superres.
+  restoration, superres and film grain. After a refusal the stream is over for that decoder:
+  the unit's headers were taken and its frame was not.
 - **The tables are shared, the processes are not.** The specification's tables (default CDFs,
   scans, the conversion tables of block and transform sizes, filter taps, quantizer steps and
   matrices, film grain's noise) are a crate of their own, `pieria-av1-tables`, copied from the
@@ -64,7 +65,8 @@ frames with intra block copy, then the loop filters, superres and film grain.
   decoding started at), or holds at a size or format a conformant stream couldn't predict
   from, predicts mid-grey and is counted.
 - **Hostile input:** every frame's planes and grids are allocations within `Limits`, and a
-  tile's contexts are made once a frame. Every loop is bounded by the frame's blocks or a
+  tile's contexts are made once a frame. A grid is held in bands of 64 rows, each its own
+  allocation, so an 8K frame's fit the default limit on one allocation. Every loop is bounded by the frame's blocks or a
   fixed count: the symbol decoder gives zeros past the end of its data, a tile that reads far
   past it stops, and a Golomb code's prefix is read to 32 bits at most. Reads outside a plane,
   a grid or a table give a default and writes there do nothing, a CDF index past its array
