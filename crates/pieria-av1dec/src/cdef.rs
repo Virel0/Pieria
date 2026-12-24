@@ -26,15 +26,20 @@ pub(crate) fn direction<T: Sample>(
     y0: usize,
     depth: u32,
 ) -> (usize, i32) {
-    let mut rows = [[0i16; 8]; 8];
-    for (i, to) in rows.iter_mut().enumerate() {
-        let row = luma.row(x0, y0 + i, 8);
-        let level = |s: T| (Into::<u16>::into(s) >> (depth - 8)) as i16 - 128;
-        if let Some(row) = row.first_chunk::<8>() {
-            *to = row.map(level);
-        } else {
-            to.iter_mut().zip(row).for_each(|(to, &s)| *to = level(s));
+    let mut samples = [[T::default(); 8]; 8];
+    let lines = luma
+        .from(x0, y0)
+        .map(|(lines, stride)| lines.chunks(stride));
+    for (to, line) in samples.iter_mut().zip(lines.into_iter().flatten()) {
+        // A plane is held out to a multiple of 64 samples, so all eight are there.
+        if let Some(line) = line.first_chunk() {
+            *to = *line;
         }
+    }
+    let mut rows = [[0i16; 8]; 8];
+    let all = rows.as_flattened_mut().iter_mut();
+    for (to, &s) in all.zip(samples.as_flattened()) {
+        *to = (Into::<u16>::into(s) >> (depth - 8)) as i16 - 128;
     }
     let cost = costs(&rows);
     // The first of the largest, without a branch, which no processor could foretell.
@@ -103,7 +108,7 @@ macro_rules! by_kind {
     };
 }
 
-/// Writes the first `w` numbers of each row `out` to the row of `to`.
+/// Writes the first `w` numbers, 4 or 8, of each row of `out` to the row of `to`.
 #[inline(always)]
 fn put_rows<'a, T: Sample, V: Copy>(
     to: impl Iterator<Item = &'a mut [T]>,
@@ -112,10 +117,12 @@ fn put_rows<'a, T: Sample, V: Copy>(
     sample: impl Fn(V) -> T,
 ) {
     for (to, out) in to.zip(out) {
-        if let Some(to) = to.first_chunk_mut::<8>().filter(|_| w == 8) {
+        if w == 8 {
+            if let Some(to) = to.first_chunk_mut::<8>() {
+                *to = out.map(&sample);
+            }
+        } else if let (Some(to), Some(out)) = (to.first_chunk_mut::<4>(), out.first_chunk::<4>()) {
             *to = out.map(&sample);
-        } else {
-            to.iter_mut().zip(out).for_each(|(to, &v)| *to = sample(v));
         }
     }
 }
@@ -171,16 +178,20 @@ impl<T: Sample> Filtering<'_, T> {
             };
             *to = *row.first_chunk()?;
         }
-        let mut lines = lines.get(REACH * stride..)?;
-        for (i, to) in inside.iter_mut().enumerate().take(h + REACH) {
-            let row = lines.first_chunk()?;
-            lines = lines.get(stride..).unwrap_or_default();
-            if kept && i < h {
+        let (own, below) = inside.split_at_mut_checked(h)?;
+        let mut rows = lines.get(REACH * stride..)?.chunks(stride);
+        if kept {
+            for (to, row) in own.iter_mut().zip(&mut rows) {
                 let left = [at(to, w), at(to, w + 1)];
-                T::joined(to, left, row);
-            } else {
-                *to = *row;
+                T::joined(to, left, row.first_chunk()?);
             }
+        } else {
+            for (to, row) in own.iter_mut().zip(&mut rows) {
+                *to = *row.first_chunk()?;
+            }
+        }
+        for (to, row) in below.iter_mut().take(REACH).zip(rows) {
+            *to = *row.first_chunk()?;
         }
         Some(())
     }
