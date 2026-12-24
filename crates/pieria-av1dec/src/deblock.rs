@@ -166,13 +166,13 @@ impl Edges<'_> {
         // The blocks either side of an edge, and the transform sizes over them.
         let up = if pass == 1 { 1 << sub_y } else { 0 };
         let (blocks, blocks_before) = (self.mi.row(row), self.mi.row(row - up));
-        let sizes = self.mi.row(row >> sub_y);
-        let sizes_before = self.mi.row((row - up) >> sub_y);
+        let sizes = self.mi.row(row >> sub_y << sub_y);
+        let sizes_before = self.mi.row((row - up) >> sub_y << sub_y);
         let left = 1 - pass;
         let cols = f.mi_cols.min((size.frame_width as usize).div_ceil(4));
         for col in (left << sub_x..cols).step_by(1 << sub_x) {
             let (at4, col) = (col >> sub_x, col | sub_x);
-            let (Some(here), Some(tx)) = (blocks.get(col), sizes.get(at4)) else {
+            let (Some(here), Some(tx)) = (blocks.get(col), sizes.get(at4 << sub_x)) else {
                 break;
             };
             let tx_size = usize::from(at(&tx.lf_tx, plane));
@@ -198,7 +198,7 @@ impl Edges<'_> {
                 }
             }
             let before = blocks_before.get(col - (left << sub_x));
-            let tx_before = sizes_before.get(at4 - left);
+            let tx_before = sizes_before.get((at4 - left) << sub_x);
             let (Some(before), Some(tx_before)) = (before, tx_before) else {
                 continue;
             };

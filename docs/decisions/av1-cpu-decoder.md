@@ -3,9 +3,9 @@ the AV1 Bitstream & Decoding Process Specification (version 1.0.0 with errata 1,
 Alliance for Open Media publishes it), with no other decoder's or encoder's code read, so
 servers with no usable GPU can transcode it. It reuses `pieria-headers` for everything before
 the tile data: OBUs, sequence and frame headers, tile groups and the reference slots
-(`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). This first stage decodes on one
-thread in safe Rust and aims at being right; vector code came after it, and threads and the
-command line are still to come. It was built in three parts, each checked on its own: intra
+(`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). Its first stage decoded on one
+thread in safe Rust and aimed at being right; vector code and threads came after it, and the
+command line is still to come. It was built in three parts, each checked on its own: intra
 frames, then inter frames with intra block copy, then the loop filters, superres and film
 grain.
 
@@ -73,8 +73,9 @@ grain.
   counted, as `pieria-headers` reads a unit whole or not at all. A tile whose symbols run past
   its data is concealed whole, from the same place in the frame decoded before where that has
   the shape this one is decoded at and in mid-grey otherwise, and counted with its superblocks;
-  the filters after the tiles then run over it as over any tile, so it isn't an exact copy. A
-  tile that
+  the filters after the tiles then run over it as over any tile, so it isn't an exact copy.
+  Past the frame's edges it is mid-grey, whatever its blocks left there before it was found
+  damaged. A tile that
   stays within its data but doesn't end with the padding the specification asks for is kept
   as decoded and counted apart: an encoder may pad otherwise, and concealing its tiles would
   spoil good pictures. A reference frame the stream never held (lost, or before the frame
@@ -88,9 +89,9 @@ grain.
   a grid or a table give a default and writes there do nothing, a CDF index past its array
   takes the array's last CDF, and a segment or level a conformant stream can't hold is
   clamped, so nothing reaches past what it was given. `unsafe` is denied outside the crate's
-  `simd` module. The `av1_cpu` fuzz target checks that nothing panics or hangs, that every
+  `simd` module and its shared buffers (below). The `av1_cpu` fuzz target checks that nothing panics or hangs, that every
   frame is a whole picture of its size, and that decoding the same bytes twice gives the same
-  frames.
+  frames; the `av1dec_threads` target checks that threads give what one thread does.
 - **Checked against dav1d**, used as a black box, frame for frame and sample for sample.
   SVT-AV1 writes the encoder-made streams; it reaches most of the tools but not 128x128
   superblocks, monochrome, chroma palettes, loop filter deltas or film grain taken from a
@@ -133,10 +134,17 @@ grain.
     another still reads is kept: the two rows above a line of blocks for CDEF, the two rows
     either side of a stripe's end from before CDEF for loop restoration, and the three columns
     left of a block being restored. A frame with superres still takes a second picture, at
-    its upscaled width. All of the frame's tiles are decoded, and the damaged ones concealed,
-    before its first step.
+    its upscaled width. On one thread all of the frame's tiles are decoded, and the damaged ones
+    concealed, before its first step.
   - Each of these filters works on whole rows, or on four places of an edge at once, and is
     compared in the tests with the specification's listing.
+  - A tile is read apart from being painted. Reading leaves its blocks on a tape (`tape.rs`):
+    each block's modes, vectors, palettes and warp, and each transform block's place, type and
+    coefficients, dequantized, a 32-bit word each. Painting (`painter.rs`) takes them off it in
+    order and needs nothing else of the reader but the grid of blocks. Both still take turns
+    after each superblock, so the tape holds one superblock, whose size bounds it. It is there
+    for threads: a frame that starts from the CDFs of the frame before it, as nearly every
+    frame does, has to wait until that one is read, and need not wait until it is painted.
   - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
     rounded, so 8,192 is taken from each and given back when they are blended. The
     interpolation filters work on whole rows. A direction whose motion is a whole number of
@@ -163,19 +171,56 @@ grain.
   two (`plane.rs`, `Sample`), and which it is gets decided once a block or a frame, not once a
   sample. The edges of intra prediction, the predictions and what the filters keep are 16 bits
   at both depths. A finished frame is never written again and is shared by reference
-  count; the frame being decoded is owned by one decoder. A tile owns its symbols, CDFs and
-  contexts and writes only its own blocks of the frame, so tiles can go to threads once the
-  frame's planes and grids are split by tile, and a tile's superblock rows are decoded in
-  order with the prediction and reconstruction kernels apart from the parsing (the inverse
-  transforms, the intra predictors and edge filters, the interpolation and warp filters, the
-  blends), where vector code beside safe twins will go (`simd.md`). A frame's motion field
-  is worked out before its tiles and only read by them. A step of the filters after the
-  tiles needs the step before it done and its own rows decoded, so it can follow the tiles
-  down the frame.
+  count; the frame being decoded has one writer. A tile owns its symbols, CDFs and contexts
+  and writes only its own blocks of the frame, and its superblock rows are decoded in order
+  with the prediction and reconstruction kernels apart from the parsing. A frame's motion
+  field is worked out before its tiles and only read by them.
+- **Frames on worker threads** (`decode_threaded`, `threads.md`). The calling thread reads the
+  headers, keeps the reference slots and hands on the frames shown; the workers take three
+  kinds of job (`decoder/queue.rs`):
+  - **Reading a tile.** Any worker reads any tile, into a tape and grids of its own, which are
+    then put together as one thread would have left them. The grids hold the tile's part of
+    the frame alone: a frame may have 4,096 tiles. A frame's tiles are read once what
+    they start from is there: the CDFs of the primary reference frame, which are kept as soon
+    as the tile they come from is read, and the segments and motion vectors of other frames
+    where it uses them. Up to three frames are read ahead of the next one to paint.
+  - **Painting a frame,** by one worker, a row of superblocks across all its tiles at a time,
+    with the filters following and each step's finished lines published. A block that predicts
+    from another frame waits for the lines its vectors reach. A frame with intra block copy is
+    painted a tile after another, as its blocks may copy from any tile before their own.
+  - **Adding film grain** to a frame to hand on, and writing it as NV12 or P010, at most three
+    ahead of the calling thread.
+  - Painting starts in decoding order, and a frame waits only for earlier ones, so the
+    earliest never waits and no thread waits forever. A job that fails or panics gives up
+    every frame with the workers, which lets go whoever waits for one, and the decode ends
+    with an error. A frame painted meanwhile may have been predicted from one given up, so it
+    isn't handed on: only frames finished before that are.
+  - What the units led to waits in a queue in the stream's order: a frame's statistics are
+    counted and its error given when its turn comes, so both are those of one thread, also
+    where the sink fails or a later unit is refused. Every limit is checked before a frame is
+    handed to the workers, so none refuses one later.
+  - **Its `unsafe`** (`src/shared.rs`) is that of `h264-shared-planes.md` with one difference:
+    the frame is painted and filtered in the shared buffer itself, not copied into it. A
+    buffer has one writer, which holds the numbers past a count as a slice of its own and gives
+    them up by raising the count; readers get a slice of those before it. The count goes up
+    with release ordering after the numbers are written and is read with acquire ordering.
+    One thread decodes into the same buffers, with nobody reading a frame before it is whole,
+    and is the twin the tests and the fuzz target compare with. Miri runs the module's tests.
+  - **Memory is bounded** by the frames with the workers, two more than the threads, and the
+    eight reference slots. Each frame with the workers keeps the bytes of its unit; a frame
+    being painted has its planes, and one read ahead its grid of blocks and its tapes. Tapes
+    take 256 MiB at most together, unless one frame alone needs more: a frame being read
+    counts for the most its tiles' bytes could make of it. The bands of a frame's grid go as
+    the filters pass them. Planes and bands are kept for reuse, at most 32 of each kind, and
+    those of a size no longer used go first.
+  - **The default count** is one more than the processors, at most 12, and 1 on one processor
+    (`default_threads`). On four processors a fifth worker saved 1.5 % of the time and a
+    sixth less than 1 %, for some 10 MB each; on sixteen, workers past the twelfth saved 2 %
+    and took up to a quarter more memory (`docs/benchmarks/2026-12-24-av1-cpu-threads.md`).
 
 Why: Much of what a video library gains today is AV1, and a server without a usable GPU has
 only the processor to decode it with. Writing the decoder from the specification keeps
 Pieria's code its own, as for H.264 and HEVC, and a decoder that is right before it is fast
 gives the later stages something to be compared with bit for bit.
 
-Date: 2026-12-23
+Date: 2026-12-24

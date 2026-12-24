@@ -241,10 +241,9 @@ fn luts(p: &FilmGrain) -> [[u8; 256]; 3] {
     }
 }
 
-/// Whether the noise for `picture` can be held within `limits`, for a test of large frames.
-#[cfg(test)]
-pub(crate) fn noise_fits(picture: &Picture, limits: &Limits) -> Result<(), Error> {
-    noise::Stripes::new(picture.width, picture.monochrome, limits).map(|_| ())
+/// Whether the noise for a picture `width` samples wide is within `limits`.
+pub(crate) fn fits(width: usize, monochrome: bool, limits: &Limits) -> Result<(), Error> {
+    noise::Stripes::new(width, monochrome, limits).map(|_| ())
 }
 
 #[cfg(test)]

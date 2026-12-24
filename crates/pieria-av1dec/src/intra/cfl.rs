@@ -1,36 +1,33 @@
 //! Palette prediction (7.11.4) and chroma from luma (7.11.5).
 
-use crate::block::{Block, MAP_STRIDE};
 use crate::consts::{tx_height, tx_height_log2, tx_width, tx_width_log2};
-use crate::ec::Symbols;
+use crate::painter::{Extras, Painter};
 use crate::picture::of_either;
 use crate::plane::{Plane, Sample};
-use crate::tile::Tile;
+use crate::tape::Plan;
 use crate::tools::Tool;
 use crate::util::{at, round2};
 
-impl<S: Symbols> Tile<'_, S> {
+impl Painter<'_> {
     /// `predict_palette( plane, startX, startY, x, y, txSz )`.
     pub(crate) fn predict_palette(
         &mut self,
-        b: &Block,
+        extras: &Extras<'_>,
         plane: usize,
         start: [usize; 2],
         at4: [usize; 2],
         tx: usize,
     ) {
         let (w, h) = (tx_width(tx), tx_height(tx));
-        let palette = at(&b.palette, plane);
-        let Some(map) = self.color_map.get(plane.min(1)) else {
-            return;
-        };
-        of_either!(&mut *self.to.picture, p => {
+        let palette = at(&extras.palettes, plane);
+        let (map, stride) = at(&extras.maps, plane.min(1));
+        of_either!(&mut *self.picture, p => {
             let to = p.planes.get_mut(plane);
             let rows = to
                 .into_iter()
                 .flat_map(|to| to.rows_mut(start[0], start[1], w, h));
             for (i, row) in rows.enumerate() {
-                let from = (at4[1] * 4 + i) * MAP_STRIDE + at4[0] * 4;
+                let from = (at4[1] * 4 + i) * stride + at4[0] * 4;
                 let indices = map.get(from..).unwrap_or_default();
                 for (sample, &index) in row.iter_mut().zip(indices) {
                     *sample = Sample::new(at(&palette, usize::from(index)).into());
@@ -39,31 +36,33 @@ impl<S: Symbols> Tile<'_, S> {
         });
     }
 
-    /// `predict_chroma_from_luma( plane, startX, startY, txSz )`.
+    /// `predict_chroma_from_luma( plane, startX, startY, txSz )`, `max_luma` being
+    /// `MaxLumaW` and `MaxLumaH`.
     pub(crate) fn predict_chroma_from_luma(
         &mut self,
-        b: &Block,
+        b: &Plan,
+        max_luma: [usize; 2],
         plane: usize,
         start: [usize; 2],
         tx: usize,
     ) {
-        self.to.tools.hit(Tool::Cfl);
+        self.tools.hit(Tool::Cfl);
         let (w, h) = (tx_width(tx), tx_height(tx));
-        let alpha = at(&b.cfl_alpha, plane - 1);
+        let alpha = i32::from(at(&b.cfl_alpha, plane - 1));
         let max = (1 << self.f.bit_depth) - 1;
         let sub = [self.f.sub_x, self.f.sub_y];
         // The last luma sample each way that has been decoded, of a sample's two.
         let last = [
-            b.max_luma_w.saturating_sub(1 << sub[0]),
-            b.max_luma_h.saturating_sub(1 << sub[1]),
+            max_luma[0].saturating_sub(1 << sub[0]),
+            max_luma[1].saturating_sub(1 << sub[1]),
         ];
-        let luma = &mut self.luma;
-        let sum = of_either!(&*self.to.picture, p => {
+        let luma = &mut self.with.luma;
+        let sum = of_either!(&*self.picture, p => {
             let [plane, ..] = &p.planes;
             luma_sums(plane, start, sub, last, [w, h], luma)
         });
         let average = round2(sum, (tx_width_log2(tx) + tx_height_log2(tx)) as u32);
-        of_either!(&mut *self.to.picture, p => {
+        of_either!(&mut *self.picture, p => {
             let to = p.planes.get_mut(plane);
             let rows = to
                 .into_iter()

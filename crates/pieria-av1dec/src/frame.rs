@@ -47,8 +47,8 @@ pub(crate) struct Mi {
     pub(crate) tx_type: u8,
     /// Whether the block has been decoded in this frame.
     pub(crate) written: bool,
-    /// `LoopfilterTxSizes` of each plane. Unlike the rest, a chroma plane's entry is that of
-    /// the chroma 4x4 block at this place counted in the plane's own blocks.
+    /// `LoopfilterTxSizes` of each plane. A chroma 4x4 block's is held at the first of the
+    /// luma blocks it covers.
     pub(crate) lf_tx: [u8; 3],
 }
 

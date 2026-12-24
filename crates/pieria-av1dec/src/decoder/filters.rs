@@ -20,14 +20,14 @@ use super::frame::Canvas;
 use crate::cdef::{Cdef, LINES};
 use crate::deblock::loop_filter;
 use crate::frame::{FrameCtx, Mi};
-use crate::picture::{Picture, of_either};
+use crate::picture::{Either, Image, Picture, Shared, of_either};
 use crate::plane::{Grid, Sample};
 use crate::restore::{LrUnits, NONE, Restoration};
 use crate::superres::Upscaler;
 use crate::tools::{Tool, Tools};
 
 /// The 4x4 blocks of a step's height.
-const STEP: usize = 16;
+pub(super) const STEP: usize = 16;
 
 /// Whether the frame's CDEF changes any sample: some block read a strength that isn't 0.
 fn cdef_runs(f: &FrameCtx<'_>) -> bool {
@@ -70,33 +70,164 @@ pub(super) fn post_filter(
 fn filter_picture<T: Sample>(
     f: &FrameCtx<'_>,
     picture: &mut Picture<T>,
-    (mi, cdef_idx, units): (&Grid<Mi>, &Grid<i8>, &LrUnits),
+    left: Left<'_>,
     limits: &Limits,
     tools: &mut Tools,
 ) -> Result<(), Error> {
-    let levels = &f.hdr.loop_filter.loop_filter_level;
-    let deblocks = levels[0] != 0 || levels[1] != 0;
-    let restores = (0..f.num_planes).any(|plane| f.restoration_type(plane) != NONE);
-    let mut cdef = when(cdef_runs(f), || Cdef::new(f, limits))?;
-    let mut restoration = when(restores, || Restoration::new(f, limits))?;
-    let mut upscaled = when(f.hdr.size.use_superres, || {
-        tools.hit(Tool::Superres);
-        let width = f.hdr.size.upscaled_width as usize;
-        let (height, depth) = (picture.height, picture.bit_depth);
-        let to = Picture::<T>::of(width, height, depth, picture.monochrome, limits)?;
-        Ok((Upscaler::new(f), to))
-    })?;
-    let steps = f.mi_rows.div_ceil(STEP);
-    for step in 0..steps {
-        let last = step + 1 == steps;
-        if deblocks {
+    let mut filters = Filters::new(f, picture, limits, tools)?;
+    for step in 0..steps(f) {
+        filters.step(f, picture, left, step, tools);
+    }
+    if let Some((_, to)) = filters.upscaled {
+        *picture = to;
+    }
+    Ok(())
+}
+
+/// What a frame's blocks left for its filters: their grid, `cdef_idx` and the restoration
+/// units.
+pub(super) type Left<'a> = (&'a Grid<Mi>, &'a Grid<i8>, &'a LrUnits);
+
+/// How many steps the filters take over the frame `f` describes.
+pub(super) fn steps(f: &FrameCtx<'_>) -> usize {
+    f.mi_rows.div_ceil(STEP)
+}
+
+/// How many luma lines from the top are final once the filters did `steps` steps of the frame
+/// `f` describes: all of them after the last, which goes on to the frame's end.
+pub(super) fn done_after(f: &FrameCtx<'_>, steps: usize) -> usize {
+    if steps == self::steps(f) {
+        usize::MAX
+    } else {
+        (steps * STEP * 4).saturating_sub(8)
+    }
+}
+
+/// Whether what the filters of the frame `f` describes take is within `limits`.
+pub(super) fn fits(f: &FrameCtx<'_>, limits: &Limits) -> Result<(), Error> {
+    Cdef::new(f, limits)?;
+    Restoration::new(f, limits)?;
+    let size = &f.hdr.size;
+    let (width, height) = (size.upscaled_width as usize, size.frame_height as usize);
+    Image::fits(width, height, f.bit_depth, f.num_planes == 1, limits)
+}
+
+/// The filters of a frame of either kind of sample.
+#[derive(Debug)]
+pub(super) struct AnyFilters(Either<Filters<u8>, Filters<u16>>);
+
+impl AnyFilters {
+    /// [`Filters::new`].
+    pub(super) fn new(
+        f: &FrameCtx<'_>,
+        image: &Image,
+        limits: &Limits,
+        tools: &mut Tools,
+    ) -> Result<Self, Error> {
+        Ok(Self(match image {
+            Either::Bytes(p) => Either::Bytes(Filters::new(f, p, limits, tools)?),
+            Either::Words(p) => Either::Words(Filters::new(f, p, limits, tools)?),
+        }))
+    }
+
+    /// The planes of the frame as the filters leave it, `image` being the one they run over.
+    pub(super) fn shared(&self, image: &Image) -> Shared {
+        match (&self.0, image) {
+            (Either::Bytes(filters), Either::Bytes(p)) => Either::Bytes(filters.made(p).shared()),
+            (Either::Words(filters), Either::Words(p)) => Either::Words(filters.made(p).shared()),
+            (_, other) => other.shared(),
+        }
+    }
+
+    /// Makes the first `lines` luma lines of the frame as the filters leave it final, with
+    /// chroma's beside them.
+    pub(super) fn publish(&mut self, image: &mut Image, lines: usize) {
+        match (&mut self.0, image) {
+            (Either::Bytes(filters), Either::Bytes(p)) => filters.made_mut(p).publish(lines),
+            (Either::Words(filters), Either::Words(p)) => filters.made_mut(p).publish(lines),
+            _ => {}
+        }
+    }
+
+    /// [`Filters::step`].
+    pub(super) fn step(
+        &mut self,
+        f: &FrameCtx<'_>,
+        image: &mut Image,
+        left: Left<'_>,
+        step: usize,
+        tools: &mut Tools,
+    ) {
+        match (&mut self.0, image) {
+            (Either::Bytes(filters), Either::Bytes(p)) => filters.step(f, p, left, step, tools),
+            (Either::Words(filters), Either::Words(p)) => filters.step(f, p, left, step, tools),
+            _ => {}
+        }
+    }
+}
+
+/// A frame's filters, and what they keep from a step to the next.
+#[derive(Debug)]
+pub(super) struct Filters<T: Copy> {
+    deblocks: bool,
+    cdef: Option<Cdef>,
+    restoration: Option<Restoration>,
+    /// For a frame with superres, the picture at its upscaled width.
+    upscaled: Option<(Upscaler, Picture<T>)>,
+}
+
+impl<T: Sample> Filters<T> {
+    /// The filters of the frame `f` describes, whose samples are `picture`'s.
+    pub(super) fn new(
+        f: &FrameCtx<'_>,
+        picture: &Picture<T>,
+        limits: &Limits,
+        tools: &mut Tools,
+    ) -> Result<Self, Error> {
+        let levels = &f.hdr.loop_filter.loop_filter_level;
+        let restores = (0..f.num_planes).any(|plane| f.restoration_type(plane) != NONE);
+        Ok(Self {
+            deblocks: levels[0] != 0 || levels[1] != 0,
+            cdef: when(cdef_runs(f), || Cdef::new(f, limits))?,
+            restoration: when(restores, || Restoration::new(f, limits))?,
+            upscaled: when(f.hdr.size.use_superres, || {
+                tools.hit(Tool::Superres);
+                let width = f.hdr.size.upscaled_width as usize;
+                let (height, depth) = (picture.height, picture.bit_depth);
+                let to = Picture::<T>::of(width, height, depth, picture.monochrome, limits)?;
+                Ok((Upscaler::new(f), to))
+            })?,
+        })
+    }
+
+    /// The frame as the filters leave it, `picture` being the one they run over.
+    fn made<'a>(&'a self, picture: &'a Picture<T>) -> &'a Picture<T> {
+        self.upscaled.as_ref().map_or(picture, |(_, to)| to)
+    }
+
+    /// [`Filters::made`], to write.
+    fn made_mut<'a>(&'a mut self, picture: &'a mut Picture<T>) -> &'a mut Picture<T> {
+        self.upscaled.as_mut().map_or(picture, |(_, to)| to)
+    }
+
+    /// Runs step `step` over `picture`, the steps before it done.
+    pub(super) fn step(
+        &mut self,
+        f: &FrameCtx<'_>,
+        picture: &mut Picture<T>,
+        (mi, cdef_idx, units): Left<'_>,
+        step: usize,
+        tools: &mut Tools,
+    ) {
+        let last = step + 1 == steps(f);
+        if self.deblocks {
             let rows = step * STEP..((step + 1) * STEP).min(f.mi_rows);
             loop_filter(f, mi, picture, rows, tools);
         }
-        if let Some(restoration) = &mut restoration {
+        if let Some(restoration) = &mut self.restoration {
             restoration.keep(f, step, |plane, y, to| {
                 if let Some(from) = picture.planes.get(plane) {
-                    match &upscaled {
+                    match &self.upscaled {
                         Some((upscaler, _)) => upscaler.row(plane, from.row(0, y, from.width), to),
                         None => {
                             let row = from.row(0, y, to.len()).iter();
@@ -113,16 +244,16 @@ fn filter_picture<T: Sample>(
         } else {
             (step + 1) * LINES - 1
         };
-        if let Some(cdef) = &mut cdef {
+        if let Some(cdef) = &mut self.cdef {
             for line in first..end {
                 cdef.line(f, mi, cdef_idx, picture, line, tools);
             }
         }
-        if let Some((upscaler, to)) = &mut upscaled {
+        if let Some((upscaler, to)) = &mut self.upscaled {
             upscaler.rows(f, picture, to, first * 8..end * 8);
         }
-        if let Some(restoration) = &mut restoration {
-            let picture = upscaled.as_mut().map_or(&mut *picture, |(_, to)| to);
+        if let Some(restoration) = &mut self.restoration {
+            let picture = self.upscaled.as_mut().map_or(&mut *picture, |(_, to)| to);
             restoration.stripe(f, units, picture, step, tools);
             if last {
                 // The frame's last rows may lie past the end of the step's stripe.
@@ -131,10 +262,6 @@ fn filter_picture<T: Sample>(
             }
         }
     }
-    if let Some((_, to)) = upscaled {
-        *picture = to;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

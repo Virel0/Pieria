@@ -44,6 +44,9 @@ afterwards. Threads are used in two ways:
   wait as may be decoding (`h264-cpu-decoder.md`). HEVC's pictures decode the same way, a row
   of coding tree blocks published once the deblocking and offset filters are done with its
   lines (`hevc-cpu-decoder.md`).
+  AV1's frames go in two steps, as nearly every one starts from the CDFs the frame before it
+  ended with: their tiles are read on any threads, a few frames ahead, and each frame is then
+  painted by one worker, which waits for the lines its vectors reach (`av1-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).
@@ -87,6 +90,8 @@ it always has. A host picks one of two counts, or its own:
   `pieria_hevc::default_threads` gives the same count for HEVC, which ffmpeg's HEVC decoder
   takes too (`docs/observations/hevc-threads.md`), wherever those commands but `decode` decode
   it on the processor (`hevc-cpu-path.md`).
+  `pieria_av1dec::default_threads` gives AV1's count by the same rule, but at most 12
+  (`av1-cpu-decoder.md`).
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
