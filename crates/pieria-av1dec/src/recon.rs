@@ -1,5 +1,5 @@
 //! The first steps of the reconstruct process (7.12.3): a transform block's coefficients
-//! dequantized as they are read. The painter does the rest.
+//! dequantized, as they are read or painted. The painter does the rest.
 
 use pieria_av1_tables::{QM_OFFSET, QM_TOTAL_SIZE, TX_SIZE_SQR_UP};
 
@@ -13,11 +13,20 @@ use crate::tools::Tool;
 use crate::transform::COEF_SIDE;
 use crate::util::{at, idx, round2};
 
+/// What a transform block's coefficients are dequantized by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Quantized {
+    pub(crate) plane: usize,
+    pub(crate) tx: usize,
+    pub(crate) tx_type: usize,
+    pub(crate) lossless: bool,
+}
+
 /// The quantizer matrix of the block's transform size, if it uses one.
-fn matrix<'m>(f: &FrameCtx<'m>, b: &Block, block: &TxBlock) -> Option<&'m [u8]> {
+fn matrix<'m>(f: &FrameCtx<'m>, block: &Quantized) -> Option<&'m [u8]> {
     let q = &f.hdr.quantization;
     let all = f.qmatrix?;
-    if !q.using_qmatrix || b.plane_tx_type >= t::IDTX || b.lossless {
+    if !q.using_qmatrix || block.tx_type >= t::IDTX || block.lossless {
         return None;
     }
     let level = usize::from(match block.plane {
@@ -33,7 +42,7 @@ fn matrix<'m>(f: &FrameCtx<'m>, b: &Block, block: &TxBlock) -> Option<&'m [u8]> 
     all.get(start..)
 }
 
-impl<'a, S: Symbols> Tile<'a, S> {
+impl<S: Symbols> Tile<'_, S> {
     /// Counts the tools a transform block uses.
     pub(crate) fn count_transform(&mut self, b: &Block, block: &TxBlock) {
         let tools = &mut *self.to.tools;
@@ -51,7 +60,13 @@ impl<'a, S: Symbols> Tile<'a, S> {
             tools.hit(Tool::Lossless);
             return;
         }
-        tools.hit_if(matrix(&self.f, b, block).is_some(), Tool::QMatrix);
+        let quantized = Quantized {
+            plane: block.plane,
+            tx: block.tx,
+            tx_type: b.plane_tx_type,
+            lossless: b.lossless,
+        };
+        tools.hit_if(matrix(&self.f, &quantized).is_some(), Tool::QMatrix);
         tools.hit(match b.plane_tx_type {
             t::DCT_DCT => Tool::TxDct,
             t::ADST_DCT | t::DCT_ADST | t::ADST_ADST => Tool::TxAdst,
@@ -60,22 +75,25 @@ impl<'a, S: Symbols> Tile<'a, S> {
             _ => Tool::TxFlip,
         });
     }
+}
 
-    /// What the levels of a transform block are dequantized with.
-    pub(crate) fn dequant(&self, b: &Block, block: &TxBlock) -> Dequant<'a> {
+impl<'m> Dequant<'m> {
+    /// What the levels of `block` are dequantized with, in a block of quantizer index
+    /// `q_index`.
+    pub(crate) fn of(f: &FrameCtx<'m>, block: &Quantized, q_index: u8) -> Self {
         let shift = match block.tx {
             tx::T32X32 | tx::T16X32 | tx::T32X16 | tx::T16X64 | tx::T64X16 => 1,
             tx::T64X64 | tx::T32X64 | tx::T64X32 => 2,
             _ => 0,
         };
-        let (dc_q, ac_q) = self.f.quant(block.plane, b.segment_id, self.current_q);
-        Dequant {
+        let (dc_q, ac_q) = f.quant(block.plane, q_index);
+        Self {
             dc_q,
             ac_q,
-            matrix: matrix(&self.f, b, block),
+            matrix: matrix(f, block),
             bwl: tx_width_log2(block.tx).min(5),
             shift,
-            limit: 1 << (7 + self.f.bit_depth),
+            limit: 1 << (7 + f.bit_depth),
         }
     }
 }

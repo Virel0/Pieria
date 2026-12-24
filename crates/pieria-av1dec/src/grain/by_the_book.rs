@@ -5,7 +5,8 @@
 use pieria_core::{Error, Limits};
 use pieria_headers::av1::FilmGrain;
 
-use super::{CHROMA_W, Depth, Grain, LUMA_W, Random, apply, generate, luts, scale};
+use super::{CHROMA_W, Depth, Grain, LUMA_W, Random, apply, generate, luts, scale, write_grained};
+use crate::output::write;
 use crate::picture::Picture;
 use crate::util::{at, put, round2};
 
@@ -310,5 +311,32 @@ fn a_frame_takes_the_grain_the_specification_lists() {
         add(&p, &image, &luts(&p), depth, &mut want, identity);
         apply(&p, &mut picture, identity, &limits).unwrap();
         assert!(picture == want, "case {case}, {w} x {h}: {p:?}");
+    }
+}
+
+#[test]
+fn a_picture_written_with_grain_is_the_one_grained_and_then_written() {
+    let mut numbers = Numbers(0x510e_527f_ade6_82d1);
+    let limits = Limits::default();
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for case in 0..120 {
+        let bits = if case & 1 == 0 { 8 } else { 10 };
+        let mono = numbers.below(6) == 0;
+        // Heights that end with a stripe, just before and after one, and in between.
+        let h = match numbers.below(3) {
+            0 => 32 * (1 + numbers.below(3)),
+            1 => 32 * (1 + numbers.below(3)) + 1,
+            _ => 1 + numbers.below(100),
+        };
+        let size = [1 + numbers.below(150) as usize, h as usize];
+        let mut picture = Picture::new(size[0], size[1], bits, mono, &limits).unwrap();
+        for plane in &mut picture.planes {
+            plane.data.fill_with(|| numbers.below(1 << bits) as u16);
+        }
+        let (p, identity) = (numbers.grain(), numbers.below(4) == 0);
+        write_grained(&p, &picture.view(), identity, &limits, &mut got).unwrap();
+        apply(&p, &mut picture, identity, &limits).unwrap();
+        write(&picture.view(), &mut want);
+        assert!(got == want, "case {case}, {size:?}: {p:?}");
     }
 }

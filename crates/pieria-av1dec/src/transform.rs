@@ -7,6 +7,8 @@ use pieria_av1_tables::TRANSFORM_ROW_SHIFT;
 
 use crate::consts::{tx_height_log2, tx_width_log2, txtype as t};
 use crate::plane::{Plane, Sample};
+use crate::recon::Dequant;
+use crate::tape::Levels;
 use crate::util::{at, clip1, idx};
 
 pub(crate) mod lanes;
@@ -66,6 +68,25 @@ impl Coefs {
             row = row.max(place % COEF_SIDE);
             col = col.max(place / COEF_SIDE);
             // At most 1,024 coefficients of 20 bits.
+            sum = sum.wrapping_add(value.unsigned_abs());
+        }
+        (self.rows, self.cols, self.sum) = (row + 1, col + 1, sum);
+    }
+
+    /// Sets the coefficients `levels` gives with `dequant`, all of which were zero.
+    pub(crate) fn load_levels(&mut self, levels: &Levels<'_>, dequant: &Dequant<'_>) {
+        let (mut row, mut col, mut sum) = (0, 0, 0u32);
+        if let (Some((level, negative)), Some(v)) = (levels.first, self.values.first_mut()) {
+            *v = dequant.coef(0, level, negative);
+            sum = v.unsigned_abs();
+        }
+        for (place, level, negative) in levels.iter() {
+            let value = dequant.coef(place, level, negative);
+            if let Some(v) = self.values.get_mut(place) {
+                *v = value;
+            }
+            row = row.max(place % COEF_SIDE);
+            col = col.max(place / COEF_SIDE);
             sum = sum.wrapping_add(value.unsigned_abs());
         }
         (self.rows, self.cols, self.sum) = (row + 1, col + 1, sum);

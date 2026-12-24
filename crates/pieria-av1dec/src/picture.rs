@@ -107,10 +107,16 @@ impl<T: Sample> Picture<T> {
         }
     }
 
-    /// [`View::copy_within`].
+    /// A copy of the picture, counted against `limits` as a new one is.
     #[cfg(test)]
     pub(crate) fn clone_within(&self, limits: &Limits) -> Result<Self, Error> {
-        self.view().copy_within(limits, &Pools::default())
+        let (size, pools) = ([self.width, self.height], Pools::default());
+        let mut copy = Self::pooled(size, self.bit_depth, self.monochrome, limits, &pools)?;
+        for (to, from) in copy.planes.iter_mut().zip(&self.view().planes) {
+            let samples = to.data.iter_mut().zip(from.data);
+            samples.for_each(|(to, &s)| *to = s);
+        }
+        Ok(copy)
     }
 
     /// The picture to read.
@@ -133,21 +139,6 @@ pub(crate) struct View<'a, T> {
     pub(crate) height: usize,
     pub(crate) bit_depth: u32,
     pub(crate) monochrome: bool,
-}
-
-impl<T: Sample> View<'_, T> {
-    /// A copy of the picture, counted against `limits` as a new one is.
-    pub(crate) fn copy_within(&self, limits: &Limits, pools: &Pools) -> Result<Picture<T>, Error> {
-        let size = [self.width, self.height];
-        let mut copy = Picture::pooled(size, self.bit_depth, self.monochrome, limits, pools)?;
-        for (to, from) in copy.planes.iter_mut().zip(&self.planes) {
-            to.data
-                .iter_mut()
-                .zip(from.data)
-                .for_each(|(to, &s)| *to = s);
-        }
-        Ok(copy)
-    }
 }
 
 /// What holds bytes at 8 bits and 16-bit numbers above, in either kind.
@@ -241,15 +232,5 @@ impl Image {
             Self::Bytes(p) => Either::Bytes(p.view()),
             Self::Words(p) => Either::Words(p.view()),
         }
-    }
-}
-
-impl ImageView<'_> {
-    /// [`View::copy_within`].
-    pub(crate) fn copy_within(&self, limits: &Limits, pools: &Pools) -> Result<Image, Error> {
-        Ok(match self {
-            Self::Bytes(p) => Either::Bytes(p.copy_within(limits, pools)?),
-            Self::Words(p) => Either::Words(p.copy_within(limits, pools)?),
-        })
     }
 }

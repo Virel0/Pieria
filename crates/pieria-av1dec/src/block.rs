@@ -40,6 +40,8 @@ pub(crate) struct Block {
     pub(crate) skip: bool,
     pub(crate) skip_mode: bool,
     pub(crate) segment_id: usize,
+    /// `qindex`: what its coefficients are dequantized with (`get_qidx( 0, segment_id )`).
+    pub(crate) q_index: u8,
     /// `Lossless`.
     pub(crate) lossless: bool,
     pub(crate) is_inter: bool,
@@ -137,6 +139,7 @@ impl Block {
             skip: false,
             skip_mode: false,
             segment_id: 0,
+            q_index: 0,
             lossless: false,
             is_inter: false,
             use_intrabc: false,
@@ -188,6 +191,8 @@ impl<S: Symbols> Tile<'_, S> {
             self.to.tools.hit(Tool::Skip);
             self.reset_block_context(b);
         }
+        // 0 to 255, as `current_q` is and `qindex` holds what a segment adds to it.
+        b.q_index = self.f.qindex(false, b.segment_id, self.current_q) as u8;
         self.residual(b);
         self.keep(b);
         self.keep_palette(b);

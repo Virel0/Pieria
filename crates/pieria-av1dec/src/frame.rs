@@ -176,11 +176,11 @@ impl FrameCtx<'_> {
         i32::from(at(&AC_QLOOKUP, row * 256 + b.clamp(0, 255) as usize))
     }
 
-    /// `get_dc_quant( plane )` and `get_ac_quant( plane )` for a block of `segment` at
-    /// `CurrentQIndex` `current`.
-    pub(crate) fn quant(&self, plane: usize, segment: usize, current: i32) -> (i32, i32) {
+    /// `get_dc_quant( plane )` and `get_ac_quant( plane )` for a block of quantizer
+    /// index `index`.
+    pub(crate) fn quant(&self, plane: usize, index: u8) -> (i32, i32) {
         let q = &self.hdr.quantization;
-        let index = self.qindex(false, segment, current);
+        let index = i32::from(index);
         let (dc, ac) = match plane {
             0 => (q.delta_q_y_dc, 0),
             1 => (q.delta_q_u_dc, q.delta_q_u_ac),

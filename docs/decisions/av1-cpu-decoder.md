@@ -143,7 +143,9 @@ grain.
     compared in the tests with the specification's listing.
   - A tile is read apart from being painted. Reading leaves its blocks on a tape (`tape.rs`):
     each block's modes, vectors, palettes and warp, and each transform block's place, type and
-    coefficients, dequantized, a 32-bit word each. Painting (`painter.rs`) takes them off it in
+    levels, 16 bits each, which the painter dequantizes. A level of 15 or more that isn't its
+    block's first doesn't fit, and few blocks have one: theirs are dequantized as they are read,
+    a 32-bit word each. Painting (`painter.rs`) takes them off it in
     order and needs nothing else of the reader but the grid of blocks. Both still take turns
     after each superblock, so the tape holds one superblock, whose size bounds it. It is there
     for threads: a frame that starts from the CDFs of the frame before it, as nearly every
@@ -238,8 +240,10 @@ grain.
     eight reference slots. Each frame with the workers keeps the bytes of its unit; a frame
     being painted has its planes, and one read ahead its grid of blocks and its tapes. Tapes
     take 256 MiB at most together, unless one frame alone needs more: a frame being read
-    counts for the most its tiles' bytes could make of it. The bands of a frame's grid go as
-    the filters pass them. Planes and bands are kept for reuse, at most 32 of each kind, and
+    counts for the most its tiles' bytes could make of it. Up to five threads read two
+    frames ahead of the next to paint, and more read three
+    (`docs/benchmarks/2026-12-24-av1-cpu-memory.md`). The bands of a frame's grid go as the
+    filters pass them. Film grain is added to 32 rows at a time, copied from the frame. Planes and bands are kept for reuse, at most 32 of each kind, and
     those of a size no longer used go first.
   - **The default count** is one more than the processors, at most 12, and 1 on one processor
     (`default_threads`). On four processors a fifth worker saved 1.5 % of the time and a

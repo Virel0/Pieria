@@ -7,7 +7,8 @@ use crate::inter::{self, MAX_SIDE, Warp, WedgeMasks};
 use crate::intra::Call;
 use crate::picture::{Image, of_either};
 use crate::plane::Grid;
-use crate::tape::{Palettes, Plan, Reel, Transformed};
+use crate::recon::{Dequant, Quantized};
+use crate::tape::{Levels, Palettes, Plan, Reel, Transformed};
 use crate::tile::Bounds;
 use crate::tools::Tools;
 use crate::transform::{Coefs, Transform, add_inverse};
@@ -168,7 +169,8 @@ impl Painter<'_> {
         }
         for _ in 0..b.transforms {
             if let Some((block, coefs)) = reel.transform() {
-                self.transform_block(b, &mut extras, block, coefs);
+                let levels = reel.levels(&block);
+                self.transform_block(b, &mut extras, block, coefs, levels);
             }
         }
     }
@@ -181,6 +183,7 @@ impl Painter<'_> {
         extras: &mut Extras<'_>,
         block: Transformed,
         coefs: &[u32],
+        levels: Option<Levels<'_>>,
     ) {
         let Transformed { plane, at4, tx, .. } = block;
         let (sx, sy) = self.f.sub(plane);
@@ -234,7 +237,7 @@ impl Painter<'_> {
                 extras.max_luma = [start[0] + step_x * 4, start[1] + step_y * 4];
             }
         }
-        if !coefs.is_empty() {
+        if !coefs.is_empty() || levels.is_some() {
             let transform = Transform {
                 tx_size: tx,
                 tx_type: block.tx_type,
@@ -242,7 +245,18 @@ impl Painter<'_> {
                 bit_depth: self.f.bit_depth,
             };
             let with = &mut *self.with;
-            with.coefs.load(coefs);
+            if let Some(levels) = levels {
+                let quantized = Quantized {
+                    plane,
+                    tx,
+                    tx_type: block.tx_type,
+                    lossless: b.lossless,
+                };
+                let dequant = Dequant::of(&self.f, &quantized, b.q_index);
+                with.coefs.load_levels(&levels, &dequant);
+            } else {
+                with.coefs.load(coefs);
+            }
             of_either!(&mut *self.picture, p => {
                 if let Some(plane) = p.planes.get_mut(plane) {
                     add_inverse(&transform, &mut with.coefs, plane, start, &mut with.mids);

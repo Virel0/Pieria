@@ -6,7 +6,8 @@ use pieria_av1_tables::GAUSSIAN_SEQUENCE;
 use pieria_core::{Error, Limits};
 use pieria_headers::av1::FilmGrain;
 
-use crate::picture::Picture;
+use crate::output::Writer;
+use crate::picture::{Picture, View};
 use crate::plane::Sample;
 use crate::util::{at, put, round2};
 
@@ -198,16 +199,71 @@ pub(crate) fn scale(lut: &[u8; 256], index: i32, bits: u32) -> i32 {
 
 /// The film grain synthesis process: adds the grain `p` describes to `picture`.
 /// `identity` is whether the stream's `matrix_coefficients` is `MC_IDENTITY`.
+#[cfg(test)]
 pub(crate) fn apply<T: Sample>(
     p: &FilmGrain,
     picture: &mut Picture<T>,
     identity: bool,
     limits: &Limits,
 ) -> Result<(), Error> {
-    let depth = Depth::new(picture.bit_depth);
-    let grain = generate(p, depth, picture.monochrome);
-    let mut stripes = noise::Stripes::new(picture.width, picture.monochrome, limits)?;
-    noise::add(p, &grain, &mut stripes, &luts(p), depth, picture, identity);
+    let shape = (picture.width, picture.bit_depth, picture.monochrome);
+    let mut adder = adder(p, shape, identity, limits)?;
+    for (number, top) in (0..picture.height).step_by(noise::ROWS).enumerate() {
+        let height = (picture.height - top).min(noise::ROWS);
+        adder.stripe(number, picture, [top, height]);
+    }
+    Ok(())
+}
+
+/// What adds the grain `p` describes to a picture of a width, bit depth and kind.
+fn adder<'p>(
+    p: &'p FilmGrain,
+    (width, bit_depth, monochrome): (usize, u32, bool),
+    identity: bool,
+    limits: &Limits,
+) -> Result<noise::Adder<'p>, Error> {
+    let depth = Depth::new(bit_depth);
+    let grain = generate(p, depth, monochrome);
+    let stripes = noise::Stripes::new(width, monochrome, limits)?;
+    Ok(noise::Adder::new(
+        p,
+        &grain,
+        stripes,
+        &luts(p),
+        depth,
+        identity,
+    ))
+}
+
+/// Writes `picture` with its grain, as [`apply`] adds it, to `out` as `output::write` does. Only
+/// some rows at a time are copied to add it to.
+pub(crate) fn write_grained<T: Sample>(
+    p: &FilmGrain,
+    picture: &View<'_, T>,
+    identity: bool,
+    limits: &Limits,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let (w, h) = (picture.width, picture.height);
+    let shape = (w, picture.bit_depth, picture.monochrome);
+    let mut adder = adder(p, shape, identity, limits)?;
+    let size = [w, h.min(noise::ROWS)];
+    let mut part = Picture::<T>::of(size[0], size[1], shape.1, shape.2, limits)?;
+    let mut writer = Writer::new(picture, out);
+    for (number, top) in (0..h).step_by(noise::ROWS).enumerate() {
+        let height = (h - top).min(noise::ROWS);
+        for (plane, (to, from)) in part.planes.iter_mut().zip(&picture.planes).enumerate() {
+            let sub = usize::from(plane > 0);
+            for y in 0..height.div_ceil(1 << sub) {
+                let row = to.row_mut(0, y, w.div_ceil(1 << sub));
+                let from = from.row(0, (top >> sub) + y, row.len());
+                row.iter_mut().zip(from).for_each(|(to, &s)| *to = s);
+            }
+        }
+        adder.stripe(number, &mut part, [0, height]);
+        part.height = height;
+        writer.rows(&part.view(), top);
+    }
     Ok(())
 }
 

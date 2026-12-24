@@ -11,7 +11,9 @@ use crate::consts::{
     tx_width_log2,
 };
 use crate::ec::{Hint, Symbols};
+use crate::recon::{Dequant, Quantized};
 use crate::simd::symbols::{self, Cdf4, Four, Job};
+use crate::tape::MOST_LEVELS;
 use crate::tile::Tile;
 use crate::tools::Tool;
 use crate::util::{idx, put};
@@ -34,6 +36,8 @@ pub(crate) struct Levels {
     entries: Box<[u16; LEVELS]>,
     /// The coefficients that aren't zero, from the last one on, with their levels.
     found: Box<[Place; MOST]>,
+    /// Whether one of the block's, not counting the first in the scan, may have a suffix.
+    large: bool,
 }
 
 /// The coefficients of the largest block.
@@ -48,6 +52,7 @@ impl Levels {
         Self {
             entries: Box::new([0; LEVELS]),
             found: Box::new([Place::default(); MOST]),
+            large: false,
         }
     }
 }
@@ -140,6 +145,8 @@ struct With<'a, const CLASS: usize> {
     base_cdfs: &'a mut [Cdf4; 42],
     br_cdfs: &'a mut [Cdf4; 21],
     levels: &'a mut Levels,
+    /// As `Levels::large`.
+    large: bool,
 }
 
 impl<const CLASS: usize> With<'_, CLASS> {
@@ -184,6 +191,7 @@ impl<const CLASS: usize> With<'_, CLASS> {
                 }
             }
             entry = level | 3 << 8;
+            self.large |= !FIRST && level > NUM_BASE_LEVELS + COEFF_BASE_RANGE;
         }
         let [own, ..] = near;
         *own = entry as u16;
@@ -195,23 +203,25 @@ impl<const CLASS: usize> With<'_, CLASS> {
 }
 
 impl<S: Symbols, const CLASS: usize> Job for ReadLevels<'_, S, CLASS> {
-    type Out = usize;
+    type Out = (usize, bool);
 
     #[inline(always)]
-    fn run<F: Four>(self, four: F) -> usize {
+    fn run<F: Four>(self, four: F) -> (usize, bool) {
         let (mut with, level) = (self.with, self.last);
         let Some((&last, before)) = self.scan.split_last() else {
-            return 0;
+            return (0, false);
         };
         self.sym.held(|sym| {
             let Some((&first, between)) = before.split_first() else {
-                return with.level::<S, F, true>(sym, four, last, Some(level), 0);
+                let found = with.level::<S, F, true>(sym, four, last, Some(level), 0);
+                return (found, false);
             };
             let mut found = with.level::<S, F, false>(sym, four, last, Some(level), 0);
             for &place in between.iter().rev() {
                 found = with.level::<S, F, false>(sym, four, place, None, found);
             }
-            with.level::<S, F, true>(sym, four, first, None, found)
+            let found = with.level::<S, F, true>(sym, four, first, None, found);
+            (found, with.large)
         })
     }
 }
@@ -336,23 +346,38 @@ impl<S: Symbols> Tile<'_, S> {
         let Some((base_cdfs, br_cdfs)) = self.cdf.levels(plane_ctx, br_plane_ctx) else {
             return 0;
         };
-        symbols::run(ReadLevels::<S, CLASS> {
+        let (found, large) = symbols::run(ReadLevels::<S, CLASS> {
             sym: &mut self.sym,
             with: With {
                 base_cdfs,
                 br_cdfs,
                 levels: &mut self.levels,
+                large: false,
             },
             scan: scan.get(..eob).unwrap_or_default(),
             last,
-        })
+        });
+        self.levels.large = large;
+        found
     }
 
     /// The signs and Golomb suffixes of the coefficients, in scan order; the coefficients
-    /// are dequantized with them. Gives `culLevel` and `dcCategory`.
+    /// are dequantized with them, unless their levels go on the tape. Gives `culLevel` and
+    /// `dcCategory`.
     fn read_signs(&mut self, b: &Block, shape: &Shape, block: &TxBlock, found: usize) -> (u8, u8) {
-        let dequant = self.dequant(b, block);
-        self.tape.coefs(b.plane_tx_type, found);
+        let small = !self.levels.large && found <= MOST_LEVELS;
+        let quantized = Quantized {
+            plane: block.plane,
+            tx: block.tx,
+            tx_type: b.plane_tx_type,
+            lossless: b.lossless,
+        };
+        let dequant = Dequant::of(&self.f, &quantized, b.q_index);
+        if small {
+            self.tape.levels(b.plane_tx_type, found);
+        } else {
+            self.tape.coefs(b.plane_tx_type, found);
+        }
         let (mut cul_level, mut dc_category, mut golombs) = (0, 0, 0);
         // The sign of the first of all, if it isn't zero, is read with a CDF.
         let last = found.checked_sub(1).and_then(|i| self.levels.found.get(i));
@@ -365,17 +390,30 @@ impl<S: Symbols> Tile<'_, S> {
                 dc_category = if sign { 1 } else { 2 };
             }
             cul_level = level & 0xFFFFF;
-            self.tape.coef(0, dequant.coef(0, cul_level, sign));
+            if small {
+                self.tape.first_level(cul_level, sign);
+            } else {
+                self.tape.coef(0, dequant.coef(0, cul_level, sign));
+            }
         }
         let Levels {
             entries,
             found: all,
+            ..
         } = &mut self.levels;
         put(&mut entries[..], 0, 0);
         let rest = all.get(..found - usize::from(first.is_some()));
         let rest = rest.unwrap_or_default().iter().rev();
         let tape = &mut self.tape;
         self.sym.held(|sym| {
+            if small {
+                tape.more_levels(rest.map(|&place| {
+                    put(&mut entries[..], place.level(), 0);
+                    cul_level += place.held();
+                    (place.coef(), place.held(), sym.bool())
+                }));
+                return;
+            }
             tape.more_coefs(rest.map(|&place| {
                 put(&mut entries[..], place.level(), 0);
                 let sign = sym.bool();
