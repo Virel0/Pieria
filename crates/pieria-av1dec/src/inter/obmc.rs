@@ -3,7 +3,7 @@
 
 use pieria_av1_tables::{OBMC_MASK_2, OBMC_MASK_4, OBMC_MASK_8, OBMC_MASK_16, OBMC_MASK_32};
 
-use super::{Geometry, Rounding, block_inter};
+use super::{Geometry, Rounding, predict_block};
 use crate::block::Block;
 use crate::consts::{bh4, block, bw4, mi_height_log2, mi_width_log2, refs, subsampled_size};
 use crate::ec::Symbols;
@@ -60,7 +60,7 @@ impl<S: Symbols> Tile<'_, S> {
         let mut work = std::mem::take(&mut self.work);
         let mut preds = std::mem::take(&mut self.preds);
         if let Some(pred) = preds.first_mut() {
-            block_inter(
+            predict_block(
                 from,
                 &g,
                 &start,
@@ -76,7 +76,7 @@ impl<S: Symbols> Tile<'_, S> {
                     let out = to.row_mut(pred_x, pred_y + i, pred_w);
                     for (j, (sample, &p)) in out.iter_mut().zip(row).enumerate() {
                         let m = i32::from(at(mask, if pass == 0 { i } else { j }));
-                        let obmc = i32::from(clip1(p, depth));
+                        let obmc = i32::from(clip1(i32::from(p), depth));
                         *sample = round2(m * i32::from(*sample) + (64 - m) * obmc, 6) as u16;
                     }
                 }

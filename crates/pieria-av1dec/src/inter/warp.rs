@@ -139,7 +139,7 @@ pub(crate) fn block_warp(
     params: &[i32; 6],
     shear: &Shear,
     rounding: Rounding,
-    pred: &mut [i32],
+    pred: &mut [i16],
 ) {
     let p = params.map(i64::from);
     let (last_x, last_y) = (g.last_x as i64, g.last_y as i64);
@@ -180,7 +180,7 @@ pub(crate) fn block_warp(
                     }
                     let to = (i8 * 8 + (i1 + 4) as usize) * g.w + j8 * 8 + (i2 + 4) as usize;
                     if let Some(slot) = pred.get_mut(to) {
-                        *slot = round2(s, rounding.round1);
+                        *slot = (round2(s, rounding.round1) - rounding.bias) as i16;
                     }
                 }
             }

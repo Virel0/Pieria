@@ -135,6 +135,12 @@ frames with intra block copy, then the loop filters, superres and film grain.
     before its first step.
   - Each of these filters works on whole rows, or on four places of an edge at once, and is
     compared in the tests with the specification's listing.
+  - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
+    rounded, so 8,192 is taken from each and given back when they are blended. The
+    interpolation filters work on whole rows. A direction whose motion is a whole number of
+    samples isn't filtered: its filter would give the samples back. A block whose samples all
+    lie within the reference is read where it is, and only one that reaches past an edge is
+    copied, with the edge repeated.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
 - **A layout for the later stages.** Samples are 16 bits at every depth, so one code path

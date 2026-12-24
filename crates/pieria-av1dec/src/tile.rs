@@ -7,7 +7,7 @@ use crate::block::Block;
 use crate::cdf::{Cdfs, Table};
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mi};
-use crate::inter::{MAX_SIDE, WedgeMasks};
+use crate::inter::{self, MAX_SIDE, WedgeMasks};
 use crate::picture::Picture;
 use crate::plane::Grid;
 use crate::residual::Levels;
@@ -144,8 +144,8 @@ pub(crate) struct Scratch {
     luma: Vec<i32>,
     color_map: [Vec<u8>; 2],
     pred: Vec<u16>,
-    preds: [Vec<i32>; 2],
-    work: Vec<i32>,
+    preds: [Vec<i16>; 2],
+    work: inter::Work,
     mask: Vec<u8>,
     wedges: WedgeMasks,
 }
@@ -163,7 +163,7 @@ impl Scratch {
             color_map: [vec![0; 64 * 64], vec![0; 64 * 64]],
             pred: vec![0; 64 * 64],
             preds: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
-            work: Vec::new(),
+            work: inter::Work::default(),
             mask: vec![0; MAX_SIDE * MAX_SIDE],
             wedges: WedgeMasks::new(),
         })
@@ -196,10 +196,10 @@ pub(crate) struct Tile<'a, S: Symbols> {
     pub(crate) color_map: [Vec<u8>; 2],
     /// A predicted block's samples.
     pub(crate) pred: Vec<u16>,
-    /// `preds`: an inter block's prediction from each of its reference frames, and the rows
-    /// the interpolation filters work on between their two passes.
-    pub(crate) preds: [Vec<i32>; 2],
-    pub(crate) work: Vec<i32>,
+    /// `preds`: an inter block's prediction from each of its reference frames, less what
+    /// [`inter::BIAS`] says for a compound's, and what the predictions are worked out in.
+    pub(crate) preds: [Vec<i16>; 2],
+    pub(crate) work: inter::Work,
     /// `Mask`, [`MAX_SIDE`] entries a row, and the wedge masks it may be taken from.
     pub(crate) mask: Vec<u8>,
     pub(crate) wedges: WedgeMasks,

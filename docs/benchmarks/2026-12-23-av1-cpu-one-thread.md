@@ -8,6 +8,9 @@ is dav1d) on one thread:
    rows or columns at once.
 2. **Filters:** the filters after the tiles in place, in steps of 64 rows, with no copy of the
    frame, each on several samples at once.
+3. **Prediction:** inter prediction in 16-bit numbers, a row at a time, with the filters a
+   whole-sample motion vector doesn't need left out; and the frames handed on written a row
+   at a time.
 
 ## Method
 
@@ -39,36 +42,37 @@ was within 1 % of wall time for Pieria.
 
 x86-64, seconds and peak MB:
 
-| | First stage | Reading | Filters | dav1d | ffmpeg |
-|---|---|---|---|---|---|
-| Flat | 7.22, 89 MB | 5.73, 89 MB | 4.08, 78 MB | 0.46, 34 MB | 0.52, 88 MB |
-| Noisy | 11.12, 88 MB | 9.71, 89 MB | 5.52, 78 MB | 0.57, 34 MB | 0.63, 88 MB |
-| Zoom | 9.98, 88 MB | 9.01, 88 MB | 5.91, 77 MB | 0.62, 34 MB | 0.68, 88 MB |
-| Intra | 11.76, 37 MB | 9.39, 38 MB | 2.57, 32 MB | 0.46, 15 MB | 0.55, 65 MB |
-| Zoom, 10 bits | 11.73, 92 MB | 10.39, 92 MB | 6.95, 82 MB | 0.84, 63 MB | 0.88, 116 MB |
-| Grain, 10 bits | 8.33, 85 MB | 7.39, 85 MB | 4.44, 81 MB | 0.55, 69 MB | 0.63, 126 MB |
-| High rate | 15.79, 103 MB | 9.20, 104 MB | 6.70, 98 MB | 2.13, 37 MB | 2.27, 96 MB |
+| | First stage | Reading | Filters | Prediction | dav1d | ffmpeg |
+|---|---|---|---|---|---|---|
+| Flat | 7.22, 89 MB | 5.73, 89 MB | 4.08, 78 MB | 1.98, 76 MB | 0.46, 34 MB | 0.52, 88 MB |
+| Noisy | 11.12, 88 MB | 9.71, 89 MB | 5.52, 78 MB | 3.23, 76 MB | 0.57, 34 MB | 0.63, 88 MB |
+| Zoom | 9.98, 88 MB | 9.01, 88 MB | 5.91, 77 MB | 3.17, 76 MB | 0.62, 34 MB | 0.68, 88 MB |
+| Intra | 11.76, 37 MB | 9.39, 38 MB | 2.57, 32 MB | 2.44, 32 MB | 0.46, 15 MB | 0.55, 65 MB |
+| Zoom, 10 bits | 11.73, 92 MB | 10.39, 92 MB | 6.95, 82 MB | 4.07, 79 MB | 0.84, 63 MB | 0.88, 116 MB |
+| Grain, 10 bits | 8.33, 85 MB | 7.39, 85 MB | 4.44, 81 MB | 3.17, 79 MB | 0.55, 69 MB | 0.63, 126 MB |
+| High rate | 15.79, 103 MB | 9.20, 104 MB | 6.70, 98 MB | 6.40, 98 MB | 2.13, 37 MB | 2.27, 96 MB |
 
 aarch64, seconds and peak MB:
 
-| | First stage | Reading | Filters | dav1d |
-|---|---|---|---|---|
-| Flat | 1.79, 110 MB | 1.39, 113 MB | 1.08, 89 MB | 0.20, 33 MB |
-| Noisy | 2.73, 112 MB | 2.34, 115 MB | 1.52, 85 MB | 0.21, 33 MB |
-| Zoom | 2.40, 114 MB | 2.12, 115 MB | 1.71, 78 MB | 0.23, 33 MB |
-| Intra | 2.68, 57 MB | 2.10, 56 MB | 1.13, 34 MB | 0.17, 10 MB |
-| Zoom, 10 bits | 2.85, 121 MB | 2.43, 109 MB | 1.86, 92 MB | 0.33, 60 MB |
-| Grain, 10 bits | 2.12, 110 MB | 1.86, 108 MB | 1.27, 85 MB | 0.20, 66 MB |
-| High rate | 4.90, 118 MB | 2.51, 114 MB | 1.98, 100 MB | 1.18, 39 MB |
+| | First stage | Reading | Filters | Prediction | dav1d |
+|---|---|---|---|---|---|
+| Flat | 1.79, 110 MB | 1.39, 113 MB | 1.08, 89 MB | 0.54, 78 MB | 0.20, 33 MB |
+| Noisy | 2.73, 112 MB | 2.34, 115 MB | 1.52, 85 MB | 0.86, 102 MB | 0.21, 33 MB |
+| Zoom | 2.40, 114 MB | 2.12, 115 MB | 1.71, 78 MB | 0.94, 86 MB | 0.23, 33 MB |
+| Intra | 2.68, 57 MB | 2.10, 56 MB | 1.13, 34 MB | 1.10, 41 MB | 0.17, 10 MB |
+| Zoom, 10 bits | 2.85, 121 MB | 2.43, 109 MB | 1.86, 92 MB | 1.06, 99 MB | 0.33, 60 MB |
+| Grain, 10 bits | 2.12, 110 MB | 1.86, 108 MB | 1.27, 85 MB | 0.91, 95 MB | 0.20, 66 MB |
+| High rate | 4.90, 118 MB | 2.51, 114 MB | 1.98, 100 MB | 1.97, 112 MB | 1.18, 39 MB |
 
 ## What this says
 
 On x86-64 the first step takes 10 to 21 % off the streams at an ordinary rate and 42 % off the
 one at a high rate, where coefficients are most of the work. The second takes a further 27 to
-43 % off, and 73 % off the stream of intra frames, where little else was left. The decoder
-still takes 3 to 10 times dav1d's time there, and the speed rule
+43 % off, and 73 % off the stream of intra frames, where little else was left. The third takes
+29 to 52 % off the streams that are mostly inter frames, and 4 to 5 % off the other two. The
+decoder still takes 3 to 6 times dav1d's time there, and the speed rule
 (`docs/decisions/speed-and-memory.md`) isn't met.
 
-What is left is mostly prediction. In a profile of the noisy stream on aarch64 the
-interpolation filters take about 40 % of the time, CDEF nearly 20 % and writing out the frame 9 %;
-the other filters after the tiles are at most 9 %.
+What is left is spread out. In a profile of the noisy stream on aarch64 CDEF takes 32 % of the
+time, the other filters after the tiles about 20 %, reading and adding coefficients 20 % and
+the interpolation filters 16 %.
