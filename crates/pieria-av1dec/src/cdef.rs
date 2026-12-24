@@ -2,42 +2,22 @@
 //! along that direction and across it, by the strengths its 64x64 block chose.
 //!
 //! The frame is filtered in place, a line of 8x8 blocks after another. The filter reads the
-//! frame as it was before CDEF, two samples past a block each way: a line's rows are copied
-//! before it is filtered, with the two rows below, and the last two of them serve the next
-//! line, whose rows above have changed by then.
+//! frame as it was before CDEF, two samples past a block each way, so each block is copied
+//! with those around it before it is filtered ([`Window`]). By then the block before it has
+//! changed, which leaves its last two columns in its own window, and the line above, whose
+//! last two rows are kept before it is filtered.
 
 use pieria_av1_tables::{CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR};
 use pieria_core::{Error, Limits};
 
 use crate::frame::{FrameCtx, Mi};
-use crate::picture::Picture;
-use crate::plane::{Grid, Plane, Sample};
-use crate::simd::cdef::{ABSENT, Block, Taps, filter};
+use crate::picture::{Either, Picture};
+use crate::plane::{Cell, Grid, Plane, Sample};
+use crate::simd::cdef::{
+    ABSENT, Block, REACH, ROWS, SIDE, Taps, Window, costs, filter, filter_bytes,
+};
 use crate::tools::{Tool, Tools};
 use crate::util::{at, floor_log2};
-
-/// What the square of the sum of each line of a direction is multiplied by: 840 over how many
-/// samples the line has, as `Div_Table` holds it, for the directions along rows or columns,
-/// the diagonal ones and those between.
-const STRAIGHT: [i32; 16] = [
-    105, 105, 105, 105, 105, 105, 105, 105, 0, 0, 0, 0, 0, 0, 0, 0,
-];
-const DIAGONAL: [i32; 16] = [
-    840, 420, 280, 210, 168, 140, 120, 105, 120, 140, 168, 210, 280, 420, 840, 0,
-];
-const BETWEEN: [i32; 16] = [
-    420, 210, 140, 105, 105, 105, 105, 105, 140, 210, 420, 0, 0, 0, 0, 0,
-];
-
-/// Adds eight values to those of `line` from `from` on.
-#[inline(always)]
-fn add_eight(line: &mut [i16; 16], from: usize, values: &[i16; 8]) {
-    let line = line.get_mut(from..).and_then(|line| line.first_chunk_mut());
-    let line: Option<&mut [i16; 8]> = line;
-    if let Some(line) = line {
-        line.iter_mut().zip(values).for_each(|(p, &v)| *p += v);
-    }
-}
 
 /// The CDEF direction process: `yDir` and `var` of the 8x8 luma block at (`x0`, `y0`).
 pub(crate) fn direction<T: Sample>(
@@ -46,49 +26,26 @@ pub(crate) fn direction<T: Sample>(
     y0: usize,
     depth: u32,
 ) -> (usize, i32) {
-    // `partial`: the sums of the samples along each line of each direction. No sum of eight
-    // samples of 8 bits leaves 16.
-    let mut partial = [[0i16; 16]; 8];
-    for i in 0..8 {
-        let mut row = [0i16; 8];
-        for (x, &s) in row.iter_mut().zip(luma.row(x0, y0 + i, 8)) {
-            let s: u16 = s.into();
-            *x = (s >> (depth - 8)) as i16 - 128;
-        }
-        let [a, b, c, d, e, f, g, h] = row;
-        let pairs = [a + b, c + d, e + f, g + h, 0, 0, 0, 0];
-        let pairs_back = [g + h, e + f, c + d, a + b, 0, 0, 0, 0];
-        let back = [h, g, f, e, d, c, b, a];
-        let [p0, p1, p2, p3, p4, p5, p6, p7] = &mut partial;
-        add_eight(p0, i, &row);
-        add_eight(p1, i, &pairs);
-        p2.iter_mut()
-            .skip(i)
-            .take(1)
-            .for_each(|p| *p = row.iter().sum());
-        add_eight(p3, i, &pairs_back);
-        add_eight(p4, i, &back);
-        add_eight(p5, 3 - i / 2, &row);
-        add_eight(p6, 0, &row);
-        add_eight(p7, i / 2, &row);
-    }
-    let mut cost = [0i32; 8];
-    for (d, (cost, line)) in cost.iter_mut().zip(&partial).enumerate() {
-        let weights = match d {
-            2 | 6 => &STRAIGHT,
-            0 | 4 => &DIAGONAL,
-            _ => &BETWEEN,
-        };
-        for (&p, &weight) in line.iter().zip(weights) {
-            *cost += i32::from(p) * i32::from(p) * weight;
+    let mut samples = [[T::default(); 8]; 8];
+    let lines = luma
+        .from(x0, y0)
+        .map(|(lines, stride)| lines.chunks(stride));
+    for (to, line) in samples.iter_mut().zip(lines.into_iter().flatten()) {
+        // A plane is held out to a multiple of 64 samples, so all eight are there.
+        if let Some(line) = line.first_chunk() {
+            *to = *line;
         }
     }
-    let (mut best, mut dir) = (0, 0);
-    for (i, &c) in cost.iter().enumerate() {
-        if c > best {
-            (best, dir) = (c, i);
-        }
+    let mut rows = [[0i16; 8]; 8];
+    let all = rows.as_flattened_mut().iter_mut();
+    for (to, &s) in all.zip(samples.as_flattened()) {
+        *to = (Into::<u16>::into(s) >> (depth - 8)) as i16 - 128;
     }
+    let cost = costs(&rows);
+    // The first of the largest, without a branch, which no processor could foretell.
+    let ranked = (0..8).rev().zip(&cost);
+    let best = ranked.fold(0, |best, (i, &c)| best.max(i64::from(c) << 3 | i));
+    let (dir, best) = (7 - (best & 7) as usize, (best >> 3) as i32);
     (dir, (best - at(&cost, (dir + 4) & 7)) >> 10)
 }
 
@@ -108,19 +65,14 @@ fn fall(threshold: i32, damping: i32) -> u32 {
     (damping - floor_log2(threshold as u32) as i32).clamp(0, 15) as u32
 }
 
-/// The CDEF filter process for a block `W` samples wide, by the strengths `s`, not both 0:
-/// its rows take the result.
-fn filter_block<'a, T: Sample, const W: usize>(
-    block: &Block<'_>,
-    to: impl Iterator<Item = &'a mut [T]>,
-    s: Strengths,
-) {
+/// The taps of the strengths `s`, whose places are those of a [`Window`].
+fn taps(s: Strengths) -> (Taps<1>, Taps<2>) {
     let parity = ((s.pri >> s.up) & 1) as usize;
     // How far the two samples along direction `dir` lie from the one filtered.
     let steps = |dir: usize| {
         [0, 1].map(|k| {
             let entry = |i: usize| isize::from(at(&CDEF_DIRECTIONS, ((dir & 7) * 2 + k) * 2 + i));
-            entry(0) * block.stride as isize + entry(1)
+            entry(0) * SIDE as isize + entry(1)
         })
     };
     let weights = |table: &[u8]| [0, 1].map(|k| i16::from(at(table, parity * 2 + k)));
@@ -138,21 +90,39 @@ fn filter_block<'a, T: Sample, const W: usize>(
         strength: s.sec as u16,
         shift: fall(s.sec, s.damping),
     };
-    let mut out = [[0; 8]; 8];
-    match (s.pri != 0, s.sec != 0) {
-        (true, true) => filter::<W, true, true>(block, &pri, &sec, &mut out),
-        (true, false) => filter::<W, true, false>(block, &pri, &sec, &mut out),
-        _ => filter::<W, false, true>(block, &pri, &sec, &mut out),
-    }
-    for (to, out) in to.zip(&out) {
-        if let (Some(to), Some(out)) = (to.first_chunk_mut::<W>(), out.first_chunk::<W>()) {
-            for (to, &s) in to.iter_mut().zip(out) {
-                *to = T::narrow(s as i16);
+    (pri, sec)
+}
+
+/// Runs `$filter::<W, PRI, SEC>` for a block `$w` samples wide by the strengths `$s`, not both
+/// 0.
+macro_rules! by_kind {
+    ($filter:ident, $w:expr, $s:expr, $($arg:expr),*) => {
+        match ($w, $s.pri != 0, $s.sec != 0) {
+            (8, true, true) => $filter::<8, true, true>($($arg),*),
+            (8, true, false) => $filter::<8, true, false>($($arg),*),
+            (8, false, _) => $filter::<8, false, true>($($arg),*),
+            (_, true, true) => $filter::<4, true, true>($($arg),*),
+            (_, true, false) => $filter::<4, true, false>($($arg),*),
+            _ => $filter::<4, false, true>($($arg),*),
+        }
+    };
+}
+
+/// Writes the first `w` numbers, 4 or 8, of each row of `out` to the row of `to`.
+#[inline(always)]
+fn put_rows<'a, T: Sample, V: Copy>(
+    to: impl Iterator<Item = &'a mut [T]>,
+    out: &[[V; 8]; 8],
+    w: usize,
+    sample: impl Fn(V) -> T,
+) {
+    for (to, out) in to.zip(out) {
+        if w == 8 {
+            if let Some(to) = to.first_chunk_mut::<8>() {
+                *to = out.map(&sample);
             }
-        } else {
-            to.iter_mut()
-                .zip(out)
-                .for_each(|(to, &s)| *to = T::narrow(s as i16));
+        } else if let (Some(to), Some(out)) = (to.first_chunk_mut::<4>(), out.first_chunk::<4>()) {
+            *to = out.map(&sample);
         }
     }
 }
@@ -161,66 +131,151 @@ fn filter_block<'a, T: Sample, const W: usize>(
 /// before a multiple of them (`decoder/filters.rs`).
 pub(crate) const LINES: usize = 8;
 
-/// How far past a block the filter reads, and how many absent samples stand either side of a
-/// plane's rows.
-const REACH: usize = 2;
-const MARGIN: usize = 8;
-
-/// A plane's rows before CDEF: those of a line of blocks, and [`REACH`] either side.
-#[derive(Debug, Default)]
-struct Before {
-    lines: Vec<u16>,
-    stride: usize,
-    /// The rows of a line of blocks.
-    rows: usize,
-    /// The line held, if any.
-    line: Option<usize>,
+/// A plane while a line of its blocks is filtered.
+struct Filtering<'a, T: Copy> {
+    plane: &'a mut Plane<T>,
+    /// The two rows above the line, before CDEF, if they aren't in the plane.
+    above: Option<&'a [T]>,
+    /// How many of its samples, across and down, are in the frame's blocks.
+    size: [usize; 2],
+    /// A block's width and height, and the line's first row.
+    block: [usize; 2],
+    y: usize,
+    window: Window<T>,
+    /// Where the block in the window starts, if there is one.
+    held: Option<usize>,
 }
 
-impl Before {
-    fn new(width: usize, rows: usize, limits: &Limits) -> Result<Self, Error> {
-        let stride = width + 2 * MARGIN;
-        let len = stride * (rows + 2 * REACH);
-        limits.allocation(len as u64 * 2, 0)?;
-        Ok(Self {
-            lines: vec![ABSENT; len],
-            stride,
-            rows,
-            line: None,
-        })
+impl<T: Sample> Filtering<'_, T> {
+    /// Copies the block at `x`, and [`REACH`] samples each way, into the window.
+    #[inline(always)]
+    fn load(&mut self, x: usize) {
+        let [w, _] = self.block;
+        // The block before this one, if it was filtered, has the samples to the left as they
+        // were.
+        let kept = self.held.is_some_and(|held| held + w == x);
+        self.held = Some(x);
+        self.load_inside(x, kept)
+            .unwrap_or_else(|| self.load_any(x, kept));
     }
 
-    /// Takes line `line` of blocks from `plane`, of which `width` by `height` samples are in
-    /// the frame's blocks.
-    fn load<T: Sample>(&mut self, plane: &Plane<T>, line: usize, width: usize, height: usize) {
-        let top = line * self.rows;
-        // The rows above: the line held has them as they were, if it is the one above; if
-        // not, that line wasn't filtered and they are in the plane still.
-        let kept = self.line == line.checked_sub(1) && line > 0;
-        if kept {
-            let last = self.rows * self.stride;
-            self.lines.copy_within(last..last + REACH * self.stride, 0);
+    /// [`Filtering::load`] for a block whose window lies in the plane.
+    #[inline(always)]
+    fn load_inside(&mut self, x: usize, kept: bool) -> Option<()> {
+        let [w, h] = self.block;
+        let (x, y) = (x.checked_sub(REACH)?, self.y.checked_sub(REACH)?);
+        let (lines, stride) = self.plane.from(x, y)?;
+        // All of it, before the window changes, and whole rows of the window in each line.
+        let lines = lines.get(..(h + 2 * REACH - 1) * stride + SIDE)?;
+        if stride < SIDE {
+            return None;
         }
-        self.line = Some(line);
-        let skipped = if kept { REACH } else { 0 };
-        let rows = self.lines.chunks_exact_mut(self.stride).enumerate();
-        for (i, row) in rows.skip(skipped) {
-            let y = (top + i).wrapping_sub(REACH);
-            let to = row.get_mut(MARGIN..MARGIN + width).unwrap_or_default();
-            if y < height {
-                let from = plane.row(0, y, to.len());
-                to.iter_mut().zip(from).for_each(|(to, &s)| *to = s.into());
-            } else {
-                to.fill(ABSENT);
+        if let Some(above) = self.above {
+            above.get(..self.size[0] + x + SIDE)?;
+        }
+        let (above, inside) = self.window.split_first_chunk_mut::<REACH>()?;
+        for (i, to) in above.iter_mut().enumerate() {
+            let row = match self.above {
+                Some(above) => above.get(i * self.size[0] + x..)?,
+                None => lines.get(i * stride..)?,
+            };
+            *to = *row.first_chunk()?;
+        }
+        let (own, below) = inside.split_at_mut_checked(h)?;
+        let (lines, after) = lines.get(REACH * stride..)?.split_at_checked(h * stride)?;
+        if kept {
+            T::carry(own, w, lines, stride);
+        } else {
+            for (to, row) in own.iter_mut().zip(lines.chunks(stride)) {
+                *to = *row.first_chunk()?;
             }
         }
+        for (to, row) in below.iter_mut().take(REACH).zip(after.chunks(stride)) {
+            *to = *row.first_chunk()?;
+        }
+        Some(())
+    }
+
+    /// [`Filtering::load`] for any block.
+    #[cold]
+    fn load_any(&mut self, x: usize, kept: bool) {
+        let [w, h] = self.block;
+        for (i, to) in self.window.iter_mut().enumerate().take(h + 2 * REACH) {
+            let left = [at(to, w), at(to, w + 1)];
+            // Nothing is before the frame's first column.
+            let (from, to) = match x.checked_sub(REACH) {
+                Some(from) => (from, &mut to[..]),
+                None => (x, to.get_mut(REACH..).unwrap_or_default()),
+            };
+            let above = self.above.filter(|_| i < REACH);
+            if let Some(above) = above {
+                let row = above.get(i * self.size[0] + from..).unwrap_or_default();
+                to.iter_mut().zip(row).for_each(|(to, &s)| *to = s);
+                continue;
+            }
+            let Some(y) = (self.y + i).checked_sub(REACH) else {
+                continue;
+            };
+            let row = self.plane.row(from, y, SIDE);
+            if let (Some(to), Some(row)) = (to.first_chunk_mut(), row.first_chunk::<SIDE>()) {
+                *to = *row;
+            } else {
+                to.iter_mut().zip(row).for_each(|(to, &s)| *to = s);
+            }
+            if kept && (REACH..REACH + h).contains(&i) {
+                to.iter_mut().zip(left).for_each(|(to, s)| *to = s);
+            }
+        }
+    }
+
+    /// Filters the block at `x` by the strengths `s`, not both 0, whose taps are `pri` and
+    /// `sec`.
+    fn block(&mut self, x: usize, s: Strengths, (pri, sec): &(Taps<1>, Taps<2>)) {
+        self.load(x);
+        let ([w, h], [width, height], y) = (self.block, self.size, self.y);
+        let inside = [x > 0, x + w < width, y > 0, y + h < height];
+        let whole = inside == [true; 4];
+        let to = self.plane.rows_mut(x, y, w, h);
+        let window = T::window(&self.window);
+        if let (Either::Bytes(window), true) = (window, whole) {
+            let mut out = [[0; 8]; 8];
+            by_kind!(filter_bytes, w, s, window, h, pri, sec, &mut out);
+            return put_rows(to, &out, w, |v: u8| T::narrow(v.into()));
+        }
+        let mut lines;
+        let window = if let (Either::Words(window), true) = (window, whole) {
+            window
+        } else {
+            // The samples past the frame's blocks are absent.
+            lines = [[ABSENT; SIDE]; ROWS];
+            let [left, right, up, down] = inside.map(|inside| if inside { REACH } else { 0 });
+            let rows = lines.iter_mut().zip(&self.window).take(REACH + h + down);
+            for (to, from) in rows.skip(REACH - up) {
+                let to = to.iter_mut().zip(from).take(REACH + w + right);
+                to.skip(REACH - left).for_each(|(to, &s)| *to = s.into());
+            }
+            &lines
+        };
+        let block = Block {
+            lines: window.as_flattened(),
+            stride: SIDE,
+            from: REACH * SIDE + REACH,
+            height: h,
+        };
+        let mut out = [[0; 8]; 8];
+        by_kind!(filter, w, s, &block, pri, sec, &mut out);
+        put_rows(to, &out, w, |v: u16| T::narrow(v as i16));
     }
 }
 
 /// What CDEF keeps from one line of blocks to the next.
 #[derive(Debug, Default)]
-pub(crate) struct Cdef {
-    before: [Before; 3],
+pub(crate) struct Cdef<T> {
+    /// Of each plane, the last two rows of the line kept, before CDEF, and room for those of
+    /// the next.
+    kept: [[Vec<T>; 2]; 3],
+    /// The line kept, if any.
+    line: Option<usize>,
 }
 
 /// What a 64x64 block's `cdef_idx` chose for a plane: its strengths at the frame's depth.
@@ -280,20 +335,21 @@ fn strengths<T: Sample>(
     [luma, chroma]
 }
 
-impl Cdef {
+impl<T: Sample> Cdef<T> {
     /// What CDEF needs for the frame `f` describes.
     pub(crate) fn new(f: &FrameCtx<'_>, limits: &Limits) -> Result<Self, Error> {
         let mut cdef = Self::default();
-        for (plane, before) in cdef.before.iter_mut().enumerate().take(f.num_planes) {
-            let (sub_x, sub_y) = f.sub(plane);
-            *before = Before::new((f.mi_cols * 4) >> sub_x, 8 >> sub_y, limits)?;
+        for (plane, kept) in cdef.kept.iter_mut().enumerate().take(f.num_planes) {
+            let len = REACH * ((f.mi_cols * 4) >> f.sub(plane).0);
+            limits.allocation((len * size_of::<T>()) as u64, 0)?;
+            *kept = [vec![T::default(); len], vec![T::default(); len]];
         }
         Ok(cdef)
     }
 
     /// The CDEF process for line `line` of 8x8 blocks: those whose 64x64 block read a
     /// `cdef_idx` are filtered in `picture`. The lines of a frame come in order.
-    pub(crate) fn line<T: Sample>(
+    pub(crate) fn line(
         &mut self,
         f: &FrameCtx<'_>,
         mi: &Grid<Mi>,
@@ -303,51 +359,65 @@ impl Cdef {
         tools: &mut Tools,
     ) {
         let r = line * 2;
-        let filtered = |c: usize| {
-            let idx = usize::try_from(cdef_idx.get(c / 16, r / 16)).ok()?;
-            let skip = |row: usize, col: usize| mi.get(col, row).skip;
-            let skipped = skip(r, c) && skip(r + 1, c) && skip(r, c + 1) && skip(r + 1, c + 1);
-            (!skipped).then_some((c, idx))
+        let pairs = mi.row(r).chunks(2).zip(mi.row(r + 1).chunks(2));
+        let filtered = |(i, (above, below)): (usize, (&[Cell], &[Cell]))| {
+            let idx = usize::try_from(cdef_idx.get(i / 8, r / 16)).ok()?;
+            let skipped = above
+                .iter()
+                .chain(below)
+                .all(|cell| mi.kept().get(cell).skip);
+            (!skipped).then_some((i * 2, idx))
         };
-        let mut blocks = (0..f.mi_cols).step_by(2).filter_map(filtered).peekable();
-        // The last line of a step is held even so: loop restoration changes its rows in place
+        let blocks = pairs.enumerate().take(f.mi_cols.div_ceil(2));
+        let mut blocks = blocks.filter_map(filtered).peekable();
+        // The last line of a step is kept even so: loop restoration changes its rows in place
         // before the next line reads the two last of them.
         if blocks.peek().is_none() && line % LINES != LINES - 2 {
             return;
         }
-        for (plane, before) in self.before.iter_mut().enumerate().take(f.num_planes) {
-            let (sub_x, sub_y) = f.sub(plane);
-            let (width, height) = ((f.mi_cols * 4) >> sub_x, (f.mi_rows * 4) >> sub_y);
-            if let Some(from) = picture.planes.get(plane) {
-                before.load(from, line, width, height);
+        // The rows above: if that line wasn't kept, it wasn't filtered and they are in the
+        // plane still.
+        let kept = line > 0 && self.line == Some(line - 1);
+        self.line = Some(line);
+        let mut planes = [None, None, None];
+        let all = picture.planes.iter_mut().zip(&mut self.kept);
+        for (i, ((plane, [above, last]), slot)) in all.zip(&mut planes).enumerate() {
+            if i >= f.num_planes {
+                break;
             }
+            let (sub_x, sub_y) = f.sub(i);
+            let ([w, h], width) = ([8 >> sub_x, 8 >> sub_y], (f.mi_cols * 4) >> sub_x);
+            let y = line * h;
+            for (i, to) in last.chunks_exact_mut(width.max(1)).enumerate() {
+                let row = plane.row(0, y + h - REACH + i, width);
+                to.iter_mut().zip(row).for_each(|(to, &s)| *to = s);
+            }
+            *slot = Some(Filtering {
+                plane,
+                above: kept.then_some(&above[..]),
+                size: [width, (f.mi_rows * 4) >> sub_y],
+                block: [w, h],
+                y,
+                window: [[T::default(); SIDE]; ROWS],
+                held: None,
+            });
         }
         for (c, idx) in blocks {
             tools.hit(Tool::Cdef);
-            let [luma, ..] = &picture.planes;
-            let [luma, chroma] = strengths(f, luma, [r, c], idx);
-            let planes = picture.planes.iter_mut().zip(&self.before);
-            for (plane, (to, before)) in planes.enumerate().take(f.num_planes) {
-                let s = if plane == 0 { luma } else { chroma };
-                if s.pri == 0 && s.sec == 0 {
-                    continue;
-                }
-                let (sub_x, _) = f.sub(plane);
-                let (x, w) = ((c * 4) >> sub_x, 8 >> sub_x);
-                let from = REACH * before.stride + MARGIN + x;
-                let rows = to.rows_mut(x, line * before.rows, w, before.rows);
-                let block = Block {
-                    lines: &before.lines,
-                    stride: before.stride,
-                    from,
-                    height: before.rows,
-                };
-                if w == 8 {
-                    filter_block::<T, 8>(&block, rows, s);
-                } else {
-                    filter_block::<T, 4>(&block, rows, s);
+            let [Some(luma), ..] = &planes else { break };
+            let [luma, chroma] = strengths(f, luma.plane, [r, c], idx);
+            let (y, uv) = planes.split_at_mut(1);
+            for (i, (s, planes)) in [(luma, y), (chroma, uv)].into_iter().enumerate() {
+                if s.pri != 0 || s.sec != 0 {
+                    let taps = taps(s);
+                    for plane in planes.iter_mut().flatten() {
+                        plane.block((c * 4) >> f.sub(i).0, s, &taps);
+                    }
                 }
             }
+        }
+        for [above, last] in &mut self.kept {
+            std::mem::swap(above, last);
         }
     }
 }

@@ -13,6 +13,7 @@ use crate::residual::Levels;
 use crate::restore::LrUnits;
 use crate::tape::Tape;
 use crate::tools::{Tool, Tools};
+use crate::util::at;
 
 mod partition;
 mod restoration;
@@ -100,7 +101,30 @@ pub(crate) struct Scratch {
     ctx: Contexts,
     levels: Levels,
     color_map: [Vec<u8>; 2],
+    tx_types: TxTypes,
     tape: Tape,
+}
+
+/// `TxTypes` for the 4x4 blocks of a superblock, a row after another.
+#[derive(Debug)]
+pub(crate) struct TxTypes(Box<[[u8; 32]; 32]>);
+
+impl TxTypes {
+    /// The type of the luma transform block over the 4x4 block at (`col`, `row`).
+    #[inline]
+    pub(crate) fn get(&self, col: usize, row: usize) -> usize {
+        usize::from(at(&at(&*self.0, row % 32), col % 32))
+    }
+
+    /// Sets the type over the `w` by `h` blocks from (`col`, `row`).
+    #[inline]
+    pub(crate) fn set(&mut self, [col, row]: [usize; 2], [w, h]: [usize; 2], tx_type: usize) {
+        for row in self.0.iter_mut().skip(row % 32).take(h) {
+            for v in row.iter_mut().skip(col % 32).take(w) {
+                *v = tx_type as u8;
+            }
+        }
+    }
 }
 
 impl Scratch {
@@ -116,6 +140,7 @@ impl Scratch {
             ctx: Contexts::new(cols, rows, limits)?,
             levels: Levels::new(),
             color_map: [vec![0; 64 * 64], vec![0; 64 * 64]],
+            tx_types: TxTypes(Box::new([[0; 32]; 32])),
             tape: Tape::default(),
         })
     }
@@ -144,6 +169,8 @@ pub(crate) struct Tile<'a, S: Symbols> {
     pub(crate) levels: Levels,
     /// `ColorMapY` and `ColorMapUV`, 64 entries a row.
     pub(crate) color_map: [Vec<u8>; 2],
+    /// `TxTypes` of the superblock being read.
+    pub(crate) tx_types: TxTypes,
     /// What was read, for the painter.
     pub(crate) tape: Tape,
 }
@@ -162,6 +189,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
             ctx,
             levels,
             color_map,
+            tx_types,
             tape,
         } = scratch;
         Self {
@@ -177,6 +205,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
             read_deltas: false,
             levels,
             color_map,
+            tx_types,
             tape,
         }
     }
@@ -188,6 +217,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
             ctx: self.ctx,
             levels: self.levels,
             color_map: self.color_map,
+            tx_types: self.tx_types,
             tape: self.tape,
         };
         (self.sym, self.cdf, scratch)
@@ -244,6 +274,12 @@ impl<'a, S: Symbols> Tile<'a, S> {
     #[inline]
     pub(crate) fn mi(&self, row: usize, col: usize) -> Mi {
         self.to.mi.get(col, row)
+    }
+
+    /// `InterTxSizes[ row ][ col ]`.
+    #[inline]
+    pub(crate) fn inter_tx_size(&self, row: usize, col: usize) -> usize {
+        usize::from(self.to.mi.cell(col, row).inter_tx_size)
     }
 
     /// Runs one block: `decode_block( r, c, subSize )`.

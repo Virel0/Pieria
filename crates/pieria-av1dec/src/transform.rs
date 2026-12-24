@@ -7,14 +7,16 @@ use pieria_av1_tables::TRANSFORM_ROW_SHIFT;
 
 use crate::consts::{tx_height_log2, tx_width_log2, txtype as t};
 use crate::plane::{Plane, Sample};
+use crate::recon::Dequant;
+use crate::tape::Levels;
 use crate::util::{at, clip1, idx};
 
-mod lanes;
+pub(crate) mod lanes;
 #[cfg(test)]
 mod reference;
-mod steps;
+pub(crate) mod steps;
 
-use lanes::{Narrow, Wide};
+use crate::simd::transform::{self as simd, Job};
 use steps::{Held, Kind, Lanes};
 
 /// How many coefficients a block has at most each way: those past the first 32 are zero.
@@ -44,7 +46,7 @@ impl Coefs {
     }
 
     /// Sets the coefficient at (`row`, `col`), which was zero.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "twins"))]
     pub(crate) fn set(&mut self, row: usize, col: usize, value: i32) {
         if let Some(v) = self.values.get_mut(col * COEF_SIDE + row) {
             *v = value;
@@ -71,6 +73,25 @@ impl Coefs {
         (self.rows, self.cols, self.sum) = (row + 1, col + 1, sum);
     }
 
+    /// Sets the coefficients `levels` gives with `dequant`, all of which were zero.
+    pub(crate) fn load_levels(&mut self, levels: &Levels<'_>, dequant: &Dequant<'_>) {
+        let (mut row, mut col, mut sum) = (0, 0, 0u32);
+        if let (Some((level, negative)), Some(v)) = (levels.first, self.values.first_mut()) {
+            *v = dequant.coef(0, level, negative);
+            sum = v.unsigned_abs();
+        }
+        for (place, level, negative) in levels.iter() {
+            let value = dequant.coef(place, level, negative);
+            if let Some(v) = self.values.get_mut(place) {
+                *v = value;
+            }
+            row = row.max(place % COEF_SIDE);
+            col = col.max(place / COEF_SIDE);
+            sum = sum.wrapping_add(value.unsigned_abs());
+        }
+        (self.rows, self.cols, self.sum) = (row + 1, col + 1, sum);
+    }
+
     /// Sets every coefficient to zero.
     fn clear(&mut self) {
         let cols = self.values.as_chunks_mut::<COEF_SIDE>().0;
@@ -88,6 +109,18 @@ pub(crate) struct Transform {
     pub(crate) tx_type: usize,
     pub(crate) lossless: bool,
     pub(crate) bit_depth: u32,
+}
+
+/// Whether there are transforms of `tx_type` in both passes of a block of `tx_size`: 64
+/// points have the DCT alone, 32 the identity too.
+#[cfg(any(test, feature = "twins"))]
+pub(crate) fn exists(tx_size: usize, tx_type: usize) -> bool {
+    let largest = tx_width_log2(tx_size).max(tx_height_log2(tx_size));
+    kinds(tx_type).into_iter().all(|kind| match kind {
+        Kind::Dct => true,
+        Kind::Adst => largest <= 4,
+        Kind::Identity => largest <= 5,
+    })
 }
 
 /// The transforms of the row pass and of the column pass for `tx_type`.
@@ -145,7 +178,39 @@ fn gain(kind: Kind, n: u32) -> u32 {
 }
 const ROUNDING: u32 = 64;
 
+/// Both passes of a block, the residual added to the block of `to` at `place`. `mids` holds
+/// the values between them, a row after another.
+struct Run<'a, T: Sample> {
+    passes: Passes,
+    coefs: &'a Coefs,
+    to: &'a mut Plane<T>,
+    place: [usize; 2],
+    mids: &'a mut [i16],
+}
+
+impl<T: Sample> Job for Run<'_, T> {
+    #[inline(always)]
+    fn run<V: Lanes>(self, has: V::Has) {
+        self.passes
+            .run::<V, T>(has, self.coefs, self.to, self.place, self.mids);
+    }
+}
+
 impl Passes {
+    /// Those of a block that isn't lossless.
+    fn of(tr: &Transform) -> Self {
+        let (log2_w, log2_h) = (tx_width_log2(tr.tx_size), tx_height_log2(tr.tx_size));
+        Self {
+            log2_w: log2_w as u32,
+            log2_h: log2_h as u32,
+            kinds: kinds(tr.tx_type),
+            row_shift: idx(&TRANSFORM_ROW_SHIFT, tr.tx_size) as u32,
+            rectangular: log2_w.abs_diff(log2_h) == 1,
+            bit_depth: tr.bit_depth,
+            flips: flips(tr.tx_type),
+        }
+    }
+
     /// Whether no value of either pass can leave 16 bits, for coefficients whose magnitudes
     /// sum to `sum`, in `rows` rows.
     fn is_narrow(&self, sum: u32, rows: usize) -> bool {
@@ -161,10 +226,11 @@ impl Passes {
         first <= LIMIT && second <= LIMIT
     }
 
-    /// Both passes, the residual added to the block of `to` at (`x`, `y`). `mids` holds the
-    /// values between them, a row after another.
+    /// [`Run`] on lanes of type `V`.
+    #[inline(always)]
     fn run<V: Lanes, T: Sample>(
         &self,
+        has: V::Has,
         coefs: &Coefs,
         to: &mut Plane<T>,
         [x, y]: [usize; 2],
@@ -173,20 +239,21 @@ impl Passes {
         let (w, h) = (1usize << self.log2_w, 1usize << self.log2_h);
         let [row_kind, col_kind] = self.kinds;
         let (up_down, left_right) = self.flips;
-        let mut t = [V::default(); 64];
+        let zero = V::from_mids(has, &[]);
+        let mut t = [zero; 64];
         let held = Held::to(self.bit_depth + 8);
         for first in (0..coefs.rows).step_by(V::COUNT) {
             for (j, t) in t.iter_mut().enumerate().take(w) {
-                *t = V::default();
+                *t = zero;
                 if j < coefs.cols {
                     let from = j * COEF_SIDE + first;
-                    *t = V::from_coefs(coefs.values.get(from..).unwrap_or_default());
+                    *t = V::from_coefs(has, coefs.values.get(from..).unwrap_or_default());
                     if self.rectangular {
                         *t = t.scaled(2896);
                     }
                 }
             }
-            steps::inverse(row_kind, self.log2_w, coefs.cols, &mut t, held);
+            V::inverse(row_kind, self.log2_w, coefs.cols, &mut t, held);
             let mids = mids.get_mut(first * w..w * h.min(COEF_SIDE));
             let t = t.get(..w).unwrap_or_default();
             V::put_mids(t, left_right, self.row_shift, mids.unwrap_or_default(), w);
@@ -195,12 +262,12 @@ impl Passes {
         let max = (1u16 << self.bit_depth) - 1;
         for j in (0..w).step_by(V::COUNT) {
             for (i, t) in t.iter_mut().enumerate().take(h) {
-                *t = V::default();
+                *t = zero;
                 if i < coefs.rows {
-                    *t = V::from_mids(mids.get(i * w + j..(i + 1) * w).unwrap_or_default());
+                    *t = V::from_mids(has, mids.get(i * w + j..(i + 1) * w).unwrap_or_default());
                 }
             }
-            steps::inverse(col_kind, self.log2_h, coefs.rows, &mut t, held);
+            V::inverse(col_kind, self.log2_h, coefs.rows, &mut t, held);
             for (i, t) in t.iter().enumerate().take(h) {
                 let i = if up_down { h - 1 - i } else { i };
                 t.add_to(to.row_mut(x + j, y + i, V::COUNT.min(w - j)), max);
@@ -263,38 +330,71 @@ pub(crate) fn add_inverse<T: Sample>(
     place: [usize; 2],
     mids: &mut [i16],
 ) {
-    let (log2_w, log2_h) = (tx_width_log2(tr.tx_size), tx_height_log2(tr.tx_size));
     #[cfg(test)]
     let expected = reference::added(tr, coefs, to, place);
     if tr.lossless {
         lossless(coefs, to, place, tr.bit_depth);
     } else {
-        let passes = Passes {
-            log2_w: log2_w as u32,
-            log2_h: log2_h as u32,
-            kinds: kinds(tr.tx_type),
-            row_shift: idx(&TRANSFORM_ROW_SHIFT, tr.tx_size) as u32,
-            rectangular: log2_w.abs_diff(log2_h) == 1,
-            bit_depth: tr.bit_depth,
-            flips: flips(tr.tx_type),
-        };
+        let passes = Passes::of(tr);
         if tr.tx_type == t::DCT_DCT && coefs.rows == 1 && coefs.cols == 1 {
             let v = passes.flat(at(&coefs.values, 0));
-            for i in 0..1 << log2_h {
-                for sample in to.row_mut(place[0], place[1] + i, 1 << log2_w) {
+            for i in 0..1 << passes.log2_h {
+                for sample in to.row_mut(place[0], place[1] + i, 1 << passes.log2_w) {
                     let sum = Into::<i32>::into(*sample) + v;
                     *sample = T::new(clip1(sum, tr.bit_depth).into());
                 }
             }
-        } else if passes.is_narrow(coefs.sum, coefs.rows) {
-            passes.run::<Narrow, T>(coefs, to, place, mids);
         } else {
-            passes.run::<Wide, T>(coefs, to, place, mids);
+            let narrow = passes.is_narrow(coefs.sum, coefs.rows);
+            let run = Run {
+                passes,
+                coefs,
+                to,
+                place,
+                mids,
+            };
+            if narrow {
+                simd::narrow(run);
+            } else {
+                simd::wide(run);
+            }
         }
     }
     coefs.clear();
     #[cfg(test)]
     reference::check(tr, &expected, to, place);
+}
+
+/// Adds the residual of `coefs` to the block of `to` at its first sample, on lanes of 16 bits
+/// if `narrow`: the picture the vector code leaves, and the one its twin does. None, if the
+/// lanes are too narrow for the coefficients.
+#[cfg(any(test, feature = "twins"))]
+pub(crate) fn with_twin<T: Sample>(
+    tr: &Transform,
+    coefs: &Coefs,
+    to: &Plane<T>,
+    narrow: bool,
+) -> Option<[Plane<T>; 2]> {
+    if narrow && !Passes::of(tr).is_narrow(coefs.sum, coefs.rows) {
+        return None;
+    }
+    let mut both = [to.clone(), to.clone()];
+    for (to, twin) in both.iter_mut().zip([false, true]) {
+        let run = Run {
+            passes: Passes::of(tr),
+            coefs,
+            to,
+            place: [0, 0],
+            mids: &mut vec![0; 32 * 64],
+        };
+        match (narrow, twin) {
+            (true, false) => simd::narrow(run),
+            (true, true) => run.run::<lanes::Narrow>(()),
+            (false, false) => simd::wide(run),
+            (false, true) => run.run::<lanes::Wide>(()),
+        }
+    }
+    Some(both)
 }
 
 #[cfg(test)]

@@ -7,17 +7,19 @@ use crate::inter::{self, MAX_SIDE, Warp, WedgeMasks};
 use crate::intra::Call;
 use crate::picture::{Image, of_either};
 use crate::plane::Grid;
-use crate::tape::{Palettes, Plan, Reel, Transformed};
+use crate::recon::{Dequant, Quantized};
+use crate::tape::{Levels, Palettes, Plan, Reel, Transformed};
 use crate::tile::Bounds;
 use crate::tools::Tools;
 use crate::transform::{Coefs, Transform, add_inverse};
-use crate::util::{at, put};
+use crate::util::at;
 
 /// `BlockDecoded`: which 4x4 blocks of the superblock being decoded, and of the row above and
-/// the column left of it, are decoded, for each plane.
+/// the column left of it, are decoded, for each plane: a bit for each block of a row, that of
+/// the column left the lowest, in rows from the one above down.
 #[derive(Debug, Clone)]
 pub(crate) struct Decoded {
-    flags: Vec<bool>,
+    rows: [[u64; DECODED_SIDE]; 3],
 }
 
 /// The superblock's 32 blocks each way, and one before and one after.
@@ -26,26 +28,38 @@ const DECODED_SIDE: usize = 34;
 impl Decoded {
     fn new() -> Self {
         Self {
-            flags: vec![false; 3 * DECODED_SIDE * DECODED_SIDE],
+            rows: [[0; DECODED_SIDE]; 3],
         }
-    }
-
-    fn place(plane: usize, y: i32, x: i32) -> usize {
-        let (y, x) = ((y + 1).max(0) as usize, (x + 1).max(0) as usize);
-        (plane * DECODED_SIDE + y.min(DECODED_SIDE - 1)) * DECODED_SIDE + x.min(DECODED_SIDE - 1)
     }
 
     /// `BlockDecoded[ plane ][ y ][ x ]`.
     pub(crate) fn get(&self, plane: usize, y: i32, x: i32) -> bool {
-        self.flags
-            .get(Self::place(plane, y, x))
-            .copied()
-            .unwrap_or(false)
+        let rows = self.rows.get(plane);
+        let row = rows.map_or(0, |rows| at(rows, (y + 1) as usize));
+        row >> (x + 1).clamp(0, 63) & 1 == 1
     }
 
-    /// Sets `BlockDecoded[ plane ][ y ][ x ]`.
-    pub(crate) fn set(&mut self, plane: usize, y: i32, x: i32, value: bool) {
-        put(&mut self.flags, Self::place(plane, y, x), value);
+    /// `clear_block_decoded_flags( )` for a plane whose superblocks are `side` blocks wide and
+    /// high, of which `width` and `height` are left in the tile.
+    fn clear(&mut self, plane: usize, side: [usize; 2], [width, height]: [usize; 2]) {
+        let Some((above, rows)) = self.rows.get_mut(plane).and_then(|r| r.split_first_mut()) else {
+            return;
+        };
+        *above = (2 << width.min(side[0] + 1)) - 1;
+        for (y, row) in rows.iter_mut().enumerate().take(side[1] + 1) {
+            *row = u64::from(y < height && y < side[1]);
+        }
+    }
+
+    /// Sets the `w` by `h` blocks from (`x`, `y`).
+    fn set(&mut self, plane: usize, [x, y]: [usize; 2], [w, h]: [usize; 2]) {
+        let bits = ((1 << w) - 1) << (x + 1).min(DECODED_SIDE);
+        if let Some(rows) = self.rows.get_mut(plane) {
+            rows.iter_mut()
+                .skip(y + 1)
+                .take(h)
+                .for_each(|row| *row |= bits);
+        }
     }
 }
 
@@ -124,18 +138,14 @@ impl Painter<'_> {
 
     /// `clear_block_decoded_flags( r, c, sbSize4 )`.
     fn clear_block_decoded(&mut self, row: usize, col: usize) {
-        let sb4 = self.f.sb4 as i32;
         for plane in 0..self.f.num_planes {
             let (sx, sy) = self.f.sub(plane);
-            let width4 = (self.at.col_end.saturating_sub(col) >> sx) as i32;
-            let height4 = (self.at.row_end.saturating_sub(row) >> sy) as i32;
-            for y in -1..=(sb4 >> sy) {
-                for x in -1..=(sb4 >> sx) {
-                    let value = (y < 0 && x < width4) || (x < 0 && y < height4);
-                    self.with.decoded.set(plane, y, x, value);
-                }
-            }
-            self.with.decoded.set(plane, sb4 >> sy, -1, false);
+            let side = [self.f.sb4 >> sx, self.f.sb4 >> sy];
+            let left = [
+                self.at.col_end.saturating_sub(col) >> sx,
+                self.at.row_end.saturating_sub(row) >> sy,
+            ];
+            self.with.decoded.clear(plane, side, left);
         }
     }
 
@@ -159,7 +169,8 @@ impl Painter<'_> {
         }
         for _ in 0..b.transforms {
             if let Some((block, coefs)) = reel.transform() {
-                self.transform_block(b, &mut extras, block, coefs);
+                let levels = reel.levels(&block);
+                self.transform_block(b, &mut extras, block, coefs, levels);
             }
         }
     }
@@ -172,6 +183,7 @@ impl Painter<'_> {
         extras: &mut Extras<'_>,
         block: Transformed,
         coefs: &[u32],
+        levels: Option<Levels<'_>>,
     ) {
         let Transformed { plane, at4, tx, .. } = block;
         let (sx, sy) = self.f.sub(plane);
@@ -180,8 +192,8 @@ impl Painter<'_> {
             ((b.row() >> sy) + at4[1]) * 4,
         ];
         let sb_mask = self.f.sb4 - 1;
-        let sub_row = (((b.row() & sb_mask) >> sy) + at4[1]) as i32;
-        let sub_col = (((b.col() & sb_mask) >> sx) + at4[0]) as i32;
+        let sub_row = ((b.row() & sb_mask) >> sy) + at4[1];
+        let sub_col = ((b.col() & sb_mask) >> sx) + at4[0];
         let (step_x, step_y) = (tx_width(tx) >> 2, tx_height(tx) >> 2);
         if !b.is_inter {
             if at(&b.palettes, plane.min(1)) {
@@ -202,8 +214,16 @@ impl Painter<'_> {
                     y: start[1],
                     have_left: avail_l || at4[0] > 0,
                     have_above: avail_u || at4[1] > 0,
-                    have_above_right: decoded.get(plane, sub_row - 1, sub_col + step_x as i32),
-                    have_below_left: decoded.get(plane, sub_row + step_y as i32, sub_col - 1),
+                    have_above_right: decoded.get(
+                        plane,
+                        sub_row as i32 - 1,
+                        (sub_col + step_x) as i32,
+                    ),
+                    have_below_left: decoded.get(
+                        plane,
+                        (sub_row + step_y) as i32,
+                        sub_col as i32 - 1,
+                    ),
                     mode,
                     log2_w: tx_width_log2(tx),
                     log2_h: tx_height_log2(tx),
@@ -217,7 +237,7 @@ impl Painter<'_> {
                 extras.max_luma = [start[0] + step_x * 4, start[1] + step_y * 4];
             }
         }
-        if !coefs.is_empty() {
+        if !coefs.is_empty() || levels.is_some() {
             let transform = Transform {
                 tx_size: tx,
                 tx_type: block.tx_type,
@@ -225,17 +245,28 @@ impl Painter<'_> {
                 bit_depth: self.f.bit_depth,
             };
             let with = &mut *self.with;
-            with.coefs.load(coefs);
+            if let Some(levels) = levels {
+                let quantized = Quantized {
+                    plane,
+                    tx,
+                    tx_type: block.tx_type,
+                    lossless: b.lossless,
+                };
+                let dequant = Dequant::of(&self.f, &quantized, b.q_index);
+                with.coefs.load_levels(&levels, &dequant);
+            } else {
+                with.coefs.load(coefs);
+            }
             of_either!(&mut *self.picture, p => {
                 if let Some(plane) = p.planes.get_mut(plane) {
                     add_inverse(&transform, &mut with.coefs, plane, start, &mut with.mids);
                 }
             });
         }
-        for i in 0..step_y as i32 {
-            for j in 0..step_x as i32 {
-                self.with.decoded.set(plane, sub_row + i, sub_col + j, true);
-            }
-        }
+        let decoded = &mut self.with.decoded;
+        decoded.set(plane, [sub_col, sub_row], [step_x, step_y]);
     }
 }
+
+#[cfg(test)]
+mod tests;

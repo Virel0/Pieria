@@ -1,6 +1,8 @@
 //! Warped motion (7.11.3.5 to 7.11.3.8): the affine model fitted to a block's neighbours, its
 //! split into two shears, and the prediction of a block through them.
 
+use std::array::from_fn;
+
 use pieria_av1_tables::{DIV_LUT, WARPED_FILTERS};
 
 use super::{Geometry, Rounding};
@@ -187,45 +189,70 @@ pub(crate) fn block_warp<T: Sample>(
     pred: &mut [i16],
 ) {
     let shear = warp.shear;
-    let (last_x, last_y) = (g.last_x as i64, g.last_y as i64);
-    let taps = |offset: i64| {
-        let at = (round2(offset as i32, DIFF_PREC_BITS) as i64 + PIXEL_PREC_SHIFTS).clamp(0, 192)
-            as usize;
-        WARPED_FILTERS.get(at * 8..at * 8 + 8).unwrap_or_default()
-    };
+    let last_y = g.last_y as i64;
     for i8 in 0..g.h.div_ceil(8) {
         for j8 in 0..g.w.div_ceil(8) {
             let (x4, y4) = warp.centre(g, j8 * 8, i8 * 8);
             let (ix4, sx4) = (x4 >> PREC_BITS, x4 & ((1 << PREC_BITS) - 1));
             let (iy4, sy4) = (y4 >> PREC_BITS, y4 & ((1 << PREC_BITS) - 1));
-            let mut intermediate = [[0i32; 8]; 15];
-            for (row, i1) in intermediate.iter_mut().zip(-7i64..8) {
-                let y = (iy4 + i1).clamp(0, last_y) as usize;
-                for (out, i2) in row.iter_mut().zip(-4i64..4) {
+            // `intermediate`, a column at a time. The taps' magnitudes sum to 222 at most, so
+            // at 10 bits these fit 16.
+            let mut columns = [[0i16; 15]; 8];
+            for (i, i1) in (-7i64..8).enumerate() {
+                let samples = line(reference, ix4 - 7, (iy4 + i1).clamp(0, last_y), g.last_x);
+                let starts = samples.windows(8).zip(-4i64..4);
+                for (column, (samples, i2)) in columns.iter_mut().zip(starts) {
                     let filter = taps(sx4 + shear.alpha * i2 + shear.beta * i1);
-                    let mut s = 0i32;
-                    for (i3, &tap) in filter.iter().enumerate() {
-                        let x = (ix4 + i2 - 3 + i3 as i64).clamp(0, last_x) as usize;
-                        let sample: i32 = reference.get(x, y).into();
-                        s += i32::from(tap) * sample;
+                    if let Some(out) = column.get_mut(i) {
+                        *out = round2(filtered(samples, filter), rounding.round0) as i16;
                     }
-                    *out = round2(s, rounding.round0);
                 }
             }
-            for i1 in -4i64..4.min(g.h as i64 - i8 as i64 * 8 - 4) {
-                for i2 in -4i64..4.min(g.w as i64 - j8 as i64 * 8 - 4) {
+            let rows = pred.chunks_exact_mut(g.w).skip(i8 * 8).take(8);
+            for (i, (row, i1)) in rows.zip(-4i64..4).enumerate() {
+                let row = row.get_mut(j8 * 8..).unwrap_or_default();
+                for ((out, column), i2) in row.iter_mut().zip(&columns).zip(-4i64..4) {
                     let filter = taps(sy4 + shear.gamma * i2 + shear.delta * i1);
-                    let mut s = 0i32;
-                    for (i3, &tap) in filter.iter().enumerate() {
-                        let row = at(&intermediate, (i1 + i3 as i64 + 4) as usize);
-                        s += i32::from(tap) * at(&row, (i2 + 4) as usize);
-                    }
-                    let to = (i8 * 8 + (i1 + 4) as usize) * g.w + j8 * 8 + (i2 + 4) as usize;
-                    if let Some(slot) = pred.get_mut(to) {
-                        *slot = (round2(s, rounding.round1) - rounding.bias) as i16;
-                    }
+                    let sum = filtered(column.get(i..).unwrap_or_default(), filter);
+                    *out = (round2(sum, rounding.round1) - rounding.bias) as i16;
                 }
             }
         }
     }
 }
+
+/// The filter of `offset` from a sample.
+#[inline(always)]
+fn taps(offset: i64) -> &'static [i8] {
+    let at = (round2(offset as i32, DIFF_PREC_BITS) as i64 + PIXEL_PREC_SHIFTS).clamp(0, 192);
+    WARPED_FILTERS.get(at as usize * 8..).unwrap_or_default()
+}
+
+/// The sum of the first eight of `samples` by the first eight of `taps`.
+#[inline(always)]
+fn filtered(samples: &[i16], taps: &[i8]) -> i32 {
+    let (Some(samples), Some(taps)) = (samples.first_chunk::<8>(), taps.first_chunk::<8>()) else {
+        return 0;
+    };
+    let products = samples.iter().zip(taps);
+    products
+        .map(|(&s, &tap)| i32::from(s) * i32::from(tap))
+        .sum()
+}
+
+/// The 15 samples from `x` on of line `y`, those past the reference's edges held to them.
+#[inline(always)]
+fn line<T: Sample>(reference: Lines<'_, T>, x: i64, y: i64, last_x: usize) -> [i16; 15] {
+    let number = |s: T| Into::<u16>::into(s) as i16;
+    let y = y as usize;
+    if x >= 0
+        && x as usize + 14 <= last_x
+        && let Some(all) = reference.row(x as usize, y, 15).first_chunk::<15>()
+    {
+        return all.map(number);
+    }
+    from_fn(|i| number(reference.get((x + i as i64).clamp(0, last_x as i64) as usize, y)))
+}
+
+#[cfg(test)]
+mod tests;

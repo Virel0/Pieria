@@ -7,9 +7,15 @@
 
 use pieria_core::{Error, Limits};
 
+use crate::picture::Either;
 use crate::pool::{Pool, Pools};
 use crate::shared::Rest;
+use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_twin};
 use crate::simd::interp::Source;
+
+mod grid;
+
+pub(crate) use grid::{Cell, Grid};
 
 /// A sample as a plane holds it: a byte at 8 bits, a 16-bit number above.
 pub(crate) trait Sample:
@@ -19,6 +25,11 @@ pub(crate) trait Sample:
     fn new(v: i32) -> Self;
     /// [`Sample::new`] of a 16-bit number, for loops that stay in 16-bit lanes.
     fn narrow(v: i16) -> Self;
+    /// The window `of`, whichever its samples are.
+    fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>>;
+    /// Fills the rows `own` from `lines`, where they lie `stride` apart, but for the first two
+    /// samples of each, which are those it had at `w`.
+    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize);
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
 }
@@ -32,6 +43,16 @@ impl Sample for u8 {
     #[inline(always)]
     fn narrow(v: i16) -> Self {
         v as Self
+    }
+
+    #[inline(always)]
+    fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>> {
+        Either::Bytes(of)
+    }
+
+    #[inline(always)]
+    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
+        carry_bytes(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -48,6 +69,16 @@ impl Sample for u16 {
     #[inline(always)]
     fn narrow(v: i16) -> Self {
         v as Self
+    }
+
+    #[inline(always)]
+    fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>> {
+        Either::Words(of)
+    }
+
+    #[inline(always)]
+    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
+        carry_twin(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -171,13 +202,23 @@ impl<T: Sample> Plane<T> {
         w: usize,
         h: usize,
     ) -> impl Iterator<Item = &mut [T]> {
+        let width = self.width;
         let from = self.place(y).unwrap_or(usize::MAX).min(self.data.len());
-        let rows = self.data.get_mut(from..).unwrap_or_default();
-        let rows = rows.chunks_exact_mut(self.width.max(1)).take(h);
-        rows.map(move |row| {
-            let end = (x + w).min(row.len());
-            row.get_mut(x..end).unwrap_or_default()
+        let mut rest = self.data.get_mut(from..).unwrap_or_default();
+        // The iterator over chunks would divide by the width.
+        (0..h).map_while(move |_| {
+            let (row, after) = std::mem::take(&mut rest).split_at_mut_checked(width)?;
+            rest = after;
+            Some(row.get_mut(x..(x + w).min(width)).unwrap_or_default())
         })
+    }
+
+    /// The samples from (`x`, `y`) on, and how far apart those of two lines are; none outside
+    /// the plane.
+    #[inline]
+    pub(crate) fn from(&self, x: usize, y: usize) -> Option<(&[T], usize)> {
+        let at = self.place(y).filter(|_| x < self.width)?;
+        Some((self.data.get(at + x..)?, self.width))
     }
 
     /// The sample at (`x`, `y`), 0 outside the plane.
@@ -237,160 +278,7 @@ impl<'a, T: Sample> From<&'a Plane<T>> for Lines<'a, T> {
     }
 }
 
-/// A value for each block of a picture, in a grid `width` blocks across. Its rows are held in
-/// bands of [`BAND`], each an allocation of its own, so that a large picture's grid stays
-/// within the limit on one allocation.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Grid<T> {
-    bands: Vec<Vec<T>>,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    /// The place of its first value, across and down: a grid may hold a part of the picture.
-    left: usize,
-    top: usize,
-}
-
-/// How many rows of a grid one allocation holds.
-const BAND: usize = 64;
-
-impl<T: Copy + Default> Grid<T> {
-    /// Whether a grid of `width` by `height` values is within `limits`.
-    pub(crate) fn fits(width: usize, height: usize, limits: &Limits) -> Result<(), Error> {
-        let count = (width as u64).saturating_mul(height as u64);
-        limits.elements(count, 0)?;
-        let band = (width as u64).saturating_mul(BAND as u64);
-        limits.allocation(band.saturating_mul(size_of::<T>() as u64), 0)?;
-        Ok(())
-    }
-
-    /// A grid of `width` by `height` default values, within `limits`.
-    pub(crate) fn new(width: usize, height: usize, limits: &Limits) -> Result<Self, Error> {
-        Self::fits(width, height, limits)?;
-        let bands = (0..height.div_ceil(BAND))
-            .map(|i| vec![T::default(); width * BAND.min(height - i * BAND)])
-            .collect();
-        Ok(Self {
-            bands,
-            width,
-            height,
-            left: 0,
-            top: 0,
-        })
-    }
-
-    /// [`Grid::new`] with its bands from `pool`, where [`Grid::release`] puts default values.
-    pub(crate) fn pooled(
-        width: usize,
-        height: usize,
-        limits: &Limits,
-        pool: &Pool<T>,
-    ) -> Result<Self, Error> {
-        Self::fits(width, height, limits)?;
-        let bands =
-            (0..height.div_ceil(BAND)).map(|i| pool.take(width * BAND.min(height - i * BAND)));
-        Ok(Self {
-            bands: bands.collect(),
-            width,
-            height,
-            left: 0,
-            top: 0,
-        })
-    }
-
-    /// Lets go the bands whose rows all lie before `row`, which nobody reads any more, to
-    /// `pool`.
-    pub(crate) fn release(&mut self, row: usize, pool: &Pool<T>) {
-        let whole = row
-            .saturating_sub(self.top)
-            .min(self.height.next_multiple_of(BAND))
-            / BAND;
-        for band in self.bands.iter_mut().take(whole) {
-            // Here and not as the band is taken again: that is by a thread reading a frame's
-            // tiles, which the frame after it waits for.
-            let mut band = std::mem::take(band);
-            band.fill(T::default());
-            pool.put(band);
-        }
-    }
-
-    /// The grid with its first value at (`left`, `top`).
-    pub(crate) fn starting_at(self, left: usize, top: usize) -> Self {
-        Self { left, top, ..self }
-    }
-
-    /// Changes each value that `from` holds too, by the value there.
-    pub(crate) fn copy_from(&mut self, from: &Self, f: impl Fn(&mut T, &T)) {
-        for y in from.top..from.top + from.height {
-            let to = self.part_mut(from.left, y, from.width);
-            to.iter_mut().zip(from.row(y)).for_each(|(to, v)| f(to, v));
-        }
-    }
-
-    /// The values the grid holds of the `w` of row `y` from `x`, none if `x` lies before its
-    /// first: a block starts in the tile that holds it.
-    #[inline]
-    fn part_mut(&mut self, x: usize, y: usize, w: usize) -> &mut [T] {
-        let (Some(x), Some(y)) = (x.checked_sub(self.left), y.checked_sub(self.top)) else {
-            return &mut [];
-        };
-        let at = (y % BAND) * self.width;
-        let x1 = (x + w).min(self.width);
-        let band = self.bands.get_mut(y / BAND);
-        band.and_then(|band| band.get_mut(at + x.min(x1)..at + x1))
-            .unwrap_or_default()
-    }
-
-    /// The value of block (`x`, `y`), the default outside the grid.
-    #[inline]
-    pub(crate) fn get(&self, x: usize, y: usize) -> T {
-        // A place before the first wraps to one past the last.
-        let (x, y) = (x.wrapping_sub(self.left), y.wrapping_sub(self.top));
-        if x >= self.width {
-            return T::default();
-        }
-        self.bands
-            .get(y / BAND)
-            .and_then(|band| band.get((y % BAND) * self.width + x))
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// The values of row `y`; none outside the grid.
-    #[inline]
-    pub(crate) fn row(&self, y: usize) -> &[T] {
-        let y = y.wrapping_sub(self.top);
-        let at = (y % BAND) * self.width;
-        let band = self.bands.get(y / BAND);
-        band.and_then(|band| band.get(at..at + self.width))
-            .unwrap_or_default()
-    }
-
-    /// Changes each value of the `w` by `h` blocks from (`x`, `y`) that the grid holds.
-    #[inline]
-    pub(crate) fn each(&mut self, x: usize, y: usize, w: usize, h: usize, f: impl Fn(&mut T)) {
-        for row in y..(y + h).min(self.top + self.height) {
-            for v in self.part_mut(x, row, w) {
-                f(v);
-            }
-        }
-    }
-
-    /// Changes each value of `w` by `h` blocks from (`x`, `y`) that lie `1 << sub` blocks from
-    /// one to the next, across and down: those a subsampled plane's blocks are held at.
-    #[inline]
-    pub(crate) fn spread(
-        &mut self,
-        [x, y]: [usize; 2],
-        [w, h]: [usize; 2],
-        sub: [usize; 2],
-        f: impl Fn(&mut T),
-    ) {
-        for row in (y..y + (h << sub[1])).step_by(1 << sub[1]) {
-            let values = self.part_mut(x, row, w << sub[0]);
-            values.iter_mut().step_by(1 << sub[0]).for_each(&f);
-        }
-    }
-}
-
+#[cfg(test)]
+use grid::BAND;
 #[cfg(test)]
 mod tests;

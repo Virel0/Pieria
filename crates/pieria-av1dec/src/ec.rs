@@ -1,6 +1,7 @@
 //! The symbol decoder (8.2): the arithmetic decoder of a tile's data, the adaptation of the
 //! CDFs it reads symbols with, and the literals read through it.
 
+use crate::simd::symbols::{Cdf4, Four, Part};
 use crate::util::{at, floor_log2, put};
 
 /// `EC_PROB_SHIFT` and `EC_MIN_PROB` (3).
@@ -26,10 +27,21 @@ pub(crate) trait Symbols {
     /// the count of symbols read with it.
     fn symbol(&mut self, cdf: &mut [u16]) -> usize;
 
-    /// [`Symbols::symbol`] of the four symbols most coefficients are read as.
+    /// [`Symbols::symbol`] of the four symbols most coefficients are read as, read with
+    /// `four`.
     #[inline(always)]
-    fn symbol_of_4(&mut self, cdf: &mut [u16; 5]) -> usize {
-        self.symbol(cdf)
+    fn symbol_of_4<F: Four>(&mut self, _four: F, cdf: &mut Cdf4) -> u32 {
+        self.symbol(cdf) as u32
+    }
+
+    /// Runs `read`, which reads many symbols, with what reads them held by the function
+    /// itself, so that the compiler can keep it in registers.
+    #[inline(always)]
+    fn held<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T
+    where
+        Self: Sized,
+    {
+        read(self)
     }
 
     /// `read_bool( )`.
@@ -104,6 +116,45 @@ fn adapt_fixed<const L: usize>(cdf: &mut [u16; L], symbol: usize) {
     put(cdf, n, count + u16::from(count < 32));
 }
 
+/// The symbol `cdf`, of `L - 1` symbols, gives for `SymbolValue` `value` and `SymbolRange`
+/// `range`, and its part of the range. Adapts `cdf` to it if `adapting`.
+#[inline(always)]
+pub(crate) fn part<const L: usize>(
+    cdf: &mut [u16; L],
+    value: u32,
+    range: u32,
+    adapting: bool,
+) -> Part {
+    let high = range >> 8;
+    // Where a symbol's part of the range ends, going down: the first one's part starts at the
+    // range itself, and the last one's ends at 0.
+    let end = |i: usize, c: u16| {
+        let f = 32768 - u32::from(c);
+        ((high * (f >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT)) + EC_MIN_PROB * (L - 2 - i) as u32
+    };
+    let (mut symbol, mut cur, mut prev) = (0, 0, range);
+    for (i, &c) in cdf.iter().take(L - 2).enumerate() {
+        let end = end(i, c);
+        if L <= 5 {
+            // Of few symbols none is likely enough for a branch to be foreseen.
+            let past = value < end;
+            symbol += u32::from(past);
+            prev = if past { end } else { prev };
+            cur = if past { cur } else { end.max(cur) };
+        } else {
+            cur = end;
+            if value >= cur {
+                break;
+            }
+            (symbol, prev, cur) = (symbol + 1, cur, 0);
+        }
+    }
+    if adapting {
+        adapt_fixed(cdf, symbol as usize);
+    }
+    Part { symbol, cur, prev }
+}
+
 /// Where `SymbolValue` ends in the reader's window: its 16 bits are the top ones.
 const VALUE_AT: u32 = 48;
 
@@ -128,6 +179,15 @@ pub(crate) struct Reader<'a> {
     adapting: bool,
 }
 
+/// The last bytes of the data, fewer than eight, as the first of a number, zeros after them.
+#[cold]
+#[inline(never)]
+fn last_bytes(bytes: &[u8]) -> u64 {
+    let ends = (0..8).rev().map(|i| 8 * i);
+    ends.zip(bytes)
+        .fold(0, |x, (at, &byte)| x | u64::from(byte) << at)
+}
+
 impl<'a> Reader<'a> {
     /// `init_symbol( sz )` over the `sz` bytes of `data`.
     pub(crate) fn new(data: &'a [u8], adapting: bool) -> Self {
@@ -145,15 +205,12 @@ impl<'a> Reader<'a> {
     }
 
     /// Takes as many whole bytes as fit below the window's bits.
-    #[inline]
+    #[inline(always)]
     fn refill(&mut self) {
         let next = self.data.get(self.taken..).unwrap_or_default();
         let bytes = match next.first_chunk::<8>() {
             Some(bytes) => u64::from_be_bytes(*bytes),
-            None => next
-                .iter()
-                .enumerate()
-                .fold(0, |x, (i, &byte)| x | u64::from(byte) << (56 - 8 * i)),
+            None => last_bytes(next),
         };
         // `ahead` is -15 to -1 here. The bits of the last byte that only fits in part are
         // written too, and written again, the same, with the next refill.
@@ -172,7 +229,13 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     fn take(&mut self, cur: u32, prev: u32) {
         let range = prev.wrapping_sub(cur) & 0xFFFF;
-        let bits = (range | 1).leading_zeros() - 16;
+        self.shift(cur, range, (range | 1).ilog2() ^ 15);
+    }
+
+    /// Takes a symbol whose part of the range starts at `cur` and has `range`, which `bits`
+    /// bring back to 32768 at least.
+    #[inline(always)]
+    fn shift(&mut self, cur: u32, range: u32, bits: u32) {
         self.range = range << bits;
         self.window = self.window.wrapping_sub(u64::from(cur) << VALUE_AT) << bits;
         self.ahead -= bits as i32;
@@ -181,40 +244,18 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `SymbolValue`.
+    #[inline(always)]
+    fn value(&self) -> u32 {
+        (self.window >> VALUE_AT) as u32
+    }
+
     /// Reads a symbol with `cdf`, and adapts it.
     #[inline(always)]
     fn fixed<const L: usize>(&mut self, cdf: &mut [u16; L]) -> usize {
-        let value = (self.window >> VALUE_AT) as u32;
-        let range = self.range >> 8;
-        // Where a symbol's part of the range ends, going down: the first one's part starts
-        // at the range itself, and the last one's ends at 0.
-        let end = |i: usize, c: u16| {
-            let f = 32768 - u32::from(c);
-            ((range * (f >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT))
-                + EC_MIN_PROB * (L - 2 - i) as u32
-        };
-        let (mut symbol, mut cur, mut prev) = (0, 0, self.range);
-        for (i, &c) in cdf.iter().take(L - 2).enumerate() {
-            let end = end(i, c);
-            if L <= 5 {
-                // Of few symbols none is likely enough for a branch to be foreseen.
-                let past = value < end;
-                symbol += usize::from(past);
-                prev = if past { end } else { prev };
-                cur = if past { cur } else { end.max(cur) };
-            } else {
-                cur = end;
-                if value >= cur {
-                    break;
-                }
-                (symbol, prev, cur) = (symbol + 1, cur, 0);
-            }
-        }
+        let Part { symbol, cur, prev } = part(cdf, self.value(), self.range, self.adapting);
         self.take(cur, prev);
-        if self.adapting {
-            adapt_fixed(cdf, symbol);
-        }
-        symbol
+        symbol as usize
     }
 
     /// Whether the symbols stayed within the tile's data: the exit process (8.2.4) allows no
@@ -261,18 +302,30 @@ impl Symbols for Reader<'_> {
     }
 
     #[inline(always)]
-    fn symbol_of_4(&mut self, cdf: &mut [u16; 5]) -> usize {
-        self.fixed(cdf)
+    fn symbol_of_4<F: Four>(&mut self, four: F, cdf: &mut Cdf4) -> u32 {
+        let Part { symbol, cur, prev } = four.read(cdf, self.window, self.range, self.adapting);
+        self.take(cur, prev);
+        symbol
+    }
+
+    #[inline(always)]
+    fn held<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let mut held = self.clone();
+        let read = read(&mut held);
+        *self = held;
+        read
     }
 
     #[inline(always)]
     fn bool(&mut self) -> bool {
-        let value = (self.window >> VALUE_AT) as u32;
+        let value = self.value();
         // The one threshold of two symbols of 16384 in 32768 each.
         let cur = ((self.range >> 8) << 7) + EC_MIN_PROB;
         let second = value < cur;
         let (cur, prev) = if second { (0, cur) } else { (cur, self.range) };
-        self.take(cur, prev);
+        // Either part is about half of the range: from 16380 to 32891.
+        let range = prev - cur;
+        self.shift(cur, range, 2 - (range >> 14));
         second
     }
 

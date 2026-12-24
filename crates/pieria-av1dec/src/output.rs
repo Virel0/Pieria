@@ -60,39 +60,65 @@ impl<T: Sample> View<'_, T> {
 
 /// Writes `picture` to `out`: as NV12 at 8 bits, as P010 above.
 pub(crate) fn write<T: Sample>(picture: &View<'_, T>, out: &mut Vec<u8>) {
-    if picture.bit_depth > 8 {
-        let up = 16u32.saturating_sub(picture.bit_depth);
-        write_as(picture, out, |s| (s << up).to_le_bytes());
-    } else {
-        write_as(picture, out, |s| [s as u8]);
-    }
+    Writer::new(picture, out).rows(picture, 0);
 }
 
-/// [`write`] with `bytes` giving the `N` bytes of a sample.
-fn write_as<T: Sample, const N: usize>(
-    picture: &View<'_, T>,
-    out: &mut Vec<u8>,
-    bytes: impl Fn(u16) -> [u8; N],
-) {
-    let (w, h) = (picture.width, picture.height);
-    let cw = w.div_ceil(2);
-    let [luma, cb, cr] = &picture.planes;
-    out.resize(picture.bytes(), 0);
-    let (samples, _) = out.as_chunks_mut::<N>();
-    let (y_out, uv_out) = samples.split_at_mut((w * h).min(samples.len()));
-    for (y, out) in y_out.chunks_exact_mut(w.max(1)).enumerate() {
-        for (out, &s) in out.iter_mut().zip(luma.row(0, y, w)) {
-            *out = bytes(s.into());
+/// Writes a picture as [`write`] does, some rows at a time.
+pub(crate) struct Writer<'o> {
+    luma: &'o mut [u8],
+    chroma: &'o mut [u8],
+}
+
+impl<'o> Writer<'o> {
+    /// What writes a picture of the size and kind of `picture` to `out`.
+    pub(crate) fn new<T: Sample>(picture: &View<'_, T>, out: &'o mut Vec<u8>) -> Self {
+        out.resize(picture.bytes(), 0);
+        let luma = (picture.width * picture.height) << usize::from(picture.bit_depth > 8);
+        let luma = luma.min(out.len());
+        let (luma, chroma) = out.split_at_mut(luma);
+        Self { luma, chroma }
+    }
+
+    /// Writes `rows`, a picture of the same width, as the rows from the even `top` on.
+    pub(crate) fn rows<T: Sample>(&mut self, rows: &View<'_, T>, top: usize) {
+        if rows.bit_depth > 8 {
+            let up = 16u32.saturating_sub(rows.bit_depth);
+            self.rows_as(rows, top, |s| (s << up).to_le_bytes());
+        } else {
+            self.rows_as(rows, top, |s| [s as u8]);
         }
     }
-    if picture.monochrome {
-        uv_out.fill(bytes(1 << (picture.bit_depth - 1)));
-        return;
-    }
-    for (y, out) in uv_out.chunks_exact_mut((2 * cw).max(1)).enumerate() {
-        let samples = cb.row(0, y, cw).iter().zip(cr.row(0, y, cw));
-        for ([u_out, v_out], (&u, &v)) in out.as_chunks_mut().0.iter_mut().zip(samples) {
-            (*u_out, *v_out) = (bytes(u.into()), bytes(v.into()));
+
+    /// [`Writer::rows`] with `bytes` giving the `N` bytes of a sample.
+    fn rows_as<T: Sample, const N: usize>(
+        &mut self,
+        rows: &View<'_, T>,
+        top: usize,
+        bytes: impl Fn(u16) -> [u8; N],
+    ) {
+        let (w, h) = (rows.width, rows.height);
+        let cw = w.div_ceil(2);
+        let [luma, cb, cr] = &rows.planes;
+        let lines = self.luma.as_chunks_mut::<N>().0.chunks_exact_mut(w.max(1));
+        for (y, out) in lines.skip(top).take(h).enumerate() {
+            for (out, &s) in out.iter_mut().zip(luma.row(0, y, w)) {
+                *out = bytes(s.into());
+            }
+        }
+        let lines = self
+            .chroma
+            .as_chunks_mut::<N>()
+            .0
+            .chunks_exact_mut((2 * cw).max(1));
+        for (y, out) in lines.skip(top / 2).take(h.div_ceil(2)).enumerate() {
+            if rows.monochrome {
+                out.fill(bytes(1 << (rows.bit_depth - 1)));
+                continue;
+            }
+            let samples = cb.row(0, y, cw).iter().zip(cr.row(0, y, cw));
+            for ([u_out, v_out], (&u, &v)) in out.as_chunks_mut().0.iter_mut().zip(samples) {
+                (*u_out, *v_out) = (bytes(u.into()), bytes(v.into()));
+            }
         }
     }
 }

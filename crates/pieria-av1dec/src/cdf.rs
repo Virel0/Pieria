@@ -4,6 +4,8 @@
 
 use pieria_av1_tables::{COEFF_DEFAULTS, CoeffDefaults, cdf_intra as intra};
 
+use crate::simd::symbols::Cdf4;
+
 mod layout;
 
 pub(crate) use layout::*;
@@ -120,28 +122,21 @@ impl Cdfs {
     }
 
     /// The CDFs of `coeff_base` for `base_ctx` (the transform size's context and the plane's)
-    /// and those of `coeff_br` for `br_ctx`, each by the coefficient's context.
+    /// and those of `coeff_br` for `br_ctx`, each by the coefficient's context. There are some
+    /// for every context a block can have.
     pub(crate) fn levels(
         &mut self,
         base_ctx: usize,
         br_ctx: usize,
-    ) -> (&mut [[u16; 5]], &mut [[u16; 5]]) {
+    ) -> Option<(&mut [Cdf4; 42], &mut [Cdf4; 21])> {
         // The two arrays lie one after the other.
-        let (base, br) = self
-            .values
-            .split_at_mut_checked(COEFF_BR.start)
-            .unwrap_or_default();
-        let part = |table: Table, contexts: usize, ctx: usize| {
-            let from = ctx * contexts * table.len;
-            from..from + contexts * table.len
-        };
-        let base = base.get_mut(COEFF_BASE.start..).unwrap_or_default();
-        let base = base.get_mut(part(COEFF_BASE, 42, base_ctx));
-        let br = br.get_mut(part(COEFF_BR, 21, br_ctx));
-        (
-            base.unwrap_or_default().as_chunks_mut().0,
-            br.unwrap_or_default().as_chunks_mut().0,
-        )
+        let (base, br) = self.values.split_at_mut_checked(COEFF_BR.start)?;
+        let base = base.get_mut(COEFF_BASE.start + base_ctx * 42 * COEFF_BASE.len..)?;
+        let br = br.get_mut(br_ctx * 21 * COEFF_BR.len..)?;
+        Some((
+            base.as_chunks_mut().0.first_chunk_mut()?,
+            br.as_chunks_mut().0.first_chunk_mut()?,
+        ))
     }
 
     /// Sets every CDF's count of symbols to 0.

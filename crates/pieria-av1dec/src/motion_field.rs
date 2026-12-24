@@ -172,14 +172,22 @@ impl FrameCtx<'_> {
             r as i8 > refs::INTRA && self.relative_dist(hint, own) < 0
         });
         for (y8, slots) in saved.chunks_mut(w8.max(1)).enumerate() {
-            let blocks = mi.row(2 * y8 + 1).iter().skip(1).step_by(2);
-            for (slot, block) in slots.iter_mut().zip(blocks) {
+            let cells = mi.row(2 * y8 + 1).iter().skip(1).step_by(2);
+            // Most cells are of the block the one before is of.
+            let mut last = None;
+            for (slot, cell) in slots.iter_mut().zip(cells) {
+                if let Some((_, motion)) = last.filter(|(before, _)| cell.is_with(before)) {
+                    *slot = motion;
+                    continue;
+                }
+                let block = mi.kept().get(cell);
                 for (r, mv) in block.ref_frame.into_iter().zip(block.mv) {
                     let small = mv.iter().all(|&c| i32::from(c).abs() <= REFMVS_LIMIT);
                     if at(&before, r.max(0) as usize) && small {
                         *slot = (r, mv);
                     }
                 }
+                last = Some((*cell, *slot));
             }
         }
         saved

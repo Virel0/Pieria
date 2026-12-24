@@ -97,3 +97,29 @@ fn samples_filtered_are_the_twins() {
         every_filter(&mids, twins, &[(7, 8192), (11, 0)]);
     }
 }
+
+/// Blocks as wide and high as there are, so that the rows held come round several times.
+#[test]
+fn large_blocks_filtered_are_the_twins() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let (stride, last) = (136, Last { shift: 3, bias: 0 });
+    let words: Vec<u16> = (0..stride * 136)
+        .map(|_| random.below(1024) as u16)
+        .collect();
+    let bytes: Vec<u8> = words.iter().map(|&v| v as u8).collect();
+    let sizes = [(4, 32), (8, 9), (12, 17), (64, 64), (128, 128)];
+    for (w, h) in sizes.into_iter().take(if cfg!(miri) { 3 } else { 5 }) {
+        for step in [1, stride] {
+            let shape = Shape { w, stride, step };
+            for taps in SUBPEL_FILTERS.as_chunks::<8>().0.iter().skip(5).step_by(16) {
+                let (mut got, mut want) = (vec![0; w * h], vec![0; w * h]);
+                u16::filter::<0, 8>(&words, shape, taps, last, &mut got);
+                words_twin::<u16, 0, 8>(&words, shape, taps, last, &mut want);
+                assert_eq!(got, want, "{shape:?} of {h} rows, {taps:?}");
+                u8::filter::<0, 8>(&bytes, shape, taps, last, &mut got);
+                bytes_twin::<0, 8>(&bytes, shape, taps, last, &mut want);
+                assert_eq!(got, want, "{shape:?} of {h} rows, {taps:?}");
+            }
+        }
+    }
+}

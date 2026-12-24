@@ -41,10 +41,9 @@ pub(crate) struct Mi {
     pub(crate) compound_idx: u8,
     /// `InterpFilters`.
     pub(crate) interp_filter: [u8; 2],
-    /// `DeltaLFs`.
-    pub(crate) delta_lf: [i8; 4],
-    /// `TxTypes`, of the luma transform block over this block.
-    pub(crate) tx_type: u8,
+    /// The filter levels its edges are deblocked by ([`FrameCtx::filter_levels`]), which
+    /// `DeltaLFs` go into.
+    pub(crate) levels: [u8; 4],
     /// Whether the block has been decoded in this frame.
     pub(crate) written: bool,
     /// `LoopfilterTxSizes` of each plane. A chroma 4x4 block's is held at the first of the
@@ -177,11 +176,11 @@ impl FrameCtx<'_> {
         i32::from(at(&AC_QLOOKUP, row * 256 + b.clamp(0, 255) as usize))
     }
 
-    /// `get_dc_quant( plane )` and `get_ac_quant( plane )` for a block of `segment` at
-    /// `CurrentQIndex` `current`.
-    pub(crate) fn quant(&self, plane: usize, segment: usize, current: i32) -> (i32, i32) {
+    /// `get_dc_quant( plane )` and `get_ac_quant( plane )` for a block of quantizer
+    /// index `index`.
+    pub(crate) fn quant(&self, plane: usize, index: u8) -> (i32, i32) {
         let q = &self.hdr.quantization;
-        let index = self.qindex(false, segment, current);
+        let index = i32::from(index);
         let (dc, ac) = match plane {
             0 => (q.delta_q_y_dc, 0),
             1 => (q.delta_q_u_dc, q.delta_q_u_ac),

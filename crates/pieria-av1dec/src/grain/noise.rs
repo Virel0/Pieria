@@ -16,7 +16,7 @@ use crate::util::{at, round2};
 
 /// The rows of luma a stripe adds noise to, and how many more it makes to blend with the
 /// next one's.
-const ROWS: usize = 32;
+pub(super) const ROWS: usize = 32;
 const MORE: usize = 2;
 
 /// The noise of one plane for a stripe: rows of `stride` numbers.
@@ -180,28 +180,24 @@ fn chroma_scales<T: Sample>(
     }
 }
 
-/// Makes the noise of `picture` from `grain` in `stripes` and adds it, scaled by `luts`.
-pub(super) fn add<T: Sample>(
-    p: &FilmGrain,
-    grain: &Grain,
-    stripes: &mut Stripes,
-    luts: &[[u8; 256]; 3],
+/// What adds a frame's noise to it, a stripe after another.
+pub(super) struct Adder<'p> {
+    p: &'p FilmGrain,
     depth: Depth,
-    picture: &mut Picture<T>,
-    identity: bool,
-) {
-    let bits = depth.bits;
+    stripes: Stripes,
+    /// Which planes take noise, and what chroma's is scaled by.
+    planes: [(bool, Option<Merge>); 3],
+    /// The grain of each plane, and what scales it.
+    sources: [Vec<i16>; 3],
+    scales: [Scales; 3],
+    /// How noise is added to luma, and to chroma.
+    adding: [Adding; 2],
+    row_scales: Vec<u8>,
+}
+
+/// Which planes take noise, and what chroma's is scaled by.
+fn uses(p: &FilmGrain, bits: u32) -> [(bool, Option<Merge>); 3] {
     let up = bits - 8;
-    let restricted = p.clip_to_restricted_range;
-    let adding = |most: i16| Adding {
-        shift: u32::from(p.grain_scaling_minus_8) + 8,
-        low: if restricted { 16 << up } else { 0 },
-        high: if restricted {
-            most << up
-        } else {
-            (256 << up) - 1
-        },
-    };
     let merge = |luma_mult: u8, mult: u8, offset: u16| {
         (!p.chroma_scaling_from_luma).then(|| Merge {
             luma: i32::from(luma_mult) - 128,
@@ -211,8 +207,7 @@ pub(super) fn add<T: Sample>(
         })
     };
     let from_luma = p.chroma_scaling_from_luma;
-    // Which planes take noise, and what chroma's is scaled by.
-    let planes = [
+    [
         (p.num_y_points > 0, None),
         (
             p.num_cb_points > 0 || from_luma,
@@ -222,27 +217,66 @@ pub(super) fn add<T: Sample>(
             p.num_cr_points > 0 || from_luma,
             merge(p.cr_luma_mult, p.cr_mult, p.cr_offset),
         ),
-    ];
-    let sources = [&grain.luma, &grain.cb, &grain.cr]
-        .map(|grain| grain.iter().map(|&g| g as i16).collect::<Vec<i16>>());
-    let scales = luts.each_ref().map(|lut| Scales::new(lut, bits));
-    let (w, h) = (picture.width, picture.height);
-    let [luma, chroma @ ..] = &mut picture.planes;
-    let mut row_scales = Vec::with_capacity(w);
-    for number in 0..h.div_ceil(ROWS) {
-        let noises = stripes.planes.iter_mut().zip(planes).enumerate();
-        for ((plane, (noise, (used, _))), source) in noises.zip(&sources) {
+    ]
+}
+
+impl<'p> Adder<'p> {
+    /// What adds the noise made of `grain` in `stripes`, scaled by `luts`.
+    pub(super) fn new(
+        p: &'p FilmGrain,
+        grain: &Grain,
+        stripes: Stripes,
+        luts: &[[u8; 256]; 3],
+        depth: Depth,
+        identity: bool,
+    ) -> Self {
+        let bits = depth.bits;
+        let up = bits - 8;
+        let restricted = p.clip_to_restricted_range;
+        let adding = |most: i16| Adding {
+            shift: u32::from(p.grain_scaling_minus_8) + 8,
+            low: if restricted { 16 << up } else { 0 },
+            high: if restricted {
+                most << up
+            } else {
+                (256 << up) - 1
+            },
+        };
+        Self {
+            p,
+            depth,
+            stripes,
+            planes: uses(p, bits),
+            sources: [&grain.luma, &grain.cb, &grain.cr]
+                .map(|grain| grain.iter().map(|&g| g as i16).collect()),
+            scales: luts.each_ref().map(|lut| Scales::new(lut, bits)),
+            adding: [adding(235), adding(if identity { 235 } else { 240 })],
+            row_scales: Vec::new(),
+        }
+    }
+
+    /// Adds the noise of stripe `number` of a frame, each called for once and in order, to the
+    /// `height` rows of `picture`, which is as wide, from `top` on.
+    pub(super) fn stripe<T: Sample>(
+        &mut self,
+        number: usize,
+        picture: &mut Picture<T>,
+        [top, height]: [usize; 2],
+    ) {
+        let w = picture.width;
+        let [luma, chroma @ ..] = &mut picture.planes;
+        let noises = self.stripes.planes.iter_mut().zip(&self.planes).enumerate();
+        for ((plane, (noise, &(used, _))), source) in noises.zip(&self.sources) {
             if used && noise.stride > 0 {
-                noise.make(p, source, depth, plane, [w, number]);
+                noise.make(self.p, source, self.depth, plane, [w, number]);
             }
         }
-        let [luma_noise, chroma_noise @ ..] = &stripes.planes;
-        let [luma_scales, chroma_scales_of @ ..] = &scales;
-        let [(luma_used, _), chroma_uses @ ..] = &planes;
+        let [luma_noise, chroma_noise @ ..] = &self.stripes.planes;
+        let [luma_scales, chroma_scales_of @ ..] = &self.scales;
+        let [(luma_used, _), chroma_uses @ ..] = &self.planes;
+        let [to_luma, to_chroma] = self.adding;
+        let row_scales = &mut self.row_scales;
         // Chroma first: its noise is scaled by the luma without noise.
-        let top = number * ROWS;
-        let height = (h - top).min(ROWS);
-        let most = adding(if identity { 235 } else { 240 });
         let each = chroma.iter_mut().zip(chroma_noise);
         for ((to, noise), (scales, &(used, merge))) in
             each.zip(chroma_scales_of.iter().zip(chroma_uses))
@@ -253,8 +287,8 @@ pub(super) fn add<T: Sample>(
             let rows = to.rows_mut(0, top / 2, w.div_ceil(2), height.div_ceil(2));
             for (i, (row, noise)) in rows.zip(noise.rows.chunks_exact(noise.stride)).enumerate() {
                 let over = luma.row(0, top + i * 2, w);
-                chroma_scales(row, over, merge, scales, &mut row_scales);
-                add_noise(row, &row_scales, noise, most);
+                chroma_scales(row, over, merge, scales, row_scales);
+                add_noise(row, row_scales, noise, to_chroma);
             }
         }
         if *luma_used {
@@ -262,7 +296,7 @@ pub(super) fn add<T: Sample>(
             for (row, noise) in rows.zip(luma_noise.rows.chunks_exact(luma_noise.stride)) {
                 row_scales.clear();
                 row_scales.extend(row.iter().map(|&s| luma_scales.get(s.into())));
-                add_noise(row, &row_scales, noise, adding(235));
+                add_noise(row, row_scales, noise, to_luma);
             }
         }
     }

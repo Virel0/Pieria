@@ -105,7 +105,7 @@ pub(super) fn done_after(f: &FrameCtx<'_>, steps: usize) -> usize {
 
 /// Whether what the filters of the frame `f` describes take is within `limits`.
 pub(super) fn fits(f: &FrameCtx<'_>, limits: &Limits) -> Result<(), Error> {
-    Cdef::new(f, limits)?;
+    Cdef::<u16>::new(f, limits)?;
     Restoration::new(f, limits)?;
     let size = &f.hdr.size;
     let (width, height) = (size.upscaled_width as usize, size.frame_height as usize);
@@ -170,7 +170,7 @@ impl AnyFilters {
 #[derive(Debug)]
 pub(super) struct Filters<T: Copy> {
     deblocks: bool,
-    cdef: Option<Cdef>,
+    cdef: Option<Cdef<T>>,
     restoration: Option<Restoration>,
     /// For a frame with superres, the picture at its upscaled width.
     upscaled: Option<(Upscaler, Picture<T>)>,
