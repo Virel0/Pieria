@@ -66,7 +66,7 @@ came after it, and the command line comes next.
   out is a stream any decoder can read, whose parameter sets and headers are drawn from what the
   profiles allow. A mistake in the parser would be written into the stream with it, so these
   streams prove nothing by themselves: ffmpeg's decoder is what they are compared with.
-- **Which tools the streams reach is counted,** in debug builds only: a test decodes the twelve
+- **Which tools the streams reach is counted,** in debug builds only: a test decodes the thirteen
   committed streams and fails if any of 70 tools and cases goes unused.
 - **Bytes at 8 bits, 16-bit words at 10.** A plane holds one or the other, and what works on
   samples is generic over the two, compiled for each. A stage's code is still written once;

@@ -70,10 +70,14 @@ fn steps(head: &[usize; 8], number: &mut impl FnMut() -> i16) {
     for bytes in [true, false] {
         let mask = if bytes { 255 } else { 1023 };
         let mut some = |n: usize| -> Vec<u16> { (0..n).map(|_| number() as u16 & mask).collect() };
-        // Smooth samples, as only those are filtered: the numbers' last few bits on a level.
-        let level = some(1)[0] / 2;
+        // Smooth samples, as only those are filtered: the numbers' last few bits on a level, up
+        // to the most there is.
+        let level = some(1)[0];
         let (stride, rough) = (8 + head[3] % 9, 1 + head[4] as u16 % 64);
-        let plane: Vec<u16> = some(stride * 8).iter().map(|v| level + v % rough).collect();
+        let plane: Vec<u16> = some(stride * 8)
+            .iter()
+            .map(|v| (level + v % rough).min(mask))
+            .collect();
         let line = 1 + head[0] % 100;
         let lines = [some(line), some(line), some(line)];
         let mut refs = [0; 97];

@@ -401,6 +401,12 @@ pub(super) fn committed() -> Vec<(&'static str, Vec<u8>)> {
             })
             .0,
         ),
+        (
+            // Blocks beside each other with the same indices and vectors, in slices whose lists
+            // give those indices to different pictures: deblocking filters between them.
+            "random-slice-lists",
+            stream(7_000_515, 64, plain).0,
+        ),
     ]
 }
 

@@ -68,3 +68,4 @@ crc random-long-term nv12
 crc random-quarters nv12
 crc random-merge-level p010le
 crc random-steep nv12
+crc random-slice-lists p010le

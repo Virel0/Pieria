@@ -27,7 +27,7 @@ fn own(name: &str) -> PathBuf {
 }
 
 /// The streams `files/make.sh` makes.
-const OWN: [&str; 12] = [
+const OWN: [&str; 13] = [
     "intra-64",
     "inter-32",
     "main10-16",
@@ -40,6 +40,7 @@ const OWN: [&str; 12] = [
     "random-quarters",
     "random-merge-level",
     "random-steep",
+    "random-slice-lists",
 ];
 
 /// Each frame's CRC-32 and size, and the stats.
