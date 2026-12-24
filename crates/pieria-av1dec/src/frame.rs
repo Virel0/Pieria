@@ -5,6 +5,8 @@ use pieria_av1_tables::{AC_QLOOKUP, DC_QLOOKUP};
 use pieria_headers::av1::{FrameHeader, SequenceHeader};
 
 use crate::consts::seg;
+use crate::decoder::Stored;
+use crate::motion_field::MotionField;
 use crate::util::at;
 
 /// A motion vector: its row, then its column, in eighths of a sample.
@@ -43,6 +45,8 @@ pub(crate) struct Mi {
     pub(crate) delta_lf: [i8; 4],
     /// `TxTypes`, of the luma transform block over this block.
     pub(crate) tx_type: u8,
+    /// Whether the block has been decoded in this frame.
+    pub(crate) written: bool,
     /// `LoopfilterTxSizes` of each plane. Unlike the rest, a chroma plane's entry is that of
     /// the chroma 4x4 block at this place counted in the plane's own blocks.
     pub(crate) lf_tx: [u8; 3],
@@ -68,6 +72,54 @@ pub(crate) struct FrameCtx<'a> {
     pub(crate) sb4: usize,
     /// `Quantizer_Matrix`, when the frame uses quantizer matrices.
     pub(crate) qmatrix: Option<&'a [u8]>,
+    /// The frame each of `LAST_FRAME` to `ALTREF_FRAME` names, by reference frame; none for
+    /// an intra frame, or where the stream never held the frame.
+    pub(crate) refs: [Option<&'a Stored>; 8],
+    /// `MotionFieldMvs`, when the frame uses its references' motion vectors.
+    pub(crate) motion: Option<&'a MotionField>,
+    /// `PrevSegmentIds`, a row of `MiCols` after another; all 0 without one.
+    pub(crate) prev_segments: Option<&'a [u8]>,
+}
+
+impl<'a> FrameCtx<'a> {
+    /// The frame `reference` names, if the stream holds it.
+    pub(crate) fn reference(&self, reference: i8) -> Option<&'a Stored> {
+        at(&self.refs, reference.max(0) as usize)
+    }
+
+    /// The same, for the motion field's use of what the frame kept.
+    pub(crate) fn stored(&self, reference: i8) -> Option<&'a Stored> {
+        self.reference(reference)
+    }
+
+    /// `get_relative_dist( a, b )` (5.9.3).
+    pub(crate) fn relative_dist(&self, a: i32, b: i32) -> i32 {
+        if !self.seq.enable_order_hint {
+            return 0;
+        }
+        let m = 1 << self.seq.order_hint_bits_minus_1;
+        let diff = a - b;
+        (diff & (m - 1)) - (diff & m)
+    }
+
+    /// How far `reference` is from the frame in output order: `get_relative_dist(
+    /// OrderHints[ reference ], OrderHint )`.
+    pub(crate) fn distance_to(&self, reference: i8) -> i32 {
+        let hint = at(&self.hdr.order_hints, reference.max(0) as usize);
+        self.relative_dist(i32::from(hint), i32::from(self.hdr.order_hint))
+    }
+
+    /// `MotionFieldMvs[ reference ][ y8 ][ x8 ]`.
+    pub(crate) fn motion_field(&self, reference: i8, x8: usize, y8: usize) -> Mv {
+        self.motion
+            .map_or([i16::MIN; 2], |m| m.get(reference, x8, y8))
+    }
+
+    /// `PrevSegmentIds[ row ][ col ]`.
+    pub(crate) fn prev_segment(&self, row: usize, col: usize) -> u8 {
+        self.prev_segments
+            .map_or(0, |s| at(s, row * self.mi_cols + col))
+    }
 }
 
 impl FrameCtx<'_> {

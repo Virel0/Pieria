@@ -23,17 +23,26 @@ fn own(name: &str) -> PathBuf {
 }
 
 /// The streams `files/make.sh` makes.
-const OWN: [&str; 10] = [
+const OWN: [&str; 19] = [
     "svt-intra",
     "svt-intra10",
     "svt-screen",
     "svt-lossless",
-    "crafted-24",
-    "crafted-26",
-    "crafted-33",
-    "crafted-43",
-    "crafted-58",
-    "crafted-97",
+    "svt-intrabc",
+    "svt-inter",
+    "svt-pyramid10",
+    "svt-scaled",
+    "crafted-29",
+    "crafted-38",
+    "crafted-51",
+    "crafted-66",
+    "crafted-83",
+    "crafted-85",
+    "crafted-91",
+    "crafted-106",
+    "crafted-133",
+    "crafted-165",
+    "crafted-172",
 ];
 
 /// Each frame's CRC-32 and size, and the stats.

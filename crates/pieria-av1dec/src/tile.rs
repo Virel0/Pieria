@@ -7,6 +7,7 @@ use crate::block::Block;
 use crate::cdf::{Cdfs, Table};
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mi};
+use crate::inter::{MAX_SIDE, WedgeMasks};
 use crate::picture::Picture;
 use crate::plane::Grid;
 use crate::tools::{Tool, Tools};
@@ -134,6 +135,10 @@ pub(crate) struct Scratch {
     dequant: Vec<i32>,
     scratch: Vec<i32>,
     pred: Vec<u16>,
+    preds: [Vec<i32>; 2],
+    work: Vec<i32>,
+    mask: Vec<u8>,
+    wedges: WedgeMasks,
 }
 
 impl Scratch {
@@ -147,6 +152,10 @@ impl Scratch {
             dequant: vec![0; 1024],
             scratch: vec![0; 64 * 64],
             pred: vec![0; 64 * 64],
+            preds: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
+            work: Vec::new(),
+            mask: vec![0; MAX_SIDE * MAX_SIDE],
+            wedges: WedgeMasks::new(),
         })
     }
 }
@@ -173,6 +182,13 @@ pub(crate) struct Tile<'a, S: Symbols> {
     pub(crate) scratch: Vec<i32>,
     /// A predicted block's samples.
     pub(crate) pred: Vec<u16>,
+    /// `preds`: an inter block's prediction from each of its reference frames, and the rows
+    /// the interpolation filters work on between their two passes.
+    pub(crate) preds: [Vec<i32>; 2],
+    pub(crate) work: Vec<i32>,
+    /// `Mask`, [`MAX_SIDE`] entries a row, and the wedge masks it may be taken from.
+    pub(crate) mask: Vec<u8>,
+    pub(crate) wedges: WedgeMasks,
 }
 
 impl<'a, S: Symbols> Tile<'a, S> {
@@ -193,6 +209,10 @@ impl<'a, S: Symbols> Tile<'a, S> {
             dequant,
             scratch,
             pred,
+            preds,
+            work,
+            mask,
+            wedges,
         } = scratch;
         Self {
             f,
@@ -210,6 +230,10 @@ impl<'a, S: Symbols> Tile<'a, S> {
             dequant,
             scratch,
             pred,
+            preds,
+            work,
+            mask,
+            wedges,
         }
     }
 
@@ -224,6 +248,10 @@ impl<'a, S: Symbols> Tile<'a, S> {
             dequant: self.dequant,
             scratch: self.scratch,
             pred: self.pred,
+            preds: self.preds,
+            work: self.work,
+            mask: self.mask,
+            wedges: self.wedges,
         };
         (self.sym, self.cdf, scratch)
     }

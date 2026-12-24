@@ -8,6 +8,7 @@ use pieria_headers::av1::{self as headers, MOST_SLOTS, Stream, kind, obus_within
 
 use crate::cdf::Cdfs;
 use crate::error::{DecodeError, unsupported};
+use crate::motion_field::SavedMotion;
 use crate::output::{Frame, Stats, write};
 use crate::picture::Picture;
 use crate::tools::Tools;
@@ -15,7 +16,7 @@ use crate::tools::Tools;
 mod frame;
 
 #[cfg(test)]
-pub(crate) use frame::End;
+pub(crate) use frame::{End, frame_ctx};
 pub(crate) use frame::{FromUnit, TileSource};
 
 /// Where a decoded frame goes: a sink taking each frame in output order.
@@ -27,6 +28,19 @@ pub(crate) struct Stored {
     pub(crate) picture: Picture,
     /// The CDFs the frame ended with, for a frame that names it its primary reference.
     pub(crate) cdfs: Cdfs,
+    /// `RefUpscaledWidth` and `RefFrameHeight`.
+    pub(crate) size: [usize; 2],
+    /// `RefMiRows` and `RefMiCols`.
+    pub(crate) mi_rows: usize,
+    pub(crate) mi_cols: usize,
+    /// Whether it is a key frame or an intra-only frame.
+    pub(crate) intra: bool,
+    /// `SavedOrderHints`: the order hint of each of its reference frames.
+    pub(crate) order_hints: [u8; 8],
+    /// `SavedRefFrames` and `SavedMvs`, of each 8x8 block.
+    pub(crate) motion: SavedMotion,
+    /// `SavedSegmentIds`, a row of `mi_cols` after another.
+    pub(crate) segment_ids: Vec<u8>,
 }
 
 /// An AV1 stream being decoded on the processor. Give it each temporal unit in order, in the

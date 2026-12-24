@@ -57,8 +57,8 @@ fn crafted_streams_decode_to_what_was_crafted() {
 }
 
 /// The crafted streams committed for the integration tests, by the seed each is named for:
-/// between them they reach every coding tool of intra frames (`tests/decode.rs` checks it).
-pub(crate) const COMMITTED: [u64; 6] = [24, 26, 33, 43, 58, 97];
+/// with the encoder-made ones they reach every coding tool (`tests/decode.rs` checks it).
+pub(crate) const COMMITTED: [u64; 11] = [29, 38, 51, 66, 83, 85, 91, 106, 133, 165, 172];
 
 /// Writes the committed streams into the folder `AV1_CRAFTED` names, each as its temporal
 /// units one after another; `tests/files/make.sh` runs this.

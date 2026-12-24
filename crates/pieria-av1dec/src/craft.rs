@@ -9,18 +9,20 @@ use pieria_headers::av1::{self as headers, kind};
 
 use crate::decoder::{Decoder, End, TileSource};
 use crate::output::Frame;
-use crate::transform::OUT_OF_RANGE;
 
 mod bits;
 mod chooser;
+mod frame_out;
 mod headers_out;
+mod plan;
 
 #[cfg(test)]
 mod tests;
 
 use bits::{Writer, obu};
 pub(crate) use chooser::{Chooser, Rng, Taste};
-pub(crate) use headers_out::{Features, FrameSpec, Sequence};
+pub(crate) use frame_out::{Features, FrameSpec, InterSpec, skip_mode_allowed};
+pub(crate) use headers_out::Sequence;
 
 /// What a crafted stream is made with.
 #[derive(Debug, Clone)]
@@ -43,6 +45,9 @@ pub(crate) struct Config {
     pub(crate) tiles_log2: u32,
     /// Whether frames may be smaller than the sequence's size.
     pub(crate) sizes: bool,
+    /// Whether the stream has inter frames, and whether intra frames may copy blocks.
+    pub(crate) inter: bool,
+    pub(crate) intrabc: bool,
 }
 
 impl Config {
@@ -69,8 +74,18 @@ impl Config {
                 restoration: flag(3),
                 separate_uv_delta_q: !mono && flag(2),
                 film_grain: flag(4),
+                interintra: flag(2),
+                masked_compound: flag(2),
+                warped_motion: flag(2),
+                dual_filter: flag(2),
+                jnt_comp: flag(2),
+                ref_frame_mvs: flag(2),
             },
-            units: if reduced { 1 } else { 3 },
+            units: if reduced {
+                1
+            } else {
+                3 + rng.below(3) as usize
+            },
             taste: Taste {
                 likely: [50, 75, 90, 97][rng.below(4) as usize],
                 likely_residual: [100, 100, 100, 97][rng.below(4) as usize],
@@ -82,6 +97,8 @@ impl Config {
             deltas: rng.one_in(2),
             tiles_log2: rng.below(3) as u32,
             sizes: rng.one_in(3),
+            inter: !rng.one_in(4),
+            intrabc: rng.one_in(3),
         }
     }
 }
@@ -140,88 +157,10 @@ fn frame_obu(header: &Writer, tiles: &[Vec<u8>]) -> Vec<u8> {
     obu(kind::FRAME, w.bytes())
 }
 
-/// The settings of the stream's next frame to decode: a key frame for the first, and for
-/// `hidden` one not shown.
-fn frame_spec(
-    config: &Config,
-    rng: &mut Rng,
-    first: bool,
-    hidden: bool,
-    hints: [u8; 8],
-) -> FrameSpec {
-    let seq = &config.seq;
-    let key = first || hidden || rng.one_in(2);
-    let lossless = config.lossless && rng.one_in(2);
-    let base_q_idx = if lossless {
-        0
-    } else {
-        1 + rng.below(u64::from(config.max_q)) as u8
-    };
-    let small = |rng: &mut Rng, n: u64| rng.below(2 * n + 1) as i8 - n as i8;
-    let mut delta_q = [0i8; 5];
-    if !lossless && rng.one_in(2) {
-        delta_q = [0; 5].map(|_| small(rng, 20));
-        if seq.mono {
-            delta_q[1..].fill(0);
-        } else if !seq.separate_uv_delta_q {
-            delta_q.copy_within(1..3, 3);
-        }
-    }
-    let segments = (config.segments && rng.one_in(2)).then(|| {
-        [(); 8].map(|()| {
-            let mut features: Features = [None; 8];
-            if rng.one_in(2) {
-                features[0] = Some(i16::from(small(rng, 60)));
-            }
-            for (j, max) in [(5usize, 8u64), (6, 1), (7, 1)] {
-                if rng.one_in(8) {
-                    features[j] = Some(rng.below(max) as i16);
-                }
-            }
-            features
-        })
-    });
-    let size = (config.sizes && !seq.reduced_still_picture && rng.one_in(2))
-        .then(|| seq.size.map(|s| 1 + rng.below(s as u64) as usize));
-    let deltas = config.deltas && rng.one_in(2);
-    FrameSpec {
-        show_existing: None,
-        frame_type: if key { 0 } else { 2 },
-        show_frame: !hidden,
-        showable_frame: hidden,
-        error_resilient_mode: rng.one_in(2),
-        disable_cdf_update: rng.one_in(4),
-        allow_screen_content_tools: rng.one_in(2),
-        order_hint: 0,
-        refresh_frame_flags: if key && rng.one_in(2) {
-            0xFF
-        } else {
-            rng.below(255) as u8
-        },
-        ref_order_hints: hints,
-        size,
-        render_size: rng
-            .one_in(4)
-            .then(|| [1 + rng.below(300) as usize, 1 + rng.below(300) as usize]),
-        disable_frame_end_update_cdf: rng.one_in(3),
-        tiles_log2: [rng.below(u64::from(config.tiles_log2) + 1) as u32; 2],
-        context_tile: rng.below(256) as u32,
-        base_q_idx,
-        delta_q,
-        qmatrix: (config.qmatrix && rng.one_in(2)).then(|| [(); 3].map(|()| rng.below(16) as u8)),
-        segments,
-        delta_q_res: deltas.then(|| rng.below(4) as u8),
-        delta_lf: (deltas && rng.one_in(2)).then(|| (rng.below(4) as u8, rng.one_in(2))),
-        cdef_bits: rng.below(4) as u8,
-        tx_mode_select: !rng.one_in(4),
-        reduced_tx_set: rng.one_in(4),
-    }
-}
-
 /// Crafts the stream `config` describes.
 pub(crate) fn craft(config: &Config) -> Crafted {
     let mut rng = Rng::new(config.seed);
-    OUT_OF_RANGE.with(|flag| flag.set(false));
+    crate::conform::take();
     let mut decoder = Decoder::new(&Limits::default());
     let mut crafted = Crafted::default();
     let seq = &config.seq;
@@ -232,19 +171,23 @@ pub(crate) fn craft(config: &Config) -> Crafted {
         if number == 0 || rng.one_in(3) {
             unit.extend(obu(kind::SEQUENCE_HEADER, &seq.write()));
         }
-        // One unit in four holds a key frame that isn't shown, then shows it.
+        // One unit in four holds a frame that isn't shown, then shows it.
         let hidden = number > 0 && !seq.reduced_still_picture && rng.one_in(4);
-        let mut spec = frame_spec(
-            config,
-            &mut rng,
-            number == 0,
-            hidden,
-            decoder.ref_order_hints(),
-        );
-        spec.order_hint = order_hint & ((1 << seq.order_hint_bits) - 1);
+        let state = plan::State {
+            hints: decoder.ref_order_hints(),
+            order_hint: order_hint & ((1 << seq.order_hint_bits) - 1),
+        };
         order_hint += 1 + rng.below(3) as u32;
+        let spec = plan::frame_spec(config, &mut rng, number == 0, hidden, &state);
+        let skip_mode = skip_mode_allowed(
+            spec.order_hint,
+            spec.inter
+                .ref_frame_idx
+                .map(|slot| state.hints[usize::from(slot)]),
+            seq.order_hint_bits,
+        );
         let mut header = Writer::default();
-        let tiles = spec.write(seq, &mut header);
+        let tiles = spec.write(seq, skip_mode, &mut header);
         let mut source = Crafting {
             seed: rng.next(),
             taste: config.taste,
@@ -254,20 +197,17 @@ pub(crate) fn craft(config: &Config) -> Crafted {
             frames.push((f.size, f.data.to_vec()));
             Ok(())
         };
-        // The headers are read from a unit whose tiles are placeholders; the tiles are then
-        // chosen under those headers, and the unit written again around them.
         let mut tail = Vec::new();
         if hidden {
             let slot = (0..8)
                 .find(|i| (spec.refresh_frame_flags >> i) & 1 == 1)
                 .unwrap_or(0);
-            spec.refresh_frame_flags |= 1 << slot;
-            header = Writer::default();
-            spec.write(seq, &mut header);
             let mut show = Writer::default();
             show.flag(true).f(slot, 3).trailing();
             tail = obu(kind::FRAME_HEADER, show.bytes());
         }
+        // The headers are read from a unit whose tiles are placeholders; the tiles are then
+        // chosen under those headers, and the unit written again around them.
         let placeholder = [
             unit.clone(),
             frame_obu(&header, &vec![vec![0x80]; tiles]),
@@ -285,11 +225,31 @@ pub(crate) fn craft(config: &Config) -> Crafted {
         unit.extend(tail);
         crafted.units.push(unit);
     }
-    assert_eq!(
-        decoder.last_dropped, None,
-        "a crafted unit was unreadable: {config:?}"
-    );
     crafted.frames = frames;
-    crafted.conformant = !OUT_OF_RANGE.with(|flag| flag.get());
+    crafted.conformant = !crate::conform::take() && decoder.stats().missing_references == 0;
     crafted
+}
+
+/// Runs `test` with what a plain inter frame is decoded under: 64 by 64 at 8 bits, order
+/// hint 4, with `LAST_FRAME` 1 frame back, `BWDREF_FRAME` 1 ahead and `ALTREF_FRAME` 3 ahead;
+/// for the unit tests of what needs a frame's settings.
+pub(crate) fn test_frame(test: impl FnOnce(&crate::frame::FrameCtx<'_>)) {
+    let config = Config::random(1, [64, 64]);
+    let sequence = Sequence {
+        order_hint_bits: 5,
+        mono: false,
+        bit_depth: 8,
+        sb128: false,
+        reduced_still_picture: false,
+        ..config.seq
+    };
+    let seq = pieria_headers::av1::parse_sequence(&sequence.write()).unwrap();
+    let mut hdr = pieria_headers::av1::FrameHeader {
+        order_hint: 4,
+        order_hints: [0, 3, 3, 3, 3, 5, 6, 7],
+        ..Default::default()
+    };
+    (hdr.size.frame_width, hdr.size.frame_height) = (64, 64);
+    (hdr.size.mi_cols, hdr.size.mi_rows) = (16, 16);
+    test(&crate::decoder::frame_ctx(&seq, &hdr, None));
 }

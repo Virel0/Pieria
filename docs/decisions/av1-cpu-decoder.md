@@ -6,21 +6,28 @@ the tile data: OBUs, sequence and frame headers, tile groups and the reference s
 (`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). This first stage decodes on one
 thread in safe Rust and aims at being right; threads, vector code and the command line come
 after it. It is built in three parts, each checked on its own: intra frames, then inter
-frames, then the loop filters, superres and film grain.
+frames with intra block copy, then the loop filters, superres and film grain.
 
-- **Scope of the first part:** key frames and intra-only frames of the Main profile, 4:2:0 and
-  monochrome at 8 or 10 bits: superblocks of 64 and 128 samples with every partition type and
-  block size; every intra mode with its angle deltas, the intra edge filter and its
-  upsampling, filter intra, chroma from luma and palettes with their colour caches; every
-  transform size from 4 to 64 samples, square and rectangular, with the DCT, ADST, identity
-  and one-dimensional types and the Walsh-Hadamard transform of lossless blocks; quantizer
-  matrices, segments, and deltas of the quantizer index and of the loop filter level; tiles;
-  frames smaller than the sequence's size, reduced still picture headers, and frames decoded
-  but shown later (`show_existing_frame`).
+- **Scope of the first two parts:** the Main profile, 4:2:0 and monochrome at 8 or 10 bits.
+  Intra: superblocks of 64 and 128 samples with every partition type and block size; every
+  intra mode with its angle deltas, the intra edge filter and its upsampling, filter intra,
+  chroma from luma and palettes with their colour caches; intra block copy. Inter: every
+  reference frame and pair of them, the stack of candidate vectors with the motion field's
+  temporal candidates, new vectors at every precision; the regular, smooth, sharp and bilinear
+  interpolation filters, one for each direction; reference frames of another size; overlapped
+  motion compensation; local warps and global motion; two predictions averaged, weighted by
+  distance, or blended by a wedge or by their difference; inter-intra prediction with smooth
+  masks and wedges; skip mode. Both: every transform size from 4 to 64 samples, square and
+  rectangular, alone or in a tree, with the DCT, ADST, flipped ADST, identity and
+  one-dimensional types and the Walsh-Hadamard transform of lossless blocks; quantizer
+  matrices, segments (read, or predicted from the frame before), and deltas of the quantizer
+  index and of the loop filter level; tiles; frames smaller than the sequence's size, reduced
+  still picture headers, switch frames, error resilient frames, and frames decoded but shown
+  later (`show_existing_frame`).
 - **Refused as unsupported** (`Error::Unsupported`), as the first frame needing it comes: the
   High and Professional profiles (so 4:4:4, 4:2:2 and 12 bits) and large scale tile decoding,
-  which stay refused; and until their parts are built, inter frames, intra block copy, the
-  deblocking filter, CDEF, loop restoration and superres.
+  which stay refused; and until the third part is built, the deblocking filter, CDEF, loop
+  restoration and superres.
 - **The tables are shared, the processes are not.** The specification's tables (default CDFs,
   scans, the conversion tables of block and transform sizes, filter taps, quantizer steps and
   matrices, film grain's noise) are a crate of their own, `pieria-av1-tables`, copied from the
@@ -30,15 +37,19 @@ frames, then the loop filters, superres and film grain.
   tables it uses for now and should take the crate's instead. The processes the encoder also
   runs to reconstruct what it codes (inverse transforms, intra prediction, and later inter
   prediction and the loop filters) are written again in the decoder rather than shared: two
-  readings of the specification check each other, and the tests decode what the encoder codes
-  and compare it with the encoder's own reconstruction, sample for sample.
-- **Two mistakes of the table script were found by decoding**, and it now checks every table's
-  shape against the specification's: `Mode_To_Txfm` had taken the names in its comments for
-  entries, and `Coeff_Base_Pos_Ctx_Offset` had taken the two halves of each sum for two
-  entries. The quantizer matrices are written as the 30 symmetric 32x32 matrices and the 30
-  32x16 ones the others derive from (9.5.2), a third of the specification's 100,320 entries,
-  after the script checks that the derivation gives back every one of them; a test checks the
-  derived table's CRC-32 against the specification's.
+  readings of the specification check each other, and the tests decode the key frames and
+  inter frames the encoder codes and compare them with the encoder's own reconstruction,
+  sample for sample.
+- **Three mistakes of the table script were found by decoding**, none by reading, and it now
+  checks for each kind: `Mode_To_Txfm` had taken the names in its comments for entries,
+  `Coeff_Base_Pos_Ctx_Offset` had taken the two halves of each sum for two entries, and
+  `Warped_Filters` had lost the signs the specification's text sets apart from their numbers.
+  The script refuses a table whose shape isn't the specification's, a minus sign it can't
+  join to a number, and interpolation filters whose taps don't sum to 128. The quantizer
+  matrices are written as the 30 symmetric 32x32 matrices and the 30 32x16 ones the others
+  derive from (9.5.2), a third of the specification's 100,320 entries, after the script checks
+  that the derivation gives back every one of them; a test checks the derived table's CRC-32
+  against the specification's.
 - **Output** has the shape the GPU decoders hand on: each frame shown, at its upscaled width
   and frame height, as NV12 at 8 bits and as P010 at 10, with its number among the frames
   shown, the size the stream asks it to be shown at, and the tag of the unit that showed it
@@ -49,7 +60,9 @@ frames, then the loop filters, superres and film grain.
   the frame's shape and in mid-grey otherwise, and counted with its superblocks. A tile that
   stays within its data but doesn't end with the padding the specification asks for is kept
   as decoded and counted apart: an encoder may pad otherwise, and concealing its tiles would
-  spoil good pictures.
+  spoil good pictures. A reference frame the stream never held (lost, or before the frame
+  decoding started at), or holds at a size or format a conformant stream couldn't predict
+  from, predicts mid-grey and is counted.
 - **Hostile input:** every frame's planes and grids are allocations within `Limits`, and a
   tile's contexts are made once a frame. Every loop is bounded by the frame's blocks or a
   fixed count: the symbol decoder gives zeros past the end of its data, a tile that reads far
@@ -66,11 +79,14 @@ frames, then the loop filters, superres and film grain.
   parsing runs over a writer that chooses each symbol at random and codes it, so a crafted
   frame holds whatever the syntax allows, with headers written from random settings. The
   crafting decoder reconstructs each frame as it chooses it, and a test checks that decoding
-  the stream gives the same frames; dav1d decodes them as the reference. Two things the
-  writer is steered away from, as the specification requires a conformant stream to keep
-  them and dav1d needn't agree on one that doesn't: a segment past the last active one, and
-  transforms whose intermediate values leave their range (7.13.2), which the writer detects
-  and leaves out.
+  the stream gives the same frames; dav1d decodes them as the reference. The writer is
+  steered where the specification requires something of a conformant stream that random
+  symbols wouldn't keep, as dav1d needn't agree on a stream that breaks it: a segment stays
+  within the active ones; an intra block copy takes a vector that points at decoded samples
+  of its tile, found by trying places, and is chosen only where there is one; a new vector
+  stays near its prediction; frames keep within twice their reference frames' sizes. What it
+  can't steer it detects, and leaves the stream out: transforms whose intermediate values
+  leave their range (7.13.2) and vectors past the largest (6.10.25).
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
 - **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
@@ -79,8 +95,9 @@ frames, then the loop filters, superres and film grain.
   contexts and writes only its own blocks of the frame, so tiles can go to threads once the
   frame's planes and grids are split by tile, and a tile's superblock rows are decoded in
   order with the prediction and reconstruction kernels apart from the parsing (the inverse
-  transforms, the intra predictors and edge filters), where vector code beside safe twins
-  will go (`simd.md`).
+  transforms, the intra predictors and edge filters, the interpolation and warp filters, the
+  blends), where vector code beside safe twins will go (`simd.md`). A frame's motion field
+  is worked out before its tiles and only read by them.
 
 Why: Much of what a video library gains today is AV1, and a server without a usable GPU has
 only the processor to decode it with. Writing the decoder from the specification keeps

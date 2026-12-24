@@ -4,19 +4,22 @@
 
 use pieria_av1_tables::INTRA_MODE_CONTEXT;
 
-use super::Block;
+use super::mv::some_intrabc_vector;
+use super::{Block, compound};
 use crate::cdf;
 use crate::consts::{
     FRAME_LF_COUNT, MAX_LOOP_FILTER, block, block_height, block_width, mode, refs, seg,
     subsampled_size,
 };
-use crate::ec::Symbols;
+use crate::ec::{Hint, Symbols};
 use crate::tile::Tile;
 use crate::tools::Tool;
 use crate::util::idx;
 
 /// `DELTA_Q_SMALL` and `DELTA_LF_SMALL`.
 const DELTA_SMALL: usize = 3;
+/// The `BILINEAR` interpolation filter.
+const BILINEAR: u8 = 3;
 /// `MAX_ANGLE_DELTA`.
 const MAX_ANGLE_DELTA: i32 = 3;
 
@@ -38,6 +41,24 @@ impl<S: Symbols> Tile<'_, S> {
         self.read_delta_lf(b);
         self.read_deltas = false;
         b.ref_frame = [refs::INTRA, refs::NONE];
+        if self.f.hdr.allow_intrabc {
+            if self.sym.crafting() && some_intrabc_vector(&self.f, &self.at, b).is_none() {
+                // A crafted stream copies only where there is something to copy from.
+                self.sym.hint(Hint::Below(1));
+            }
+            b.use_intrabc = self.read(cdf::INTRABC, 0) == 1;
+        }
+        if b.use_intrabc {
+            self.to.tools.hit(Tool::IntraBc);
+            b.is_inter = true;
+            (b.y_mode, b.uv_mode) = (mode::DC, mode::DC);
+            (b.motion_mode, b.compound_type) = (0, compound::AVERAGE);
+            b.palette_size = [0; 2];
+            b.interp_filter = [BILINEAR; 2];
+            self.find_mv_stack(b);
+            self.assign_mv(b, false);
+            return;
+        }
         b.is_inter = false;
         let above = if b.avail_u {
             self.mi(b.row - 1, b.col).y_mode

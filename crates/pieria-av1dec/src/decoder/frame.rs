@@ -68,6 +68,45 @@ impl<'a> TileSource for FromUnit<'a> {
     }
 }
 
+/// What a frame's tiles decode into: its picture, and the grids of what its blocks leave.
+struct Canvas {
+    picture: Picture,
+    mi: Grid<Mi>,
+    /// `cdef_idx` of each 64x64 block.
+    cdef_idx: Grid<i8>,
+}
+
+/// What is kept of the frame decoded into `canvas` under `f`, ending with `cdfs`.
+fn store(f: &FrameCtx<'_>, canvas: Canvas, cdfs: Cdfs) -> Stored {
+    let (rows, cols) = (f.mi_rows, f.mi_cols);
+    let segmentation = &f.hdr.segmentation;
+    let motion = f.save_motion(&canvas.mi);
+    let segment_ids = if segmentation.segmentation_enabled && !segmentation.segmentation_update_map
+    {
+        f.prev_segments.map_or(vec![0; rows * cols], <[u8]>::to_vec)
+    } else {
+        let mut ids = Vec::with_capacity(rows * cols);
+        for row in 0..rows {
+            ids.extend((0..cols).map(|col| canvas.mi.get(col, row).segment_id));
+        }
+        ids
+    };
+    let size = &f.hdr.size;
+    let mut picture = canvas.picture;
+    picture.width = size.upscaled_width as usize;
+    Stored {
+        picture,
+        cdfs,
+        size: [size.upscaled_width as usize, size.frame_height as usize],
+        mi_rows: rows,
+        mi_cols: cols,
+        intra: f.hdr.is_intra(),
+        order_hints: f.hdr.order_hints,
+        motion,
+        segment_ids,
+    }
+}
+
 /// Conceals a damaged tile: its samples are taken from the same place in `last`, the frame
 /// decoded before, if that has the frame's shape, and are mid-grey otherwise. Gives the
 /// superblocks concealed.
@@ -101,7 +140,7 @@ fn conceal(picture: &mut Picture, f: &FrameCtx<'_>, at: Bounds, last: Option<&St
 }
 
 /// What the frame of `header` is decoded under.
-fn frame_ctx<'a>(
+pub(crate) fn frame_ctx<'a>(
     seq: &'a SequenceHeader,
     header: &'a headers::FrameHeader,
     qmatrix: Option<&'a [u8]>,
@@ -120,6 +159,9 @@ fn frame_ctx<'a>(
         sb_size: if big { block::B128X128 } else { block::B64X64 },
         sb4: if big { 32 } else { 16 },
         qmatrix,
+        refs: [None; 8],
+        motion: None,
+        prev_segments: None,
     }
 }
 
@@ -127,20 +169,13 @@ impl Decoder {
     /// The CDFs a frame starts from: the defaults, or those its primary reference frame
     /// ended with (`load_cdfs`), their symbol counts cleared.
     fn start_cdfs(&self, header: &headers::FrameHeader, decode: &headers::Decode) -> Cdfs {
-        let base = header.quantization.base_q_idx;
-        if header.primary_ref_frame == PRIMARY_REF_NONE {
-            return Cdfs::new(base);
-        }
-        let ref_slot = at(&header.ref_frame_idx, usize::from(header.primary_ref_frame));
-        let picture = at(&decode.pictures, usize::from(ref_slot));
-        let stored = picture.and_then(|p| self.slots.get(usize::from(p))?.as_ref());
-        match stored {
+        match self.primary(header, decode) {
             Some(stored) => {
                 let mut cdfs = stored.cdfs.clone();
                 cdfs.clear_counts();
                 cdfs
             }
-            None => Cdfs::new(base),
+            None => Cdfs::new(header.quantization.base_q_idx),
         }
     }
 
@@ -170,29 +205,62 @@ impl Decoder {
         }
         let limits = self.limits;
         let size = &header.size;
-        let mut picture = Picture::new(
-            size.frame_width as usize,
-            size.frame_height as usize,
-            u32::from(color.bit_depth()),
-            color.mono_chrome,
-            &limits,
-        )?;
         let (cols, rows) = (size.mi_cols as usize, size.mi_rows as usize);
-        // Blocks reach up to a superblock past the frame's last 4x4 block.
-        let mut mi: Grid<Mi> = Grid::new(cols + 32, rows + 32, &limits)?;
-        let mut cdef_idx: Grid<i8> =
-            Grid::new(cols.div_ceil(16) + 2, rows.div_ceil(16) + 2, &limits)?;
-        let mut cdfs = self.start_cdfs(header, decode);
-        let mut tools = std::mem::take(&mut self.tools);
-        tools.hit_if(color.bit_depth() == 10, Tool::TenBit);
-        tools.hit_if(color.mono_chrome, Tool::Monochrome);
-        tools.hit_if(frame.tiles.len() > 1, Tool::Tiles);
-        let (qmatrix, last) = (self.qmatrix.clone(), self.last.clone());
-        let f = frame_ctx(&seq, header, qmatrix.as_deref().map(|m| &m[..]));
+        let mut canvas = Canvas {
+            picture: Picture::new(
+                size.frame_width as usize,
+                size.frame_height as usize,
+                u32::from(color.bit_depth()),
+                color.mono_chrome,
+                &limits,
+            )?,
+            // Blocks reach up to a superblock past the frame's last 4x4 block.
+            mi: Grid::new(cols + 32, rows + 32, &limits)?,
+            cdef_idx: Grid::new(cols.div_ceil(16) + 2, rows.div_ceil(16) + 2, &limits)?,
+        };
+        let cdfs = self.start_cdfs(header, decode);
+        self.tools.hit_if(color.bit_depth() == 10, Tool::TenBit);
+        self.tools.hit_if(color.mono_chrome, Tool::Monochrome);
+        self.tools.hit_if(frame.tiles.len() > 1, Tool::Tiles);
+        let qmatrix = self.qmatrix.clone();
+        let held = self.references(header, decode, &canvas.picture);
+        let primary = self.primary(header, decode);
+        let mut f = frame_ctx(&seq, header, qmatrix.as_deref().map(|m| &m[..]));
+        for (slot, stored) in f.refs.iter_mut().skip(1).zip(&held) {
+            *slot = stored.as_deref();
+        }
+        let segmentation = &header.segmentation;
+        f.prev_segments = primary
+            .as_deref()
+            .filter(|p| segmentation.segmentation_enabled && (p.mi_rows, p.mi_cols) == (rows, cols))
+            .map(|p| &p.segment_ids[..]);
+        let field = if header.use_ref_frame_mvs {
+            Some(f.estimate_motion_field(&limits)?)
+        } else {
+            None
+        };
+        f.motion = field.as_ref();
+        let cdfs = self.decode_tiles(source, frame, f, &mut canvas, cdfs)?;
+        Ok(store(&f, canvas, cdfs))
+    }
+
+    /// Decodes a frame's tiles into `canvas`, each starting from `cdfs`. Gives the CDFs the
+    /// frame ends with.
+    fn decode_tiles<T: TileSource>(
+        &mut self,
+        source: &mut T,
+        frame: &headers::Frame,
+        f: FrameCtx<'_>,
+        canvas: &mut Canvas,
+        cdfs: Cdfs,
+    ) -> Result<Cdfs, DecodeError> {
+        let header = f.hdr;
         let info = &header.tile_info;
         let tile_cols = usize::from(info.tile_cols).max(1);
+        let last = self.last.clone();
+        let mut tools = std::mem::take(&mut self.tools);
         let mut saved = None;
-        let mut scratch = Some(Scratch::new(cols, rows, &limits)?);
+        let mut scratch = Some(Scratch::new(f.mi_cols, f.mi_rows, &self.limits)?);
         for (number, tile) in frame.tiles.iter().enumerate() {
             let (row, col) = (number / tile_cols, number % tile_cols);
             let bounds = Bounds {
@@ -203,9 +271,9 @@ impl Decoder {
             };
             let reader = source.open(number, tile, !header.disable_cdf_update);
             let to = Target {
-                picture: &mut picture,
-                mi: &mut mi,
-                cdef_idx: &mut cdef_idx,
+                picture: &mut canvas.picture,
+                mi: &mut canvas.mi,
+                cdef_idx: &mut canvas.cdef_idx,
                 tools: &mut tools,
             };
             let Some(space) = scratch.take() else {
@@ -218,7 +286,8 @@ impl Decoder {
             let end = source.close(number, sym);
             if !whole || end == End::Past {
                 self.stats.damaged_tiles += 1;
-                self.stats.concealed_blocks += conceal(&mut picture, &f, bounds, last.as_deref());
+                self.stats.concealed_blocks +=
+                    conceal(&mut canvas.picture, &f, bounds, last.as_deref());
             } else if end == End::Untidy {
                 self.stats.untidy_tiles += 1;
             }
@@ -226,20 +295,68 @@ impl Decoder {
                 saved = Some(cdf);
             }
         }
-        if !header.disable_frame_end_update_cdf
-            && let Some(saved) = saved
-        {
-            cdfs = saved;
-        }
         self.tools = tools;
-        picture.width = size.upscaled_width as usize;
-        Ok(Stored { picture, cdfs })
+        Ok(saved
+            .filter(|_| !header.disable_frame_end_update_cdf)
+            .unwrap_or(cdfs))
+    }
+
+    /// The frames `LAST_FRAME` to `ALTREF_FRAME` name, for an inter frame: none where the
+    /// stream never held one, or holds one a conformant stream couldn't predict from (of
+    /// another bit depth or chroma format, or more than twice or less than a sixteenth of
+    /// the frame's size, 7.11.3.3), which is counted and predicts mid-grey.
+    fn references(
+        &mut self,
+        header: &headers::FrameHeader,
+        decode: &headers::Decode,
+        picture: &Picture,
+    ) -> [Option<Arc<Stored>>; 7] {
+        let Some(slots) = decode.references else {
+            return Default::default();
+        };
+        let frame = [
+            header.size.frame_width as usize,
+            header.size.frame_height as usize,
+        ];
+        slots.map(|slot| {
+            let stored = self
+                .slots
+                .get(usize::from(slot))
+                .cloned()
+                .flatten()
+                .filter(|s| {
+                    let fits = |i: usize| {
+                        let (reference, own) = (at(&s.size, i), at(&frame, i));
+                        2 * own >= reference && own <= 16 * reference
+                    };
+                    s.picture.bit_depth == picture.bit_depth
+                        && s.picture.monochrome == picture.monochrome
+                        && fits(0)
+                        && fits(1)
+                });
+            if stored.is_none() {
+                self.stats.missing_references += 1;
+            }
+            stored
+        })
+    }
+
+    /// The frame named as primary reference frame, if there is one and the stream holds it.
+    fn primary(
+        &self,
+        header: &headers::FrameHeader,
+        decode: &headers::Decode,
+    ) -> Option<Arc<Stored>> {
+        if header.primary_ref_frame == PRIMARY_REF_NONE {
+            return None;
+        }
+        let ref_slot = at(&header.ref_frame_idx, usize::from(header.primary_ref_frame));
+        let picture = at(&decode.pictures, usize::from(ref_slot))?;
+        self.slots.get(usize::from(picture))?.clone()
     }
 
     /// Refuses the frames this stage of the decoder doesn't decode yet.
     fn check_stage(&self, header: &headers::FrameHeader) -> Result<(), DecodeError> {
-        check(!header.is_intra(), "AV1 inter frames")?;
-        check(header.allow_intrabc, "AV1 intra block copy")?;
         check(header.size.use_superres, "AV1 superres")?;
         let filter = &header.loop_filter;
         let deblock = filter.loop_filter_level[0] != 0 || filter.loop_filter_level[1] != 0;

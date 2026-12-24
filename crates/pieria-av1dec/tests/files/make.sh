@@ -3,7 +3,7 @@
 # bitstream format, a temporal unit after another. The svt-* ones are encoded by SVT-AV1
 # through ffmpeg as a black box, from ffmpeg's own test sources. The crafted-* ones hold what
 # SVT-AV1 doesn't write (128x128 superblocks, the intra edge filter, monochrome, chroma
-# palettes, loop filter deltas and more): the crate's own test-only writer makes them, from
+# palettes, overlapped motion compensation, distance weights and more): the crate's own test-only writer makes them, from
 # random syntax elements (src/craft.rs).
 # Run it from this folder; the files are committed, so this is only needed to change them.
 # NAME.crc holds the CRC-32 of each frame dav1d puts out (through ffmpeg's libdav1d), as NV12
@@ -37,8 +37,9 @@ svt() {
   esac
 }
 
-# Every stream so far is of intra frames with the loop filters off.
-off=keyint=1:enable-dlf=0:enable-cdef=0:enable-restoration=0:enable-tf=0
+# Every stream so far has the loop filters off.
+filters=enable-dlf=0:enable-cdef=0:enable-restoration=0
+off=keyint=1:$filters:enable-tf=0
 # Key frames of ordinary video: every partition shape and transform size SVT-AV1 chooses,
 # directional modes with angle deltas, chroma from luma, transform types.
 svt svt-intra "testsrc2=size=64x64:rate=24" 2 yuv420p 2 "$off:crf=20:scm=0"
@@ -49,14 +50,33 @@ svt svt-intra10 "testsrc2=size=130x70:rate=24,noise=alls=20:allf=t" 1 yuv420p10l
 svt svt-screen "rgbtestsrc=size=128x128:rate=24" 1 yuv420p 2 "$off:crf=20:scm=1:enable-intrabc=0"
 # Lossless coding: the Walsh-Hadamard transform.
 svt svt-lossless "testsrc2=size=64x48:rate=24" 1 yuv420p 6 "$off:scm=0:lossless=1"
+# Intra block copy, on a grid that repeats.
+svt svt-intrabc "color=c=white:size=384x256:rate=5,drawgrid=w=24:h=24:t=2:c=black,noise=alls=3" \
+  1 yuv420p 2 "$off:crf=25:scm=1:enable-intrabc=1"
+# Inter frames each predicting from the frames before: new and stacked vectors, local warps,
+# transform size trees, skip blocks.
+svt svt-inter "testsrc2=size=64x64:rate=24" 8 yuv420p 4 \
+  "$filters:enable-tf=0:crf=30:scm=0:pred-struct=1"
+# A pyramid at ten bits over a turning picture: frames decoded ahead of their turn and shown
+# later, two reference frames a block, wedges, global motion.
+svt svt-pyramid10 "testsrc2=size=96x64:rate=24,rotate=a=t/3" 9 yuv420p10le 3 \
+  "$filters:crf=28:scm=0"
+# Frames of another size than their reference frames.
+svt svt-scaled "testsrc2=size=128x96:rate=24" 8 yuv420p 6 \
+  "$filters:crf=35:scm=0:resize-mode=1:resize-denom=12:resize-kf-denom=10"
 
 # Written by the crate's test-only writer (src/craft.rs), which dav1d decodes as it does any
 # stream.
 AV1_CRAFTED=$(pwd) cargo test --quiet -p pieria-av1dec --lib craft::tests::write_committed_streams \
   -- --ignored
-crc crafted-24 nv12
-crc crafted-26 nv12
-crc crafted-33 gray10le
-crc crafted-43 p010le
-crc crafted-58 nv12
-crc crafted-97 nv12
+crc crafted-29 nv12
+crc crafted-38 p010le
+crc crafted-51 nv12
+crc crafted-66 p010le
+crc crafted-83 gray10le
+crc crafted-85 nv12
+crc crafted-91 nv12
+crc crafted-106 nv12
+crc crafted-133 nv12
+crc crafted-165 nv12
+crc crafted-172 gray

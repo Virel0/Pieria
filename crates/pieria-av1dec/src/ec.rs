@@ -50,6 +50,17 @@ pub(crate) trait Symbols {
     #[inline(always)]
     fn hint(&mut self, _hint: Hint) {}
 
+    /// Whether the symbols are being chosen by a test's writer, not read.
+    #[inline(always)]
+    fn crafting(&self) -> bool {
+        false
+    }
+
+    /// Asks a test's writer to choose the difference read next so that the vector, `pred`
+    /// plus the difference, is one `valid` accepts; `known` is one such vector.
+    #[inline(always)]
+    fn steer_mv(&mut self, _pred: [i16; 2], _valid: &dyn Fn([i16; 2]) -> bool, _known: [i16; 2]) {}
+
     /// Whether the data ran out or broke a rule: the tile stops.
     fn failed(&self) -> bool {
         false
