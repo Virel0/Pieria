@@ -194,10 +194,10 @@ pub(super) fn with_video(
 }
 
 /// A frame as stored: its time in milliseconds, its data, and whether it's a keyframe.
-pub(super) type Stored = (i64, Vec<u8>, bool);
+pub(crate) type Stored = (i64, Vec<u8>, bool);
 
 /// `name`'s video track: its CodecPrivate and frames, as stored.
-pub(super) fn frames(name: &OsString) -> (Vec<u8>, Vec<Stored>) {
+pub(crate) fn frames(name: &OsString) -> (Vec<u8>, Vec<Stored>) {
     let source = std::fs::File::open(name).unwrap();
     let limits = Limits::default();
     let mkv = pieria_mkv::read(&source, &limits).unwrap();

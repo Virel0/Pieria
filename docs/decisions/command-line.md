@@ -118,7 +118,7 @@ video's keyframes into DIR as JPEG sheets and prints Melete's index of them as o
 [--threshold LEVEL] [--width W] [--api auto|vulkan|vaapi|nvdec|cpu] [--threads N]` prints each
 second's share of black over a window of a video as ffmpeg's `blackframe` measures it
 (`black-frames.md`). Both refuse a stream they don't decode with status 4. `--api cpu` decodes
-H.264 on the processor (`h264-cpu-path.md`).
+H.264 and H.265 on the processor (`h264-cpu-path.md`, `hevc-cpu-path.md`).
 
 `pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264 [--qp N | --bitrate B
 [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset p1..p7]

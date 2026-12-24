@@ -30,7 +30,7 @@ pub(crate) enum Handover {
 pub(crate) struct Stopped {
     pub(crate) failure: Failure,
     pub(crate) handover: Handover,
-    /// Whether `gpu-decode` removes its output: the processor's decoder refused a picture it
+    /// Whether `gpu-decode` removes its output: a decoder on the processor refused a picture it
     /// doesn't decode, which may come part way, after frames were written
     /// (docs/decisions/h264-cpu-path.md).
     pub(crate) discard_output: bool,

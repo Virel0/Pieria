@@ -26,6 +26,7 @@ use super::{Format, Step};
 mod assembly;
 mod stream;
 
+pub(super) use assembly::described;
 pub use stream::Stream;
 
 /// The largest video parameter set ID, plus one.

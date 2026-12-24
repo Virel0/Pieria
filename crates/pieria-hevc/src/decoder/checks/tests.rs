@@ -80,3 +80,22 @@ fn tiles_with_wavefronts_are_refused() {
     let (sps, pps) = sets(&both);
     assert_eq!(refused(&sps, &pps), "HEVC tiles together with wavefronts");
 }
+
+#[test]
+fn profiles_with_tools_the_headers_pass_over_are_refused() {
+    let (mut sps, pps) = sets(&Config::default());
+    // Screen content coding (9).
+    let general = &mut sps.profile_tier_level.general;
+    (general.profile_idc, general.compatibility_flags) = (9, 1 << (31 - 9));
+    assert_eq!(
+        refused(&sps, &pps),
+        "HEVC profiles other than the Main and range extensions ones"
+    );
+    // Such a stream that says it conforms to Main is taken, and one of the range extensions'
+    // profiles that uses none of their tools, as an intra-only encode.
+    sps.profile_tier_level.general.compatibility_flags |= 1 << (31 - 1);
+    assert!(supported(&sps, &pps).is_ok());
+    let general = &mut sps.profile_tier_level.general;
+    (general.profile_idc, general.compatibility_flags) = (4, 1 << (31 - 4));
+    assert!(supported(&sps, &pps).is_ok());
+}

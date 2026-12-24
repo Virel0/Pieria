@@ -355,6 +355,7 @@ dependencies = [
  "pieria-gpu",
  "pieria-h264",
  "pieria-headers",
+ "pieria-hevc",
  "pieria-jpeg",
  "pieria-loudness",
  "pieria-mkv",

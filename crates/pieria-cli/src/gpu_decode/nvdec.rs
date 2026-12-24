@@ -1,6 +1,6 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
 //! through, Vulkan Video, VA-API (H.264, H.265, VC-1 and VP9, [`super::vaapi`]), NVIDIA's NVDEC
-//! (AV1, VC-1 and VP9) or the processor (H.264 only, [`super::cpu`]).
+//! (AV1, VC-1 and VP9) or the processor (H.264 and H.265, [`super::cpu`]).
 
 use std::cell::OnceCell;
 
@@ -10,7 +10,7 @@ use pieria_gpu::decode::Codec;
 use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder, Vp9Decoder};
 use pieria_vaapi::Vaapi;
 
-use super::cpu::{self, CpuDecoder};
+use super::cpu;
 use super::hosted::Hosted;
 use super::run::{Handover, Stopped};
 use super::vp9_choice::{self, Route};
@@ -28,7 +28,7 @@ pub(crate) enum Api {
     Vaapi,
     /// NVIDIA's NVDEC, through CUDA.
     Nvdec,
-    /// Pieria's own H.264 decoder, on the processor.
+    /// Pieria's own H.264 and H.265 decoders, on the processor.
     Cpu,
 }
 
@@ -78,20 +78,16 @@ pub(crate) fn decoder(
     }
 }
 
-/// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's H.264 decoder on
-/// the processor, on `threads` (if none, as many as `pieria_h264::default_threads` gives), where [`cpu::chosen`] says so;
-/// otherwise a GPU's, as [`open_decoder`] opens it.
+/// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's own on the
+/// processor, on `threads` (if none, as many as it takes by default, [`cpu::with_decoder`]),
+/// where [`cpu::chosen`] says so; otherwise a GPU's, as [`open_decoder`] opens it.
 pub(crate) fn with_decoder<R>(
     (api, codec, device): (Api, Codec, Option<usize>),
     (threads, limits): (Option<Threads>, &Limits),
     body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
 ) -> Result<R, Stopped> {
     if cpu::chosen(api, codec, device, &|i| cpu::present(i, limits))? {
-        let threads = threads.unwrap_or_else(pieria_h264::default_threads);
-        let ran = pieria_h264::decode_threaded(threads, *limits, |d| {
-            body(&mut Decoder::Cpu(Box::new(CpuDecoder::new(d, limits))))
-        });
-        return ran.map_err(|e| Stopped::from(crate::failure(e)))?;
+        return cpu::with_decoder(codec, (threads, limits), body);
     }
     let (gpu, mut va) = (OnceCell::new(), None);
     let mut decoder = open_decoder(&gpu, &mut va, api, codec, device, limits)?;
