@@ -44,8 +44,6 @@ pub(crate) struct Mi {
     /// The filter levels its edges are deblocked by ([`FrameCtx::filter_levels`]), which
     /// `DeltaLFs` go into.
     pub(crate) levels: [u8; 4],
-    /// `TxTypes`, of the luma transform block over this block.
-    pub(crate) tx_type: u8,
     /// Whether the block has been decoded in this frame.
     pub(crate) written: bool,
     /// `LoopfilterTxSizes` of each plane. A chroma 4x4 block's is held at the first of the

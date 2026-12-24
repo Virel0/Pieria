@@ -94,10 +94,8 @@ impl<S: Symbols> Tile<'_, S> {
     /// Sets `TxTypes` over a luma transform block.
     pub(crate) fn keep_tx_type(&mut self, block: &TxBlock, tx_type: usize) {
         let (w4, h4) = (tx_width(block.tx) >> 2, tx_height(block.tx) >> 2);
-        let value = tx_type as u8;
-        self.to
-            .mi
-            .each(block.x >> 2, block.y >> 2, w4, h4, |m| m.tx_type = value);
+        self.tx_types
+            .set([block.x >> 2, block.y >> 2], [w4, h4], tx_type);
     }
 
     /// `compute_tx_type( plane, txSz, blockX, blockY )`.
@@ -108,13 +106,13 @@ impl<S: Symbols> Tile<'_, S> {
         }
         let (x4, y4) = (block.x >> 2, block.y >> 2);
         if block.plane == 0 {
-            return usize::from(self.mi(y4, x4).tx_type);
+            return self.tx_types.get(x4, y4);
         }
         let set = self.tx_set(b, block.tx);
         let (tx_type, in_set) = if b.is_inter {
             let x4 = b.col.max(x4 << self.f.sub_x);
             let y4 = b.row.max(y4 << self.f.sub_y);
-            let tx_type = usize::from(self.mi(y4, x4).tx_type);
+            let tx_type = self.tx_types.get(x4, y4);
             (
                 tx_type,
                 at(&tables::TX_TYPE_IN_SET_INTER, set * 16 + tx_type),

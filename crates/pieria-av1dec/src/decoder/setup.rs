@@ -58,12 +58,16 @@ impl Read {
         let (rows, cols) = (f.mi_rows, f.mi_cols);
         let segmentation = &f.hdr.segmentation;
         let kept = segmentation.segmentation_enabled && !segmentation.segmentation_update_map;
-        let segment_ids = if kept {
+        let segment_ids = if !segmentation.segmentation_enabled {
+            // All 0, as they are read where there are none.
+            Vec::new()
+        } else if kept {
             f.prev_segments.map_or(vec![0; rows * cols], <[u8]>::to_vec)
         } else {
             let mut ids = Vec::with_capacity(rows * cols);
             for row in 0..rows {
-                ids.extend(mi.row(row).iter().take(cols).map(|b| b.segment_id));
+                let cells = mi.row(row).iter().take(cols);
+                ids.extend(cells.map(|cell| mi.kept().get(cell).segment_id));
             }
             ids
         };

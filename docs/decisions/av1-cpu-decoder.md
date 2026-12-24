@@ -148,6 +148,12 @@ grain.
     after each superblock, so the tape holds one superblock, whose size bounds it. It is there
     for threads: a frame that starts from the CDFs of the frame before it, as nearly every
     frame does, has to wait until that one is read, and need not wait until it is painted.
+  - The specification's arrays of what each 4x4 block is part of are one grid, and its places
+    hold 8 bytes each: the transform sizes there, and the number of the block they are in, whose
+    34 bytes are kept once, in a list (`plane/grid.rs`). A 1080p frame has 130,000 places and
+    a few thousand blocks, so that is a quarter of the memory to write, read and clear, which
+    several frames at once share a cache for. A tile's list goes to the frame's whole, the
+    numbers in its places moved up by those before.
   - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
     rounded, so 8,192 is taken from each and given back when they are blended. The
     interpolation filters work on whole rows. A direction whose motion is a whole number of

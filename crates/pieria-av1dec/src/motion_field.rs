@@ -173,7 +173,8 @@ impl FrameCtx<'_> {
         });
         for (y8, slots) in saved.chunks_mut(w8.max(1)).enumerate() {
             let blocks = mi.row(2 * y8 + 1).iter().skip(1).step_by(2);
-            for (slot, block) in slots.iter_mut().zip(blocks) {
+            for (slot, cell) in slots.iter_mut().zip(blocks) {
+                let block = mi.kept().get(cell);
                 for (r, mv) in block.ref_frame.into_iter().zip(block.mv) {
                     let small = mv.iter().all(|&c| i32::from(c).abs() <= REFMVS_LIMIT);
                     if at(&before, r.max(0) as usize) && small {

@@ -12,7 +12,7 @@ use pieria_core::{Error, Limits};
 
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::{Either, Picture};
-use crate::plane::{Grid, Plane, Sample};
+use crate::plane::{Cell, Grid, Plane, Sample};
 use crate::simd::cdef::{
     ABSENT, Block, REACH, ROWS, SIDE, Taps, Window, costs, filter, filter_bytes,
 };
@@ -37,12 +37,10 @@ pub(crate) fn direction<T: Sample>(
         }
     }
     let cost = costs(&rows);
-    let (mut best, mut dir) = (0, 0);
-    for (i, &c) in cost.iter().enumerate() {
-        if c > best {
-            (best, dir) = (c, i);
-        }
-    }
+    // The first of the largest, without a branch, which no processor could foretell.
+    let ranked = (0..8).rev().zip(&cost);
+    let best = ranked.fold(0, |best, (i, &c)| best.max(i64::from(c) << 3 | i));
+    let (dir, best) = (7 - (best & 7) as usize, (best >> 3) as i32);
     (dir, (best - at(&cost, (dir + 4) & 7)) >> 10)
 }
 
@@ -166,17 +164,17 @@ impl<T: Sample> Filtering<'_, T> {
             above.get(..self.size[0] + x + SIDE)?;
         }
         let (above, inside) = self.window.split_first_chunk_mut::<REACH>()?;
-        let mut rows = lines.chunks(stride);
         for (i, to) in above.iter_mut().enumerate() {
-            let row = rows.next()?;
             let row = match self.above {
                 Some(above) => above.get(i * self.size[0] + x..)?,
-                None => row,
+                None => lines.get(i * stride..)?,
             };
             *to = *row.first_chunk()?;
         }
-        for (i, (to, row)) in inside.iter_mut().zip(rows).enumerate().take(h + REACH) {
-            let row = row.first_chunk()?;
+        let mut lines = lines.get(REACH * stride..)?;
+        for (i, to) in inside.iter_mut().enumerate().take(h + REACH) {
+            let row = lines.first_chunk()?;
+            lines = lines.get(stride..).unwrap_or_default();
             if kept && i < h {
                 let left = [at(to, w), at(to, w + 1)];
                 T::joined(to, left, row);
@@ -219,18 +217,18 @@ impl<T: Sample> Filtering<'_, T> {
         }
     }
 
-    /// Filters the block at `x` by the strengths `s`, not both 0.
-    fn block(&mut self, x: usize, s: Strengths) {
+    /// Filters the block at `x` by the strengths `s`, not both 0, whose taps are `pri` and
+    /// `sec`.
+    fn block(&mut self, x: usize, s: Strengths, (pri, sec): &(Taps<1>, Taps<2>)) {
         self.load(x);
         let ([w, h], [width, height], y) = (self.block, self.size, self.y);
-        let (pri, sec) = taps(s);
         let inside = [x > 0, x + w < width, y > 0, y + h < height];
         let whole = inside == [true; 4];
         let to = self.plane.rows_mut(x, y, w, h);
         let window = T::window(&self.window);
         if let (Either::Bytes(window), true) = (window, whole) {
             let mut out = [[0; 8]; 8];
-            by_kind!(filter_bytes, w, s, window, h, &pri, &sec, &mut out);
+            by_kind!(filter_bytes, w, s, window, h, pri, sec, &mut out);
             return put_rows(to, &out, w, |v: u8| T::narrow(v.into()));
         }
         let mut lines;
@@ -254,7 +252,7 @@ impl<T: Sample> Filtering<'_, T> {
             height: h,
         };
         let mut out = [[0; 8]; 8];
-        by_kind!(filter, w, s, &block, &pri, &sec, &mut out);
+        by_kind!(filter, w, s, &block, pri, sec, &mut out);
         put_rows(to, &out, w, |v: u16| T::narrow(v as i16));
     }
 }
@@ -351,9 +349,12 @@ impl<T: Sample> Cdef<T> {
     ) {
         let r = line * 2;
         let pairs = mi.row(r).chunks(2).zip(mi.row(r + 1).chunks(2));
-        let filtered = |(i, (above, below)): (usize, (&[Mi], &[Mi]))| {
+        let filtered = |(i, (above, below)): (usize, (&[Cell], &[Cell]))| {
             let idx = usize::try_from(cdef_idx.get(i / 8, r / 16)).ok()?;
-            let skipped = above.iter().chain(below).all(|mi| mi.skip);
+            let skipped = above
+                .iter()
+                .chain(below)
+                .all(|cell| mi.kept().get(cell).skip);
             (!skipped).then_some((i * 2, idx))
         };
         let blocks = pairs.enumerate().take(f.mi_cols.div_ceil(2));
@@ -394,10 +395,13 @@ impl<T: Sample> Cdef<T> {
             tools.hit(Tool::Cdef);
             let [Some(luma), ..] = &planes else { break };
             let [luma, chroma] = strengths(f, luma.plane, [r, c], idx);
-            for (i, plane) in planes.iter_mut().flatten().enumerate() {
-                let s = if i == 0 { luma } else { chroma };
+            let (y, uv) = planes.split_at_mut(1);
+            for (i, (s, planes)) in [(luma, y), (chroma, uv)].into_iter().enumerate() {
                 if s.pri != 0 || s.sec != 0 {
-                    plane.block((c * 4) >> f.sub(i).0, s);
+                    let taps = taps(s);
+                    for plane in planes.iter_mut().flatten() {
+                        plane.block((c * 4) >> f.sub(i).0, s, &taps);
+                    }
                 }
             }
         }

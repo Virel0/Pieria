@@ -18,8 +18,9 @@ use super::job::{Task, Worker};
 /// before it is being painted.
 ///
 /// The grids of the frames read aren't counted. Each has one, which its tiles hold in parts
-/// until they are put together, of 19 MB for a 4K frame; and of an 8K frame the tapes alone may
-/// take more than this, so that no other is read ahead with it.
+/// until they are put together, of 4 MB for a 4K frame and 34 bytes more for each block coded,
+/// 18 MB at most; and of an 8K frame the tapes alone may take more than this, so that no other
+/// is read ahead with it.
 const MOST_READ: usize = 256 << 20;
 
 /// How many frames may be read, or being read, with none of them being painted, besides the

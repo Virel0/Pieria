@@ -95,7 +95,11 @@ impl<S: Symbols> Tile<'_, S> {
         if start_x >= self.f.mi_cols * 4 || start_y >= self.f.mi_rows * 4 {
             return;
         }
-        let luma_tx = usize::from(self.mi(start_y >> 2, start_x >> 2).inter_tx_size);
+        let luma_tx = if b.tx_split {
+            self.inter_tx_size(start_y >> 2, start_x >> 2)
+        } else {
+            b.tx_size
+        };
         if w <= tx_width(luma_tx) && h <= tx_height(luma_tx) {
             let tx = find_tx_size(w, h);
             self.transform_block(b, 0, start, tx, [0, 0]);
@@ -126,7 +130,6 @@ impl<S: Symbols> Tile<'_, S> {
     ) {
         let (start_x, start_y) = (base[0] + 4 * at4[0], base[1] + 4 * at4[1]);
         let (sx, sy) = self.f.sub(plane);
-        let (row, col) = ((start_y << sy) >> 2, (start_x << sx) >> 2);
         let max_x = (self.f.mi_cols * 4) >> sx;
         let max_y = (self.f.mi_rows * 4) >> sy;
         if start_x >= max_x || start_y >= max_y {
@@ -144,13 +147,5 @@ impl<S: Symbols> Tile<'_, S> {
         if !b.skip {
             self.coeffs(b, &block);
         }
-        let (step_x, step_y) = (tx_width(tx) >> 2, tx_height(tx) >> 2);
-        let size = tx as u8;
-        let at = [col >> sx << sx, row >> sy << sy];
-        self.to.mi.spread(at, [step_x, step_y], [sx, sy], |m| {
-            if let Some(slot) = m.lf_tx.get_mut(plane) {
-                *slot = size;
-            }
-        });
     }
 }

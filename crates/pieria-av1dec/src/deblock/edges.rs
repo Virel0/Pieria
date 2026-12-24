@@ -6,7 +6,7 @@ use super::Strengths;
 use super::lines::{Eight, Limits};
 use crate::consts::{block_height, block_width, refs, subsampled_size, tx_height, tx_width};
 use crate::frame::{FrameCtx, Mi};
-use crate::plane::Grid;
+use crate::plane::{Cell, Grid};
 use crate::util::at;
 
 /// Four places of an edge to filter: by filters of up to how many samples, and at which level.
@@ -34,11 +34,11 @@ pub(super) struct Edges<'a> {
 pub(super) struct Line<'a> {
     pub(super) edges: Edges<'a>,
     /// The blocks, and those whose transform sizes are the plane's.
-    pub(super) blocks: &'a [Mi],
-    pub(super) sizes: &'a [Mi],
+    pub(super) blocks: &'a [Cell],
+    pub(super) sizes: &'a [Cell],
     /// The same before a horizontal edge.
-    pub(super) blocks_before: &'a [Mi],
-    pub(super) sizes_before: &'a [Mi],
+    pub(super) blocks_before: &'a [Cell],
+    pub(super) sizes_before: &'a [Cell],
     /// The line's first row of samples.
     pub(super) y: usize,
 }
@@ -110,14 +110,14 @@ impl Line<'_> {
         let &Edges { f, plane, pass, .. } = &self.edges;
         let (sub_x, sub_y) = f.sub(plane);
         let (here, tx) = (
-            self.blocks.get(col << sub_x)?,
+            self.edges.mi.kept().get(self.blocks.get(col << sub_x)?),
             self.sizes.get(col << sub_x)?,
         );
         let tx_size = usize::from(at(&tx.lf_tx, plane));
         // To the end of the transform block, all of which lies in one block.
         let left_in = |tx_size: usize| {
             let w4 = tx_width(tx_size) / 4;
-            w4 - col % w4
+            w4 - (col & (w4 - 1))
         };
         let step = left_in(tx_size);
         // Where the edge lies across its direction.
@@ -126,7 +126,9 @@ impl Line<'_> {
         } else {
             (self.y, tx_height(tx_size))
         };
-        if !place.is_multiple_of(tx_length) {
+        // Every length is a power of two, which spares dividing by it.
+        let within = |length: usize| place & (length - 1) != 0;
+        if within(tx_length) {
             return Some((None, step));
         }
         // Inside an inter block without a residual only the block's own edges count.
@@ -137,7 +139,7 @@ impl Line<'_> {
             } else {
                 block_height(plane_size)
             };
-            if !place.is_multiple_of(length) {
+            if within(length) {
                 return Some((None, step));
             }
         }
@@ -161,7 +163,7 @@ impl Line<'_> {
         };
         let mut level = self.edges.level(here);
         if level == 0 {
-            level = self.edges.level(before);
+            level = self.edges.level(self.edges.mi.kept().get(before));
         }
         let len = match (length, plane) {
             (4, _) => 4,
