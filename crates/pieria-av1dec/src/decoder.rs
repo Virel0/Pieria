@@ -10,7 +10,7 @@ use crate::cdf::Cdfs;
 use crate::error::{DecodeError, unsupported};
 use crate::motion_field::SavedMotion;
 use crate::output::{Frame, Stats, write};
-use crate::picture::Picture;
+use crate::picture::{Image, of_either};
 use crate::tools::{Tool, Tools};
 
 mod filters;
@@ -29,7 +29,7 @@ pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
 /// What is kept of a decoded frame while a reference slot holds it.
 #[derive(Debug)]
 pub(crate) struct Stored {
-    pub(crate) picture: Picture,
+    pub(crate) picture: Image,
     /// The CDFs the frame ended with, for a frame that names it its primary reference.
     pub(crate) cdfs: Cdfs,
     /// `RefUpscaledWidth` and `RefFrameHeight`.
@@ -256,7 +256,7 @@ impl Decoder {
                 .sequence()
                 .is_some_and(|seq| seq.color_config.matrix_coefficients == MC_IDENTITY);
             let mut copy = stored.picture.clone_within(&self.limits)?;
-            crate::grain::apply(grain, &mut copy, identity, &self.limits)?;
+            of_either!(&mut copy, p => crate::grain::apply(grain, p, identity, &self.limits))?;
             // Counted where the grain changes samples: some plane has scaling points.
             let luma = grain.num_y_points > 0;
             let any = luma || grain.num_cb_points > 0 || grain.num_cr_points > 0;
@@ -270,12 +270,16 @@ impl Decoder {
             grained = Some(copy);
         }
         let picture = grained.as_ref().unwrap_or(&stored.picture);
-        write(picture, &mut self.out);
+        let size = of_either!(picture, p => {
+            write(p, &mut self.out);
+            [p.width as u32, p.height as u32]
+        });
+        let (bit_depth, monochrome) = picture.format();
         let frame = Frame {
-            size: [picture.width as u32, picture.height as u32],
+            size,
             render_size: [shown.render_size.0, shown.render_size.1],
-            bit_depth: picture.bit_depth as u8,
-            monochrome: picture.monochrome,
+            bit_depth: bit_depth as u8,
+            monochrome,
             data: &self.out,
             order: self.shown,
             tag: self.tag,

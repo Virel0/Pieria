@@ -7,6 +7,7 @@ use pieria_av1_tables::UPSCALE_FILTER;
 
 use crate::frame::FrameCtx;
 use crate::picture::Picture;
+use crate::plane::Sample;
 use crate::util::{at, clip1, round2};
 
 /// `SUPERRES_SCALE_BITS`, `SUPERRES_EXTRA_BITS`, `SUPERRES_FILTER_TAPS` and
@@ -57,7 +58,7 @@ impl Upscaler {
     }
 
     /// Widens `row` of plane `plane` into `to`.
-    pub(crate) fn row(&self, plane: usize, row: &[u16], to: &mut [u16]) {
+    pub(crate) fn row<T: Sample, U: Sample>(&self, plane: usize, row: &[T], to: &mut [U]) {
         let (step, initial, max_x) = at(&self.places, plane.min(1));
         for (x, slot) in to.iter_mut().enumerate() {
             let src_x = -(1 << SCALE_BITS) + initial + x as i64 * step;
@@ -66,20 +67,20 @@ impl Upscaler {
             let mut sum = 0;
             for k in 0..TAPS {
                 let sample_x = (whole + k as i64 - OFFSET).clamp(0, max_x);
-                sum += i32::from(at(row, sample_x as usize))
-                    * i32::from(at(&UPSCALE_FILTER, phase * TAPS + k));
+                let s: i32 = at(row, sample_x as usize).into();
+                sum += s * i32::from(at(&UPSCALE_FILTER, phase * TAPS + k));
             }
-            *slot = clip1(round2(sum, FILTER_BITS), self.bit_depth);
+            *slot = U::new(clip1(round2(sum, FILTER_BITS), self.bit_depth).into());
         }
     }
 
     /// Widens the luma rows `rows` of `from`, from an even one to an even one, and the chroma
     /// rows beside them into `to`, as far as the frame reaches.
-    pub(crate) fn rows(
+    pub(crate) fn rows<T: Sample>(
         &self,
         f: &FrameCtx<'_>,
-        from: &Picture,
-        to: &mut Picture,
+        from: &Picture<T>,
+        to: &mut Picture<T>,
         rows: Range<usize>,
     ) {
         let planes = from.planes.iter().zip(&mut to.planes);

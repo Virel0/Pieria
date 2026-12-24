@@ -13,6 +13,7 @@
 use std::array::from_fn;
 
 use super::Rounding;
+use crate::plane::Sample;
 use crate::util::at;
 
 /// How far before a sample its filter's first tap lies, and how many samples more than its
@@ -30,8 +31,8 @@ pub(super) struct Taps {
 /// The samples a block is filtered from: `at` is the first one a filter of eight taps each
 /// way reads.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct From<'a> {
-    pub(super) data: &'a [u16],
+pub(super) struct From<'a, T> {
+    pub(super) data: &'a [T],
     pub(super) stride: usize,
     pub(super) at: usize,
 }
@@ -125,8 +126,8 @@ fn pass<T: Copy + Into<i32>>(data: &[T], shape: Shape, taps: &Taps, last: Last, 
 /// The prediction of a block of `w` by `h` samples from the samples `from`, through the
 /// filters `taps` (down, across), none at a whole sample: rows of `w` samples in `pred`, each
 /// less the bias of `rounding`.
-pub(super) fn block(
-    from: From<'_>,
+pub(super) fn block<T: Sample>(
+    from: From<'_, T>,
     [w, h]: [usize; 2],
     taps: [Option<Taps>; 2],
     rounding: Rounding,
@@ -148,7 +149,7 @@ pub(super) fn block(
             let rows = start(at + BEFORE * stride + BEFORE).chunks(stride);
             for (out, row) in pred.chunks_exact_mut(w).zip(rows) {
                 for (out, &s) in out.iter_mut().zip(row) {
-                    *out = ((i32::from(s) << rounding.post) - bias) as i16;
+                    *out = ((Into::<i32>::into(s) << rounding.post) - bias) as i16;
                 }
             }
         }

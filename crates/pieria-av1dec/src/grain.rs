@@ -7,6 +7,7 @@ use pieria_core::{Error, Limits};
 use pieria_headers::av1::FilmGrain;
 
 use crate::picture::Picture;
+use crate::plane::Sample;
 use crate::util::{at, put, round2};
 
 mod noise;
@@ -197,9 +198,9 @@ pub(crate) fn scale(lut: &[u8; 256], index: i32, bits: u32) -> i32 {
 
 /// The film grain synthesis process: adds the grain `p` describes to `picture`.
 /// `identity` is whether the stream's `matrix_coefficients` is `MC_IDENTITY`.
-pub(crate) fn apply(
+pub(crate) fn apply<T: Sample>(
     p: &FilmGrain,
-    picture: &mut Picture,
+    picture: &mut Picture<T>,
     identity: bool,
     limits: &Limits,
 ) -> Result<(), Error> {

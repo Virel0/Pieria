@@ -8,6 +8,7 @@
 use pieria_av1_tables::SGR_PARAMS;
 
 use super::{BLOCK, LrUnit, REACH, STRIDE, Work};
+use crate::plane::Sample;
 use crate::util::{at, round2};
 
 /// `SGRPROJ_RST_BITS` and the constants beside it.
@@ -160,11 +161,11 @@ fn blend(rows: &[(&Boxes, i32, i32)], samples: &[u16], shift: u32, to: &mut [i32
 }
 
 /// The self guided filter process over the block of `work`, into the rows of `to`.
-pub(super) fn self_guided_block<'a>(
+pub(super) fn self_guided_block<'a, T: Sample>(
     work: &mut Work,
     unit: &LrUnit,
     depth: u32,
-    to: impl Iterator<Item = &'a mut [u16]>,
+    to: impl Iterator<Item = &'a mut [T]>,
 ) {
     let set = usize::from(unit.sgr_set);
     let passes = [Pass::new(set, 0), Pass::new(set, 1)];
@@ -216,7 +217,7 @@ pub(super) fn self_guided_block<'a>(
             let flt0 = if passes[0].is_some() { flt0 } else { u };
             let flt1 = if passes[1].is_some() { flt1 } else { u };
             let v = w1 * u + w0 * flt0 + w2 * flt1;
-            *to = round2(v, RST_BITS + PRJ_BITS).max(0).min(max) as u16;
+            *to = T::new(round2(v, RST_BITS + PRJ_BITS).max(0).min(max));
         }
     }
 }

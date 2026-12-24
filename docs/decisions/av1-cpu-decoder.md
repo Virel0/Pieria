@@ -143,8 +143,11 @@ frames with intra block copy, then the loop filters, superres and film grain.
     copied, with the edge repeated.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
-- **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
-  serves 8 and 10 bits. A finished frame is never written again and is shared by reference
+- **A layout for the later stages.** A picture holds bytes at 8 bits and 16-bit numbers at
+  10, for half the memory at 8 bits. What works on samples is written once, generic over the
+  two (`plane.rs`, `Sample`), and which it is gets decided once a block or a frame, not once a
+  sample. The edges of intra prediction, the predictions and what the filters keep are 16 bits
+  at both depths. A finished frame is never written again and is shared by reference
   count; the frame being decoded is owned by one decoder. A tile owns its symbols, CDFs and
   contexts and writes only its own blocks of the frame, so tiles can go to threads once the
   frame's planes and grids are split by tile, and a tile's superblock rows are decoded in

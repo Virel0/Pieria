@@ -57,7 +57,7 @@ pub(super) trait Lanes: Copy + Default {
     /// through `Round2( x, shift )` and held to 16 bits.
     fn put_mids(t: &[Self], reversed: bool, shift: u32, mids: &mut [i16], stride: usize);
     /// Adds the values, each through `Round2( x, 4 )`, to samples of up to `max`.
-    fn add_to(self, samples: &mut [u16], max: u16);
+    fn add_to<T: crate::plane::Sample>(self, samples: &mut [T], max: u16);
 }
 
 /// `cos128( angle )`.

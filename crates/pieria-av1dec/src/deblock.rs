@@ -11,7 +11,7 @@ use crate::consts::{
 };
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
-use crate::plane::{Grid, Plane};
+use crate::plane::{Grid, Plane, Sample};
 use crate::tools::{Tool, Tools};
 use crate::util::{at, put};
 use lines::{EDGE, Lines, Used, filter, reach};
@@ -86,8 +86,8 @@ impl FrameCtx<'_> {
 
 /// The samples across the vertical edge at (`x`, `y`) of a plane, on the four rows from
 /// there, filtered by filters of up to `LEN` samples.
-fn across_rows<const LEN: usize>(
-    plane: &mut Plane,
+fn across_rows<T: Sample, const LEN: usize>(
+    plane: &mut Plane<T>,
     [x, y]: [usize; 2],
     s: &Strength,
     depth: u32,
@@ -97,6 +97,7 @@ fn across_rows<const LEN: usize>(
     for i in 0..4 {
         let row = plane.row(x.saturating_sub(r), y + i, 2 * r);
         for (line, &v) in lines.iter_mut().skip(EDGE - r).zip(row) {
+            let v: u16 = v.into();
             put(line, i, v as i16);
         }
     }
@@ -105,7 +106,7 @@ fn across_rows<const LEN: usize>(
         for i in 0..4 {
             let row = plane.row_mut(x.saturating_sub(r), y + i, 2 * r);
             for (line, v) in lines.iter().skip(EDGE - r).zip(row) {
-                *v = at(line, i) as u16;
+                *v = T::new(at(line, i).into());
             }
         }
     }
@@ -113,8 +114,8 @@ fn across_rows<const LEN: usize>(
 }
 
 /// As [`across_rows`] for the horizontal edge at (`x`, `y`), on the four columns from there.
-fn across_columns<const LEN: usize>(
-    plane: &mut Plane,
+fn across_columns<T: Sample, const LEN: usize>(
+    plane: &mut Plane<T>,
     [x, y]: [usize; 2],
     s: &Strength,
     depth: u32,
@@ -124,7 +125,7 @@ fn across_columns<const LEN: usize>(
     let inner = || (EDGE - r..EDGE + r).zip(y.saturating_sub(r)..);
     for (i, y) in inner() {
         if let (Some(line), Some(row)) = (lines.get_mut(i), plane.row(x, y, 4).first_chunk()) {
-            *line = row.map(|v| v as i16);
+            *line = row.map(|v| Into::<u16>::into(v) as i16);
         }
     }
     let used = filter::<LEN>(&mut lines, s, depth);
@@ -133,7 +134,7 @@ fn across_columns<const LEN: usize>(
             let row = plane.row_mut(x, y, 4);
             row.iter_mut()
                 .zip(at(&lines, i))
-                .for_each(|(v, l)| *v = l as u16);
+                .for_each(|(v, l)| *v = T::new(l.into()));
         }
     }
     used
@@ -153,7 +154,7 @@ struct Edges<'a> {
 impl Edges<'_> {
     /// The edge loop filter process (7.14.2) for the plane's 4x4 blocks on row `row` of the
     /// frame's.
-    fn row(&self, to: &mut Plane, row: usize, tools: &mut Tools) {
+    fn row<T: Sample>(&self, to: &mut Plane<T>, row: usize, tools: &mut Tools) {
         let &Self { f, plane, pass, .. } = self;
         let (sub_x, sub_y) = f.sub(plane);
         let size = &f.hdr.size;
@@ -220,17 +221,24 @@ impl Edges<'_> {
 
     /// Filters four places along the edge at (`x`, `y`) between transform blocks of which the
     /// shorter is `length` samples across the edge.
-    fn edge(&self, to: &mut Plane, at: [usize; 2], length: usize, s: &Strength, tools: &mut Tools) {
+    fn edge<T: Sample>(
+        &self,
+        to: &mut Plane<T>,
+        at: [usize; 2],
+        length: usize,
+        s: &Strength,
+        tools: &mut Tools,
+    ) {
         let depth = self.f.bit_depth;
         let [narrow, wide, widest] = match (self.pass, length, self.plane) {
-            (0, 4, _) => across_rows::<4>(to, at, s, depth),
-            (0, _, 1..) => across_rows::<6>(to, at, s, depth),
-            (0, 8, _) => across_rows::<8>(to, at, s, depth),
-            (0, ..) => across_rows::<16>(to, at, s, depth),
-            (_, 4, _) => across_columns::<4>(to, at, s, depth),
-            (_, _, 1..) => across_columns::<6>(to, at, s, depth),
-            (_, 8, _) => across_columns::<8>(to, at, s, depth),
-            _ => across_columns::<16>(to, at, s, depth),
+            (0, 4, _) => across_rows::<T, 4>(to, at, s, depth),
+            (0, _, 1..) => across_rows::<T, 6>(to, at, s, depth),
+            (0, 8, _) => across_rows::<T, 8>(to, at, s, depth),
+            (0, ..) => across_rows::<T, 16>(to, at, s, depth),
+            (_, 4, _) => across_columns::<T, 4>(to, at, s, depth),
+            (_, _, 1..) => across_columns::<T, 6>(to, at, s, depth),
+            (_, 8, _) => across_columns::<T, 8>(to, at, s, depth),
+            _ => across_columns::<T, 16>(to, at, s, depth),
         };
         tools.hit_if(narrow, Tool::DeblockNarrow);
         tools.hit_if(wide, Tool::DeblockWide8);
@@ -242,10 +250,10 @@ impl Edges<'_> {
 /// rows. The specification filters the vertical edges of the whole frame before the
 /// horizontal ones; a step after another gives the same, since the horizontal edges of a step
 /// reach no row of the next one.
-pub(crate) fn loop_filter(
+pub(crate) fn loop_filter<T: Sample>(
     f: &FrameCtx<'_>,
     mi: &Grid<Mi>,
-    picture: &mut Picture,
+    picture: &mut Picture<T>,
     rows: Range<usize>,
     tools: &mut Tools,
 ) {

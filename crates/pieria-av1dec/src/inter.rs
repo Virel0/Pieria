@@ -11,7 +11,8 @@ use crate::consts::{imode, refs};
 use crate::decoder::Stored;
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mv};
-use crate::plane::Plane;
+use crate::picture::{Image, Picture, of_either};
+use crate::plane::{Plane, Sample};
 use crate::tile::Tile;
 use crate::tools::Tool;
 use crate::util::{at, round2, round2_signed};
@@ -151,8 +152,8 @@ pub(crate) struct Work {
 /// The block inter prediction process (7.11.3.4): `pred`, `g.w` samples a row, takes the
 /// block from `reference` at `at`, through the filters `filters` (vertical, horizontal), less
 /// the bias of `rounding`.
-pub(crate) fn predict_block(
-    reference: &Plane,
+pub(crate) fn predict_block<T: Sample>(
+    reference: &Plane<T>,
     g: &Geometry,
     at: &Scaled,
     filters: [u8; 2],
@@ -177,14 +178,21 @@ pub(crate) fn predict_block(
     ];
     let first = [at.start_x, at.start_y].map(|start| (start >> SCALE_SUBPEL_BITS) - BEFORE as i64);
     let size = [g.w, g.h];
-    let from = inside(reference, g, first)
-        .unwrap_or_else(|| with_edges(reference, g, first, &mut work.edge));
-    filter::block(from, size, taps, rounding, &mut work.mids, pred);
+    if let Some(from) = inside(reference, g, first) {
+        filter::block(from, size, taps, rounding, &mut work.mids, pred);
+    } else {
+        let from = with_edges(reference, g, first, &mut work.edge);
+        filter::block(from, size, taps, rounding, &mut work.mids, pred);
+    }
 }
 
 /// The samples of a block from `first` (across, down) on, where the reference holds all that
 /// its filters may read.
-fn inside<'a>(reference: &'a Plane, g: &Geometry, first: [i64; 2]) -> Option<From<'a>> {
+fn inside<'a, T: Sample>(
+    reference: &'a Plane<T>,
+    g: &Geometry,
+    first: [i64; 2],
+) -> Option<From<'a, T>> {
     let [x, y] = first.map(|first| usize::try_from(first).ok());
     let (x, y) = (x?, y?);
     let within = x + g.w + MORE <= (g.last_x + 1).min(reference.width)
@@ -198,12 +206,12 @@ fn inside<'a>(reference: &'a Plane, g: &Geometry, first: [i64; 2]) -> Option<Fro
 
 /// The samples of a block that reads past the reference's edges, each held to them, copied
 /// to `edge`.
-fn with_edges<'a>(
-    reference: &Plane,
+fn with_edges<'a, T: Sample>(
+    reference: &Plane<T>,
     g: &Geometry,
     [x, y]: [i64; 2],
     edge: &'a mut Vec<u16>,
-) -> From<'a> {
+) -> From<'a, u16> {
     let stride = g.w + MORE;
     edge.clear();
     let last_x = g.last_x as i64;
@@ -212,9 +220,11 @@ fn with_edges<'a>(
     let held = (last_x + 1 - x.max(0)).clamp(0, (stride - before) as i64) as usize;
     for i in 0..(g.h + MORE) as i64 {
         let y = (y + i).clamp(0, g.last_y as i64) as usize;
-        let (first, last) = (reference.get(0, y), reference.get(g.last_x, y));
+        let ends: [u16; 2] = [0, g.last_x].map(|x| reference.get(x, y).into());
+        let [first, last] = ends;
         edge.extend(repeat_n(first, before));
-        edge.extend_from_slice(reference.row(x.max(0) as usize, y, held));
+        let row = reference.row(x.max(0) as usize, y, held);
+        edge.extend(row.iter().map(|&s| Into::<u16>::into(s)));
         edge.resize((i as usize + 1) * stride, last);
     }
     From {
@@ -225,8 +235,8 @@ fn with_edges<'a>(
 }
 
 /// [`predict_block`] from a reference of another size than the frame, a sample at a time.
-fn scaled_block(
-    reference: &Plane,
+fn scaled_block<T: Sample>(
+    reference: &Plane<T>,
     g: &Geometry,
     at: &Scaled,
     filters: [u8; 2],
@@ -251,7 +261,8 @@ fn scaled_block(
             let mut s = 0i32;
             for (t, &tap) in taps(horizontal, p).iter().enumerate() {
                 let x = ((p >> 10) + t as i64 - 3).clamp(0, last_x) as usize;
-                s += i32::from(tap) * i32::from(crate::util::at(line, x));
+                let sample: i32 = crate::util::at(line, x).into();
+                s += i32::from(tap) * sample;
             }
             *out = round2(s, rounding.round0) as i16;
         }
@@ -269,6 +280,47 @@ fn scaled_block(
     }
 }
 
+/// Writes the one prediction `pred` of the block `call` describes, each sample held to the
+/// bit depth.
+fn put_single<T: Sample>(to: &mut Picture<T>, call: &InterCall, pred: &[i16]) {
+    let max = (1 << to.bit_depth) - 1;
+    for (to, p) in to.block(call).zip(pred.chunks_exact(call.w)) {
+        for (to, &p) in to.iter_mut().zip(p) {
+            *to = T::new(p.max(0).min(max).into());
+        }
+    }
+}
+
+/// Writes the mean of a compound's two predictions by `weights`, which sum to 16.
+fn put_pair<T: Sample>(
+    to: &mut Picture<T>,
+    call: &InterCall,
+    [first, second]: [&[i16]; 2],
+    [fwd, back]: [i32; 2],
+    rounding: Rounding,
+) {
+    let max = (1 << to.bit_depth) - 1;
+    let shift = 4 + rounding.post;
+    let start = ((1 << shift) >> 1) + 16 * rounding.bias;
+    let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
+    for (to, (p0, p1)) in to.block(call).zip(preds) {
+        for ((to, &a), &b) in to.iter_mut().zip(p0).zip(p1) {
+            let sum = fwd * i32::from(a) + back * i32::from(b) + start;
+            *to = T::new((sum >> shift).max(0).min(max));
+        }
+    }
+}
+
+impl<T: Sample> Picture<T> {
+    /// The rows of the block `call` describes.
+    fn block(&mut self, call: &InterCall) -> impl Iterator<Item = &mut [T]> {
+        let plane = self.planes.get_mut(call.plane);
+        plane
+            .into_iter()
+            .flat_map(|plane| plane.rows_mut(call.x, call.y, call.w, call.h))
+    }
+}
+
 /// What `predict_inter` is called with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InterCall {
@@ -283,20 +335,15 @@ pub(crate) struct InterCall {
 }
 
 impl<S: Symbols> Tile<'_, S> {
-    /// The reference plane a prediction reads, and the reference's size: the frame being
-    /// decoded for an intra block copy.
-    fn reference_plane(
-        &self,
-        b: &Block,
-        reference: i8,
-        plane: usize,
-    ) -> Option<(&Plane, [usize; 2])> {
+    /// The picture a prediction reads, and the reference's size: the frame being decoded for
+    /// an intra block copy.
+    fn reference_picture(&self, b: &Block, reference: i8) -> Option<(&Image, [usize; 2])> {
         if b.use_intrabc {
             let size = [self.f.mi_cols * 4, self.f.mi_rows * 4];
-            return Some((self.to.picture.planes.get(plane)?, size));
+            return Some((&*self.to.picture, size));
         }
         let r: &Stored = self.f.reference(reference)?;
-        Some((r.picture.planes.get(plane)?, r.size))
+        Some((&r.picture, r.size))
     }
 
     /// The prediction of one reference list for `call`, into `pred`.
@@ -333,7 +380,7 @@ impl<S: Symbols> Tile<'_, S> {
             None
         };
         let mut work = std::mem::take(&mut self.work);
-        if let Some((plane, size)) = self.reference_plane(b, reference, call.plane) {
+        if let Some((picture, size)) = self.reference_picture(b, reference) {
             let g = Geometry {
                 x: call.x,
                 y: call.y,
@@ -344,26 +391,25 @@ impl<S: Symbols> Tile<'_, S> {
                 last_x: ((size[0] + sub_x) >> sub_x).saturating_sub(1),
                 last_y: ((size[1] + sub_y) >> sub_y).saturating_sub(1),
             };
-            if let Some((params, shear)) = warped {
-                warp::block_warp(plane, &g, &params, &shear, rounding, pred);
-            } else {
-                // An intra block copy scales as from a frame of the frame's own size.
-                let frame = [
-                    self.f.hdr.size.frame_width as usize,
-                    self.f.hdr.size.frame_height as usize,
-                ];
-                let scale_size = if b.use_intrabc { frame } else { size };
-                let start = self.f.scale_mv(call.plane, scale_size, call.x, call.y, mv);
-                predict_block(
-                    plane,
-                    &g,
-                    &start,
-                    cand.interp_filter,
-                    rounding,
-                    &mut work,
-                    pred,
-                );
-            }
+            // An intra block copy scales as from a frame of the frame's own size.
+            let frame = [
+                self.f.hdr.size.frame_width as usize,
+                self.f.hdr.size.frame_height as usize,
+            ];
+            let scale_size = if b.use_intrabc { frame } else { size };
+            let start = self.f.scale_mv(call.plane, scale_size, call.x, call.y, mv);
+            let filters = cand.interp_filter;
+            of_either!(picture, p => {
+                match (p.planes.get(call.plane), warped) {
+                    (Some(plane), Some((params, shear))) => {
+                        warp::block_warp(plane, &g, &params, &shear, rounding, pred);
+                    }
+                    (Some(plane), None) => {
+                        predict_block(plane, &g, &start, filters, rounding, &mut work, pred);
+                    }
+                    (None, _) => {}
+                }
+            });
         } else {
             // A reference frame the stream never held predicts mid-grey.
             let grey = ((1 << (self.f.bit_depth - 1)) << rounding.post) - rounding.bias;
@@ -390,7 +436,6 @@ impl<S: Symbols> Tile<'_, S> {
             self.predict_list(b, call, 1, rounding, second);
         }
         let n = call.w * call.h;
-        let depth = self.f.bit_depth;
         let interintra = b.is_inter && b.ref_frame[1] == refs::INTRA;
         let kind = if !is_compound && !interintra {
             None
@@ -398,35 +443,19 @@ impl<S: Symbols> Tile<'_, S> {
             Some(b.compound_type)
         };
         match kind {
-            None | Some(compound::AVERAGE) | Some(compound::DISTANCE) => {
-                let max = (1 << depth) - 1;
-                let to = self.to.picture.planes.get_mut(call.plane);
-                let to = to
-                    .into_iter()
-                    .flat_map(|plane| plane.rows_mut(call.x, call.y, call.w, call.h));
-                if kind.is_none() {
-                    for (to, p) in to.zip(first.chunks_exact(call.w)) {
-                        for (out, &p) in to.iter_mut().zip(p) {
-                            *out = p.max(0).min(max) as u16;
-                        }
-                    }
+            None => {
+                of_either!(&mut *self.to.picture, p => put_single(p, call, first));
+            }
+            Some(compound::AVERAGE) | Some(compound::DISTANCE) => {
+                let weights = if kind == Some(compound::AVERAGE) {
+                    [8, 8]
                 } else {
-                    let (fwd, back, shift) = if kind == Some(compound::AVERAGE) {
-                        (1, 1, 1 + rounding.post)
-                    } else {
-                        self.to.tools.hit(Tool::CompoundDistance);
-                        let [fwd, back] = self.f.distance_weights(cand.ref_frame);
-                        (fwd, back, 4 + rounding.post)
-                    };
-                    let start = ((1 << shift) >> 1) + (fwd + back) * rounding.bias;
-                    let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
-                    for (to, (p0, p1)) in to.zip(preds) {
-                        for ((out, &a), &b) in to.iter_mut().zip(p0).zip(p1) {
-                            let sum = fwd * i32::from(a) + back * i32::from(b) + start;
-                            *out = (sum >> shift).max(0).min(i32::from(max)) as u16;
-                        }
-                    }
-                }
+                    self.to.tools.hit(Tool::CompoundDistance);
+                    self.f.distance_weights(cand.ref_frame)
+                };
+                of_either!(&mut *self.to.picture, p => {
+                    put_pair(p, call, [first, second], weights, rounding);
+                });
             }
             Some(_) => {
                 self.prepare_mask(b, call, &preds, n, rounding);

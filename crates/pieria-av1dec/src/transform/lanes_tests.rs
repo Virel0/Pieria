@@ -161,7 +161,7 @@ impl Lanes for Reach {
 
     fn put_mids(_: &[Self], _: bool, _: u32, _: &mut [i16], _: usize) {}
 
-    fn add_to(self, _: &mut [u16], _: u16) {}
+    fn add_to<T: crate::plane::Sample>(self, _: &mut [T], _: u16) {}
 }
 
 #[test]

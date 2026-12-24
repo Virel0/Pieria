@@ -332,10 +332,10 @@ pub(in crate::transform) fn inverse_2d(tr: &Transform, dequant: &[i32], residual
 
 /// The samples of the block of `to` at `place` with the residual of `coefs` added, a row
 /// after another, as [`add_inverse`](super::add_inverse) is to leave them.
-pub(super) fn added(
+pub(super) fn added<T: crate::plane::Sample>(
     tr: &Transform,
     coefs: &super::Coefs,
-    to: &crate::plane::Plane,
+    to: &crate::plane::Plane<T>,
     [x, y]: [usize; 2],
 ) -> Vec<Vec<u16>> {
     let (w, h) = (
@@ -355,7 +355,7 @@ pub(super) fn added(
             let row = to.row(x, y + i, w).iter().enumerate();
             row.map(|(j, &sample)| {
                 let j = if left_right { w - 1 - j } else { j };
-                let sum = i32::from(sample).saturating_add(at(&residual, from * w + j));
+                let sum = Into::<i32>::into(sample).saturating_add(at(&residual, from * w + j));
                 crate::util::clip1(sum, tr.bit_depth)
             })
             .collect()
@@ -364,13 +364,15 @@ pub(super) fn added(
 }
 
 /// Holds the block of `to` at `place` to what [`added`] gave.
-pub(super) fn check(
+pub(super) fn check<T: crate::plane::Sample>(
     tr: &Transform,
     expected: &[Vec<u16>],
-    to: &crate::plane::Plane,
+    to: &crate::plane::Plane<T>,
     [x, y]: [usize; 2],
 ) {
     for (i, row) in expected.iter().enumerate() {
-        assert_eq!(to.row(x, y + i, row.len()), row, "row {i} of {tr:?}");
+        let got = to.row(x, y + i, row.len()).iter();
+        let got: Vec<u16> = got.map(|&s| s.into()).collect();
+        assert_eq!(got, *row, "row {i} of {tr:?}");
     }
 }

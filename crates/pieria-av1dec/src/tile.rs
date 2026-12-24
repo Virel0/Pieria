@@ -8,7 +8,7 @@ use crate::cdf::{Cdfs, Table};
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mi};
 use crate::inter::{self, MAX_SIDE, WedgeMasks};
-use crate::picture::Picture;
+use crate::picture::Image;
 use crate::plane::Grid;
 use crate::residual::Levels;
 use crate::restore::LrUnits;
@@ -24,7 +24,7 @@ pub(crate) use restoration::LrRefs;
 /// The mutable parts of a frame its tiles decode into.
 #[derive(Debug)]
 pub(crate) struct Target<'a> {
-    pub(crate) picture: &'a mut Picture,
+    pub(crate) picture: &'a mut Image,
     pub(crate) mi: &'a mut Grid<Mi>,
     /// `cdef_idx` of each 64x64 block, -1 where none was read.
     pub(crate) cdef_idx: &'a mut Grid<i8>,

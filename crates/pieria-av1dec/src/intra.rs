@@ -4,6 +4,8 @@
 use crate::block::Block;
 use crate::consts::mode;
 use crate::ec::Symbols;
+use crate::picture::of_either;
+use crate::plane::{Plane, Sample};
 use crate::tile::Tile;
 use crate::tools::Tool;
 use crate::util::{at, put};
@@ -65,53 +67,14 @@ pub(crate) struct Call {
 impl<S: Symbols> Tile<'_, S> {
     /// The edges of the block `call` describes (the start of 7.11.2.1).
     fn edges(&self, call: &Call, max_x: usize, max_y: usize) -> Edges {
-        let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
-        let (x, y) = (call.x, call.y);
-        let depth = self.f.bit_depth;
-        let Some(plane) = self.to.picture.planes.get(call.plane) else {
-            return Edges {
-                above: [0; EDGE],
-                left: [0; EDGE],
-            };
-        };
-        let mut edges = Edges {
+        let edges = of_either!(&*self.to.picture, p => {
+            let plane = p.planes.get(call.plane);
+            plane.map(|plane| edges_of(plane, call, [max_x, max_y], self.f.bit_depth))
+        });
+        edges.unwrap_or(Edges {
             above: [0; EDGE],
             left: [0; EDGE],
-        };
-        let n = w + h;
-        let above = edges.above.get_mut(BEFORE..BEFORE + n).unwrap_or_default();
-        if call.have_above {
-            let limit = max_x.min(x + if call.have_above_right { 2 * w } else { w } - 1);
-            let row = plane.row(x, y - 1, limit + 1 - x);
-            let last = row.last().copied().unwrap_or(0);
-            for (i, a) in above.iter_mut().enumerate() {
-                *a = row.get(i).copied().unwrap_or(last);
-            }
-        } else if call.have_left {
-            above.fill(plane.get(x - 1, y));
-        } else {
-            above.fill((1 << (depth - 1)) - 1);
-        }
-        let left = edges.left.get_mut(BEFORE..BEFORE + n).unwrap_or_default();
-        if call.have_left {
-            let limit = max_y.min(y + if call.have_below_left { 2 * h } else { h } - 1);
-            for (i, l) in left.iter_mut().enumerate() {
-                *l = plane.get(x - 1, limit.min(y + i));
-            }
-        } else if call.have_above {
-            left.fill(plane.get(x, y - 1));
-        } else {
-            left.fill((1 << (depth - 1)) + 1);
-        }
-        let corner = match (call.have_above, call.have_left) {
-            (true, true) => plane.get(x - 1, y - 1),
-            (true, false) => plane.get(x, y - 1),
-            (false, true) => plane.get(x - 1, y),
-            (false, false) => 1 << (depth - 1),
-        };
-        put(&mut edges.above, BEFORE - 1, corner);
-        put(&mut edges.left, BEFORE - 1, corner);
-        edges
+        })
     }
 
     /// `predict_intra( plane, x, y, haveLeft, haveAbove, haveAboveRt, haveBelowLft, mode,
@@ -141,14 +104,69 @@ impl<S: Symbols> Tile<'_, S> {
             tools.hit(Tool::IntraPaeth);
             plain::paeth(&edges, &mut pred, w, h);
         }
-        if let Some(plane) = self.to.picture.planes.get_mut(call.plane) {
-            for (i, row) in pred.chunks_exact(w).take(h).enumerate() {
-                let to = plane.row_mut(call.x, call.y + i, w);
-                to.copy_from_slice(row.get(..to.len()).unwrap_or_default());
+        of_either!(&mut *self.to.picture, p => {
+            let to = p.planes.get_mut(call.plane);
+            let rows = to
+                .into_iter()
+                .flat_map(|to| to.rows_mut(call.x, call.y, w, h));
+            for (to, row) in rows.zip(pred.chunks_exact(w)) {
+                for (to, &p) in to.iter_mut().zip(row) {
+                    *to = Sample::new(p.into());
+                }
             }
-        }
+        });
         self.pred = pred;
     }
+}
+
+/// The edges of the block `call` describes in `plane`, whose last decoded sample each way is
+/// `max`.
+fn edges_of<T: Sample>(
+    plane: &Plane<T>,
+    call: &Call,
+    [max_x, max_y]: [usize; 2],
+    depth: u32,
+) -> Edges {
+    let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
+    let (x, y) = (call.x, call.y);
+    let mut edges = Edges {
+        above: [0; EDGE],
+        left: [0; EDGE],
+    };
+    let n = w + h;
+    let above = edges.above.get_mut(BEFORE..BEFORE + n).unwrap_or_default();
+    if call.have_above {
+        let limit = max_x.min(x + if call.have_above_right { 2 * w } else { w } - 1);
+        let row = plane.row(x, y - 1, limit + 1 - x);
+        let last = row.last().copied().unwrap_or_default();
+        for (i, a) in above.iter_mut().enumerate() {
+            *a = row.get(i).copied().unwrap_or(last).into();
+        }
+    } else if call.have_left {
+        above.fill(plane.get(x - 1, y).into());
+    } else {
+        above.fill((1 << (depth - 1)) - 1);
+    }
+    let left = edges.left.get_mut(BEFORE..BEFORE + n).unwrap_or_default();
+    if call.have_left {
+        let limit = max_y.min(y + if call.have_below_left { 2 * h } else { h } - 1);
+        for (i, l) in left.iter_mut().enumerate() {
+            *l = plane.get(x - 1, limit.min(y + i)).into();
+        }
+    } else if call.have_above {
+        left.fill(plane.get(x, y - 1).into());
+    } else {
+        left.fill((1 << (depth - 1)) + 1);
+    }
+    let corner = match (call.have_above, call.have_left) {
+        (true, true) => plane.get(x - 1, y - 1).into(),
+        (true, false) => plane.get(x, y - 1).into(),
+        (false, true) => plane.get(x - 1, y).into(),
+        (false, false) => 1 << (depth - 1),
+    };
+    put(&mut edges.above, BEFORE - 1, corner);
+    put(&mut edges.left, BEFORE - 1, corner);
+    edges
 }
 
 #[cfg(test)]

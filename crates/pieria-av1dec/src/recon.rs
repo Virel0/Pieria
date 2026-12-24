@@ -7,6 +7,7 @@ use crate::block::Block;
 use crate::consts::{tx, tx_height, tx_width, txtype as t};
 use crate::ec::Symbols;
 use crate::frame::FrameCtx;
+use crate::picture::of_either;
 use crate::residual::TxBlock;
 use crate::tile::Tile;
 use crate::tools::Tool;
@@ -90,10 +91,12 @@ impl<'a, S: Symbols> Tile<'a, S> {
             lossless: b.lossless,
             bit_depth: self.f.bit_depth,
         };
-        if let Some(plane) = self.to.picture.planes.get_mut(block.plane) {
-            let place = [block.x, block.y];
-            add_inverse(&transform, &mut self.coefs, plane, place, &mut self.mids);
-        }
+        let place = [block.x, block.y];
+        of_either!(&mut *self.to.picture, p => {
+            if let Some(plane) = p.planes.get_mut(block.plane) {
+                add_inverse(&transform, &mut self.coefs, plane, place, &mut self.mids);
+            }
+        });
     }
 }
 

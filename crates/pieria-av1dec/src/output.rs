@@ -2,6 +2,7 @@
 //! its pictures ([`Stats`]).
 
 use crate::picture::Picture;
+use crate::plane::Sample;
 
 /// A decoded frame, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -50,7 +51,7 @@ pub struct Stats {
 }
 
 /// Writes `picture` to `out`: as NV12 at 8 bits, as P010 above.
-pub(crate) fn write(picture: &Picture, out: &mut Vec<u8>) {
+pub(crate) fn write<T: Sample>(picture: &Picture<T>, out: &mut Vec<u8>) {
     if picture.bit_depth > 8 {
         let up = 16u32.saturating_sub(picture.bit_depth);
         write_as(picture, out, |s| (s << up).to_le_bytes());
@@ -60,7 +61,11 @@ pub(crate) fn write(picture: &Picture, out: &mut Vec<u8>) {
 }
 
 /// [`write`] with `bytes` giving the `N` bytes of a sample.
-fn write_as<const N: usize>(picture: &Picture, out: &mut Vec<u8>, bytes: impl Fn(u16) -> [u8; N]) {
+fn write_as<T: Sample, const N: usize>(
+    picture: &Picture<T>,
+    out: &mut Vec<u8>,
+    bytes: impl Fn(u16) -> [u8; N],
+) {
     let (w, h) = (picture.width, picture.height);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let [luma, cb, cr] = &picture.planes;
@@ -69,7 +74,7 @@ fn write_as<const N: usize>(picture: &Picture, out: &mut Vec<u8>, bytes: impl Fn
     let (y_out, uv_out) = samples.split_at_mut((w * h).min(samples.len()));
     for (y, out) in y_out.chunks_exact_mut(w.max(1)).enumerate() {
         for (out, &s) in out.iter_mut().zip(luma.row(0, y, w)) {
-            *out = bytes(s);
+            *out = bytes(s.into());
         }
     }
     if picture.monochrome {
@@ -79,7 +84,7 @@ fn write_as<const N: usize>(picture: &Picture, out: &mut Vec<u8>, bytes: impl Fn
     for (y, out) in uv_out.chunks_exact_mut((2 * cw).max(1)).enumerate() {
         let samples = cb.row(0, y, cw).iter().zip(cr.row(0, y, cw));
         for ([u_out, v_out], (&u, &v)) in out.as_chunks_mut().0.iter_mut().zip(samples) {
-            (*u_out, *v_out) = (bytes(u), bytes(v));
+            (*u_out, *v_out) = (bytes(u.into()), bytes(v.into()));
         }
     }
 }

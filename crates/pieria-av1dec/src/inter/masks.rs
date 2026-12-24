@@ -12,6 +12,8 @@ use crate::block::{Block, compound};
 use crate::consts::{bh4, block_height, block_width, bw4};
 use crate::ec::Symbols;
 use crate::frame::FrameCtx;
+use crate::picture::of_either;
+use crate::plane::Sample;
 use crate::tile::Tile;
 use crate::tools::Tool;
 use crate::util::{at, idx, put, round2};
@@ -202,38 +204,32 @@ impl<S: Symbols> Tile<'_, S> {
         // the luma plane's otherwise.
         let own = (sub_x == 0 && sub_y == 0) || (interintra && !b.wedge_interintra);
         let [first, second] = preds;
-        let Some(plane) = self.to.picture.planes.get_mut(call.plane) else {
-            return;
-        };
-        let (w, max) = (call.w, (1 << depth) - 1);
-        let preds = first.chunks_exact(w).zip(second.chunks_exact(w));
-        let to = plane.rows_mut(call.x, call.y, w, call.h);
+        let max = (1 << depth) - 1;
         let mut weights = [0u8; MAX_SIDE];
         let (down, across) = if own { (0, 0) } else { (sub_y, sub_x) };
-        for (y, (to, (p0, p1))) in to.zip(preds).enumerate() {
-            let line = |y: usize| self.mask.get(y * MAX_SIDE..).unwrap_or_default();
-            weights_row(
-                line(y << down),
-                line((y << down) + down),
-                across,
-                &mut weights,
-            );
-            let samples = to.iter_mut().zip(&weights).zip(p0.iter().zip(p1));
-            if interintra {
-                for ((out, &m), (&p0, _)) in samples {
-                    let (m, pred0) = (i32::from(m), i32::from(p0).max(0).min(max));
-                    *out = ((m * i32::from(*out) + (64 - m) * pred0 + 32) >> 6) as u16;
-                }
-            } else {
-                let shift = 6 + rounding.post;
-                let start = (1 << (shift - 1)) + 64 * rounding.bias;
-                for ((out, &m), (&p0, &p1)) in samples {
-                    let m = i32::from(m);
-                    let sum = m * i32::from(p0) + (64 - m) * i32::from(p1) + start;
-                    *out = (sum >> shift).max(0).min(max) as u16;
+        of_either!(&mut *self.to.picture, p => {
+            let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
+            for (y, (to, (p0, p1))) in p.block(call).zip(preds).enumerate() {
+                let line = |y: usize| self.mask.get(y * MAX_SIDE..).unwrap_or_default();
+                weights_row(line(y << down), line((y << down) + down), across, &mut weights);
+                let samples = to.iter_mut().zip(&weights).zip(p0.iter().zip(p1));
+                if interintra {
+                    for ((out, &m), (&p0, _)) in samples {
+                        let (m, pred0) = (i32::from(m), i32::from(p0).max(0).min(max));
+                        let own = Into::<i32>::into(*out);
+                        *out = Sample::new((m * own + (64 - m) * pred0 + 32) >> 6);
+                    }
+                } else {
+                    let shift = 6 + rounding.post;
+                    let start = (1 << (shift - 1)) + 64 * rounding.bias;
+                    for ((out, &m), (&p0, &p1)) in samples {
+                        let m = i32::from(m);
+                        let sum = m * i32::from(p0) + (64 - m) * i32::from(p1) + start;
+                        *out = Sample::new((sum >> shift).max(0).min(max));
+                    }
                 }
             }
-        }
+        });
     }
 }
 

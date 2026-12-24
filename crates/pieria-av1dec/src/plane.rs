@@ -1,27 +1,66 @@
 //! Sample planes and block grids: the storage a picture's samples and per-block values live
 //! in. Reads outside one give a default and writes outside one do nothing, so damaged data
 //! can't reach past them.
+//!
+//! A plane holds bytes at 8 bits and 16-bit numbers above. What works on samples is written
+//! once for both ([`Sample`]).
 
 use pieria_core::{Error, Limits};
 
-/// One colour plane, samples of up to 16 bits a line after another with no padding.
+/// A sample as a plane holds it: a byte at 8 bits, a 16-bit number above.
+pub(crate) trait Sample:
+    Copy + Default + PartialEq + std::fmt::Debug + Into<u16> + Into<i32> + Into<u32> + 'static
+{
+    /// The sample `v`, which is within the bit depth.
+    fn new(v: i32) -> Self;
+}
+
+impl Sample for u8 {
+    #[inline(always)]
+    fn new(v: i32) -> Self {
+        v as Self
+    }
+}
+
+impl Sample for u16 {
+    #[inline(always)]
+    fn new(v: i32) -> Self {
+        v as Self
+    }
+}
+
+/// One colour plane, its samples a line after another with no padding.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Plane {
-    pub(crate) data: Vec<u16>,
+pub(crate) struct Plane<T = u16> {
+    pub(crate) data: Vec<T>,
     pub(crate) width: usize,
     pub(crate) height: usize,
 }
 
+#[cfg(test)]
 impl Plane {
-    /// A plane of `width` by `height` samples of `value`, within `limits`.
+    /// [`Plane::of`] in 16 bits.
     pub(crate) fn new(
         width: usize,
         height: usize,
         value: u16,
         limits: &Limits,
     ) -> Result<Self, Error> {
+        Self::of(width, height, value, limits)
+    }
+}
+
+impl<T: Sample> Plane<T> {
+    /// A plane of `width` by `height` samples of `value`, within `limits`.
+    pub(crate) fn of(
+        width: usize,
+        height: usize,
+        value: T,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
         let count = (width as u64).saturating_mul(height as u64);
-        let len = limits.allocation(count.saturating_mul(2), 0)? / 2;
+        let bytes = count.saturating_mul(size_of::<T>() as u64);
+        let len = limits.allocation(bytes, 0)? / size_of::<T>();
         Ok(Self {
             data: vec![value; len],
             width,
@@ -31,7 +70,7 @@ impl Plane {
 
     /// `len` samples of line `y` from `x`, cut short at the plane's edge; nothing outside it.
     #[inline]
-    pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[u16] {
+    pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[T] {
         if y >= self.height || x >= self.width {
             return &[];
         }
@@ -42,7 +81,7 @@ impl Plane {
 
     /// As [`Plane::row`], to write.
     #[inline]
-    pub(crate) fn row_mut(&mut self, x: usize, y: usize, len: usize) -> &mut [u16] {
+    pub(crate) fn row_mut(&mut self, x: usize, y: usize, len: usize) -> &mut [T] {
         if y >= self.height || x >= self.width {
             return &mut [];
         }
@@ -59,7 +98,7 @@ impl Plane {
         y: usize,
         w: usize,
         h: usize,
-    ) -> impl Iterator<Item = &mut [u16]> {
+    ) -> impl Iterator<Item = &mut [T]> {
         let from = (y * self.width).min(self.data.len());
         let rows = self.data.get_mut(from..).unwrap_or_default();
         let rows = rows.chunks_exact_mut(self.width.max(1)).take(h);
@@ -71,16 +110,19 @@ impl Plane {
 
     /// The sample at (`x`, `y`), 0 outside the plane.
     #[inline]
-    pub(crate) fn get(&self, x: usize, y: usize) -> u16 {
+    pub(crate) fn get(&self, x: usize, y: usize) -> T {
         if x >= self.width {
-            return 0;
+            return T::default();
         }
-        self.data.get(y * self.width + x).copied().unwrap_or(0)
+        self.data
+            .get(y * self.width + x)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Writes the sample at (`x`, `y`); nothing outside the plane.
     #[inline]
-    pub(crate) fn set(&mut self, x: usize, y: usize, value: u16) {
+    pub(crate) fn set(&mut self, x: usize, y: usize, value: T) {
         if x < self.width
             && let Some(s) = self.data.get_mut(y * self.width + x)
         {

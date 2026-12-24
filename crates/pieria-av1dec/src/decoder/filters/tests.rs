@@ -3,9 +3,8 @@
 
 use super::*;
 use crate::craft::test_frame_with;
-use crate::frame::Mi;
-use crate::plane::Grid;
-use crate::restore::{LrUnit, LrUnits};
+use crate::picture::Image;
+use crate::restore::LrUnit;
 use crate::superres::upscale;
 
 /// Pseudorandom numbers, the same on every run.
@@ -63,17 +62,27 @@ fn canvas(random: &mut Random, f: &FrameCtx<'_>, limits: &Limits) -> Canvas {
         }
     }
     Canvas {
-        picture,
+        picture: Image::Words(picture),
         mi,
         cdef_idx,
         lr,
     }
 }
 
+/// `picture`, of 8 bits, held in bytes.
+fn bytes(picture: &Picture) -> Picture<u8> {
+    let Picture { width, height, .. } = *picture;
+    let mut out = Picture::<u8>::of(width, height, 8, false, &Limits::default()).unwrap();
+    for (out, plane) in out.planes.iter_mut().zip(&picture.planes) {
+        out.data = plane.data.iter().map(|&s| s as u8).collect();
+    }
+    out
+}
+
 /// Each filter over the whole frame before the next.
-fn in_turn(f: &FrameCtx<'_>, canvas: &Canvas, limits: &Limits) -> Picture {
+fn in_turn(f: &FrameCtx<'_>, canvas: &Canvas, before: &Picture, limits: &Limits) -> Picture {
     let tools = &mut Tools::default();
-    let mut deblocked = canvas.picture.clone();
+    let mut deblocked = before.clone();
     loop_filter(f, &canvas.mi, &mut deblocked, 0..f.mi_rows, tools);
     let mut picture = deblocked.clone();
     let mut cdef = Cdef::new(f, limits).unwrap();
@@ -124,9 +133,19 @@ fn the_filters_in_steps_give_what_each_over_the_whole_frame_gives() {
             let f = FrameCtx { seq: &seq, ..*f };
             assert!(cdef_runs(&f));
             let mut canvas = canvas(&mut random, &f, &limits);
-            let want = in_turn(&f, &canvas, &limits);
-            post_filter(&f, &mut canvas, &limits, &mut Tools::default()).unwrap();
-            assert_eq!(canvas.picture, want, "{width} x {height}, case {case}");
+            let Image::Words(before) = canvas.picture.clone() else {
+                unreachable!();
+            };
+            let want = in_turn(&f, &canvas, &before, &limits);
+            // In 16 bits, and in bytes.
+            for (before, want) in [
+                (Image::Words(before.clone()), Image::Words(want.clone())),
+                (Image::Bytes(bytes(&before)), Image::Bytes(bytes(&want))),
+            ] {
+                canvas.picture = before;
+                post_filter(&f, &mut canvas, &limits, &mut Tools::default()).unwrap();
+                assert_eq!(canvas.picture, want, "{width} x {height}, case {case}");
+            }
         });
     }
 }

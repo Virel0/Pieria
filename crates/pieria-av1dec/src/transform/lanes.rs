@@ -9,6 +9,7 @@
 //! coefficients are too small for any value to reach 16 bits (`transform::is_narrow`).
 
 use super::steps::{Held, Lanes};
+use crate::plane::Sample;
 
 /// `SINPI_1_9` to `SINPI_4_9`.
 const SINPI: [i32; 4] = [1321, 2482, 3344, 3803];
@@ -148,9 +149,10 @@ impl Lanes for Wide {
     }
 
     #[inline(always)]
-    fn add_to(self, samples: &mut [u16], max: u16) {
+    fn add_to<T: Sample>(self, samples: &mut [T], max: u16) {
         for (s, v) in samples.iter_mut().zip(self.0) {
-            *s = (i32::from(*s) + ((v + 8) >> 4)).clamp(0, i32::from(max)) as u16;
+            let sum = Into::<i32>::into(*s) + ((v + 8) >> 4);
+            *s = T::new(sum.clamp(0, i32::from(max)));
         }
     }
 }
@@ -238,11 +240,12 @@ impl Lanes for Narrow {
     }
 
     #[inline(always)]
-    fn add_to(self, samples: &mut [u16], max: u16) {
+    fn add_to<T: Sample>(self, samples: &mut [T], max: u16) {
         for (s, v) in samples.iter_mut().zip(self.0) {
             // A sample of up to 10 bits and a residual of 12: 16 bits hold the sum.
-            let sum = (*s as i16).wrapping_add(v.wrapping_add(8) >> 4);
-            *s = sum.max(0).min(max as i16) as u16;
+            let sample: u16 = (*s).into();
+            let sum = (sample as i16).wrapping_add(v.wrapping_add(8) >> 4);
+            *s = T::new(sum.max(0).min(max as i16).into());
         }
     }
 }

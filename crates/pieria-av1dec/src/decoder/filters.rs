@@ -19,9 +19,10 @@ use pieria_core::{Error, Limits};
 use super::frame::Canvas;
 use crate::cdef::{Cdef, LINES};
 use crate::deblock::loop_filter;
-use crate::frame::FrameCtx;
-use crate::picture::Picture;
-use crate::restore::{NONE, Restoration};
+use crate::frame::{FrameCtx, Mi};
+use crate::picture::{Picture, of_either};
+use crate::plane::{Grid, Sample};
+use crate::restore::{LrUnits, NONE, Restoration};
 use crate::superres::Upscaler;
 use crate::tools::{Tool, Tools};
 
@@ -55,6 +56,24 @@ pub(super) fn post_filter(
     limits: &Limits,
     tools: &mut Tools,
 ) -> Result<(), Error> {
+    let Canvas {
+        picture,
+        mi,
+        cdef_idx,
+        lr,
+    } = canvas;
+    of_either!(picture, p => filter_picture(f, p, (&*mi, &*cdef_idx, &*lr), limits, tools))
+}
+
+/// [`post_filter`] over `picture`, by what the frame's blocks left: their grid, `cdef_idx` and
+/// the restoration units.
+fn filter_picture<T: Sample>(
+    f: &FrameCtx<'_>,
+    picture: &mut Picture<T>,
+    (mi, cdef_idx, units): (&Grid<Mi>, &Grid<i8>, &LrUnits),
+    limits: &Limits,
+    tools: &mut Tools,
+) -> Result<(), Error> {
     let levels = &f.hdr.loop_filter.loop_filter_level;
     let deblocks = levels[0] != 0 || levels[1] != 0;
     let restores = (0..f.num_planes).any(|plane| f.restoration_type(plane) != NONE);
@@ -62,25 +81,27 @@ pub(super) fn post_filter(
     let mut restoration = when(restores, || Restoration::new(f, limits))?;
     let mut upscaled = when(f.hdr.size.use_superres, || {
         tools.hit(Tool::Superres);
-        let p = &canvas.picture;
         let width = f.hdr.size.upscaled_width as usize;
-        let to = Picture::new(width, p.height, p.bit_depth, p.monochrome, limits)?;
+        let (height, depth) = (picture.height, picture.bit_depth);
+        let to = Picture::<T>::of(width, height, depth, picture.monochrome, limits)?;
         Ok((Upscaler::new(f), to))
     })?;
     let steps = f.mi_rows.div_ceil(STEP);
     for step in 0..steps {
-        let picture = &mut canvas.picture;
         let last = step + 1 == steps;
         if deblocks {
             let rows = step * STEP..((step + 1) * STEP).min(f.mi_rows);
-            loop_filter(f, &canvas.mi, picture, rows, tools);
+            loop_filter(f, mi, picture, rows, tools);
         }
         if let Some(restoration) = &mut restoration {
             restoration.keep(f, step, |plane, y, to| {
                 if let Some(from) = picture.planes.get(plane) {
                     match &upscaled {
                         Some((upscaler, _)) => upscaler.row(plane, from.row(0, y, from.width), to),
-                        None => to.copy_from_slice(from.row(0, y, to.len())),
+                        None => {
+                            let row = from.row(0, y, to.len()).iter();
+                            to.iter_mut().zip(row).for_each(|(to, &s)| *to = s.into());
+                        }
                     }
                 }
             });
@@ -94,24 +115,24 @@ pub(super) fn post_filter(
         };
         if let Some(cdef) = &mut cdef {
             for line in first..end {
-                cdef.line(f, &canvas.mi, &canvas.cdef_idx, picture, line, tools);
+                cdef.line(f, mi, cdef_idx, picture, line, tools);
             }
         }
         if let Some((upscaler, to)) = &mut upscaled {
             upscaler.rows(f, picture, to, first * 8..end * 8);
         }
         if let Some(restoration) = &mut restoration {
-            let picture = upscaled.as_mut().map_or(picture, |(_, to)| to);
-            restoration.stripe(f, &canvas.lr, picture, step, tools);
+            let picture = upscaled.as_mut().map_or(&mut *picture, |(_, to)| to);
+            restoration.stripe(f, units, picture, step, tools);
             if last {
                 // The frame's last rows may lie past the end of the step's stripe.
                 restoration.keep(f, step + 1, |_, _, _| {});
-                restoration.stripe(f, &canvas.lr, picture, step + 1, tools);
+                restoration.stripe(f, units, picture, step + 1, tools);
             }
         }
     }
     if let Some((_, to)) = upscaled {
-        canvas.picture = to;
+        *picture = to;
     }
     Ok(())
 }

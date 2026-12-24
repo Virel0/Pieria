@@ -14,7 +14,7 @@ mod self_guided;
 use self::self_guided::{Sums, self_guided_block};
 use crate::frame::FrameCtx;
 use crate::picture::Picture;
-use crate::plane::{Grid, Plane};
+use crate::plane::{Grid, Plane, Sample};
 use crate::tools::{Tool, Tools};
 use crate::util::{at, round2};
 
@@ -162,7 +162,13 @@ impl Stripe<'_> {
     /// Fills the window of `work` for the block of `w` samples from `x` of the stripe, by the
     /// get source sample process (7.17.6). `left` holds the samples left of the block if
     /// those of `plane` are restored already.
-    fn load(&self, plane: &Plane, [x, w]: [usize; 2], left: Option<&Left>, work: &mut Work) {
+    fn load<T: Sample>(
+        &self,
+        plane: &Plane<T>,
+        [x, w]: [usize; 2],
+        left: Option<&Left>,
+        work: &mut Work,
+    ) {
         (work.w, work.h) = (w, self.end - self.start);
         let first = x.saturating_sub(REACH);
         let missing = REACH - (x - first);
@@ -170,34 +176,48 @@ impl Stripe<'_> {
         let last_row = self.height - 1;
         for i in 0..work.h + 2 * REACH {
             let y = (self.start + i).saturating_sub(REACH).min(last_row);
-            let from = if y < self.start {
+            let row = work.window_row(i);
+            if y < self.start {
                 // The third row above a stripe is the second again, and so below.
                 let [above, below] = &self.edges.above;
-                let row = if y + 1 == self.start { below } else { above };
-                row.get(first..first + len)
+                let from = if y + 1 == self.start { below } else { above };
+                fill(
+                    row,
+                    missing,
+                    from.get(first..first + len).unwrap_or_default(),
+                );
             } else if y >= self.end {
                 let [_, _, above, below] = &self.edges.end;
-                let row = if y == self.end { above } else { below };
-                row.get(first..first + len)
+                let from = if y == self.end { above } else { below };
+                fill(
+                    row,
+                    missing,
+                    from.get(first..first + len).unwrap_or_default(),
+                );
             } else {
-                Some(plane.row(first, y, len))
-            };
-            let from = from.unwrap_or_default();
-            let row = work.window_row(i);
-            let (Some(&before), Some(&after)) = (from.first(), from.last()) else {
-                continue;
-            };
-            if let Some(to) = row.get_mut(missing..missing + len) {
-                to.copy_from_slice(from);
+                fill(row, missing, plane.row(first, y, len));
             }
-            row.iter_mut().take(missing).for_each(|s| *s = before);
-            row.iter_mut().skip(missing + len).for_each(|s| *s = after);
             if let (Some(left), true) = (left, (self.start..self.end).contains(&y)) {
                 let left = at(left, y - self.start);
                 row.iter_mut().zip(left).for_each(|(s, v)| *s = v);
             }
         }
     }
+}
+
+/// Fills a row of a window with the samples `from`, after `missing` places left of the plane
+/// that repeat the first of them; the last is repeated after them.
+fn fill<T: Sample>(row: &mut [u16], missing: usize, from: &[T]) {
+    let (Some(&before), Some(&after)) = (from.first(), from.last()) else {
+        return;
+    };
+    let (left, rest) = row.split_at_mut(missing.min(row.len()));
+    left.fill(before.into());
+    let (inside, right) = rest.split_at_mut(from.len().min(rest.len()));
+    for (to, &s) in inside.iter_mut().zip(from) {
+        *to = s.into();
+    }
+    right.fill(after.into());
 }
 
 /// The Wiener coefficient process (7.17.5) for one direction: the taps from the outer one to
@@ -208,11 +228,11 @@ fn wiener_taps(coded: [i8; 3]) -> [i32; 4] {
 }
 
 /// The Wiener filter process (7.17.4) over the block of `work`, into the rows of `to`.
-fn wiener_block<'a>(
+fn wiener_block<'a, T: Sample>(
     work: &mut Work,
     unit: &LrUnit,
     depth: u32,
-    to: impl Iterator<Item = &'a mut [u16]>,
+    to: impl Iterator<Item = &'a mut [T]>,
 ) {
     let w = work.w;
     let (vertical, horizontal) = (wiener_taps(unit.wiener[0]), wiener_taps(unit.wiener[1]));
@@ -245,7 +265,7 @@ fn wiener_block<'a>(
             let ((&s2, &s4), &s3) = inner;
             let pair = |s: i16, t: i16| i32::from(s) + i32::from(t);
             let sum = a * pair(s0, s6) + b * pair(s1, s5) + c * pair(s2, s4) + d * i32::from(s3);
-            *out = round2(sum, ROUND1).max(0).min(max) as u16;
+            *out = T::new(round2(sum, ROUND1).max(0).min(max));
         }
     }
 }
@@ -317,11 +337,11 @@ impl Restoration {
 
     /// Restores stripe `number` of each plane of `picture`, whose rows hold the upscaled frame
     /// after CDEF; [`Restoration::keep`] went on to it before.
-    pub(crate) fn stripe(
+    pub(crate) fn stripe<T: Sample>(
         &mut self,
         f: &FrameCtx<'_>,
         units: &LrUnits,
-        picture: &mut Picture,
+        picture: &mut Picture<T>,
         number: usize,
         tools: &mut Tools,
     ) {
@@ -337,11 +357,11 @@ impl Restoration {
 }
 
 /// Restores stripe `number` of plane `plane`.
-fn restore_stripe(
+fn restore_stripe<T: Sample>(
     f: &FrameCtx<'_>,
     units: &Grid<LrUnit>,
     edges: &Edges,
-    to: &mut Plane,
+    to: &mut Plane<T>,
     [plane, number]: [usize; 2],
     work: &mut Work,
     tools: &mut Tools,

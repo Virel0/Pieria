@@ -11,18 +11,24 @@ use pieria_core::{Error, Limits};
 
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
-use crate::plane::{Grid, Plane};
+use crate::plane::{Grid, Plane, Sample};
 use crate::tools::{Tool, Tools};
 use crate::util::{at, floor_log2};
 
 /// The CDEF direction process: `yDir` and `var` of the 8x8 luma block at (`x0`, `y0`).
-pub(crate) fn direction(luma: &Plane, x0: usize, y0: usize, depth: u32) -> (usize, i32) {
+pub(crate) fn direction<T: Sample>(
+    luma: &Plane<T>,
+    x0: usize,
+    y0: usize,
+    depth: u32,
+) -> (usize, i32) {
     // `partial`: the sums of the samples along each line of each direction. No sum of eight
     // samples of 8 bits leaves 16.
     let mut partial = [[0i16; 16]; 8];
     for i in 0..8 {
         let mut row = [0i16; 8];
         for (x, &s) in row.iter_mut().zip(luma.row(x0, y0 + i, 8)) {
+            let s: u16 = s.into();
             *x = (s >> (depth - 8)) as i16 - 128;
         }
         let pairs = [
@@ -112,11 +118,11 @@ fn fall(threshold: i32, damping: i32) -> u32 {
 /// With one of the two alone the limits are left out: the taps of either sum to 12 of 16, so
 /// the result lies among the samples it was made of.
 #[inline(always)]
-fn filter_rows<'a, const W: usize, const PRI: bool, const SEC: bool>(
+fn filter_rows<'a, T: Sample, const W: usize, const PRI: bool, const SEC: bool>(
     lines: &[u16],
     stride: usize,
     from: usize,
-    to: impl Iterator<Item = &'a mut [u16]>,
+    to: impl Iterator<Item = &'a mut [T]>,
     s: Strengths,
 ) {
     let parity = ((s.pri >> s.up) & 1) as usize;
@@ -168,27 +174,28 @@ fn filter_rows<'a, const W: usize, const PRI: bool, const SEC: bool>(
         let limits = max.iter().zip(&min);
         for ((to, &x), (&sum, (&max, &min))) in to.iter_mut().zip(&x).zip(sum.iter().zip(limits)) {
             let filtered = x as i16 + ((8 + sum - i16::from(sum < 0)) >> 4);
-            *to = if PRI && SEC {
-                filtered.min(max).max(min as i16) as u16
+            let limited = if PRI && SEC {
+                filtered.min(max).max(min as i16)
             } else {
-                filtered as u16
+                filtered
             };
+            *to = T::new(limited.into());
         }
     }
 }
 
 /// [`filter_rows`] for the strengths `s`, not both 0, of a block `W` samples wide.
-fn filter_block<'a, const W: usize>(
+fn filter_block<'a, T: Sample, const W: usize>(
     lines: &[u16],
     stride: usize,
     from: usize,
-    to: impl Iterator<Item = &'a mut [u16]>,
+    to: impl Iterator<Item = &'a mut [T]>,
     s: Strengths,
 ) {
     match (s.pri != 0, s.sec != 0) {
-        (true, true) => filter_rows::<W, true, true>(lines, stride, from, to, s),
-        (true, false) => filter_rows::<W, true, false>(lines, stride, from, to, s),
-        _ => filter_rows::<W, false, true>(lines, stride, from, to, s),
+        (true, true) => filter_rows::<T, W, true, true>(lines, stride, from, to, s),
+        (true, false) => filter_rows::<T, W, true, false>(lines, stride, from, to, s),
+        _ => filter_rows::<T, W, false, true>(lines, stride, from, to, s),
     }
 }
 
@@ -227,7 +234,7 @@ impl Before {
 
     /// Takes line `line` of blocks from `plane`, of which `width` by `height` samples are in
     /// the frame's blocks.
-    fn load(&mut self, plane: &Plane, line: usize, width: usize, height: usize) {
+    fn load<T: Sample>(&mut self, plane: &Plane<T>, line: usize, width: usize, height: usize) {
         let top = line * self.rows;
         // The rows above: the line held has them as they were, if it is the one above; if
         // not, that line wasn't filtered and they are in the plane still.
@@ -243,7 +250,8 @@ impl Before {
             let y = (top + i).wrapping_sub(REACH);
             let to = row.get_mut(MARGIN..MARGIN + width).unwrap_or_default();
             if y < height {
-                to.copy_from_slice(plane.row(0, y, to.len()));
+                let from = plane.row(0, y, to.len());
+                to.iter_mut().zip(from).for_each(|(to, &s)| *to = s.into());
             } else {
                 to.fill(ABSENT);
             }
@@ -269,7 +277,12 @@ fn chosen(f: &FrameCtx<'_>, idx: usize) -> [[i32; 2]; 2] {
 
 /// The strengths the CDEF block process filters luma and chroma with, for the 8x8 block at
 /// 4x4 block (`r`, `c`) of `luma`, whose 64x64 block read `idx`.
-fn strengths(f: &FrameCtx<'_>, luma: &Plane, [r, c]: [usize; 2], idx: usize) -> [Strengths; 2] {
+fn strengths<T: Sample>(
+    f: &FrameCtx<'_>,
+    luma: &Plane<T>,
+    [r, c]: [usize; 2],
+    idx: usize,
+) -> [Strengths; 2] {
     let [[y_pri, y_sec], [uv_pri, uv_sec]] = chosen(f, idx);
     let up = f.bit_depth - 8;
     let damping = i32::from(f.hdr.cdef.cdef_damping_minus_3) + 3 + up as i32;
@@ -322,12 +335,12 @@ impl Cdef {
 
     /// The CDEF process for line `line` of 8x8 blocks: those whose 64x64 block read a
     /// `cdef_idx` are filtered in `picture`. The lines of a frame come in order.
-    pub(crate) fn line(
+    pub(crate) fn line<T: Sample>(
         &mut self,
         f: &FrameCtx<'_>,
         mi: &Grid<Mi>,
         cdef_idx: &Grid<i8>,
-        picture: &mut Picture,
+        picture: &mut Picture<T>,
         line: usize,
         tools: &mut Tools,
     ) {
@@ -366,9 +379,9 @@ impl Cdef {
                 let from = REACH * before.stride + MARGIN + x;
                 let rows = to.rows_mut(x, line * before.rows, w, before.rows);
                 if w == 8 {
-                    filter_block::<8>(&before.lines, before.stride, from, rows, s);
+                    filter_block::<T, 8>(&before.lines, before.stride, from, rows, s);
                 } else {
-                    filter_block::<4>(&before.lines, before.stride, from, rows, s);
+                    filter_block::<T, 4>(&before.lines, before.stride, from, rows, s);
                 }
             }
         }

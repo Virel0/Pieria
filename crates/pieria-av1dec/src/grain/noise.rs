@@ -6,6 +6,7 @@ use pieria_headers::av1::FilmGrain;
 
 use super::{CHROMA_W, Depth, Grain, LUMA_W, Random, scale};
 use crate::picture::Picture;
+use crate::plane::Sample;
 use crate::util::{at, put, round2};
 
 /// The rows a stripe of noise has for luma.
@@ -18,7 +19,7 @@ pub(super) struct NoiseImage {
 }
 
 /// The size of plane `plane` of the frame `picture` holds.
-fn plane_size(picture: &Picture, plane: usize) -> [usize; 2] {
+fn plane_size<T>(picture: &Picture<T>, plane: usize) -> [usize; 2] {
     if plane == 0 {
         [picture.width, picture.height]
     } else {
@@ -89,11 +90,11 @@ fn stripe(
 }
 
 /// `noiseImage` for the frame `picture` holds.
-pub(super) fn noise_image(
+pub(super) fn noise_image<T: Sample>(
     p: &FilmGrain,
     grain: &Grain,
     depth: Depth,
-    picture: &Picture,
+    picture: &Picture<T>,
     limits: &Limits,
 ) -> Result<NoiseImage, Error> {
     let mut image = NoiseImage {
@@ -141,12 +142,12 @@ pub(super) fn noise_image(
 }
 
 /// Blends `image` into `picture`.
-pub(super) fn add(
+pub(super) fn add<T: Sample>(
     p: &FilmGrain,
     image: &NoiseImage,
     luts: &[[u8; 256]; 3],
     depth: Depth,
-    picture: &mut Picture,
+    picture: &mut Picture<T>,
     identity: bool,
 ) {
     let bits = depth.bits;
@@ -194,11 +195,9 @@ pub(super) fn add(
                 for x in 0..cw {
                     let (luma_x, luma_y) = (x << 1, y << 1);
                     let next = (luma_x + 1).min(w - 1);
-                    let average = round2(
-                        i32::from(luma.get(luma_x, luma_y)) + i32::from(luma.get(next, luma_y)),
-                        1,
-                    );
-                    let orig = i32::from(plane_data.get(x, y));
+                    let [here, next]: [i32; 2] = [luma_x, next].map(|x| luma.get(x, luma_y).into());
+                    let average = round2(here + next, 1);
+                    let orig: i32 = plane_data.get(x, y).into();
                     let merged = if p.chroma_scaling_from_luma {
                         average
                     } else {
@@ -209,7 +208,7 @@ pub(super) fn add(
                     };
                     let grain = i32::from(at(noise, y * cw + x));
                     let scaled = round2(scale(lut, merged, bits) * grain, shift);
-                    plane_data.set(x, y, (orig + scaled).clamp(min, max_chroma) as u16);
+                    plane_data.set(x, y, T::new((orig + scaled).clamp(min, max_chroma)));
                 }
             }
         }
@@ -220,12 +219,12 @@ pub(super) fn add(
     let noise = image.planes[0].as_slice();
     for y in 0..h {
         for x in 0..w {
-            let orig = i32::from(luma.get(x, y));
+            let orig: i32 = luma.get(x, y).into();
             let scaled = round2(
                 scale(&luts[0], orig, bits) * i32::from(at(noise, y * w + x)),
                 shift,
             );
-            luma.set(x, y, (orig + scaled).clamp(min, max_luma) as u16);
+            luma.set(x, y, T::new((orig + scaled).clamp(min, max_luma)));
         }
     }
 }

@@ -6,7 +6,7 @@
 use pieria_av1_tables::TRANSFORM_ROW_SHIFT;
 
 use crate::consts::{tx_height_log2, tx_width_log2, txtype as t};
-use crate::plane::Plane;
+use crate::plane::{Plane, Sample};
 use crate::util::{at, clip1, idx};
 
 mod lanes;
@@ -146,7 +146,13 @@ impl Passes {
 
     /// Both passes, the residual added to the block of `to` at (`x`, `y`). `mids` holds the
     /// values between them, a row after another.
-    fn run<V: Lanes>(&self, coefs: &Coefs, to: &mut Plane, [x, y]: [usize; 2], mids: &mut [i16]) {
+    fn run<V: Lanes, T: Sample>(
+        &self,
+        coefs: &Coefs,
+        to: &mut Plane<T>,
+        [x, y]: [usize; 2],
+        mids: &mut [i16],
+    ) {
         let (w, h) = (1usize << self.log2_w, 1usize << self.log2_h);
         let [row_kind, col_kind] = self.kinds;
         let (up_down, left_right) = self.flips;
@@ -213,7 +219,7 @@ fn wht([a, c, d, b]: [i32; 4], shift: u32) -> [i32; 4] {
 }
 
 /// Both passes of a lossless block, 4 samples each way.
-fn lossless(coefs: &Coefs, to: &mut Plane, [x, y]: [usize; 2], bit_depth: u32) {
+fn lossless<T: Sample>(coefs: &Coefs, to: &mut Plane<T>, [x, y]: [usize; 2], bit_depth: u32) {
     let mut rows = [[0i32; 4]; 4];
     for (i, row) in rows.iter_mut().enumerate() {
         let from = [0, 1, 2, 3].map(|j| at(&coefs.values, j * COEF_SIDE + i));
@@ -223,7 +229,8 @@ fn lossless(coefs: &Coefs, to: &mut Plane, [x, y]: [usize; 2], bit_depth: u32) {
         let col = wht(rows.map(|row| at(&row, j)), 0);
         for (i, v) in col.into_iter().enumerate() {
             for sample in to.row_mut(x + j, y + i, 1) {
-                *sample = clip1(i32::from(*sample).saturating_add(v), bit_depth);
+                let sum = Into::<i32>::into(*sample).saturating_add(v);
+                *sample = T::new(clip1(sum, bit_depth).into());
             }
         }
     }
@@ -232,10 +239,10 @@ fn lossless(coefs: &Coefs, to: &mut Plane, [x, y]: [usize; 2], bit_depth: u32) {
 /// The 2D inverse transform process (7.13.3) and the end of the reconstruct process
 /// (7.12.3): the residual of `coefs` is added to the block of `to` at `place`, and `coefs`
 /// are set to zero. `mids` has room for 32 rows of 64 values.
-pub(crate) fn add_inverse(
+pub(crate) fn add_inverse<T: Sample>(
     tr: &Transform,
     coefs: &mut Coefs,
-    to: &mut Plane,
+    to: &mut Plane<T>,
     place: [usize; 2],
     mids: &mut [i16],
 ) {
@@ -258,13 +265,14 @@ pub(crate) fn add_inverse(
             let v = passes.flat(at(&coefs.values, 0));
             for i in 0..1 << log2_h {
                 for sample in to.row_mut(place[0], place[1] + i, 1 << log2_w) {
-                    *sample = clip1(i32::from(*sample) + v, tr.bit_depth);
+                    let sum = Into::<i32>::into(*sample) + v;
+                    *sample = T::new(clip1(sum, tr.bit_depth).into());
                 }
             }
         } else if passes.is_narrow(coefs.sum, coefs.rows) {
-            passes.run::<Narrow>(coefs, to, place, mids);
+            passes.run::<Narrow, T>(coefs, to, place, mids);
         } else {
-            passes.run::<Wide>(coefs, to, place, mids);
+            passes.run::<Wide, T>(coefs, to, place, mids);
         }
     }
     coefs.clear();
