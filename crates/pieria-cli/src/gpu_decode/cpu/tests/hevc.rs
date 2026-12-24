@@ -64,14 +64,12 @@ fn sends_h265_where_h264_goes_and_no_other_codec() {
         for device in [None, Some(0)] {
             for found in [None].into_iter().chain(all.map(Some)) {
                 let alone = api == Api::Auto && device.is_none() && found.is_none();
-                for codec in [Codec::H264, Codec::H265] {
+                for codec in [Codec::H264, Codec::H265, Codec::Av1] {
                     let taken = api == Api::Cpu || alone;
                     assert_eq!(went(api, codec, device, found), Ok(taken), "{api:?}");
                 }
-                for codec in [Codec::Av1, Codec::Vp9] {
-                    let refused = if api == Api::Cpu { Err(4) } else { Ok(false) };
-                    assert_eq!(went(api, codec, device, found), refused, "{api:?}");
-                }
+                let refused = if api == Api::Cpu { Err(4) } else { Ok(false) };
+                assert_eq!(went(api, Codec::Vp9, device, found), refused, "{api:?}");
                 // VC-1 is refused where a decoder is opened, naming the interfaces it has.
                 assert_eq!(went(api, Codec::Vc1, device, found), Ok(false), "{api:?}");
             }

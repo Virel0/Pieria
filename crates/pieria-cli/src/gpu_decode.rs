@@ -1,7 +1,7 @@
 //! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec|cpu]`: decodes an
 //! H.264 or H.265 Annex B byte stream, an AV1 stream, or the H.264, H.265 or AV1 video of a
-//! Matroska or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC, or H.264
-//! or H.265 on the processor, and writes the pictures in output order, cropped as the stream
+//! Matroska or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC, or H.264,
+//! H.265 or AV1 on the processor, and writes the pictures in output order, cropped as the stream
 //! says, then prints a summary as one line of JSON, which names the interface that finished
 //! (`api`).
 //!
@@ -33,12 +33,14 @@
 //!
 //! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`], [`cpu::chosen`]):
 //! `vulkan` alone, `vaapi` alone for H.264, H.265, VC-1 and VP9, `nvdec` alone for AV1, VC-1
-//! and VP9 on the CUDA device `--device` numbers (0 by default), or `cpu` alone for H.264 and
-//! H.265, decoded by `pieria-h264` and `pieria-hevc` on one thread more than the processors
-//! offered, at most 16, whatever GPUs the machine has (`--device` isn't used; another codec is
-//! refused with status 4, as is what those two don't decode, and where such a picture comes part
-//! way OUT is removed, if a regular file). Without it, or with `auto`, an H.264 or H.265 stream
-//! with no `--device` is decoded on the processor where the machine has no GPU interface at all:
+//! and VP9 on the CUDA device `--device` numbers (0 by default), or `cpu` alone for H.264,
+//! H.265 and AV1, decoded by `pieria-h264`, `pieria-hevc` and `pieria-av1dec` on one thread more
+//! than the processors offered, at most 16 (12 for AV1),
+//! whatever GPUs the machine has (`--device` isn't used; another codec is
+//! refused with status 4, as is what those three don't decode, and where such a picture comes part
+//! way OUT is removed, if a regular file). Without it, or with `auto`, an H.264, H.265 or
+//! AV1 stream with no `--device` is decoded on the processor where the machine has no GPU interface
+//! at all:
 //! no render node, no NVIDIA library for NVDEC and no Vulkan device that decodes video. Otherwise
 //! an H.264 or H.265 stream with no `--device` goes through VA-API where no Vulkan device offers
 //! the codec's decoding and a VA-API driver does, chosen before decoding starts; VC-1, which

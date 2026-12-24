@@ -119,6 +119,9 @@ pub struct Stream {
     shown: bool,
     /// Whether the last frame header was skipped, and its tile groups with it.
     skipping: bool,
+    /// Whether the temporal unit being read has held a frame header, after which its sequence
+    /// header may not change.
+    framed: bool,
 }
 
 impl Stream {
@@ -164,7 +167,7 @@ impl Stream {
         let before = self.state.clone();
         let result = self.unit(obus, limits);
         self.pending = None;
-        (self.shown, self.skipping) = (false, false);
+        (self.shown, self.skipping, self.framed) = (false, false, false);
         if result.is_err() {
             self.state = before;
         }
@@ -203,6 +206,7 @@ impl Stream {
             kind::FRAME_HEADER | kind::FRAME | kind::REDUNDANT_FRAME_HEADER | kind::TILE_GROUP => {}
             _ => return Ok(None),
         }
+        self.framed |= matches!(obu.obu_type, kind::FRAME_HEADER | kind::FRAME);
         let Some(seq) = self.state.sequence.as_ref() else {
             return Err(invalid("a frame before any sequence header"));
         };
@@ -251,6 +255,12 @@ impl Stream {
         if changed {
             if self.pending.is_some() {
                 return Err(invalid("a new sequence header before a frame's last tile"));
+            }
+            // A new coded video sequence starts a temporal unit.
+            if self.framed {
+                return Err(invalid(
+                    "a new sequence header after a frame of its temporal unit",
+                ));
             }
             self.state.refs = Refs::default();
             self.state.pictures = [None; NUM_REF_FRAMES];

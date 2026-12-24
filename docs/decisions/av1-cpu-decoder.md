@@ -5,9 +5,9 @@ servers with no usable GPU can transcode it. It reuses `pieria-headers` for ever
 the tile data: OBUs, sequence and frame headers, tile groups and the reference slots
 (`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). Its first stage decoded on one
 thread in safe Rust and aimed at being right; vector code and threads came after it, and the
-command line is still to come. It was built in three parts, each checked on its own: intra
-frames, then inter frames with intra block copy, then the loop filters, superres and film
-grain.
+video jobs of the command line take it (`av1-cpu-path.md`). It was built in three parts, each
+checked on its own: intra frames, then inter frames with intra block copy, then the loop filters,
+superres and film grain.
 
 - **Scope:** the Main profile, 4:2:0 and monochrome at 8 or 10 bits.
   Intra: superblocks of 64 and 128 samples with every partition type and block size; every
@@ -30,7 +30,8 @@ grain.
 - **Film grain is added by default,** as the stream means its frames to be seen, to a copy
   of the frame handed on: the frames kept for prediction never have it.
   `Decoder::set_film_grain(false)` hands frames on without it, for a caller that grains them
-  itself or wants what the stream predicts from.
+  itself or wants what the stream predicts from, and `Frame::grain_left_out` then says which
+  frames asked for some.
 - **Frames larger than the sequence's largest are decoded** at their own size, though 6.8.4
   forbids them: SVT-AV1 writes them with superres at sizes that aren't a multiple of 8
   (`docs/observations/av1-cpu-decoder.md`), and refusing them would leave such a file without

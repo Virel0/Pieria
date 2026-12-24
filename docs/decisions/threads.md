@@ -91,7 +91,8 @@ it always has. A host picks one of two counts, or its own:
   takes too (`docs/observations/hevc-threads.md`), wherever those commands but `decode` decode
   it on the processor (`hevc-cpu-path.md`).
   `pieria_av1dec::default_threads` gives AV1's count by the same rule, but at most 12
-  (`av1-cpu-decoder.md`).
+  (`av1-cpu-decoder.md`), wherever those same commands decode it on the processor
+  (`av1-cpu-path.md`).
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority

@@ -7,8 +7,9 @@ shown, if any.
   OBU or tile group OBUs after it, numbered on without gaps to the frame's last tile; a
   redundant frame header must repeat the frame header bit for bit. A frame left without its
   last tile at a temporal delimiter or the end of its unit is refused, and so is a frame after
-  the frame its unit shows, which 7.5 makes the unit's last. Metadata, padding, tile list and
-  reserved OBUs are passed over.
+  the frame its unit shows, which 7.5 makes the unit's last. So is a sequence header that starts a
+  new coded video sequence after a frame of the unit, as 7.5 has one start a unit. Metadata,
+  padding, tile list and reserved OBUs are passed over.
 - **A unit is read whole or not at all:** refused, it leaves the stream exactly as before it,
   sequence header, reference slots and picture buffer slots included, and none of its frames
   are returned or stored, so no later frame can refer to one the caller never decoded.

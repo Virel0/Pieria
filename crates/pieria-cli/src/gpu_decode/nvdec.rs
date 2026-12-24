@@ -1,6 +1,6 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
 //! through, Vulkan Video, VA-API (H.264, H.265, VC-1 and VP9, [`super::vaapi`]), NVIDIA's NVDEC
-//! (AV1, VC-1 and VP9) or the processor (H.264 and H.265, [`super::cpu`]).
+//! (AV1, VC-1 and VP9) or the processor (H.264, H.265 and AV1, [`super::cpu`]).
 
 use std::cell::OnceCell;
 
@@ -28,7 +28,7 @@ pub(crate) enum Api {
     Vaapi,
     /// NVIDIA's NVDEC, through CUDA.
     Nvdec,
-    /// Pieria's own H.264 and H.265 decoders, on the processor.
+    /// Pieria's own H.264, H.265 and AV1 decoders, on the processor.
     Cpu,
 }
 

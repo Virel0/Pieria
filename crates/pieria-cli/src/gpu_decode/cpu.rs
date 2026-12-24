@@ -1,7 +1,8 @@
-//! H.264 and H.265 decoded on the processor by `pieria-h264` and `pieria-hevc`, behind the
-//! interface the GPU decoders share ([`CpuDecoder`]), and when a stream goes to it
-//! ([`chosen`]): with `--api cpu`, or with `auto` where the machine has no GPU interface at all
-//! (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md).
+//! H.264, H.265 and AV1 decoded on the processor by `pieria-h264`, `pieria-hevc` and
+//! `pieria-av1dec`, behind the interface the GPU decoders share ([`CpuDecoder`]), and when a
+//! stream goes to it ([`chosen`]): with `--api cpu`, or with `auto` where the machine has no GPU
+//! interface at all (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
+//! docs/decisions/av1-cpu-path.md).
 
 use std::time::Duration;
 
@@ -17,6 +18,10 @@ use super::run::{Handover, Stopped};
 use super::{Api, Sink};
 use crate::Failure;
 
+mod av1;
+
+use av1::Av1;
+
 /// What the summary names as the device decoding on the processor.
 const DEVICE: &str = "processor";
 
@@ -31,11 +36,11 @@ pub(crate) enum Interface {
     VulkanVideo,
 }
 
-/// Whether a stream of `codec` is decoded on the processor, as `api` asks: always for H.264
-/// and H.265 with `--api cpu`, which refuses other codecs (status 4); with `auto`, those two
-/// with no `--device` where `present` finds none of the GPU interfaces, asked the cheapest first
-/// and only until one is found. A choice made before decoding starts: a GPU that fails part way
-/// never hands a stream to the processor.
+/// Whether a stream of `codec` is decoded on the processor, as `api` asks: always for H.264,
+/// H.265 and AV1 with `--api cpu`, which refuses other codecs (status 4); with `auto`, those
+/// three with no `--device` where `present` finds none of the GPU interfaces, asked the cheapest
+/// first and only until one is found. A choice made before decoding starts: a GPU that fails part
+/// way never hands a stream to the processor.
 pub(crate) fn chosen(
     api: Api,
     codec: Codec,
@@ -43,9 +48,9 @@ pub(crate) fn chosen(
     present: &dyn Fn(Interface) -> bool,
 ) -> Result<bool, Failure> {
     match (api, codec) {
-        (Api::Cpu, Codec::H264 | Codec::H265) => Ok(true),
-        (Api::Cpu, Codec::Av1 | Codec::Vp9) => Err(undecoded()),
-        (Api::Auto, Codec::H264 | Codec::H265) if device.is_none() => {
+        (Api::Cpu, Codec::H264 | Codec::H265 | Codec::Av1) => Ok(true),
+        (Api::Cpu, Codec::Vp9) => Err(undecoded()),
+        (Api::Auto, Codec::H264 | Codec::H265 | Codec::Av1) if device.is_none() => {
             let interfaces = [
                 Interface::RenderNode,
                 Interface::Nvdec,
@@ -61,7 +66,7 @@ pub(crate) fn chosen(
 fn undecoded() -> Failure {
     Failure::new(
         4,
-        "--api cpu decodes only H.264 and H.265 (and MPEG-2 for stills) so far",
+        "--api cpu decodes only H.264, H.265 and AV1 (and MPEG-2 for stills) so far",
     )
 }
 
@@ -100,15 +105,23 @@ pub(super) fn with_decoder<R>(
                 body(&mut Decoder::Cpu(Box::new(CpuDecoder::new(d, limits))))
             })
         }
-        Codec::Av1 | Codec::Vc1 | Codec::Vp9 => return Err(undecoded().into()),
+        Codec::Av1 => {
+            let threads = threads.unwrap_or_else(pieria_av1dec::default_threads);
+            pieria_av1dec::decode_threaded(threads, *limits, |d| {
+                body(&mut Decoder::Cpu(Box::new(CpuDecoder::new(d, limits))))
+            })
+        }
+        Codec::Vc1 | Codec::Vp9 => return Err(undecoded().into()),
     };
     ran.map_err(|e| Stopped::from(crate::failure(e)))?
 }
 
-/// One of Pieria's decoders on the processor, with the parameter sets its stream sent.
+/// One of Pieria's decoders on the processor, with what its stream has said of its format.
 pub(crate) enum Engine<'a> {
     H264(&'a mut pieria_h264::Decoder, Sets<h264::Sps>),
     H265(&'a mut pieria_hevc::Decoder, Sets<h265::Sps>),
+    /// Boxed, as its stream's state is large.
+    Av1(Box<Av1<'a>>),
 }
 
 impl<'a> From<&'a mut pieria_h264::Decoder> for Engine<'a> {
@@ -123,13 +136,19 @@ impl<'a> From<&'a mut pieria_hevc::Decoder> for Engine<'a> {
     }
 }
 
-/// A decoder of Pieria's on the processor, as the GPU decoders are used: it takes NAL units,
-/// hands on NV12 or P010 frames in output order with their tags, and describes the stream by
-/// the first picture's sequence, as a GPU session is opened for it.
+impl<'a> From<&'a mut pieria_av1dec::Decoder> for Engine<'a> {
+    fn from(decoder: &'a mut pieria_av1dec::Decoder) -> Self {
+        Self::Av1(Box::new(Av1::new(decoder)))
+    }
+}
+
+/// A decoder of Pieria's on the processor, as the GPU decoders are used: it takes NAL units, or
+/// AV1's temporal units, hands on NV12 or P010 frames in output order with their tags, and
+/// describes the stream by the first picture's sequence, as a GPU session is opened for it.
 pub(crate) struct CpuDecoder<'a> {
     engine: Engine<'a>,
     limits: Limits,
-    /// The first picture's format, once a slice of it is taken.
+    /// The first picture's format, once a slice of it is taken; AV1's is its engine's.
     format: Option<Format>,
 }
 
@@ -143,7 +162,7 @@ impl<'a> CpuDecoder<'a> {
         }
     }
 
-    /// Takes the next NAL unit, handing frames to `sink` in output order.
+    /// Takes the next NAL unit or temporal unit, handing frames to `sink` in output order.
     pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match &mut self.engine {
             Engine::H264(d, sets) => {
@@ -162,6 +181,7 @@ impl<'a> CpuDecoder<'a> {
                         .filter(|_| passed_over(d.stats()) == before);
                 }
             }
+            Engine::Av1(d) => d.push(nal, &self.limits, sink)?,
         }
         Ok(())
     }
@@ -175,13 +195,17 @@ impl<'a> CpuDecoder<'a> {
             Engine::H265(d, _) => {
                 d.finish(&mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
             }
+            Engine::Av1(d) => d.finish(sink)?,
         }
         Ok(())
     }
 
     /// The first picture's format, once a slice of it is taken.
     pub(crate) fn format(&self) -> Option<Format> {
-        self.format
+        match &self.engine {
+            Engine::Av1(d) => d.format(),
+            Engine::H264(..) | Engine::H265(..) => self.format,
+        }
     }
 
     /// What the stream held besides its pictures, as the GPU decoders count it.
@@ -211,6 +235,7 @@ impl<'a> CpuDecoder<'a> {
                     grain_left_out: 0,
                 }
             }
+            Engine::Av1(d) => d.stats(),
         }
     }
 
@@ -229,6 +254,7 @@ impl<'a> CpuDecoder<'a> {
         match &mut self.engine {
             Engine::H264(d, _) => d.set_tag(tag),
             Engine::H265(d, _) => d.set_tag(tag),
+            Engine::Av1(d) => d.set_tag(tag),
         }
     }
 }

@@ -5,7 +5,8 @@ interface the GPU decoders share (`gpu_decode/cpu.rs`), so each job feeds it, ti
 and handles them as it does a GPU's.
 
 - **Choosing it:** `--api cpu` decodes H.264 on the processor whatever GPUs the machine has, and
-  H.265 as `hevc-cpu-path.md` says; any other codec is refused with status 4 (MPEG-2, which
+  H.265 and AV1 as `hevc-cpu-path.md` and `av1-cpu-path.md` say;
+  any other codec is refused with status 4 (MPEG-2, which
   `trickplay` and `black-frames` always decode on the processor, is unchanged). With `--api auto`,
   the default, an H.264 stream with no `--device` goes to the processor only where the machine has
   no GPU interface at all: no render node in the system's device files, no NVIDIA library for

@@ -1,6 +1,7 @@
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
+mod av1;
 mod hevc;
 mod hosted;
 
@@ -329,7 +330,9 @@ fn decoded_on_the_processor(path: &std::path::Path) -> OnProcessor {
     let source = std::fs::File::open(path).unwrap();
     let report = pieria_probe::probe(&source, &limits).unwrap();
     let read = match report.container {
-        Container::Matroska => Read::Matroska(pieria_mkv::read(&source, &limits).unwrap()),
+        Container::Matroska | Container::WebM => {
+            Read::Matroska(pieria_mkv::read(&source, &limits).unwrap())
+        }
         _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
     };
     let file = read.file();

@@ -12,7 +12,7 @@
 //! the `columns` and `rows`, the number of `sheets`, and each picture's time in seconds
 //! (`times`), as ffmpeg's `showinfo` gives it: from the file's start, or in a transport stream
 //! from the video stream's first frame. `decoder` names what decoded them: `vulkan`, `vaapi`,
-//! `nvdec`, or `cpu` for MPEG-2 and for H.264 and H.265 decoded on the processor: with
+//! `nvdec`, or `cpu` for MPEG-2 and for H.264, H.265 and AV1 decoded on the processor: with
 //! `--api cpu`, or with `auto` where the machine has no GPU interface at all, as `gpu-decode`
 //! chooses.
 //! Where decoding stops part way, as at a picture the processor's decoder refuses or a GPU's

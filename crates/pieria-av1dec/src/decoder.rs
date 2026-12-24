@@ -74,6 +74,8 @@ pub struct Decoder {
     out: Vec<u8>,
     pools: Pools,
     stats: Stats,
+    /// The units dropped among those pushed, counted at once.
+    dropped: u64,
     /// What the units pushed led to and isn't counted or handed on yet, in order.
     pending: VecDeque<Event>,
     /// The worker threads, if frames decode on several.
@@ -117,6 +119,7 @@ impl Decoder {
             out: Vec::new(),
             pools: Pools::default(),
             stats: Stats::default(),
+            dropped: 0,
             pending: VecDeque::new(),
             workers: None,
             #[cfg(test)]
@@ -150,6 +153,19 @@ impl Decoder {
     /// What the stream held besides its frames, so far.
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// How many of the units pushed so far were dropped. [`Stats::dropped_units`] counts one on
+    /// several threads only once the frames before it are handed on; a caller that asks what
+    /// became of the unit it just pushed needs it at once.
+    pub fn units_dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// How many frames of the units pushed so far were passed over, at once as
+    /// [`Decoder::units_dropped`] counts; [`Stats::skipped_pictures`] comes to the same.
+    pub fn frames_skipped(&self) -> u64 {
+        self.stream.skipped_frames()
     }
 
     /// How often the stream so far used `tool`, in debug builds, which count them.
@@ -201,6 +217,7 @@ impl Decoder {
                     self.last_dropped = Some(e.to_string());
                 }
                 let _ = e;
+                self.dropped += 1;
                 self.pending.push_back(Event::Dropped);
                 return self.deliver(sink, false);
             }
@@ -311,10 +328,12 @@ impl Decoder {
             });
         }
         let frames = self.stream.obus(&obus, &self.limits)?;
-        if self
-            .stream
-            .sequence()
-            .is_some_and(|seq| seq.seq_profile != 0)
+        let decodes = frames.iter().any(|f| f.decode.is_some());
+        if decodes
+            && self
+                .stream
+                .sequence()
+                .is_some_and(|seq| seq.seq_profile != 0)
         {
             return Err(Error::Unsupported {
                 at: 0,

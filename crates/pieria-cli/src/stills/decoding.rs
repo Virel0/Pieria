@@ -1,6 +1,6 @@
 //! Decoding the frames a plan picks — keyframes only, or every frame of a window — on a GPU
-//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, and H.264 and H.265 with `--api cpu` or
-//! where the machine has no GPU interface), handing on each picture with its time.
+//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, and H.264, H.265 and AV1 with
+//! `--api cpu` or where the machine has no GPU interface), handing on each picture with its time.
 //!
 //! Decoders put pictures out in presentation order without their times, so the times come from
 //! the frames fed: each picture takes the earliest time of the frames fed and not yet shown. A
@@ -193,11 +193,12 @@ impl Picker {
 }
 
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
-/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264
-/// and H.265 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Without `threads`,
-/// MPEG-2 takes the processors free and the other two what their decoders take by default
-/// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`). Gives the decoder used:
-/// `vulkan`, `vaapi`, `nvdec` or `cpu`. Pictures `want` passes over may come to `each` or not.
+/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264,
+/// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Without
+/// `threads`, MPEG-2 takes the processors free and the others what their decoders take by default
+/// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`,
+/// `pieria_av1dec::default_threads`). Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
+/// Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
     opened: &Opened,
     plan: Plan,

@@ -6,9 +6,9 @@ codec of its own:
 
 - **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
   codec and pictures are processed; otherwise through VA-API where no Vulkan device
-  decodes an H.264 or H.265 stream and a VA-API driver does; H.264 and H.265 on the processor with
-  `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`). Decided
+  decodes an H.264 or H.265 stream and a VA-API driver does; H.264, H.265 and AV1 on the processor
+  with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
+  `hevc-cpu-path.md`, `av1-cpu-path.md`). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
