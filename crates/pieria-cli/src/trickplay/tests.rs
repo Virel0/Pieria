@@ -343,7 +343,7 @@ fn takes_the_keyframes_ffmpeg_takes_from_h264_on_the_processor() {
     // Another codec isn't decoded on the processor.
     let mut o = options(&args("x x --width 48 --api cpu")).unwrap();
     o.input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/files/hevc-open-gop-176x144.mkv")
+        .join("tests/files/av1-access-256x144.webm")
         .into_os_string();
     o.dir = std::env::temp_dir();
     assert_eq!(make(&o).map(|_| ()).map_err(|f| f.code), Err(4));

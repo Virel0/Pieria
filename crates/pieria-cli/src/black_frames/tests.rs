@@ -137,7 +137,7 @@ fn measures_the_frames_ffmpeg_measures_from_h264_on_the_processor() {
     // Another codec isn't decoded on the processor.
     let mut command = vec![
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/files/hevc-open-gop-176x144.mkv")
+            .join("tests/files/av1-access-256x144.webm")
             .into_os_string(),
     ];
     command.extend(args("--api cpu"));
