@@ -1,5 +1,6 @@
-//! One tile being decoded (5.11.2): its symbols, its CDFs, the contexts kept along its top
-//! and left, and the walk over its superblocks.
+//! One tile being read (5.11.2): its symbols, its CDFs, the contexts kept along its top and
+//! left, and the walk over its superblocks. What it reads goes to the frame's grids and onto a
+//! tape, which the painter makes the tile's samples from.
 
 use pieria_core::{Error, Limits};
 
@@ -7,14 +8,11 @@ use crate::block::Block;
 use crate::cdf::{Cdfs, Table};
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mi};
-use crate::inter::{self, MAX_SIDE, WedgeMasks};
-use crate::picture::Image;
 use crate::plane::Grid;
 use crate::residual::Levels;
 use crate::restore::LrUnits;
+use crate::tape::Tape;
 use crate::tools::{Tool, Tools};
-use crate::transform::Coefs;
-use crate::util::put;
 
 mod partition;
 mod restoration;
@@ -24,7 +22,6 @@ pub(crate) use restoration::LrRefs;
 /// The mutable parts of a frame its tiles decode into.
 #[derive(Debug)]
 pub(crate) struct Target<'a> {
-    pub(crate) picture: &'a mut Image,
     pub(crate) mi: &'a mut Grid<Mi>,
     /// `cdef_idx` of each 64x64 block, -1 where none was read.
     pub(crate) cdef_idx: &'a mut Grid<i8>,
@@ -96,58 +93,14 @@ impl Contexts {
     }
 }
 
-/// `BlockDecoded`: which 4x4 blocks of the superblock being decoded, and of the row above and
-/// the column left of it, are decoded, for each plane.
-#[derive(Debug, Clone)]
-pub(crate) struct Decoded {
-    flags: Vec<bool>,
-}
-
-/// The superblock's 32 blocks each way, and one before and one after.
-const DECODED_SIDE: usize = 34;
-
-impl Decoded {
-    fn new() -> Self {
-        Self {
-            flags: vec![false; 3 * DECODED_SIDE * DECODED_SIDE],
-        }
-    }
-
-    fn place(plane: usize, y: i32, x: i32) -> usize {
-        let (y, x) = ((y + 1).max(0) as usize, (x + 1).max(0) as usize);
-        (plane * DECODED_SIDE + y.min(DECODED_SIDE - 1)) * DECODED_SIDE + x.min(DECODED_SIDE - 1)
-    }
-
-    /// `BlockDecoded[ plane ][ y ][ x ]`.
-    pub(crate) fn get(&self, plane: usize, y: i32, x: i32) -> bool {
-        self.flags
-            .get(Self::place(plane, y, x))
-            .copied()
-            .unwrap_or(false)
-    }
-
-    /// Sets `BlockDecoded[ plane ][ y ][ x ]`.
-    pub(crate) fn set(&mut self, plane: usize, y: i32, x: i32, value: bool) {
-        put(&mut self.flags, Self::place(plane, y, x), value);
-    }
-}
-
 /// What a tile works with besides the frame: its contexts and its block buffers, made once
 /// for a frame and handed from tile to tile.
 #[derive(Debug)]
 pub(crate) struct Scratch {
     ctx: Contexts,
-    decoded: Decoded,
     levels: Levels,
-    coefs: Coefs,
-    mids: Vec<i16>,
-    luma: Vec<i32>,
     color_map: [Vec<u8>; 2],
-    pred: Vec<u16>,
-    preds: [Vec<i16>; 2],
-    work: inter::Work,
-    mask: Vec<u8>,
-    wedges: WedgeMasks,
+    tape: Tape,
 }
 
 impl Scratch {
@@ -155,17 +108,9 @@ impl Scratch {
     pub(crate) fn new(cols: usize, rows: usize, limits: &Limits) -> Result<Self, Error> {
         Ok(Self {
             ctx: Contexts::new(cols, rows, limits)?,
-            decoded: Decoded::new(),
             levels: Levels::new(),
-            coefs: Coefs::new(),
-            mids: vec![0; 64 * 32],
-            luma: vec![0; 32 * 32],
             color_map: [vec![0; 64 * 64], vec![0; 64 * 64]],
-            pred: vec![0; 64 * 64],
-            preds: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
-            work: inter::Work::default(),
-            mask: vec![0; MAX_SIDE * MAX_SIDE],
-            wedges: WedgeMasks::new(),
+            tape: Tape::default(),
         })
     }
 }
@@ -178,31 +123,18 @@ pub(crate) struct Tile<'a, S: Symbols> {
     pub(crate) to: Target<'a>,
     pub(crate) at: Bounds,
     pub(crate) ctx: Contexts,
-    pub(crate) decoded: Decoded,
     /// `CurrentQIndex`, `DeltaLF` and `ReadDeltas`.
     pub(crate) current_q: i32,
     pub(crate) delta_lf: [i8; 4],
     /// What the next restoration unit's coefficients are coded against.
     pub(crate) lr_refs: LrRefs,
     pub(crate) read_deltas: bool,
-    /// The levels of the transform block being read, its coefficients dequantized, and the
-    /// values between the two passes of its inverse transform.
+    /// The levels of the transform block being read.
     pub(crate) levels: Levels,
-    pub(crate) coefs: Coefs,
-    pub(crate) mids: Vec<i16>,
-    /// The luma samples chroma is predicted from, a chroma block's worth.
-    pub(crate) luma: Vec<i32>,
     /// `ColorMapY` and `ColorMapUV`, 64 entries a row.
     pub(crate) color_map: [Vec<u8>; 2],
-    /// A predicted block's samples.
-    pub(crate) pred: Vec<u16>,
-    /// `preds`: an inter block's prediction from each of its reference frames, less what
-    /// [`inter::BIAS`] says for a compound's, and what the predictions are worked out in.
-    pub(crate) preds: [Vec<i16>; 2],
-    pub(crate) work: inter::Work,
-    /// `Mask`, [`MAX_SIDE`] entries a row, and the wedge masks it may be taken from.
-    pub(crate) mask: Vec<u8>,
-    pub(crate) wedges: WedgeMasks,
+    /// What was read, for the painter.
+    pub(crate) tape: Tape,
 }
 
 impl<'a, S: Symbols> Tile<'a, S> {
@@ -217,17 +149,9 @@ impl<'a, S: Symbols> Tile<'a, S> {
     ) -> Self {
         let Scratch {
             ctx,
-            decoded,
             levels,
-            coefs,
-            mids,
-            luma,
             color_map,
-            pred,
-            preds,
-            work,
-            mask,
-            wedges,
+            tape,
         } = scratch;
         Self {
             f,
@@ -236,21 +160,13 @@ impl<'a, S: Symbols> Tile<'a, S> {
             to,
             at,
             ctx,
-            decoded,
             current_q: i32::from(f.hdr.quantization.base_q_idx),
             delta_lf: [0; 4],
             lr_refs: LrRefs::default(),
             read_deltas: false,
             levels,
-            coefs,
-            mids,
-            luma,
             color_map,
-            pred,
-            preds,
-            work,
-            mask,
-            wedges,
+            tape,
         }
     }
 
@@ -259,17 +175,9 @@ impl<'a, S: Symbols> Tile<'a, S> {
     pub(crate) fn finish(self) -> (S, Cdfs, Scratch) {
         let scratch = Scratch {
             ctx: self.ctx,
-            decoded: self.decoded,
             levels: self.levels,
-            coefs: self.coefs,
-            mids: self.mids,
-            luma: self.luma,
             color_map: self.color_map,
-            pred: self.pred,
-            preds: self.preds,
-            work: self.work,
-            mask: self.mask,
-            wedges: self.wedges,
+            tape: self.tape,
         };
         (self.sym, self.cdf, scratch)
     }
@@ -289,8 +197,9 @@ impl<'a, S: Symbols> Tile<'a, S> {
             && row < self.at.row_end as i64
     }
 
-    /// `decode_tile( )`. Stops early, giving `false`, if the tile's data is damaged.
-    pub(crate) fn decode(&mut self) -> bool {
+    /// `decode_tile( )`, `read` called with each superblock read, on the tape after those
+    /// before it, and its place. Stops early, giving `false`, if the tile's data is damaged.
+    pub(crate) fn decode(&mut self, mut read: impl FnMut(&mut Self, usize, usize)) -> bool {
         self.ctx.clear_above();
         self.delta_lf = [0; 4];
         self.lr_refs = LrRefs::default();
@@ -303,12 +212,12 @@ impl<'a, S: Symbols> Tile<'a, S> {
             for col in (self.at.col_start..self.at.col_end).step_by(sb4) {
                 self.read_deltas = self.f.hdr.delta_q_present;
                 self.clear_cdef(row, col);
-                self.clear_block_decoded(row, col);
                 self.read_lr(row, col);
                 self.decode_partition(row, col, self.f.sb_size);
                 if self.sym.failed() {
                     return false;
                 }
+                read(self, row, col);
             }
         }
         true
@@ -318,23 +227,6 @@ impl<'a, S: Symbols> Tile<'a, S> {
     fn clear_cdef(&mut self, row: usize, col: usize) {
         let n = self.f.sb4 / 16;
         self.to.cdef_idx.each(col / 16, row / 16, n, n, |v| *v = -1);
-    }
-
-    /// `clear_block_decoded_flags( r, c, sbSize4 )`.
-    fn clear_block_decoded(&mut self, row: usize, col: usize) {
-        let sb4 = self.f.sb4 as i32;
-        for plane in 0..self.f.num_planes {
-            let (sx, sy) = self.f.sub(plane);
-            let width4 = (self.at.col_end.saturating_sub(col) >> sx) as i32;
-            let height4 = (self.at.row_end.saturating_sub(row) >> sy) as i32;
-            for y in -1..=(sb4 >> sy) {
-                for x in -1..=(sb4 >> sx) {
-                    let value = (y < 0 && x < width4) || (x < 0 && y < height4);
-                    self.decoded.set(plane, y, x, value);
-                }
-            }
-            self.decoded.set(plane, sb4 >> sy, -1, false);
-        }
     }
 
     /// The block at (`row`, `col`) of the frame, in 4x4 blocks.

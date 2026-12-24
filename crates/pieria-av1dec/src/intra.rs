@@ -1,12 +1,11 @@
 //! Intra prediction (7.11.2): the samples above and left of a transform block gathered into
 //! its edges, and the block predicted from them by its mode.
 
-use crate::block::Block;
 use crate::consts::mode;
-use crate::ec::Symbols;
+use crate::painter::Painter;
 use crate::picture::of_either;
 use crate::plane::{Plane, Sample};
-use crate::tile::Tile;
+use crate::tape::Plan;
 use crate::tools::Tool;
 use crate::util::{at, put};
 
@@ -64,10 +63,10 @@ pub(crate) struct Call {
     pub(crate) log2_h: usize,
 }
 
-impl<S: Symbols> Tile<'_, S> {
+impl Painter<'_> {
     /// The edges of the block `call` describes (the start of 7.11.2.1).
     fn edges(&self, call: &Call, max_x: usize, max_y: usize) -> Edges {
-        let edges = of_either!(&*self.to.picture, p => {
+        let edges = of_either!(&*self.picture, p => {
             let plane = p.planes.get(call.plane);
             plane.map(|plane| edges_of(plane, call, [max_x, max_y], self.f.bit_depth))
         });
@@ -79,18 +78,25 @@ impl<S: Symbols> Tile<'_, S> {
 
     /// `predict_intra( plane, x, y, haveLeft, haveAbove, haveAboveRt, haveBelowLft, mode,
     /// log2W, log2H )`.
-    pub(crate) fn predict_intra(&mut self, b: &Block, call: &Call) {
+    pub(crate) fn predict_intra(&mut self, b: &Plan, call: &Call) {
         let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
         let (sx, sy) = self.f.sub(call.plane);
         let max_x = ((self.f.mi_cols * 4) >> sx) - 1;
         let max_y = ((self.f.mi_rows * 4) >> sy) - 1;
         let mut edges = self.edges(call, max_x, max_y);
-        let mut pred = std::mem::take(&mut self.pred);
+        let mut pred = std::mem::take(&mut self.with.pred);
         let depth = self.f.bit_depth;
-        let tools = &mut *self.to.tools;
+        let tools = &mut *self.tools;
         if call.plane == 0 && b.use_filter_intra {
             tools.hit(Tool::FilterIntra);
-            plain::recursive(&edges, &mut pred, w, h, b.filter_intra_mode, depth);
+            plain::recursive(
+                &edges,
+                &mut pred,
+                w,
+                h,
+                usize::from(b.filter_intra_mode),
+                depth,
+            );
         } else if mode::directional(call.mode) {
             tools.hit(Tool::IntraDirectional);
             self.directional(b, call, &mut edges, &mut pred, [max_x, max_y]);
@@ -104,7 +110,7 @@ impl<S: Symbols> Tile<'_, S> {
             tools.hit(Tool::IntraPaeth);
             plain::paeth(&edges, &mut pred, w, h);
         }
-        of_either!(&mut *self.to.picture, p => {
+        of_either!(&mut *self.picture, p => {
             let to = p.planes.get_mut(call.plane);
             let rows = to
                 .into_iter()
@@ -115,7 +121,7 @@ impl<S: Symbols> Tile<'_, S> {
                 }
             }
         });
-        self.pred = pred;
+        self.with.pred = pred;
     }
 }
 

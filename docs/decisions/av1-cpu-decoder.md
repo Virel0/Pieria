@@ -137,6 +137,13 @@ grain.
     before its first step.
   - Each of these filters works on whole rows, or on four places of an edge at once, and is
     compared in the tests with the specification's listing.
+  - A tile is read apart from being painted. Reading leaves its blocks on a tape (`tape.rs`):
+    each block's modes, vectors, palettes and warp, and each transform block's place, type and
+    coefficients, dequantized, a 32-bit word each. Painting (`painter.rs`) takes them off it in
+    order and needs nothing else of the reader but the grid of blocks. Both still take turns
+    after each superblock, so the tape holds one superblock, whose size bounds it. It is there
+    for threads: a frame that starts from the CDFs of the frame before it, as nearly every
+    frame does, has to wait until that one is read, and need not wait until it is painted.
   - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
     rounded, so 8,192 is taken from each and given back when they are blended. The
     interpolation filters work on whole rows. A direction whose motion is a whole number of

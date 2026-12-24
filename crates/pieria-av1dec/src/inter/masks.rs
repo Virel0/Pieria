@@ -8,13 +8,13 @@ use pieria_av1_tables::{
 };
 
 use super::{InterCall, MAX_SIDE, Rounding};
-use crate::block::{Block, compound};
+use crate::block::compound;
 use crate::consts::{bh4, block_height, block_width, bw4};
-use crate::ec::Symbols;
 use crate::frame::FrameCtx;
+use crate::painter::Painter;
 use crate::picture::of_either;
 use crate::plane::Sample;
-use crate::tile::Tile;
+use crate::tape::Plan;
 use crate::tools::Tool;
 use crate::util::{at, idx, put, round2};
 
@@ -136,24 +136,26 @@ impl FrameCtx<'_> {
     }
 }
 
-impl<S: Symbols> Tile<'_, S> {
+impl Painter<'_> {
     /// Prepares `Mask` for a block whose two predictions are blended by one.
     pub(super) fn prepare_mask(
         &mut self,
-        b: &Block,
+        b: &Plan,
         call: &InterCall,
         preds: &[Vec<i16>; 2],
         n: usize,
         rounding: Rounding,
     ) {
         let (w, h) = (call.w, call.h);
-        let mut mask = std::mem::take(&mut self.mask);
+        let mut mask = std::mem::take(&mut self.with.mask);
         match b.compound_type {
             compound::WEDGE if call.plane == 0 => {
-                self.to.tools.hit(Tool::Wedge);
-                if at(&WEDGE_BITS, b.size) > 0 {
-                    self.wedges
-                        .fill(b.size, b.wedge_sign, b.wedge_index, &mut mask);
+                let size = b.size();
+                self.tools.hit(Tool::Wedge);
+                if at(&WEDGE_BITS, size) > 0 {
+                    self.with
+                        .wedges
+                        .fill(size, b.wedge_sign, b.wedge_index.into(), &mut mask);
                 }
             }
             compound::INTRA => {
@@ -171,7 +173,7 @@ impl<S: Symbols> Tile<'_, S> {
                 }
             }
             compound::DIFFWTD if call.plane == 0 => {
-                self.to.tools.hit(Tool::DiffWeighted);
+                self.tools.hit(Tool::DiffWeighted);
                 let shift = (self.f.bit_depth - 8) + rounding.post;
                 let [first, second] = preds;
                 for (k, (&a, &c)) in first.iter().zip(second).take(n).enumerate() {
@@ -186,13 +188,13 @@ impl<S: Symbols> Tile<'_, S> {
             }
             _ => {}
         }
-        self.mask = mask;
+        self.with.mask = mask;
     }
 
     /// The mask blend process.
     pub(super) fn mask_blend(
         &mut self,
-        b: &Block,
+        b: &Plan,
         call: &InterCall,
         preds: &[Vec<i16>; 2],
         rounding: Rounding,
@@ -207,10 +209,10 @@ impl<S: Symbols> Tile<'_, S> {
         let max = (1 << depth) - 1;
         let mut weights = [0u8; MAX_SIDE];
         let (down, across) = if own { (0, 0) } else { (sub_y, sub_x) };
-        of_either!(&mut *self.to.picture, p => {
+        of_either!(&mut *self.picture, p => {
             let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
             for (y, (to, (p0, p1))) in p.block(call).zip(preds).enumerate() {
-                let line = |y: usize| self.mask.get(y * MAX_SIDE..).unwrap_or_default();
+                let line = |y: usize| self.with.mask.get(y * MAX_SIDE..).unwrap_or_default();
                 weights_row(line(y << down), line((y << down) + down), across, &mut weights);
                 let samples = to.iter_mut().zip(&weights).zip(p0.iter().zip(p1));
                 if interintra {

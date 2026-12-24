@@ -42,6 +42,7 @@ mod intra;
 mod motion_field;
 mod mvpred;
 mod output;
+mod painter;
 mod picture;
 mod plane;
 mod recon;
@@ -50,6 +51,7 @@ mod restore;
 #[allow(unsafe_code)]
 mod simd;
 mod superres;
+mod tape;
 mod tile;
 mod tools;
 mod transform;

@@ -77,6 +77,26 @@ pub(crate) fn setup_shear(params: &[i32; 6]) -> Option<Shear> {
     valid.then_some(shear)
 }
 
+/// An affine model a block can be warped by, and its shears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Warp {
+    params: [i32; 6],
+    shear: Shear,
+}
+
+impl Warp {
+    /// The model of `params`, if warping can use it.
+    pub(crate) fn of(params: [i32; 6]) -> Option<Self> {
+        let shear = setup_shear(&params)?;
+        Some(Self { params, shear })
+    }
+
+    /// The model fitted to the block's samples (`LocalWarpParams`), if there is one.
+    pub(crate) fn fitted(b: &Block) -> Option<Self> {
+        warp_estimation(b, &b.warp).and_then(Self::of)
+    }
+}
+
 /// `ls_product( a, b )`.
 fn ls_product(a: i64, b: i64) -> i64 {
     ((a * b) >> 2) + (a + b)
@@ -132,12 +152,11 @@ pub(crate) fn warp_estimation(b: &Block, samples: &WarpSamples) -> Option<[i32; 
 }
 
 /// The block warp process for every 8x8 section of a block: `pred`, `g.w` samples a row,
-/// takes the block warped by `params` from `reference`.
+/// takes the block warped by `warp` from `reference`.
 pub(crate) fn block_warp<T: Sample>(
     reference: &Plane<T>,
     g: &Geometry,
-    params: &[i32; 6],
-    shear: &Shear,
+    &Warp { params, shear }: &Warp,
     rounding: Rounding,
     pred: &mut [i16],
 ) {

@@ -12,6 +12,7 @@ use crate::consts::block;
 use crate::ec::{Reader, Symbols};
 use crate::error::DecodeError;
 use crate::frame::{FrameCtx, Mi};
+use crate::painter::{Painter, Workspace};
 use crate::picture::{Image, Picture, of_either};
 use crate::plane::{Grid, Sample};
 use crate::restore::LrUnits;
@@ -282,6 +283,7 @@ impl Decoder {
         let mut tools = std::mem::take(&mut self.tools);
         let mut saved = None;
         let mut scratch = Some(Scratch::new(f.mi_cols, f.mi_rows, &self.limits)?);
+        let mut workspace = Workspace::new();
         for (number, tile) in frame.tiles.iter().enumerate() {
             let (row, col) = (number / tile_cols, number % tile_cols);
             let bounds = Bounds {
@@ -292,7 +294,6 @@ impl Decoder {
             };
             let reader = source.open(number, tile, !header.disable_cdf_update);
             let to = Target {
-                picture: &mut canvas.picture,
                 mi: &mut canvas.mi,
                 cdef_idx: &mut canvas.cdef_idx,
                 lr: &mut canvas.lr,
@@ -302,7 +303,18 @@ impl Decoder {
                 break;
             };
             let mut tile = Tile::new(f, reader, cdfs.clone(), to, bounds, space);
-            let whole = tile.decode();
+            let whole = tile.decode(|tile, row, col| {
+                let mut painter = Painter {
+                    f,
+                    picture: &mut canvas.picture,
+                    mi: tile.to.mi,
+                    tools: tile.to.tools,
+                    at: bounds,
+                    with: &mut workspace,
+                };
+                painter.superblock(&mut tile.tape.reel(), row, col);
+                tile.tape.clear();
+            });
             let (sym, cdf, space) = tile.finish();
             scratch = Some(space);
             let end = source.close(number, sym);

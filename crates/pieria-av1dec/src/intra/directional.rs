@@ -4,10 +4,9 @@
 use pieria_av1_tables::{DR_INTRA_DERIVATIVE, INTRA_EDGE_KERNEL, MODE_TO_ANGLE};
 
 use super::{BEFORE, Call, EDGE, Edges};
-use crate::block::Block;
 use crate::consts::{mode, refs};
-use crate::ec::Symbols;
-use crate::tile::Tile;
+use crate::painter::Painter;
+use crate::tape::Plan;
 use crate::tools::Tool;
 use crate::util::{at, clip1, idx, put, round2};
 
@@ -90,9 +89,9 @@ pub(super) fn upsample_edge(edge: &mut [u16; EDGE], num_px: usize, depth: u32) {
     }
 }
 
-impl<S: Symbols> Tile<'_, S> {
+impl Painter<'_> {
     /// `get_filter_type( plane )`: whether a block above or left is predicted smoothly.
-    fn filter_type(&self, b: &Block, plane: usize) -> bool {
+    fn filter_type(&self, b: &Plan, plane: usize) -> bool {
         let smooth = |row: usize, col: usize| {
             let mi = self.mi(row, col);
             let mode = if plane == 0 {
@@ -109,33 +108,26 @@ impl<S: Symbols> Tile<'_, S> {
         };
         let (sx, sy) = (self.f.sub_x == 1, self.f.sub_y == 1);
         let mut found = false;
-        if if plane == 0 {
-            b.avail_u
-        } else {
-            b.avail_u_chroma
-        } {
-            let (mut r, mut c) = (b.row - 1, b.col);
+        let (avail_l, avail_u) = b.avail(plane);
+        if avail_u {
+            let (mut r, mut c) = (b.row() - 1, b.col());
             if plane > 0 {
-                if sx && b.col & 1 == 0 {
+                if sx && b.col() & 1 == 0 {
                     c += 1;
                 }
-                if sy && b.row & 1 == 1 {
+                if sy && b.row() & 1 == 1 {
                     r -= 1;
                 }
             }
             found |= smooth(r, c);
         }
-        if if plane == 0 {
-            b.avail_l
-        } else {
-            b.avail_l_chroma
-        } {
-            let (mut r, mut c) = (b.row, b.col - 1);
+        if avail_l {
+            let (mut r, mut c) = (b.row(), b.col() - 1);
             if plane > 0 {
-                if sx && b.col & 1 == 1 {
+                if sx && b.col() & 1 == 1 {
                     c -= 1;
                 }
-                if sy && b.row & 1 == 0 {
+                if sy && b.row() & 1 == 0 {
                     r += 1;
                 }
             }
@@ -148,7 +140,7 @@ impl<S: Symbols> Tile<'_, S> {
     /// Gives `upsampleAbove` and `upsampleLeft`.
     fn prepare_edges(
         &mut self,
-        b: &Block,
+        b: &Plan,
         call: &Call,
         e: &mut Edges,
         angle: i32,
@@ -168,13 +160,13 @@ impl<S: Symbols> Tile<'_, S> {
                 let strength = filter_strength(w, h, filter_type, angle - 90);
                 let num = w.min(max[0] + 1 - call.x) + if angle < 90 { h } else { 0 } + 1;
                 filter_edge(e.side(false), num, strength);
-                self.to.tools.hit_if(strength > 0, Tool::EdgeFilter);
+                self.tools.hit_if(strength > 0, Tool::EdgeFilter);
             }
             if call.have_left {
                 let strength = filter_strength(w, h, filter_type, angle - 180);
                 let num = h.min(max[1] + 1 - call.y) + if angle > 180 { w } else { 0 } + 1;
                 filter_edge(e.side(true), num, strength);
-                self.to.tools.hit_if(strength > 0, Tool::EdgeFilter);
+                self.tools.hit_if(strength > 0, Tool::EdgeFilter);
             }
         }
         let up_above = use_upsample(w, h, filter_type, angle - 90);
@@ -185,27 +177,21 @@ impl<S: Symbols> Tile<'_, S> {
         if up_left {
             upsample_edge(e.side(true), h + if angle > 180 { w } else { 0 }, depth);
         }
-        self.to
-            .tools
-            .hit_if(up_above || up_left, Tool::EdgeUpsample);
+        self.tools.hit_if(up_above || up_left, Tool::EdgeUpsample);
         [u32::from(up_above), u32::from(up_left)]
     }
 
     /// The directional intra prediction process.
     pub(super) fn directional(
         &mut self,
-        b: &Block,
+        b: &Plan,
         call: &Call,
         e: &mut Edges,
         pred: &mut [u16],
         max: [usize; 2],
     ) {
         let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
-        let delta = if call.plane == 0 {
-            b.angle_delta_y
-        } else {
-            b.angle_delta_uv
-        };
+        let delta = i32::from(at(&b.angle_delta, call.plane.min(1)));
         let angle = idx(&MODE_TO_ANGLE, call.mode) as i32 + delta * ANGLE_STEP;
         let [up_above, up_left] = if self.f.seq.enable_intra_edge_filter {
             self.prepare_edges(b, call, e, angle, max)
@@ -214,7 +200,7 @@ impl<S: Symbols> Tile<'_, S> {
         };
         let derivative = |a: i32| i32::from(at(&DR_INTRA_DERIVATIVE, a.max(0) as usize));
         let blend = |a: i32, b: i32, shift: i32| round2(a * (32 - shift) + b * shift, 5) as u16;
-        let tools = &mut *self.to.tools;
+        let tools = &mut *self.tools;
         if angle < 90 {
             tools.hit(Tool::DirectionalAbove);
             let dx = derivative(angle);
