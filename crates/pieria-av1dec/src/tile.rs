@@ -7,12 +7,17 @@ use crate::block::Block;
 use crate::cdf::{Cdfs, Table};
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mi};
+use crate::inter::{MAX_SIDE, WedgeMasks};
 use crate::picture::Picture;
 use crate::plane::Grid;
+use crate::restore::LrUnits;
 use crate::tools::{Tool, Tools};
 use crate::util::put;
 
 mod partition;
+mod restoration;
+
+pub(crate) use restoration::LrRefs;
 
 /// The mutable parts of a frame its tiles decode into.
 #[derive(Debug)]
@@ -21,6 +26,8 @@ pub(crate) struct Target<'a> {
     pub(crate) mi: &'a mut Grid<Mi>,
     /// `cdef_idx` of each 64x64 block, -1 where none was read.
     pub(crate) cdef_idx: &'a mut Grid<i8>,
+    /// What each loop restoration unit read.
+    pub(crate) lr: &'a mut LrUnits,
     pub(crate) tools: &'a mut Tools,
 }
 
@@ -134,6 +141,10 @@ pub(crate) struct Scratch {
     dequant: Vec<i32>,
     scratch: Vec<i32>,
     pred: Vec<u16>,
+    preds: [Vec<i32>; 2],
+    work: Vec<i32>,
+    mask: Vec<u8>,
+    wedges: WedgeMasks,
 }
 
 impl Scratch {
@@ -147,6 +158,10 @@ impl Scratch {
             dequant: vec![0; 1024],
             scratch: vec![0; 64 * 64],
             pred: vec![0; 64 * 64],
+            preds: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
+            work: Vec::new(),
+            mask: vec![0; MAX_SIDE * MAX_SIDE],
+            wedges: WedgeMasks::new(),
         })
     }
 }
@@ -163,6 +178,8 @@ pub(crate) struct Tile<'a, S: Symbols> {
     /// `CurrentQIndex`, `DeltaLF` and `ReadDeltas`.
     pub(crate) current_q: i32,
     pub(crate) delta_lf: [i8; 4],
+    /// What the next restoration unit's coefficients are coded against.
+    pub(crate) lr_refs: LrRefs,
     pub(crate) read_deltas: bool,
     /// `Quant`, the coefficients of the transform block being read.
     pub(crate) quant: Vec<i32>,
@@ -173,6 +190,13 @@ pub(crate) struct Tile<'a, S: Symbols> {
     pub(crate) scratch: Vec<i32>,
     /// A predicted block's samples.
     pub(crate) pred: Vec<u16>,
+    /// `preds`: an inter block's prediction from each of its reference frames, and the rows
+    /// the interpolation filters work on between their two passes.
+    pub(crate) preds: [Vec<i32>; 2],
+    pub(crate) work: Vec<i32>,
+    /// `Mask`, [`MAX_SIDE`] entries a row, and the wedge masks it may be taken from.
+    pub(crate) mask: Vec<u8>,
+    pub(crate) wedges: WedgeMasks,
 }
 
 impl<'a, S: Symbols> Tile<'a, S> {
@@ -193,6 +217,10 @@ impl<'a, S: Symbols> Tile<'a, S> {
             dequant,
             scratch,
             pred,
+            preds,
+            work,
+            mask,
+            wedges,
         } = scratch;
         Self {
             f,
@@ -204,12 +232,17 @@ impl<'a, S: Symbols> Tile<'a, S> {
             decoded,
             current_q: i32::from(f.hdr.quantization.base_q_idx),
             delta_lf: [0; 4],
+            lr_refs: LrRefs::default(),
             read_deltas: false,
             quant,
             color_map,
             dequant,
             scratch,
             pred,
+            preds,
+            work,
+            mask,
+            wedges,
         }
     }
 
@@ -224,6 +257,10 @@ impl<'a, S: Symbols> Tile<'a, S> {
             dequant: self.dequant,
             scratch: self.scratch,
             pred: self.pred,
+            preds: self.preds,
+            work: self.work,
+            mask: self.mask,
+            wedges: self.wedges,
         };
         (self.sym, self.cdf, scratch)
     }
@@ -247,6 +284,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
     pub(crate) fn decode(&mut self) -> bool {
         self.ctx.clear_above();
         self.delta_lf = [0; 4];
+        self.lr_refs = LrRefs::default();
         let sb4 = self.f.sb4;
         self.to
             .tools
@@ -257,6 +295,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
                 self.read_deltas = self.f.hdr.delta_q_present;
                 self.clear_cdef(row, col);
                 self.clear_block_decoded(row, col);
+                self.read_lr(row, col);
                 self.decode_partition(row, col, self.f.sb_size);
                 if self.sym.failed() {
                     return false;

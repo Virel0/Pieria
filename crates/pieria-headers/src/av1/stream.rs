@@ -4,7 +4,7 @@
 
 use pieria_core::{Error, Limits};
 
-use super::frame::{FilmGrain, FrameHeader, FrameType, parse_frame_header};
+use super::frame::{FilmGrain, FrameHeader, FrameType, parse_any_size, parse_frame_header};
 use super::obu::{Obu, kind, obus_within};
 use super::refs::{NUM_REF_FRAMES, REFS_PER_FRAME, RefFrame, Refs};
 use super::sequence::SequenceHeader;
@@ -109,6 +109,10 @@ pub struct Stream {
     /// Which operating point to decode (`choose_operating_point( )`), 0 by default: the first
     /// the sequence header lists, which the specification asks decoders to prefer.
     pub operating_point: usize,
+    /// Whether to take frames larger than the sequence header's largest, which 6.8.4 forbids
+    /// and SVT-AV1 writes with superres where a side isn't a multiple of 8. Off by default:
+    /// they are refused, as a GPU's pictures are made at the sequence's largest size.
+    pub larger_frames: bool,
     state: State,
     pending: Option<Pending>,
     /// Whether the temporal unit being read has shown a frame, which must be its last.
@@ -275,7 +279,12 @@ impl Stream {
             self.state.skipped = self.state.skipped.saturating_add(1);
             return Ok(None);
         }
-        let header = parse_frame_header(
+        let parse = if self.larger_frames {
+            parse_any_size
+        } else {
+            parse_frame_header
+        };
+        let header = parse(
             obu.payload,
             seq,
             &self.state.refs,

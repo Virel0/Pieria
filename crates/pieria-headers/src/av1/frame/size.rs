@@ -7,6 +7,7 @@ use pieria_core::Error;
 
 use super::super::bits::{f8, f16, f32};
 use super::super::refs::{NUM_REF_FRAMES, REFS_PER_FRAME};
+use super::super::sequence::SequenceHeader;
 use super::{Context, FrameHeader};
 use crate::invalid;
 
@@ -43,6 +44,14 @@ pub struct FrameSize {
     pub mi_cols: u32,
     /// `MiRows`: 4x4 block rows.
     pub mi_rows: u32,
+}
+
+impl FrameSize {
+    /// Whether the frame is larger than the sequence's largest, which 6.8.4 and 6.8.6 forbid.
+    pub(super) fn passes(&self, seq: &SequenceHeader) -> bool {
+        self.upscaled_width > u32::from(seq.max_frame_width_minus_1) + 1
+            || self.frame_height > u32::from(seq.max_frame_height_minus_1) + 1
+    }
 }
 
 /// The size of an intra frame, and `allow_intrabc`.
@@ -156,9 +165,6 @@ fn frame_size(r: &mut BitReader<'_>, h: &mut FrameHeader, cx: &Context<'_>) -> R
     let (width, height) = if h.frame_size_override_flag {
         let w = f16(r, u32::from(seq.frame_width_bits_minus_1) + 1)?;
         let ht = f16(r, u32::from(seq.frame_height_bits_minus_1) + 1)?;
-        if w > seq.max_frame_width_minus_1 || ht > seq.max_frame_height_minus_1 {
-            return Err(invalid("a frame larger than its sequence's largest"));
-        }
         (w, ht)
     } else {
         (seq.max_frame_width_minus_1, seq.max_frame_height_minus_1)
@@ -212,12 +218,6 @@ fn with_refs(r: &mut BitReader<'_>, h: &mut FrameHeader, cx: &Context<'_>) -> Re
             s.frame_height = slot.frame_height;
             s.render_width = slot.render_width;
             s.render_height = slot.render_height;
-            let seq = cx.seq;
-            if s.frame_width > u32::from(seq.max_frame_width_minus_1) + 1
-                || s.frame_height > u32::from(seq.max_frame_height_minus_1) + 1
-            {
-                return Err(invalid("a frame larger than its sequence's largest"));
-            }
             return superres(r, h, cx);
         }
     }
