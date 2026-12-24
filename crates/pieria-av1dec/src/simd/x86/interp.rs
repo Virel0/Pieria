@@ -20,14 +20,28 @@ fn load_bytes(from: &[u8]) -> __m128i {
     unsafe { _mm_loadu_si128(from.as_ptr().cast()) }
 }
 
+/// The first `N` numbers of `from`, in `some` with zeros after them where it ends before.
+#[inline(always)]
+fn window<'a, T: Copy + Default, const N: usize>(
+    from: &'a [T],
+    some: &'a mut [T; N],
+) -> &'a [T; N] {
+    if let Some(all) = from.first_chunk() {
+        return all;
+    }
+    *some = first(from);
+    some
+}
+
 /// The taps from `FIRST` on in pairs, divided by `1 << HALF`: tap `2 k` and the one after it.
 #[inline(always)]
 fn pairs<const FIRST: usize, const HALF: u32>(taps: &[i16; 8]) -> [[i16; 2]; 4] {
     from_fn(|k| from_fn(|i| crate::util::at(taps, FIRST + 2 * k + i) >> HALF))
 }
 
-/// The registers of the last eight rows filtered down, each with the row after it, by turns.
-type Ring = [[__m128i; 2]; 8];
+/// The rows a filter down takes again, each with the row after it, by turns: those of the next
+/// row's sum at the even places, and those of the one after that at the odd ones.
+type Older = [[__m128i; 2]; 6];
 
 /// [`super::super::interp::Source::filter`] from samples of 8 bits.
 #[target_feature(enable = "sse4.1")]
@@ -90,7 +104,9 @@ fn bytes_across<const N: usize>(
     for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
         let row = start.get(y * shape.stride..).unwrap_or_default();
         for (x, out) in out.chunks_mut(16).enumerate() {
-            let from = |k: usize| load_bytes(row.get(x * 16 + k..).unwrap_or_default());
+            let mut some = [0; 32];
+            let near = window(row.get(x * 16..).unwrap_or_default(), &mut some);
+            let from = |k: usize| load_bytes(near.get(k..k + 16).unwrap_or_default());
             let [mut even, mut odd] = [last.round; 2];
             for (k, tap) in taps.iter().enumerate().take(N / 2) {
                 even = _mm_add_epi16(even, _mm_maddubs_epi16(from(2 * k), *tap));
@@ -121,54 +137,40 @@ fn bytes_down<const N: usize>(
     for x in (0..shape.w).step_by(16) {
         let row = |y: usize| load_bytes(start.get(y * shape.stride + x..).unwrap_or_default());
         let both = |a, b| [_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b)];
-        let mut ring: Ring = [[_mm_setzero_si128(); 2]; 8];
+        let mut older: Older = [[_mm_setzero_si128(); 2]; 6];
         let mut before = row(0);
-        for (k, slot) in ring.iter_mut().enumerate().take(N - 2) {
+        for (k, slot) in older.iter_mut().enumerate().take(N - 2) {
             let after = row(k + 1);
             *slot = both(before, after);
             before = after;
         }
-        for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
-            let after = row(y + N - 1);
-            put(&mut ring, y + N - 2, both(before, after));
-            before = after;
-            let [mut low, mut high] = [last.round; 2];
-            for (k, tap) in taps.iter().enumerate().take(N / 2) {
-                let [a, b] = held(&ring, y + 2 * k);
-                low = _mm_add_epi16(low, _mm_maddubs_epi16(*a, *tap));
-                high = _mm_add_epi16(high, _mm_maddubs_epi16(*b, *tap));
-            }
-            let out = out.get_mut(x..).unwrap_or_default();
-            let (first, second) = out.split_at_mut(out.len().min(8));
-            store_some(first, last.end(low));
-            if !second.is_empty() {
-                store_some(second, last.end(high));
+        let mut rows = out.chunks_exact_mut(shape.w).enumerate();
+        while rows.len() > 0 {
+            for odd in 0..2 {
+                let Some((y, out)) = rows.next() else {
+                    break;
+                };
+                let after = row(y + N - 1);
+                let mut pair = both(before, after);
+                before = after;
+                let [mut low, mut high] = [last.round; 2];
+                // From the last two rows to the first, each pair to where the one before it was.
+                for (k, tap) in taps.iter().enumerate().take(N / 2).rev() {
+                    let [a, b] = pair;
+                    low = _mm_add_epi16(low, _mm_maddubs_epi16(a, *tap));
+                    high = _mm_add_epi16(high, _mm_maddubs_epi16(b, *tap));
+                    if let Some(slot) = k.checked_sub(1).and_then(|k| older.get_mut(2 * k + odd)) {
+                        pair = std::mem::replace(slot, pair);
+                    }
+                }
+                let out = out.get_mut(x..).unwrap_or_default();
+                let (first, second) = out.split_at_mut(out.len().min(8));
+                store_some(first, last.end(low));
+                if !second.is_empty() {
+                    store_some(second, last.end(high));
+                }
             }
         }
-    }
-}
-
-/// The registers `ring` holds for row `y`.
-#[inline(always)]
-fn held(ring: &Ring, y: usize) -> &[__m128i; 2] {
-    let [a, b, c, d, e, f, g, h] = ring;
-    match y % 8 {
-        0 => a,
-        1 => b,
-        2 => c,
-        3 => d,
-        4 => e,
-        5 => f,
-        6 => g,
-        _ => h,
-    }
-}
-
-/// Holds the registers `row` for row `y`.
-#[inline(always)]
-fn put(ring: &mut Ring, y: usize, row: [__m128i; 2]) {
-    if let Some(slot) = ring.get_mut(y % 8) {
-        *slot = row;
     }
 }
 
@@ -210,7 +212,9 @@ fn words_across<T: Word, const N: usize>(
     for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
         let row = start.get(y * shape.stride..).unwrap_or_default();
         for (x, out) in out.chunks_mut(8).enumerate() {
-            let from = |k: usize| load_words(row.get(x * 8 + k..).unwrap_or_default());
+            let mut some = [T::default(); 16];
+            let near = window(row.get(x * 8..).unwrap_or_default(), &mut some);
+            let from = |k: usize| load_words(near.get(k..k + 8).unwrap_or_default());
             let [mut even, mut odd] = [round; 2];
             for (k, tap) in taps.iter().enumerate().take(N / 2) {
                 even = _mm_add_epi32(even, _mm_madd_epi16(from(2 * k), *tap));
@@ -241,35 +245,43 @@ fn words_down<T: Word, const N: usize, const WIDE: bool>(
             let low = _mm_unpacklo_epi16(a, b);
             [low, if WIDE { _mm_unpackhi_epi16(a, b) } else { low }]
         };
-        let mut ring: Ring = [[_mm_setzero_si128(); 2]; 8];
+        let mut older: Older = [[_mm_setzero_si128(); 2]; 6];
         let mut before = row(0);
-        for (k, slot) in ring.iter_mut().enumerate().take(N - 2) {
+        for (k, slot) in older.iter_mut().enumerate().take(N - 2) {
             let after = row(k + 1);
             *slot = both(before, after);
             before = after;
         }
-        for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
-            let after = row(y + N - 1);
-            put(&mut ring, y + N - 2, both(before, after));
-            before = after;
-            let [mut low, mut high] = [round; 2];
-            for (k, tap) in taps.iter().enumerate().take(N / 2) {
-                let [a, b] = held(&ring, y + 2 * k);
-                low = _mm_add_epi32(low, _mm_madd_epi16(*a, *tap));
-                if WIDE {
-                    high = _mm_add_epi32(high, _mm_madd_epi16(*b, *tap));
+        let mut rows = out.chunks_exact_mut(shape.w).enumerate();
+        while rows.len() > 0 {
+            for odd in 0..2 {
+                let Some((y, out)) = rows.next() else {
+                    break;
+                };
+                let after = row(y + N - 1);
+                let mut pair = both(before, after);
+                before = after;
+                let [mut low, mut high] = [round; 2];
+                // From the last two rows to the first, each pair to where the one before it was.
+                for (k, tap) in taps.iter().enumerate().take(N / 2).rev() {
+                    let [a, b] = pair;
+                    low = _mm_add_epi32(low, _mm_madd_epi16(a, *tap));
+                    if WIDE {
+                        high = _mm_add_epi32(high, _mm_madd_epi16(b, *tap));
+                    }
+                    if let Some(slot) = k.checked_sub(1).and_then(|k| older.get_mut(2 * k + odd)) {
+                        pair = std::mem::replace(slot, pair);
+                    }
                 }
+                let low = _mm_sra_epi32(low, shift);
+                let high = if WIDE {
+                    _mm_sra_epi32(high, shift)
+                } else {
+                    low
+                };
+                let out = out.get_mut(x..).unwrap_or_default();
+                store_some(out, _mm_packs_epi32(low, high));
             }
-            let low = _mm_sra_epi32(low, shift);
-            let high = if WIDE {
-                _mm_sra_epi32(high, shift)
-            } else {
-                low
-            };
-            store_some(
-                out.get_mut(x..).unwrap_or_default(),
-                _mm_packs_epi32(low, high),
-            );
         }
     }
 }

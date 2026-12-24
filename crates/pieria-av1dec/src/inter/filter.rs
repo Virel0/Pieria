@@ -98,8 +98,11 @@ pub(super) fn block<T: Sample>(
             pass(start(at + BEFORE), down, &taps, Last { shift, bias }, pred);
         }
         [Some(vertical), Some(horizontal)] => {
-            mids.clear();
-            mids.resize(w * (h + MORE), 0);
+            let n = w * (h + MORE);
+            if mids.len() < n {
+                mids.resize(n, 0);
+            }
+            let mids = mids.get_mut(..n).unwrap_or_default();
             let shift = rounding.round0;
             pass(
                 start(at),
