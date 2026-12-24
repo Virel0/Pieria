@@ -5,6 +5,7 @@ use crate::cdf;
 use crate::ec::{Hint, Symbols};
 use crate::tile::Tile;
 use crate::tools::Tool;
+use crate::util::at;
 
 /// `neg_deinterleave( diff, ref, max )`.
 fn neg_deinterleave(diff: i32, reference: i32, max: i32) -> i32 {
@@ -42,6 +43,67 @@ impl<S: Symbols> Tile<'_, S> {
             self.read_segment_id(b);
         }
         b.lossless = self.f.lossless(b.segment_id);
+    }
+
+    /// `get_segment_id( )`: the smallest segment the frame before had over the block.
+    fn predicted_segment_id(&self, b: &Block) -> usize {
+        let x_mis = (self.f.mi_cols - b.col).min(b.w4);
+        let y_mis = (self.f.mi_rows - b.row).min(b.h4);
+        let mut seg = 7;
+        for y in 0..y_mis {
+            for x in 0..x_mis {
+                seg = seg.min(self.f.prev_segment(b.row + y, b.col + x));
+            }
+        }
+        usize::from(seg)
+    }
+
+    /// Sets `AboveSegPredContext` and `LeftSegPredContext` over the block.
+    fn set_seg_pred_context(&mut self, b: &Block, value: u8) {
+        let c = &mut self.ctx;
+        if let Some(part) = c.above_seg_pred.get_mut(b.col..b.col + b.w4) {
+            part.fill(value);
+        }
+        if let Some(part) = c.left_seg_pred.get_mut(b.row..b.row + b.h4) {
+            part.fill(value);
+        }
+    }
+
+    /// `inter_segment_id( preSkip )`.
+    pub(crate) fn inter_segment_id(&mut self, b: &mut Block, pre_skip: bool) {
+        let seg = &self.f.hdr.segmentation;
+        if !seg.segmentation_enabled {
+            b.segment_id = 0;
+            return;
+        }
+        let predicted = self.predicted_segment_id(b);
+        if !seg.segmentation_update_map {
+            b.segment_id = predicted;
+            return;
+        }
+        if pre_skip && !seg.seg_id_pre_skip {
+            b.segment_id = 0;
+            return;
+        }
+        if !pre_skip && b.skip {
+            self.set_seg_pred_context(b, 0);
+            self.read_segment_id(b);
+            return;
+        }
+        if seg.segmentation_temporal_update {
+            let ctx = usize::from(at(&self.ctx.left_seg_pred, b.row))
+                + usize::from(at(&self.ctx.above_seg_pred, b.col));
+            let seg_id_predicted = self.read(cdf::SEGMENT_ID_PREDICTED, ctx) == 1;
+            if seg_id_predicted {
+                b.segment_id = predicted;
+                self.to.tools.hit(Tool::SegmentPredicted);
+            } else {
+                self.read_segment_id(b);
+            }
+            self.set_seg_pred_context(b, u8::from(seg_id_predicted));
+        } else {
+            self.read_segment_id(b);
+        }
     }
 
     /// `read_segment_id( )`.

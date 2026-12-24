@@ -8,8 +8,16 @@
 //! the reference slots are `pieria-headers`'; the specification's tables are
 //! `pieria-av1-tables`'.
 //!
+//! It decodes the Main profile, 4:2:0 and monochrome at 8 or 10 bits: every partition, intra
+//! mode, palette and transform, intra block copy, every reference frame and compound mode,
+//! the motion field's temporal candidates, overlapped and warped motion, reference frames of
+//! another size, segments and tiles; then the deblocking filter, CDEF, superres and loop
+//! restoration. Film grain is added to the frames handed on unless
+//! [`Decoder::set_film_grain`] says otherwise. A tile whose data breaks off is concealed and
+//! counted, and a reference frame the stream never held predicts grey.
+//!
 //! What it doesn't decode is refused as unsupported: the High and Professional profiles, 12
-//! bits, and large scale tile decoding.
+//! bits, large scale tile decoding, and operating points with several spatial layers.
 //!
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): each
 //! frame's planes and grids are allocations within them.
@@ -17,20 +25,29 @@
 #![forbid(unsafe_code)]
 
 mod block;
+mod cdef;
 mod cdf;
+mod conform;
 mod consts;
 #[cfg(test)]
 mod craft;
+mod deblock;
 mod decoder;
 mod ec;
 mod error;
 mod frame;
+mod grain;
+mod inter;
 mod intra;
+mod motion_field;
+mod mvpred;
 mod output;
 mod picture;
 mod plane;
 mod recon;
 mod residual;
+mod restore;
+mod superres;
 mod tile;
 mod tools;
 mod transform;

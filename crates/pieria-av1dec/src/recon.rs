@@ -53,9 +53,10 @@ impl<S: Symbols> Tile<'_, S> {
         }
         tools.hit(match b.plane_tx_type {
             t::DCT_DCT => Tool::TxDct,
+            t::ADST_DCT | t::DCT_ADST | t::ADST_ADST => Tool::TxAdst,
             t::IDTX => Tool::TxIdentity,
             t::V_DCT..=t::H_FLIPADST => Tool::Tx1d,
-            _ => Tool::TxAdst,
+            _ => Tool::TxFlip,
         });
     }
 

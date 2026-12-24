@@ -28,7 +28,9 @@ take them, and keeps the slots as 7.20 and 7.21 update and load them (`av1::Refs
   short signaling of a frame that isn't before the current one (7.8); a reference whose frame ID
   isn't the expected one; a `current_frame_id` equal to or too far from the last; frame IDs of
   more than 16 bits; an intra-only frame refreshing every slot; a frame larger than the
-  sequence's largest, sent or taken from a reference; tile layouts beyond 64 columns or rows,
+  sequence's largest, sent or taken from a reference, unless `Stream::larger_frames` asks for
+  them: SVT-AV1 writes such frames with superres, and the processor decoder takes them, while a
+  GPU's pictures are made at the sequence's largest size; tile layouts beyond 64 columns or rows,
   or larger tiles than 6.8.14 allows, or a `context_update_tile_id` past the last tile;
   quantizer deltas in a lossless frame; more film grain points than allowed, points that don't
   rise, 4:2:0 grain on one chroma plane only, or grain loaded from a frame that isn't a

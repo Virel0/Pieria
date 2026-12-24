@@ -59,6 +59,16 @@ impl Plane {
         }
         self.data.get(y * self.width + x).copied().unwrap_or(0)
     }
+
+    /// Writes the sample at (`x`, `y`); nothing outside the plane.
+    #[inline]
+    pub(crate) fn set(&mut self, x: usize, y: usize, value: u16) {
+        if x < self.width
+            && let Some(s) = self.data.get_mut(y * self.width + x)
+        {
+            *s = value;
+        }
+    }
 }
 
 /// A value for each block of a picture, in a grid `width` blocks across. Its rows are held in

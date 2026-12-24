@@ -23,17 +23,42 @@ fn own(name: &str) -> PathBuf {
 }
 
 /// The streams `files/make.sh` makes.
-const OWN: [&str; 10] = [
+const OWN: [&str; 23] = [
     "svt-intra",
     "svt-intra10",
     "svt-screen",
     "svt-lossless",
-    "crafted-24",
-    "crafted-26",
-    "crafted-33",
-    "crafted-43",
-    "crafted-58",
-    "crafted-97",
+    "svt-intrabc",
+    "svt-inter",
+    "svt-pyramid10",
+    "svt-scaled",
+    "svt-filters",
+    "svt-selfguided",
+    "svt-superres",
+    "svt-oversized",
+    "svt-grain10",
+    "crafted-76",
+    "crafted-83",
+    "crafted-85",
+    "crafted-122",
+    "crafted-134",
+    "crafted-144",
+    "crafted-187",
+    "crafted-195",
+    "crafted-205",
+    "crafted-217",
+];
+
+/// Those of them whose film grain changes their frames, which have the frames without it
+/// in `NAME.plain.crc`.
+const GRAINED: [&str; 7] = [
+    "svt-grain10",
+    "crafted-83",
+    "crafted-122",
+    "crafted-144",
+    "crafted-187",
+    "crafted-205",
+    "crafted-217",
 ];
 
 /// Each frame's CRC-32 and size, and the stats.
@@ -55,7 +80,13 @@ fn luma(f: &Frame<'_>) -> Vec<u8> {
 
 /// Decodes the OBU stream `data` within `limits`, a temporal unit at a time.
 fn decode_bytes(data: &[u8], limits: &Limits) -> Result<Decoded, DecodeError> {
+    decode_with(data, limits, true)
+}
+
+/// As [`decode_bytes`], with the stream's film grain added to its frames or left out.
+fn decode_with(data: &[u8], limits: &Limits, grain: bool) -> Result<Decoded, DecodeError> {
     let mut d = Decoder::new(limits);
+    d.set_film_grain(grain);
     let mut crcs = Vec::new();
     let mut sizes = Vec::new();
     let mut sink = |f: &Frame<'_>| {
@@ -80,36 +111,85 @@ fn decode_bytes(data: &[u8], limits: &Limits) -> Result<Decoded, DecodeError> {
     Ok((crcs, sizes, d.stats()))
 }
 
-fn decode(path: &Path) -> Result<Decoded, DecodeError> {
-    decode_bytes(&std::fs::read(path).unwrap(), &Limits::default())
-}
-
-/// The CRC-32s a `.crc` file beside a stream lists, one hex value a line.
-fn expected(path: &Path) -> Vec<u32> {
-    std::fs::read_to_string(path.with_extension("crc"))
+/// The CRC-32s the file `path` lists, one hex value a line.
+fn crcs_in(path: &Path) -> Vec<u32> {
+    std::fs::read_to_string(path)
         .unwrap()
         .lines()
         .map(|l| u32::from_str_radix(l.trim().trim_start_matches("0x"), 16).unwrap())
         .collect()
 }
 
+/// Checks that `path` decodes to the frames of `want`, with film grain or without, and
+/// holds nothing damaged.
+fn check_frames(path: &Path, want: &[u32], grain: bool) {
+    let name = path.display();
+    let data = std::fs::read(path).unwrap();
+    let (crcs, _, stats) = decode_with(&data, &Limits::default(), grain).unwrap();
+    assert_eq!(crcs.len(), want.len(), "{name}: frames");
+    for (i, (got, want)) in crcs.iter().zip(want).enumerate() {
+        assert_eq!(got, want, "{name}: frame {i}, film grain {grain}");
+    }
+    let clean = Stats {
+        pictures: stats.pictures,
+        frames: want.len() as u64,
+        ..Stats::default()
+    };
+    assert_eq!(stats, clean, "{name}");
+}
+
 #[test]
 fn every_frame_is_what_dav1d_decodes() {
     for name in OWN {
         let path = own(name);
-        let (crcs, _, stats) = decode(&path).unwrap();
-        let want = expected(&path);
-        assert_eq!(crcs.len(), want.len(), "{name}: frames");
-        for (i, (got, want)) in crcs.iter().zip(&want).enumerate() {
-            assert_eq!(got, want, "{name}: frame {i}");
+        let with_grain = crcs_in(&path.with_extension("crc"));
+        check_frames(&path, &with_grain, true);
+        // Without film grain a stream that has none decodes the same, and one that has
+        // some to other frames.
+        if GRAINED.contains(&name) {
+            let plain = crcs_in(&path.with_extension("plain.crc"));
+            assert_ne!(plain, with_grain, "{name}");
+            check_frames(&path, &plain, false);
+        } else {
+            check_frames(&path, &with_grain, false);
         }
+    }
+}
+
+/// The AV1 streams the tests of `pieria-gpu` and `pieria-headers` hold, made by SVT-AV1 for
+/// other purposes: hierarchical prediction with loop restoration, a stream cut at its second
+/// key frame, film grain at ten bits, superres, tiles.
+#[test]
+fn the_streams_of_other_crates_decode_too() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    // These come with the frames dav1d decodes, without film grain.
+    for name in ["access", "cut", "grain10", "superres"] {
+        let path = crates.join(format!("pieria-gpu/tests/files/av1-{name}-256x144.obu"));
+        check_frames(&path, &crcs_in(&path.with_extension("crc")), false);
+    }
+    let path = crates.join("pieria-gpu/tests/files/av1-tiles-512x256.obu");
+    check_frames(&path, &crcs_in(&path.with_extension("crc")), false);
+    // The rest must decode whole: every frame its headers show, nothing dropped or concealed.
+    let folder = crates.join("pieria-headers/tests/files/av1");
+    let mut streams = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "obu") {
+            continue;
+        }
+        let data = std::fs::read(&path).unwrap();
+        let (crcs, _, stats) = decode_bytes(&data, &Limits::default()).unwrap();
         let clean = Stats {
             pictures: stats.pictures,
-            frames: want.len() as u64,
+            frames: crcs.len() as u64,
+            skipped_pictures: stats.skipped_pictures,
             ..Stats::default()
         };
-        assert_eq!(stats, clean, "{name}");
+        assert_eq!(stats, clean, "{}", path.display());
+        assert!(!crcs.is_empty(), "{}", path.display());
+        streams += 1;
     }
+    assert!(streams >= 12, "{streams} streams");
 }
 
 /// The tools no committed stream reaches; unit tests check each against the specification's
@@ -248,15 +328,4 @@ fn other_profiles_are_refused_as_unsupported() {
         matches!(refused, DecodeError::Stream(Error::Unsupported { .. })),
         "{refused:?}"
     );
-}
-
-#[test]
-fn film_grain_is_refused_and_not_left_out() {
-    // A key frame SVT-AV1 made with `film-grain=30`, every loop filter off.
-    let refused = decode(&own("svt-grain")).unwrap_err();
-    let unsupported = matches!(
-        refused,
-        DecodeError::Stream(Error::Unsupported { what, .. }) if what == "AV1 film grain"
-    );
-    assert!(unsupported, "{refused:?}");
 }

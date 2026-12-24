@@ -242,3 +242,33 @@ fn a_unit_refused_partway_leaves_the_stream_as_it_was() {
         2
     );
 }
+
+#[test]
+fn frames_past_the_sequence_s_largest_are_taken_only_when_asked_for() {
+    // A key frame of 256x129 in the sequence of 256x128, then an inter frame of its size.
+    let mut f = vec![(0, 1), (0, 2), (1, 1), (0, 1), (1, 1), (0, 3)];
+    f.extend([(255, 8), (128, 8), (0, 1), (0, 1)]); // its size, render size, cdf
+    f.extend(rest(false));
+    let key = [sequence_header(), frame(f)];
+    let mut f = vec![(0, 1), (1, 2), (1, 1), (0, 1), (0, 1), (1, 1), (1, 3)];
+    f.extend([(7, 3), (1, 8), (0, 1)]); // primary_ref_frame, refresh_frame_flags, signaling
+    f.extend([(0, 3); 7]);
+    f.extend([(1, 1), (0, 1), (1, 1), (0, 1), (0, 1)]); // found_ref, mvs, filter, modes, cdf
+    f.extend(rest(true));
+    let inter = [frame(f)];
+
+    let mut asked = Stream::new();
+    asked.larger_frames = true;
+    let mut plain = Stream::new();
+    assert!(read(&mut plain, &key).is_err());
+    let size = |frames: &[Frame]| {
+        let size = &frames[0].header.size;
+        [size.upscaled_width, size.frame_height, size.mi_rows]
+    };
+    assert_eq!(size(&read(&mut asked, &key).unwrap()), [256, 129, 34]);
+    // A size taken from a reference frame is held to the same.
+    asked.larger_frames = false;
+    assert!(read(&mut asked, &inter).is_err());
+    asked.larger_frames = true;
+    assert_eq!(size(&read(&mut asked, &inter).unwrap()), [256, 129, 34]);
+}

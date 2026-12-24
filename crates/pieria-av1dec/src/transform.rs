@@ -39,23 +39,13 @@ fn sin128(angle: i32) -> i64 {
     cos128(angle - 64)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Whether a transform since this was last cleared stored a value the specification
-    /// requires a conformant stream not to (7.13.2.1, 7.13.2.6): the tests' crafted streams
-    /// are checked for it, as other decoders needn't agree on such a stream.
-    pub(crate) static OUT_OF_RANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Notes, in tests, whether `v` is representable by a signed integer of `bits` bits.
+/// Notes whether `v` is representable by a signed integer of `bits` bits, as the
+/// specification requires of a conformant stream (7.13.2.1, 7.13.2.6).
 #[inline(always)]
 fn conforms(v: i64, bits: u32) {
-    #[cfg(test)]
-    if !(-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&v) {
-        OUT_OF_RANGE.with(|flag| flag.set(true));
+    if cfg!(test) && !(-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&v) {
+        crate::conform::broken();
     }
-    #[cfg(not(test))]
-    let _ = (v, bits);
 }
 
 /// `B( a, b, angle, flip, r )`: a butterfly rotation, then an exchange if `flip`.
