@@ -37,7 +37,8 @@ came after it, and the command line comes next.
   loop is bounded by the picture's blocks or a fixed count, the arithmetic decoder gives zeros
   past the end of its data and the segment stops at the next coding tree unit, and levels,
   Exp-Golomb suffixes and QP differences past what a conformant stream holds are clamped or
-  end the segment, so nothing overflows. There is no `unsafe`: the crate forbids it. The
+  end the segment, so nothing overflows. `unsafe` is allowed in two modules alone, the
+  SSE4.1 code's and the shared planes'. The
   `hevc_cpu` fuzz target checks that nothing panics or hangs, that every frame is a whole
   picture of its size, and that decoding the same bytes twice gives the same frames.
 - **Tables** were written from the specification's: the arithmetic decoder's range and
@@ -85,8 +86,9 @@ came after it, and the command line comes next.
   a fixed place and no branch on a context-coded bin, copied into locals while a block's levels
   are read. It gives up on damaged data at the bin the first stage's engine did, so that damaged
   streams keep their samples: how many words had been read depended on the kind of bin that
-  took a word's last bit, and the engine notes that. A test compares it with that first engine,
-  bin by bin and past the end of the data.
+  took a word's last bit, and the engine notes that. One case differs: a start on an offset of
+  510 or 511, which H.265 forbids (9.3.2.6), decoded to noise and now ends the segment. A test
+  compares it with that first engine, bin by bin and past the end of the data.
 - **Levels are scaled as they are read** and kept in 16 bits. A transform runs only over the
   columns and lines that hold a level, in 32-bit sums, and a block with a first level alone is
   filled with one value.

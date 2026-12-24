@@ -198,6 +198,7 @@ pub(crate) fn decode(
         delta_coded: false,
         cu_qp_delta: 0,
     };
+    d.cabac.check_start()?;
     d.count_slice(first, seg.dependent);
     let starts_tile = d.lay.starts_tile.get(first) == Some(&true);
     if !starts_tile {
@@ -313,6 +314,7 @@ impl SliceDecoder<'_> {
                 }
                 let at = self.cabac.next_byte();
                 self.cabac.start(at);
+                self.cabac.check_start()?;
                 self.cabac.contexts = if tile {
                     self.tools.hit(Tool::Tiles);
                     fresh

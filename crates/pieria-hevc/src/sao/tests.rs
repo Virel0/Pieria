@@ -165,6 +165,47 @@ fn the_later_slice_says_whether_offsets_cross_into_it() {
 }
 
 #[test]
+fn the_later_of_two_slices_is_the_later_in_tile_order() {
+    // Two tiles side by side, each a slice of two blocks: the second tile's upper block comes
+    // after the first tile's lower one, though its address is smaller.
+    let config = Config {
+        size: [32, 32],
+        columns: vec![1, 1],
+        rows: vec![2],
+        sao: true,
+        ..Config::default()
+    };
+    let sets = parameter_sets(&config);
+    let limits = Limits::default();
+    let sps = parse_sequence(&sets[1], &limits).unwrap();
+    let pps = parse_picture(&sets[2], &sps).unwrap();
+    let lay = Layout::new(&sps, &pps, &limits).unwrap();
+    assert_eq!(lay.rs_to_ts, [0, 2, 1, 3]);
+    for (first, second) in [(true, false), (false, true)] {
+        let mut pic = Current::new(&lay, 8, &limits).unwrap();
+        pic.ctb_slice = vec![0, 1, 0, 1];
+        pic.slices = [first, second]
+            .map(|filter_across| SliceInfo {
+                filter_across,
+                ..SliceInfo::default()
+            })
+            .to_vec();
+        // The lower left block's upper right sample, a peak along the rising diagonal, whose
+        // upper neighbour is in the upper right block.
+        pic.planes[0].set(15, 16, 140);
+        pic.sao[2] = Sao {
+            kind: [2, 0, 0],
+            class: [3, 0, 0],
+            offsets: [[4, 1, -1, -4], [0; 4], [0; 4]],
+            ..Sao::default()
+        };
+        run(&sps, &pps, &lay, &mut pic);
+        let want = if second { 136 } else { 140 };
+        assert_eq!(pic.planes[0].get(15, 16), want, "{first} {second}");
+    }
+}
+
+#[test]
 fn neighbours_follow_table_8_13() {
     assert_eq!(NEIGHBOURS[0], [[-1, 0], [1, 0]]);
     assert_eq!(NEIGHBOURS[1], [[0, -1], [0, 1]]);

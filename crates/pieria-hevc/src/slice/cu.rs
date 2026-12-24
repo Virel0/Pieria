@@ -269,7 +269,7 @@ impl SliceDecoder<'_> {
                 .each(cu.x >> 2, cu.y >> 2, n, n, |c| c.flags |= Cell::UNFILTERED);
         }
         self.cabac.start(start + total.div_ceil(8));
-        Ok(())
+        self.cabac.check_start()
     }
 
     /// Reads a coding unit's luma intra prediction modes and its chroma one, setting each

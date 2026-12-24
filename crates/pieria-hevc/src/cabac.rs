@@ -51,6 +51,16 @@ impl<'a> Cabac<'a> {
         self.engine.start(at);
     }
 
+    /// Refuses, before the first bin, a start that only damaged data makes: with an offset
+    /// that is not below the range no bin means anything.
+    pub(crate) fn check_start(&self) -> Result<(), Corrupt> {
+        if self.engine.started() {
+            Ok(())
+        } else {
+            Err(Corrupt)
+        }
+    }
+
     /// Whether the engine has read well past the end of its data, as only damaged data makes it.
     pub(crate) fn overrun(&self) -> bool {
         self.engine.overrun()

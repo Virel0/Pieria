@@ -214,6 +214,95 @@ fn damaged_slice_data_is_concealed_and_counted() {
     }
 }
 
+/// A stream, the byte of it to set to 255, how many blocks that loses, and the frames' CRC-32s.
+type Damaged = (&'static str, usize, u64, &'static [u32]);
+
+/// What this decoder shows for damaged data, for nothing else says what it should be. The first
+/// two are what its first version, which filtered whole pictures at once, showed too. In the
+/// others a slice's data, a later substream and what follows a PCM block start on an offset
+/// H.265 forbids.
+const DAMAGED: [Damaged; 5] = [
+    (
+        "inter-32",
+        352,
+        4,
+        &[
+            0x4040_96ea,
+            0x53f2_1848,
+            0xc4fb_b4b1,
+            0xa48f_b47a,
+            0xb0c6_1ff2,
+            0x5047_35fa,
+            0x5f66_8bc6,
+            0x0ce7_6ac6,
+            0xb615_d24c,
+            0xea41_bcec,
+            0xd825_d8ae,
+            0x7644_dc7a,
+        ],
+    ),
+    (
+        "main10-16",
+        88,
+        18,
+        &[
+            0x935b_7997,
+            0x168d_bc5b,
+            0x1d05_938f,
+            0x9a90_3b22,
+            0xfd09_5af7,
+            0x86d4_1a58,
+            0xf560_1b91,
+            0xe6d0_6a96,
+        ],
+    ),
+    (
+        "random-merge-level",
+        100,
+        4,
+        &[
+            0x2159_fc74,
+            0x3b2f_c609,
+            0x1b9b_a866,
+            0xa300_4dfd,
+            0xb016_0944,
+            0x0a42_7b84,
+            0xcb58_cb70,
+            0xdf2b_52d2,
+            0x4769_7915,
+        ],
+    ),
+    (
+        "random-merge-level",
+        154,
+        1,
+        &[
+            0x11f9_4c5b,
+            0x18f1_0928,
+            0x6092_830a,
+            0xea6a_a6c0,
+            0x7726_1c1c,
+            0xe4bb_a778,
+            0xc88b_afa7,
+            0xca29_2f43,
+            0x2f1d_fc78,
+        ],
+    ),
+    ("crafted-tiles", 3600, 5, &[0x11fd_2fff, 0x3a9c_b787]),
+];
+
+#[test]
+fn damaged_streams_keep_their_samples() {
+    for (name, at, lost, want) in DAMAGED {
+        let mut data = std::fs::read(own(name)).unwrap();
+        data[at] = 0xFF;
+        let (crcs, _, stats) = decode_bytes(&data, &Limits::default()).unwrap();
+        assert_eq!(stats.concealed_blocks, lost, "{name}");
+        assert!(stats.damaged_slices > 0, "{name}");
+        assert_eq!(crcs, want, "{name}");
+    }
+}
+
 #[test]
 fn a_truncated_stream_keeps_what_it_decoded() {
     let data = std::fs::read(own("inter-32")).unwrap();

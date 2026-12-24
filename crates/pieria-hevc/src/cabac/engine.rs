@@ -107,6 +107,12 @@ impl<'a> Engine<'a> {
         self.bypassed = 0;
     }
 
+    /// Whether it started on an `ivlOffset` below `ivlCurrRange`, asked before the first bin.
+    /// H.265 forbids the two others there are, 510 and 511 (9.3.2.6).
+    pub(super) fn started(&self) -> bool {
+        self.offset < u64::from(self.range) << AT
+    }
+
     /// The next four bytes of the data, zeros past its end.
     #[inline(always)]
     fn word(&mut self) -> u32 {
