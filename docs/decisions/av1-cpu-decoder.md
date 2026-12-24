@@ -4,9 +4,10 @@ Alliance for Open Media publishes it), with no other decoder's or encoder's code
 servers with no usable GPU can transcode it. It reuses `pieria-headers` for everything before
 the tile data: OBUs, sequence and frame headers, tile groups and the reference slots
 (`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). This first stage decodes on one
-thread in safe Rust and aims at being right; threads, vector code and the command line come
-after it. It was built in three parts, each checked on its own: intra frames, then inter
-frames with intra block copy, then the loop filters, superres and film grain.
+thread in safe Rust and aims at being right; vector code came after it, and threads and the
+command line are still to come. It was built in three parts, each checked on its own: intra
+frames, then inter frames with intra block copy, then the loop filters, superres and film
+grain.
 
 - **Scope:** the Main profile, 4:2:0 and monochrome at 8 or 10 bits.
   Intra: superblocks of 64 and 128 samples with every partition type and block size; every
@@ -86,9 +87,10 @@ frames with intra block copy, then the loop filters, superres and film grain.
   past it stops, and a Golomb code's prefix is read to 32 bits at most. Reads outside a plane,
   a grid or a table give a default and writes there do nothing, a CDF index past its array
   takes the array's last CDF, and a segment or level a conformant stream can't hold is
-  clamped, so nothing reaches past what it was given. There is no `unsafe`: the crate forbids
-  it. The `av1_cpu` fuzz target checks that nothing panics or hangs, that every frame is a
-  whole picture of its size, and that decoding the same bytes twice gives the same frames.
+  clamped, so nothing reaches past what it was given. `unsafe` is denied outside the crate's
+  `simd` module. The `av1_cpu` fuzz target checks that nothing panics or hangs, that every
+  frame is a whole picture of its size, and that decoding the same bytes twice gives the same
+  frames.
 - **Checked against dav1d**, used as a black box, frame for frame and sample for sample.
   SVT-AV1 writes the encoder-made streams; it reaches most of the tools but not 128x128
   superblocks, monochrome, chroma palettes, loop filter deltas or film grain taken from a
@@ -108,20 +110,68 @@ frames with intra block copy, then the loop filters, superres and film grain.
   (superres frames coded less than 16 samples wide, `docs/observations/av1-cpu-decoder.md`),
   the decoder keeps to the specification, the writer keeps away, and a unit test checks the
   process against its formula.
+- **Speed before vector code** comes from the shape of the work, in safe Rust, and no sample
+  may change by it, those of a damaged or non-conformant stream included.
+  - The symbol decoder holds `SymbolValue` at the top of a 64-bit window over the
+    complement of the data, and takes bytes as the window runs out, where the specification
+    takes each bit as it is shifted in.
+  - The levels of a transform block are kept two ways in one array of 16-bit entries, so
+    that one pass over a coefficient's neighbours gives both of its contexts, and a
+    coefficient is dequantized as its sign is read.
+  - The inverse transforms run on four rows or columns at once in 32 bits, or eight in 16
+    bits where the block's coefficients sum to so little that no value of either pass can
+    leave 16 bits: a value past them would be clamped where the specification's isn't. A
+    test works out how much of each input any value of the working array holds. Rows and
+    columns of zeros are left out, and a DC coefficient alone gives one value.
+  - The transforms as the specification lists them stay in the tests: there every transform
+    of every stream decoded runs both ways and must give the same samples.
+  - The filters after the tiles go over the frame together, in steps of 64 luma rows and in
+    place, in place of one whole frame after another: no copy of the frame is made, and its
+    samples are still in the caches from one filter to the next. A step ends for each filter
+    where the rows it reads are final (`decoder/filters.rs`): the loop filter at the step's
+    end, CDEF and a restoration stripe 8 luma rows before it. What a filter changes and
+    another still reads is kept: the two rows above a line of blocks for CDEF, the two rows
+    either side of a stripe's end from before CDEF for loop restoration, and the three columns
+    left of a block being restored. A frame with superres still takes a second picture, at
+    its upscaled width. All of the frame's tiles are decoded, and the damaged ones concealed,
+    before its first step.
+  - Each of these filters works on whole rows, or on four places of an edge at once, and is
+    compared in the tests with the specification's listing.
+  - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
+    rounded, so 8,192 is taken from each and given back when they are blended. The
+    interpolation filters work on whole rows. A direction whose motion is a whole number of
+    samples isn't filtered: its filter would give the samples back. A block whose samples all
+    lie within the reference is read where it is, and only one that reaches past an edge is
+    copied, with the edge repeated.
+- **Vector code** (`src/simd`, under `simd.md`'s rules) is kept to the loops where a benchmark
+  showed a gain over plain Rust (`docs/benchmarks/2026-12-23-av1-cpu-vector.md`): the CDEF
+  filter in NEON and SSE4.1, and the interpolation filters and the two passes of the Wiener
+  filter in SSE4.1. On aarch64 the compiler's own code for the last two was left as it is.
+  - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
+    asking the processor for them, and loading or storing an array whose type gives its length.
+    No row of a plane is reached through a pointer.
+  - Every sum fits its lanes, which the kernels rely on: CDEF's in 16 bits, as a strength is 60
+    at most; the interpolation filters' from 8 bits in 16, with halved taps, as every tap is
+    even; the others in 32. A neighbour outside the frame is held as 0xC000, whose difference
+    from any sample gives nothing.
+  - Each has a twin in plain Rust. The crate's tests and the `av1dec_simd` fuzz target compare
+    the two, through a `twins` feature that only the fuzz target turns on.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
-- **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
-  serves 8 and 10 bits. A finished frame is never written again and is shared by reference
+- **A layout for the later stages.** A picture holds bytes at 8 bits and 16-bit numbers at
+  10, for half the memory at 8 bits. What works on samples is written once, generic over the
+  two (`plane.rs`, `Sample`), and which it is gets decided once a block or a frame, not once a
+  sample. The edges of intra prediction, the predictions and what the filters keep are 16 bits
+  at both depths. A finished frame is never written again and is shared by reference
   count; the frame being decoded is owned by one decoder. A tile owns its symbols, CDFs and
   contexts and writes only its own blocks of the frame, so tiles can go to threads once the
   frame's planes and grids are split by tile, and a tile's superblock rows are decoded in
   order with the prediction and reconstruction kernels apart from the parsing (the inverse
   transforms, the intra predictors and edge filters, the interpolation and warp filters, the
   blends), where vector code beside safe twins will go (`simd.md`). A frame's motion field
-  is worked out before its tiles and only read by them. The filters after the tiles each
-  read one whole frame and write another, in the specification's order, so they can be cut
-  into rows of superblocks later; loop restoration already works a stripe of a restoration
-  unit at a time.
+  is worked out before its tiles and only read by them. A step of the filters after the
+  tiles needs the step before it done and its own rows decoded, so it can follow the tiles
+  down the frame.
 
 Why: Much of what a video library gains today is AV1, and a server without a usable GPU has
 only the processor to decode it with. Writing the decoder from the specification keeps

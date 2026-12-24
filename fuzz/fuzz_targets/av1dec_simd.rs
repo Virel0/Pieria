@@ -1,0 +1,95 @@
+//! Runs pieria-av1dec's vector code and its twins in plain Rust on any numbers and checks they
+//! agree, bit for bit: the CDEF filter over a block with absent neighbours among its samples;
+//! the interpolation filters across and down, from samples of 8 and of 10 bits and from what a
+//! filter across left, at every size, filter and position, from data that ends with the last
+//! number read; and both passes of the Wiener filter.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use pieria_av1dec::twins::{self, ABSENT, Cdef, Filter, From};
+
+fuzz_target!(|data: &[u8]| {
+    let Some((head, body)) = data.split_first_chunk::<12>() else {
+        return;
+    };
+    if body.is_empty() {
+        return;
+    }
+    let mut bytes = body.iter().copied().cycle();
+    let mut number = || i16::from_le_bytes([bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)]);
+    match head[0] % 4 {
+        0 => {
+            let stride = 24;
+            let from = 3 * stride + 8;
+            let mut lines: Vec<u16> = (0..stride * 14)
+                .map(|_| match number() as u16 {
+                    v if v >> 13 == 7 => ABSENT,
+                    v => v & 1023,
+                })
+                .collect();
+            // The block's own samples are in the frame.
+            for row in 0..8 {
+                for s in &mut lines[from + row * stride..][..8] {
+                    *s &= 1023;
+                }
+            }
+            let place =
+                |v: u8| (isize::from(v % 5) - 2) * stride as isize + isize::from(v / 5 % 5) - 2;
+            let block = Cdef {
+                lines: &lines,
+                stride,
+                from,
+                places: [1, 2, 3, 4, 5, 6].map(|i| place(head[i])),
+                weights: if head[7] & 1 == 0 { [4, 2] } else { [3, 3] },
+                strengths: [head[8], head[9]].map(|v| u16::from(v % 61)),
+                shifts: [head[10], head[11]].map(|v| u32::from(v % 9)),
+            };
+            for wide in [false, true] {
+                for (primary, secondary) in [(true, true), (true, false), (false, true)] {
+                    let [vector, twin] = twins::cdef(&block, wide, primary, secondary);
+                    assert_eq!(vector, twin);
+                }
+            }
+        }
+        1 | 2 => {
+            let [w, h] = [head[1], head[2]].map(|v| 2usize << (v % 7));
+            let stride = w + 7 + usize::from(head[3] % 8);
+            let by = Filter {
+                size: [w, h],
+                stride,
+                down: head[4] & 1 == 1,
+                filter: usize::from(head[5]),
+                position: usize::from(head[6]),
+                compound: head[4] & 2 == 2,
+            };
+            // The last tap a filter reads: the first two have six, the last two four in the
+            // middle, and the fourth two.
+            let last = [6, 6, 7, 4, 5, 5][by.filter % 6];
+            let len = (h - 1) * stride + last * if by.down { stride } else { 1 } + w;
+            let numbers: Vec<i16> = (0..len).map(|_| number()).collect();
+            let small: Vec<u8> = numbers.iter().map(|&v| v as u8).collect();
+            let words: Vec<u16> = numbers.iter().map(|&v| v as u16 & 1023).collect();
+            let rows: Vec<i16> = numbers.iter().map(|&v| v.clamp(-7161, 23530)).collect();
+            for from in [From::Bytes(&small), From::Words(&words), From::Rows(&rows)] {
+                let [vector, twin] = twins::interpolate(from, by);
+                assert_eq!(vector, twin);
+            }
+        }
+        _ => {
+            let width = 1 + usize::from(head[1] % 64);
+            let depth = if head[2] & 1 == 0 { 8 } else { 10 };
+            let coded = [
+                i16::from(head[3] % 16) - 5,
+                i16::from(head[4] % 32) - 23,
+                i16::from(head[5] % 64) - 17,
+            ];
+            let samples: Vec<u16> = (0..width + 6)
+                .map(|_| number() as u16 & ((1 << depth) - 1))
+                .collect();
+            let mids: Vec<i16> = (0..7 * width).map(|_| number()).collect();
+            let [vector, twin] = twins::wiener(&samples, &mids, width, depth, coded);
+            assert_eq!(vector, twin);
+        }
+    }
+});

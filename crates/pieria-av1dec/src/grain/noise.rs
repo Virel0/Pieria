@@ -1,231 +1,269 @@
 //! The add noise synthesis process (7.18.3.5): the grain cut into 32 by 32 blocks at random
 //! offsets, their edges blended, and the result scaled and added to the frame.
+//!
+//! The specification makes the noise for the whole frame first. Here it is made for a stripe
+//! of 32 luma rows, added to them, and its last rows kept to blend with the next stripe's
+//! first.
 
 use pieria_core::{Error, Limits};
 use pieria_headers::av1::FilmGrain;
 
 use super::{CHROMA_W, Depth, Grain, LUMA_W, Random, scale};
 use crate::picture::Picture;
-use crate::util::{at, put, round2};
+use crate::plane::Sample;
+use crate::simd::rows::{Adding, add_noise};
+use crate::util::{at, round2};
 
-/// The rows a stripe of noise has for luma.
-const STRIPE_ROWS: usize = 34;
+/// The rows of luma a stripe adds noise to, and how many more it makes to blend with the
+/// next one's.
+const ROWS: usize = 32;
+const MORE: usize = 2;
 
-/// `noiseImage`: for each plane, a noise value for each sample, `width` a row.
-pub(super) struct NoiseImage {
-    planes: [Vec<i16>; 3],
-    widths: [usize; 3],
+/// The noise of one plane for a stripe: rows of `stride` numbers.
+#[derive(Debug, Default)]
+struct Noise {
+    rows: Vec<i16>,
+    stride: usize,
+    /// The rows of the stripe before that lie over this one's first.
+    before: Vec<i16>,
 }
 
-/// The size of plane `plane` of the frame `picture` holds.
-fn plane_size(picture: &Picture, plane: usize) -> [usize; 2] {
-    if plane == 0 {
-        [picture.width, picture.height]
-    } else {
-        [picture.width.div_ceil(2), picture.height.div_ceil(2)]
-    }
+/// What a frame's noise is made in, a stripe after another.
+#[derive(Debug, Default)]
+pub(super) struct Stripes {
+    planes: [Noise; 3],
 }
 
-/// How many entries a row of a noise stripe has, for a frame `luma_w` luma samples wide: a
-/// block may start in the frame's last column.
-fn stripe_stride(luma_w: usize) -> usize {
-    luma_w + STRIPE_ROWS + 2
+/// The weights of the block or stripe before and of the one after where they overlap, for
+/// luma and for chroma.
+const LUMA_BLEND: [[i32; 2]; 2] = [[27, 17], [17, 27]];
+const CHROMA_BLEND: [[i32; 2]; 1] = [[23, 22]];
+
+/// The weights of each row or column of an overlap.
+fn blend_weights(sub: usize) -> &'static [[i32; 2]] {
+    if sub == 0 { &LUMA_BLEND } else { &CHROMA_BLEND }
 }
 
-/// One stripe of `noiseStripe` for one plane of a frame `luma_w` luma samples wide: its rows
-/// one after another, each of [`stripe_stride`] entries.
-fn stripe(
-    p: &FilmGrain,
-    grain: &Grain,
-    depth: Depth,
-    plane: usize,
-    luma_w: usize,
-    number: usize,
-) -> Vec<i32> {
-    let sub = usize::from(plane > 0);
-    let rows = STRIPE_ROWS >> sub;
-    let stride = stripe_stride(luma_w);
-    let mut out = vec![0i32; rows * stride];
-    let seed = u32::from(p.grain_seed)
-        ^ ((((number * 37 + 178) & 255) as u32) << 8)
-        ^ ((number * 173 + 105) & 255) as u32;
-    let mut random = Random(seed);
-    let (source, source_w) = match plane {
-        0 => (&grain.luma, LUMA_W),
-        1 => (&grain.cb, CHROMA_W),
-        _ => (&grain.cr, CHROMA_W),
-    };
-    for x in (0..luma_w.div_ceil(2)).step_by(16) {
-        // One random number places a block in every plane; each plane's stripe draws the
-        // same ones again from the stripe's seed.
-        let rand = random.next(8) as usize;
-        let (offset_x, offset_y) = (rand >> 4, rand & 15);
-        let (plane_x, plane_y) = if sub == 1 {
-            (6 + offset_x, 6 + offset_y)
-        } else {
-            (9 + offset_x * 2, 9 + offset_y * 2)
-        };
-        for i in 0..rows {
-            for j in 0..STRIPE_ROWS >> sub {
-                let mut g = at(source, (plane_y + i) * source_w + plane_x + j);
-                let to = i * stride + if sub == 1 { x + j } else { x * 2 + j };
-                if p.overlap_flag && x > 0 {
-                    let old = at(&out, to);
-                    let blended = match (sub, j) {
-                        (0, 0) => Some(old * 27 + g * 17),
-                        (0, 1) => Some(old * 17 + g * 27),
-                        (1, 0) => Some(old * 23 + g * 22),
-                        _ => None,
-                    };
-                    if let Some(sum) = blended {
-                        g = round2(sum, 5).clamp(depth.min, depth.max);
-                    }
-                }
-                put(&mut out, to, g);
-            }
-        }
-    }
-    out
+/// The noise `old` and `new` blended.
+#[inline(always)]
+fn blend(old: i16, new: i16, [of_old, of_new]: [i32; 2], depth: Depth) -> i16 {
+    let sum = i32::from(old) * of_old + i32::from(new) * of_new;
+    round2(sum, 5).max(depth.min).min(depth.max) as i16
 }
 
-/// `noiseImage` for the frame `picture` holds.
-pub(super) fn noise_image(
-    p: &FilmGrain,
-    grain: &Grain,
-    depth: Depth,
-    picture: &Picture,
-    limits: &Limits,
-) -> Result<NoiseImage, Error> {
-    let mut image = NoiseImage {
-        planes: Default::default(),
-        widths: [0; 3],
-    };
-    let planes = if picture.monochrome { 1 } else { 3 };
-    for plane in 0..planes {
+impl Noise {
+    /// Makes stripe `number` of plane `plane`, of a frame `luma_w` luma samples wide.
+    fn make(
+        &mut self,
+        p: &FilmGrain,
+        source: &[i16],
+        depth: Depth,
+        plane: usize,
+        [luma_w, number]: [usize; 2],
+    ) {
         let sub = usize::from(plane > 0);
-        let [w, h] = plane_size(picture, plane);
-        // Grain stays within the sample range about zero, so 16 bits hold it.
-        limits.allocation((w * h * 2) as u64, 0)?;
-        let mut out = vec![0i16; w * h];
-        let stride = stripe_stride(picture.width);
-        let rows_per_stripe = 32 >> sub;
-        let mut previous: Vec<i32> = Vec::new();
-        for (number, rows) in out.chunks_mut(w * rows_per_stripe).enumerate() {
-            let current = stripe(p, grain, depth, plane, picture.width, number);
-            for (i, row) in rows.chunks_mut(w).enumerate() {
-                for (x, slot) in row.iter_mut().enumerate() {
-                    let mut g = at(&current, i * stride + x);
-                    if p.overlap_flag && number > 0 {
-                        let old = at(&previous, (i + rows_per_stripe) * stride + x);
-                        let blended = match (sub, i) {
-                            (0, 0) => Some(old * 27 + g * 17),
-                            (0, 1) => Some(old * 17 + g * 27),
-                            (1, 0) => Some(old * 23 + g * 22),
-                            _ => None,
-                        };
-                        if let Some(sum) = blended {
-                            g = round2(sum, 5).clamp(depth.min, depth.max);
-                        }
+        let source_w = if sub == 0 { LUMA_W } else { CHROMA_W };
+        let kept = (ROWS >> sub) * self.stride;
+        let after = self.rows.get(kept..).unwrap_or_default();
+        self.before.copy_from_slice(after);
+        let side = (ROWS + MORE) >> sub;
+        let seed = u32::from(p.grain_seed)
+            ^ ((((number * 37 + 178) & 255) as u32) << 8)
+            ^ ((number * 173 + 105) & 255) as u32;
+        let mut random = Random(seed);
+        for x in (0..luma_w.div_ceil(2)).step_by(16) {
+            // One random number places a block in every plane; each plane's stripe draws the
+            // same ones again from the stripe's seed.
+            let rand = random.next(8) as usize;
+            let (offset_x, offset_y) = (rand >> 4, rand & 15);
+            let [plane_x, plane_y] = if sub == 1 {
+                [6 + offset_x, 6 + offset_y]
+            } else {
+                [9 + offset_x * 2, 9 + offset_y * 2]
+            };
+            let to = if sub == 1 { x } else { x * 2 };
+            let from = source.chunks_exact(source_w).skip(plane_y);
+            for (row, from) in self.rows.chunks_exact_mut(self.stride).zip(from) {
+                let from = from.get(plane_x..plane_x + side).unwrap_or_default();
+                let row = row.get_mut(to..to + side).unwrap_or_default();
+                let mut done = 0;
+                if p.overlap_flag && x > 0 {
+                    let weights = blend_weights(sub);
+                    done = weights.len();
+                    for ((out, &new), &weights) in row.iter_mut().zip(from).zip(weights) {
+                        *out = blend(*out, new, weights, depth);
                     }
-                    *slot = g as i16;
+                }
+                if let (Some(row), Some(from)) = (row.get_mut(done..), from.get(done..)) {
+                    row.copy_from_slice(from);
                 }
             }
-            previous = current;
         }
-        if let Some(slot) = image.planes.get_mut(plane) {
-            *slot = out;
+        if p.overlap_flag && number > 0 {
+            let rows = self.rows.chunks_exact_mut(self.stride);
+            let before = self.before.chunks_exact(self.stride);
+            for ((row, before), &weights) in rows.zip(before).zip(blend_weights(sub)) {
+                for (out, &old) in row.iter_mut().zip(before) {
+                    *out = blend(old, *out, weights, depth);
+                }
+            }
         }
-        put(&mut image.widths, plane, w);
     }
-    Ok(image)
 }
 
-/// Blends `image` into `picture`.
-pub(super) fn add(
+impl Stripes {
+    /// What the noise of a frame `luma_w` luma samples wide is made in.
+    pub(super) fn new(luma_w: usize, monochrome: bool, limits: &Limits) -> Result<Self, Error> {
+        let mut stripes = Self::default();
+        let planes = if monochrome { 1 } else { 3 };
+        for (plane, noise) in stripes.planes.iter_mut().enumerate().take(planes) {
+            let sub = usize::from(plane > 0);
+            // A block may start in the frame's last column.
+            noise.stride = luma_w + ROWS + MORE + 2;
+            let len = noise.stride * ((ROWS + MORE) >> sub);
+            let kept = noise.stride * (MORE >> sub);
+            limits.allocation((len + kept) as u64 * 2, 0)?;
+            noise.rows = vec![0; len];
+            noise.before = vec![0; kept];
+        }
+        Ok(stripes)
+    }
+}
+
+/// `scale_lut( )` of every sample of a depth.
+struct Scales(Vec<u8>);
+
+impl Scales {
+    fn new(lut: &[u8; 256], bits: u32) -> Self {
+        Self((0..1 << bits).map(|v| scale(lut, v, bits) as u8).collect())
+    }
+
+    #[inline(always)]
+    fn get(&self, sample: i32) -> u8 {
+        at(&self.0, sample as usize)
+    }
+}
+
+/// What a chroma plane's noise is scaled by: the luma over a sample alone, or it and the
+/// sample itself by these weights and this offset.
+#[derive(Debug, Clone, Copy)]
+struct Merge {
+    luma: i32,
+    own: i32,
+    offset: i32,
+    max: i32,
+}
+
+/// The scale of the noise of each sample of a chroma row, from the row of luma over it.
+fn chroma_scales<T: Sample>(
+    row: &[T],
+    luma: &[T],
+    merge: Option<Merge>,
+    scales: &Scales,
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    // The last luma sample stands for the one after it too where the width is odd.
+    let average = |pair: &[T]| -> i32 {
+        let here: i32 = pair.first().copied().unwrap_or_default().into();
+        let next: i32 = pair.last().copied().unwrap_or_default().into();
+        round2(here + next, 1)
+    };
+    let pairs = luma.chunks(2).map(average).zip(row);
+    if let Some(m) = merge {
+        out.extend(pairs.map(|(average, &own)| {
+            let combined = average * m.luma + Into::<i32>::into(own) * m.own;
+            scales.get(((combined >> 6) + m.offset).max(0).min(m.max))
+        }));
+    } else {
+        out.extend(pairs.map(|(average, _)| scales.get(average)));
+    }
+}
+
+/// Makes the noise of `picture` from `grain` in `stripes` and adds it, scaled by `luts`.
+pub(super) fn add<T: Sample>(
     p: &FilmGrain,
-    image: &NoiseImage,
+    grain: &Grain,
+    stripes: &mut Stripes,
     luts: &[[u8; 256]; 3],
     depth: Depth,
-    picture: &mut Picture,
+    picture: &mut Picture<T>,
     identity: bool,
 ) {
     let bits = depth.bits;
     let up = bits - 8;
-    let (min, max_luma, max_chroma) = if p.clip_to_restricted_range {
-        (
-            16 << up,
-            235 << up,
-            if identity { 235 << up } else { 240 << up },
-        )
-    } else {
-        (0, (256 << up) - 1, (256 << up) - 1)
+    let restricted = p.clip_to_restricted_range;
+    let adding = |most: i16| Adding {
+        shift: u32::from(p.grain_scaling_minus_8) + 8,
+        low: if restricted { 16 << up } else { 0 },
+        high: if restricted {
+            most << up
+        } else {
+            (256 << up) - 1
+        },
     };
-    let shift = u32::from(p.grain_scaling_minus_8) + 8;
+    let merge = |luma_mult: u8, mult: u8, offset: u16| {
+        (!p.chroma_scaling_from_luma).then(|| Merge {
+            luma: i32::from(luma_mult) - 128,
+            own: i32::from(mult) - 128,
+            offset: (i32::from(offset) - 256) << up,
+            max: (1 << bits) - 1,
+        })
+    };
+    let from_luma = p.chroma_scaling_from_luma;
+    // Which planes take noise, and what chroma's is scaled by.
+    let planes = [
+        (p.num_y_points > 0, None),
+        (
+            p.num_cb_points > 0 || from_luma,
+            merge(p.cb_luma_mult, p.cb_mult, p.cb_offset),
+        ),
+        (
+            p.num_cr_points > 0 || from_luma,
+            merge(p.cr_luma_mult, p.cr_mult, p.cr_offset),
+        ),
+    ];
+    let sources = [&grain.luma, &grain.cb, &grain.cr]
+        .map(|grain| grain.iter().map(|&g| g as i16).collect::<Vec<i16>>());
+    let scales = luts.each_ref().map(|lut| Scales::new(lut, bits));
     let (w, h) = (picture.width, picture.height);
-    let [luma, cb, cr] = &mut picture.planes;
-    if !picture.monochrome {
-        let chroma = [
-            (
-                cb,
-                1,
-                p.num_cb_points,
-                p.cb_luma_mult,
-                p.cb_mult,
-                p.cb_offset,
-            ),
-            (
-                cr,
-                2,
-                p.num_cr_points,
-                p.cr_luma_mult,
-                p.cr_mult,
-                p.cr_offset,
-            ),
-        ];
-        for (plane_data, plane, points, luma_mult, mult, offset) in chroma {
-            if points == 0 && !p.chroma_scaling_from_luma {
-                continue;
-            }
-            let (Some(noise), Some(lut)) = (image.planes.get(plane), luts.get(plane)) else {
-                continue;
-            };
-            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-            for y in 0..ch {
-                for x in 0..cw {
-                    let (luma_x, luma_y) = (x << 1, y << 1);
-                    let next = (luma_x + 1).min(w - 1);
-                    let average = round2(
-                        i32::from(luma.get(luma_x, luma_y)) + i32::from(luma.get(next, luma_y)),
-                        1,
-                    );
-                    let orig = i32::from(plane_data.get(x, y));
-                    let merged = if p.chroma_scaling_from_luma {
-                        average
-                    } else {
-                        let combined =
-                            average * (i32::from(luma_mult) - 128) + orig * (i32::from(mult) - 128);
-                        ((combined >> 6) + ((i32::from(offset) - 256) << up))
-                            .clamp(0, (1 << bits) - 1)
-                    };
-                    let grain = i32::from(at(noise, y * cw + x));
-                    let scaled = round2(scale(lut, merged, bits) * grain, shift);
-                    plane_data.set(x, y, (orig + scaled).clamp(min, max_chroma) as u16);
-                }
+    let [luma, chroma @ ..] = &mut picture.planes;
+    let mut row_scales = Vec::with_capacity(w);
+    for number in 0..h.div_ceil(ROWS) {
+        let noises = stripes.planes.iter_mut().zip(planes).enumerate();
+        for ((plane, (noise, (used, _))), source) in noises.zip(&sources) {
+            if used && noise.stride > 0 {
+                noise.make(p, source, depth, plane, [w, number]);
             }
         }
-    }
-    if p.num_y_points == 0 {
-        return;
-    }
-    let noise = image.planes[0].as_slice();
-    for y in 0..h {
-        for x in 0..w {
-            let orig = i32::from(luma.get(x, y));
-            let scaled = round2(
-                scale(&luts[0], orig, bits) * i32::from(at(noise, y * w + x)),
-                shift,
-            );
-            luma.set(x, y, (orig + scaled).clamp(min, max_luma) as u16);
+        let [luma_noise, chroma_noise @ ..] = &stripes.planes;
+        let [luma_scales, chroma_scales_of @ ..] = &scales;
+        let [(luma_used, _), chroma_uses @ ..] = &planes;
+        // Chroma first: its noise is scaled by the luma without noise.
+        let top = number * ROWS;
+        let height = (h - top).min(ROWS);
+        let most = adding(if identity { 235 } else { 240 });
+        let each = chroma.iter_mut().zip(chroma_noise);
+        for ((to, noise), (scales, &(used, merge))) in
+            each.zip(chroma_scales_of.iter().zip(chroma_uses))
+        {
+            if !used || noise.stride == 0 {
+                continue;
+            }
+            let rows = to.rows_mut(0, top / 2, w.div_ceil(2), height.div_ceil(2));
+            for (i, (row, noise)) in rows.zip(noise.rows.chunks_exact(noise.stride)).enumerate() {
+                let over = luma.row(0, top + i * 2, w);
+                chroma_scales(row, over, merge, scales, &mut row_scales);
+                add_noise(row, &row_scales, noise, most);
+            }
+        }
+        if *luma_used {
+            let rows = luma.rows_mut(0, top, w, height);
+            for (row, noise) in rows.zip(luma_noise.rows.chunks_exact(luma_noise.stride)) {
+                row_scales.clear();
+                row_scales.extend(row.iter().map(|&s| luma_scales.get(s.into())));
+                add_noise(row, &row_scales, noise, adding(235));
+            }
         }
     }
 }

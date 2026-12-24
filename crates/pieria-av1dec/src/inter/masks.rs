@@ -12,9 +12,11 @@ use crate::block::{Block, compound};
 use crate::consts::{bh4, block_height, block_width, bw4};
 use crate::ec::Symbols;
 use crate::frame::FrameCtx;
+use crate::picture::of_either;
+use crate::plane::Sample;
 use crate::tile::Tile;
 use crate::tools::Tool;
-use crate::util::{at, clip1, idx, put, round2};
+use crate::util::{at, idx, put, round2};
 
 /// `MASK_MASTER_SIZE` and `MAX_FRAME_DISTANCE`.
 const MASTER: usize = 64;
@@ -140,7 +142,7 @@ impl<S: Symbols> Tile<'_, S> {
         &mut self,
         b: &Block,
         call: &InterCall,
-        preds: &[Vec<i32>; 2],
+        preds: &[Vec<i16>; 2],
         n: usize,
         rounding: Rounding,
     ) {
@@ -173,7 +175,7 @@ impl<S: Symbols> Tile<'_, S> {
                 let shift = (self.f.bit_depth - 8) + rounding.post;
                 let [first, second] = preds;
                 for (k, (&a, &c)) in first.iter().zip(second).take(n).enumerate() {
-                    let diff = round2((a - c).abs(), shift);
+                    let diff = round2((i32::from(a) - i32::from(c)).abs(), shift);
                     let m = (38 + diff / 16).clamp(0, 64) as u8;
                     put(
                         &mut mask,
@@ -192,7 +194,7 @@ impl<S: Symbols> Tile<'_, S> {
         &mut self,
         b: &Block,
         call: &InterCall,
-        preds: &[Vec<i32>; 2],
+        preds: &[Vec<i16>; 2],
         rounding: Rounding,
         interintra: bool,
     ) {
@@ -201,37 +203,48 @@ impl<S: Symbols> Tile<'_, S> {
         // The weights are the plane's own for an inter-intra prediction's smooth masks, and
         // the luma plane's otherwise.
         let own = (sub_x == 0 && sub_y == 0) || (interintra && !b.wedge_interintra);
-        let mask = &self.mask;
-        let m_at = |y: usize, x: usize| i32::from(at(mask, y * MAX_SIDE + x));
         let [first, second] = preds;
-        let Some(plane) = self.to.picture.planes.get_mut(call.plane) else {
-            return;
-        };
-        for y in 0..call.h {
-            let to = plane.row_mut(call.x, call.y + y, call.w);
-            for (x, out) in to.iter_mut().enumerate() {
-                let m = if own {
-                    m_at(y, x)
-                } else if sub_y == 0 {
-                    round2(m_at(y, 2 * x) + m_at(y, 2 * x + 1), 1)
-                } else if sub_x == 0 {
-                    round2(m_at(2 * y, x) + m_at(2 * y + 1, x), 1)
+        let max = (1 << depth) - 1;
+        let mut weights = [0u8; MAX_SIDE];
+        let (down, across) = if own { (0, 0) } else { (sub_y, sub_x) };
+        of_either!(&mut *self.to.picture, p => {
+            let preds = first.chunks_exact(call.w).zip(second.chunks_exact(call.w));
+            for (y, (to, (p0, p1))) in p.block(call).zip(preds).enumerate() {
+                let line = |y: usize| self.mask.get(y * MAX_SIDE..).unwrap_or_default();
+                weights_row(line(y << down), line((y << down) + down), across, &mut weights);
+                let samples = to.iter_mut().zip(&weights).zip(p0.iter().zip(p1));
+                if interintra {
+                    for ((out, &m), (&p0, _)) in samples {
+                        let (m, pred0) = (i32::from(m), i32::from(p0).max(0).min(max));
+                        let own = Into::<i32>::into(*out);
+                        *out = Sample::new((m * own + (64 - m) * pred0 + 32) >> 6);
+                    }
                 } else {
-                    let sum = m_at(2 * y, 2 * x)
-                        + m_at(2 * y, 2 * x + 1)
-                        + m_at(2 * y + 1, 2 * x)
-                        + m_at(2 * y + 1, 2 * x + 1);
-                    round2(sum, 2)
-                };
-                let p0 = at(first, y * call.w + x);
-                *out = if interintra {
-                    let pred0 = i32::from(clip1(round2(p0, rounding.post), depth));
-                    round2(m * i32::from(*out) + (64 - m) * pred0, 6) as u16
-                } else {
-                    let p1 = at(second, y * call.w + x);
-                    clip1(round2(m * p0 + (64 - m) * p1, 6 + rounding.post), depth)
-                };
+                    let shift = 6 + rounding.post;
+                    let start = (1 << (shift - 1)) + 64 * rounding.bias;
+                    for ((out, &m), (&p0, &p1)) in samples {
+                        let m = i32::from(m);
+                        let sum = m * i32::from(p0) + (64 - m) * i32::from(p1) + start;
+                        *out = Sample::new((sum >> shift).max(0).min(max));
+                    }
+                }
             }
+        });
+    }
+}
+
+/// The weights of a row of a plane from those of luma: the mean of the two by two (or two
+/// across, or two down) over each sample. `line` and `below` are the mask's rows, the same one
+/// where the plane isn't subsampled down, and `across` is 1 where it is subsampled across.
+fn weights_row(line: &[u8], below: &[u8], across: usize, out: &mut [u8; MAX_SIDE]) {
+    if across == 0 {
+        for (out, (&a, &b)) in out.iter_mut().zip(line.iter().zip(below)) {
+            *out = (a + b + 1) >> 1;
+        }
+    } else {
+        let pairs = line.as_chunks().0.iter().zip(below.as_chunks().0);
+        for (out, (&[a, b], &[c, d])) in out.iter_mut().zip(pairs) {
+            *out = ((u16::from(a + b) + u16::from(c + d) + 2) >> 2) as u8;
         }
     }
 }

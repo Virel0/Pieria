@@ -119,6 +119,31 @@ impl Cdfs {
         self.values.get(at..at + table.len).unwrap_or_default()
     }
 
+    /// The CDFs of `coeff_base` for `base_ctx` (the transform size's context and the plane's)
+    /// and those of `coeff_br` for `br_ctx`, each by the coefficient's context.
+    pub(crate) fn levels(
+        &mut self,
+        base_ctx: usize,
+        br_ctx: usize,
+    ) -> (&mut [[u16; 5]], &mut [[u16; 5]]) {
+        // The two arrays lie one after the other.
+        let (base, br) = self
+            .values
+            .split_at_mut_checked(COEFF_BR.start)
+            .unwrap_or_default();
+        let part = |table: Table, contexts: usize, ctx: usize| {
+            let from = ctx * contexts * table.len;
+            from..from + contexts * table.len
+        };
+        let base = base.get_mut(COEFF_BASE.start..).unwrap_or_default();
+        let base = base.get_mut(part(COEFF_BASE, 42, base_ctx));
+        let br = br.get_mut(part(COEFF_BR, 21, br_ctx));
+        (
+            base.unwrap_or_default().as_chunks_mut().0,
+            br.unwrap_or_default().as_chunks_mut().0,
+        )
+    }
+
     /// Sets every CDF's count of symbols to 0.
     pub(crate) fn clear_counts(&mut self) {
         for table in ALL {

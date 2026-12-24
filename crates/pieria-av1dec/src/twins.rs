@@ -1,0 +1,200 @@
+//! The vector code beside its twins in plain Rust, for the `av1dec_simd` fuzz target to compare
+//! (`docs/decisions/simd.md`). Not part of the crate's interface.
+//!
+//! Each function gives what the vector code makes of its input, if the processor can run it,
+//! and what the twin makes of it.
+
+use std::array::from_fn;
+
+use pieria_av1_tables::SUBPEL_FILTERS;
+
+use crate::simd::cdef::{self, Block, Taps};
+use crate::simd::interp::{self, Last, Shape, Source};
+use crate::simd::rows::{self, Wiener};
+
+/// What stands for a sample outside the frame in [`Cdef::lines`].
+pub const ABSENT: u16 = cdef::ABSENT;
+
+/// A block for the CDEF filter.
+#[derive(Debug, Clone)]
+pub struct Cdef<'a> {
+    /// The samples, of 10 bits at most, or [`ABSENT`].
+    pub lines: &'a [u16],
+    /// How far apart rows start.
+    pub stride: usize,
+    /// Where the block's first sample is.
+    pub from: usize,
+    /// How far the neighbours lie on one side: the primary taps' two, then the secondary ones'.
+    pub places: [isize; 6],
+    /// The primary taps' weights, 4 at most.
+    pub weights: [i16; 2],
+    /// The primary strength and the secondary one, 60 at most.
+    pub strengths: [u16; 2],
+    /// Their shifts.
+    pub shifts: [u32; 2],
+}
+
+/// Filters the block with one strength or both, 8 samples a row and 8 rows, or 4 and 4.
+pub fn cdef(block: &Cdef<'_>, wide: bool, primary: bool, secondary: bool) -> [Vec<u16>; 2] {
+    fn run<const W: usize, const PRI: bool, const SEC: bool>(c: &Cdef<'_>) -> [Vec<u16>; 2] {
+        let block = Block {
+            lines: c.lines,
+            stride: c.stride,
+            from: c.from,
+            height: W,
+        };
+        let [near, far, before, before_far, after, after_far] = c.places;
+        let pri = Taps {
+            places: [[near], [far]],
+            weights: c.weights,
+            strength: c.strengths[0],
+            shift: c.shifts[0],
+        };
+        let sec = Taps {
+            places: [[before, after], [before_far, after_far]],
+            weights: [2, 1],
+            strength: c.strengths[1],
+            shift: c.shifts[1],
+        };
+        let mut out = [[[0; 8]; 8]; 2];
+        let [vector, twin] = &mut out;
+        cdef::filter::<W, PRI, SEC>(&block, &pri, &sec, vector);
+        cdef::filter_twin::<W, PRI, SEC>(&block, &pri, &sec, twin);
+        out.map(|rows| {
+            let rows = rows.iter().take(W);
+            rows.flat_map(|row| row.iter().take(W).copied()).collect()
+        })
+    }
+    match (wide, primary, secondary) {
+        (true, true, true) => run::<8, true, true>(block),
+        (true, true, false) => run::<8, true, false>(block),
+        (true, false, _) => run::<8, false, true>(block),
+        (false, true, true) => run::<4, true, true>(block),
+        (false, true, false) => run::<4, true, false>(block),
+        (false, false, _) => run::<4, false, true>(block),
+    }
+}
+
+/// What an interpolation filter reads.
+#[derive(Debug, Clone, Copy)]
+pub enum From<'a> {
+    /// Samples of 8 bits.
+    Bytes(&'a [u8]),
+    /// Samples of 10 bits.
+    Words(&'a [u16]),
+    /// What a filter across left of samples of 10 bits, between -7,161 and 23,530.
+    Rows(&'a [i16]),
+}
+
+/// How a block is filtered.
+#[derive(Debug, Clone, Copy)]
+pub struct Filter {
+    /// The block's width and height.
+    pub size: [usize; 2],
+    /// How far apart the rows read start.
+    pub stride: usize,
+    /// Whether the filter runs down the columns.
+    pub down: bool,
+    /// Which of the six filters, and at which position of 16.
+    pub filter: usize,
+    /// The position, of 16.
+    pub position: usize,
+    /// Whether the prediction is one of a compound's two.
+    pub compound: bool,
+}
+
+/// Runs an interpolation filter.
+pub fn interpolate(from: From<'_>, by: Filter) -> [Vec<i16>; 2] {
+    let taps = SUBPEL_FILTERS.as_chunks::<8>().0;
+    let taps = taps.get(by.filter % 6 * 16 + by.position % 16);
+    let taps = taps.copied().unwrap_or_default();
+    let [w, h] = by.size;
+    let shape = Shape {
+        w,
+        stride: by.stride,
+        step: if by.down { by.stride } else { 1 },
+    };
+    // The roundings of 7.11.3.4 that follow each of the three.
+    let shift = match (from, by.down, by.compound) {
+        (From::Rows(_), _, false) => 11,
+        (From::Rows(_), ..) => 7,
+        (_, true, false) => 7,
+        _ => 3,
+    };
+    let last = Last {
+        shift,
+        bias: if by.compound { 8192 } else { 0 },
+    };
+    let mut out = [vec![0; w * h], vec![0; w * h]];
+    let [vector, twin] = &mut out;
+    macro_rules! both {
+        ($data:expr, $type:ty, $twin:ident $(, $arg:ty)?) => {
+            match by.filter % 6 {
+                0 | 1 => {
+                    <$type>::filter::<1, 6>($data, shape, &taps, last, vector);
+                    interp::$twin::<$($arg,)? 1, 6>($data, shape, &taps, last, twin);
+                }
+                2 => {
+                    <$type>::filter::<0, 8>($data, shape, &taps, last, vector);
+                    interp::$twin::<$($arg,)? 0, 8>($data, shape, &taps, last, twin);
+                }
+                3 => {
+                    <$type>::filter::<3, 2>($data, shape, &taps, last, vector);
+                    interp::$twin::<$($arg,)? 3, 2>($data, shape, &taps, last, twin);
+                }
+                _ => {
+                    <$type>::filter::<2, 4>($data, shape, &taps, last, vector);
+                    interp::$twin::<$($arg,)? 2, 4>($data, shape, &taps, last, twin);
+                }
+            }
+        };
+    }
+    match from {
+        From::Bytes(data) => both!(data, u8, bytes_twin),
+        From::Words(data) => both!(data, u16, words_twin, u16),
+        From::Rows(data) => both!(data, i16, words_twin, i16),
+    }
+    out
+}
+
+/// Both passes of the Wiener filter over `width` places of samples of `depth` bits (8 or 10),
+/// with the outer three of `coded` taps. `mids` are what the pass down reads, seven lines of
+/// `width`, held to what the pass across can leave.
+pub fn wiener(
+    samples: &[u16],
+    mids: &[i16],
+    width: usize,
+    depth: u32,
+    coded: [i16; 3],
+) -> [Vec<i16>; 2] {
+    let [a, b, c] = coded;
+    let taps = [a, b, c, 128 - 2 * (a + b + c)];
+    let offset = 1 << (depth + 3);
+    let across = Wiener {
+        taps,
+        shift: 3,
+        low: -offset,
+        high: ((1 << (depth + 5)) - 1 - i32::from(offset)) as i16,
+    };
+    let down = Wiener {
+        taps,
+        shift: 11,
+        low: 0,
+        high: (1 << depth) - 1,
+    };
+    let mids: Vec<i16> = mids
+        .iter()
+        .map(|&v| v.clamp(across.low, across.high))
+        .collect();
+    let mut out = [vec![0; 2 * width], vec![0; 2 * width]];
+    let [vector, twin] = &mut out;
+    let (first, second) = vector.split_at_mut(width);
+    let (first_twin, second_twin) = twin.split_at_mut(width);
+    let lines = from_fn(|t| samples.get(t..t + width).unwrap_or_default());
+    rows::seven_taps(lines, across, first);
+    rows::seven_taps_twin(lines, across, first_twin);
+    let lines = from_fn(|t| mids.get(t * width..(t + 1) * width).unwrap_or_default());
+    rows::seven_taps(lines, down, second);
+    rows::seven_taps_twin(lines, down, second_twin);
+    out
+}
