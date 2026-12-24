@@ -345,6 +345,7 @@ dependencies = [
  "pieria-alac",
  "pieria-ass",
  "pieria-audio",
+ "pieria-av1dec",
  "pieria-avi",
  "pieria-compress",
  "pieria-core",

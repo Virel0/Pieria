@@ -2,6 +2,7 @@ use super::engines::annex_b;
 use super::*;
 use crate::stills::reading::most_sub_layers;
 
+mod av1;
 mod hevc;
 
 fn frame(pts: i64, keyframe: bool) -> Coded {

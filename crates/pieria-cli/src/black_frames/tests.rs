@@ -188,6 +188,44 @@ fn prints_nothing_where_a_refused_h265_picture_comes_part_way() {
 }
 
 #[test]
+fn measures_the_frames_ffmpeg_measures_from_av1_on_the_processor() {
+    // The share file's frames as AV1, at 8 bits and at 10, with hidden frames shown later: every
+    // second is as ffmpeg measures it, on one thread and on several.
+    for name in ["av1-share-96x64", "av1-share-10bit-96x64"] {
+        for threads in ["1", "3"] {
+            for (start, length, want) in ffmpeg_windows(&format!("{name}.blackframe")) {
+                let mut command = vec![file(&format!("{name}.mkv"))];
+                let flags =
+                    format!("--start {start} --length {length} --api cpu --threads {threads}");
+                command.extend(args(&flags));
+                let report = measure(&options(&command).unwrap()).unwrap();
+                assert_eq!(
+                    report.frames, want,
+                    "{name} from {start} for {length}, {threads} threads"
+                );
+                assert_eq!(
+                    (report.width, report.height, report.decoder),
+                    (160, 106, "cpu")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn prints_nothing_where_a_refused_av1_frame_comes_part_way() {
+    use crate::testing::av1::refused_part_way_matroska;
+    use crate::testing::saved;
+    let mkv = saved("black-part-way-av1.mkv", &refused_part_way_matroska());
+    let mut command = vec![mkv.clone()];
+    command.extend(args("--api cpu"));
+    let refused = measure(&options(&command).unwrap()).unwrap_err();
+    assert_eq!(refused.code, 4);
+    let message = refused.message;
+    assert!(message.contains("profile other than Main"), "{message}");
+}
+
+#[test]
 fn measures_what_ffmpeg_measures_where_an_open_gop_ends_at_an_idr_picture() {
     // An open GOP's I picture and the B-frames decoded after it are left out before the IDR
     // picture at 4 s (`stills::decoding::tail`): every second is still ffmpeg's.

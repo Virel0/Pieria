@@ -240,3 +240,37 @@ fn a_decoder_whose_sink_failed_gives_its_error_again() {
         decode_threaded(Threads::new(threads), Limits::default(), body).unwrap();
     }
 }
+
+#[test]
+fn units_dropped_and_frames_skipped_are_counted_as_the_units_are_pushed() {
+    let limits = Limits::default();
+    let whole = units(&file("pieria-gpu/tests/files/av1-access-256x144.obu"));
+    // The sequence header with the frames after the first, up to the second key frame; then
+    // whole units with every third cut short.
+    let header = 4 + usize::from(whole[0][3]);
+    let mut given = vec![whole[0][..header].to_vec()];
+    given.extend_from_slice(&whole[1..]);
+    for unit in given.iter_mut().skip(10).step_by(3) {
+        unit.truncate(unit.len() / 2);
+    }
+    let counted = |threads| {
+        decode_threaded(Threads::new(threads), limits, |d| {
+            let mut counts = Vec::new();
+            for unit in &given {
+                d.push(unit, &mut |_| Ok(())).unwrap();
+                counts.push((d.units_dropped(), d.frames_skipped()));
+            }
+            d.finish(&mut |_| Ok(())).unwrap();
+            let stats = d.stats();
+            let last = (stats.dropped_units, stats.skipped_pictures);
+            assert_eq!(counts.last(), Some(&last));
+            counts
+        })
+        .unwrap()
+    };
+    let one = counted(1);
+    assert!(one.last().is_some_and(|&(d, s)| d > 1 && s > 1));
+    for threads in THREADS {
+        assert_eq!(counted(threads), one, "{threads} threads");
+    }
+}

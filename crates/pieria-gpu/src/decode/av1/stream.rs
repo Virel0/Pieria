@@ -178,24 +178,28 @@ pub(super) fn format(seq: &SequenceHeader, h: &FrameHeader) -> Result<Format, De
             "AV1 other than 4:2:0 (only 4:2:0 is decoded on a GPU)",
         ));
     }
-    let depth = c.bit_depth();
-    if !matches!(depth, 8 | 10) {
+    if !matches!(c.bit_depth(), 8 | 10) {
         return Err(unsupported("AV1 other than 8 or 10 bits"));
     }
+    Ok(described(seq, h))
+}
+
+/// The format of a sequence of 4:2:0 frames of 8 or 10 bits whose first is `h`'s.
+pub(in crate::decode) fn described(seq: &SequenceHeader, h: &FrameHeader) -> Format {
     let (width, height) = (h.size.upscaled_width, h.size.frame_height);
     let largest =
         [seq.max_frame_width_minus_1, seq.max_frame_height_minus_1].map(|m| u32::from(m) + 1);
-    Ok(Format {
+    Format {
         codec: Codec::Av1,
         profile_idc: seq.seq_profile,
         level_idc: seq.operating_points.first().map_or(31, |p| p.seq_level_idx),
-        bit_depth: depth,
+        bit_depth: seq.color_config.bit_depth(),
         coded_extent: largest,
         crop: [0, 0, width, height],
         interlaced: false,
         slots: SLOTS,
         references: REFERENCES,
-    })
+    }
 }
 
 /// What a frame in a slot keeps, as Vulkan takes it.

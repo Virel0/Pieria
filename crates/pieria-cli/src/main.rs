@@ -36,8 +36,8 @@
 //! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
 //! into JPEG sheets (see [`trickplay`]), and `pieria black-frames FILE` measures how much of each
 //! second's picture is black over a window of a video (see [`black_frames`]); both decode on a
-//! GPU, or MPEG-2, and where asked or without a GPU H.264 and H.265, on the processor
-//! ([`stills`]).
+//! GPU, or MPEG-2, and where asked or without a GPU H.264, H.265 and AV1, on the
+//! processor ([`stills`]).
 //!
 //! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim`, `nmr`, and
 //! `trickplay` and `black-frames` on MPEG-2, work on as many threads as the machine has cores
@@ -46,13 +46,14 @@
 //! system doesn't report free processors (no `/proc`), `Threads::free` gives what the processor
 //! offers, at most 4. H.264 and H.265 decoded on the processor take what ffmpeg's decoders take
 //! instead: one more than the processors offered, at most 16, and 1 on one processor, whatever
-//! else is running (`pieria_h264::default_threads`, `pieria_hevc::default_threads`): H.264 in
-//! `decode`, and both in `gpu-decode`, `transcode`, `trickplay` and `black-frames` wherever they
-//! decode it there, with `--api cpu` or with `auto` on a machine with no GPU interface
+//! else is running (`pieria_h264::default_threads`, `pieria_hevc::default_threads`), and AV1 the
+//! same but at most 12 (`pieria_av1dec::default_threads`): H.264 in
+//! `decode`, and all three in `gpu-decode`, `transcode`, `trickplay` and `black-frames` wherever
+//! they decode it there, with `--api cpu` or with `auto` on a machine with no GPU interface
 //! (`gpu-decode` and `transcode` take no `--threads`, so always). A host that runs them in the
-//! background should also start them at a low priority (`docs/decisions/threads.md`).
-//! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at
-//! most one thread beside its own, to read ahead, so it doesn't measure.
+//! background should also start them at a low priority (`docs/decisions/threads.md`). `--threads N`
+//! sets the count, and `--threads 1` runs the job on one thread. `remux` starts at most one thread
+//! beside its own, to read ahead, so it doesn't measure.
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:

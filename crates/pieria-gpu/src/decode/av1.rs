@@ -21,6 +21,7 @@ use super::Step;
 mod stream;
 
 pub use stream::Stream;
+pub(super) use stream::described;
 
 /// The slots of the decoded picture buffer: one for each of AV1's eight reference slots, and
 /// the frame being decoded (`pieria_headers::av1::MOST_SLOTS`).

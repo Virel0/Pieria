@@ -12,6 +12,7 @@ use crate::gpu_decode::container::tests::{crc32, crcs};
 use crate::gpu_decode::{Summary, decode, options};
 use crate::testing::h264::refused_part_way;
 
+mod av1;
 mod hevc;
 
 fn crates() -> PathBuf {

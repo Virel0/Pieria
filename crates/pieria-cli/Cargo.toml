@@ -18,6 +18,7 @@ pieria-ac3 = { path = "../pieria-ac3" }
 pieria-alac = { path = "../pieria-alac" }
 pieria-ass = { path = "../pieria-ass" }
 pieria-audio = { path = "../pieria-audio" }
+pieria-av1dec = { path = "../pieria-av1dec" }
 pieria-compress = { path = "../pieria-compress" }
 pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }

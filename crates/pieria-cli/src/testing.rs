@@ -11,6 +11,7 @@ use pieria_mkv::{
     AttachedFile, Contents, Frame, Interlacing, Lace, Track, TrackKind, Video, Writer,
 };
 
+pub(crate) mod av1;
 pub(crate) mod h264;
 pub(crate) mod h265;
 

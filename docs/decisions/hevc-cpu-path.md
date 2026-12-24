@@ -7,8 +7,8 @@ it but for what is below.
 - **Choosing it:** where H.264 goes to the processor, H.265 goes, and nowhere else: with
   `--api cpu`, whatever GPUs the machine has; with `--api auto`, only where no `--device` is
   given and the machine has no GPU interface at all, where the job stopped with status 4 before.
-  On a machine with a GPU nothing changes. AV1 and VP9 are still refused by `--api cpu` with
-  status 4.
+  On a machine with a GPU nothing changes. AV1 goes the same way (`av1-cpu-path.md`), and VP9 is
+  refused by `--api cpu` with status 4.
 - **What it refuses:** what `pieria-hevc` refuses, as the first picture needing it begins, with
   status 4: chroma formats other than 4:2:0, bit depths other than 8 and 10, the range
   extensions' tools, tiles together with wavefronts, and profiles past the range extensions'. A

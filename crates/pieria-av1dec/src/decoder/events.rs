@@ -36,6 +36,8 @@ pub(super) struct Showing {
     grained: Option<Arc<Grained>>,
     render_size: [u32; 2],
     tag: Option<u64>,
+    /// Whether it has film grain the caller asked not to add.
+    grain_left_out: bool,
 }
 
 /// `MC_IDENTITY`, the `matrix_coefficients` of a stream that holds RGB.
@@ -66,6 +68,7 @@ impl Decoder {
             grained,
             render_size: [shown.render_size.0, shown.render_size.1],
             tag: self.tag,
+            grain_left_out: grain.apply_grain && !self.film_grain,
         })
     }
 
@@ -152,6 +155,7 @@ impl Decoder {
             data,
             order: self.shown,
             tag: showing.tag,
+            grain_left_out: showing.grain_left_out,
         };
         if let Err(e) = sink(&frame) {
             self.failed = Some(e.kind());

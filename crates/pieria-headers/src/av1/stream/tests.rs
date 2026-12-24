@@ -190,6 +190,24 @@ fn a_frame_after_the_shown_frame_of_its_unit_is_refused() {
     );
 }
 
+#[test]
+fn a_sequence_changed_after_a_frame_of_its_unit_is_refused() {
+    let mut stream = Stream::new();
+    read(&mut stream, &[sequence_header(), shown_key()]).unwrap();
+    let before = stream.sequence().cloned();
+    // Frames up to 128 samples wide instead of 256: `max_frame_width_minus_1` less its top bit,
+    // the 42nd bit of the payload.
+    let mut other = sequence_header();
+    assert_eq!(other[2 + 5] & 0x40, 0x40);
+    other[2 + 5] &= !0x40;
+    assert!(read(&mut stream, &[inter(0, 0x02), other.clone()]).is_err());
+    assert_eq!(stream.sequence(), before.as_ref());
+    // The same again after a frame changes nothing, and another starts a unit.
+    assert!(read(&mut stream, &[inter(0, 0x02), sequence_header()]).is_ok());
+    assert!(read(&mut stream, &[other, shown_key()]).is_ok());
+    assert_ne!(stream.sequence(), before.as_ref());
+}
+
 /// An inter frame not shown, order hint 1, all its references in slot 0, refreshing slot 3.
 fn hidden_inter() -> Vec<u8> {
     let mut f = vec![

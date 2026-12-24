@@ -1,5 +1,5 @@
-//! A decoder of any codec through any interface: Vulkan Video, VA-API, NVDEC, or H.264
-//! and H.265 on the processor.
+//! A decoder of any codec through any interface: Vulkan Video, VA-API, NVDEC, or H.264,
+//! H.265 and AV1 on the processor.
 
 use std::time::Duration;
 

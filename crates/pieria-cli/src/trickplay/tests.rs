@@ -285,6 +285,72 @@ fn makes_from_h265_on_the_processor_the_sheets_its_own_pictures_make() {
 }
 
 #[test]
+fn makes_from_av1_on_the_processor_the_sheets_its_own_pictures_make() {
+    // A key frame every 8 frames at 24 fps, at 10 bits, its film grain left out as on a GPU: each
+    // decoded alone, as the processor's decoder puts it out when given the whole stream.
+    let files = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let data = std::fs::read(files.join("av1-grain10-176x144.obu")).unwrap();
+    let limits = Limits::default();
+    let mut d = pieria_av1dec::Decoder::new(&limits);
+    d.set_film_grain(false);
+    let mut own = Vec::new();
+    let mut sink = |f: &pieria_av1dec::Frame<'_>| {
+        own.push(f.data.to_vec());
+        Ok(())
+    };
+    for unit in pieria_headers::av1::temporal_units(&data, &limits).unwrap() {
+        d.push(unit, &mut sink).unwrap();
+    }
+    d.finish(&mut sink).unwrap();
+    let want = sheets_of(&[&own[0], &own[8]]);
+    for name in ["av1-grain10-176x144.webm", "av1-grain10-176x144.mp4"] {
+        let (times, decoder, sheets) = made_on_the_processor(name);
+        assert_eq!((times.len(), decoder), (2, "cpu"), "{name}");
+        // Matroska's times are rounded to the millisecond.
+        assert!(times[0] == 0.0 && (times[1] - 1.0 / 3.0).abs() < 1e-3);
+        assert!(sheets == want, "{name}");
+    }
+}
+
+#[test]
+fn takes_the_keyframes_ffmpeg_takes_from_av1_on_the_processor() {
+    // ffmpeg's times for the cut file: none of the key frame the edit list leaves out.
+    let dir = own_folder("cut-av1");
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 3 --columns 4 --rows 2 --api cpu",
+    ))
+    .unwrap();
+    o.input = file("av1-cut-96x64.mp4");
+    o.dir = dir.clone();
+    let made = make(&o).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(made.times, ffmpeg_times("av1-cut-96x64.mp4"));
+    assert_eq!(made.decoder, "cpu");
+}
+
+#[test]
+fn keeps_the_sheets_written_when_a_refused_av1_frame_stops_the_processor_part_way() {
+    use crate::testing::av1::refused_part_way_matroska;
+    use crate::testing::saved;
+    // Two key frames, the second of the High profile: the first one's sheet stays.
+    let mkv = saved("part-way-av1.mkv", &refused_part_way_matroska());
+    let dir = own_folder("part-way-av1");
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 0.01 --columns 1 --rows 1 --api cpu",
+    ))
+    .unwrap();
+    o.input = mkv.clone();
+    o.dir = dir.clone();
+    let made = make(&o).map(|_| ()).map_err(|f| (f.code, f.message));
+    let written = std::fs::read_dir(&dir).unwrap().count();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (code, message) = made.unwrap_err();
+    assert_eq!(code, 4);
+    assert!(message.contains("profile other than Main"), "{message}");
+    assert_eq!(written, 1);
+}
+
+#[test]
 fn takes_the_keyframes_ffmpeg_takes_from_h265_on_the_processor() {
     // ffmpeg's times for the cut file: none of the CRA picture the edit list leaves out, whose
     // leading pictures no decoder shows.

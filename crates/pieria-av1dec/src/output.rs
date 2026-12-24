@@ -24,6 +24,9 @@ pub struct Frame<'a> {
     /// The tag the caller gave the temporal unit that showed it
     /// ([`Decoder::set_tag`](crate::Decoder::set_tag)), if any.
     pub tag: Option<u64>,
+    /// Whether the stream asks for film grain that `data` doesn't have, as
+    /// [`Decoder::set_film_grain`](crate::Decoder::set_film_grain) left it out.
+    pub grain_left_out: bool,
 }
 
 /// What a stream held besides the frames decoded.

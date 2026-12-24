@@ -70,6 +70,18 @@ gpu=../../../pieria-gpu/tests/files
 ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.webm
 # shellcheck disable=SC2086
 ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.mp4
+# AV1 at 10 bits with film grain, a key frame every 8 frames and hidden frames shown later. Its
+# CRCs are of the frames without the grain, as Pieria puts them out.
+# shellcheck disable=SC2086
+SVT_LOG=1 ffmpeg $quiet -f lavfi -i "$source" -frames:v 12 -pix_fmt yuv420p10le -c:v libsvtav1 \
+  -preset 8 -svtav1-params crf=50:keyint=8:scm=0:film-grain=20:lp=1 av1-grain10-176x144.webm
+# shellcheck disable=SC2086
+ffmpeg $quiet -i av1-grain10-176x144.webm -c copy av1-grain10-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i av1-grain10-176x144.webm -c copy -f obu av1-grain10-176x144.obu
+ffmpeg -hide_banner -loglevel error -c:v libdav1d -export_side_data film_grain \
+  -i av1-grain10-176x144.obu -fps_mode passthrough -pix_fmt p010le -f framehash -hash crc32 - |
+  awk -F', *' '!/^#/ { print $NF }' > av1-grain10-176x144.crc
 
 # VP9: pieria-gpu's vp9-altref-256x144.ivf (its CRCs are there too), with hidden frames in
 # superframes, in WebM and MP4; and pieria-headers' 4:4:4 and 12-bit streams in WebM, which the

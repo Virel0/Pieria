@@ -20,12 +20,12 @@
 //! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1 or VP9, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
-//! and a VA-API driver does, and Vulkan Video elsewhere; H.264 and H.265 on the processor where the
-//! machine has no GPU interface at all; VP9 only through a driver it was seen to decode exactly
-//! through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
+//! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
+//! where the machine has no GPU interface at all; VP9 only through a driver it was seen to decode
+//! exactly through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
 //! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
-//! the processor only without processing, the processor for H.264 and H.265, NVDEC for AV1, VC-1
-//! and VP9, its pictures processed on the same GPU's Vulkan device).
+//! the processor only without processing, the processor for H.264, H.265 and AV1, NVDEC
+//! for AV1, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device).
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!

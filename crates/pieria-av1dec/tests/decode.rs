@@ -245,6 +245,28 @@ fn frames_carry_the_tag_of_the_unit_that_shows_them() {
 }
 
 #[test]
+fn a_frame_says_whether_its_film_grain_was_left_out() {
+    let limits = Limits::default();
+    for (name, grained) in [("svt-grain10", true), ("svt-inter", false)] {
+        let data = std::fs::read(own(name)).unwrap();
+        for added in [true, false] {
+            let mut d = Decoder::new(&limits);
+            d.set_film_grain(added);
+            let mut frames = 0;
+            let mut sink = |f: &Frame<'_>| {
+                assert_eq!(f.grain_left_out, grained && !added, "{name}, {added}");
+                frames += 1;
+                Ok(())
+            };
+            for unit in temporal_units(&data, &limits).unwrap() {
+                d.push(unit, &mut sink).unwrap();
+            }
+            assert!(frames > 0);
+        }
+    }
+}
+
+#[test]
 fn a_frame_past_the_limits_is_refused() {
     let data = std::fs::read(own("svt-intra")).unwrap();
     let tight = Limits {

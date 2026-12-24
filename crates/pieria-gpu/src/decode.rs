@@ -45,6 +45,17 @@ pub fn hevc_format(sps: &pieria_headers::hevc::Sps) -> Format {
     hevc::described(sps)
 }
 
+/// The format of an AV1 sequence of 4:2:0 or monochrome frames at 8 or 10 bits whose first frame
+/// decoded has the header `first`, as the GPU path's decoders give it once that frame is decoded
+/// ([`Format`]). It checks nothing: a decoder on the processor takes monochrome streams, which
+/// the GPU path refuses, and refuses the rest itself.
+pub fn av1_format(
+    sequence: &pieria_headers::av1::SequenceHeader,
+    first: &pieria_headers::av1::FrameHeader,
+) -> Format {
+    av1::described(sequence, first)
+}
+
 /// The largest picture parameter set ID, plus one.
 pub const PPS_IDS: usize = 256;
 /// The largest sequence parameter set ID, plus one.

@@ -1,6 +1,6 @@
-//! The decoders: a GPU's, through whichever interface takes the stream, or Pieria's H.264 and
-//! H.265 decoders on the processor behind the same interface; and Pieria's MPEG-2 decoder on the
-//! processor.
+//! The decoders: a GPU's, through whichever interface takes the stream, or Pieria's H.264,
+//! H.265 and AV1 decoders on the processor behind the same interface; and Pieria's MPEG-2 decoder
+//! on the processor.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -205,7 +205,7 @@ fn window(plan: Plan, want: &Want, limits: &Limits) -> Option<Window> {
     })
 }
 
-/// Decodes on a GPU through `api`, or H.264 and H.265 on the processor on `threads` (if none,
+/// Decodes on a GPU through `api`, or H.264, H.265 and AV1 on the processor on `threads` (if none,
 /// their decoders' default) where `api` asks or the machine has no GPU interface, counting the
 /// pictures shown in `shown`.
 pub(super) fn gpu(
