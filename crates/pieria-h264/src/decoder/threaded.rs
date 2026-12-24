@@ -81,6 +81,9 @@ pub fn decode_threaded<R>(
             }
         }
         drop(finished);
+        // Only the workers hold the queue's end: once all have stopped, a picture still in it goes
+        // with it and is given up.
+        drop(queue);
         let started = handles.len() == threads.get();
         let result = started.then(|| {
             let mut d = Decoder::new(&limits);
