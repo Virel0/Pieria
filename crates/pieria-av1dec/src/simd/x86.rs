@@ -3,6 +3,7 @@
 pub(super) mod cdef;
 pub(super) mod interp;
 pub(super) mod rows;
+pub(super) mod symbols;
 
 use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
 

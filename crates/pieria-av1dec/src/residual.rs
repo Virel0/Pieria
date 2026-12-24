@@ -13,6 +13,7 @@ use crate::tile::Tile;
 use crate::util::idx;
 
 mod coeffs;
+mod scans;
 mod tx_type;
 
 pub(crate) use coeffs::Levels;

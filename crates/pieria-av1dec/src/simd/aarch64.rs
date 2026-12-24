@@ -1,6 +1,7 @@
 //! aarch64: NEON, which every aarch64 processor has; checked for at run time all the same.
 
 pub(super) mod cdef;
+pub(super) mod symbols;
 
 use std::arch::aarch64::{uint16x8_t, vld1q_u16, vst1q_u16};
 

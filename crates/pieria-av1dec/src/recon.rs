@@ -4,12 +4,13 @@
 use pieria_av1_tables::{QM_OFFSET, QM_TOTAL_SIZE, TX_SIZE_SQR_UP};
 
 use crate::block::Block;
-use crate::consts::{tx, tx_height, tx_width, txtype as t};
+use crate::consts::{tx, tx_height, tx_width, tx_width_log2, txtype as t};
 use crate::ec::Symbols;
 use crate::frame::FrameCtx;
 use crate::residual::TxBlock;
 use crate::tile::Tile;
 use crate::tools::Tool;
+use crate::transform::COEF_SIDE;
 use crate::util::{at, idx, round2};
 
 /// The quantizer matrix of the block's transform size, if it uses one.
@@ -72,6 +73,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
             dc_q,
             ac_q,
             matrix: matrix(&self.f, b, block),
+            bwl: tx_width_log2(block.tx).min(5),
             shift,
             limit: 1 << (7 + self.f.bit_depth),
         }
@@ -85,6 +87,8 @@ pub(crate) struct Dequant<'m> {
     dc_q: i32,
     ac_q: i32,
     matrix: Option<&'m [u8]>,
+    /// The log2 of the width of the block as coded, and of the matrix's.
+    bwl: usize,
     /// `dqDenom` as a shift.
     shift: u32,
     /// The coefficients are held below this and from its negative on.
@@ -92,13 +96,16 @@ pub(crate) struct Dequant<'m> {
 }
 
 impl Dequant<'_> {
-    /// `Dequant` for a coefficient of `level`, below `1 << 20`, and its sign, at `pos` in
-    /// the block's rows.
+    /// `Dequant` for a coefficient of `level`, below `1 << 20`, and its sign, at `place` of
+    /// the block's (`transform::Coefs`).
     #[inline(always)]
-    pub(crate) fn coef(&self, pos: usize, level: u32, negative: bool) -> i32 {
-        let q = if pos == 0 { self.dc_q } else { self.ac_q };
+    pub(crate) fn coef(&self, place: usize, level: u32, negative: bool) -> i32 {
+        let q = if place == 0 { self.dc_q } else { self.ac_q };
         let q2 = match self.matrix {
-            Some(m) => round2(q * i32::from(at(m, pos)), 5),
+            Some(m) => {
+                let (row, col) = (place % COEF_SIDE, place / COEF_SIDE);
+                round2(q * i32::from(at(m, (row << self.bwl) + col)), 5)
+            }
             None => q,
         };
         let magnitude = ((u64::from(level) * q2 as u64) & 0xFF_FFFF) as i32 >> self.shift;

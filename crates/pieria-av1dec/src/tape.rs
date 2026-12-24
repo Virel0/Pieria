@@ -178,6 +178,13 @@ impl Tape {
         self.words.push((value << 10) as u32 | place as u32);
     }
 
+    /// Adds coefficients as [`Tape::coef`] does.
+    #[inline(always)]
+    pub(crate) fn more_coefs(&mut self, coefs: impl ExactSizeIterator<Item = (usize, i32)>) {
+        let words = coefs.map(|(place, value)| (value << 10) as u32 | place as u32);
+        self.words.extend(words);
+    }
+
     /// Adds a colour map of `w` by `h` entries, which `map` holds [`MAP_STRIDE`] a row.
     pub(crate) fn color_map(&mut self, map: &[u8], [w, h]: [usize; 2]) {
         for row in map.chunks(MAP_STRIDE).take(h) {

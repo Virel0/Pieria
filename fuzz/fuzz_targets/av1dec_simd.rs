@@ -2,7 +2,8 @@
 //! agree, bit for bit: the CDEF filter over a block with absent neighbours among its samples;
 //! the interpolation filters across and down, from samples of 8 and of 10 bits and from what a
 //! filter across left, at every size, filter and position, from data that ends with the last
-//! number read; and both passes of the Wiener filter.
+//! number read; both passes of the Wiener filter; and symbols of four read one after another with
+//! the same CDF.
 
 #![no_main]
 
@@ -18,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut number = || i16::from_le_bytes([bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)]);
-    match head[0] % 4 {
+    match head[0] % 5 {
         0 => {
             let stride = 24;
             let from = 3 * stride + 8;
@@ -76,7 +77,7 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(vector, twin);
             }
         }
-        _ => {
+        3 => {
             let width = 1 + usize::from(head[1] % 64);
             let depth = if head[2] & 1 == 0 { 8 } else { 10 };
             let coded = [
@@ -89,6 +90,21 @@ fuzz_target!(|data: &[u8]| {
                 .collect();
             let mids: Vec<i16> = (0..7 * width).map(|_| number()).collect();
             let [vector, twin] = twins::wiener(&samples, &mids, width, depth, coded);
+            assert_eq!(vector, twin);
+        }
+        _ => {
+            let mut entries = [0; 3].map(|_| number() as u16 % 32767 + 1);
+            entries.sort_unstable();
+            let [a, b, c] = entries;
+            let cdf = [a, b, c, 32768, u16::from(head[1] % 33)];
+            let from: Vec<(u64, u32)> = (0..1 + usize::from(head[2] % 64))
+                .map(|_| {
+                    let range = 32768 + u32::from(number() as u16 % 32768);
+                    let value = u64::from(number() as u16) % u64::from(range);
+                    (value << 48 | u64::from(number() as u16), range)
+                })
+                .collect();
+            let [vector, twin] = twins::symbols(cdf, &from, head[3] & 1 == 1);
             assert_eq!(vector, twin);
         }
     }

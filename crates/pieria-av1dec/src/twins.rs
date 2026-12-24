@@ -11,6 +11,7 @@ use pieria_av1_tables::SUBPEL_FILTERS;
 use crate::simd::cdef::{self, Block, Taps};
 use crate::simd::interp::{self, Last, Shape, Source};
 use crate::simd::rows::{self, Wiener};
+use crate::simd::symbols::{self, Cdf4, Four, Job, Part, Twin};
 
 /// What stands for a sample outside the frame in [`Cdef::lines`].
 pub const ABSENT: u16 = cdef::ABSENT;
@@ -197,4 +198,42 @@ pub fn wiener(
     rows::seven_taps(lines, down, second);
     rows::seven_taps_twin(lines, down, second_twin);
     out
+}
+
+/// Reads symbols of four with one CDF.
+struct Read<'a> {
+    cdf: Cdf4,
+    from: &'a [(u64, u32)],
+    adapting: bool,
+}
+
+impl Job for Read<'_> {
+    type Out = (Vec<[u32; 3]>, Cdf4);
+
+    #[inline(always)]
+    fn run<F: Four>(mut self, four: F) -> Self::Out {
+        let mut parts = Vec::with_capacity(self.from.len());
+        for &(window, range) in self.from {
+            let Part { symbol, cur, prev } = four.read(&mut self.cdf, window, range, self.adapting);
+            parts.push([symbol, cur, prev]);
+        }
+        (parts, self.cdf)
+    }
+}
+
+/// Reads a symbol of four with `cdf` for each window and range of `from`: gives each symbol
+/// with its part of the range, and the CDF after them. The CDF's first three entries are
+/// neither 0 nor 32768, the fourth is 32768, and the count 32 at most; a range is between 32768
+/// and 65535, and the top 16 bits of its window are below it.
+pub fn symbols(
+    cdf: [u16; 5],
+    from: &[(u64, u32)],
+    adapting: bool,
+) -> [(Vec<[u32; 3]>, [u16; 5]); 2] {
+    let read = || Read {
+        cdf,
+        from,
+        adapting,
+    };
+    [symbols::run(read()), read().run(Twin)]
 }

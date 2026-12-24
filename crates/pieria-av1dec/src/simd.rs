@@ -6,6 +6,7 @@
 //! - **The interpolation filters** ([`interp`]): SSE4.1. The compiler doesn't find the
 //!   instructions that multiply pairs of numbers and add the two products.
 //! - **The passes of the Wiener filter** ([`rows`]): SSE4.1, for the same reason.
+//! - **Reading a symbol of four** ([`symbols`]): NEON, and SSE4.1 on x86-64.
 //!
 //! Each function here has a twin in plain Rust, which is what every other processor runs, and
 //! what the tests and the `av1dec_simd` fuzz target compare it with, bit for bit.
@@ -19,6 +20,7 @@ mod aarch64;
 pub(crate) mod cdef;
 pub(crate) mod interp;
 pub(crate) mod rows;
+pub(crate) mod symbols;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
