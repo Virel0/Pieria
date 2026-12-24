@@ -214,6 +214,19 @@ impl Tools {
         let _ = tool;
     }
 
+    /// Adds the uses `other` counted.
+    pub(crate) fn add(&mut self, other: &Self) {
+        #[cfg(debug_assertions)]
+        {
+            self.counts.resize(TOOLS, 0);
+            for (c, more) in self.counts.iter_mut().zip(&other.counts) {
+                *c += more;
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = other;
+    }
+
     /// How often `tool` was used.
     #[cfg(debug_assertions)]
     pub(crate) fn count(&self, tool: Tool) -> u64 {

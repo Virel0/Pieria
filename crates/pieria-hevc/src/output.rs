@@ -1,7 +1,8 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::picture::Picture;
+use crate::finished::Picture;
+use crate::plane::{Part, lines};
 
 /// A decoded picture, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -49,30 +50,47 @@ pub struct Stats {
 /// Where a picture's output rectangle lies: left, top, width and height in luma samples.
 pub(crate) type Crop = [usize; 4];
 
-/// Writes the `crop` part of `picture` to `out`: as NV12 at 8 bits, as P010 above.
+/// Writes the `crop` part of `picture`, which must be finished, to `out`: as NV12 at 8 bits, as P010 above.
 pub(crate) fn write(picture: &Picture, crop: Crop, out: &mut Vec<u8>) {
     let [left, top, w, h] = crop;
-    let [luma, cb, cr] = &picture.planes;
-    let wide = picture.bit_depth > 8;
-    let up = 16u32.saturating_sub(picture.bit_depth);
-    out.clear();
-    let put = |out: &mut Vec<u8>, s: u16| {
-        if wide {
-            out.extend_from_slice(&(s << up).to_le_bytes());
-        } else {
-            out.push(s as u8);
-        }
-    };
-    for y in top..top + h {
-        for &s in luma.row(left, y, w) {
-            put(out, s);
-        }
-    }
+    let [luma, cb, cr] = [0, 1, 2].map(|c| picture.view(c));
     let (cl, ct, cw, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
-    for y in ct..ct + ch {
-        for (&u, &v) in cb.row(cl, y, cw).iter().zip(cr.row(cl, y, cw)) {
-            put(out, u);
-            put(out, v);
+    let each = if picture.bit_depth > 8 { 2 } else { 1 };
+    out.resize((w * h + 2 * cw * ch) * each, 0);
+    let (y_out, uv_out) = out.split_at_mut(w * h * each);
+    let (y_out, uv_out) = (
+        y_out.chunks_exact_mut((w * each).max(1)),
+        uv_out.chunks_exact_mut((2 * cw * each).max(1)),
+    );
+    let (at, cat) = (luma.at(left, top), cb.at(cl, ct));
+    match (luma.samples, cb.samples, cr.samples) {
+        (Part::Bytes(y), Part::Bytes(u), Part::Bytes(v)) => {
+            for (to, from) in y_out.zip(lines(y, at, luma.width, w)) {
+                for (to, &s) in to.iter_mut().zip(from) {
+                    *to = s;
+                }
+            }
+            let chroma = lines(u, cat, cb.width, cw).zip(lines(v, cat, cr.width, cw));
+            for (to, (u, v)) in uv_out.zip(chroma) {
+                for (to, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
+                    *to = (u16::from(u) | u16::from(v) << 8).to_le_bytes();
+                }
+            }
         }
+        (Part::Words(y), Part::Words(u), Part::Words(v)) => {
+            let up = 16u32.saturating_sub(picture.bit_depth);
+            for (to, from) in y_out.zip(lines(y, at, luma.width, w)) {
+                for (to, &s) in to.as_chunks_mut().0.iter_mut().zip(from) {
+                    *to = (s << up).to_le_bytes();
+                }
+            }
+            let chroma = lines(u, cat, cb.width, cw).zip(lines(v, cat, cr.width, cw));
+            for (to, (u, v)) in uv_out.zip(chroma) {
+                for (to, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
+                    *to = (u32::from(u << up) | u32::from(v << up) << 16).to_le_bytes();
+                }
+            }
+        }
+        _ => {}
     }
 }

@@ -9,6 +9,7 @@ use std::cell::RefCell;
 
 use super::{Encoder, Random, Writer};
 use crate::cabac::{CONTEXTS, Contexts, ctx};
+use crate::inter::{CHROMA, LUMA};
 
 /// More bytes than the samples of any PCM coding unit take: 32x32 at 10 bits, 4:2:0.
 const PCM_BYTES: usize = 32 * 32 * 3 / 2 * 10 / 8;
@@ -34,6 +35,8 @@ pub(super) struct Picker {
     units_left: usize,
     /// How many coding units in a hundred that may be PCM are.
     pcm: u64,
+    /// Whether PCM samples are the steepest pattern instead of noise.
+    steep: bool,
     ending: Ending,
     /// The context of the last bin that had one, which tells what the bypass bins after it are.
     last: usize,
@@ -60,6 +63,7 @@ impl Picker {
             odds,
             units_left: units - 1,
             pcm,
+            steep: false,
             ending: Ending::Pcm,
             last: 0,
             ones_left: None,
@@ -67,6 +71,15 @@ impl Picker {
             started: false,
             entries: Vec::new(),
         }
+    }
+
+    /// Makes every block PCM of the least size, 8x8 at 8 bits, whose samples are 255 where the
+    /// signs of the filter for half a sample agree across and down, and 0 elsewhere: that
+    /// filter both ways then gives the most it can, more than 16 bits hold.
+    pub(super) fn steep(&mut self) {
+        self.odds[ctx::SPLIT_CU..ctx::SPLIT_CU + 3].fill(1000);
+        self.odds[ctx::PART_MODE] = 1000;
+        (self.pcm, self.steep) = (100, true);
     }
 
     /// Runs `parse` with this picker answering the parser; gives the picker back, and the
@@ -183,6 +196,11 @@ pub(crate) fn unit_ends() -> bool {
 /// after those taken.
 pub(crate) fn samples() -> Option<&'static [u8]> {
     with(|p| {
+        if p.steep {
+            let bytes: &'static [u8] = steepest().leak();
+            p.samples = Some(bytes);
+            return bytes;
+        }
         let flat = p.random.one_in(2).then(|| p.random.next() as u8);
         let bytes: Vec<u8> = (0..PCM_BYTES)
             .map(|_| flat.unwrap_or_else(|| (p.random.next() >> 20) as u8))
@@ -193,6 +211,23 @@ pub(crate) fn samples() -> Option<&'static [u8]> {
         p.samples = Some(bytes);
         bytes
     })
+}
+
+/// The samples [`Picker::steep`] describes, luma's and then chroma's.
+fn steepest() -> Vec<u8> {
+    let block = |filter: &[i32]| -> Vec<u8> {
+        let up = |i: usize| filter[i] > 0;
+        let at = |i: usize| {
+            if up(i / filter.len()) == up(i % filter.len()) {
+                255
+            } else {
+                0
+            }
+        };
+        (0..filter.len() * filter.len()).map(at).collect()
+    };
+    let chroma = block(&CHROMA[4][2..6]);
+    [block(&LUMA[2]), chroma.clone(), chroma].concat()
 }
 
 /// Whether a picker is set.

@@ -3,25 +3,19 @@
 //! inverse DST of 4x4 intra luma blocks, transform skip, and adding the residual to the
 //! prediction.
 //!
-//! Sums are kept in 64 bits where a damaged stream's levels could pass 32, and clipped to 16
-//! bits where H.265 clips them, so nothing overflows whatever the data.
+//! Coefficients are kept in 16 bits, as H.265 clips them, and so is what the transform's first
+//! stage leaves its second: a stage's sum is of at most 32 products of 16 bits and 90, which 32
+//! bits hold whatever the data. A residual past 16 bits, which only damaged data gives, is cut to
+//! them, where any sample it is added to is clipped all the same.
 
 use pieria_headers::hevc::ScalingLists;
 
-use crate::plane::Plane;
+use crate::plane::{Plane, Sample, lines_mut, of_either};
 use crate::scan::{diagonal_8, positions};
+use crate::simd;
 
-mod matrix;
-
-use matrix::DCT;
-
-/// The inverse DST's coefficients (8-316), by frequency then by sample.
-const DST: [[i32; 4]; 4] = [
-    [29, 55, 74, 84],
-    [74, 74, 0, -74],
-    [84, -29, -74, 55],
-    [55, -84, 74, -29],
-];
+pub(crate) mod matrix;
+pub(crate) mod stage;
 
 /// `levelScale` (8.6.3).
 const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
@@ -92,34 +86,41 @@ fn put(to: &mut [u8], at: usize, v: u8) {
 }
 
 /// A value clipped to 16 bits, as `CoeffMinY` and `CoeffMaxY` bound it.
-#[inline]
-fn clip16(v: i64) -> i32 {
-    v.clamp(-32768, 32767) as i32
+#[inline(always)]
+fn clip16(v: i32) -> i16 {
+    v.clamp(-32768, 32767) as i16
 }
 
-/// Scales a block's coefficient levels in place (8.6.3): `factors` its scaling factors, or
-/// none for the flat 16, `qp` the QP of its component.
-pub(crate) fn scale(
-    coeffs: &mut [i32],
-    log2: u32,
-    qp: i32,
-    bit_depth: u32,
-    factors: Option<&[u8]>,
-) {
-    let shift = bit_depth + log2 - 5;
-    let level = LEVEL_SCALE.get((qp % 6) as usize).copied().unwrap_or(40) << (qp / 6);
-    let round = 1i64 << (shift - 1);
-    match factors {
-        None => {
-            for c in coeffs.iter_mut().filter(|c| **c != 0) {
-                *c = clip16((i64::from(*c) * 16 * level + round) >> shift);
-            }
+/// How a block's coefficient levels are scaled (8.6.3).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Scale<'a> {
+    /// The scaling factor of each coefficient, or none for the flat 16.
+    factors: Option<&'a [u8]>,
+    /// `levelScale[ qP % 6 ] << ( qP / 6 )`.
+    level: i64,
+    shift: u32,
+}
+
+impl<'a> Scale<'a> {
+    /// The scaling of a block `1 << log2` across with `qp` the QP of its component.
+    pub(crate) fn new(log2: u32, qp: i32, bit_depth: u32, factors: Option<&'a [u8]>) -> Self {
+        let level = LEVEL_SCALE.get((qp % 6) as usize).copied().unwrap_or(40);
+        Self {
+            factors,
+            level: level << (qp / 6),
+            shift: bit_depth + log2 - 5,
         }
-        Some(f) => {
-            for (c, &m) in coeffs.iter_mut().zip(f).filter(|(c, _)| **c != 0) {
-                *c = clip16((i64::from(*c) * i64::from(m) * level + round) >> shift);
-            }
-        }
+    }
+
+    /// The coefficient of `level` at place `at` of the block.
+    #[inline(always)]
+    pub(crate) fn of(&self, level: i32, at: usize) -> i16 {
+        let factor = match self.factors {
+            None => 16,
+            Some(f) => f.get(at).map_or(0, |&m| i64::from(m)),
+        };
+        let v = (i64::from(level) * factor * self.level + (1 << (self.shift - 1))) >> self.shift;
+        v.clamp(-32768, 32767) as i16
     }
 }
 
@@ -136,48 +137,20 @@ pub(crate) enum Kind {
     Bypass,
 }
 
-/// One-dimensional inverse transform of `input`'s first `used` values, every `step`th of
-/// `input`, into `n` values each passed to `out` (8.6.4.2).
-#[inline]
-fn one_d(
-    kind: Kind,
-    n: usize,
-    used: usize,
-    input: impl Fn(usize) -> i32,
-    mut out: impl FnMut(usize, i64),
-) {
-    let every = 32 / n;
-    for i in 0..n {
-        let mut sum = 0i64;
-        for j in 0..used {
-            let coefficient = match kind {
-                Kind::Dst => DST.get(j).and_then(|r| r.get(i)).copied().unwrap_or(0),
-                _ => DCT
-                    .get(j * every)
-                    .and_then(|r| r.get(i))
-                    .map_or(0, |&v| i32::from(v)),
-            };
-            sum += i64::from(coefficient) * i64::from(input(j));
-        }
-        out(i, sum);
-    }
-}
-
 /// Turns a block's coefficients (scaled, but for [`Kind::Bypass`]) into its residual (8.6.2):
 /// `extent` the last column and line holding a coefficient that isn't zero, `middle` room for
 /// what the first stage leaves the second.
 pub(crate) fn inverse(
     kind: Kind,
-    coeffs: &[i32],
-    residual: &mut [i32],
-    middle: &mut [i32],
+    coeffs: &[i16],
+    residual: &mut [i16],
+    middle: &mut [i16],
     log2: u32,
     bit_depth: u32,
     extent: [usize; 2],
 ) {
     let n = 1usize << log2;
     let shift = 20 - bit_depth;
-    let round = 1i64 << (shift - 1);
     match kind {
         Kind::Bypass => {
             for (r, &c) in residual.iter_mut().zip(coeffs) {
@@ -187,28 +160,22 @@ pub(crate) fn inverse(
         Kind::Skip => {
             let ts = 5 + log2;
             for (r, &c) in residual.iter_mut().zip(coeffs) {
-                *r = (((i64::from(c) << ts) + round) >> shift) as i32;
+                *r = clip16(((i32::from(c) << ts) + (1 << (shift - 1))) >> shift);
             }
         }
+        Kind::Dct if extent == [0, 0] => {
+            // The first coefficient alone gives a flat residual.
+            let c = coeffs.first().map_or(0, |&c| i32::from(c));
+            let first = i32::from(clip16((64 * c + 64) >> 7));
+            let flat = clip16((64 * first + (1 << (shift - 1))) >> shift);
+            residual.iter_mut().take(n * n).for_each(|r| *r = flat);
+        }
         Kind::Dct | Kind::Dst => {
-            let [last_x, last_y] = extent;
-            // Columns first: each column up to the last holding a coefficient.
-            for x in 0..=last_x.min(n - 1) {
-                let column = |j: usize| coeffs.get(j * n + x).copied().unwrap_or(0);
-                one_d(kind, n, last_y + 1, column, |y, sum| {
-                    if let Some(m) = middle.get_mut(y * n + x) {
-                        *m = clip16((sum + 64) >> 7);
-                    }
-                });
-            }
-            for y in 0..n {
-                let row = |j: usize| middle.get(y * n + j).copied().unwrap_or(0);
-                one_d(kind, n, last_x + 1, row, |x, sum| {
-                    if let Some(r) = residual.get_mut(y * n + x) {
-                        *r = ((sum + round) >> shift) as i32;
-                    }
-                });
-            }
+            let [last_x, last_y] = extent.map(|v| v.min(n - 1));
+            // Columns first, only those that hold a coefficient; each stage leaves its output
+            // with lines and columns swapped, so the second is the same again.
+            simd::stage(kind, coeffs, n, [last_y + 1, last_x + 1], 7, middle);
+            simd::stage(kind, middle, n, [last_x + 1, n], shift, residual);
         }
     }
 }
@@ -220,15 +187,27 @@ pub(crate) fn add(
     x: usize,
     y: usize,
     n: usize,
-    residual: &[i32],
+    residual: &[i16],
     bit_depth: u32,
 ) {
-    let most = (1i32 << bit_depth) - 1;
-    for (line, r) in residual.chunks_exact(n).take(n).enumerate() {
-        for (s, &r) in plane.row_mut(x, y + line, n).iter_mut().zip(r) {
-            *s = (i32::from(*s) + r).clamp(0, most) as u16;
+    fn add<S: Sample>(
+        data: &mut [S],
+        at: usize,
+        stride: usize,
+        n: usize,
+        r: &[i16],
+        bit_depth: u32,
+    ) {
+        let most = (1i16 << bit_depth) - 1;
+        for (line, r) in lines_mut(data, at, stride, n).zip(r.chunks_exact(n)) {
+            for (s, &r) in line.iter_mut().zip(r) {
+                // A sum past 16 bits saturates, and is clipped all the same.
+                *s = S::from_short(s.short().saturating_add(r).clamp(0, most));
+            }
         }
     }
+    let (at, stride) = (plane.at(x, y), plane.width);
+    of_either!(&mut plane.samples, d => add(d, at, stride, n, residual, bit_depth));
 }
 
 #[cfg(test)]

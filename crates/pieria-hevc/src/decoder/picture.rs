@@ -1,20 +1,19 @@
-//! A picture's decoding: begun with its first slice segment, each segment decoded into it,
-//! then what no segment decoded concealed, the loop filters run, and the picture stored.
+//! A picture from its first slice segment to its last: begun, its segments gathered with the
+//! pictures they predict from, then handed out to be decoded ([`super::job`]) and stored.
 
 use std::sync::Arc;
 
 use pieria_headers::hevc::{Pps, SliceHeader, Sps};
-use pieria_headers::nal::rbsp;
 
 use super::checks::supported;
-use super::{Decoder, Shared, Sink};
-use crate::deblock::Deblock;
+use super::job::{Job, Kept, Piece, Place, Slice};
+use super::{Decoder, Shared, Sink, Stored};
 use crate::error::DecodeError;
+use crate::finished::Picture;
 use crate::inter::Weights;
 use crate::layout::Layout;
-use crate::picture::{Current, NO_SLICE, Picture, RefEntry, SliceInfo};
-use crate::sao::SampleOffset;
-use crate::slice::{self, Carried, Refs, Segment};
+use crate::picture::{Current, RefEntry, SliceInfo};
+use crate::slice::Refs;
 use crate::tools::Tool;
 use crate::transform::Factors;
 
@@ -22,13 +21,28 @@ use crate::transform::Factors;
 #[derive(Debug)]
 pub(super) struct Pending {
     pub(super) shared: Shared,
-    /// The header of the independent segment the slice being decoded starts with.
-    pub(super) independent: Option<SliceHeader>,
-    picture: Current,
-    carried: Carried,
+    /// The slice its next dependent segment belongs to.
+    slice: Option<Arc<Slice>>,
+    picture: Arc<Picture>,
+    /// What each of its slices leaves for later pictures.
+    slices: Vec<SliceInfo>,
+    /// How many segments it has, and those kept for a worker.
+    count: usize,
+    segments: Vec<Kept>,
     slot: usize,
-    poc: i32,
     tag: Option<u64>,
+}
+
+impl Pending {
+    /// The header of the independent segment the slice being read starts with.
+    pub(super) fn independent(&self) -> Option<&SliceHeader> {
+        self.slice.as_ref().map(|s| &s.header)
+    }
+
+    /// Says a segment is lost, and with it the dependent ones after it.
+    pub(super) fn lose_slice(&mut self) {
+        self.slice = None;
+    }
 }
 
 impl Decoder {
@@ -79,10 +93,21 @@ impl Decoder {
         };
         self.output(&begun.output, sink)?;
         let depth = u32::from(shared.sps.bit_depth_luma_minus8) + 8;
-        let made = Current::new(&shared.layout, depth, &self.limits);
         let slot = usize::from(begun.slot);
-        let picture = match made {
-            Ok(p) => p,
+        // What decoding the picture allocates is checked here, on the calling thread, so a
+        // picture too large is refused at the same point however many threads decode.
+        let picture = Current::check(&shared.layout, depth, &self.limits).and_then(|()| {
+            Picture::new(&shared.layout, depth, begun.poc, &self.limits, &self.pool)
+        });
+        let picture = picture.map(Arc::new).and_then(|picture| {
+            if self.workers.is_none() {
+                let last = self.last.as_deref();
+                self.worker.begin(&shared, &picture, last, &self.limits)?;
+            }
+            Ok(picture)
+        });
+        let picture = match picture {
+            Ok(picture) => picture,
             Err(e) => {
                 // The buffer has begun the picture: end it there, with nothing in its slot.
                 self.unfill(slot);
@@ -93,12 +118,12 @@ impl Decoder {
         // Pictures 8.3.3 makes up for references the stream doesn't hold are grey.
         for r in begun.references.iter().filter(|r| r.generated) {
             let at = usize::from(r.slot);
-            let grey = Picture::grey(&shared.layout, depth, &self.limits).map(|mut g| {
-                g.poc = r.poc;
-                Arc::new(g)
-            });
-            if let (Some(store), Ok(grey)) = (self.stores.get_mut(at), grey) {
-                *store = Some(grey);
+            let grey = self.grey(&shared.layout, depth);
+            if let (Some(store), Some(picture)) = (self.stores.get_mut(at), grey) {
+                *store = Some(Stored {
+                    picture,
+                    poc: r.poc,
+                });
             }
             if let Some(d) = self.decoded.get_mut(at) {
                 *d = false;
@@ -109,11 +134,12 @@ impl Decoder {
         }
         self.current = Some(Pending {
             shared,
-            independent: None,
+            slice: None,
             picture,
-            carried: Carried::default(),
+            slices: Vec::new(),
+            count: 0,
+            segments: Vec::new(),
             slot,
-            poc: begun.poc,
             tag: self.tag,
         });
         Ok(())
@@ -127,64 +153,80 @@ impl Decoder {
         }
     }
 
-    /// Decodes the slice segment in `nal`, whose header is `header`, into the picture begun.
-    pub(super) fn decode_segment(&mut self, nal: &[u8], header: SliceHeader) {
+    /// Takes the slice segment in `nal`, whose header is `header`, into the picture begun:
+    /// decodes it, or keeps it for the worker the picture goes to.
+    pub(super) fn take_segment(&mut self, nal: &[u8], header: SliceHeader) {
         let Some(mut current) = self.current.take() else {
             return;
         };
-        let Some(refs) = self.references(&current, &header) else {
+        if !self.gather(&mut current, nal, header) {
             self.stats.skipped_slices += 1;
-            if !header.dependent_slice_segment {
-                current.independent = None;
-            }
-            self.current = Some(current);
-            return;
-        };
-        // A picture has at most a slice for each coding tree block: more only repeat blocks
-        // already decoded, and are left out so that what a picture keeps stays bounded.
-        if current.picture.slices.len() > current.shared.layout.ctbs() {
-            self.stats.skipped_slices += 1;
-            self.current = Some(current);
-            return;
         }
-        if !header.dependent_slice_segment {
-            current.carried.slice_index = current.picture.slices.len() as u32;
-            current.picture.slices.push(SliceInfo {
+        self.current = Some(current);
+    }
+
+    /// Adds a segment to `current`; false if it is left out.
+    fn gather(&mut self, current: &mut Pending, nal: &[u8], header: SliceHeader) -> bool {
+        let dependent = header.dependent_slice_segment;
+        let place = Place {
+            start: usize::try_from(header.header_bits / 8).unwrap_or(usize::MAX),
+            dependent,
+            address: header.slice_segment_address,
+        };
+        let refs = if dependent {
+            None
+        } else {
+            let refs = self.references(current, &header);
+            if refs.is_none() {
+                current.slice = None;
+                return false;
+            }
+            refs
+        };
+        // A picture has at most a segment for each coding tree block: more only repeat blocks
+        // already decoded, and are left out so that what a picture keeps stays bounded.
+        if current.count > current.shared.layout.ctbs() {
+            return false;
+        }
+        if let Some(refs) = refs {
+            let info = SliceInfo {
                 refs: refs.entries,
                 beta_offset: i32::from(header.slice_beta_offset_div2),
                 tc_offset: i32::from(header.slice_tc_offset_div2),
                 filter_across: header.slice_loop_filter_across_slices_enabled,
-            });
+            };
+            // What only told its references and weights goes: these lists may take many times
+            // the bits that sent them, and decoding reads none.
+            let header = SliceHeader {
+                entry_point_offset_minus1: Vec::new(),
+                pred_weight_table: None,
+                list_entry_l0: None,
+                list_entry_l1: None,
+                short_term_ref_pic_set: None,
+                long_term: Vec::new(),
+                ..header
+            };
+            current.slices.push(info.clone());
+            current.slice = Some(Arc::new(Slice { header, refs, info }));
+        } else if let Some(slice) = &current.slice {
+            // It predicts from what its slice does.
+            self.stats.missing_references += u64::from(slice.refs.missing);
         }
-        let data = rbsp(nal.get(2..).unwrap_or_default());
-        let start = usize::try_from(header.header_bits / 8).unwrap_or(usize::MAX);
-        let data = data.get(start.saturating_sub(2)..).unwrap_or_default();
-        let shared = &current.shared;
-        let segment = Segment {
-            sps: &shared.sps,
-            pps: &shared.pps,
-            header: &header,
-            layout: &shared.layout,
-            refs: &refs,
-            factors: shared.factors.as_deref(),
-            poc: current.poc,
+        let Some(slice) = &current.slice else {
+            return false;
         };
-        let done = slice::decode(
-            segment,
-            data,
-            &mut current.picture,
-            &mut current.carried,
-            &mut self.scratch,
-            &mut self.tools,
-        );
-        if done.is_err() {
-            self.stats.damaged_slices += 1;
-            current.carried.ended = None;
+        current.count += 1;
+        if self.workers.is_some() {
+            current.segments.push(Kept {
+                slice: Arc::clone(slice),
+                nal: nal.to_vec(),
+                place,
+            });
+        } else {
+            self.worker
+                .segment(&current.shared, Piece { slice, nal, place });
         }
-        if !header.dependent_slice_segment {
-            current.independent = Some(header);
-        }
-        self.current = Some(current);
+        true
     }
 
     /// The pictures the slice whose header is `header` predicts from; None if its lists
@@ -193,28 +235,36 @@ impl Decoder {
         let lists = self.dpb.lists(header).ok()?;
         let layout = &current.shared.layout;
         let depth = current.picture.bit_depth;
-        let mut refs = Refs::default();
+        let poc = current.picture.poc;
+        let mut refs = Refs {
+            no_backward: true,
+            ..Refs::default()
+        };
         let mut missing = false;
         for (list, entries) in [&lists.l0, &lists.l1].into_iter().enumerate() {
             for (i, entry) in entries.iter().take(16).enumerate() {
                 let stored = entry.and_then(|e| {
-                    let p = self.stores.get(usize::from(e.slot))?.as_ref()?;
-                    p.fits(layout.width, layout.height, depth)
-                        .then(|| (Arc::clone(p), e))
+                    let s = self.stores.get(usize::from(e.slot))?.as_ref()?;
+                    s.picture
+                        .fits(layout.width, layout.height, depth)
+                        .then(|| (s.clone(), e))
                 });
                 let (picture, described) = match stored {
-                    Some((p, e)) => {
+                    Some((s, e)) => {
                         let described = RefEntry {
-                            poc: p.poc,
+                            poc: s.poc,
                             long_term: e.long_term,
                             slot: e.slot,
                         };
-                        (p, described)
+                        refs.no_backward &= s.poc <= poc;
+                        (s.picture, described)
                     }
                     None => {
                         missing = true;
+                        // Its stand-in counts as picture 0 here.
+                        refs.no_backward &= 0 <= poc;
                         let described = RefEntry {
-                            poc: current.poc,
+                            poc,
                             long_term: false,
                             slot: u8::MAX,
                         };
@@ -231,7 +281,7 @@ impl Decoder {
             let at = usize::from(header.collocated_ref_idx);
             refs.col = refs.lists.get(list).and_then(|l| l.get(at)).cloned();
         }
-        refs.no_backward = refs.lists.iter().flatten().all(|p| p.poc <= current.poc);
+        refs.missing = missing;
         refs.weights = header
             .pred_weight_table
             .as_ref()
@@ -246,38 +296,51 @@ impl Decoder {
         {
             return Some(Arc::clone(g));
         }
-        let grey = Arc::new(Picture::grey(layout, depth, &self.limits).ok()?);
+        let grey = Arc::new(Picture::grey(layout, depth, 0, &self.limits).ok()?);
         self.grey = Some(Arc::clone(&grey));
         Some(grey)
     }
 
-    /// Ends the picture being decoded, if any: conceals what no segment decoded, runs the
-    /// loop filters, stores it and hands on what the buffer puts out.
+    /// The work of decoding `current`, all its segments gathered.
+    fn job(&mut self, current: Pending) -> Job {
+        Job {
+            shared: current.shared,
+            segments: current.segments,
+            picture: current.picture,
+            last: self.last.take(),
+            limits: self.limits,
+            index: self.ledger.open(),
+            #[cfg(test)]
+            panic: self.panic_jobs,
+        }
+    }
+
+    /// Ends the picture whose segments came, if any: finishes it, or hands it to the workers,
+    /// stores it and hands on what the buffer puts out.
     pub(super) fn end_picture(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         self.leaving_out = false;
         let Some(mut current) = self.current.take() else {
             return Ok(());
         };
-        let shared = current.shared;
-        let layout = &*shared.layout;
-        self.stats.concealed_blocks += conceal(&mut current.picture, layout, self.last.as_deref());
-        Deblock {
-            lay: layout,
-            pps: &shared.pps,
-            tools: &mut self.tools,
+        let (slot, tag) = (current.slot, current.tag);
+        let picture = Arc::clone(&current.picture);
+        // Known before the picture is with a worker, so before another picture reads it.
+        let _ = picture.slices.set(std::mem::take(&mut current.slices));
+        let layout = Arc::clone(&current.shared.layout);
+        let window = current.shared.sps.conformance_window.unwrap_or([0; 4]);
+        if self.workers.is_some() {
+            let job = self.job(current);
+            let done = self
+                .workers
+                .as_mut()
+                .map_or(Ok(Vec::new()), |w| w.send(job))?;
+            done.iter().for_each(|d| self.take_back(d));
+        } else {
+            let index = self.ledger.open();
+            let last = self.last.as_deref();
+            let done = self.worker.end(&current.shared, last, index);
+            self.take_back(&done);
         }
-        .run(&mut current.picture);
-        if shared.sps.sample_adaptive_offset_enabled {
-            SampleOffset {
-                lay: layout,
-                sps: &shared.sps,
-                pps: &shared.pps,
-            }
-            .run(&mut current.picture, &mut self.before);
-        }
-        let picture = Arc::new(current.picture.finish(layout, current.poc, &self.limits));
-        let slot = current.slot;
-        let window = shared.sps.conformance_window.unwrap_or([0; 4]);
         let [left, right, top, bottom] = window.map(|v| v as usize * 2);
         let crop = [
             left,
@@ -294,10 +357,13 @@ impl Decoder {
             self.crops.get_mut(slot),
             self.tags.get_mut(slot),
         ) {
-            *s = Some(Arc::clone(&picture));
+            *s = Some(Stored {
+                poc: picture.poc,
+                picture: Arc::clone(&picture),
+            });
             *d = true;
             *c = crop;
-            *t = current.tag;
+            *t = tag;
         }
         self.last = Some(picture);
         self.stats.pictures += 1;
@@ -310,39 +376,6 @@ impl Decoder {
             }
         }
     }
-}
-
-/// Fills the coding tree blocks of `pic` that no slice segment decoded with the samples at
-/// their place in `from`, the last picture decoded, if it has the same size; else they stay
-/// grey. Gives how many there were.
-fn conceal(pic: &mut Current, layout: &Layout, from: Option<&Picture>) -> u64 {
-    let mut count = 0;
-    let depth = pic.bit_depth;
-    let from = from.filter(|p| p.fits(layout.width, layout.height, depth));
-    for rs in 0..layout.ctbs() {
-        if pic.ctb_slice.get(rs) != Some(&NO_SLICE) {
-            continue;
-        }
-        count += 1;
-        let Some(from) = from else {
-            continue;
-        };
-        let size = 1usize << layout.ctb_log2;
-        let (x, y) = (
-            (rs % layout.ctbs_wide) * size,
-            (rs / layout.ctbs_wide) * size,
-        );
-        for (c, (to, src)) in pic.planes.iter_mut().zip(&from.planes).enumerate() {
-            let sub = usize::from(c > 0);
-            let (px, py, n) = (x >> sub, y >> sub, size >> sub);
-            let w = n.min(to.width.saturating_sub(px));
-            for line in py..(py + n).min(to.height) {
-                to.row_mut(px, line, w)
-                    .copy_from_slice(src.row(px, line, w));
-            }
-        }
-    }
-    count
 }
 
 #[cfg(test)]
