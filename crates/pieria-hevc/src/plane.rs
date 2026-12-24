@@ -14,6 +14,12 @@ use crate::simd;
 
 /// A sample as a plane holds it.
 pub(crate) trait Sample: Copy + Default + PartialOrd + 'static {
+    /// `samples` as the kind they are, and the same to write.
+    #[cfg(target_arch = "x86_64")]
+    fn part(samples: &[Self]) -> Part<'_>;
+    #[cfg(target_arch = "x86_64")]
+    fn part_mut(samples: &mut [Self]) -> PartMut<'_>;
+
     /// The sample `v`, which is in its range.
     fn new(v: i32) -> Self;
 
@@ -69,6 +75,18 @@ pub(crate) trait Sample: Copy + Default + PartialOrd + 'static {
 }
 
 impl Sample for u8 {
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn part(samples: &[Self]) -> Part<'_> {
+        Part::Bytes(samples)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn part_mut(samples: &mut [Self]) -> PartMut<'_> {
+        PartMut::Bytes(samples)
+    }
+
     #[inline(always)]
     fn new(v: i32) -> Self {
         v as Self
@@ -131,6 +149,18 @@ impl Sample for u8 {
 }
 
 impl Sample for u16 {
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn part(samples: &[Self]) -> Part<'_> {
+        Part::Words(samples)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn part_mut(samples: &mut [Self]) -> PartMut<'_> {
+        PartMut::Words(samples)
+    }
+
     #[inline(always)]
     fn new(v: i32) -> Self {
         v as Self
@@ -206,6 +236,14 @@ impl Default for Samples {
 pub(crate) enum Part<'a> {
     Bytes(&'a [u8]),
     Words(&'a [u16]),
+}
+
+/// The same to write.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug)]
+pub(crate) enum PartMut<'a> {
+    Bytes(&'a mut [u8]),
+    Words(&'a mut [u16]),
 }
 
 /// Runs `$body` with `$d` the samples of `$samples`, whichever kind they are; those of a

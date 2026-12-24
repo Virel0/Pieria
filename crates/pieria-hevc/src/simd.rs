@@ -1,6 +1,6 @@
 //! Vector instructions for the loops where a benchmark showed a gain (`docs/decisions/simd.md`):
-//! SSE4.1 on x86-64 for sums of products. The plain x86-64 the crate is compiled for has no
-//! 32-bit multiplication in vectors, and the compiler doesn't find the instructions that
+//! SSE4.1 on x86-64. The plain x86-64 the crate is compiled for has no 32-bit multiplication in
+//! vectors and no table lookup by a shuffle, and the compiler doesn't find the instructions that
 //! multiply pairs of numbers and add the two products. Elsewhere, and in every other loop,
 //! what the compiler makes of the plain Rust was as fast or faster.
 //!
@@ -9,8 +9,7 @@
 //!
 //! The only `unsafe` is calling a function compiled for the instructions right after checking
 //! at run time that the processor has them, and loads and stores of whole arrays the types give
-//! the length of. Numbers come from slices through `first` and go back through `put`, both
-//! checked.
+//! the length of, taken from slices with a check.
 //!
 //! - **Interpolation** (8.5.3.3.3) from samples of 10 bits, and down the lines a filter across
 //!   left: the sums in 32-bit lanes, whose low halves are kept, not saturated, since that is
@@ -21,8 +20,28 @@
 //!   columns at a time. Blocks of 4 were no faster so. At most 32 products of 16 bits and 90
 //!   are added, which 32 bits hold, so their order doesn't matter; the narrowing saturates,
 //!   which is the clip a stage ends with.
+//! - **Weighted predictions** (8.5.3.3.4): the twin's sums in 32-bit lanes; narrowing them
+//!   saturates, which the clip to a sample's range after it hides.
+//! - **Angular intra prediction** (8.4.4.2.6): the weighted mean of two samples as the first
+//!   plus a part of their difference, a product of at most 31 times 1023, which 16 bits hold.
+//! - **Deblocking a luma edge** (8.7.2.5.3): its eight lines at once, in 16-bit lanes as the
+//!   twin's, every filter worked out and each line's picked by masks; and a chroma edge's four.
+//! - **Sample adaptive offset** (8.7.3): a register of samples at a time, the offset of each
+//!   looked up by a shuffle. Bytes are offset less 128, where saturating as signed numbers is
+//!   the clip to 0 and 255.
+//! - **Finished samples**, copied to the picture others read and to the frame handed on: stored
+//!   past the processor's caches, so that memory isn't read first only to be overwritten and
+//!   the lines still in use aren't pushed out of a cache the threads share. Each function ends
+//!   with the fence that orders such stores before anything the thread does after, such as
+//!   publishing the lines (`docs/decisions/simd.md`).
 
+use crate::deblock::edge::{self, Place, Rules};
 use crate::inter::interp::{self, Source};
+use crate::inter::put::{self, Explicit, Target};
+use crate::intra;
+use crate::output;
+use crate::plane::Sample;
+use crate::sao;
 use crate::transform::Kind;
 use crate::transform::stage as twin;
 
@@ -108,6 +127,43 @@ pub(crate) fn down_again<const N: usize>(
     interp::down_again(src, wh, taps, out);
 }
 
+/// Writes the prediction `p` with its weight and offset as [`put::weighted`] does.
+pub(crate) fn put_weighted<S: Sample>(
+    to: Target<'_, S>,
+    p: &[i16],
+    w: usize,
+    bit_depth: u32,
+    log2: u32,
+    weight: (i32, i32),
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        let lists = [weight; 2];
+        let e = Explicit { log2, lists };
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::put_weighted::<S, false>(to, p, p, w, bit_depth, e) };
+    }
+    put::weighted(to, p, w, bit_depth, log2, weight);
+}
+
+/// Writes the predictions `p` and `q` with their weights and offsets as [`put::weighted_mean`]
+/// does.
+pub(crate) fn put_weighted_mean<S: Sample>(
+    to: Target<'_, S>,
+    p: &[i16],
+    q: &[i16],
+    w: usize,
+    bit_depth: u32,
+    e: Explicit,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::put_weighted::<S, true>(to, p, q, w, bit_depth, e) };
+    }
+    put::weighted_mean(to, p, q, w, bit_depth, e);
+}
+
 /// Transforms the first `columns` columns of the `n` by `n` block `input` as [`twin::run`]
 /// does, whose numbers it gives in the first `columns` lines of `out`.
 pub(crate) fn stage(
@@ -130,6 +186,120 @@ pub(crate) fn stage(
         };
     }
     twin::run(kind, input, n, area, shift, out);
+}
+
+/// Filters the luma edge at `to` of `data` as [`edge::luma`] does, and says the same of it.
+pub(crate) fn luma_edge<S: Sample>(data: &mut [S], to: Place, rules: &Rules) -> [Option<bool>; 2] {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        if let Some(done) = unsafe { x86::luma_edge(data, to, rules) } {
+            return done;
+        }
+    }
+    edge::luma(data, to, rules)
+}
+
+/// Filters four lines of a chroma edge as [`edge::chroma`] does.
+pub(crate) fn chroma_edge<S: Sample>(
+    data: &mut [S],
+    to: Place,
+    tc: i16,
+    keep: [bool; 2],
+    most: i16,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        if unsafe { x86::chroma_edge(data, to, tc, keep, most) }.is_some() {
+            return;
+        }
+    }
+    edge::chroma(data, to, tc, keep, most);
+}
+
+/// Predicts an angular mode's block from `refs` as [`intra::angular`] does.
+pub(crate) fn angular<S: Sample, const N: usize>(
+    refs: &[u16; 97],
+    angle: i32,
+    swapped: bool,
+    out: &mut [[S; N]; N],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::angular(refs, angle, swapped, out) };
+    }
+    intra::angular(refs, angle, swapped, out);
+}
+
+/// Offsets a line of samples, `lines` its own and its neighbours', as [`sao::edge_line`] does.
+#[inline]
+pub(crate) fn edge_line<S: Sample>(lines: [&[S]; 3], out: &mut [S], offsets: [i16; 4], most: i16) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        if unsafe { x86::edge_line(lines, out, offsets, most) } {
+            return;
+        }
+    }
+    sao::edge_line(lines, out, offsets, most);
+}
+
+/// Offsets a line of samples as [`sao::band_line`] does.
+#[inline]
+pub(crate) fn band_line<S: Sample>(
+    s: &[S],
+    out: &mut [S],
+    position: u8,
+    offsets: [i16; 4],
+    bit_depth: u32,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        if unsafe { x86::band_line(s, out, position, offsets, bit_depth) } {
+            return;
+        }
+    }
+    sao::band_line(s, out, position, offsets, bit_depth);
+}
+
+/// Copies `from` to `to`, of as many samples, which nothing reads or writes again soon.
+pub(crate) fn copy<S: Sample>(from: &[S], to: &mut [S]) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::copy(from, to) };
+    }
+    for (to, &from) in to.iter_mut().zip(from) {
+        *to = from;
+    }
+}
+
+/// Writes the numbers `from`, shifted up by `up`, as [`output::raised`] does.
+pub(crate) fn raised(from: &[u16], up: u32, to: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        let done = unsafe { x86::raised(from, up, to) };
+        let from = from.get(done..).unwrap_or_default();
+        return output::raised(from, up, to.get_mut(done * 2..).unwrap_or_default());
+    }
+    output::raised(from, up, to);
+}
+
+/// Writes the samples `u` and `v` in turns, shifted up by `up`, as [`output::pairs`] does.
+pub(crate) fn pairs<S: Sample>(u: &[S], v: &[S], up: u32, to: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        let done = unsafe { x86::pairs(u, v, up, to) };
+        let [u, v] = [u, v].map(|s| s.get(done..).unwrap_or_default());
+        let to = to.get_mut(done * 2 * size_of::<S>()..);
+        return output::pairs(u, v, up, to.unwrap_or_default());
+    }
+    output::pairs(u, v, up, to);
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use crate::layout::Layout;
 use crate::picture::{Cell, Current, NO_SLICE, Sao};
 use crate::plane::{Plane, Sample, Samples, lines, lines_mut};
 use crate::shared::Filled;
+use crate::simd;
 
 /// `hPos` and `vPos` by `SaoEoClass` (table 8-13): the two neighbours an edge offset compares
 /// a sample with.
@@ -202,7 +203,10 @@ impl<'a, S: Sample> Part<'a, S> {
 
     /// Copies every line as it is.
     fn copy_all(&mut self) {
-        self.copy(0, self.ys.start, self.out.len());
+        let (from, _) = self.at(0, self.ys.start);
+        if let Some(from) = self.src.get(from..from + self.out.len()) {
+            simd::copy(from, self.out);
+        }
     }
 }
 
@@ -263,20 +267,30 @@ fn band_offset<S: Sample>(
     (position, offsets): (u8, [i16; 4]),
     bit_depth: u32,
 ) {
-    let shift = bit_depth - 5;
-    let most = (1i16 << bit_depth) - 1;
-    let [o0, o1, o2, o3] = offsets;
     let rows = lines_mut(out, to, stride, b.w).zip(lines(src, at, stride, b.w));
     for (out, src) in rows.take(b.to - b.from) {
-        for (o, &s) in out.iter_mut().zip(src) {
-            let v = s.short();
-            // How many bands past the first offset's, the last band followed by the first.
-            let band = ((v >> shift) - i16::from(position)) & 31;
-            // A pick of each offset by a mask, which the compiler turns into vectors.
-            let pick = |of: i16, offset: i16| offset & -i16::from(band == of);
-            let offset = pick(0, o0) | pick(1, o1) | pick(2, o2) | pick(3, o3);
-            *o = S::from_short((v + offset).clamp(0, most));
-        }
+        simd::band_line(src, out, position, offsets, bit_depth);
+    }
+}
+
+/// [`band_offset`] for a line. The twin of [`simd::band_line`].
+pub(crate) fn band_line<S: Sample>(
+    s: &[S],
+    out: &mut [S],
+    position: u8,
+    [o0, o1, o2, o3]: [i16; 4],
+    bit_depth: u32,
+) {
+    let shift = bit_depth - 5;
+    let most = (1i16 << bit_depth) - 1;
+    for (o, &s) in out.iter_mut().zip(s) {
+        let v = s.short();
+        // How many bands past the first offset's, the last band followed by the first.
+        let band = ((v >> shift) - i16::from(position)) & 31;
+        // A pick of each offset by a mask, which the compiler turns into vectors.
+        let pick = |of: i16, offset: i16| offset & -i16::from(band == of);
+        let offset = pick(0, o0) | pick(1, o1) | pick(2, o2) | pick(3, o3);
+        *o = S::from_short((v + offset).clamp(0, most));
     }
 }
 
@@ -339,17 +353,15 @@ fn edge_offset<S: Sample>(
             ) else {
                 continue;
             };
-            edge_line(s, n0, n1, o, offsets, most);
+            simd::edge_line([s, n0, n1], o, offsets, most);
         }
     }
 }
 
-/// [`edge_offset`] for samples `s` whose neighbours are `n0` and `n1`.
-#[inline(always)]
-fn edge_line<S: Sample>(
-    s: &[S],
-    n0: &[S],
-    n1: &[S],
+/// [`edge_offset`] for samples `s` whose neighbours are `n0` and `n1`. The twin of
+/// [`simd::edge_line`].
+pub(crate) fn edge_line<S: Sample>(
+    [s, n0, n1]: [&[S]; 3],
     out: &mut [S],
     [valley, up, down, peak]: [i16; 4],
     most: i16,

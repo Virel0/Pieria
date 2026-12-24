@@ -8,11 +8,12 @@ use crate::finished::View;
 use crate::mvpred::Block;
 use crate::picture::Motion;
 use crate::plane::{Part, Plane, Sample, Samples, lines, lines_mut, of_either};
+use crate::simd;
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
 
 pub(crate) mod interp;
-mod put;
+pub(crate) mod put;
 
 use interp::{Source, Taps};
 use put::{Explicit, Target};
@@ -104,15 +105,20 @@ struct Fetch<'a> {
 /// The most samples across, or lines, a block and what its filters read around it take.
 const WINDOW: usize = 64 + 7;
 
+/// Samples after each line of a window that nothing is worked out from, so that vectors, which
+/// take whole registers, find samples there.
+const SPARE: usize = 32;
+
 /// Interpolates `f` from `src` into `out`, a line of `f.w` after another, at 14 bits
-/// (8.5.3.3.3); `rows` is room for the lines the vertical filter reads. Says whether the
-/// block reached outside the plane.
+/// (8.5.3.3.3); `rows` is room for the lines the vertical filter reads, and `window` for the
+/// samples of a block that reaches outside the plane. Says whether it did.
 fn interpolate(
     src: View<'_>,
     f: &Fetch<'_>,
     bit_depth: u32,
     out: &mut [i16],
     rows: &mut [i16],
+    window: &mut Samples,
 ) -> bool {
     let taps = [f.fx, f.fy].map(|t| t.map(Taps::of));
     let [before, around] =
@@ -120,35 +126,60 @@ fn interpolate(
     let (x, y) = (f.x - before[0] as i32, f.y - before[1] as i32);
     let (w, h) = (f.w + around[0], f.h + around[1]);
     let inside = x >= 0 && y >= 0 && x as usize + w <= src.width && y as usize + h <= src.height;
-    of_either!(part src.samples, d => {
-        if inside {
+    let wh = [f.w, f.h];
+    if inside {
+        of_either!(part src.samples, d => {
             let from = Source { data: d, at: src.at(x as usize, y as usize), stride: src.width };
-            interp::block(from, [f.w, f.h], taps, bit_depth, out, rows);
-        } else {
-            let mut window = [Default::default(); WINDOW * WINDOW];
-            surround(d, src, [x, y], [w, h], &mut window);
-            let from = Source { data: &window, at: 0, stride: w };
-            interp::block(from, [f.w, f.h], taps, bit_depth, out, rows);
+            interp::block(from, wh, taps, bit_depth, out, rows);
+        });
+        return false;
+    }
+    let stride = w + SPARE;
+    let bits = match src.samples {
+        Part::Bytes(_) => 8,
+        Part::Words(_) => 16,
+    };
+    window.make((WINDOW + SPARE) * WINDOW, bits);
+    match (src.samples, window) {
+        (Part::Bytes(d), Samples::Bytes(data)) => {
+            surround(d, src, [x, y], [w, h], stride, data);
+            let from = Source {
+                data,
+                at: 0,
+                stride,
+            };
+            interp::block(from, wh, taps, bit_depth, out, rows);
         }
-    });
-    !inside
+        (Part::Words(d), Samples::Words(data)) => {
+            surround(d, src, [x, y], [w, h], stride, data);
+            let from = Source {
+                data,
+                at: 0,
+                stride,
+            };
+            interp::block(from, wh, taps, bit_depth, out, rows);
+        }
+        _ => {}
+    }
+    true
 }
 
 /// Copies the `w` by `h` samples from (`x`, `y`) of `src`, whose samples are `data`, to
-/// `window`, a line after another, the nearest samples of the plane standing for those outside
+/// `window`, lines `stride` apart, the nearest samples of the plane standing for those outside
 /// it (8.5.3.3.3).
 fn surround<S: Sample>(
     data: &[S],
     src: View<'_>,
     [x, y]: [i32; 2],
     [w, h]: [usize; 2],
+    stride: usize,
     window: &mut [S],
 ) {
     let (last_x, last_y) = (src.width as i32 - 1, src.height as i32 - 1);
     // The columns left of the plane, and those before the ones right of it.
     let left = (-x).clamp(0, w as i32) as usize;
     let right = (last_x + 1 - x).clamp(0, w as i32) as usize;
-    for (line, to) in window.chunks_exact_mut(w).take(h).enumerate() {
+    for (line, to) in lines_mut(window, 0, stride, w).take(h).enumerate() {
         let line = (y + line as i32).clamp(0, last_y) as usize;
         let from = src.at(0, line);
         let Some(from) = data.get(from..from + src.width) else {
@@ -254,7 +285,8 @@ impl SliceDecoder<'_> {
         {
             return true;
         }
-        if interpolate(src, &fetch, self.p.bit_depth, out, &mut self.scratch.rows) {
+        let (rows, window) = (&mut self.scratch.rows, &mut self.scratch.window);
+        if interpolate(src, &fetch, self.p.bit_depth, out, rows, window) {
             self.tools.hit(Tool::OutsideReference);
         }
         false
@@ -282,9 +314,9 @@ impl SliceDecoder<'_> {
                 (None, true, true) => put::mean(to, p0, p1, w, depth),
                 (None, true, _) => put::one(to, p0, w, depth),
                 (None, ..) => put::one(to, p1, w, depth),
-                (Some(e), true, true) => put::weighted_mean(to, p0, p1, w, depth, e),
-                (Some(e), true, _) => put::weighted(to, p0, w, depth, e.log2, e.lists[0]),
-                (Some(e), ..) => put::weighted(to, p1, w, depth, e.log2, e.lists[1]),
+                (Some(e), true, true) => simd::put_weighted_mean(to, p0, p1, w, depth, e),
+                (Some(e), true, _) => simd::put_weighted(to, p0, w, depth, e.log2, e.lists[0]),
+                (Some(e), ..) => simd::put_weighted(to, p1, w, depth, e.log2, e.lists[1]),
             }
         });
         if explicit.is_some() {

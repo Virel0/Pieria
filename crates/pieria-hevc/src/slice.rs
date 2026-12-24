@@ -337,12 +337,11 @@ impl SliceDecoder<'_> {
             return false;
         }
         let (c, n) = (self.lay.ctb_at(xc, yc), self.lay.ctb_at(xn, yn));
-        if c != n
-            && (self.pic.ctb_slice.get(n) != Some(&self.slice_index)
-                || self.lay.tile_of(n) != self.lay.tile_of(c))
-        {
-            return false;
+        if c == n {
+            return self.lay.within(xn, yn) <= self.lay.within(xc, yc);
         }
-        self.lay.z(xn, yn) <= self.lay.z(xc, yc)
+        self.pic.ctb_slice.get(n) == Some(&self.slice_index)
+            && self.lay.tile_of(n) == self.lay.tile_of(c)
+            && self.lay.tile_scan(n) <= self.lay.tile_scan(c)
     }
 }

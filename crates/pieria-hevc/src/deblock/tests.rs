@@ -5,7 +5,6 @@ use pieria_headers::hevc::{parse_picture, parse_sequence};
 
 use super::*;
 use crate::craft::{Config, parameter_sets};
-use crate::picture::SliceInfo;
 
 #[test]
 fn thresholds_follow_table_8_12() {
@@ -94,6 +93,38 @@ fn halves(p: u16, q: u16) -> Plane {
         }
     }
     plane
+}
+
+/// The first line of an edge, at its first sample on the Q side.
+struct Across {
+    x: usize,
+    y: usize,
+    edge: Edge,
+}
+
+/// Filters the four lines of a luma edge from `at` on, and says how.
+fn luma_segment(
+    plane: &mut Plane,
+    at: Across,
+    beta: i16,
+    tc: i16,
+    keep: [bool; 2],
+    most: i16,
+) -> Option<bool> {
+    let rules = Rules {
+        beta: [beta, 0],
+        tc: [tc, 0],
+        keep: [keep, [false; 2]],
+        most,
+    };
+    let to = Place {
+        at: plane.at(at.x, at.y),
+        stride: plane.width,
+        edge: at.edge,
+    };
+    let [done, none] = of_either!(&mut plane.samples, d => edge::luma(d, to, &rules));
+    assert_eq!(none, None);
+    done
 }
 
 const EDGE: Across = Across {

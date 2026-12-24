@@ -21,7 +21,12 @@ fn around(
 
 fn predict(a: &Around, mode: u8, edge: bool) -> Vec<u16> {
     let mut out = vec![0; a.n * a.n];
-    a.predict(mode, edge, 8, &mut out);
+    let to = Target {
+        data: &mut out,
+        at: 0,
+        stride: a.n,
+    };
+    a.predict(mode, edge, 8, to);
     out
 }
 

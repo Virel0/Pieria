@@ -60,6 +60,20 @@ fn places<const L: usize>(
         .filter_map(move |l| l.get_mut(x..)?.first_chunk_mut::<L>())
 }
 
+/// The first numbers of `$line` where they lie, as a copy would have each load wait for two
+/// stores; or in `$copy`, with zeros after them, if it has fewer.
+macro_rules! whole {
+    ($line:expr, $copy:ident) => {
+        match $line.first_chunk() {
+            Some(near) => near,
+            None => {
+                $copy = first($line, 0);
+                &$copy
+            }
+        }
+    };
+}
+
 /// [`crate::simd::across_bytes`] with SSE4.1.
 #[target_feature(enable = "sse4.1")]
 pub(in crate::simd) fn across_bytes<const N: usize>(
@@ -71,13 +85,18 @@ pub(in crate::simd) fn across_bytes<const N: usize>(
     let pairs = byte_pairs(taps);
     strips!(w, x, L => {
         for (out, line) in places::<L>(out, w, x).zip(rows(src, x)).take(h) {
-            let low = across_eight::<N>(load_bytes(&first(line, 0)), &pairs);
-            let high = if L > 8 {
-                across_eight::<N>(load_bytes(&first(line, 8)), &pairs)
-            } else {
-                low
-            };
-            put(out, low, high);
+            if L <= 8 {
+                let low = across_eight::<N>(load_bytes(&first(line, 0)), &pairs);
+                put(out, low, low);
+                continue;
+            }
+            let copy;
+            let near: &[u8; 32] = whole!(line, copy);
+            let [low, high] = [near.first_chunk::<16>(), near[8..].first_chunk::<16>()];
+            if let (Some(low), Some(high)) = (low, high) {
+                let [low, high] = [low, high].map(|v| across_eight::<N>(load_bytes(v), &pairs));
+                put(out, low, high);
+            }
         }
     });
 }
@@ -127,36 +146,32 @@ pub(in crate::simd) fn across_words<const N: usize>(
     let (pairs, shift) = (word_pairs(taps), _mm_cvtsi32_si128(shift as i32));
     strips!(w, x, L => {
         for (out, line) in places::<L>(out, w, x).zip(rows(src, x)).take(h) {
-            let low = across_eight_words::<N>(line, 0, &pairs, shift);
-            let high = if L > 8 {
-                across_eight_words::<N>(line, 8, &pairs, shift)
-            } else {
-                low
-            };
-            put(out, low, high);
+            if L <= 8 {
+                let copy;
+                let near = whole!(line, copy);
+                let low = across_eight_words::<N>(near, &pairs, shift);
+                put(out, low, low);
+                continue;
+            }
+            let copy;
+            let near: &[u16; 32] = whole!(line, copy);
+            if let (Some(low), Some(high)) = (near.first_chunk(), near[8..].first_chunk()) {
+                let [low, high] =
+                    [low, high].map(|near| across_eight_words::<N>(near, &pairs, shift));
+                put(out, low, high);
+            }
         }
     });
 }
 
-/// The sums for the eight places of `line` from `at` on, shifted down by `shift`.
+/// The sums for the eight places the numbers `near` begin at, shifted down by `shift`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn across_eight_words<const N: usize>(
-    line: &[u16],
-    at: usize,
+    near: &[u16; 16],
     pairs: &[__m128i; 4],
     shift: __m128i,
 ) -> __m128i {
-    // Read where they lie, as a copy would have each load wait for two stores.
-    let copy;
-    let rest = line.get(at..).unwrap_or_default();
-    let near = match rest.first_chunk::<16>() {
-        Some(near) => near,
-        None => {
-            copy = first(rest, 0);
-            &copy
-        }
-    };
     let from = |i: usize| {
         let eight = near.get(i..).and_then(|n| n.first_chunk::<8>());
         eight.map_or(_mm_setzero_si128(), |n| load(&n.map(|v| v as i16)))
@@ -261,7 +276,11 @@ pub(in crate::simd) fn down_words<T: Word, const N: usize>(
             for (out, line) in out.chunks_exact_mut(w).zip(lines).take(h) {
                 near = next(near, load(&T::signed(first(line, 0))));
                 let low = word_sums::<N, false>(&near, &pairs, shift);
-                let high = word_sums::<N, true>(&near, &pairs, shift);
+                let high = if L > 4 {
+                    word_sums::<N, true>(&near, &pairs, shift)
+                } else {
+                    low
+                };
                 // The low halves, not saturated: as the twin cuts them.
                 let kept = _mm_set1_epi32(0xFFFF);
                 let sums = _mm_packus_epi32(_mm_and_si128(low, kept), _mm_and_si128(high, kept));

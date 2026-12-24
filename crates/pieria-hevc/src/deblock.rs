@@ -7,11 +7,17 @@
 
 use pieria_headers::hevc::Pps;
 
+use crate::grid::Grid;
 use crate::layout::Layout;
-use crate::picture::{Cell, Current, Motion, RefEntry};
-use crate::plane::{Plane, Sample, of_either};
+use crate::picture::{Cell, Current, Motion, NO_SLICE, RefEntry, SliceInfo};
+use crate::plane::{Plane, of_either};
+use crate::simd;
 use crate::slice::chroma_qp;
 use crate::tools::{Tool, Tools};
+
+pub(crate) mod edge;
+
+use edge::{Edge, Place, Rules};
 
 /// `tC′` by Q (table 8-12).
 const TC: [u8; 54] = [
@@ -25,90 +31,6 @@ fn beta(q: i32) -> i32 {
         ..16 => 0,
         16..=28 => q - 10,
         _ => 2 * q - 38,
-    }
-}
-
-/// Which way an edge runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Edge {
-    Vertical,
-    Horizontal,
-}
-
-/// The first line of a stretch of an edge, at its first sample on the Q side.
-#[derive(Clone, Copy)]
-struct Across {
-    x: usize,
-    y: usize,
-    edge: Edge,
-}
-
-/// Four lines across an edge: for each sample from the farthest on the P side to the farthest
-/// on the Q side, its value on each line. `N` is 8 for luma, 4 for chroma. The filters' sums fit
-/// 16 bits: with samples of 10 bits, none passes 12 times 1023 and a rounding.
-type Lanes<const N: usize> = [[i16; 4]; N];
-
-/// Reads the four lines across the edge whose first Q sample is at `at` of `data`, lines of the
-/// plane `stride` apart; None where they aren't all there.
-#[inline(always)]
-fn read<S: Sample, const N: usize>(
-    data: &[S],
-    at: usize,
-    stride: usize,
-    edge: Edge,
-) -> Option<Lanes<N>> {
-    let mut lanes = [[0; 4]; N];
-    match edge {
-        Edge::Vertical => {
-            let mut rows = data.get(at.checked_sub(N / 2)?..)?.chunks(stride);
-            let mut lines = [[0; N]; 4];
-            for line in &mut lines {
-                *line = rows.next()?.first_chunk::<N>()?.map(Sample::short);
-            }
-            let [a, b, c, d] = lines;
-            for ((((lane, a), b), c), d) in lanes.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-                *lane = [a, b, c, d];
-            }
-        }
-        Edge::Horizontal => {
-            let mut rows = data.get(at.checked_sub(N / 2 * stride)?..)?.chunks(stride);
-            for lane in &mut lanes {
-                *lane = rows.next()?.first_chunk::<4>()?.map(Sample::short);
-            }
-        }
-    }
-    Some(lanes)
-}
-
-/// Writes back what [`read`] read, changed.
-#[inline(always)]
-fn write<S: Sample, const N: usize>(
-    data: &mut [S],
-    at: usize,
-    stride: usize,
-    edge: Edge,
-    lanes: &Lanes<N>,
-) {
-    let start = match edge {
-        Edge::Vertical => at.wrapping_sub(N / 2),
-        Edge::Horizontal => at.wrapping_sub(N / 2 * stride),
-    };
-    let rows = data.get_mut(start..).unwrap_or_default().chunks_mut(stride);
-    match edge {
-        Edge::Vertical => {
-            for (k, row) in rows.take(4).enumerate() {
-                for (s, lane) in row.iter_mut().zip(lanes) {
-                    *s = S::from_short(lane.get(k).copied().unwrap_or(0));
-                }
-            }
-        }
-        Edge::Horizontal => {
-            for (row, lane) in rows.zip(lanes) {
-                for (s, &v) in row.iter_mut().zip(lane) {
-                    *s = S::from_short(v);
-                }
-            }
-        }
     }
 }
 
@@ -173,6 +95,65 @@ pub(crate) struct Deblock<'a> {
     pub(crate) tools: &'a mut Tools,
 }
 
+/// A 4x4 block beside an edge.
+#[derive(Clone, Copy)]
+struct Beside {
+    cell: Cell,
+    /// Its place, in 4x4 blocks.
+    x4: usize,
+    y4: usize,
+}
+
+/// The slices and motion an edge's strength hangs on.
+struct Blocks<'a> {
+    lay: &'a Layout,
+    motion: &'a Grid<Motion>,
+    ctb_slice: &'a [u32],
+    slices: &'a [SliceInfo],
+}
+
+impl Blocks<'_> {
+    /// The slice that decoded the coding tree block block `b` is in, if one did.
+    #[inline(always)]
+    fn slice(&self, b: Beside) -> Option<&SliceInfo> {
+        let ctb = self.lay.ctb_at(b.x4 * 4, b.y4 * 4);
+        let i = self.ctb_slice.get(ctb).copied().unwrap_or(NO_SLICE);
+        self.slices.get(i as usize)
+    }
+
+    /// The boundary filtering strength between blocks `p` and `q` (8.7.2.4).
+    #[inline(always)]
+    fn strength(&self, p: Beside, q: Beside, transform: bool) -> i32 {
+        let either = p.cell.flags | q.cell.flags;
+        if either & Cell::INTRA != 0 {
+            2
+        } else if transform && either & Cell::CODED != 0 {
+            1
+        } else {
+            i32::from(self.moved(p, q))
+        }
+    }
+
+    /// Whether the motion of blocks `p` and `q` differs enough to filter between them.
+    fn moved(&self, p: Beside, q: Beside) -> bool {
+        let [mp, mq] = [p, q].map(|b| self.motion.get(b.x4, b.y4));
+        let [sp, sq] = [p, q].map(|b| self.slice(b));
+        let same_slice = match (sp, sq) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        };
+        // Most blocks move as those beside them.
+        if mp == mq && same_slice {
+            return false;
+        }
+        let side = |m: Motion, slice: Option<&SliceInfo>| match slice {
+            Some(slice) => references(&m, &slice.refs),
+            None => ([None; 2], m.mv),
+        };
+        motion_differs(side(mp, sp), side(mq, sq))
+    }
+}
+
 impl Deblock<'_> {
     /// Filters every edge of `pic`, a row of coding tree blocks after another.
     #[cfg(test)]
@@ -182,240 +163,181 @@ impl Deblock<'_> {
         }
     }
 
-    /// Filters the edges in row `row` of coding tree blocks of `pic`: the vertical ones, then
-    /// the horizontal ones, the row's top edges among them.
+    /// Filters the edges in row `row` of coding tree blocks of `pic`, its top ones among them:
+    /// what filtering every vertical one and then every horizontal one gives.
     pub(crate) fn row(&mut self, pic: &mut Current, row: usize) {
         let blocks = 1usize << (self.lay.ctb_log2 - 2);
         let lines = row * blocks..((row + 1) * blocks).min(pic.cells.height);
-        for (edge, flag, transform) in [
-            (Edge::Vertical, Cell::LEFT, Cell::LEFT_TRANSFORM),
-            (Edge::Horizontal, Cell::TOP, Cell::TOP_TRANSFORM),
-        ] {
-            let (step_x, step_y) = match edge {
-                Edge::Vertical => (2, 1),
-                Edge::Horizontal => (1, 2),
+        // The size of a picture is a whole number of 8x8 blocks, on whose grid edges lie. Eight
+        // lines at a time, so that they are still in the processor's nearest cache for the
+        // second edges: those change nothing below their third line, which the vertical edges of
+        // the lines after read.
+        for y4 in lines.step_by(2) {
+            self.line(pic, y4, Edge::Vertical);
+            self.line(pic, y4, Edge::Horizontal);
+        }
+    }
+
+    /// Filters the edges that run as `edge` says of the 8x8 blocks from line `y4` of 4x4 blocks
+    /// on: their left ones, or their top ones.
+    fn line(&mut self, pic: &mut Current, y4: usize, edge: Edge) {
+        let Current {
+            cells,
+            motion,
+            planes,
+            ctb_slice,
+            slices,
+            bit_depth,
+            ..
+        } = pic;
+        let blocks = Blocks {
+            lay: self.lay,
+            motion,
+            ctb_slice,
+            slices,
+        };
+        let (first, second) = (cells.row(y4), cells.row(y4 + 1));
+        let (flag, transform) = match edge {
+            Edge::Vertical => (Cell::LEFT, Cell::LEFT_TRANSFORM),
+            Edge::Horizontal => (Cell::TOP, Cell::TOP_TRANSFORM),
+        };
+        let above = match edge {
+            Edge::Horizontal if y4 > 0 => cells.row(y4 - 1),
+            _ => &[],
+        };
+        let pairs = first.as_chunks::<2>().0.iter().zip(second.as_chunks().0);
+        for (x4, (&[q0, right], &[below, _])) in (0usize..).step_by(2).zip(pairs) {
+            // The blocks on the Q side of the edge's two segments, and those on the P side.
+            let (q1, step) = match edge {
+                Edge::Vertical => (below, [0, 1]),
+                Edge::Horizontal => (right, [1, 0]),
             };
-            for y4 in lines.clone().step_by(step_y) {
-                for x4 in (0..pic.cells.width).step_by(step_x) {
-                    let cell = pic.cells.get(x4, y4);
-                    if cell.edges & flag == 0 {
-                        continue;
-                    }
-                    let (x, y) = (x4 * 4, y4 * 4);
-                    let p = match edge {
-                        Edge::Vertical => [x.wrapping_sub(1), y],
-                        Edge::Horizontal => [x, y.wrapping_sub(1)],
-                    };
-                    let strength = self.strength(pic, p, [x, y], cell.edges & transform != 0);
-                    if strength > 0 {
-                        self.segment(pic, Across { x, y, edge }, p, strength);
-                    }
+            if (q0.edges | q1.edges) & flag == 0 {
+                continue;
+            }
+            let ps = match edge {
+                Edge::Vertical => [first, second].map(|r| r.get(x4.wrapping_sub(1))),
+                Edge::Horizontal => [above.get(x4), above.get(x4 + 1)],
+            };
+            let ps = ps.map(|p| p.copied().unwrap_or_default());
+            let mut strengths = [0; 2];
+            let mut sides = [[Beside { cell: q0, x4, y4 }; 2]; 2];
+            for (k, (((side, strength), p), q)) in sides
+                .iter_mut()
+                .zip(&mut strengths)
+                .zip(ps)
+                .zip([q0, q1])
+                .enumerate()
+            {
+                let (x4, y4) = (x4 + k * step[0], y4 + k * step[1]);
+                let (px, py) = match edge {
+                    Edge::Vertical => (x4.wrapping_sub(1), y4),
+                    Edge::Horizontal => (x4, y4.wrapping_sub(1)),
+                };
+                let p = Beside {
+                    cell: p,
+                    x4: px,
+                    y4: py,
+                };
+                let q = Beside { cell: q, x4, y4 };
+                *side = [p, q];
+                if q.cell.edges & flag != 0 {
+                    *strength = blocks.strength(p, q, q.cell.edges & transform != 0);
                 }
             }
-        }
-    }
-
-    /// The boundary filtering strength between the blocks at luma samples `p` and `q` (8.7.2.4).
-    fn strength(&self, pic: &Current, p: [usize; 2], q: [usize; 2], transform: bool) -> i32 {
-        let (cp, cq) = (pic.cell(p[0], p[1]), pic.cell(q[0], q[1]));
-        if cp.has(Cell::INTRA) || cq.has(Cell::INTRA) {
-            return 2;
-        }
-        if transform && (cp.has(Cell::CODED) || cq.has(Cell::CODED)) {
-            return 1;
-        }
-        let side = |at: [usize; 2]| {
-            let m = pic.motion_at(at[0], at[1]);
-            match pic.slice_of(self.lay.ctb_at(at[0], at[1])) {
-                Some(slice) => references(&m, &slice.refs),
-                None => ([None; 2], m.mv),
+            if strengths != [0; 2]
+                && let Some(slice) = blocks.slice(sides[0][1])
+            {
+                let on = On {
+                    slice,
+                    bit_depth: *bit_depth,
+                    edge,
+                };
+                self.edge(planes, on, sides, strengths);
             }
-        };
-        i32::from(motion_differs(side(p), side(q)))
+        }
     }
 
-    /// Filters the four lines of an edge from `at`, luma and, where the edge is on chroma's
-    /// grid and between intra blocks, chroma.
-    fn segment(&mut self, pic: &mut Current, at: Across, p: [usize; 2], strength: i32) {
-        let (cp, cq) = (pic.cell(p[0], p[1]), pic.cell(at.x, at.y));
-        let Some(slice) = pic.slice_of(self.lay.ctb_at(at.x, at.y)) else {
-            return;
-        };
-        let (beta_offset, tc_offset) = (slice.beta_offset, slice.tc_offset);
+    /// Filters the edge between the blocks `sides`, P's and Q's for each segment, of the
+    /// strengths given: luma and, where the edge is on chroma's grid and between intra blocks,
+    /// chroma.
+    fn edge(
+        &mut self,
+        planes: &mut [Plane; 3],
+        on: On<'_>,
+        sides: [[Beside; 2]; 2],
+        strengths: [i32; 2],
+    ) {
+        let (beta_offset, tc_offset) = (on.slice.beta_offset, on.slice.tc_offset);
         if beta_offset != 0 || tc_offset != 0 {
             self.tools.hit(Tool::DeblockOffsets);
         }
-        let qp = (i32::from(cp.qp) + i32::from(cq.qp) + 1) >> 1;
-        let scale = 1 << (pic.bit_depth - 8);
-        let tc_of =
-            |q: i32| i32::from(TC.get(q.clamp(0, 53) as usize).copied().unwrap_or(0)) * scale;
-        let keep = [cp.has(Cell::UNFILTERED), cq.has(Cell::UNFILTERED)];
-        let most = (1 << pic.bit_depth) - 1;
-        let beta = beta((qp + (beta_offset << 1)).clamp(0, 51)) * scale;
-        let tc = tc_of(qp + 2 * (strength - 1) + (tc_offset << 1));
-        let [luma, cb, cr] = &mut pic.planes;
-        match luma_segment(luma, at, beta, tc, keep, most) {
-            Some(true) => self.tools.hit(Tool::DeblockStrong),
-            Some(false) => self.tools.hit(Tool::DeblockNormal),
-            None => {}
-        }
-        // Chroma's grid is 8 of its samples: 16 of luma's across the edge, 8 along it.
-        let (across, along) = match at.edge {
-            Edge::Vertical => (at.x, at.y),
-            Edge::Horizontal => (at.y, at.x),
+        let scale = 1 << (on.bit_depth - 8);
+        let tc_of = |q: i32| {
+            let tc = TC.get(q.clamp(0, 53) as usize).copied().unwrap_or(0);
+            i16::from(tc) * scale
         };
-        if strength != 2 || across % 16 != 0 || along % 8 != 0 {
+        let mut rules = Rules {
+            most: ((1 << on.bit_depth) - 1) as i16,
+            ..Rules::default()
+        };
+        let mut qps = [0; 2];
+        let each = rules.beta.iter_mut().zip(&mut rules.tc);
+        for ((((b, tc), keep), qp), ([p, q], strength)) in each
+            .zip(&mut rules.keep)
+            .zip(&mut qps)
+            .zip(sides.into_iter().zip(strengths))
+        {
+            *qp = (i32::from(p.cell.qp) + i32::from(q.cell.qp) + 1) >> 1;
+            if strength > 0 {
+                *b = beta((*qp + (beta_offset << 1)).clamp(0, 51)) as i16 * scale;
+                *tc = tc_of(*qp + 2 * (strength - 1) + (tc_offset << 1));
+            }
+            *keep = [p, q].map(|b| b.cell.has(Cell::UNFILTERED));
+        }
+        let [_, Beside { x4, y4, .. }] = sides[0];
+        let [luma, cb, cr] = planes;
+        let place = |plane: &Plane, unit: usize| Place {
+            at: plane.at(x4 * unit, y4 * unit),
+            stride: plane.width,
+            edge: on.edge,
+        };
+        let to = place(luma, 4);
+        let done = of_either!(&mut luma.samples, d => simd::luma_edge(d, to, &rules));
+        for strong in done.into_iter().flatten() {
+            self.tools.hit(if strong {
+                Tool::DeblockStrong
+            } else {
+                Tool::DeblockNormal
+            });
+        }
+        // Chroma's grid is 8 of its samples, 16 of luma's, across the edge; along it, its four
+        // lines go by the first segment.
+        let across = match on.edge {
+            Edge::Vertical => x4,
+            Edge::Horizontal => y4,
+        };
+        if strengths[0] != 2 || across % 4 != 0 {
             return;
         }
         self.tools.hit(Tool::DeblockChroma);
-        let half = Across {
-            x: at.x / 2,
-            y: at.y / 2,
-            edge: at.edge,
-        };
         let offsets = [self.pps.pps_cb_qp_offset, self.pps.pps_cr_qp_offset];
         for (plane, offset) in [cb, cr].into_iter().zip(offsets) {
-            let tc = tc_of(chroma_qp(qp + i32::from(offset)) + 2 + (tc_offset << 1));
-            let (at, stride) = (plane.at(half.x, half.y), plane.width);
+            let tc = tc_of(chroma_qp(qps[0] + i32::from(offset)) + 2 + (tc_offset << 1));
+            let to = place(plane, 2);
             of_either!(&mut plane.samples, d => {
-                chroma_lines(d, at, stride, half.edge, tc as i16, keep, most as i16);
+                simd::chroma_edge(d, to, tc, rules.keep[0], rules.most);
             });
         }
     }
 }
 
-/// Filters four lines of a chroma edge (8.7.2.5.8).
-fn chroma_lines<S: Sample>(
-    data: &mut [S],
-    at: usize,
-    stride: usize,
+/// What an edge's samples are filtered by besides the blocks beside it.
+struct On<'a> {
+    /// The slice of the block on its Q side.
+    slice: &'a SliceInfo,
+    bit_depth: u32,
     edge: Edge,
-    tc: i16,
-    keep: [bool; 2],
-    most: i16,
-) {
-    let Some(mut lanes) = read::<S, 4>(data, at, stride, edge) else {
-        return;
-    };
-    let [p1, p0, q0, q1] = &mut lanes;
-    for (((p1, p0), q0), q1) in p1.iter().zip(p0).zip(q0).zip(q1) {
-        let delta = ((((*q0 - *p0) << 2) + p1 - *q1 + 4) >> 3).clamp(-tc, tc);
-        if !keep[0] {
-            *p0 = (*p0 + delta).clamp(0, most);
-        }
-        if !keep[1] {
-            *q0 = (*q0 - delta).clamp(0, most);
-        }
-    }
-    write(data, at, stride, edge, &lanes);
-}
-
-/// Decides how to filter a luma edge's four lines and filters them (8.7.2.5.3, 8.7.2.5.4,
-/// 8.7.2.5.6 and 8.7.2.5.7); `keep` says which of the P and Q sides stay as they are. Says
-/// whether the strong filter ran, or nothing if the edge was left alone.
-fn luma_segment(
-    plane: &mut Plane,
-    at: Across,
-    beta: i32,
-    tc: i32,
-    keep: [bool; 2],
-    most: i32,
-) -> Option<bool> {
-    let (start, stride) = (plane.at(at.x, at.y), plane.width);
-    of_either!(&mut plane.samples, d => {
-        luma_lines(d, start, stride, at.edge, [beta, tc, most].map(|v| v as i16), keep)
-    })
-}
-
-/// [`luma_segment`] on the plane's samples: the edge's first Q sample is at `at` of `data`, and
-/// `limits` are β, tC and the largest sample value.
-fn luma_lines<S: Sample>(
-    data: &mut [S],
-    at: usize,
-    stride: usize,
-    edge: Edge,
-    [beta, tc, most]: [i16; 3],
-    keep: [bool; 2],
-) -> Option<bool> {
-    let mut lanes = read::<S, 8>(data, at, stride, edge)?;
-    // The first and last lines decide for all four.
-    let [p3, p2, p1, p0, q0, q1, q2, q3] = lanes.map(|[first, _, _, last]| [first, last]);
-    let second = |a: [i16; 2], b: [i16; 2], c: [i16; 2]| {
-        [
-            (a[0] - 2 * b[0] + c[0]).abs(),
-            (a[1] - 2 * b[1] + c[1]).abs(),
-        ]
-    };
-    let (dp, dq) = (second(p2, p1, p0), second(q2, q1, q0));
-    let across = [dp[0] + dq[0], dp[1] + dq[1]];
-    if across[0] + across[1] >= beta {
-        return None;
-    }
-    let flat = |across: i16, [p3, p0, q0, q3]: [i16; 4]| {
-        2 * across < beta >> 2
-            && (p3 - p0).abs() + (q0 - q3).abs() < beta >> 3
-            && (p0 - q0).abs() < (5 * tc + 1) >> 1
-    };
-    let strong = flat(across[0], [p3[0], p0[0], q0[0], q3[0]])
-        && flat(across[1], [p3[1], p0[1], q0[1], q3[1]]);
-    let before = lanes;
-    if strong {
-        strong_filter(&mut lanes, tc);
-    } else {
-        let side = (beta + (beta >> 1)) >> 3;
-        normal_filter(
-            &mut lanes,
-            tc,
-            [dp[0] + dp[1] < side, dq[0] + dq[1] < side],
-            most,
-        );
-    }
-    let sides = lanes.chunks_mut(4).zip(before.chunks(4));
-    for ((side, old), _) in sides.zip(keep).filter(|&(_, keep)| keep) {
-        side.copy_from_slice(old);
-    }
-    write(data, at, stride, edge, &lanes);
-    Some(strong)
-}
-
-/// The strong filter (8-389 to 8-394) on four lines.
-#[inline(always)]
-fn strong_filter(lanes: &mut Lanes<8>, tc: i16) {
-    let [p3, p2, p1, p0, q0, q1, q2, q3] = lanes;
-    let near = |new: i16, old: i16| new.clamp(old - 2 * tc, old + 2 * tc);
-    let ps = p3.iter().zip(p2).zip(p1).zip(p0);
-    let qs = q0.iter_mut().zip(q1).zip(q2).zip(&*q3);
-    for ((((p3, p2), p1), p0), (((q0, q1), q2), q3)) in ps.zip(qs) {
-        let [a, b, c, d, e, f] = [*p2, *p1, *p0, *q0, *q1, *q2];
-        *p0 = near((a + 2 * b + 2 * c + 2 * d + e + 4) >> 3, c);
-        *p1 = near((a + b + c + d + 2) >> 2, b);
-        *p2 = near((2 * p3 + 3 * a + b + c + d + 4) >> 3, a);
-        *q0 = near((b + 2 * c + 2 * d + 2 * e + f + 4) >> 3, d);
-        *q1 = near((c + d + e + f + 2) >> 2, e);
-        *q2 = near((c + d + e + 3 * f + 2 * q3 + 4) >> 3, f);
-    }
-}
-
-/// The normal filter (8-396 to 8-404) on four lines; `further` says whether p1 and q1 change
-/// too.
-#[inline(always)]
-fn normal_filter(lanes: &mut Lanes<8>, tc: i16, further: [bool; 2], most: i16) {
-    let [_, p2, p1, p0, q0, q1, q2, _] = lanes;
-    let half = tc >> 1;
-    let ps = p2.iter().zip(p1).zip(p0);
-    let qs = q0.iter_mut().zip(q1).zip(&*q2);
-    for (((p2, p1), p0), ((q0, q1), q2)) in ps.zip(qs) {
-        let delta = (9 * (*q0 - *p0) - 3 * (*q1 - *p1) + 8) >> 4;
-        // A line whose step is too large to come from the blocks stays as it is.
-        let on = -i16::from(delta.abs() < tc * 10);
-        let delta = delta.clamp(-tc, tc);
-        let p = ((((p2 + *p0 + 1) >> 1) - *p1 + delta) >> 1).clamp(-half, half);
-        let q = ((((q2 + *q0 + 1) >> 1) - *q1 - delta) >> 1).clamp(-half, half);
-        *p1 = (*p1 + (p & on & -i16::from(further[0]))).clamp(0, most);
-        *q1 = (*q1 + (q & on & -i16::from(further[1]))).clamp(0, most);
-        *p0 = (*p0 + (delta & on)).clamp(0, most);
-        *q0 = (*q0 - (delta & on)).clamp(0, most);
-    }
 }
 
 #[cfg(test)]

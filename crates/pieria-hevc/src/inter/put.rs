@@ -9,7 +9,7 @@
 use crate::plane::{Sample, lines_mut};
 
 /// The middle of what 14-bit predictions reach.
-const MIDDLE: i16 = 1 << 13;
+pub(crate) const MIDDLE: i16 = 1 << 13;
 
 /// The prediction the filters left in `p`, less [`MIDDLE`].
 #[inline(always)]
@@ -59,7 +59,8 @@ pub(crate) fn mean<S: Sample>(to: Target<'_, S>, p: &[i16], q: &[i16], w: usize,
     }
 }
 
-/// Writes the prediction `p` with its weight and offset (8-265).
+/// Writes the prediction `p` with its weight and offset (8-265). The twin of
+/// [`crate::simd::put_weighted`].
 pub(crate) fn weighted<S: Sample>(
     to: Target<'_, S>,
     p: &[i16],
@@ -78,7 +79,8 @@ pub(crate) fn weighted<S: Sample>(
     }
 }
 
-/// Writes the predictions `p` and `q` with their weights and offsets (8-266).
+/// Writes the predictions `p` and `q` with their weights and offsets (8-266). The twin of
+/// [`crate::simd::put_weighted_mean`].
 pub(crate) fn weighted_mean<S: Sample>(
     to: Target<'_, S>,
     p: &[i16],

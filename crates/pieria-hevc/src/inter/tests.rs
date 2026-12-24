@@ -37,7 +37,14 @@ fn run(
         width: src.width,
         height: src.height,
     };
-    let outside = interpolate(view, &f, depth, &mut out, &mut rows);
+    let outside = interpolate(
+        view,
+        &f,
+        depth,
+        &mut out,
+        &mut rows,
+        &mut Samples::default(),
+    );
     (out, outside)
 }
 

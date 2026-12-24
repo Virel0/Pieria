@@ -1,13 +1,15 @@
 //! Runs pieria-hevc's vector code and its twins in plain Rust on any numbers and checks they
 //! agree, bit for bit: the interpolation filters across and down from samples of 8 and of 10
 //! bits, and down from what a filter across left, with every filter of luma and chroma, at
-//! every even size up to 64, from samples that end with the last the filter reads; and a stage
-//! of the inverse transforms at every size, with any lines and columns used.
+//! every even size up to 64, from samples that end with the last the filter reads; a stage of
+//! the inverse transforms at every size, with any lines and columns used; and on samples of
+//! either kind the deblocking of an edge, the angular predictions, weighted predictions, sample
+//! offsets, and the writing of finished samples from any place on.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_hevc::twins::{self, From};
+use pieria_hevc::twins::{self, From, Step};
 
 fuzz_target!(|data: &[u8]| {
     let Some((head, body)) = data.split_first_chunk::<8>() else {
@@ -58,4 +60,112 @@ fuzz_target!(|data: &[u8]| {
         out
     });
     assert!(vector == twin, "stage {n}, {used} lines, {columns} columns");
+
+    steps(&head, &mut number);
+    finished(&head, &mut number);
 });
+
+/// The steps that leave samples, on bytes and on samples of 10 bits.
+fn steps(head: &[usize; 8], number: &mut impl FnMut() -> i16) {
+    for bytes in [true, false] {
+        let mask = if bytes { 255 } else { 1023 };
+        let mut some = |n: usize| -> Vec<u16> { (0..n).map(|_| number() as u16 & mask).collect() };
+        // Smooth samples, as only those are filtered: the numbers' last few bits on a level.
+        let level = some(1)[0] / 2;
+        let (stride, rough) = (8 + head[3] % 9, 1 + head[4] as u16 % 64);
+        let plane: Vec<u16> = some(stride * 8).iter().map(|v| level + v % rough).collect();
+        let line = 1 + head[0] % 100;
+        let lines = [some(line), some(line), some(line)];
+        let mut refs = [0; 97];
+        refs.copy_from_slice(&some(97));
+        let side = 4 << (head[5] % 4);
+        let w = [2, 4, 6, 8, 12, 16, 24, 32, 48, 64][head[0] % 10];
+        let h = 1 + head[1] % 8;
+
+        // A sixth past what predictions reach either way, less than 16 bits hold.
+        let from = [0; 2].map(|_| -> Vec<i16> { (0..w * h).map(|_| number()).collect() });
+        let mut small =
+            |least: i32, most: i32| least + i32::from(number() as u16) % (most - least + 1);
+        let most = if bytes { 7 } else { 31 };
+        let offsets = [0; 4].map(|_| small(-most, most) as i16);
+        let weights = [0; 2].map(|_| (small(-128, 255), small(-512, 508)));
+        let (beta, tc) = ([0; 2].map(|_| small(0, 256)), [0; 2].map(|_| small(0, 96)));
+        let (beta, tc) = (beta.map(|v| v as i16), tc.map(|v| v as i16));
+        let bit = |n: usize| head[6] >> n & 1 == 1;
+        let down = bit(0);
+        let at = [if down { 4 * stride } else { 4 }, stride];
+        let keep = [[bit(1), bit(2)], [bit(3), bit(4)]];
+        let (lines, room) = (lines.each_ref().map(Vec::as_slice), vec![1; line]);
+        for (step, data) in [
+            (
+                Step::LumaEdge {
+                    at,
+                    down,
+                    beta,
+                    tc,
+                    keep,
+                },
+                &plane,
+            ),
+            (
+                Step::ChromaEdge {
+                    at,
+                    down,
+                    tc: tc[0],
+                    keep: keep[0],
+                },
+                &plane,
+            ),
+            (
+                Step::Angular {
+                    refs: &refs,
+                    angle: small(-32, 32),
+                    swapped: bit(5),
+                },
+                &vec![0; side * side],
+            ),
+            (
+                Step::Weighted {
+                    from: from.each_ref().map(Vec::as_slice),
+                    both: bit(6),
+                    w,
+                    log2: if bytes { 6 } else { 4 } + head[7] as u32 % 8,
+                    weights,
+                },
+                &vec![0; w * h],
+            ),
+            (Step::EdgeOffset { lines, offsets }, &room),
+            (
+                Step::BandOffset {
+                    line: lines[0],
+                    position: head[2] as u8 % 32,
+                    offsets,
+                },
+                &room,
+            ),
+            (Step::Copy(lines[0]), &room),
+        ] {
+            let [vector, twin] = [true, false].map(|v| twins::step(v, bytes, step, data));
+            assert!(vector == twin, "bytes {bytes}, {step:?}");
+        }
+    }
+}
+
+/// The writing of finished samples, from a register's place or any other.
+fn finished(head: &[usize; 8], number: &mut impl FnMut() -> i16) {
+    let (n, skip) = (head[0] % 100, head[2] % 17);
+    let [u, v] = [0; 2].map(|_| -> Vec<u16> { (0..n).map(|_| number() as u16 & 1023).collect() });
+    for (bytes, v, each) in [
+        (true, Some(&v[..]), 2),
+        (false, Some(&v[..]), 4),
+        (false, None, 2),
+    ] {
+        // Room after the last that has to stay as it is.
+        let [vector, twin] = [true, false].map(|vector| {
+            let mut out = vec![7; skip + n * each + 3];
+            twins::finish(vector, bytes, &u, v, 6, &mut out[skip..]);
+            out
+        });
+        assert!(vector == twin, "{n} finished, bytes {bytes}, from {skip}");
+    }
+}
