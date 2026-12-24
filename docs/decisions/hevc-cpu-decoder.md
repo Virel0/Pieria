@@ -113,6 +113,9 @@ came after it, and the command line comes next.
   - **Memory is bounded** by the pictures in flight, one more than the threads, and by 64 MiB
     of slice data waiting for workers. A picture keeps at most one slice segment for each of
     its coding tree blocks and one more, which only a stream that isn't valid passes.
+    What a slice's header only told its references and weights with isn't kept, as its lists
+    may take many times the bits that sent them, and one grey picture stands for every reference
+    that isn't there.
   - **The grids hold two rows,** as the planes do: the motion and coding choices of blocks above
     them go to the finished picture or nowhere.
   - Wavefronts and tiles aren't decoded in parallel within a picture: at the default count

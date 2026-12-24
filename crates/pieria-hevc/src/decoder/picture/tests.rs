@@ -159,6 +159,34 @@ fn references_made_up_share_one_grey_picture() {
 }
 
 #[test]
+fn a_slice_kept_for_a_worker_holds_no_more_than_is_counted() {
+    // A header's lists may take many times the bits that sent them, an entry point up to 32
+    // for one: what `Job::held` doesn't count mustn't be kept.
+    let limits = Limits::default();
+    let bytes = stream(&Config::default());
+    let units = annex_b(&bytes);
+    let sps = parse_sequence(units[1], &limits).unwrap();
+    let pps = parse_picture(units[2], &sps).unwrap();
+    let mut header = parse_slice_header(units[3], &sps, &pps, None, &limits).unwrap();
+    header.entry_point_offset_minus1 = vec![0; 1000];
+    header.pred_weight_table = Some(Default::default());
+    header.list_entry_l0 = Some(vec![0; 15]);
+    header.list_entry_l1 = Some(vec![0; 15]);
+    header.short_term_ref_pic_set = Some(ShortTermRps::default());
+    let mut d = Decoder::new(&limits);
+    let mut sink = |_: &Frame<'_>| Ok(());
+    d.begin_picture(Arc::new(sps), Arc::new(pps), &header, &mut sink)
+        .unwrap();
+    d.take_segment(units[3], header);
+    let current = d.current.take().unwrap();
+    let kept = current.independent().unwrap();
+    assert_eq!(kept.entry_point_offset_minus1.capacity(), 0);
+    assert!(kept.pred_weight_table.is_none());
+    assert!(kept.list_entry_l0.is_none() && kept.list_entry_l1.is_none());
+    assert!(kept.short_term_ref_pic_set.is_none() && kept.long_term.capacity() == 0);
+}
+
+#[test]
 fn a_picture_dropped_undecoded_is_given_up() {
     // A job dropped without a worker running it, as when every worker has stopped and the
     // queue goes with it, leaves its picture finished, if empty, rather than waited for.

@@ -72,10 +72,12 @@ pub(super) struct Job {
 }
 
 impl Job {
-    /// About how many bytes its slices and their data hold.
+    /// About how many bytes its slices, their reference lists and their data hold.
     pub(super) fn held(&self) -> usize {
         let each = size_of::<Kept>() + size_of::<Slice>();
-        self.segments.iter().map(|s| s.nal.len() + each).sum()
+        let lists = |s: &Slice| -> usize { s.refs.lists.iter().map(Vec::capacity).sum() };
+        let held = |s: &Kept| s.nal.len() + each + lists(&s.slice) * size_of::<Arc<Picture>>();
+        self.segments.iter().map(held).sum()
     }
 }
 

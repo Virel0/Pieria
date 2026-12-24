@@ -60,6 +60,9 @@ fn workers_for(processors: usize) -> Threads {
 /// errors. With one thread none is started. Fails with [`Error::Thread`] if a thread can't be
 /// started or stops unexpectedly. As on one thread, once the sink fails the decoder is
 /// finished: later calls give the sink's error, and the stats stay where they were.
+///
+/// The decoder is for `body` alone: one that takes it out, as `std::mem::replace` can, and
+/// returns it keeps the workers waiting for pictures, and this waits for them forever.
 pub fn decode_threaded<R>(
     threads: Threads,
     limits: Limits,

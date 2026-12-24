@@ -195,6 +195,17 @@ impl Decoder {
                 tc_offset: i32::from(header.slice_tc_offset_div2),
                 filter_across: header.slice_loop_filter_across_slices_enabled,
             };
+            // What only told its references and weights goes: these lists may take many times
+            // the bits that sent them, and decoding reads none.
+            let header = SliceHeader {
+                entry_point_offset_minus1: Vec::new(),
+                pred_weight_table: None,
+                list_entry_l0: None,
+                list_entry_l1: None,
+                short_term_ref_pic_set: None,
+                long_term: Vec::new(),
+                ..header
+            };
             current.slices.push(info.clone());
             current.slice = Some(Arc::new(Slice { header, refs, info }));
         } else if let Some(slice) = &current.slice {
