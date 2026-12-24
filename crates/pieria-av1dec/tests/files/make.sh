@@ -60,3 +60,8 @@ crc crafted-33 gray10le
 crc crafted-43 p010le
 crc crafted-58 nv12
 crc crafted-97 nv12
+
+# A key frame with film grain, which the decoder refuses until it adds grain: no CRC.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=64x64:rate=24" -frames:v 1 -pix_fmt yuv420p \
+  -c:v libsvtav1 -preset 8 -svtav1-params "$off:crf=40:scm=0:film-grain=30" -f obu svt-grain.obu

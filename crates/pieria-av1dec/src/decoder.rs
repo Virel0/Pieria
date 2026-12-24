@@ -128,6 +128,11 @@ impl Decoder {
 
     /// Takes the next temporal unit, handing the frame it shows to `sink`. Refuses a stream
     /// the decoder doesn't decode, and stops when the sink fails.
+    ///
+    /// After a refusal (`Error::Unsupported` or `Error::TooLarge`) the stream is over for
+    /// this decoder: the unit's headers have been taken but its frame was not decoded, so
+    /// later units would predict from frames that aren't there. Start again with a new
+    /// decoder, at a key frame, if the rest is wanted.
     pub fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         self.push_from(unit, &mut FromUnit(unit), sink)
     }
@@ -208,6 +213,8 @@ impl Decoder {
 
     /// Hands on the frame `shown` names.
     fn show(&mut self, shown: &headers::Shown, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        // Film grain isn't built yet, and a frame shown without it isn't the stream's.
+        check(shown.film_grain.apply_grain, "AV1 film grain")?;
         let Some(Some(stored)) = self.slots.get(usize::from(shown.slot)) else {
             self.stats.missing_references += 1;
             return Ok(());
