@@ -65,7 +65,7 @@ came after it, and the command line comes next.
   out is a stream any decoder can read, whose parameter sets and headers are drawn from what the
   profiles allow. A mistake in the parser would be written into the stream with it, so these
   streams prove nothing by themselves: ffmpeg's decoder is what they are compared with.
-- **Which tools the streams reach is counted,** in debug builds only: a test decodes the eleven
+- **Which tools the streams reach is counted,** in debug builds only: a test decodes the twelve
   committed streams and fails if any of 70 tools and cases goes unused.
 - **Bytes at 8 bits, 16-bit words at 10.** A plane holds one or the other, and what works on
   samples is generic over the two, compiled for each. A stage's code is still written once;
@@ -94,6 +94,12 @@ came after it, and the command line comes next.
   its sums fit, takes blocks in strips whose width is known when the code is compiled, and has
   a copy of each transform stage for each size. That is plain Rust; vector code by hand is
   weighed against it, not against a loop of single samples.
+- **Predictions stay in 16 bits and are exact.** Filtered across and then down, one can reach
+  33,247, past what 16 bits hold, and wraps. Every prediction lies between -16,880 and that,
+  less than 65,536 apart, so none is lost: weighting reads each as its distance from 8,192,
+  which 16 bits do hold, and adds that back (`src/inter/put.rs`). The filters, vector code
+  included, need not know. ffmpeg's C code wraps in some of these cases and hardware doesn't
+  (`docs/observations/hevc-ffmpeg-interpolation.md`).
 - **Vector code by hand only on x86-64,** in `src/simd.rs` (`simd.md`): SSE4.1 for the
   interpolation filters and for the inverse DCT's stages of 8 samples and more, whose sums of
   products the compiler doesn't turn into the instructions for them. Everywhere else, and for

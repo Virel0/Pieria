@@ -143,3 +143,77 @@ fn explicit_weights_follow_7_4_7_3() {
     let w = Weights::new(&steep, 8);
     assert_eq!((w.of(0, 0, 1), w.of(0, 0, 2)), ((0, 127), (4, -128)));
 }
+
+/// Every prediction the filters give, wrapped to 16 bits as they leave it, weighted each way:
+/// the samples are those of the exact numbers.
+fn weighs_exactly<S: Sample + Into<u16>>(bit_depth: u32) {
+    let exact: Vec<i32> = (-16_880..=33_247).step_by(7).chain([33_247]).collect();
+    let wrapped = |v: &[i32]| -> Vec<i16> { v.iter().map(|&v| v as i16).collect() };
+    let most = (1 << bit_depth) - 1;
+    let n = exact.len();
+    for turn in [0, 1, n / 3, n / 2, n - 1] {
+        let mut other = exact.clone();
+        other.rotate_left(turn);
+        let (p, q) = (wrapped(&exact), wrapped(&other));
+        let check = |what: &str, put: &dyn Fn(Target<'_, S>), want: &dyn Fn(i32, i32) -> i32| {
+            let mut data = vec![S::default(); n];
+            put(Target {
+                data: &mut data,
+                at: 0,
+                stride: n,
+            });
+            for ((&got, &p), &q) in data.iter().zip(&exact).zip(&other) {
+                let want = want(p, q).clamp(0, most);
+                assert_eq!(i32::from(got.into()), want, "{what} of {p} and {q}");
+            }
+        };
+        let shift = 14 - bit_depth;
+        check("one", &|to| put::one(to, &p, n, bit_depth), &|p, _| {
+            (p + (1 << (shift - 1))) >> shift
+        });
+        check(
+            "mean",
+            &|to| put::mean(to, &p, &q, n, bit_depth),
+            &|p, q| (p + q + (1 << shift)) >> (shift + 1),
+        );
+        for (w0, w1) in [(64, 64), (-128, 255), (255, 255), (1, -3)] {
+            let (o0, o1, log2) = (-90, 127, shift + 6);
+            check(
+                "weighted",
+                &|to| put::weighted(to, &p, n, bit_depth, log2, (w0, o0)),
+                &|p, _| ((p * w0 + (1 << (log2 - 1))) >> log2) + o0,
+            );
+            let lists = [(w0, o0), (w1, o1)];
+            check(
+                "weighted mean",
+                &|to| put::weighted_mean(to, &p, &q, n, bit_depth, Explicit { log2, lists }),
+                &|p, q| (p * w0 + q * w1 + ((o0 + o1 + 1) << log2)) >> (log2 + 1),
+            );
+        }
+    }
+}
+
+#[test]
+fn predictions_past_16_bits_are_weighted_exactly() {
+    weighs_exactly::<u8>(8);
+    weighs_exactly::<u16>(10);
+}
+
+#[test]
+fn half_a_sample_both_ways_reaches_white() {
+    // Samples of 0 and the most where the filter's signs disagree and agree: the filters' sum
+    // is the most there is, past 16 bits, and the sample it gives is white, not black.
+    let up = |i: usize| LUMA[2][i % 8] > 0;
+    for (depth, most) in [(8, 255), (10, 1023)] {
+        let src = plane(16, 16, |x, y| if up(x) == up(y) { most } else { 0 });
+        let (out, _) = run(&src, 3, 3, Some(&LUMA[2]), Some(&LUMA[2]), depth);
+        let mut samples = [0u16; 1];
+        let to = Target {
+            data: &mut samples,
+            at: 0,
+            stride: 1,
+        };
+        put::one(to, &out[..1], 1, depth);
+        assert_eq!(samples[0], most, "{depth} bits");
+    }
+}

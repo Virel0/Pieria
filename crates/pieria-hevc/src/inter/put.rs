@@ -1,7 +1,21 @@
 //! Weighted sample prediction (ITU-T H.265, 8.5.3.3.4): one or two 14-bit predictions turned
 //! into samples, by default or with a slice's weights.
 
+//!
+//! A prediction filtered across and then down can reach 33,247, which 16 bits don't hold, and
+//! wraps there. None is below -16,880, so taking [`MIDDLE`] off, wrapping again, gives each
+//! exactly, as far from the middle of its range; what is worked out here adds it back.
+
 use crate::plane::{Sample, lines_mut};
+
+/// The middle of what 14-bit predictions reach.
+const MIDDLE: i16 = 1 << 13;
+
+/// The prediction the filters left in `p`, less [`MIDDLE`].
+#[inline(always)]
+fn centred(p: i16) -> i16 {
+    p.wrapping_sub(MIDDLE)
+}
 
 /// How a component's predictions are weighted: `log2WD`, and the weight and the offset of
 /// each list's.
@@ -23,10 +37,11 @@ pub(crate) struct Target<'a, S> {
 /// 16 bits saturates, here and in [`mean`], and is clipped all the same.
 pub(crate) fn one<S: Sample>(to: Target<'_, S>, p: &[i16], w: usize, bit_depth: u32) {
     let (shift, most) = (14 - bit_depth, (1 << bit_depth) - 1);
-    let round = 1 << (shift - 1);
+    let round = MIDDLE + (1 << (shift - 1));
     for (to, p) in lines_mut(to.data, to.at, to.stride, w).zip(p.chunks_exact(w)) {
         for (s, &p) in to.iter_mut().zip(p) {
-            *s = S::from_short((p.saturating_add(round) >> shift).clamp(0, most));
+            let sum = centred(p).saturating_add(round);
+            *s = S::from_short((sum >> shift).clamp(0, most));
         }
     }
 }
@@ -34,11 +49,11 @@ pub(crate) fn one<S: Sample>(to: Target<'_, S>, p: &[i16], w: usize, bit_depth: 
 /// Writes the mean of the predictions `p` and `q` (8-263).
 pub(crate) fn mean<S: Sample>(to: Target<'_, S>, p: &[i16], q: &[i16], w: usize, bit_depth: u32) {
     let (shift, most) = (15 - bit_depth, (1 << bit_depth) - 1);
-    let round = 1 << (shift - 1);
+    let round = 2 * MIDDLE + (1 << (shift - 1));
     let from = p.chunks_exact(w).zip(q.chunks_exact(w));
     for (to, (p, q)) in lines_mut(to.data, to.at, to.stride, w).zip(from) {
         for (s, (&p, &q)) in to.iter_mut().zip(p.iter().zip(q)) {
-            let sum = p.saturating_add(q).saturating_add(round);
+            let sum = centred(p).saturating_add(centred(q)).saturating_add(round);
             *s = S::from_short((sum >> shift).clamp(0, most));
         }
     }
@@ -54,10 +69,10 @@ pub(crate) fn weighted<S: Sample>(
     (weight, offset): (i32, i32),
 ) {
     let most = (1 << bit_depth) - 1;
-    let round = 1 << (log2 - 1);
+    let round = i32::from(MIDDLE) * weight + (1 << (log2 - 1));
     for (to, p) in lines_mut(to.data, to.at, to.stride, w).zip(p.chunks_exact(w)) {
         for (s, &p) in to.iter_mut().zip(p) {
-            let v = ((i32::from(p) * weight + round) >> log2) + offset;
+            let v = ((i32::from(centred(p)) * weight + round) >> log2) + offset;
             *s = S::new(v.clamp(0, most));
         }
     }
@@ -74,11 +89,12 @@ pub(crate) fn weighted_mean<S: Sample>(
 ) {
     let most = (1 << bit_depth) - 1;
     let [(w0, o0), (w1, o1)] = e.lists;
-    let round = (o0 + o1 + 1) << e.log2;
+    let round = i32::from(MIDDLE) * (w0 + w1) + ((o0 + o1 + 1) << e.log2);
     let from = p.chunks_exact(w).zip(q.chunks_exact(w));
     for (to, (p, q)) in lines_mut(to.data, to.at, to.stride, w).zip(from) {
         for (s, (&p, &q)) in to.iter_mut().zip(p.iter().zip(q)) {
-            let v = (i32::from(p) * w0 + i32::from(q) * w1 + round) >> (e.log2 + 1);
+            let v =
+                (i32::from(centred(p)) * w0 + i32::from(centred(q)) * w1 + round) >> (e.log2 + 1);
             *s = S::new(v.clamp(0, most));
         }
     }

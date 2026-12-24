@@ -68,6 +68,9 @@ pub(super) struct Mix {
     pub(super) list_changes: bool,
     /// `Log2ParMrgLevel`.
     pub(super) merge_level: u32,
+    /// Whether the first picture is all PCM blocks of 8x8 with the pattern that takes luma's
+    /// filters furthest ([`Picker::steep`](super::picker::Picker::steep)).
+    pub(super) steep: bool,
 }
 
 /// `n` coding tree blocks in up to four spans.
@@ -144,6 +147,7 @@ impl Mix {
             deblocking: (!r.one_in(5)).then(|| [offset(r), offset(r)]),
             list_changes: r.one_in(2),
             merge_level: between(r, 2, ctb_log2),
+            steep: false,
         };
         let ctbs = mix.ctbs();
         mix.tiles = ctbs.map(|n| vec![n]);
@@ -379,6 +383,21 @@ pub(super) fn committed() -> Vec<(&'static str, Vec<u8>)> {
                 m.size = [1 << m.ctb_log2, 128];
                 m.untiled(true);
                 m.merge_level = m.merge_level.max(3);
+            })
+            .0,
+        ),
+        (
+            // Black and white samples that half a sample's filters both ways take past 16 bits.
+            "random-steep",
+            stream(42, 64, |m| {
+                plain(m);
+                (m.size, m.bit_depth) = ([32, 32], 8);
+                (m.min_cb_log2, m.ctb_log2, m.merge_level) = (3, 4, 2);
+                (m.min_tb_log2, m.max_tb_log2, m.depths) = (2, 4, [1, 1]);
+                (m.sao, m.lossless, m.steep) = (false, false, true);
+                m.pcm = Some(([8, 8], [3, 3], true));
+                m.qp_delta_depth = None;
+                m.untiled(false);
             })
             .0,
         ),
