@@ -151,9 +151,10 @@ grain.
   - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
     rounded, so 8,192 is taken from each and given back when they are blended. The
     interpolation filters work on whole rows. A direction whose motion is a whole number of
-    samples isn't filtered: its filter would give the samples back. A block whose samples all
-    lie within the reference is read where it is, and only one that reaches past an edge is
-    copied, with the edge repeated.
+    samples isn't filtered: its filter would give the samples back. A block predicted from one
+    reference that is so both ways, and has nothing blended in, is copied row by row. A block
+    whose samples all lie within the reference is read where it is, and only one that reaches
+    past an edge is copied, with the edge repeated.
 - **Vector code** (`src/simd`, under `simd.md`'s rules) is kept to the loops where a benchmark
   showed a gain over plain Rust (`docs/benchmarks/2026-12-23-av1-cpu-vector.md`): the CDEF
   filter in NEON and SSE4.1, and the interpolation filters and the two passes of the Wiener

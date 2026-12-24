@@ -72,7 +72,9 @@ pub(super) fn block<T: Sample>(
             let rows = start(at + BEFORE * stride + BEFORE).chunks(stride);
             for (out, row) in pred.chunks_exact_mut(w).zip(rows) {
                 for (out, &s) in out.iter_mut().zip(row) {
-                    *out = ((Into::<i32>::into(s) << rounding.post) - bias) as i16;
+                    // 10 bits and four more at most.
+                    let s = Into::<u16>::into(s) as i16;
+                    *out = (s << rounding.post) - bias as i16;
                 }
             }
         }
