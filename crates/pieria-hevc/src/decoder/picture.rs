@@ -7,7 +7,7 @@ use pieria_headers::hevc::{Pps, SliceHeader, Sps};
 
 use super::checks::supported;
 use super::job::{Job, Kept, Piece, Place, Slice};
-use super::{Decoder, Shared, Sink};
+use super::{Decoder, Shared, Sink, Stored};
 use crate::error::DecodeError;
 use crate::finished::Picture;
 use crate::inter::Weights;
@@ -118,9 +118,12 @@ impl Decoder {
         // Pictures 8.3.3 makes up for references the stream doesn't hold are grey.
         for r in begun.references.iter().filter(|r| r.generated) {
             let at = usize::from(r.slot);
-            let grey = Picture::grey(&shared.layout, depth, r.poc, &self.limits).map(Arc::new);
-            if let (Some(store), Ok(grey)) = (self.stores.get_mut(at), grey) {
-                *store = Some(grey);
+            let grey = self.grey(&shared.layout, depth);
+            if let (Some(store), Some(picture)) = (self.stores.get_mut(at), grey) {
+                *store = Some(Stored {
+                    picture,
+                    poc: r.poc,
+                });
             }
             if let Some(d) = self.decoded.get_mut(at) {
                 *d = false;
@@ -221,28 +224,36 @@ impl Decoder {
         let lists = self.dpb.lists(header).ok()?;
         let layout = &current.shared.layout;
         let depth = current.picture.bit_depth;
-        let mut refs = Refs::default();
+        let poc = current.picture.poc;
+        let mut refs = Refs {
+            no_backward: true,
+            ..Refs::default()
+        };
         let mut missing = false;
         for (list, entries) in [&lists.l0, &lists.l1].into_iter().enumerate() {
             for (i, entry) in entries.iter().take(16).enumerate() {
                 let stored = entry.and_then(|e| {
-                    let p = self.stores.get(usize::from(e.slot))?.as_ref()?;
-                    p.fits(layout.width, layout.height, depth)
-                        .then(|| (Arc::clone(p), e))
+                    let s = self.stores.get(usize::from(e.slot))?.as_ref()?;
+                    s.picture
+                        .fits(layout.width, layout.height, depth)
+                        .then(|| (s.clone(), e))
                 });
                 let (picture, described) = match stored {
-                    Some((p, e)) => {
+                    Some((s, e)) => {
                         let described = RefEntry {
-                            poc: p.poc,
+                            poc: s.poc,
                             long_term: e.long_term,
                             slot: e.slot,
                         };
-                        (p, described)
+                        refs.no_backward &= s.poc <= poc;
+                        (s.picture, described)
                     }
                     None => {
                         missing = true;
+                        // Its stand-in counts as picture 0 here.
+                        refs.no_backward &= 0 <= poc;
                         let described = RefEntry {
-                            poc: current.picture.poc,
+                            poc,
                             long_term: false,
                             slot: u8::MAX,
                         };
@@ -259,8 +270,6 @@ impl Decoder {
             let at = usize::from(header.collocated_ref_idx);
             refs.col = refs.lists.get(list).and_then(|l| l.get(at)).cloned();
         }
-        let poc = current.picture.poc;
-        refs.no_backward = refs.lists.iter().flatten().all(|p| p.poc <= poc);
         refs.missing = missing;
         refs.weights = header
             .pred_weight_table
@@ -337,7 +346,10 @@ impl Decoder {
             self.crops.get_mut(slot),
             self.tags.get_mut(slot),
         ) {
-            *s = Some(Arc::clone(&picture));
+            *s = Some(Stored {
+                poc: picture.poc,
+                picture: Arc::clone(&picture),
+            });
             *d = true;
             *c = crop;
             *t = tag;

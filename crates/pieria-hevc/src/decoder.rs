@@ -44,6 +44,14 @@ struct Kept<T> {
     set: Arc<T>,
 }
 
+/// The picture in a slot of the decoded picture buffer.
+#[derive(Debug, Clone)]
+struct Stored {
+    picture: Arc<Picture>,
+    /// Its order count, which the grey picture shared by all those made up can't hold.
+    poc: i32,
+}
+
 /// What a picture is decoded under, worked out once for the pictures that share it.
 #[derive(Debug, Clone)]
 struct Shared {
@@ -79,7 +87,7 @@ pub struct Decoder {
     leaving_out: bool,
     /// The picture in each slot, and whether it was decoded rather than made up for a
     /// reference that isn't there: only decoded pictures are put out.
-    stores: Vec<Option<Arc<Picture>>>,
+    stores: Vec<Option<Stored>>,
     decoded: [bool; MOST_SLOTS],
     /// Where each slot's picture is cropped.
     crops: [[usize; 4]; MOST_SLOTS],
@@ -90,7 +98,8 @@ pub struct Decoder {
     shared: Option<Shared>,
     /// The last picture decoded, which lost blocks are concealed from.
     last: Option<Arc<Picture>>,
-    /// A mid-grey picture that missing references stand for.
+    /// A mid-grey picture that stands for the references that aren't there, one for them all:
+    /// a stream can name very many, which pictures waiting for a worker would keep.
     grey: Option<Arc<Picture>>,
     /// What decodes pictures on the calling thread, with no workers.
     worker: Worker,
@@ -346,12 +355,12 @@ impl Decoder {
             if self.decoded.get(slot) != Some(&true) {
                 continue;
             }
-            let (Some(Some(picture)), Some(&crop)) = (self.stores.get(slot), self.crops.get(slot))
+            let (Some(Some(stored)), Some(&crop)) = (self.stores.get(slot), self.crops.get(slot))
             else {
                 continue;
             };
             self.ready.push_back(Ready {
-                picture: Arc::clone(picture),
+                picture: Arc::clone(&stored.picture),
                 crop,
                 order: o.poc,
                 tag: self.tags.get(slot).copied().flatten(),
