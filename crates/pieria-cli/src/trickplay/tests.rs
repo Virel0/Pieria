@@ -167,30 +167,16 @@ fn takes_nothing_an_edit_list_leaves_out() {
     }
 }
 
-#[test]
-fn makes_from_h264_on_the_processor_the_sheets_its_own_pictures_make() {
+/// The JPEG sheets of one 48x32 preview each that `pictures`, 176x144 frames as a decoder hands
+/// them on, make.
+fn sheets_of(pictures: &[&[u8]]) -> Vec<Vec<u8>> {
     use crate::stills::picture::View;
     use crate::stills::scale::{Range, resize};
-    // An IDR picture every 12 frames at 24 fps: frames 0 and 12, at 0 and 0.5 s, each alone on
-    // a sheet, as the processor's decoder puts them out when given the stream alone.
-    let files = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
-    let limits = Limits::default();
-    let data = std::fs::read(files.join("h264-pyramid-176x144.h264")).unwrap();
-    let mut d = pieria_h264::Decoder::new(&limits);
-    let mut own = Vec::new();
-    let mut sink = |f: &pieria_h264::Frame<'_>| {
-        own.push(f.data.to_vec());
-        Ok(())
-    };
-    for nal in pieria_headers::nal::annex_b(&data) {
-        d.push(nal, &mut sink).unwrap();
-    }
-    d.finish(&mut sink).unwrap();
-    let mut want = Vec::new();
-    for (n, k) in [0, 12].into_iter().enumerate() {
+    let mut sheets = Vec::new();
+    for (n, data) in pictures.iter().enumerate() {
         let frame = pieria_gpu::decode::Frame {
             size: [176, 144],
-            data: &own[k],
+            data,
             order: 0,
             tag: None,
         };
@@ -201,36 +187,141 @@ fn makes_from_h264_on_the_processor_the_sheets_its_own_pictures_make() {
             cr: resize(&p.cr, p.chroma_size, (24, 16), Range::ChromaToFull),
             held: 1,
         };
-        let dir = std::env::temp_dir().join(format!("pieria-trickplay-own-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        write_sheet(&dir, n, &sheet, (48, 32), &limits).unwrap();
-        want.push(std::fs::read(dir.join(format!("{n}.jpg"))).unwrap());
+        let dir = own_folder("own");
+        write_sheet(&dir, n, &sheet, (48, 32), &Limits::default()).unwrap();
+        sheets.push(std::fs::read(dir.join(format!("{n}.jpg"))).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+    sheets
+}
+
+/// A new folder for one test's sheets.
+fn own_folder(name: &str) -> PathBuf {
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = format!("pieria-trickplay-{}-{n}-{name}", std::process::id());
+    let dir = std::env::temp_dir().join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// What `trickplay --api cpu` makes of the CLI's test file `name`, a preview a sheet: the times,
+/// the decoder and the sheets.
+fn made_on_the_processor(name: &str) -> (Vec<f64>, &'static str, Vec<Vec<u8>>) {
+    let dir = own_folder(name);
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 0.25 --columns 1 --rows 1 --api cpu --threads 2",
+    ))
+    .unwrap();
+    o.input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name)
+        .into_os_string();
+    o.dir = dir.clone();
+    let index = make(&o).unwrap();
+    let sheets = (0..index.sheets)
+        .map(|n| std::fs::read(dir.join(format!("{n}.jpg"))).unwrap())
+        .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (index.times, index.decoder, sheets)
+}
+
+#[test]
+fn makes_from_h264_on_the_processor_the_sheets_its_own_pictures_make() {
+    // An IDR picture every 12 frames at 24 fps: frames 0 and 12, at 0 and 0.5 s, each alone on
+    // a sheet, as the processor's decoder puts them out when given the stream alone.
+    let files = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let data = std::fs::read(files.join("h264-pyramid-176x144.h264")).unwrap();
+    let mut d = pieria_h264::Decoder::new(&Limits::default());
+    let mut own = Vec::new();
+    let mut sink = |f: &pieria_h264::Frame<'_>| {
+        own.push(f.data.to_vec());
+        Ok(())
+    };
+    for nal in pieria_headers::nal::annex_b(&data) {
+        d.push(nal, &mut sink).unwrap();
+    }
+    d.finish(&mut sink).unwrap();
+    let want = sheets_of(&[&own[0], &own[12]]);
     for name in ["h264-pyramid-176x144.mkv", "h264-pyramid-176x144.mp4"] {
-        let dir = std::env::temp_dir().join(format!(
-            "pieria-trickplay-cpu-{}-{name}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut o = options(&args(
-            "x x --width 48 --height 32 --interval 0.25 --columns 1 --rows 1 --api cpu --threads 2",
-        ))
-        .unwrap();
-        o.input = files.join(name).into_os_string();
-        o.dir = dir.clone();
-        let index = make(&o).unwrap();
-        assert_eq!(
-            (index.times, index.decoder),
-            (vec![0.0, 0.5], "cpu"),
-            "{name}"
-        );
-        let sheets: Vec<Vec<u8>> = (0..index.sheets)
-            .map(|n| std::fs::read(dir.join(format!("{n}.jpg"))).unwrap())
-            .collect();
-        std::fs::remove_dir_all(&dir).unwrap();
+        let (times, decoder, sheets) = made_on_the_processor(name);
+        assert_eq!((times, decoder), (vec![0.0, 0.5], "cpu"), "{name}");
         assert!(sheets == want, "{name}");
     }
+}
+
+#[test]
+fn makes_from_h265_on_the_processor_the_sheets_its_own_pictures_make() {
+    // A CRA picture every 8 frames at 24 fps, at 8 bits and at 10: each decoded alone, without
+    // its leading pictures, as the processor's decoder puts it out when given the whole stream.
+    let files = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    for (name, keys) in [
+        ("hevc-open-gop-176x144", &[0, 8, 16][..]),
+        ("hevc-main10-176x144", &[0, 8][..]),
+    ] {
+        let data = std::fs::read(files.join(format!("{name}.h265"))).unwrap();
+        let mut d = pieria_hevc::Decoder::new(&Limits::default());
+        let mut own = Vec::new();
+        let mut sink = |f: &pieria_hevc::Frame<'_>| {
+            own.push(f.data.to_vec());
+            Ok(())
+        };
+        for nal in pieria_headers::nal::annex_b(&data) {
+            d.push(nal, &mut sink).unwrap();
+        }
+        d.finish(&mut sink).unwrap();
+        let pictures: Vec<&[u8]> = keys.iter().map(|&k| own[k].as_slice()).collect();
+        let want = sheets_of(&pictures);
+        for kind in ["mkv", "mp4"] {
+            let (times, decoder, sheets) = made_on_the_processor(&format!("{name}.{kind}"));
+            assert_eq!((times.len(), decoder), (keys.len(), "cpu"), "{name}.{kind}");
+            for (t, &k) in times.iter().zip(keys) {
+                // Matroska's times are rounded to the millisecond.
+                assert!((t - k as f64 / 24.0).abs() < 1e-3, "{name}.{kind}: {t}");
+            }
+            assert!(sheets == want, "{name}.{kind}");
+        }
+    }
+}
+
+#[test]
+fn takes_the_keyframes_ffmpeg_takes_from_h265_on_the_processor() {
+    // ffmpeg's times for the cut file: none of the CRA picture the edit list leaves out, whose
+    // leading pictures no decoder shows.
+    let dir = own_folder("cut-h265");
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 3 --columns 4 --rows 2 --api cpu",
+    ))
+    .unwrap();
+    o.input = file("hevc-cut-96x64.mp4");
+    o.dir = dir.clone();
+    let made = make(&o).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(made.times, ffmpeg_times("hevc-cut-96x64.mp4"));
+    assert_eq!(made.decoder, "cpu");
+}
+
+#[test]
+fn keeps_the_sheets_written_when_a_refused_h265_picture_stops_the_processor_part_way() {
+    use crate::testing::h265::refused_part_way_matroska;
+    use crate::testing::saved;
+    // Six keyframes, the fourth an IDR picture, which puts out the three before it, and the
+    // last 4:2:2: the sheets of those put out stay.
+    let mkv = saved("part-way-h265.mkv", &refused_part_way_matroska());
+    let dir = own_folder("part-way-h265");
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 0.01 --columns 1 --rows 1 --api cpu",
+    ))
+    .unwrap();
+    o.input = mkv.clone();
+    o.dir = dir.clone();
+    let made = make(&o).map(|_| ()).map_err(|f| (f.code, f.message));
+    let written = std::fs::read_dir(&dir).unwrap().count();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (code, message) = made.unwrap_err();
+    assert_eq!(code, 4);
+    assert!(message.contains("chroma formats"), "{message}");
+    assert_eq!(written, 3);
 }
 
 #[test]
@@ -252,7 +343,7 @@ fn takes_the_keyframes_ffmpeg_takes_from_h264_on_the_processor() {
     // Another codec isn't decoded on the processor.
     let mut o = options(&args("x x --width 48 --api cpu")).unwrap();
     o.input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/files/hevc-open-gop-176x144.mkv")
+        .join("tests/files/av1-access-256x144.webm")
         .into_os_string();
     o.dir = std::env::temp_dir();
     assert_eq!(make(&o).map(|_| ()).map_err(|f| f.code), Err(4));

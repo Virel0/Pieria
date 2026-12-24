@@ -66,7 +66,8 @@ VC-1 is decoded through VA-API as `gpu-vc1-decode.md` says, and only when `--api
 
 `pieria gpu-decode --api auto|vulkan|vaapi|nvdec|cpu` chooses the interface, and `--device` counts
 the chosen interface's devices (render nodes for VA-API). `vulkan`, `vaapi` and `nvdec` use that
-interface alone; `vaapi` refuses AV1 (exit status 4). With `auto`, the default, an H.264 or H.265
+interface alone; `vaapi` refuses AV1 (exit status 4), and `cpu` decodes H.264 and H.265 on the
+processor (`h264-cpu-path.md`, `hevc-cpu-path.md`). With `auto`, the default, an H.264 or H.265
 stream with no `--device` goes through VA-API where no Vulkan device offers the codec's decoding
 by default and a render node's VA-API driver lists decoding for one of the codec's profiles, as
 `gpu-per-device.md` says; otherwise it goes through Vulkan Video, as does any stream with

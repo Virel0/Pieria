@@ -5,14 +5,14 @@
 #
 # Each video is stored three ways: in Matroska (or WebM), copied into MP4, and as its elementary
 # stream, so decoding it from a file can be checked against decoding the stream alone. NAME.crc
-# holds the CRC-32 of each picture ffmpeg's decoder puts out from the elementary stream, as NV12,
-# in output order.
+# holds the CRC-32 of each picture ffmpeg's decoder puts out from the elementary stream, as NV12
+# (P010 at 10 bits), in output order.
 set -eu
 
 quiet='-hide_banner -loglevel error -y -bitexact'
 source='testsrc2=size=176x144:rate=24'
 crc() {
-  ffmpeg -hide_banner -loglevel error -i "$1" -fps_mode passthrough -pix_fmt nv12 \
+  ffmpeg -hide_banner -loglevel error -i "$1" -fps_mode passthrough -pix_fmt "${2:-nv12}" \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "${1%.*}.crc"
 }
 
@@ -42,6 +42,27 @@ ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -tag:v hvc1 hevc-open-gop-176
 ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -bsf:v hevc_mp4toannexb -f hevc \
   hevc-open-gop-176x144.h265
 crc hevc-open-gop-176x144.h265
+
+# The same at 10 bits (Main 10), half as long.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -frames:v 12 -pix_fmt yuv420p10le -c:v libx265 -x265-params \
+  "$x265:bframes=3:b-pyramid=1:keyint=8:min-keyint=8:scenecut=0:open-gop=1:ref=3:crf=34" \
+  -bsf:v 'filter_units=remove_types=39|40' hevc-main10-176x144.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-main10-176x144.mkv -c copy -tag:v hvc1 hevc-main10-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-main10-176x144.mkv -c copy -bsf:v hevc_mp4toannexb -f hevc \
+  hevc-main10-176x144.h265
+crc hevc-main10-176x144.h265 p010le
+
+# H.265 of one small picture in each format neither the GPU path nor the processor's decoder
+# takes: 4:2:2, 4:4:4, monochrome and 12 bits.
+for format in yuv422p yuv444p gray yuv420p12le; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i testsrc2=size=64x64:rate=24 -frames:v 1 -pix_fmt $format \
+    -c:v libx265 -x265-params "$x265:crf=40" -bsf:v 'filter_units=remove_types=39|40' -f hevc \
+    hevc-refused-$format-64x64.h265
+done
 
 # AV1: pieria-gpu's av1-access-256x144.obu (its CRCs are there too) in WebM and MP4.
 gpu=../../../pieria-gpu/tests/files

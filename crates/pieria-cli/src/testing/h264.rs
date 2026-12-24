@@ -1,13 +1,9 @@
 //! H.264 streams for the processor path's tests: one the decoder refuses part way, made from
 //! `pieria-h264`'s own test stream, and an Annex B stream put in Matroska.
 
-use std::io::Cursor;
-
-use pieria_core::Limits;
 use pieria_headers::nal::annex_b;
-use pieria_mkv::{Contents, Frame, Lace, TrackKind, Writer};
 
-use super::{crates, track};
+use super::{crates, video_matroska};
 
 /// `pieria-h264`'s `crop-122x92` three times over, the third copy's sequence parameter set
 /// saying High 10 (`profile_idc` 110, its other fields as they were): 12 frames decode, then
@@ -63,35 +59,9 @@ pub(crate) fn h264_matroska(stream: &[u8], size: [u64; 2]) -> Vec<u8> {
         target.extend((unit.len() as u32).to_be_bytes());
         target.extend_from_slice(unit);
     }
-    let mut video = track(1, TrackKind::Video, "V_MPEG4/ISO/AVC", &private);
-    if let Some(v) = video.video.as_mut() {
-        (v.pixel_width, v.pixel_height) = (size[0], size[1]);
-    }
-    let contents = Contents {
-        timestamp_scale: 1_000_000,
-        title: None,
-        date_utc_ns: None,
-        duration_ns: None,
-        segment_uuid: None,
-        prev_uuid: None,
-        next_uuid: None,
-        tracks: &[video],
-        chapters: &[],
-        tags: &[],
-    };
-    let mut writer = Writer::new(Cursor::new(Vec::new()), &contents, &Limits::default()).unwrap();
-    for (n, (keyframe, data)) in frames.into_iter().enumerate() {
-        let frame = Frame {
-            track: 1,
-            timestamp: n as i64 * 40,
-            keyframe,
-            duration: None,
-            lace: Lace { index: 0, count: 1 },
-            discard_padding: None,
-            additions: Vec::new(),
-            data,
-        };
-        writer.frame(frame).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
+    let frames = (0..)
+        .zip(frames)
+        .map(|(n, (key, data))| (n * 40, key, data))
+        .collect();
+    video_matroska(("V_MPEG4/ISO/AVC", &private), size, frames)
 }

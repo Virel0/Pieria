@@ -33,6 +33,18 @@ ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
   -c:v libx264 -crf 20 -g 5 -bf 2 -bsf:v filter_units=remove_types=6 h264-share-96x64.mkv
 
+# The same frames as H.265 in Matroska, at 8 bits and at 10: a CRA picture every 5 frames in open
+# GOPs, whose leading pictures predict across it, with two B-frames between references.
+for format in yuv420p yuv420p10le; do
+  name=hevc-share-96x64.mkv
+  [ $format = yuv420p10le ] && name=hevc-share-10bit-96x64.mkv
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
+    -pix_fmt $format -c:v libx265 -x265-params \
+    log-level=error:crf=12:keyint=5:min-keyint=5:scenecut=0:b-adapt=0:bframes=2:open-gop=1 \
+    -bsf:v 'filter_units=remove_types=39|40' $name
+done
+
 # The same frames as VP9 in WebM at 256x144 (NVIDIA's decoders take nothing below 128x128), a
 # key frame every 5 frames, with hidden frames in superframes between them.
 # shellcheck disable=SC2086
@@ -73,6 +85,17 @@ ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=6 -t 12 -c:v libx264 -g 12 -b
 ffmpeg $quiet -ss 1.5 -i cut.tmp.mkv -c copy -t 8 h264-cut-96x64.mp4
 rm cut.tmp.mkv
 
+# H.265 of the same shape in open GOPs, a CRA picture every 2 s, cut from 3.5 s: the
+# cut starts at the CRA picture before it, at -1.5 s, which the edit list leaves out, its leading
+# pictures (RASL) stored after it.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=6 -t 12 -c:v libx265 -x265-params \
+  log-level=error:crf=34:keyint=12:min-keyint=12:scenecut=0:b-adapt=0:bframes=3:open-gop=1 \
+  -bsf:v 'filter_units=remove_types=39|40' cut.tmp.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -ss 3.5 -i cut.tmp.mkv -c copy -t 8 -tag:v hvc1 hevc-cut-96x64.mp4
+rm cut.tmp.mkv
+
 # ffmpeg's grey of flat colours from frames tagged BT.709 and BT.2020, at their own size: 8x8
 # patches, patch i at column i mod 32 and row i / 32, of luma 16 + 31 (i mod 8), Cb 16 + 37
 # (i / 8 mod 7) and Cr 16 + 37 (i / 56 mod 7).
@@ -109,9 +132,10 @@ rm one.tmp.mkv two.tmp.mkv layers.tmp.txt
 
 # Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
 # showinfo logs.
-for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4 vp9-share-256x144.webm; do
+for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4 hevc-cut-96x64.mp4 \
+  vp9-share-256x144.webm; do
   interval=2
-  [ "$f" = h264-cut-96x64.mp4 ] && interval=3
+  case $f in *-cut-*) interval=3 ;; esac
   rm -rf sheets && mkdir sheets
   "$reference" -hide_banner -nostdin -v info -skip_frame nokey -i "file:$f" -map 0:v:0 -an -sn -dn \
     -vf "select='isnan(prev_selected_t)+gte(t-prev_selected_t,$interval)',scale=48:32,showinfo,tile=4x2" \
@@ -143,6 +167,8 @@ blackframe_windows() {
 }
 blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
 blackframe_all h264-share-96x64.mkv > h264-share-96x64.blackframe
+blackframe_all hevc-share-96x64.mkv > hevc-share-96x64.blackframe
+blackframe_all hevc-share-10bit-96x64.mkv > hevc-share-10bit-96x64.blackframe
 blackframe_windows h264-open-gop-96x64.mkv '0 8' '1.2 5' '2.9 3' '3.3 4' \
   > h264-open-gop-96x64.blackframe
 blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe

@@ -46,17 +46,23 @@ pub(super) fn format(sps: &Sps) -> Result<Format, DecodeError> {
     if sps.range_extension.is_some_and(|e| e != Default::default()) {
         return Err(unsupported("H.265 range extension tools"));
     }
+    Ok(described(sps))
+}
+
+/// The format of a sequence of 4:2:0 pictures of 8 or 10 bits, whatever its profile.
+pub(in crate::decode) fn described(sps: &Sps) -> Format {
+    let depth = sps.bit_depth_luma_minus8;
     let (crop_w, crop_h) = sps.cropped_size();
     let [left, _, top, _] = sps.conformance_window.unwrap_or([0; 4]);
     // The window counts chroma samples, two luma samples each way in 4:2:0 (table 6-1);
     // parsing checked it leaves a picture.
     let slots = u8::try_from(slot_count(sps)).unwrap_or(u8::MAX);
     let buffering = sps.highest_ordering().max_dec_pic_buffering_minus1;
-    Ok(Format {
+    Format {
         codec: Codec::H265,
         profile_idc: if depth == 0 { 1 } else { 2 },
         level_idc: sps.profile_tier_level.general_level_idc,
-        bit_depth: 8 + depth,
+        bit_depth: depth.saturating_add(8),
         coded_extent: [
             sps.pic_width_in_luma_samples,
             sps.pic_height_in_luma_samples,
@@ -70,7 +76,7 @@ pub(super) fn format(sps: &Sps) -> Result<Format, DecodeError> {
         interlaced: false,
         slots,
         references: buffering.max(1),
-    })
+    }
 }
 
 /// Refuses a picture parameter set using range extension tools, or with more tiles than

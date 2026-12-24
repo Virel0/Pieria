@@ -47,9 +47,9 @@ picture parameters, as it fills Vulkan's. `libnvcuvid.so.1` is loaded at run tim
   AV1 stream over where Vulkan Video can't decode it at all (no Vulkan, or the stream refused)
   before any frame is written. The summary counts the frames decoded again
   (`redecoded_frames`). `--api vulkan`, `--api vaapi`, `--api nvdec` and `--api cpu`
-  (`h264-cpu-path.md`) use one interface only. H.264 and H.265 go through Vulkan Video, or
-  through VA-API where `auto` chooses it before decoding starts (gpu-vaapi.md); NVDEC never
-  takes them over.
+  (`h264-cpu-path.md`, `hevc-cpu-path.md`) use one interface only. H.264 and H.265 go through
+  Vulkan Video, or through VA-API where `auto` chooses it before decoding starts (gpu-vaapi.md);
+  NVDEC never takes them over.
 
 VC-1 is decoded through NVDEC too, when `--api nvdec` asks, and in `pieria transcode` under
 `auto` for its Advanced profile (`gpu-vc1-decode.md`, `transcode.md`). AV1 frames carry the tag

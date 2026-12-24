@@ -137,12 +137,54 @@ fn measures_the_frames_ffmpeg_measures_from_h264_on_the_processor() {
     // Another codec isn't decoded on the processor.
     let mut command = vec![
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/files/hevc-open-gop-176x144.mkv")
+            .join("tests/files/av1-access-256x144.webm")
             .into_os_string(),
     ];
     command.extend(args("--api cpu"));
     let refused = measure(&options(&command).unwrap()).map(|_| ());
     assert_eq!(refused.map_err(|f| f.code), Err(4));
+}
+
+#[test]
+fn measures_the_frames_ffmpeg_measures_from_h265_on_the_processor() {
+    // The share file's frames as H.265 in open GOPs, at 8 bits and at 10: windows starting past
+    // the first keyframe start at a CRA picture whose leading pictures aren't decoded, and
+    // every second is as ffmpeg measures it, on one thread and on several.
+    for name in ["hevc-share-96x64", "hevc-share-10bit-96x64"] {
+        for threads in ["1", "3"] {
+            for (start, length, want) in ffmpeg_windows(&format!("{name}.blackframe")) {
+                let mut command = vec![file(&format!("{name}.mkv"))];
+                let flags =
+                    format!("--start {start} --length {length} --api cpu --threads {threads}");
+                command.extend(args(&flags));
+                let report = measure(&options(&command).unwrap()).unwrap();
+                assert_eq!(
+                    report.frames, want,
+                    "{name} from {start} for {length}, {threads} threads"
+                );
+                assert_eq!(
+                    (report.width, report.height, report.decoder),
+                    (160, 106, "cpu")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn prints_nothing_where_a_refused_h265_picture_comes_part_way() {
+    use crate::testing::h265::refused_part_way_matroska;
+    use crate::testing::saved;
+    let mkv = saved("black-part-way-h265.mkv", &refused_part_way_matroska());
+    let mut command = vec![mkv.clone()];
+    command.extend(args("--api cpu"));
+    let refused = measure(&options(&command).unwrap()).unwrap_err();
+    assert_eq!(refused.code, 4);
+    assert!(
+        refused.message.contains("chroma formats"),
+        "{}",
+        refused.message
+    );
 }
 
 #[test]

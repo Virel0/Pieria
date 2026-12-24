@@ -12,6 +12,7 @@ use pieria_mkv::{
 };
 
 pub(crate) mod h264;
+pub(crate) mod h265;
 
 /// A subtitle track to write: its codec, CodecPrivate, DefaultDuration, and blocks as (time,
 /// BlockDuration if any, data), in milliseconds.
@@ -125,6 +126,41 @@ pub(crate) fn matroska(
         subtitles: vec![subtitle.clone()],
         attached,
     })
+}
+
+/// A Matroska file of one video track of `codec_id` and `size`, configured by `private`, whose
+/// `frames` are stored in the order given, each with its time in milliseconds and whether it is
+/// a keyframe.
+pub(crate) fn video_matroska(
+    (codec_id, private): (&str, &[u8]),
+    size: [u64; 2],
+    frames: Vec<(i64, bool, Vec<u8>)>,
+) -> Vec<u8> {
+    let mut video = track(1, TrackKind::Video, codec_id, private);
+    if let Some(v) = video.video.as_mut() {
+        (v.pixel_width, v.pixel_height) = (size[0], size[1]);
+    }
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
+        tracks: &[video],
+        chapters: &[],
+        tags: &[],
+    };
+    let mut writer = Writer::new(Cursor::new(Vec::new()), &contents, &Limits::default()).unwrap();
+    for (at, keyframe, data) in frames {
+        let frame = Frame {
+            keyframe,
+            ..frame(1, at, None, data)
+        };
+        writer.frame(frame).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
 }
 
 /// The Matroska file `built` describes. Frames are stored in time order, each track's in the

@@ -1,6 +1,7 @@
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
+mod hevc;
 mod hosted;
 
 #[test]

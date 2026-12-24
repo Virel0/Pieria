@@ -40,6 +40,14 @@ pub(super) fn supported(sps: &Sps, pps: &Pps) -> Result<(), DecodeError> {
     if pps.tiles.is_some() && pps.entropy_coding_sync_enabled {
         return Err(unsupported("HEVC tiles together with wavefronts"));
     }
+    // Profiles past the range extensions' (4 and 5) have tools the parameter sets are read past,
+    // as screen content coding's: decoding their streams without them would give wrong pictures.
+    let general = sps.profile_tier_level.general;
+    if !(1..=5).any(|p| general.conforms_to(p)) {
+        return Err(unsupported(
+            "HEVC profiles other than the Main and range extensions ones",
+        ));
+    }
     Ok(())
 }
 

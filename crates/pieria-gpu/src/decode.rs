@@ -37,6 +37,14 @@ pub fn h264_format(sps: &Sps) -> Result<Format, DecodeError> {
     assembly::format(sps)
 }
 
+/// The format of an H.265 sequence of 4:2:0 pictures at 8 or 10 bits, as the GPU path's
+/// decoders give it once a picture of it is decoded ([`Format`]). It checks nothing: a decoder
+/// on the processor takes such sequences of profiles the GPU path refuses, and refuses the
+/// rest itself.
+pub fn hevc_format(sps: &pieria_headers::hevc::Sps) -> Format {
+    hevc::described(sps)
+}
+
 /// The largest picture parameter set ID, plus one.
 pub const PPS_IDS: usize = 256;
 /// The largest sequence parameter set ID, plus one.

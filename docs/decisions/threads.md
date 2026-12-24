@@ -85,7 +85,8 @@ it always has. A host picks one of two counts, or its own:
   `trickplay` and `black-frames` wherever they decode it on the processor (`--api cpu`, or
   `auto` on a machine with no GPU interface); with `--threads` it takes the count given.
   `pieria_hevc::default_threads` gives the same count for HEVC, which ffmpeg's HEVC decoder
-  takes too (`docs/observations/hevc-threads.md`).
+  takes too (`docs/observations/hevc-threads.md`), wherever those commands but `decode` decode
+  it on the processor (`hevc-cpu-path.md`).
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority

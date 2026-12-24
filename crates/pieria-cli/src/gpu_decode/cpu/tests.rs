@@ -12,6 +12,8 @@ use crate::gpu_decode::container::tests::{crc32, crcs};
 use crate::gpu_decode::{Summary, decode, options};
 use crate::testing::h264::refused_part_way;
 
+mod hevc;
+
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
@@ -26,10 +28,10 @@ fn chooses_the_processor_where_asked_or_where_no_gpu_interface_exists() {
     let chosen = |api, codec, device, present: &dyn Fn(Interface) -> bool| {
         chosen(api, codec, device, present).map_err(|f| f.code)
     };
-    // `--api cpu` takes H.264 whatever the machine has, and refuses the rest.
+    // `--api cpu` takes H.264 whatever the machine has, and refuses codecs it has no decoder for.
     assert_eq!(chosen(Api::Cpu, Codec::H264, None, &never), Ok(true));
     assert_eq!(chosen(Api::Cpu, Codec::H264, Some(1), &never), Ok(true));
-    for codec in [Codec::H265, Codec::Av1] {
+    for codec in [Codec::Av1, Codec::Vp9] {
         assert_eq!(chosen(Api::Cpu, codec, None, &never), Err(4));
     }
     // `auto` takes H.264 only where no interface at all is found, each asked in turn.
@@ -57,7 +59,7 @@ fn chooses_the_processor_where_asked_or_where_no_gpu_interface_exists() {
     assert_eq!(chosen(Api::Auto, Codec::H264, None, &node), Ok(false));
     // Never with `--device`, never for another codec, never through another interface.
     assert_eq!(chosen(Api::Auto, Codec::H264, Some(0), &never), Ok(false));
-    for codec in [Codec::H265, Codec::Av1] {
+    for codec in [Codec::Av1, Codec::Vp9] {
         assert_eq!(chosen(Api::Auto, codec, None, &never), Ok(false));
     }
     for api in [Api::Vulkan, Api::Vaapi, Api::Nvdec] {
@@ -241,15 +243,10 @@ fn writes_mbaff_frames_as_the_processors_decoder_does() {
 
 #[test]
 fn refuses_other_codecs_on_the_processor() {
-    for path in [
-        "pieria-cli/tests/files/hevc-open-gop-176x144.h265",
-        "pieria-cli/tests/files/hevc-open-gop-176x144.mkv",
-        "pieria-cli/tests/files/av1-access-256x144.webm",
-    ] {
-        let (result, written) = gpu_decode_cpu(&crates().join(path), "");
-        assert_eq!(result.map(|_| ()), Err(4), "{path}");
-        assert!(written.is_empty(), "{path}");
-    }
+    let path = "pieria-cli/tests/files/av1-access-256x144.webm";
+    let (result, written) = gpu_decode_cpu(&crates().join(path), "");
+    assert_eq!(result.map(|_| ()), Err(4), "{path}");
+    assert!(written.is_empty(), "{path}");
 }
 
 #[test]

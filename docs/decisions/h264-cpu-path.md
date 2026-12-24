@@ -4,16 +4,16 @@ processor (`h264-cpu-decoder.md`) as one more interface, `cpu`, beside `vulkan`,
 interface the GPU decoders share (`gpu_decode/cpu.rs`), so each job feeds it, times its pictures
 and handles them as it does a GPU's.
 
-- **Choosing it:** `--api cpu` decodes H.264 on the processor whatever GPUs the machine has; any
-  other codec is refused with status 4 (MPEG-2, which `trickplay` and `black-frames` always
-  decode on the processor, is unchanged). With `--api auto`, the default, an H.264 stream with no
-  `--device` goes to the processor only where the machine has no GPU interface at all: no render
-  node in the system's device files, no NVIDIA library for NVDEC (`libcuda.so.1` and
-  `libnvcuvid.so.1` don't load), and no Vulkan device listing a video decoding operation. They
-  are asked in that order, the cheapest first, and only until one is found, so on a Linux
-  machine with a GPU the answer is a directory listing and `auto` chooses as before. The choice
-  is made before decoding starts: a GPU that fails part way never hands a stream to the
-  processor, as VA-API never takes over from Vulkan Video (`gpu-vaapi.md`).
+- **Choosing it:** `--api cpu` decodes H.264 on the processor whatever GPUs the machine has, and
+  H.265 as `hevc-cpu-path.md` says; any other codec is refused with status 4 (MPEG-2, which
+  `trickplay` and `black-frames` always decode on the processor, is unchanged). With `--api auto`,
+  the default, an H.264 stream with no `--device` goes to the processor only where the machine has
+  no GPU interface at all: no render node in the system's device files, no NVIDIA library for
+  NVDEC (`libcuda.so.1` and `libnvcuvid.so.1` don't load), and no Vulkan device listing a video
+  decoding operation. They are asked in that order, the cheapest first, and only until one is
+  found, so on a Linux machine with a GPU the answer is a directory listing and `auto` chooses as
+  before. The choice is made before decoding starts: a GPU that fails part way never hands a
+  stream to the processor, as VA-API never takes over from Vulkan Video (`gpu-vaapi.md`).
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
   profiles other than Baseline, Main and High, formats other than 4:2:0 at 8 bits, slice
   groups, data partitioning, SP and SI slices. The status is 4, as the GPU path gives for what

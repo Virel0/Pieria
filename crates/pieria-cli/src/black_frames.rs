@@ -15,8 +15,8 @@
 //!
 //! It prints the seconds as one line of JSON: `frames`, each second's `t` and `pblack`, then
 //! the `width` and `height` measured and the `decoder` (`vulkan`, `vaapi`, `nvdec`, or `cpu`
-//! for MPEG-2 and for H.264 decoded on the processor: with `--api cpu`, or with `auto` where the
-//! machine has no GPU interface at all, as `gpu-decode` chooses).
+//! for MPEG-2 and for H.264 and H.265 decoded on the processor: with `--api cpu`, or with
+//! `auto` where the machine has no GPU interface at all, as `gpu-decode` chooses).
 
 use std::ffi::OsString;
 use std::rc::Rc;
@@ -163,12 +163,13 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         to: (o.width, height),
         threshold: o.threshold,
         full_range: opened.full_range,
-        // MPEG-2's decoding threads, and H.264's on the processor, already keep the processors
-        // busy, each taking its own count, so it is counted here only for a GPU's (on Linux it
-        // can watch the processors for 50 ms).
+        // MPEG-2's decoding threads, and H.264's and H.265's on the processor, already keep the
+        // processors busy, each taking its own count, so it is counted here only for a GPU's (on
+        // Linux it can watch the processors for 50 ms).
         threads: match opened.codec {
             Codec::Mpeg2 => 1,
-            Codec::H264 if on_processor(o.api, &limits) => 1,
+            Codec::H264 if on_processor(o.api, GpuCodec::H264, &limits) => 1,
+            Codec::H265 if on_processor(o.api, GpuCodec::H265, &limits) => 1,
             _ => o.threads.unwrap_or_else(Threads::free).get(),
         },
     };
@@ -197,10 +198,10 @@ fn measure(o: &Options) -> Result<Report, Failure> {
     })
 }
 
-/// Whether H.264 is decoded on the processor through `api` here.
-fn on_processor(api: Api, limits: &Limits) -> bool {
+/// Whether `codec` is decoded on the processor through `api` here.
+fn on_processor(api: Api, codec: GpuCodec, limits: &Limits) -> bool {
     let present = |i| cpu::present(i, limits);
-    cpu::chosen(api, GpuCodec::H264, None, &present).unwrap_or(false)
+    cpu::chosen(api, codec, None, &present).unwrap_or(false)
 }
 
 /// Decodes the window and sends each second's frame, with the tick after the seconds it stands

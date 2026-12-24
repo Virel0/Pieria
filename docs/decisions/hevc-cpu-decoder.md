@@ -4,7 +4,7 @@ with no usable GPU can transcode it. It reuses `pieria-headers` for everything b
 data: parameter sets, slice segment headers, picture order counts, reference picture sets and
 lists, and the decoded picture buffer (`hevc-headers.md`, `hevc-dpb.md`). Its first stage
 decoded on one thread in safe Rust and aimed at being right; speed, vector code and threads
-came after it, and the command line comes next.
+came after it, and the video jobs of the command line take it (`hevc-cpu-path.md`).
 
 - **Scope:** the Main and Main 10 profiles, 4:2:0 at 8 or 10 bits: CABAC and all of the slice
   data syntax; coding tree blocks of 16 to 64 samples; every intra mode with reference sample
@@ -19,8 +19,11 @@ came after it, and the command line comes next.
   decoding starts, as `pieria-headers` finds them.
 - **Refused as unsupported** (`Error::Unsupported`), as the first picture needing it begins:
   chroma formats other than 4:2:0, bit depths other than 8 and 10 (and luma's unlike
-  chroma's), the range extensions' tools, and tiles together with wavefronts, which the Main
-  profiles don't allow (A.3.2) and which no reference at hand decodes alike. Other layers than
+  chroma's), the range extensions' tools, tiles together with wavefronts, which the Main
+  profiles don't allow (A.3.2) and which no reference at hand decodes alike, and streams that
+  conform to none of the profiles up to the range extensions' (1 to 5): later profiles' tools,
+  such as screen content coding's, are in extensions the parameter sets are read past, so their
+  pictures would come out wrong. Other layers than
   the base layer are passed over.
 - **Output** has the shape the GPU decoders hand on: each picture cropped to its conformance
   window, as NV12 at 8 bits and as P010 at 10 (each sample two bytes, little endian, in the top
@@ -141,8 +144,7 @@ came after it, and the command line comes next.
   within 1 %, and 2 % more on the noisy one
   (`docs/benchmarks/2026-12-23-hevc-cpu-x86-64.md`, after `2026-12-23-hevc-cpu-first.md`,
   `2026-12-23-hevc-cpu-one-thread.md`, `2026-12-23-hevc-cpu-sse41.md` and
-  `2026-12-23-hevc-cpu-threads.md`). Until that gap is closed and the command line is wired to
-  the decoder, no job is taken over from ffmpeg.
+  `2026-12-23-hevc-cpu-threads.md`). Until that gap is closed, no job is taken over from ffmpeg.
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has
 only the processor to decode them with. Writing the decoder from the specification keeps
