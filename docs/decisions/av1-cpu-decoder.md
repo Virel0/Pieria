@@ -118,7 +118,10 @@ grain.
     takes each bit as it is shifted in.
   - The levels of a transform block are kept two ways in one array of 16-bit entries, so
     that one pass over a coefficient's neighbours gives both of its contexts, and a
-    coefficient is dequantized as its sign is read.
+    coefficient is dequantized as its sign is read. The scans are held with all that follows
+    from a coefficient's place, worked out when the crate is built: where it lies among the
+    levels and in the block, and what the place adds to each context
+    (`residual/scans.rs`).
   - The inverse transforms run on four rows or columns at once in 32 bits, or eight in 16
     bits where the block's coefficients sum to so little that no value of either pass can
     leave 16 bits: a value past them would be clamped where the specification's isn't. A
@@ -136,32 +139,60 @@ grain.
     left of a block being restored. A frame with superres still takes a second picture, at
     its upscaled width. On one thread all of the frame's tiles are decoded, and the damaged ones
     concealed, before its first step.
-  - Each of these filters works on whole rows, or on four places of an edge at once, and is
+  - Each of these filters works on whole rows, or on eight places of an edge at once, and is
     compared in the tests with the specification's listing.
   - A tile is read apart from being painted. Reading leaves its blocks on a tape (`tape.rs`):
     each block's modes, vectors, palettes and warp, and each transform block's place, type and
-    coefficients, dequantized, a 32-bit word each. Painting (`painter.rs`) takes them off it in
+    levels, 16 bits each, which the painter dequantizes. A level of 15 or more that isn't its
+    block's first doesn't fit, and few blocks have one: theirs are dequantized as they are read,
+    a 32-bit word each. Painting (`painter.rs`) takes them off it in
     order and needs nothing else of the reader but the grid of blocks. Both still take turns
     after each superblock, so the tape holds one superblock, whose size bounds it. It is there
     for threads: a frame that starts from the CDFs of the frame before it, as nearly every
     frame does, has to wait until that one is read, and need not wait until it is painted.
+  - The specification's arrays of what each 4x4 block is part of are one grid, and its places
+    hold 8 bytes each: the transform sizes there, and the number of the block they are in, whose
+    34 bytes are kept once, in a list (`plane/grid.rs`). A 1080p frame has 130,000 places and
+    a few thousand blocks, so that is a quarter of the memory to write, read and clear, which
+    several frames at once share a cache for. A tile's list goes to the frame's whole, the
+    numbers in its places moved up by those before.
   - Predictions are held in 16 bits. A compound's two reach 36,955 at 10 bits before they are
     rounded, so 8,192 is taken from each and given back when they are blended. The
     interpolation filters work on whole rows. A direction whose motion is a whole number of
-    samples isn't filtered: its filter would give the samples back. A block whose samples all
-    lie within the reference is read where it is, and only one that reaches past an edge is
-    copied, with the edge repeated.
+    samples isn't filtered: its filter would give the samples back. A block predicted from one
+    reference that is so both ways, and has nothing blended in, is copied row by row. A block
+    whose samples all lie within the reference is read where it is, and only one that reaches
+    past an edge is copied, with the edge repeated.
 - **Vector code** (`src/simd`, under `simd.md`'s rules) is kept to the loops where a benchmark
   showed a gain over plain Rust (`docs/benchmarks/2026-12-23-av1-cpu-vector.md`): the CDEF
   filter in NEON and SSE4.1, and the interpolation filters and the two passes of the Wiener
   filter in SSE4.1. On aarch64 the compiler's own code for the last two was left as it is.
+  Reading a symbol of four, as which nearly all of a coefficient's level comes, followed in
+  both (`docs/benchmarks/2026-12-24-av1-cpu-coefficients.md`), and the inverse transforms in
+  SSE4.1 (`docs/benchmarks/2026-12-24-av1-cpu-transforms.md`). So did the loop filter and
+  the costs of CDEF's directions, and the CDEF filter of samples held in bytes has a kernel of
+  its own (`docs/benchmarks/2026-12-24-av1-cpu-loop-filters.md`).
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
-    No row of a plane is reached through a pointer.
+    No row of a plane is reached through a pointer. A symbol is too little to ask the
+    processor for, so the loop over a block's levels is compiled as a whole for each kind of
+    processor and asks once; what it reads symbols with is the value that only asking makes.
+  - The steps of the transforms and of the loop filter are written once, over lanes of some
+    type, and a block, or a line of edges, is worked on as a whole on lanes of plain Rust or of
+    SSE4.1. A function of the lanes can't ask the processor itself, so calling the instructions
+    there is a third place for `unsafe`: it is sound because every value of those types holds
+    one that only asking the processor makes (`simd.md`). It has no size; making it part of the
+    lanes costs 0.5 % of the time of long files on x86-64, and 1.3 to 1.7 % on intra frames
+    alone.
   - Every sum fits its lanes, which the kernels rely on: CDEF's in 16 bits, as a strength is 60
     at most; the interpolation filters' from 8 bits in 16, with halved taps, as every tap is
-    even; the others in 32. A neighbour outside the frame is held as 0xC000, whose difference
-    from any sample gives nothing.
+    even; the transforms' in 16 where the sum of a block's coefficients is small enough, and in
+    32 otherwise; the loop filter's in 16, as the taps of its widest sum to 16; the others in
+    32. The CDEF filter of bytes adds up the samples each weight takes before weighing them:
+    four at most, whose differences are held to 15 at 8 bits. A CDF's entries never reach 0 or
+    32768, which the symbols' lanes rely on: no default does, and adapting moves an entry only
+    part of the way. A neighbour outside the frame is held as 0xC000, whose difference from any
+    sample gives nothing.
   - Each has a twin in plain Rust. The crate's tests and the `av1dec_simd` fuzz target compare
     the two, through a `twins` feature that only the fuzz target turns on.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
@@ -210,8 +241,10 @@ grain.
     eight reference slots. Each frame with the workers keeps the bytes of its unit; a frame
     being painted has its planes, and one read ahead its grid of blocks and its tapes. Tapes
     take 256 MiB at most together, unless one frame alone needs more: a frame being read
-    counts for the most its tiles' bytes could make of it. The bands of a frame's grid go as
-    the filters pass them. Planes and bands are kept for reuse, at most 32 of each kind, and
+    counts for the most its tiles' bytes could make of it. Up to five threads read two
+    frames ahead of the next to paint, and more read three
+    (`docs/benchmarks/2026-12-24-av1-cpu-memory.md`). The bands of a frame's grid go as the
+    filters pass them. Film grain is added to 32 rows at a time, copied from the frame. Planes and bands are kept for reuse, at most 32 of each kind, and
     those of a size no longer used go first.
   - **The default count** is one more than the processors, at most 12, and 1 on one processor
     (`default_threads`). On four processors a fifth worker saved 1.5 % of the time and a

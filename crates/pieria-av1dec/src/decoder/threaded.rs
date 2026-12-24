@@ -45,7 +45,7 @@ pub fn decode_threaded<R>(
     if threads.get() <= 1 {
         return Ok(body(&mut Decoder::new(&limits)));
     }
-    let queue = Arc::new(Queue::default());
+    let queue = Arc::new(Queue::new(threads.get()));
     std::thread::scope(|scope| {
         // Stops the workers however this ends: `body` may panic, or keep the decoder.
         let stop = Stop(&queue);

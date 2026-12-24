@@ -1,6 +1,7 @@
 //! Where a block's prediction starts in a reference frame, which may have another size (the
 //! motion vector scaling process, 7.11.3.3), and which of its lines the prediction reads.
 
+use super::InterCall;
 use crate::frame::{FrameCtx, Mv};
 use crate::util::{at, round2_signed};
 
@@ -21,6 +22,27 @@ pub(crate) struct Geometry {
     pub(crate) sub_y: usize,
     pub(crate) last_x: usize,
     pub(crate) last_y: usize,
+}
+
+impl Geometry {
+    /// For the block `call` describes, in a plane subsampled by `sub_x` and `sub_y`, from a
+    /// reference of `width` by `height` luma samples.
+    pub(super) fn of(
+        call: &InterCall,
+        (sub_x, sub_y): (usize, usize),
+        [width, height]: [usize; 2],
+    ) -> Self {
+        Self {
+            x: call.x,
+            y: call.y,
+            w: call.w,
+            h: call.h,
+            sub_x,
+            sub_y,
+            last_x: ((width + sub_x) >> sub_x).saturating_sub(1),
+            last_y: ((height + sub_y) >> sub_y).saturating_sub(1),
+        }
+    }
 }
 
 /// Where a block's prediction starts in a reference plane, in 1/1024 of a sample, and how

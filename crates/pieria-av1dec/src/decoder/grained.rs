@@ -7,8 +7,7 @@ use pieria_core::{Error, Limits};
 use pieria_headers::av1::FilmGrain;
 
 use super::setup::Stored;
-use crate::grain::{apply, fits};
-use crate::output::write;
+use crate::grain::{fits, write_grained};
 use crate::picture::{Image, of_either};
 use crate::pool::Pools;
 use crate::tools::{Tool, Tools};
@@ -67,11 +66,9 @@ impl Grained {
 
     fn make(&self) -> Result<Vec<u8>, Error> {
         let picture = self.stored.picture.all();
-        let mut copy = picture.copy_within(&self.limits, &self.pools)?;
-        of_either!(&mut copy, p => apply(&self.grain, p, self.identity, &self.limits))?;
-        let copy = copy.view();
-        let mut out = self.pools.bytes.take(of_either!(&copy, p => p.bytes()));
-        of_either!(&copy, p => write(p, &mut out));
+        let mut out = self.pools.bytes.take(of_either!(&picture, p => p.bytes()));
+        let (grain, limits) = (&self.grain, &self.limits);
+        of_either!(&picture, p => write_grained(grain, p, self.identity, limits, &mut out))?;
         Ok(out)
     }
 

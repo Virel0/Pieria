@@ -1,9 +1,9 @@
 //! `decode_block` (5.11.5): one block's mode info, palette indices, transform sizes and
 //! residual read, and what it leaves for the blocks after it and for the painter.
 
-use crate::consts::{bh4, bw4, mode, refs};
+use crate::consts::{bh4, bw4, mode, refs, tx};
 use crate::ec::Symbols;
-use crate::frame::{FrameCtx, Mv};
+use crate::frame::{FrameCtx, Mi, Mv};
 use crate::inter::Warp;
 use crate::mvpred::{MvStack, WarpSamples};
 use crate::tile::Tile;
@@ -40,6 +40,8 @@ pub(crate) struct Block {
     pub(crate) skip: bool,
     pub(crate) skip_mode: bool,
     pub(crate) segment_id: usize,
+    /// `qindex`: what its coefficients are dequantized with (`get_qidx( 0, segment_id )`).
+    pub(crate) q_index: u8,
     /// `Lossless`.
     pub(crate) lossless: bool,
     pub(crate) is_inter: bool,
@@ -78,6 +80,9 @@ pub(crate) struct Block {
     pub(crate) palette: [[u16; 8]; 3],
     /// `TxSize`.
     pub(crate) tx_size: usize,
+    /// Whether its luma transform blocks have sizes of their own (`InterTxSizes`), which the
+    /// frame's array holds.
+    pub(crate) tx_split: bool,
     /// `RefFrame` and `Mv`.
     pub(crate) ref_frame: [i8; 2],
     pub(crate) mv: [Mv; 2],
@@ -134,6 +139,7 @@ impl Block {
             skip: false,
             skip_mode: false,
             segment_id: 0,
+            q_index: 0,
             lossless: false,
             is_inter: false,
             use_intrabc: false,
@@ -162,6 +168,7 @@ impl Block {
             palette_size: [0; 2],
             palette: [[0; 8]; 3],
             tx_size: 0,
+            tx_split: false,
             ref_frame: [refs::INTRA, refs::NONE],
             mv: [[0; 2]; 2],
             interp_filter: [0; 2],
@@ -184,38 +191,10 @@ impl<S: Symbols> Tile<'_, S> {
             self.to.tools.hit(Tool::Skip);
             self.reset_block_context(b);
         }
-        let (row, col, w4, h4) = (b.row, b.col, b.w4, b.h4);
-        let (y_mode, ref_frame, mv, filter) = (b.y_mode as u8, b.ref_frame, b.mv, b.interp_filter);
-        let is_inter = b.is_inter;
-        let uv_mode = b.uv_mode as u8;
-        let (intrabc, comp_idx) = (b.use_intrabc, (b.comp_group_idx, b.compound_idx));
-        self.to.mi.each(col, row, w4, h4, |m| {
-            m.y_mode = y_mode;
-            m.uv_mode = uv_mode;
-            m.ref_frame = ref_frame;
-            m.written = true;
-            if is_inter {
-                if !intrabc {
-                    (m.comp_group_idx, m.compound_idx) = comp_idx;
-                }
-                m.interp_filter = filter;
-                m.mv = mv;
-            }
-        });
+        // 0 to 255, as `current_q` is and `qindex` holds what a segment adds to it.
+        b.q_index = self.f.qindex(false, b.segment_id, self.current_q) as u8;
         self.residual(b);
-        let (skip, skip_mode, size) = (b.skip, b.skip_mode, b.size as u8);
-        let segment_id = b.segment_id as u8;
-        let palette_size = [b.palette_size[0] as u8, b.palette_size[1] as u8];
-        let delta_lf = self.delta_lf;
-        self.to.mi.each(col, row, w4, h4, |m| {
-            m.is_inter = is_inter;
-            m.skip_mode = skip_mode;
-            m.skip = skip;
-            m.size = size;
-            m.segment_id = segment_id;
-            m.palette_size = palette_size;
-            m.delta_lf = delta_lf;
-        });
+        self.keep(b);
         self.keep_palette(b);
         let warp = if b.is_inter && b.motion_mode == LOCALWARP {
             Warp::fitted(b)
@@ -223,6 +202,54 @@ impl<S: Symbols> Tile<'_, S> {
             None
         };
         self.tape.block(b, warp);
+    }
+
+    /// Keeps what the frame's arrays hold for each 4x4 block of `b`.
+    fn keep(&mut self, b: &Block) {
+        let luma = b.tx_size as u8;
+        let chroma = if b.lossless {
+            tx::T4X4
+        } else {
+            self.plane_tx_size(b, 1, b.tx_size)
+        } as u8;
+        let mut mi = Mi {
+            size: b.size as u8,
+            y_mode: b.y_mode as u8,
+            uv_mode: b.uv_mode as u8,
+            ref_frame: b.ref_frame,
+            is_inter: b.is_inter,
+            skip_mode: b.skip_mode,
+            skip: b.skip,
+            inter_tx_size: luma,
+            segment_id: b.segment_id as u8,
+            palette_size: b.palette_size.map(|n| n as u8),
+            levels: self
+                .f
+                .filter_levels(self.delta_lf, b.segment_id, b.ref_frame[0], b.y_mode),
+            written: true,
+            lf_tx: [luma, chroma, chroma],
+            ..Mi::default()
+        };
+        if b.is_inter {
+            if !b.use_intrabc {
+                (mi.comp_group_idx, mi.compound_idx) = (b.comp_group_idx, b.compound_idx);
+            }
+            (mi.interp_filter, mi.mv) = (b.interp_filter, b.mv);
+        }
+        let grid = &mut self.to.mi;
+        grid.place([b.col, b.row], [b.w4, b.h4], mi, b.tx_split);
+        if b.has_chroma && (b.w4 == 1 || b.h4 == 1) {
+            // The chroma block covers luma blocks before this one, of which the first holds
+            // its transform size.
+            let (sx, sy) = self.f.sub(1);
+            let at = [b.col >> sx, b.row >> sy];
+            let size = [
+                ((b.col + b.w4) >> sx) - at[0],
+                ((b.row + b.h4) >> sy) - at[1],
+            ];
+            let first = [at[0] << sx, at[1] << sy];
+            grid.set_chroma_tx(first, size, [sx, sy], chroma);
+        }
     }
 
     /// `reset_block_context( bw4, bh4 )`.

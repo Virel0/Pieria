@@ -4,41 +4,65 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::frame::Mi;
+use crate::plane::Cell;
 
 /// The most buffers a pool keeps. Frames in flight on 16 threads and the reference slots hold
 /// some 30 frames of three planes, of which a few are free at a time.
 const MOST: usize = 32;
 
-/// Buffers free for reuse, shared by whoever holds it.
+/// Buffers free for reuse, shared by whoever holds it: of `T`, and of the cells of a grid of
+/// them, where those are a type of their own.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Pool<T>(Arc<Mutex<Vec<Vec<T>>>>);
+pub(crate) struct Pool<T>(Arc<Mutex<Vec<Vec<T>>>>, Arc<Mutex<Vec<Vec<Cell>>>>);
+
+/// [`Pool::take`] from one of a pool's two lists.
+fn take<T: Copy + Default>(free: &Mutex<Vec<Vec<T>>>, len: usize) -> Vec<T> {
+    let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = free.iter().rposition(|buffer| buffer.len() == len) {
+        return free.remove(at);
+    }
+    let old = (!free.is_empty()).then(|| free.remove(0));
+    drop(free);
+    drop(old);
+    vec![T::default(); len]
+}
+
+/// [`Pool::put`] to one of a pool's two lists.
+fn put<T>(free: &Mutex<Vec<Vec<T>>>, buffer: Vec<T>) {
+    if buffer.is_empty() {
+        return;
+    }
+    let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
+    if free.len() < MOST {
+        free.push(buffer);
+    }
+}
 
 impl<T: Copy + Default> Pool<T> {
     /// A buffer of `len` numbers: one that was put back, as it was then, if one has that
     /// length. If none has, the one put back first goes, so that those of a size no longer
     /// used don't stay.
     pub(crate) fn take(&self, len: usize) -> Vec<T> {
-        let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = free.iter().rposition(|buffer| buffer.len() == len) {
-            return free.remove(at);
-        }
-        let old = (!free.is_empty()).then(|| free.remove(0));
-        drop(free);
-        drop(old);
-        vec![T::default(); len]
+        take(&self.0, len)
     }
 }
 
 impl<T> Pool<T> {
     /// Keeps `buffer` for reuse, or frees it if there are many already.
     pub(crate) fn put(&self, buffer: Vec<T>) {
-        if buffer.is_empty() {
-            return;
-        }
-        let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if free.len() < MOST {
-            free.push(buffer);
-        }
+        put(&self.0, buffer);
+    }
+}
+
+impl Pool<Mi> {
+    /// [`Pool::take`] for the cells of a grid.
+    pub(crate) fn take_cells(&self, len: usize) -> Vec<Cell> {
+        take(&self.1, len)
+    }
+
+    /// [`Pool::put`] for the cells of a grid.
+    pub(crate) fn put_cells(&self, buffer: Vec<Cell>) {
+        put(&self.1, buffer);
     }
 }
 

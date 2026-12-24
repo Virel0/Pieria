@@ -7,10 +7,16 @@
 use std::array::from_fn;
 
 use pieria_av1_tables::SUBPEL_FILTERS;
+use pieria_core::Limits;
 
+use crate::consts::{tx, tx_height, tx_width};
+use crate::plane::{Plane, Sample};
 use crate::simd::cdef::{self, Block, Taps};
+use crate::simd::deblock;
 use crate::simd::interp::{self, Last, Shape, Source};
 use crate::simd::rows::{self, Wiener};
+use crate::simd::symbols::{self, Cdf4, Four, Job, Part, Twin};
+use crate::transform::{Coefs, Transform, exists, with_twin};
 
 /// What stands for a sample outside the frame in [`Cdef::lines`].
 pub const ABSENT: u16 = cdef::ABSENT;
@@ -73,6 +79,99 @@ pub fn cdef(block: &Cdef<'_>, wide: bool, primary: bool, secondary: bool) -> [Ve
         (false, true, false) => run::<4, true, false>(block),
         (false, false, _) => run::<4, false, true>(block),
     }
+}
+
+/// A block of bytes for the CDEF filter, with every sample around it in the frame.
+#[derive(Debug, Clone)]
+pub struct CdefBytes {
+    /// The samples: the block's first is the third of the third row.
+    pub window: [[u8; 16]; 12],
+    /// How far the neighbours lie on one side, down and across, 2 at most either way: the
+    /// primary taps' two, then the secondary ones'.
+    pub places: [[isize; 2]; 6],
+    /// The primary taps' weights, 4 at most.
+    pub weights: [i16; 2],
+    /// The primary strength, 15 at most, and the secondary one, 4 at most.
+    pub strengths: [u16; 2],
+    /// Their shifts.
+    pub shifts: [u32; 2],
+}
+
+/// Filters the block with one strength or both, 8 samples a row and 8 rows, or 4 and 4 or 8.
+pub fn cdef_bytes(
+    block: &CdefBytes,
+    [w, h]: [usize; 2],
+    primary: bool,
+    secondary: bool,
+) -> [Vec<u8>; 2] {
+    fn run<const W: usize, const PRI: bool, const SEC: bool>(
+        c: &CdefBytes,
+        height: usize,
+    ) -> [Vec<u8>; 2] {
+        let places = c.places.map(|[down, across]| down * 16 + across);
+        let [near, far, before, before_far, after, after_far] = places;
+        let pri = Taps {
+            places: [[near], [far]],
+            weights: c.weights,
+            strength: c.strengths[0],
+            shift: c.shifts[0],
+        };
+        let sec = Taps {
+            places: [[before, after], [before_far, after_far]],
+            weights: [2, 1],
+            strength: c.strengths[1],
+            shift: c.shifts[1],
+        };
+        let mut out = [[[0; 8]; 8]; 2];
+        let [vector, twin] = &mut out;
+        cdef::filter_bytes::<W, PRI, SEC>(&c.window, height, &pri, &sec, vector);
+        cdef::filter_bytes_twin::<W, PRI, SEC>(&c.window, height, &pri, &sec, twin);
+        out.map(|rows| {
+            let rows = rows.iter().take(height);
+            rows.flat_map(|row| row.iter().take(W).copied()).collect()
+        })
+    }
+    match (w, primary, secondary) {
+        (8, true, true) => run::<8, true, true>(block, h),
+        (8, true, false) => run::<8, true, false>(block, h),
+        (8, false, _) => run::<8, false, true>(block, h),
+        (_, true, true) => run::<4, true, true>(block, h),
+        (_, true, false) => run::<4, true, false>(block, h),
+        _ => run::<4, false, true>(block, h),
+    }
+}
+
+/// The costs of the CDEF direction process for a block of samples of 8 bits, less 128.
+pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
+    [cdef::costs(rows), cdef::costs_twin(rows)]
+}
+
+/// A row of samples but for its first two, which are `left`.
+pub fn joined(left: [u8; 2], row: &[u8; 16]) -> [[u8; 16]; 2] {
+    let mut out = [[0; 16]; 2];
+    for to in &mut out {
+        [to[14], to[15]] = left;
+    }
+    let [vector, twin] = &mut out;
+    cdef::carry_bytes(std::array::from_mut(vector), 14, row, 16);
+    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
+    out
+}
+
+/// What the loop filter leaves of the lines across an edge at eight places, the first eight
+/// lines turned into columns, and which filters it used.
+pub type Deblocked = deblock::Deblocked;
+
+/// The loop filter of `len` samples (4, 6, 8 or 16) at eight places along an edge, for samples
+/// of `depth` bits (8 or 10): `lines` are those across it, `p6` to `q6`, and `limits` the
+/// `limit`, `blimit` and `thresh` of each place, 1023 at most.
+pub fn deblock(
+    lines: &[[u16; 8]; 14],
+    limits: [[u16; 8]; 3],
+    len: usize,
+    depth: u32,
+) -> [Deblocked; 2] {
+    deblock::with_twin(lines, limits, len, depth)
 }
 
 /// What an interpolation filter reads.
@@ -197,4 +296,88 @@ pub fn wiener(
     rows::seven_taps(lines, down, second);
     rows::seven_taps_twin(lines, down, second_twin);
     out
+}
+
+/// Reads symbols of four with one CDF.
+struct Read<'a> {
+    cdf: Cdf4,
+    from: &'a [(u64, u32)],
+    adapting: bool,
+}
+
+impl Job for Read<'_> {
+    type Out = (Vec<[u32; 3]>, Cdf4);
+
+    #[inline(always)]
+    fn run<F: Four>(mut self, four: F) -> Self::Out {
+        let mut parts = Vec::with_capacity(self.from.len());
+        for &(window, range) in self.from {
+            let Part { symbol, cur, prev } = four.read(&mut self.cdf, window, range, self.adapting);
+            parts.push([symbol, cur, prev]);
+        }
+        (parts, self.cdf)
+    }
+}
+
+/// Reads a symbol of four with `cdf` for each window and range of `from`: gives each symbol
+/// with its part of the range, and the CDF after them. The CDF's first three entries are
+/// neither 0 nor 32768, the fourth is 32768, and the count 32 at most; a range is between 32768
+/// and 65535, and the top 16 bits of its window are below it.
+pub fn symbols(
+    cdf: [u16; 5],
+    from: &[(u64, u32)],
+    adapting: bool,
+) -> [(Vec<[u32; 3]>, [u16; 5]); 2] {
+    let read = || Read {
+        cdf,
+        from,
+        adapting,
+    };
+    [symbols::run(read()), read().run(Twin)]
+}
+
+/// Transforms the coefficients `coefs`, each a row, a column and a value, of a block of size
+/// `tx_size` by `tx_type`, and adds the residual to samples of `bit_depth` bits (8 or 10), which
+/// `samples` fills: gives the rows of 64 by 64 samples after it. On lanes of 16 bits if `narrow`.
+/// None where there is no such transform, or the lanes are too narrow for the coefficients.
+pub fn transform(
+    [tx_size, tx_type]: [usize; 2],
+    coefs: &[(usize, usize, i32)],
+    bit_depth: u32,
+    samples: &mut dyn FnMut() -> u16,
+    narrow: bool,
+) -> Option<[Vec<u16>; 2]> {
+    let tr = Transform {
+        tx_size,
+        tx_type,
+        lossless: false,
+        bit_depth,
+    };
+    if tx_size >= tx::SIZES_ALL || !exists(tx_size, tx_type) {
+        return None;
+    }
+    let (limit, max) = (1 << (bit_depth + 7), (1 << bit_depth) - 1);
+    let mut block = Coefs::new();
+    for &(row, col, value) in coefs {
+        let (h, w) = (tx_height(tx_size).min(32), tx_width(tx_size).min(32));
+        block.set(row % h, col % w, value.clamp(-limit, limit - 1));
+    }
+    fn run<T: Sample>(
+        (tr, block): (&Transform, &Coefs),
+        mut sample: impl FnMut() -> T,
+        narrow: bool,
+    ) -> Option<[Vec<u16>; 2]> {
+        let mut to = Plane::of(64, 64, T::default(), &Limits::default()).ok()?;
+        (0..64).for_each(|y| to.row_mut(0, y, 64).fill_with(&mut sample));
+        let both = with_twin(tr, block, &to, narrow)?;
+        Some(both.map(|to| {
+            let rows = (0..64).flat_map(|y| to.row(0, y, 64).iter());
+            rows.map(|&s| s.into()).collect()
+        }))
+    }
+    if bit_depth == 8 {
+        run((&tr, &block), || (samples() & max) as u8, narrow)
+    } else {
+        run((&tr, &block), || samples() & max, narrow)
+    }
 }

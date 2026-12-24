@@ -18,20 +18,27 @@ use super::job::{Task, Worker};
 /// before it is being painted.
 ///
 /// The grids of the frames read aren't counted. Each has one, which its tiles hold in parts
-/// until they are put together, of 19 MB for a 4K frame; and of an 8K frame the tapes alone may
-/// take more than this, so that no other is read ahead with it.
+/// until they are put together, of 4 MB for a 4K frame and 34 bytes more for each block coded.
+/// With the room a tile's list of blocks has left, at most as much as it fills, that is 40 MB
+/// at most, for a frame of 4x4 blocks alone. Of an 8K frame the tapes alone may take more than
+/// this, so that no other is read ahead with it.
 const MOST_READ: usize = 256 << 20;
 
-/// How many frames may be read, or being read, with none of them being painted, besides the
-/// next to paint.
-const AHEAD: usize = 3;
+/// How many frames `workers` may read, or have read, with none of them being painted, besides
+/// the next to paint. A third gave five workers 5 % at high rates alone, for some 10 MB, and
+/// twelve up to 15 %.
+fn ahead(workers: usize) -> usize {
+    if workers > 5 { 3 } else { 2 }
+}
 
 /// How many frames with film grain may be made before they are handed on.
 const GRAINED_AHEAD: usize = 3;
 
 /// The frames with the workers, shared with them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Queue {
+    /// [`ahead`] of the workers there are.
+    ahead: usize,
     state: Mutex<State>,
     /// Signalled when a worker may find something new to do, and when a frame is finished.
     work: Condvar,
@@ -82,8 +89,8 @@ enum Job {
 impl State {
     /// The next job, if there is one now: a frame to add film grain to, which the calling
     /// thread is about to wait for, else a tile to read before a frame to paint, as the frames
-    /// after it may wait for it to be read.
-    fn next(&mut self) -> Option<Job> {
+    /// after it may wait for it to be read. `most_ahead` is what [`ahead`] gives.
+    fn next(&mut self, most_ahead: usize) -> Option<Job> {
         if self.grained_ahead < GRAINED_AHEAD
             && self
                 .grained
@@ -101,7 +108,7 @@ impl State {
             }
             if slot.taken < slot.tiles {
                 let most = slot.task.most_read();
-                let fits = ahead <= AHEAD && held.saturating_add(most) <= MOST_READ;
+                let fits = ahead <= most_ahead && held.saturating_add(most) <= MOST_READ;
                 if slot.taken == 0 && ahead > 0 && !fits {
                     break;
                 }
@@ -128,6 +135,16 @@ impl State {
 }
 
 impl Queue {
+    /// A queue for `workers` threads.
+    pub(super) fn new(workers: usize) -> Self {
+        Self {
+            ahead: ahead(workers),
+            state: Mutex::default(),
+            work: Condvar::new(),
+            finished: Condvar::new(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -225,7 +242,7 @@ impl Queue {
             if state.over.is_some() {
                 return None;
             }
-            if let Some(job) = state.next() {
+            if let Some(job) = state.next(self.ahead) {
                 return Some(job);
             }
             let woken = self.work.wait(state);
@@ -275,3 +292,6 @@ impl Queue {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -17,6 +17,16 @@ shows a gain, and only under these rules:
   after that check, or to load from a slice whose length was just checked, each block with a
   `// SAFETY:` comment saying why it holds. The functions take slices and integers, never
   pointers, so the rest is checked Rust.
+- **Or where a value proves the check:** Decided 2026-12-24: code written once over a trait and
+  run on vector lanes or on plain arrays (`pieria-av1dec`'s transforms, loop filter and symbol
+  reader) calls the instructions from the trait's functions, which can't be `#[target_feature]`
+  functions themselves and aren't right after the check. Such a function may call one in an
+  `unsafe` block if it holds a value that proves the check was made: a type of no size, one for
+  each instruction set, whose field is private to a small module where only the function that
+  asks the processor makes one (`simd::x86::Sse41::ask`). Whatever makes lanes from anything
+  else takes that value, and every value of lanes holds one, so lanes can't exist where the
+  instructions don't: they have no `Default`, and a function given a slice of lanes returns
+  before the call if it is empty. The `// SAFETY:` comment names the value.
 - **Rows of a plane in place, through one checked type:** Decided 2026-12-18: a kernel that
   changes samples where they lie, as a deblocking edge whose lines are rows of a plane, may read
   and write those rows through a small type that borrows the slice, checks once that every row

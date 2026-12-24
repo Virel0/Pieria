@@ -63,3 +63,57 @@ fn a_colour_map_has_the_size_that_was_read() {
         }
     });
 }
+
+#[test]
+fn levels_come_back_as_they_were_written() {
+    let mut tape = Tape::default();
+    // The first level of each block: none at place 0, those a word holds, and longer ones.
+    let firsts = [
+        None,
+        Some((1, true)),
+        Some((MOST_LEVEL, false)),
+        Some((MOST_LEVEL + 1, true)),
+        Some((0, false)),
+        Some(((1 << 20) - 1, true)),
+    ];
+    let others = |n: usize| (0..n).map(|i| (1023 - i, 1 + i as u32 % MOST_LEVEL, i % 3 == 0));
+    let counts = [1, 2, 700, MOST_LEVELS - 1];
+    for first in firsts {
+        for n in counts {
+            tape.transform(1, [2, 3], 4);
+            tape.levels(5, n + usize::from(first.is_some()));
+            if let Some((level, negative)) = first {
+                tape.first_level(level, negative);
+            }
+            tape.more_levels(others(n));
+            // A block with coefficients, and one with nothing, between those with levels.
+            tape.transform(0, [0, 0], 0);
+            tape.coefs(0, 1);
+            tape.coef(7, -9);
+            tape.transform(0, [1, 0], 0);
+        }
+    }
+    let mut reel = tape.reel();
+    for first in firsts {
+        for n in counts {
+            let (block, coefs) = reel.transform().unwrap();
+            assert!(coefs.is_empty());
+            assert_eq!(
+                (block.plane, block.at4, block.tx, block.tx_type),
+                (1, [2, 3], 4, 5)
+            );
+            let levels = reel.levels(&block).unwrap();
+            // A short first level comes with the others, at its place.
+            let short = first.filter(|(level, _)| (1..=MOST_LEVEL).contains(level));
+            assert_eq!(levels.first, first.filter(|_| short.is_none()));
+            let short = short.map(|(level, negative)| (0, level, negative));
+            assert!(levels.iter().eq(short.into_iter().chain(others(n))));
+            let (block, coefs) = reel.transform().unwrap();
+            assert_eq!(coefs.len(), 1);
+            assert!(reel.levels(&block).is_none());
+            let (block, coefs) = reel.transform().unwrap();
+            assert!(coefs.is_empty() && reel.levels(&block).is_none());
+        }
+    }
+    assert!(reel.transform().is_none());
+}

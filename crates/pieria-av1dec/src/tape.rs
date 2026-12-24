@@ -45,6 +45,8 @@ pub(crate) struct Plan {
     /// Whether it has a palette of luma, and one of chroma.
     pub(crate) palettes: [bool; 2],
     pub(crate) ref_frame: [i8; 2],
+    /// Its quantizer index, which its levels are dequantized with.
+    pub(crate) q_index: u8,
 }
 
 impl Plan {
@@ -95,7 +97,43 @@ pub(crate) struct Transformed {
     pub(crate) at4: [usize; 2],
     pub(crate) tx: usize,
     pub(crate) tx_type: usize,
+    /// Up to [`MOST_COEFS`], as many coefficients. Above that, the rest is how many levels
+    /// there are in their place ([`Tape::levels`]).
     pub(crate) coefs: usize,
+}
+
+/// The most coefficients of a transform block.
+const MOST_COEFS: usize = 1024;
+
+/// The most levels [`Tape::levels`] takes, and the most any but a block's first may be: a word
+/// holds a place in its low 10 bits, whether the level is negative, and 4 bits of it. A first
+/// level that is 0 there follows in two words of its own, the low 16 bits before the others.
+pub(crate) const MOST_LEVELS: usize = MOST_COEFS - 1;
+pub(crate) const MOST_LEVEL: u32 = 15;
+
+/// A level's word on the tape.
+#[inline(always)]
+fn level_word(place: usize, level: u32, negative: bool) -> u16 {
+    (place as u32 | u32::from(negative) << 10 | level << 11) as u16
+}
+
+/// The levels of a transform block, as the tape holds them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Levels<'t> {
+    /// The first one, at place 0, if it has words of its own.
+    pub(crate) first: Option<(u32, bool)>,
+    words: &'t [u16],
+}
+
+impl Levels<'_> {
+    /// The others: the place of each, its level and whether it is negative.
+    #[inline(always)]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, u32, bool)> {
+        self.words.iter().map(|&word| {
+            let negative = word >> 10 & 1 != 0;
+            (usize::from(word & 0x3FF), u32::from(word >> 11), negative)
+        })
+    }
 }
 
 impl Transformed {
@@ -129,6 +167,7 @@ pub(crate) struct Tape {
     /// Each transform block, then its coefficients: a place in the low 10 bits of each, and a
     /// value above.
     words: Vec<u32>,
+    levels: Vec<u16>,
     palettes: Vec<Palettes>,
     /// The colour maps of the blocks with palettes, a row after another.
     maps: Vec<u8>,
@@ -143,6 +182,7 @@ impl Tape {
     pub(crate) fn clear(&mut self) {
         self.plans.clear();
         self.words.clear();
+        self.levels.clear();
         self.palettes.clear();
         self.maps.clear();
         self.warps.clear();
@@ -178,6 +218,48 @@ impl Tape {
         self.words.push((value << 10) as u32 | place as u32);
     }
 
+    /// Adds coefficients as [`Tape::coef`] does.
+    #[inline(always)]
+    pub(crate) fn more_coefs(&mut self, coefs: impl ExactSizeIterator<Item = (usize, i32)>) {
+        let words = coefs.map(|(place, value)| (value << 10) as u32 | place as u32);
+        self.words.extend(words);
+    }
+
+    /// Makes the last transform block added one of `tx_type` with `levels` levels, 1 to
+    /// [`MOST_LEVELS`], to be dequantized as they are painted. [`Tape::first_level`] and
+    /// [`Tape::more_levels`] add them next.
+    pub(crate) fn levels(&mut self, tx_type: usize, levels: usize) {
+        if let Some(word) = self.words.get_mut(self.last) {
+            *word |= (tx_type as u32) << 17 | ((MOST_COEFS + levels) as u32) << 21;
+        }
+        self.levels.reserve(levels + 2);
+    }
+
+    /// Adds the first level of a block, if it is at place 0. It may have 20 bits.
+    pub(crate) fn first_level(&mut self, level: u32, negative: bool) {
+        if (1..=MOST_LEVEL).contains(&level) {
+            self.levels.push(level_word(0, level, negative));
+        } else {
+            let words = [
+                level_word(0, 0, negative),
+                level as u16,
+                (level >> 16) as u16,
+            ];
+            self.levels.extend(words);
+        }
+    }
+
+    /// Adds levels, each with its place in the block (`transform::Coefs`) and whether it is
+    /// negative: 1 to [`MOST_LEVEL`].
+    #[inline(always)]
+    pub(crate) fn more_levels(
+        &mut self,
+        levels: impl ExactSizeIterator<Item = (usize, u32, bool)>,
+    ) {
+        let words = levels.map(|(place, level, negative)| level_word(place, level, negative));
+        self.levels.extend(words);
+    }
+
     /// Adds a colour map of `w` by `h` entries, which `map` holds [`MAP_STRIDE`] a row.
     pub(crate) fn color_map(&mut self, map: &[u8], [w, h]: [usize; 2]) {
         for row in map.chunks(MAP_STRIDE).take(h) {
@@ -189,6 +271,7 @@ impl Tape {
     pub(crate) fn bytes(&self) -> usize {
         self.plans.capacity() * size_of::<Plan>()
             + self.words.capacity() * size_of::<u32>()
+            + self.levels.capacity() * size_of::<u16>()
             + self.palettes.capacity() * size_of::<Palettes>()
             + self.maps.capacity()
             + self.warps.capacity() * size_of::<Warp>()
@@ -200,7 +283,8 @@ impl Tape {
     /// A block of 4x4 samples has a plan and its transform blocks, one of luma and two of
     /// chroma for four such blocks; one of 8x8 may have palettes with their colour maps, or a
     /// warp, besides. A coefficient costs a bit at least, its sign, and there is one for a
-    /// sample at most. A list may have room for twice what is in it.
+    /// sample at most; it takes four bytes at most, as a first level of six is of 15 or more,
+    /// which costs a bit of a suffix too. A list may have room for twice what is in it.
     pub(crate) fn most(data: usize, blocks: usize) -> usize {
         const TRANSFORMS: usize = 6;
         const SMALLEST: usize = size_of::<Plan>();
@@ -251,6 +335,7 @@ impl Tape {
             cfl_alpha: b.cfl_alpha.map(|a| a as i8),
             palettes,
             ref_frame: b.ref_frame,
+            q_index: b.q_index,
         });
     }
 
@@ -259,6 +344,7 @@ impl Tape {
         Reel {
             plans: &self.plans,
             words: &self.words,
+            levels: &self.levels,
             palettes: &self.palettes,
             maps: &self.maps,
             warps: &self.warps,
@@ -271,6 +357,7 @@ impl Tape {
 pub(crate) struct Reel<'t> {
     plans: &'t [Plan],
     words: &'t [u32],
+    levels: &'t [u16],
     palettes: &'t [Palettes],
     maps: &'t [u8],
     warps: &'t [Warp],
@@ -301,8 +388,29 @@ impl<'t> Reel<'t> {
         let (&word, rest) = self.words.split_first()?;
         self.words = rest;
         let block = Transformed::of(word);
-        let coefs = take(&mut self.words, block.coefs);
+        let here = if block.coefs > MOST_COEFS {
+            0
+        } else {
+            block.coefs
+        };
+        let coefs = take(&mut self.words, here);
         Some((block, coefs))
+    }
+
+    /// The levels of `block`, the transform block taken last, if it has levels.
+    #[inline]
+    pub(crate) fn levels(&mut self, block: &Transformed) -> Option<Levels<'t>> {
+        let n = block.coefs.checked_sub(MOST_COEFS).filter(|&n| n > 0)?;
+        let first = match *self.levels {
+            [word, low, high, ..] if word >> 11 == 0 => {
+                take(&mut self.levels, 3);
+                let level = u32::from(low) | u32::from(high) << 16;
+                Some((level, word >> 10 & 1 != 0))
+            }
+            _ => None,
+        };
+        let words = take(&mut self.levels, n - usize::from(first.is_some()));
+        Some(Levels { first, words })
     }
 
     /// The palettes of the block taken last, if it has any.

@@ -104,9 +104,7 @@ pub(super) fn merge(
         let damaged = left.found.count(f, bounds(number), part.end);
         left.tapes.push((!damaged).then_some(part.tape));
         left.tools.add(&part.tools);
-        left.mi.copy_from(&part.mi, |to, &from| *to = from);
-        let mut mi = part.mi;
-        mi.release(usize::MAX, pool);
+        left.mi.take_from(part.mi, pool);
         left.cdef_idx
             .copy_from(&part.cdef_idx, |to, &from| *to = from);
         for (to, from) in left.lr.planes.iter_mut().zip(&part.lr.planes) {

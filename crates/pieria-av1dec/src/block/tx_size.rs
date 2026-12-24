@@ -29,7 +29,7 @@ impl<S: Symbols> Tile<'_, S> {
                 return block_width(usize::from(above.size));
             }
         }
-        tx_width(usize::from(self.mi(row.wrapping_sub(1), col).inter_tx_size))
+        tx_width(self.inter_tx_size(row.wrapping_sub(1), col))
     }
 
     /// `get_left_tx_height( row, col )`.
@@ -43,7 +43,7 @@ impl<S: Symbols> Tile<'_, S> {
                 return block_height(usize::from(left.size));
             }
         }
-        tx_height(usize::from(self.mi(row, col.wrapping_sub(1)).inter_tx_size))
+        tx_height(self.inter_tx_size(row, col.wrapping_sub(1)))
     }
 
     /// The context of `tx_depth` (8.3.2).
@@ -131,9 +131,8 @@ impl<S: Symbols> Tile<'_, S> {
             }
         } else {
             let size = tx_size as u8;
-            self.to
-                .mi
-                .each(col, row, w4, h4, |m| m.inter_tx_size = size);
+            self.to.mi.set_inter_tx([col, row], [w4, h4], size);
+            b.tx_split = true;
             b.tx_size = tx_size;
         }
     }
@@ -152,9 +151,5 @@ impl<S: Symbols> Tile<'_, S> {
             return;
         }
         self.read_tx_size(b, !b.skip || !b.is_inter);
-        let size = b.tx_size as u8;
-        self.to
-            .mi
-            .each(b.col, b.row, b.w4, b.h4, |m| m.inter_tx_size = size);
     }
 }

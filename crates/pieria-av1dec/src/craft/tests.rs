@@ -62,6 +62,33 @@ fn crafted_streams_decode_to_what_was_crafted() {
     }
 }
 
+/// Streams by their seed, with the FNV-1a hash of the samples dav1d gave for them (its planes
+/// of chroma put together as the frames here hold them), each a case no other test sees. In the
+/// first three a block of `GLOBALMV` has a vector of whole samples under a model that turns,
+/// which is warped, not copied. In the others a chroma block has the lossless transform size of
+/// the last of the luma blocks it covers, one row of 4x4 blocks high, not that of the first.
+const KNOWN: [(u64, u64); 6] = [
+    (1100, 0x6364_3e79_1557_1026),
+    (7926, 0x66fe_554d_1185_9681),
+    (8122, 0xfcd0_b23b_6c59_cc16),
+    (228, 0xa8c3_e5e1_6989_e25c),
+    (428, 0xad15_9bfb_d63d_e7cd),
+    (2084, 0xc090_a692_68a1_90c5),
+];
+
+#[test]
+fn crafted_streams_are_what_another_decoder_made_of_them() {
+    for (seed, want) in KNOWN {
+        let config = Config::random(seed, SIZES[seed as usize % SIZES.len()]);
+        let (frames, _) = decode(&craft(&config).units);
+        let samples = frames.iter().flat_map(|(_, samples)| samples);
+        let hash = samples.fold(0xcbf2_9ce4_8422_2325, |hash: u64, &sample| {
+            (hash ^ u64::from(sample)).wrapping_mul(0x100_0000_01b3)
+        });
+        assert_eq!(hash, want, "seed {seed}: {hash:#x}");
+    }
+}
+
 #[test]
 fn the_second_operating_point_leaves_the_upper_layer_out() {
     let (mut layered, mut ids) = (0, 0);

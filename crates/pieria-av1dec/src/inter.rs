@@ -24,6 +24,7 @@ mod masks;
 mod obmc;
 mod scale;
 mod warp;
+mod whole;
 
 pub(crate) use masks::WedgeMasks;
 pub(crate) use scale::{Geometry, SCALE_SUBPEL_BITS, Scaled};
@@ -351,16 +352,7 @@ impl Painter<'_> {
         };
         let mut work = std::mem::take(&mut self.with.work);
         if let Some((picture, size)) = self.reference_picture(b, reference) {
-            let g = Geometry {
-                x: call.x,
-                y: call.y,
-                w: call.w,
-                h: call.h,
-                sub_x,
-                sub_y,
-                last_x: ((size[0] + sub_x) >> sub_x).saturating_sub(1),
-                last_y: ((size[1] + sub_y) >> sub_y).saturating_sub(1),
-            };
+            let g = Geometry::of(call, (sub_x, sub_y), size);
             // An intra block copy scales as from a frame of the frame's own size.
             let frame = [
                 self.f.hdr.size.frame_width as usize,
@@ -398,6 +390,13 @@ impl Painter<'_> {
         let cand = self.mi(call.cand_row, call.cand_col);
         let is_compound = cand.ref_frame[1] > refs::INTRA;
         let rounding = Rounding::new(is_compound);
+        let interintra = b.is_inter && b.ref_frame[1] == refs::INTRA;
+        if !is_compound && !interintra && self.copy_whole(b, warp, call, &cand) {
+            if b.motion_mode == OBMC {
+                self.overlapped_motion_compensation(b, call.plane, call.w, call.h);
+            }
+            return;
+        }
         let mut preds = std::mem::take(&mut self.with.preds);
         let [first, second] = &mut preds;
         self.predict_list(b, warp, call, 0, rounding, first);
@@ -405,7 +404,6 @@ impl Painter<'_> {
             self.predict_list(b, warp, call, 1, rounding, second);
         }
         let n = call.w * call.h;
-        let interintra = b.is_inter && b.ref_frame[1] == refs::INTRA;
         let kind = if !is_compound && !interintra {
             None
         } else {

@@ -12,7 +12,7 @@ use super::steps::{Held, Lanes};
 use crate::plane::Sample;
 
 /// `SINPI_1_9` to `SINPI_4_9`.
-const SINPI: [i32; 4] = [1321, 2482, 3344, 3803];
+pub(crate) const SINPI: [i32; 4] = [1321, 2482, 3344, 3803];
 
 /// `Round2( x, 12 )`.
 #[inline(always)]
@@ -85,20 +85,21 @@ fn transpose(block: &[[i16; 8]; 8]) -> [[i16; 8]; 8] {
 
 /// Four rows or columns, each value in 32 bits.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Wide([i32; 4]);
+pub(crate) struct Wide([i32; 4]);
 
 impl Lanes for Wide {
+    type Has = ();
     const COUNT: usize = 4;
 
     #[inline(always)]
-    fn from_coefs(from: &[i32]) -> Self {
+    fn from_coefs((): (), from: &[i32]) -> Self {
         let mut to = Self::default();
         to.0.iter_mut().zip(from).for_each(|(t, &v)| *t = v);
         to
     }
 
     #[inline(always)]
-    fn from_mids(from: &[i16]) -> Self {
+    fn from_mids((): (), from: &[i16]) -> Self {
         let mut to = Self::default();
         to.0.iter_mut()
             .zip(from)
@@ -176,20 +177,21 @@ impl Lanes for Wide {
 
 /// Eight rows or columns, each value in 16 bits, which every value of the block fits in.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Narrow([i16; 8]);
+pub(crate) struct Narrow([i16; 8]);
 
 impl Lanes for Narrow {
+    type Has = ();
     const COUNT: usize = 8;
 
     #[inline(always)]
-    fn from_coefs(from: &[i32]) -> Self {
+    fn from_coefs((): (), from: &[i32]) -> Self {
         let mut to = Self::default();
         to.0.iter_mut().zip(from).for_each(|(t, &v)| *t = v as i16);
         to
     }
 
     #[inline(always)]
-    fn from_mids(from: &[i16]) -> Self {
+    fn from_mids((): (), from: &[i16]) -> Self {
         let mut to = Self::default();
         to.0.iter_mut().zip(from).for_each(|(t, &v)| *t = v);
         to
