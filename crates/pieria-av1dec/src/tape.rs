@@ -78,11 +78,12 @@ impl Plan {
         }
     }
 
-    /// The rows of its colour maps, for luma and for chroma: a chroma one has at least four,
-    /// for the blocks above that the chroma of a block of four luma rows covers too.
-    pub(crate) fn map_rows(&self, sub_y: usize) -> [usize; 2] {
-        let rows = self.h4() * 4;
-        [rows, (rows >> sub_y).max(4)]
+    /// The width and height of its colour maps, for luma and for chroma: a chroma one has at
+    /// least four each way, for the blocks beside it that the chroma of a block of four luma
+    /// samples covers too.
+    pub(crate) fn map_sizes(&self, sub: [usize; 2]) -> [[usize; 2]; 2] {
+        let [w, h] = [self.w4() * 4, self.h4() * 4];
+        [[w, h], [(w >> sub[0]).max(4), (h >> sub[1]).max(4)]]
     }
 }
 
@@ -129,7 +130,7 @@ pub(crate) struct Tape {
     /// value above.
     words: Vec<u32>,
     palettes: Vec<Palettes>,
-    /// The colour maps of the blocks with palettes, [`MAP_STRIDE`] entries a row.
+    /// The colour maps of the blocks with palettes, a row after another.
     maps: Vec<u8>,
     warps: Vec<Warp>,
     /// The transform blocks of the block being read, and where the last one is in `words`.
@@ -177,10 +178,41 @@ impl Tape {
         self.words.push((value << 10) as u32 | place as u32);
     }
 
-    /// Adds a colour map of `rows` rows.
-    pub(crate) fn color_map(&mut self, map: &[u8], rows: usize) {
-        let map = map.get(..rows * MAP_STRIDE).unwrap_or_default();
-        self.maps.extend_from_slice(map);
+    /// Adds a colour map of `w` by `h` entries, which `map` holds [`MAP_STRIDE`] a row.
+    pub(crate) fn color_map(&mut self, map: &[u8], [w, h]: [usize; 2]) {
+        for row in map.chunks(MAP_STRIDE).take(h) {
+            self.maps.extend_from_slice(row.get(..w).unwrap_or(row));
+        }
+    }
+
+    /// The bytes it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.plans.capacity() * size_of::<Plan>()
+            + self.words.capacity() * size_of::<u32>()
+            + self.palettes.capacity() * size_of::<Palettes>()
+            + self.maps.capacity()
+            + self.warps.capacity() * size_of::<Warp>()
+    }
+
+    /// The most bytes the tapes of a frame of `blocks` 4x4 blocks, its last superblocks whole,
+    /// may hold when its tiles have `data` bytes.
+    ///
+    /// A block of 4x4 samples has a plan and its transform blocks, one of luma and two of
+    /// chroma for four such blocks; one of 8x8 may have palettes with their colour maps, or a
+    /// warp, besides. A coefficient costs a bit at least, its sign, and there is one for a
+    /// sample at most. A list may have room for twice what is in it.
+    pub(crate) fn most(data: usize, blocks: usize) -> usize {
+        const TRANSFORMS: usize = 6;
+        const SMALLEST: usize = size_of::<Plan>();
+        const PALETTES: usize = size_of::<Palettes>() + 64 + 32;
+        const LARGER: usize = (size_of::<Plan>() + PALETTES + size_of::<Warp>()) / 4;
+        const BLOCK: usize = TRANSFORMS + if SMALLEST > LARGER { SMALLEST } else { LARGER };
+        let coefs = data.saturating_mul(8).min(blocks.saturating_mul(24));
+        let read = blocks
+            .saturating_mul(BLOCK)
+            .saturating_add(coefs.saturating_mul(4));
+        // A list with anything in it has room for four entries at least.
+        read.saturating_mul(2).saturating_add(4 << 10)
     }
 
     /// Adds `b`, whose transform blocks and colour maps were added before it.
@@ -281,9 +313,9 @@ impl<'t> Reel<'t> {
             .unwrap_or_default()
     }
 
-    /// The next colour map, of `rows` rows.
-    pub(crate) fn color_map(&mut self, rows: usize) -> &'t [u8] {
-        take(&mut self.maps, rows * MAP_STRIDE)
+    /// The next colour map, of `w` by `h` entries.
+    pub(crate) fn color_map(&mut self, [w, h]: [usize; 2]) -> &'t [u8] {
+        take(&mut self.maps, w * h)
     }
 
     /// The warp of the block taken last, if one was fitted to it.

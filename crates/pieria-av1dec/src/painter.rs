@@ -90,8 +90,8 @@ impl Workspace {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Extras<'t> {
     pub(crate) palettes: Palettes,
-    /// `ColorMapY` and `ColorMapUV`.
-    pub(crate) maps: [&'t [u8]; 2],
+    /// `ColorMapY` and `ColorMapUV`, each with how many entries a row of it has.
+    pub(crate) maps: [(&'t [u8], usize); 2],
     pub(crate) warp: Option<Warp>,
     /// `MaxLumaW` and `MaxLumaH`: how far its luma is decoded, for chroma from luma.
     pub(crate) max_luma: [usize; 2],
@@ -144,10 +144,10 @@ impl Painter<'_> {
         let mut extras = Extras::default();
         if b.palettes != [false; 2] {
             extras.palettes = reel.palettes();
-            let rows = b.map_rows(self.f.sub_y);
-            for ((map, has), rows) in extras.maps.iter_mut().zip(b.palettes).zip(rows) {
+            let sizes = b.map_sizes([self.f.sub_x, self.f.sub_y]);
+            for ((map, has), size) in extras.maps.iter_mut().zip(b.palettes).zip(sizes) {
                 if has {
-                    *map = reel.color_map(rows);
+                    *map = (reel.color_map(size), size[0]);
                 }
             }
         }

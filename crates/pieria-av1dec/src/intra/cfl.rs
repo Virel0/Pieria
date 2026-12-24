@@ -1,6 +1,5 @@
 //! Palette prediction (7.11.4) and chroma from luma (7.11.5).
 
-use crate::block::MAP_STRIDE;
 use crate::consts::{tx_height, tx_height_log2, tx_width, tx_width_log2};
 use crate::painter::{Extras, Painter};
 use crate::picture::of_either;
@@ -21,14 +20,14 @@ impl Painter<'_> {
     ) {
         let (w, h) = (tx_width(tx), tx_height(tx));
         let palette = at(&extras.palettes, plane);
-        let map = at(&extras.maps, plane.min(1));
+        let (map, stride) = at(&extras.maps, plane.min(1));
         of_either!(&mut *self.picture, p => {
             let to = p.planes.get_mut(plane);
             let rows = to
                 .into_iter()
                 .flat_map(|to| to.rows_mut(start[0], start[1], w, h));
             for (i, row) in rows.enumerate() {
-                let from = (at4[1] * 4 + i) * MAP_STRIDE + at4[0] * 4;
+                let from = (at4[1] * 4 + i) * stride + at4[0] * 4;
                 let indices = map.get(from..).unwrap_or_default();
                 for (sample, &index) in row.iter_mut().zip(indices) {
                     *sample = Sample::new(at(&palette, usize::from(index)).into());

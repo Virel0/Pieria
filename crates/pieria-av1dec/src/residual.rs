@@ -145,7 +145,8 @@ impl<S: Symbols> Tile<'_, S> {
         }
         let (step_x, step_y) = (tx_width(tx) >> 2, tx_height(tx) >> 2);
         let size = tx as u8;
-        self.to.mi.each(col >> sx, row >> sy, step_x, step_y, |m| {
+        let at = [col >> sx << sx, row >> sy << sy];
+        self.to.mi.spread(at, [step_x, step_y], [sx, sy], |m| {
             if let Some(slot) = m.lf_tx.get_mut(plane) {
                 *slot = size;
             }

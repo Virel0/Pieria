@@ -1,51 +1,45 @@
 //! [`Decoder`]: an AV1 stream taken a temporal unit at a time, its frames decoded and the
 //! frames it shows handed on, with the reference slots of `pieria-headers`.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, OnceLock};
 
 use pieria_core::{Error, Limits};
 use pieria_headers::av1::{self as headers, MOST_SLOTS, Stream, kind, obus_within};
 
-use crate::cdf::Cdfs;
 use crate::error::{DecodeError, unsupported};
-use crate::motion_field::SavedMotion;
-use crate::output::{Frame, Stats, write};
-use crate::picture::{Image, of_either};
-use crate::tools::{Tool, Tools};
+use crate::finished::Finished;
+use crate::output::{Frame, Stats};
+use crate::pool::Pools;
+use crate::tools::Tools;
 
+mod events;
 mod filters;
 mod frame;
+mod grained;
+mod job;
+mod merge;
+mod queue;
+mod setup;
+mod threaded;
+mod tiles;
 
+use events::Event;
+use frame::{Found, decode_frame};
+use job::Task;
+use setup::Setup;
+pub(crate) use setup::Stored;
 #[cfg(test)]
-pub(crate) use frame::{End, frame_ctx};
-pub(crate) use frame::{FromUnit, TileSource};
-
-/// `MC_IDENTITY`, the `matrix_coefficients` of a stream that holds RGB.
-const MC_IDENTITY: u8 = 0;
+pub(crate) use setup::frame_ctx;
+use threaded::Workers;
+pub use threaded::{decode_threaded, default_threads};
+#[cfg(test)]
+pub(crate) use tiles::End;
+use tiles::FromUnit;
+pub(crate) use tiles::TileSource;
 
 /// Where a decoded frame goes: a sink taking each frame in output order.
 pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
-
-/// What is kept of a decoded frame while a reference slot holds it.
-#[derive(Debug)]
-pub(crate) struct Stored {
-    pub(crate) picture: Image,
-    /// The CDFs the frame ended with, for a frame that names it its primary reference.
-    pub(crate) cdfs: Cdfs,
-    /// `RefUpscaledWidth` and `RefFrameHeight`.
-    pub(crate) size: [usize; 2],
-    /// `RefMiRows` and `RefMiCols`.
-    pub(crate) mi_rows: usize,
-    pub(crate) mi_cols: usize,
-    /// Whether it is a key frame or an intra-only frame.
-    pub(crate) intra: bool,
-    /// `SavedOrderHints`: the order hint of each of its reference frames.
-    pub(crate) order_hints: [u8; 8],
-    /// `SavedRefFrames` and `SavedMvs`, of each 8x8 block.
-    pub(crate) motion: SavedMotion,
-    /// `SavedSegmentIds`, a row of `mi_cols` after another.
-    pub(crate) segment_ids: Vec<u8>,
-}
 
 /// An AV1 stream being decoded on the processor. Give it each temporal unit in order, in the
 /// low overhead bitstream format (as MP4 and Matroska hold their samples), with
@@ -78,7 +72,15 @@ pub struct Decoder {
     /// The sink's error, once it failed: the decoder is finished.
     failed: Option<std::io::ErrorKind>,
     out: Vec<u8>,
+    pools: Pools,
     stats: Stats,
+    /// What the units pushed led to and isn't counted or handed on yet, in order.
+    pending: VecDeque<Event>,
+    /// The worker threads, if frames decode on several.
+    workers: Option<Workers>,
+    /// Makes every job of the workers panic.
+    #[cfg(test)]
+    panic_jobs: bool,
     /// Why the last unit dropped was unreadable, for the tests' crafted streams.
     #[cfg(test)]
     pub(crate) last_dropped: Option<String>,
@@ -110,7 +112,12 @@ impl Decoder {
             tools: Tools::default(),
             failed: None,
             out: Vec::new(),
+            pools: Pools::default(),
             stats: Stats::default(),
+            pending: VecDeque::new(),
+            workers: None,
+            #[cfg(test)]
+            panic_jobs: false,
             #[cfg(test)]
             last_dropped: None,
         }
@@ -137,10 +144,7 @@ impl Decoder {
 
     /// What the stream held besides its frames, so far.
     pub fn stats(&self) -> Stats {
-        Stats {
-            skipped_pictures: self.stream.skipped_frames(),
-            ..self.stats
-        }
+        self.stats
     }
 
     /// How often the stream so far used `tool`, in debug builds, which count them.
@@ -178,42 +182,110 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        let frames = match self.read_unit(unit) {
+        let read = self.read_unit(unit);
+        self.pending
+            .push_back(Event::Read(self.stream.skipped_frames()));
+        let frames = match read {
             Ok(frames) => frames,
-            Err(e @ (Error::Unsupported { .. } | Error::TooLarge { .. })) => return Err(e.into()),
+            Err(e @ (Error::Unsupported { .. } | Error::TooLarge { .. })) => {
+                return self.refuse(e.into(), sink);
+            }
             Err(e) => {
                 #[cfg(test)]
                 {
                     self.last_dropped = Some(e.to_string());
                 }
                 let _ = e;
-                self.stats.dropped_units += 1;
-                return Ok(());
+                self.pending.push_back(Event::Dropped);
+                return self.deliver(sink, false);
             }
         };
+        let mut data = None;
         for frame in &frames {
             if let Some(decode) = &frame.decode {
-                let stored = self.decode_frame(source, frame, decode)?;
-                let stored = Arc::new(stored);
-                self.last = Some(Arc::clone(&stored));
-                if let Some(slot) = self.slots.get_mut(usize::from(decode.slot)) {
-                    *slot = Some(stored);
+                let decoded = self.setup(frame, decode).and_then(|setup| {
+                    if self.workers.is_some() {
+                        let data = data.get_or_insert_with(|| Arc::from(unit));
+                        self.send(setup, Arc::clone(data))
+                    } else {
+                        self.decode(&setup, source)
+                    }
+                });
+                match decoded {
+                    Ok(stored) => self.keep(decode.slot, stored),
+                    Err(e) => return self.refuse(e, sink),
                 }
-                self.stats.pictures += 1;
             }
             if let Some(shown) = &frame.shown {
-                self.show(shown, sink)?;
+                match self.showing(shown) {
+                    Ok(showing) => self.pending.push_back(Event::Shown(Box::new(showing))),
+                    Err(e) => return self.refuse(e, sink),
+                }
             }
+            self.deliver(sink, false)?;
         }
-        Ok(())
+        self.deliver(sink, false)
     }
 
-    /// Ends the stream. Every frame shown has been handed on already: AV1 shows each frame
-    /// in the unit that completes it.
-    pub fn finish(&mut self, _sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+    /// Ends the stream with the refusal `why`, once what came before it is handed on: the
+    /// sink may fail at that, which then ends it as it would have on one thread.
+    fn refuse(&mut self, why: DecodeError, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        self.deliver(sink, true)?;
+        Err(why)
+    }
+
+    /// Decodes the frame of `setup` on this thread. Gives what is kept of it.
+    fn decode<T: TileSource>(
+        &mut self,
+        setup: &Setup,
+        source: &mut T,
+    ) -> Result<Arc<Stored>, DecodeError> {
+        let (mut found, mut tools) = (Found::default(), Tools::default());
+        let stored = decode_frame(source, setup, &mut found, &mut tools)?;
+        let report = Arc::new(OnceLock::from((found, tools)));
+        self.pending
+            .push_back(Event::Decoded(setup.missing, report));
+        Ok(Arc::new(stored))
+    }
+
+    /// Hands the frame of `setup`, whose tiles are in `unit`, to the workers. Gives what is
+    /// kept of it, which they fill.
+    fn send(&mut self, setup: Setup, unit: Arc<[u8]>) -> Result<Arc<Stored>, DecodeError> {
+        let Some(workers) = &mut self.workers else {
+            return Err(Error::Thread.into());
+        };
+        let picture = Finished::new(setup.shape());
+        let stored = Arc::new(Stored::new(&setup.ctx_unread(), picture));
+        let missing = setup.missing;
+        #[allow(unused_mut, reason = "a test changes it")]
+        let mut task = Task::new(setup, unit, Arc::clone(&stored));
+        #[cfg(test)]
+        {
+            task.panics = self.panic_jobs;
+        }
+        let report = Arc::clone(&task.report);
+        workers.queue.send(task)?;
+        workers.pending += 1;
+        self.pending.push_back(Event::Decoded(missing, report));
+        Ok(stored)
+    }
+
+    /// Puts a frame in its slot of the picture buffer.
+    fn keep(&mut self, slot: u8, stored: Arc<Stored>) {
+        self.last = Some(Arc::clone(&stored));
+        if let Some(slot) = self.slots.get_mut(usize::from(slot)) {
+            *slot = Some(stored);
+        }
+    }
+
+    /// Ends the stream, handing on the frames still with the worker threads. On one thread
+    /// every frame shown has been handed on already: AV1 shows each frame in the unit that
+    /// completes it.
+    pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
+        self.deliver(sink, true)?;
         self.slots = Default::default();
         self.last = None;
         Ok(())
@@ -240,57 +312,6 @@ impl Decoder {
             });
         }
         Ok(frames)
-    }
-
-    /// Hands on the frame `shown` names.
-    fn show(&mut self, shown: &headers::Shown, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
-        let Some(Some(stored)) = self.slots.get(usize::from(shown.slot)) else {
-            self.stats.missing_references += 1;
-            return Ok(());
-        };
-        let grain = &shown.film_grain;
-        let mut grained = None;
-        if self.film_grain && grain.apply_grain {
-            let identity = self
-                .stream
-                .sequence()
-                .is_some_and(|seq| seq.color_config.matrix_coefficients == MC_IDENTITY);
-            let mut copy = stored.picture.clone_within(&self.limits)?;
-            of_either!(&mut copy, p => crate::grain::apply(grain, p, identity, &self.limits))?;
-            // Counted where the grain changes samples: some plane has scaling points.
-            let luma = grain.num_y_points > 0;
-            let any = luma || grain.num_cb_points > 0 || grain.num_cr_points > 0;
-            self.tools.hit_if(any, Tool::FilmGrain);
-            self.tools
-                .hit_if(any && grain.overlap_flag, Tool::FilmGrainOverlap);
-            let from_luma = luma && grain.chroma_scaling_from_luma;
-            self.tools.hit_if(from_luma, Tool::FilmGrainChromaFromLuma);
-            self.tools
-                .hit_if(any && !grain.update_grain, Tool::FilmGrainFromReference);
-            grained = Some(copy);
-        }
-        let picture = grained.as_ref().unwrap_or(&stored.picture);
-        let size = of_either!(picture, p => {
-            write(p, &mut self.out);
-            [p.width as u32, p.height as u32]
-        });
-        let (bit_depth, monochrome) = picture.format();
-        let frame = Frame {
-            size,
-            render_size: [shown.render_size.0, shown.render_size.1],
-            bit_depth: bit_depth as u8,
-            monochrome,
-            data: &self.out,
-            order: self.shown,
-            tag: self.tag,
-        };
-        if let Err(e) = sink(&frame) {
-            self.failed = Some(e.kind());
-            return Err(DecodeError::Write(e.kind()));
-        }
-        self.shown = self.shown.wrapping_add(1);
-        self.stats.frames += 1;
-        Ok(())
     }
 }
 

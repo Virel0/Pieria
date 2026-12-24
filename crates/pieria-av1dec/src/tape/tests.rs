@@ -1,5 +1,5 @@
 use super::*;
-use crate::consts::{block, block_height};
+use crate::consts::{block, block_height, block_width};
 use crate::craft::test_frame;
 
 #[test]
@@ -50,19 +50,16 @@ fn a_reel_gives_a_superblocks_blocks_and_stops() {
 }
 
 #[test]
-fn a_colour_map_has_the_rows_that_were_read() {
+fn a_colour_map_has_the_size_that_was_read() {
     test_frame(|f| {
         for size in 0..block::INVALID {
             let mut tape = Tape::default();
             tape.block(&Block::plain(f, 0, 0, size), None);
             let b = *tape.reel().block(0, 0, 32).unwrap();
-            // `onscreenHeight` and `blockHeight` of `palette_tokens( )`.
-            let luma = block_height(size);
-            let mut chroma = luma >> 1;
-            if chroma < 4 {
-                chroma += 2;
-            }
-            assert_eq!(b.map_rows(1), [luma, chroma], "size {size}");
+            // `blockWidth` and `blockHeight` of `palette_tokens( )`.
+            let luma = [block_width(size), block_height(size)];
+            let chroma = luma.map(|n| if n >> 1 < 4 { (n >> 1) + 2 } else { n >> 1 });
+            assert_eq!(b.map_sizes([1, 1]), [luma, chroma], "size {size}");
         }
     });
 }

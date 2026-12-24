@@ -6,7 +6,7 @@ use pieria_av1_tables::{DIV_LUT, WARPED_FILTERS};
 use super::{Geometry, Rounding};
 use crate::block::Block;
 use crate::mvpred::WarpSamples;
-use crate::plane::{Plane, Sample};
+use crate::plane::{Lines, Sample};
 use crate::util::{at, round2, round2_signed};
 
 /// `WARPEDMODEL_PREC_BITS` and the constants beside it.
@@ -95,6 +95,32 @@ impl Warp {
     pub(crate) fn fitted(b: &Block) -> Option<Self> {
         warp_estimation(b, &b.warp).and_then(Self::of)
     }
+
+    /// Where the centre of the 8x8 section at (`x`, `y`) of a block's plane lies in the
+    /// reference plane, in 1/65536 of a sample.
+    fn centre(&self, g: &Geometry, x: usize, y: usize) -> (i64, i64) {
+        let p = self.params.map(i64::from);
+        let src_x = ((g.x + x + 4) << g.sub_x) as i64;
+        let src_y = ((g.y + y + 4) << g.sub_y) as i64;
+        let dst_x = p[2] * src_x + p[3] * src_y + p[0];
+        let dst_y = p[4] * src_x + p[5] * src_y + p[1];
+        (dst_x >> g.sub_x, dst_y >> g.sub_y)
+    }
+
+    /// How many rows of the reference plane from its first the block's prediction reads.
+    pub(super) fn reach(&self, g: &Geometry) -> usize {
+        // The centres' places are linear in the sections': the lowest is a corner's.
+        let last = |n: usize| (n.div_ceil(8).max(1) - 1) * 8;
+        let corners = [
+            (0, 0),
+            (last(g.w), 0),
+            (0, last(g.h)),
+            (last(g.w), last(g.h)),
+        ];
+        let lowest = corners.map(|(x, y)| self.centre(g, x, y).1 >> PREC_BITS);
+        // The filters read seven rows below a section's centre.
+        g.rows_to(lowest.into_iter().max().unwrap_or(0) + 7)
+    }
 }
 
 /// `ls_product( a, b )`.
@@ -154,13 +180,13 @@ pub(crate) fn warp_estimation(b: &Block, samples: &WarpSamples) -> Option<[i32; 
 /// The block warp process for every 8x8 section of a block: `pred`, `g.w` samples a row,
 /// takes the block warped by `warp` from `reference`.
 pub(crate) fn block_warp<T: Sample>(
-    reference: &Plane<T>,
+    reference: Lines<'_, T>,
     g: &Geometry,
-    &Warp { params, shear }: &Warp,
+    warp: &Warp,
     rounding: Rounding,
     pred: &mut [i16],
 ) {
-    let p = params.map(i64::from);
+    let shear = warp.shear;
     let (last_x, last_y) = (g.last_x as i64, g.last_y as i64);
     let taps = |offset: i64| {
         let at = (round2(offset as i32, DIFF_PREC_BITS) as i64 + PIXEL_PREC_SHIFTS).clamp(0, 192)
@@ -169,11 +195,7 @@ pub(crate) fn block_warp<T: Sample>(
     };
     for i8 in 0..g.h.div_ceil(8) {
         for j8 in 0..g.w.div_ceil(8) {
-            let src_x = ((g.x + j8 * 8 + 4) << g.sub_x) as i64;
-            let src_y = ((g.y + i8 * 8 + 4) << g.sub_y) as i64;
-            let dst_x = p[2] * src_x + p[3] * src_y + p[0];
-            let dst_y = p[4] * src_x + p[5] * src_y + p[1];
-            let (x4, y4) = (dst_x >> g.sub_x, dst_y >> g.sub_y);
+            let (x4, y4) = warp.centre(g, j8 * 8, i8 * 8);
             let (ix4, sx4) = (x4 >> PREC_BITS, x4 & ((1 << PREC_BITS) - 1));
             let (iy4, sy4) = (y4 >> PREC_BITS, y4 & ((1 << PREC_BITS) - 1));
             let mut intermediate = [[0i32; 8]; 15];

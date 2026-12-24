@@ -16,6 +16,9 @@
 //! [`Decoder::set_film_grain`] says otherwise. A tile whose data breaks off is concealed and
 //! counted, and a reference frame the stream never held predicts grey.
 //!
+//! [`decode_threaded`] gives a decoder whose frames decode on worker threads, several at once,
+//! with the same frames, stats and errors; [`default_threads`] says on how many.
+//!
 //! What it doesn't decode is refused as unsupported: the High and Professional profiles, 12
 //! bits, large scale tile decoding, and operating points with several spatial layers.
 //!
@@ -35,6 +38,7 @@ mod deblock;
 mod decoder;
 mod ec;
 mod error;
+mod finished;
 mod frame;
 mod grain;
 mod inter;
@@ -45,9 +49,12 @@ mod output;
 mod painter;
 mod picture;
 mod plane;
+mod pool;
 mod recon;
 mod residual;
 mod restore;
+#[allow(unsafe_code)]
+mod shared;
 #[allow(unsafe_code)]
 mod simd;
 mod superres;
@@ -60,7 +67,7 @@ mod transform;
 pub mod twins;
 mod util;
 
-pub use decoder::{Decoder, Sink};
+pub use decoder::{Decoder, Sink, decode_threaded, default_threads};
 pub use error::DecodeError;
 pub use output::{Frame, Stats};
 pub use tools::Tool;

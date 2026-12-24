@@ -60,9 +60,9 @@ pub(crate) struct Contexts {
 impl Contexts {
     /// Contexts for a frame of `cols` by `rows` 4x4 blocks.
     fn new(cols: usize, rows: usize, limits: &Limits) -> Result<Self, Error> {
+        Scratch::fits(cols, rows, limits)?;
         // Blocks reach up to a superblock past the frame's edge.
         let (cols, rows) = (cols + 32, rows + 32);
-        limits.allocation(((cols + rows) * 48) as u64, 0)?;
         let line = |n: usize| [vec![0u8; n], vec![0u8; n], vec![0u8; n]];
         Ok(Self {
             above_level: line(cols),
@@ -104,6 +104,12 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
+    /// Whether the scratch space of a frame of `cols` by `rows` 4x4 blocks is within `limits`.
+    pub(crate) fn fits(cols: usize, rows: usize, limits: &Limits) -> Result<(), Error> {
+        limits.allocation(((cols + rows + 64) * 48) as u64, 0)?;
+        Ok(())
+    }
+
     /// Scratch space for the tiles of a frame of `cols` by `rows` 4x4 blocks.
     pub(crate) fn new(cols: usize, rows: usize, limits: &Limits) -> Result<Self, Error> {
         Ok(Self {
@@ -112,6 +118,11 @@ impl Scratch {
             color_map: [vec![0; 64 * 64], vec![0; 64 * 64]],
             tape: Tape::default(),
         })
+    }
+
+    /// What was read into it last.
+    pub(crate) fn into_tape(self) -> Tape {
+        self.tape
     }
 }
 

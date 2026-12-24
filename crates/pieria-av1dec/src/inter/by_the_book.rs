@@ -5,6 +5,7 @@
 use pieria_core::Limits;
 
 use super::*;
+use crate::plane::Plane;
 
 /// The block inter prediction process (7.11.3.4): `pred`, `g.w` samples a row, takes the
 /// block from `reference` at `at`, through the filters `filters` (vertical, horizontal).

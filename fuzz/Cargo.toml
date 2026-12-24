@@ -390,6 +390,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "av1dec_threads"
+path = "fuzz_targets/av1dec_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "av1_simd"
 path = "fuzz_targets/av1_simd.rs"
 test = false

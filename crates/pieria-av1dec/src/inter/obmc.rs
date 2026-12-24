@@ -41,6 +41,7 @@ impl Painter<'_> {
         let Some(reference) = self.f.reference(mi.ref_frame[0]) else {
             return;
         };
+        let size = reference.size();
         let g = Geometry {
             x: pred_x,
             y: pred_y,
@@ -48,18 +49,17 @@ impl Painter<'_> {
             h: pred_h,
             sub_x,
             sub_y,
-            last_x: ((reference.size[0] + sub_x) >> sub_x).saturating_sub(1),
-            last_y: ((reference.size[1] + sub_y) >> sub_y).saturating_sub(1),
+            last_x: ((size[0] + sub_x) >> sub_x).saturating_sub(1),
+            last_y: ((size[1] + sub_y) >> sub_y).saturating_sub(1),
         };
-        let start = self
-            .f
-            .scale_mv(plane, reference.size, pred_x, pred_y, mi.mv[0]);
+        let start = self.f.scale_mv(plane, size, pred_x, pred_y, mi.mv[0]);
         let rounding = Rounding::new(false);
         let mut work = std::mem::take(&mut self.with.work);
         let mut preds = std::mem::take(&mut self.with.preds);
         let [pred, _] = &mut preds;
-        of_either!(&reference.picture, p => {
-            if let Some(from) = p.planes.get(plane) {
+        reference.picture.wait(start.reach(&g) << sub_y);
+        of_either!(reference.picture.view(), p => {
+            if let Some(&from) = p.planes.get(plane) {
                 predict_block(from, &g, &start, mi.interp_filter, rounding, &mut work, pred);
             }
         });

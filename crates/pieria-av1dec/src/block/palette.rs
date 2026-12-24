@@ -276,7 +276,7 @@ impl<S: Symbols> Tile<'_, S> {
         for i in on_h..block_h.min(64) {
             map.copy_within((on_h - 1) * MAP_STRIDE..on_h * MAP_STRIDE, i * MAP_STRIDE);
         }
-        self.tape.color_map(map, block_h);
+        self.tape.color_map(map, block);
     }
 
     /// `palette_tokens( )`.
