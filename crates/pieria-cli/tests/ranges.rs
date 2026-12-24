@@ -8,6 +8,10 @@
 
 #[path = "ranges/fallback.rs"]
 mod fallback;
+
+#[path = "ranges/m2ts.rs"]
+mod m2ts;
+
 #[path = "ranges/surround.rs"]
 mod surround;
 

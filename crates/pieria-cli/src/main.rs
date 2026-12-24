@@ -112,6 +112,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria probe-source
        pieria keyframes-source [STREAM]
        pieria keyframes-source STREAM --avc-idr
+       pieria keyframes-source 0 --m2ts-avc
+       pieria segment-source 0 1 first|START_NS end|END_NS --m2ts-avc
        pieria subtitles-source STREAM --to webvtt
        pieria segment-source VIDEO AUDIO|aac:INDEX|aac51:INDEX|none first|START_NS end|END_NS
        pieria init-source VIDEO AUDIO|aac:INDEX|aac51:INDEX|none [--dolby-vision|--dolby-vision-81|--dolby-vision-base]
@@ -219,6 +221,12 @@ impl Failure {
 fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
+        [command, rest @ .., option]
+            if option == "--m2ts-avc"
+                && (command == "segment-source" || command == "keyframes-source") =>
+        {
+            ranges::m2ts_job(command, rest)
+        }
         [command, rest @ ..]
             if command == "segment-source"
                 || command == "init-source"

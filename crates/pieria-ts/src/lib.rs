@@ -13,6 +13,8 @@
 
 #![forbid(unsafe_code)]
 
+mod clip;
+pub use clip::avc_clip;
 mod packet;
 mod payloads;
 mod pes;
