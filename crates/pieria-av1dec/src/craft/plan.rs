@@ -122,9 +122,12 @@ pub(crate) fn frame_spec(
     }
     let deltas = config.deltas && rng.one_in(2);
     let allow_screen_content_tools = rng.one_in(2);
-    let screen_content = match seq.screen_content {
-        2 => allow_screen_content_tools,
-        forced => forced == 1 || seq.reduced_still_picture && allow_screen_content_tools,
+    // A reduced still picture header leaves the choice to the frame, whatever the sequence
+    // would say.
+    let screen_content = if seq.frames_choose_screen_content() {
+        allow_screen_content_tools
+    } else {
+        seq.screen_content == 1
     };
     let refresh_frame_flags = match frame_type {
         0 if rng.one_in(2) => 0xFF,

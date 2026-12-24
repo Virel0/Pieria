@@ -124,7 +124,7 @@ impl FrameCtx<'_> {
     pub(crate) fn estimate_motion_field(&self, limits: &Limits) -> Result<MotionField, Error> {
         let (w8, h8) = (self.mi_cols >> 1, self.mi_rows >> 1);
         let count = limits.elements((7 * w8 * h8) as u64, 0)?;
-        limits.allocation((count * size_of::<Mv>()) as u64, 0)?;
+        limits.allocation((count * size_of::<[Mv; 2]>()) as u64, 0)?;
         let mut field = MotionField {
             mvs: vec![[NO_MV; 2]; count],
             w8,

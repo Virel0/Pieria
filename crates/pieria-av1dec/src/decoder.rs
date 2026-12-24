@@ -156,6 +156,11 @@ impl Decoder {
 
     /// Takes the next temporal unit, handing the frame it shows to `sink`. Refuses a stream
     /// the decoder doesn't decode, and stops when the sink fails.
+    ///
+    /// After a refusal (`Error::Unsupported` or `Error::TooLarge`) the stream is over for
+    /// this decoder: the unit's headers have been taken but its frame was not decoded, so
+    /// later units would predict from frames that aren't there. Start again with a new
+    /// decoder, at a key frame, if the rest is wanted.
     pub fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         self.push_from(unit, &mut FromUnit(unit), sink)
     }

@@ -207,6 +207,7 @@ impl Decoder {
         let limits = self.limits;
         let size = &header.size;
         let (cols, rows) = (size.mi_cols as usize, size.mi_rows as usize);
+        let (mi, cdef_idx) = grids(cols, rows, &limits)?;
         let mut canvas = Canvas {
             picture: Picture::new(
                 size.frame_width as usize,
@@ -215,9 +216,8 @@ impl Decoder {
                 color.mono_chrome,
                 &limits,
             )?,
-            // Blocks reach up to a superblock past the frame's last 4x4 block.
-            mi: Grid::new(cols + 32, rows + 32, &limits)?,
-            cdef_idx: Grid::new(cols.div_ceil(16) + 2, rows.div_ceil(16) + 2, &limits)?,
+            mi,
+            cdef_idx,
             lr: LrUnits::default(),
         };
         let cdfs = self.start_cdfs(header, decode);
@@ -361,5 +361,50 @@ impl Decoder {
         let ref_slot = at(&header.ref_frame_idx, usize::from(header.primary_ref_frame));
         let picture = at(&decode.pictures, usize::from(ref_slot))?;
         self.slots.get(usize::from(picture))?.clone()
+    }
+}
+
+/// The grids of a frame of `cols` by `rows` 4x4 blocks: what each block leaves, and
+/// `cdef_idx` of each 64x64 block.
+pub(super) fn grids(
+    cols: usize,
+    rows: usize,
+    limits: &pieria_core::Limits,
+) -> Result<(Grid<Mi>, Grid<i8>), pieria_core::Error> {
+    // Blocks reach up to a superblock past the frame's last 4x4 block.
+    let mi = Grid::new(cols + 32, rows + 32, limits)?;
+    let cdef_idx = Grid::new(cols.div_ceil(16) + 2, rows.div_ceil(16) + 2, limits)?;
+    Ok((mi, cdef_idx))
+}
+
+#[cfg(test)]
+mod tests {
+    use pieria_core::Limits;
+
+    use super::grids;
+    use crate::picture::Picture;
+    use crate::tile::Scratch;
+
+    #[test]
+    fn what_an_8k_frame_needs_fits_the_default_limits() {
+        let limits = Limits::default();
+        let (width, height) = (7680usize, 4320usize);
+        let (cols, rows) = (2 * ((width + 7) >> 3), 2 * ((height + 7) >> 3));
+        Picture::new(width, height, 10, false, &limits).unwrap();
+        let (mi, _) = grids(cols, rows, &limits).unwrap();
+        // Every block is there, to the last past the frame's corner.
+        assert_eq!((mi.width, mi.height), (cols + 32, rows + 32));
+        assert!(!mi.get(cols + 31, rows + 31).skip);
+        Scratch::new(cols, rows, &limits).unwrap();
+        // An inter frame's motion field too.
+        crate::craft::test_frame(|plain| {
+            let mut hdr = plain.hdr.clone();
+            (hdr.size.frame_width, hdr.size.frame_height) = (width as u32, height as u32);
+            (hdr.size.mi_cols, hdr.size.mi_rows) = (cols as u32, rows as u32);
+            let f = super::frame_ctx(plain.seq, &hdr, None);
+            f.estimate_motion_field(&limits).unwrap();
+        });
+        // And a frame past what the limits allow is still refused.
+        assert!(grids(1 << 20, 1 << 20, &limits).is_err());
     }
 }

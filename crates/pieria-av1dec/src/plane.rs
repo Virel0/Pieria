@@ -71,22 +71,31 @@ impl Plane {
     }
 }
 
-/// A value for each block of a picture, in a grid `width` blocks across.
+/// A value for each block of a picture, in a grid `width` blocks across. Its rows are held in
+/// bands of [`BAND`], each an allocation of its own, so that a large picture's grid stays
+/// within the limit on one allocation.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Grid<T> {
-    data: Vec<T>,
+    bands: Vec<Vec<T>>,
     pub(crate) width: usize,
     pub(crate) height: usize,
 }
+
+/// How many rows of a grid one allocation holds.
+const BAND: usize = 64;
 
 impl<T: Copy + Default> Grid<T> {
     /// A grid of `width` by `height` default values, within `limits`.
     pub(crate) fn new(width: usize, height: usize, limits: &Limits) -> Result<Self, Error> {
         let count = (width as u64).saturating_mul(height as u64);
-        let len = limits.elements(count, 0)?;
-        limits.allocation(count.saturating_mul(size_of::<T>() as u64), 0)?;
+        limits.elements(count, 0)?;
+        let band = (width as u64).saturating_mul(BAND as u64);
+        limits.allocation(band.saturating_mul(size_of::<T>() as u64), 0)?;
+        let bands = (0..height.div_ceil(BAND))
+            .map(|i| vec![T::default(); width * BAND.min(height - i * BAND)])
+            .collect();
         Ok(Self {
-            data: vec![T::default(); len],
+            bands,
             width,
             height,
         })
@@ -98,8 +107,9 @@ impl<T: Copy + Default> Grid<T> {
         if x >= self.width {
             return T::default();
         }
-        self.data
-            .get(y * self.width + x)
+        self.bands
+            .get(y / BAND)
+            .and_then(|band| band.get((y % BAND) * self.width + x))
             .copied()
             .unwrap_or_default()
     }
@@ -109,12 +119,12 @@ impl<T: Copy + Default> Grid<T> {
     pub(crate) fn each(&mut self, x: usize, y: usize, w: usize, h: usize, f: impl Fn(&mut T)) {
         let x1 = (x + w).min(self.width);
         for row in y..(y + h).min(self.height) {
-            let at = row * self.width;
-            for v in self
-                .data
-                .get_mut(at + x.min(x1)..at + x1)
-                .unwrap_or_default()
-            {
+            let at = (row % BAND) * self.width;
+            let values = self
+                .bands
+                .get_mut(row / BAND)
+                .and_then(|band| band.get_mut(at + x.min(x1)..at + x1));
+            for v in values.unwrap_or_default() {
                 f(v);
             }
         }
