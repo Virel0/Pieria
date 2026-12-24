@@ -32,7 +32,8 @@ frames with intra block copy, then the loop filters, superres and film grain.
   itself or wants what the stream predicts from.
 - **Layers:** the temporal layers of the operating point chosen (`Decoder::set_operating_point`,
   the first by default) are decoded and the others' OBUs passed over, as `pieria-headers`
-  reads them. An operating point with more than one spatial layer is refused as unsupported.
+  reads them. An operating point with more than one spatial layer is refused as unsupported,
+  and so is one the sequence header doesn't list.
 - **Refused as unsupported** (`Error::Unsupported`), as the first frame needing it comes: the
   High and Professional profiles (so 4:4:4, 4:2:2 and 12 bits), large scale tile decoding,
   and operating points with several spatial layers. After a refusal the stream is over for

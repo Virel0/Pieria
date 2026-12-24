@@ -23,7 +23,7 @@ fn own(name: &str) -> PathBuf {
 }
 
 /// The streams `files/make.sh` makes.
-const OWN: [&str; 25] = [
+const OWN: [&str; 22] = [
     "svt-intra",
     "svt-intra10",
     "svt-screen",
@@ -36,29 +36,28 @@ const OWN: [&str; 25] = [
     "svt-selfguided",
     "svt-superres",
     "svt-grain10",
-    "crafted-11",
-    "crafted-52",
-    "crafted-55",
-    "crafted-62",
-    "crafted-75",
-    "crafted-84",
-    "crafted-91",
-    "crafted-107",
-    "crafted-113",
-    "crafted-129",
-    "crafted-146",
-    "crafted-153",
-    "crafted-181",
+    "crafted-76",
+    "crafted-83",
+    "crafted-85",
+    "crafted-122",
+    "crafted-134",
+    "crafted-144",
+    "crafted-187",
+    "crafted-195",
+    "crafted-205",
+    "crafted-217",
 ];
 
 /// Those of them whose film grain changes their frames, which have the frames without it
 /// in `NAME.plain.crc`.
-const GRAINED: [&str; 5] = [
+const GRAINED: [&str; 7] = [
     "svt-grain10",
-    "crafted-62",
-    "crafted-84",
-    "crafted-107",
-    "crafted-129",
+    "crafted-83",
+    "crafted-122",
+    "crafted-144",
+    "crafted-187",
+    "crafted-205",
+    "crafted-217",
 ];
 
 /// Each frame's CRC-32 and size, and the stats.

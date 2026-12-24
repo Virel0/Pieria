@@ -64,6 +64,12 @@ fn main() -> Result<(), Failure> {
     let mut out = std::io::BufWriter::new(std::fs::File::create(&args[2])?);
     let limits = Limits::default();
     let mut decoder = Decoder::new(&limits);
+    if let Some(point) = std::env::var("AV1_OPPOINT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+    {
+        decoder.set_operating_point(point);
+    }
     if std::env::var_os("AV1_NO_GRAIN").is_some() {
         decoder.set_film_grain(false);
     }

@@ -404,6 +404,20 @@ mod tests {
             let f = super::frame_ctx(plain.seq, &hdr, None);
             f.estimate_motion_field(&limits).unwrap();
         });
+        // The filters after the tiles: a copy of the frame, its restoration units at their
+        // smallest, and film grain's noise.
+        let picture = Picture::new(width, height, 10, false, &limits).unwrap();
+        picture.clone_within(&limits).unwrap();
+        crate::craft::test_frame(|plain| {
+            let mut hdr = plain.hdr.clone();
+            (hdr.size.frame_width, hdr.size.frame_height) = (width as u32, height as u32);
+            hdr.size.upscaled_width = width as u32;
+            hdr.loop_restoration.frame_restoration_type = [1; 3];
+            hdr.loop_restoration.loop_restoration_size = [64, 32, 32];
+            let f = super::frame_ctx(plain.seq, &hdr, None);
+            crate::restore::LrUnits::new(&f, &limits).unwrap();
+        });
+        crate::grain::noise_fits(&picture, &limits).unwrap();
         // And a frame past what the limits allow is still refused.
         assert!(grids(1 << 20, 1 << 20, &limits).is_err());
     }

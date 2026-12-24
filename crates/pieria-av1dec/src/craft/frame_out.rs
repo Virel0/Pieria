@@ -49,6 +49,10 @@ pub(crate) struct FrameSpec {
     pub(crate) allow_intrabc: bool,
     /// What an inter frame says besides.
     pub(crate) inter: InterSpec,
+    /// `current_frame_id`, and the ID of the frame in each reference slot, in a stream with
+    /// frame IDs.
+    pub(crate) frame_id: u32,
+    pub(crate) slot_ids: [u32; 8],
 }
 
 /// The fields of an inter frame's header that an intra frame's lacks.
@@ -241,6 +245,9 @@ impl FrameSpec {
             // An intra frame sets force_integer_mv whatever it reads.
             w.flag(!self.is_inter() || self.inter.force_integer_mv);
         }
+        if let Some([bits, _]) = seq.id_bits() {
+            w.f(u64::from(self.frame_id), bits);
+        }
         if !seq.reduced_still_picture && self.frame_type != 3 {
             w.flag(self.size.is_some());
         }
@@ -289,6 +296,15 @@ impl FrameSpec {
         }
         for idx in inter.ref_frame_idx {
             w.f(u64::from(idx), 3);
+            if let Some([bits, delta_bits]) = seq.id_bits() {
+                // delta_frame_id_minus_1: how far back the reference frame's ID is.
+                let back = self.frame_id.wrapping_sub(self.slot_ids[usize::from(idx)]);
+                let delta = back & ((1 << bits) - 1);
+                w.f(
+                    u64::from(delta.wrapping_sub(1)) & ((1 << delta_bits) - 1),
+                    delta_bits,
+                );
+            }
         }
         if self.size.is_some() && !self.error_resilient() {
             // frame_size_with_refs( ): found_ref 0 for each reference frame, then the sizes.

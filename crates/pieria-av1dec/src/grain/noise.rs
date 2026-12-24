@@ -13,7 +13,7 @@ const STRIPE_ROWS: usize = 34;
 
 /// `noiseImage`: for each plane, a noise value for each sample, `width` a row.
 pub(super) struct NoiseImage {
-    planes: [Vec<i32>; 3],
+    planes: [Vec<i16>; 3],
     widths: [usize; 3],
 }
 
@@ -104,8 +104,9 @@ pub(super) fn noise_image(
     for plane in 0..planes {
         let sub = usize::from(plane > 0);
         let [w, h] = plane_size(picture, plane);
-        limits.allocation((w * h * 4) as u64, 0)?;
-        let mut out = vec![0i32; w * h];
+        // Grain stays within the sample range about zero, so 16 bits hold it.
+        limits.allocation((w * h * 2) as u64, 0)?;
+        let mut out = vec![0i16; w * h];
         let stride = stripe_stride(picture.width);
         let rows_per_stripe = 32 >> sub;
         let mut previous: Vec<i32> = Vec::new();
@@ -126,7 +127,7 @@ pub(super) fn noise_image(
                             g = round2(sum, 5).clamp(depth.min, depth.max);
                         }
                     }
-                    *slot = g;
+                    *slot = g as i16;
                 }
             }
             previous = current;
@@ -206,7 +207,7 @@ pub(super) fn add(
                         ((combined >> 6) + ((i32::from(offset) - 256) << up))
                             .clamp(0, (1 << bits) - 1)
                     };
-                    let grain = at(noise, y * cw + x);
+                    let grain = i32::from(at(noise, y * cw + x));
                     let scaled = round2(scale(lut, merged, bits) * grain, shift);
                     plane_data.set(x, y, (orig + scaled).clamp(min, max_chroma) as u16);
                 }
@@ -220,7 +221,10 @@ pub(super) fn add(
     for y in 0..h {
         for x in 0..w {
             let orig = i32::from(luma.get(x, y));
-            let scaled = round2(scale(&luts[0], orig, bits) * at(noise, y * w + x), shift);
+            let scaled = round2(
+                scale(&luts[0], orig, bits) * i32::from(at(noise, y * w + x)),
+                shift,
+            );
             luma.set(x, y, (orig + scaled).clamp(min, max_luma) as u16);
         }
     }

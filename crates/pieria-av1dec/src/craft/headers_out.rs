@@ -34,10 +34,23 @@ pub(crate) struct Sequence {
     pub(crate) dual_filter: bool,
     pub(crate) jnt_comp: bool,
     pub(crate) ref_frame_mvs: bool,
+    /// With `frame_id_numbers_present_flag`: `delta_frame_id_length_minus_2` and
+    /// `additional_frame_id_length_minus_1`.
+    pub(crate) frame_ids: Option<[u8; 2]>,
+    /// Whether the stream has two temporal layers and two operating points: every layer,
+    /// then the lower one alone.
+    pub(crate) layers: bool,
 }
 
 impl Sequence {
     /// The bits a frame size takes, less one.
+    /// How many bits a frame's ID takes, and the difference from a reference frame's, in a
+    /// stream with frame IDs.
+    pub(crate) fn id_bits(&self) -> Option<[u32; 2]> {
+        let [delta, additional] = self.frame_ids?.map(u32::from);
+        Some([delta + 2 + additional + 1, delta + 2])
+    }
+
     pub(super) fn size_bits(&self) -> [u32; 2] {
         self.size
             .map(|s| (usize::BITS - (s - 1).leading_zeros()).max(1) - 1)
@@ -53,16 +66,26 @@ impl Sequence {
         if self.reduced_still_picture {
             w.f(8, 5);
         } else {
-            // No timing info, no display delay, one operating point of every layer, at
-            // level 5.1 and the main tier.
-            w.f(0, 1).f(0, 1).f(0, 5).f(0, 12).f(13, 5).f(0, 1);
+            // No timing info, no display delay; each operating point at level 5.1 and the
+            // main tier.
+            w.f(0, 1).f(0, 1);
+            if self.layers {
+                // Temporal layers 0 and 1 of spatial layer 0, then temporal layer 0 alone.
+                w.f(1, 5).f(0x103, 12).f(13, 5).f(0, 1);
+                w.f(0x101, 12).f(13, 5).f(0, 1);
+            } else {
+                w.f(0, 5).f(0, 12).f(13, 5).f(0, 1);
+            }
         }
         let [wb, hb] = self.size_bits();
         w.f(u64::from(wb), 4).f(u64::from(hb), 4);
         w.f(self.size[0] as u64 - 1, wb + 1)
             .f(self.size[1] as u64 - 1, hb + 1);
         if !self.reduced_still_picture {
-            w.flag(false);
+            w.flag(self.frame_ids.is_some());
+            if let Some([delta, additional]) = self.frame_ids {
+                w.f(u64::from(delta), 4).f(u64::from(additional), 3);
+            }
         }
         w.flag(self.sb128)
             .flag(self.filter_intra)

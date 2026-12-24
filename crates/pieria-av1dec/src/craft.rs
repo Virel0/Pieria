@@ -21,7 +21,7 @@ mod plan_filters;
 #[cfg(test)]
 mod tests;
 
-use bits::{Writer, obu};
+use bits::{Writer, obu, obu_in_layer};
 pub(crate) use chooser::{Chooser, Rng, Taste};
 pub(crate) use filters_out::{FilterSpec, GrainSpec};
 pub(crate) use frame_out::{Features, FrameSpec, InterSpec, skip_mode_allowed};
@@ -60,7 +60,7 @@ impl Config {
         let mut flag = |n: u64| rng.one_in(n);
         let reduced = flag(12);
         let mono = flag(6);
-        Self {
+        let mut config = Self {
             seed,
             seq: Sequence {
                 size,
@@ -83,6 +83,8 @@ impl Config {
                 dual_filter: flag(2),
                 jnt_comp: flag(2),
                 ref_frame_mvs: flag(2),
+                frame_ids: None,
+                layers: false,
             },
             units: if reduced {
                 1
@@ -102,7 +104,13 @@ impl Config {
             sizes: rng.one_in(3),
             inter: !rng.one_in(4),
             intrabc: rng.one_in(3),
+        };
+        // Frame IDs of 5 to 11 bits, with differences of 4 to 7; and two temporal layers.
+        if !reduced && rng.one_in(3) {
+            config.seq.frame_ids = Some([2 + rng.below(4) as u8, rng.below(4) as u8]);
         }
+        config.seq.layers = config.inter && !reduced && rng.one_in(4);
+        config
     }
 }
 
@@ -119,6 +127,8 @@ pub(crate) struct Crafted {
     pub(crate) conformant: bool,
     /// What each frame's header was written from, for whoever looks into a stream.
     pub(crate) specs: Vec<FrameSpec>,
+    /// The temporal layer of each unit: each shows one frame.
+    pub(crate) layers: Vec<u8>,
 }
 
 /// The tiles of a frame being crafted: their symbols chosen, their bytes kept.
@@ -145,8 +155,8 @@ impl TileSource for Crafting {
     }
 }
 
-/// A frame OBU: `header`'s bits, then the tile group holding `tiles`.
-fn frame_obu(header: &Writer, tiles: &[Vec<u8>]) -> Vec<u8> {
+/// A frame OBU's payload: `header`'s bits, then the tile group holding `tiles`.
+fn frame_payload(header: &Writer, tiles: &[Vec<u8>]) -> Vec<u8> {
     let mut w = header.clone();
     w.align();
     if tiles.len() > 1 {
@@ -159,7 +169,7 @@ fn frame_obu(header: &Writer, tiles: &[Vec<u8>]) -> Vec<u8> {
         }
         w.extend(tile);
     }
-    obu(kind::FRAME, w.bytes())
+    w.bytes().to_vec()
 }
 
 /// Crafts the stream `config` describes.
@@ -172,17 +182,26 @@ pub(crate) fn craft(config: &Config) -> Crafted {
     let mut frames = Vec::new();
     let mut order_hint = 0u32;
     let mut grain_slots = [false; 8];
+    let id_bits = seq.id_bits().map_or(0, |[bits, _]| bits);
+    let mut frame_id = rng.below(1 << id_bits) as u32;
+    let mut slot_ids = [0u32; 8];
     for number in 0..config.units {
         let mut unit = obu(kind::TEMPORAL_DELIMITER, &[]);
         if number == 0 || rng.one_in(3) {
             unit.extend(obu(kind::SEQUENCE_HEADER, &seq.write()));
         }
         // One unit in four holds a frame that isn't shown, then shows it.
-        let hidden = number > 0 && !seq.reduced_still_picture && rng.one_in(4);
+        // In a stream with layers every other unit is of the upper one.
+        let upper = seq.layers && number % 2 == 1;
+        let hidden = number > 0 && !upper && !seq.reduced_still_picture && rng.one_in(4);
+        frame_id = (frame_id + 1) & ((1 << id_bits) - 1);
         let state = plan::State {
             hints: decoder.ref_order_hints(),
             order_hint: order_hint & ((1 << seq.order_hint_bits) - 1),
             grain_slots,
+            frame_id,
+            slot_ids,
+            upper_layer: upper,
         };
         order_hint += 1 + rng.below(3) as u32;
         let spec = plan::frame_spec(config, &mut rng, number == 0, hidden, &state);
@@ -193,6 +212,7 @@ pub(crate) fn craft(config: &Config) -> Crafted {
         for (slot, holds) in grain_slots.iter_mut().enumerate() {
             if every || (spec.refresh_frame_flags >> slot) & 1 == 1 {
                 *holds = grained;
+                slot_ids[slot] = frame_id;
             }
         }
         let skip_mode = skip_mode_allowed(
@@ -202,6 +222,17 @@ pub(crate) fn craft(config: &Config) -> Crafted {
                 .map(|slot| state.hints[usize::from(slot)]),
             seq.order_hint_bits,
         );
+        // With layers every OBU of a frame says which it is of.
+        let in_layer = |obu_type: u8, payload: &[u8]| {
+            if seq.layers {
+                obu_in_layer(obu_type, payload, u8::from(upper))
+            } else {
+                obu(obu_type, payload)
+            }
+        };
+        let frame_obu = |header: &Writer, tiles: &[Vec<u8>]| {
+            in_layer(kind::FRAME, &frame_payload(header, tiles))
+        };
         let mut header = Writer::default();
         let tiles = spec.write(seq, skip_mode, &mut header);
         let mut source = Crafting {
@@ -219,8 +250,13 @@ pub(crate) fn craft(config: &Config) -> Crafted {
                 .find(|i| (spec.refresh_frame_flags >> i) & 1 == 1)
                 .unwrap_or(0);
             let mut show = Writer::default();
-            show.flag(true).f(slot, 3).trailing();
-            tail = obu(kind::FRAME_HEADER, show.bytes());
+            show.flag(true).f(slot, 3);
+            if id_bits > 0 {
+                // display_frame_id.
+                show.f(u64::from(frame_id), id_bits);
+            }
+            show.trailing();
+            tail = in_layer(kind::FRAME_HEADER, show.bytes());
         }
         // The headers are read from a unit whose tiles are placeholders; the tiles are then
         // chosen under those headers, and the unit written again around them.
@@ -241,6 +277,7 @@ pub(crate) fn craft(config: &Config) -> Crafted {
         unit.extend(tail);
         crafted.units.push(unit);
         crafted.specs.push(spec);
+        crafted.layers.push(u8::from(upper));
     }
     crafted.frames = frames;
     crafted.conformant = !crate::conform::take() && decoder.stats().missing_references == 0;

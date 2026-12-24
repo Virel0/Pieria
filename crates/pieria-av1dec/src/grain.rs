@@ -236,5 +236,20 @@ pub(crate) fn apply(
     Ok(())
 }
 
+/// Whether the noise for `picture` can be held within `limits`, for a test of large frames.
+#[cfg(test)]
+pub(crate) fn noise_fits(picture: &Picture, limits: &Limits) -> Result<(), Error> {
+    let none = FilmGrain::NONE;
+    let grain = generate(&none, Depth::new(picture.bit_depth), picture.monochrome);
+    noise::noise_image(
+        &none,
+        &grain,
+        Depth::new(picture.bit_depth),
+        picture,
+        limits,
+    )
+    .map(|_| ())
+}
+
 #[cfg(test)]
 mod tests;

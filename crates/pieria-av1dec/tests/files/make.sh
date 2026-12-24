@@ -3,7 +3,8 @@
 # bitstream format, a temporal unit after another. The svt-* ones are encoded by SVT-AV1
 # through ffmpeg as a black box, from ffmpeg's own test sources. The crafted-* ones hold what
 # SVT-AV1 doesn't write (128x128 superblocks, the intra edge filter, monochrome, chroma
-# palettes, film grain taken from a reference frame or scaled from luma, and more): the
+# palettes, film grain taken from a reference frame or scaled from luma, frame IDs, two
+# temporal layers, and more): the
 # crate's own test-only writer makes them, from random syntax elements (src/craft.rs).
 # Run it from this folder; the files are committed, so this is only needed to change them.
 # NAME.crc holds the CRC-32 of each frame dav1d puts out (through ffmpeg's libdav1d), as NV12
@@ -91,16 +92,13 @@ grained svt-grain10 p010le
 # of such a frame out of P010.
 AV1_CRAFTED=$(pwd) cargo test --quiet -p pieria-av1dec --lib craft::tests::write_committed_streams \
   -- --ignored
-crc crafted-11 nv12
-crc crafted-52 gray10le
-crc crafted-55 gray
-grained crafted-62 nv12
-crc crafted-75 nv12
-grained crafted-84 nv12
-crc crafted-91 nv12
-grained crafted-107 p010le
-crc crafted-113 p010le
-grained crafted-129 gray
-crc crafted-146 nv12
-crc crafted-153 p010le
-crc crafted-181 gray
+crc crafted-76 gray
+grained crafted-83 gray10le
+crc crafted-85 nv12
+grained crafted-122 nv12
+crc crafted-134 nv12
+grained crafted-144 nv12
+grained crafted-187 nv12
+crc crafted-195 p010le
+grained crafted-205 nv12
+grained crafted-217 nv12

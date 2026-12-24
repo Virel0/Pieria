@@ -13,6 +13,11 @@ pub(crate) struct State {
     pub(crate) order_hint: u32,
     /// Which reference slots hold a frame with film grain.
     pub(crate) grain_slots: [bool; 8],
+    /// The frame's ID and each reference slot's, in a stream with frame IDs.
+    pub(crate) frame_id: u32,
+    pub(crate) slot_ids: [u32; 8],
+    /// Whether the frame is of the upper temporal layer.
+    pub(crate) upper_layer: bool,
 }
 
 /// The segments of a frame: a quantizer change for some, and now and then a reference
@@ -92,10 +97,14 @@ pub(crate) fn frame_spec(
     hidden: bool,
     state: &State,
 ) -> FrameSpec {
+    let upper = state.upper_layer;
     let seq = &config.seq;
     // A key frame, an inter frame, an intra-only frame or a switch frame.
     let frame_type = if first {
         0
+    } else if upper {
+        // Nothing may predict from a frame of the upper layer: an inter frame kept nowhere.
+        1
     } else if config.inter && !rng.one_in(4) {
         if !hidden && rng.one_in(8) { 3 } else { 1 }
     } else if rng.one_in(2) {
@@ -130,6 +139,7 @@ pub(crate) fn frame_spec(
         seq.screen_content == 1
     };
     let refresh_frame_flags = match frame_type {
+        _ if upper => 0,
         0 if rng.one_in(2) => 0xFF,
         2 => 1 + rng.below(254) as u8,
         _ if hidden => 1 + rng.below(255) as u8,
@@ -179,5 +189,7 @@ pub(crate) fn frame_spec(
         allow_intrabc: !inter && screen_content && config.intrabc && filters.superres.is_none(),
         filters,
         inter: inter_spec,
+        frame_id: state.frame_id,
+        slot_ids: state.slot_ids,
     }
 }
