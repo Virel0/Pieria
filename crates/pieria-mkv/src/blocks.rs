@@ -16,6 +16,7 @@ use crate::ebml::{Header, as_u64, children, number, read_body, read_header, sint
 use crate::{Matroska, ids};
 
 pub(crate) mod additions;
+pub(crate) mod cue;
 
 /// How far past the first cluster [`first_frames`] looks.
 const SCAN: u64 = 32 * 1024 * 1024;

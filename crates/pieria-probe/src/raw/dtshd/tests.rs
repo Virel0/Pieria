@@ -83,3 +83,17 @@ fn rejects_missing_short_or_overflowing_chunks_and_respects_limits() {
     };
     assert!(matches!(probe(&data, &few), Err(Error::TooLarge { .. })));
 }
+
+#[test]
+fn a_trim_past_the_stream_leaves_the_file_described() {
+    // 1,024 priming samples and 1,500 to keep, of the 1,536 coded: ffprobe describes such a file
+    // as any other, so only a decoder that must keep to the counts can refuse it.
+    let mut file = wrapper(false);
+    let payload = file.windows(8).position(|w| w == b"AUPR-HDR").unwrap() + 16;
+    file[payload + 12..payload + 17].copy_from_slice(&[0, 0, 0, 5, 0xDC]);
+    file[payload + 19..payload + 21].copy_from_slice(&[4, 0]);
+    let r = probe(&file, &Limits::default()).unwrap();
+    assert_eq!(r.duration_ns, Some(32_000_000));
+    let stream = dts_hd_stream(&file, &Limits::default()).unwrap();
+    assert_eq!((stream.skip, stream.keep), (1024, Some(1500)));
+}

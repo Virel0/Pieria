@@ -25,14 +25,25 @@ An unsupported track or failed decode must fail the media request before
 any bytes of the segment are sent. Never try another track automatically.
 
 Use the first 1,024-sample boundary at or after each cut on the absolute
-48 kHz timeline. Use the selected video's duration for the last interval,
-falling back to the container duration when the video duration is unknown.
-Warm up the encoder with up to four prior frames and give it one extra
-frame at the end. Discard warmup and encoder delay. Allow up to 250 ms
-of silence for a late start or early finish at the file edges and up to
-2 ms for timestamp rounding between blocks. Refuse an empty window,
-an incomplete intermediate tail, a larger gap or reported damage. A
+48 kHz timeline. Use the selected video's duration, from where its leading
+empty edits end in MP4, for the last interval, falling back to the container duration when the video duration is unknown.
+Warm up the encoder with up to four prior frames and give it three more
+frames at the end: the last frame's window shape depends on sound up to
+2,624 samples past the cut, and must match the next cut's first frame for
+their overlap to cancel. Discard warmup and encoder delay. Allow up to
+2 ms for timestamp rounding between blocks. Refuse a gap between two
+blocks, a tail missing before the track's end or reported damage. A
 decoder can skip corrupt input without reporting every damaged sample.
+
+Decided 2026-12-23: a cut before the track's first packet or past its last
+is silent, for as long as the picture runs, because refusing it stopped
+playback at the start or end of a film whose sound is shorter. The end
+counts only where two things agree. The track's own length (Matroska's
+`DURATION` tag, MP4's tables or edits) must run out before the cut does,
+and no packet of the track may come with the cut's pictures or up to a second
+after them. A length alone can be wrong and would silence sound. A track
+without a length keeps the earlier rule, up to 250 ms of silence at the
+end of the file.
 
 Limit a converted interval to 15 seconds and decoded input to 30 seconds
 including pre-roll. Sparse indexes, long groups of pictures or high

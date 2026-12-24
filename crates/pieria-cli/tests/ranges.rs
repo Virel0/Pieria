@@ -301,6 +301,26 @@ fn hevc_fragments_have_stable_timing_and_sequence_regardless_of_request_order() 
     }
 }
 
+// The same frames, moved so that a seek finds the audio due with its keyframe stored before it.
+#[test]
+fn every_fragment_keeps_the_audio_stored_ahead_of_its_keyframe() {
+    for (plain, moved) in [
+        ("hevc-aac.mp4", "hevc-audio-first.mp4"),
+        ("hevc-aac.mkv", "hevc-show-order.mkv"),
+    ] {
+        let (plain, moved) = (fixture(plain), fixture(moved));
+        for cut in [
+            ["first", "1000000000", "1"],
+            ["1000000000", "2000000000", "2"],
+            ["2000000000", "end", "3"],
+        ] {
+            let args = [&["fragment-source", "0", "1"][..], &cut].concat();
+            let (plain, moved) = (serve(&args, &plain), serve(&args, &moved));
+            assert!(body(&plain, b"mdat") == body(&moved, b"mdat"), "{cut:?}");
+        }
+    }
+}
+
 #[test]
 fn host_fragments_refuse_dolby_vision_without_publishing_any_bytes() {
     for name in ["dolby-vision-7-fel.mkv", "dolby-vision-81.mp4"] {

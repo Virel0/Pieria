@@ -1,6 +1,7 @@
 //! Decode only the requested audio window, select the bed and encode raw
 //! AAC LC. Absolute AAC boundaries make adjacent requests agree even after seeks.
 
+use super::sound::Sound;
 use super::*;
 use crate::convert::mixing::Mixing;
 use pieria_aac::encoder::{DELAY, Encoder, Rate, Settings};
@@ -12,8 +13,15 @@ use pieria_remux::Frame;
 
 const RATE: u32 = 48_000;
 const FRAME: i64 = 1024;
+/// Samples encoded past a cut. The last frame's window shape follows from the attacks up to
+/// two frames on, whose last run ends 2,624 samples past the cut. Any less, and a loud sound
+/// broken off there reads as an attack itself (or one after it is missed), the shape doesn't
+/// match the next cut's first frame, and the overlap between the two doesn't cancel: a click.
+const LOOKAHEAD: i64 = 3 * FRAME;
 const SECOND: i64 = 1_000_000_000;
 const MAX_WINDOW: i64 = 15 * SECOND;
+/// Samples a time in milliseconds may be off by, rounded twice.
+const ROUNDING: i64 = 96;
 
 fn unsupported_audio() -> Error {
     Error::Unsupported {
@@ -102,21 +110,34 @@ fn boundary(ns: i64) -> i64 {
     frames as i64 * FRAME
 }
 
+fn samples(ns: i64) -> i64 {
+    (i128::from(ns) * i128::from(RATE) / i128::from(SECOND)) as i64
+}
+
 pub(super) fn render(
     source: &(impl Source + Sync),
     stream: usize,
     codec: &Codec,
     limits: &Limits,
     request: &Request,
-    duration_ns: Option<u64>,
+    end_ns: Option<u64>,
+    around: impl FnOnce(i64) -> Result<Sound, Error>,
 ) -> Result<Vec<Frame>, Error> {
     let from = request.start.unwrap_or(0).max(0);
     let to = request
         .end
-        .or_else(|| duration_ns.and_then(|v| i64::try_from(v).ok()))
+        .or_else(|| end_ns.and_then(|v| i64::try_from(v).ok()))
         .ok_or_else(invalid)?;
     let output = request.aac.ok_or_else(unsupported_audio)?;
     let mut window = Window::new(from, to, output, limits)?;
+    let needed = window.end + LOOKAHEAD;
+    let sound = around(needed.saturating_mul(SECOND) / i64::from(RATE))?;
+    window.start = samples(sound.start);
+    let last = sound.last.map(samples);
+    if window.start >= needed || last.is_some_and(|at| at <= window.begin) {
+        window.next = needed;
+        return window.encode(false);
+    }
     let seek = (window.begin * 1000 / i64::from(RATE)) as u64 * 1_000_000;
     let mut mixer = Mixing::new(Layout::Stereo, Levels::DEFAULT);
     let mut layout = None;
@@ -149,11 +170,16 @@ pub(super) fn render(
             {
                 return Err(unsupported_audio());
             }
+            // Past the track's last packet the decoder would read on to the end of the file.
+            let more = |flow| match last {
+                Some(last) if at >= last - ROUNDING => ControlFlow::Break(()),
+                _ => flow,
+            };
             if output == HostAac::Surround71 {
-                return window.add(audio, at, &seven_order(speakers)?);
+                return window.add(audio, at, &seven_order(speakers)?).map(more);
             }
             if output == HostAac::Surround51 {
-                return window.add(audio, at, &surround_order(speakers)?);
+                return window.add(audio, at, &surround_order(speakers)?).map(more);
             }
             let mixed = if channels > 2 {
                 Some(
@@ -166,15 +192,21 @@ pub(super) fn render(
             } else {
                 None
             };
-            window.add(
-                mixed.as_ref().unwrap_or(audio),
-                at,
-                &[0, usize::from(channels > 1)],
-            )
+            window
+                .add(
+                    mixed.as_ref().unwrap_or(audio),
+                    at,
+                    &[0, usize::from(channels > 1)],
+                )
+                .map(more)
         },
     )?;
     if decoded.damaged > 0 || decoded.codec != *codec {
         return Err(unsupported_audio());
+    }
+    // The sound is over, not missing: what's left of the cut stays silent.
+    if last.is_some_and(|at| window.next >= at - ROUNDING) {
+        window.next = needed;
     }
     window.encode(request.end.is_none())
 }
@@ -198,6 +230,8 @@ fn surround_order(speakers: &[u32]) -> Result<[usize; 6], Error> {
 
 struct Window {
     output: HostAac,
+    /// Where the track's sound starts: silence before it isn't a gap.
+    start: i64,
     begin: i64,
     first: i64,
     end: i64,
@@ -242,11 +276,11 @@ impl Window {
             return Err(invalid());
         }
         // Warm up the transform before the first wanted frame and let it see
-        // the following frame past a cut. At EOF the short tail stays zero.
+        // the following frames past a cut. At EOF the short tail stays zero.
         let begin = (first - 4 * FRAME).max(0);
         // Stage at most eight frames of planar samples. The encoder keeps
         // its own transform history and never sees a gap between batches.
-        let len = usize::try_from((end + FRAME - begin).min(8 * FRAME)).map_err(|_| large())?;
+        let len = usize::try_from((end + LOOKAHEAD - begin).min(8 * FRAME)).map_err(|_| large())?;
         let mut settings = Settings::new(RATE, output.channels());
         settings.rate = Rate::Average(match output {
             HostAac::Stereo => 192_000,
@@ -256,6 +290,7 @@ impl Window {
         let encoder = Encoder::new(settings, limits)?.numbered_from((begin / FRAME) as u64);
         Ok(Self {
             output,
+            start: 0,
             begin,
             first,
             end,
@@ -282,7 +317,7 @@ impl Window {
         if order.len() != usize::from(self.output.channels()) {
             return Err(unsupported_audio());
         }
-        let stop = self.end + FRAME;
+        let stop = self.end + LOOKAHEAD;
         let end = at.saturating_add(audio.len() as i64).min(stop);
         let start = self.next.max(at);
         if end > start {
@@ -291,9 +326,9 @@ impl Window {
             let tolerance = if self.next == self.begin && self.first == 0 {
                 12_000
             } else {
-                96
+                ROUNDING
             };
-            if start - self.next > tolerance {
+            if start - self.next.max(self.start) > tolerance {
                 return Err(unsupported_audio());
             }
             let mut start = start;
@@ -349,7 +384,7 @@ impl Window {
             |data| self.encoded.add(data),
         )?;
         self.base += self.len as i64;
-        let left = usize::try_from(self.end + FRAME - self.base).map_err(|_| invalid())?;
+        let left = usize::try_from(self.end + LOOKAHEAD - self.base).map_err(|_| invalid())?;
         self.len = self.len.min(left);
         self.samples.fill(0.);
         Ok(())
@@ -459,6 +494,7 @@ mod tests {
             &Limits::default(),
             &request,
             Some(40_000_000),
+            |_| Ok(Sound::default()),
         )
         .unwrap();
         assert_eq!(frames.len(), 2);
@@ -525,6 +561,7 @@ mod tests {
                 &limits,
                 &request,
                 Some(20_000_000),
+                |_| Ok(Sound::default()),
             )
             .unwrap();
             assert_eq!(frames.len(), 1);
@@ -603,6 +640,7 @@ mod tests {
             &limits,
             &request,
             report.duration_ns,
+            |_| Ok(Sound::default()),
         )
         .unwrap();
         assert_eq!(frames.len(), 24);
@@ -618,11 +656,11 @@ mod tests {
         let mut previous = 0;
         for (from, to) in [(0, 67_000_000), (67_000_000, 144_000_000)] {
             let mut w = Window::new(from, to, HostAac::Stereo, &Limits::default()).unwrap();
-            let samples = vec![0.1; w.len];
+            let samples = vec![0.1; (w.end + LOOKAHEAD - w.begin) as usize];
             let mono = Audio::Float(FloatBlock {
                 sample_rate: RATE,
                 channels: 1,
-                len: w.len,
+                len: samples.len(),
                 samples: &samples,
             });
             assert!(w.add(&mono, w.begin, &[0, 0]).unwrap().is_break());
@@ -630,6 +668,48 @@ mod tests {
             assert_eq!(frames.first().unwrap().pts, previous);
             previous = frames.last().unwrap().pts + FRAME;
             assert_eq!(previous, boundary(to));
+        }
+    }
+
+    #[test]
+    fn cuts_join_cleanly_in_loud_bass_and_around_a_sudden_sound() {
+        // Low sound that ends abruptly looks like an attack, so the samples given past the cut
+        // must reach beyond what its last frame's window depends on. One decoder plays both
+        // cuts' frames, first with the bass alone at the join, then with a sound after it.
+        let cut = boundary(SECOND);
+        for past in [i64::from(RATE / 4), 1250, 2300] {
+            let samples: Vec<f32> = (0..2 * i64::from(RATE))
+                .map(|n| {
+                    let tone = 0.5 * (n as f32 * 0.03).sin();
+                    let click = n >= cut + past && n < cut + past + 2000;
+                    let sign = if n / 3 % 2 == 0 { 0.4 } else { -0.4 };
+                    tone + if click { sign } else { 0.0 }
+                })
+                .collect();
+            let audio = Audio::Float(FloatBlock {
+                sample_rate: RATE,
+                channels: 1,
+                len: samples.len(),
+                samples: &samples,
+            });
+            let config = pieria_headers::aac::parse_audio_specific_config(&[0x11, 0x90]).unwrap();
+            let mut decoder = pieria_aac::Decoder::from_config(&config).unwrap();
+            let mut decoded = Vec::new();
+            for (from, to) in [(0, SECOND), (SECOND, 3 * SECOND / 2)] {
+                let limits = Limits::default();
+                let mut w = Window::new(from, to, HostAac::Stereo, &limits).unwrap();
+                assert!(w.add(&audio, 0, &[0, 0]).unwrap().is_break());
+                for frame in w.encode(false).unwrap() {
+                    let block = decoder.decode(&frame.data).unwrap();
+                    decoded.extend_from_slice(block.channel(0).unwrap());
+                }
+            }
+            // The last frame before the cut and the samples up to the sound after it.
+            let near = (cut - FRAME) as usize..(cut + past.min(FRAME) - 200) as usize;
+            let worst = near
+                .map(|n| (decoded[n] - samples[n]).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 0.02, "{past} past the cut: {worst}");
         }
     }
 

@@ -217,6 +217,9 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
     Some(dts_frame(&dts::describe(frame).ok()?))
 }
 
+/// XXCH, as [`dts::DtsCore::extension`] gives it.
+const XXCH: u8 = 6;
+
 /// A DTS frame already read from its raw, packed or wrapped representation.
 pub(crate) fn dts_frame(f: &dts::DtsFrame) -> Audio {
     let profile = match f.kind() {
@@ -244,7 +247,9 @@ pub(crate) fn dts_frame(f: &dts::DtsFrame) -> Audio {
         ),
         (None, Some(c)) => {
             let mask = speakers::from_dts_core(c);
-            let count = mask.map(u32::count_ones).or(c.channels);
+            // XXCH adds channels the core's header doesn't count.
+            let known = c.channels.filter(|_| c.extension != Some(XXCH));
+            let count = mask.map(u32::count_ones).or(known);
             (Some(c.sample_rate), count, c.source_bits, mask)
         }
         (None, None) => (None, None, None, None),

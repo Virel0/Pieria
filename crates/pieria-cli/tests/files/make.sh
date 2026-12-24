@@ -114,6 +114,16 @@ ffmpeg $quiet -f lavfi -i "$source" -itsoffset 0.1 -f lavfi -i sine=frequency=44
 # shellcheck disable=SC2086
 ffmpeg $quiet -i av-late-audio-176x144.mp4 -c copy av-late-audio-176x144.mkv
 
+# Sound only from 1.2 to 2.3 s of a four-second picture with a keyframe every second: TrueHD
+# mono, for host AAC's silence before a track's sound starts and after it ends.
+for kind in mp4 mkv; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i testsrc2=size=64x48:rate=24:duration=4 -itsoffset 1.2 -f lavfi \
+    -i sine=frequency=440:sample_rate=48000:duration=1.1 -map 0 -map 1 -c:v libx264 \
+    -profile:v high -bf 2 -g 24 -sc_threshold 0 -crf 45 -c:a truehd -strict -2 \
+    sound-inside-64x48.$kind
+done
+
 # `level`'s trailer: two seconds of H.264 (B-frames, so composition offsets and an edit list)
 # and of AAC stereo at 48 kHz, a tone at -20 dBFS with a louder burst, in MP4 as ffmpeg writes
 # one with its index first.

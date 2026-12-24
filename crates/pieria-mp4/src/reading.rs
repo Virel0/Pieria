@@ -33,11 +33,30 @@ pub fn each_sample<S: Source + ?Sized>(
     tracks: &[u32],
     from: Option<u64>,
     limits: &Limits,
-    mut each: impl FnMut(TrackSample) -> Result<ControlFlow<()>, Error>,
+    each: impl FnMut(TrackSample) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let from = from.unwrap_or(0);
+    let tracks: Vec<(u32, u64)> = tracks.iter().map(|&id| (id, from)).collect();
+    each_sample_from(source, movie, &tracks, limits, each)
+}
+
+/// As [`each_sample`], each track given with the byte of the file its samples are read from:
+/// a file may store the audio heard with a keyframe before the keyframe.
+pub fn each_sample_from<S: Source + ?Sized>(
+    source: &S,
+    movie: &Movie,
+    tracks: &[(u32, u64)],
+    limits: &Limits,
+    mut each: impl FnMut(TrackSample) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let wanted = |track: u32, offset: u64| {
+        tracks
+            .iter()
+            .any(|&(id, from)| id == track && offset >= from)
+    };
+    let ids: Vec<u32> = tracks.iter().map(|&(id, _)| id).collect();
     let mut heads = Vec::with_capacity(tracks.len());
-    for &id in tracks {
+    for &id in &ids {
         let track = movie
             .tracks
             .iter()
@@ -61,16 +80,13 @@ pub fn each_sample<S: Source + ?Sized>(
     };
     while let Some((head, sample)) = next_in_file(&mut heads)? {
         let (track, duration) = (head.id, head.duration_of(&sample)?);
-        if sample.offset >= from && read(track, sample, duration)?.is_break() {
+        if wanted(track, sample.offset) && read(track, sample, duration)?.is_break() {
             return Ok(());
         }
     }
-    for f in fragments(source, movie, limits).only(tracks) {
+    for f in fragments(source, movie, limits).only(&ids) {
         let f = f?;
-        if tracks.contains(&f.track)
-            && f.sample.offset >= from
-            && read(f.track, f.sample, f.duration)?.is_break()
-        {
+        if wanted(f.track, f.sample.offset) && read(f.track, f.sample, f.duration)?.is_break() {
             return Ok(());
         }
     }

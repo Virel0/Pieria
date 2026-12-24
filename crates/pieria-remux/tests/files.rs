@@ -225,6 +225,14 @@ fn restart_at_a_sync_sample_in_a_movie_fragment() {
 }
 
 #[test]
+fn a_restart_keeps_the_audio_a_fragmented_file_stores_before_the_keyframe() {
+    let (whole, _) = copy("h264-tracks-apart.mp4", 0);
+    let (restarted, _) = copy("h264-audio-apart-first.mp4", 1);
+    let expected: Placed = whole.into_iter().filter(|p| p.0 == 1).collect();
+    assert_eq!(restarted, expected);
+}
+
+#[test]
 fn hevc_with_open_groups_of_pictures_from_matroska() {
     check("hevc-open-gop.mkv", [21, 50, 27, 75], (1583, 1595));
 }
@@ -232,6 +240,16 @@ fn hevc_with_open_groups_of_pictures_from_matroska() {
 #[test]
 fn hevc_with_open_groups_of_pictures_from_mp4() {
     check("hevc-open-gop.mp4", [21, 50, 27, 75], (25_328, 76_560));
+}
+
+#[test]
+fn a_restart_keeps_the_audio_an_mp4_file_stores_before_the_keyframe() {
+    let (whole, _) = copy("hevc-aac.mp4", 0);
+    for first in 0..3 {
+        let (placed, _) = copy("hevc-audio-first.mp4", first);
+        let expected: Placed = whole.iter().filter(|p| p.0 >= first).copied().collect();
+        assert_eq!(placed, expected, "from segment {first}");
+    }
 }
 
 #[test]

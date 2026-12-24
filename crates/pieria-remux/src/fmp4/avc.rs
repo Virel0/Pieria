@@ -23,7 +23,7 @@ struct Headers {
 }
 
 impl AvcFragment {
-    /// Use the indexed Matroska video and a separately verified eight-speaker
+    /// Use the indexed Matroska or MP4 video and a separately verified eight-speaker
     /// track. As for HEVC, reserve ten seconds for leading decode times.
     pub fn new<S: Source + ?Sized>(
         source: &S,
@@ -34,14 +34,9 @@ impl AvcFragment {
         language: Option<&str>,
     ) -> Result<Self, Error> {
         let invalid = || unsupported("an unconfigured, layered or unsupported AVC selection");
-        let (File::Matroska(mkv), Details::Video(v)) = (file, &streams.video.details) else {
+        let Details::Video(v) = &streams.video.details else {
             return Err(invalid());
         };
-        let track = mkv
-            .tracks
-            .iter()
-            .find(|t| t.number == tracks.video)
-            .ok_or_else(invalid)?;
         if streams.video.codec != Codec::H264
             || streams.video.id != tracks.video
             || streams.audio.is_some()
@@ -51,14 +46,38 @@ impl AvcFragment {
             || v.dolby_vision.is_some()
             || v.hdr.is_some()
             || v.parameter_sets_in_stream_only
-            || !track.block_additions.is_empty()
-            || track.max_block_addition_id != 0
         {
             return Err(invalid());
         }
         let mut mux = Fmp4::new(source, file, tracks, streams, 10_000_000_000, limits)?;
         let video = mux.tracks.first_mut().ok_or_else(invalid)?;
-        video.extra = colour::matroska(track.video.as_ref().and_then(|v| v.colour), v.colour)?;
+        video.extra = match file {
+            File::Matroska(mkv) => {
+                let track = mkv
+                    .tracks
+                    .iter()
+                    .find(|t| t.number == tracks.video)
+                    .ok_or_else(invalid)?;
+                if !track.block_additions.is_empty() || track.max_block_addition_id != 0 {
+                    return Err(invalid());
+                }
+                colour::matroska(track.video.as_ref().and_then(|v| v.colour), v.colour)?
+            }
+            File::Mp4(movie) => {
+                let track = pieria_probe::avc_mp4_track(movie, tracks.video, limits)?;
+                // The output uses the identity transform. Never silently
+                // turn a portrait or mirrored picture into a different one.
+                let rotation = pieria_mp4::matrices(source, limits)?
+                    .into_iter()
+                    .find(|m| m.track == track.id)
+                    .and_then(|m| m.rotation());
+                if rotation != Some(0) {
+                    return Err(invalid());
+                }
+                colour::mp4(track.entries.first().ok_or_else(invalid)?, v.colour)?
+            }
+            File::Avi(..) => return Err(invalid()),
+        };
         let SampleEntry::Video {
             codec: VideoCodec::Avc { config },
             ..
@@ -109,7 +128,8 @@ impl AvcFragment {
             return Err(unsupported("an incomplete AVC interval"));
         }
         for (index, frame) in chunk.video.iter_mut().enumerate() {
-            self.headers.sample(&mut frame.data, frame.keyframe)?;
+            self.headers
+                .sample(&mut frame.data, frame.keyframe, index == 0)?;
             frame.keyframe = index == 0;
         }
         self.mux.sequence = sequence;
@@ -121,7 +141,7 @@ impl AvcFragment {
 impl Headers {
     // avc1 stores parameter sets in the map. Keep the coded picture bytes
     // intact and strip only byte-identical repetitions of those sets.
-    fn sample(&self, data: &mut Vec<u8>, key: bool) -> Result<(), Error> {
+    fn sample(&self, data: &mut Vec<u8>, key: bool, entry: bool) -> Result<(), Error> {
         let invalid = || unsupported("a changing or invalid AVC access unit");
         let size = self.config.nal_length_size;
         let mut previous: Option<h264::SliceHeader> = None;
@@ -134,11 +154,17 @@ impl Headers {
                 1 | 5 => {
                     let slice = h264::parse_slice_header(unit, &self.sps, &self.pps, &self.limits)?;
                     if slice.pic_parameter_set_id != self.pps.pic_parameter_set_id
-                        || key != slice.idr
+                        // The first picture must reset all references. A later
+                        // cued I picture can retain earlier references for
+                        // following B pictures within the same fragment.
+                        || (entry && !slice.idr)
+                        || (slice.idr && !key)
+                        || (key && slice.kind() != h264::SliceKind::I)
                         || previous
                             .as_ref()
                             .map_or(slice.first_mb_in_slice != 0, |prev| {
                                 prev.first_mb_in_slice >= slice.first_mb_in_slice
+                                    || prev.idr != slice.idr
                                     || prev.frame_num != slice.frame_num
                                     || prev.idr_pic_id != slice.idr_pic_id
                                     || prev.pic_order_cnt_lsb != slice.pic_order_cnt_lsb
@@ -179,5 +205,74 @@ impl Headers {
             *data = bytes;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ops::ControlFlow;
+
+    /// The checks for the AVC test clip, whose lengths take four bytes, and its samples.
+    fn clip() -> (Headers, Vec<Vec<u8>>) {
+        let file = include_bytes!("../../../pieria-mkv/tests/files/h264-aac-srt.mkv").as_slice();
+        let limits = Limits::default();
+        let mkv = pieria_mkv::read(file, &limits).unwrap();
+        let track = &mkv.tracks[0];
+        let config = config::parse_avc_config(&track.codec_private).unwrap();
+        let sps = h264::parse_sequence(&config.sps[0], &limits).unwrap();
+        let pps = h264::parse_picture(&config.pps[0], &sps, &limits).unwrap();
+        let mut samples = Vec::new();
+        pieria_mkv::each_frame(file, &mkv, &[track.number], None, &limits, |frame| {
+            samples.push(frame.data);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        let headers = Headers {
+            config,
+            sps,
+            pps,
+            limits,
+        };
+        (headers, samples)
+    }
+
+    fn prefixed(unit: &[u8]) -> Vec<u8> {
+        [(unit.len() as u32).to_be_bytes().as_slice(), unit].concat()
+    }
+
+    #[test]
+    fn a_whole_picture_marked_as_a_keyframe_must_be_an_idr() {
+        // Both samples are intact, so only their marks can be what is refused.
+        let (headers, samples) = clip();
+        for (n, idr) in [(0, true), (1, false)] {
+            let mut data = samples[n].clone();
+            headers.sample(&mut data, idr, idr).unwrap();
+            assert_eq!(data, samples[n]);
+            assert!(
+                headers.sample(&mut data, !idr, false).is_err(),
+                "sample {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_parameter_sets_leave_and_nothing_else_does() {
+        let (headers, samples) = clip();
+        let (sps, pps) = (&headers.config.sps[0], &headers.config.pps[0]);
+        let delimiter = prefixed(&[9, 0x10]);
+        let sample = |sets: &[&[u8]]| {
+            let sets: Vec<u8> = sets.iter().flat_map(|s: &&[u8]| prefixed(s)).collect();
+            [delimiter.as_slice(), &sets, &samples[0]].concat()
+        };
+        let mut data = sample(&[sps, pps, sps, pps]);
+        headers.sample(&mut data, true, true).unwrap();
+        assert_eq!(data, sample(&[]));
+        for n in 0..2 {
+            let mut sets = [sps.clone(), pps.clone()];
+            *sets[n].last_mut().unwrap() ^= 0x40;
+            let mut data = sample(&[&sets[0], &sets[1]]);
+            assert!(headers.sample(&mut data, true, true).is_err(), "set {n}");
+        }
     }
 }

@@ -8,8 +8,8 @@ Use the existing lossless decoder. Check the speaker positions and rate
 on every block. Refuse a switch to the lossy DTS core, another layout,
 damage or missing audio. Never substitute another stream. A successful
 initialization map alone cannot prove that a segment will decode.
-A later cut can contain [split XLL frames](dts-lossless.md) that
-this decoder rejects even if an earlier cut succeeded.
+[Split XLL frames](dts-lossless-buffer.md) are put together again; a
+later cut can still contain a form this decoder rejects.
 
 Stage up to eight 1,024-sample frames per channel between the decoder
 and encoder, at most 192 KiB of planar floats for 5.1. Keep the absolute

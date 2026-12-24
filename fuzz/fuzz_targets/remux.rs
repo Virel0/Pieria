@@ -138,6 +138,13 @@ fuzz_target!(|data: &[u8]| {
     if let Some(h) = &hevc {
         let _ = h.init();
     }
+    // The AVC one takes its audio apart from the file, so give it one frame of that.
+    let alone = Tracks { audio: None, ..tracks };
+    let host = Streams { audio: None, dolby_vision: false, ..host };
+    let mut avc = pieria_remux::AvcFragment::new(data, &file, &alone, &host, &limits, None).ok();
+    if let Some(a) = &avc {
+        let _ = a.init();
+    }
     for first in [0, 1] {
         let start = match first {
             0 => None,
@@ -156,7 +163,7 @@ fuzz_target!(|data: &[u8]| {
         let mut last = first;
         let mut seen = 0u32;
         let mut write = |chunks: Vec<pieria_remux::Chunk>| {
-            for chunk in chunks {
+            for mut chunk in chunks {
                 chunked += chunk.video.len() + chunk.audio.len();
                 if let Some(f) = fmp4.as_mut() {
                     let _ = f.fragment(&chunk);
@@ -166,6 +173,11 @@ fuzz_target!(|data: &[u8]| {
                 }
                 if let Some(h) = hevc.take() {
                     let _ = h.fragment(chunk, 1);
+                } else if let Some(a) = avc.take() {
+                    let data = vec![0; 8];
+                    chunk.audio =
+                        vec![pieria_remux::Frame { pts: 0, dts: 0, duration: 1024, keyframe: true, data }];
+                    let _ = a.fragment(chunk, 1);
                 }
             }
         };

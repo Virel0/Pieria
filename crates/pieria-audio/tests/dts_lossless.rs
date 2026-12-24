@@ -240,6 +240,25 @@ fn a_frame_lost_from_a_container_holds_the_next_back() {
     }
 }
 
+#[test]
+fn a_gap_in_an_mp4_tables_times_holds_the_next_frame_back() {
+    // xll-core.mp4 with its samples 800 ticks apart rather than their frames' 512, as where
+    // something is missing between them: the second lacks the core before it, so it isn't given
+    // as lossless. The third starts past the edit list's end.
+    let mut data = std::fs::read(here("tests/files/xll-core.mp4")).unwrap();
+    let whole = decode_bytes(&data).unwrap();
+    let stts = data.windows(4).position(|w| w == b"stts").unwrap();
+    // Version and flags, one entry of three samples, and their duration.
+    let entry = &mut data[stts + 8..stts + 20];
+    assert_eq!(entry[..8], [0, 0, 0, 1, 0, 0, 0, 3]);
+    entry[8..].copy_from_slice(&800u32.to_be_bytes());
+    let gaps = decode_bytes(&data).unwrap();
+    assert_eq!(gaps.len(), whole.len());
+    for (speaker, samples) in &gaps {
+        assert_eq!(samples[..], whole[speaker][..512], "speaker {speaker:#x}");
+    }
+}
+
 /// An EBML element: its ID, an eight-byte size, its body.
 fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
     let mut out = id.to_vec();

@@ -100,3 +100,58 @@ fn a_fragment_starts_where_the_last_one_ended() {
     assert_eq!(second.0, 41 * 90);
     assert_eq!(second.1[0].composition_offset, 84 * 90);
 }
+
+#[test]
+fn host_avc_mp4_checks_the_track_again_even_for_direct_requests() {
+    let source = include_bytes!("../../tests/files/h264-bframes.mp4").as_slice();
+    let limits = Limits::default();
+    let report = pieria_probe::probe(source, &limits).unwrap();
+    let movie = pieria_mp4::read(source, &limits).unwrap();
+    let tracks = Tracks {
+        video: report.streams[0].id,
+        audio: None,
+        reorder_frames: 2,
+        frame_rate: (12, 1),
+        audio_samples: None,
+    };
+    let streams = Streams {
+        video: &report.streams[0],
+        audio: None,
+        dolby_vision: false,
+        dolby_vision_to_81: false,
+    };
+    let new = |m: &pieria_mp4::Movie| {
+        AvcFragment::new(source, &File::Mp4(m), &tracks, &streams, &limits, None)
+    };
+    let map = new(&movie).unwrap().init().unwrap();
+    let init = pieria_mp4::read(map.as_slice(), &limits).unwrap();
+    assert_eq!(init.tracks[0].timescale, movie.tracks[0].timescale);
+    assert_eq!(
+        init.tracks[0].entries[0].atom(b"avcC"),
+        movie.tracks[0].entries[0].atom(b"avcC")
+    );
+    assert_eq!(init.tracks[1].entries[0].format.bytes(), *b"mp4a");
+    let mut changed = movie.clone();
+    changed.tracks[0].sample_tables.chunks[0].description = 2;
+    assert!(new(&changed).is_err());
+    changed = movie.clone();
+    changed.tracks[0].edits[0].rate = 0;
+    assert!(new(&changed).is_err());
+    changed = movie.clone();
+    changed.tracks[0]
+        .entries
+        .push(movie.tracks[0].entries[0].clone());
+    assert!(new(&changed).is_err());
+    changed = movie.clone();
+    changed.tracks[0].entries[0].format.0 = *b"avc3";
+    assert!(new(&changed).is_err());
+    changed = movie.clone();
+    changed.tracks[0].edits[0].duration /= 2;
+    assert!(new(&changed).is_err());
+    changed = movie.clone();
+    changed.major_brand = None;
+    assert!(new(&changed).is_err());
+    changed = movie.clone();
+    changed.fragmented = true;
+    assert!(new(&changed).is_err());
+}

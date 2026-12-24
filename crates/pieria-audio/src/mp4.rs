@@ -121,6 +121,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                 if seek.from_ns.is_some() {
                     sink.place(placed(from));
                 }
+                frames.place_at_time(from, track.timescale);
                 // The part of the sample past the edit's end, by the tables' times, is dropped
                 // from what it decodes to. AC-3's frames last 1,536 samples and AAC's 1,024, which
                 // ffmpeg knows from the codec: one the tables say is shorter, as an encoder's

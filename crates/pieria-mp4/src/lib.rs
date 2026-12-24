@@ -44,7 +44,7 @@ pub use labels::{Labels, labels};
 pub use matrix::{Matrix, matrices};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
-pub use reading::{TrackSample, each_sample};
+pub use reading::{TrackSample, each_sample, each_sample_from};
 pub use samples::{Sample, Samples, samples};
 pub use tables::{ChunkRun, OffsetRun, SampleSizes, SampleTables, TimeRun};
 pub use track::{Edit, Language, Reference, Track};

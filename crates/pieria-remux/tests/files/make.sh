@@ -307,6 +307,9 @@ ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' -f lavfi -i
   -c:a aac -b:a 32k -ac 1 hevc-aac.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -i hevc-aac.mkv -c copy -tag:v hvc1 hevc-aac.mp4
+# The Matroska file with its blocks in the order they're shown, so that the audio
+# due from each keyframe's decode time starts in the cluster before the keyframe's.
+python3 -B show-order.py hevc-aac.mkv hevc-show-order.mkv
 options=avoid_negative_ts=disabled:use_editlist=0:movflags=+skip_sidx+frag_discont
 for file in hevc-aac.mkv hevc-aac.mp4; do
   name=${file%.*}-${file##*.}
@@ -402,6 +405,8 @@ ffmpeg $quiet -i h264-bframes.mp4 -t 1 -map 0:v -map 0:a -map 0:a -c copy \
 ffmpeg $quiet -i h264-bframes.mp4 -c copy \
   -movflags frag_keyframe+empty_moov+separate_moof+default_base_moof fragmented.mp4
 python3 -I tracks-apart.py fragmented.mp4 h264-tracks-apart.mp4
+# The same with the audio's fragments first, so a restart finds its audio before the keyframe.
+python3 -I tracks-apart.py fragmented.mp4 h264-audio-apart-first.mp4 last-first
 rm fragmented.mp4
 
 # A hostile index: the AAC file's 119 samples made chunks of their own, all at the media data's
@@ -419,3 +424,7 @@ ffmpeg $quiet -f lavfi -i 'color=c=gray:size=320x240:rate=12:duration=2' \
 # Empty samples: the fragmented H.264 file with three fragments of 10,000 empty audio samples
 # each after it, as empty-samples.py appends them: 30,000 samples in a file of 15 KB.
 python3 -I empty-samples.py h264-tracks-apart.mp4 h264-empty-samples.mp4 2 3 10000
+
+# HEVC and AAC in MP4 stored a second of a track at a time, the audio's chunk first, as muxers
+# that write by the chunk may store them: hevc-aac.mp4 with its samples moved by audio-first.py.
+python3 -I audio-first.py hevc-aac.mp4 hevc-audio-first.mp4 1
