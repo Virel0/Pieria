@@ -5,6 +5,8 @@
 //!
 //! And the sums and squares of the CDEF direction process (7.15.2), [`costs`].
 
+use crate::util::at;
+
 /// What stands for a sample that isn't in the frame. `constrain( )` gives 0 for its
 /// difference from any sample, whatever the strength; it is larger than any sample as an
 /// unsigned number and smaller as a signed one, so neither limit takes it up; and its
@@ -119,29 +121,44 @@ pub(crate) fn filter_bytes_twin<const W: usize, const PRI: bool, const SEC: bool
     *out = words.map(|row| row.map(|v| v as u8));
 }
 
-/// Writes `row` to `to`, but for the first two samples, which are `left`. The processor takes
-/// long to read what lies across two stores it has just made, as the filter would without the
-/// one store here.
+/// Fills the rows `own` from `lines`, where they lie `stride` apart, but for the first two
+/// samples of each, which are those it had at `w`. Each is written in one store: the processor
+/// takes long to read what lies across two it has just made, as the filter would.
 #[inline(always)]
-pub(crate) fn join_bytes(to: &mut [u8; SIDE], left: [u8; 2], row: &[u8; SIDE]) {
+pub(crate) fn carry_bytes(own: &mut [[u8; SIDE]], w: usize, lines: &[u8], stride: usize) {
     #[cfg(target_arch = "x86_64")]
-    super::x86::cdef::join(to, left, row);
-    #[cfg(not(target_arch = "x86_64"))]
-    join_twin(to, left, row);
+    if super::x86::has_sse41() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { super::x86::cdef::carry(own, w, lines, stride) };
+    }
+    carry_twin(own, w, lines, stride);
 }
 
-/// [`join_bytes`] of samples of 16 bits.
+/// [`carry_bytes`] in plain Rust, for either kind of sample.
 #[inline(always)]
-pub(crate) fn join_words(to: &mut [u16; SIDE], left: [u16; 2], row: &[u16; SIDE]) {
-    join_twin(to, left, row);
+pub(crate) fn carry_twin<T: Copy + Default>(
+    own: &mut [[T; SIDE]],
+    w: usize,
+    lines: &[T],
+    stride: usize,
+) {
+    for (i, to) in own.iter_mut().enumerate() {
+        let left = [at(to, w), at(to, w + 1)];
+        let row = lines.get(i * stride..).and_then(|row| row.first_chunk());
+        let Some(row) = row else {
+            return;
+        };
+        *to = *row;
+        let [a, b, ..] = to;
+        [*a, *b] = left;
+    }
 }
 
-/// [`join_bytes`] in plain Rust.
-#[inline(always)]
-pub(crate) fn join_twin<T: Copy>(to: &mut [T; SIDE], left: [T; 2], row: &[T; SIDE]) {
-    *to = *row;
-    let [a, b, ..] = to;
-    [*a, *b] = left;
+/// [`carry_bytes`] of one row, whose first two samples are `left`.
+#[cfg(test)]
+fn join_bytes(to: &mut [u8; SIDE], left: [u8; 2], row: &[u8; SIDE]) {
+    [to[0], to[1]] = left;
+    carry_bytes(std::array::from_mut(to), 0, row, SIDE);
 }
 
 /// What the square of the sum of each line of a direction is multiplied by: 840 over how many

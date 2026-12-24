@@ -10,7 +10,7 @@ use pieria_core::{Error, Limits};
 use crate::picture::Either;
 use crate::pool::{Pool, Pools};
 use crate::shared::Rest;
-use crate::simd::cdef::{SIDE, Window, join_bytes, join_words};
+use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_twin};
 use crate::simd::interp::Source;
 
 mod grid;
@@ -27,9 +27,9 @@ pub(crate) trait Sample:
     fn narrow(v: i16) -> Self;
     /// The window `of`, whichever its samples are.
     fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>>;
-    /// Writes `row` to `to`, but for the first two samples, which are `left`: in one store, as
-    /// what is read next lies across the parts of `to`.
-    fn joined(to: &mut [Self; SIDE], left: [Self; 2], row: &[Self; SIDE]);
+    /// Fills the rows `own` from `lines`, where they lie `stride` apart, but for the first two
+    /// samples of each, which are those it had at `w`.
+    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize);
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
 }
@@ -51,8 +51,8 @@ impl Sample for u8 {
     }
 
     #[inline(always)]
-    fn joined(to: &mut [Self; SIDE], left: [Self; 2], row: &[Self; SIDE]) {
-        join_bytes(to, left, row);
+    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
+        carry_bytes(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -77,8 +77,8 @@ impl Sample for u16 {
     }
 
     #[inline(always)]
-    fn joined(to: &mut [Self; SIDE], left: [Self; 2], row: &[Self; SIDE]) {
-        join_words(to, left, row);
+    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
+        carry_twin(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {

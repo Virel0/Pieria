@@ -143,15 +143,14 @@ impl Kept<Mi> {
         run.and_then(|run| run.get(at % RUN)).unwrap_or(&self.none)
     }
 
-    /// Keeps `value`, and gives its number.
+    /// Keeps `value`, and gives its number. A run grows as it fills, to twice what it holds at
+    /// most: a frame may have thousands of tiles of a few blocks, each with a run of its own.
     #[inline]
     fn add(&mut self, value: Mi) -> u32 {
         match self.runs.last_mut() {
             Some(run) if run.len() < RUN => run.push(value),
             _ => {
-                let mut run = Vec::with_capacity(RUN);
-                run.push(value);
-                self.runs.push(run);
+                self.runs.push(vec![value]);
             }
         }
         let last = self.runs.last().map_or(0, Vec::len);

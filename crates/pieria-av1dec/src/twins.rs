@@ -149,9 +149,12 @@ pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
 /// A row of samples but for its first two, which are `left`.
 pub fn joined(left: [u8; 2], row: &[u8; 16]) -> [[u8; 16]; 2] {
     let mut out = [[0; 16]; 2];
+    for to in &mut out {
+        [to[14], to[15]] = left;
+    }
     let [vector, twin] = &mut out;
-    cdef::join_bytes(vector, left, row);
-    cdef::join_twin(twin, left, row);
+    cdef::carry_bytes(std::array::from_mut(vector), 14, row, 16);
+    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
     out
 }
 

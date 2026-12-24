@@ -151,3 +151,23 @@ fn the_costs_of_a_block_s_directions_are_the_twin_s() {
         assert_eq!(costs(&rows), costs_twin(&rows), "{rows:?}");
     }
 }
+
+#[test]
+fn rows_carried_are_the_twin_s() {
+    let mut random = Random(0x1f83_d9ab_fb41_bd6b);
+    for round in 0..if cfg!(miri) { 20 } else { 2000 } {
+        let stride = SIDE + random.below(9) as usize;
+        // In every fourth round the lines end before the rows do.
+        let len = 7 * stride + SIDE - if round % 4 == 0 { 1 + 2 * stride } else { 0 };
+        let lines: Vec<u8> = (0..len).map(|_| random.below(256) as u8).collect();
+        let own = [(); 8].map(|()| [(); SIDE].map(|()| random.below(256) as u8));
+        for w in [4, 8] {
+            let (mut got, mut want) = (own, own);
+            carry_bytes(&mut got, w, &lines, stride);
+            carry_twin(&mut want, w, &lines, stride);
+            assert_eq!(got, want);
+            assert_eq!(got[4][..2], own[4][w..w + 2]);
+            assert_eq!(got[4][2..], lines[4 * stride + 2..4 * stride + SIDE]);
+        }
+    }
+}

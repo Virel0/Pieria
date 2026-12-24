@@ -15,6 +15,7 @@ use std::arch::x86_64::{
 
 use super::super::cdef::{Block, REACH, Rows, SIDE, Taps, Window, samples};
 use super::{load, load_words, store, transposed};
+use crate::util::at;
 
 /// Four samples as a number.
 #[inline(always)]
@@ -149,15 +150,18 @@ fn store_four(to: &mut [i32; 4], v: __m128i) {
     unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), v) }
 }
 
-/// [`super::super::cdef::join_bytes`] with SSE2, which every processor of this kind has.
-#[inline(always)]
-pub(in super::super) fn join(to: &mut [u8; SIDE], left: [u8; 2], row: &[u8; SIDE]) {
-    // SAFETY: the arrays hold the 16 bytes read and written, neither of which needs an
-    // alignment, and SSE2 is part of x86-64.
-    unsafe {
-        let row = _mm_loadu_si128(row.as_ptr().cast());
-        let joined = _mm_insert_epi16::<0>(row, i32::from(u16::from_le_bytes(left)));
-        _mm_storeu_si128(to.as_mut_ptr().cast(), joined);
+/// [`super::super::cdef::carry_bytes`] with SSE4.1.
+#[target_feature(enable = "sse4.1")]
+pub(in super::super) fn carry(own: &mut [[u8; SIDE]], w: usize, lines: &[u8], stride: usize) {
+    for (i, to) in own.iter_mut().enumerate() {
+        let row = lines.get(i * stride..).and_then(|row| row.first_chunk());
+        let Some(row): Option<&[u8; SIDE]> = row else {
+            return;
+        };
+        // SAFETY: the array holds the 16 bytes read, and the load needs no alignment.
+        let row = unsafe { _mm_loadu_si128(row.as_ptr().cast()) };
+        let left = i32::from(u16::from_le_bytes([at(to, w), at(to, w + 1)]));
+        store_bytes(to, _mm_insert_epi16::<0>(row, left));
     }
 }
 

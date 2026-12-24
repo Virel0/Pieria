@@ -165,8 +165,11 @@ impl<T: Sample> Filtering<'_, T> {
         let [w, h] = self.block;
         let (x, y) = (x.checked_sub(REACH)?, self.y.checked_sub(REACH)?);
         let (lines, stride) = self.plane.from(x, y)?;
-        // All of it, before the window changes.
+        // All of it, before the window changes, and whole rows of the window in each line.
         let lines = lines.get(..(h + 2 * REACH - 1) * stride + SIDE)?;
+        if stride < SIDE {
+            return None;
+        }
         if let Some(above) = self.above {
             above.get(..self.size[0] + x + SIDE)?;
         }
@@ -179,18 +182,15 @@ impl<T: Sample> Filtering<'_, T> {
             *to = *row.first_chunk()?;
         }
         let (own, below) = inside.split_at_mut_checked(h)?;
-        let mut rows = lines.get(REACH * stride..)?.chunks(stride);
+        let (lines, after) = lines.get(REACH * stride..)?.split_at_checked(h * stride)?;
         if kept {
-            for (to, row) in own.iter_mut().zip(&mut rows) {
-                let left = [at(to, w), at(to, w + 1)];
-                T::joined(to, left, row.first_chunk()?);
-            }
+            T::carry(own, w, lines, stride);
         } else {
-            for (to, row) in own.iter_mut().zip(&mut rows) {
+            for (to, row) in own.iter_mut().zip(lines.chunks(stride)) {
                 *to = *row.first_chunk()?;
             }
         }
-        for (to, row) in below.iter_mut().take(REACH).zip(rows) {
+        for (to, row) in below.iter_mut().take(REACH).zip(after.chunks(stride)) {
             *to = *row.first_chunk()?;
         }
         Some(())

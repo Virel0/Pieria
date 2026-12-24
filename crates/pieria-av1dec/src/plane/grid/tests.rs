@@ -152,3 +152,27 @@ fn a_frame_takes_its_tiles_blocks() {
     }
     same(&whole, &model);
 }
+
+#[test]
+fn many_small_tiles_keep_room_for_as_much_again_at_most() {
+    let (mut random, pool, limits) = (Rng::new(79), Pool::default(), Limits::default());
+    // 64 by 64 samples a tile, 4,096 of them if not under Miri.
+    let (side, tiles) = (16, if cfg!(miri) { 4 } else { 64 });
+    let mut whole = Grid::pooled(tiles * side, tiles * side, &limits, &pool).unwrap();
+    let mut blocks = 0;
+    for (i, j) in (0..tiles).flat_map(|j| (0..tiles).map(move |i| (i, j))) {
+        let part = Grid::pooled(side, side, &limits, &pool).unwrap();
+        let mut part = part.starting_at(i * side, j * side);
+        let count = 1 + random.below((side * side) as u64) as usize;
+        for at in 0..count {
+            let at = [i * side + at % side, j * side + at / side];
+            part.place(at, [1, 1], value(&mut random), false);
+        }
+        blocks += count;
+        whole.take_from(part, &pool);
+    }
+    let runs = &whole.kept().runs;
+    assert_eq!(runs.iter().map(Vec::len).sum::<usize>(), blocks);
+    let room: usize = runs.iter().map(Vec::capacity).sum();
+    assert!(room <= 2 * blocks, "room for {room}, {blocks} blocks");
+}
