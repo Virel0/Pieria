@@ -443,6 +443,7 @@ dependencies = [
  "pieria-gpu",
  "pieria-h264",
  "pieria-headers",
+ "pieria-hevc",
  "pieria-inflate",
  "pieria-jpeg",
  "pieria-loudness",
@@ -491,6 +492,14 @@ version = "0.0.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
+]
+
+[[package]]
+name = "pieria-hevc"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
 ]
 
 [[package]]
