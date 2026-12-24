@@ -2,9 +2,9 @@ Decision: Pieria decodes HEVC on the processor in its own crate, `pieria-hevc`, 
 ITU-T H.265's free 01/2026 edition, with no other decoder's or encoder's code read, so servers
 with no usable GPU can transcode it. It reuses `pieria-headers` for everything before the slice
 data: parameter sets, slice segment headers, picture order counts, reference picture sets and
-lists, and the decoded picture buffer (`hevc-headers.md`, `hevc-dpb.md`). This first stage
-decodes on one thread in safe Rust and aims at being right; threads, vector code and the
-command line come after it.
+lists, and the decoded picture buffer (`hevc-headers.md`, `hevc-dpb.md`). Its first stage
+decoded on one thread in safe Rust and aimed at being right; speed, vector code and threads
+came after it, and the command line comes next.
 
 - **Scope:** the Main and Main 10 profiles, 4:2:0 at 8 or 10 bits: CABAC and all of the slice
   data syntax; coding tree blocks of 16 to 64 samples; every intra mode with reference sample
@@ -37,7 +37,8 @@ command line come after it.
   loop is bounded by the picture's blocks or a fixed count, the arithmetic decoder gives zeros
   past the end of its data and the segment stops at the next coding tree unit, and levels,
   Exp-Golomb suffixes and QP differences past what a conformant stream holds are clamped or
-  end the segment, so nothing overflows. There is no `unsafe`: the crate forbids it. The
+  end the segment, so nothing overflows. `unsafe` is allowed in two modules alone, the
+  SSE4.1 code's and the shared planes'. The
   `hevc_cpu` fuzz target checks that nothing panics or hangs, that every frame is a whole
   picture of its size, and that decoding the same bytes twice gives the same frames.
 - **Tables** were written from the specification's: the arithmetic decoder's range and
@@ -65,21 +66,74 @@ command line come after it.
   out is a stream any decoder can read, whose parameter sets and headers are drawn from what the
   profiles allow. A mistake in the parser would be written into the stream with it, so these
   streams prove nothing by themselves: ffmpeg's decoder is what they are compared with.
-- **Which tools the streams reach is counted,** in debug builds only: a test decodes the eleven
+- **Which tools the streams reach is counted,** in debug builds only: a test decodes the twelve
   committed streams and fails if any of 70 tools and cases goes unused.
-- **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
-  serves 8 and 10 bits; whether 8-bit pictures should go back to bytes is a question for the
-  stage that measures speed. A finished picture is never written again and is shared by
-  reference count; the picture being decoded is owned by one decoder, and the loop filters run
-  over it once every slice segment is in. The later stages change this where threads need it:
-  rows handed to other threads as they are filtered, planes shared while they fill as
-  `pieria-h264` shares them (`h264-shared-planes.md`), and kernels in a `simd` module beside
-  their safe twins (`simd.md`). The kernels that will go there are already apart: the inverse
-  transforms, the interpolation filters and weighting, the intra predictors, the deblocking
-  filter's edge segments, and the offset filter.
-- **Speed is not yet what the speed rule asks** (`speed-and-memory.md`): a first timing on one
-  thread is in `docs/benchmarks/2026-12-23-hevc-cpu-first.md`. Until the later stages close
-  that gap, and the command line is wired to it, no job is taken over from ffmpeg.
+- **Bytes at 8 bits, 16-bit words at 10.** A plane holds one or the other, and what works on
+  samples is generic over the two, compiled for each. A stage's code is still written once;
+  bytes halve what the caches have to hold and double what a vector does.
+- **A row of coding tree blocks at a time.** Once a row and those above it are decoded, the
+  deblocking filter runs on it, then sample adaptive offset on the lines no later edge
+  changes, which writes them to the finished picture (`src/rows.rs`). The picture being
+  decoded holds only the lines still needed, about two rows, and no picture is copied for the
+  offset filter to compare with. The last line of each row is kept as it was before deblocking,
+  because intra prediction in the next row reads it so. The samples are those of filtering the
+  whole picture at once, whatever order its slices and tiles come in.
+- **Buffers go round.** A picture nobody holds any more gives its planes and motion to a
+  later one. What a picture reads before writing is cleared: its motion is, because a damaged
+  picture's blocks may never be decoded and later pictures read their motion, which would
+  otherwise be another picture's.
+- **The arithmetic decoder** is `pieria-h264`'s engine, one 64-bit register with the offset at
+  a fixed place and no branch on a context-coded bin, copied into locals while a block's levels
+  are read. It gives up on damaged data at the bin the first stage's engine did, so that damaged
+  streams keep their samples: how many words had been read depended on the kind of bin that
+  took a word's last bit, and the engine notes that. One case differs: a start on an offset of
+  510 or 511, which H.265 forbids (9.3.2.6), decoded to noise and now ends the segment. A test
+  compares it with that first engine, bin by bin and past the end of the data.
+- **Levels are scaled as they are read** and kept in 16 bits. A transform runs only over the
+  columns and lines that hold a level, in 32-bit sums, and a block with a first level alone is
+  filled with one value.
+- **Loops the compiler can turn into vectors.** What runs on samples works in 16 bits wherever
+  its sums fit, takes blocks in strips whose width is known when the code is compiled, and has
+  a copy of each transform stage for each size. That is plain Rust; vector code by hand is
+  weighed against it, not against a loop of single samples.
+- **Predictions stay in 16 bits and are exact.** Filtered across and then down, one can reach
+  33,247, past what 16 bits hold, and wraps. Every prediction lies between -16,880 and that,
+  less than 65,536 apart, so none is lost: weighting reads each as its distance from 8,192,
+  which 16 bits do hold, and adds that back (`src/inter/put.rs`). The filters, vector code
+  included, need not know. ffmpeg's C code wraps in some of these cases and hardware doesn't
+  (`docs/observations/hevc-ffmpeg-interpolation.md`).
+- **Vector code by hand only on x86-64,** in `src/simd.rs` (`simd.md`): SSE4.1 for the
+  interpolation filters and for the inverse DCT's stages of 8 samples and more, whose sums of
+  products the compiler doesn't turn into the instructions for them. Everywhere else, and for
+  all of it on aarch64, what the compiler makes of the plain Rust was as fast
+  (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`).
+- **Pictures on worker threads** (`decode_threaded`, `threads.md`), as `pieria-h264` decodes
+  them: a picture goes to a worker whole, once its last slice segment is in, and one predicting
+  from it waits, block by block, for the lines its vectors reach. Lines are published once
+  sample adaptive offset has written them, a row's motion and slices once it is decoded. A
+  picture given up, by an error or a worker that stopped, says so to those waiting, so none
+  waits forever. One thread decodes each slice segment as it is pushed and starts no thread.
+  - **The shared planes** (`src/shared.rs`, the crate's `unsafe` outside `simd`) are those of
+    `h264-shared-planes.md` with one difference: the filter writes its results into the part
+    not yet published, where they stay, instead of a copy of them. One thread and several
+    decode through the same code, so its twin is one thread, where nothing is read while it is
+    written.
+  - **Memory is bounded** by the pictures in flight, one more than the threads, and by 64 MiB
+    of slice data waiting for workers. A picture keeps at most one slice segment for each of
+    its coding tree blocks and one more, which only a stream that isn't valid passes.
+    What a slice's header only told its references and weights with isn't kept, as its lists
+    may take many times the bits that sent them, and one grey picture stands for every reference
+    that isn't there.
+  - **The grids hold two rows,** as the planes do: the motion and coding choices of blocks above
+    them go to the finished picture or nowhere.
+  - Wavefronts and tiles aren't decoded in parallel within a picture: at the default count
+    pictures alone keep the processors busy, and most streams have neither.
+- **Speed is not yet what the speed rule asks everywhere** (`speed-and-memory.md`). At the
+  default threads the decoder takes less time and memory than ffmpeg's on aarch64; on x86-64 it
+  takes less memory and 8 to 23 % more time (`docs/benchmarks/2026-12-23-hevc-cpu-threads.md`,
+  after `2026-12-23-hevc-cpu-first.md`, `2026-12-23-hevc-cpu-one-thread.md` and
+  `2026-12-23-hevc-cpu-sse41.md`). Until that gap is closed and the command line is wired to
+  the decoder, no job is taken over from ffmpeg.
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has
 only the processor to decode them with. Writing the decoder from the specification keeps

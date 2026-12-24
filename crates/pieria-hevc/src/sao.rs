@@ -1,11 +1,17 @@
 //! Sample adaptive offset (ITU-T H.265, 8.7.3): each coding tree block's samples, after
-//! deblocking, moved by a band offset or an edge offset as its parameters say.
+//! deblocking, moved by a band offset or an edge offset as its parameters say. The offsets are
+//! worked out from the planes the picture is decoded in and written to the picture others read,
+//! so every sample is compared with its neighbours as deblocking left them.
+
+use std::ops::Range;
 
 use pieria_headers::hevc::{Pps, Sps};
 
+use crate::finished::Planes;
 use crate::layout::Layout;
-use crate::picture::{Cell, Current, NO_SLICE};
-use crate::plane::Plane;
+use crate::picture::{Cell, Current, NO_SLICE, Sao};
+use crate::plane::{Plane, Sample, Samples, lines, lines_mut};
+use crate::shared::Filled;
 
 /// `hPos` and `vPos` by `SaoEoClass` (table 8-13): the two neighbours an edge offset compares
 /// a sample with.
@@ -24,41 +30,67 @@ pub(crate) struct SampleOffset<'a> {
 }
 
 impl SampleOffset<'_> {
-    /// Applies the offsets to `pic`, reading the deblocked samples from `before`, which is
-    /// made a copy of its planes first. Does nothing if no block of the picture has offsets.
-    pub(crate) fn run(&self, pic: &mut Current, before: &mut [Plane; 3]) {
-        if pic.sao.iter().all(|s| s.kind == [0; 3]) {
+    /// Writes luma lines `ys` of `pic` and chroma's lines beside them to the picture others
+    /// read, each coding tree block's offsets applied. The lines above must be there already.
+    pub(crate) fn run(&self, pic: &Current, ys: Range<usize>) {
+        let Some(out) = &pic.out else {
+            return;
+        };
+        let [luma, cb, cr] = &pic.planes;
+        let [w, cw] = [luma.width, cb.width];
+        let ends = [ys.end * w, ys.end / 2 * cw, ys.end / 2 * cw];
+        match (&out.planes, &luma.samples, &cb.samples, &cr.samples) {
+            (Planes::Bytes(to), Samples::Bytes(y), Samples::Bytes(u), Samples::Bytes(v)) => {
+                filled(to, ends, |to| self.write(pic, [y, u, v], to, &ys));
+            }
+            (Planes::Words(to), Samples::Words(y), Samples::Words(u), Samples::Words(v)) => {
+                filled(to, ends, |to| self.write(pic, [y, u, v], to, &ys));
+            }
+            _ => {}
+        }
+    }
+
+    /// [`SampleOffset::run`] from the samples `src` of `pic`'s planes to `out`, the lines `ys`
+    /// of the picture others read.
+    fn write<S: Sample>(
+        &self,
+        pic: &Current,
+        [y, cb, cr]: [&[S]; 3],
+        [to_y, to_cb, to_cr]: [&mut [S]; 3],
+        ys: &Range<usize>,
+    ) {
+        let [luma, plane_cb, plane_cr] = &pic.planes;
+        let halves = ys.start / 2..ys.end / 2;
+        let mut parts = [
+            Part::new(luma, y, to_y, ys.clone()),
+            Part::new(plane_cb, cb, to_cb, halves.clone()),
+            Part::new(plane_cr, cr, to_cr, halves),
+        ];
+        for p in &mut parts {
+            p.copy_all();
+        }
+        if !self.sps.sample_adaptive_offset_enabled {
             return;
         }
-        for (to, from) in before.iter_mut().zip(&pic.planes) {
-            to.clone_from(from);
-        }
+        let (log2, wide) = (self.lay.ctb_log2, self.lay.ctbs_wide);
         // Samples left as they are can only be there with PCM or lossless coding units.
         let exempt = self.pps.transquant_bypass_enabled
             || self.sps.pcm.is_some_and(|p| p.pcm_loop_filter_disabled);
-        for rs in 0..self.lay.ctbs() {
-            let sao = pic.sao.get(rs).copied().unwrap_or_default();
-            let crossing = self.crossing(pic, rs);
-            for c in 0..3 {
-                let (kind, band, class, offsets) = (
-                    sao.kind.get(c).copied().unwrap_or(0),
-                    sao.band.get(c).copied().unwrap_or(0),
-                    sao.class.get(c).copied().unwrap_or(0),
-                    sao.offsets.get(c).copied().unwrap_or_default(),
-                );
-                if kind == 0 {
+        for row in ys.start >> log2..ys.end.div_ceil(1 << log2) {
+            for rs in row * wide..(row + 1) * wide {
+                let sao = pic.sao.get(rs).copied().unwrap_or_default();
+                if sao.kind == [0; 3] {
                     continue;
                 }
-                let ctb = Block {
-                    rs,
-                    c,
-                    exempt,
-                    crossing,
-                };
-                if kind == 1 {
-                    self.band(pic, before, &ctb, band, offsets);
-                } else {
-                    self.edge(pic, before, &ctb, class, offsets);
+                let crossing = self.crossing(pic, rs);
+                for (c, part) in parts.iter_mut().enumerate() {
+                    let Some(b) = self.block(rs, c, part.ys.clone()) else {
+                        continue;
+                    };
+                    offset(part, &b, &sao, crossing, pic.bit_depth);
+                    if exempt {
+                        restore(pic, part, &b);
+                    }
                 }
             }
         }
@@ -99,135 +131,250 @@ impl SampleOffset<'_> {
         out
     }
 
-    /// The samples of block `b`'s component: its place and size in the plane.
-    fn area(&self, b: &Block, plane: &Plane) -> [usize; 4] {
-        let sub = usize::from(b.c > 0);
-        let size = (1usize << self.lay.ctb_log2) >> sub;
-        let wide = self.lay.ctbs_wide;
-        let (x, y) = ((b.rs % wide) * size, (b.rs / wide) * size);
-        [
+    /// The part in lines `ys` of coding tree block `rs`'s component `c`.
+    fn block(&self, rs: usize, c: usize, ys: Range<usize>) -> Option<Block> {
+        let sub = u32::from(c > 0);
+        let log2 = self.lay.ctb_log2 - sub;
+        let (wide, high) = (self.lay.width >> sub, self.lay.height >> sub);
+        let (x, y) = (
+            (rs % self.lay.ctbs_wide) << log2,
+            (rs / self.lay.ctbs_wide) << log2,
+        );
+        let (from, to) = (ys.start.max(y), ys.end.min(y + (1 << log2)));
+        (from < to && x < wide).then(|| Block {
+            c,
             x,
-            y,
-            size.min(plane.width - x.min(plane.width)),
-            size.min(plane.height - y.min(plane.height)),
-        ]
+            w: (1 << log2).min(wide - x),
+            from,
+            to,
+            top: from == y,
+            bottom: to == y + (1 << log2) || to == high,
+            cut: [x + (1 << log2) > wide, y + (1 << log2) > high],
+        })
     }
+}
 
-    /// Whether the sample at (`x`, `y`) of block `b`'s component is left as it is: in a PCM
-    /// coding unit with its loop filter off, or a lossless one.
-    #[inline]
-    fn kept(&self, pic: &Current, b: &Block, x: usize, y: usize) -> bool {
-        let sub = usize::from(b.c > 0);
-        b.exempt && pic.cell(x << sub, y << sub).has(Cell::UNFILTERED)
-    }
+/// Has `write` fill in the numbers of the planes `to` up to `ends`.
+fn filled<S: Sample>(to: &[Filled<S>; 3], ends: [usize; 3], write: impl FnOnce([&mut [S]; 3])) {
+    let ([y, cb, cr], [y_end, cb_end, cr_end]) = (to, ends);
+    y.fill(y_end, |_, y| {
+        cb.fill(cb_end, |_, cb| {
+            cr.fill(cr_end, |_, cr| write([y, cb, cr]));
+        });
+    });
+}
 
-    /// A band offset (8-414 and 8-415): four bands of sample values from `position`, each
-    /// with its offset.
-    fn band(
-        &self,
-        pic: &mut Current,
-        before: &[Plane; 3],
-        b: &Block,
-        position: u8,
-        offsets: [i16; 4],
-    ) {
-        let mut table = [0i16; 32];
-        for (k, &o) in offsets.iter().enumerate() {
-            if let Some(t) = table.get_mut((k + usize::from(position)) & 31) {
-                *t = o;
-            }
-        }
-        let shift = pic.bit_depth - 5;
-        let most = (1i32 << pic.bit_depth) - 1;
-        let Some(from) = before.get(b.c) else {
-            return;
-        };
-        let [x0, y0, w, h] = self.area(b, from);
-        for y in y0..y0 + h {
-            for x in x0..x0 + w {
-                if self.kept(pic, b, x, y) {
-                    continue;
-                }
-                let v = from.get(x, y);
-                let offset = table.get(usize::from(v >> shift)).copied().unwrap_or(0);
-                if let Some(plane) = pic.planes.get_mut(b.c) {
-                    plane.set(
-                        x,
-                        y,
-                        (i32::from(v) + i32::from(offset)).clamp(0, most) as u16,
-                    );
-                }
-            }
+/// Lines of one component: where the filter reads them and where it writes them.
+struct Part<'a, S> {
+    /// The plane they are read from, and its samples.
+    plane: &'a Plane,
+    src: &'a [S],
+    /// Where they go, starting at the first of them.
+    out: &'a mut [S],
+    ys: Range<usize>,
+}
+
+impl<'a, S: Sample> Part<'a, S> {
+    fn new(plane: &'a Plane, src: &'a [S], out: &'a mut [S], ys: Range<usize>) -> Self {
+        debug_assert_eq!(out.len(), ys.len() * plane.width, "lines missing above");
+        Self {
+            plane,
+            src,
+            out,
+            ys,
         }
     }
 
-    /// An edge offset (8-411 to 8-413): each sample compared with two neighbours along
-    /// `class`'s direction, and offset by whether it is a valley, a peak or a step.
-    fn edge(
-        &self,
-        pic: &mut Current,
-        before: &[Plane; 3],
-        b: &Block,
-        class: u8,
-        offsets: [i16; 4],
-    ) {
-        let Some(from) = before.get(b.c) else {
-            return;
-        };
-        let [[ax, ay], [bx, by]] = NEIGHBOURS
-            .get(usize::from(class))
-            .copied()
-            .unwrap_or_default();
-        let most = (1i32 << pic.bit_depth) - 1;
-        let [x0, y0, w, h] = self.area(b, from);
-        let size = (1usize << self.lay.ctb_log2) >> usize::from(b.c > 0);
-        // Which of the nine blocks a neighbouring sample falls in, along one axis.
-        let third = |at: i32, first: usize| match at {
-            _ if at < first as i32 => 0,
-            _ if at >= (first + size) as i32 => 2,
-            _ => 1,
-        };
-        for y in y0..y0 + h {
-            for x in x0..x0 + w {
-                let neighbour = |dx: i32, dy: i32| {
-                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                    let ok = b
-                        .crossing
-                        .get(third(ny, y0))
-                        .and_then(|r| r.get(third(nx, x0)))
-                        .copied()
-                        .unwrap_or(false);
-                    (ok && (nx as usize) < from.width && (ny as usize) < from.height)
-                        .then(|| i32::from(from.get(nx as usize, ny as usize)))
-                };
-                let (Some(n0), Some(n1)) = (neighbour(ax, ay), neighbour(bx, by)) else {
-                    continue;
-                };
-                if self.kept(pic, b, x, y) {
-                    continue;
-                }
-                let v = i32::from(from.get(x, y));
-                let offset = match (v - n0).signum() + (v - n1).signum() {
-                    -2 => offsets[0],
-                    -1 => offsets[1],
-                    1 => offsets[2],
-                    2 => offsets[3],
-                    _ => continue,
-                };
-                if let Some(plane) = pic.planes.get_mut(b.c) {
-                    plane.set(x, y, (v + i32::from(offset)).clamp(0, most) as u16);
-                }
-            }
+    /// Where sample (`x`, `y`) lies in `src` and in `out`.
+    fn at(&self, x: usize, y: usize) -> (usize, usize) {
+        let to = (y - self.ys.start) * self.plane.width + x;
+        (self.plane.at(x, y), to)
+    }
+
+    /// Copies `n` samples from (`x`, `y`) on as they are.
+    fn copy(&mut self, x: usize, y: usize, n: usize) {
+        let (from, to) = self.at(x, y);
+        if let (Some(to), Some(from)) = (self.out.get_mut(to..to + n), self.src.get(from..from + n))
+        {
+            to.copy_from_slice(from);
+        }
+    }
+
+    /// Copies every line as it is.
+    fn copy_all(&mut self) {
+        self.copy(0, self.ys.start, self.out.len());
+    }
+}
+
+/// Offsets `b`'s samples, copied before, as `sao` says; `crossing` tells which coding tree
+/// blocks around its own edge offsets may read.
+fn offset<S: Sample>(
+    part: &mut Part<'_, S>,
+    b: &Block,
+    sao: &Sao,
+    crossing: [[bool; 3]; 3],
+    depth: u32,
+) {
+    let (Some(&kind), Some(&band), Some(&class), Some(&offsets)) = (
+        sao.kind.get(b.c),
+        sao.band.get(b.c),
+        sao.class.get(b.c),
+        sao.offsets.get(b.c),
+    ) else {
+        return;
+    };
+    let ((at, to), stride) = (part.at(b.x, b.from), part.plane.width);
+    let (s, d) = (part.src, &mut *part.out);
+    match kind {
+        0 => {}
+        1 => band_offset(s, at, d, to, stride, b, (band, offsets), depth),
+        _ => edge_offset(s, at, d, to, stride, b, (class, offsets), (crossing, depth)),
+    }
+}
+
+/// A component of a coding tree block, or some of its lines.
+struct Block {
+    c: usize,
+    /// Its first column, its width, and its lines, in samples of the component.
+    x: usize,
+    w: usize,
+    from: usize,
+    to: usize,
+    /// Whether the lines start at the block's top, and end at its bottom or the picture's.
+    top: bool,
+    bottom: bool,
+    /// Whether the picture ends inside the block, across and down.
+    cut: [bool; 2],
+}
+
+/// A band offset (8-414 and 8-415): four bands of sample values from `position`, each with its
+/// offset.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "two planes and where to work in them"
+)]
+fn band_offset<S: Sample>(
+    src: &[S],
+    at: usize,
+    out: &mut [S],
+    to: usize,
+    stride: usize,
+    b: &Block,
+    (position, offsets): (u8, [i16; 4]),
+    bit_depth: u32,
+) {
+    let shift = bit_depth - 5;
+    let most = (1i16 << bit_depth) - 1;
+    let [o0, o1, o2, o3] = offsets;
+    let rows = lines_mut(out, to, stride, b.w).zip(lines(src, at, stride, b.w));
+    for (out, src) in rows.take(b.to - b.from) {
+        for (o, &s) in out.iter_mut().zip(src) {
+            let v = s.short();
+            // How many bands past the first offset's, the last band followed by the first.
+            let band = ((v >> shift) - i16::from(position)) & 31;
+            // A pick of each offset by a mask, which the compiler turns into vectors.
+            let pick = |of: i16, offset: i16| offset & -i16::from(band == of);
+            let offset = pick(0, o0) | pick(1, o1) | pick(2, o2) | pick(3, o3);
+            *o = S::from_short((v + offset).clamp(0, most));
         }
     }
 }
 
-/// A coding tree block's component being filtered.
-struct Block {
-    rs: usize,
-    c: usize,
-    exempt: bool,
-    crossing: [[bool; 3]; 3],
+/// An edge offset (8-411 to 8-413): each sample compared with two neighbours along `class`'s
+/// direction, and offset by whether it is a valley, a peak or a step.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "two planes and where to work in them"
+)]
+fn edge_offset<S: Sample>(
+    src: &[S],
+    at: usize,
+    out: &mut [S],
+    to: usize,
+    stride: usize,
+    b: &Block,
+    (class, offsets): (u8, [i16; 4]),
+    (crossing, bit_depth): ([[bool; 3]; 3], u32),
+) {
+    let most = (1i16 << bit_depth) - 1;
+    let sides = NEIGHBOURS
+        .get(usize::from(class))
+        .copied()
+        .unwrap_or_default();
+    let count = b.to - b.from;
+    for line in 0..count {
+        // Whether each neighbour of the first column, of those between, and of the last may be
+        // read: a neighbour above or below the block, or beside it, is another block's.
+        let mut may = [true; 3];
+        for [dx, dy] in sides {
+            let row = match dy {
+                -1 if b.top && line == 0 => 0,
+                1 if b.bottom && line == count - 1 => 2,
+                _ => 1,
+            };
+            let row = if row == 2 && b.cut[1] {
+                [false; 3]
+            } else {
+                crossing.get(row).copied().unwrap_or_default()
+            };
+            may[0] &= if dx < 0 { row[0] } else { row[1] };
+            may[1] &= row[1];
+            may[2] &= if dx > 0 { row[2] && !b.cut[0] } else { row[1] };
+        }
+        let away = |[dx, dy]: [i32; 2]| dy as isize * stride as isize + dx as isize;
+        // Columns that may be offset, in runs: the first alone, those between, the last alone.
+        let runs = [0..1, 1..b.w - 1, b.w - 1..b.w];
+        for (run, _) in runs.into_iter().zip(may).filter(|(_, may)| *may) {
+            let first = at + line * stride + run.start;
+            let get = |away: isize| {
+                let from = first.checked_add_signed(away)?;
+                src.get(from..from + run.len())
+            };
+            let o = to + line * stride;
+            let (Some(s), Some(n0), Some(n1), Some(o)) = (
+                get(0),
+                get(away(sides[0])),
+                get(away(sides[1])),
+                out.get_mut(o + run.start..o + run.end),
+            ) else {
+                continue;
+            };
+            edge_line(s, n0, n1, o, offsets, most);
+        }
+    }
+}
+
+/// [`edge_offset`] for samples `s` whose neighbours are `n0` and `n1`.
+#[inline(always)]
+fn edge_line<S: Sample>(
+    s: &[S],
+    n0: &[S],
+    n1: &[S],
+    out: &mut [S],
+    [valley, up, down, peak]: [i16; 4],
+    most: i16,
+) {
+    let sign = |a: S, b: S| i16::from(a > b) - i16::from(a < b);
+    for (((o, &v), &a), &b) in out.iter_mut().zip(s).zip(n0).zip(n1) {
+        let e = sign(v, a) + sign(v, b);
+        // A pick of each offset by a mask, which the compiler turns into vectors.
+        let pick = |of: i16, offset: i16| offset & -i16::from(e == of);
+        let offset = pick(-2, valley) | pick(-1, up) | pick(1, down) | pick(2, peak);
+        *o = S::from_short((v.short() + offset).clamp(0, most));
+    }
+}
+
+/// Puts back the samples of `b` that the loop filters leave as they are: in a PCM coding unit
+/// with its loop filter off, or a lossless one.
+fn restore<S: Sample>(pic: &Current, part: &mut Part<'_, S>, b: &Block) {
+    let unit = 4 >> usize::from(b.c > 0);
+    for y in b.from..b.to {
+        for x in (b.x..b.x + b.w).step_by(unit) {
+            if pic.cells.get(x / unit, y / unit).has(Cell::UNFILTERED) {
+                part.copy(x, y, unit);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

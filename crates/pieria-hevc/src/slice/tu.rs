@@ -8,7 +8,7 @@ use crate::cabac::ctx;
 use crate::error::Corrupt;
 use crate::picture::Cell;
 use crate::tools::Tool;
-use crate::transform::{Kind, add, inverse, scale};
+use crate::transform::{Kind, Scale, add, inverse};
 
 /// A node of a transform tree.
 #[derive(Debug, Clone, Copy)]
@@ -159,7 +159,14 @@ impl SliceDecoder<'_> {
             2 => self.tools.hit(Tool::ScanVertical),
             _ => {}
         }
-        let coded = self.residual_coding(cu.bypass, log2, c, scan_idx)?;
+        let depth = self.p.bit_depth;
+        // Transform skip of blocks larger than 4x4 would use the flat factor; none is.
+        let factors = self.factors.map(|f| f.of(log2, c, cu.intra));
+        let scale = (!cu.bypass).then(|| Scale::new(log2, self.scaling_qp(c), depth, factors));
+        let Ok(coded) = self.residual_coding(scale, log2, c, scan_idx) else {
+            self.scratch.coeffs.fill(0);
+            return Err(Corrupt);
+        };
         let n = 1usize << log2;
         let kind = if cu.bypass {
             Kind::Bypass
@@ -170,19 +177,12 @@ impl SliceDecoder<'_> {
         } else {
             Kind::Dct
         };
-        let depth = self.p.bit_depth;
-        let qp = self.scaling_qp(c);
         let s = &mut *self.scratch;
         let (Some(coeffs), Some(residual)) =
             (s.coeffs.get_mut(..n * n), s.residual.get_mut(..n * n))
         else {
             return Err(Corrupt);
         };
-        if kind != Kind::Bypass {
-            // Transform skip of blocks larger than 4x4 would use the flat factor; none is.
-            let factors = self.factors.map(|f| f.of(log2, c, cu.intra));
-            scale(coeffs, log2, qp, depth, factors);
-        }
         inverse(
             kind,
             coeffs,
@@ -192,6 +192,10 @@ impl SliceDecoder<'_> {
             depth,
             coded.extent,
         );
+        // Zeros again, for the next block.
+        for line in coeffs.chunks_exact_mut(n).take(coded.extent[1] + 1) {
+            line.fill(0);
+        }
         if let Some(plane) = self.pic.planes.get_mut(c) {
             add(plane, x, y, n, residual, depth);
         }

@@ -244,7 +244,10 @@ impl<'a> Segment<'a> {
         bare.trailing();
         let pcm = 5 + s.r.below(40);
         let odds = odds(s.r);
-        let picker = Picker::new(Random(s.r.next() | 1), last + 1 - at, odds, pcm);
+        let mut picker = Picker::new(Random(s.r.next() | 1), last + 1 - at, odds, pcm);
+        if mix.steep && p.first {
+            picker.steep();
+        }
         let before = decoder.stats();
         let (picker, data) = picker.run(|| {
             let unit = nal(kind, &bare.bytes);

@@ -8,8 +8,9 @@ use pieria_headers::nal::annex_b;
 use super::*;
 use crate::cabac::{CONTEXTS, Cabac};
 use crate::craft::{Config, stream};
+use crate::finished::Picture;
 use crate::layout::Layout;
-use crate::picture::{Current, Picture};
+use crate::picture::Current;
 use crate::scratch::Scratch;
 use crate::slice::{Carried, Params, Refs};
 use crate::tools::Tools;
@@ -55,7 +56,7 @@ fn merged(
     for &([x, y], m) in around {
         *pic.motion.at(x >> 2, y >> 2).unwrap() = m;
     }
-    let grey = std::sync::Arc::new(Picture::grey(&lay, 8, &limits).unwrap());
+    let grey = std::sync::Arc::new(Picture::grey(&lay, 8, 0, &limits).unwrap());
     let refs = Refs {
         lists: [vec![grey.clone()], vec![grey]],
         ..Refs::default()
