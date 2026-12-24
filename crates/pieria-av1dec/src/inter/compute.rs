@@ -55,10 +55,12 @@ impl<S: Symbols> Tile<'_, S> {
             }
             let mut pred = [block_width(b.size) >> sx, block_height(b.size) >> sy];
             let mut cand = [(b.row >> sy) << sy, (b.col >> sx) << sx];
-            let some_use_intra = (0..n4h << sy).any(|r| {
-                (0..n4w << sx)
-                    .any(|c| self.mi(cand[0] + r, cand[1] + c).ref_frame[0] == refs::INTRA)
-            });
+            // Only a chroma block over several luma ones covers a neighbour's.
+            let some_use_intra = pred != [n4w * 4, n4h * 4]
+                && (0..n4h << sy).any(|r| {
+                    (0..n4w << sx)
+                        .any(|c| self.mi(cand[0] + r, cand[1] + c).ref_frame[0] == refs::INTRA)
+                });
             if some_use_intra {
                 pred = [n4w * 4, n4h * 4];
                 cand = [b.row, b.col];

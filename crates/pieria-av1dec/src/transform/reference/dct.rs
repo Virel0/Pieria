@@ -5,7 +5,7 @@ use crate::util::{at, put};
 
 /// The inverse DCT array permutation process, then the inverse DCT of an array of `1 << n`
 /// entries, `n` from 2 to 6, clamping to `r` bits.
-pub(super) fn inverse(row: &mut Row, n: u32, r: u32) {
+pub(in crate::transform) fn inverse(row: &mut Row, n: u32, r: u32) {
     let copy = *row;
     for i in 0..1usize << n {
         put(row, i, at(&copy, brev(n, i)));

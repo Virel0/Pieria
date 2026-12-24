@@ -12,8 +12,8 @@ use crate::consts::block;
 use crate::ec::{Reader, Symbols};
 use crate::error::DecodeError;
 use crate::frame::{FrameCtx, Mi};
-use crate::picture::Picture;
-use crate::plane::Grid;
+use crate::picture::{Image, Picture, of_either};
+use crate::plane::{Grid, Sample};
 use crate::restore::LrUnits;
 use crate::tile::{Bounds, Scratch, Target, Tile};
 use crate::tools::Tool;
@@ -72,7 +72,7 @@ impl<'a> TileSource for FromUnit<'a> {
 
 /// What a frame's tiles decode into: its picture, and the grids of what its blocks leave.
 pub(super) struct Canvas {
-    pub(super) picture: Picture,
+    pub(super) picture: Image,
     pub(super) mi: Grid<Mi>,
     /// `cdef_idx` of each 64x64 block.
     pub(super) cdef_idx: Grid<i8>,
@@ -112,9 +112,25 @@ fn store(f: &FrameCtx<'_>, canvas: Canvas, cdfs: Cdfs) -> Stored {
 /// Conceals a damaged tile: its samples are taken from the same place in `last`, the frame
 /// decoded before, if that has the frame's shape, and are mid-grey otherwise. Gives the
 /// superblocks concealed.
-fn conceal(picture: &mut Picture, f: &FrameCtx<'_>, at: Bounds, last: Option<&Stored>) -> u64 {
-    let from = last.map(|stored| &stored.picture).filter(|from| {
-        let same = |a: &Picture, b: &Picture| {
+fn conceal(picture: &mut Image, f: &FrameCtx<'_>, at: Bounds, last: Option<&Stored>) -> u64 {
+    match (picture, last.map(|stored| &stored.picture)) {
+        (Image::Bytes(to), Some(Image::Bytes(from))) => conceal_from(to, f, at, Some(from)),
+        (Image::Words(to), Some(Image::Words(from))) => conceal_from(to, f, at, Some(from)),
+        (to, _) => of_either!(to, to => conceal_from(to, f, at, None)),
+    }
+    let sbs = |from: usize, to: usize| to.saturating_sub(from).div_ceil(f.sb4) as u64;
+    sbs(at.row_start, at.row_end) * sbs(at.col_start, at.col_end)
+}
+
+/// [`conceal`], from `last` if it has the shape of `picture`.
+fn conceal_from<T: Sample>(
+    picture: &mut Picture<T>,
+    f: &FrameCtx<'_>,
+    at: Bounds,
+    last: Option<&Picture<T>>,
+) {
+    let from = last.filter(|from| {
+        let same = |a: &Picture<T>, b: &Picture<T>| {
             a.planes
                 .iter()
                 .zip(&b.planes)
@@ -122,7 +138,7 @@ fn conceal(picture: &mut Picture, f: &FrameCtx<'_>, at: Bounds, last: Option<&St
         };
         same(from, picture) && from.bit_depth == picture.bit_depth
     });
-    let grey = 1u16 << (picture.bit_depth - 1);
+    let grey = T::new(1 << (picture.bit_depth - 1));
     for (plane, to) in picture.planes.iter_mut().enumerate().take(f.num_planes) {
         let (sx, sy) = f.sub(plane);
         let (x, width) = (
@@ -137,8 +153,6 @@ fn conceal(picture: &mut Picture, f: &FrameCtx<'_>, at: Bounds, last: Option<&St
             }
         }
     }
-    let sbs = |from: usize, to: usize| to.saturating_sub(from).div_ceil(f.sb4) as u64;
-    sbs(at.row_start, at.row_end) * sbs(at.col_start, at.col_end)
 }
 
 /// What the frame of `header` is decoded under.
@@ -209,7 +223,7 @@ impl Decoder {
         let (cols, rows) = (size.mi_cols as usize, size.mi_rows as usize);
         let (mi, cdef_idx) = grids(cols, rows, &limits)?;
         let mut canvas = Canvas {
-            picture: Picture::new(
+            picture: Image::new(
                 size.frame_width as usize,
                 size.frame_height as usize,
                 u32::from(color.bit_depth()),
@@ -225,7 +239,7 @@ impl Decoder {
         self.tools.hit_if(color.mono_chrome, Tool::Monochrome);
         self.tools.hit_if(frame.tiles.len() > 1, Tool::Tiles);
         let qmatrix = self.qmatrix.clone();
-        let held = self.references(header, decode, &canvas.picture);
+        let held = self.references(header, decode, canvas.picture.format());
         let primary = self.primary(header, decode);
         let mut f = frame_ctx(&seq, header, qmatrix.as_deref().map(|m| &m[..]));
         for (slot, stored) in f.refs.iter_mut().skip(1).zip(&held) {
@@ -317,7 +331,7 @@ impl Decoder {
         &mut self,
         header: &headers::FrameHeader,
         decode: &headers::Decode,
-        picture: &Picture,
+        format: (u32, bool),
     ) -> [Option<Arc<Stored>>; 7] {
         let Some(slots) = decode.references else {
             return Default::default();
@@ -337,10 +351,7 @@ impl Decoder {
                         let (reference, own) = (at(&s.size, i), at(&frame, i));
                         2 * own >= reference && own <= 16 * reference
                     };
-                    s.picture.bit_depth == picture.bit_depth
-                        && s.picture.monochrome == picture.monochrome
-                        && fits(0)
-                        && fits(1)
+                    s.picture.format() == format && fits(0) && fits(1)
                 });
             if stored.is_none() {
                 self.stats.missing_references += 1;

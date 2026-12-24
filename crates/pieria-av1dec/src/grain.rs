@@ -7,6 +7,7 @@ use pieria_core::{Error, Limits};
 use pieria_headers::av1::FilmGrain;
 
 use crate::picture::Picture;
+use crate::plane::Sample;
 use crate::util::{at, put, round2};
 
 mod noise;
@@ -197,15 +198,22 @@ pub(crate) fn scale(lut: &[u8; 256], index: i32, bits: u32) -> i32 {
 
 /// The film grain synthesis process: adds the grain `p` describes to `picture`.
 /// `identity` is whether the stream's `matrix_coefficients` is `MC_IDENTITY`.
-pub(crate) fn apply(
+pub(crate) fn apply<T: Sample>(
     p: &FilmGrain,
-    picture: &mut Picture,
+    picture: &mut Picture<T>,
     identity: bool,
     limits: &Limits,
 ) -> Result<(), Error> {
     let depth = Depth::new(picture.bit_depth);
     let grain = generate(p, depth, picture.monochrome);
-    let luts = if p.chroma_scaling_from_luma {
+    let mut stripes = noise::Stripes::new(picture.width, picture.monochrome, limits)?;
+    noise::add(p, &grain, &mut stripes, &luts(p), depth, picture, identity);
+    Ok(())
+}
+
+/// The scaling function of each plane.
+fn luts(p: &FilmGrain) -> [[u8; 256]; 3] {
+    if p.chroma_scaling_from_luma {
         let luma = scaling_lut(
             &p.point_y_value,
             &p.point_y_scaling,
@@ -230,26 +238,16 @@ pub(crate) fn apply(
                 usize::from(p.num_cr_points),
             ),
         ]
-    };
-    let image = noise::noise_image(p, &grain, depth, picture, limits)?;
-    noise::add(p, &image, &luts, depth, picture, identity);
-    Ok(())
+    }
 }
 
 /// Whether the noise for `picture` can be held within `limits`, for a test of large frames.
 #[cfg(test)]
 pub(crate) fn noise_fits(picture: &Picture, limits: &Limits) -> Result<(), Error> {
-    let none = FilmGrain::NONE;
-    let grain = generate(&none, Depth::new(picture.bit_depth), picture.monochrome);
-    noise::noise_image(
-        &none,
-        &grain,
-        Depth::new(picture.bit_depth),
-        picture,
-        limits,
-    )
-    .map(|_| ())
+    noise::Stripes::new(picture.width, picture.monochrome, limits).map(|_| ())
 }
 
+#[cfg(test)]
+mod by_the_book;
 #[cfg(test)]
 mod tests;

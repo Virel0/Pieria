@@ -2,6 +2,7 @@
 //! its pictures ([`Stats`]).
 
 use crate::picture::Picture;
+use crate::plane::Sample;
 
 /// A decoded frame, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -50,34 +51,40 @@ pub struct Stats {
 }
 
 /// Writes `picture` to `out`: as NV12 at 8 bits, as P010 above.
-pub(crate) fn write(picture: &Picture, out: &mut Vec<u8>) {
+pub(crate) fn write<T: Sample>(picture: &Picture<T>, out: &mut Vec<u8>) {
+    if picture.bit_depth > 8 {
+        let up = 16u32.saturating_sub(picture.bit_depth);
+        write_as(picture, out, |s| (s << up).to_le_bytes());
+    } else {
+        write_as(picture, out, |s| [s as u8]);
+    }
+}
+
+/// [`write`] with `bytes` giving the `N` bytes of a sample.
+fn write_as<T: Sample, const N: usize>(
+    picture: &Picture<T>,
+    out: &mut Vec<u8>,
+    bytes: impl Fn(u16) -> [u8; N],
+) {
     let (w, h) = (picture.width, picture.height);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let [luma, cb, cr] = &picture.planes;
-    let wide = picture.bit_depth > 8;
-    let up = 16u32.saturating_sub(picture.bit_depth);
-    out.clear();
-    let put = |out: &mut Vec<u8>, s: u16| {
-        if wide {
-            out.extend_from_slice(&(s << up).to_le_bytes());
-        } else {
-            out.push(s as u8);
-        }
-    };
-    for y in 0..h {
-        for &s in luma.row(0, y, w) {
-            put(out, s);
+    out.resize((w * h + 2 * cw * ch) * N, 0);
+    let (samples, _) = out.as_chunks_mut::<N>();
+    let (y_out, uv_out) = samples.split_at_mut((w * h).min(samples.len()));
+    for (y, out) in y_out.chunks_exact_mut(w.max(1)).enumerate() {
+        for (out, &s) in out.iter_mut().zip(luma.row(0, y, w)) {
+            *out = bytes(s.into());
         }
     }
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let grey = 1u16 << (picture.bit_depth - 1);
-    for y in 0..ch {
-        if picture.monochrome {
-            (0..2 * cw).for_each(|_| put(out, grey));
-            continue;
-        }
-        for (&u, &v) in cb.row(0, y, cw).iter().zip(cr.row(0, y, cw)) {
-            put(out, u);
-            put(out, v);
+    if picture.monochrome {
+        uv_out.fill(bytes(1 << (picture.bit_depth - 1)));
+        return;
+    }
+    for (y, out) in uv_out.chunks_exact_mut((2 * cw).max(1)).enumerate() {
+        let samples = cb.row(0, y, cw).iter().zip(cr.row(0, y, cw));
+        for ([u_out, v_out], (&u, &v)) in out.as_chunks_mut().0.iter_mut().zip(samples) {
+            (*u_out, *v_out) = (bytes(u.into()), bytes(v.into()));
         }
     }
 }

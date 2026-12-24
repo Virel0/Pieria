@@ -16,63 +16,76 @@ use crate::tools::Tool;
 use crate::util::{at, idx, put};
 
 /// `NUM_BASE_LEVELS`, `COEFF_BASE_RANGE` and `BR_CDF_SIZE`.
-const NUM_BASE_LEVELS: i32 = 2;
-const COEFF_BASE_RANGE: i32 = 12;
-const BR_CDF_SIZE: i32 = 4;
-/// `SIG_COEF_CONTEXTS`.
-const SIG_COEF_CONTEXTS: usize = 42;
+const NUM_BASE_LEVELS: u32 = 2;
+const COEFF_BASE_RANGE: u32 = 12;
+const BR_CDF_SIZE: u32 = 4;
 /// The longest Golomb prefix read: longer ones only come from damaged data.
 const MAX_GOLOMB_LENGTH: u32 = 32;
+
+/// The levels of the block being read, as far as the contexts of those before them ask
+/// (8.3.2): a row after another, [`LEVELS_STRIDE`] entries apart, and past the largest
+/// block's edges the zeros the contexts read there. All are zero between two blocks.
+///
+/// Each entry holds `min( |Quant|, 15 )` in its low byte and `min( |Quant|, 3 )` in its high
+/// one: the sums of both that the two contexts are made of come from adding entries once.
+#[derive(Debug, Clone)]
+pub(crate) struct Levels {
+    entries: Box<[u16; LEVELS]>,
+    /// The scan places of the coefficients that aren't zero, from the last one on.
+    places: Box<[u16; 1024]>,
+}
+
+/// The longest row, 32 entries, and the four after it that contexts reach.
+const LEVELS_STRIDE: usize = 36;
+/// Room for 36 rows, and a power of two, so that a mask holds an index inside.
+const LEVELS: usize = 2048;
+
+impl Levels {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Box::new([0; LEVELS]),
+            places: Box::new([0; 1024]),
+        }
+    }
+}
 
 /// What the coefficients of one transform block are read under.
 struct Shape {
     /// `txSzCtx` and `ptype`.
     size_ctx: usize,
     ptype: usize,
-    /// The log2 of the width of the block as coded (`bwl`), and its coded width and height.
+    /// The log2 of the width of the block as coded (`bwl`), and its coded height.
     bwl: usize,
-    width: i32,
-    height: i32,
+    height: usize,
     tx: usize,
-    class: usize,
+}
+
+/// The sums of the levels after a coefficient (`CLASS` as [`tx_class`] gives it) at `place`:
+/// those of `get_coeff_base_ctx( … )` in the high byte, and the ones for `coeff_br` in the
+/// low one, the first three of the same places.
+#[inline(always)]
+fn sums<const CLASS: usize>(entries: &[u16; LEVELS], place: usize) -> (u32, u32) {
+    const ROW: usize = LEVELS_STRIDE;
+    let entry = |offset: usize| u32::from(at(entries, (place + offset) & (LEVELS - 1)));
+    // `Sig_Ref_Diff_Offset` and `Mag_Ref_Offset_With_Tx_Class`.
+    let (near, far) = match CLASS {
+        0 => (
+            entry(1) + entry(ROW) + entry(ROW + 1),
+            entry(2) + entry(2 * ROW),
+        ),
+        1 => (entry(1) + entry(ROW) + entry(2), entry(3) + entry(4)),
+        _ => (
+            entry(1) + entry(ROW) + entry(2 * ROW),
+            entry(3 * ROW) + entry(4 * ROW),
+        ),
+    };
+    ((near + far) >> 8, near & 0xFF)
 }
 
 impl Shape {
-    /// `|Quant|` at (`row`, `col`), 0 outside the block.
-    fn level(&self, quant: &[i32], row: i32, col: i32) -> i32 {
-        if row < 0 || col < 0 || row >= self.height || col >= self.width {
-            return 0;
-        }
-        at(quant, ((row as usize) << self.bwl) + col as usize).abs()
-    }
-
-    /// `get_coeff_base_ctx( … )` for a coefficient before the last.
-    fn base_ctx(&self, quant: &[i32], pos: usize) -> usize {
-        let row = (pos >> self.bwl) as i32;
-        let col = (pos - ((row as usize) << self.bwl)) as i32;
-        let offsets = tables::SIG_REF_DIFF_OFFSET
-            .get(self.class * 10..self.class * 10 + 10)
-            .unwrap_or_default();
-        let mut mag = 0;
-        for pair in offsets.as_chunks::<2>().0 {
-            let [dr, dc] = pair.map(i32::from);
-            mag += self.level(quant, row + dr, col + dc).min(3);
-        }
-        let ctx = (((mag + 1) >> 1).min(4)) as usize;
-        if self.class == 0 {
-            if row == 0 && col == 0 {
-                return 0;
-            }
-            let (r, c) = (row.min(4) as usize, col.min(4) as usize);
-            return ctx + idx(&tables::COEFF_BASE_CTX_OFFSET, (self.tx * 5 + r) * 5 + c);
-        }
-        let along = if self.class == 2 { row } else { col };
-        ctx + idx(&tables::COEFF_BASE_POS_CTX_OFFSET, along.min(2) as usize)
-    }
-
     /// The context of `coeff_base_eob` for the last coefficient, at scan place `c`.
     fn eob_ctx(&self, c: usize) -> usize {
-        let area = (self.height as usize) << self.bwl;
+        let area = self.height << self.bwl;
         if c == 0 {
             0
         } else if c <= area / 8 {
@@ -83,34 +96,38 @@ impl Shape {
             3
         }
     }
+}
 
-    /// The context of `coeff_br`.
-    fn br_ctx(&self, quant: &[i32], pos: usize) -> usize {
-        let row = (pos >> self.bwl) as i32;
-        let col = (pos - ((row as usize) << self.bwl)) as i32;
-        let offsets = tables::MAG_REF_OFFSET_WITH_TX_CLASS
-            .get(self.class * 6..self.class * 6 + 6)
-            .unwrap_or_default();
-        let mut mag = 0;
-        for pair in offsets.as_chunks::<2>().0 {
-            let [dr, dc] = pair.map(i32::from);
-            mag += self
-                .level(quant, row + dr, col + dc)
-                .min(COEFF_BASE_RANGE + NUM_BASE_LEVELS + 1);
+/// `get_coeff_base_ctx( … )` for a coefficient before the last, at (`row`, `col`), from the
+/// sum of the levels after it; `offsets` is `Coeff_Base_Ctx_Offset` of the transform size.
+#[inline(always)]
+fn base_ctx<const CLASS: usize>(offsets: &[u8], sum: u32, row: usize, col: usize) -> usize {
+    let ctx = ((sum + 1) >> 1).min(4) as usize;
+    if CLASS == 0 {
+        if row == 0 && col == 0 {
+            return 0;
         }
-        let mag = (((mag + 1) >> 1).min(6)) as usize;
-        let near = match self.class {
-            0 => row < 2 && col < 2,
-            1 => col == 0,
-            _ => row == 0,
-        };
-        if pos == 0 {
-            mag
-        } else if near {
-            mag + 7
-        } else {
-            mag + 14
-        }
+        return ctx + idx(offsets, row.min(4) * 5 + col.min(4));
+    }
+    let along = if CLASS == 2 { row } else { col };
+    ctx + idx(&tables::COEFF_BASE_POS_CTX_OFFSET, along.min(2))
+}
+
+/// The context of `coeff_br` at (`row`, `col`), from the sum of the levels after it.
+#[inline(always)]
+fn br_ctx<const CLASS: usize>(sum: u32, row: usize, col: usize) -> usize {
+    let ctx = ((sum + 1) >> 1).min(6) as usize;
+    let near = match CLASS {
+        0 => row < 2 && col < 2,
+        1 => col == 0,
+        _ => row == 0,
+    };
+    if row == 0 && col == 0 {
+        ctx
+    } else if near {
+        ctx + 7
+    } else {
+        ctx + 14
     }
 }
 
@@ -124,6 +141,57 @@ fn part(lines: &[Vec<u8>; 3], plane: usize, from: usize, to: usize) -> &[u8] {
 struct Sides<'a> {
     above: &'a [u8],
     left: &'a [u8],
+}
+
+/// The levels of the coefficients at the places of `scan`, from the last one, of which
+/// `level` is known up to its `coeff_br`, to the first. Gives how many aren't zero.
+///
+/// A function of its own, so that the compiler knows the symbols' state, the CDFs and the
+/// levels to be apart, and keeps the first in registers.
+#[inline(never)]
+fn read_levels<S: Symbols, const CLASS: usize>(
+    sym: &mut S,
+    (base_cdfs, br_cdfs): (&mut [[u16; 5]], &mut [[u16; 5]]),
+    levels: &mut Levels,
+    shape: &Shape,
+    scan: &[u16],
+    mut level: u32,
+) -> usize {
+    let (entries, places) = (&mut *levels.entries, &mut *levels.places);
+    let offsets = tables::COEFF_BASE_CTX_OFFSET.get(shape.tx * 25..);
+    let offsets = offsets.unwrap_or_default();
+    let bwl = shape.bwl;
+    let mut found = 0;
+    for (c, &pos) in scan.iter().enumerate().rev() {
+        let pos = usize::from(pos);
+        let (row, col) = (pos >> bwl, pos & ((1 << bwl) - 1));
+        let place = row * LEVELS_STRIDE + col;
+        let (base_sum, br_sum) = sums::<CLASS>(entries, place);
+        if c + 1 < scan.len() {
+            let ctx = base_ctx::<CLASS>(offsets, base_sum, row, col);
+            level = base_cdfs
+                .get_mut(ctx)
+                .map_or(0, |cdf| sym.symbol_of_4(cdf) as u32);
+        }
+        if level > NUM_BASE_LEVELS
+            && let Some(cdf) = br_cdfs.get_mut(br_ctx::<CLASS>(br_sum, row, col))
+        {
+            for _ in 0..COEFF_BASE_RANGE / (BR_CDF_SIZE - 1) {
+                let more = sym.symbol_of_4(cdf) as u32;
+                level += more;
+                if more < BR_CDF_SIZE - 1 {
+                    break;
+                }
+            }
+        }
+        if level > 0 {
+            let entry = level | level.min(3) << 8;
+            put(entries, place & (LEVELS - 1), entry as u16);
+            put(places, found, c as u16);
+            found += 1;
+        }
+    }
+    found
 }
 
 impl<S: Symbols> Tile<'_, S> {
@@ -232,70 +300,74 @@ impl<S: Symbols> Tile<'_, S> {
     }
 
     /// The levels of the coefficients, from the last to the first in scan order, before
-    /// their signs.
-    fn read_levels(&mut self, shape: &Shape, scan: &[u16], eob: usize) {
+    /// their signs. Gives how many aren't zero: their places are in `Levels`.
+    fn read_levels<const CLASS: usize>(
+        &mut self,
+        shape: &Shape,
+        scan: &[u16],
+        eob: usize,
+    ) -> usize {
         let plane_ctx = shape.size_ctx * 2 + shape.ptype;
-        let br_ctx = shape.size_ctx.min(tx::T32X32) * 2 + shape.ptype;
-        for c in (0..eob).rev() {
-            let pos = idx(scan, c);
-            let mut level = if c == eob - 1 {
-                1 + self.read(cdf::COEFF_BASE_EOB, plane_ctx * 4 + shape.eob_ctx(c)) as i32
-            } else {
-                let ctx = shape.base_ctx(&self.quant, pos);
-                debug_assert!(ctx < SIG_COEF_CONTEXTS);
-                self.read(cdf::COEFF_BASE, plane_ctx * 42 + ctx) as i32
-            };
-            if level > NUM_BASE_LEVELS {
-                let ctx = shape.br_ctx(&self.quant, pos);
-                for _ in 0..COEFF_BASE_RANGE / (BR_CDF_SIZE - 1) {
-                    let more = self.read(cdf::COEFF_BR, br_ctx * 21 + ctx) as i32;
-                    level += more;
-                    if more < BR_CDF_SIZE - 1 {
-                        break;
-                    }
-                }
-            }
-            put(&mut self.quant, pos, level);
-        }
+        let eob_ctx = plane_ctx * 4 + shape.eob_ctx(eob - 1);
+        let level = 1 + self.read(cdf::COEFF_BASE_EOB, eob_ctx) as u32;
+        let br_plane_ctx = shape.size_ctx.min(tx::T32X32) * 2 + shape.ptype;
+        let cdfs = self.cdf.levels(plane_ctx, br_plane_ctx);
+        let scan = scan.get(..eob).unwrap_or_default();
+        read_levels::<S, CLASS>(&mut self.sym, cdfs, &mut self.levels, shape, scan, level)
     }
 
-    /// The signs and Golomb suffixes of the coefficients, in scan order. Gives `culLevel` and
-    /// `dcCategory`.
-    fn read_signs(&mut self, shape: &Shape, block: &TxBlock, scan: &[u16], eob: usize) -> (u8, u8) {
+    /// The signs and Golomb suffixes of the coefficients, in scan order; the coefficients
+    /// are dequantized with them. Gives `culLevel` and `dcCategory`.
+    fn read_signs(
+        &mut self,
+        b: &Block,
+        shape: &Shape,
+        block: &TxBlock,
+        scan: &[u16],
+        found: usize,
+    ) -> (u8, u8) {
+        let dequant = self.dequant(b, block);
         let mut cul_level = 0u32;
         let mut dc_category = 0;
-        for c in 0..eob {
+        for i in (0..found).rev() {
+            let c = usize::from(at(&self.levels.places[..], i));
             let pos = idx(scan, c);
-            let mut level = at(&self.quant, pos);
-            let sign = if level == 0 {
-                false
-            } else if c == 0 {
+            let (row, col) = (pos >> shape.bwl, pos & ((1 << shape.bwl) - 1));
+            let entry = self.levels.entries.get_mut(row * LEVELS_STRIDE + col);
+            let mut level = entry.map_or(0, |entry| u32::from(std::mem::take(entry)) & 0xFF);
+            let sign = if c == 0 {
                 let ctx = self.dc_sign_ctx(block);
                 self.read(cdf::DC_SIGN, shape.ptype * 3 + ctx) == 1
             } else {
-                self.sym.literal(1) == 1
+                self.sym.bool()
             };
             if level > NUM_BASE_LEVELS + COEFF_BASE_RANGE {
                 self.to.tools.hit(Tool::Golomb);
-                let mut length = 1;
-                while self.sym.literal(1) == 0 && length < MAX_GOLOMB_LENGTH {
-                    length += 1;
-                }
-                let x = (0..length - 1).fold(1u32, |x, _| (x << 1) | self.sym.literal(1));
-                level = (x as i32).wrapping_add(COEFF_BASE_RANGE + NUM_BASE_LEVELS);
+                let x = self.read_golomb();
+                level = x.wrapping_add(COEFF_BASE_RANGE + NUM_BASE_LEVELS);
             }
-            if pos == 0 && level > 0 {
+            if pos == 0 && level as i32 > 0 {
                 dc_category = if sign { 1 } else { 2 };
             }
             level &= 0xFFFFF;
-            cul_level = cul_level.saturating_add(level as u32);
-            put(&mut self.quant, pos, if sign { -level } else { level });
+            cul_level = cul_level.saturating_add(level);
+            self.coefs.set(row, col, dequant.coef(pos, level, sign));
         }
         (cul_level.min(63) as u8, dc_category)
     }
 
-    /// `coeffs( plane, startX, startY, txSz )`: reads the block's coefficients into `Quant`
-    /// and gives `eob`.
+    /// `read_golomb( )` and the 1 its callers add.
+    #[cold]
+    fn read_golomb(&mut self) -> u32 {
+        let mut length = 1;
+        while self.sym.literal(1) == 0 && length < MAX_GOLOMB_LENGTH {
+            length += 1;
+        }
+        (0..length - 1).fold(1u32, |x, _| (x << 1) | self.sym.literal(1))
+    }
+
+    /// `coeffs( plane, startX, startY, txSz )`: reads the block's coefficients, dequantized,
+    /// into `coefs` and gives `eob`.
     pub(crate) fn coeffs(&mut self, b: &mut Block, block: &TxBlock) -> usize {
         let tx = block.tx;
         let sqr = idx(&tables::TX_SIZE_SQR, tx);
@@ -320,16 +392,18 @@ impl<S: Symbols> Tile<'_, S> {
                 size_ctx,
                 ptype,
                 bwl: tx_width_log2(adjusted),
-                width: tx_width(adjusted) as i32,
-                height: tx_height(adjusted) as i32,
+                height: tx_height(adjusted),
                 tx,
-                class: tx_class(b.plane_tx_type),
             };
+            let class = tx_class(b.plane_tx_type);
             let scan = scan(tx, b.plane_tx_type);
-            self.quant.fill(0);
-            eob = self.read_eob(&shape, shape.class).min(scan.len());
-            self.read_levels(&shape, scan, eob);
-            (cul_level, dc_category) = self.read_signs(&shape, block, scan, eob);
+            eob = self.read_eob(&shape, class).min(scan.len());
+            let found = match class {
+                0 => self.read_levels::<0>(&shape, scan, eob),
+                1 => self.read_levels::<1>(&shape, scan, eob),
+                _ => self.read_levels::<2>(&shape, scan, eob),
+            };
+            (cul_level, dc_category) = self.read_signs(b, &shape, block, scan, found);
         }
         self.sym.hint(Hint::Modes);
         let (x4, y4) = (block.x >> 2, block.y >> 2);

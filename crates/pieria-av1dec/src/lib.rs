@@ -22,7 +22,7 @@
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): each
 //! frame's planes and grids are allocations within them.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod block;
 mod cdef;
@@ -47,10 +47,15 @@ mod plane;
 mod recon;
 mod residual;
 mod restore;
+#[allow(unsafe_code)]
+mod simd;
 mod superres;
 mod tile;
 mod tools;
 mod transform;
+#[cfg(feature = "twins")]
+#[doc(hidden)]
+pub mod twins;
 mod util;
 
 pub use decoder::{Decoder, Sink};

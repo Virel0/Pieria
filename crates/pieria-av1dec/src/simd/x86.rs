@@ -1,0 +1,74 @@
+//! x86-64: SSE4.1, checked for at run time.
+
+pub(super) mod cdef;
+pub(super) mod interp;
+pub(super) mod rows;
+
+use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
+
+use super::interp::Word;
+
+/// Whether the processor has SSE4.1.
+#[inline(always)]
+pub(super) fn has_sse41() -> bool {
+    std::arch::is_x86_feature_detected!("sse4.1")
+}
+
+/// Eight samples in the lanes of a register.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load(from: &[u16; 8]) -> __m128i {
+    // SAFETY: the array holds the 16 bytes read, and the load needs no alignment.
+    unsafe { _mm_loadu_si128(from.as_ptr().cast()) }
+}
+
+/// The lanes of a register into `to`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn store(to: &mut [u16; 8], v: __m128i) {
+    // SAFETY: the array holds the 16 bytes written, and the store needs no alignment.
+    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), v) }
+}
+
+/// The first `N` numbers of `from`, zeros where it ends.
+#[inline(always)]
+fn first<T: Copy + Default, const N: usize>(from: &[T]) -> [T; N] {
+    if let Some(all) = from.first_chunk() {
+        return *all;
+    }
+    let mut some = [T::default(); N];
+    some.iter_mut().zip(from).for_each(|(to, &v)| *to = v);
+    some
+}
+
+/// Eight 16-bit numbers in a register.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load_words<T: Word>(from: &[T]) -> __m128i {
+    const { assert!(size_of::<T>() == 2) };
+    let from: [T; 8] = first(from);
+    // SAFETY: the array holds eight numbers of two bytes (`Word` is `u16` or `i16`), the 16
+    // bytes read, and the load needs no alignment.
+    unsafe { _mm_loadu_si128(from.as_ptr().cast()) }
+}
+
+/// The lanes of a register into `to`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn store_words(to: &mut [i16; 8], v: __m128i) {
+    // SAFETY: the array holds the 16 bytes written, and the store needs no alignment.
+    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), v) }
+}
+
+/// The first lanes of a register into `to`, eight at most.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn store_some(to: &mut [i16], v: __m128i) {
+    let mut lanes = [0i16; 8];
+    if let Some(all) = to.first_chunk_mut() {
+        store_words(all, v);
+    } else {
+        store_words(&mut lanes, v);
+        to.iter_mut().zip(lanes).for_each(|(to, v)| *to = v);
+    }
+}

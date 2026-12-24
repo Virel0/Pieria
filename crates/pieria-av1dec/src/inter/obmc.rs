@@ -3,12 +3,14 @@
 
 use pieria_av1_tables::{OBMC_MASK_2, OBMC_MASK_4, OBMC_MASK_8, OBMC_MASK_16, OBMC_MASK_32};
 
-use super::{Geometry, Rounding, block_inter};
+use super::{Geometry, Rounding, predict_block};
 use crate::block::Block;
 use crate::consts::{bh4, block, bw4, mi_height_log2, mi_width_log2, refs, subsampled_size};
 use crate::ec::Symbols;
+use crate::picture::of_either;
+use crate::plane::Sample;
 use crate::tile::Tile;
-use crate::util::{at, clip1, round2};
+use crate::util::{at, round2};
 
 /// `get_obmc_mask( length )`.
 fn obmc_mask(length: usize) -> &'static [u8] {
@@ -40,9 +42,6 @@ impl<S: Symbols> Tile<'_, S> {
         let Some(reference) = self.f.reference(mi.ref_frame[0]) else {
             return;
         };
-        let Some(from) = reference.picture.planes.get(plane) else {
-            return;
-        };
         let g = Geometry {
             x: pred_x,
             y: pred_y,
@@ -59,29 +58,27 @@ impl<S: Symbols> Tile<'_, S> {
         let rounding = Rounding::new(false);
         let mut work = std::mem::take(&mut self.work);
         let mut preds = std::mem::take(&mut self.preds);
-        if let Some(pred) = preds.first_mut() {
-            block_inter(
-                from,
-                &g,
-                &start,
-                mi.interp_filter,
-                rounding,
-                &mut work,
-                pred,
-            );
-            let mask = obmc_mask(if pass == 0 { pred_h } else { pred_w });
-            let depth = self.f.bit_depth;
-            if let Some(to) = self.to.picture.planes.get_mut(plane) {
-                for (i, row) in pred.chunks_exact(pred_w).take(pred_h).enumerate() {
-                    let out = to.row_mut(pred_x, pred_y + i, pred_w);
-                    for (j, (sample, &p)) in out.iter_mut().zip(row).enumerate() {
-                        let m = i32::from(at(mask, if pass == 0 { i } else { j }));
-                        let obmc = i32::from(clip1(p, depth));
-                        *sample = round2(m * i32::from(*sample) + (64 - m) * obmc, 6) as u16;
-                    }
+        let [pred, _] = &mut preds;
+        of_either!(&reference.picture, p => {
+            if let Some(from) = p.planes.get(plane) {
+                predict_block(from, &g, &start, mi.interp_filter, rounding, &mut work, pred);
+            }
+        });
+        let mask = obmc_mask(if pass == 0 { pred_h } else { pred_w });
+        of_either!(&mut *self.to.picture, p => {
+            let max = (1 << p.bit_depth) - 1;
+            let to = p.planes.get_mut(plane);
+            let rows = to
+                .into_iter()
+                .flat_map(|to| to.rows_mut(pred_x, pred_y, pred_w, pred_h));
+            for (i, (out, row)) in rows.zip(pred.chunks_exact(pred_w)).enumerate() {
+                for (j, (sample, &p)) in out.iter_mut().zip(row).enumerate() {
+                    let m = i32::from(at(mask, if pass == 0 { i } else { j }));
+                    let obmc = i32::from(p).max(0).min(max);
+                    *sample = Sample::new(round2(m * Into::<i32>::into(*sample) + (64 - m) * obmc, 6));
                 }
             }
-        }
+        });
         self.work = work;
         self.preds = preds;
     }

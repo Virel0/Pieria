@@ -6,7 +6,7 @@ use pieria_av1_tables::{DIV_LUT, WARPED_FILTERS};
 use super::{Geometry, Rounding};
 use crate::block::Block;
 use crate::mvpred::WarpSamples;
-use crate::plane::Plane;
+use crate::plane::{Plane, Sample};
 use crate::util::{at, round2, round2_signed};
 
 /// `WARPEDMODEL_PREC_BITS` and the constants beside it.
@@ -133,13 +133,13 @@ pub(crate) fn warp_estimation(b: &Block, samples: &WarpSamples) -> Option<[i32; 
 
 /// The block warp process for every 8x8 section of a block: `pred`, `g.w` samples a row,
 /// takes the block warped by `params` from `reference`.
-pub(crate) fn block_warp(
-    reference: &Plane,
+pub(crate) fn block_warp<T: Sample>(
+    reference: &Plane<T>,
     g: &Geometry,
     params: &[i32; 6],
     shear: &Shear,
     rounding: Rounding,
-    pred: &mut [i32],
+    pred: &mut [i16],
 ) {
     let p = params.map(i64::from);
     let (last_x, last_y) = (g.last_x as i64, g.last_y as i64);
@@ -165,7 +165,8 @@ pub(crate) fn block_warp(
                     let mut s = 0i32;
                     for (i3, &tap) in filter.iter().enumerate() {
                         let x = (ix4 + i2 - 3 + i3 as i64).clamp(0, last_x) as usize;
-                        s += i32::from(tap) * i32::from(reference.get(x, y));
+                        let sample: i32 = reference.get(x, y).into();
+                        s += i32::from(tap) * sample;
                     }
                     *out = round2(s, rounding.round0);
                 }
@@ -180,7 +181,7 @@ pub(crate) fn block_warp(
                     }
                     let to = (i8 * 8 + (i1 + 4) as usize) * g.w + j8 * 8 + (i2 + 4) as usize;
                     if let Some(slot) = pred.get_mut(to) {
-                        *slot = round2(s, rounding.round1);
+                        *slot = (round2(s, rounding.round1) - rounding.bias) as i16;
                     }
                 }
             }

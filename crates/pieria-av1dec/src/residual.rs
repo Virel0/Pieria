@@ -16,6 +16,8 @@ use crate::util::{at, idx};
 mod coeffs;
 mod tx_type;
 
+pub(crate) use coeffs::Levels;
+
 /// A transform block: its plane, where it starts in the plane's samples, and its size.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TxBlock {
@@ -184,7 +186,7 @@ impl<S: Symbols> Tile<'_, S> {
         if !b.skip {
             let eob = self.coeffs(b, &block);
             if eob > 0 {
-                self.reconstruct(b, &block, eob);
+                self.reconstruct(b, &block);
             }
         }
         let size = tx as u8;

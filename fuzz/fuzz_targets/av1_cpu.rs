@@ -29,7 +29,7 @@ fn decode(data: &[u8]) -> (Vec<([u32; 2], u64)>, Stats, bool) {
     let mut sink = |f: &Frame<'_>| {
         let (w, h) = (f.size[0] as usize, f.size[1] as usize);
         let bytes = if f.bit_depth > 8 { 2 } else { 1 };
-        assert!(w > 0 && h > 0 && w * h <= 1 << 19);
+        assert!(w > 0 && h > 0 && bytes * w * h <= 1 << 20);
         assert_eq!(f.data.len(), bytes * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)));
         let mut hash = DefaultHasher::new();
         f.data.hash(&mut hash);
