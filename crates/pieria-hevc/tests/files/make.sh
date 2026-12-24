@@ -2,7 +2,8 @@
 # Makes the streams the HEVC decoder's tests decode, as Annex B byte streams of a few KB each.
 # Most are encoded by libx265 through ffmpeg as a black box from ffmpeg's testsrc2, with SEI
 # units dropped. The crafted-* ones hold what x265 doesn't write (tiles, dependent slice
-# segments, PCM): the crate's own test-only writer makes them, from random syntax elements.
+# segments, PCM), and the random-* ones what it doesn't write in P and B pictures: the crate's
+# own test-only writer makes them, from random syntax elements.
 # Run it from this folder; the files are committed, so this is only needed to change them.
 # NAME.crc holds the CRC-32 of each picture ffmpeg's decoder puts out, as NV12 at 8 bits and
 # P010 at 10, in output order, from its C code alone (-cpuflags 0).
@@ -54,10 +55,15 @@ hevc lossless 64x48 3 yuv420p ctu=16:bframes=1:cu-lossless=1:no-sao=1:qp=6
 # Cropped from whole coding blocks, P pictures only, without temporal vectors or weights.
 hevc crop-122x90 122x90 6 yuv420p bframes=0:ref=2:no-temporal-mvp=1:weightp=0:signhide=0
 
-# Tiles, dependent slice segments, PCM and wavefronts with short slices: written by the
-# crate's test-only writer (src/craft.rs), which ffmpeg decodes as it does any stream.
+# Tiles, dependent slice segments, PCM and wavefronts with short slices; then long-term
+# reference pictures, four prediction blocks in an inter coding unit, and a parallel merge level
+# in pictures one coding tree block wide with wavefronts: written by the crate's test-only
+# writer (src/craft.rs), which ffmpeg decodes as it does any stream.
 HEVC_CRAFTED=$(pwd) cargo test --quiet -p pieria-hevc --lib craft::tests::write_crafted_streams \
   -- --ignored
 crc crafted-tiles nv12
 crc crafted-uniform-tiles nv12
 crc crafted-wavefront-10bit p010le
+crc random-long-term nv12
+crc random-quarters nv12
+crc random-merge-level p010le

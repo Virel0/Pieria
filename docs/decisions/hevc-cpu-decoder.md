@@ -55,12 +55,18 @@ command line come after it.
   writes tiles, dependent slice segments or PCM, so a test-only writer crafts intra streams
   that hold them from random syntax elements (`src/craft.rs`); what ffmpeg decodes of those
   the same way and what it doesn't is in the same note.
-- **Which tools the streams reach is counted,** in debug builds only: a test decodes the eight
-  committed streams and fails if any of 68 tools and cases goes unused, but two that no stream
-  at hand holds and unit tests check against H.265's formulas instead: long-term reference
-  pictures (they change which vectors are candidates and whether they are scaled) and four
-  prediction blocks in an inter coding unit (`part_mode`'s binarization, and the one neighbour
-  such a block can't use).
+- **Random streams of I, P and B pictures** (`src/craft/random.rs`, tests only) reach what
+  neither x265 nor that writer does: long-term reference pictures, four prediction blocks in
+  an inter coding unit, parallel merge levels above the least, and inter pictures in tiles,
+  wavefronts and dependent slice segments. Inter syntax hangs on so much of what was decoded
+  before that a second model of it would be a second decoder. Instead the decoder's own parser
+  writes the slice data: in tests, a picker can stand where the arithmetic decoder is, draw
+  each bin the parser asks for at random, and code it with the arithmetic encoder. What comes
+  out is a stream any decoder can read, whose parameter sets and headers are drawn from what the
+  profiles allow. A mistake in the parser would be written into the stream with it, so these
+  streams prove nothing by themselves: ffmpeg's decoder is what they are compared with.
+- **Which tools the streams reach is counted,** in debug builds only: a test decodes the eleven
+  committed streams and fails if any of 70 tools and cases goes unused.
 - **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
   serves 8 and 10 bits; whether 8-bit pictures should go back to bytes is a question for the
   stage that measures speed. A finished picture is never written again and is shared by

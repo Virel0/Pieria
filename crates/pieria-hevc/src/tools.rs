@@ -21,6 +21,8 @@ pub enum Tool {
     /// A wavefront row starting from the saved contexts, or afresh.
     WavefrontSync,
     WavefrontFresh,
+    /// One in a picture a single coding tree block wide, whose rows all start afresh.
+    WavefrontNarrow,
     /// Intra prediction: planar, DC, angular, the NxN partition, and each block size.
     IntraPlanar,
     IntraDc,
@@ -45,6 +47,8 @@ pub enum Tool {
     MergeTemporal,
     MergeCombined,
     MergeZero,
+    /// Merging under a parallel merge level above the least.
+    MergeParallel,
     /// AMVP candidates: a scaled spatial one, the temporal one.
     AmvpScaled,
     AmvpTemporal,
@@ -123,6 +127,7 @@ impl Tool {
             Tiles,
             WavefrontSync,
             WavefrontFresh,
+            WavefrontNarrow,
             IntraPlanar,
             IntraDc,
             IntraAngular,
@@ -141,6 +146,7 @@ impl Tool {
             MergeTemporal,
             MergeCombined,
             MergeZero,
+            MergeParallel,
             AmvpScaled,
             AmvpTemporal,
             TemporalScaled,

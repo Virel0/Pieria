@@ -5,7 +5,12 @@
 //! it, so a bin compares and shifts registers and reads the slice data a word at a time.
 //! Reading past the end of the data gives zero bits and is counted, so damaged data ends its
 //! slice segment at the next coding tree unit instead of running on.
+//!
+//! In tests a picker may answer in the engine's place (`craft/picker.rs`), so the parser writes
+//! streams instead of reading them.
 
+#[cfg(test)]
+use crate::craft::picker;
 use crate::error::Corrupt;
 
 mod init;
@@ -50,6 +55,10 @@ impl<'a> Cabac<'a> {
     /// Initializes the engine at byte `at` of the data (9.3.2.6): after PCM samples, or where a
     /// substream starts.
     pub(crate) fn start(&mut self, at: usize) {
+        #[cfg(test)]
+        if picker::start(at) {
+            return;
+        }
         self.pos = at;
         self.range = 510;
         self.window = 0;
@@ -92,6 +101,10 @@ impl<'a> Cabac<'a> {
     /// The byte of the data after the last bit the bit-serial engine of 9.3.4.3 has read: where
     /// PCM samples or the next substream start after a terminating bin.
     pub(crate) fn next_byte(&self) -> usize {
+        #[cfg(test)]
+        if picker::picking() {
+            return 0;
+        }
         let bits = (self.pos * 8).saturating_sub(self.held as usize);
         bits.div_ceil(8)
     }
@@ -99,6 +112,10 @@ impl<'a> Cabac<'a> {
     /// Decodes a bin with context `at` (9.3.4.3.2).
     #[inline]
     pub(crate) fn decision(&mut self, at: usize) -> bool {
+        #[cfg(test)]
+        if let Some(bin) = picker::decision(&mut self.contexts, at) {
+            return bin;
+        }
         let Some(state) = self.contexts.get_mut(at) else {
             return false;
         };
@@ -137,6 +154,10 @@ impl<'a> Cabac<'a> {
     /// Decodes a bypass bin (9.3.4.3.4).
     #[inline]
     pub(crate) fn bypass(&mut self) -> bool {
+        #[cfg(test)]
+        if let Some(bin) = picker::bypass() {
+            return bin;
+        }
         if self.held == 0 {
             self.refill();
         }
@@ -153,12 +174,20 @@ impl<'a> Cabac<'a> {
     /// Decodes `n` bypass bins, at most 32, as a number, first bin highest.
     #[inline]
     pub(crate) fn bypass_bits(&mut self, n: u32) -> u32 {
+        #[cfg(test)]
+        if let Some(bits) = picker::bypass_bits(n) {
+            return bits;
+        }
         (0..n).fold(0, |v, _| v << 1 | u32::from(self.bypass()))
     }
 
     /// Decodes a bin before termination (9.3.4.3.5). After a 1 the engine is finished: start
     /// it again at [`Cabac::next_byte`] to go on.
     pub(crate) fn terminate(&mut self) -> bool {
+        #[cfg(test)]
+        if let Some(bin) = picker::terminate() {
+            return bin;
+        }
         self.range -= 2;
         let scaled = u64::from(self.range) << self.held;
         if self.window >= scaled {
@@ -176,11 +205,19 @@ impl<'a> Cabac<'a> {
 
     /// Ends a coding tree unit: damaged data that ran past its end stops the slice segment.
     pub(crate) fn check(&self) -> Result<(), Corrupt> {
+        #[cfg(test)]
+        if picker::unit_ends() {
+            return Ok(());
+        }
         if self.overrun() { Err(Corrupt) } else { Ok(()) }
     }
 
     /// The data the engine reads, for PCM samples.
     pub(crate) fn data(&self) -> &'a [u8] {
+        #[cfg(test)]
+        if let Some(samples) = picker::samples() {
+            return samples;
+        }
         self.data
     }
 }

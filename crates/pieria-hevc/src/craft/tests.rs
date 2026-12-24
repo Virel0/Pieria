@@ -147,8 +147,16 @@ fn write_crafted_streams() {
     for (name, config) in committed() {
         std::fs::write(format!("{folder}/{name}.hevc"), stream(&config)).expect("the file");
     }
-    // The random layouts too, where asked, to compare them with another decoder.
+    for (name, stream) in random::committed() {
+        std::fs::write(format!("{folder}/{name}.hevc"), stream).expect("the file");
+    }
+    // The random layouts too, where asked, and 200 random streams, to compare them with
+    // another decoder.
     if let Ok(folder) = std::env::var("HEVC_CRAFTED_MANY") {
+        for seed in 0..200 {
+            let (stream, _) = random::stream(seed, 144, |_| {});
+            std::fs::write(format!("{folder}/random-{seed}.hevc"), stream).expect("the file");
+        }
         for (i, config) in layouts().iter().enumerate() {
             std::fs::write(format!("{folder}/layout-{i}.hevc"), stream(config)).expect("the file");
         }

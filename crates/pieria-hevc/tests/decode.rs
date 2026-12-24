@@ -27,7 +27,7 @@ fn own(name: &str) -> PathBuf {
 }
 
 /// The streams `files/make.sh` makes.
-const OWN: [&str; 8] = [
+const OWN: [&str; 11] = [
     "intra-64",
     "inter-32",
     "main10-16",
@@ -36,6 +36,9 @@ const OWN: [&str; 8] = [
     "crafted-tiles",
     "crafted-uniform-tiles",
     "crafted-wavefront-10bit",
+    "random-long-term",
+    "random-quarters",
+    "random-merge-level",
 ];
 
 /// Each frame's CRC-32 and size, and the stats.
@@ -107,12 +110,6 @@ fn gpu_streams_match_ffmpeg() {
     assert!(stats.skipped_pictures > 0);
 }
 
-/// The tools no stream at hand reaches, which unit tests check against H.265's formulas: a
-/// long-term reference picture (x265 marks none), and four prediction blocks in an inter
-/// coding unit (x265 doesn't search them).
-#[cfg(debug_assertions)]
-const UNREACHED: [pieria_hevc::Tool; 2] = [pieria_hevc::Tool::LongTerm, pieria_hevc::Tool::PartNxN];
-
 #[cfg(debug_assertions)]
 #[test]
 fn the_streams_reach_every_tool() {
@@ -130,7 +127,7 @@ fn the_streams_reach_every_tool() {
     }
     for tool in Tool::ALL {
         let count: u64 = decoders.iter().map(|d| d.tool_count(tool)).sum();
-        assert_eq!(count == 0, UNREACHED.contains(&tool), "{tool:?}: {count}");
+        assert!(count > 0, "{tool:?}");
     }
 }
 

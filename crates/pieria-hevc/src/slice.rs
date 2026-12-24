@@ -230,6 +230,9 @@ impl SliceDecoder<'_> {
     /// the block above and to the right is available, else fresh ones (9.3.2.1).
     fn wavefront_contexts(&mut self, rs: usize, fresh: Contexts) -> Contexts {
         let wide = self.lay.ctbs_wide;
+        if wide == 1 {
+            self.tools.hit(Tool::WavefrontNarrow);
+        }
         let above_right = rs.checked_sub(wide).map(|a| a + 1);
         let available = above_right.is_some_and(|t| {
             (rs % wide) + 1 < wide

@@ -62,6 +62,13 @@ Of 40 crafted streams with random layouts, 22 decode to ffmpeg's samples; of the
 hardware decoder gives Pieria's samples for 15 and no pictures for the last 3, streams of nine
 or more tile columns. All 18 hold at least one of the features above.
 
+Of 200 random streams of I, P and B pictures from the crate's test-only writer
+(`src/craft/random.rs`), which keep clear of the loop filter cases, 190 decode to ffmpeg's
+samples. The other 10 all have constrained intra prediction with a smallest coding block of
+16x16: written again without the flag, each decodes to ffmpeg's samples, and with it the
+hardware decoder gives Pieria's samples for all 10 (for the 4 of them that are cropped, once
+written without the cropping, which the hardware path places otherwise).
+
 Two things first looked like differences and weren't: streams whose slices ignored H.265's
 limits on slices in tiles and in wavefront rows (7.4.7.1), which the writer now keeps, and
 tiles together with wavefronts, which the Main profiles don't allow and Pieria refuses.

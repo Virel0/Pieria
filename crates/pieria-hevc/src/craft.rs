@@ -4,11 +4,14 @@
 //! writes tiles, dependent slice segments or PCM, so these reach them; ffmpeg decodes them as
 //! the reference. The writer chooses syntax elements at random and codes them with the
 //! arithmetic encoder of H.265's 9.3.5: it predicts nothing, so what the pictures show is
-//! noise, which is all a decoder needs.
+//! noise, which is all a decoder needs. Inter pictures, whose syntax hangs on far more of what
+//! came before, are written by the decoder's parser with its bins drawn at random (`random`).
 
 mod bits;
 mod encoder;
 mod headers;
+pub(crate) mod picker;
+mod random;
 mod units;
 
 mod tests;
