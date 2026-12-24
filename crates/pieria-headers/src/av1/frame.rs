@@ -219,9 +219,25 @@ impl Context<'_> {
 /// Reads the uncompressed header at the start of a frame header OBU's or frame OBU's
 /// `payload` (5.9), against the sequence header in force and the reference slots, for an OBU
 /// of layers `temporal_id` and `spatial_id`. Values outside the ranges 6.8 gives them are
-/// refused, and so is a frame that refers to a slot without a valid frame, to one of another
-/// size beyond what scaling allows, or one that shows a frame not marked showable.
+/// refused, and so is a frame larger than the sequence's largest, one that refers to a slot
+/// without a valid frame, to one of another size beyond what scaling allows, or one that shows
+/// a frame not marked showable.
 pub fn parse_frame_header(
+    payload: &[u8],
+    seq: &SequenceHeader,
+    refs: &Refs,
+    temporal_id: u8,
+    spatial_id: u8,
+) -> Result<FrameHeader, Error> {
+    let h = parse_any_size(payload, seq, refs, temporal_id, spatial_id)?;
+    if !h.show_existing_frame && h.size.passes(seq) {
+        return Err(invalid("a frame larger than its sequence's largest"));
+    }
+    Ok(h)
+}
+
+/// As [`parse_frame_header`], but takes a frame larger than the sequence's largest.
+pub(super) fn parse_any_size(
     payload: &[u8],
     seq: &SequenceHeader,
     refs: &Refs,

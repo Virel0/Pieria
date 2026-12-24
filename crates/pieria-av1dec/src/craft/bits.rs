@@ -84,3 +84,11 @@ pub(crate) fn obu(obu_type: u8, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(payload);
     out
 }
+
+/// As [`obu`], with an extension header naming the temporal layer the OBU belongs to.
+pub(crate) fn obu_in_layer(obu_type: u8, payload: &[u8], temporal_id: u8) -> Vec<u8> {
+    let mut out = vec![(obu_type << 3) | 0b110, temporal_id << 5];
+    out.extend(leb128(payload.len()));
+    out.extend_from_slice(payload);
+    out
+}

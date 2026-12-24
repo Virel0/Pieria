@@ -11,7 +11,13 @@ pub(crate) type Shown = ([u32; 2], Vec<u8>);
 /// Decodes a stream's temporal units: each frame's size and samples, and what the decoder
 /// counted.
 pub(crate) fn decode(units: &[Vec<u8>]) -> (Vec<Shown>, Stats) {
+    decode_point(units, 0)
+}
+
+/// As [`decode`], at the operating point `point`.
+fn decode_point(units: &[Vec<u8>], point: usize) -> (Vec<Shown>, Stats) {
     let mut d = Decoder::new(&Limits::default());
+    d.set_operating_point(point);
     let mut frames = Vec::new();
     let mut sink = |f: &Frame<'_>| {
         frames.push((f.size, f.data.to_vec()));
@@ -56,9 +62,56 @@ fn crafted_streams_decode_to_what_was_crafted() {
     }
 }
 
+#[test]
+fn the_second_operating_point_leaves_the_upper_layer_out() {
+    let (mut layered, mut ids) = (0, 0);
+    for seed in 0..120 {
+        let config = Config::random(seed, SIZES[seed as usize % SIZES.len()]);
+        ids += usize::from(config.seq.frame_ids.is_some());
+        if !config.seq.layers {
+            continue;
+        }
+        let crafted = craft(&config);
+        // Every unit shows one frame; the first operating point holds both layers.
+        assert_eq!(crafted.frames.len(), crafted.layers.len(), "seed {seed}");
+        assert!(crafted.layers.contains(&1), "seed {seed}");
+        let (lower, stats) = decode_point(&crafted.units, 1);
+        let want: Vec<&Shown> = crafted
+            .frames
+            .iter()
+            .zip(&crafted.layers)
+            .filter_map(|(frame, &layer)| (layer == 0).then_some(frame))
+            .collect();
+        // Nothing predicts from the upper layer, so the lower layer's frames are the same
+        // without it, and nothing is missed.
+        assert_eq!(lower.iter().collect::<Vec<_>>(), want, "seed {seed}");
+        assert_eq!((stats.dropped_units, stats.missing_references), (0, 0));
+        assert_eq!(stats.frames as usize, want.len());
+        layered += 1;
+    }
+    // The seeds above hold streams with layers, and streams with frame IDs.
+    assert!(
+        layered >= 10 && ids >= 20,
+        "{layered} with layers, {ids} with frame IDs"
+    );
+}
+
+#[test]
+fn an_operating_point_the_stream_lacks_is_refused() {
+    let config = Config::random(3, [64, 64]);
+    let crafted = craft(&config);
+    let mut d = Decoder::new(&Limits::default());
+    d.set_operating_point(if config.seq.layers { 2 } else { 1 });
+    let refused = d.push(&crafted.units[0], &mut |_| Ok(())).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("Unsupported"),
+        "{refused:?}"
+    );
+}
+
 /// The crafted streams committed for the integration tests, by the seed each is named for:
-/// between them they reach every coding tool of intra frames (`tests/decode.rs` checks it).
-pub(crate) const COMMITTED: [u64; 6] = [24, 26, 33, 43, 58, 97];
+/// with the encoder-made ones they reach every coding tool (`tests/decode.rs` checks it).
+pub(crate) const COMMITTED: [u64; 10] = [76, 83, 85, 122, 134, 144, 187, 195, 205, 217];
 
 /// Writes the committed streams into the folder `AV1_CRAFTED` names, each as its temporal
 /// units one after another; `tests/files/make.sh` runs this.
@@ -100,7 +153,8 @@ fn write_crafted_streams() {
             ivf(&config, &crafted.units),
         )
         .unwrap();
-        std::fs::write(format!("{dir}/craft{seed}.txt"), format!("{config:?}\n")).unwrap();
+        let about = format!("{config:?}\n{:#?}\n", crafted.specs);
+        std::fs::write(format!("{dir}/craft{seed}.txt"), about).unwrap();
     }
 }
 

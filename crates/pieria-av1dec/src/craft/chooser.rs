@@ -53,6 +53,8 @@ pub(crate) struct Chooser {
     in_residual: bool,
     /// What the next symbol must be below, if a hint said.
     below: Option<usize>,
+    /// The symbols to choose next, when a vector's difference is steered.
+    script: std::collections::VecDeque<usize>,
     adapting: bool,
     /// The bytes of the low end already settled, complemented when the tile ends.
     out: Vec<u8>,
@@ -71,6 +73,7 @@ impl Chooser {
             taste,
             in_residual: false,
             below: None,
+            script: std::collections::VecDeque::new(),
             adapting,
             out: Vec::new(),
             low: 0,
@@ -139,6 +142,10 @@ impl Chooser {
 
     /// Chooses among `n` symbols: by `cdf`'s probabilities, or any alike.
     fn choose(&mut self, cdf: &[u16], n: usize) -> usize {
+        if let Some(symbol) = self.script.pop_front() {
+            self.below = None;
+            return symbol.min(n - 1);
+        }
         if let Some(limit) = self.below.take() {
             return self.rng.below(limit.min(n) as u64) as usize;
         }
@@ -176,6 +183,42 @@ impl Symbols for Chooser {
         let bit = self.rng.one_in(2);
         self.code(&[1 << 14, 1 << 15, 0], 2, usize::from(bit));
         bit
+    }
+
+    fn crafting(&self) -> bool {
+        true
+    }
+
+    fn steer_mv(&mut self, pred: [i16; 2], valid: &dyn Fn([i16; 2]) -> bool, known: [i16; 2]) {
+        // A vector of whole samples somewhere up and to either side, or the known one.
+        let mut target = known;
+        for _ in 0..40 {
+            let row = -8 * self.rng.below(160) as i16;
+            let col = 8 * (self.rng.below(400) as i16 - 200);
+            let mv = [pred[0].wrapping_add(row), pred[1].wrapping_add(col)];
+            if valid(mv) {
+                target = mv;
+                break;
+            }
+        }
+        let diff = [0, 1].map(|i| i32::from(target[i]) - i32::from(pred[i]));
+        // mv_joint, then for each component that changes: mv_sign, mv_class, and the bits of
+        // its whole samples (an intra block copy's vector has no fraction).
+        self.script.clear();
+        self.script
+            .push_back(usize::from(diff[0] != 0) * 2 + usize::from(diff[1] != 0));
+        for d in diff.into_iter().filter(|&d| d != 0) {
+            self.script.push_back(usize::from(d < 0));
+            let whole = (d.unsigned_abs() / 8) as usize;
+            if whole <= 2 {
+                self.script.extend([0, whole - 1]);
+            } else {
+                let class = (usize::BITS - 1 - (whole - 1).leading_zeros()) as usize;
+                let rest = whole - 1 - (1 << class);
+                self.script.push_back(class);
+                self.script.extend((0..class).map(|i| (rest >> i) & 1));
+            }
+        }
     }
 
     fn hint(&mut self, hint: Hint) {

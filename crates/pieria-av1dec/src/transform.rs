@@ -1,287 +1,66 @@
-//! The inverse transforms (7.13): the one-dimensional DCT, ADST, identity and Walsh-Hadamard
-//! transforms as the specification lists their steps, and the two-dimensional process over a
-//! block of dequantized coefficients.
+//! The inverse transforms (7.13): the two-dimensional process over a block of dequantized
+//! coefficients, and the residual it gives added to the prediction. The one-dimensional
+//! transforms run on several rows or columns at once (`steps.rs`, `lanes.rs`), and leave out
+//! what is zero.
 
-use pieria_av1_tables::{COS128_LOOKUP, TRANSFORM_ROW_SHIFT};
+use pieria_av1_tables::TRANSFORM_ROW_SHIFT;
 
 use crate::consts::{tx_height_log2, tx_width_log2, txtype as t};
-use crate::util::{at, idx, put, round2_64};
+use crate::plane::{Plane, Sample};
+use crate::util::{at, clip1, idx};
 
-mod dct;
-
-/// The working array `T` of the one-dimensional transforms.
-pub(crate) type Row = [i32; 64];
-
-#[inline(always)]
-fn get(row: &Row, i: usize) -> i64 {
-    i64::from(at(row, i))
-}
-
-#[inline(always)]
-fn set(row: &mut Row, i: usize, v: i64) {
-    put(row, i, v as i32);
-}
-
-/// `cos128( angle )`.
-fn cos128(angle: i32) -> i64 {
-    let a = angle & 255;
-    let look = |i: i32| i64::from(at(&COS128_LOOKUP, i as usize));
-    match a {
-        0..=64 => look(a),
-        65..=128 => -look(128 - a),
-        129..=192 => -look(a - 128),
-        _ => look(256 - a),
-    }
-}
-
-/// `sin128( angle )`.
-fn sin128(angle: i32) -> i64 {
-    cos128(angle - 64)
-}
-
+mod lanes;
 #[cfg(test)]
-thread_local! {
-    /// Whether a transform since this was last cleared stored a value the specification
-    /// requires a conformant stream not to (7.13.2.1, 7.13.2.6): the tests' crafted streams
-    /// are checked for it, as other decoders needn't agree on such a stream.
-    pub(crate) static OUT_OF_RANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+mod reference;
+mod steps;
+
+use lanes::{Narrow, Wide};
+use steps::{Held, Kind, Lanes};
+
+/// How many coefficients a block has at most each way: those past the first 32 are zero.
+pub(crate) const COEF_SIDE: usize = 32;
+
+/// A block's coefficients, dequantized, and what is known of them.
+#[derive(Debug, Clone)]
+pub(crate) struct Coefs {
+    /// `Dequant[ i ][ j ]` at `j * COEF_SIDE + i`: a column after another, so that the values
+    /// several rows have in one place of the working array lie together.
+    values: Vec<i32>,
+    /// Every row and column from these on is zero.
+    rows: usize,
+    cols: usize,
+    /// The sum of the coefficients' magnitudes.
+    sum: u32,
 }
 
-/// Notes, in tests, whether `v` is representable by a signed integer of `bits` bits.
-#[inline(always)]
-fn conforms(v: i64, bits: u32) {
-    #[cfg(test)]
-    if !(-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&v) {
-        OUT_OF_RANGE.with(|flag| flag.set(true));
-    }
-    #[cfg(not(test))]
-    let _ = (v, bits);
-}
-
-/// `B( a, b, angle, flip, r )`: a butterfly rotation, then an exchange if `flip`.
-fn b(row: &mut Row, a: usize, bb: usize, angle: i32, flip: bool, r: u32) {
-    let (ta, tb) = (get(row, a), get(row, bb));
-    let x = round2_64(ta * cos128(angle) - tb * sin128(angle), 12);
-    let y = round2_64(ta * sin128(angle) + tb * cos128(angle), 12);
-    conforms(x, r);
-    conforms(y, r);
-    if flip {
-        set(row, a, y);
-        set(row, bb, x);
-    } else {
-        set(row, a, x);
-        set(row, bb, y);
-    }
-}
-
-/// `H( a, b, flip, r )`: a Hadamard rotation clamped to `r` bits.
-fn h(row: &mut Row, a: usize, bb: usize, flip: bool, r: u32) {
-    let (a, bb) = if flip { (bb, a) } else { (a, bb) };
-    let (x, y) = (get(row, a), get(row, bb));
-    let (low, high) = (-(1i64 << (r - 1)), (1i64 << (r - 1)) - 1);
-    set(row, a, (x + y).clamp(low, high));
-    set(row, bb, (x - y).clamp(low, high));
-}
-
-/// `brev( numBits, x )`.
-fn brev(bits: u32, x: usize) -> usize {
-    (0..bits).fold(0, |t, i| t + (((x >> i) & 1) << (bits - 1 - i)))
-}
-
-/// The inverse ADST4 process.
-fn adst4(row: &mut Row, r: u32) {
-    const SINPI: [i64; 4] = [1321, 2482, 3344, 3803];
-    let [s1, s2, s3, s4] = SINPI;
-    let (t0, t1, t2, t3) = (get(row, 0), get(row, 1), get(row, 2), get(row, 3));
-    let b7 = t0 - t2 + t3;
-    conforms(t0 - t2, r + 1);
-    conforms(b7, r);
-    let s0 = s1 * t0 + s4 * t2 + s2 * t3;
-    let s_1 = s2 * t0 - s1 * t2 - s4 * t3;
-    let s_3 = s3 * t1;
-    let s_2 = s3 * b7;
-    for v in [
-        s1 * t0,
-        s4 * t2,
-        s2 * t3,
-        s0,
-        s_1,
-        s_3,
-        s_2,
-        s0 + s_3,
-        s_1 + s_3,
-        s0 + s_1 - s_3,
-    ] {
-        conforms(v, r + 12);
-    }
-    set(row, 0, round2_64(s0 + s_3, 12));
-    set(row, 1, round2_64(s_1 + s_3, 12));
-    set(row, 2, round2_64(s_2, 12));
-    set(row, 3, round2_64(s0 + s_1 - s_3, 12));
-}
-
-/// The inverse ADST input array permutation process.
-fn adst_in(row: &mut Row, n: u32) {
-    let copy = *row;
-    let n0 = 1usize << n;
-    for i in 0..n0 {
-        let from = if i & 1 == 1 { i - 1 } else { n0 - i - 1 };
-        put(row, i, at(&copy, from));
-    }
-}
-
-/// The inverse ADST output array permutation process.
-fn adst_out(row: &mut Row, n: u32) {
-    let copy = *row;
-    for i in 0..1usize << n {
-        let a = (i >> 3) & 1;
-        let bb = ((i >> 2) & 1) ^ ((i >> 3) & 1);
-        let c = ((i >> 1) & 1) ^ ((i >> 2) & 1);
-        let d = (i & 1) ^ ((i >> 1) & 1);
-        let from = ((d << 3) | (c << 2) | (bb << 1) | a) >> (4 - n);
-        let v = at(&copy, from);
-        put(row, i, if i & 1 == 1 { v.wrapping_neg() } else { v });
-    }
-}
-
-/// The inverse ADST8 process.
-fn adst8(row: &mut Row, r: u32) {
-    adst_in(row, 3);
-    for i in 0..4 {
-        b(row, 2 * i, 2 * i + 1, 60 - 16 * i as i32, true, r);
-    }
-    for i in 0..4 {
-        h(row, i, 4 + i, false, r);
-    }
-    for i in 0..2 {
-        b(row, 4 + 3 * i, 5 + i, 48 - 32 * i as i32, true, r);
-    }
-    for i in 0..2 {
-        for j in 0..2 {
-            h(row, 4 * j + i, 2 + 4 * j + i, false, r);
+impl Coefs {
+    pub(crate) fn new() -> Self {
+        Self {
+            values: vec![0; COEF_SIDE * COEF_SIDE],
+            rows: 0,
+            cols: 0,
+            sum: 0,
         }
     }
-    for i in 0..2 {
-        b(row, 2 + 4 * i, 3 + 4 * i, 32, true, r);
-    }
-    adst_out(row, 3);
-}
 
-/// The inverse ADST16 process.
-fn adst16(row: &mut Row, r: u32) {
-    adst_in(row, 4);
-    for i in 0..8 {
-        b(row, 2 * i, 2 * i + 1, 62 - 8 * i as i32, true, r);
-    }
-    for i in 0..8 {
-        h(row, i, 8 + i, false, r);
-    }
-    for i in 0..2 {
-        b(row, 8 + 2 * i, 9 + 2 * i, 56 - 32 * i as i32, true, r);
-        b(row, 13 + 2 * i, 12 + 2 * i, 8 + 32 * i as i32, true, r);
-    }
-    for i in 0..4 {
-        for j in 0..2 {
-            h(row, 8 * j + i, 4 + 8 * j + i, false, r);
+    /// Sets the coefficient at (`row`, `col`), which was zero.
+    #[inline(always)]
+    pub(crate) fn set(&mut self, row: usize, col: usize, value: i32) {
+        if let Some(v) = self.values.get_mut(col * COEF_SIDE + row) {
+            *v = value;
         }
+        self.rows = self.rows.max(row + 1);
+        self.cols = self.cols.max(col + 1);
+        self.sum = self.sum.saturating_add(value.unsigned_abs());
     }
-    for i in 0..2 {
-        for j in 0..2 {
-            b(
-                row,
-                4 + 8 * j + 3 * i,
-                5 + 8 * j + i,
-                48 - 32 * i as i32,
-                true,
-                r,
-            );
+
+    /// Sets every coefficient to zero.
+    fn clear(&mut self) {
+        let cols = self.values.as_chunks_mut::<COEF_SIDE>().0;
+        for col in cols.iter_mut().take(self.cols) {
+            col.iter_mut().take(self.rows).for_each(|v| *v = 0);
         }
-    }
-    for i in 0..2 {
-        for j in 0..4 {
-            h(row, 4 * j + i, 2 + 4 * j + i, false, r);
-        }
-    }
-    for i in 0..4 {
-        b(row, 2 + 4 * i, 3 + 4 * i, 32, true, r);
-    }
-    adst_out(row, 4);
-}
-
-/// The inverse ADST process for an array of `1 << n` entries.
-fn adst(row: &mut Row, n: u32, r: u32) {
-    match n {
-        2 => adst4(row, r),
-        3 => adst8(row, r),
-        _ => adst16(row, r),
-    }
-}
-
-/// The inverse Walsh-Hadamard transform process.
-fn wht(row: &mut Row, shift: u32) {
-    let mut a = at(row, 0) >> shift;
-    let mut c = at(row, 1) >> shift;
-    let mut d = at(row, 2) >> shift;
-    let mut bb = at(row, 3) >> shift;
-    a = a.wrapping_add(c);
-    d = d.wrapping_sub(bb);
-    let e = a.wrapping_sub(d) >> 1;
-    bb = e.wrapping_sub(bb);
-    c = e.wrapping_sub(c);
-    a = a.wrapping_sub(bb);
-    d = d.wrapping_add(c);
-    row.get_mut(..4)
-        .unwrap_or_default()
-        .copy_from_slice(&[a, bb, c, d]);
-}
-
-/// The inverse identity transform process for an array of `1 << n` entries.
-fn identity(row: &mut Row, n: u32) {
-    for v in row.iter_mut().take(1 << n) {
-        let x = i64::from(*v);
-        *v = match n {
-            2 => round2_64(x * 5793, 12),
-            3 => x * 2,
-            4 => round2_64(x * 11586, 12),
-            _ => x * 4,
-        } as i32;
-    }
-}
-
-/// Which one-dimensional transform a pass runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Dct,
-    Adst,
-    Identity,
-    Wht,
-}
-
-/// The transforms of the row pass and of the column pass for `tx_type`.
-fn kinds(tx_type: usize, lossless: bool) -> (Kind, Kind) {
-    if lossless {
-        return (Kind::Wht, Kind::Wht);
-    }
-    let row = match tx_type {
-        t::DCT_DCT | t::ADST_DCT | t::FLIPADST_DCT | t::H_DCT => Kind::Dct,
-        t::IDTX | t::V_DCT | t::V_ADST | t::V_FLIPADST => Kind::Identity,
-        _ => Kind::Adst,
-    };
-    let col = match tx_type {
-        t::DCT_DCT | t::DCT_ADST | t::DCT_FLIPADST | t::V_DCT => Kind::Dct,
-        t::IDTX | t::H_DCT | t::H_ADST | t::H_FLIPADST => Kind::Identity,
-        _ => Kind::Adst,
-    };
-    (row, col)
-}
-
-/// One pass over `row`, an array of `1 << n` entries.
-fn pass(row: &mut Row, kind: Kind, n: u32, r: u32, wht_shift: u32) {
-    match kind {
-        Kind::Dct => dct::inverse(row, n, r),
-        Kind::Adst => adst(row, n.min(4), r),
-        Kind::Identity => identity(row, n.min(5)),
-        Kind::Wht => wht(row, wht_shift),
+        (self.rows, self.cols, self.sum) = (0, 0, 0);
     }
 }
 
@@ -294,59 +73,217 @@ pub(crate) struct Transform {
     pub(crate) bit_depth: u32,
 }
 
-/// The 2D inverse transform process (7.13.3): `dequant` holds `Dequant`, the block's first 32
-/// rows and columns a row after another, and `residual` takes `Residual`, a row after
-/// another at the block's width.
-pub(crate) fn inverse_2d(tr: &Transform, dequant: &[i32], residual: &mut [i32]) {
-    let (log2_w, log2_h) = (tx_width_log2(tr.tx_size), tx_height_log2(tr.tx_size));
-    let (w, h) = (1usize << log2_w, 1usize << log2_h);
-    let (tw, th) = (w.min(32), h.min(32));
-    let row_shift = if tr.lossless {
-        0
-    } else {
-        idx(&TRANSFORM_ROW_SHIFT, tr.tx_size) as u32
+/// The transforms of the row pass and of the column pass for `tx_type`.
+fn kinds(tx_type: usize) -> [Kind; 2] {
+    let row = match tx_type {
+        t::DCT_DCT | t::ADST_DCT | t::FLIPADST_DCT | t::H_DCT => Kind::Dct,
+        t::IDTX | t::V_DCT | t::V_ADST | t::V_FLIPADST => Kind::Identity,
+        _ => Kind::Adst,
     };
-    let col_shift = if tr.lossless { 0 } else { 4 };
-    let row_clamp = tr.bit_depth + 8;
-    let col_clamp = (tr.bit_depth + 6).max(16);
-    let (low, high) = (-(1i64 << (col_clamp - 1)), (1i64 << (col_clamp - 1)) - 1);
-    let (row_kind, col_kind) = kinds(tr.tx_type, tr.lossless);
-    let rectangular = log2_w.abs_diff(log2_h) == 1;
-    for (i, out) in residual.chunks_exact_mut(w).take(h).enumerate() {
-        if i >= th {
-            // A row of zeros transforms to zeros.
-            out.fill(0);
-            continue;
+    let col = match tx_type {
+        t::DCT_DCT | t::DCT_ADST | t::DCT_FLIPADST | t::V_DCT => Kind::Dct,
+        t::IDTX | t::H_DCT | t::H_ADST | t::H_FLIPADST => Kind::Identity,
+        _ => Kind::Adst,
+    };
+    [row, col]
+}
+
+/// Whether the residual is turned upside down, and whether it is turned left to right.
+fn flips(tx_type: usize) -> (bool, bool) {
+    let up_down = matches!(
+        tx_type,
+        t::FLIPADST_DCT | t::FLIPADST_ADST | t::V_FLIPADST | t::FLIPADST_FLIPADST
+    );
+    let left_right = matches!(
+        tx_type,
+        t::DCT_FLIPADST | t::ADST_FLIPADST | t::H_FLIPADST | t::FLIPADST_FLIPADST
+    );
+    (up_down, left_right)
+}
+
+/// A block's two passes.
+struct Passes {
+    log2_w: u32,
+    log2_h: u32,
+    kinds: [Kind; 2],
+    /// The shift after the row pass.
+    row_shift: u32,
+    /// Whether one side is twice the other: the coefficients are scaled first.
+    rectangular: bool,
+    bit_depth: u32,
+    /// The residual turned upside down, and left to right.
+    flips: (bool, bool),
+}
+
+/// The largest a value of the working array gets for each unit of its inputs' magnitudes,
+/// in sixteenths, and what rounding may add to it: true of every step of every size, as the
+/// tests work out.
+fn gain(kind: Kind, n: u32) -> u32 {
+    match (kind, n) {
+        (Kind::Identity, 3) => 32,
+        (Kind::Identity, 4) => 46,
+        (Kind::Identity, 5) => 64,
+        _ => 23,
+    }
+}
+const ROUNDING: u32 = 64;
+
+impl Passes {
+    /// Whether no value of either pass can leave 16 bits, for coefficients whose magnitudes
+    /// sum to `sum`, in `rows` rows.
+    fn is_narrow(&self, sum: u32, rows: usize) -> bool {
+        const LIMIT: u32 = 32_000;
+        let [row, col] = self.kinds;
+        if sum > LIMIT {
+            return false;
         }
-        let mut row: Row = [0; 64];
-        let from = dequant.get(i * tw..(i + 1) * tw).unwrap_or_default();
-        for (v, &c) in row.iter_mut().zip(from) {
-            *v = if rectangular {
-                round2_64(i64::from(c) * 2896, 12) as i32
-            } else {
-                c
-            };
+        let first = sum * gain(row, self.log2_w) / 16 + ROUNDING;
+        // A column's inputs sum to no more than the rows' largest values do.
+        let between = (first >> self.row_shift) + rows as u32 * ((ROUNDING >> self.row_shift) + 1);
+        let second = between * gain(col, self.log2_h) / 16 + ROUNDING;
+        first <= LIMIT && second <= LIMIT
+    }
+
+    /// Both passes, the residual added to the block of `to` at (`x`, `y`). `mids` holds the
+    /// values between them, a row after another.
+    fn run<V: Lanes, T: Sample>(
+        &self,
+        coefs: &Coefs,
+        to: &mut Plane<T>,
+        [x, y]: [usize; 2],
+        mids: &mut [i16],
+    ) {
+        let (w, h) = (1usize << self.log2_w, 1usize << self.log2_h);
+        let [row_kind, col_kind] = self.kinds;
+        let (up_down, left_right) = self.flips;
+        let mut t = [V::default(); 64];
+        let held = Held::to(self.bit_depth + 8);
+        for first in (0..coefs.rows).step_by(V::COUNT) {
+            for (j, t) in t.iter_mut().enumerate().take(w) {
+                *t = V::default();
+                if j < coefs.cols {
+                    let from = j * COEF_SIDE + first;
+                    *t = V::from_coefs(coefs.values.get(from..).unwrap_or_default());
+                    if self.rectangular {
+                        *t = t.scaled(2896);
+                    }
+                }
+            }
+            steps::inverse(row_kind, self.log2_w, coefs.cols, &mut t, held);
+            let mids = mids.get_mut(first * w..w * h.min(COEF_SIDE));
+            let t = t.get(..w).unwrap_or_default();
+            V::put_mids(t, left_right, self.row_shift, mids.unwrap_or_default(), w);
         }
-        pass(&mut row, row_kind, log2_w as u32, row_clamp, 2);
-        for (o, &v) in out.iter_mut().zip(&row) {
-            *o = round2_64(i64::from(v), row_shift).clamp(low, high) as i32;
+        let held = Held::to((self.bit_depth + 6).max(16));
+        let max = (1u16 << self.bit_depth) - 1;
+        for j in (0..w).step_by(V::COUNT) {
+            for (i, t) in t.iter_mut().enumerate().take(h) {
+                *t = V::default();
+                if i < coefs.rows {
+                    *t = V::from_mids(mids.get(i * w + j..(i + 1) * w).unwrap_or_default());
+                }
+            }
+            steps::inverse(col_kind, self.log2_h, coefs.rows, &mut t, held);
+            for (i, t) in t.iter().enumerate().take(h) {
+                let i = if up_down { h - 1 - i } else { i };
+                t.add_to(to.row_mut(x + j, y + i, V::COUNT.min(w - j)), max);
+            }
         }
     }
-    for j in 0..w {
-        let mut col: Row = [0; 64];
-        for (i, v) in col.iter_mut().take(h).enumerate() {
-            *v = at(residual, i * w + j);
-        }
-        pass(&mut col, col_kind, log2_h as u32, col_clamp, 0);
-        for (i, &v) in col.iter().take(h).enumerate() {
-            put(
-                residual,
-                i * w + j,
-                round2_64(i64::from(v), col_shift) as i32,
-            );
+
+    /// The residual of a block with a DC coefficient alone, both of whose passes are DCTs:
+    /// every sample's is the same.
+    fn flat(&self, dc: i32) -> i32 {
+        let round12 = |v: i32| (v + (1 << 11)) >> 12;
+        let half = (1 << self.row_shift) >> 1;
+        let dc = if self.rectangular {
+            round12(dc * 2896)
+        } else {
+            dc
+        };
+        let row = (round12(dc * 2896) + half) >> self.row_shift;
+        let row = row.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+        (round12(row * 2896) + 8) >> 4
+    }
+}
+
+/// The inverse Walsh-Hadamard transform process of lossless blocks.
+fn wht([a, c, d, b]: [i32; 4], shift: u32) -> [i32; 4] {
+    let (a, c, d, b) = (a >> shift, c >> shift, d >> shift, b >> shift);
+    let a = a.wrapping_add(c);
+    let d = d.wrapping_sub(b);
+    let e = a.wrapping_sub(d) >> 1;
+    let b = e.wrapping_sub(b);
+    let c = e.wrapping_sub(c);
+    [a.wrapping_sub(b), b, c, d.wrapping_add(c)]
+}
+
+/// Both passes of a lossless block, 4 samples each way.
+fn lossless<T: Sample>(coefs: &Coefs, to: &mut Plane<T>, [x, y]: [usize; 2], bit_depth: u32) {
+    let mut rows = [[0i32; 4]; 4];
+    for (i, row) in rows.iter_mut().enumerate() {
+        let from = [0, 1, 2, 3].map(|j| at(&coefs.values, j * COEF_SIDE + i));
+        *row = wht(from, 2).map(|v| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)));
+    }
+    for j in 0..4 {
+        let col = wht(rows.map(|row| at(&row, j)), 0);
+        for (i, v) in col.into_iter().enumerate() {
+            for sample in to.row_mut(x + j, y + i, 1) {
+                let sum = Into::<i32>::into(*sample).saturating_add(v);
+                *sample = T::new(clip1(sum, bit_depth).into());
+            }
         }
     }
 }
 
+/// The 2D inverse transform process (7.13.3) and the end of the reconstruct process
+/// (7.12.3): the residual of `coefs` is added to the block of `to` at `place`, and `coefs`
+/// are set to zero. `mids` has room for 32 rows of 64 values.
+pub(crate) fn add_inverse<T: Sample>(
+    tr: &Transform,
+    coefs: &mut Coefs,
+    to: &mut Plane<T>,
+    place: [usize; 2],
+    mids: &mut [i16],
+) {
+    let (log2_w, log2_h) = (tx_width_log2(tr.tx_size), tx_height_log2(tr.tx_size));
+    #[cfg(test)]
+    let expected = reference::added(tr, coefs, to, place);
+    if tr.lossless {
+        lossless(coefs, to, place, tr.bit_depth);
+    } else {
+        let passes = Passes {
+            log2_w: log2_w as u32,
+            log2_h: log2_h as u32,
+            kinds: kinds(tr.tx_type),
+            row_shift: idx(&TRANSFORM_ROW_SHIFT, tr.tx_size) as u32,
+            rectangular: log2_w.abs_diff(log2_h) == 1,
+            bit_depth: tr.bit_depth,
+            flips: flips(tr.tx_type),
+        };
+        if tr.tx_type == t::DCT_DCT && coefs.rows == 1 && coefs.cols == 1 {
+            let v = passes.flat(at(&coefs.values, 0));
+            for i in 0..1 << log2_h {
+                for sample in to.row_mut(place[0], place[1] + i, 1 << log2_w) {
+                    let sum = Into::<i32>::into(*sample) + v;
+                    *sample = T::new(clip1(sum, tr.bit_depth).into());
+                }
+            }
+        } else if passes.is_narrow(coefs.sum, coefs.rows) {
+            passes.run::<Narrow, T>(coefs, to, place, mids);
+        } else {
+            passes.run::<Wide, T>(coefs, to, place, mids);
+        }
+    }
+    coefs.clear();
+    #[cfg(test)]
+    reference::check(tr, &expected, to, place);
+}
+
+#[cfg(test)]
+use reference::{Row, dct, inverse_2d};
+
+#[cfg(test)]
+mod lanes_tests;
 #[cfg(test)]
 mod tests;

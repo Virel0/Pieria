@@ -5,7 +5,7 @@ use pieria_av1_tables::MAX_TX_SIZE_RECT;
 
 use crate::block::Block;
 use crate::consts::{
-    bh4, block, block_height, block_width, bw4, mode, subsampled_size, tx, tx_height,
+    bh4, block, block_height, block_width, bw4, find_tx_size, mode, subsampled_size, tx, tx_height,
     tx_height_log2, tx_width, tx_width_log2,
 };
 use crate::ec::Symbols;
@@ -15,6 +15,8 @@ use crate::util::{at, idx};
 
 mod coeffs;
 mod tx_type;
+
+pub(crate) use coeffs::Levels;
 
 /// A transform block: its plane, where it starts in the plane's samples, and its size.
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +70,12 @@ impl<S: Symbols> Tile<'_, S> {
                     let (sx, sy) = self.f.sub(plane);
                     let plane_size = subsampled_size(chunk_size, sx, sy);
                     let base = [(b.col >> sx) * 4, (b.row >> sy) * 4];
+                    if b.is_inter && !b.lossless && plane == 0 {
+                        let start = [(b.col + (chunk_x << 4)) * 4, (b.row + (chunk_y << 4)) * 4];
+                        let size = [bw4(plane_size) * 4, bh4(plane_size) * 4];
+                        self.transform_tree(b, start, size);
+                        continue;
+                    }
                     for y in (0..bh4(plane_size)).step_by(step_y.max(1)) {
                         for x in (0..bw4(plane_size)).step_by(step_x.max(1)) {
                             let at4 = [x + ((chunk_x << 4) >> sx), y + ((chunk_y << 4) >> sy)];
@@ -75,6 +83,34 @@ impl<S: Symbols> Tile<'_, S> {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// `transform_tree( startX, startY, w, h )`: the luma transform blocks of an inter block,
+    /// by the tree of sizes read for it.
+    fn transform_tree(&mut self, b: &mut Block, start: [usize; 2], size: [usize; 2]) {
+        let [start_x, start_y] = start;
+        let [w, h] = size;
+        if start_x >= self.f.mi_cols * 4 || start_y >= self.f.mi_rows * 4 {
+            return;
+        }
+        let luma_tx = usize::from(self.mi(start_y >> 2, start_x >> 2).inter_tx_size);
+        if w <= tx_width(luma_tx) && h <= tx_height(luma_tx) {
+            let tx = find_tx_size(w, h);
+            self.transform_block(b, 0, start, tx, [0, 0]);
+            return;
+        }
+        let (half_w, half_h) = (w / 2, h / 2);
+        if w > h {
+            self.transform_tree(b, start, [half_w, h]);
+            self.transform_tree(b, [start_x + half_w, start_y], [half_w, h]);
+        } else if w < h {
+            self.transform_tree(b, start, [w, half_h]);
+            self.transform_tree(b, [start_x, start_y + half_h], [w, half_h]);
+        } else {
+            for (dx, dy) in [(0, 0), (half_w, 0), (0, half_h), (half_w, half_h)] {
+                self.transform_tree(b, [start_x + dx, start_y + dy], [half_w, half_h]);
             }
         }
     }
@@ -150,7 +186,7 @@ impl<S: Symbols> Tile<'_, S> {
         if !b.skip {
             let eob = self.coeffs(b, &block);
             if eob > 0 {
-                self.reconstruct(b, &block, eob);
+                self.reconstruct(b, &block);
             }
         }
         let size = tx as u8;

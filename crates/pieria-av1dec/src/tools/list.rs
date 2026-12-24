@@ -85,11 +85,60 @@ tools! {
     /// A quantizer index delta, a loop filter delta.
     DeltaQ,
     DeltaLf,
+    /// Intra block copy.
+    IntraBc,
+    /// Inter blocks: a new vector, a candidate past the stack's first for its mode, skip mode.
+    NewMv,
+    Drl,
+    SkipMode,
+    /// Candidate vectors from the motion field, and from the extra search.
+    MvTemporal,
+    MvExtraSearch,
+    /// Two reference frames: one before and one after, or both on one side.
+    CompoundBidir,
+    CompoundUnidir,
+    /// How two predictions are joined: by distance, a wedge, their difference, with an intra
+    /// prediction.
+    CompoundDistance,
+    Wedge,
+    DiffWeighted,
+    InterIntra,
+    /// Overlapped motion compensation, a local warp chosen and one used, global motion's warp.
+    Obmc,
+    LocalWarp,
+    LocalWarpUsed,
+    GlobalWarp,
+    /// A chroma block predicted in parts from its neighbours' vectors.
+    ChromaFromNeighbours,
+    /// A transform size tree split, a flipped ADST.
+    TxSplit,
+    TxFlip,
+    /// A segment predicted from the frame before.
+    SegmentPredicted,
     /// More than one tile.
     Tiles,
     /// Ten-bit samples, monochrome.
     TenBit,
     Monochrome,
+    /// The deblocking filter: its narrow filter, and its wide ones over 8 and 16 samples.
+    DeblockNarrow,
+    DeblockWide8,
+    DeblockWide16,
+    /// CDEF filtering a block.
+    Cdef,
+    /// Superres.
+    Superres,
+    /// Loop restoration: the Wiener filter, the self guided filter, and a frame whose units
+    /// choose between them.
+    Wiener,
+    SelfGuided,
+    LrSwitchable,
+    /// Film grain added, with its blocks overlapped, with chroma scaled from luma, and with
+    /// parameters taken from a reference frame.
+    FilmGrain,
+    FilmGrainOverlap,
+    FilmGrainChromaFromLuma,
+    FilmGrainFromReference,
 }
 
 /// How many [`Tool`]s there are.
