@@ -10,8 +10,10 @@ use crate::frame::{FrameCtx, Mi};
 use crate::inter::{MAX_SIDE, WedgeMasks};
 use crate::picture::Picture;
 use crate::plane::Grid;
+use crate::residual::Levels;
 use crate::restore::LrUnits;
 use crate::tools::{Tool, Tools};
+use crate::transform::Coefs;
 use crate::util::put;
 
 mod partition;
@@ -136,10 +138,11 @@ impl Decoded {
 pub(crate) struct Scratch {
     ctx: Contexts,
     decoded: Decoded,
-    quant: Vec<i32>,
+    levels: Levels,
+    coefs: Coefs,
+    mids: Vec<i16>,
+    luma: Vec<i32>,
     color_map: [Vec<u8>; 2],
-    dequant: Vec<i32>,
-    scratch: Vec<i32>,
     pred: Vec<u16>,
     preds: [Vec<i32>; 2],
     work: Vec<i32>,
@@ -153,10 +156,11 @@ impl Scratch {
         Ok(Self {
             ctx: Contexts::new(cols, rows, limits)?,
             decoded: Decoded::new(),
-            quant: vec![0; 1024],
+            levels: Levels::new(),
+            coefs: Coefs::new(),
+            mids: vec![0; 64 * 32],
+            luma: vec![0; 32 * 32],
             color_map: [vec![0; 64 * 64], vec![0; 64 * 64]],
-            dequant: vec![0; 1024],
-            scratch: vec![0; 64 * 64],
             pred: vec![0; 64 * 64],
             preds: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
             work: Vec::new(),
@@ -181,13 +185,15 @@ pub(crate) struct Tile<'a, S: Symbols> {
     /// What the next restoration unit's coefficients are coded against.
     pub(crate) lr_refs: LrRefs,
     pub(crate) read_deltas: bool,
-    /// `Quant`, the coefficients of the transform block being read.
-    pub(crate) quant: Vec<i32>,
+    /// The levels of the transform block being read, its coefficients dequantized, and the
+    /// values between the two passes of its inverse transform.
+    pub(crate) levels: Levels,
+    pub(crate) coefs: Coefs,
+    pub(crate) mids: Vec<i16>,
+    /// The luma samples chroma is predicted from, a chroma block's worth.
+    pub(crate) luma: Vec<i32>,
     /// `ColorMapY` and `ColorMapUV`, 64 entries a row.
     pub(crate) color_map: [Vec<u8>; 2],
-    /// `Dequant`, and a residual block's samples, up to 64 by 64.
-    pub(crate) dequant: Vec<i32>,
-    pub(crate) scratch: Vec<i32>,
     /// A predicted block's samples.
     pub(crate) pred: Vec<u16>,
     /// `preds`: an inter block's prediction from each of its reference frames, and the rows
@@ -212,10 +218,11 @@ impl<'a, S: Symbols> Tile<'a, S> {
         let Scratch {
             ctx,
             decoded,
-            quant,
+            levels,
+            coefs,
+            mids,
+            luma,
             color_map,
-            dequant,
-            scratch,
             pred,
             preds,
             work,
@@ -234,10 +241,11 @@ impl<'a, S: Symbols> Tile<'a, S> {
             delta_lf: [0; 4],
             lr_refs: LrRefs::default(),
             read_deltas: false,
-            quant,
+            levels,
+            coefs,
+            mids,
+            luma,
             color_map,
-            dequant,
-            scratch,
             pred,
             preds,
             work,
@@ -252,10 +260,11 @@ impl<'a, S: Symbols> Tile<'a, S> {
         let scratch = Scratch {
             ctx: self.ctx,
             decoded: self.decoded,
-            quant: self.quant,
+            levels: self.levels,
+            coefs: self.coefs,
+            mids: self.mids,
+            luma: self.luma,
             color_map: self.color_map,
-            dequant: self.dequant,
-            scratch: self.scratch,
             pred: self.pred,
             preds: self.preds,
             work: self.work,

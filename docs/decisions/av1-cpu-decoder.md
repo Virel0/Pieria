@@ -108,6 +108,21 @@ frames with intra block copy, then the loop filters, superres and film grain.
   (superres frames coded less than 16 samples wide, `docs/observations/av1-cpu-decoder.md`),
   the decoder keeps to the specification, the writer keeps away, and a unit test checks the
   process against its formula.
+- **Speed before vector code** comes from the shape of the work, in safe Rust, and no sample
+  may change by it, those of a damaged or non-conformant stream included.
+  - The symbol decoder holds `SymbolValue` at the top of a 64-bit window over the
+    complement of the data, and takes bytes as the window runs out, where the specification
+    takes each bit as it is shifted in.
+  - The levels of a transform block are kept two ways in one array of 16-bit entries, so
+    that one pass over a coefficient's neighbours gives both of its contexts, and a
+    coefficient is dequantized as its sign is read.
+  - The inverse transforms run on four rows or columns at once in 32 bits, or eight in 16
+    bits where the block's coefficients sum to so little that no value of either pass can
+    leave 16 bits: a value past them would be clamped where the specification's isn't. A
+    test works out how much of each input any value of the working array holds. Rows and
+    columns of zeros are left out, and a DC coefficient alone gives one value.
+  - The transforms as the specification lists them stay in the tests: there every transform
+    of every stream decoded runs both ways and must give the same samples.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
 - **A layout for the later stages.** Samples are 16 bits at every depth, so one code path

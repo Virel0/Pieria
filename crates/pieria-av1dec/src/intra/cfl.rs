@@ -52,7 +52,7 @@ impl<S: Symbols> Tile<'_, S> {
         let alpha = at(&b.cfl_alpha, plane - 1);
         let depth = self.f.bit_depth;
         let [luma_plane, ..] = &self.to.picture.planes;
-        let mut luma = std::mem::take(&mut self.scratch);
+        let mut luma = std::mem::take(&mut self.luma);
         let mut sum = 0i32;
         for i in 0..h {
             let luma_y = ((start[1] + i) << sy).min(b.max_luma_h.saturating_sub(1 << sy));
@@ -80,6 +80,6 @@ impl<S: Symbols> Tile<'_, S> {
                 }
             }
         }
-        self.scratch = luma;
+        self.luma = luma;
     }
 }
