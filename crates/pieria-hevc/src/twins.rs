@@ -3,10 +3,13 @@
 //! crate's interface. Each function runs the vector code where `vector` is set and the
 //! processor has the instructions, and the twin otherwise.
 
+use crate::deblock::edge::{self, Edge, Place, Rules};
 use crate::inter::interp::{self, Source, Taps};
+use crate::inter::put::{self, Explicit, Target};
 use crate::inter::{CHROMA, LUMA};
-use crate::simd;
+use crate::plane::Sample;
 use crate::transform::{Kind, stage as twin};
+use crate::{intra, output, sao, simd};
 
 /// What an interpolation filter reads.
 #[derive(Debug, Clone, Copy)]
@@ -84,5 +87,244 @@ pub fn stage(
         simd::stage(kind, input, n, [used, columns], shift, out);
     } else {
         twin::run(kind, input, n, [used, columns], shift, out);
+    }
+}
+
+/// A step that writes samples, and what it takes. Samples are of 8 bits where the step runs on
+/// bytes, and of 10 where it doesn't.
+#[derive(Debug, Clone, Copy)]
+pub enum Step<'a> {
+    /// Filters the edge of eight luma samples whose first past it is at place `at` of lines
+    /// `stride` apart: `down` the lines or across them, with each half's β, tC and sides (P, Q)
+    /// to keep.
+    LumaEdge {
+        /// Where the edge lies.
+        at: [usize; 2],
+        /// Whether it is between two lines.
+        down: bool,
+        /// β of each half, 0 to leave it alone.
+        beta: [i16; 2],
+        /// tC of each half.
+        tc: [i16; 2],
+        /// The sides to keep of each half.
+        keep: [[bool; 2]; 2],
+    },
+    /// The same for an edge of four chroma samples.
+    ChromaEdge {
+        /// Where the edge lies.
+        at: [usize; 2],
+        /// Whether it is between two lines.
+        down: bool,
+        /// tC.
+        tc: i16,
+        /// The sides to keep.
+        keep: [bool; 2],
+    },
+    /// Predicts a block of 4, 8, 16 or 32 samples a side, as many as there is room for, from
+    /// `refs` at `angle` (-32 to 32), lines and columns `swapped` or not.
+    Angular {
+        /// The neighbours, from the 32nd before the corner on.
+        refs: &'a [u16; 97],
+        /// `intraPredAngle`.
+        angle: i32,
+        /// Whether the mode is a horizontal one.
+        swapped: bool,
+    },
+    /// Writes lines of `w` samples from one prediction or two, with weights and offsets.
+    Weighted {
+        /// The predictions, as long as each other.
+        from: [&'a [i16]; 2],
+        /// Whether both are used, or the first only.
+        both: bool,
+        /// Samples a line.
+        w: usize,
+        /// `log2WD`.
+        log2: u32,
+        /// Each prediction's weight and offset.
+        weights: [(i32, i32); 2],
+    },
+    /// Adds edge offsets to the first of three lines, given its neighbours.
+    EdgeOffset {
+        /// The line and its neighbours, as long as each other.
+        lines: [&'a [u16]; 3],
+        /// The offsets of a valley, the two corners and a peak.
+        offsets: [i16; 4],
+    },
+    /// Adds band offsets to a line.
+    BandOffset {
+        /// The line.
+        line: &'a [u16],
+        /// The first band with an offset.
+        position: u8,
+        /// The offsets of the four bands from there on.
+        offsets: [i16; 4],
+    },
+    /// Copies a line.
+    Copy(&'a [u16]),
+}
+
+/// Runs `step` on `data`, or if `bytes` on its numbers as bytes, and gives what is left there.
+pub fn step(vector: bool, bytes: bool, step: Step<'_>, data: &[u16]) -> Vec<u16> {
+    if bytes {
+        let mut data: Vec<u8> = narrow(data);
+        step_on(vector, 8, step, &mut data);
+        data.into_iter().map(u16::from).collect()
+    } else {
+        let mut data = data.to_vec();
+        step_on(vector, 10, step, &mut data);
+        data
+    }
+}
+
+/// The edge between two lines, or if not `down` between two columns.
+fn across(down: bool) -> Edge {
+    if down {
+        Edge::Horizontal
+    } else {
+        Edge::Vertical
+    }
+}
+
+/// `line` as samples of type `S`.
+fn narrow<S: Sample>(line: &[u16]) -> Vec<S> {
+    line.iter().map(|&v| S::new(i32::from(v))).collect()
+}
+
+fn step_on<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) {
+    let most = (1 << depth) - 1;
+    match step {
+        Step::LumaEdge {
+            at: [at, stride],
+            down,
+            beta,
+            tc,
+            keep,
+        } => {
+            let edge = across(down);
+            let (to, rules) = (
+                Place { at, stride, edge },
+                Rules {
+                    beta,
+                    tc,
+                    keep,
+                    most,
+                },
+            );
+            if vector {
+                simd::luma_edge(data, to, &rules);
+            } else {
+                edge::luma(data, to, &rules);
+            }
+        }
+        Step::ChromaEdge {
+            at: [at, stride],
+            down,
+            tc,
+            keep,
+        } => {
+            let edge = across(down);
+            let to = Place { at, stride, edge };
+            let run = if vector {
+                simd::chroma_edge
+            } else {
+                edge::chroma
+            };
+            run(data, to, tc, keep, most);
+        }
+        Step::Angular {
+            refs,
+            angle,
+            swapped,
+        } => match data.len() {
+            0..64 => angular::<S, 4>(vector, refs, angle, swapped, data),
+            64..256 => angular::<S, 8>(vector, refs, angle, swapped, data),
+            256..1024 => angular::<S, 16>(vector, refs, angle, swapped, data),
+            _ => angular::<S, 32>(vector, refs, angle, swapped, data),
+        },
+        Step::Weighted {
+            from: [p, q],
+            both,
+            w,
+            log2,
+            weights: lists,
+        } => {
+            let to = Target {
+                data,
+                at: 0,
+                stride: w,
+            };
+            let e = Explicit { log2, lists };
+            match (both, vector) {
+                (true, true) => simd::put_weighted_mean(to, p, q, w, depth, e),
+                (true, _) => put::weighted_mean(to, p, q, w, depth, e),
+                (_, true) => simd::put_weighted(to, p, w, depth, log2, lists[0]),
+                _ => put::weighted(to, p, w, depth, log2, lists[0]),
+            }
+        }
+        Step::EdgeOffset { lines, offsets } => {
+            let [s, a, b] = lines.map(narrow::<S>);
+            let run = if vector {
+                simd::edge_line
+            } else {
+                sao::edge_line
+            };
+            run([&s, &a, &b], data, offsets, most);
+        }
+        Step::BandOffset {
+            line,
+            position,
+            offsets,
+        } => {
+            let run = if vector {
+                simd::band_line
+            } else {
+                sao::band_line
+            };
+            run(&narrow::<S>(line), data, position, offsets, depth);
+        }
+        Step::Copy(line) => {
+            let line = narrow::<S>(line);
+            if vector {
+                simd::copy(&line, data);
+            } else {
+                data.iter_mut().zip(line).for_each(|(to, v)| *to = v);
+            }
+        }
+    }
+}
+
+fn angular<S: Sample, const N: usize>(
+    vector: bool,
+    refs: &[u16; 97],
+    angle: i32,
+    swapped: bool,
+    data: &mut [S],
+) {
+    let run = if vector {
+        simd::angular
+    } else {
+        intra::angular
+    };
+    if let Some(out) = data.as_chunks_mut::<N>().0.first_chunk_mut::<N>() {
+        run(refs, angle, swapped, out);
+    }
+}
+
+/// Writes finished samples as a frame has them: `u` shifted up by `up`, or with `v` as well the
+/// two in turns; or if `bytes`, the two as bytes in turns.
+pub fn finish(vector: bool, bytes: bool, u: &[u16], v: Option<&[u16]>, up: u32, to: &mut [u8]) {
+    match (v, bytes) {
+        (Some(v), true) => {
+            let run = if vector { simd::pairs } else { output::pairs };
+            run(&narrow::<u8>(u), &narrow::<u8>(v), 0, to);
+        }
+        (Some(v), _) => {
+            let run = if vector { simd::pairs } else { output::pairs };
+            run(u, v, up, to);
+        }
+        _ => {
+            let run = if vector { simd::raised } else { output::raised };
+            run(u, up, to);
+        }
     }
 }

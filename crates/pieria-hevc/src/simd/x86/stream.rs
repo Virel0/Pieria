@@ -1,0 +1,99 @@
+//! Finished samples written past the processor's caches ([`crate::simd`] says when that is worth
+//! it). Other threads see such stores in order only after a fence, which every function here
+//! ends with.
+
+use std::arch::x86_64::{
+    __m128i, _mm_cvtsi32_si128, _mm_sfence, _mm_sll_epi16, _mm_storeu_si128, _mm_stream_si128,
+    _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi64,
+};
+
+use super::{half, wide};
+use crate::plane::{Part, PartMut, Sample};
+
+/// Stores `v` at `to`, past the caches where `to` lies on a register's place. The caller fences
+/// before it returns.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn stream<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
+    const { assert!(size_of::<[S; N]>() == 16) };
+    let to = to.as_mut_ptr().cast::<__m128i>();
+    // Miri doesn't know the instruction.
+    if to.is_aligned() && !cfg!(miri) {
+        // SAFETY: the store writes the 16 bytes of the array, which starts at a multiple of 16
+        // as just checked. Samples are plain numbers, of which any bits make one.
+        unsafe { _mm_stream_si128(to, v) };
+    } else {
+        // SAFETY: the store writes the 16 bytes of the array, as above.
+        unsafe { _mm_storeu_si128(to, v) };
+    }
+}
+
+/// Orders the stores [`stream`] made before whatever this thread does next.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn fence() {
+    // Nor does Miri know this one, and there the stores were ordinary ones.
+    if !cfg!(miri) {
+        _mm_sfence();
+    }
+}
+
+/// [`crate::simd::copy`] with SSE4.1.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn copy<S: Sample>(from: &[S], to: &mut [S]) {
+    let shorter = to.len().min(from.len());
+    let done = match (S::part(from), S::part_mut(to)) {
+        (Part::Bytes(from), PartMut::Bytes(to)) => {
+            let eights = from.as_chunks::<8>().0.as_chunks::<2>().0;
+            let to = to.as_chunks_mut::<16>().0;
+            for (to, [a, b]) in to.iter_mut().zip(eights) {
+                stream(to, _mm_unpacklo_epi64(half(a), half(b)));
+            }
+            shorter / 16 * 16
+        }
+        (Part::Words(from), PartMut::Words(to)) => {
+            for (to, from) in to.as_chunks_mut::<8>().0.iter_mut().zip(from.as_chunks().0) {
+                stream(to, wide(from));
+            }
+            shorter / 8 * 8
+        }
+        _ => 0,
+    };
+    fence();
+    let rest = to.iter_mut().zip(from).skip(done);
+    rest.for_each(|(to, &from)| *to = from);
+}
+
+/// [`crate::simd::raised`] with SSE4.1, as far as whole registers go: how many numbers it wrote.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn raised(from: &[u16], up: u32, to: &mut [u8]) -> usize {
+    let shift = _mm_cvtsi32_si128(up as i32);
+    let from = from.as_chunks::<8>().0;
+    for (to, from) in to.as_chunks_mut::<16>().0.iter_mut().zip(from) {
+        stream(to, _mm_sll_epi16(wide(from), shift));
+    }
+    fence();
+    from.len() * 8
+}
+
+/// [`crate::simd::pairs`] with SSE4.1, as far as whole registers go: how many pairs it wrote.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn pairs<S: Sample>(u: &[S], v: &[S], up: u32, to: &mut [u8]) -> usize {
+    let shift = _mm_cvtsi32_si128(up as i32);
+    let both = u.as_chunks::<8>().0.iter().zip(v.as_chunks::<8>().0);
+    let count = both.len() * 8;
+    if let Part::Bytes(_) = S::part(u) {
+        for (to, (u, v)) in to.as_chunks_mut::<16>().0.iter_mut().zip(both) {
+            stream(to, _mm_unpacklo_epi8(half(u), half(v)));
+        }
+    } else {
+        let to = to.as_chunks_mut::<16>().0.as_chunks_mut::<2>().0;
+        for ([a, b], (u, v)) in to.iter_mut().zip(both) {
+            let [u, v] = [u, v].map(|s| _mm_sll_epi16(wide(s), shift));
+            stream(a, _mm_unpacklo_epi16(u, v));
+            stream(b, _mm_unpackhi_epi16(u, v));
+        }
+    }
+    fence();
+    count
+}
