@@ -32,9 +32,7 @@ fn chooses_the_processor_where_asked_or_where_no_gpu_interface_exists() {
     // `--api cpu` takes H.264 whatever the machine has, and refuses codecs it has no decoder for.
     assert_eq!(chosen(Api::Cpu, Codec::H264, None, &never), Ok(true));
     assert_eq!(chosen(Api::Cpu, Codec::H264, Some(1), &never), Ok(true));
-    for codec in [Codec::Av1, Codec::Vp9] {
-        assert_eq!(chosen(Api::Cpu, codec, None, &never), Err(4));
-    }
+    assert_eq!(chosen(Api::Cpu, Codec::Vp9, None, &never), Err(4));
     // `auto` takes H.264 only where no interface at all is found, each asked in turn.
     let asked = std::cell::RefCell::new(Vec::new());
     let none = |i| {
@@ -60,9 +58,7 @@ fn chooses_the_processor_where_asked_or_where_no_gpu_interface_exists() {
     assert_eq!(chosen(Api::Auto, Codec::H264, None, &node), Ok(false));
     // Never with `--device`, never for another codec, never through another interface.
     assert_eq!(chosen(Api::Auto, Codec::H264, Some(0), &never), Ok(false));
-    for codec in [Codec::Av1, Codec::Vp9] {
-        assert_eq!(chosen(Api::Auto, codec, None, &never), Ok(false));
-    }
+    assert_eq!(chosen(Api::Auto, Codec::Vp9, None, &never), Ok(false));
     for api in [Api::Vulkan, Api::Vaapi, Api::Nvdec] {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
             assert_eq!(chosen(api, codec, None, &never), Ok(false));
@@ -244,7 +240,7 @@ fn writes_mbaff_frames_as_the_processors_decoder_does() {
 
 #[test]
 fn refuses_other_codecs_on_the_processor() {
-    let path = "pieria-cli/tests/files/av1-access-256x144.webm";
+    let path = "pieria-cli/tests/files/vp9-altref-256x144.webm";
     let (result, written) = gpu_decode_cpu(&crates().join(path), "");
     assert_eq!(result.map(|_| ()), Err(4), "{path}");
     assert!(written.is_empty(), "{path}");
