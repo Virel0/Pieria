@@ -5,6 +5,7 @@ use pieria_av1_tables::quantizer_matrices;
 use pieria_headers::av1::{self as headers, PRIMARY_REF_NONE, SequenceHeader};
 use std::sync::Arc;
 
+use super::filters::post_filter;
 use super::{Decoder, Stored, check};
 use crate::cdf::Cdfs;
 use crate::consts::block;
@@ -13,6 +14,7 @@ use crate::error::DecodeError;
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
 use crate::plane::Grid;
+use crate::restore::LrUnits;
 use crate::tile::{Bounds, Scratch, Target, Tile};
 use crate::tools::Tool;
 use crate::util::at;
@@ -69,11 +71,12 @@ impl<'a> TileSource for FromUnit<'a> {
 }
 
 /// What a frame's tiles decode into: its picture, and the grids of what its blocks leave.
-struct Canvas {
-    picture: Picture,
-    mi: Grid<Mi>,
+pub(super) struct Canvas {
+    pub(super) picture: Picture,
+    pub(super) mi: Grid<Mi>,
     /// `cdef_idx` of each 64x64 block.
-    cdef_idx: Grid<i8>,
+    pub(super) cdef_idx: Grid<i8>,
+    pub(super) lr: LrUnits,
 }
 
 /// What is kept of the frame decoded into `canvas` under `f`, ending with `cdfs`.
@@ -92,8 +95,7 @@ fn store(f: &FrameCtx<'_>, canvas: Canvas, cdfs: Cdfs) -> Stored {
         ids
     };
     let size = &f.hdr.size;
-    let mut picture = canvas.picture;
-    picture.width = size.upscaled_width as usize;
+    let picture = canvas.picture;
     Stored {
         picture,
         cdfs,
@@ -198,7 +200,6 @@ impl Decoder {
             !color.mono_chrome && !(color.subsampling_x && color.subsampling_y),
             "AV1 chroma other than 4:2:0",
         )?;
-        self.check_stage(header)?;
         if header.quantization.using_qmatrix && self.qmatrix.is_none() {
             self.limits.allocation(30 * 3344, 0)?;
             self.qmatrix = Some(Arc::new(quantizer_matrices()));
@@ -217,6 +218,7 @@ impl Decoder {
             // Blocks reach up to a superblock past the frame's last 4x4 block.
             mi: Grid::new(cols + 32, rows + 32, &limits)?,
             cdef_idx: Grid::new(cols.div_ceil(16) + 2, rows.div_ceil(16) + 2, &limits)?,
+            lr: LrUnits::default(),
         };
         let cdfs = self.start_cdfs(header, decode);
         self.tools.hit_if(color.bit_depth() == 10, Tool::TenBit);
@@ -240,7 +242,12 @@ impl Decoder {
             None
         };
         f.motion = field.as_ref();
+        canvas.lr = LrUnits::new(&f, &limits)?;
         let cdfs = self.decode_tiles(source, frame, f, &mut canvas, cdfs)?;
+        let mut tools = std::mem::take(&mut self.tools);
+        let filtered = post_filter(&f, &mut canvas, &limits, &mut tools);
+        self.tools = tools;
+        filtered?;
         Ok(store(&f, canvas, cdfs))
     }
 
@@ -274,6 +281,7 @@ impl Decoder {
                 picture: &mut canvas.picture,
                 mi: &mut canvas.mi,
                 cdef_idx: &mut canvas.cdef_idx,
+                lr: &mut canvas.lr,
                 tools: &mut tools,
             };
             let Some(space) = scratch.take() else {
@@ -353,28 +361,5 @@ impl Decoder {
         let ref_slot = at(&header.ref_frame_idx, usize::from(header.primary_ref_frame));
         let picture = at(&decode.pictures, usize::from(ref_slot))?;
         self.slots.get(usize::from(picture))?.clone()
-    }
-
-    /// Refuses the frames this stage of the decoder doesn't decode yet.
-    fn check_stage(&self, header: &headers::FrameHeader) -> Result<(), DecodeError> {
-        check(header.size.use_superres, "AV1 superres")?;
-        let filter = &header.loop_filter;
-        let deblock = filter.loop_filter_level[0] != 0 || filter.loop_filter_level[1] != 0;
-        check(
-            deblock && !header.coded_lossless,
-            "the AV1 deblocking filter",
-        )?;
-        let cdef = &header.cdef;
-        let strengths = cdef
-            .cdef_y_pri_strength
-            .iter()
-            .chain(&cdef.cdef_y_sec_strength);
-        let chroma = cdef
-            .cdef_uv_pri_strength
-            .iter()
-            .chain(&cdef.cdef_uv_sec_strength);
-        let any = strengths.chain(chroma).any(|&s| s != 0);
-        check(any && !header.coded_lossless, "AV1 CDEF")?;
-        check(header.loop_restoration.uses_lr, "AV1 loop restoration")
     }
 }

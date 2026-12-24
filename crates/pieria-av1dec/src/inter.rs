@@ -145,31 +145,72 @@ pub(crate) fn block_inter(
     work.clear();
     work.resize(rows * w, 0);
     let horizontal = filter_index(crate::util::at(&filters, 1), w);
-    let (last_x, last_y) = (g.last_x as i64, g.last_y as i64);
+    let last_y = g.last_y as i64;
     for (r, row) in work.chunks_exact_mut(w).enumerate() {
         let y = ((at.start_y >> 10) + r as i64 - 3).clamp(0, last_y) as usize;
-        for (c, out) in row.iter_mut().enumerate() {
-            let p = at.start_x + at.step_x * c as i64;
-            let mut s = 0i32;
-            for (t, &tap) in taps(horizontal, p).iter().enumerate() {
-                let x = ((p >> 10) + t as i64 - 3).clamp(0, last_x) as usize;
-                s += i32::from(tap) * i32::from(reference.get(x, y));
-            }
-            *out = round2(s, rounding.round0);
-        }
+        filter_row(
+            reference.row(0, y, reference.width),
+            g,
+            at,
+            horizontal,
+            rounding,
+            row,
+        );
     }
     let vertical = filter_index(crate::util::at(&filters, 0), h);
     for (r, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
         let p = (at.start_y & 1023) + at.step_y * r as i64;
-        let filter = taps(vertical, p);
         let first = (p >> 10) as usize;
-        for (c, out) in row.iter_mut().enumerate() {
-            let mut s = 0i32;
-            for (t, &tap) in filter.iter().enumerate() {
-                s += i32::from(tap) * crate::util::at(work, (first + t) * w + c);
+        // Tap by tap over whole rows, which the compiler turns into vector code.
+        row.fill(0);
+        for (t, &tap) in taps(vertical, p).iter().enumerate() {
+            let line = work
+                .get((first + t) * w..(first + t + 1) * w)
+                .unwrap_or_default();
+            for (out, &v) in row.iter_mut().zip(line) {
+                *out += i32::from(tap) * v;
             }
-            *out = round2(s, rounding.round1);
         }
+        for out in row.iter_mut() {
+            *out = round2(*out, rounding.round1);
+        }
+    }
+}
+
+/// The horizontal filter over one row of a block: `row` from `line`, the reference's line.
+fn filter_row(
+    line: &[u16],
+    g: &Geometry,
+    at: &Scaled,
+    horizontal: usize,
+    rounding: Rounding,
+    row: &mut [i32],
+) {
+    let last_x = g.last_x as i64;
+    let first = (at.start_x >> 10) - 3;
+    // A block at the reference's own scale that lies inside it: every sample takes the same
+    // taps from the samples beside it, so the row is filtered tap by tap.
+    let inside = at.step_x == 1 << 10 && first >= 0 && first + row.len() as i64 + 6 <= last_x;
+    if inside && let Some(window) = line.get(first as usize..first as usize + row.len() + 7) {
+        row.fill(0);
+        for (t, &tap) in taps(horizontal, at.start_x).iter().enumerate() {
+            for (out, &s) in row.iter_mut().zip(window.get(t..).unwrap_or_default()) {
+                *out += i32::from(tap) * i32::from(s);
+            }
+        }
+        for out in row.iter_mut() {
+            *out = round2(*out, rounding.round0);
+        }
+        return;
+    }
+    for (c, out) in row.iter_mut().enumerate() {
+        let p = at.start_x + at.step_x * c as i64;
+        let mut s = 0i32;
+        for (t, &tap) in taps(horizontal, p).iter().enumerate() {
+            let x = ((p >> 10) + t as i64 - 3).clamp(0, last_x) as usize;
+            s += i32::from(tap) * i32::from(crate::util::at(line, x));
+        }
+        *out = round2(s, rounding.round0);
     }
 }
 

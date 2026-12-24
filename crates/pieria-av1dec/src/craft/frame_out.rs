@@ -2,6 +2,7 @@
 //! asks for.
 
 use super::bits::Writer;
+use super::filters_out::FilterSpec;
 use super::headers_out::Sequence;
 
 /// A segment's features: the value of each enabled one (5.9.14).
@@ -41,8 +42,8 @@ pub(crate) struct FrameSpec {
     /// `delta_q_res`, and with it `delta_lf_res` and `delta_lf_multi`.
     pub(crate) delta_q_res: Option<u8>,
     pub(crate) delta_lf: Option<(u8, bool)>,
-    /// `cdef_bits`, with every strength 0.
-    pub(crate) cdef_bits: u8,
+    /// The frame's filters, superres and film grain.
+    pub(crate) filters: FilterSpec,
     pub(crate) tx_mode_select: bool,
     pub(crate) reduced_tx_set: bool,
     pub(crate) allow_intrabc: bool,
@@ -80,9 +81,10 @@ fn tile_log2(block: usize, target: usize) -> u32 {
 }
 
 impl FrameSpec {
-    /// `FrameWidth` and `FrameHeight`.
+    /// `FrameWidth` and `FrameHeight`: the size the frame is coded at.
     pub(crate) fn frame_size(&self, seq: &Sequence) -> [usize; 2] {
-        self.size.unwrap_or(seq.size)
+        let [width, height] = self.size.unwrap_or(seq.size);
+        [self.filters.coded_width(width), height]
     }
 
     /// `CodedLossless`.
@@ -266,7 +268,10 @@ impl FrameSpec {
             w.f(width as u64 - 1, wb + 1).f(height as u64 - 1, hb + 1);
         }
         if seq.superres {
-            w.flag(false);
+            w.flag(self.filters.superres.is_some());
+            if let Some(coded_denom) = self.filters.superres {
+                w.f(u64::from(coded_denom), 3);
+            }
         }
         w.flag(self.render_size.is_some());
         if let Some([width, height]) = self.render_size {
@@ -353,7 +358,7 @@ impl FrameSpec {
             self.references(seq, screen_content, w);
         } else {
             self.sizes(seq, w);
-            if screen_content {
+            if screen_content && self.filters.superres.is_none() {
                 w.flag(self.allow_intrabc);
             }
         }
@@ -390,28 +395,27 @@ impl FrameSpec {
             self.global_motion(w);
         }
         if seq.film_grain && (self.show_frame || self.showable_frame) {
-            // apply_grain.
-            w.flag(false);
+            w.flag(self.filters.grain.is_some());
+            if let Some(grain) = &self.filters.grain {
+                grain.write(self.frame_type, seq.mono, w);
+            }
         }
         tiles
     }
 
-    /// `loop_filter_params( )`, `cdef_params( )`, `lr_params( )` and `read_tx_mode( )`, with
-    /// every filter off.
+    /// `loop_filter_params( )`, `cdef_params( )`, `lr_params( )` and `read_tx_mode( )`.
     fn filters(&self, seq: &Sequence, w: &mut Writer) {
         let lossless = self.coded_lossless();
         if !lossless && !self.allow_intrabc {
-            // Levels 0 for luma, sharpness 0, no deltas.
-            w.f(0, 6).f(0, 6).f(0, 3).flag(false);
+            self.filters.loop_filter(seq.mono, w);
             if seq.cdef {
-                w.f(0, 2).f(u64::from(self.cdef_bits), 2);
-                for _ in 0..1 << self.cdef_bits {
-                    w.f(0, if seq.mono { 6 } else { 12 });
-                }
+                self.filters.cdef(seq.mono, w);
             }
         }
-        if seq.restoration && !lossless && !self.allow_intrabc {
-            w.f(0, if seq.mono { 2 } else { 6 });
+        let upscaled = self.size.unwrap_or(seq.size)[0];
+        let all_lossless = lossless && self.filters.coded_width(upscaled) == upscaled;
+        if seq.restoration && !all_lossless && !self.allow_intrabc {
+            self.filters.restoration(seq.mono, seq.sb128, w);
         }
         if !lossless {
             w.flag(self.tx_mode_select);

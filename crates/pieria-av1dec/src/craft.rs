@@ -12,15 +12,18 @@ use crate::output::Frame;
 
 mod bits;
 mod chooser;
+mod filters_out;
 mod frame_out;
 mod headers_out;
 mod plan;
+mod plan_filters;
 
 #[cfg(test)]
 mod tests;
 
 use bits::{Writer, obu};
 pub(crate) use chooser::{Chooser, Rng, Taste};
+pub(crate) use filters_out::{FilterSpec, GrainSpec};
 pub(crate) use frame_out::{Features, FrameSpec, InterSpec, skip_mode_allowed};
 pub(crate) use headers_out::Sequence;
 
@@ -69,11 +72,11 @@ impl Config {
                 edge_filter: flag(2),
                 screen_content: if flag(2) { 2 } else { u8::from(flag(2)) },
                 order_hint_bits: if reduced || flag(8) { 0 } else { 5 },
-                superres: flag(4),
+                superres: flag(3),
                 cdef: flag(2),
-                restoration: flag(3),
+                restoration: flag(2),
                 separate_uv_delta_q: !mono && flag(2),
-                film_grain: flag(4),
+                film_grain: flag(3),
                 interintra: flag(2),
                 masked_compound: flag(2),
                 warped_motion: flag(2),
@@ -114,6 +117,8 @@ pub(crate) struct Crafted {
     /// Whether every transform stayed within what the specification requires of a
     /// conformant stream: other decoders needn't agree with it on a stream that doesn't.
     pub(crate) conformant: bool,
+    /// What each frame's header was written from, for whoever looks into a stream.
+    pub(crate) specs: Vec<FrameSpec>,
 }
 
 /// The tiles of a frame being crafted: their symbols chosen, their bytes kept.
@@ -166,6 +171,7 @@ pub(crate) fn craft(config: &Config) -> Crafted {
     let seq = &config.seq;
     let mut frames = Vec::new();
     let mut order_hint = 0u32;
+    let mut grain_slots = [false; 8];
     for number in 0..config.units {
         let mut unit = obu(kind::TEMPORAL_DELIMITER, &[]);
         if number == 0 || rng.one_in(3) {
@@ -176,9 +182,19 @@ pub(crate) fn craft(config: &Config) -> Crafted {
         let state = plan::State {
             hints: decoder.ref_order_hints(),
             order_hint: order_hint & ((1 << seq.order_hint_bits) - 1),
+            grain_slots,
         };
         order_hint += 1 + rng.below(3) as u32;
         let spec = plan::frame_spec(config, &mut rng, number == 0, hidden, &state);
+        // Where the frame goes, its film grain goes with it: into the slots it refreshes, and
+        // into every slot for a key frame, shown now or later.
+        let grained = seq.film_grain && spec.filters.grain.is_some();
+        let every = spec.frame_type == 3 || spec.frame_type == 0;
+        for (slot, holds) in grain_slots.iter_mut().enumerate() {
+            if every || (spec.refresh_frame_flags >> slot) & 1 == 1 {
+                *holds = grained;
+            }
+        }
         let skip_mode = skip_mode_allowed(
             spec.order_hint,
             spec.inter
@@ -224,6 +240,7 @@ pub(crate) fn craft(config: &Config) -> Crafted {
         unit.extend(frame_obu(&header, &source.tiles));
         unit.extend(tail);
         crafted.units.push(unit);
+        crafted.specs.push(spec);
     }
     crafted.frames = frames;
     crafted.conformant = !crate::conform::take() && decoder.stats().missing_references == 0;
@@ -234,6 +251,14 @@ pub(crate) fn craft(config: &Config) -> Crafted {
 /// hint 4, with `LAST_FRAME` 1 frame back, `BWDREF_FRAME` 1 ahead and `ALTREF_FRAME` 3 ahead;
 /// for the unit tests of what needs a frame's settings.
 pub(crate) fn test_frame(test: impl FnOnce(&crate::frame::FrameCtx<'_>)) {
+    test_frame_with(|_| {}, test);
+}
+
+/// As [`test_frame`], with the frame's header changed by `change` first.
+pub(crate) fn test_frame_with(
+    change: impl FnOnce(&mut pieria_headers::av1::FrameHeader),
+    test: impl FnOnce(&crate::frame::FrameCtx<'_>),
+) {
     let config = Config::random(1, [64, 64]);
     let sequence = Sequence {
         order_hint_bits: 5,
@@ -250,6 +275,8 @@ pub(crate) fn test_frame(test: impl FnOnce(&crate::frame::FrameCtx<'_>)) {
         ..Default::default()
     };
     (hdr.size.frame_width, hdr.size.frame_height) = (64, 64);
+    hdr.size.upscaled_width = 64;
     (hdr.size.mi_cols, hdr.size.mi_rows) = (16, 16);
+    change(&mut hdr);
     test(&crate::decoder::frame_ctx(&seq, &hdr, None));
 }

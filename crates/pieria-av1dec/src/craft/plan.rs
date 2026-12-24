@@ -2,14 +2,17 @@
 //! of its header, chosen at random within what the stream's settings and the frames before it
 //! allow.
 
+use super::plan_filters::{About, filters};
 use super::{Config, Features, FrameSpec, InterSpec, Rng};
 
 /// What the decoder holds when a frame comes: `RefOrderHint`, and the frame's own order
-/// hint.
+/// hint, and where the frames with film grain are.
 #[derive(Debug, Clone)]
 pub(crate) struct State {
     pub(crate) hints: [u8; 8],
     pub(crate) order_hint: u32,
+    /// Which reference slots hold a frame with film grain.
+    pub(crate) grain_slots: [bool; 8],
 }
 
 /// The segments of a frame: a quantizer change for some, and now and then a reference
@@ -19,6 +22,12 @@ fn segments(rng: &mut Rng, inter: bool) -> [Features; 8] {
         let mut features: Features = [None; 8];
         if rng.one_in(2) {
             features[0] = Some(rng.below(121) as i16 - 60);
+        }
+        // A change of each loop filter level.
+        for feature in features.iter_mut().take(5).skip(1) {
+            if rng.one_in(6) {
+                *feature = Some(rng.below(127) as i16 - 63);
+            }
         }
         // A reference frame feature names an intra block in an intra frame.
         for (j, max) in [(5usize, if inter { 8u64 } else { 1 }), (6, 1), (7, 1)] {
@@ -123,6 +132,21 @@ pub(crate) fn frame_spec(
         _ if hidden => 1 + rng.below(255) as u8,
         _ => rng.below(256) as u8,
     };
+    let size = size(config, rng);
+    let inter_spec = if inter {
+        inter_spec(config, rng)
+    } else {
+        InterSpec::default()
+    };
+    let about = About {
+        frame_type,
+        inter,
+        width: size.unwrap_or(seq.size)[0],
+        seen: true,
+        ref_frame_idx: &inter_spec.ref_frame_idx,
+        grain_slots: &state.grain_slots,
+    };
+    let filters = filters(config, rng, &about);
     FrameSpec {
         show_existing: None,
         frame_type,
@@ -134,7 +158,7 @@ pub(crate) fn frame_spec(
         order_hint: state.order_hint,
         refresh_frame_flags,
         ref_order_hints: state.hints,
-        size: size(config, rng),
+        size,
         render_size: rng
             .one_in(4)
             .then(|| [1 + rng.below(300) as usize, 1 + rng.below(300) as usize]),
@@ -147,14 +171,10 @@ pub(crate) fn frame_spec(
         segments: (config.segments && rng.one_in(2)).then(|| segments(rng, inter)),
         delta_q_res: deltas.then(|| rng.below(4) as u8),
         delta_lf: (deltas && rng.one_in(2)).then(|| (rng.below(4) as u8, rng.one_in(2))),
-        cdef_bits: rng.below(4) as u8,
         tx_mode_select: !rng.one_in(4),
         reduced_tx_set: rng.one_in(4),
-        allow_intrabc: !inter && screen_content && config.intrabc,
-        inter: if inter {
-            inter_spec(config, rng)
-        } else {
-            InterSpec::default()
-        },
+        allow_intrabc: !inter && screen_content && config.intrabc && filters.superres.is_none(),
+        filters,
+        inter: inter_spec,
     }
 }

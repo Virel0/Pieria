@@ -58,7 +58,7 @@ fn crafted_streams_decode_to_what_was_crafted() {
 
 /// The crafted streams committed for the integration tests, by the seed each is named for:
 /// with the encoder-made ones they reach every coding tool (`tests/decode.rs` checks it).
-pub(crate) const COMMITTED: [u64; 11] = [29, 38, 51, 66, 83, 85, 91, 106, 133, 165, 172];
+pub(crate) const COMMITTED: [u64; 13] = [11, 52, 55, 62, 75, 84, 91, 107, 113, 129, 146, 153, 181];
 
 /// Writes the committed streams into the folder `AV1_CRAFTED` names, each as its temporal
 /// units one after another; `tests/files/make.sh` runs this.
@@ -100,7 +100,8 @@ fn write_crafted_streams() {
             ivf(&config, &crafted.units),
         )
         .unwrap();
-        std::fs::write(format!("{dir}/craft{seed}.txt"), format!("{config:?}\n")).unwrap();
+        let about = format!("{config:?}\n{:#?}\n", crafted.specs);
+        std::fs::write(format!("{dir}/craft{seed}.txt"), about).unwrap();
     }
 }
 

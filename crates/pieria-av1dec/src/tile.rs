@@ -10,10 +10,14 @@ use crate::frame::{FrameCtx, Mi};
 use crate::inter::{MAX_SIDE, WedgeMasks};
 use crate::picture::Picture;
 use crate::plane::Grid;
+use crate::restore::LrUnits;
 use crate::tools::{Tool, Tools};
 use crate::util::put;
 
 mod partition;
+mod restoration;
+
+pub(crate) use restoration::LrRefs;
 
 /// The mutable parts of a frame its tiles decode into.
 #[derive(Debug)]
@@ -22,6 +26,8 @@ pub(crate) struct Target<'a> {
     pub(crate) mi: &'a mut Grid<Mi>,
     /// `cdef_idx` of each 64x64 block, -1 where none was read.
     pub(crate) cdef_idx: &'a mut Grid<i8>,
+    /// What each loop restoration unit read.
+    pub(crate) lr: &'a mut LrUnits,
     pub(crate) tools: &'a mut Tools,
 }
 
@@ -172,6 +178,8 @@ pub(crate) struct Tile<'a, S: Symbols> {
     /// `CurrentQIndex`, `DeltaLF` and `ReadDeltas`.
     pub(crate) current_q: i32,
     pub(crate) delta_lf: [i8; 4],
+    /// What the next restoration unit's coefficients are coded against.
+    pub(crate) lr_refs: LrRefs,
     pub(crate) read_deltas: bool,
     /// `Quant`, the coefficients of the transform block being read.
     pub(crate) quant: Vec<i32>,
@@ -224,6 +232,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
             decoded,
             current_q: i32::from(f.hdr.quantization.base_q_idx),
             delta_lf: [0; 4],
+            lr_refs: LrRefs::default(),
             read_deltas: false,
             quant,
             color_map,
@@ -275,6 +284,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
     pub(crate) fn decode(&mut self) -> bool {
         self.ctx.clear_above();
         self.delta_lf = [0; 4];
+        self.lr_refs = LrRefs::default();
         let sb4 = self.f.sb4;
         self.to
             .tools
@@ -285,6 +295,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
                 self.read_deltas = self.f.hdr.delta_q_present;
                 self.clear_cdef(row, col);
                 self.clear_block_decoded(row, col);
+                self.read_lr(row, col);
                 self.decode_partition(row, col, self.f.sb_size);
                 if self.sym.failed() {
                     return false;

@@ -11,13 +11,17 @@ use crate::error::{DecodeError, unsupported};
 use crate::motion_field::SavedMotion;
 use crate::output::{Frame, Stats, write};
 use crate::picture::Picture;
-use crate::tools::Tools;
+use crate::tools::{Tool, Tools};
 
+mod filters;
 mod frame;
 
 #[cfg(test)]
 pub(crate) use frame::{End, frame_ctx};
 pub(crate) use frame::{FromUnit, TileSource};
+
+/// `MC_IDENTITY`, the `matrix_coefficients` of a stream that holds RGB.
+const MC_IDENTITY: u8 = 0;
 
 /// Where a decoded frame goes: a sink taking each frame in output order.
 pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
@@ -68,6 +72,8 @@ pub struct Decoder {
     /// The tag given for the units pushed now.
     tag: Option<u64>,
     shown: i32,
+    /// Whether film grain is added to the frames handed on.
+    film_grain: bool,
     tools: Tools,
     /// The sink's error, once it failed: the decoder is finished.
     failed: Option<std::io::ErrorKind>,
@@ -97,6 +103,7 @@ impl Decoder {
             qmatrix: None,
             tag: None,
             shown: 0,
+            film_grain: true,
             tools: Tools::default(),
             failed: None,
             out: Vec::new(),
@@ -116,6 +123,13 @@ impl Decoder {
     /// call it before the first unit.
     pub fn set_operating_point(&mut self, point: usize) {
         self.stream.operating_point = point;
+    }
+
+    /// Chooses whether the film grain a stream describes is added to the frames handed on,
+    /// as the stream means them to be seen; it is by default. Without it the frames are the
+    /// ones the stream predicts from.
+    pub fn set_film_grain(&mut self, apply: bool) {
+        self.film_grain = apply;
     }
 
     /// What the stream held besides its frames, so far.
@@ -226,7 +240,28 @@ impl Decoder {
             self.stats.missing_references += 1;
             return Ok(());
         };
-        let picture = &stored.picture;
+        let grain = &shown.film_grain;
+        let mut grained = None;
+        if self.film_grain && grain.apply_grain {
+            let identity = self
+                .stream
+                .sequence()
+                .is_some_and(|seq| seq.color_config.matrix_coefficients == MC_IDENTITY);
+            let mut copy = stored.picture.clone_within(&self.limits)?;
+            crate::grain::apply(grain, &mut copy, identity, &self.limits)?;
+            // Counted where the grain changes samples: some plane has scaling points.
+            let luma = grain.num_y_points > 0;
+            let any = luma || grain.num_cb_points > 0 || grain.num_cr_points > 0;
+            self.tools.hit_if(any, Tool::FilmGrain);
+            self.tools
+                .hit_if(any && grain.overlap_flag, Tool::FilmGrainOverlap);
+            let from_luma = luma && grain.chroma_scaling_from_luma;
+            self.tools.hit_if(from_luma, Tool::FilmGrainChromaFromLuma);
+            self.tools
+                .hit_if(any && !grain.update_grain, Tool::FilmGrainFromReference);
+            grained = Some(copy);
+        }
+        let picture = grained.as_ref().unwrap_or(&stored.picture);
         write(picture, &mut self.out);
         let frame = Frame {
             size: [picture.width as u32, picture.height as u32],

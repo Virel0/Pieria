@@ -5,10 +5,10 @@ servers with no usable GPU can transcode it. It reuses `pieria-headers` for ever
 the tile data: OBUs, sequence and frame headers, tile groups and the reference slots
 (`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). This first stage decodes on one
 thread in safe Rust and aims at being right; threads, vector code and the command line come
-after it. It is built in three parts, each checked on its own: intra frames, then inter
+after it. It was built in three parts, each checked on its own: intra frames, then inter
 frames with intra block copy, then the loop filters, superres and film grain.
 
-- **Scope of the first two parts:** the Main profile, 4:2:0 and monochrome at 8 or 10 bits.
+- **Scope:** the Main profile, 4:2:0 and monochrome at 8 or 10 bits.
   Intra: superblocks of 64 and 128 samples with every partition type and block size; every
   intra mode with its angle deltas, the intra edge filter and its upsampling, filter intra,
   chroma from luma and palettes with their colour caches; intra block copy. Inter: every
@@ -23,11 +23,19 @@ frames with intra block copy, then the loop filters, superres and film grain.
   matrices, segments (read, or predicted from the frame before), and deltas of the quantizer
   index and of the loop filter level; tiles; frames smaller than the sequence's size, reduced
   still picture headers, switch frames, error resilient frames, and frames decoded but shown
-  later (`show_existing_frame`).
+  later (`show_existing_frame`). After a frame's tiles: the deblocking filter with its
+  levels by segment, reference frame and mode; CDEF; superres; loop restoration with the
+  Wiener and self guided filters; and film grain.
+- **Film grain is added by default,** as the stream means its frames to be seen, to a copy
+  of the frame handed on: the frames kept for prediction never have it.
+  `Decoder::set_film_grain(false)` hands frames on without it, for a caller that grains them
+  itself or wants what the stream predicts from.
+- **Layers:** the temporal layers of the operating point chosen (`Decoder::set_operating_point`,
+  the first by default) are decoded and the others' OBUs passed over, as `pieria-headers`
+  reads them. An operating point with more than one spatial layer is refused as unsupported.
 - **Refused as unsupported** (`Error::Unsupported`), as the first frame needing it comes: the
-  High and Professional profiles (so 4:4:4, 4:2:2 and 12 bits) and large scale tile decoding,
-  which stay refused; and until the third part is built, the deblocking filter, CDEF, loop
-  restoration and superres.
+  High and Professional profiles (so 4:4:4, 4:2:2 and 12 bits), large scale tile decoding,
+  and operating points with several spatial layers.
 - **The tables are shared, the processes are not.** The specification's tables (default CDFs,
   scans, the conversion tables of block and transform sizes, filter taps, quantizer steps and
   matrices, film grain's noise) are a crate of their own, `pieria-av1-tables`, copied from the
@@ -74,8 +82,8 @@ frames with intra block copy, then the loop filters, superres and film grain.
   whole picture of its size, and that decoding the same bytes twice gives the same frames.
 - **Checked against dav1d**, used as a black box, frame for frame and sample for sample.
   SVT-AV1 writes the encoder-made streams; it reaches most of the tools but not 128x128
-  superblocks, the intra edge filter, monochrome, chroma palettes or loop filter deltas, among
-  others. For those a test-only writer crafts streams (`src/craft.rs`): the decoder's own
+  superblocks, monochrome, chroma palettes, loop filter deltas or film grain taken from a
+  reference frame, among others. For those a test-only writer crafts streams (`src/craft.rs`): the decoder's own
   parsing runs over a writer that chooses each symbol at random and codes it, so a crafted
   frame holds whatever the syntax allows, with headers written from random settings. The
   crafting decoder reconstructs each frame as it chooses it, and a test checks that decoding
@@ -86,7 +94,11 @@ frames with intra block copy, then the loop filters, superres and film grain.
   of its tile, found by trying places, and is chosen only where there is one; a new vector
   stays near its prediction; frames keep within twice their reference frames' sizes. What it
   can't steer it detects, and leaves the stream out: transforms whose intermediate values
-  leave their range (7.13.2) and vectors past the largest (6.10.25).
+  leave their range (7.13.2) and vectors past the largest (6.10.25). Frames are compared
+  with film grain and without it. Where dav1d was seen to depart from the specification
+  (superres frames coded less than 16 samples wide, `docs/observations/av1-cpu-decoder.md`),
+  the decoder keeps to the specification, the writer keeps away, and a unit test checks the
+  process against its formula.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the
   committed streams and fails if any tool goes unused.
 - **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
@@ -97,7 +109,10 @@ frames with intra block copy, then the loop filters, superres and film grain.
   order with the prediction and reconstruction kernels apart from the parsing (the inverse
   transforms, the intra predictors and edge filters, the interpolation and warp filters, the
   blends), where vector code beside safe twins will go (`simd.md`). A frame's motion field
-  is worked out before its tiles and only read by them.
+  is worked out before its tiles and only read by them. The filters after the tiles each
+  read one whole frame and write another, in the specification's order, so they can be cut
+  into rows of superblocks later; loop restoration already works a stripe of a restoration
+  unit at a time.
 
 Why: Much of what a video library gains today is AV1, and a server without a usable GPU has
 only the processor to decode it with. Writing the decoder from the specification keeps

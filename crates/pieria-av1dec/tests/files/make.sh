@@ -3,23 +3,34 @@
 # bitstream format, a temporal unit after another. The svt-* ones are encoded by SVT-AV1
 # through ffmpeg as a black box, from ffmpeg's own test sources. The crafted-* ones hold what
 # SVT-AV1 doesn't write (128x128 superblocks, the intra edge filter, monochrome, chroma
-# palettes, overlapped motion compensation, distance weights and more): the crate's own test-only writer makes them, from
-# random syntax elements (src/craft.rs).
+# palettes, film grain taken from a reference frame or scaled from luma, and more): the
+# crate's own test-only writer makes them, from random syntax elements (src/craft.rs).
 # Run it from this folder; the files are committed, so this is only needed to change them.
 # NAME.crc holds the CRC-32 of each frame dav1d puts out (through ffmpeg's libdav1d), as NV12
-# at 8 bits and P010 at 10, in output order. A monochrome stream's holds that of its luma
-# alone (gray, or gray10le with each sample in the low ten bits of two bytes), as ffmpeg
-# changes the range of monochrome frames when it gives them chroma.
+# at 8 bits and P010 at 10, in output order, with the film grain the stream describes. A
+# monochrome stream's holds that of its luma alone (gray, or gray10le with each sample in the
+# low ten bits of two bytes), as ffmpeg changes the range of monochrome frames when it gives
+# them chroma. For the streams with film grain, NAME.plain.crc holds the same without it.
 set -eu
 
 quiet='-hide_banner -loglevel error -y -bitexact'
 export SVT_LOG=1
-crc() {
+hash() {
   name=$1
   format=$2
+  out=$3
+  shift 3
   # shellcheck disable=SC2086
-  ffmpeg $quiet -c:v libdav1d -i "$name.obu" -noautoscale -fps_mode passthrough \
-    -pix_fmt "$format" -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+  ffmpeg $quiet -c:v libdav1d "$@" -i "$name.obu" -noautoscale -fps_mode passthrough \
+    -pix_fmt "$format" -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$out"
+}
+crc() {
+  hash "$1" "$2" "$1.crc"
+}
+# For a stream with film grain: its frames without it too.
+grained() {
+  crc "$1" "$2"
+  hash "$1" "$2" "$1.plain.crc" -export_side_data film_grain
 }
 svt() {
   name=$1
@@ -37,7 +48,7 @@ svt() {
   esac
 }
 
-# Every stream so far has the loop filters off.
+# The loop filters off, to check the prediction and reconstruction by themselves.
 filters=enable-dlf=0:enable-cdef=0:enable-restoration=0
 off=keyint=1:$filters:enable-tf=0
 # Key frames of ordinary video: every partition shape and transform size SVT-AV1 chooses,
@@ -64,19 +75,32 @@ svt svt-pyramid10 "testsrc2=size=96x64:rate=24,rotate=a=t/3" 9 yuv420p10le 3 \
 # Frames of another size than their reference frames.
 svt svt-scaled "testsrc2=size=128x96:rate=24" 8 yuv420p 6 \
   "$filters:crf=35:scm=0:resize-mode=1:resize-denom=12:resize-kf-denom=10"
+# The deblocking filter with its narrow and wide filters, and CDEF.
+svt svt-filters "testsrc2=size=96x64:rate=24" 6 yuv420p 6 "crf=45:scm=0"
+# Loop restoration: the self guided filter, then the Wiener filter after superres.
+svt svt-selfguided "testsrc2=size=96x64:rate=24,noise=alls=12:allf=t" 4 yuv420p 2 \
+  "crf=50:scm=0:enable-dlf=0:enable-cdef=0:enable-restoration=1"
+svt svt-superres "testsrc2=size=128x96:rate=24" 6 yuv420p 6 \
+  "crf=45:scm=0:superres-mode=1:superres-denom=12:superres-kf-denom=10"
+# Film grain at ten bits, its blocks overlapped.
+svt svt-grain10 "testsrc2=size=96x64:rate=24" 5 yuv420p10le 6 "crf=45:scm=0:film-grain=20"
+grained svt-grain10 p010le
 
 # Written by the crate's test-only writer (src/craft.rs), which dav1d decodes as it does any
-# stream.
+# stream. None is a ten-bit colour stream of odd width: ffmpeg leaves the last chroma column
+# of such a frame out of P010.
 AV1_CRAFTED=$(pwd) cargo test --quiet -p pieria-av1dec --lib craft::tests::write_committed_streams \
   -- --ignored
-crc crafted-29 nv12
-crc crafted-38 p010le
-crc crafted-51 nv12
-crc crafted-66 p010le
-crc crafted-83 gray10le
-crc crafted-85 nv12
+crc crafted-11 nv12
+crc crafted-52 gray10le
+crc crafted-55 gray
+grained crafted-62 nv12
+crc crafted-75 nv12
+grained crafted-84 nv12
 crc crafted-91 nv12
-crc crafted-106 nv12
-crc crafted-133 nv12
-crc crafted-165 nv12
-crc crafted-172 gray
+grained crafted-107 p010le
+crc crafted-113 p010le
+grained crafted-129 gray
+crc crafted-146 nv12
+crc crafted-153 p010le
+crc crafted-181 gray

@@ -43,4 +43,12 @@ impl Picture {
             monochrome,
         })
     }
+
+    /// A copy of the picture, counted against `limits` as a new one is.
+    pub(crate) fn clone_within(&self, limits: &Limits) -> Result<Self, Error> {
+        for plane in &self.planes {
+            limits.allocation(plane.data.len() as u64 * 2, 0)?;
+        }
+        Ok(self.clone())
+    }
 }

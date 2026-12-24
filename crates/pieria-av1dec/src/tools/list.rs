@@ -120,6 +120,25 @@ tools! {
     /// Ten-bit samples, monochrome.
     TenBit,
     Monochrome,
+    /// The deblocking filter: its narrow filter, and its wide ones over 8 and 16 samples.
+    DeblockNarrow,
+    DeblockWide8,
+    DeblockWide16,
+    /// CDEF filtering a block.
+    Cdef,
+    /// Superres.
+    Superres,
+    /// Loop restoration: the Wiener filter, the self guided filter, and a frame whose units
+    /// choose between them.
+    Wiener,
+    SelfGuided,
+    LrSwitchable,
+    /// Film grain added, with its blocks overlapped, with chroma scaled from luma, and with
+    /// parameters taken from a reference frame.
+    FilmGrain,
+    FilmGrainOverlap,
+    FilmGrainChromaFromLuma,
+    FilmGrainFromReference,
 }
 
 /// How many [`Tool`]s there are.
