@@ -4,6 +4,7 @@ use super::warp::{setup_shear, warp_estimation};
 use super::*;
 use crate::craft::test_frame;
 use crate::mvpred::WarpSamples;
+use crate::plane::Plane;
 
 fn ramp(w: usize, h: usize) -> Plane {
     let mut plane = Plane::new(w, h, 0, &Limits::default()).unwrap();

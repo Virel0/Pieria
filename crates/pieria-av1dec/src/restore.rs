@@ -18,6 +18,7 @@ use crate::frame::FrameCtx;
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane, Sample};
 use crate::simd::rows::{Wiener, seven_taps};
+use crate::tile::Bounds;
 use crate::tools::{Tool, Tools};
 use crate::util::at;
 
@@ -47,7 +48,10 @@ pub(crate) fn count_units(unit_size: usize, frame_size: usize) -> usize {
     ((frame_size + (unit_size >> 1)) / unit_size.max(1)).max(1)
 }
 
-/// A frame's restoration units, for each plane.
+/// `SUPERRES_NUM`.
+const SUPERRES_NUM: usize = 8;
+
+/// A frame's restoration units, or those a tile of it reads, for each plane.
 #[derive(Debug, Default)]
 pub(crate) struct LrUnits {
     pub(crate) planes: [Grid<LrUnit>; 3],
@@ -65,9 +69,48 @@ impl LrUnits {
         }
         Ok(units)
     }
+
+    /// The units the tile at `at` of the frame `f` describes reads, alone.
+    pub(crate) fn of_tile(f: &FrameCtx<'_>, at: Bounds, limits: &Limits) -> Result<Self, Error> {
+        let mut units = Self::default();
+        for (plane, grid) in units.planes.iter_mut().enumerate().take(f.num_planes) {
+            if f.restoration_type(plane) != NONE {
+                let [left, top] = f.units_before(plane, [at.col_start, at.row_start]);
+                let [right, bottom] = f.units_before(plane, [at.col_end, at.row_end]);
+                let [cols, rows] = f.restoration_units(plane);
+                // The last superblocks of a frame reach past its last blocks.
+                let right = if at.col_end < f.mi_cols { right } else { cols };
+                let bottom = if at.row_end < f.mi_rows { bottom } else { rows };
+                let size = [
+                    right.min(cols).saturating_sub(left),
+                    bottom.min(rows).saturating_sub(top),
+                ];
+                *grid = Grid::new(size[0], size[1], limits)?.starting_at(left, top);
+            }
+        }
+        Ok(units)
+    }
 }
 
 impl FrameCtx<'_> {
+    /// How many of the restoration units of plane `plane`, across and down, start before the
+    /// 4x4 block at `col` and `row` of the frame: the superblock starting there reads the ones
+    /// from there on (`unitColStart` and `unitRowStart` of `read_lr`).
+    pub(crate) fn units_before(&self, plane: usize, [col, row]: [usize; 2]) -> [usize; 2] {
+        let (sub_x, sub_y) = self.sub(plane);
+        let unit = self.restoration_size(plane);
+        let size = &self.hdr.size;
+        let (numerator, denominator) = if size.use_superres {
+            (usize::from(size.superres_denom), SUPERRES_NUM)
+        } else {
+            (1, 1)
+        };
+        [
+            (col * (4 >> sub_x) * numerator).div_ceil(unit * denominator),
+            (row * (4 >> sub_y)).div_ceil(unit),
+        ]
+    }
+
     /// `FrameRestorationType[ plane ]`.
     pub(crate) fn restoration_type(&self, plane: usize) -> u8 {
         at(&self.hdr.loop_restoration.frame_restoration_type, plane)

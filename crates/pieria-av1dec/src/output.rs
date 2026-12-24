@@ -1,7 +1,7 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::picture::Picture;
+use crate::picture::View;
 use crate::plane::Sample;
 
 /// A decoded frame, handed on in output order, as the GPU decoders hand theirs on.
@@ -50,8 +50,16 @@ pub struct Stats {
     pub missing_references: u64,
 }
 
+impl<T: Sample> View<'_, T> {
+    /// How many bytes [`write`] makes of the picture.
+    pub(crate) fn bytes(&self) -> usize {
+        let (w, h) = (self.width, self.height);
+        (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)) << usize::from(self.bit_depth > 8)
+    }
+}
+
 /// Writes `picture` to `out`: as NV12 at 8 bits, as P010 above.
-pub(crate) fn write<T: Sample>(picture: &Picture<T>, out: &mut Vec<u8>) {
+pub(crate) fn write<T: Sample>(picture: &View<'_, T>, out: &mut Vec<u8>) {
     if picture.bit_depth > 8 {
         let up = 16u32.saturating_sub(picture.bit_depth);
         write_as(picture, out, |s| (s << up).to_le_bytes());
@@ -62,14 +70,14 @@ pub(crate) fn write<T: Sample>(picture: &Picture<T>, out: &mut Vec<u8>) {
 
 /// [`write`] with `bytes` giving the `N` bytes of a sample.
 fn write_as<T: Sample, const N: usize>(
-    picture: &Picture<T>,
+    picture: &View<'_, T>,
     out: &mut Vec<u8>,
     bytes: impl Fn(u16) -> [u8; N],
 ) {
     let (w, h) = (picture.width, picture.height);
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let cw = w.div_ceil(2);
     let [luma, cb, cr] = &picture.planes;
-    out.resize((w * h + 2 * cw * ch) * N, 0);
+    out.resize(picture.bytes(), 0);
     let (samples, _) = out.as_chunks_mut::<N>();
     let (y_out, uv_out) = samples.split_at_mut((w * h).min(samples.len()));
     for (y, out) in y_out.chunks_exact_mut(w.max(1)).enumerate() {

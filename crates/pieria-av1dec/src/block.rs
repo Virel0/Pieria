@@ -1,10 +1,10 @@
-//! `decode_block` (5.11.5): one block's mode info, palette indices, transform sizes,
-//! prediction and residual, and what it leaves for the blocks after it.
+//! `decode_block` (5.11.5): one block's mode info, palette indices, transform sizes and
+//! residual read, and what it leaves for the blocks after it and for the painter.
 
 use crate::consts::{bh4, bw4, mode, refs};
 use crate::ec::Symbols;
 use crate::frame::{FrameCtx, Mv};
-use crate::inter::Shear;
+use crate::inter::Warp;
 use crate::mvpred::{MvStack, WarpSamples};
 use crate::tile::Tile;
 use crate::tools::Tool;
@@ -50,11 +50,9 @@ pub(crate) struct Block {
     /// What `find_mv_stack` left, and `RefMvIdx`.
     pub(crate) stack: MvStack,
     pub(crate) ref_mv_idx: usize,
-    /// `motion_mode`, the samples a local warp is fitted to, and the warp once it is.
+    /// `motion_mode`, and the samples a local warp is fitted to.
     pub(crate) motion_mode: u8,
     pub(crate) warp: WarpSamples,
-    pub(crate) warp_done: bool,
-    pub(crate) local_warp: Option<([i32; 6], Shear)>,
     /// `interintra` and what comes with it.
     pub(crate) interintra: bool,
     pub(crate) interintra_mode: usize,
@@ -85,9 +83,6 @@ pub(crate) struct Block {
     pub(crate) mv: [Mv; 2],
     /// `interp_filter`.
     pub(crate) interp_filter: [u8; 2],
-    /// `MaxLumaW` and `MaxLumaH`: how far the block's luma is decoded, for chroma from luma.
-    pub(crate) max_luma_w: usize,
-    pub(crate) max_luma_h: usize,
     /// `PlaneTxType`, of the transform block being decoded.
     pub(crate) plane_tx_type: usize,
 }
@@ -148,8 +143,6 @@ impl Block {
             ref_mv_idx: 0,
             motion_mode: 0,
             warp: WarpSamples::default(),
-            warp_done: false,
-            local_warp: None,
             interintra: false,
             interintra_mode: 0,
             wedge_interintra: false,
@@ -172,8 +165,6 @@ impl Block {
             ref_frame: [refs::INTRA, refs::NONE],
             mv: [[0; 2]; 2],
             interp_filter: [0; 2],
-            max_luma_w: 0,
-            max_luma_h: 0,
             plane_tx_type: 0,
         }
     }
@@ -211,7 +202,6 @@ impl<S: Symbols> Tile<'_, S> {
                 m.mv = mv;
             }
         });
-        self.compute_prediction(b);
         self.residual(b);
         let (skip, skip_mode, size) = (b.skip, b.skip_mode, b.size as u8);
         let segment_id = b.segment_id as u8;
@@ -227,6 +217,12 @@ impl<S: Symbols> Tile<'_, S> {
             m.delta_lf = delta_lf;
         });
         self.keep_palette(b);
+        let warp = if b.is_inter && b.motion_mode == LOCALWARP {
+            Warp::fitted(b)
+        } else {
+            None
+        };
+        self.tape.block(b, warp);
     }
 
     /// `reset_block_context( bw4, bh4 )`.

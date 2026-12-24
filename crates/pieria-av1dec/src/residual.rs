@@ -1,17 +1,16 @@
-//! A block's residual (5.11.34 and 5.11.35): its transform blocks in order, each predicted if
-//! the block is intra, its coefficients read, and the block reconstructed.
+//! A block's residual (5.11.34 and 5.11.35): its transform blocks in order, the coefficients of
+//! each read. The painter predicts them and adds their residuals from the tape.
 
 use pieria_av1_tables::MAX_TX_SIZE_RECT;
 
 use crate::block::Block;
 use crate::consts::{
-    bh4, block, block_height, block_width, bw4, find_tx_size, mode, subsampled_size, tx, tx_height,
-    tx_height_log2, tx_width, tx_width_log2,
+    bh4, block, block_height, block_width, bw4, find_tx_size, subsampled_size, tx, tx_height,
+    tx_width,
 };
 use crate::ec::Symbols;
-use crate::intra::Call;
 use crate::tile::Tile;
-use crate::util::{at, idx};
+use crate::util::idx;
 
 mod coeffs;
 mod tx_type;
@@ -127,10 +126,6 @@ impl<S: Symbols> Tile<'_, S> {
         let (start_x, start_y) = (base[0] + 4 * at4[0], base[1] + 4 * at4[1]);
         let (sx, sy) = self.f.sub(plane);
         let (row, col) = ((start_y << sy) >> 2, (start_x << sx) >> 2);
-        let sb_mask = self.f.sb4 - 1;
-        let sub_row = ((row & sb_mask) >> sy) as i32;
-        let sub_col = ((col & sb_mask) >> sx) as i32;
-        let (step_x, step_y) = (tx_width(tx) >> 2, tx_height(tx) >> 2);
         let max_x = (self.f.mi_cols * 4) >> sx;
         let max_y = (self.f.mi_rows * 4) >> sy;
         if start_x >= max_x || start_y >= max_y {
@@ -142,63 +137,19 @@ impl<S: Symbols> Tile<'_, S> {
             y: start_y,
             tx,
         };
-        if !b.is_inter {
-            if at(&b.palette_size, plane.min(1)) > 0 {
-                self.predict_palette(b, plane, [start_x, start_y], at4, tx);
-            } else {
-                let is_cfl = plane > 0 && b.uv_mode == mode::UV_CFL;
-                let mode = match (plane, is_cfl) {
-                    (0, _) => b.y_mode,
-                    (_, true) => mode::DC,
-                    _ => b.uv_mode,
-                };
-                let (avail_l, avail_u) = if plane == 0 {
-                    (b.avail_l, b.avail_u)
-                } else {
-                    (b.avail_l_chroma, b.avail_u_chroma)
-                };
-                let call = Call {
-                    plane,
-                    x: start_x,
-                    y: start_y,
-                    have_left: avail_l || at4[0] > 0,
-                    have_above: avail_u || at4[1] > 0,
-                    have_above_right: self
-                        .decoded
-                        .get(plane, sub_row - 1, sub_col + step_x as i32),
-                    have_below_left: self
-                        .decoded
-                        .get(plane, sub_row + step_y as i32, sub_col - 1),
-                    mode,
-                    log2_w: tx_width_log2(tx),
-                    log2_h: tx_height_log2(tx),
-                };
-                self.predict_intra(b, &call);
-                if is_cfl {
-                    self.predict_chroma_from_luma(b, plane, [start_x, start_y], tx);
-                }
-            }
-            if plane == 0 {
-                b.max_luma_w = start_x + step_x * 4;
-                b.max_luma_h = start_y + step_y * 4;
-            }
-        }
+        let from = [(b.col >> sx) * 4, (b.row >> sy) * 4];
+        let from4 = [(start_x - from[0]) >> 2, (start_y - from[1]) >> 2];
+        self.tape.transform(plane, from4, tx);
         if !b.skip {
-            let eob = self.coeffs(b, &block);
-            if eob > 0 {
-                self.reconstruct(b, &block);
-            }
+            self.coeffs(b, &block);
         }
+        let (step_x, step_y) = (tx_width(tx) >> 2, tx_height(tx) >> 2);
         let size = tx as u8;
-        self.to.mi.each(col >> sx, row >> sy, step_x, step_y, |m| {
+        let at = [col >> sx << sx, row >> sy << sy];
+        self.to.mi.spread(at, [step_x, step_y], [sx, sy], |m| {
             if let Some(slot) = m.lf_tx.get_mut(plane) {
                 *slot = size;
             }
         });
-        for i in 0..step_y as i32 {
-            for j in 0..step_x as i32 {
-                self.decoded.set(plane, sub_row + i, sub_col + j, true);
-            }
-        }
     }
 }

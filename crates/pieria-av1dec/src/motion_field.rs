@@ -81,12 +81,13 @@ impl FrameCtx<'_> {
         if stored.mi_rows != self.mi_rows || stored.mi_cols != self.mi_cols || stored.intra {
             return false;
         }
+        let motion = &stored.read().motion;
         let (w8, h8) = (field.w8, field.h8);
         let src_hint = i32::from(at(&self.hdr.order_hints, src as usize));
         let ref_to_cur = self.relative_dist(src_hint, i32::from(self.hdr.order_hint));
         for y8 in 0..h8 {
             for x8 in 0..w8 {
-                let (src_ref, mv) = at(&stored.motion, y8 * w8 + x8);
+                let (src_ref, mv) = at(motion, y8 * w8 + x8);
                 if src_ref <= refs::INTRA {
                     continue;
                 }
@@ -120,11 +121,18 @@ impl FrameCtx<'_> {
         true
     }
 
-    /// The motion field estimation process.
-    pub(crate) fn estimate_motion_field(&self, limits: &Limits) -> Result<MotionField, Error> {
+    /// How many vectors the frame's motion field holds, if that is within `limits`.
+    pub(crate) fn motion_field_fits(&self, limits: &Limits) -> Result<usize, Error> {
         let (w8, h8) = (self.mi_cols >> 1, self.mi_rows >> 1);
         let count = limits.elements((7 * w8 * h8) as u64, 0)?;
         limits.allocation((count * size_of::<[Mv; 2]>()) as u64, 0)?;
+        Ok(count)
+    }
+
+    /// The motion field estimation process.
+    pub(crate) fn estimate_motion_field(&self, limits: &Limits) -> Result<MotionField, Error> {
+        let (w8, h8) = (self.mi_cols >> 1, self.mi_rows >> 1);
+        let count = self.motion_field_fits(limits)?;
         let mut field = MotionField {
             mvs: vec![[NO_MV; 2]; count],
             w8,
@@ -158,18 +166,19 @@ impl FrameCtx<'_> {
         let (w8, h8) = (self.mi_cols >> 1, self.mi_rows >> 1);
         let mut saved = vec![(refs::NONE, [0i16; 2]); w8 * h8];
         let own = i32::from(self.hdr.order_hint);
-        for (i, slot) in saved.iter_mut().enumerate() {
-            let block = mi.get(2 * (i % w8.max(1)) + 1, 2 * (i / w8.max(1)) + 1);
-            for list in 0..2 {
-                let r = at(&block.ref_frame, list);
-                if r <= refs::INTRA {
-                    continue;
-                }
-                let hint = i32::from(at(&self.hdr.order_hints, r as usize));
-                let mv = at(&block.mv, list);
-                let small = mv.iter().all(|&c| i32::from(c).abs() <= REFMVS_LIMIT);
-                if self.relative_dist(hint, own) < 0 && small {
-                    *slot = (r, mv);
+        // Whether each reference frame comes before the frame in output order.
+        let before: [bool; 8] = std::array::from_fn(|r| {
+            let hint = i32::from(at(&self.hdr.order_hints, r));
+            r as i8 > refs::INTRA && self.relative_dist(hint, own) < 0
+        });
+        for (y8, slots) in saved.chunks_mut(w8.max(1)).enumerate() {
+            let blocks = mi.row(2 * y8 + 1).iter().skip(1).step_by(2);
+            for (slot, block) in slots.iter_mut().zip(blocks) {
+                for (r, mv) in block.ref_frame.into_iter().zip(block.mv) {
+                    let small = mv.iter().all(|&c| i32::from(c).abs() <= REFMVS_LIMIT);
+                    if at(&before, r.max(0) as usize) && small {
+                        *slot = (r, mv);
+                    }
                 }
             }
         }

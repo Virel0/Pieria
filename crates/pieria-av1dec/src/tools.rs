@@ -30,6 +30,18 @@ impl Tools {
         let _ = tool;
     }
 
+    /// Counts the uses `other` counted too.
+    pub(crate) fn add(&mut self, other: &Self) {
+        #[cfg(debug_assertions)]
+        {
+            self.counts.resize(TOOLS, 0);
+            let counts = self.counts.iter_mut().zip(&other.counts);
+            counts.for_each(|(to, n)| *to += n);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = other;
+    }
+
     /// Counts one use of `tool` if `when`.
     #[inline(always)]
     pub(crate) fn hit_if(&mut self, when: bool, tool: Tool) {

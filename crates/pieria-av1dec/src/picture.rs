@@ -1,12 +1,16 @@
 //! A decoded frame: its planes, and what later frames read of it.
 
+use std::sync::Arc;
+
 use pieria_core::{Error, Limits};
 
-use crate::plane::{Plane, Sample};
+use crate::plane::{Lines, Plane, Sample};
+use crate::pool::Pools;
+use crate::shared::Filled;
 
 /// A frame's samples, held as `T`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Picture<T = u16> {
+pub(crate) struct Picture<T: Copy = u16> {
     /// Y, U and V. Each is held out to the next 64 luma samples past the frame, as blocks
     /// reach that far; a monochrome frame's chroma planes are empty.
     pub(crate) planes: [Plane<T>; 3],
@@ -33,6 +37,13 @@ impl Picture {
     }
 }
 
+/// The size luma and chroma planes of a picture of `width` by `height` luma samples are held
+/// at: out to the next 64 luma samples.
+pub(crate) fn held(width: usize, height: usize, monochrome: bool) -> [[usize; 2]; 2] {
+    let luma = [width, height].map(|n| n.next_multiple_of(64));
+    [luma, luma.map(|n| if monochrome { 0 } else { n / 2 })]
+}
+
 impl<T: Sample> Picture<T> {
     /// A picture of `width` by `height` luma samples, 4:2:0 or monochrome, within `limits`.
     pub(crate) fn of(
@@ -42,14 +53,13 @@ impl<T: Sample> Picture<T> {
         monochrome: bool,
         limits: &Limits,
     ) -> Result<Self, Error> {
-        let (w, h) = (width.next_multiple_of(64), height.next_multiple_of(64));
-        let chroma = if monochrome { (0, 0) } else { (w / 2, h / 2) };
+        let [luma, chroma] = held(width, height, monochrome);
         let grey = T::new(1 << (bit_depth - 1));
         Ok(Self {
             planes: [
-                Plane::of(w, h, grey, limits)?,
-                Plane::of(chroma.0, chroma.1, grey, limits)?,
-                Plane::of(chroma.0, chroma.1, grey, limits)?,
+                Plane::of(luma[0], luma[1], grey, limits)?,
+                Plane::of(chroma[0], chroma[1], grey, limits)?,
+                Plane::of(chroma[0], chroma[1], grey, limits)?,
             ],
             width,
             height,
@@ -58,59 +68,188 @@ impl<T: Sample> Picture<T> {
         })
     }
 
-    /// A copy of the picture, counted against `limits` as a new one is.
-    pub(crate) fn clone_within(&self, limits: &Limits) -> Result<Self, Error> {
-        for plane in &self.planes {
-            limits.allocation((plane.data.len() * size_of::<T>()) as u64, 0)?;
+    /// A picture as [`Picture::of`] makes, but for its samples, which are whatever they are.
+    pub(crate) fn pooled(
+        [width, height]: [usize; 2],
+        bit_depth: u32,
+        monochrome: bool,
+        limits: &Limits,
+        pools: &Pools,
+    ) -> Result<Self, Error> {
+        let [luma, chroma] = held(width, height, monochrome);
+        Ok(Self {
+            planes: [
+                Plane::pooled(luma[0], luma[1], limits, pools)?,
+                Plane::pooled(chroma[0], chroma[1], limits, pools)?,
+                Plane::pooled(chroma[0], chroma[1], limits, pools)?,
+            ],
+            width,
+            height,
+            bit_depth,
+            monochrome,
+        })
+    }
+
+    /// Its planes, for others to read what is final of them.
+    pub(crate) fn shared(&self) -> [Arc<Filled<T>>; 3] {
+        self.planes.each_ref().map(|plane| plane.data.shared())
+    }
+
+    /// Makes the first `lines` luma lines and chroma's beside them final ([`Plane::publish`]);
+    /// to the last line held, once they reach the picture's end.
+    pub(crate) fn publish(&mut self, lines: usize) {
+        for (plane, held) in self.planes.iter_mut().enumerate() {
+            held.publish(if lines >= self.height {
+                held.height
+            } else {
+                lines >> usize::from(plane > 0)
+            });
         }
-        Ok(self.clone())
+    }
+
+    /// [`View::copy_within`].
+    #[cfg(test)]
+    pub(crate) fn clone_within(&self, limits: &Limits) -> Result<Self, Error> {
+        self.view().copy_within(limits, &Pools::default())
+    }
+
+    /// The picture to read.
+    pub(crate) fn view(&self) -> View<'_, T> {
+        View {
+            planes: self.planes.each_ref().map(Plane::lines),
+            width: self.width,
+            height: self.height,
+            bit_depth: self.bit_depth,
+            monochrome: self.monochrome,
+        }
     }
 }
 
-/// A picture of either kind of sample: bytes at 8 bits, 16-bit numbers above.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Image {
-    Bytes(Picture<u8>),
-    Words(Picture<u16>),
+/// A [`Picture`] to read, as far as its lines are there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct View<'a, T> {
+    pub(crate) planes: [Lines<'a, T>; 3],
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) bit_depth: u32,
+    pub(crate) monochrome: bool,
 }
 
-/// `$body` with `$picture` the [`Picture`] an [`Image`] is, whichever its samples.
+impl<T: Sample> View<'_, T> {
+    /// A copy of the picture, counted against `limits` as a new one is.
+    pub(crate) fn copy_within(&self, limits: &Limits, pools: &Pools) -> Result<Picture<T>, Error> {
+        let size = [self.width, self.height];
+        let mut copy = Picture::pooled(size, self.bit_depth, self.monochrome, limits, pools)?;
+        for (to, from) in copy.planes.iter_mut().zip(&self.planes) {
+            to.data
+                .iter_mut()
+                .zip(from.data)
+                .for_each(|(to, &s)| *to = s);
+        }
+        Ok(copy)
+    }
+}
+
+/// What holds bytes at 8 bits and 16-bit numbers above, in either kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Either<B, W> {
+    Bytes(B),
+    Words(W),
+}
+
+/// A picture of either kind of sample.
+pub(crate) type Image = Either<Picture<u8>, Picture<u16>>;
+
+/// A picture of either kind to read.
+pub(crate) type ImageView<'a> = Either<View<'a, u8>, View<'a, u16>>;
+
+/// The planes of a picture of either kind, for others to read what is final of them.
+pub(crate) type Shared = Either<[Arc<Filled<u8>>; 3], [Arc<Filled<u16>>; 3]>;
+
+/// `$body` with `$picture` what an [`Either`] is, whichever its samples.
 macro_rules! of_either {
     ($image:expr, $picture:ident => $body:expr) => {
         match $image {
-            $crate::picture::Image::Bytes($picture) => $body,
-            $crate::picture::Image::Words($picture) => $body,
+            $crate::picture::Either::Bytes($picture) => $body,
+            $crate::picture::Either::Words($picture) => $body,
         }
     };
 }
 pub(crate) use of_either;
 
 impl Image {
-    /// [`Picture::of`] with the samples `bit_depth` takes.
-    pub(crate) fn new(
+    /// Whether a picture as [`Image::pooled`] makes is within `limits`.
+    pub(crate) fn fits(
         width: usize,
         height: usize,
         bit_depth: u32,
         monochrome: bool,
         limits: &Limits,
+    ) -> Result<(), Error> {
+        for [w, h] in held(width, height, monochrome) {
+            if bit_depth == 8 {
+                Plane::<u8>::fits(w, h, limits)?;
+            } else {
+                Plane::<u16>::fits(w, h, limits)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Picture::pooled`] with the samples `bit_depth` takes.
+    pub(crate) fn pooled(
+        size: [usize; 2],
+        bit_depth: u32,
+        monochrome: bool,
+        limits: &Limits,
+        pools: &Pools,
     ) -> Result<Self, Error> {
         Ok(if bit_depth == 8 {
-            Self::Bytes(Picture::of(width, height, 8, monochrome, limits)?)
+            Self::Bytes(Picture::pooled(size, 8, monochrome, limits, pools)?)
         } else {
-            Self::Words(Picture::of(width, height, bit_depth, monochrome, limits)?)
+            Self::Words(Picture::pooled(size, bit_depth, monochrome, limits, pools)?)
         })
     }
 
-    /// [`Picture::clone_within`].
-    pub(crate) fn clone_within(&self, limits: &Limits) -> Result<Self, Error> {
+    /// Makes every sample past the first `width` by `height` luma samples mid-grey, with
+    /// chroma's beside them, as those of [`Picture::of`] are.
+    pub(crate) fn grey_past(&mut self, [width, height]: [usize; 2]) {
+        of_either!(self, p => {
+            let grey = Sample::new(1 << (p.bit_depth - 1));
+            for (plane, to) in p.planes.iter_mut().enumerate() {
+                let sub = usize::from(plane > 0);
+                let across = to.width;
+                for y in 0..to.height {
+                    let first = if y < height >> sub { width >> sub } else { 0 };
+                    to.row_mut(first, y, across).fill(grey);
+                }
+            }
+        });
+    }
+
+    /// [`Picture::shared`].
+    pub(crate) fn shared(&self) -> Shared {
+        match self {
+            Self::Bytes(p) => Either::Bytes(p.shared()),
+            Self::Words(p) => Either::Words(p.shared()),
+        }
+    }
+
+    /// [`Picture::view`].
+    pub(crate) fn view(&self) -> ImageView<'_> {
+        match self {
+            Self::Bytes(p) => Either::Bytes(p.view()),
+            Self::Words(p) => Either::Words(p.view()),
+        }
+    }
+}
+
+impl ImageView<'_> {
+    /// [`View::copy_within`].
+    pub(crate) fn copy_within(&self, limits: &Limits, pools: &Pools) -> Result<Image, Error> {
         Ok(match self {
-            Self::Bytes(p) => Self::Bytes(p.clone_within(limits)?),
-            Self::Words(p) => Self::Words(p.clone_within(limits)?),
+            Self::Bytes(p) => Either::Bytes(p.copy_within(limits, pools)?),
+            Self::Words(p) => Either::Words(p.copy_within(limits, pools)?),
         })
-    }
-
-    /// The bit depth, and whether there is no chroma.
-    pub(crate) fn format(&self) -> (u32, bool) {
-        of_either!(self, p => (p.bit_depth, p.monochrome))
     }
 }

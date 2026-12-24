@@ -1,5 +1,5 @@
-//! The reconstruct process (7.12.3): a transform block's coefficients dequantized, inverse
-//! transformed and added to its prediction.
+//! The first steps of the reconstruct process (7.12.3): a transform block's coefficients
+//! dequantized as they are read. The painter does the rest.
 
 use pieria_av1_tables::{QM_OFFSET, QM_TOTAL_SIZE, TX_SIZE_SQR_UP};
 
@@ -7,11 +7,9 @@ use crate::block::Block;
 use crate::consts::{tx, tx_height, tx_width, txtype as t};
 use crate::ec::Symbols;
 use crate::frame::FrameCtx;
-use crate::picture::of_either;
 use crate::residual::TxBlock;
 use crate::tile::Tile;
 use crate::tools::Tool;
-use crate::transform::{Transform, add_inverse};
 use crate::util::{at, idx, round2};
 
 /// The quantizer matrix of the block's transform size, if it uses one.
@@ -36,7 +34,7 @@ fn matrix<'m>(f: &FrameCtx<'m>, b: &Block, block: &TxBlock) -> Option<&'m [u8]> 
 
 impl<'a, S: Symbols> Tile<'a, S> {
     /// Counts the tools a transform block uses.
-    fn count_transform(&mut self, b: &Block, block: &TxBlock) {
+    pub(crate) fn count_transform(&mut self, b: &Block, block: &TxBlock) {
         let tools = &mut *self.to.tools;
         let (w, h) = (tx_width(block.tx), tx_height(block.tx));
         tools.hit(match idx(&TX_SIZE_SQR_UP, block.tx) {
@@ -52,6 +50,7 @@ impl<'a, S: Symbols> Tile<'a, S> {
             tools.hit(Tool::Lossless);
             return;
         }
+        tools.hit_if(matrix(&self.f, b, block).is_some(), Tool::QMatrix);
         tools.hit(match b.plane_tx_type {
             t::DCT_DCT => Tool::TxDct,
             t::ADST_DCT | t::DCT_ADST | t::ADST_ADST => Tool::TxAdst,
@@ -76,27 +75,6 @@ impl<'a, S: Symbols> Tile<'a, S> {
             shift,
             limit: 1 << (7 + self.f.bit_depth),
         }
-    }
-
-    /// `reconstruct( plane, startX, startY, txSz )`, for a block with coefficients, already
-    /// dequantized.
-    pub(crate) fn reconstruct(&mut self, b: &Block, block: &TxBlock) {
-        self.count_transform(b, block);
-        if matrix(&self.f, b, block).is_some() {
-            self.to.tools.hit(Tool::QMatrix);
-        }
-        let transform = Transform {
-            tx_size: block.tx,
-            tx_type: b.plane_tx_type,
-            lossless: b.lossless,
-            bit_depth: self.f.bit_depth,
-        };
-        let place = [block.x, block.y];
-        of_either!(&mut *self.to.picture, p => {
-            if let Some(plane) = p.planes.get_mut(block.plane) {
-                add_inverse(&transform, &mut self.coefs, plane, place, &mut self.mids);
-            }
-        });
     }
 }
 

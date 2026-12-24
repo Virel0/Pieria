@@ -44,7 +44,7 @@ impl Coefs {
     }
 
     /// Sets the coefficient at (`row`, `col`), which was zero.
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn set(&mut self, row: usize, col: usize, value: i32) {
         if let Some(v) = self.values.get_mut(col * COEF_SIDE + row) {
             *v = value;
@@ -52,6 +52,23 @@ impl Coefs {
         self.rows = self.rows.max(row + 1);
         self.cols = self.cols.max(col + 1);
         self.sum = self.sum.saturating_add(value.unsigned_abs());
+    }
+
+    /// Sets the coefficients `words` of a tape says (`tape.rs`), all of which were zero.
+    pub(crate) fn load(&mut self, words: &[u32]) {
+        let (mut row, mut col, mut sum) = (0, 0, 0u32);
+        for &word in words {
+            let place = word as usize & (COEF_SIDE * COEF_SIDE - 1);
+            let value = word as i32 >> 10;
+            if let Some(v) = self.values.get_mut(place) {
+                *v = value;
+            }
+            row = row.max(place % COEF_SIDE);
+            col = col.max(place / COEF_SIDE);
+            // At most 1,024 coefficients of 20 bits.
+            sum = sum.wrapping_add(value.unsigned_abs());
+        }
+        (self.rows, self.cols, self.sum) = (row + 1, col + 1, sum);
     }
 
     /// Sets every coefficient to zero.

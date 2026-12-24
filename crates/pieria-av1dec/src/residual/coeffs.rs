@@ -13,6 +13,7 @@ use crate::consts::{
 use crate::ec::{Hint, Symbols};
 use crate::tile::Tile;
 use crate::tools::Tool;
+use crate::transform::COEF_SIDE;
 use crate::util::{at, idx, put};
 
 /// `NUM_BASE_LEVELS`, `COEFF_BASE_RANGE` and `BR_CDF_SIZE`.
@@ -327,6 +328,7 @@ impl<S: Symbols> Tile<'_, S> {
         found: usize,
     ) -> (u8, u8) {
         let dequant = self.dequant(b, block);
+        self.tape.coefs(b.plane_tx_type, found);
         let mut cul_level = 0u32;
         let mut dc_category = 0;
         for i in (0..found).rev() {
@@ -351,7 +353,8 @@ impl<S: Symbols> Tile<'_, S> {
             }
             level &= 0xFFFFF;
             cul_level = cul_level.saturating_add(level);
-            self.coefs.set(row, col, dequant.coef(pos, level, sign));
+            let place = col * COEF_SIDE + row;
+            self.tape.coef(place, dequant.coef(pos, level, sign));
         }
         (cul_level.min(63) as u8, dc_category)
     }
@@ -367,8 +370,8 @@ impl<S: Symbols> Tile<'_, S> {
     }
 
     /// `coeffs( plane, startX, startY, txSz )`: reads the block's coefficients, dequantized,
-    /// into `coefs` and gives `eob`.
-    pub(crate) fn coeffs(&mut self, b: &mut Block, block: &TxBlock) -> usize {
+    /// onto the tape.
+    pub(crate) fn coeffs(&mut self, b: &mut Block, block: &TxBlock) {
         let tx = block.tx;
         let sqr = idx(&tables::TX_SIZE_SQR, tx);
         let sqr_up = idx(&tables::TX_SIZE_SQR_UP, tx);
@@ -377,7 +380,7 @@ impl<S: Symbols> Tile<'_, S> {
         self.sym.hint(Hint::Residual);
         let all_zero_ctx = self.all_zero_ctx(b, block);
         let all_zero = self.read(cdf::TXB_SKIP, size_ctx * 13 + all_zero_ctx) == 1;
-        let (mut eob, mut cul_level, mut dc_category) = (0, 0, 0);
+        let (mut cul_level, mut dc_category) = (0, 0);
         if all_zero {
             if block.plane == 0 {
                 self.keep_tx_type(block, 0);
@@ -397,13 +400,14 @@ impl<S: Symbols> Tile<'_, S> {
             };
             let class = tx_class(b.plane_tx_type);
             let scan = scan(tx, b.plane_tx_type);
-            eob = self.read_eob(&shape, class).min(scan.len());
+            let eob = self.read_eob(&shape, class).min(scan.len());
             let found = match class {
                 0 => self.read_levels::<0>(&shape, scan, eob),
                 1 => self.read_levels::<1>(&shape, scan, eob),
                 _ => self.read_levels::<2>(&shape, scan, eob),
             };
             (cul_level, dc_category) = self.read_signs(b, &shape, block, scan, found);
+            self.count_transform(b, block);
         }
         self.sym.hint(Hint::Modes);
         let (x4, y4) = (block.x >> 2, block.y >> 2);
@@ -420,6 +424,5 @@ impl<S: Symbols> Tile<'_, S> {
                 part.fill(value);
             }
         }
-        eob
     }
 }

@@ -6,31 +6,29 @@ use std::iter::repeat_n;
 
 use pieria_av1_tables::SUBPEL_FILTERS;
 
-use crate::block::{Block, LOCALWARP, OBMC, compound};
+use crate::block::{OBMC, compound};
 use crate::consts::{imode, refs};
 use crate::decoder::Stored;
-use crate::ec::Symbols;
-use crate::frame::{FrameCtx, Mv};
-use crate::picture::{Image, Picture, of_either};
-use crate::plane::{Plane, Sample};
-use crate::tile::Tile;
+use crate::finished::Finished;
+use crate::painter::Painter;
+use crate::picture::{Image, ImageView, Picture, of_either};
+use crate::plane::{Lines, Sample};
+use crate::tape::Plan;
 use crate::tools::Tool;
-use crate::util::{at, round2, round2_signed};
+use crate::util::{at, round2};
 use filter::{BEFORE, From, MORE, Taps};
 
 mod compute;
 mod filter;
 mod masks;
 mod obmc;
+mod scale;
 mod warp;
 
 pub(crate) use masks::WedgeMasks;
-pub(crate) use warp::Shear;
+pub(crate) use scale::{Geometry, SCALE_SUBPEL_BITS, Scaled};
+pub(crate) use warp::Warp;
 
-/// `REF_SCALE_SHIFT`, `SUBPEL_BITS` and `SCALE_SUBPEL_BITS`.
-const REF_SCALE_SHIFT: u32 = 14;
-const SUBPEL_BITS: u32 = 4;
-const SCALE_SUBPEL_BITS: u32 = 10;
 /// The most samples a prediction is across or down.
 pub(crate) const MAX_SIDE: usize = 128;
 
@@ -61,66 +59,20 @@ impl Rounding {
     }
 }
 
-/// Where a prediction lies in its plane and how the plane is subsampled, with the last
-/// sample of the reference plane each way.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Geometry {
-    pub(crate) x: usize,
-    pub(crate) y: usize,
-    pub(crate) w: usize,
-    pub(crate) h: usize,
-    pub(crate) sub_x: usize,
-    pub(crate) sub_y: usize,
-    pub(crate) last_x: usize,
-    pub(crate) last_y: usize,
+/// The picture a prediction reads.
+enum Source<'a> {
+    /// The one being painted, for an intra block copy.
+    Own(&'a Image),
+    /// A reference frame's.
+    Other(&'a Finished),
 }
 
-/// Where a block's prediction starts in a reference plane, in 1/1024 of a sample, and how
-/// far a sample of the frame steps there (7.11.3.3).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Scaled {
-    start_x: i64,
-    start_y: i64,
-    step_x: i64,
-    step_y: i64,
-}
-
-impl FrameCtx<'_> {
-    /// `xScale` and `yScale` for a reference of `size` (its upscaled width and its height).
-    fn scales(&self, size: [usize; 2]) -> [i64; 2] {
-        let frame = [
-            self.hdr.size.frame_width as i64,
-            self.hdr.size.frame_height as i64,
-        ];
-        [0, 1].map(|i| {
-            let (reference, own) = (at(&size, i) as i64, at(&frame, i).max(1));
-            ((reference << REF_SCALE_SHIFT) + own / 2) / own
-        })
-    }
-
-    /// `is_scaled( refFrame )`.
-    pub(crate) fn is_scaled(&self, reference: i8) -> bool {
-        self.reference(reference)
-            .is_some_and(|r| self.scales(r.size) != [1 << REF_SCALE_SHIFT; 2])
-    }
-
-    /// The motion vector scaling process: where the prediction of the block at (`x`, `y`) of
-    /// plane `plane` starts in a reference of `size`, for vector `mv`.
-    fn scale_mv(&self, plane: usize, size: [usize; 2], x: usize, y: usize, mv: Mv) -> Scaled {
-        let [x_scale, y_scale] = self.scales(size);
-        let (sub_x, sub_y) = self.sub(plane);
-        let half = 1i64 << (SUBPEL_BITS - 1);
-        let orig_x = ((x as i64) << SUBPEL_BITS) + ((2 * i64::from(mv[1])) >> sub_x) + half;
-        let orig_y = ((y as i64) << SUBPEL_BITS) + ((2 * i64::from(mv[0])) >> sub_y) + half;
-        let base_x = orig_x * x_scale - (half << REF_SCALE_SHIFT);
-        let base_y = orig_y * y_scale - (half << REF_SCALE_SHIFT);
-        let off = (1i64 << (SCALE_SUBPEL_BITS - SUBPEL_BITS)) / 2;
-        let down = REF_SCALE_SHIFT + SUBPEL_BITS - SCALE_SUBPEL_BITS;
-        Scaled {
-            start_x: round2_signed(base_x, down) + off,
-            start_y: round2_signed(base_y, down) + off,
-            step_x: round2_signed(x_scale, REF_SCALE_SHIFT - SCALE_SUBPEL_BITS),
-            step_y: round2_signed(y_scale, REF_SCALE_SHIFT - SCALE_SUBPEL_BITS),
+impl<'a> Source<'a> {
+    /// The picture, its first `lines` luma lines there: waits for them.
+    fn first(&self, lines: usize) -> ImageView<'a> {
+        match self {
+            Self::Own(image) => image.view(),
+            Self::Other(finished) => finished.first(lines),
         }
     }
 }
@@ -152,8 +104,8 @@ pub(crate) struct Work {
 /// The block inter prediction process (7.11.3.4): `pred`, `g.w` samples a row, takes the
 /// block from `reference` at `at`, through the filters `filters` (vertical, horizontal), less
 /// the bias of `rounding`.
-pub(crate) fn predict_block<T: Sample>(
-    reference: &Plane<T>,
+pub(crate) fn predict_block<'a, T: Sample>(
+    reference: impl Into<Lines<'a, T>>,
     g: &Geometry,
     at: &Scaled,
     filters: [u8; 2],
@@ -161,6 +113,7 @@ pub(crate) fn predict_block<T: Sample>(
     work: &mut Work,
     pred: &mut [i16],
 ) {
+    let reference = reference.into();
     if (at.step_x, at.step_y) != (1 << SCALE_SUBPEL_BITS, 1 << SCALE_SUBPEL_BITS) {
         scaled_block(reference, g, at, filters, rounding, &mut work.mids, pred);
         return;
@@ -189,7 +142,7 @@ pub(crate) fn predict_block<T: Sample>(
 /// The samples of a block from `first` (across, down) on, where the reference holds all that
 /// its filters may read.
 fn inside<'a, T: Sample>(
-    reference: &'a Plane<T>,
+    reference: Lines<'a, T>,
     g: &Geometry,
     first: [i64; 2],
 ) -> Option<From<'a, T>> {
@@ -198,7 +151,7 @@ fn inside<'a, T: Sample>(
     let within = x + g.w + MORE <= (g.last_x + 1).min(reference.width)
         && y + g.h + MORE <= (g.last_y + 1).min(reference.height);
     within.then_some(From {
-        data: &reference.data,
+        data: reference.data,
         stride: reference.width,
         at: y * reference.width + x,
     })
@@ -207,7 +160,7 @@ fn inside<'a, T: Sample>(
 /// The samples of a block that reads past the reference's edges, each held to them, copied
 /// to `edge`.
 fn with_edges<'a, T: Sample>(
-    reference: &Plane<T>,
+    reference: Lines<'_, T>,
     g: &Geometry,
     [x, y]: [i64; 2],
     edge: &'a mut Vec<u16>,
@@ -236,7 +189,7 @@ fn with_edges<'a, T: Sample>(
 
 /// [`predict_block`] from a reference of another size than the frame, a sample at a time.
 fn scaled_block<T: Sample>(
-    reference: &Plane<T>,
+    reference: Lines<'_, T>,
     g: &Geometry,
     at: &Scaled,
     filters: [u8; 2],
@@ -348,22 +301,23 @@ pub(crate) struct InterCall {
     pub(crate) cand_col: usize,
 }
 
-impl<S: Symbols> Tile<'_, S> {
+impl Painter<'_> {
     /// The picture a prediction reads, and the reference's size: the frame being decoded for
     /// an intra block copy.
-    fn reference_picture(&self, b: &Block, reference: i8) -> Option<(&Image, [usize; 2])> {
+    fn reference_picture(&self, b: &Plan, reference: i8) -> Option<(Source<'_>, [usize; 2])> {
         if b.use_intrabc {
             let size = [self.f.mi_cols * 4, self.f.mi_rows * 4];
-            return Some((&*self.to.picture, size));
+            return Some((Source::Own(self.picture), size));
         }
         let r: &Stored = self.f.reference(reference)?;
-        Some((&r.picture, r.size))
+        Some((Source::Other(&r.picture), r.size()))
     }
 
     /// The prediction of one reference list for `call`, into `pred`.
     fn predict_list(
         &mut self,
-        b: &Block,
+        b: &Plan,
+        warp: Option<Warp>,
         call: &InterCall,
         list: usize,
         rounding: Rounding,
@@ -373,27 +327,29 @@ impl<S: Symbols> Tile<'_, S> {
         let reference = at(&cand.ref_frame, list);
         let mv = at(&cand.mv, list);
         let (sub_x, sub_y) = self.f.sub(call.plane);
-        let global = matches!(b.y_mode, imode::GLOBALMV | imode::GLOBAL_GLOBALMV);
+        let global = matches!(
+            usize::from(b.y_mode),
+            imode::GLOBALMV | imode::GLOBAL_GLOBALMV
+        );
         let gm_params = at(
             &self.f.hdr.global_motion.gm_params,
             reference.max(0) as usize,
         );
-        let global_shear = (global && self.f.gm_type(reference) > 1)
-            .then(|| warp::setup_shear(&gm_params))
+        let global_warp = (global && self.f.gm_type(reference) > 1)
+            .then(|| Warp::of(gm_params))
             .flatten();
         let large = call.w >= 8 && call.h >= 8 && !self.f.hdr.force_integer_mv;
         let warped = if !large {
             None
-        } else if let (LOCALWARP, Some(local)) = (b.motion_mode, b.local_warp) {
-            self.to.tools.hit(Tool::LocalWarpUsed);
-            Some(local)
-        } else if let Some(shear) = global_shear.filter(|_| !self.f.is_scaled(reference)) {
-            self.to.tools.hit(Tool::GlobalWarp);
-            Some((gm_params, shear))
+        } else if warp.is_some() {
+            self.tools.hit(Tool::LocalWarpUsed);
+            warp
         } else {
-            None
+            let global = global_warp.filter(|_| !self.f.is_scaled(reference));
+            self.tools.hit_if(global.is_some(), Tool::GlobalWarp);
+            global
         };
-        let mut work = std::mem::take(&mut self.work);
+        let mut work = std::mem::take(&mut self.with.work);
         if let Some((picture, size)) = self.reference_picture(b, reference) {
             let g = Geometry {
                 x: call.x,
@@ -413,10 +369,14 @@ impl<S: Symbols> Tile<'_, S> {
             let scale_size = if b.use_intrabc { frame } else { size };
             let start = self.f.scale_mv(call.plane, scale_size, call.x, call.y, mv);
             let filters = cand.interp_filter;
-            of_either!(picture, p => {
-                match (p.planes.get(call.plane), warped) {
-                    (Some(plane), Some((params, shear))) => {
-                        warp::block_warp(plane, &g, &params, &shear, rounding, pred);
+            let rows = match &warped {
+                Some(warp) => warp.reach(&g),
+                None => start.reach(&g),
+            };
+            of_either!(picture.first(rows << sub_y), p => {
+                match (p.planes.get(call.plane).copied(), warped) {
+                    (Some(plane), Some(warp)) => {
+                        warp::block_warp(plane, &g, &warp, rounding, pred);
                     }
                     (Some(plane), None) => {
                         predict_block(plane, &g, &start, filters, rounding, &mut work, pred);
@@ -430,24 +390,19 @@ impl<S: Symbols> Tile<'_, S> {
             let pred = pred.iter_mut().take(call.w * call.h);
             pred.for_each(|p| *p = grey as i16);
         }
-        self.work = work;
+        self.with.work = work;
     }
 
     /// `predict_inter( plane, x, y, w, h, candRow, candCol )`.
-    pub(crate) fn predict_inter(&mut self, b: &mut Block, call: &InterCall) {
+    pub(crate) fn predict_inter(&mut self, b: &Plan, warp: Option<Warp>, call: &InterCall) {
         let cand = self.mi(call.cand_row, call.cand_col);
         let is_compound = cand.ref_frame[1] > refs::INTRA;
         let rounding = Rounding::new(is_compound);
-        if call.plane == 0 && b.motion_mode == LOCALWARP && !b.warp_done {
-            b.warp_done = true;
-            b.local_warp = warp::warp_estimation(b, &b.warp)
-                .and_then(|params| Some((params, warp::setup_shear(&params)?)));
-        }
-        let mut preds = std::mem::take(&mut self.preds);
+        let mut preds = std::mem::take(&mut self.with.preds);
         let [first, second] = &mut preds;
-        self.predict_list(b, call, 0, rounding, first);
+        self.predict_list(b, warp, call, 0, rounding, first);
         if is_compound {
-            self.predict_list(b, call, 1, rounding, second);
+            self.predict_list(b, warp, call, 1, rounding, second);
         }
         let n = call.w * call.h;
         let interintra = b.is_inter && b.ref_frame[1] == refs::INTRA;
@@ -458,16 +413,16 @@ impl<S: Symbols> Tile<'_, S> {
         };
         match kind {
             None => {
-                of_either!(&mut *self.to.picture, p => put_single(p, call, first));
+                of_either!(&mut *self.picture, p => put_single(p, call, first));
             }
             Some(compound::AVERAGE) | Some(compound::DISTANCE) => {
                 let weights = if kind == Some(compound::AVERAGE) {
                     [8, 8]
                 } else {
-                    self.to.tools.hit(Tool::CompoundDistance);
+                    self.tools.hit(Tool::CompoundDistance);
                     self.f.distance_weights(cand.ref_frame)
                 };
-                of_either!(&mut *self.to.picture, p => {
+                of_either!(&mut *self.picture, p => {
                     put_pair(p, call, [first, second], weights, rounding);
                 });
             }
@@ -476,7 +431,7 @@ impl<S: Symbols> Tile<'_, S> {
                 self.mask_blend(b, call, &preds, rounding, interintra);
             }
         }
-        self.preds = preds;
+        self.with.preds = preds;
         if b.motion_mode == OBMC {
             self.overlapped_motion_compensation(b, call.plane, call.w, call.h);
         }
