@@ -76,3 +76,78 @@ fn a_block_filtered_is_the_twin_s() {
         }
     }
 }
+
+#[test]
+fn a_block_of_bytes_filtered_is_the_twin_s() {
+    fn both<const W: usize, const PRI: bool, const SEC: bool>(
+        window: &Window<u8>,
+        height: usize,
+        pri: &Taps<1>,
+        sec: &Taps<2>,
+    ) {
+        let (mut got, mut want) = ([[0; 8]; 8], [[0; 8]; 8]);
+        filter_bytes::<W, PRI, SEC>(window, height, pri, sec, &mut got);
+        filter_bytes_twin::<W, PRI, SEC>(window, height, pri, sec, &mut want);
+        for (got, want) in got.iter().zip(&want).take(height) {
+            assert_eq!(got[..W], want[..W], "{W} by {height}, {pri:?} {sec:?}");
+        }
+    }
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let rounds = if cfg!(miri) { 12 } else { 4000 };
+    for round in 0..rounds {
+        let most = [2, 40, 256][round % 3];
+        let window = [(); ROWS].map(|()| {
+            [(); SIDE].map(|()| match random.below(8) {
+                0 => 0,
+                1 => 255,
+                _ => random.below(most) as u8,
+            })
+        });
+        let mut place =
+            || (random.below(5) as isize - 2) * SIDE as isize + random.below(5) as isize - 2;
+        let mut pri = Taps {
+            places: [[place()], [place()]],
+            weights: [[4, 2], [3, 3]][round & 1],
+            strength: 0,
+            shift: 0,
+        };
+        let mut sec = Taps {
+            places: [[place(), place()], [place(), place()]],
+            weights: [2, 1],
+            strength: 0,
+            shift: 0,
+        };
+        (pri.strength, pri.shift) = (random.below(16) as u16, random.below(9) as u32);
+        (sec.strength, sec.shift) = (random.below(5) as u16, random.below(9) as u32);
+        both::<8, true, true>(&window, 8, &pri, &sec);
+        both::<8, true, false>(&window, 8, &pri, &sec);
+        both::<8, false, true>(&window, 8, &pri, &sec);
+        for height in [4, 8] {
+            both::<4, true, true>(&window, height, &pri, &sec);
+            both::<4, true, false>(&window, height, &pri, &sec);
+            both::<4, false, true>(&window, height, &pri, &sec);
+        }
+        let mut got = [0; SIDE];
+        let left = [random.below(256) as u8, random.below(256) as u8];
+        join_bytes(&mut got, left, &window[3]);
+        assert_eq!((got[0], got[1]), (left[0], left[1]));
+        assert_eq!(got[2..], window[3][2..]);
+    }
+}
+
+#[test]
+fn the_costs_of_a_block_s_directions_are_the_twin_s() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let rounds = if cfg!(miri) { 12 } else { 4000 };
+    for round in 0..rounds {
+        // The furthest from 128 a sample lies, in the first rounds all of them.
+        let rows = [(); 8].map(|()| {
+            [(); 8].map(|()| match round {
+                0 => -128,
+                1 => 127,
+                _ => random.below(256) as i16 - 128,
+            })
+        });
+        assert_eq!(costs(&rows), costs_twin(&rows), "{rows:?}");
+    }
+}

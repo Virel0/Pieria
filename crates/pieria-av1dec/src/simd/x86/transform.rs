@@ -15,7 +15,7 @@ use std::arch::x86_64::{
 };
 
 use super::super::transform::Job;
-use super::{first, load, store};
+use super::{first, load, store, transposed};
 use crate::plane::Sample;
 use crate::transform::lanes::SINPI;
 use crate::transform::steps::{Held, Kind, Lanes, inverse};

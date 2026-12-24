@@ -41,8 +41,9 @@ pub(crate) struct Mi {
     pub(crate) compound_idx: u8,
     /// `InterpFilters`.
     pub(crate) interp_filter: [u8; 2],
-    /// `DeltaLFs`.
-    pub(crate) delta_lf: [i8; 4],
+    /// The filter levels its edges are deblocked by ([`FrameCtx::filter_levels`]), which
+    /// `DeltaLFs` go into.
+    pub(crate) levels: [u8; 4],
     /// `TxTypes`, of the luma transform block over this block.
     pub(crate) tx_type: u8,
     /// Whether the block has been decoded in this frame.

@@ -7,8 +7,10 @@
 
 use pieria_core::{Error, Limits};
 
+use crate::picture::Either;
 use crate::pool::{Pool, Pools};
 use crate::shared::Rest;
+use crate::simd::cdef::{SIDE, Window, join_bytes, join_words};
 use crate::simd::interp::Source;
 
 /// A sample as a plane holds it: a byte at 8 bits, a 16-bit number above.
@@ -19,6 +21,11 @@ pub(crate) trait Sample:
     fn new(v: i32) -> Self;
     /// [`Sample::new`] of a 16-bit number, for loops that stay in 16-bit lanes.
     fn narrow(v: i16) -> Self;
+    /// The window `of`, whichever its samples are.
+    fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>>;
+    /// Writes `row` to `to`, but for the first two samples, which are `left`: in one store, as
+    /// what is read next lies across the parts of `to`.
+    fn joined(to: &mut [Self; SIDE], left: [Self; 2], row: &[Self; SIDE]);
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
 }
@@ -32,6 +39,16 @@ impl Sample for u8 {
     #[inline(always)]
     fn narrow(v: i16) -> Self {
         v as Self
+    }
+
+    #[inline(always)]
+    fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>> {
+        Either::Bytes(of)
+    }
+
+    #[inline(always)]
+    fn joined(to: &mut [Self; SIDE], left: [Self; 2], row: &[Self; SIDE]) {
+        join_bytes(to, left, row);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -48,6 +65,16 @@ impl Sample for u16 {
     #[inline(always)]
     fn narrow(v: i16) -> Self {
         v as Self
+    }
+
+    #[inline(always)]
+    fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>> {
+        Either::Words(of)
+    }
+
+    #[inline(always)]
+    fn joined(to: &mut [Self; SIDE], left: [Self; 2], row: &[Self; SIDE]) {
+        join_words(to, left, row);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -178,6 +205,14 @@ impl<T: Sample> Plane<T> {
             let end = (x + w).min(row.len());
             row.get_mut(x..end).unwrap_or_default()
         })
+    }
+
+    /// The samples from (`x`, `y`) on, and how far apart those of two lines are; none outside
+    /// the plane.
+    #[inline]
+    pub(crate) fn from(&self, x: usize, y: usize) -> Option<(&[T], usize)> {
+        let at = self.place(y).filter(|_| x < self.width)?;
+        Some((self.data.get(at + x..)?, self.width))
     }
 
     /// The sample at (`x`, `y`), 0 outside the plane.

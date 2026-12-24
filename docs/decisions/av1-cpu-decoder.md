@@ -139,7 +139,7 @@ grain.
     left of a block being restored. A frame with superres still takes a second picture, at
     its upscaled width. On one thread all of the frame's tiles are decoded, and the damaged ones
     concealed, before its first step.
-  - Each of these filters works on whole rows, or on four places of an edge at once, and is
+  - Each of these filters works on whole rows, or on eight places of an edge at once, and is
     compared in the tests with the specification's listing.
   - A tile is read apart from being painted. Reading leaves its blocks on a tape (`tape.rs`):
     each block's modes, vectors, palettes and warp, and each transform block's place, type and
@@ -160,25 +160,29 @@ grain.
   filter in SSE4.1. On aarch64 the compiler's own code for the last two was left as it is.
   Reading a symbol of four, as which nearly all of a coefficient's level comes, followed in
   both (`docs/benchmarks/2026-12-24-av1-cpu-coefficients.md`), and the inverse transforms in
-  SSE4.1 (`docs/benchmarks/2026-12-24-av1-cpu-transforms.md`).
+  SSE4.1 (`docs/benchmarks/2026-12-24-av1-cpu-transforms.md`). So did the loop filter and
+  the costs of CDEF's directions, and the CDEF filter of samples held in bytes has a kernel of
+  its own (`docs/benchmarks/2026-12-24-av1-cpu-loop-filters.md`).
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
     No row of a plane is reached through a pointer. A symbol is too little to ask the
     processor for, so the loop over a block's levels is compiled as a whole for each kind of
     processor and asks once; what it reads symbols with is a value that only the function
     called after asking can make.
-  - The steps of the transforms are written once, over lanes of some type, and the block is
-    transformed as a whole on lanes of plain Rust or of SSE4.1. A function of the lanes can't
-    ask the processor itself, so calling the instructions there is a third place for `unsafe`:
-    it is sound because lanes of those types are made only within the function called after
-    asking, and the types are private to their module.
+  - The steps of the transforms and of the loop filter are written once, over lanes of some
+    type, and a block, or a line of edges, is worked on as a whole on lanes of plain Rust or of
+    SSE4.1. A function of the lanes can't ask the processor itself, so calling the instructions
+    there is a third place for `unsafe`: it is sound because lanes of those types are made only
+    within the function called after asking, and the types are private to their module.
   - Every sum fits its lanes, which the kernels rely on: CDEF's in 16 bits, as a strength is 60
     at most; the interpolation filters' from 8 bits in 16, with halved taps, as every tap is
     even; the transforms' in 16 where the sum of a block's coefficients is small enough, and in
-    32 otherwise; the others in 32. A CDF's entries never reach 0 or 32768, which the symbols'
-    lanes rely on: no default does, and adapting moves an entry only part of the way. A
-    neighbour outside the frame is held as 0xC000, whose difference from any sample gives
-    nothing.
+    32 otherwise; the loop filter's in 16, as the taps of its widest sum to 16; the others in
+    32. The CDEF filter of bytes adds up the samples each weight takes before weighing them:
+    four at most, whose differences are held to 15 at 8 bits. A CDF's entries never reach 0 or
+    32768, which the symbols' lanes rely on: no default does, and adapting moves an entry only
+    part of the way. A neighbour outside the frame is held as 0xC000, whose difference from any
+    sample gives nothing.
   - Each has a twin in plain Rust. The crate's tests and the `av1dec_simd` fuzz target compare
     the two, through a `twins` feature that only the fuzz target turns on.
 - **Which tools the streams reach is counted,** in debug builds only: a test decodes the

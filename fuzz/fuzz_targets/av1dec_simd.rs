@@ -3,12 +3,13 @@
 //! the interpolation filters across and down, from samples of 8 and of 10 bits and from what a
 //! filter across left, at every size, filter and position, from data that ends with the last
 //! number read; both passes of the Wiener filter; symbols of four read one after another with the
-//! same CDF; and the inverse transforms of every size and type.
+//! same CDF; the inverse transforms of every size and type; the CDEF filter over a block of
+//! bytes and the costs of its directions; and the loop filter at eight places of an edge.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_av1dec::twins::{self, ABSENT, Cdef, Filter, From};
+use pieria_av1dec::twins::{self, ABSENT, Cdef, CdefBytes, Filter, From};
 
 fuzz_target!(|data: &[u8]| {
     let Some((head, body)) = data.split_first_chunk::<12>() else {
@@ -19,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut number = || i16::from_le_bytes([bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)]);
-    match head[0] % 6 {
+    match head[0] % 8 {
         0 => {
             let stride = 24;
             let from = 3 * stride + 8;
@@ -107,7 +108,7 @@ fuzz_target!(|data: &[u8]| {
             let [vector, twin] = twins::symbols(cdf, &from, head[3] & 1 == 1);
             assert_eq!(vector, twin);
         }
-        _ => {
+        5 => {
             let which = [usize::from(head[1] % 19), usize::from(head[2] % 16)];
             let depth = if head[3] & 1 == 0 { 8 } else { 10 };
             // As many bits as the coefficients of either kind of lanes come with.
@@ -125,6 +126,43 @@ fuzz_target!(|data: &[u8]| {
                 if let Some([vector, twin]) = both {
                     assert_eq!(vector, twin);
                 }
+            }
+        }
+        6 => {
+            let place = |v: u8| [isize::from(v % 5) - 2, isize::from(v / 5 % 5) - 2];
+            let block = CdefBytes {
+                window: [(); 12].map(|()| [(); 16].map(|()| number() as u8)),
+                places: [1, 2, 3, 4, 5, 6].map(|i| place(head[i])),
+                weights: if head[7] & 1 == 0 { [4, 2] } else { [3, 3] },
+                strengths: [u16::from(head[8] % 16), u16::from(head[9] % 5)],
+                shifts: [head[10], head[11]].map(|v| u32::from(v % 9)),
+            };
+            for size in [[8, 8], [4, 4], [4, 8]] {
+                for (primary, secondary) in [(true, true), (true, false), (false, true)] {
+                    let [vector, twin] = twins::cdef_bytes(&block, size, primary, secondary);
+                    assert_eq!(vector, twin);
+                }
+            }
+            let rows = [(); 8].map(|()| [(); 8].map(|()| i16::from(number() as i8)));
+            let [vector, twin] = twins::costs(&rows);
+            assert_eq!(vector, twin);
+            let [vector, twin] = twins::joined([head[1], head[2]], &block.window[0]);
+            assert_eq!(vector, twin);
+        }
+        _ => {
+            let depth = if head[1] & 1 == 0 { 8 } else { 10 };
+            let most = (1 << depth) - 1;
+            // Samples close to each other, so that every filter is used.
+            let (from, spread) = (number() as u16 & most, 1 << (head[2] % 11));
+            let mut sample = || (from + number() as u16 % spread).min(most);
+            let lines = [(); 14].map(|()| [(); 8].map(|()| sample()));
+            let limits = [3, 4, 5].map(|i| {
+                let limit = u16::from(head[i]) << (depth - 8);
+                [(); 8].map(|()| limit.saturating_sub(number() as u16 % 4))
+            });
+            for len in [4, 6, 8, 16] {
+                let [vector, twin] = twins::deblock(&lines, limits, len, depth);
+                assert_eq!(vector, twin);
             }
         }
     }

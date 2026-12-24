@@ -108,20 +108,6 @@ pub(super) fn adst4(t: [Eight; 4]) -> [Eight; 4] {
     })
 }
 
-/// Eight rows turned into the eight columns.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn transpose([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
-    let two = |x, y| [_mm_unpacklo_epi16(x, y), _mm_unpackhi_epi16(x, y)];
-    let ([ae, ae1], [bf, bf1]) = (two(a, e), two(b, f));
-    let ([cg, cg1], [dh, dh1]) = (two(c, g), two(d, h));
-    let ([p0, p1], [q0, q1]) = (two(ae, cg), two(bf, dh));
-    let ([p2, p3], [q2, q3]) = (two(ae1, cg1), two(bf1, dh1));
-    let ([r0, r1], [r2, r3]) = (two(p0, q0), two(p1, q1));
-    let ([r4, r5], [r6, r7]) = (two(p2, q2), two(p3, q3));
-    [r0, r1, r2, r3, r4, r5, r6, r7]
-}
-
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub(super) fn put_mids(t: &[Eight], reversed: bool, shift: u32, mids: &mut [i16], stride: usize) {
@@ -136,7 +122,7 @@ pub(super) fn put_mids(t: &[Eight], reversed: bool, shift: u32, mids: &mut [i16]
             let t = t.get(from).copied().unwrap_or_default();
             *block = _mm_sra_epi16(_mm_add_epi16(t.0, half), shift);
         }
-        for (row, values) in mids.chunks_mut(stride).zip(transpose(block)) {
+        for (row, values) in mids.chunks_mut(stride).zip(transposed(block)) {
             let row = row.get_mut(to..).unwrap_or_default();
             if let Some(row) = row.first_chunk_mut::<8>() {
                 store_eight(row, values);

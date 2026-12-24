@@ -206,7 +206,9 @@ impl<S: Symbols> Tile<'_, S> {
         let (skip, skip_mode, size) = (b.skip, b.skip_mode, b.size as u8);
         let segment_id = b.segment_id as u8;
         let palette_size = [b.palette_size[0] as u8, b.palette_size[1] as u8];
-        let delta_lf = self.delta_lf;
+        let levels = self
+            .f
+            .filter_levels(self.delta_lf, b.segment_id, ref_frame[0], b.y_mode);
         self.to.mi.each(col, row, w4, h4, |m| {
             m.is_inter = is_inter;
             m.skip_mode = skip_mode;
@@ -214,7 +216,7 @@ impl<S: Symbols> Tile<'_, S> {
             m.size = size;
             m.segment_id = segment_id;
             m.palette_size = palette_size;
-            m.delta_lf = delta_lf;
+            m.levels = levels;
         });
         self.keep_palette(b);
         let warp = if b.is_inter && b.motion_mode == LOCALWARP {

@@ -12,6 +12,7 @@ use pieria_core::Limits;
 use crate::consts::{tx, tx_height, tx_width};
 use crate::plane::{Plane, Sample};
 use crate::simd::cdef::{self, Block, Taps};
+use crate::simd::deblock;
 use crate::simd::interp::{self, Last, Shape, Source};
 use crate::simd::rows::{self, Wiener};
 use crate::simd::symbols::{self, Cdf4, Four, Job, Part, Twin};
@@ -78,6 +79,96 @@ pub fn cdef(block: &Cdef<'_>, wide: bool, primary: bool, secondary: bool) -> [Ve
         (false, true, false) => run::<4, true, false>(block),
         (false, false, _) => run::<4, false, true>(block),
     }
+}
+
+/// A block of bytes for the CDEF filter, with every sample around it in the frame.
+#[derive(Debug, Clone)]
+pub struct CdefBytes {
+    /// The samples: the block's first is the third of the third row.
+    pub window: [[u8; 16]; 12],
+    /// How far the neighbours lie on one side, down and across, 2 at most either way: the
+    /// primary taps' two, then the secondary ones'.
+    pub places: [[isize; 2]; 6],
+    /// The primary taps' weights, 4 at most.
+    pub weights: [i16; 2],
+    /// The primary strength, 15 at most, and the secondary one, 4 at most.
+    pub strengths: [u16; 2],
+    /// Their shifts.
+    pub shifts: [u32; 2],
+}
+
+/// Filters the block with one strength or both, 8 samples a row and 8 rows, or 4 and 4 or 8.
+pub fn cdef_bytes(
+    block: &CdefBytes,
+    [w, h]: [usize; 2],
+    primary: bool,
+    secondary: bool,
+) -> [Vec<u8>; 2] {
+    fn run<const W: usize, const PRI: bool, const SEC: bool>(
+        c: &CdefBytes,
+        height: usize,
+    ) -> [Vec<u8>; 2] {
+        let places = c.places.map(|[down, across]| down * 16 + across);
+        let [near, far, before, before_far, after, after_far] = places;
+        let pri = Taps {
+            places: [[near], [far]],
+            weights: c.weights,
+            strength: c.strengths[0],
+            shift: c.shifts[0],
+        };
+        let sec = Taps {
+            places: [[before, after], [before_far, after_far]],
+            weights: [2, 1],
+            strength: c.strengths[1],
+            shift: c.shifts[1],
+        };
+        let mut out = [[[0; 8]; 8]; 2];
+        let [vector, twin] = &mut out;
+        cdef::filter_bytes::<W, PRI, SEC>(&c.window, height, &pri, &sec, vector);
+        cdef::filter_bytes_twin::<W, PRI, SEC>(&c.window, height, &pri, &sec, twin);
+        out.map(|rows| {
+            let rows = rows.iter().take(height);
+            rows.flat_map(|row| row.iter().take(W).copied()).collect()
+        })
+    }
+    match (w, primary, secondary) {
+        (8, true, true) => run::<8, true, true>(block, h),
+        (8, true, false) => run::<8, true, false>(block, h),
+        (8, false, _) => run::<8, false, true>(block, h),
+        (_, true, true) => run::<4, true, true>(block, h),
+        (_, true, false) => run::<4, true, false>(block, h),
+        _ => run::<4, false, true>(block, h),
+    }
+}
+
+/// The costs of the CDEF direction process for a block of samples of 8 bits, less 128.
+pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
+    [cdef::costs(rows), cdef::costs_twin(rows)]
+}
+
+/// A row of samples but for its first two, which are `left`.
+pub fn joined(left: [u8; 2], row: &[u8; 16]) -> [[u8; 16]; 2] {
+    let mut out = [[0; 16]; 2];
+    let [vector, twin] = &mut out;
+    cdef::join_bytes(vector, left, row);
+    cdef::join_twin(twin, left, row);
+    out
+}
+
+/// What the loop filter leaves of the lines across an edge at eight places, the first eight
+/// lines turned into columns, and which filters it used.
+pub type Deblocked = deblock::Deblocked;
+
+/// The loop filter of `len` samples (4, 6, 8 or 16) at eight places along an edge, for samples
+/// of `depth` bits (8 or 10): `lines` are those across it, `p6` to `q6`, and `limits` the
+/// `limit`, `blimit` and `thresh` of each place, 1023 at most.
+pub fn deblock(
+    lines: &[[u16; 8]; 14],
+    limits: [[u16; 8]; 3],
+    len: usize,
+    depth: u32,
+) -> [Deblocked; 2] {
+    deblock::with_twin(lines, limits, len, depth)
 }
 
 /// What an interpolation filter reads.
