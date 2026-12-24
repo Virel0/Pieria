@@ -8,10 +8,10 @@ pub(crate) mod choose;
 mod gather;
 mod inside;
 
-pub(crate) use bands::filter_on;
+pub(crate) use bands::{filter_band, filter_on};
 #[cfg(test)]
 pub(crate) use choose::choose;
-pub(crate) use choose::choose_on;
+pub(crate) use choose::{choose_on, set_by_quantizer};
 
 use crate::deblock::Area;
 use crate::frame::Grid;

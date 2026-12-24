@@ -174,15 +174,20 @@ pub(crate) fn by_quantizer(frame: &FrameState) -> (Cdef, Choices) {
         (r0..(r0 + 16).min(area.mi_rows)).any(|r| across.clone().any(|c| !frame.grid.skip(r, c)))
     };
     let idx = (0..cols * rows).map(|i| if coded(i) { 0 } else { -1 });
+    let idx = idx.collect();
+    (set_by_quantizer(frame.qindex), Choices { cols, idx })
+}
+
+/// [`by_quantizer`]'s set, for a frame at `qindex`.
+pub(crate) fn set_by_quantizer(qindex: u8) -> Cdef {
     let mut cdef = Cdef {
-        damping: 3 + (frame.qindex >> 6),
+        damping: 3 + (qindex >> 6),
         ..Cdef::default()
     };
     if let Some(y) = cdef.y.first_mut() {
-        *y = luma_by_quantizer(frame.qindex);
+        *y = luma_by_quantizer(qindex);
     }
-    let idx = idx.collect();
-    (cdef, Choices { cols, idx })
+    cdef
 }
 
 fn candidate(i: usize) -> Strength {

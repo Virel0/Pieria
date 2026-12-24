@@ -52,7 +52,9 @@ afterwards. Threads are used in two ways:
   row before, and its tiles' rows besides, which read nothing of each other; then writes its
   tiles in parallel (`av1-encoder.md`). Each row works in a band of its own and the row before
   hands on what the next reads as it finishes it, so each superblock sees exactly what it would
-  have seen on one thread.
+  have seen on one thread. At its fastest preset, whose steps don't need the whole of the step
+  before, an inter frame's search, filters and writing run at once as one set of jobs on threads
+  started for the frame, each job handed out when what it reads is finished.
 
 How many threads is the host's choice, through `pieria_core::Threads`, beside `Limits`: the
 number of threads that decode at once, 1 to 64. With 1, no thread is started and the job runs as

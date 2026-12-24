@@ -12,7 +12,7 @@ use super::{luma_strengths, skipped};
 use crate::deblock::Area;
 use crate::frame::{Grid, SB4};
 use crate::parallel;
-use crate::plane::{Plane, Samples};
+use crate::plane::{Band, Plane, Samples};
 
 /// The CDEF process (7.15) on the deblocked `planes` (`CurrFrame`), giving `CdefFrame`, on
 /// up to `threads` threads: [`apply`]'s frame. None if a thread stopped part of the way.
@@ -68,28 +68,8 @@ pub(crate) fn filter_on(
         };
         // Each thread copies its band's rows in: a block left alone keeps them.
         band.copy_from(input);
-        for r in (first..(first + SB4).min(area.mi_rows)).step_by(2) {
-            for c in (0..area.mi_cols).step_by(2) {
-                let Ok(idx) = usize::try_from(choices.at(r, c)) else {
-                    continue;
-                };
-                if skipped(grid, r, c) {
-                    continue;
-                }
-                let Block { dir, var } = direction(luma, c * 4, r * 4, area.bit_depth);
-                let f = if plane == 0 {
-                    let y = cdef.y.get(idx).copied().unwrap_or((0, 0));
-                    luma_strengths(y, dir, var, cdef.damping, area.bit_depth)
-                } else {
-                    let uv = cdef.uv.get(idx).copied().unwrap_or((0, 0));
-                    chroma_strengths(uv, dir, cdef.damping, area.bit_depth)
-                };
-                let b = At { r, c, area };
-                if !filter_inside(input, &mut band, plane, b, f) {
-                    filter_with(input, plane, b, f, |x, y, v| band.set(x, y, v as u16));
-                }
-            }
-        }
+        let with = (cdef, choices);
+        filter_band((input, luma), &mut band, plane, first, grid, area, with);
         true
     });
     drop(jobs);
@@ -103,6 +83,44 @@ pub(crate) fn filter_on(
         }
     }
     Some(room)
+}
+
+/// Filters the blocks of the superblock row at 4 × 4 block row `first` of `plane` from
+/// `input`, the deblocked plane, into `band`, which holds the row's samples as they are in
+/// `input`; the blocks' directions are those of `luma`, the deblocked luma plane. Either may
+/// be a window that holds the row and two samples more above and below it, where the frame
+/// has them.
+pub(crate) fn filter_band(
+    (input, luma): (&Plane, &Plane),
+    band: &mut Band<'_>,
+    plane: usize,
+    first: usize,
+    grid: &Grid,
+    area: Area,
+    (cdef, choices): (&Cdef, &Choices),
+) {
+    for r in (first..(first + SB4).min(area.mi_rows)).step_by(2) {
+        for c in (0..area.mi_cols).step_by(2) {
+            let Ok(idx) = usize::try_from(choices.at(r, c)) else {
+                continue;
+            };
+            if skipped(grid, r, c) {
+                continue;
+            }
+            let Block { dir, var } = direction(luma, c * 4, r * 4, area.bit_depth);
+            let f = if plane == 0 {
+                let y = cdef.y.get(idx).copied().unwrap_or((0, 0));
+                luma_strengths(y, dir, var, cdef.damping, area.bit_depth)
+            } else {
+                let uv = cdef.uv.get(idx).copied().unwrap_or((0, 0));
+                chroma_strengths(uv, dir, cdef.damping, area.bit_depth)
+            };
+            let b = At { r, c, area };
+            if !filter_inside(input, band, plane, b, f) {
+                filter_with(input, plane, b, f, |x, y, v| band.set(x, y, v as u16));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

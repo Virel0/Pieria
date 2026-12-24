@@ -43,3 +43,10 @@ pub(crate) struct Filters {
     /// `lr_params( )` and every unit's filter, if the sequence enables loop restoration.
     pub(crate) lr: Option<Restoration>,
 }
+
+impl Filters {
+    /// Whether the frame has a deblocking filter or CDEF to run.
+    pub(crate) fn any(&self) -> bool {
+        self.lf.level[0] != 0 || self.lf.level[1] != 0 || self.cdef.is_some()
+    }
+}

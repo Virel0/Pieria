@@ -5,8 +5,9 @@ use std::sync::Mutex;
 
 use pieria_core::Error;
 
-use super::{Encoder, Picture, Settings};
-use crate::frame::{FrameState, Grid, SB4};
+use super::flow::{INVALID, Source};
+use super::{Encoder, Picture};
+use crate::frame::{FrameState, Grid};
 use crate::parallel;
 use crate::plane::{Band, Plane, Samples};
 
@@ -59,6 +60,13 @@ impl Spare {
         }
     }
 
+    /// Lets go of everything kept.
+    pub(super) fn clear(&self) {
+        if let Ok(mut kept) = self.0.lock() {
+            *kept = Kept::default();
+        }
+    }
+
     /// An empty grid of `cols` × `rows` 4 × 4 blocks: the kept one, or a new one.
     pub(super) fn grid(&self, cols: usize, rows: usize) -> Grid {
         let kept = self.0.lock().ok().and_then(|mut kept| kept.grid.take());
@@ -75,35 +83,44 @@ impl Spare {
 }
 
 impl Encoder {
-    /// The frame state for `picture`: its planes extended to whole superblocks.
-    pub(super) fn frame(&self, picture: &Picture<'_>, qindex: u8) -> Result<FrameState, Error> {
-        let Settings {
-            width,
-            height,
-            bit_depth,
-            ..
-        } = self.settings;
-        let (width, height) = (width as usize, height as usize);
-        let mi_cols = 2 * width.div_ceil(8);
-        let mi_rows = 2 * height.div_ceil(8);
-        let (padded_w, padded_h) = (mi_cols.div_ceil(SB4) * 64, mi_rows.div_ceil(SB4) * 64);
-        let max = (1u16 << bit_depth) - 1;
+    /// `picture`, its planes checked to be of the settings' sizes.
+    pub(super) fn source<'a>(&self, picture: &Picture<'a>) -> Result<Source<'a>, Error> {
+        let (width, height) = (self.settings.width as usize, self.settings.height as usize);
         let planes = [picture.y, picture.u, picture.v];
         let sizes: [(usize, usize); 3] = std::array::from_fn(|plane| {
             let sub = usize::from(plane > 0);
             (width.div_ceil(1 << sub), height.div_ceil(1 << sub))
         });
-        let invalid = Error::Invalid {
-            at: 0,
-            what: "AV1 encoder picture planes",
-        };
-        if planes
-            .iter()
-            .zip(&sizes)
-            .any(|(p, (w, h))| p.len() != w * h)
-        {
-            return Err(invalid);
+        let mut both = planes.iter().zip(&sizes);
+        if both.any(|(p, (w, h))| p.len() != w * h) {
+            return Err(INVALID);
         }
+        let max = (1u16 << self.settings.bit_depth) - 1;
+        Ok(Source { planes, sizes, max })
+    }
+
+    /// The state of a frame at `qindex` with no planes and no grid.
+    pub(super) fn bare_frame(&self, qindex: u8) -> FrameState {
+        let (width, height) = (self.settings.width as usize, self.settings.height as usize);
+        FrameState {
+            bit_depth: self.settings.bit_depth,
+            qindex,
+            width,
+            height,
+            mi_cols: 2 * width.div_ceil(8),
+            mi_rows: 2 * height.div_ceil(8),
+            source: Default::default(),
+            recon: Default::default(),
+            grid: Grid::default(),
+        }
+    }
+
+    /// The frame state for `picture`: its planes extended to whole superblocks.
+    pub(super) fn frame(&self, picture: &Picture<'_>, qindex: u8) -> Result<FrameState, Error> {
+        let Source { planes, sizes, max } = self.source(picture)?;
+        let bare = self.bare_frame(qindex);
+        let (mi_cols, mi_rows) = (bare.mi_cols, bare.mi_rows);
+        let (padded_w, padded_h) = bare.padded();
         // Every sample of both is written before it is read: the source's just below, the
         // reconstruction's as its superblocks are searched.
         let mut source = self.spare.planes(padded_w, padded_h);
@@ -132,18 +149,13 @@ impl Encoder {
             return Err(Error::Thread);
         }
         if copied.contains(&Some(false)) {
-            return Err(invalid);
+            return Err(INVALID);
         }
         Ok(FrameState {
-            bit_depth,
-            qindex,
-            width,
-            height,
-            mi_cols,
-            mi_rows,
             source,
             recon,
             grid: self.spare.grid(mi_cols, mi_rows),
+            ..bare
         })
     }
 }

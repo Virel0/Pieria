@@ -168,7 +168,7 @@ pub(crate) fn filter_plane(
 /// starting at an even one. Edges that lie side by side are filtered two at once where
 /// they are filtered alike ([`pairs`]): of the vertical edges, those of two rows, which
 /// read and change their own rows alone; of the horizontal ones, those of two columns.
-fn filter_part(
+pub(crate) fn filter_part(
     p: &mut impl Samples,
     plane: usize,
     pass: usize,

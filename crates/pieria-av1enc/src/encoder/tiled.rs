@@ -121,20 +121,22 @@ impl Coding<'_> {
                 tiles
             }
         };
+        Ok(self.assemble(written))
+    }
+
+    /// The frame's OBUs for the tiles `written`, and the CDFs the frame saves, as
+    /// [`Coding::write`] gives them.
+    pub(super) fn assemble(&self, written: Vec<Written>) -> Option<(Vec<u8>, Cdfs)> {
         // Each tile offers its ending CDFs, so only the update tile's stay.
         let mut update = Update::default();
-        let mut tiles = Vec::with_capacity(searched.len());
+        let mut tiles = Vec::with_capacity(written.len());
         for (n, tile) in written.into_iter().enumerate() {
-            let Some((bytes, cdfs)) = tile else {
-                return Ok(None);
-            };
+            let (bytes, cdfs) = tile?;
             update.offer(n, bytes.len(), self.layout.carry.then_some(cdfs));
             tiles.push(bytes);
         }
         let (update, ended) = update.finish();
-        let Some(size_bytes) = size_bytes(self.layout, &tiles) else {
-            return Ok(None);
-        };
+        let size_bytes = size_bytes(self.layout, &tiles)?;
         let header = Header {
             base_q_idx: self.frame.qindex,
             inter: self.inter,
@@ -146,10 +148,10 @@ impl Coding<'_> {
         };
         let out = self.obus(&header, &tiles, size_bytes);
         if out.len() > self.bound {
-            return Ok(None);
+            return None;
         }
         // Without the frame end update, the frame saves the CDFs it started from.
-        Ok(Some((out, ended.unwrap_or_else(|| self.cdfs.clone()))))
+        Some((out, ended.unwrap_or_else(|| self.cdfs.clone())))
     }
 
     /// Writes the superblocks of `tile` as `searched` decided them; none past the bound.

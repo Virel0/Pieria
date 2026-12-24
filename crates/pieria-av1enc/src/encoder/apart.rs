@@ -73,13 +73,15 @@ impl Apart<'_> {
             }
             let scout = |i: usize, j: usize| {
                 let found = scouts.get(i * across + j)?;
-                Some(*found.get_or_init(|| self.scout(frame, i * SB4, j * SB4)))
+                let [luma, ..] = &frame.source;
+                Some(*found.get_or_init(|| self.scout(frame, luma, i * SB4, j * SB4)))
             };
             parallel::map(places.len(), threads, |i| {
                 let (t, r, c) = places.get(i).copied().unwrap_or_default();
                 let tile = tiles.get(t).copied().unwrap_or_default();
                 let starts = beside(scout, (down, across), (r / SB4, c / SB4));
-                let (node, samples, grid, again) = self.cell(frame, tile, (r, c), &starts);
+                let (node, samples, grid, again) =
+                    self.cell(frame.cell(tile, r, c), (r, c), &starts);
                 let bands = rows.get(r / SB4).map_or(&[][..], Vec::as_slice);
                 let mut put = true;
                 for (band, src) in bands.iter().zip(&samples) {
@@ -111,8 +113,9 @@ impl Apart<'_> {
         out
     }
 
-    /// A vector for the superblock at `r`, `c` from the coarse search.
-    fn scout(&self, frame: &FrameState, r: usize, c: usize) -> Mv {
+    /// A vector for the superblock at `r`, `c` of `source`, the picture's luma plane or a
+    /// window of it that holds the superblock, from the coarse search.
+    pub(super) fn scout(&self, frame: &FrameState, source: &Plane, r: usize, c: usize) -> Mv {
         let spot = Spot {
             x: c * 4,
             y: r * 4,
@@ -122,18 +125,23 @@ impl Apart<'_> {
         let quantizer = Quantizer::new(frame.bit_depth, frame.qindex);
         // A sixteenth of the quantizer's step a sample, over the 256 samples measured.
         let enough = (quantizer.ac() as u64 / 8).max(1) * 16;
-        let [source, ..] = &frame.source;
         motion::scout(self.reference, source, &spot, enough)
     }
 
-    /// The superblock at `at` of `tile`, searched on its own from the vectors `scouts`.
-    fn cell(&self, frame: &FrameState, tile: TileRect, at: (usize, usize), scouts: &[Mv]) -> Cell {
-        let state = frame.cell(tile, at.0, at.1);
+    /// The superblock at `at`, searched on its own in `state` ([`FrameState::cell`]'s) from
+    /// the vectors `scouts`.
+    pub(super) fn cell(&self, state: TileState<'_>, at: (usize, usize), scouts: &[Mv]) -> Cell {
         let mut search =
             Search::new(state, self.forward, self.coefficients, None).with_effort(self.effort);
         let (node, retries) = search.fast_superblock(at.0, at.1, self.reference, scouts);
         let state = search.finish();
         (node, state.recon, state.grid, retries)
+    }
+
+    /// A search in the band `state` of a superblock row, for the row's blocks to try again.
+    pub(super) fn again<'s>(&'s self, state: TileState<'s>) -> Search<'s> {
+        let reference = Some(self.reference);
+        Search::new(state, self.forward, self.coefficients, reference).with_effort(self.effort)
     }
 
     /// Tries the blocks `retries` lists for each superblock as intra blocks, row by row as a
@@ -228,7 +236,7 @@ fn around(scouts: &[Mv], across: usize, i: usize, j: usize) -> Vec<Mv> {
 
 /// [`around`] for the superblock at row `i`, column `j` of `down` rows of `across`
 /// superblocks, with `scout` giving the vector of the superblock at a row and column.
-fn beside(
+pub(super) fn beside(
     scout: impl Fn(usize, usize) -> Option<Mv>,
     (down, across): (usize, usize),
     (i, j): (usize, usize),
@@ -277,7 +285,7 @@ fn band(frame: &FrameState, tile: TileRect, r: usize, whole: bool) -> TileState<
 
 /// Puts `block` in place of the block at its position under `node`, the square of
 /// `1 << bsl` 4 × 4 blocks at `r`, `c`.
-fn put(node: &mut Node, block: Block, (r, c, bsl): (usize, usize, u32)) {
+pub(super) fn put(node: &mut Node, block: Block, (r, c, bsl): (usize, usize, u32)) {
     match node {
         Node::Block(old) => **old = block,
         Node::Split(quarters) => {

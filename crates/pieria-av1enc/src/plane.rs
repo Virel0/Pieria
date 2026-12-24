@@ -32,6 +32,57 @@ impl Plane {
         }
     }
 
+    /// Makes this an empty window whose rows start at column 0, the first at row `y0`, with
+    /// room for `samples` samples and no more than it had or they take.
+    pub(crate) fn start(&mut self, y0: usize, samples: usize) {
+        self.samples.clear();
+        self.samples.reserve_exact(samples);
+        (self.stride, self.x0, self.y0) = (0, 0, y0);
+    }
+
+    /// Adds to this window those of `rows` that `held` holds, which are the ones after the
+    /// window's last.
+    pub(crate) fn append(&mut self, held: &impl Rows, rows: std::ops::Range<usize>) {
+        let (samples, stride, y0) = held.rows_from();
+        let at = |y: usize| (y.saturating_sub(y0) * stride).min(samples.len());
+        let some = samples.get(at(rows.start)..at(rows.end));
+        self.samples.extend_from_slice(some.unwrap_or(&[]));
+        self.stride = stride;
+    }
+
+    /// A window of those of `rows` this holds, from its first column on.
+    pub(crate) fn part(&self, rows: std::ops::Range<usize>) -> Self {
+        let mut part = Self::default();
+        part.start(rows.start, rows.len() * self.stride);
+        part.append(self, rows);
+        part
+    }
+
+    /// The largest sample held, 0 if there is none.
+    pub(crate) fn most(&self) -> u16 {
+        self.samples.iter().copied().fold(0, u16::max)
+    }
+
+    /// Copies into this window the samples of it that `band` holds.
+    pub(crate) fn copy_held(&mut self, band: &Band<'_>) {
+        let (stride, x0, y0) = (self.stride.max(1), self.x0, self.y0);
+        for (i, into) in self.samples.chunks_mut(stride).enumerate() {
+            let line = band.row(x0, y0 + i, into.len());
+            if let Some(into) = into.get_mut(..line.len()) {
+                into.copy_from_slice(line);
+            }
+        }
+    }
+
+    /// Copies the `w` columns from `x` of the rows both hold into `band`.
+    pub(crate) fn copy_columns(&self, band: &mut Band<'_>, x: usize, w: usize) {
+        for y in self.y0..self.y0 + self.rows() {
+            let line = self.row(x, y, w);
+            let into = band.row_mut(x, y, line.len());
+            into.copy_from_slice(line.get(..into.len()).unwrap_or(&[]));
+        }
+    }
+
     /// How many samples a row holds.
     pub(crate) fn width(&self) -> usize {
         self.stride
@@ -202,6 +253,24 @@ pub(crate) struct Band<'a> {
     y0: usize,
 }
 
+/// Samples held as whole rows of a plane.
+pub(crate) trait Rows {
+    /// The samples, how many a row has, and which row is the first.
+    fn rows_from(&self) -> (&[u16], usize, usize);
+}
+
+impl Rows for Plane {
+    fn rows_from(&self) -> (&[u16], usize, usize) {
+        (&self.samples, self.stride, self.y0)
+    }
+}
+
+impl Rows for Band<'_> {
+    fn rows_from(&self) -> (&[u16], usize, usize) {
+        (self.samples, self.stride, self.y0)
+    }
+}
+
 impl Plane {
     /// The plane as bands of rows: the first of `first` rows, the others of `rows` each, the
     /// last of what is left.
@@ -299,6 +368,28 @@ impl Samples for Band<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Plane, Samples};
+
+    #[test]
+    fn a_window_joined_from_bands_takes_no_more_than_its_samples() {
+        // Rows 6 to 19 of a plane in bands of eight, as a row's filters copy theirs: a part
+        // of the first band, the second whole and a part of the third.
+        let mut plane = Plane::new(6, 24, 0);
+        for y in 0..24 {
+            plane.row_mut(0, y, 6).fill(y as u16);
+        }
+        let mut window = Plane::default();
+        window.start(6, 14 * 6);
+        for band in plane.bands_mut(8, 8) {
+            window.append(&band, 6..20);
+        }
+        assert_eq!(window.samples.capacity(), 14 * 6);
+        assert_eq!((window.y0, window.rows(), window.width()), (6, 14, 6));
+        for y in 6..20 {
+            assert_eq!(window.row(0, y, 6), [y as u16; 6]);
+        }
+        let part = window.part(8..10);
+        assert_eq!((part.y0, part.rows(), part.samples.capacity()), (8, 2, 12));
+    }
 
     #[test]
     fn bands_hold_their_rows_of_the_plane_and_nothing_else() {
