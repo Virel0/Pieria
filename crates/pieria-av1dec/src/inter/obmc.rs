@@ -57,8 +57,7 @@ impl Painter<'_> {
         let mut work = std::mem::take(&mut self.with.work);
         let mut preds = std::mem::take(&mut self.with.preds);
         let [pred, _] = &mut preds;
-        reference.picture.wait(start.reach(&g) << sub_y);
-        of_either!(reference.picture.view(), p => {
+        of_either!(reference.picture.first(start.reach(&g) << sub_y), p => {
             if let Some(&from) = p.planes.get(plane) {
                 predict_block(from, &g, &start, mi.interp_filter, rounding, &mut work, pred);
             }

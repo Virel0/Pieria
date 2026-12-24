@@ -13,8 +13,8 @@ use crate::tape::Tape;
 use crate::tile::Bounds;
 use crate::tools::Tools;
 
-/// The grids a tile is read into: its blocks, `cdef_idx` of each 64x64 block, and the frame's
-/// restoration units.
+/// The grids a tile is read into: its blocks, `cdef_idx` of each 64x64 block, and the
+/// restoration units it reads.
 type Grids = (Grid<Mi>, Grid<i8>, LrUnits);
 
 /// What reading a tile left.
@@ -59,7 +59,7 @@ pub(super) fn part_grids(
     Ok((
         mi.starting_at(at.col_start, at.row_start),
         cdef_idx.starting_at(at.col_start / 16, at.row_start / 16),
-        LrUnits::new(f, limits)?,
+        LrUnits::of_tile(f, at, limits)?,
     ))
 }
 

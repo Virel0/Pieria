@@ -72,10 +72,7 @@ impl<'a> Source<'a> {
     fn first(&self, lines: usize) -> ImageView<'a> {
         match self {
             Self::Own(image) => image.view(),
-            Self::Other(finished) => {
-                finished.wait(lines);
-                finished.view()
-            }
+            Self::Other(finished) => finished.first(lines),
         }
     }
 }

@@ -90,3 +90,49 @@ fn one_tile_keeps_the_grids_it_was_read_into() {
         assert_eq!(left.found.damaged_tiles, 1);
     });
 }
+
+#[test]
+fn a_frames_tiles_hold_no_more_together_than_its_grids() {
+    let change = |hdr: &mut pieria_headers::av1::FrameHeader| {
+        let size = &mut hdr.size;
+        (size.upscaled_width, size.frame_height) = (8192, 4000);
+        (size.use_superres, size.superres_denom) = (true, 13);
+        size.frame_width = (8192 * 8 + 6) / 13;
+        (size.mi_cols, size.mi_rows) = (2 * ((size.frame_width + 7) >> 3), 1000);
+        hdr.loop_restoration.frame_restoration_type = [3, 2, 1];
+        hdr.loop_restoration.loop_restoration_size = [64, 32, 128];
+    };
+    crate::craft::test_frame_with(change, |f| {
+        let (limits, pool) = (Limits::default(), Pool::default());
+        // Tiles of one superblock, the last ones cut short.
+        let mut held = [0; 5];
+        for (row, col) in (0..f.mi_rows)
+            .step_by(16)
+            .flat_map(|row| (0..f.mi_cols).step_by(16).map(move |col| (row, col)))
+        {
+            let at = Bounds {
+                row_start: row,
+                row_end: f.mi_rows.min(row + 16),
+                col_start: col,
+                col_end: f.mi_cols.min(col + 16),
+            };
+            let (mi, cdef_idx, lr) = part_grids(f, at, &limits, &pool).unwrap();
+            let [y, u, v] = lr.planes.map(|units| units.width * units.height);
+            let part = [
+                mi.width * mi.height,
+                cdef_idx.width * cdef_idx.height,
+                y,
+                u,
+                v,
+            ];
+            held.iter_mut().zip(part).for_each(|(all, n)| *all += n);
+        }
+        let (mi, cdef_idx) = grids(f.mi_cols, f.mi_rows, &limits, &pool).unwrap();
+        let whole = LrUnits::new(f, &limits).unwrap().planes;
+        assert!(held[0] <= mi.width * mi.height, "{held:?}");
+        assert!(held[1] <= cdef_idx.width * cdef_idx.height, "{held:?}");
+        // Each unit is read by one tile.
+        assert_eq!(held[2..], whole.map(|units| units.width * units.height));
+        assert_eq!(held[2..], [128 * 63, 128 * 63, 32 * 16]);
+    });
+}

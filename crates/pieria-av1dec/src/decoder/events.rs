@@ -140,7 +140,7 @@ impl Decoder {
             }
             grained.bytes()?
         } else {
-            of_either!(&stored.picture.view(), p => write(p, &mut self.out));
+            of_either!(&stored.picture.all(), p => write(p, &mut self.out));
             &self.out
         };
         let shape = stored.picture.shape;

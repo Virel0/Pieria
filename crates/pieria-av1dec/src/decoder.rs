@@ -81,6 +81,9 @@ pub struct Decoder {
     /// Makes every job of the workers panic.
     #[cfg(test)]
     panic_jobs: bool,
+    /// Sets [`Finished::only_first`] of each frame decoded on one thread.
+    #[cfg(test)]
+    only_first: bool,
     /// Why the last unit dropped was unreadable, for the tests' crafted streams.
     #[cfg(test)]
     pub(crate) last_dropped: Option<String>,
@@ -118,6 +121,8 @@ impl Decoder {
             workers: None,
             #[cfg(test)]
             panic_jobs: false,
+            #[cfg(test)]
+            only_first: false,
             #[cfg(test)]
             last_dropped: None,
         }
@@ -241,7 +246,12 @@ impl Decoder {
         source: &mut T,
     ) -> Result<Arc<Stored>, DecodeError> {
         let (mut found, mut tools) = (Found::default(), Tools::default());
-        let stored = decode_frame(source, setup, &mut found, &mut tools)?;
+        #[allow(unused_mut, reason = "a test changes it")]
+        let mut stored = decode_frame(source, setup, &mut found, &mut tools)?;
+        #[cfg(test)]
+        {
+            stored.picture.only_first = self.only_first;
+        }
         let report = Arc::new(OnceLock::from((found, tools)));
         self.pending
             .push_back(Event::Decoded(setup.missing, report));

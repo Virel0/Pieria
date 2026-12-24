@@ -39,6 +39,10 @@ pub(crate) struct Finished {
     lines: AtomicUsize,
     lock: Mutex<usize>,
     more: Condvar,
+    /// Whether [`Finished::first`] gives the lines it waited for alone, for a test: on one
+    /// thread every line is there, whatever a reader waited for.
+    #[cfg(test)]
+    pub(crate) only_first: bool,
 }
 
 impl Finished {
@@ -50,6 +54,8 @@ impl Finished {
             lines: AtomicUsize::new(0),
             lock: Mutex::new(0),
             more: Condvar::new(),
+            #[cfg(test)]
+            only_first: false,
         }
     }
 
@@ -73,8 +79,30 @@ impl Finished {
         let _ = self.planes.set(planes);
     }
 
+    /// The frame, its first `n` luma lines there with chroma's beside them, or all of it for an
+    /// `n` past the frame: waits for them. A reader may read no line below.
+    #[inline]
+    pub(crate) fn first(&self, n: usize) -> ImageView<'_> {
+        self.wait(n);
+        #[cfg(test)]
+        if self.only_first && n < self.shape.height {
+            let mut view = self.view();
+            of_either!(&mut view, p => for (plane, lines) in p.planes.iter_mut().enumerate() {
+                let n = if plane == 0 { n } else { n / 2 };
+                lines.data = &lines.data[..lines.data.len().min(n * lines.width)];
+            });
+            return view;
+        }
+        self.view()
+    }
+
+    /// The frame, whole: waits for all of it.
+    pub(crate) fn all(&self) -> ImageView<'_> {
+        self.first(usize::MAX)
+    }
+
     /// The frame, as far as it is there.
-    pub(crate) fn view(&self) -> ImageView<'_> {
+    fn view(&self) -> ImageView<'_> {
         match self.planes.get() {
             Some(Either::Bytes(planes)) => Either::Bytes(self.view_of(planes)),
             Some(Either::Words(planes)) => Either::Words(self.view_of(planes)),
@@ -126,7 +154,7 @@ impl Finished {
 
     /// Waits until the first `n` luma lines are there; all of them, for an `n` past the frame.
     #[inline]
-    pub(crate) fn wait(&self, n: usize) {
+    fn wait(&self, n: usize) {
         let n = n.min(self.shape.height);
         if self.lines.load(Ordering::Acquire) < n {
             self.wait_long(n);

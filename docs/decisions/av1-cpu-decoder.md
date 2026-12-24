@@ -179,7 +179,8 @@ grain.
   headers, keeps the reference slots and hands on the frames shown; the workers take three
   kinds of job (`decoder/queue.rs`):
   - **Reading a tile.** Any worker reads any tile, into a tape and grids of its own, which are
-    then put together as one thread would have left them. A frame's tiles are read once what
+    then put together as one thread would have left them. The grids hold the tile's part of
+    the frame alone: a frame may have 4,096 tiles. A frame's tiles are read once what
     they start from is there: the CDFs of the primary reference frame, which are kept as soon
     as the tile they come from is read, and the segments and motion vectors of other frames
     where it uses them. Up to three frames are read ahead of the next one to paint.
@@ -192,7 +193,8 @@ grain.
   - Painting starts in decoding order, and a frame waits only for earlier ones, so the
     earliest never waits and no thread waits forever. A job that fails or panics gives up
     every frame with the workers, which lets go whoever waits for one, and the decode ends
-    with an error.
+    with an error. A frame painted meanwhile may have been predicted from one given up, so it
+    isn't handed on: only frames finished before that are.
   - What the units led to waits in a queue in the stream's order: a frame's statistics are
     counted and its error given when its turn comes, so both are those of one thread, also
     where the sink fails or a later unit is refused. Every limit is checked before a frame is

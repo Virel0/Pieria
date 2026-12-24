@@ -66,7 +66,7 @@ impl Grained {
     }
 
     fn make(&self) -> Result<Vec<u8>, Error> {
-        let picture = self.stored.picture.view();
+        let picture = self.stored.picture.all();
         let mut copy = picture.copy_within(&self.limits, &self.pools)?;
         of_either!(&mut copy, p => apply(&self.grain, p, self.identity, &self.limits))?;
         let copy = copy.view();

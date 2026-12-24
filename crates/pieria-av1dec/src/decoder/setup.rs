@@ -127,7 +127,7 @@ pub(super) struct Setup {
     /// The frames `LAST_FRAME` to `ALTREF_FRAME` name.
     refs: [Option<Arc<Stored>>; 7],
     /// The frame named as primary reference frame.
-    primary: Option<Arc<Stored>>,
+    pub(super) primary: Option<Arc<Stored>>,
     /// The frame decoded before it, which a damaged tile is concealed from.
     pub(super) last: Option<Arc<Stored>>,
     pub(super) limits: Limits,

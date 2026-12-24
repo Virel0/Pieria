@@ -16,6 +16,10 @@ use super::job::{Task, Worker};
 /// The most bytes that what was read of frames may take before they are painted, counting for a
 /// frame being read the most it could leave. A frame is read whatever it takes once every frame
 /// before it is being painted.
+///
+/// The grids of the frames read aren't counted. Each has one, which its tiles hold in parts
+/// until they are put together, of 19 MB for a 4K frame; and of an 8K frame the tapes alone may
+/// take more than this, so that no other is read ahead with it.
 const MOST_READ: usize = 256 << 20;
 
 /// How many frames may be read, or being read, with none of them being painted, besides the
@@ -249,8 +253,13 @@ impl Queue {
                 }
             }
             Job::Paint(task) => {
-                task.paint(worker)?;
+                let found = task.paint(worker)?;
                 let mut state = self.lock();
+                // Once the queue is stopped the frame may have been predicted from frames given
+                // up, and is as good as not decoded. If it isn't, none was given up until now.
+                if state.over.is_none() {
+                    let _ = task.report.set(found);
+                }
                 state.frames.retain(|slot| !Arc::ptr_eq(&slot.task, task));
                 drop(state);
                 self.finished.notify_all();

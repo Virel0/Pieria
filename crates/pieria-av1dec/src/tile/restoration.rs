@@ -17,8 +17,6 @@ use crate::util::{at, put};
 const SGRPROJ_PARAMS_BITS: u32 = 4;
 const SGRPROJ_PRJ_SUBEXP_K: u32 = 4;
 const SGRPROJ_PRJ_BITS: u32 = 7;
-/// `SUPERRES_NUM`.
-const SUPERRES_NUM: usize = 8;
 
 /// `RefLrWiener` and `RefSgrXqd`: what the coefficients of a tile's next unit are coded
 /// against, for each plane.
@@ -60,25 +58,11 @@ impl<S: Symbols> Tile<'_, S> {
             if f.restoration_type(plane) == NONE {
                 continue;
             }
-            let (sub_x, sub_y) = f.sub(plane);
-            let unit_size = f.restoration_size(plane);
             let [unit_cols, unit_rows] = f.restoration_units(plane);
-            let tall = 4 >> sub_y;
-            let row_start = (row * tall).div_ceil(unit_size);
-            let row_end = unit_rows.min(((row + sb4) * tall).div_ceil(unit_size));
-            let size = &f.hdr.size;
-            let (numerator, denominator) = if size.use_superres {
-                (
-                    (4 >> sub_x) * usize::from(size.superres_denom),
-                    unit_size * SUPERRES_NUM,
-                )
-            } else {
-                (4 >> sub_x, unit_size)
-            };
-            let col_start = (col * numerator).div_ceil(denominator);
-            let col_end = unit_cols.min(((col + sb4) * numerator).div_ceil(denominator));
-            for unit_row in row_start..row_end {
-                for unit_col in col_start..col_end {
+            let [col_start, row_start] = f.units_before(plane, [col, row]);
+            let [col_end, row_end] = f.units_before(plane, [col + sb4, row + sb4]);
+            for unit_row in row_start..row_end.min(unit_rows) {
+                for unit_col in col_start..col_end.min(unit_cols) {
                     let unit = self.read_lr_unit(plane);
                     if let Some(grid) = self.to.lr.planes.get_mut(plane) {
                         grid.each(unit_col, unit_row, 1, 1, |u| *u = unit);

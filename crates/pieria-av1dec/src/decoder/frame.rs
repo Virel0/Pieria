@@ -138,10 +138,7 @@ pub(super) fn decode_frame<T: TileSource>(
 /// Conceals a damaged tile: its samples are taken from the same place in `last`, the frame
 /// decoded before, if that has the frame's shape, and are mid-grey otherwise.
 pub(super) fn conceal(picture: &mut Image, f: &FrameCtx<'_>, at: Bounds, last: Option<&Stored>) {
-    let last = last.map(|last| {
-        last.picture.wait(at.row_end * 4);
-        last.picture.view()
-    });
+    let last = last.map(|last| last.picture.first(at.row_end * 4));
     match (picture, last) {
         (Either::Bytes(to), Some(Either::Bytes(from))) => conceal_from(to, f, at, Some(from)),
         (Either::Words(to), Some(Either::Words(from))) => conceal_from(to, f, at, Some(from)),

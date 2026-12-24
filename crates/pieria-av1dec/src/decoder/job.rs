@@ -154,8 +154,9 @@ impl Task {
         Ok(bytes)
     }
 
-    /// Paints the frame, its tiles read, and filters it.
-    pub(super) fn paint(&self, worker: &mut Worker) -> Result<(), Error> {
+    /// Paints the frame, its tiles read, and filters it. Gives what decoding it found, which is
+    /// for the queue to report.
+    pub(super) fn paint(&self, worker: &mut Worker) -> Result<(Found, Tools), Error> {
         let Some(mut left) = held(&self.left).take() else {
             return Err(Error::Thread);
         };
@@ -174,8 +175,7 @@ impl Task {
         };
         painting.run(&mut left);
         left.mi.release(usize::MAX, &pools.blocks);
-        let _ = self.report.set((left.found, left.tools));
-        Ok(())
+        Ok((left.found, left.tools))
     }
 
     /// Lets go every thread that waits for the frame, which won't be decoded to its end.
