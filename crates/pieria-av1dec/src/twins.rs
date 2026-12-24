@@ -7,11 +7,15 @@
 use std::array::from_fn;
 
 use pieria_av1_tables::SUBPEL_FILTERS;
+use pieria_core::Limits;
 
+use crate::consts::{tx, tx_height, tx_width};
+use crate::plane::{Plane, Sample};
 use crate::simd::cdef::{self, Block, Taps};
 use crate::simd::interp::{self, Last, Shape, Source};
 use crate::simd::rows::{self, Wiener};
 use crate::simd::symbols::{self, Cdf4, Four, Job, Part, Twin};
+use crate::transform::{Coefs, Transform, exists, with_twin};
 
 /// What stands for a sample outside the frame in [`Cdef::lines`].
 pub const ABSENT: u16 = cdef::ABSENT;
@@ -236,4 +240,50 @@ pub fn symbols(
         adapting,
     };
     [symbols::run(read()), read().run(Twin)]
+}
+
+/// Transforms the coefficients `coefs`, each a row, a column and a value, of a block of size
+/// `tx_size` by `tx_type`, and adds the residual to samples of `bit_depth` bits (8 or 10), which
+/// `samples` fills: gives the rows of 64 by 64 samples after it. On lanes of 16 bits if `narrow`.
+/// None where there is no such transform, or the lanes are too narrow for the coefficients.
+pub fn transform(
+    [tx_size, tx_type]: [usize; 2],
+    coefs: &[(usize, usize, i32)],
+    bit_depth: u32,
+    samples: &mut dyn FnMut() -> u16,
+    narrow: bool,
+) -> Option<[Vec<u16>; 2]> {
+    let tr = Transform {
+        tx_size,
+        tx_type,
+        lossless: false,
+        bit_depth,
+    };
+    if tx_size >= tx::SIZES_ALL || !exists(tx_size, tx_type) {
+        return None;
+    }
+    let (limit, max) = (1 << (bit_depth + 7), (1 << bit_depth) - 1);
+    let mut block = Coefs::new();
+    for &(row, col, value) in coefs {
+        let (h, w) = (tx_height(tx_size).min(32), tx_width(tx_size).min(32));
+        block.set(row % h, col % w, value.clamp(-limit, limit - 1));
+    }
+    fn run<T: Sample>(
+        (tr, block): (&Transform, &Coefs),
+        mut sample: impl FnMut() -> T,
+        narrow: bool,
+    ) -> Option<[Vec<u16>; 2]> {
+        let mut to = Plane::of(64, 64, T::default(), &Limits::default()).ok()?;
+        (0..64).for_each(|y| to.row_mut(0, y, 64).fill_with(&mut sample));
+        let both = with_twin(tr, block, &to, narrow)?;
+        Some(both.map(|to| {
+            let rows = (0..64).flat_map(|y| to.row(0, y, 64).iter());
+            rows.map(|&s| s.into()).collect()
+        }))
+    }
+    if bit_depth == 8 {
+        run((&tr, &block), || (samples() & max) as u8, narrow)
+    } else {
+        run((&tr, &block), || samples() & max, narrow)
+    }
 }

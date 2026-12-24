@@ -2,8 +2,8 @@
 //! agree, bit for bit: the CDEF filter over a block with absent neighbours among its samples;
 //! the interpolation filters across and down, from samples of 8 and of 10 bits and from what a
 //! filter across left, at every size, filter and position, from data that ends with the last
-//! number read; both passes of the Wiener filter; and symbols of four read one after another with
-//! the same CDF.
+//! number read; both passes of the Wiener filter; symbols of four read one after another with the
+//! same CDF; and the inverse transforms of every size and type.
 
 #![no_main]
 
@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut number = || i16::from_le_bytes([bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)]);
-    match head[0] % 5 {
+    match head[0] % 6 {
         0 => {
             let stride = 24;
             let from = 3 * stride + 8;
@@ -92,7 +92,7 @@ fuzz_target!(|data: &[u8]| {
             let [vector, twin] = twins::wiener(&samples, &mids, width, depth, coded);
             assert_eq!(vector, twin);
         }
-        _ => {
+        4 => {
             let mut entries = [0; 3].map(|_| number() as u16 % 32767 + 1);
             entries.sort_unstable();
             let [a, b, c] = entries;
@@ -106,6 +106,26 @@ fuzz_target!(|data: &[u8]| {
                 .collect();
             let [vector, twin] = twins::symbols(cdf, &from, head[3] & 1 == 1);
             assert_eq!(vector, twin);
+        }
+        _ => {
+            let which = [usize::from(head[1] % 19), usize::from(head[2] % 16)];
+            let depth = if head[3] & 1 == 0 { 8 } else { 10 };
+            // As many bits as the coefficients of either kind of lanes come with.
+            let fall = u32::from(head[4] % 16);
+            let coefs: Vec<(usize, usize, i32)> = (0..1 + usize::from(head[5] % 32))
+                .map(|_| {
+                    let [row, col] = number().to_le_bytes().map(usize::from);
+                    let reach = 1 + usize::from(head[6] % 32);
+                    (row % reach, col % reach, (i32::from(number()) * 4) >> fall)
+                })
+                .collect();
+            for narrow in [false, true] {
+                let mut sample = || number() as u16;
+                let both = twins::transform(which, &coefs, depth, &mut sample, narrow);
+                if let Some([vector, twin]) = both {
+                    assert_eq!(vector, twin);
+                }
+            }
         }
     }
 });
