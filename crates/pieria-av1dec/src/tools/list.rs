@@ -1,0 +1,96 @@
+//! The tools counted.
+
+macro_rules! tools {
+    ($($(#[$meta:meta])* $name:ident,)*) => {
+        /// A coding tool, or a case of one worth telling apart.
+        #[doc(hidden)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Tool {
+            $($(#[$meta])* $name,)*
+        }
+
+        impl Tool {
+            /// Every tool.
+            pub const ALL: &'static [Tool] = &[$(Tool::$name,)*];
+        }
+    };
+}
+
+tools! {
+    /// Superblocks of 64 and of 128 samples.
+    Sb64,
+    Sb128,
+    /// Each partition type, and a partition inferred at the frame's edge.
+    PartitionNone,
+    PartitionHorz,
+    PartitionVert,
+    PartitionSplit,
+    PartitionHorzA,
+    PartitionHorzB,
+    PartitionVertA,
+    PartitionVertB,
+    PartitionHorz4,
+    PartitionVert4,
+    PartitionAtEdge,
+    /// Blocks of 4 samples one way, and of 128.
+    Block4,
+    Block128,
+    /// A block without chroma of its own.
+    NoChroma,
+    /// Intra prediction: each kind of mode.
+    IntraDc,
+    IntraDirectional,
+    IntraSmooth,
+    IntraPaeth,
+    /// A direction with an angle delta, the edge filtered, the edge upsampled.
+    AngleDelta,
+    EdgeFilter,
+    EdgeUpsample,
+    /// The three directional cases: above only, above and left, left only.
+    DirectionalAbove,
+    DirectionalBoth,
+    DirectionalLeft,
+    /// Filter intra, chroma from luma, palettes for luma and for chroma.
+    FilterIntra,
+    Cfl,
+    PaletteY,
+    PaletteUv,
+    /// A palette colour taken from the cache.
+    PaletteCache,
+    /// A block that skips its residual.
+    Skip,
+    /// A transform size chosen below the largest.
+    TxDepth,
+    /// Transforms: each size class, rectangular 2:1 and 4:1 ones.
+    Tx4,
+    Tx8,
+    Tx16,
+    Tx32,
+    Tx64,
+    TxRect2,
+    TxRect4,
+    /// Transform types: DCT only, with an ADST, identity, one-dimensional.
+    TxDct,
+    TxAdst,
+    TxIdentity,
+    Tx1d,
+    /// The Walsh-Hadamard transform of lossless blocks.
+    Lossless,
+    /// A coefficient coded with a Golomb suffix.
+    Golomb,
+    /// Quantizer matrices.
+    QMatrix,
+    /// Segmentation: a segment read, and one predicted.
+    Segment,
+    /// A quantizer index delta, a loop filter delta.
+    DeltaQ,
+    DeltaLf,
+    /// More than one tile.
+    Tiles,
+    /// Ten-bit samples, monochrome.
+    TenBit,
+    Monochrome,
+}
+
+/// How many [`Tool`]s there are.
+pub(crate) const TOOLS: usize = Tool::ALL.len();

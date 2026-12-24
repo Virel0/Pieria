@@ -1,0 +1,92 @@
+Decision: Pieria decodes AV1 on the processor in its own crate, `pieria-av1dec`, written from
+the AV1 Bitstream & Decoding Process Specification (version 1.0.0 with errata 1, as the
+Alliance for Open Media publishes it), with no other decoder's or encoder's code read, so
+servers with no usable GPU can transcode it. It reuses `pieria-headers` for everything before
+the tile data: OBUs, sequence and frame headers, tile groups and the reference slots
+(`av1-obus.md`, `av1-frame-headers.md`, `av1-stream.md`). This first stage decodes on one
+thread in safe Rust and aims at being right; threads, vector code and the command line come
+after it. It is built in three parts, each checked on its own: intra frames, then inter
+frames, then the loop filters, superres and film grain.
+
+- **Scope of the first part:** key frames and intra-only frames of the Main profile, 4:2:0 and
+  monochrome at 8 or 10 bits: superblocks of 64 and 128 samples with every partition type and
+  block size; every intra mode with its angle deltas, the intra edge filter and its
+  upsampling, filter intra, chroma from luma and palettes with their colour caches; every
+  transform size from 4 to 64 samples, square and rectangular, with the DCT, ADST, identity
+  and one-dimensional types and the Walsh-Hadamard transform of lossless blocks; quantizer
+  matrices, segments, and deltas of the quantizer index and of the loop filter level; tiles;
+  frames smaller than the sequence's size, reduced still picture headers, and frames decoded
+  but shown later (`show_existing_frame`).
+- **Refused as unsupported** (`Error::Unsupported`), as the first frame needing it comes: the
+  High and Professional profiles (so 4:4:4, 4:2:2 and 12 bits) and large scale tile decoding,
+  which stay refused; and until their parts are built, inter frames, intra block copy, the
+  deblocking filter, CDEF, loop restoration, superres and film grain. After a refusal the
+  stream is over for that decoder: the unit's headers were taken and its frame was not.
+- **The tables are shared, the processes are not.** The specification's tables (default CDFs,
+  scans, the conversion tables of block and transform sizes, filter taps, quantizer steps and
+  matrices, film grain's noise) are a crate of their own, `pieria-av1-tables`, copied from the
+  specification's text by a script that stands beside them: a table is data every
+  implementation must hold, treated as the tables Pieria already holds from other
+  specifications are, and worth holding once. `pieria-av1enc` keeps its own copies of the
+  tables it uses for now and should take the crate's instead. The processes the encoder also
+  runs to reconstruct what it codes (inverse transforms, intra prediction, and later inter
+  prediction and the loop filters) are written again in the decoder rather than shared: two
+  readings of the specification check each other, and the tests decode what the encoder codes
+  and compare it with the encoder's own reconstruction, sample for sample.
+- **Two mistakes of the table script were found by decoding**, and it now checks every table's
+  shape against the specification's: `Mode_To_Txfm` had taken the names in its comments for
+  entries, and `Coeff_Base_Pos_Ctx_Offset` had taken the two halves of each sum for two
+  entries. The quantizer matrices are written as the 30 symmetric 32x32 matrices and the 30
+  32x16 ones the others derive from (9.5.2), a third of the specification's 100,320 entries,
+  after the script checks that the derivation gives back every one of them; a test checks the
+  derived table's CRC-32 against the specification's.
+- **Output** has the shape the GPU decoders hand on: each frame shown, at its upscaled width
+  and frame height, as NV12 at 8 bits and as P010 at 10, with its number among the frames
+  shown, the size the stream asks it to be shown at, and the tag of the unit that showed it
+  (`Decoder::set_tag`). A monochrome frame's chroma is mid-grey.
+- **Damage:** a temporal unit whose OBUs or headers can't be read is dropped whole and
+  counted, as `pieria-headers` reads a unit whole or not at all. A tile whose symbols run past
+  its data is concealed whole, from the same place in the frame decoded before where that has
+  the frame's shape and in mid-grey otherwise, and counted with its superblocks. A tile that
+  stays within its data but doesn't end with the padding the specification asks for is kept
+  as decoded and counted apart: an encoder may pad otherwise, and concealing its tiles would
+  spoil good pictures.
+- **Hostile input:** every frame's planes and grids are allocations within `Limits`, and a
+  tile's contexts are made once a frame. A grid is held in bands of 64 rows, each its own
+  allocation, so an 8K frame's fit the default limit on one allocation. Every loop is bounded by the frame's blocks or a
+  fixed count: the symbol decoder gives zeros past the end of its data, a tile that reads far
+  past it stops, and a Golomb code's prefix is read to 32 bits at most. Reads outside a plane,
+  a grid or a table give a default and writes there do nothing, a CDF index past its array
+  takes the array's last CDF, and a segment or level a conformant stream can't hold is
+  clamped, so nothing reaches past what it was given. There is no `unsafe`: the crate forbids
+  it. The `av1_cpu` fuzz target checks that nothing panics or hangs, that every frame is a
+  whole picture of its size, and that decoding the same bytes twice gives the same frames.
+- **Checked against dav1d**, used as a black box, frame for frame and sample for sample.
+  SVT-AV1 writes the encoder-made streams; it reaches most of the tools but not 128x128
+  superblocks, the intra edge filter, monochrome, chroma palettes or loop filter deltas, among
+  others. For those a test-only writer crafts streams (`src/craft.rs`): the decoder's own
+  parsing runs over a writer that chooses each symbol at random and codes it, so a crafted
+  frame holds whatever the syntax allows, with headers written from random settings. The
+  crafting decoder reconstructs each frame as it chooses it, and a test checks that decoding
+  the stream gives the same frames; dav1d decodes them as the reference. Two things the
+  writer is steered away from, as the specification requires a conformant stream to keep
+  them and dav1d needn't agree on one that doesn't: a segment past the last active one, and
+  transforms whose intermediate values leave their range (7.13.2), which the writer detects
+  and leaves out.
+- **Which tools the streams reach is counted,** in debug builds only: a test decodes the
+  committed streams and fails if any tool goes unused.
+- **A layout for the later stages.** Samples are 16 bits at every depth, so one code path
+  serves 8 and 10 bits. A finished frame is never written again and is shared by reference
+  count; the frame being decoded is owned by one decoder. A tile owns its symbols, CDFs and
+  contexts and writes only its own blocks of the frame, so tiles can go to threads once the
+  frame's planes and grids are split by tile, and a tile's superblock rows are decoded in
+  order with the prediction and reconstruction kernels apart from the parsing (the inverse
+  transforms, the intra predictors and edge filters), where vector code beside safe twins
+  will go (`simd.md`).
+
+Why: Much of what a video library gains today is AV1, and a server without a usable GPU has
+only the processor to decode it with. Writing the decoder from the specification keeps
+Pieria's code its own, as for H.264 and HEVC, and a decoder that is right before it is fast
+gives the later stages something to be compared with bit for bit.
+
+Date: 2026-12-23

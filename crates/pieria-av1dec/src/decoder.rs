@@ -1,0 +1,246 @@
+//! [`Decoder`]: an AV1 stream taken a temporal unit at a time, its frames decoded and the
+//! frames it shows handed on, with the reference slots of `pieria-headers`.
+
+use std::sync::Arc;
+
+use pieria_core::{Error, Limits};
+use pieria_headers::av1::{self as headers, MOST_SLOTS, Stream, kind, obus_within};
+
+use crate::cdf::Cdfs;
+use crate::error::{DecodeError, unsupported};
+use crate::output::{Frame, Stats, write};
+use crate::picture::Picture;
+use crate::tools::Tools;
+
+mod frame;
+
+#[cfg(test)]
+pub(crate) use frame::End;
+pub(crate) use frame::{FromUnit, TileSource};
+
+/// Where a decoded frame goes: a sink taking each frame in output order.
+pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
+
+/// What is kept of a decoded frame while a reference slot holds it.
+#[derive(Debug)]
+pub(crate) struct Stored {
+    pub(crate) picture: Picture,
+    /// The CDFs the frame ended with, for a frame that names it its primary reference.
+    pub(crate) cdfs: Cdfs,
+}
+
+/// An AV1 stream being decoded on the processor. Give it each temporal unit in order, in the
+/// low overhead bitstream format (as MP4 and Matroska hold their samples), with
+/// [`Decoder::push`], then call [`Decoder::finish`]; the frames the stream shows go to the
+/// sink given, in output order.
+///
+/// It decodes the Main profile: 4:2:0 and monochrome at 8 or 10 bits. The High and
+/// Professional profiles and large scale tile decoding are refused as unsupported
+/// (`Error::Unsupported`) as the first frame needing them comes. A stream may start anywhere:
+/// frames before the first key frame are passed over, and a temporal unit that can't be read
+/// is dropped whole and counted.
+///
+/// Once the sink fails, the decoder is finished: every later `push` and `finish` gives the
+/// sink's error again and does nothing.
+pub struct Decoder {
+    limits: Limits,
+    stream: Stream,
+    /// The frame in each slot of the picture buffer.
+    slots: [Option<Arc<Stored>>; MOST_SLOTS],
+    /// The frame decoded last, which a damaged tile is concealed from.
+    last: Option<Arc<Stored>>,
+    /// `Quantizer_Matrix`, derived when the first frame using quantizer matrices comes.
+    qmatrix: Option<Arc<Vec<u8>>>,
+    /// The tag given for the units pushed now.
+    tag: Option<u64>,
+    shown: i32,
+    tools: Tools,
+    /// The sink's error, once it failed: the decoder is finished.
+    failed: Option<std::io::ErrorKind>,
+    out: Vec<u8>,
+    stats: Stats,
+    /// Why the last unit dropped was unreadable, for the tests' crafted streams.
+    #[cfg(test)]
+    pub(crate) last_dropped: Option<String>,
+}
+
+impl std::fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Decoder")
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Decoder {
+    /// A decoder at the start of a stream; `limits` bound each frame's allocations.
+    pub fn new(limits: &Limits) -> Self {
+        Self {
+            limits: *limits,
+            stream: Stream::new(),
+            slots: Default::default(),
+            last: None,
+            qmatrix: None,
+            tag: None,
+            shown: 0,
+            tools: Tools::default(),
+            failed: None,
+            out: Vec::new(),
+            stats: Stats::default(),
+            #[cfg(test)]
+            last_dropped: None,
+        }
+    }
+
+    /// Tags the units pushed from now on with `tag`, such as the place of the frame of a file
+    /// they came from: the frame a unit shows carries it when handed on.
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
+    }
+
+    /// Chooses the operating point to decode (`choose_operating_point( )`), 0 by default;
+    /// call it before the first unit.
+    pub fn set_operating_point(&mut self, point: usize) {
+        self.stream.operating_point = point;
+    }
+
+    /// What the stream held besides its frames, so far.
+    pub fn stats(&self) -> Stats {
+        Stats {
+            skipped_pictures: self.stream.skipped_frames(),
+            ..self.stats
+        }
+    }
+
+    /// How often the stream so far used `tool`, in debug builds, which count them.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn tool_count(&self, tool: crate::Tool) -> u64 {
+        self.tools.count(tool)
+    }
+
+    /// `RefOrderHint`, for a test's writer of frame headers.
+    #[cfg(test)]
+    pub(crate) fn ref_order_hints(&self) -> [u8; 8] {
+        let slots = &self.stream.refs().slots;
+        std::array::from_fn(|i| slots[i].order_hint)
+    }
+
+    /// Takes the next temporal unit, handing the frame it shows to `sink`. Refuses a stream
+    /// the decoder doesn't decode, and stops when the sink fails.
+    ///
+    /// After a refusal (`Error::Unsupported` or `Error::TooLarge`) the stream is over for
+    /// this decoder: the unit's headers have been taken but its frame was not decoded, so
+    /// later units would predict from frames that aren't there. Start again with a new
+    /// decoder, at a key frame, if the rest is wanted.
+    pub fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        self.push_from(unit, &mut FromUnit(unit), sink)
+    }
+
+    /// [`Decoder::push`], with the tiles' symbols taken from `source`.
+    pub(crate) fn push_from<T: TileSource>(
+        &mut self,
+        unit: &[u8],
+        source: &mut T,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
+        let frames = match self.read_unit(unit) {
+            Ok(frames) => frames,
+            Err(e @ (Error::Unsupported { .. } | Error::TooLarge { .. })) => return Err(e.into()),
+            Err(e) => {
+                #[cfg(test)]
+                {
+                    self.last_dropped = Some(e.to_string());
+                }
+                let _ = e;
+                self.stats.dropped_units += 1;
+                return Ok(());
+            }
+        };
+        for frame in &frames {
+            if let Some(decode) = &frame.decode {
+                let stored = self.decode_frame(source, frame, decode)?;
+                let stored = Arc::new(stored);
+                self.last = Some(Arc::clone(&stored));
+                if let Some(slot) = self.slots.get_mut(usize::from(decode.slot)) {
+                    *slot = Some(stored);
+                }
+                self.stats.pictures += 1;
+            }
+            if let Some(shown) = &frame.shown {
+                self.show(shown, sink)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the stream. Every frame shown has been handed on already: AV1 shows each frame
+    /// in the unit that completes it.
+    pub fn finish(&mut self, _sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
+        self.slots = Default::default();
+        self.last = None;
+        Ok(())
+    }
+
+    /// The frames of a temporal unit, as the stream's headers describe them.
+    fn read_unit(&mut self, unit: &[u8]) -> Result<Vec<headers::Frame>, Error> {
+        let obus = obus_within(unit, &self.limits)?;
+        if obus.iter().any(|o| o.obu_type == kind::TILE_LIST) {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "AV1 large scale tile decoding",
+            });
+        }
+        let frames = self.stream.obus(&obus, &self.limits)?;
+        if self
+            .stream
+            .sequence()
+            .is_some_and(|seq| seq.seq_profile != 0)
+        {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "an AV1 profile other than Main",
+            });
+        }
+        Ok(frames)
+    }
+
+    /// Hands on the frame `shown` names.
+    fn show(&mut self, shown: &headers::Shown, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        // Film grain isn't built yet, and a frame shown without it isn't the stream's.
+        check(shown.film_grain.apply_grain, "AV1 film grain")?;
+        let Some(Some(stored)) = self.slots.get(usize::from(shown.slot)) else {
+            self.stats.missing_references += 1;
+            return Ok(());
+        };
+        let picture = &stored.picture;
+        write(picture, &mut self.out);
+        let frame = Frame {
+            size: [picture.width as u32, picture.height as u32],
+            render_size: [shown.render_size.0, shown.render_size.1],
+            bit_depth: picture.bit_depth as u8,
+            monochrome: picture.monochrome,
+            data: &self.out,
+            order: self.shown,
+            tag: self.tag,
+        };
+        if let Err(e) = sink(&frame) {
+            self.failed = Some(e.kind());
+            return Err(DecodeError::Write(e.kind()));
+        }
+        self.shown = self.shown.wrapping_add(1);
+        self.stats.frames += 1;
+        Ok(())
+    }
+}
+
+/// Refuses what this decoder doesn't do yet.
+fn check(what: bool, name: &'static str) -> Result<(), DecodeError> {
+    if what { Err(unsupported(name)) } else { Ok(()) }
+}

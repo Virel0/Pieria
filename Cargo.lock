@@ -294,6 +294,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-av1-tables"
+version = "0.0.0"
+
+[[package]]
+name = "pieria-av1dec"
+version = "0.0.0"
+dependencies = [
+ "pieria-av1-tables",
+ "pieria-av1enc",
+ "pieria-bits",
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-av1enc"
 version = "0.0.0"
 dependencies = [
