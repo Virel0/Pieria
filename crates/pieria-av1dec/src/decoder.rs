@@ -95,9 +95,12 @@ impl std::fmt::Debug for Decoder {
 impl Decoder {
     /// A decoder at the start of a stream; `limits` bound each frame's allocations.
     pub fn new(limits: &Limits) -> Self {
+        let mut stream = Stream::new();
+        // SVT-AV1 writes them, and each frame's memory is its own here.
+        stream.larger_frames = true;
         Self {
             limits: *limits,
-            stream: Stream::new(),
+            stream,
             slots: Default::default(),
             last: None,
             qmatrix: None,

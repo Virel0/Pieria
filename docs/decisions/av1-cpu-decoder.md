@@ -30,6 +30,10 @@ frames with intra block copy, then the loop filters, superres and film grain.
   of the frame handed on: the frames kept for prediction never have it.
   `Decoder::set_film_grain(false)` hands frames on without it, for a caller that grains them
   itself or wants what the stream predicts from.
+- **Frames larger than the sequence's largest are decoded** at their own size, though 6.8.4
+  forbids them: SVT-AV1 writes them with superres at sizes that aren't a multiple of 8
+  (`docs/observations/av1-cpu-decoder.md`), and refusing them would leave such a file without
+  pictures. `Limits` bound them as any frame.
 - **Layers:** the temporal layers of the operating point chosen (`Decoder::set_operating_point`,
   the first by default) are decoded and the others' OBUs passed over, as `pieria-headers`
   reads them. An operating point with more than one spatial layer is refused as unsupported,
@@ -67,7 +71,9 @@ frames with intra block copy, then the loop filters, superres and film grain.
 - **Damage:** a temporal unit whose OBUs or headers can't be read is dropped whole and
   counted, as `pieria-headers` reads a unit whole or not at all. A tile whose symbols run past
   its data is concealed whole, from the same place in the frame decoded before where that has
-  the frame's shape and in mid-grey otherwise, and counted with its superblocks. A tile that
+  the shape this one is decoded at and in mid-grey otherwise, and counted with its superblocks;
+  the filters after the tiles then run over it as over any tile, so it isn't an exact copy. A
+  tile that
   stays within its data but doesn't end with the padding the specification asks for is kept
   as decoded and counted apart: an encoder may pad otherwise, and concealing its tiles would
   spoil good pictures. A reference frame the stream never held (lost, or before the frame

@@ -23,7 +23,7 @@ fn own(name: &str) -> PathBuf {
 }
 
 /// The streams `files/make.sh` makes.
-const OWN: [&str; 22] = [
+const OWN: [&str; 23] = [
     "svt-intra",
     "svt-intra10",
     "svt-screen",
@@ -35,6 +35,7 @@ const OWN: [&str; 22] = [
     "svt-filters",
     "svt-selfguided",
     "svt-superres",
+    "svt-oversized",
     "svt-grain10",
     "crafted-76",
     "crafted-83",

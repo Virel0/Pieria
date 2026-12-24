@@ -2,8 +2,8 @@
 
 `pieria-av1dec` is tested by comparing every frame with dav1d's
 (`docs/decisions/av1-cpu-decoder.md`). On every stream an encoder made, and on every crafted
-stream but the kind below, the two give the same samples. This note records the one place
-they don't, and two things about the tools used to compare that shaped the tests. All of it
+stream but the narrow ones below, the two give the same samples. This note records that place,
+a rule SVT-AV1 breaks, and two things about the tools used to compare that shaped the tests. All of it
 was seen from outside: neither dav1d's nor ffmpeg's source was read, so what they do inside
 is not known, only what they put out.
 
@@ -17,26 +17,31 @@ committed streams' CRCs come from ffmpeg 9.0.2 with its libdav1d decoder.
 ## Superres frames coded less than 16 samples wide
 
 The specification gives a superres frame's coded width as
-`(UpscaledWidth * 8 + SuperresDenom / 2) / SuperresDenom` (5.9.8) and upscales it by one
-process whatever its width (7.16); it sets no least width. On crafted streams with a
-superres frame whose coded width by that formula is under 16 samples, dav1d's frames differ
-from Pieria's: 9 streams of the first 120 crafted with superres allowed at any width.
+`(UpscaledWidth * 8 + SuperresDenom / 2) / SuperresDenom` (5.9.8), with no least width there.
+Annex A asks for a `FrameWidth` of at least 16 at every numbered level, so only a stream at the
+unbounded level, 31, can hold a narrower frame and conform.
 
-- On the two of them whose upscaled width was above 16 (29 samples coded as 15, and 18
-  coded as 9), Pieria's output equals dav1d's when the upscaling is done as if the coded
-  width were 16. The blocks are the same either way: 9 to 16 samples make the same number of
-  4x4 block columns.
-- Seven had an upscaled width of 8 or 16. Six of them were tried under that change, and
-  their outputs stay different.
-  If dav1d takes such a frame as not using superres at all, it would also read the header's
-  next fields otherwise than the specification does (`allow_intrabc` is present only without
-  superres), which would explain it; this was not pinned down.
+On crafted streams with such a frame, dav1d's output is what these rules give:
 
-SVT-AV1 made no such frame in any stream tried, and no second decoder was at hand for them,
-so which reading other decoders share is not known. Pieria keeps to the specification's
-text. The crafted streams compared with dav1d use superres only at coded widths of 16 and
-more; narrower frames are checked by a unit test against the process's formula
-(`src/superres/tests.rs`).
+- The coded width is `max(formula, min(16, UpscaledWidth))`.
+- `allow_intrabc` is read, and `AllLossless` set, by `use_superres`, not by whether the coded and
+  upscaled widths differ.
+- Nothing is upscaled where the two widths are equal.
+
+With them in Pieria and in the test writer, 399 of 399 crafted streams match, 352 of them with
+superres, at upscaled widths of 8 to 31; with the specification's formula, 143 of 200 differ.
+
+Pieria keeps to the specification's formula: SVT-AV1 made no such frame in any stream tried, and
+which reading other decoders share is not known. The crafted streams compared with dav1d use
+superres only at coded widths of 16 and more; narrower frames are checked by a unit test against
+the process's formula (`src/superres/tests.rs`).
+
+## Frames larger than the sequence's largest
+
+A frame may not be larger than the sequence header's `max_frame_width_minus_1` and
+`max_frame_height_minus_1` say (6.8.4). SVT-AV1 breaks that with superres at a size that isn't a
+multiple of 8: it codes 66x50 as 72x56, and leaves 66x50 in the sequence header. dav1d puts out
+the frames at their own size, and so does Pieria's processor decoder.
 
 ## ffmpeg's P010 of odd-width frames
 

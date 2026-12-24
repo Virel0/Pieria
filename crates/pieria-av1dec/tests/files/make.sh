@@ -83,6 +83,10 @@ svt svt-selfguided "testsrc2=size=96x64:rate=24,noise=alls=12:allf=t" 4 yuv420p 
   "crf=50:scm=0:enable-dlf=0:enable-cdef=0:enable-restoration=1"
 svt svt-superres "testsrc2=size=128x96:rate=24" 6 yuv420p 6 \
   "crf=45:scm=0:superres-mode=1:superres-denom=12:superres-kf-denom=10"
+# Superres at a size that isn't a multiple of 8: SVT-AV1 writes frames of 72x56 in a sequence
+# whose largest is 66x50.
+svt svt-oversized "testsrc2=size=66x50:rate=24" 5 yuv420p 6 \
+  "crf=45:scm=0:superres-mode=1:superres-denom=12:superres-kf-denom=10"
 # Film grain at ten bits, its blocks overlapped.
 svt svt-grain10 "testsrc2=size=96x64:rate=24" 5 yuv420p10le 6 "crf=45:scm=0:film-grain=20"
 grained svt-grain10 p010le
