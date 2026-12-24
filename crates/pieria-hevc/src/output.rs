@@ -2,7 +2,8 @@
 //! its pictures ([`Stats`]).
 
 use crate::finished::Picture;
-use crate::plane::{Part, lines};
+use crate::plane::{Part, Sample, lines};
+use crate::simd;
 
 /// A decoded picture, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -66,31 +67,46 @@ pub(crate) fn write(picture: &Picture, crop: Crop, out: &mut Vec<u8>) {
     match (luma.samples, cb.samples, cr.samples) {
         (Part::Bytes(y), Part::Bytes(u), Part::Bytes(v)) => {
             for (to, from) in y_out.zip(lines(y, at, luma.width, w)) {
-                for (to, &s) in to.iter_mut().zip(from) {
-                    *to = s;
-                }
+                simd::copy(from, to);
             }
             let chroma = lines(u, cat, cb.width, cw).zip(lines(v, cat, cr.width, cw));
             for (to, (u, v)) in uv_out.zip(chroma) {
-                for (to, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
-                    *to = (u16::from(u) | u16::from(v) << 8).to_le_bytes();
-                }
+                simd::pairs(u, v, 0, to);
             }
         }
         (Part::Words(y), Part::Words(u), Part::Words(v)) => {
             let up = 16u32.saturating_sub(picture.bit_depth);
             for (to, from) in y_out.zip(lines(y, at, luma.width, w)) {
-                for (to, &s) in to.as_chunks_mut().0.iter_mut().zip(from) {
-                    *to = (s << up).to_le_bytes();
-                }
+                simd::raised(from, up, to);
             }
             let chroma = lines(u, cat, cb.width, cw).zip(lines(v, cat, cr.width, cw));
             for (to, (u, v)) in uv_out.zip(chroma) {
-                for (to, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
-                    *to = (u32::from(u << up) | u32::from(v << up) << 16).to_le_bytes();
-                }
+                simd::pairs(u, v, up, to);
             }
         }
         _ => {}
+    }
+}
+
+/// Writes the numbers `from` shifted up by `up`, little endian. The twin of [`simd::raised`].
+pub(crate) fn raised(from: &[u16], up: u32, to: &mut [u8]) {
+    for (to, &s) in to.as_chunks_mut().0.iter_mut().zip(from) {
+        *to = (s << up).to_le_bytes();
+    }
+}
+
+/// Writes the samples `u` and `v` in turns: bytes as they are, 16-bit numbers shifted up by `up`
+/// and little endian. The twin of [`simd::pairs`].
+pub(crate) fn pairs<S: Sample>(u: &[S], v: &[S], up: u32, to: &mut [u8]) {
+    let both = u.iter().zip(v);
+    if size_of::<S>() == 1 {
+        for (to, (u, v)) in to.as_chunks_mut().0.iter_mut().zip(both) {
+            *to = (u.short() as u16 | (v.short() as u16) << 8).to_le_bytes();
+        }
+    } else {
+        for (to, (u, v)) in to.as_chunks_mut().0.iter_mut().zip(both) {
+            let [u, v] = [u, v].map(|s| u32::from((s.short() as u16) << up));
+            *to = (u | v << 16).to_le_bytes();
+        }
     }
 }

@@ -2,8 +2,12 @@
 //! substituted where they may not be used and smoothed, then the planar, DC and angular
 //! predictors, written in the block's place.
 
+use std::ops::Range;
+
+use crate::inter::put::Target;
 use crate::picture::Cell;
 use crate::plane::{Sample, lines_mut, of_either};
+use crate::simd;
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
 
@@ -54,6 +58,29 @@ impl Around {
         }
     }
 
+    /// Fills the samples in `gaps`, which come in order and aren't available, as
+    /// [`Around::substitute`] does.
+    fn bridge(&mut self, gaps: [Range<usize>; 5], bit_depth: u32) {
+        let count = 4 * self.n + 1;
+        // Where the first available sample is.
+        let mut first = 0;
+        for gap in &gaps {
+            if gap.start == first {
+                first = gap.end;
+            }
+        }
+        if first >= count {
+            self.line.fill(1 << (bit_depth - 1));
+            return;
+        }
+        let start = 0..first;
+        for gap in std::iter::once(start).chain(gaps.into_iter().filter(|g| g.start >= first)) {
+            let from = gap.start.checked_sub(1).unwrap_or(gap.end);
+            let value = self.line.get(from).copied().unwrap_or(0);
+            self.line.get_mut(gap).unwrap_or_default().fill(value);
+        }
+    }
+
     /// Smooths the samples (8.4.4.2.3): with `strong`, each side a ramp between its ends, if
     /// both sides are flat enough; else every sample but the two ends with its neighbours.
     /// Says whether the strong filter ran.
@@ -89,145 +116,204 @@ impl Around {
         false
     }
 
-    /// The block predicted in `mode` (8.4.4.2.4 to 8.4.4.2.6), a line after another in `out`;
-    /// `edge` says whether the DC, horizontal and vertical modes filter their first line and
-    /// column (luma blocks under 32 samples).
-    pub(crate) fn predict<S: Sample>(&self, mode: u8, edge: bool, bit_depth: u32, out: &mut [S]) {
-        match mode {
-            0 => self.planar(out),
-            1 => self.dc(edge, out),
-            _ => self.angular(mode, edge, (1 << bit_depth) - 1, out),
+    /// Writes the block predicted in `mode` (8.4.4.2.4 to 8.4.4.2.6) to `to`; `edge` says
+    /// whether the DC, horizontal and vertical modes filter their first line and column (luma
+    /// blocks under 32 samples).
+    pub(crate) fn predict<S: Sample>(
+        &self,
+        mode: u8,
+        edge: bool,
+        bit_depth: u32,
+        to: Target<'_, S>,
+    ) {
+        match self.n {
+            4 => self.sized::<S, 4>(mode, edge, bit_depth, to),
+            8 => self.sized::<S, 8>(mode, edge, bit_depth, to),
+            16 => self.sized::<S, 16>(mode, edge, bit_depth, to),
+            _ => self.sized::<S, 32>(mode, edge, bit_depth, to),
         }
     }
 
-    /// The planar mode, 0 (8.4.4.2.4).
-    fn planar<S: Sample>(&self, out: &mut [S]) {
-        let n = self.n;
-        let shift = n.trailing_zeros() + 1;
+    /// [`Around::predict`] for blocks of `N`, a size known as the code is compiled.
+    fn sized<S: Sample, const N: usize>(
+        &self,
+        mode: u8,
+        edge: bool,
+        bit_depth: u32,
+        to: Target<'_, S>,
+    ) {
+        let mut block = [[S::default(); N]; N];
+        match mode {
+            0 => self.planar(&mut block),
+            1 => self.dc(edge, &mut block),
+            _ => self.angular(mode, edge, (1 << bit_depth) - 1, &mut block),
+        }
+        for (to, line) in lines_mut(to.data, to.at, to.stride, N).zip(&block) {
+            if let Some(to) = to.first_chunk_mut::<N>() {
+                *to = *line;
+            }
+        }
+    }
+
+    /// The `N` samples along the top, and those down the left side, from the corner on.
+    #[inline(always)]
+    fn nearest<const N: usize>(&self) -> [[u16; N]; 2] {
         let (left, _, top) = self.sides();
-        let (bottom_left, left) = left.split_at(n);
-        let bottom = bottom_left.last().copied().unwrap_or(0);
-        let right = top.get(n).copied().unwrap_or(0);
-        let lines = out.chunks_exact_mut(n).zip(left.iter().rev());
-        // Every sum is of weights that add to 2n, 64 at most, times samples of 10 bits at most,
-        // and n: 65504, which 16 bits hold.
-        for (y, (line, &left)) in (0..n as u16).zip(lines) {
-            let down = n as u16 - 1 - y;
+        let top = top.first_chunk::<N>().copied().unwrap_or([0; N]);
+        let mut left = left.last_chunk::<N>().copied().unwrap_or([0; N]);
+        left.reverse();
+        [top, left]
+    }
+
+    /// The planar mode, 0 (8.4.4.2.4).
+    fn planar<S: Sample, const N: usize>(&self, out: &mut [[S; N]; N]) {
+        let shift = N.trailing_zeros() + 1;
+        let (left, _, top) = self.sides();
+        let bottom = left.get(N - 1).copied().unwrap_or(0);
+        let right = top.get(N).copied().unwrap_or(0);
+        let [top, left] = self.nearest::<N>();
+        // Every sum is of weights that add to 2N, 64 at most, times samples of 10 bits at most,
+        // and N: 65504, which 16 bits hold.
+        for (y, (line, &left)) in (0..N as u16).zip(out.iter_mut().zip(&left)) {
+            let down = N as u16 - 1 - y;
             // What doesn't change along the line, and the rounding.
-            let level = (y + 1) * bottom + n as u16;
-            for (x, (s, &top)) in (0..n as u16).zip(line.iter_mut().zip(top)) {
-                let across = (n as u16 - 1 - x) * left + (x + 1) * right;
+            let level = (y + 1) * bottom + N as u16;
+            for (x, (s, &top)) in (0..N as u16).zip(line.iter_mut().zip(&top)) {
+                let across = (N as u16 - 1 - x) * left + (x + 1) * right;
                 *s = S::from_short(((across + down * top + level) >> shift) as i16);
             }
         }
     }
 
     /// The DC mode, 1 (8.4.4.2.5).
-    fn dc<S: Sample>(&self, edge: bool, out: &mut [S]) {
-        let n = self.n;
-        let (left, _, top) = self.sides();
-        let left = left.get(n..).unwrap_or_default();
-        let sum: i32 = left
-            .iter()
-            .chain(top.iter().take(n))
-            .map(|&s| i32::from(s))
-            .sum();
-        let dc = (sum + n as i32) >> (n.trailing_zeros() + 1);
-        out.iter_mut().take(n * n).for_each(|s| *s = S::new(dc));
+    fn dc<S: Sample, const N: usize>(&self, edge: bool, out: &mut [[S; N]; N]) {
+        let [top, left] = self.nearest::<N>();
+        // 64 samples of 10 bits at most, and N.
+        let sum = top.iter().chain(&left).sum::<u16>() + N as u16;
+        let dc = i32::from(sum >> (N.trailing_zeros() + 1));
+        *out = [[S::new(dc); N]; N];
         if !edge {
             return;
         }
-        for (s, &t) in out.iter_mut().zip(top).take(n) {
-            *s = S::new((i32::from(t) + 3 * dc + 2) >> 2);
-        }
-        for (line, &l) in out.chunks_exact_mut(n).zip(left.iter().rev()) {
+        let beside = |s: u16| S::new((i32::from(s) + 3 * dc + 2) >> 2);
+        for (line, &l) in out.iter_mut().zip(&left) {
             if let Some(s) = line.first_mut() {
-                *s = S::new((i32::from(l) + 3 * dc + 2) >> 2);
+                *s = beside(l);
             }
         }
-        if let (Some(s), Some(&l), Some(&t)) = (out.first_mut(), left.last(), top.first()) {
-            *s = S::new((i32::from(l) + 2 * dc + i32::from(t) + 2) >> 2);
+        if let Some(line) = out.first_mut() {
+            *line = top.map(beside);
+            if let (Some(s), Some(&l), Some(&t)) = (line.first_mut(), left.first(), top.first()) {
+                *s = S::new((i32::from(l) + 2 * dc + i32::from(t) + 2) >> 2);
+            }
         }
     }
 
     /// The angular modes, 2 to 34 (8.4.4.2.6). The horizontal ones, 2 to 17, are the vertical
     /// ones with the two sides, and then the block's lines and columns, swapped.
-    fn angular<S: Sample>(&self, mode: u8, edge: bool, most: i32, out: &mut [S]) {
-        let n = self.n;
+    fn angular<S: Sample, const N: usize>(
+        &self,
+        mode: u8,
+        edge: bool,
+        most: i32,
+        out: &mut [[S; N]; N],
+    ) {
         let angle = ANGLE
             .get(usize::from(mode).wrapping_sub(2))
             .copied()
             .unwrap_or(0);
         let vertical = mode >= 18;
-        // `ref`, from ref[ −n ] on: the main side from the corner on, and before it the
+        // `ref`, from ref[ −N ] on: the main side from the corner on, and before it the
         // samples of the other side the angle reaches.
         let mut main = [0u16; 32 + 65];
-        let mut other = [0u16; 65];
         let (left, corner, top) = self.sides();
-        let (before, from) = main.split_at_mut(n);
-        for line in [&mut *from, &mut other[..]] {
-            if let Some(s) = line.first_mut() {
-                *s = corner;
+        let (before, from) = main.split_at_mut(N);
+        let [near_top, near_left] = self.nearest::<N>();
+        let other = if vertical { near_left } else { near_top };
+        if let Some((first, from)) = from.split_first_mut() {
+            *first = corner;
+            // An angle of 0 or less reads no further than N samples from the corner.
+            if angle <= 0 {
+                if let Some(from) = from.first_chunk_mut::<N>() {
+                    *from = if vertical { near_top } else { near_left };
+                }
+            } else if vertical {
+                from.iter_mut().zip(top).for_each(|(s, &t)| *s = t);
+            } else {
+                from.iter_mut()
+                    .zip(left.iter().rev())
+                    .for_each(|(s, &l)| *s = l);
             }
-        }
-        let up = left.iter().rev();
-        if vertical {
-            from.iter_mut().skip(1).zip(top).for_each(|(s, &t)| *s = t);
-            other.iter_mut().skip(1).zip(up).for_each(|(s, &l)| *s = l);
-        } else {
-            from.iter_mut().skip(1).zip(up).for_each(|(s, &l)| *s = l);
-            other.iter_mut().skip(1).zip(top).for_each(|(s, &t)| *s = t);
         }
         if angle < 0 {
             let inverse = INVERSE_ANGLE
                 .get(usize::from(mode).wrapping_sub(11))
                 .copied()
                 .unwrap_or(0);
-            let reached = (-(n as i32 * angle) >> 5) as usize;
+            let reached = (-(N as i32 * angle) >> 5) as usize;
             for (i, s) in (1..=reached as i32).zip(before.iter_mut().rev()) {
-                let at = (-i * inverse + 128) >> 8;
-                *s = other.get(at as usize).copied().unwrap_or(0);
+                // The place counts from the corner, before the first of `other`: from 2 up.
+                let at = ((-i * inverse + 128) >> 8) as usize;
+                *s = other.get(at.wrapping_sub(1)).copied().unwrap_or(corner);
             }
         }
-        if vertical {
-            along(&main, n, angle, out);
-        } else {
-            let mut block = [S::default(); 32 * 32];
-            along(&main, n, angle, &mut block);
-            transpose(&block, n, out);
-        }
+        simd::angular(&main, angle, !vertical, out);
         if edge && angle == 0 {
             // The first column of mode 26, or line of mode 10, follows the other side's slope.
-            let first = main.get(n + 1).map_or(0, |&s| i32::from(s));
-            let slope = |s: u16| first + ((i32::from(s) - i32::from(corner)) >> 1);
-            let step = if vertical { n } else { 1 };
-            for (s, &o) in out
-                .iter_mut()
-                .step_by(step)
-                .zip(other.iter().skip(1))
-                .take(n)
-            {
-                *s = S::new(slope(o).clamp(0, most));
+            let first = main.get(N + 1).map_or(0, |&s| i32::from(s));
+            let slope = |s: u16| {
+                let v = first + ((i32::from(s) - i32::from(corner)) >> 1);
+                S::new(v.clamp(0, most))
+            };
+            if vertical {
+                for (line, &o) in out.iter_mut().zip(&other) {
+                    if let Some(s) = line.first_mut() {
+                        *s = slope(o);
+                    }
+                }
+            } else if let Some(line) = out.first_mut() {
+                *line = other.map(slope);
             }
         }
     }
 }
 
-/// The lines of an angular mode's block: line `y` reads `refs`, `ref` from ref[ −n ] on, at
+/// An angular mode's block, its lines and columns `swapped` for a horizontal one, from `refs`,
+/// `ref` from ref[ −N ] on. The twin of [`simd::angular`].
+pub(crate) fn angular<S: Sample, const N: usize>(
+    refs: &[u16; 97],
+    angle: i32,
+    swapped: bool,
+    out: &mut [[S; N]; N],
+) {
+    if swapped {
+        let mut block = [[S::default(); N]; N];
+        along(refs, angle, &mut block);
+        transpose(&block, out);
+    } else {
+        along(refs, angle, out);
+    }
+}
+
+/// The lines of an angular mode's block: line `y` reads `refs`, `ref` from ref[ −N ] on, at
 /// (`y` + 1) * `angle` thirty-seconds of a sample further than the line's own places.
-fn along<S: Sample>(refs: &[u16; 97], n: usize, angle: i32, out: &mut [S]) {
-    for (y, line) in (1..).zip(out.chunks_exact_mut(n).take(n)) {
+#[inline(always)]
+fn along<S: Sample, const N: usize>(refs: &[u16; 97], angle: i32, out: &mut [[S; N]; N]) {
+    for (y, line) in (1..).zip(out) {
         let (idx, fact) = ((y * angle) >> 5, (y * angle) & 31);
-        let from = (n as i32 + 1 + idx) as usize;
+        let from = (N as i32 + 1 + idx) as usize;
         let near = refs.get(from..).unwrap_or_default();
+        let Some(a) = near.first_chunk::<N>() else {
+            continue;
+        };
         if fact == 0 {
-            for (s, &a) in line.iter_mut().zip(near) {
-                *s = S::from_short(a as i16);
-            }
+            *line = a.map(|a| S::from_short(a as i16));
             continue;
         }
-        let far = near.get(1..).unwrap_or_default();
-        for (s, (&a, &b)) in line.iter_mut().zip(near.iter().zip(far)) {
+        let Some(b) = near.get(1..).and_then(|n| n.first_chunk::<N>()) else {
+            continue;
+        };
+        for (s, (&a, &b)) in line.iter_mut().zip(a.iter().zip(b)) {
             // Below 2^15 with samples of 10 bits, so 16-bit lanes hold it.
             let sum = (32 - fact) as u16 * a + fact as u16 * b + 16;
             *s = S::from_short((sum >> 5) as i16);
@@ -235,11 +321,14 @@ fn along<S: Sample>(refs: &[u16; 97], n: usize, angle: i32, out: &mut [S]) {
     }
 }
 
-/// Swaps the lines and columns of an `n` by `n` block.
-fn transpose<S: Sample>(block: &[S], n: usize, out: &mut [S]) {
-    for (y, line) in block.chunks_exact(n).take(n).enumerate() {
-        for (to, &s) in out.iter_mut().skip(y).step_by(n).zip(line) {
-            *to = s;
+/// Swaps the lines and columns of a block.
+#[inline(always)]
+fn transpose<S: Sample, const N: usize>(block: &[[S; N]; N], out: &mut [[S; N]; N]) {
+    for (y, line) in block.iter().enumerate() {
+        for (to, &s) in out.iter_mut().zip(line) {
+            if let Some(to) = to.get_mut(y) {
+                *to = s;
+            }
         }
     }
 }
@@ -271,13 +360,8 @@ impl SliceDecoder<'_> {
         if let Some(plane) = self.pic.planes.get_mut(c) {
             let (at, stride) = (plane.at(x, y), plane.width);
             of_either!(&mut plane.samples, d => {
-                let mut block = [Default::default(); 32 * 32];
-                around.predict(mode, c == 0 && n < 32, depth, &mut block);
-                for (to, from) in lines_mut(d, at, stride, n).zip(block.chunks_exact(n)).take(n) {
-                    for (t, &s) in to.iter_mut().zip(from) {
-                        *t = s;
-                    }
-                }
+                let to = Target { data: d, at, stride };
+                around.predict(mode, c == 0 && n < 32, depth, to);
             });
         }
         self.count_intra(mode, n);
@@ -297,10 +381,15 @@ impl SliceDecoder<'_> {
             self.available(x << sub, y << sub, (sx << sub) as i32, (sy << sub) as i32)
         };
         // The blocks of `n` around are each one of the quadtree's, so decoded whole or not at
-        // all: how many samples there are to use below left, left, above and above right.
-        let (left, top) = (x > 0 && there(x - 1, y), y > 0 && there(x, y - 1));
-        let corner = x > 0 && y > 0 && there(x - 1, y - 1);
-        let below = x > 0 && there(x - 1, y + n);
+        // all: how many samples there are to use below left, left, above and above right. Those
+        // left and above in the same coding tree block are always there.
+        let mask = (1usize << (self.p.ctb_log2 - sub as u32)) - 1;
+        let (in_x, in_y) = (x & mask != 0, y & mask != 0);
+        let left = in_x || (x > 0 && there(x - 1, y));
+        let top = in_y || (y > 0 && there(x, y - 1));
+        let corner = (in_x && in_y) || (x > 0 && y > 0 && there(x - 1, y - 1));
+        // A row of coding tree blocks further down is decoded later.
+        let below = x > 0 && (y + n) & mask != 0 && there(x - 1, y + n);
         let right = y > 0 && there(x + n, y - 1);
         let below = if below {
             n.min(plane.height - y - n)
@@ -308,14 +397,6 @@ impl SliceDecoder<'_> {
             0
         };
         let right = if right { n.min(plane.width - x - n) } else { 0 };
-        let counts = [
-            below,
-            if left { n } else { 0 },
-            usize::from(corner),
-            if top { n } else { 0 },
-            right,
-        ];
-        let starts = [n - below, n, 2 * n, 2 * n + 1, 3 * n + 1];
         if left {
             let at = plane.at(x - 1, y);
             of_either!(&plane.samples, d => {
@@ -341,22 +422,24 @@ impl SliceDecoder<'_> {
                 }
             });
         }
-        let whole = counts.iter().sum::<usize>() == 4 * n + 1;
-        if whole && !self.pps.constrained_intra_pred {
-            return around;
-        }
-        let mut available = [false; 129];
-        for (start, count) in starts.into_iter().zip(counts) {
-            available
-                .iter_mut()
-                .skip(start)
-                .take(count)
-                .for_each(|a| *a = true);
-        }
+        let none = |there: bool| if there { 0 } else { n };
+        let gaps = [
+            0..n - below,
+            n..n + none(left),
+            2 * n..2 * n + usize::from(!corner),
+            2 * n + 1..2 * n + 1 + none(top),
+            3 * n + 1 + right..4 * n + 1,
+        ];
         if self.pps.constrained_intra_pred {
+            let mut available = [true; 129];
+            for gap in gaps {
+                available.get_mut(gap).unwrap_or_default().fill(false);
+            }
             self.hide_inter(&mut available, [x, y], sub, n);
+            around.substitute(&available, self.p.bit_depth);
+        } else if gaps.iter().any(|g| !g.is_empty()) {
+            around.bridge(gaps, self.p.bit_depth);
         }
-        around.substitute(&available, self.p.bit_depth);
         around
     }
 

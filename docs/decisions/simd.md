@@ -32,6 +32,14 @@ shows a gain, and only under these rules:
   one; it stays the only code that reads or writes plane rows through a pointer; the vector
   kernels that use it have twins that index the slice, and its tests run under Miri wherever
   Miri runs the instructions.
+- **Stores past the caches:** Decided 2026-12-23: samples written once and not read soon after,
+  as a finished picture's, may be stored with x86-64's non-temporal instructions where a
+  benchmark at the default threads shows a gain. Rust's memory model doesn't cover such stores
+  until a fence, so the safe function that makes them ends with `_mm_sfence`, whatever way it
+  returns, before anything else can read what it wrote. They need an aligned place: one that
+  isn't gets an ordinary store. Miri runs neither instruction, so under Miri the function
+  makes ordinary stores to the same places and no fence. The gain comes from memory bandwidth, and a
+  processor with a large last cache may see none.
 - **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
   registers, the function for the instructions may be the twin itself, inlined into a
   `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor

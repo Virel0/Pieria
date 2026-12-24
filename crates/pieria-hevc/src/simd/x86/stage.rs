@@ -3,11 +3,10 @@
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_cvtsi32_si128, _mm_madd_epi16, _mm_packs_epi32, _mm_set1_epi32,
-    _mm_setzero_si128, _mm_sra_epi32, _mm_sub_epi32, _mm_unpackhi_epi16, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi16, _mm_unpacklo_epi64,
+    _mm_setzero_si128, _mm_sra_epi32, _mm_sub_epi32, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
-use super::{first, load, pair, unload};
+use super::{first, load, pair, turned, unload};
 use crate::transform::matrix::DCT;
 
 /// The sums of eight columns: of the first four, and of the others.
@@ -47,30 +46,6 @@ pub(in crate::simd) fn stage<const N: usize>(
             }
         }
     }
-}
-
-/// An 8 by 8 block with its lines and columns swapped.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn turned([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
-    let (ac, ac1) = (_mm_unpacklo_epi16(a, c), _mm_unpackhi_epi16(a, c));
-    let (bd, bd1) = (_mm_unpacklo_epi16(b, d), _mm_unpackhi_epi16(b, d));
-    let (eg, eg1) = (_mm_unpacklo_epi16(e, g), _mm_unpackhi_epi16(e, g));
-    let (fh, fh1) = (_mm_unpacklo_epi16(f, h), _mm_unpackhi_epi16(f, h));
-    let [t0, t1] = [_mm_unpacklo_epi16(ac, bd), _mm_unpackhi_epi16(ac, bd)];
-    let [t2, t3] = [_mm_unpacklo_epi16(ac1, bd1), _mm_unpackhi_epi16(ac1, bd1)];
-    let [u0, u1] = [_mm_unpacklo_epi16(eg, fh), _mm_unpackhi_epi16(eg, fh)];
-    let [u2, u3] = [_mm_unpacklo_epi16(eg1, fh1), _mm_unpackhi_epi16(eg1, fh1)];
-    [
-        _mm_unpacklo_epi64(t0, u0),
-        _mm_unpackhi_epi64(t0, u0),
-        _mm_unpacklo_epi64(t1, u1),
-        _mm_unpackhi_epi64(t1, u1),
-        _mm_unpacklo_epi64(t2, u2),
-        _mm_unpackhi_epi64(t2, u2),
-        _mm_unpacklo_epi64(t3, u3),
-        _mm_unpackhi_epi64(t3, u3),
-    ]
 }
 
 /// `a` times `p` plus `b` times `q`, in 32 bits.

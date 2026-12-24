@@ -132,12 +132,23 @@ impl Layout {
 
     /// Where luma sample (`x`, `y`)'s 4x4 block comes in decoding order: its coding tree
     /// block's address in tile scan, then its place in z-scan within it.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn z(&self, x: usize, y: usize) -> u32 {
-        let ts = self.rs_to_ts.get(self.ctb_at(x, y)).copied().unwrap_or(0);
+        self.tile_scan(self.ctb_at(x, y)) << 8 | u32::from(self.within(x, y))
+    }
+
+    /// The address in tile scan of the coding tree block at raster address `rs`.
+    #[inline]
+    pub(crate) fn tile_scan(&self, rs: usize) -> u32 {
+        self.rs_to_ts.get(rs).copied().unwrap_or(0)
+    }
+
+    /// The place of luma sample (`x`, `y`)'s 4x4 block in its coding tree block's z-scan.
+    #[inline]
+    pub(crate) fn within(&self, x: usize, y: usize) -> u8 {
         let mask = (1usize << self.ctb_log2) - 1;
-        let within = ((y & mask) >> 2) << 4 | (x & mask) >> 2;
-        ts << 8 | u32::from(Z_ORDER.get(within).copied().unwrap_or(0))
+        let at = ((y & mask) >> 2) << 4 | (x & mask) >> 2;
+        Z_ORDER.get(at).copied().unwrap_or(0)
     }
 
     /// The tile of the coding tree block at raster address `rs`.

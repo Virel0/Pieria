@@ -104,9 +104,16 @@ came after it, and the command line comes next.
   (`docs/observations/hevc-ffmpeg-interpolation.md`).
 - **Vector code by hand only on x86-64,** in `src/simd.rs` (`simd.md`): SSE4.1 for the
   interpolation filters and for the inverse DCT's stages of 8 samples and more, whose sums of
-  products the compiler doesn't turn into the instructions for them. Everywhere else, and for
-  all of it on aarch64, what the compiler makes of the plain Rust was as fast
-  (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`).
+  products the compiler doesn't turn into the instructions for them; for angular intra
+  prediction, weighted prediction, deblocking and sample adaptive offset; and for storing
+  finished samples past the caches, which at the default threads is what memory bandwidth
+  limits. Everywhere else, and for all of it on aarch64, what the compiler makes of the plain
+  Rust was as fast (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`,
+  `docs/benchmarks/2026-12-23-hevc-cpu-x86-64.md`).
+- **Deblocking takes eight lines at a time,** their vertical edges and then their horizontal
+  ones, so the lines are still in the nearest cache for the second. A horizontal edge changes
+  nothing below its third line, and the vertical edges after it are of lines further down, so
+  the samples are those of filtering every vertical edge first, as H.265 has it.
 - **Pictures on worker threads** (`decode_threaded`, `threads.md`), as `pieria-h264` decodes
   them: a picture goes to a worker whole, once its last slice segment is in, and one predicting
   from it waits, block by block, for the lines its vectors reach. Lines are published once
@@ -129,10 +136,12 @@ came after it, and the command line comes next.
   - Wavefronts and tiles aren't decoded in parallel within a picture: at the default count
     pictures alone keep the processors busy, and most streams have neither.
 - **Speed is not yet what the speed rule asks everywhere** (`speed-and-memory.md`). At the
-  default threads the decoder takes less time and memory than ffmpeg's on aarch64; on x86-64 it
-  takes less memory and 8 to 23 % more time (`docs/benchmarks/2026-12-23-hevc-cpu-threads.md`,
-  after `2026-12-23-hevc-cpu-first.md`, `2026-12-23-hevc-cpu-one-thread.md` and
-  `2026-12-23-hevc-cpu-sse41.md`). Until that gap is closed and the command line is wired to
+  default threads the decoder takes less time and memory than ffmpeg's on aarch64. On x86-64
+  it takes less memory, and less time on two of the four streams timed, as much on a third
+  within 1 %, and 2 % more on the noisy one
+  (`docs/benchmarks/2026-12-23-hevc-cpu-x86-64.md`, after `2026-12-23-hevc-cpu-first.md`,
+  `2026-12-23-hevc-cpu-one-thread.md`, `2026-12-23-hevc-cpu-sse41.md` and
+  `2026-12-23-hevc-cpu-threads.md`). Until that gap is closed and the command line is wired to
   the decoder, no job is taken over from ffmpeg.
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has
