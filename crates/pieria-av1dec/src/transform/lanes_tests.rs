@@ -187,3 +187,64 @@ fn no_value_of_a_narrow_block_can_grow_past_what_is_allowed_for() {
         }
     }
 }
+
+/// Blocks whose coefficients sum to the most that lanes of 16 bits take, all in one place or
+/// spread with the signs of a line of the transform, against lanes of 32 bits: these hold
+/// every value the others might not.
+#[test]
+fn blocks_at_the_limit_of_narrow_lanes_are_those_of_wide_ones() {
+    let mut rng = Rng::new(11);
+    let grey = Plane::new(64, 64, 512, &Limits::default()).unwrap();
+    let mut near = 0;
+    for (tx_size, tx_type) in (0..19).flat_map(|size| (0..16).map(move |kind| (size, kind))) {
+        if !exists(tx_size, tx_type) {
+            continue;
+        }
+        let tr = Transform {
+            tx_size,
+            tx_type,
+            lossless: false,
+            bit_depth: 10,
+        };
+        let passes = Passes::of(&tr);
+        let (w, h) = (
+            (1usize << passes.log2_w).min(32),
+            (1usize << passes.log2_h).min(32),
+        );
+        for round in 0..24 {
+            let (rows, cols) = match round % 4 {
+                0 => (1, 1),
+                1 => (1, w),
+                2 => (h, 1),
+                _ => (h, w),
+            };
+            // The last row and column always, as they say how many there are.
+            let (row, col) = (rng.below(h as u64) as usize, rng.below(w as u64) as usize);
+            let (rows, cols) = (rows.max(row + 1), cols.max(col + 1));
+            let most = (0..32_000).rev().find(|&sum| passes.is_narrow(sum, rows));
+            let most = most.unwrap();
+            let places: Vec<_> = match round % 4 {
+                0 => vec![(row, col)],
+                1 => (0..cols).map(|col| (row, col)).collect(),
+                2 => (0..rows).map(|row| (row, col)).collect(),
+                _ => (0..rows).map(|i| (i, i * 7 % cols)).collect(),
+            };
+            let each = (most / places.len() as u32) as i32;
+            let (line, odd) = (rng.below(64) as f64, rng.below(2) == 0);
+            let mut coefs = Coefs::new();
+            for &(row, col) in &places {
+                let k = if places.len() > 1 { row.max(col) } else { 0 } as f64;
+                let angle = (2.0 * line + 1.0) * (k + f64::from(u8::from(odd)) / 2.0);
+                let sign = (angle * std::f64::consts::PI / 128.0).cos() < 0.0;
+                coefs.set(row, col, if sign { -each } else { each });
+            }
+            assert!(passes.is_narrow(coefs.sum, coefs.rows));
+            near += usize::from(coefs.sum + 64 > most);
+            let [narrow, narrow_twin] = with_twin(&tr, &coefs, &grey, true).unwrap();
+            let [wide, wide_twin] = with_twin(&tr, &coefs, &grey, false).unwrap();
+            assert!(narrow_twin == wide_twin, "{tr:?} {coefs:?}");
+            assert!(narrow == wide && wide == wide_twin, "{tr:?} {coefs:?}");
+        }
+    }
+    assert!(near > 1000, "{near}");
+}

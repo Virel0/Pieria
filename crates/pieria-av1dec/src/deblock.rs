@@ -409,4 +409,6 @@ use by_the_book::{Across, filter_samples, narrow, wide};
 #[cfg(test)]
 mod by_the_book;
 #[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
 mod tests;

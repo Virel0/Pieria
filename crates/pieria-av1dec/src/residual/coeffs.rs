@@ -482,3 +482,6 @@ impl<S: Symbols> Tile<'_, S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
