@@ -161,6 +161,9 @@ def load(path):
 def parse(body):
     """The nested lists of a braced initializer. An entry may be a number, a name, or a sum
     or product of them."""
+    # The text sets some negative entries with a space after their sign.
+    body = re.sub(r"(?<=[,{])(\s*)-\s+(?=\d)", r"\1-", body)
+    assert not re.search(r"-\s+\d", body), "a minus sign apart from its number"
     tokens = re.findall(r"[{},]|[^{},]+", body)
     stack = [[]]
     for tok in tokens:
@@ -289,6 +292,14 @@ def scan_file():
     write("scans", "The scan orders of the coefficients (9.2)", items)
 
 
+def check_filters(spec, nested):
+    """Interpolation filters' taps sum to one, 128: a lost sign shows here."""
+    if spec in ("Warped_Filters", "Upscale_Filter"):
+        assert all(sum(row) == 128 for row in nested), f"{spec}: taps don't sum to 128"
+    if spec == "Subpel_Filters":
+        assert all(sum(row) == 128 for kind in nested for row in kind), f"{spec}: taps"
+
+
 def plain_files():
     for stem, about, listed in PLAIN:
         items = []
@@ -297,6 +308,7 @@ def plain_files():
             nested = table(spec)
             sh = shape(nested)
             assert sh == [int(d) for d in expected.split("x")], f"{spec} has shape {sh}"
+            check_filters(spec, nested)
             doc = f"`{spec}`{dims(sh)}" + (", its entries one after another." if len(sh) > 1 else ".")
             items.append(const(spec.upper(), flatten(nested), doc))
         write(stem, about, items)
