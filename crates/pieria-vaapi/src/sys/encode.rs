@@ -44,8 +44,9 @@ pub(crate) struct EncodeSetup {
     pub(crate) coded_capacity: u32,
 }
 
-/// An encoding session. Dropping it waits for its jobs, then lets go of what it made: its coded
-/// buffers, its context, its surfaces and the pictures lent to it, and its display, in that order.
+/// An encoding session. Dropping it waits for its jobs, then lets go of what it made. The driver's
+/// part goes in this order, whatever the order here: its buffers, its context, then its surfaces
+/// and those lent to it, which the context keeps, then its display.
 pub(crate) struct EncodeSession {
     setup: EncodeSetup,
     context: Arc<Context>,
@@ -64,7 +65,6 @@ pub(crate) struct EncodeSession {
     /// Where a picture lent that can't be encoded where it is goes on its way in.
     copied: Vec<u8>,
     limits: Limits,
-    // Declared last: let go of after `drop` has destroyed everything made on it.
     display: Arc<Display>,
 }
 
@@ -237,7 +237,9 @@ impl Drop for EncodeSession {
     fn drop(&mut self) {
         let lent = self.lent.iter().flatten().map(Picture::surface);
         let own = self.sources.iter().chain(&self.reconstructed);
-        if let (true, io::Upload::Own(image)) = (finish(lent.chain(own)), &self.upload) {
+        finish(lent.chain(own));
+        let copying = self.sources.iter().any(|s| s.unfinished());
+        if let (false, io::Upload::Own(image)) = (copying, &self.upload) {
             let d = &self.display;
             // SAFETY: an image made on this display, destroyed once; every job on the surfaces it
             // was copied to is over.

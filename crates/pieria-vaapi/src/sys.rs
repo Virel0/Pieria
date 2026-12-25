@@ -62,10 +62,13 @@ pub(crate) struct Display {
 unsafe impl Send for Display {}
 // SAFETY: as above, and libva and its drivers lock their own state against calls made at once
 // (the same guide, whose example decodes on one thread and encodes the same surfaces on another,
-// through one display). What the guide leaves to the caller is each object's own order of use:
-// contexts and buffers belong to one session, whose methods take it whole, a context is destroyed
-// only by its last holder (`context`), and a surface two sessions share is written by neither while
-// the other holds it (`crate::slots`).
+// through one display). What the guide leaves to the caller is each object's own order of use. Only
+// a session's own methods, which take it whole, make its buffers and submit jobs on its context.
+// But any thread that waits for a surface may destroy the buffers of the jobs on it, and the
+// context after them, another session's too: every libva function may be called from any thread,
+// and these have one holder left and no job that uses them, so no other call can name them
+// (`context`, `surface`). A surface two sessions share is written by neither while the other holds it
+// (`crate::slots`).
 unsafe impl Sync for Display {}
 
 fn va_ok(status: ffi::Status) -> Result<(), Failure> {
@@ -300,3 +303,8 @@ impl Driver for System {
         self.display(device)?.attributes(profile, entrypoint, types)
     }
 }
+
+#[cfg(test)]
+pub(crate) mod fake;
+#[cfg(test)]
+mod tests;

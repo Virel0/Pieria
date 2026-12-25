@@ -82,10 +82,19 @@ Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it 
   context and config, and the surfaces it reads. They are let go of only after a wait for that
   surface said that the job is over, and the last holder destroys them. A session that ends, whether
   the size changed, something failed or its owner stopped early, first waits for all its surfaces,
-  lent ones too. A surface whose jobs are over isn't waited for again: the same driver crashed in
+  lent ones too. A job that another session submits meanwhile on a surface both hold is left to that
+  session. A surface whose jobs are over isn't waited for again: the same driver crashed in
   `vaSyncSurface` on one whose context was gone. If a driver's wait fails without saying that the
   job is over, what the job uses is never destroyed. libva's header doesn't say when a buffer may
   go, so buffers are held too.
+- **In which order.** `va.h` has surfaces destroyed only after every context that used them. So a
+  context holds the surfaces it was made for and those its jobs wrote or read, and whoever lets go
+  last, the driver's calls come in one order: buffers, context, config and surfaces, display. It
+  holds at most 64, so that sessions opened over and over can't fill the GPU's memory through an
+  encoder that goes on; a surface past that may go before the encoder's context. `pieria transcode`
+  doesn't come to that, as it refuses a stream whose size changes.
+- **Damaged pictures.** A driver says that decoding a picture failed when that picture is waited for.
+  A picture made from it is reported the same way, so a scaled job fails as an unscaled one does.
 - **How many spares.** As many as the pictures an encoder may hold: two waiting for it, one being
   handed over at each end, the first of the next segment and the three it keeps. Together they take
   at most four times `Limits::max_allocation`, and there are none where one surface is larger than
@@ -97,9 +106,9 @@ Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it 
   surface's corner, and range-mapped VC-1. These are read out.
 - **Waiting.** A surface is claimed for the length of a wait, and from `vaBeginPicture` to
   `vaEndPicture`, so a wait never falls between those two on another thread. An early build in which
-  it could had waits fail (`docs/observations/vaapi-surfaces.md`). That build also destroyed
-  contexts too soon, and why the claim is needed was not established. It is kept as a precaution: it
-  costs a lock.
+  it could had waits fail, and an experimental one with the claim switched off hung the GPU
+  (`docs/observations/vaapi-surfaces.md`). The first also destroyed contexts too soon, and what
+  caused either was not established. The claim costs a lock, and nothing runs without it.
 
 Processing (Decided 2026-12-25): a decoder can also change its pictures' size and bit depth with the
 driver's video processing (`VAEntrypointVideoProc`), from surface to surface, before they are lent
@@ -112,9 +121,12 @@ which leaves what the others wrote. They aren't put in the picture's own job, si
 out softer, by 4 dB of luma. Where a driver refuses these jobs, the encoder pads as before.
 A driver that refuses to process at all is found out by the first picture, as an unsupported
 stream (exit status 4): it is waited for at once, as a driver may take a job and fail it. Colour
-siting and range go with each picture, so a stream that changes them alone keeps its surfaces. Tone
-mapping, subtitles and Dolby Vision aren't done here: they stay with the Vulkan shader
-(`gpu-shaders.md`).
+siting and range go with each picture, so a stream that changes them alone keeps its surfaces. They
+are those of the picture's own sequence, also for pictures put out, reordered, after the next
+sequence has begun. That is so through VA-API only: the Vulkan shader, which NVDEC's and the
+processor's pictures go through as well, takes a new sequence's colour at once, for the last pictures
+of the one before too. Tone mapping, subtitles and Dolby Vision aren't done here: they stay with the
+Vulkan shader (`gpu-shaders.md`).
 
 Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within
 0.0003 of each other at 720, 480 and 360 rows. Encoded almost without loss, the driver's is up to

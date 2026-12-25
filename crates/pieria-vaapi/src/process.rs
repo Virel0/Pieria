@@ -20,7 +20,8 @@ pub struct Process {
     /// The bit depth to put pictures out at, 8 or 10; none keeps the stream's.
     pub bit_depth: Option<u8>,
     /// Where the stream's chroma samples sit, before and after: H.265's
-    /// `chroma_sample_loc_type` (Rec. ITU-T H.265, E.3.1), or H.264's.
+    /// `chroma_sample_loc_type` (Rec. ITU-T H.265, E.3.1), or H.264's. An H.264 or H.265 picture's
+    /// own sequence says, for it, in place of this and of `full_range`.
     pub chroma_location: u8,
     /// Whether samples use the full range.
     pub full_range: bool,
@@ -46,13 +47,14 @@ impl Processor {
         self.wanted = wanted;
     }
 
-    /// Processes the part `crop` names of the picture in `session`'s `slot`, with `held` others
-    /// held at most, fewer where `limits` leave no room. Opening for the first picture, or for one
-    /// of another size, is refused as unsupported where the driver does.
+    /// Processes the part `crop` names of the picture in `session`'s `slot`, with the chroma
+    /// location and range its sequence `said`, if it did, and with `held` others held at most,
+    /// fewer where `limits` leave no room. Opening for the first picture, or for one of another
+    /// size, is refused as unsupported where the driver does.
     pub(crate) fn run(
         &mut self,
         session: &mut Session,
-        (slot, crop): (usize, &Crop),
+        (slot, crop, said): (usize, &Crop, Option<(u8, bool)>),
         (held, limits): (usize, &Limits),
     ) -> Result<Picture, DecodeError> {
         let (mut setup, out) = setup(&self.wanted, crop, held)?;
@@ -64,7 +66,14 @@ impl Processor {
             }
             e => e,
         };
-        let colour = colour(&self.wanted);
+        let colour = colour(&match said {
+            Some((chroma_location, full_range)) => Process {
+                chroma_location,
+                full_range,
+                ..self.wanted
+            },
+            None => self.wanted,
+        });
         if let Some(open) = self.session.as_mut().filter(|s| *s.setup() == setup) {
             let (surface, written) = session.process(slot, (crop, colour), open)?;
             return Ok(Picture::new(surface, out, written));

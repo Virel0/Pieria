@@ -55,7 +55,7 @@ impl<T> Slots<T> {
     }
 
     /// Every surface, the slots' first.
-    pub(crate) fn all(&self) -> impl Iterator<Item = &Arc<T>> + Clone {
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Arc<T>> {
         self.held.iter().chain(&self.spare)
     }
 

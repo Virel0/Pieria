@@ -22,6 +22,26 @@ also destroyed contexts whose jobs weren't over (below), and the decoding thread
 lent pictures in the change that added the claim. With only the claim taken out of that change, none
 of 52 jobs failed.
 
+**Three GPU hangs.** Later the same day an experimental build hung the GPU three times within two
+seconds. It could switch off the claim, and have a second thread wait for lent pictures again. In the
+batch that ran at the time, 1920x1080 in 10 bits was scaled to 720 rows, ten times each way:
+
+| Claim | Second thread waits | Runs that failed |
+|---|---|---:|
+| off | yes | 10 of 10 |
+| on | yes | 0 of 10 |
+| off | no | 0 of 10 |
+| on | no | 0 of 10 |
+
+The failures were `vaRenderPicture` answering `VA_STATUS_ERROR_INVALID_BUFFER` and `vaSyncSurface`
+answering `VA_STATUS_ERROR_OPERATION_FAILED`. For each hang the kernel log had `Resetting vcs0 for
+preemption time out`, `context reset due to GPU hang` and `GPU HANG: ecode 11:4:a8ffff7d`. The GPU
+recovered by itself, and files made before and after had the same bytes.
+
+By their times the hangs belong to the first row. The likely reading is that without the claim a
+wait took a job's buffers for finished and destroyed them before the job was submitted, which fits
+`INVALID_BUFFER`. That is a reading of the code and the times, not proven, and it wasn't tried again.
+
 ## Contexts and surfaces with jobs left
 
 A stream whose pictures changed only in range or chroma siting made `pieria transcode` open another

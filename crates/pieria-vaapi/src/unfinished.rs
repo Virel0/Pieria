@@ -52,9 +52,11 @@ impl<T> Unfinished<T> {
             true => lock(&self.uses).drain(..submitted).collect(),
             false => Vec::new(),
         };
-        // Dropping what they use may wait for other surfaces.
-        drop(claim);
+        // Dropping what they use may wait for the surfaces they read, whose answer is theirs too:
+        // it is in before anybody else asks. No surface reads one that reads it, so nobody waits
+        // for this claim meanwhile.
         drop(over);
+        drop(claim);
         Some(answer)
     }
 

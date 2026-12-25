@@ -44,7 +44,7 @@ pub(crate) struct Setup {
 }
 
 /// A decoding session. Dropping it waits for its jobs, then lets go of its context, its surfaces
-/// and its display, in that order; each is destroyed by its last holder.
+/// and its display; each is destroyed by its last holder, a surface after its context.
 pub(crate) struct Session {
     context: Arc<Context>,
     limits: Limits,
@@ -185,7 +185,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // Those lent too, whoever holds them.
-        let _ = finish(self.slots.all());
+        finish(self.slots.all());
     }
 }
 

@@ -97,3 +97,28 @@ fn nobody_waits_while_a_picture_is_submitted() {
     });
     assert!(!surface.any());
 }
+
+/// Lets go slowly, then says so.
+struct Slow(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// What letting go finds out is there for whoever asks next, on any thread.
+#[test]
+fn nobody_is_answered_while_a_job_is_let_go_of() {
+    let gone = std::sync::Arc::default();
+    let surface = Unfinished::new();
+    surface.begin(Slow(std::sync::Arc::clone(&gone)));
+    let (waited, waiting) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| surface.wait(|| (true, waited.send(()).unwrap())));
+        waiting.recv().unwrap();
+        assert_eq!(surface.wait(|| (true, ())), None);
+        assert!(gone.load(std::sync::atomic::Ordering::SeqCst));
+    });
+}

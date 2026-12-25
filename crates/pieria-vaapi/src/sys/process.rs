@@ -34,7 +34,7 @@ pub(crate) struct Colour {
 }
 
 /// A session. Dropping it waits for its jobs, those of pictures still held too, then lets go of
-/// its context and its surfaces, in that order; each is destroyed by its last holder.
+/// its context and its surfaces; each is destroyed by its last holder, a surface after its context.
 pub(crate) struct ProcessSession {
     setup: ProcessSetup,
     context: Arc<Context>,
@@ -97,8 +97,12 @@ impl ProcessSession {
         let target = free
             .and_then(|i| self.targets.get(i))
             .ok_or(DecodeError::Internal("no surface free to process into"))?;
-        let settled = target.wait();
-        settled.map_err(|status| DecodeError::Va("vaSyncSurface", status))?;
+        // Whoever had the picture last made there was told how it went: here only its job matters.
+        if let Err(status) = target.wait()
+            && target.unfinished()
+        {
+            return Err(DecodeError::Va("vaSyncSurface", status));
+        }
         let written = self.submit_all(source, crop, target, colour)?;
         Ok((Arc::clone(target), written))
     }
@@ -222,7 +226,7 @@ fn rectangle([[x, y], [width, height]]: Area) -> Result<Rectangle, DecodeError> 
 impl Drop for ProcessSession {
     fn drop(&mut self) {
         // Those of pictures still held too, whoever holds them.
-        let _ = finish(self.targets.iter());
+        finish(self.targets.iter());
     }
 }
 

@@ -16,6 +16,18 @@ pub(crate) struct Libraries {
     _va: Library,
 }
 
+#[cfg(test)]
+impl Libraries {
+    /// No library but the test's own process: for a table of functions of its own (`fake`).
+    pub(super) fn none() -> Arc<Self> {
+        let own = || libloading::os::unix::Library::this().into();
+        Arc::new(Self {
+            _drm: own(),
+            _va: own(),
+        })
+    }
+}
+
 /// The libva functions Pieria calls.
 #[derive(Clone, Copy)]
 pub(crate) struct Functions {

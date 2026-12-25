@@ -59,6 +59,11 @@ pub(crate) trait Picture {
     fn restarts(&self) -> bool {
         false
     }
+    /// Where its chroma samples sit, as its sequence says, and whether its samples use the full
+    /// range; none where the codec's sequences don't say both.
+    fn colour(&self) -> Option<(u8, bool)> {
+        None
+    }
     /// Whether a session decodes only pictures of the profile it was opened for (VP9's profiles
     /// are separate VA-API profiles).
     fn fixed_profile() -> bool {
@@ -139,6 +144,9 @@ struct Opened {
     slot_formats: Vec<Format>,
     /// The range mapping of the picture last decoded into each slot.
     slot_maps: Vec<Option<[Option<u8>; 2]>>,
+    /// Where the chroma samples sit of the picture last decoded into each slot, and its range,
+    /// where its sequence says.
+    slot_colours: Vec<Option<(u8, bool)>>,
     /// Whether each slot holds a frame filled from another.
     filled: Vec<bool>,
     /// Whether each slot holds a picture handed to the driver, which it may put out.
@@ -316,6 +324,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             format: *format,
             slot_formats: vec![*format; usize::from(format.slots)],
             slot_maps: vec![None; usize::from(format.slots)],
+            slot_colours: vec![None; usize::from(format.slots)],
             filled: vec![false; usize::from(format.slots)],
             holds: vec![false; usize::from(format.slots)],
             dropped: 0,
@@ -343,6 +352,9 @@ impl Opened {
         self.session.renew(slot)?;
         if let Some(entry) = self.slot_formats.get_mut(slot) {
             *entry = *f;
+        }
+        if let Some(entry) = self.slot_colours.get_mut(slot) {
+            *entry = job.colour();
         }
         if let Some(entry) = self.slot_maps.get_mut(slot) {
             *entry = job.range_map();
@@ -374,6 +386,10 @@ impl Opened {
         let format = self.slot_formats.get(usize::from(from)).copied();
         if let (Some(format), Some(entry)) = (format, self.slot_formats.get_mut(usize::from(to))) {
             *entry = format;
+        }
+        let colour = self.slot_colours.get(usize::from(from)).copied();
+        if let (Some(colour), Some(entry)) = (colour, self.slot_colours.get_mut(usize::from(to))) {
+            *entry = colour;
         }
         Ok(())
     }
@@ -445,7 +461,8 @@ impl Opened {
             return Err(unsupported("processing a range-mapped picture"));
         }
         let held = to.lending.as_ref().map_or(0, |l| l.spare);
-        let at = (usize::from(slot), &crop);
+        let colour = self.slot_colours.get(usize::from(slot));
+        let at = (usize::from(slot), &crop, colour.copied().flatten());
         let mut picture = processor.run(&mut self.session, at, (held, &self.limits))?;
         let size = picture.size();
         self.frame.clear();
@@ -479,3 +496,6 @@ impl Opened {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

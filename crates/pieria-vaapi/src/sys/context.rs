@@ -1,13 +1,15 @@
 //! What a session makes besides surfaces: a config, a context made with it, and buffers made for
-//! that. Each is destroyed by its last holder, the buffers first, then the context and its config.
+//! that. Each is destroyed by its last holder, the buffers first, then the context and its config,
+//! then the surfaces it used, which it holds for that ([`Context::keep`]).
 //! A job is submitted through [`Buffers::submit`] alone, which has the surface it writes hold them
 //! all until somebody waited for it (`surface`), so nothing is destroyed under a job.
 
 use std::ffi::{c_int, c_void};
 use std::mem::size_of;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use super::surface::Made;
 use super::{Display, Surface};
 use crate::ffi::{self, ConfigAttrib, INVALID_ID, Id};
 
@@ -62,9 +64,18 @@ impl Drop for Config {
     }
 }
 
-/// A context, destroyed when it's dropped, before its config.
+/// The most surfaces a context keeps, those it was made for included: more than its own session and
+/// one that lends to it have. Only sessions opened over and over, each lending to the same one,
+/// come to more; past it a surface may go before the context, so that memory stays bounded.
+const MOST_KEPT: usize = 64;
+
+/// A context, destroyed when it's dropped, before its config and the surfaces it used.
 pub(super) struct Context {
     id: Id,
+    /// The surfaces it was made for, then those its jobs wrote or read: "surfaces can only be
+    /// destroyed after all contexts using these surfaces have been destroyed" (va.h,
+    /// `vaDestroySurfaces`).
+    used: Mutex<Vec<Arc<Made>>>,
     _config: Config,
     display: Arc<Display>,
 }
@@ -79,6 +90,7 @@ impl Context {
         targets: &[Arc<Surface>],
     ) -> Result<Arc<Self>, Failed> {
         let [width, height] = extent.map(|v| c_int::try_from(v).unwrap_or(0));
+        let used = targets.iter().map(|s| Arc::clone(s.made())).collect();
         let mut targets: Vec<Id> = targets.iter().map(|s| s.id()).collect();
         let count = c_int::try_from(targets.len()).unwrap_or(0);
         let display = Arc::clone(&config.display);
@@ -99,17 +111,28 @@ impl Context {
         })?;
         Ok(Arc::new(Self {
             id,
+            used: Mutex::new(used),
             _config: config,
             display,
         }))
+    }
+
+    /// Keeps `surfaces`, which a job of its is about to use, from being destroyed before it.
+    fn keep<'a>(&self, surfaces: impl Iterator<Item = &'a Surface>) {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        for made in surfaces.map(Surface::made) {
+            if used.len() < MOST_KEPT && !used.iter().any(|u| Arc::ptr_eq(u, made)) {
+                used.push(Arc::clone(made));
+            }
+        }
     }
 }
 
 impl Drop for Context {
     fn drop(&mut self) {
         // SAFETY: a context this display made, destroyed once, by its last holder: none of
-        // its buffers is left, nor a surface with an unfinished job of its. Its config is dropped
-        // after this.
+        // its buffers is left, nor a surface with an unfinished job of its. Its config and the
+        // surfaces it used are dropped after this.
         let _ = unsafe { (self.display.f.destroy_context)(self.display.handle, self.id) };
     }
 }
@@ -127,7 +150,7 @@ pub(super) struct Buffers {
 /// What a job uses besides the buffers it's made of and the surface it writes.
 #[derive(Default)]
 pub(super) struct Uses {
-    /// The surfaces it reads, but for those of the session it belongs to (`surface::finish`).
+    /// The surfaces it reads, but for those of the session it belongs to, which its context keeps.
     pub(super) reads: Vec<Arc<Surface>>,
     /// The buffer it writes, where it writes one.
     pub(super) _writes: Option<Arc<Buffers>>,
@@ -210,6 +233,7 @@ impl Buffers {
         let mut ids = self.ids.clone();
         let count = c_int::try_from(ids.len()).unwrap_or(0);
         let d = &context.display;
+        context.keep(std::iter::once(target).chain(uses.reads.iter().map(|s| &**s)));
         let _claim = target.claim();
         // Before anything is submitted, so a job that fails part way is waited for too.
         target.hold(self, uses);
