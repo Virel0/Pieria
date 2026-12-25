@@ -7,6 +7,8 @@ use std::array::from_fn;
 
 #[cfg(test)]
 use super::Strength;
+use crate::picture::Either;
+use crate::plane::Sample;
 use crate::util::at;
 
 /// The samples at one distance from the edge, one for each place, or a mask of them: -1 or 0.
@@ -45,8 +47,46 @@ pub(crate) trait Eight: Lanes {
     fn load(has: Self::Has, from: &[u16; 8]) -> Self;
     /// The samples held.
     fn store(self) -> [u16; 8];
+    /// The first eight samples of `row`, those past its end 0.
+    #[inline(always)]
+    fn take<T: Sample>(has: Self::Has, row: &[T]) -> Self {
+        Self::load(has, &eight(row))
+    }
+    /// Writes the samples held to `row`, as far as it goes: the low bits of each that a sample
+    /// has.
+    #[inline(always)]
+    fn give<T: Sample>(self, row: &mut [T]) {
+        put_eight(row, self.store());
+    }
     /// The rows of eight by eight samples turned into its columns.
     fn turned(rows: [Self; 8]) -> [Self; 8];
+}
+
+/// Eight samples from `row`, those past its end 0.
+#[inline(always)]
+pub(crate) fn eight<T: Sample>(row: &[T]) -> [u16; 8] {
+    #[inline(always)]
+    fn widened<S: Copy + Into<u16>>(row: &[S]) -> [u16; 8] {
+        if let Some(row) = row.first_chunk::<8>() {
+            return row.map(Into::into);
+        }
+        let mut some = [0; 8];
+        some.iter_mut().zip(row).for_each(|(to, &v)| *to = v.into());
+        some
+    }
+    match T::either(row) {
+        Either::Bytes(row) => widened(row),
+        Either::Words(row) => widened(row),
+    }
+}
+
+/// Writes `from` to `row`, as far as it goes: the low bits of each that a sample has.
+#[inline(always)]
+pub(crate) fn put_eight<T: Sample>(row: &mut [T], from: [u16; 8]) {
+    match T::either_mut(row) {
+        Either::Bytes(row) => row.iter_mut().zip(from).for_each(|(to, v)| *to = v as u8),
+        Either::Words(row) => row.iter_mut().zip(from).for_each(|(to, v)| *to = v),
+    }
 }
 
 /// Work on the lanes of eight places.

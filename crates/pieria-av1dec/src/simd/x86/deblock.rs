@@ -5,12 +5,32 @@
 //! processor makes, [`Sse41`].
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_cmpgt_epi16, _mm_max_epi16,
-    _mm_min_epi16, _mm_movemask_epi8, _mm_set1_epi16, _mm_srai_epi16, _mm_sub_epi16,
+    __m128i, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_cmpgt_epi16, _mm_cvtepu8_epi16,
+    _mm_loadl_epi64, _mm_max_epi16, _mm_min_epi16, _mm_movemask_epi8, _mm_packus_epi16,
+    _mm_set1_epi16, _mm_srai_epi16, _mm_storel_epi64, _mm_sub_epi16,
 };
 
 use super::{Sse41, load, store, transposed};
-use crate::deblock::lines::{Eight, Job, Lanes};
+use crate::deblock::lines::{Eight, Job, Lanes, eight, put_eight};
+use crate::picture::Either;
+use crate::plane::Sample;
+
+/// Eight samples of 8 bits in the lanes of a register.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load_bytes(from: &[u8; 8]) -> __m128i {
+    // SAFETY: the array holds the 8 bytes read, and the load needs no alignment.
+    _mm_cvtepu8_epi16(unsafe { _mm_loadl_epi64(from.as_ptr().cast()) })
+}
+
+/// The low 8 bits of each lane of a register into `to`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn store_bytes(to: &mut [u8; 8], v: __m128i) {
+    let low = _mm_and_si128(v, _mm_set1_epi16(0xFF));
+    // SAFETY: the array holds the 8 bytes written, and the store needs no alignment.
+    unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), _mm_packus_epi16(low, low)) }
+}
 
 /// [`super::super::deblock::run`].
 #[target_feature(enable = "sse4.1")]
@@ -105,6 +125,32 @@ impl Eight for Words {
         // SAFETY: as in `splat`.
         unsafe { store(&mut to, self.0) };
         to
+    }
+
+    #[inline(always)]
+    fn take<T: Sample>(has: Sse41, row: &[T]) -> Self {
+        // SAFETY: as in `splat`.
+        let whole = match T::either(row) {
+            Either::Bytes(row) => row.first_chunk().map(|row| unsafe { load_bytes(row) }),
+            Either::Words(row) => row.first_chunk().map(|row| unsafe { load(row) }),
+        };
+        whole.map_or_else(|| Self::load(has, &eight(row)), |row| Self(row, has))
+    }
+
+    #[inline(always)]
+    fn give<T: Sample>(self, row: &mut [T]) {
+        // SAFETY: as in `splat`.
+        let whole = match T::either_mut(row) {
+            Either::Bytes(row) => row
+                .first_chunk_mut()
+                .map(|row| unsafe { store_bytes(row, self.0) }),
+            Either::Words(row) => row
+                .first_chunk_mut()
+                .map(|row| unsafe { store(row, self.0) }),
+        };
+        if whole.is_none() {
+            put_eight(row, self.store());
+        }
     }
 
     #[inline(always)]

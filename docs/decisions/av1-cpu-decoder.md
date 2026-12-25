@@ -172,7 +172,10 @@ superres and film grain.
   both (`docs/benchmarks/2026-12-24-av1-cpu-coefficients.md`), and the inverse transforms in
   SSE4.1 (`docs/benchmarks/2026-12-24-av1-cpu-transforms.md`). So did the loop filter and
   the costs of CDEF's directions, and the CDEF filter of samples held in bytes has a kernel of
-  its own (`docs/benchmarks/2026-12-24-av1-cpu-loop-filters.md`).
+  its own (`docs/benchmarks/2026-12-24-av1-cpu-loop-filters.md`). The loop filter's lanes take
+  a row's samples and give them back themselves, bytes widened and narrowed in the register
+  where they went through an array of 16-bit numbers
+  (`docs/benchmarks/2026-12-24-av1-cpu-edges.md`).
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
     No row of a plane is reached through a pointer. A symbol is too little to ask the

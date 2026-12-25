@@ -96,29 +96,6 @@ impl FrameCtx<'_> {
     }
 }
 
-/// Eight samples from `row`, those past its end 0.
-#[inline(always)]
-fn eight<T: Sample>(row: &[T]) -> [u16; 8] {
-    if let Some(row) = row.first_chunk::<8>() {
-        return row.map(Into::into);
-    }
-    let mut some = [0; 8];
-    some.iter_mut().zip(row).for_each(|(to, &v)| *to = v.into());
-    some
-}
-
-/// Writes `from` to `row`, as far as it goes.
-#[inline(always)]
-fn put_eight<T: Sample>(row: &mut [T], from: [u16; 8]) {
-    if let Some(row) = row.first_chunk_mut::<8>() {
-        *row = from.map(|v| T::narrow(v as i16));
-    } else {
-        row.iter_mut()
-            .zip(from)
-            .for_each(|(to, v)| *to = T::narrow(v as i16));
-    }
-}
-
 /// The vertical edges of two lines of a plane's blocks, one above the other.
 struct Vertical<'a, T: Copy> {
     lines: [Option<Line<'a>>; 2],
@@ -205,13 +182,9 @@ fn across_rows<V: Eight, T: Sample, const LEN: usize>(
     let mut rows = [zero; 2];
     let [near, far] = &mut rows;
     for (i, row) in to.rows_mut(from, y, 2 * half, 8).enumerate() {
-        put(near, i, V::load(has, &eight(row)));
+        put(near, i, V::take(has, row));
         if LEN == 16 {
-            put(
-                far,
-                i,
-                V::load(has, &eight(row.get(8..).unwrap_or_default())),
-            );
+            put(far, i, V::take(has, row.get(8..).unwrap_or_default()));
         }
     }
     let [near, far] = rows;
@@ -236,14 +209,14 @@ fn across_rows<V: Eight, T: Sample, const LEN: usize>(
         let far = V::turned([q0, q1, q2, q3, q4, q5, q6, q7]);
         for (row, (near, far)) in to.rows_mut(from, y, 16, 8).zip(near.iter().zip(far)) {
             let (before, after) = row.split_at_mut(8.min(row.len()));
-            put_eight(before, near.store());
-            put_eight(after, far.store());
+            near.give(before);
+            far.give(after);
         }
     } else {
         let [_, _, _, p3, p2, p1, p0, q0, q1, q2, q3, ..] = lines;
         let near = V::turned([p3, p2, p1, p0, q0, q1, q2, q3]);
         for (row, near) in to.rows_mut(from, y, 8, 8).zip(near) {
-            put_eight(row, near.store());
+            near.give(row);
         }
     }
     used
@@ -340,13 +313,13 @@ fn across_columns<V: Eight, T: Sample, const LEN: usize>(
     let mut lines: Lines<V> = [V::splat(has, 0); 14];
     let inner = lines.iter_mut().skip(EDGE - r);
     for (line, row) in inner.zip(to.rows_mut(x, y, 8, 2 * r)) {
-        *line = V::load(has, &eight(row));
+        *line = V::take(has, row);
     }
     let used = filtered::<V, LEN>(&mut lines, limits, depth);
     if used != [false; 3] {
         let inner = lines.iter().skip(EDGE - r);
         for (line, row) in inner.zip(to.rows_mut(x, y, 8, 2 * r)) {
-            put_eight(row, line.store());
+            line.give(row);
         }
     }
     used

@@ -41,9 +41,29 @@ mod both {
     impl Job for Deblock<'_> {
         #[inline(always)]
         fn run<V: Eight>(self, has: V::Has) {
-            let mut lines = self.lines.each_ref().map(|line| V::load(has, line));
+            // As a plane's rows are taken and given: bytes at 8 bits, whatever the lines hold
+            // above them.
+            let bytes = self.depth == 8;
+            let take = |line: &[u16; 8]| {
+                if bytes {
+                    V::take(has, &line.map(|v| v as u8))
+                } else {
+                    V::take(has, line)
+                }
+            };
+            let give = |lanes: V| {
+                let (mut row, mut wide) = ([0u8; 8], [0u16; 8]);
+                if bytes {
+                    lanes.give(&mut row);
+                    row.map(u16::from)
+                } else {
+                    lanes.give(&mut wide);
+                    wide
+                }
+            };
+            let mut lines = self.lines.each_ref().map(take);
             let [a, b, c, d, e, f, g, h, ..] = lines;
-            self.out.1 = V::turned([a, b, c, d, e, f, g, h]).map(V::store);
+            self.out.1 = V::turned([a, b, c, d, e, f, g, h]).map(give);
             let [limit, blimit, thresh] = self.limits.each_ref().map(|v| V::load(has, v));
             let limits = lines::Limits {
                 limit,
@@ -56,7 +76,7 @@ mod both {
                 8 => filtered::<V, 8>(&mut lines, &limits, self.depth),
                 _ => filtered::<V, 16>(&mut lines, &limits, self.depth),
             };
-            self.out.0 = lines.map(V::store);
+            self.out.0 = lines.map(give);
         }
     }
 

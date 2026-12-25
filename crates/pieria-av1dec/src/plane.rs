@@ -34,6 +34,10 @@ pub(crate) trait Sample:
     fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize);
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
+    /// The samples `row`, whichever they are.
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]>;
+    /// [`Sample::either`], to write.
+    fn either_mut(row: &mut [Self]) -> Either<&mut [u8], &mut [u16]>;
 }
 
 impl Sample for u8 {
@@ -60,6 +64,16 @@ impl Sample for u8 {
     fn pool(pools: &Pools) -> &Pool<Self> {
         &pools.bytes
     }
+
+    #[inline(always)]
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]> {
+        Either::Bytes(row)
+    }
+
+    #[inline(always)]
+    fn either_mut(row: &mut [Self]) -> Either<&mut [u8], &mut [u16]> {
+        Either::Bytes(row)
+    }
 }
 
 impl Sample for u16 {
@@ -85,6 +99,16 @@ impl Sample for u16 {
 
     fn pool(pools: &Pools) -> &Pool<Self> {
         &pools.words
+    }
+
+    #[inline(always)]
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]> {
+        Either::Words(row)
+    }
+
+    #[inline(always)]
+    fn either_mut(row: &mut [Self]) -> Either<&mut [u8], &mut [u16]> {
+        Either::Words(row)
     }
 }
 
