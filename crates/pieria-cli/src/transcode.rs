@@ -106,6 +106,7 @@ use serde::Serialize;
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
+use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
 use crate::input::open_audio;
 #[cfg(test)]
@@ -338,6 +339,7 @@ fn run_threads(
     sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
+    let encoding_on = encoding.settled;
     let run = |decoder: &mut Decoder<'_>| {
         let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
         lending.set(lending.get() && auto && decoder.api() == "vaapi");
@@ -349,6 +351,9 @@ fn run_threads(
     let vulkan = OnceCell::new();
     let ran = if let Some(on) = process_on {
         cpu::with_decoder(input.codec, (None, &limits), Some((&vulkan, on)), run)
+    } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
+        let node = setup::node_beside(o, encoding_on).flatten();
+        vaapi::with_decoder((input.codec, node), &limits, run)
     } else {
         let exact = || vp9_choice::exact_vulkan(&limits);
         let apis = (o.api, api);

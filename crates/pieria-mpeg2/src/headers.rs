@@ -112,6 +112,16 @@ impl Sequence {
             self.height.div_ceil(32) * 32
         }
     }
+
+    /// The macroblock rows of a picture of `structure`: a frame's, or a field's half as many.
+    pub(crate) fn mb_rows(&self, structure: Structure) -> usize {
+        let lines = if structure == Structure::Frame {
+            16
+        } else {
+            32
+        };
+        self.coded_height() as usize / lines
+    }
 }
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {
@@ -133,6 +143,12 @@ impl Default for Matrices {
 }
 
 impl Matrices {
+    /// The matrices in the order a stream sends their weights, the default zigzag (7.3.1).
+    pub(crate) fn as_sent(&self) -> [[u8; 64]; 4] {
+        self.0
+            .map(|m| SCAN[0].map(|place| m.get(usize::from(place)).copied().unwrap_or(0)))
+    }
+
     /// Reads a matrix sent in the default zigzag order (7.3.1) into the matrices `which`
     /// lists.
     fn load(&mut self, bits: &mut Bits<'_>, which: &[usize]) {
@@ -297,21 +313,50 @@ impl Structure {
     }
 }
 
-/// A picture coding extension (6.2.3.1).
+/// A picture coding extension (6.2.3.1), each field as the specification names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Coding {
-    /// `f_code[s][t]`.
-    pub(crate) f_code: [[u8; 2]; 2],
-    pub(crate) intra_dc_precision: u8,
-    pub(crate) structure: Structure,
-    pub(crate) top_field_first: bool,
-    pub(crate) frame_pred_frame_dct: bool,
-    pub(crate) concealment_motion_vectors: bool,
-    pub(crate) q_scale_type: bool,
-    pub(crate) intra_vlc_format: bool,
-    pub(crate) alternate_scan: bool,
-    pub(crate) repeat_first_field: bool,
-    pub(crate) progressive_frame: bool,
+pub struct Coding {
+    /// `f_code[s][t]`: forward then backward, each horizontal then vertical.
+    pub f_code: [[u8; 2]; 2],
+    /// `intra_dc_precision`, 0 for 8 bits to 3 for 11.
+    pub intra_dc_precision: u8,
+    /// `picture_structure`.
+    pub structure: Structure,
+    /// `top_field_first`.
+    pub top_field_first: bool,
+    /// `frame_pred_frame_dct`.
+    pub frame_pred_frame_dct: bool,
+    /// `concealment_motion_vectors`.
+    pub concealment_motion_vectors: bool,
+    /// `q_scale_type`.
+    pub q_scale_type: bool,
+    /// `intra_vlc_format`.
+    pub intra_vlc_format: bool,
+    /// `alternate_scan`.
+    pub alternate_scan: bool,
+    /// `repeat_first_field`.
+    pub repeat_first_field: bool,
+    /// `progressive_frame`.
+    pub progressive_frame: bool,
+}
+
+impl Coding {
+    /// The coding of a field picture that never came, for concealing it.
+    pub(crate) fn concealing(structure: Structure) -> Self {
+        Self {
+            f_code: [[15; 2]; 2],
+            intra_dc_precision: 0,
+            structure,
+            top_field_first: false,
+            frame_pred_frame_dct: false,
+            concealment_motion_vectors: false,
+            q_scale_type: false,
+            intra_vlc_format: false,
+            alternate_scan: false,
+            repeat_first_field: false,
+            progressive_frame: false,
+        }
+    }
 }
 
 /// A picture coding extension after its identifier.

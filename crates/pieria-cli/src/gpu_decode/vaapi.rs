@@ -10,13 +10,16 @@ use pieria_vaapi::{DecodeError, DeviceStatus, Profile, Vaapi};
 use super::Decoder;
 use super::nvdec::Api;
 use super::process::Wanted;
+use super::run::Stopped;
 use crate::Failure;
 
-/// Why VA-API doesn't take MPEG-2.
-const NO_MPEG2: &str = "MPEG-2 isn't decoded through VA-API yet";
+/// Why `--api vaapi` doesn't take MPEG-2.
+pub(crate) const NO_MPEG2: &str =
+    "MPEG-2 goes through VA-API only where --api auto finds it does, in transcode";
 
 /// Whether a stream of `codec` is decoded through VA-API, as `api` asks: always with `--api
-/// vaapi` (which refuses AV1, not decoded through VA-API yet); with `auto`, for H.264 and H.265
+/// vaapi` (which refuses AV1, not decoded through VA-API yet, and MPEG-2, which `transcode` alone
+/// sends there, [`takes_mpeg2`]); with `auto`, for H.264 and H.265
 /// with no `--device` (which numbers Vulkan's devices there), where `vulkan_offers` says no
 /// Vulkan device offers the codec's decoding and `vaapi_offers` says a VA-API driver decodes one
 /// of its profiles. VC-1 goes through VA-API only when asked for: Pieria doesn't choose a GPU
@@ -77,15 +80,56 @@ pub(crate) fn processes(
     vulkan_offers: &dyn Fn(Codec) -> bool,
     vaapi_processes: &dyn Fn(Codec) -> bool,
 ) -> bool {
+    plain(wanted)
+        && chosen(Api::Auto, codec, device, vulkan_offers, vaapi_processes).unwrap_or(false)
+}
+
+/// Whether `wanted` asks for no more than what a VA-API driver does with a picture: another size, of
+/// even sides, or bit depth.
+fn plain(wanted: &Wanted) -> bool {
     let plain = Wanted {
         scale: wanted.scale,
         depth: wanted.depth,
         ..Wanted::default()
     };
     let even = wanted.scale.is_none_or(|s| s.iter().all(|v| v % 2 == 0));
-    *wanted == plain
-        && even
-        && chosen(Api::Auto, codec, device, vulkan_offers, vaapi_processes).unwrap_or(false)
+    *wanted == plain && even
+}
+
+/// Whether the VA-API driver of the render node numbered `node`, or of the first that decodes
+/// MPEG-2, takes such a stream of pictures of `size` and changes them as `wanted` asks: seen by
+/// opening a decoder for it, so that the stream goes to the processor where it doesn't before
+/// anything is decoded or written.
+pub(crate) fn takes_mpeg2(
+    node: Option<usize>,
+    size: [u32; 2],
+    wanted: &Wanted,
+    limits: &Limits,
+) -> bool {
+    plain(wanted)
+        && (!wanted.any() || processes_at(node))
+        && Vaapi::open().is_ok_and(|va| va.takes_mpeg2(node, size, limits).is_ok())
+}
+
+/// Whether the VA-API driver of the render node numbered `node`, or without a number of any,
+/// processes video.
+fn processes_at(node: Option<usize>) -> bool {
+    let name = node.map(|n| {
+        pieria_vaapi::render_nodes()
+            .into_iter()
+            .nth(n)
+            .map(|n| n.name)
+    });
+    pieria_vaapi::capabilities()
+        .devices
+        .iter()
+        .filter(|d| d.status == DeviceStatus::Available)
+        .filter(|d| name.as_ref().is_none_or(|n| n.as_ref() == Some(&d.node)))
+        .any(|d| d.profiles.iter().any(processes_video))
+}
+
+fn processes_video(p: &Profile) -> bool {
+    p.entrypoints.iter().any(|e| e == "video-processing")
 }
 
 /// What VA-API's decoders take of `p`: another size or bit depth; none where it asks for more.
@@ -109,7 +153,7 @@ fn offers(codec: Codec, processing: bool) -> bool {
         Codec::Av1 => "av1-",
         Codec::Vc1 => "vc1-",
         Codec::Vp9 => "vp9-",
-        Codec::Mpeg2 => return false,
+        Codec::Mpeg2 => "mpeg2-",
     };
     pieria_vaapi::capabilities()
         .devices
@@ -117,8 +161,8 @@ fn offers(codec: Codec, processing: bool) -> bool {
         .filter(|d| d.status == DeviceStatus::Available)
         .any(|d| {
             let decodes = |p: &Profile| p.profile.starts_with(prefix) && p.decode.is_some();
-            let processes = |p: &Profile| p.entrypoints.iter().any(|e| e == "video-processing");
-            d.profiles.iter().any(decodes) && (!processing || d.profiles.iter().any(processes))
+            d.profiles.iter().any(decodes)
+                && (!processing || d.profiles.iter().any(processes_video))
         })
 }
 
@@ -141,14 +185,28 @@ pub(crate) fn decoder<'g>(
         Codec::Vc1 => Ok(Decoder::VaVc1(Box::new(vaapi.vc1_decoder(device, limits)))),
         Codec::Av1 => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
         Codec::Vp9 => Ok(Decoder::VaVp9(Box::new(vaapi.vp9_decoder(device, limits)))),
-        Codec::Mpeg2 => Err(Failure::new(4, NO_MPEG2)),
+        Codec::Mpeg2 => Ok(Decoder::VaMpeg2(Box::new(
+            vaapi.mpeg2_decoder(device, limits),
+        ))),
     }
 }
 
-/// The exit status and message for a decoding error through VA-API: 4 where libva or the
+/// Runs `body` with the decoder [`decoder`] gives: for a stream already settled to go through
+/// VA-API.
+pub(crate) fn with_decoder<R>(
+    (codec, device): (Codec, Option<usize>),
+    limits: &Limits,
+    body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
+) -> Result<R, Stopped> {
+    let mut vaapi = None;
+    body(&mut decoder(&mut vaapi, codec, device, limits)?)
+}
+
+/// The exit status and message for a decoding error through VA-API: a stream error's own; 4 where libva or the
 /// stream's decoding is missing here, 1 where writing failed, 5 where the driver failed.
 pub(crate) fn failure(e: DecodeError) -> Failure {
     let code = match e {
+        DecodeError::Stream(e) => return crate::failure(e),
         DecodeError::NoLibrary | DecodeError::Unsupported(_) => 4,
         DecodeError::Write(_) => 1,
         _ => 5,

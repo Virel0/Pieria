@@ -7,7 +7,7 @@ use crate::block::Corrupt;
 use crate::frame::{Out, RowInfo};
 use crate::macroblock::{self, Ctx, State};
 use crate::reconstruct::{blocks, prediction};
-use crate::tables::{INTRA, MB_ESCAPE};
+use crate::tables::{INTRA, MB_ESCAPE, TABLES};
 
 /// Decodes the slices of macroblock row `row`, `slices` being each one's bytes after its start
 /// code, into `out`, noting in `info` what each macroblock got.
@@ -26,6 +26,38 @@ pub(crate) fn row<'s>(
     }
 }
 
+/// A slice's header (6.2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Header {
+    /// `quantiser_scale_code`, 1 to 31.
+    pub(crate) scale_code: u8,
+    /// `intra_slice`.
+    pub(crate) intra: bool,
+}
+
+/// Reads a slice's header, leaving `bits` at its first macroblock; `extended_rows` where it
+/// carries `slice_vertical_position_extension`, read when the slices were found.
+pub(crate) fn header(bits: &mut Bits<'_>, extended_rows: bool) -> Result<Header, Corrupt> {
+    if extended_rows {
+        bits.skip(3);
+    }
+    let scale_code = bits.read(5) as u8;
+    if scale_code == 0 {
+        return Err(Corrupt);
+    }
+    let mut intra = false;
+    if bits.bit() {
+        // slice_extension_flag, then intra_slice, slice_picture_id_enable, slice_picture_id, and
+        // any extra_information_slice bytes, each after a set bit.
+        intra = bits.bit();
+        bits.skip(7);
+        while bits.bit() {
+            bits.skip(8);
+        }
+    }
+    Ok(Header { scale_code, intra })
+}
+
 /// Decodes one slice.
 fn slice(
     ctx: &Ctx<'_>,
@@ -35,27 +67,11 @@ fn slice(
     info: &mut RowInfo,
 ) -> Result<(), Corrupt> {
     let mut bits = Bits::new(data);
-    if ctx.p.extended_rows {
-        bits.skip(3); // slice_vertical_position_extension, read when the slices were found
-    }
-    let scale_code = bits.read(5) as u8;
-    if scale_code == 0 {
-        return Err(Corrupt);
-    }
-    if bits.peek(1) == 1 {
-        // slice_extension_flag, intra_slice, slice_picture_id_enable, slice_picture_id, then
-        // any extra_information_slice bytes, each after a set bit.
-        bits.skip(9);
-        while bits.bit() {
-            bits.skip(8);
-        }
-    } else {
-        bits.skip(1);
-    }
+    let Header { scale_code, .. } = header(&mut bits, ctx.p.extended_rows)?;
     let mut st = State::new(scale_code, ctx.p);
     let mut previous: Option<usize> = None;
     loop {
-        let increment = address_increment(&mut bits, ctx)?;
+        let increment = address_increment(&mut bits, ctx.p.mb_width)?;
         let address = match previous {
             None => increment - 1,
             Some(p) => p + increment,
@@ -92,13 +108,13 @@ fn slice(
 }
 
 /// Reads `macroblock_address_increment` with any `macroblock_escape`s before it (6.3.17).
-fn address_increment(bits: &mut Bits<'_>, ctx: &Ctx<'_>) -> Result<usize, Corrupt> {
+pub(crate) fn address_increment(bits: &mut Bits<'_>, mb_width: usize) -> Result<usize, Corrupt> {
     let mut escapes = 0usize;
     loop {
-        match ctx.t.address.read(bits).ok_or(Corrupt)? {
+        match TABLES.address.read(bits).ok_or(Corrupt)? {
             MB_ESCAPE => {
                 escapes += 33;
-                if escapes > ctx.p.mb_width {
+                if escapes > mb_width {
                     return Err(Corrupt);
                 }
             }

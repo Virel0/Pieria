@@ -18,6 +18,8 @@ pub enum DecodeError {
     Driver(&'static str),
     /// The stream or a driver's answer went past Pieria's limits.
     Limit(pieria_core::Error),
+    /// The stream breaks a rule its headers must keep, and can't be gone on with (MPEG-2's).
+    Stream(pieria_core::Error),
     /// Handing a decoded picture on failed.
     Write(std::io::ErrorKind),
     /// A state Pieria's own checks rule out: a bug, named.
@@ -34,6 +36,7 @@ impl fmt::Display for DecodeError {
             }
             Self::Driver(what) => write!(f, "the VA-API driver answered {what}"),
             Self::Limit(_) => f.write_str("the stream goes past Pieria's limits"),
+            Self::Stream(e) => write!(f, "{e}"),
             Self::Write(kind) => write!(f, "can't write the output: {kind}"),
             Self::Internal(what) => write!(f, "the decoder went wrong: {what}"),
         }

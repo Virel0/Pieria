@@ -9,6 +9,9 @@
 //! transform (`docs/decisions/mpeg2-idct.md`). Damaged slices don't stop it: what they hide is
 //! concealed and counted. MPEG-1 video and the scalable extensions are refused as unsupported.
 //!
+//! [`jobs::Stream`] reads a stream the same way but decodes nothing: it hands each picture on for a
+//! GPU's decoder, with the frames it predicts from and when each is shown.
+//!
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): a frame's
 //! planes and a picture's bytes are each one allocation.
 
@@ -18,9 +21,11 @@ mod bits;
 mod block;
 mod conceal;
 mod decoder;
+mod filler;
 mod frame;
 pub mod headers;
 mod idct;
+pub mod jobs;
 mod macroblock;
 mod motion;
 mod output;

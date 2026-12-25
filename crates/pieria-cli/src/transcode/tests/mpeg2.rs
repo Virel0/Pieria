@@ -47,6 +47,28 @@ fn decodes_mpeg2_as_ffmpeg_does_at_the_files_times() {
 }
 
 #[test]
+fn frames_coded_as_two_fields_come_once_each_at_their_times() {
+    // Both fields in one packet, or each in its own, the second timed or not.
+    for (name, first) in [
+        ("mpeg2-fields-96x64.mkv", 40),
+        ("mpeg2-fields-96x64.ts", 1440),
+        ("mpeg2-field-packets-96x64.ts", 1440),
+        ("mpeg2-untimed-fields-96x64.ts", 1440),
+    ] {
+        let (got, _, ended) = decoded_on_the_processor(&files().join(name));
+        assert_eq!(ended, Ok(10), "{name}");
+        let (times, frames): (Vec<i64>, Vec<u32>) = got.into_iter().unzip();
+        let want: Vec<i64> = (0..10).map(|n| (first + 40 * n) * 1_000_000).collect();
+        assert_eq!(
+            frames,
+            crcs(&files().join("mpeg2-fields-96x64.crc")),
+            "{name}"
+        );
+        assert_eq!(times, want, "{name}");
+    }
+}
+
+#[test]
 fn a_later_run_starts_at_a_keyframe_and_leaves_its_leading_pictures_out() {
     for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-open-gop-176x144.ts"] {
         let path = files().join(name);

@@ -64,6 +64,11 @@ pub(crate) trait Picture {
     fn colour(&self) -> Option<(u8, bool)> {
         None
     }
+    /// Whether it adds to the picture its slot holds already: the second field of an MPEG-2 frame
+    /// coded as two, decoded into the surface its first is in.
+    fn continues(&self) -> bool {
+        false
+    }
     /// Whether a session decodes only pictures of the profile it was opened for (VP9's profiles
     /// are separate VA-API profiles).
     fn fixed_profile() -> bool {
@@ -349,7 +354,9 @@ impl Opened {
             ));
         }
         let slot = usize::from(job.slot());
-        self.session.renew(slot)?;
+        if !job.continues() {
+            self.session.renew(slot)?;
+        }
         if let Some(entry) = self.slot_formats.get_mut(slot) {
             *entry = *f;
         }

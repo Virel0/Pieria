@@ -33,7 +33,9 @@ use crate::{Failure, failure};
 /// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
 /// ([`encode::after_processor`]); none is status 4.
-/// MPEG-2 always goes to the processor, its pictures processed or not ([`processed_on`]).
+/// MPEG-2 goes to the processor, its pictures processed or not ([`processed_on`]), but with `auto`
+/// through VA-API where the encoder is VA-API's and its GPU takes the stream
+/// ([`mpeg2_beside_encoder`]).
 pub(crate) fn decoding(
     o: &Options,
     processing: &Wanted,
@@ -71,7 +73,38 @@ pub(crate) fn decoding(
         }
         Choice::Vulkan | Choice::Vaapi | Choice::Nvenc => None,
     };
+    let mpeg2 = o.api == Api::Auto && codec == Codec::Mpeg2;
+    if mpeg2 && mpeg2_beside_encoder(o, processing, details, settled) {
+        return Ok((Api::Vaapi, settled));
+    }
     Ok((Api::Cpu, settled))
+}
+
+/// The render node to decode MPEG-2 on for the encoder `settled`, or else the one `o` names: a
+/// VA-API encoder's own (none: the first that decodes it); no node for an encoder that takes
+/// pictures from host memory, which the processor's are in already.
+pub(crate) fn node_beside(o: &Options, settled: Option<Placement>) -> Option<Option<usize>> {
+    match (settled, o.encoder.choice) {
+        (Some(Placement::Vaapi(node)), _) => Some(node),
+        (None, Choice::Vaapi) => Some(o.encoder.device),
+        _ => None,
+    }
+}
+
+/// Whether MPEG-2 of `details` is decoded on the GPU that encodes it, through VA-API, and
+/// processed there as `processing` asks: where the driver takes it ([`vaapi::takes_mpeg2`]), and
+/// the stream is of the Simple or Main profile, which are all VA-API has.
+fn mpeg2_beside_encoder(
+    o: &Options,
+    processing: &Wanted,
+    details: &pieria_probe::Video,
+    settled: Option<Placement>,
+) -> bool {
+    let size = [details.width, details.height];
+    // The probe's profile is H.262's identifier (Table 8-2): 4 Main, 5 Simple.
+    matches!(details.profile, Some(4 | 5))
+        && node_beside(o, settled)
+            .is_some_and(|node| vaapi::takes_mpeg2(node, size, processing, &Limits::default()))
 }
 
 /// Whether pictures are processed by the VA-API driver that decodes them
