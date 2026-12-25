@@ -16,28 +16,51 @@ fn invalid() -> Error {
 /// writers), each PES with explicit timestamps, and no transport losses. The
 /// caller still has to verify elementary stream framing, clocks and entry points.
 pub fn avc_clip(bytes: &[u8], limits: &Limits) -> Result<[Vec<Payload>; 2], Error> {
+    Ok(avc_window(bytes, limits, true, true)?.1)
+}
+
+/// Exact program tables and video PID for comparing two windows of a single source.
+#[derive(PartialEq, Eq)]
+pub struct AvcMap {
+    video: u16,
+    pat: Vec<u8>,
+    pmt: Vec<u8>,
+}
+
+impl AvcMap {
+    /// First available video decode clock in a packet-aligned search block.
+    /// This is only a seek hint. Validate the actual cut with [`avc_window`].
+    pub fn clock(&self, bytes: &[u8]) -> Result<Option<u64>, Error> {
+        if bytes.len() > 256 * 1024 || !bytes.len().is_multiple_of(192) {
+            return Err(invalid());
+        }
+        for frame in bytes.as_chunks::<192>().0 {
+            let (_, ts) = frame.split_first_chunk::<4>().ok_or_else(invalid)?;
+            let p = packet::parse(ts, 0)?;
+            if p.pid == self.video && p.unit_start && !p.scrambled {
+                let (pts, dts) = pes::timestamps(p.payload);
+                return dts.or(pts).map(Some).ok_or_else(invalid);
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Check up to 12 MiB of consecutive, packet-aligned M2TS data. When the
+/// window starts inside the file, skip leading fragments before the first
+/// complete tables and PES starts. When it ends inside, discard the last
+/// PES on each stream because its end may lie outside the window.
+/// Compare the returned tables with the opening window before using a cut.
+pub fn avc_window(
+    bytes: &[u8],
+    limits: &Limits,
+    first: bool,
+    last: bool,
+) -> Result<(AvcMap, [Vec<Payload>; 2]), Error> {
     if bytes.len() > 12 * 1024 * 1024 || !bytes.len().is_multiple_of(192) {
         return Err(invalid());
     }
-    let ts = super::read(bytes, limits)?;
-    let [program] = ts.programs.as_slice() else {
-        return Err(invalid());
-    };
-    let [video, audio] = program.streams.as_slice() else {
-        return Err(invalid());
-    };
-    let ids = [0, program.map_pid, video.pid, audio.pid];
-    if ts.prefix != 4
-        || program.clock_pid != video.pid
-        || video.stream_type != 0x1b
-        || !matches!(audio.stream_type, 0x0f | 0x06)
-        || ids.iter().skip(1).any(|pid| {
-            !(0x20..0x1fff).contains(pid) || ids.iter().filter(|p| p == &pid).count() != 1
-        })
-    {
-        return Err(invalid());
-    }
-
+    let ids @ [_, _, video, _] = pids(bytes, limits)?;
     let (mut pat, mut pmt) = (None, None);
     let (mut video_track, mut audio_track) = (Track::default(), Track::default());
     let mut next = [None; 4];
@@ -81,17 +104,51 @@ pub fn avc_clip(bytes: &[u8], limits: &Limits) -> Result<[Vec<Payload>; 2], Erro
             }
         } else {
             if pat.is_none() || pmt.is_none() {
-                return Err(invalid());
+                if first {
+                    return Err(invalid());
+                }
+                continue;
             }
             let track = if i == 2 {
                 &mut video_track
             } else {
                 &mut audio_track
             };
+            if !first && track.packets.is_empty() && !p.unit_start {
+                continue;
+            }
             track.add(p, at, i == 2)?;
         }
     }
-    Ok([video_track.finish()?, audio_track.finish()?])
+    let map = AvcMap {
+        video,
+        pat: pat.ok_or_else(invalid)?.to_vec(),
+        pmt: pmt.ok_or_else(invalid)?.to_vec(),
+    };
+    Ok((map, [video_track.finish(last)?, audio_track.finish(last)?]))
+}
+
+fn pids(bytes: &[u8], limits: &Limits) -> Result<[u16; 4], Error> {
+    let ts = super::read(bytes, limits)?;
+    let [program] = ts.programs.as_slice() else {
+        return Err(invalid());
+    };
+    let [video, audio] = program.streams.as_slice() else {
+        return Err(invalid());
+    };
+    let ids = [0, program.map_pid, video.pid, audio.pid];
+    if ts.prefix != 4
+        || program.clock_pid != video.pid
+        || video.stream_type != 0x1b
+        || !matches!(audio.stream_type, 0x0f | 0x06)
+        || ids.iter().skip(1).any(|pid| {
+            !(0x20..0x1fff).contains(pid) || ids.iter().filter(|p| p == &pid).count() != 1
+        })
+    {
+        return Err(invalid());
+    }
+
+    Ok(ids)
 }
 
 #[derive(Default)]
@@ -148,8 +205,11 @@ impl Track {
         Ok(())
     }
 
-    fn finish(self) -> Result<Vec<Payload>, Error> {
-        if self.left.unwrap_or(0) != 0 || self.packets.is_empty() {
+    fn finish(mut self, last: bool) -> Result<Vec<Payload>, Error> {
+        if !last {
+            self.packets.pop();
+        }
+        if (last && self.left.unwrap_or(0) != 0) || self.packets.is_empty() {
             return Err(invalid());
         }
         Ok(self.packets)

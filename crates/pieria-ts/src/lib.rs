@@ -15,7 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod clip;
-pub use clip::avc_clip;
+pub use clip::{AvcMap, avc_clip, avc_window};
 mod packet;
 mod payloads;
 mod pes;

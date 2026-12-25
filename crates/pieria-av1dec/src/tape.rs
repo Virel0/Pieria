@@ -175,6 +175,9 @@ pub(crate) struct Tape {
     /// The transform blocks of the block being read, and where the last one is in `words`.
     transforms: u16,
     last: usize,
+    /// Where each row of superblocks after the first starts, if they were marked: how much
+    /// each list held then. A few bytes a row, which [`Tape::bytes`] leaves out.
+    rows: Vec<[usize; 6]>,
 }
 
 impl Tape {
@@ -186,6 +189,20 @@ impl Tape {
         self.palettes.clear();
         self.maps.clear();
         self.warps.clear();
+        self.rows.clear();
+    }
+
+    /// Marks the end of a row of superblocks, which the next one starts from
+    /// ([`Tape::reel_at`]).
+    pub(crate) fn end_row(&mut self) {
+        self.rows.push([
+            self.plans.len(),
+            self.words.len(),
+            self.levels.len(),
+            self.palettes.len(),
+            self.maps.len(),
+            self.warps.len(),
+        ]);
     }
 
     /// Adds a transform block, with no coefficients yet.
@@ -348,6 +365,30 @@ impl Tape {
             palettes: &self.palettes,
             maps: &self.maps,
             warps: &self.warps,
+        }
+    }
+}
+
+impl Tape {
+    /// The tape from its row `row` of superblocks, each row before it marked as it ended
+    /// ([`Tape::end_row`]); nothing, for a row never marked.
+    pub(crate) fn reel_at(&self, row: usize) -> Reel<'_> {
+        let Some(before) = row.checked_sub(1) else {
+            return self.reel();
+        };
+        let Some(&[plans, words, levels, palettes, maps, warps]) = self.rows.get(before) else {
+            return Reel::default();
+        };
+        fn from<T>(list: &[T], at: usize) -> &[T] {
+            list.get(at..).unwrap_or_default()
+        }
+        Reel {
+            plans: from(&self.plans, plans),
+            words: from(&self.words, words),
+            levels: from(&self.levels, levels),
+            palettes: from(&self.palettes, palettes),
+            maps: from(&self.maps, maps),
+            warps: from(&self.warps, warps),
         }
     }
 }

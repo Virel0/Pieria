@@ -40,3 +40,65 @@ fn eight_places_filtered_are_the_twin_s() {
         assert!(reached.iter().all(|&n| n > 100), "{used:?}");
     }
 }
+
+/// Takes the first samples of rows of every length up to ten, of bytes and of 16-bit numbers,
+/// adds what `add` holds to each, and gives them back to rows as long.
+struct ThereAndBack<'a> {
+    bytes: &'a [u8; 10],
+    words: &'a [u16; 10],
+    add: &'a [u16; 8],
+    out: &'a mut Vec<(Vec<u8>, Vec<u16>)>,
+}
+
+impl crate::deblock::lines::Job for ThereAndBack<'_> {
+    #[inline(always)]
+    fn run<V: crate::deblock::lines::Eight>(self, has: V::Has) {
+        let add = V::load(has, self.add);
+        for len in 0..=10 {
+            let (mut bytes, mut words) = (vec![0xAA; len], vec![0xAAAA; len]);
+            V::take(has, &self.bytes[..len])
+                .plus(add)
+                .give(&mut bytes[..]);
+            V::take(has, &self.words[..len])
+                .plus(add)
+                .give(&mut words[..]);
+            self.out.push((bytes, words));
+        }
+    }
+}
+
+#[test]
+fn samples_are_taken_from_rows_and_given_back_as_the_twin_does() {
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    for round in 0..if cfg!(miri) { 4 } else { 200 } {
+        let bytes = [(); 10].map(|()| random.below(256) as u8);
+        let words = [(); 10].map(|()| random.below(1024) as u16);
+        // Sums past a byte too: a row takes the low bits.
+        let add = [(); 8].map(|()| random.below([1, 4, 300][round % 3]) as u16);
+        let (mut vector, mut plain) = (Vec::new(), Vec::new());
+        let job = |out| ThereAndBack {
+            bytes: &bytes,
+            words: &words,
+            add: &add,
+            out,
+        };
+        super::run(job(&mut vector));
+        super::twin(job(&mut plain));
+        assert_eq!(vector, plain, "{bytes:?} {words:?} {add:?}");
+        for (len, (got_bytes, got_words)) in plain.iter().enumerate() {
+            // Eight at most, and nothing past them.
+            let n = len.min(8);
+            let sum = |i: usize, s: u16| s.wrapping_add(add[i]);
+            let want: Vec<u16> = (0..n).map(|i| sum(i, words[i])).collect();
+            assert_eq!(
+                (&got_words[..n], &got_words[n..]),
+                (&want[..], &vec![0xAAAA; len - n][..])
+            );
+            let want: Vec<u8> = (0..n).map(|i| sum(i, bytes[i].into()) as u8).collect();
+            assert_eq!(
+                (&got_bytes[..n], &got_bytes[n..]),
+                (&want[..], &vec![0xAA; len - n][..])
+            );
+        }
+    }
+}

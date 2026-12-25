@@ -124,3 +124,87 @@ fn upsampling_keeps_the_samples_and_puts_one_between() {
     // Next to the step the filter overshoots a little: (-100 + 900 + 900 - 200 + 8) >> 4.
     assert_eq!(e.above[BEFORE + 5], 94);
 }
+
+/// A block of `w` by `h` predicted by `predict` into a buffer whose samples are a marker, with
+/// some past the block.
+fn predicted(w: usize, h: usize, predict: impl FnOnce(&mut [u16])) -> Vec<u16> {
+    let mut pred = vec![0xBEEF; w * h + 3];
+    predict(&mut pred);
+    pred
+}
+
+#[test]
+fn the_predictors_give_what_the_specification_lists() {
+    // Pseudorandom numbers, the same on every run.
+    let mut state = 0x0123_4567_89ab_cdefu64;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut compared = 0;
+    for round in 0..if cfg!(miri) { 1 } else { 12 } {
+        let depth = [8, 10][round % 2];
+        let mut e = Edges {
+            above: [0; EDGE],
+            left: [0; EDGE],
+        };
+        let mut sample = || below(1 << depth) as u16;
+        e.above.iter_mut().for_each(|s| *s = sample());
+        e.left.iter_mut().for_each(|s| *s = sample());
+        e.left[BEFORE - 1] = e.above[BEFORE - 1];
+        for (log2_w, log2_h) in (2..=6).flat_map(|w| (2..=6).map(move |h| (w, h))) {
+            let (w, h) = (1usize << log2_w, 1usize << log2_h);
+            let both = |fast: &dyn Fn(&mut [u16]), book: &dyn Fn(&mut [u16]), what: &str| {
+                let (fast, book) = (predicted(w, h, fast), predicted(w, h, book));
+                assert!(fast == book, "{what}, {w} by {h}, {depth} bits");
+                assert_eq!(fast[w * h..], [0xBEEF; 3], "{what}: nothing past the block");
+            };
+            both(
+                &|p| plain::paeth(&e, p, w, h),
+                &|p| by_the_book::paeth(&e, p, w, h),
+                "paeth",
+            );
+            for (have_left, have_above) in [(true, true), (true, false), (false, true)] {
+                let call = Call {
+                    log2_w,
+                    log2_h,
+                    ..call(mode::DC, have_left, have_above)
+                };
+                both(
+                    &|p| plain::dc(&e, p, &call, depth),
+                    &|p| by_the_book::dc(&e, p, &call, depth),
+                    "dc",
+                );
+            }
+            for smooth in [mode::SMOOTH, mode::SMOOTH_V, mode::SMOOTH_H] {
+                let call = Call {
+                    log2_w,
+                    log2_h,
+                    ..call(smooth, true, true)
+                };
+                both(
+                    &|p| plain::smooth(&e, p, &call),
+                    &|p| by_the_book::smooth(&e, p, &call),
+                    "smooth",
+                );
+            }
+            // Every angle a mode and its delta give, with every upsampling a block may have.
+            let ups: &[u32] = if w + h <= 16 { &[0, 1] } else { &[0] };
+            for angle in [45, 67, 90, 113, 135, 157, 180, 203].map(|a| a - 9..=a + 9) {
+                for angle in angle.step_by(3) {
+                    for up in ups.iter().flat_map(|&a| ups.iter().map(move |&l| [a, l])) {
+                        both(
+                            &|p| directional::fill(&e, p, [w, h], angle, up),
+                            &|p| by_the_book::directional(&e, p, [w, h], angle, up),
+                            &format!("angle {angle}, upsampled {up:?}"),
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(cfg!(miri) || compared > 20_000, "{compared}");
+}

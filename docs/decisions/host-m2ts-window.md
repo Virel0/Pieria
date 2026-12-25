@@ -1,0 +1,29 @@
+Decision: Offer `schedule-source 0 1 --m2ts-window` and
+`segment-source 0 1 first|START_NS end|END_NS --m2ts-window` over
+the existing host pipes for 192-byte transports above 12 MiB through
+64 GiB. Retain the exact whole-clip index for smaller files.
+
+Why: Indexing every packet of a movie in advance would exhaust the
+host budget. For a single stable program with regular progressive
+H.264 pictures and 48 kHz stereo AAC LC, read a 6 MiB opening and a
+1.5 MiB ending. Check the opening IDR cadence, the repeated tables and
+the final presentation time. Schedule schema 1 returns provisional
+`starts_ns` and `end_ns` from the earlier initial presentation time.
+Refuse periods outside 0.25 through 12 seconds, over 32,768 proposals,
+clock wraps and durations above one day.
+
+A schedule cannot certify unseen data. Hosts should check selected
+cuts before promising playback and handle refusal at any later cut.
+Seek by video decode clock, allowing lead for a table repeat and audio.
+At a partial edge discard fragments before the first tables and
+complete PES starts, and discard a trailing unconfirmed PES. Check the
+tables against the opening and retain all packet, picture, parameter,
+timestamp and audio checks across the selected interval. Require an
+actual IDR at each numeric cut. Select packed AAC frames by their own
+timestamps. Return nothing for a hole, unverified boundary or mismatch.
+
+Allow at most 22 bounded seek steps, 12 MiB of contiguous transport,
+15 seconds of video and 16 MiB of output per request. No index file,
+source paths, background reads or additional network access.
+
+Date: 2026-12-24

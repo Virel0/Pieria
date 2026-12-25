@@ -8,7 +8,7 @@ use pieria_av1_tables::{
 
 use super::{Call, Edges};
 use crate::consts::mode;
-use crate::util::{at, clip1, put, round2, round2_signed};
+use crate::util::{at, clip1, put, round2_signed};
 
 /// `INTRA_FILTER_SCALE_BITS`.
 const FILTER_SCALE_BITS: u32 = 4;
@@ -16,10 +16,11 @@ const FILTER_SCALE_BITS: u32 = 4;
 /// The basic intra prediction process, for `PAETH_PRED`.
 pub(super) fn paeth(e: &Edges, pred: &mut [u16], w: usize, h: usize) {
     let corner = e.above(-1);
-    for (i, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
-        let left = e.left(i as i32);
-        for (j, p) in row.iter_mut().enumerate() {
-            let above = e.above(j as i32);
+    let above = e.above_from(0).get(..w).unwrap_or_default();
+    for (row, &left) in pred.chunks_exact_mut(w).zip(e.left_from(0)).take(h) {
+        let left = i32::from(left);
+        for (p, &above) in row.iter_mut().zip(above) {
+            let above = i32::from(above);
             let base = above + left - corner;
             let (p_left, p_top, p_corner) = (
                 (base - left).abs(),
@@ -81,9 +82,10 @@ pub(super) fn recursive(e: &Edges, pred: &mut [u16], w: usize, h: usize, mode: u
 
 /// The DC intra prediction process.
 pub(super) fn dc(e: &Edges, pred: &mut [u16], call: &Call, depth: u32) {
-    let (w, h) = (1i32 << call.log2_w, 1i32 << call.log2_h);
-    let left: i32 = (0..h).map(|k| e.left(k)).sum();
-    let above: i32 = (0..w).map(|k| e.above(k)).sum();
+    let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
+    let sum = |edge: &[u16], n: usize| -> i32 { edge.iter().take(n).map(|&s| i32::from(s)).sum() };
+    let (left, above) = (sum(e.left_from(0), h), sum(e.above_from(0), w));
+    let (w, h) = (w as i32, h as i32);
     let value = match (call.have_left, call.have_above) {
         (true, true) => ((left + above + ((w + h) >> 1)) / (w + h)) as u16,
         (true, false) => clip1((left + (h >> 1)) >> call.log2_h, depth),
@@ -96,7 +98,7 @@ pub(super) fn dc(e: &Edges, pred: &mut [u16], call: &Call, depth: u32) {
 }
 
 /// `Sm_Weights_Tx_*` for a side of `1 << log2` samples.
-fn weights(log2: usize) -> &'static [u8] {
+pub(super) fn weights(log2: usize) -> &'static [u8] {
     match log2 {
         2 => &SM_WEIGHTS_TX_4X4,
         3 => &SM_WEIGHTS_TX_8X8,
@@ -106,22 +108,39 @@ fn weights(log2: usize) -> &'static [u8] {
     }
 }
 
-/// The smooth intra prediction process.
+/// The smooth intra prediction process, a row at a time.
 pub(super) fn smooth(e: &Edges, pred: &mut [u16], call: &Call) {
     let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
     let (weights_x, weights_y) = (weights(call.log2_w), weights(call.log2_h));
     let (bottom, right) = (e.left(h as i32 - 1), e.above(w as i32 - 1));
-    for (i, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
-        let (wy, left) = (i32::from(at(weights_y, i)), e.left(i as i32));
-        for (j, p) in row.iter_mut().enumerate() {
-            let (wx, above) = (i32::from(at(weights_x, j)), e.above(j as i32));
-            let vertical = wy * above + (256 - wy) * bottom;
-            let horizontal = wx * left + (256 - wx) * right;
-            *p = match call.mode {
-                mode::SMOOTH => round2(vertical + horizontal, 9),
-                mode::SMOOTH_V => round2(vertical, 8),
-                _ => round2(horizontal, 8),
-            } as u16;
+    let above = e.above_from(0).get(..w).unwrap_or_default();
+    let rows = pred
+        .chunks_exact_mut(w)
+        .zip(weights_y.iter().zip(e.left_from(0)));
+    for (row, (&wy, &left)) in rows.take(h) {
+        let (wy, left) = (i32::from(wy), i32::from(left));
+        // What the bottom sample adds to a column, with the rounding.
+        let down = (256 - wy) * bottom;
+        let each = row.iter_mut().zip(above.iter().zip(weights_x));
+        match call.mode {
+            mode::SMOOTH => {
+                for (p, (&above, &wx)) in each {
+                    let wx = i32::from(wx);
+                    let across = wx * left + (256 - wx) * right;
+                    *p = ((wy * i32::from(above) + down + across + 256) >> 9) as u16;
+                }
+            }
+            mode::SMOOTH_V => {
+                for (p, (&above, _)) in each {
+                    *p = ((wy * i32::from(above) + down + 128) >> 8) as u16;
+                }
+            }
+            _ => {
+                for (p, (_, &wx)) in each {
+                    let wx = i32::from(wx);
+                    *p = ((wx * left + (256 - wx) * right + 128) >> 8) as u16;
+                }
+            }
         }
     }
 }

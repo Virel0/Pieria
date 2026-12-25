@@ -21,7 +21,7 @@ const MAX_READ: usize = 256 * 1024;
 /// Which answer to return when the host has served the last read.
 pub(crate) enum Job {
     Probe,
-    M2ts(Option<(Option<i64>, Option<i64>)>),
+    M2ts(Option<(Option<i64>, Option<i64>)>, bool),
     Keyframes(Option<usize>),
     AvcIdrs(usize),
     Subtitles(usize),
@@ -44,7 +44,17 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
                     });
             source.send(answer, |out, text| out.write_all(text.as_bytes()))
         }
-        Job::M2ts(cut) => {
+        Job::M2ts(cut, true) => {
+            let source = source()?;
+            match cut {
+                None => source.finish(m2ts::schedule(&source, &limits)),
+                Some((a, b)) => source.send(
+                    m2ts::window(&source, &limits, a, b).map_err(failure),
+                    |out, bytes| out.write_all(&bytes),
+                ),
+            }
+        }
+        Job::M2ts(cut, false) => {
             let source = source()?;
             let clip = m2ts::Clip::read(&source, &limits);
             match cut {
@@ -73,6 +83,7 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
 pub(crate) fn m2ts_job(
     command: &std::ffi::OsStr,
     args: &[std::ffi::OsString],
+    window: bool,
 ) -> Result<(), Failure> {
     let invalid = || Failure::new(2, crate::USAGE.trim_end());
     let boundary = |value: &std::ffi::OsString, sentinel: &str| {
@@ -87,14 +98,17 @@ pub(crate) fn m2ts_job(
         }
     };
     match args {
-        [video] if command == "keyframes-source" && video == "0" => run(Job::M2ts(None)),
+        [video] if command == "keyframes-source" && video == "0" => run(Job::M2ts(None, false)),
+        [video, audio] if command == "schedule-source" && video == "0" && audio == "1" => {
+            run(Job::M2ts(None, true))
+        }
         [video, audio, start, end]
             if command == "segment-source" && video == "0" && audio == "1" =>
         {
-            run(Job::M2ts(Some((
-                boundary(start, "first")?,
-                boundary(end, "end")?,
-            ))))
+            run(Job::M2ts(
+                Some((boundary(start, "first")?, boundary(end, "end")?)),
+                window,
+            ))
         }
         _ => Err(invalid()),
     }
