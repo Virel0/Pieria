@@ -68,6 +68,24 @@ pub(crate) fn vorbis(channels: u8) -> Vec<u32> {
     order.to_vec()
 }
 
+/// The speakers of a DVD LPCM stream's `channels` channels, in the order of its samples: the
+/// layouts ffprobe names for its counts, in the order ffmpeg's decoder gives them
+/// (`docs/observations/program-stream.md`); unknown past eight.
+pub(crate) fn dvd(channels: u8) -> Vec<u32> {
+    let order: &[u32] = match channels {
+        1 => &[C],
+        2 => &[L, R],
+        3 => &[L, R, LFE1],
+        4 => &[L, R, C, CS],
+        5 => &[L, R, C, LS, RS],
+        6 => &[L, R, C, LFE1, LS, RS],
+        7 => &[L, R, C, LFE1, CS, LSS, RSS],
+        8 => &[L, R, C, LFE1, LSR, RSR, LSS, RSS],
+        _ => return unknown(channels),
+    };
+    order.to_vec()
+}
+
 /// The speakers of an Opus track's `channels` channels in its mapping `family`'s order: for 0
 /// and 1, Vorbis's (RFC 7845, 5.1.1); unknown for 255, which names none.
 pub(crate) fn opus(family: u8, channels: u8) -> Vec<u32> {

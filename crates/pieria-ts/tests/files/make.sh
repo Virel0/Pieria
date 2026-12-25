@@ -80,3 +80,36 @@ for name in copy-aac copy-ac3 copy-eac3 copy-mp3; do
   done
   rm -r hls
 done
+
+# Program streams: one second of MPEG-2 with a keyframe every half second and B-frames, with
+# AC-3, and the same started 0.4 seconds before the 33-bit clock wraps.
+picture='testsrc2=size=64x48:rate=25:duration=1'
+tone='sine=frequency=440:sample_rate=48000:duration=1'
+video='-c:v mpeg2video -g 12 -bf 2'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video -c:a ac3 -b:a 64k ps-ac3.vob
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video -c:a ac3 -b:a 64k \
+  -output_ts_offset 95443.34 ps-wrap.vob
+# As DVD players take it, with navigation packets, in 16:9, with MP2.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video -aspect 16:9 -c:a mp2 -b:a 64k \
+  -f dvd ps-nav.mpg
+# DVD's other audio, before the video: LPCM in stereo at 16 bits and 5.1 at 24, and DTS.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "${tone%1}0.05" -f lavfi -i "${picture%1}0.08" -map 0 -map 0 -map 0 \
+  -map 1 $video -c:a:0 pcm_dvd -ac:a:0 2 -sample_fmt:a:0 s16 -c:a:1 pcm_dvd -ac:a:1 6 \
+  -sample_fmt:a:1 s32 -c:a:2 dca -strict -2 -b:a:2 768k ps-audio.vob
+# DVD subpictures, from this project's own, half a second in.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i ps-ac3.vob -itsoffset -0.5 -i ../../../pieria-subs/tests/files/vobsub.mkv \
+  -map 0:v -map 1:s:0 -c copy -t 1 ps-subpictures.vob
+# MPEG-1's system stream, which isn't read.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "${tone%1}0.1" -c:a mp2 -b:a 64k -f mpeg mpeg1-system.mpg
+# Its first two packs, then two thousand video packets without data, for the fuzzer to start from.
+# shellcheck disable=SC2046
+{
+  head -c 4096 ps-ac3.vob
+  printf '\000\000\001\340\000\003\200\000\000%.0s' $(seq 2000)
+} >ps-empty.vob

@@ -31,6 +31,8 @@
 //!   (beside the AC-3 stream that shares its packets); its presentation of up to eight
 //!   channels, the bed of a stream with Dolby Atmos.
 //! - FLAC in Ogg, through `pieria-flac` too.
+//! - In MPEG program streams (`.mpg`, `.vob`): AC-3, E-AC-3, DTS, MPEG audio of every layer, AAC
+//!   (ADTS) and DVD's LPCM.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
 //! tool: other codecs, and DTS with extensions to its core Pieria doesn't decode (LBR beside a
@@ -54,6 +56,7 @@ mod matroska;
 mod mp4;
 mod native;
 mod ogg;
+mod ps;
 mod sink;
 mod speakers;
 mod stream;
@@ -281,6 +284,7 @@ impl Chosen {
             Container::Ogg => {
                 ogg::decode(source, report, stream.index, limits, threads, seek, each)
             }
+            Container::MpegPs => ps::decode(source, id, codec, limits, seek, each),
             Container::Avi => Err(unsupported("decoding audio from an AVI file")),
             // Told apart by `Native::sniff` before the report; never reached.
             Container::Flac

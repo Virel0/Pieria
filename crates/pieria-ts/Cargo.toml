@@ -1,6 +1,6 @@
 [package]
 name = "pieria-ts"
-description = "Reading and writing MPEG transport streams (.ts, .m2ts), from ITU-T H.222.0."
+description = "Reading and writing MPEG transport streams (.ts, .m2ts) and reading program streams (.mpg, .vob), from ITU-T H.222.0."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

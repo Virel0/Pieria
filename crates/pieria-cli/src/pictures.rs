@@ -203,6 +203,10 @@ pub(crate) fn run(path: &OsString, stream: Option<usize>, dir: &OsString) -> Res
         }
         Container::Mp4 | Container::QuickTime => mp4(&file, chosen.id, start, &mut output, &limits),
         Container::MpegTs => transport_stream(&file, chosen, start, &mut output, &limits),
+        Container::MpegPs => Err(failure(Error::Unsupported {
+            at: 0,
+            what: "picture subtitles in a program stream",
+        })),
         Container::Ogg => Err(failure(Error::Unsupported {
             at: 0,
             what: "picture subtitles in an Ogg file",

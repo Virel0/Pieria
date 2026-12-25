@@ -7,7 +7,7 @@ use pieria_core::{Error, Limits};
 use pieria_headers::latm::StreamMuxConfig;
 use pieria_headers::opus::OpusConfig;
 use pieria_pcm::Audio;
-use pieria_pcm::tracks::BluRayDecoder;
+use pieria_pcm::tracks::{BluRayDecoder, DvdDecoder};
 
 use crate::latm::Latm;
 use crate::sink::Sink;
@@ -34,6 +34,8 @@ pub(crate) enum Frames {
     Pcm(pieria_pcm::Decoder, Vec<u32>),
     /// Blu-ray LPCM packets, and the speakers of the channel code last seen.
     BluRay(BluRayDecoder, Option<(u8, Vec<u32>)>),
+    /// DVD LPCM packets, and the speakers of the channels last decoded.
+    Dvd(DvdDecoder, Vec<u32>),
     /// AC-3 and E-AC-3 sync frames, and the speakers of the channels last decoded.
     Ac3(Box<pieria_ac3::Decoder>, Option<(u16, Vec<u32>)>),
     /// DTS frames: the core, or a DTS-HD substream's lossless audio where it has some.
@@ -303,6 +305,19 @@ impl Frames {
                 Ok(sink.send(&audio, speakers).map(|flow| (flow, data.len())))
             }
             Self::BluRay(decoder, layout) => blu_ray(decoder, layout, data, sink),
+            Self::Dvd(decoder, speakers) => {
+                let block = decoder.decode(data)?;
+                // A packet can end before its first sample of every channel does.
+                if block.len == 0 {
+                    return Ok(Ok((ControlFlow::Continue(()), data.len())));
+                }
+                if speakers.len() != usize::from(block.channels) {
+                    *speakers = speakers::dvd(block.channels);
+                }
+                Ok(sink
+                    .send(&Audio::Int(block), speakers)
+                    .map(|flow| (flow, data.len())))
+            }
             Self::Ac3(decoder, layout) => {
                 let (frame, used) = decoder.decode(data)?;
                 let order = cached(layout, frame.locations);

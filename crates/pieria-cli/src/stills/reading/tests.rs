@@ -141,3 +141,66 @@ fn takes_vp9s_colour_from_its_container_alone() {
     let opened = open_video(&path, None, &limits).unwrap();
     assert_eq!((opened.matrix, opened.full_range), (Some(1), true));
 }
+
+/// The transport stream `name`'s video as a program stream in a file of the test's `own`: a
+/// pack for each frame, cut into packets of 500 bytes, its time in the first alone.
+/// Every third frame has none.
+pub(crate) fn as_program_stream(name: &str, own: &str) -> PathBuf {
+    let limits = Limits::default();
+    let data = std::fs::read(file(name)).unwrap();
+    let ts = pieria_ts::read(&data[..], &limits).unwrap();
+    let pid = ts.programs[0]
+        .streams
+        .iter()
+        .find(|s| s.stream_type == 2)
+        .unwrap()
+        .pid;
+    let mut out = Vec::new();
+    let mut count = 0;
+    pieria_ts::each_payload(&data[..], &ts, pid, &limits, |p| {
+        out.extend_from_slice(&[0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8]);
+        for (i, part) in p.data.chunks(500).enumerate() {
+            let mut header = vec![0x80, 0, 0];
+            if let (0, true, Some(t)) = (i, count % 3 != 1, p.pts) {
+                header = vec![0x80, 0x80, 5];
+                header.extend_from_slice(&[
+                    0x21 | ((t >> 30) as u8 & 7) << 1,
+                    (t >> 22) as u8,
+                    1 | ((t >> 15) as u8) << 1,
+                    (t >> 7) as u8,
+                    1 | (t as u8) << 1,
+                ]);
+            }
+            out.extend_from_slice(&[0, 0, 1, 0xE0]);
+            out.extend_from_slice(&((header.len() + part.len()) as u16).to_be_bytes());
+            out.extend_from_slice(&header);
+            out.extend_from_slice(part);
+        }
+        count += 1;
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("pieria-{own}-{}.vob", std::process::id()));
+    std::fs::write(&path, out).unwrap();
+    path
+}
+
+#[test]
+fn reads_a_program_streams_frames_as_the_transport_streams() {
+    let frames = |path: std::ffi::OsString| {
+        let opened = open_video(&path, None, &Limits::default()).unwrap();
+        let mut frames = Vec::new();
+        opened
+            .each_frame(None, &Limits::default(), &mut |f| {
+                frames.push(f);
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+        (opened.origin_ns, opened.codec, opened.size, frames)
+    };
+    let name = "mpeg2-share-96x64.ts";
+    let path = as_program_stream(name, "reading");
+    let got = frames(path.clone().into_os_string());
+    std::fs::remove_file(&path).unwrap();
+    assert!(got == frames(file(name)));
+}

@@ -60,6 +60,7 @@ pub mod hdr;
 pub mod hevc;
 pub mod latm;
 pub mod lpcm_bluray;
+pub mod lpcm_dvd;
 pub mod mpeg2;
 pub mod nal;
 pub mod opus;

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::stills::reading::tests::file;
+use crate::stills::reading::tests::{as_program_stream, file};
 
 fn args(text: &str) -> Vec<OsString> {
     text.split_whitespace().map(OsString::from).collect()
@@ -81,6 +81,24 @@ fn measures_the_frames_ffmpeg_measures() {
                 (160, 106, "cpu")
             );
         }
+    }
+}
+
+#[test]
+fn measures_a_program_stream_as_the_transport_stream() {
+    let path = as_program_stream("mpeg2-share-96x64.ts", "black-frames");
+    let reports: Vec<_> = ffmpeg_windows("mpeg2-share-96x64.blackframe")
+        .into_iter()
+        .map(|(start, length, want)| {
+            let mut command = vec![path.clone().into_os_string()];
+            command.extend(args(&format!("--start {start} --length {length}")));
+            (measure(&options(&command).unwrap()).unwrap().frames, want)
+        })
+        .collect();
+    std::fs::remove_file(&path).unwrap();
+    assert!(!reports.is_empty());
+    for (got, want) in reports {
+        assert_eq!(got, want);
     }
 }
 

@@ -25,9 +25,10 @@ pub struct Report {
     /// How long the file plays, in nanoseconds, if it says.
     pub duration_ns: Option<u64>,
     /// When the file starts, in nanoseconds on its own timeline, as ffprobe's `start_time`: a
-    /// transport stream's earliest presentation time, Matroska's earliest first audio or video
-    /// frame, or the earliest audio or video track's start after its MP4 edit list. It may be
-    /// far from zero in a transport stream, and below zero where an edit list says so.
+    /// transport or program stream's earliest presentation time, Matroska's earliest first audio
+    /// or video frame, or the earliest audio or video track's start after its MP4 edit list. It
+    /// may be far from zero in a transport stream, and below zero where an edit list says so or
+    /// a program stream starts in its clock's last minute.
     pub start_ns: Option<i64>,
     /// The file's size over its duration, in bits per second.
     pub bit_rate: Option<u64>,
@@ -70,6 +71,8 @@ pub enum Container {
     QuickTime,
     /// An MPEG transport stream (`.ts`, `.m2ts`).
     MpegTs,
+    /// An MPEG program stream (`.mpg`, `.mpeg`, `.vob`).
+    MpegPs,
     /// Ogg (`.ogg`, `.oga`, `.opus`).
     Ogg,
     /// AVI (`.avi`).
@@ -104,7 +107,8 @@ pub struct Stream {
     pub index: usize,
     /// The container's own number for it: Matroska's track number, MP4's track ID, or a
     /// transport stream's packet ID (PID), which a Blu-ray TrueHD stream shares with its AC-3
-    /// stream.
+    /// stream. In a program stream, ffprobe's: 0x100 and the PES stream ID, or a stream's number
+    /// in private stream 1.
     pub id: u64,
     /// Its codec.
     pub codec: Codec,

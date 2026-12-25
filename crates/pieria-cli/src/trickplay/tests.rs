@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::stills::reading::tests::file;
+use crate::stills::reading::tests::{as_program_stream, file};
 
 fn args(text: &str) -> Vec<OsString> {
     text.split_whitespace().map(OsString::from).collect()
@@ -92,6 +92,26 @@ fn takes_the_keyframes_ffmpeg_takes_and_tiles_them() {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+#[test]
+fn makes_a_program_streams_previews_as_the_transport_streams() {
+    let name = "mpeg2-keys-96x64.ts";
+    let path = as_program_stream(name, "trickplay");
+    let sheets = |input: OsString, own: &str| {
+        let dir = std::env::temp_dir().join(format!("pieria-{own}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut o = options(&args("x x --width 48 --height 32 --interval 2")).unwrap();
+        (o.input, o.dir) = (input, dir.clone());
+        let index = make(&o).unwrap();
+        let jpeg = std::fs::read(dir.join("0.jpg")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (index.times, jpeg)
+    };
+    let got = sheets(path.clone().into_os_string(), "trickplay-ps");
+    std::fs::remove_file(&path).unwrap();
+    assert!(!got.0.is_empty());
+    assert!(got == sheets(file(name), "trickplay-ts"));
 }
 
 #[test]

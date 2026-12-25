@@ -142,12 +142,20 @@ impl Decoder {
         Ok(())
     }
 
-    /// Drops what is before the next unit from the buffer, unless a picture's slices are
-    /// still there.
+    /// Drops what is before the next unit from the buffer, or before the slices of the picture
+    /// being gathered: a stream pushed a picture at a time always has one.
     fn tidy(&mut self) {
-        if self.pending.as_ref().is_none_or(|p| p.slices.is_empty()) {
-            self.drain(self.cursor);
+        let slices = self.pending.as_mut().map(|p| &mut p.slices);
+        let slices = slices.filter(|s| !s.is_empty());
+        let Some(slices) = slices else {
+            return self.drain(self.cursor);
+        };
+        let n = slices.first().map_or(0, |s| s.start).min(self.cursor);
+        for s in slices {
+            s.start -= n;
+            s.end -= n;
         }
+        self.drain(n);
     }
 
     /// Drops the buffer's first `n` bytes.

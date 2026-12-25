@@ -4,7 +4,10 @@
 //!
 //! The times are on the file's own timeline, the same as [`Report::start_ns`]: Matroska's
 //! block timestamps, MP4's sample times after the track's edit list, and a transport stream's
-//! presentation times, counted on from the file's start across the 33-bit clock's wrap.
+//! presentation times, counted on from the file's start across the 33-bit clock's wrap, as a
+//! program stream's are, and on where its clock starts again.
+
+use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
 use pieria_mp4::{Movie, Track};
@@ -42,7 +45,7 @@ pub struct KeyframeList {
 pub struct Keyframe {
     /// When it's shown, in nanoseconds on the file's timeline.
     pub pts_ns: i64,
-    /// When it's decoded, where the container stores it: MP4 and transport streams, not
+    /// When it's decoded, where the container stores it: MP4, transport and program streams, not
     /// Matroska.
     pub dts_ns: Option<i64>,
 }
@@ -50,7 +53,8 @@ pub struct Keyframe {
 /// The keyframes of the video stream at `stream` in the file's report, or of its first video
 /// stream when `stream` is None. Matroska's come from its cues, or a walk of its clusters when it
 /// has none for the stream; MP4's from its sync samples, fragments included; a transport
-/// stream's from its random access points, which takes a walk of the whole file; AVI's from its
+/// stream's from its random access points and a program stream's MPEG-2 video's from its
+/// I-pictures, which take a walk of the whole file; AVI's from its
 /// index, or its frames' data where the index doesn't say.
 pub fn keyframes<S: Source + ?Sized>(
     source: &S,
@@ -66,6 +70,7 @@ pub fn keyframes<S: Source + ?Sized>(
         Container::Matroska | Container::WebM => matroska(source, s.id, limits)?,
         Container::Mp4 | Container::QuickTime => mp4(source, s.id, limits)?,
         Container::MpegTs => ts(source, s.id, &s.codec, limits)?,
+        Container::MpegPs => ps(source, s.id, &s.codec, limits)?,
         // Theora, Ogg's only video, isn't described as video.
         Container::Ogg => return Err(not_video()),
         Container::Avi => avi(source, s.id, limits)?,
@@ -257,6 +262,36 @@ fn ts<S: Source + ?Sized>(
             })
             .collect(),
     )
+}
+
+/// A program stream's keyframes: its MPEG-2 video's I-pictures, each at its packet's times or,
+/// where its packet gives none, the time counted from the frames shown before it.
+fn ps<S: Source + ?Sized>(
+    source: &S,
+    id: u64,
+    codec: &Codec,
+    limits: &Limits,
+) -> Result<Vec<Keyframe>, Error> {
+    if *codec != Codec::Mpeg2Video {
+        return Err(Error::Unsupported {
+            at: 0,
+            what: "keyframes of video other than MPEG-2 in a program stream",
+        });
+    }
+    let ps = pieria_ts::ps::read(source, limits)?;
+    let id = u16::try_from(id).map_err(|_| not_video())?;
+    let mut keyframes = Vec::new();
+    pieria_ts::ps::each_picture_header(source, &ps, id, limits, |p| {
+        if let (true, Some(pts)) = (p.keyframe, p.pts) {
+            limits.elements(keyframes.len() as u64 + 1, p.offset)?;
+            keyframes.push(Keyframe {
+                pts_ns: crate::ps::ticks_ns(pts),
+                dts_ns: p.dts.map(crate::ps::ticks_ns),
+            });
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(keyframes)
 }
 
 /// The 33-bit presentation clock's ticks per second.

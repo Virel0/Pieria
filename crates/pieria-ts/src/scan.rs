@@ -236,7 +236,11 @@ pub(crate) fn walk<S: Source + ?Sized>(
 }
 
 /// Fills as much of `buf` from `source` at `at` as the source holds.
-fn fill<S: Source + ?Sized>(source: &S, at: u64, buf: &mut [u8]) -> Result<usize, Error> {
+pub(crate) fn fill<S: Source + ?Sized>(
+    source: &S,
+    at: u64,
+    buf: &mut [u8],
+) -> Result<usize, Error> {
     let mut have = 0;
     while let Some(rest) = buf.get_mut(have..).filter(|r| !r.is_empty()) {
         let offset = at.saturating_add(have as u64);

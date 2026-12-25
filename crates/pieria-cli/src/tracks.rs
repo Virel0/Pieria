@@ -48,6 +48,10 @@ pub(crate) fn read_limited<S: Source + ?Sized>(
             at: 0,
             what: "text subtitles in a transport stream",
         }),
+        Container::MpegPs => Err(Error::Unsupported {
+            at: 0,
+            what: "text subtitles in a program stream",
+        }),
         Container::Ogg => Err(Error::Unsupported {
             at: 0,
             what: "text subtitles in an Ogg file",
