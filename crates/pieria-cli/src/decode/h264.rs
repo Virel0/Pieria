@@ -1,5 +1,6 @@
 //! `pieria decode` on H.264: an Annex B byte stream decoded on the processor by `pieria-h264`,
-//! each frame's displayed part written as raw planes, Y, Cb then Cr, 8 bits a sample, 4:2:0.
+//! each frame's displayed part written as raw planes, Y, Cb then Cr, 4:2:0: a byte
+//! a sample at 8 bits, and at 9 and 10 two bytes, little endian, holding the number it is.
 //! Pictures decode on `--threads` worker threads, or one more than the processors offered, at
 //! most 16, as ffmpeg's decoder takes (`pieria_h264::default_threads`); every count gives the
 //! same bytes. The summary lists the frames' sizes in runs, as a stream may change size at an

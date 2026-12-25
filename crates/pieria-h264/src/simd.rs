@@ -49,6 +49,8 @@
 //!   32-bit lane, which holds any two products of a sample and a 16-bit weight; then the
 //!   rounding, the shift and the offset as the formulas have them, and two saturating
 //!   narrowings, which clip as `Clip1` does.
+//!
+//! These are for samples of 8 bits. [`deep`] has the ones for samples of 9 and 10.
 
 use crate::deblock::filter::{self, Thresholds};
 use crate::mc::interp::{self, Src};

@@ -56,8 +56,8 @@ struct Kept<T> {
 /// its header byte and without its start code, with [`Decoder::push`], then call
 /// [`Decoder::finish`]; decoded pictures go to the sink given, in output order.
 ///
-/// It decodes the Constrained Baseline, Baseline, Main and High profiles at 8 bits and 4:2:0,
-/// in frames, MBAFF frames and field pictures: the two fields of a frame are handed on woven
+/// It decodes the Constrained Baseline, Baseline, Main, High and High 10 profiles at 4:2:0 and
+/// 8, 9 or 10 bits, in frames, MBAFF frames and field pictures: the two fields of a frame are handed on woven
 /// into one frame, and a field whose other field never comes isn't handed on. Slice groups,
 /// data partitioning, SP and SI slices, and other profiles, chroma formats and bit depths are
 /// refused as unsupported (`Error::Unsupported`) as the first picture needing them begins. A stream may start anywhere: slices before the parameter sets they name are skipped,
@@ -107,7 +107,7 @@ pub struct Decoder {
     #[cfg(test)]
     pub(crate) panic_jobs: bool,
     out: Vec<u8>,
-    /// Whether frames are handed on as three planes rather than as NV12.
+    /// Whether frames are handed on as three planes rather than as NV12 or P010.
     planar: bool,
     stats: Stats,
 }
@@ -151,7 +151,7 @@ impl Decoder {
         self.tag = tag;
     }
 
-    /// Hands frames on as three planes, Y, Cb then Cr, rather than as NV12, for a sink that
+    /// Hands frames on as three planes, Y, Cb then Cr, rather than as NV12 or P010, for a sink that
     /// wants them apart: each line is then copied as it is, with no interleaving to undo.
     pub fn set_planar(&mut self, planar: bool) {
         self.planar = planar;

@@ -106,3 +106,25 @@ fn readers_see_whole_rows_while_one_thread_fills() {
         }
     });
 }
+
+#[test]
+fn a_plane_of_two_byte_samples_counts_in_samples() {
+    let source: Vec<u16> = (0..600).map(|i| 1023 - i).collect();
+    let plane = Plane::new(vec![0; 600]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            loop {
+                let seen = plane.filled();
+                assert_eq!(seen, &source[..seen.len()]);
+                if seen.len() == 600 {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        });
+        for r in 1..=6 {
+            assert_eq!(plane.fill_from(&source, 0, r * 100), 100);
+        }
+    });
+    assert_eq!(plane.into_vec(), source);
+}
