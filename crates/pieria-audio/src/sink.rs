@@ -11,7 +11,7 @@ use pieria_pcm::Audio;
 
 mod count;
 
-pub(crate) use count::{By, Count};
+pub(crate) use count::{By, Count, Lost, Places};
 
 /// The caller's function, given each block and the speaker of each of its channels.
 pub(crate) type Each<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error> + 'a;
@@ -77,9 +77,12 @@ pub(crate) struct Sink<'a, 'f> {
     first_pts: Option<u64>,
     delay: u64,
     timed_told: Option<&'a Cell<Option<Timed>>>,
-    /// How a container without times places its blocks, and the frames lost before the next one.
+    /// How a container without times places its blocks, what was stepped over before the next one, the
+    /// chunk it's the first in, and what says how many frames that was.
     count: Option<Count>,
-    lost: u64,
+    lost: Option<Lost>,
+    chunk: Option<u64>,
+    places: Option<&'a mut dyn Places>,
 }
 
 /// When a container says a block starts, from the time of the stream's first block.
@@ -176,7 +179,9 @@ impl<'a, 'f> Sink<'a, 'f> {
             delay: 0,
             timed_told: None,
             count: None,
-            lost: 0,
+            lost: None,
+            chunk: None,
+            places: None,
         }
     }
 

@@ -4,23 +4,27 @@
 //!
 //! AVI stores no times. A stream's header says how long one of its samples lasts, and what's a
 //! sample: a set number of bytes, or a chunk (`docs/observations/avi.md`). PCM is placed by its
-//! own samples. Where a chunk is a frame of the codec, its number places it, so one that doesn't
-//! decode leaves the later ones where they are. Compressed audio counted in bytes is placed by the
-//! samples decoded, with those of the bytes stepped over: its header's byte rate is a rounded one,
-//! or an average of frames that vary, and isn't followed.
+//! own samples. The frames of a codec follow one another, however many a chunk holds and whatever
+//! the header says of its rate, and only where some don't decode is it worked out how many
+//! ([`holes`]), so that the later ones stay where they are.
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use pieria_avi::{Avi, Format, Index, Stream, Timeline, WaveFormat, each_chunk};
+use pieria_avi::{Avi, Entry, Format, Index, Stream, Timeline, WaveFormat, each_chunk, read_chunk};
 use pieria_core::{Error, Limits, Source};
 use pieria_pcm::Audio;
 use pieria_probe::Codec;
 
 use crate::frames::{ByteStream, Frames, Tally};
 use crate::sink::{By, Count, Each, Sink, Trim};
+use crate::stream::Last;
 use crate::window::Seek;
 use crate::{speakers, unsupported};
+
+mod holes;
+
+use holes::Holes;
 
 /// Decodes the stream numbered `id` of the AVI file in `source`, whose codec is `codec`, and says
 /// how many samples per channel it handed out. Where `seek` gives a time, PCM and streams of a
@@ -36,17 +40,23 @@ pub(crate) fn decode<S: Source + ?Sized>(
     let avi = pieria_avi::read(source, limits)?;
     let index = pieria_avi::read_index(source, &avi, limits)?;
     let input = Input::new((source, limits), (&avi, &index), id)?;
-    let count = input.count(codec)?;
-    let start = seek
-        .read_from_ns()
-        .and_then(|ns| input.before(count?, ns))
-        .unwrap_or_default();
+    let counted = input.count(codec)?;
     let mut frames = input.frames(codec)?;
+    let framing = frames.framing();
+    let start = match (seek.read_from_ns(), &counted) {
+        (Some(ns), Some((count, true))) => input.before(count, codec, ns)?,
+        _ => None,
+    };
+    let start = start.unwrap_or_default();
     frames.seek_dts(start.offset > 0);
+    let mut holes = Holes::new(&input, framing, counted.as_ref(), start.offset);
     let mut sink = Sink::new(each, Trim::default());
     seek.tell(&mut sink);
-    if let Some(count) = count {
-        sink.count(count);
+    if let Some((mut count, _)) = counted {
+        if let (By::Blocks { next, .. }, true) = (&mut count.by, start.offset > 0) {
+            *next = start.samples;
+        }
+        sink.count(count, &mut holes);
     }
     let mut tally = Tally::default();
     input.read(&mut frames, start, &mut sink, &mut tally)?;
@@ -66,7 +76,7 @@ struct Input<'a, S: ?Sized> {
     wave: &'a WaveFormat,
 }
 
-/// The chunk a decode starts at: its data's place in the file, and the samples of PCM before it.
+/// The chunk a decode starts at: its data's place in the file, and the samples before it.
 #[derive(Debug, Clone, Copy, Default)]
 struct Start {
     offset: u64,
@@ -129,7 +139,11 @@ impl<'a, S: Source + ?Sized> Input<'a, S> {
             // Some writers store ADTS frames beside a setup of their own. A raw frame never starts
             // as one does: its first element would be the one that ends it.
             Codec::Aac if wave.extra.is_empty() || self.starts_with_adts()? => Frames::adts(),
-            Codec::Aac => Frames::aac(&wave.extra)?,
+            Codec::Aac => {
+                let mut frames = Frames::aac(&wave.extra)?;
+                frames.several_to_a_packet();
+                frames
+            }
             _ => return Err(unsupported("a codec Pieria doesn't decode in AVI")),
         })
     }
@@ -153,34 +167,23 @@ impl<'a, S: Source + ?Sized> Input<'a, S> {
         each_chunk(source, avi, index, &[self.place], from, self.limits, each)
     }
 
-    /// Decodes the stream from `start` on, saying with each chunk its number, or for PCM that of
-    /// its first sample. Gives the bytes the last frame of a run took, and those stepped over right
-    /// before it.
+    /// Decodes the stream from `start` on, saying with each chunk its place in the file, or for PCM
+    /// the number of its first sample. Gives the last frame of a run.
     fn read(
         &self,
         frames: &mut Frames,
         start: Start,
         sink: &mut Sink<'_, '_>,
         tally: &mut Tally,
-    ) -> Result<(usize, usize), Error> {
-        let first = u64::from(self.stream.start);
-        let pcm = matches!(frames, Frames::Pcm(..));
-        if !in_a_run(frames) {
-            let mut samples = start.samples;
-            self.each(start.offset, |c| {
-                let number = if pcm { samples } else { c.time - first };
-                samples = samples.saturating_add(c.data.len() as u64 / self.block());
-                sink.state(number);
-                let flow = frames.packet(&c.data, sink, tally);
-                pieria_core::buffers::give(c.data);
-                flow
-            })?;
-            return Ok((0, 0));
+    ) -> Result<Last, Error> {
+        if frames.framing().is_none() {
+            self.read_whole(frames, start, sink, tally)?;
+            return Ok(Last::default());
         }
         let mut stream = ByteStream::default();
         let mut stopped = false;
         self.each(start.offset, |c| {
-            stream.push_stated(&c.data, Some(c.time - first), self.limits)?;
+            stream.push_stated(&c.data, Some(c.offset), self.limits)?;
             pieria_core::buffers::give(c.data);
             let flow = stream.drain(frames, sink, tally, false)?;
             stopped = flow.is_break();
@@ -192,9 +195,38 @@ impl<'a, S: Source + ?Sized> Input<'a, S> {
         Ok(stream.last())
     }
 
-    /// How the stream's audio is counted, from its header and the first block it decodes to; none
-    /// where it decodes to nothing.
-    fn count(&self, codec: &Codec) -> Result<Option<Count>, Error> {
+    /// [`Self::read`] for PCM and AAC without headers, whose chunks hold whole frames.
+    fn read_whole(
+        &self,
+        frames: &mut Frames,
+        start: Start,
+        sink: &mut Sink<'_, '_>,
+        tally: &mut Tally,
+    ) -> Result<(), Error> {
+        let pcm = matches!(frames, Frames::Pcm(..));
+        // The frames the last chunk that decoded whole held.
+        let mut whole = 1;
+        let mut samples = start.samples;
+        self.each(start.offset, |c| {
+            sink.state(if pcm { samples } else { c.offset });
+            samples = samples.saturating_add(c.data.len() as u64 / self.block());
+            let (decoded, lost) = (tally.decoded, tally.lost);
+            let flow = frames.packet(&c.data, sink, tally)?;
+            pieria_core::buffers::give(c.data);
+            let decoded = tally.decoded - decoded;
+            if tally.lost == lost {
+                whole = decoded.max(1);
+            } else {
+                sink.missed(whole.saturating_sub(decoded));
+            }
+            Ok(flow)
+        })
+    }
+
+    /// How the stream's audio is counted, from its header and the first block it decodes to, and
+    /// whether that says when each chunk starts, as where a chunk is a frame of the codec; none where it
+    /// decodes to nothing.
+    fn count(&self, codec: &Codec) -> Result<Option<(Count, bool)>, Error> {
         let block = Cell::new(None);
         let mut each = |audio: &Audio<'_>, _: &[u32]| {
             let rate = match audio {
@@ -207,39 +239,39 @@ impl<'a, S: Source + ?Sized> Input<'a, S> {
         let mut sink = Sink::new(&mut each, Trim::default());
         let mut tally = Tally::default();
         let mut frames = self.frames(codec)?;
-        let taken = self.read(&mut frames, Start::default(), &mut sink, &mut tally)?;
+        let first = self.read(&mut frames, Start::default(), &mut sink, &mut tally)?;
         let Some((len, rate)) = block.get() else {
             return Ok(None);
         };
         // A sample of the stream's clock, in the audio's.
         let (scale, per_second) = (f64::from(self.stream.scale), self.stream.rate.max(1));
         let ticks = scale * f64::from(rate) / f64::from(per_second);
-        let by = match self.stream.sample_size {
-            _ if *codec == Codec::Pcm => By::Samples,
-            0 if (ticks - len as f64).abs() <= len as f64 * SAME => By::Frames(len),
-            _ => {
-                // A stream cut out of another may start within a frame.
-                let (frame, before) = (taken.0 as u64, taken.1 as u64);
-                let next = if before < frame {
-                    before * len / frame
-                } else {
-                    0
-                };
-                By::Blocks { next, len }
-            }
+        let same = (ticks - len as f64).abs() <= len as f64 * SAME;
+        let by_chunk = *codec == Codec::Pcm || self.stream.sample_size == 0 && same;
+        let by = if *codec == Codec::Pcm {
+            By::Samples
+        } else {
+            // A stream cut out of another may start within a frame.
+            let (frame, before) = (first.bytes as u64, first.skipped.bytes as u64);
+            let next = if !by_chunk && before < frame {
+                before * len / frame
+            } else {
+                0
+            };
+            By::Blocks { next, len }
         };
-        Ok(Some(Count {
-            from: f64::from(self.stream.start) * ticks,
-            rate,
-            by,
-        }))
+        let from = f64::from(self.stream.start) * ticks;
+        Ok(Some((Count { from, rate, by }, by_chunk)))
     }
 
     /// The last chunk that starts at or before `ns` nanoseconds on the file's timeline, where
-    /// `count` says when chunks start and the file stores all later ones after it.
-    fn before(&self, count: Count, ns: u64) -> Option<Start> {
+    /// `count` and the chunks' numbers say when chunks start and the file stores all later ones
+    /// after it.
+    fn before(&self, count: &Count, codec: &Codec, ns: u64) -> Result<Option<Start>, Error> {
         let wanted = ns as f64 * f64::from(count.rate) / 1e9 - count.from;
-        let entries = self.index.streams.get(self.place)?;
+        let Some(entries) = self.index.streams.get(self.place) else {
+            return Ok(None);
+        };
         let mut clock = Timeline::new(self.stream);
         let (mut samples, mut found) = (0u64, None);
         for (n, entry) in entries.iter().enumerate() {
@@ -248,34 +280,65 @@ impl<'a, S: Source + ?Sized> Input<'a, S> {
             };
             let at = match count.by {
                 By::Samples => samples,
-                By::Frames(len) => (time - u64::from(self.stream.start)).saturating_mul(len),
-                By::Blocks { .. } => return None,
+                By::Blocks { len, .. } => (time - u64::from(self.stream.start)).saturating_mul(len),
             };
             if at as f64 > wanted {
                 break;
             }
             let offset = entry.offset;
-            found = Some((n, Start { offset, samples }));
+            found = Some((
+                n,
+                Start {
+                    offset,
+                    samples: at,
+                },
+            ));
             samples = samples.saturating_add(u64::from(entry.size) / self.block());
         }
-        let (n, start) = found?;
-        let later = entries.get(n..).unwrap_or_default();
-        later
+        let Some((n, start)) = found else {
+            return Ok(None);
+        };
+        let (earlier, later) = entries.split_at(n.min(entries.len()));
+        let ordered = later
             .iter()
-            .all(|e| e.size == 0 || e.offset >= start.offset)
-            .then_some(start)
+            .all(|e| e.size == 0 || e.offset >= start.offset);
+        let sure = match count.by {
+            By::Samples => true,
+            By::Blocks { .. } => ordered && self.a_frame_each(earlier, later, codec)?,
+        };
+        Ok((ordered && sure).then_some(start))
+    }
+
+    /// Whether some of the chunks `earlier`, spread over them, and the first of `later` hold a
+    /// frame each, whatever the header says.
+    fn a_frame_each(
+        &self,
+        earlier: &[Entry],
+        later: &[Entry],
+        codec: &Codec,
+    ) -> Result<bool, Error> {
+        let mut frames = self.frames(codec)?;
+        let every = earlier.len().div_ceil(LOOKED_AT).max(1);
+        let some = earlier.iter().step_by(every).chain(later.first());
+        for entry in some.filter(|e| e.size > 0) {
+            if entry.size > BIGGEST {
+                return Ok(false);
+            }
+            let data = read_chunk(self.source, entry, self.limits)?;
+            let one = frames.hold_one(&data);
+            pieria_core::buffers::give(data);
+            if !one {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
-/// Whether the stream's frames say where they end, so that a writer may cut them anywhere: AAC's
-/// do in ADTS alone.
-fn in_a_run(frames: &Frames) -> bool {
-    match frames {
-        Frames::Ac3(..) | Frames::Dts(..) | Frames::Mp3(..) => true,
-        Frames::Aac(frames) => frames.adts,
-        _ => false,
-    }
-}
+/// How many chunks are looked into for whether each holds a frame, and the biggest looked into: more
+/// than a frame of any codec takes.
+const LOOKED_AT: usize = 64;
+const BIGGEST: u32 = 64 << 10;
 
 /// How far a stream's tick may be from a frame of its codec, as a part of it, to be meant as one:
 /// some writers round it to a microsecond.

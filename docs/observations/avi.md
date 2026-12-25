@@ -42,6 +42,7 @@ of any length and sets every header field. ffmpeg's decoded samples and ffprobe'
 | PCM chunks that aren't whole samples of every channel | the bytes left at a chunk's end dropped, the next chunk read from its start |
 | PCM with a sample size of 0 or 1 | the same samples |
 | `dwInitialFrames` | changes no time |
+| Two or three frames to a chunk of a stream whose sample size is 0 and tick one frame, in every codec, AAC without headers among them | every frame decoded |
 | `idx1` wrong or ended half way through | every sample still decoded, the chunks found by walking the data |
 
 ## Codes and codecs

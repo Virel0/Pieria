@@ -16,10 +16,13 @@ use crate::speakers;
 pub(crate) use crate::stream::ByteStream;
 
 mod dts;
+mod framing;
 mod wavpack;
 
 pub(crate) use dts::Place;
 use dts::{DtsFrames, dts};
+use framing::raw_taken;
+pub(crate) use framing::{Framing, LEAST, Skipped};
 use wavpack::WavPackFrames;
 
 /// The most bytes a raw stream keeps ahead of the frame being decoded: more than an E-AC-3
@@ -63,6 +66,8 @@ pub(crate) enum Frames {
 pub(crate) struct AacFrames {
     decoder: Option<pieria_aac::Decoder>,
     pub(crate) adts: bool,
+    /// Whether a packet may hold several raw frames.
+    several: bool,
     latm: Option<Latm>,
     speakers: Vec<u32>,
 }
@@ -75,6 +80,8 @@ pub(crate) type Sent = Result<(ControlFlow<()>, usize), Error>;
 #[derive(Debug, Default)]
 pub(crate) struct Tally {
     pub(crate) decoded: u64,
+    /// Those that didn't.
+    pub(crate) lost: u64,
     pub(crate) first_error: Option<Error>,
 }
 
@@ -93,6 +100,7 @@ impl Tally {
         if matches!(e, Error::TooLarge { .. } | Error::Read { .. }) {
             return Err(e);
         }
+        self.lost += 1;
         self.first_error.get_or_insert(e);
         Ok(())
     }
@@ -134,6 +142,7 @@ impl Frames {
         Self::Aac(Box::new(AacFrames {
             decoder: None,
             adts: true,
+            several: false,
             latm: None,
             speakers: Vec::new(),
         }))
@@ -145,6 +154,7 @@ impl Frames {
         Self::Aac(Box::new(AacFrames {
             decoder: None,
             adts: false,
+            several: false,
             latm: Some(Latm::new(config)),
             speakers: Vec::new(),
         }))
@@ -158,8 +168,17 @@ impl Frames {
             speakers: Vec::new(),
             decoder: Some(decoder),
             adts: false,
+            several: false,
             latm: None,
         })))
+    }
+
+    /// Takes a packet for as many raw AAC frames as it holds, one after another. Only an AVI
+    /// file's writer is known to put several in one.
+    pub(crate) fn several_to_a_packet(&mut self) {
+        if let Self::Aac(frames) = self {
+            frames.several = true;
+        }
     }
 
     /// A decoder of the Opus track `config` describes, which leaves its pre-skip to the
@@ -371,6 +390,7 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     let AacFrames {
         decoder,
         adts,
+        several,
         latm,
         speakers,
     } = frames;
@@ -393,7 +413,12 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     let decoded = if *adts {
         made.decode_adts(data).map(|(_, used)| used)
     } else {
-        made.decode(data).map(|_| taken.unwrap_or(data.len()))
+        let own = made.decode(data).map(|_| ());
+        own.map(|()| match taken {
+            Some(taken) => taken,
+            None if *several => raw_taken(made, data),
+            None => data.len(),
+        })
     };
     let failed = match decoded {
         Ok(used) => {

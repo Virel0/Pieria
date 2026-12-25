@@ -45,6 +45,26 @@ pub fn extensible(tag: u16, bits: u16, mask: u32) -> Vec<u8> {
 
 /// A file of the stream `h` describes, a data chunk for each of `chunks`, with an `idx1`.
 pub fn avi(h: &Header<'_>, chunks: &[&[u8]]) -> Vec<u8> {
+    made(h, chunks, false)
+}
+
+/// [`avi`], with a picture of 25 a second stored before each chunk.
+pub fn avi_beside_pictures(h: &Header<'_>, chunks: &[&[u8]]) -> Vec<u8> {
+    made(h, chunks, true)
+}
+
+/// The header list of a video stream of `count` pictures, 25 a second.
+fn video(count: u32) -> Vec<u8> {
+    let mut strh = b"vidsMJPG".to_vec();
+    strh.extend(words(&[0, 0, 0, 1, 25, 0, count, 0, !0, 0, 0, 0]));
+    let mut strf = words(&[40, 16, 16, 24 << 16 | 1]);
+    strf.extend(b"MJPG");
+    strf.extend(words(&[0, 0, 0, 0, 0]));
+    let items = [chunk(b"strh", &strh), chunk(b"strf", &strf)];
+    list(b"LIST", b"strl", &items)
+}
+
+fn made(h: &Header<'_>, chunks: &[&[u8]], pictures: bool) -> Vec<u8> {
     let bytes: usize = chunks.iter().map(|c| c.len()).sum();
     let length = match h.size {
         0 => chunks.len() as u32,
@@ -68,20 +88,30 @@ pub fn avi(h: &Header<'_>, chunks: &[&[u8]]) -> Vec<u8> {
         b"strl",
         &[chunk(b"strh", &strh), chunk(b"strf", &strf)],
     );
+    let count = 1 + u32::from(pictures);
     let main = chunk(
         b"avih",
-        &words(&[0, 0, 0, 0x10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+        &words(&[0, 0, 0, 0x10, 0, 0, count, 0, 0, 0, 0, 0, 0, 0]),
     );
     let (mut data, mut index, mut at) = (Vec::new(), Vec::new(), 4);
-    for c in chunks {
-        let stored = chunk(b"00wb", c);
-        index.extend(b"00wb");
-        index.extend(words(&[0x10, at, c.len() as u32]));
+    let mut store = |id: &[u8; 4], body: &[u8]| {
+        let stored = chunk(id, body);
+        index.extend(id);
+        index.extend(words(&[0x10, at, body.len() as u32]));
         at += stored.len() as u32;
         data.push(stored);
+    };
+    for c in chunks {
+        if pictures {
+            store(b"00dc", &[0xFF, 0xD8, 0xFF, 0xD9]);
+        }
+        store(if pictures { b"01wb" } else { b"00wb" }, c);
     }
+    let mut header = vec![main];
+    header.extend(pictures.then(|| video(chunks.len() as u32)));
+    header.push(stream);
     let items = [
-        list(b"LIST", b"hdrl", &[main, stream]),
+        list(b"LIST", b"hdrl", &header),
         list(b"LIST", b"movi", &data),
         chunk(b"idx1", &index),
     ];

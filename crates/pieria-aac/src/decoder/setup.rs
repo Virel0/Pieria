@@ -64,6 +64,7 @@ impl Decoder {
             given: false,
             framed: false,
             adts: false,
+            taken: 0,
         };
         out.use_configuration();
         Ok(out)

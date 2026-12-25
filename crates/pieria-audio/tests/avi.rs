@@ -19,7 +19,7 @@ use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
 #[path = "avi/file.rs"]
 mod file;
 
-use file::{Header, avi, extensible};
+use file::{Header, avi, avi_beside_pictures, extensible};
 
 fn read(name: &str) -> Vec<u8> {
     let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
@@ -290,6 +290,165 @@ fn frames_that_dont_decode_leave_the_later_ones_in_their_place() {
         let times: Vec<f64> = timed(&file).iter().map(|t| t.at / 1536.0).collect();
         assert_eq!(times, [0.0, 1.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0, 10.0]);
     }
+}
+
+/// The frames of `data`, by the length `length` reads from each one's header.
+fn cut(data: &[u8], length: impl Fn(&[u8]) -> usize) -> Vec<&[u8]> {
+    let (mut frames, mut rest) = (Vec::new(), data);
+    while rest.len() > 32 {
+        let (frame, after) = rest.split_at(length(rest).min(rest.len()));
+        frames.push(frame);
+        rest = after;
+    }
+    frames
+}
+
+fn mp3_length(data: &[u8]) -> usize {
+    pieria_mp3::Header::parse(data).unwrap().frame_length()
+}
+
+#[test]
+fn chunks_of_several_frames_keep_them_all_whatever_the_header_says() {
+    let [mp3, mp2, ac3, dts, aac] =
+        ["mp3.mp3", "mp2.mp2", "ac3.ac3", "dts.dts", "aac.aac"].map(read);
+    let mp3 = cut(&mp3[44..], mp3_length);
+    let (ac3, dts) = (ac3.chunks(ac3.len() / 11), dts.chunks(dts.len() / 32));
+    let bare: Vec<&[u8]> = adts(&aac).iter().map(|f| &f[7..]).collect();
+    let setup = [0x12, 0xB0];
+    for (name, tag, samples, extra, frames) in [
+        ("MP3", 0x55, 1152, &[][..], mp3),
+        ("MP2", 0x50, 1152, &[], cut(&mp2, mp3_length)),
+        ("AC-3", 0x2000, 1536, &[], ac3.collect()),
+        ("DTS", 0x2001, 512, &[], dts.collect()),
+        ("AAC with headers", 0xFF, 1024, &[], adts(&aac)),
+        ("AAC", 0xFF, 1024, &setup, bare),
+    ] {
+        // As ffmpeg says of a chunk that is one frame.
+        let rate = if tag == 0x2001 { 8000 } else { 32_000 };
+        let header = Header {
+            rate,
+            extra,
+            tick: (samples, rate),
+            size: 0,
+            ..in_bytes(tag, 0)
+        };
+        let chunks: Vec<&[u8]> = frames.clone();
+        let whole = placed(&avi(&header, &chunks), 0);
+        assert_eq!(whole.len(), frames.len(), "{name}");
+        for many in [2, 3] {
+            let chunks: Vec<Vec<u8>> = frames.chunks(many).map(<[_]>::concat).collect();
+            let chunks: Vec<&[u8]> = chunks.iter().map(|c| &c[..]).collect();
+            let file = avi(&header, &chunks);
+            assert!(placed(&file, 0) == whole, "{name}, {many} to a chunk");
+            let at = |n: usize| n as f64 * f64::from(samples);
+            for (n, timed) in timed(&file).iter().enumerate() {
+                assert_eq!(timed.at.round(), at(n), "{name}, {many} to a chunk");
+            }
+            // A window has the places the whole file does.
+            let later = placed(&file, 1_100_000_000);
+            assert!(!later.is_empty() && whole.ends_with(&later[1..]), "{name}");
+            // A chunk that doesn't decode takes the time of its frames.
+            let hole = vec![0x55; chunks[1].len()];
+            let mut hurt = chunks.clone();
+            hurt[1] = &hole;
+            let found: Vec<i64> = placed(&avi(&header, &hurt), 0)
+                .iter()
+                .map(|b| b.0 / i64::from(samples))
+                .collect();
+            let kept = (0..frames.len()).filter(|n| !(many..2 * many).contains(n));
+            let kept: Vec<i64> = kept.map(|n| n as i64).collect();
+            assert_eq!(found, kept, "{name}, {many} to a chunk");
+        }
+    }
+}
+
+/// A silent MP3 frame of 32 kHz stereo at each of `rates`, as indexes of the bit rate.
+fn silent(rates: impl Iterator<Item = u8>) -> Vec<Vec<u8>> {
+    let frame = |rate: u8| {
+        let mut frame = vec![0xFF, 0xFB, rate << 4 | 8, 0];
+        frame.resize(mp3_length(&frame), 0);
+        frame
+    };
+    rates.map(frame).collect()
+}
+
+/// MP3 `frames` of 32 kHz, 36 ms each, counted in bytes: with each picture, 40 ms, the bytes up to the
+/// frame played then, cut `off` bytes later.
+fn with_pictures(frames: &[Vec<u8>], off: usize) -> Vec<u8> {
+    let ends: Vec<usize> = frames
+        .iter()
+        .scan(0, |end, f| {
+            *end += f.len();
+            Some(*end)
+        })
+        .collect();
+    let all = frames.concat();
+    let (mut chunks, mut from) = (Vec::new(), 0);
+    for picture in 1.. {
+        let to = ends
+            .get(picture * 10 / 9)
+            .map_or(all.len(), |end| end + off);
+        let to = to.min(all.len());
+        chunks.push(&all[from..to]);
+        from = to;
+        if to == all.len() {
+            break;
+        }
+    }
+    avi_beside_pictures(&in_bytes(0x55, 12_000), &chunks)
+}
+
+/// The numbers of the frames a file decodes, by their times.
+fn numbers(file: &[u8]) -> Vec<usize> {
+    let number = |t: &Timed| {
+        assert_eq!(t.at.round() % 1152.0, 0.0);
+        (t.at.round() / 1152.0) as usize
+    };
+    timed(file).iter().map(number).collect()
+}
+
+#[test]
+fn lost_frames_of_a_varying_size_leave_the_later_ones_in_their_place() {
+    // 144 bytes each, but for a louder stretch.
+    let loud = 200..206;
+    let rate = |n| {
+        if loud.contains(&n) {
+            4 + (n % 3) as u8
+        } else {
+            1
+        }
+    };
+    let frames = silent((0..400).map(rate));
+    let kept = |lost: std::ops::Range<usize>| -> Vec<usize> {
+        (0..400).filter(|n| !lost.contains(n)).collect()
+    };
+    for off in [0, 50] {
+        assert_eq!(numbers(&with_pictures(&frames, off)), kept(0..0));
+        // Their headers are still there, and nothing else.
+        let mut hurt = frames.clone();
+        for frame in &mut hurt[loud.clone()] {
+            frame[4..].fill(0xFF);
+        }
+        assert_eq!(numbers(&with_pictures(&hurt, off)), kept(loud.clone()));
+        // Nothing is left of them: the pictures beside the sound say how many there were.
+        for frame in &mut hurt[loud.clone()] {
+            frame.fill(0x55);
+        }
+        assert_eq!(numbers(&with_pictures(&hurt, off)), kept(loud.clone()));
+    }
+}
+
+#[test]
+fn a_long_hole_in_sound_of_a_varying_size_ends_within_a_frame_of_its_place() {
+    // Four seconds of 432 bytes a frame within 144.
+    let rate = |n| if (200..310).contains(&n) { 5 } else { 1 };
+    let mut frames = silent((0..700).map(rate));
+    for frame in &mut frames[200..310] {
+        frame.fill(0x55);
+    }
+    let numbers = numbers(&with_pictures(&frames, 30));
+    assert_eq!((numbers.len(), numbers[199]), (590, 199));
+    assert!(numbers[589].abs_diff(699) <= 1, "{}", numbers[589]);
 }
 
 #[test]

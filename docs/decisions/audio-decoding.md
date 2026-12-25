@@ -35,12 +35,34 @@ setup says. PCM is decoded a chunk at a time, and bytes at a chunk's end that do
 sample are dropped, as ffmpeg drops them.
 
 AVI gives no times, only a stream's start and how long one of its samples lasts. PCM is placed by
-its count of samples. Where a chunk is a frame (a sample size of 0, and a tick within 0.1% of the
-length of the first frame decoded), its number places it. Any other stream is counted in bytes, at a
-rate its header rounds, averages or gets wrong; ffmpeg times frames by it, so its sound drifts
-from the picture where the rate is off (`docs/observations/avi.md`). Here such a stream's samples
-are counted instead, and the bytes stepped over between two frames count as the frames they would
-have held, by the size of the one before.
+its count of samples. In every other stream the samples are counted, each frame starting where the
+one before it ended: a chunk may hold several frames though the header says it's one, and a stream
+counted in bytes has a rate its header rounds, averages or gets wrong. ffmpeg times frames by
+that rate, so its sound drifts from the picture where it's off (`docs/observations/avi.md`).
+
+Where frames don't decode, the later ones move on by as many as were lost, counted from the first of
+these that can be:
+
+1. The chunks' numbers, where the header says a chunk is a frame (a sample size of 0, and a tick
+   within 0.1% of the length of the first frame decoded) and the chunk before the hole was one.
+2. The headers of the lost frames, where they still have them.
+3. The bytes left, at the size of the frames before and after. Where frames vary in size that's
+   only a guess, which would leave all later sound early or late. So it's checked against the
+   pictures stored beside the sound: over up to 32 chunks either side of the hole, the sound
+   should be as far ahead of them after it as before. That is followed where the two differ by more
+   than the distance itself varies.
+
+On a real encoder's variable-rate MP3 with 3 to 60 frames overwritten, sound stored beside its
+pictures by time ended within a frame of its place, and exactly at it in most files. Where a
+writer spread the bytes evenly instead, the pictures say no more than the bytes: holes of 60 frames
+left it up to 0.7 s late. Nothing in such a file says when its sound plays.
+
+A chunk's number is also what a window or a later run starts reading by. Up to 64 of the chunks
+before it are first looked into, and unless each holds a frame the stream is decoded from its start.
+A file with only a few chunks of several frames can pass, and a later run is then early by the
+frames it wasn't told of.
+
+An empty chunk takes no time here, as in a copy (`avi-reader.md`).
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
 Pieria decoder; WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`

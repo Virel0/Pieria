@@ -159,7 +159,8 @@ Pieria already has, with no codec of its own:
   AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
   Its audio becomes AAC, FLAC or ALAC, or is copied, as from Matroska. Decided 2026-12-25: it
   starts at its stream's `dwStart`, and later sound is placed by the count of samples or frames
-  (`audio-decoding.md`), as AVI gives no times: frames that don't decode leave as much silence.
+  (`audio-decoding.md`), as AVI gives no times: frames that don't decode leave silence for as
+  long as they're found to have lasted.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments (with the audio's
