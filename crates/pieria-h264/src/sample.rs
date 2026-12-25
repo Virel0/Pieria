@@ -258,8 +258,8 @@ deep!(10, ten);
 
 /// Runs `$run` with `$S` the samples of a picture of `$bits` bits: 8, 9 or 10. The arms' order
 /// places the code in the binary: with 8 second, what all depths share lies beside 8 bits' own.
-/// With 8 last it lay among the other depths', and 8-bit streams took up to 2.8 % more cycles on
-/// a small x86-64 core (docs/benchmarks/2026-12-24-h264-cpu-ten-bits.md).
+/// With 8 last, 8-bit field pictures took 1.8 % longer on a small x86-64 core
+/// (docs/benchmarks/2026-12-24-h264-cpu-ten-bits.md).
 macro_rules! at_depth {
     ($bits:expr, $S:ident => $run:expr) => {
         match $bits {
