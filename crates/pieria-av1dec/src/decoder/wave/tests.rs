@@ -171,9 +171,11 @@ fn a_row_that_panics_lets_go_the_row_below() {
     let task = Arc::new(read(&config).0);
     let (ended, end) = mpsc::channel();
     let (first, first_ended) = (Arc::clone(&task), ended.clone());
+    let (halfway, second_row) = mpsc::channel();
     std::thread::spawn(move || {
         // Two superblocks into the first row, once the other thread has the second.
         let stop = || {
+            halfway.send(()).unwrap();
             while first.has_a_row() {
                 std::thread::yield_now();
             }
@@ -184,9 +186,7 @@ fn a_row_that_panics_lets_go_the_row_below() {
         first_ended.send(painted.is_err()).unwrap();
     });
     std::thread::spawn(move || {
-        while !task.has_a_row() {
-            std::thread::yield_now();
-        }
+        second_row.recv().unwrap();
         // It waits for the rest of the row above, which won't come.
         let found = task.row(&mut Worker::default(), &|| ());
         ended.send(found.is_none()).unwrap();
