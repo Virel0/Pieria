@@ -9,7 +9,7 @@ use crate::ffi::{FOURCC_NV12, FOURCC_P010, rt_format};
 use crate::lent::Picture;
 use crate::readback::Crop;
 use crate::slots::spares;
-use crate::sys::{Colour, ProcessSession, ProcessSetup, Session, halves};
+use crate::sys::{Colour, ProcessSession, ProcessSetup, Session};
 
 /// How a decoder's pictures are processed ([`crate::H264Decoder::set_process`]). Colours stay as
 /// they are coded.
@@ -47,8 +47,8 @@ impl Processor {
     }
 
     /// Processes the part `crop` names of the picture in `session`'s `slot`, with `held` others
-    /// held at most, fewer where `limits` leave no room. Opening for the first picture, or for one of another size, is refused as
-    /// unsupported where the driver does.
+    /// held at most, fewer where `limits` leave no room. Opening for the first picture, or for one
+    /// of another size, is refused as unsupported where the driver does.
     pub(crate) fn run(
         &mut self,
         session: &mut Session,
@@ -64,10 +64,7 @@ impl Processor {
             }
             e => e,
         };
-        let colour = Colour {
-            siting: place(self.wanted.chroma_location),
-            full_range: self.wanted.full_range,
-        };
+        let colour = colour(&self.wanted);
         if let Some(open) = self.session.as_mut().filter(|s| *s.setup() == setup) {
             let (surface, written) = session.process(slot, (crop, colour), open)?;
             return Ok(Picture::new(surface, out, written));
@@ -109,7 +106,6 @@ fn setup(wanted: &Process, crop: &Crop, held: usize) -> Result<(ProcessSetup, Cr
         rt_format,
         fourcc,
         held,
-        halves: halves(crop.size, size),
     };
     let out = Crop {
         origin: [0, 0],
@@ -117,6 +113,14 @@ fn setup(wanted: &Process, crop: &Crop, held: usize) -> Result<(ProcessSetup, Cr
         bytes,
     };
     Ok((setup, out))
+}
+
+/// The colour of the pictures `wanted` is for.
+fn colour(wanted: &Process) -> Colour {
+    Colour {
+        siting: place(wanted.chroma_location),
+        full_range: wanted.full_range,
+    }
 }
 
 /// `VA_CHROMA_SITING_*` for a `chroma_sample_loc_type`; type 0, the default, where it names none.
@@ -160,6 +164,8 @@ mod tests {
         };
         let (s, out) = setup(&wanted, &crop([1920, 1080], 2), 0).unwrap();
         assert_eq!((s.rt_format, s.fourcc), (rt_format::YUV420, FOURCC_NV12));
+        let c = colour(&wanted);
+        assert_eq!((c.siting, c.full_range), (0x05, true));
         assert_eq!(out, crop([1280, 720], 1));
     }
 
@@ -176,7 +182,6 @@ mod tests {
             setup(&wanted, &crop, 2).unwrap().0
         };
         assert_eq!(of(0, false), of(2, true));
-        assert_eq!(of(0, false).halves, [[960, 540]]);
         assert_eq!([place(0), place(2), place(9)], [0x06, 0x05, 0x06]);
     }
 

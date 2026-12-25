@@ -13,10 +13,25 @@ With the decoder and the encoder on two threads of one display, `vaSyncSurface` 
 failed now and then with `VA_STATUS_ERROR_OPERATION_FAILED` or `VA_STATUS_ERROR_DECODING_ERROR`:
 in up to 8 of 10 runs of 60 s, scaled from 10 bits or to 360 rows. libva's trace shows the same
 order each time: the encoding thread has called `vaBeginPicture` on the surface and not yet
-`vaEndPicture` when the decoding thread waits for it. Waits before and after are fine. Nothing in
-libva's documentation says so. A surface is now claimed for either (`gpu-vaapi.md`); after that
-none of 15 runs of each of six such jobs failed (seven with an unscaled one of 360 rows), and each
-job's runs gave the same bytes.
+`vaEndPicture` when the decoding thread waits for it. Nothing in libva's documentation forbids it.
+A surface is now claimed for either (`gpu-vaapi.md`); after that none of 15 runs of each of six
+such jobs failed (seven with an unscaled one of 360 rows), and each job's runs gave the same bytes.
+
+That the two calls crossing is what makes the wait fail was not established. The build it was seen in
+also destroyed contexts whose jobs weren't over (below), and the decoding thread stopped waiting for
+lent pictures in the change that added the claim. With only the claim taken out of that change, none
+of 52 jobs failed.
+
+## Contexts and surfaces with jobs left
+
+A stream whose pictures changed only in range or chroma siting made `pieria transcode` open another
+video processing session. The old one's context was destroyed while pictures it had made were still
+lent. On 20 s of 1280x720 that changed so, scaled to 720 or 360 rows, 31 of 36 runs failed:
+`vaSyncSurface` answered `VA_STATUS_ERROR_INVALID_CONTEXT`, or the driver crashed. With every job's
+context, buffers and surfaces kept until it is over, none of @CRASH@ runs did.
+
+A build that kept them, but still called `vaSyncSurface` on a picture whose job had been waited for
+and whose context was gone, crashed in the driver in a test. Asked once for each job, it didn't.
 
 ## What lies below the picture
 

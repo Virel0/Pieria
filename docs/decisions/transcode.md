@@ -271,8 +271,8 @@ Pieria already has, with no codec of its own:
   thread encodes and writes, a third converts the audio. For FLAC and ALAC the third sends the
   frames on in order, a thread of its own decodes and two encode a frame each: decoding six
   channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross
-  as host memory, or as surfaces where both sides are VA-API's on one GPU, up to four ahead of the
-  encoder. An encoder that copies a picture from memory of its own (VA-API's,
+  as host memory, up to four ahead of the encoder, or as surfaces where both sides are VA-API's on
+  one GPU, up to two ahead. An encoder that copies a picture from memory of its own (VA-API's,
   NVENC's) takes the picture's buffer in exchange for its last one, rather than copy it twice.
   A segment's samples are the one copy of it held while it's written: the encoder's output is
   let go once split into them, and MPEG-TS goes to the segment's temporary file a megabyte at a

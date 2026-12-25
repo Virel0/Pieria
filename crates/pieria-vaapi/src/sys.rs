@@ -36,7 +36,7 @@ mod surface;
 
 pub(crate) use decode::{Session, Setup};
 pub(crate) use encode::{EncodeSession, EncodeSetup};
-pub(crate) use process::{Colour, ProcessSession, ProcessSetup, halves};
+pub(crate) use process::{Colour, ProcessSession, ProcessSetup};
 pub(crate) use reader::Reader;
 pub(crate) use surface::Surface;
 

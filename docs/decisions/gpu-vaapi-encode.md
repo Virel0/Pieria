@@ -10,10 +10,11 @@ headers compiled with a C compiler.
   or the node `--device` names. `VAEntrypointEncSlice` where the driver offers it, else
   `VAEntrypointEncSliceLP`. The config asks for 4:2:0 surfaces, the rate-control mode and the
   packed headers below; two pictures are in flight, each with its own coded buffer and, once a
-  picture is copied in, source surface, and one more surface than pictures in flight holds the reconstructed pictures in
-  turn, so no picture overwrites a reconstruction one in flight writes or reads. Four in flight
-  were no faster and took more GPU memory
-  (`docs/benchmarks/2026-12-25-transcode-surfaces.md`).
+  picture is copied in, source surface, and one more surface than pictures in flight holds the
+  reconstructed pictures in turn, so no picture overwrites a reconstruction one in flight writes or
+  reads. Four in flight were no faster and took more GPU memory
+  (`docs/benchmarks/2026-12-25-transcode-surfaces.md`). A job's buffers and surfaces are held until
+  it is over (`gpu-vaapi.md`).
 - **Stream:** the same as the Vulkan encoder's: High profile, CABAC, the 8x8 transform, one
   reference frame, picture order count type 0, one slice per picture, `frame_num` and the order
   count's low bits wide enough not to wrap in a segment, `idr_pic_id` counting segments, the
