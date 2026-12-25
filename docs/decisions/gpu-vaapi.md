@@ -90,9 +90,9 @@ Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it 
 - **In which order.** `va.h` has surfaces destroyed only after every context that used them. So a
   context holds the surfaces it was made for and those its jobs wrote or read, and whoever lets go
   last, the driver's calls come in one order: buffers, context, config and surfaces, display. It
-  holds at most 64, so that sessions opened over and over can't fill the GPU's memory through an
-  encoder that goes on; a surface past that may go before the encoder's context. `pieria transcode`
-  doesn't come to that, as it refuses a stream whose size changes.
+  holds at most 256, so that sessions opened over and over can't fill the GPU's memory through an
+  encoder that goes on: a job with a surface past that is refused. `pieria transcode` doesn't come
+  to that (it uses about 45), as it refuses a stream whose size changes.
 - **Damaged pictures.** A driver says that decoding a picture failed when that picture is waited for.
   A picture made from it is reported the same way, so a scaled job fails as an unscaled one does.
 - **How many spares.** As many as the pictures an encoder may hold: two waiting for it, one being

@@ -64,10 +64,10 @@ impl Drop for Config {
     }
 }
 
-/// The most surfaces a context keeps, those it was made for included: more than its own session and
-/// one that lends to it have. Only sessions opened over and over, each lending to the same one,
-/// come to more; past it a surface may go before the context, so that memory stays bounded.
-const MOST_KEPT: usize = 64;
+/// The most surfaces a context keeps, those it was made for included: several times what its own
+/// session and one that lends to it have. Only sessions opened over and over, each lending to the
+/// same one, come to more, which is refused, so that memory stays bounded.
+const MOST_KEPT: usize = 256;
 
 /// A context, destroyed when it's dropped, before its config and the surfaces it used.
 pub(super) struct Context {
@@ -120,14 +120,21 @@ impl Context {
         }))
     }
 
-    /// Keeps `surfaces`, which a job of its is about to use, from being destroyed before it.
-    fn keep<'a>(&self, surfaces: impl Iterator<Item = &'a Surface>) {
+    /// Keeps `surfaces`, which a job of its is about to use, from being destroyed before it. Fails
+    /// past [`MOST_KEPT`].
+    fn keep<'a>(&self, surfaces: impl Iterator<Item = &'a Surface>) -> Result<(), Failed> {
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         for made in surfaces.map(Surface::made) {
-            if used.len() < MOST_KEPT && !used.iter().any(|u| Arc::ptr_eq(u, made)) {
-                used.push(Arc::clone(made));
+            if used.iter().any(|u| Arc::ptr_eq(u, made)) {
+                continue;
             }
+            if used.len() == MOST_KEPT {
+                let what = "using more surfaces than a context keeps";
+                return Err((what, ffi::STATUS_ALLOCATION_FAILED));
+            }
+            used.push(Arc::clone(made));
         }
+        Ok(())
     }
 }
 
@@ -255,7 +262,7 @@ impl Buffers {
         let mut ids = self.ids.clone();
         let count = c_int::try_from(ids.len()).unwrap_or(0);
         let d = &context.display;
-        context.keep(std::iter::once(target).chain(uses.reads.iter().map(|s| &**s)));
+        context.keep(std::iter::once(target).chain(uses.reads.iter().map(|s| &**s)))?;
         let _claim = target.claim();
         // Before anything is submitted, so a job that fails part way is waited for too.
         target.hold(self, uses);

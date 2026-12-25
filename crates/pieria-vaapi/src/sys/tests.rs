@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use pieria_core::Limits;
 
+use super::context::{self, Context};
 use super::fake::{FAILED, Fake};
 use super::*;
 use crate::encode::error::EncodeError;
@@ -381,21 +382,87 @@ fn a_decoder_waits_for_the_oldest_picture_first() {
     fake.assert_over();
 }
 
-/// An encoder keeps no more than so many surfaces of processing sessions opened over and over.
+/// A thread that waits for jobs of several contexts takes them in one order, whatever order the
+/// jobs came in, so that no two threads each hold what the other waits for.
 #[test]
-fn sessions_opened_over_and_over_are_not_all_kept() {
+fn contexts_are_waited_for_in_one_order() {
+    let (_, display) = Fake::open();
+    let display = Arc::new(display);
+    let mut contexts = [(), ()].map(|()| {
+        let config = context::Config::new(&display, (0, 0), &mut []).unwrap();
+        Context::new(config, SIZE, 0, &[]).unwrap()
+    });
+    contexts.sort_by_key(Arc::as_ptr);
+    let [first, last] = &contexts;
+    for order in [[first, last], [last, first]].map(|o| o.map(Arc::clone)) {
+        std::thread::scope(|scope| {
+            let other = context::waiting(std::slice::from_ref(first), || {
+                let other = scope.spawn(move || context::waiting(&order, || ()));
+                std::thread::sleep(Duration::from_millis(50));
+                // It holds the last no more than the first.
+                let (done, free) = channel();
+                let last = std::slice::from_ref(last);
+                scope.spawn(move || context::waiting(last, || done.send(()).unwrap()));
+                free.recv_timeout(Duration::from_secs(5)).unwrap();
+                other
+            });
+            other.join().unwrap();
+        });
+    }
+}
+
+/// Pictures are waited for in the order they were made, also once their surfaces are used again.
+#[test]
+fn surfaces_used_again_are_waited_for_in_their_new_order() {
     let (fake, display) = Fake::open();
-    let mut decoding = decoder(display, 1).unwrap();
+    let mut decoding = decoder(display, 3).unwrap();
+    let mut processing = processor(decoding.display(), 1).unwrap();
+    let mut make = |slot| {
+        decode(&mut decoding, slot);
+        let made = decoding.process(slot, (&CROP, COLOUR), &mut processing);
+        made.unwrap().0
+    };
+    let (first, second) = (make(0), make(1));
+    first.wait().unwrap();
+    let again = first.id();
+    drop(first);
+    let third = make(0);
+    assert_eq!(third.id(), again);
+    let before = fake.synced().len();
+    processing.settle();
+    let made = [second.id(), third.id()];
+    let waited = fake.synced().split_off(before);
+    let waited: Vec<_> = waited.into_iter().filter(|s| made.contains(s)).collect();
+    assert_eq!(waited, made);
+}
+
+/// An encoder keeps the surfaces of processing sessions opened over and over until its context is
+/// gone, and refuses more than so many.
+#[test]
+fn sessions_opened_over_and_over_are_kept_up_to_a_limit() {
+    let (fake, display) = Fake::open();
+    let mut decoding = decoder(display, 2).unwrap();
     let mut encoding = encoder(decoding.display()).unwrap();
-    for _ in 0..200 {
+    let mut refused = None;
+    for n in 0..400 {
         let mut processing = processor(decoding.display(), 1).unwrap();
         decode(&mut decoding, 0);
         let (made, _) = (decoding.process(0, (&CROP, COLOUR), &mut processing)).unwrap();
-        encoding.accept(0, lent(made)).unwrap();
-        encoding.encode(0, &[]).unwrap();
-        read(&mut encoding, 0).unwrap();
+        encoding.accept(n % 2, lent(made)).unwrap();
+        if let Err(e) = encoding.encode(n % 2, &[]) {
+            refused = Some((n, e));
+            break;
+        }
+        if n > 0 {
+            read(&mut encoding, (n - 1) % 2).unwrap();
+        }
     }
-    assert!(fake.left()[1] < 80, "{:?}", fake.left());
-    drop((decoding, encoding));
-    assert_eq!(fake.left(), [0; 3]);
+    let (n, e) = refused.unwrap();
+    // Besides its own three.
+    assert_eq!(n, 253);
+    let what = "using more surfaces than a context keeps";
+    assert_eq!(e, EncodeError::Va(what, ffi::STATUS_ALLOCATION_FAILED));
+    assert!(fake.left()[1] < 270, "{:?}", fake.left());
+    drop((encoding, decoding));
+    fake.assert_over();
 }
