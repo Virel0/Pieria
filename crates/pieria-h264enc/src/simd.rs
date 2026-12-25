@@ -101,6 +101,22 @@ pub(crate) fn sad_within<const W: usize, const H: usize>(
     }
 }
 
+/// [`pixels::sad_plane`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sad_plane<const W: usize, const H: usize>(
+    at: Level,
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    match at.0 {
+        Kind::Scalar => pixels::sad_plane_twin(source, plane, start, stride),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::sad_plane(source, plane, start, stride),
+    }
+}
+
 /// [`pixels::satd`] with the instructions of `at`.
 #[inline(always)]
 pub(crate) fn satd<const W: usize, const H: usize>(

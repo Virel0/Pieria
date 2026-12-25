@@ -29,6 +29,17 @@ pub(in crate::simd) fn sad_within<const W: usize, const H: usize>(
     neon!(sad_within_neon(source, lines, x, limit))
 }
 
+/// [`crate::pixels::sad_plane`] on aarch64.
+#[inline(always)]
+pub(in crate::simd) fn sad_plane<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    neon!(sad_plane_neon(source, plane, start, stride))
+}
+
 /// [`crate::pixels::satd`] on aarch64.
 #[inline(always)]
 pub(in crate::simd) fn satd<const W: usize, const H: usize>(
@@ -95,6 +106,21 @@ fn sad_within_neon<const W: usize, const H: usize>(
         }
     }
     total
+}
+
+#[target_feature(enable = "neon")]
+fn sad_plane_neon<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    const { assert!(W == 8 && H <= 16) };
+    let mut sum = vdupq_n_u16(0);
+    for (n, s) in source.iter().enumerate() {
+        sum = vabal_u8(sum, load_8(s, 0), load_8(plane, start + n * stride));
+    }
+    vaddlvq_u16(sum)
 }
 
 /// Sums and differences.

@@ -109,27 +109,42 @@ fn strengths(mb: &Mb, beside: Option<&Mb>, edge: usize, way: Way) -> Strengths {
         return if edge == 0 { [4; 4] } else { [3; 4] };
     }
     let before = (edge + 3) % 4;
-    std::array::from_fn(|i| {
+    // Which of the four blocks beside the edge have levels, on either side.
+    let coded = |mb: &Mb, edge: usize| match way {
+        Way::Across => {
+            let column = mb.nonzero >> edge & 0x1111;
+            (column | column >> 3 | column >> 6 | column >> 9) & 15
+        }
+        Way::Down => mb.nonzero >> (4 * edge) & 15,
+    };
+    let coded = coded(mb, edge) | coded(other, before);
+    // Only 8x8 blocks move apart.
+    let mut apart = 0;
+    for i in 0..if edge.is_multiple_of(2) { 2 } else { 0 } {
         let place = |edge: usize| match way {
-            Way::Across => (edge, i),
-            Way::Down => (i, edge),
+            Way::Across => 2 * i + edge / 2,
+            Way::Down => edge / 2 * 2 + i,
         };
-        let (p, q) = (place(before), place(edge));
-        let coded = |mb: &Mb, (x, y): (usize, usize)| mb.nonzero >> (4 * y + x) & 1 == 1;
-        if coded(mb, q) || coded(other, p) {
-            return 2;
+        if moves_apart((other, place(before)), (mb, place(edge))) {
+            apart |= 3 << (2 * i);
         }
-        // The lists' pictures differ, so blocks that use the same pictures use the same lists;
-        // a list neither uses has vectors of zero.
-        let at = |(x, y): (usize, usize)| y / 2 * 2 + x / 2;
-        let mut apart = mb.lists.get(at(q)) != other.lists.get(at(p));
-        for (own, theirs) in mb.mv.iter().zip(&other.mv) {
-            let of = |mv: &[Vector; 4], b| mv.get(b).copied().unwrap_or_default();
-            let ([ax, ay], [bx, by]) = (of(own, at(q)), of(theirs, at(p)));
-            apart |= ax.abs_diff(bx) >= 4 || ay.abs_diff(by) >= 4;
-        }
-        u8::from(apart)
+    }
+    [0, 1, 2, 3].map(|i| match (coded >> i & 1, apart >> i & 1) {
+        (1, _) => 2,
+        (_, apart) => apart as u8,
     })
+}
+
+/// Whether two 8x8 blocks, each by its macroblock and number, predict from other pictures or by
+/// vectors a sample or more apart. The lists' pictures differ, so blocks that use the same
+/// pictures use the same lists; a list neither uses has vectors of zero.
+fn moves_apart((p, a): (&Mb, usize), (q, b): (&Mb, usize)) -> bool {
+    let of = |mv: &[Vector; 4], b: usize| mv.get(b).copied().unwrap_or_default();
+    let far = |(theirs, own)| {
+        let ([ax, ay], [bx, by]) = (of(theirs, a), of(own, b));
+        ax.abs_diff(bx) >= 4 || ay.abs_diff(by) >= 4
+    };
+    p.lists.get(a) != q.lists.get(b) || p.mv.iter().zip(&q.mv).any(far)
 }
 
 /// Filters row `row`, whose macroblocks are `mbs`, in its strip, which holds the lines above it
@@ -187,45 +202,60 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
     }
 }
 
+/// The `N` samples of line `n` of `plane` from its sample `at` on.
+#[inline(always)]
+fn line<const N: usize>(plane: &mut [u8], at: usize) -> Option<&mut [u8; N]> {
+    plane.get_mut(at..)?.first_chunk_mut()
+}
+
 /// Filters the vertical luma edge left of sample `at`, over sixteen lines.
 fn luma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
-    let mut v = [[0i16; 16]; 8];
-    let Some(from) = plane.get_mut(at - 4..) else {
-        return;
-    };
-    for (i, line) in from.chunks_mut(stride).take(16).enumerate() {
-        for (v, &s) in v.iter_mut().zip(line.iter()) {
-            if let Some(v) = v.get_mut(i) {
-                *v = i16::from(s);
-            }
+    let mut lines = [[0; 8]; 16];
+    for (i, into) in lines.iter_mut().enumerate() {
+        if let Some(line) = line(plane, at - 4 + i * stride) {
+            *into = *line;
         }
     }
+    let mut v = turned(&lines).map(|line| line.map(i16::from));
     if !luma(&mut v, t) {
         return;
     }
-    for (i, line) in from.chunks_mut(stride).take(16).enumerate() {
-        for (s, v) in line.iter_mut().zip(&v) {
-            *s = v.get(i).map_or(0, |&v| v as u8);
+    let lines: [[u8; 8]; 16] = turned(&v.map(|line| line.map(|v| v as u8)));
+    for (i, from) in lines.iter().enumerate() {
+        if let Some(line) = line(plane, at - 4 + i * stride) {
+            *line = *from;
         }
     }
+}
+
+/// `lines` with lines and columns changed over.
+#[inline(always)]
+fn turned<const W: usize, const H: usize>(lines: &[[u8; W]; H]) -> [[u8; H]; W] {
+    let mut out = [[0; H]; W];
+    for (y, line) in lines.iter().enumerate() {
+        for (out, &s) in out.iter_mut().zip(line) {
+            if let Some(out) = out.get_mut(y) {
+                *out = s;
+            }
+        }
+    }
+    out
 }
 
 /// Filters the horizontal luma edge above sample `at`, over sixteen samples.
 fn luma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
     let mut v = [[0i16; 16]; 8];
-    let Some(from) = plane.get_mut(at - 4 * stride..) else {
-        return;
-    };
-    for (v, line) in v.iter_mut().zip(from.chunks_mut(stride)) {
-        if let Some(line) = line.first_chunk::<16>() {
+    for (i, v) in v.iter_mut().enumerate() {
+        if let Some(line) = line::<16>(plane, at + i * stride - 4 * stride) {
             *v = line.map(i16::from);
         }
     }
     if !luma(&mut v, t) {
         return;
     }
-    for (v, line) in v.iter().zip(from.chunks_mut(stride)) {
-        if let Some(line) = line.first_chunk_mut::<16>() {
+    // The outermost lines never change.
+    for (i, v) in v.iter().enumerate().skip(1).take(6) {
+        if let Some(line) = line(plane, at + i * stride - 4 * stride) {
             *line = v.map(|v| v as u8);
         }
     }
@@ -233,21 +263,18 @@ fn luma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
 
 /// Filters the vertical chroma edge left of sample `at`, over eight lines.
 fn chroma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) {
-    let mut v = [[0i16; 8]; 4];
-    let Some(from) = plane.get_mut(at - 2..) else {
-        return;
-    };
-    for (i, line) in from.chunks_mut(stride).take(8).enumerate() {
-        for (v, &s) in v.iter_mut().zip(line.iter()) {
-            if let Some(v) = v.get_mut(i) {
-                *v = i16::from(s);
-            }
+    let mut lines = [[0; 4]; 8];
+    for (i, into) in lines.iter_mut().enumerate() {
+        if let Some(line) = line(plane, at - 2 + i * stride) {
+            *into = *line;
         }
     }
+    let mut v = turned(&lines).map(|line| line.map(i16::from));
     chroma(&mut v, t);
-    for (i, line) in from.chunks_mut(stride).take(8).enumerate() {
-        for (s, v) in line.iter_mut().zip(&v) {
-            *s = v.get(i).map_or(0, |&v| v as u8);
+    let lines: [[u8; 4]; 8] = turned(&v.map(|line| line.map(|v| v as u8)));
+    for (i, from) in lines.iter().enumerate() {
+        if let Some(line) = line(plane, at - 2 + i * stride) {
+            *line = *from;
         }
     }
 }
@@ -255,17 +282,14 @@ fn chroma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) 
 /// Filters the horizontal chroma edge above sample `at`, over eight samples.
 fn chroma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) {
     let mut v = [[0i16; 8]; 4];
-    let Some(from) = plane.get_mut(at - 2 * stride..) else {
-        return;
-    };
-    for (v, line) in v.iter_mut().zip(from.chunks_mut(stride)) {
-        if let Some(line) = line.first_chunk::<8>() {
+    for (i, v) in v.iter_mut().enumerate() {
+        if let Some(line) = line::<8>(plane, at + i * stride - 2 * stride) {
             *v = line.map(i16::from);
         }
     }
     chroma(&mut v, t);
-    for (v, line) in v.iter().zip(from.chunks_mut(stride)) {
-        if let Some(line) = line.first_chunk_mut::<8>() {
+    for (i, v) in v.iter().enumerate().skip(1).take(2) {
+        if let Some(line) = line(plane, at + i * stride - 2 * stride) {
             *line = v.map(|v| v as u8);
         }
     }

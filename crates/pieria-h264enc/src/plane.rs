@@ -77,9 +77,9 @@ fn put<const N: usize>(
     (x, y): (usize, usize),
     block: &[[u8; N]; N],
 ) {
-    let lines = plane.get_mut(y * stride..).unwrap_or_default();
-    for (line, row) in lines.chunks_mut(stride.max(1)).zip(block) {
-        if let Some(into) = line.get_mut(x..).and_then(<[u8]>::first_chunk_mut::<N>) {
+    for (i, row) in block.iter().enumerate() {
+        let line = plane.get_mut((y + i) * stride + x..);
+        if let Some(into) = line.and_then(<[u8]>::first_chunk_mut::<N>) {
             *into = *row;
         }
     }
@@ -109,9 +109,12 @@ impl Source {
         let mut c = [[[0; 8]; 8]; 2];
         let [u, v] = &mut c;
         for ((pairs, u), v) in pairs.iter().zip(u).zip(v) {
-            for ((pair, u), v) in pairs.as_chunks::<2>().0.iter().zip(u).zip(v) {
-                [*u, *v] = *pair;
+            let mut wide = [0u16; 8];
+            for (wide, &pair) in wide.iter_mut().zip(pairs.as_chunks::<2>().0) {
+                *wide = u16::from_le_bytes(pair);
             }
+            *u = wide.map(|pair| pair as u8);
+            *v = wide.map(|pair| (pair >> 8) as u8);
         }
         Samples { y, c }
     }
@@ -128,22 +131,25 @@ fn clipped<const N: usize>(
     unit: usize,
 ) -> [[u8; 16]; N] {
     let lines = (plane.len() / width.max(1)).max(1);
-    std::array::from_fn(|i| {
+    let mut out = [[0; 16]; N];
+    for (i, out) in out.iter_mut().enumerate() {
         let start = (y + i).min(lines - 1) * width;
         let line = plane.get(start..start + width).unwrap_or_default();
-        if let Some(whole) = line.get(x..).and_then(<[u8]>::first_chunk::<16>) {
-            return *whole;
+        if let Some(whole) = line.get(x..x + 16) {
+            out.copy_from_slice(whole);
+            continue;
         }
-        std::array::from_fn(|i| {
+        for (i, out) in out.iter_mut().enumerate() {
             let at = x + i;
             let at = if at < width {
                 at
             } else {
                 width - unit + i % unit
             };
-            line.get(at).copied().unwrap_or(0)
-        })
-    })
+            *out = line.get(at).copied().unwrap_or(0);
+        }
+    }
+    out
 }
 
 /// The lines of a reference picture a macroblock row may predict from, in the picture's own

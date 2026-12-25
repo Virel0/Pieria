@@ -2,9 +2,10 @@
 //! implies).
 
 use std::arch::x86_64::{
-    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_cvtepu8_epi16, _mm_cvtsi128_si32,
-    _mm_madd_epi16, _mm_max_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setzero_si128,
-    _mm_shuffle_epi32, _mm_sub_epi16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
+    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_blend_epi16, _mm_cvtepu8_epi16,
+    _mm_cvtsi128_si32, _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16, _mm_sad_epu8,
+    _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi32, _mm_slli_epi32,
+    _mm_srli_epi32, _mm_sub_epi16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
     _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
@@ -28,6 +29,17 @@ pub(in crate::simd) fn sad_within<const W: usize, const H: usize>(
     limit: u32,
 ) -> u32 {
     checked!(sad_within_sse41(source, lines, x, limit))
+}
+
+/// [`crate::pixels::sad_plane`] on x86-64.
+#[inline(always)]
+pub(in crate::simd) fn sad_plane<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    checked!(sad_plane_sse41(source, plane, start, stride))
 }
 
 /// [`crate::pixels::satd`] on x86-64.
@@ -127,6 +139,22 @@ fn sad_within_sse41<const W: usize, const H: usize>(
     total
 }
 
+#[target_feature(enable = "sse4.1")]
+fn sad_plane_sse41<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    const { assert!(W == 8) };
+    let mut sum = _mm_setzero_si128();
+    for (n, s) in source.iter().enumerate() {
+        let line = load_8(plane, start + n * stride);
+        sum = _mm_add_epi32(sum, _mm_sad_epu8(load_8(s, 0), line));
+    }
+    both_halves(sum)
+}
+
 /// Sums and differences.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -162,21 +190,6 @@ fn larger((a, b): (__m128i, __m128i)) -> __m128i {
     _mm_max_epi16(_mm_abs_epi16(a), _mm_abs_epi16(b))
 }
 
-/// Half the magnitudes of the 4x4 Hadamard transforms of two blocks side by side, to be added
-/// up: at most 4080 a lane from differences of samples.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn fours([a, b, c, d]: [__m128i; 4]) -> __m128i {
-    let ((s0, d0), (s1, d1)) = (butterfly(a, b), butterfly(c, d));
-    let ((a, b), (c, d)) = (butterfly(s0, s1), butterfly(d0, d1));
-    // Each block's lines side by side, column by column: columns 0 and 1, then 2 and 3.
-    let ((ab, ab2), (cd, cd2)) = (mix_1(a, b), mix_1(c, d));
-    let ((l, r), (l2, r2)) = (mix_2(ab, cd), mix_2(ab2, cd2));
-    // Columns a pair apart, then neighbours.
-    let ((s, d), (s2, d2)) = (butterfly(l, r), butterfly(l2, r2));
-    _mm_add_epi16(larger(mix_4(s, s2)), larger(mix_4(d, d2)))
-}
-
 /// The differences of the 8 samples from column `x` of two lines.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -187,20 +200,64 @@ pub(super) fn apart(a: &[u8], b: &[u8], x: usize) -> __m128i {
     )
 }
 
-/// Blocks of up to 16x16, whose eight parts of 8x4 a 16-bit lane has room for.
+/// The differences of lines of 16 samples, or of two of 8, first added up by neighbours, then
+/// subtracted: the first step across.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn neighbours(a: __m128i, b: __m128i) -> [__m128i; 2] {
+    let (plus, minus) = (_mm_set1_epi8(1), _mm_set1_epi16(-255));
+    // The products take their first factor unsigned: 1 and 1, and 1 and -1 times the samples.
+    [
+        _mm_sub_epi16(_mm_maddubs_epi16(a, plus), _mm_maddubs_epi16(b, plus)),
+        _mm_sub_epi16(_mm_maddubs_epi16(a, minus), _mm_maddubs_epi16(b, minus)),
+    ]
+}
+
+/// Half the magnitudes of the 4x4 Hadamard transforms of four blocks side by side, or two and
+/// two, whose [`neighbours`]' sums or differences the lines hold: at most 4080 a lane.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn half_done([a, b, c, d]: [__m128i; 4]) -> __m128i {
+    let ((s0, d0), (s1, d1)) = (butterfly(a, b), butterfly(c, d));
+    let ((a, b), (c, d)) = (butterfly(s0, s1), butterfly(d0, d1));
+    // The last step across takes lanes 0 and 1 of each pair; two lines' go side by side.
+    let last = |a: __m128i, b: __m128i| {
+        let first = _mm_blend_epi16::<0b1010_1010>(a, _mm_slli_epi32::<16>(b));
+        let second = _mm_blend_epi16::<0b1010_1010>(_mm_srli_epi32::<16>(a), b);
+        larger((first, second))
+    };
+    _mm_add_epi16(last(a, b), last(c, d))
+}
+
+/// Blocks of up to 16x16: two sums of four lines each, eight of which a 16-bit lane has room for.
 #[target_feature(enable = "sse4.1")]
 fn satd_sse41<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
-    const { assert!(W.is_multiple_of(8) && W <= 16 && H <= 16) };
+    const { assert!((W == 8 || W == 16) && H.is_multiple_of(8) && H <= 16) };
     let mut sum = _mm_setzero_si128();
-    for ([a0, a1, a2, a3], [b0, b1, b2, b3]) in a.as_chunks().0.iter().zip(b.as_chunks().0) {
-        for x in (0..W).step_by(8) {
-            let rows = [
-                apart(a0, b0, x),
-                apart(a1, b1, x),
-                apart(a2, b2, x),
-                apart(a3, b3, x),
-            ];
-            sum = _mm_add_epi16(sum, fours(rows));
+    let mut add = |lines: [[__m128i; 2]; 4]| {
+        let done = _mm_add_epi16(
+            half_done(lines.map(|[sums, _]| sums)),
+            half_done(lines.map(|[_, apart]| apart)),
+        );
+        sum = _mm_add_epi16(sum, done);
+    };
+    if W == 16 {
+        for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+            let at = |n: usize| match (a.get(n), b.get(n)) {
+                (Some(a), Some(b)) => neighbours(load_16(a, 0), load_16(b, 0)),
+                _ => [_mm_setzero_si128(); 2],
+            };
+            add([at(0), at(1), at(2), at(3)]);
+        }
+    } else {
+        // Two lots of four lines side by side.
+        for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+            let two = |lines: &[[u8; W]; 8], n: usize| match (lines.get(n), lines.get(n + 4)) {
+                (Some(one), Some(two)) => _mm_unpacklo_epi64(load_8(one, 0), load_8(two, 0)),
+                _ => _mm_setzero_si128(),
+            };
+            let at = |n: usize| neighbours(two(a, n), two(b, n));
+            add([at(0), at(1), at(2), at(3)]);
         }
     }
     total(sum)

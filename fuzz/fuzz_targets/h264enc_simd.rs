@@ -15,11 +15,14 @@ fn same<T: PartialEq + std::fmt::Debug>(of: impl Fn(Set) -> T) {
 }
 
 /// The measures of two blocks.
-fn measures<const W: usize, const H: usize>(mut sample: impl FnMut() -> u8) {
+fn measures<const W: usize, const H: usize>(how: u8, mut sample: impl FnMut() -> u8) {
     let [a, b]: [[[u8; W]; H]; 2] = [(); 2].map(|_| [(); H].map(|_| [(); W].map(|_| sample())));
     same(|at| twins::sad(at, &a, &b));
     same(|at| twins::satd(at, &a, &b));
     same(|at| twins::satd_8x8(at, &a, &b));
+    let lines = [(); H].map(|_| [(); 32].map(|_| sample()));
+    let (x, limit) = (usize::from(how % 40), 256 * u32::from(sample()));
+    same(|at| twins::sad_within(at, &a, &lines, x, limit));
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -32,10 +35,15 @@ fuzz_target!(|data: &[u8]| {
     let mut bytes = body.iter().copied().cycle();
     let mut sample = || bytes.next().unwrap_or(0);
     match what % 8 {
-        0 => measures::<16, 16>(sample),
-        1 => measures::<16, 8>(sample),
-        2 => measures::<8, 16>(sample),
-        3 => measures::<8, 8>(sample),
+        0 => measures::<16, 16>(how, sample),
+        1 => measures::<16, 8>(how, sample),
+        2 => measures::<8, 16>(how, sample),
+        3 => {
+            let a = [(); 8].map(|_| [(); 8].map(|_| sample()));
+            let plane = [(); 24 * 9].map(|_| sample());
+            same(|at| twins::sad_plane(at, &a, &plane, how.into()));
+            measures::<8, 8>(how, sample);
+        }
         4 => {
             let [a, b]: [[[u8; 4]; 4]; 2] =
                 [(); 2].map(|_| [(); 4].map(|_| [(); 4].map(|_| sample())));

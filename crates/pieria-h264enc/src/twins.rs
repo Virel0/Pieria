@@ -18,6 +18,23 @@ pub fn sad<const W: usize, const H: usize>(at: Set, a: &[[u8; W]; H], b: &[[u8; 
     simd::sad(at.0, a, &b.each_ref())
 }
 
+/// The same of a block and the one from `start` on in `plane`, 24 samples a line.
+pub fn sad_plane(at: Set, a: &[[u8; 8]; 8], plane: &[u8], start: usize) -> u32 {
+    simd::sad_plane(at.0, a, plane, start, 24)
+}
+
+/// The same of a block and the one from sample `x` of `lines` on, up to `limit`.
+pub fn sad_within<const W: usize, const H: usize>(
+    at: Set,
+    a: &[[u8; W]; H],
+    lines: &[[u8; 32]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    let lines = lines.each_ref().map(<[u8; 32]>::as_slice);
+    simd::sad_within(at.0, a, &lines, x, limit)
+}
+
 /// The sum of their 4x4 transforms' differences.
 pub fn satd<const W: usize, const H: usize>(at: Set, a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
     simd::satd(at.0, a, b)

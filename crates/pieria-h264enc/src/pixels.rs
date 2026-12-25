@@ -78,16 +78,45 @@ pub(crate) fn sad_within_twin<const W: usize, const H: usize>(
     let mut sum = 0;
     for (source, lines) in source.chunks(8).zip(lines.chunks(8)) {
         for (s, line) in source.iter().zip(lines) {
-            let line = line.get(x..).unwrap_or_default();
-            sum += s
-                .iter()
-                .zip(line)
-                .map(|(a, &b)| u32::from(a.abs_diff(b)))
-                .sum::<u32>();
+            sum += line_apart(s, line, x);
         }
         if sum >= limit {
             break;
         }
+    }
+    sum
+}
+
+/// The sum of absolute differences of `s` and the samples from `x` on, zeros if they aren't there.
+#[inline(always)]
+fn line_apart<const W: usize>(s: &[u8; W], from: &[u8], x: usize) -> u32 {
+    let line = from.get(x..).and_then(<[u8]>::first_chunk::<W>);
+    let pairs = s.iter().zip(line.unwrap_or(&[0; W]));
+    pairs.map(|(a, &b)| u32::from(a.abs_diff(b))).sum()
+}
+
+/// The sum of absolute differences of `source` and the block of `plane`, of `stride` samples a
+/// line, that starts at `start`.
+#[inline(always)]
+pub(crate) fn sad_plane<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    simd::sad_plane(simd::level(), source, plane, start, stride)
+}
+
+/// [`sad_plane`] in plain Rust.
+pub(crate) fn sad_plane_twin<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    plane: &[u8],
+    start: usize,
+    stride: usize,
+) -> u32 {
+    let mut sum = 0;
+    for (n, s) in source.iter().enumerate() {
+        sum += line_apart(s, plane, start + n * stride);
     }
     sum
 }
@@ -97,12 +126,12 @@ pub(crate) fn sad_within_twin<const W: usize, const H: usize>(
 pub(crate) fn squares<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
     let mut sum = 0;
     for (a, b) in a.iter().zip(b) {
-        let row = a.iter().zip(b);
-        sum += row
-            .map(|(&a, &b)| u32::from(a.abs_diff(b)).pow(2))
-            .sum::<u32>();
+        for (&a, &b) in a.iter().zip(b) {
+            let apart = i16::from(a) - i16::from(b);
+            sum += i32::from(apart) * i32::from(apart);
+        }
     }
-    sum
+    sum as u32
 }
 
 /// Eight lanes' sums and differences.

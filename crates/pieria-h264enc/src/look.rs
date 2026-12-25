@@ -11,7 +11,7 @@
 use std::sync::OnceLock;
 
 use crate::mb::Vector;
-use crate::pixels::{mean, sad, squares};
+use crate::pixels::{mean, sad, sad_plane, squares};
 use crate::plane::Source;
 
 /// Samples a block's side has at half size.
@@ -167,18 +167,24 @@ impl Look {
         self.found.get_or_init(|| self.against(before));
     }
 
+    /// Where the block at (`x`, `y`) starts in `y`, if it is all in the picture.
+    #[inline(always)]
+    fn place(&self, x: isize, y: isize) -> Option<usize> {
+        let stride = SIDE * self.columns;
+        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+        (x + SIDE <= stride && y + SIDE <= SIDE * self.rows).then_some(y * stride + x)
+    }
+
     /// The samples of the block at (`x`, `y`), if they are all in the picture.
     #[inline(always)]
     fn block(&self, x: isize, y: isize) -> Option<[&[u8; SIDE]; SIDE]> {
-        let stride = SIDE * self.columns;
-        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        if x + SIDE > stride {
-            return None;
-        }
+        let start = self.place(x, y)?;
         let mut out = [&[0; SIDE]; SIDE];
-        let mut lines = self.y.get(y * stride..)?.chunks_exact(stride);
-        for out in &mut out {
-            *out = lines.next()?.get(x..)?.first_chunk()?;
+        for (n, out) in out.iter_mut().enumerate() {
+            *out = self
+                .y
+                .get(start + n * SIDE * self.columns..)?
+                .first_chunk()?;
         }
         Some(out)
     }
@@ -263,11 +269,13 @@ impl Look {
         (x, y): (isize, isize),
         starts: [Vector; 4],
     ) -> (Vector, u32) {
-        let at = |[dx, dy]: Vector| self.block(x + isize::from(dx), y + isize::from(dy));
+        let stride = SIDE * self.columns;
         let cost = |mv: Vector| {
-            let far = mv.iter().any(|v| v.unsigned_abs() > REACH as u16);
-            let rows = if far { None } else { at(mv) };
-            rows.map_or(u32::MAX, |rows| sad(block, &rows))
+            if mv.iter().any(|v| v.unsigned_abs() > REACH as u16) {
+                return u32::MAX;
+            }
+            let start = self.place(x + isize::from(mv[0]), y + isize::from(mv[1]));
+            start.map_or(u32::MAX, |start| sad_plane(block, &self.y, start, stride))
         };
         let mut best = ([0; 2], cost([0; 2]));
         let mut tried = [0; 2];

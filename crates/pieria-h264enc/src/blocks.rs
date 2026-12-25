@@ -150,14 +150,15 @@ pub(crate) fn level_bits(levels: &[i16], size: usize) -> u32 {
     // sign. Set by BD-rate over the benchmark's clips, chroma counted.
     let mut bits = 8;
     for block in levels.chunks(size) {
-        let mut zeros = 0;
-        for &level in block {
-            if level == 0 {
-                zeros += 1;
-            } else {
-                bits += zeros + 8 + 4 * level.unsigned_abs().ilog2();
-                zeros = 0;
-            }
+        let count = block.iter().map(|&l| u16::from(l != 0)).sum::<u16>();
+        let Some(last) = block.iter().rposition(|&l| l != 0) else {
+            continue;
+        };
+        bits += last as u32 + 1 + 7 * u32::from(count);
+        // Most blocks' levels are all of size 1, which adds nothing.
+        if block.iter().fold(0, |all, l| all | l.unsigned_abs()) > 1 {
+            let sizes = block.iter().take(last + 1).map(|l| l.unsigned_abs() | 1);
+            bits += 4 * sizes.map(u16::ilog2).sum::<u32>();
         }
     }
     bits / 2

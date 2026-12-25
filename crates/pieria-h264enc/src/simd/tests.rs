@@ -45,6 +45,27 @@ fn pairs<const W: usize, const H: usize>() -> Vec<[[[u8; W]; H]; 2]> {
         .collect()
 }
 
+#[test]
+fn differences_within_a_plane_are_the_twins() {
+    for [a, b] in pairs::<8, 8>() {
+        let plane: Vec<u8> = b
+            .iter()
+            .flat_map(|line| [&[9; 5], &line[..], &[7; 19]].concat())
+            .collect();
+        for at in sets() {
+            assert_eq!(
+                sad_plane(at, &a, &plane, 5, 32),
+                pixels::sad_twin(&a, &b.each_ref())
+            );
+            // Lines that aren't there are of zeros.
+            for start in [5, 5 + 32 * 6, plane.len()] {
+                let sum = pixels::sad_plane_twin(&a, &plane, start, 32);
+                assert_eq!(sad_plane(at, &a, &plane, start, 32), sum, "{at:?}");
+            }
+        }
+    }
+}
+
 fn measures<const W: usize, const H: usize>() {
     for [a, b] in pairs::<W, H>() {
         for at in sets() {
