@@ -268,6 +268,69 @@ fn pictures(data: &[u8]) -> Vec<&[u8]> {
     starts.iter().zip(ends).map(|(&s, e)| &data[s..e]).collect()
 }
 
+/// The tags of the frames decoded from `pictures`, each pushed in `piece`-byte pieces under its
+/// own number.
+fn tags(pictures: &[&[u8]], piece: usize) -> Vec<Option<u64>> {
+    let mut d = Decoder::new(Limits::default());
+    let mut got = Vec::new();
+    for (n, p) in (0..).zip(pictures) {
+        d.set_tag(Some(n));
+        for bytes in p.chunks(piece) {
+            d.push(bytes, &mut |p| got.push(p.tag)).unwrap();
+        }
+    }
+    d.finish(&mut |p| got.push(p.tag)).unwrap();
+    got
+}
+
+/// Where in `picture` the bytes after its first `code` start.
+fn after(picture: &[u8], code: [u8; 4]) -> usize {
+    picture.windows(4).position(|w| w == code).unwrap() + 4
+}
+
+#[test]
+fn frames_carry_the_tag_of_the_bytes_their_picture_came_in() {
+    let data = file("progressive.m2v");
+    let pictures = pictures(&data);
+    // The order they're shown in: by group, then by temporal reference (6.3.9).
+    let mut shown: Vec<(usize, u16, u64)> = Vec::new();
+    let mut group = 0;
+    for (n, p) in (0..).zip(&pictures) {
+        let at = after(p, [0, 0, 1, 0]);
+        let reference = u16::from(p[at]) << 2 | u16::from(p[at + 1] >> 6);
+        group += usize::from(p.windows(4).any(|w| w == [0, 0, 1, 0xB8]));
+        shown.push((group, reference, n));
+    }
+    assert!(!shown.is_sorted(), "a stream with B-pictures");
+    shown.sort_unstable();
+    let want: Vec<Option<u64>> = shown.iter().map(|&(_, _, n)| Some(n)).collect();
+    for piece in [1, 5, usize::MAX] {
+        assert_eq!(tags(&pictures, piece), want, "pieces of {piece}");
+    }
+}
+
+#[test]
+fn a_frame_of_two_fields_carries_the_first_ones_tag() {
+    let data = file("fields.m2v");
+    let pictures = pictures(&data);
+    // `picture_structure` (6.3.10): 3 is a frame, 1 and 2 are fields, a pair to a frame.
+    let mut firsts = Vec::new();
+    let mut second = false;
+    for (n, p) in (0..).zip(&pictures) {
+        let field = p[after(p, [0, 0, 1, 0xB5]) + 2] & 3 != 3;
+        if !(field && second) {
+            firsts.push(Some(n));
+        }
+        second = field && !second;
+    }
+    assert!(firsts.len() < pictures.len(), "a stream with fields");
+    for piece in [1, usize::MAX] {
+        let mut got = tags(&pictures, piece);
+        got.sort_unstable();
+        assert_eq!(got, firsts, "pieces of {piece}");
+    }
+}
+
 #[test]
 fn a_long_stream_pushed_a_picture_at_a_time_stays_within_the_limits() {
     let data = file("progressive.m2v");

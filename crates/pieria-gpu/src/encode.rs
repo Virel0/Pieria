@@ -86,6 +86,10 @@ pub struct Settings {
     /// The driver's quality level, from 0 (its default) to one less than the levels it offers;
     /// higher levels may give better pictures for the bits at some cost in speed.
     pub quality_level: u32,
+    /// The pixels' shape, width to height, to write in the stream's headers (AV1's
+    /// have no place for it); none for
+    /// pixels that are square or of a shape nobody said.
+    pub sample_aspect_ratio: Option<[u16; 2]>,
     /// Pictures per segment: each segment starts with an IDR picture.
     pub gop: u32,
 }

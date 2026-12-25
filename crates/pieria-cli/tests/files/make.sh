@@ -168,3 +168,44 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=64x48:rate=24:duration=2" -f lavfi \
 # shellcheck disable=SC2086
 ffmpeg $quiet -i level.mp4 -itsoffset 0.5 -i level.mp4 -map 0:v -map 1:a -c copy \
   -movflags +faststart level-late.mp4
+
+# The H.264 and H.265 streams above in transport streams, as ffmpeg muxes them (a picture to a
+# PES packet, its clock from 1.4 s): H.264 beside a second of AAC that starts 0.1 s after it, and
+# alone as a Blu-ray's M2TS, each packet after a 4-byte arrival time. Then in AVI, which stores
+# no presentation times: H.264 beside a second of AC-3.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -itsoffset 0.1 -f lavfi \
+  -i sine=frequency=440:sample_rate=48000 -t 1 -map 0 -map 1 -c:v copy -c:a aac -b:a 64k \
+  -f mpegts h264-pyramid-176x144.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy -f mpegts -mpegts_m2ts_mode 1 \
+  h264-pyramid-176x144.m2ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -f mpegts hevc-open-gop-176x144.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -framerate 24 -i h264-pyramid-176x144.h264 -f lavfi \
+  -i sine=frequency=440:sample_rate=48000 -t 1 -map 0 -map 1 -c:v copy -c:a ac3 -b:a 64k \
+  h264-pyramid-176x144.avi
+# shellcheck disable=SC2086
+ffmpeg $quiet -framerate 24 -i hevc-open-gop-176x144.h265 -c copy -tag:v HEVC \
+  hevc-open-gop-176x144.avi
+
+# MPEG-2 with two B-pictures between references and open groups of eight, in Matroska and in a
+# transport stream; interlaced, coded as fields within frames; and in 4:2:2. The CRC-32s are
+# from ffmpeg's floating-point inverse DCT (`-idct faani`), the closest to Annex A's exact one.
+mpeg2() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$source" -frames:v 24 -c:v mpeg2video -g 8 -bf 2 -q:v 8 "$@" \
+    "$name-176x144.mkv"
+  ffmpeg -hide_banner -loglevel error -idct faani -i "$name-176x144.mkv" -fps_mode passthrough \
+    -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
+    > "$name-176x144.crc"
+}
+mpeg2 mpeg2-open-gop
+mpeg2 mpeg2-interlaced -vf setfield=tff -flags +ilme+ildct
+mpeg2 mpeg2-422 -pix_fmt yuv422p
+rm mpeg2-422-176x144.crc
+# shellcheck disable=SC2086
+ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f mpegts mpeg2-open-gop-176x144.ts

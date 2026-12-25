@@ -92,6 +92,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         return None;
     };
     let mut settings = Settings {
+        sample_aspect_ratio: None,
         width: 0,
         height: 0,
         frame_rate: [0, 0],

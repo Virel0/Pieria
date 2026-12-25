@@ -1,6 +1,7 @@
 //! `pieria transcode`: decodes a video stream on the GPU, processes its pictures there (scaling,
 //! tone mapping, burned-in subtitles), encodes them again on the GPU, converts an audio stream
-//! to AAC, and writes HLS segments, as Melete's transcode job has ffmpeg do.
+//! to AAC, FLAC or ALAC or copies it, and writes HLS segments, as Melete's transcode job has
+//! ffmpeg do.
 //!
 //! ```text
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
@@ -11,17 +12,19 @@
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
 //!                  [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
-//!                  [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
+//!                  [--audio N [--audio-codec aac|copy|flac|alac]
+//!                             [--channels 1|2|6] [--audio-bitrate KBPS]
 //!                             [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
 //! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
 //! ```
 //!
-//! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
-//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1 or VP9, decoded
+//! FILE is a Matroska, WebM, MP4 or QuickTime file, a transport stream or an AVI file; `--video` and `--audio` name streams by
+//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1, VP9 or MPEG-2, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
 //! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
-//! where the machine has no GPU interface at all; VP9 only through a driver it was seen to decode
+//! where the machine has no GPU interface at all, MPEG-2 always on it, its pictures processed on
+//! the encoder's GPU's Vulkan device; VP9 only through a driver it was seen to decode
 //! exactly through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
 //! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
 //! the processor only without processing, the processor for H.264, H.265 and AV1, NVDEC
@@ -40,7 +43,8 @@
 //! `#EXT-X-ENDLIST` when the run is done. Pictures keep their times, moved on by
 //! `--offset-ms`; fMP4 with audio needs 1,000 or more, as it can't hold the AAC encoder's first
 //! frame before zero (status 2 below that). A segment no picture falls in fails the run
-//! (status 5), as a host waiting for it would wait for ever; where decoding stops part way, the
+//! (status 5, or 4 where a transport stream's clock jumped past it), as a host waiting for it would
+//! wait for ever; where decoding stops part way, the
 //! segment it was in is neither written nor listed.
 //!
 //! **Whole files.** With `--format mp4` or `mkv`, OUT is one file and `--starts`, `--from` and
@@ -73,11 +77,16 @@
 //! two channels, 384 above, by default). Each segment holds the audio frames shown before the
 //! next segment's first picture. A run from a later segment puts its frames where a run from
 //! the first segment does, at the same times: it encodes a run-in of about 11 s before its
-//! segment and leaves those frames out (`transcode/audio/start.rs`).
+//! segment and leaves those frames out (`transcode/audio/start.rs`). `--audio-codec flac` or
+//! `alac` encodes it without loss instead, in fMP4 or MP4, and `copy` copies the stream as it is,
+//! placed and timed as `pieria remux` does; a later run's frames are then the full run's
+//! (`transcode/audio/lossless.rs`, `transcode/audio/copying.rs`).
 //!
 //! The summary is one line of JSON. Exit status 4 means something here can't be done:
-//! another container or codec, no GPU that decodes or encodes it, or audio AAC can't carry.
+//! another container or codec, no GPU that decodes or encodes it, or audio the codec or the
+//! output can't carry.
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::sync::mpsc;
 use std::thread;
@@ -85,10 +94,13 @@ use std::time::Instant;
 
 use pieria_core::{Error, Limits};
 use pieria_gpu::decode::Codec;
-use pieria_probe::{Container, Details, Report};
-use pieria_remux::{File, Start, Tracks};
+use pieria_probe::{Details, Report};
+#[cfg(test)]
+use pieria_remux::File;
+use pieria_remux::Tracks;
 use serde::Serialize;
 
+use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
 use crate::gpu_decode::vp9_choice;
@@ -97,7 +109,9 @@ use crate::input::open_audio;
 use crate::open;
 use crate::{Failure, USAGE, failure, print_json};
 
-mod audio;
+mod aspect;
+pub(crate) mod audio;
+mod cutting;
 mod encode;
 mod encoders;
 mod hls;
@@ -106,7 +120,8 @@ mod mp4;
 mod options;
 mod output;
 mod placement;
-mod setup;
+mod reading;
+pub(crate) mod setup;
 mod units;
 mod vc1;
 mod video;
@@ -114,6 +129,7 @@ mod video;
 use encode::{Decoded, Encoded, Encoding, Fed};
 use options::{Format, Options};
 use output::Output;
+use reading::{Read, start};
 use setup::*;
 
 /// Pictures decoded ahead of the encoder.
@@ -149,35 +165,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     print_json(&summary)
 }
 
-/// The file read, as `pieria-remux` reads it.
-enum Read {
-    Matroska(pieria_mkv::Matroska),
-    Mp4(pieria_mp4::Movie),
-}
-
-impl Read {
-    fn file(&self) -> File<'_> {
-        match self {
-            Self::Matroska(mkv) => File::Matroska(mkv),
-            Self::Mp4(movie) => File::Mp4(movie),
-        }
-    }
-}
-
 fn transcode(o: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let limits = Limits::default();
     let source = open_audio(&o.file)?;
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
-    let read = match report.container {
-        Container::Matroska | Container::WebM => {
-            Read::Matroska(pieria_mkv::read(&source, &limits).map_err(failure)?)
-        }
-        Container::Mp4 | Container::QuickTime => {
-            Read::Mp4(pieria_mp4::read(&source, &limits).map_err(failure)?)
-        }
-        _ => return Err(unsupported("transcoding from other than Matroska or MP4")),
-    };
+    let read = Read::open(&source, &report.container, &limits)?;
     let file = read.file();
     let (stream, codec) = video_stream(&report, o.video)?;
     let Details::Video(details) = &stream.details else {
@@ -201,6 +194,8 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
     }
+    let size = processing.scale.unwrap_or([details.width, details.height]);
+    let aspect = aspect::written((&file, stream.id), details, size);
     options::check_api(o, &processing)?;
     let script = script(o, start.as_ref().map(|s| s.1))?;
     let input = video::Input {
@@ -215,27 +210,35 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         wanted: &processing,
         script: script.as_ref(),
     };
-    let zero_ns = audio_zero(&source, &file, &report, o)?;
+    let sound = sound((&source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
-    let (api, settled) = decoding(
+    let settled = decoding(
         o,
         &processing,
         (codec, details),
         (depth, frame_rate, plan.gop),
     )?;
+    let process_on = processed_on(o, &processing, settled)?;
     let output = output(o, (&source, &read), stream.id, &plan)?;
     let encoding = Encoding {
         wanted: o.encoder,
         frame_rate,
         gop: plan.gop,
+        aspect,
         colour: colour(tagged(&input, details).as_ref(), &processing),
         last: plan.last,
         output,
         audio: None,
-        settled,
+        settled: settled.1,
     };
-    let (decoded, encoded) = run_threads(o, (api, &plan), (&input, &processed), encoding, zero_ns)?;
+    let (decoded, encoded) = run_threads(
+        o,
+        (settled.0, process_on, &plan),
+        (&input, &processed),
+        encoding,
+        sound.as_ref(),
+    )?;
     Ok(Summary {
         decode_api: decoded.0,
         decoder: decoded.1,
@@ -267,7 +270,7 @@ fn output<'a>(
         (Format::Mkv, Read::Matroska(mkv)) => {
             Box::new(matroska::MkvFile::create((source, mkv), video, &o.dir)?)
         }
-        (Format::Mkv, Read::Mp4(_)) => {
+        (Format::Mkv, _) => {
             return Err(unsupported("Matroska output from other than Matroska"));
         }
         (format, _) => {
@@ -289,21 +292,27 @@ fn output<'a>(
 /// that used Vulkan ended.
 fn run_threads(
     o: &Options,
-    (api, plan): (Api, &Plan),
+    (api, process_on, plan): (Api, Option<usize>, &Plan),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: Encoding<'_>,
-    zero_ns: i64,
+    sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
-    let exact = || vp9_choice::exact_vulkan(&limits);
-    let device = vp9_choice::processed_device((o.api, api), input.codec, o.encoder.device, &exact)?;
     let run = |decoder: &mut Decoder<'_>| {
-        let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, zero_ns));
+        let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
         Ok(((decoder.api(), name), result))
     };
-    let (decoded_by, result) =
-        with_decoder((api, input.codec, device), (None, &limits), run).map_err(|s| s.failure)?;
+    let vulkan = OnceCell::new();
+    let ran = if let Some(on) = process_on {
+        cpu::with_decoder(input.codec, (None, &limits), Some((&vulkan, on)), run)
+    } else {
+        let exact = || vp9_choice::exact_vulkan(&limits);
+        let apis = (o.api, api);
+        let device = vp9_choice::processed_device(apis, input.codec, o.encoder.device, &exact)?;
+        with_decoder((api, input.codec, device), (None, &limits), run)
+    };
+    let (decoded_by, result) = ran.map_err(|s| s.failure)?;
     Ok((decoded_by, result?))
 }
 
@@ -313,7 +322,7 @@ fn decode_and_encode(
     plan: &Plan,
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     decoder: &mut Decoder<'_>,
-    (mut encoding, zero_ns): (Encoding<'_>, i64),
+    (mut encoding, sound): (Encoding<'_>, Option<&Sound>),
 ) -> Result<Encoded, Failure> {
     let run = audio::Run::of(&plan.starts, plan.from);
     let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
@@ -321,8 +330,9 @@ fn decode_and_encode(
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     thread::scope(|scope| {
         let mut audio_thread = None;
-        if let Some(wanted) = &o.audio {
-            let (queue, thread) = audio::spawn(scope, &o.file, wanted, (run, zero_ns))?;
+        if let (Some(sound), Some(wanted)) = (sound, &o.audio) {
+            let file = (input.source, input.file);
+            let (queue, thread) = sound.spawn(scope, (&o.file, wanted), file, run)?;
             encoding.audio = Some(queue);
             audio_thread = Some(thread);
         }
@@ -331,17 +341,19 @@ fn decode_and_encode(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let mut cuts = cuts(plan);
+        let clocked = matches!(input.file, pieria_remux::File::Ts(_));
+        let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
-            let Some(segment) = cuts.place(ns) else {
+            let depth = depth_of(frame);
+            let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());
             };
             let mut data = returned.try_recv().unwrap_or_default();
             data.clear();
             data.extend_from_slice(frame.data);
             let picture = Decoded {
-                depth: depth_of(frame),
+                depth,
                 size: frame.size,
                 data,
                 ns,
@@ -370,7 +382,7 @@ fn decode_and_encode(
         // Where the encoder stopped first, its failure is the one to give.
         match (decoded, encoded) {
             (Err(_), Err(e)) if stopped => Err(e),
-            (Err(d), _) => Err(d),
+            (Err(d), _) => Err(cutting.refused().unwrap_or(d)),
             (Ok(_), encoded) => encoded,
         }
     })
@@ -399,58 +411,14 @@ fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream,
         pieria_probe::Codec::Av1 => Codec::Av1,
         pieria_probe::Codec::Vc1 => Codec::Vc1,
         pieria_probe::Codec::Vp9 => Codec::Vp9,
+        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
         _ => {
             return Err(unsupported(
-                "transcoding video other than H.264, H.265, AV1, VC-1 or VP9",
+                "transcoding video other than H.264, H.265, AV1, VC-1, VP9 or MPEG-2",
             ));
         }
     };
     Ok((stream, codec))
-}
-
-/// Where reading starts for a run from a later segment: the last keyframe shown at or before
-/// its start, and that keyframe's time in nanoseconds. None from the first segment, or where no
-/// keyframe comes before it. For VC-1 whose timestamps are decoding times, the keyframe before
-/// that one ([`vc1::start_keyframe`]).
-fn start(
-    source: &std::fs::File,
-    file: &File<'_>,
-    (stream, codec, tracks): (&pieria_probe::Stream, Codec, &Tracks),
-    o: &Options,
-) -> Result<Option<(Start, i64)>, Failure> {
-    if o.from == 0 {
-        return Ok(None);
-    }
-    let limits = Limits::default();
-    let at = o.starts.get(o.from).copied().unwrap_or(0);
-    let list = pieria_probe::keyframes(source, &limits, Some(o.video)).map_err(failure)?;
-    let (clock, _) = pieria_remux::clocks(file, tracks).map_err(failure)?;
-    let start_at = |keyframe: &pieria_probe::Keyframe| {
-        let ticks = hls::ticks(keyframe.pts_ns, clock.timescale);
-        pieria_remux::start_at(source, file, tracks.video, ticks, &limits).map_err(failure)
-    };
-    let stamps: Vec<i64> = list.keyframes.iter().map(|k| k.pts_ns).collect();
-    let delayed = |found: usize| match (codec, list.keyframes.get(found)) {
-        (Codec::Vc1, Some(keyframe)) => {
-            let input = video::Input {
-                source,
-                file,
-                stream,
-                codec,
-                tracks: *tracks,
-                start: Some(start_at(keyframe)?),
-            };
-            vc1::delayed(&input, &limits)
-        }
-        _ => Ok(None),
-    };
-    let chosen = vc1::start_keyframe(&stamps, at, &delayed)?;
-    let Some(keyframe) = chosen.and_then(|i| list.keyframes.get(i)) else {
-        return Ok(None);
-    };
-    let start = start_at(keyframe)?;
-    let first = list.keyframes.first().map_or(0, |k| k.pts_ns);
-    Ok(Some((start, keyframe.pts_ns.saturating_sub(first))))
 }
 
 fn unsupported(what: &'static str) -> Failure {

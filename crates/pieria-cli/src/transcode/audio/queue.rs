@@ -52,10 +52,11 @@ impl Queue {
             self.next()?;
         }
         self.setup
+            .clone()
             .ok_or_else(|| Failure::new(4, "an audio stream with nothing after the start"))
     }
 
-    /// The frames shown before `end_ns`, or every frame left without it.
+    /// The frames placed before `end_ns` ([`AudioSetup::from`]), or every frame left without it.
     pub(crate) fn until(&mut self, end_ns: Option<i64>) -> Result<Vec<AudioFrame>, Failure> {
         let setup = self.setup()?;
         let mut out = Vec::new();
@@ -66,12 +67,20 @@ impl Queue {
             let Some(frame) = self.held.take() else {
                 return Ok(out);
             };
-            if end_ns.is_some_and(|end| setup.ns(frame.samples) >= end) {
+            if end_ns.is_some_and(|end| setup.from(&frame, end)) {
                 self.held = Some(frame);
                 return Ok(out);
             }
             out.push(frame);
         }
+    }
+
+    /// The next frame, or none once the stream has ended.
+    pub(crate) fn frame(&mut self) -> Result<Option<AudioFrame>, Failure> {
+        while self.held.is_none() && !self.ended {
+            self.next()?;
+        }
+        Ok(self.held.take())
     }
 
     /// Takes the next message: a frame into `held`, the setup, or the end.

@@ -76,7 +76,7 @@ impl AvcFragment {
                 }
                 colour::mp4(track.entries.first().ok_or_else(invalid)?, v.colour)?
             }
-            File::Avi(..) => return Err(invalid()),
+            File::Avi(..) | File::Ts(_) => return Err(invalid()),
         };
         let SampleEntry::Video {
             codec: VideoCodec::Avc { config },

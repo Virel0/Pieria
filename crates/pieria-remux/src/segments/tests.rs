@@ -117,3 +117,16 @@ fn compares_times_across_clocks_and_copies_video_alone() {
     let got = run(&mut alone, vec![video(0, 0, true), video(40, 40, true)]);
     assert_eq!(got, [(0, Role::Video, 0), (1, Role::Video, 40)]);
 }
+
+#[test]
+fn video_isnt_held_for_audio_once_it_has_ended() {
+    let mut s = Segmenter::new(vec![0], 0, (MS, Some(MS)));
+    assert!(
+        s.push(video(0, 0, true)).is_empty(),
+        "audio may come before"
+    );
+    assert_eq!(s.push(audio(10)).len(), 1);
+    assert!(s.push(video(40, 40, false)).len() == 1, "the audio at 10");
+    assert_eq!(s.end_audio().len(), 1, "the video that waited");
+    assert_eq!(s.push(video(80, 80, false)).len(), 1, "and what follows");
+}

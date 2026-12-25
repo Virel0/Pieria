@@ -185,5 +185,47 @@ pub(crate) fn first_taken(
     Err(Failure::new(4, NO_GPU_ENCODER))
 }
 
+/// A Vulkan device pictures may be processed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shader {
+    pub(crate) seen: Seen,
+    /// NVIDIA's, by its PCI vendor ID.
+    pub(crate) nvidia: bool,
+    /// Whether it's a GPU, not the processor (lavapipe, say).
+    pub(crate) gpu: bool,
+}
+
+/// The Vulkan device, among `vulkan` in `pieria gpu`'s order, that processes pictures decoded on
+/// the processor for the encoder placed at `encoder`: the same GPU's, found as [`placements`]
+/// finds one GPU in both interfaces, or for NVENC the one NVIDIA device. An encoder left to
+/// choose its own device says nothing of where: then the first GPU. None is status 4.
+pub(crate) fn processing(
+    encoder: Placement,
+    vulkan: &[Shader],
+    nodes: &[Seen],
+) -> Result<usize, Failure> {
+    let one = |found: &dyn Fn(&Shader) -> bool| {
+        let mut matching = vulkan.iter().enumerate().filter(|(_, s)| found(s));
+        match (matching.next(), matching.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    };
+    let at = match encoder {
+        Placement::Vulkan(Some(i)) => (i < vulkan.len()).then_some(i),
+        Placement::Vaapi(Some(n)) => nodes
+            .get(n)
+            .and_then(|s| s.pci_bus.as_ref())
+            .and_then(|pci| one(&|s| s.seen.pci_bus.as_ref() == Some(pci))),
+        Placement::Nvenc(_) => one(&|s| s.nvidia),
+        Placement::Vulkan(None) | Placement::Vaapi(None) => vulkan.iter().position(|s| s.gpu),
+    };
+    at.ok_or_else(|| Failure::new(4, NO_SHADER))
+}
+
+/// Why `transcode` stops before processing pictures decoded on the processor.
+pub(crate) const NO_SHADER: &str =
+    "no Vulkan device found on the encoder's GPU to process the pictures on";
+
 #[cfg(test)]
 mod tests;

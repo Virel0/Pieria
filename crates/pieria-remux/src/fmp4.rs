@@ -71,7 +71,7 @@ impl Fmp4 {
         let video_out = match file {
             // Matroska counts in milliseconds or the like, and AVI in frames: 90 kHz holds both
             // exactly at the usual rates.
-            File::Matroska(_) | File::Avi(..) => 90_000,
+            File::Matroska(_) | File::Avi(..) | File::Ts(_) => 90_000,
             File::Mp4(_) => video_clock.timescale,
         };
         if let Some(v) = setups.first_mut() {
@@ -90,15 +90,28 @@ impl Fmp4 {
         })
     }
 
-    fn add_host_aac(&mut self, tag: Option<&str>, layout: crate::HostAac) -> Result<(), Error> {
+    /// Adds the audio track `track` describes beside the video, for frames made anew rather
+    /// than copied: their times come in its ticks. `tag` is the source's language.
+    pub fn add_audio(&mut self, track: TrackSetup, tag: Option<&str>) -> Result<(), Error> {
         if self.tracks.len() != 1 {
-            return Err(unsupported("two audio tracks in a host fragment"));
+            return Err(unsupported("two audio tracks in a copy"));
         }
+        let rate = track.timescale;
+        self.tracks.push(TrackSetup {
+            id: AUDIO_ID,
+            language: tag.and_then(language),
+            ..track
+        });
+        self.clocks[1] = (Clock { timescale: rate }, rate);
+        Ok(())
+    }
+
+    fn add_host_aac(&mut self, tag: Option<&str>, layout: crate::HostAac) -> Result<(), Error> {
         let rate = 48_000;
-        self.tracks.push(pieria_fmp4::TrackSetup {
+        let track = TrackSetup {
             id: AUDIO_ID,
             timescale: rate,
-            language: tag.and_then(language),
+            language: None,
             entry: SampleEntry::Audio {
                 sample_rate: rate,
                 channels: u16::from(layout.channels()),
@@ -106,9 +119,8 @@ impl Fmp4 {
                 codec: matroska_audio(&Codec::Aac, &layout.config(), || Ok(Vec::new()))?,
             },
             extra: Vec::new(),
-        });
-        self.clocks[1] = (crate::Clock { timescale: rate }, rate);
-        Ok(())
+        };
+        self.add_audio(track, tag)
     }
 
     /// The init segment.
@@ -254,6 +266,7 @@ fn video_setup<S: Source + ?Sized>(
                 "copying video other than H.264 or HEVC from AVI",
             ));
         }
+        File::Ts(_) => return Err(unsupported("copying video from a transport stream")),
     };
     // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
     let converted = dolby_vision
@@ -287,7 +300,7 @@ fn video_setup<S: Source + ?Sized>(
     })
 }
 
-fn audio_setup<S: Source + ?Sized>(
+pub(crate) fn audio_setup<S: Source + ?Sized>(
     source: &S,
     file: &File<'_>,
     id: u64,
@@ -346,6 +359,7 @@ fn audio_setup<S: Source + ?Sized>(
             }
             matroska_audio(&stream.codec, extra, first)?
         }
+        File::Ts(_) => return Err(unsupported("copying audio from a transport stream")),
     };
     let sample_size = match &codec {
         AudioCodec::Flac { .. } | AudioCodec::Alac { .. } => u16::from(a.bit_depth.unwrap_or(16)),

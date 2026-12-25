@@ -180,6 +180,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "transport_video"
+path = "fuzz_targets/transport_video.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "truehd"
 path = "fuzz_targets/truehd.rs"
 test = false

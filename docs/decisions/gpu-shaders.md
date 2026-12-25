@@ -201,7 +201,14 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   (`Gpu::picture_processor`) on the same GPU's Vulkan device, with the same plan, shaders and
   burn-in composite and each picture's tag kept, so that VC-1, which Vulkan Video doesn't
   decode, can be scaled, tone-mapped and burned into on a machine whose video GPU is NVIDIA's
-  (`transcode.md`). VC-1 tells the shader its height from its sequence header or annex L's
+  (`transcode.md`). That processor keeps up to three pictures on its queue: one the GPU works
+  on, one waiting, and one the host fills or reads. Each has its own upload and download buffer,
+  command buffer, fence and overlay staging; the images between are shared, so each submission
+  starts with a full memory barrier and the pictures run one after another. Results come out in
+  the pictures' order, the last from a call that waits for them (`PictureProcessor::finish`).
+  With one at a time the processor and the GPU idled by turns, and a low-power machine kept both
+  at their lowest clocks: scaling 1,500 MPEG-2 pictures from 1080 rows to 720 took 32.2 s, and
+  10.3 s with three, the same bytes either way. VC-1 tells the shader its height from its sequence header or annex L's
   sequence layer and its colour from the container's description, which is read from the same
   header; its samples are narrow range and its chroma is taken as sited at type 0, as ffmpeg
   reports it.

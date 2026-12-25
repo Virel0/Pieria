@@ -104,6 +104,7 @@ fn hd(rate_control: RateControl) -> Settings {
         frame_rate: [30, 1],
         rate_control,
         quality_level: 0,
+        sample_aspect_ratio: None,
         gop: 60,
     }
 }

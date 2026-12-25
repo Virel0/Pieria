@@ -88,6 +88,15 @@ impl Encoder {
         })
     }
 
+    /// Numbers the frames from `frame`, for an encoder given a stream's samples from `frame`
+    /// whole blocks on: each frame is then the one an encoder given the whole stream makes, its
+    /// number with it. Made for a new encoder, before its first block; the STREAMINFO still
+    /// counts only what this encoder was given.
+    pub fn numbered_from(mut self, frame: u32) -> Self {
+        self.frames = frame;
+        self
+    }
+
     /// The STREAMINFO for what has been encoded so far; for a file's start before the audio is
     /// known, as [`file_header`] takes it.
     pub fn stream_info(&self) -> StreamInfo {

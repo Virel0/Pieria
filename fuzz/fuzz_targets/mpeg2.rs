@@ -1,7 +1,7 @@
 //! Decodes any bytes as an MPEG-2 video elementary stream, after a sequence header for a small
 //! interlaced 4:2:0 or 4:2:2 picture when the first byte asks for one, so the fuzzer reaches
 //! pictures and slices sooner. Nothing panics; every frame's planes hold the lines and samples
-//! its sequence's size gives; no more frames come out than pictures were decoded; and decoding
+//! its sequence's size gives, and carries the number of a piece already pushed; no more frames come out than pictures were decoded; and decoding
 //! on two threads gives the same frames, counts and errors as on one.
 
 #![no_main]
@@ -29,7 +29,10 @@ fn sequence(four22: bool) -> Vec<u8> {
 }
 
 /// Checks a frame and folds it into `hash`.
-fn frame(p: &Picture<'_>, hash: &mut u64, frames: &mut u64) {
+fn frame(p: &Picture<'_>, pushed: u64, hash: &mut u64, frames: &mut u64) {
+    let tag = p.tag.expect("every piece has a number");
+    assert!(tag <= pushed, "a frame from bytes not pushed yet");
+    *hash = hash.wrapping_mul(0x100_0000_01B3) ^ tag;
     for plane in 0..3 {
         let (w, h) = p.size(plane);
         let mut lines = 0;
@@ -48,16 +51,18 @@ fn frame(p: &Picture<'_>, hash: &mut u64, frames: &mut u64) {
 /// Decodes `data` in pieces on `d`: the frames' hash and count, the stats, and the error.
 fn run(d: &mut Decoder, data: &[u8]) -> (u64, u64, pieria_mpeg2::Stats, Option<pieria_core::Error>) {
     let (mut hash, mut frames) = (0u64, 0u64);
-    let mut out = |p: &Picture<'_>| frame(p, &mut hash, &mut frames);
     let mut error = None;
-    for piece in data.chunks(97) {
-        if let Err(e) = d.push(piece, &mut out) {
+    let mut last = 0;
+    for (n, piece) in (0..).zip(data.chunks(97)) {
+        last = n;
+        d.set_tag(Some(n));
+        if let Err(e) = d.push(piece, &mut |p| frame(p, n, &mut hash, &mut frames)) {
             error = Some(e);
             break;
         }
     }
     if error.is_none() {
-        error = d.finish(&mut out).err();
+        error = d.finish(&mut |p| frame(p, last, &mut hash, &mut frames)).err();
     }
     let stats = d.stats();
     // Every frame holds one or two decoded pictures, the decoder repeating none.

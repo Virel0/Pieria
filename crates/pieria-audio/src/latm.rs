@@ -16,6 +16,7 @@ use pieria_ts::TransportStream;
 
 use crate::frames::{Frames, Tally};
 use crate::sink::Sink;
+use crate::stream::Stamps;
 
 /// How far into a transport stream's LATM payloads its first config is looked for: far past
 /// any config interval seen (ffmpeg's muxer sends one every 20 frames, under 40 KB at 640
@@ -185,17 +186,21 @@ pub(crate) fn decode_ts<S: Source + ?Sized>(
     })?;
     let mut frames = Frames::latm(Some(config));
     let mut data = Vec::new();
+    let mut stamps = Stamps::default();
     let mut synced = true;
     let mut stopped = false;
     pieria_ts::each_payload(source, ts, pid, limits, |p| {
         limits.allocation(data.len().saturating_add(p.data.len()) as u64, p.offset)?;
+        stamps.note(data.len(), p.pts);
         data.extend_from_slice(&p.data);
-        let flow = run(&mut data, &mut synced, false, &mut frames, sink, tally)?;
+        let held = (&mut data, &mut stamps);
+        let flow = run(held, &mut synced, false, &mut frames, sink, tally)?;
         stopped = flow.is_break();
         Ok(flow)
     })?;
     if !stopped {
-        let _ = run(&mut data, &mut synced, true, &mut frames, sink, tally)?;
+        let held = (&mut data, &mut stamps);
+        let _ = run(held, &mut synced, true, &mut frames, sink, tally)?;
     }
     Ok(())
 }
@@ -203,7 +208,7 @@ pub(crate) fn decode_ts<S: Source + ?Sized>(
 /// Decodes the frames `data` holds, as far as it can tell them (to its end at the stream's
 /// `end`), and drops the bytes it read through.
 fn run(
-    data: &mut Vec<u8>,
+    (data, stamps): (&mut Vec<u8>, &mut Stamps),
     synced: &mut bool,
     end: bool,
     frames: &mut Frames,
@@ -217,6 +222,9 @@ fn run(
         match latm::scan_loas(rest, *synced, end) {
             Scan::Frame { skipped, frame } => {
                 let bytes = rest.get(skipped..skipped + frame.len).unwrap_or_default();
+                if let Some(pts) = stamps.at(at + skipped) {
+                    sink.state(pts);
+                }
                 flow = frames.packet(bytes, sink, tally)?;
                 at += skipped + frame.len;
                 *synced = true;
@@ -228,7 +236,9 @@ fn run(
             }
         }
     }
-    data.drain(..at.min(data.len()));
+    let read = at.min(data.len());
+    data.drain(..read);
+    stamps.drop(read);
     Ok(flow)
 }
 

@@ -72,7 +72,7 @@ pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
 pub use speakers::alac_order;
 use window::Seek;
-pub use window::each_block_from;
+pub use window::{each_block_from, each_block_stated};
 
 use crate::native::Native;
 use crate::sink::Sink;

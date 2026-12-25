@@ -27,6 +27,7 @@ fn reads_every_option() {
     assert_eq!(
         o.settings,
         Settings {
+            sample_aspect_ratio: None,
             width: 1920,
             height: 1080,
             frame_rate: [30_000, 1001],

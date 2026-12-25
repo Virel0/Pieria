@@ -186,7 +186,8 @@ pub(crate) fn decode<'f>(
     (out, on_device): (&mut Out<'_>, &'f mut OnDevice<'f>),
 ) -> Result<u64, Failure> {
     let limits = Limits::default();
-    let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
+    let elementary = Elementary::read(input.source, input.file, input.stream, &limits);
+    let elementary = elementary.map_err(failure)?;
     let tick = elementary.tick();
     let (times, undecided) = times(decoder, tick, &|| super::vc1::delayed(input, &limits))?;
     let presented = Rc::new(RefCell::new(times));
@@ -234,19 +235,86 @@ pub(crate) fn decode<'f>(
             on_device,
             told: false,
         };
+        let mut timed = Timed::new(input.file);
         let mut sink = |frame: &Frame<'_>| {
+            timed.once(frame.tag)?;
             let ns = frame
                 .tag
                 .and_then(|tag| presented.borrow().pts(tag))
                 .map(|pts| nanoseconds(pts, tick))
                 .ok_or_else(|| io::Error::other("a picture of no frame read"))?;
+            timed.rising(ns)?;
             out(frame, ns)
         };
         let mut next = || units.next(packets);
         let first = next()?;
-        run::feed(&mut watched, first, &mut next, 0, &mut sink).map_err(|s| s.failure)
+        let fed = run::feed(&mut watched, first, &mut next, 0, &mut sink);
+        fed.map_err(|s| timed.refused().unwrap_or(s.failure))
     })
     .map_err(failure)?
+}
+
+/// Sees that a transport stream's times place its pictures, and stops the run (status 4) where
+/// they don't: at a second picture of one packet, as a PES packet may hold several and give a
+/// time for the first alone, and at a picture shown no later than the one before it, as where
+/// recordings are joined and the clock starts again. Neither's time is worked out, and `pieria
+/// keyframes`, which segments are cut by, gives the times as stored. An index gives every frame of
+/// the other files its time.
+struct Timed {
+    /// The frames the last pictures came from; none kept for other files.
+    recent: Option<VecDeque<u64>>,
+    /// The last picture's time.
+    last: Option<i64>,
+    refused: Option<&'static str>,
+}
+
+/// The pictures remembered: more than a decoder holds back, so more than may lie between two
+/// pictures of one packet.
+const RECENT: usize = 64;
+
+impl Timed {
+    fn new(file: &File<'_>) -> Self {
+        Self {
+            recent: matches!(file, File::Ts(_)).then(VecDeque::new),
+            last: None,
+            refused: None,
+        }
+    }
+
+    /// Notes a picture of the frame numbered `tag`.
+    fn once(&mut self, tag: Option<u64>) -> io::Result<()> {
+        let (Some(recent), Some(tag)) = (self.recent.as_mut(), tag) else {
+            return Ok(());
+        };
+        if recent.contains(&tag) {
+            return self.refuse(
+                "a transport stream with several pictures to a packet, all but one untimed",
+            );
+        }
+        if recent.len() == RECENT {
+            recent.pop_front();
+        }
+        recent.push_back(tag);
+        Ok(())
+    }
+
+    /// Notes when the picture is shown, in nanoseconds.
+    fn rising(&mut self, ns: i64) -> io::Result<()> {
+        if self.recent.is_some() && self.last.replace(ns).is_some_and(|last| ns <= last) {
+            return self.refuse("a transport stream whose clock jumps back");
+        }
+        Ok(())
+    }
+
+    fn refuse(&mut self, what: &'static str) -> io::Result<()> {
+        self.refused = Some(what);
+        Err(io::Error::other(what))
+    }
+
+    /// Why the run stopped, if for this.
+    fn refused(&self) -> Option<Failure> {
+        self.refused.map(|what| Failure::new(4, what))
+    }
 }
 
 /// The pictures' times for `decoder`, from timestamps of `tick` seconds each: each picture its

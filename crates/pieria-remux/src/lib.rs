@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod audio_copy;
 mod audio_ts;
 mod budget;
 mod chunks;
@@ -22,6 +23,7 @@ mod segments;
 mod time;
 mod ts;
 
+pub use audio_copy::{AudioCopy, Carried};
 pub use audio_ts::{AudioTs, Ended, HAND_ON, HELD_AT_MOST, Step};
 pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
@@ -31,10 +33,12 @@ pub use fmp4::{AvcFragment, Fmp4, HevcFragment, Streams};
 pub use input::{
     Clock, File, Packet, Role, Start, Tracks, audio_clock, clocks, each_audio_packet, each_packet,
     edit_shift, start_at,
+    transport::{transport_rises, transport_start, transport_time},
 };
 pub use matroska::to_matroska;
 pub use sample_times::audio_samples;
 pub use segments::Segmenter;
+pub use time::rescale;
 pub use ts::Ts;
 
 /// The AAC LC bed carried by new 48 kHz frames in a video copy.

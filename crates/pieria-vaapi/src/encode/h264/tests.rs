@@ -167,3 +167,16 @@ fn points_p_pictures_at_the_reconstruction_before() {
         PICTURE_INVALID
     );
 }
+
+#[test]
+fn writes_the_pixels_shape_in_the_header_and_the_structure() {
+    let mut plan = h264(600, 480);
+    plan.settings.sample_aspect_ratio = Some([64, 45]);
+    let parsed = parse_sequence(unit(&sps(&plan)), &Limits::default()).unwrap();
+    assert_eq!(parsed.vui.unwrap().sample_aspect_ratio, Some((64, 45)));
+    let seq = sequence_parameter(&plan);
+    // As without a shape, with bit 0 set.
+    assert_eq!(seq.vui_fields, 0xaf7f);
+    let shape = (seq.aspect_ratio_idc, seq.sar_width, seq.sar_height);
+    assert_eq!(shape, (255, 64, 45));
+}

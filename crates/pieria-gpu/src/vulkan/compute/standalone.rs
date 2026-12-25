@@ -1,8 +1,9 @@
 //! Pictures from the host through the picture shader: [`Processor`] opens its own logical
 //! device with one compute queue, copies each picture into a mapped buffer, has the GPU copy it
-//! in, run the shader and copy the result out, waits, and hands the result on. One picture is
-//! on the GPU at a time.
+//! in, run the shader and copy the result out, and hands the result on. A few pictures may be on
+//! the GPU at once ([`flight`]).
 
+use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::ptr;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use ash::vk;
 use pieria_core::Limits;
 
+use self::flight::{IN_FLIGHT, Pending, Slot};
 use super::burn::Overlay;
 use super::{Pipeline, padded_bytes, unsuitable};
 use crate::decode::{DecodeError, Frame};
@@ -37,13 +39,13 @@ pub(crate) struct Processor<'v> {
     device: ash::Device,
     queue: vk::Queue,
     pool: vk::CommandPool,
-    commands: vk::CommandBuffer,
-    fence: vk::Fence,
-    /// The timestamp pool, nanoseconds per tick, and the mask of valid bits, where the queue
+    /// What each picture on the GPU has to itself, made as they are needed.
+    slots: Vec<Slot>,
+    /// The pictures on the GPU, oldest first.
+    pending: VecDeque<Pending>,
+    /// The timestamp pool, two queries a slot, nanoseconds per tick, and the mask of valid bits, where the queue
     /// writes timestamps.
     timestamps: Option<(vk::QueryPool, f64, u64)>,
-    upload: Mapped,
-    download: Mapped,
     pipeline: Pipeline,
     /// The composite after the shader, where bitmaps are burned in.
     overlay: Option<Overlay>,
@@ -56,7 +58,6 @@ pub(crate) struct Processor<'v> {
     limits: Limits,
     name: String,
     shader_time: Duration,
-    pictures: u64,
     broken: bool,
     _instance: PhantomData<&'v Vulkan>,
 }
@@ -165,7 +166,6 @@ impl<'v> Processor<'v> {
                 .instance
                 .get_physical_device_memory_properties(physical.handle)
         };
-        let (input, output) = (plan.input, plan.output);
         let pipeline = match Pipeline::new(&device, &memory, plan, tiling) {
             Ok(pipeline) => pipeline,
             Err(e) => {
@@ -181,11 +181,9 @@ impl<'v> Processor<'v> {
             device,
             queue,
             pool: vk::CommandPool::null(),
-            commands: vk::CommandBuffer::null(),
-            fence: vk::Fence::null(),
+            slots: Vec::new(),
+            pending: VecDeque::new(),
             timestamps: None,
-            upload: blank(),
-            download: blank(),
             pipeline,
             overlay: None,
             #[cfg(feature = "dolby-vision-5")]
@@ -195,18 +193,15 @@ impl<'v> Processor<'v> {
             limits,
             name: names::text(&physical.properties.device_name),
             shader_time: Duration::ZERO,
-            pictures: 0,
             broken: false,
             _instance: PhantomData,
         };
         // From here `processor`'s Drop frees whatever was made on any return.
-        processor.create_commands(family)?;
+        processor.create_pool(family)?;
         if timestamp_bits > 0 && period > 0.0 {
             processor.create_timestamps(period, timestamp_bits)?;
         }
-        processor.upload = processor.mapped(&memory, &input, vk::BufferUsageFlags::TRANSFER_SRC)?;
-        processor.download =
-            processor.mapped(&memory, &output, vk::BufferUsageFlags::TRANSFER_DST)?;
+        processor.add_slot()?;
         Ok(processor)
     }
 
@@ -220,35 +215,21 @@ impl<'v> Processor<'v> {
         self.timestamps.map(|_| self.shader_time)
     }
 
-    fn create_commands(&mut self, family: u32) -> Result<(), DecodeError> {
+    fn create_pool(&mut self, family: u32) -> Result<(), DecodeError> {
         let info = vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
             .queue_family_index(family);
         // SAFETY: a family the device was created with; no allocator.
         self.pool = unsafe { self.device.create_command_pool(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateCommandPool", e.as_raw()))?;
-        let info = vk::CommandBufferAllocateInfo::default()
-            .command_pool(self.pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        // SAFETY: a pool of this device; the buffer is freed with it.
-        let buffers = unsafe { self.device.allocate_command_buffers(&info) }
-            .map_err(|e| DecodeError::Vulkan("vkAllocateCommandBuffers", e.as_raw()))?;
-        self.commands = buffers.first().copied().unwrap_or_default();
-        // SAFETY: a plain fence, unsignalled; no allocator.
-        self.fence = unsafe {
-            self.device
-                .create_fence(&vk::FenceCreateInfo::default(), None)
-        }
-        .map_err(|e| DecodeError::Vulkan("vkCreateFence", e.as_raw()))?;
         Ok(())
     }
 
     fn create_timestamps(&mut self, period: f64, bits: u32) -> Result<(), DecodeError> {
         let info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::TIMESTAMP)
-            .query_count(2);
-        // SAFETY: a pool of two timestamp queries; no allocator.
+            .query_count(2 * IN_FLIGHT as u32);
+        // SAFETY: a pool of a few timestamp queries; no allocator.
         let pool = unsafe { self.device.create_query_pool(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateQueryPool", e.as_raw()))?;
         let mask = if bits >= 64 {
@@ -370,50 +351,14 @@ impl<'v> Processor<'v> {
         bitmaps: &[Bitmap],
         sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
     ) -> Result<(), DecodeError> {
-        if self.broken {
-            return Err(DecodeError::Unsupported(
-                "the processor failed earlier".to_owned(),
-            ));
-        }
-        let input = self.pipeline.plan().input;
-        if data.len() as u64 != input.frame_bytes() {
-            let [width, height] = input.size;
-            return Err(DecodeError::Unsupported(format!(
-                "a picture of {} bytes, where {width}x{height} at {} bits takes {}",
-                data.len(),
-                input.bit_depth,
-                input.frame_bytes()
-            )));
-        }
-        let result = self.run(data, order, bitmaps, sink);
-        if result.is_err() && !matches!(result, Err(DecodeError::Write(_))) {
-            self.broken = true;
-        }
-        result
-    }
-
-    fn run(
-        &mut self,
-        data: &[u8],
-        order: i32,
-        bitmaps: &[Bitmap],
-        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
-    ) -> Result<(), DecodeError> {
-        let input = self.pipeline.plan().input;
-        let output = self.pipeline.plan().output;
-        self.fill_upload(&input, data)?;
-        let staged = self.stage(bitmaps)?;
-        self.submit(staged.as_ref())?;
-        self.read_timestamps()?;
-        self.pictures += 1;
-        let bytes = self.take_download(&output)?;
-        let frame = Frame {
-            size: output.size,
-            data: bytes,
+        let picture = Frame {
+            size: self.pipeline.plan().input.size,
+            data,
             order,
             tag: None,
         };
-        sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
+        self.queue(&picture, bitmaps, sink)?;
+        self.finish(sink)
     }
 }
 
@@ -475,6 +420,7 @@ fn create_device(
 mod burn_in;
 #[cfg(feature = "dolby-vision-5")]
 mod dovi;
+mod flight;
 mod run;
 
 #[cfg(test)]
