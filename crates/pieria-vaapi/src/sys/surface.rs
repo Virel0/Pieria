@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, MutexGuard};
 
 use super::Display;
-use super::context::{Buffers, Uses};
+use super::context::{Buffers, Context, Uses, waiting};
 use crate::ffi::{self, INVALID_ID, Id};
 use crate::unfinished::Unfinished;
 
@@ -45,7 +45,7 @@ pub(crate) struct Surface {
 
 /// What an unfinished job on a surface keeps.
 struct Job {
-    _made_of: Buffers,
+    made_of: Buffers,
     uses: Uses,
     /// Its surface's [`Surface::last`].
     last: Arc<AtomicI32>,
@@ -134,6 +134,14 @@ impl Surface {
         self.jobs.any()
     }
 
+    /// Whether a job of `context` is left on it that nobody waited for.
+    pub(super) fn unfinished_of(&self, context: &Arc<Context>) -> bool {
+        let of = self
+            .jobs
+            .map(|job| Arc::ptr_eq(job.made_of.context(), context));
+        of.contains(&true)
+    }
+
     /// Keeps every other holder from waiting for the surface until what is given is dropped.
     pub(crate) fn claim(&self) -> MutexGuard<'_, ()> {
         self.jobs.claim()
@@ -143,7 +151,7 @@ impl Surface {
     /// waited for the surface.
     pub(super) fn hold(&self, made_of: Buffers, uses: Uses) {
         self.jobs.begin(Job {
-            _made_of: made_of,
+            made_of,
             uses,
             last: Arc::clone(&self.last),
         });
@@ -154,7 +162,8 @@ impl Surface {
     /// measured crashed when asked about a picture that was done, whose context was gone.
     pub(crate) fn wait(&self) -> Result<(), ffi::Status> {
         let waited = self.jobs.wait(|| {
-            let status = self.sync();
+            let contexts = self.jobs.map(|job| Arc::clone(job.made_of.context()));
+            let status = waiting(&contexts, || self.sync());
             // Where decoding failed the job is over, though what it made is damaged. Any other
             // failure doesn't say that it is.
             let over = matches!(status, ffi::STATUS_SUCCESS | ffi::STATUS_DECODING_ERROR);

@@ -7,7 +7,7 @@
 use std::ffi::{c_int, c_void};
 use std::mem::size_of;
 use std::ptr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::surface::Made;
 use super::{Display, Surface};
@@ -76,6 +76,8 @@ pub(super) struct Context {
     /// destroyed after all contexts using these surfaces have been destroyed" (va.h,
     /// `vaDestroySurfaces`).
     used: Mutex<Vec<Arc<Made>>>,
+    /// Held while a job of its is waited for ([`waiting`]).
+    waited: Mutex<()>,
     _config: Config,
     display: Arc<Display>,
 }
@@ -112,6 +114,7 @@ impl Context {
         Ok(Arc::new(Self {
             id,
             used: Mutex::new(used),
+            waited: Mutex::new(()),
             _config: config,
             display,
         }))
@@ -135,6 +138,21 @@ impl Drop for Context {
         // surfaces it used are dropped after this.
         let _ = unsafe { (self.display.f.destroy_context)(self.display.handle, self.id) };
     }
+}
+
+/// Runs `wait`, which waits for the jobs `made_of` stands for, while no other thread waits for a
+/// job of the same contexts: one driver then answered that a job had failed which hadn't
+/// (`docs/observations/vaapi-surfaces.md`).
+pub(super) fn waiting<R>(made_of: &[Arc<Context>], wait: impl FnOnce() -> R) -> R {
+    let mut contexts: Vec<&Arc<Context>> = made_of.iter().collect();
+    // Always in the same order, so that no two threads wait for each other.
+    contexts.sort_by_key(|c| Arc::as_ptr(c));
+    contexts.dedup_by_key(|c| Arc::as_ptr(c));
+    let _held: Vec<MutexGuard<'_, ()>> = contexts
+        .iter()
+        .map(|c| c.waited.lock().unwrap_or_else(PoisonError::into_inner))
+        .collect();
+    wait()
 }
 
 /// A structure libva takes in a buffer: plain `#[repr(C)]` data translated from its headers,
@@ -218,6 +236,10 @@ impl Buffers {
         })?;
         self.ids.push(id);
         Ok(())
+    }
+
+    pub(super) fn context(&self) -> &Arc<Context> {
+        &self.context
     }
 
     /// The first buffer.

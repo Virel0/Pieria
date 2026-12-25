@@ -38,7 +38,7 @@ pub(crate) struct Colour {
 pub(crate) struct ProcessSession {
     setup: ProcessSetup,
     context: Arc<Context>,
-    /// Where pictures go.
+    /// Where pictures go, the one made longest ago first.
     targets: Vec<Arc<Surface>>,
 }
 
@@ -94,17 +94,25 @@ impl ProcessSession {
         colour: Colour,
     ) -> Result<(Arc<Surface>, [u32; 2]), DecodeError> {
         let free = (self.targets.iter_mut()).position(|t| Arc::get_mut(t).is_some());
-        let target = free
-            .and_then(|i| self.targets.get(i))
-            .ok_or(DecodeError::Internal("no surface free to process into"))?;
+        let at = free.ok_or(DecodeError::Internal("no surface free to process into"))?;
+        let target = self.targets.remove(at);
+        self.targets.push(Arc::clone(&target));
         // Whoever had the picture last made there was told how it went: here only its job matters.
         if let Err(status) = target.wait()
             && target.unfinished()
         {
             return Err(DecodeError::Va("vaSyncSurface", status));
         }
-        let written = self.submit_all(source, crop, target, colour)?;
-        Ok((Arc::clone(target), written))
+        let written = self.submit_all(source, crop, &target, colour)?;
+        Ok((target, written))
+    }
+
+    /// Waits for every picture made, in the order they were: one thread at a time waits for a
+    /// context's jobs, so one that waited for the last first would keep the encoder from those
+    /// that are done sooner. An encoder's own jobs on them aren't waited for.
+    pub(crate) fn settle(&self) {
+        let mine = |t: &&Arc<Surface>| t.unfinished_of(&self.context);
+        finish(self.targets.iter().filter(mine));
     }
 
     /// Submits the jobs that make the picture `crop` names of `source` in `target`. How much of its

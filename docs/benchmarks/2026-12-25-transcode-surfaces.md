@@ -24,7 +24,10 @@ than the 14,315 in the file. ffmpeg kept its pictures on the GPU (`-hwaccel vaap
 **Figures.** Wall time and processor time (user plus system) are the fastest of three runs, and
 memory is the highest peak of the three. GPU memory is what the kernel counts for the process
 (`drm-total-*` in `/proc/PID/fdinfo`), read ten times a second. The three walls were within 1.0 % of
-each other. "Refused" jobs ended with status 4 before.
+each other. "Refused" jobs ended with status 4 before. The order of waits and of destruction was
+changed after these were measured (`docs/decisions/gpu-vaapi.md`). Nine of the jobs timed again,
+six of them with changes of size or depth, took from 0.1 % less time to 0.6 % more, with the same GPU
+memory.
 
 ## Results
 

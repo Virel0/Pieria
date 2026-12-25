@@ -322,6 +322,65 @@ fn nobody_waits_inside_a_submission() {
     fake.assert_over();
 }
 
+/// Nobody waits for a job of a context while another thread waits for one of the same context's, on
+/// another surface: a driver was seen to answer that it failed.
+#[test]
+fn one_thread_at_a_time_waits_for_a_context_s_jobs() {
+    let (fake, display) = Fake::open();
+    let mut decoding = decoder(display, 2).unwrap();
+    let mut processing = processor(decoding.display(), 2).unwrap();
+    for slot in [0, 1] {
+        decode(&mut decoding, slot);
+    }
+    let [first, second] = [0, 1].map(|slot| {
+        let made = decoding.process(slot, (&CROP, COLOUR), &mut processing);
+        made.unwrap().0
+    });
+    let (inside, waiting) = channel();
+    fake.during("sync surface", move || {
+        inside.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    std::thread::scope(|scope| {
+        let first = &first;
+        scope.spawn(move || first.wait().unwrap());
+        waiting.recv().unwrap();
+        second.wait().unwrap();
+    });
+    assert_eq!(fake.when("sync surface").len(), 4);
+    drop((first, second, processing, decoding));
+    fake.assert_over();
+}
+
+/// A decoder with no spare surface left waits for the pictures it made in their order, as one
+/// thread at a time waits for them and the encoder takes the first first. It doesn't wait for the
+/// encoder.
+#[test]
+fn a_decoder_waits_for_the_oldest_picture_first() {
+    let (fake, display) = Fake::open();
+    let mut decoding = decoder(display, 2).unwrap();
+    let mut processing = processor(decoding.display(), 3).unwrap();
+    let mut encoding = encoder(decoding.display()).unwrap();
+    let mut make = |slot| {
+        decode(&mut decoding, slot);
+        let made = decoding.process(slot, (&CROP, COLOUR), &mut processing);
+        made.unwrap().0
+    };
+    let encoded = make(0);
+    encoding.accept(0, lent(Arc::clone(&encoded))).unwrap();
+    encoding.encode(0, &[]).unwrap();
+    let [first, second] = [make(0), make(1)];
+    assert!(first.unfinished() && second.unfinished());
+    let before = fake.synced().len();
+    let last = make(0);
+    assert_eq!(fake.synced()[before], first.id());
+    assert!([&first, &second, &last].iter().all(|s| !s.unfinished()));
+    assert!(encoded.unfinished());
+    drop((encoded, first, second, last));
+    drop((processing, encoding, decoding));
+    fake.assert_over();
+}
+
 /// An encoder keeps no more than so many surfaces of processing sessions opened over and over.
 #[test]
 fn sessions_opened_over_and_over_are_not_all_kept() {

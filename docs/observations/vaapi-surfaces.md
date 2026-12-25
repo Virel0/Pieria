@@ -17,7 +17,7 @@ order each time: the encoding thread has called `vaBeginPicture` on the surface 
 A surface is now claimed for either (`gpu-vaapi.md`); after that none of 15 runs of each of six
 such jobs failed (seven with an unscaled one of 360 rows), and each job's runs gave the same bytes.
 
-That the two calls crossing is what makes the wait fail was not established. The build it was seen in
+That those two calls crossing is what makes the wait fail was not established. The build it was seen in
 also destroyed contexts whose jobs weren't over (below), and the decoding thread stopped waiting for
 lent pictures in the change that added the claim. With only the claim taken out of that change, none
 of 52 jobs failed.
@@ -41,6 +41,35 @@ recovered by itself, and files made before and after had the same bytes.
 By their times the hangs belong to the first row. The likely reading is that without the claim a
 wait took a job's buffers for finished and destroyed them before the job was submitted, which fits
 `INVALID_BUFFER`. That is a reading of the code and the times, not proven, and it wasn't tried again.
+
+## Two waits at once for one context
+
+With the claim in place, waits still failed, rarely: in 5 of some 4,100 runs of 24 s scaled to 360
+rows, 3 of them among 1,900 with both threads kept on one processor core. In four, `vaSyncSurface`
+answered `VA_STATUS_ERROR_OPERATION_FAILED` for a processed picture, within 5 microseconds in the two
+that were timed. In two of the four `VA_STATUS_ERROR_DECODING_ERROR` followed for a decoded one, and
+stayed. The fifth ended with that second answer; its first wasn't noted.
+
+A test build noted the calls of both threads. In the one failure it caught, the encoding thread asked
+about one processed picture while the decoding thread was still inside `vaSyncSurface` for a later
+picture of the same processing context. Eight asks in 10 microseconds failed. Asked again 2 ms
+later, after the other wait had returned, the driver answered success. Nobody was submitting
+anything. In another run that failed so, a build that went on regardless wrote the same bytes as
+every good run, so the pictures were whole, the one with the lasting answer too.
+
+libva's threading guide says that one context used from several threads "may generate unexpected
+results", and leaves the order to the program. With one thread at a time waiting for a context's jobs,
+none of 3,000 runs on one processor core failed. That the crossing waits are the cause is likely from
+this, not proven. They may also be behind the failures of the early build above.
+
+That alone cost 5 to 7 % of a scaled job's time: the encoder stood behind the decoder's wait for the
+picture made last. The decoder now waits for the oldest first. 60 s of 1920x1080 H.265, best of
+three runs, wall time:
+
+| Rows | Waits cross | One at a time | The oldest first | ffmpeg |
+|---:|---:|---:|---:|---:|
+| 720 | 4.90 s | 5.13 s | 4.93 s | 5.12 s |
+| 360 | 3.29 s | 3.50 s | 3.31 s | 3.48 s |
 
 ## Contexts and surfaces with jobs left
 

@@ -109,6 +109,14 @@ Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it 
   it could had waits fail, and an experimental one with the claim switched off hung the GPU
   (`docs/observations/vaapi-surfaces.md`). The first also destroyed contexts too soon, and what
   caused either was not established. The claim costs a lock, and nothing runs without it.
+- **One wait at a time for a context.** libva's threading guide warns of one context used from
+  several threads and leaves the order to the program. The decoder and the encoder may each wait for
+  a picture processed through one context, or decoded through one. On a driver measured, the second
+  of two such waits was rarely told that a good picture had failed
+  (`docs/observations/vaapi-surfaces.md`). So a context's jobs are waited for by one thread at a
+  time, and a decoder short of surfaces waits for the pictures it processed oldest first, so the
+  encoder isn't kept from one that is done. Submitting to a context while another of its
+  surfaces is waited for goes on, as that was never seen to fail.
 
 Processing (Decided 2026-12-25): a decoder can also change its pictures' size and bit depth with the
 driver's video processing (`VAEntrypointVideoProc`), from surface to surface, before they are lent

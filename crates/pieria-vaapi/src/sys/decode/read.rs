@@ -7,6 +7,7 @@ use super::{Session, Surface};
 use crate::error::DecodeError;
 use crate::ffi::{STATUS_SUCCESS, Status};
 use crate::readback::Crop;
+use crate::sys::context::waiting;
 use crate::sys::{Colour, Display, ProcessSession};
 
 fn synced(result: Result<(), Status>) -> Result<(), DecodeError> {
@@ -62,6 +63,7 @@ impl Session {
         let source = lent.as_ref().map_or_else(|| self.surface(slot), Ok)?;
         let (surface, written) = to.run(source, crop, colour)?;
         if lent.is_none() {
+            to.settle();
             synced(surface.wait())?;
         }
         Ok((surface, written))
@@ -93,7 +95,8 @@ impl Session {
         let (source, target) = (source.id(), Arc::clone(target));
         self.reader.copy(source, target.id())?;
         // The driver may go on reading the image it copies from.
-        match target.sync() {
+        let own = std::slice::from_ref(&self.context);
+        match waiting(own, || target.sync()) {
             STATUS_SUCCESS => Ok(()),
             status => synced(Err(status)),
         }

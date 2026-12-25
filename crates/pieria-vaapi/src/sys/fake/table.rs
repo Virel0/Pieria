@@ -265,8 +265,19 @@ unsafe extern "C" fn end_picture(d: ffi::Display, context: Id) -> Status {
 }
 
 unsafe extern "C" fn sync_surface(d: ffi::Display, id: Id) -> Status {
+    let context = {
+        let mut s = fake(d).state();
+        let context = s.wrote.get(&id).copied();
+        let twice = context.is_some_and(|c| s.waited.contains(&c));
+        s.breaks(twice, "two waits at once for jobs of one context");
+        s.waited.extend(context);
+        context
+    };
     fake(d).hook("sync surface");
     let mut s = fake(d).state();
+    if let Some(at) = s.waited.iter().position(|&c| Some(c) == context) {
+        s.waited.remove(at);
+    }
     s.call("sync surface", id);
     let there = s.surfaces.contains(&id);
     s.breaks(!there, "a wait for no surface");

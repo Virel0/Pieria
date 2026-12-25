@@ -37,6 +37,11 @@ impl<T> Unfinished<T> {
         !lock(&self.uses).is_empty()
     }
 
+    /// `f` of what each job nobody has waited for uses.
+    pub(crate) fn map<R>(&self, f: impl FnMut(&T) -> R) -> Vec<R> {
+        lock(&self.uses).iter().map(f).collect()
+    }
+
     /// Waits for the jobs with `wait`, which says whether they are over and gives an answer. What
     /// they use is let go of after that, and kept where they aren't. Where there's no job left, it
     /// isn't called: what the last ones used may be gone, and the driver may still look for it.

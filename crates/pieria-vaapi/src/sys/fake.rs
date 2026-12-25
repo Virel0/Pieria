@@ -45,6 +45,8 @@ struct State {
     jobs: Vec<Job>,
     /// The context of the last job on each surface.
     wrote: BTreeMap<Id, Id>,
+    /// The contexts whose jobs are being waited for.
+    waited: Vec<Id>,
     terminated: bool,
     /// What waiting for a surface answers, where it isn't success.
     answers: BTreeMap<Id, Status>,
@@ -151,6 +153,16 @@ impl Fake {
         let state = self.state();
         let calls = state.calls.iter().enumerate();
         calls.filter(|(_, c)| c.0 == name).map(|(n, _)| n).collect()
+    }
+
+    /// The surfaces waited for, in order.
+    pub(crate) fn synced(&self) -> Vec<Id> {
+        let state = self.state();
+        let calls = state.calls.iter();
+        calls
+            .filter(|c| c.0 == "sync surface")
+            .map(|c| c.1)
+            .collect()
     }
 
     /// How many contexts, surfaces and buffers there are.
