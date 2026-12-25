@@ -80,6 +80,8 @@ pub struct Decoder {
     synthesis: [Synthesis; CHANNELS],
     lfe: Interpolator,
     subbands: Box<Subbands>,
+    /// How many slots of `subbands` the last frame may have written: those after are zero.
+    written: usize,
     /// The last subband samples of the frame before, for ADPCM prediction.
     history: Box<History>,
     /// The frame's decimated LFE samples.
@@ -140,6 +142,7 @@ impl Decoder {
             synthesis: Default::default(),
             lfe: Interpolator::default(),
             subbands: Box::new([[[0.0; BANDS]; SLOTS]; CHANNELS]),
+            written: 0,
             history: Box::new([[[0.0; 4]; BANDS]; CHANNELS]),
             decimated: Vec::with_capacity(LFE_SAMPLES),
             samples: Vec::new(),
@@ -306,9 +309,14 @@ impl Decoder {
     /// Decodes every subframe's subband samples, and gives each one's first slot, slots and
     /// dynamic range index.
     fn subframes(&mut self, r: &mut Bits<'_>, h: &Header) -> Result<Ranges, Error> {
-        for slot in self.subbands.iter_mut().flatten() {
-            slot.fill(0.0);
+        // A frame may hold an eighth of the slots there are, so only those written are cleared.
+        for channel in self.subbands.iter_mut() {
+            channel
+                .iter_mut()
+                .take(self.written)
+                .for_each(|slot| slot.fill(0.0));
         }
+        self.written = h.blocks;
         self.decimated.clear();
         let mut ranges = Ranges::default();
         let mut at = 0;

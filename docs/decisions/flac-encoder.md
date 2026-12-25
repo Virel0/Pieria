@@ -44,6 +44,10 @@ Levels 0 to 8, as ffmpeg and libFLAC number theirs, level 5 the default:
 | 7 | fixed, linear up to 12 | up to 6 | estimate | 3 | 15, 12 |
 | 8 | fixed, linear up to 12 | up to 6 | all four encoded | 3 | 15, 12 |
 
+With more than one thread (`Encoder::with_threads`, which `convert --to flac` gives its
+`--threads`), frames are gathered into a batch and encoded on that many threads. Frames depend on
+nothing but their samples and number, so the file is the same for every count.
+
 Why: Melete converts music to FLAC and Mneme's stereo conversions end in FLAC, so the engine
 needs an encoder of its own; FLAC is free to write from its RFC, and Pieria's decoder checks
 every encode bit for bit. Handing out frames rather than a file serves the native file and both

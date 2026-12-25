@@ -10,6 +10,7 @@
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
+use crate::lanes::{add, mul, splat};
 use crate::tables::synthesis::SYNTHESIS_WINDOW;
 
 /// Slots of history the window reaches.
@@ -138,11 +139,20 @@ fn quarters() -> &'static Quarters {
     })
 }
 
-/// A DCT-IV through its matrix, as a sum of columns.
+/// A DCT-IV through its matrix, as a sum of columns, four outputs at a time: M is a multiple of
+/// four, or two.
+/// Never inlined: beside `weave`, which takes the outputs one by one, the compiler undoes the
+/// vectors (`docs/benchmarks/2026-12-25-audio-decode-speed.md`).
+#[inline(never)]
 fn dct4<const M: usize>(x: &[f32; M], m: &[[f32; M]; M]) -> [f32; M] {
     let mut out = [0.0f32; M];
     for (&v, column) in x.iter().zip(m) {
-        for (o, c) in out.iter_mut().zip(column) {
+        let (outs, rest) = out.as_chunks_mut::<4>();
+        let (columns, last) = column.as_chunks::<4>();
+        for (o, c) in outs.iter_mut().zip(columns) {
+            *o = add(*o, mul(splat(v), *c));
+        }
+        for (o, c) in rest.iter_mut().zip(last) {
             *o += v * c;
         }
     }
