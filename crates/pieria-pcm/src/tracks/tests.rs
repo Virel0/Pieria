@@ -87,3 +87,56 @@ fn blu_ray_packets() {
         Err(Error::Unsupported { .. })
     ));
 }
+
+#[test]
+fn dvd_packets() {
+    let mut decoder = DvdDecoder::new(Limits::default());
+    // The bytes ffmpeg wrote for stereo at 24 bits whose samples were 0x100000 and 0x200000
+    // plus the frame's number: four samples' high halves, then their low bytes.
+    let packet = [
+        0x0C, 0x81, 0x80, 0x10, 0x00, 0x20, 0x00, 0x10, 0x00, 0x20, 0x00, 0x00, 0x00, 0x01, 0x01,
+        0x10, 0x00, 0x20, 0x00,
+    ];
+    let block = decoder.decode(&packet).unwrap();
+    assert_eq!(
+        (block.channels, block.sample_rate, block.bits_per_sample),
+        (2, 48_000, 24)
+    );
+    assert_eq!(block.samples, [0x10_0000, 0x10_0001, 0x20_0000, 0x20_0001]);
+    // The next packet goes on within the group.
+    let block = decoder
+        .decode(&[
+            0x0C, 0x81, 0x80, 0x10, 0x00, 0x20, 0x00, 0x02, 0x02, 0x03, 0x03,
+        ])
+        .unwrap();
+    assert_eq!(block.samples, [0x10_0002, 0x10_0003, 0x20_0002, 0x20_0003]);
+    // Mono's come two at a time. The new format drops what was left over.
+    decoder.decode(&packet).unwrap();
+    let block = decoder
+        .decode(&[0x0C, 0x80, 0x80, 0x10, 0x00, 0xFF, 0xFF, 0x00, 0xFE])
+        .unwrap();
+    assert_eq!(block.samples, [0x10_0000, -2]);
+    // 20 bits, as ffmpeg decoded a packet marked so: the low bits are nibbles, high ones first.
+    let block = decoder
+        .decode(&[0x0C, 0x41, 0x80, 0, 1, 2, 3, 4, 5, 6, 7, 0x8A, 0x9B])
+        .unwrap();
+    assert_eq!(block.bits_per_sample, 20);
+    assert_eq!(block.samples, [0x0_0018, 0x0_4059, 0x0_203A, 0x0_607B]);
+    // 16 bits in three channels, a frame cut across two packets.
+    let block = decoder
+        .decode(&[0x0C, 0x02, 0x80, 0, 1, 0, 2, 0, 3, 0, 4, 0xFF])
+        .unwrap();
+    assert_eq!((block.len, block.samples), (1, &[1, 2, 3][..]));
+    let block = decoder.decode(&[0x0C, 0x02, 0x80, 0xFB, 0, 6]).unwrap();
+    assert_eq!((block.len, block.samples), (1, &[4, -5, 6][..]));
+    let block = decoder.decode(&[0x0C, 0x02, 0x80, 0]).unwrap();
+    assert_eq!((block.len, block.samples.len()), (0, 0));
+    assert!(matches!(
+        decoder.decode(&[0x0C, 0xC1, 0x80, 0, 0]),
+        Err(Error::Unsupported { .. })
+    ));
+    assert!(matches!(
+        decoder.decode(&[0x0C]),
+        Err(Error::Truncated { at: 1 })
+    ));
+}

@@ -76,6 +76,29 @@ fn transport_streams_from_random_access_points_and_pictures() {
 }
 
 #[test]
+fn program_streams_from_their_pictures() {
+    // ffprobe: I-pictures at pts 0.54, 1.02 and 1.5, the first with dts 0.5; the packets the
+    // others start in give no times. start_time 0.534667, has_b_frames 1
+    let k = list("pieria-ts", "ps-ac3.vob");
+    assert_eq!(
+        k.keyframes,
+        [
+            at(540_000_000, Some(500_000_000)),
+            at(1_020_000_000, None),
+            at(1_500_000_000, None)
+        ]
+    );
+    assert_eq!(
+        (k.start_ns, k.frame_rate, k.reorder_frames),
+        (Some(534_666_666), Some((25, 1)), Some(1))
+    );
+    // ffprobe: I-pictures at pts -0.377689, 0.102311 and 0.582311, across the clock's wrap.
+    let k = list("pieria-ts", "ps-wrap.vob");
+    let times: Vec<_> = k.keyframes.iter().map(|k| k.pts_ns).collect();
+    assert_eq!(times, [-377_688_888, 102_311_111, 582_311_111]);
+}
+
+#[test]
 fn refuses_a_stream_that_isnt_video() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-ts/tests/files/he-aac.ts");

@@ -50,6 +50,21 @@ packet). The first (0x0C from ffmpeg) and third (0x80) aren't read. The second i
 ffprobe names the layouts mono, stereo, 2.1, 4.0, 5.0, 5.1, 6.1 and 7.1 for 1 to 8 channels, and
 gives the bit rate as rate times channels times depth.
 
+The samples follow big-endian, the channels interleaved in the order of ffprobe's layout: 5.1
+given to ffmpeg came back from its packets in the same order. Which byte each decoded sample came
+from was read off ffmpeg's decoding of packets filled with their own offsets, for every depth and
+channel count:
+
+- 16 bits: one sample after another.
+- 24 bits: groups of four samples, whatever the channels, or of two in mono: the high 16 bits of
+  each, then the low 8 bits of each.
+- 20 bits: the same groups, the low 4 bits of two samples to a byte, the first in the high half.
+- A packet can end within a group or a frame, and the next packet goes on from there: 5.1 at 24
+  bits came in packets of 1,998 bytes, 55 frames and a half, though each packet's pointer still
+  gave 4. So the pointer doesn't say where a frame starts.
+
+At the end of a stream cut within a group, ffmpeg gave up to two frames fewer than the bytes hold.
+
 ## Private stream 2 (0xBF)
 
 ffprobe lists a stream, `dvd_nav_packet` with ID 0x1BF, for packets of 980 bytes starting with 0
@@ -80,6 +95,10 @@ A language asked of ffmpeg (`language=fra`) wasn't in the file, and ffprobe gave
   frames came out 2 s after one another, the second's first frame right after the first's last.
 - A PES time belongs to the first frame that starts in the packet; ffprobe gives the frames
   after it, in the same packet, times of its own or none.
+
+- Previews (`-skip_frame nokey` and a `select`) counted their times from the video stream's first
+  time, and `-ss` for black frames from the file's, both as in a transport stream
+  (`stills.md`): with sound starting 0.725 s before the picture, the first preview was at 0.
 
 ## Differences kept
 

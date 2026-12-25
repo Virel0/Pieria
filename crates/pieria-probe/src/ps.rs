@@ -81,7 +81,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
 }
 
 /// Ticks of the timeline in nanoseconds.
-fn ticks_ns(ticks: i64) -> i64 {
+pub(crate) fn ticks_ns(ticks: i64) -> i64 {
     i64::try_from(i128::from(ticks) * 1_000_000_000 / i128::from(CLOCK)).unwrap_or(i64::MAX)
 }
 

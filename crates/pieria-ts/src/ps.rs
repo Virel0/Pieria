@@ -3,7 +3,7 @@
 //!
 //! [`read`] walks the start of the file for its streams, each with its first packets and first
 //! presentation time, and the end for each stream's latest. [`each_chunk`] walks one stream's
-//! packets. A program stream carries no list of its streams that every file has, so a stream is
+//! packets, and [`each_picture`] an MPEG-2 video stream's frames. A program stream carries no list of its streams that every file has, so a stream is
 //! known from its first packet. DVD's numbering of the streams it puts in private stream 1 is
 //! read as observed (`docs/observations/program-stream.md`).
 //!
@@ -21,9 +21,11 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 use crate::Payload;
 
 mod clock;
+mod pictures;
 mod units;
 
 use clock::{Clock, Piece};
+pub use pictures::{Picture, each_picture, each_picture_from, each_picture_header};
 use units::{Mark, Packet, Unit, walk};
 
 /// How far into the file [`read`] looks for streams.
@@ -77,6 +79,8 @@ pub struct Chunk<'a> {
     /// The elementary stream's data, after DVD's headers in private stream 1 but for LPCM's own
     /// three bytes.
     pub data: &'a [u8],
+    /// Where in `data` the first frame that starts in it does, where DVD's header says.
+    pub frame_at: Option<usize>,
 }
 
 impl ProgramStream {
@@ -172,9 +176,34 @@ pub fn each_chunk<S: Source + ?Sized>(
     source: &S,
     ps: &ProgramStream,
     id: u16,
+    each: impl FnMut(&Chunk<'_>) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    chunks(source, ps, id, 0, each)
+}
+
+/// [`each_chunk`] from a place in the file from which on, as its clock references tell, all
+/// that's shown at `from` ticks of the timeline or later comes. The caller checks the times it
+/// gets: a muxer that kept its clock badly can make it start too late.
+pub fn each_chunk_from<S: Source + ?Sized>(
+    source: &S,
+    ps: &ProgramStream,
+    id: u16,
+    from: i64,
+    each: impl FnMut(&Chunk<'_>) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let start = clock::before(source, &ps.pieces, from)?;
+    chunks(source, ps, id, start, each)
+}
+
+/// [`each_chunk`] from the first pack at or after byte `start`.
+fn chunks<S: Source + ?Sized>(
+    source: &S,
+    ps: &ProgramStream,
+    id: u16,
+    start: u64,
     mut each: impl FnMut(&Chunk<'_>) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    walk(source, 0, u64::MAX, |unit, at| {
+    walk(source, start, u64::MAX, |unit, at| {
         let Unit::Packet(p) = unit else {
             return Ok(ControlFlow::Continue(()));
         };
@@ -187,6 +216,7 @@ pub fn each_chunk<S: Source + ?Sized>(
             pts: p.pts.map(|t| ps.time(at, t)),
             dts: p.dts.map(|t| ps.time(at, t)),
             data: p.data,
+            frame_at: p.frame_at,
         })
     })
 }

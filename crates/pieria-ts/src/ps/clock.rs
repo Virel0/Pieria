@@ -25,6 +25,8 @@ const RESTARTS: usize = 64;
 const LOOKS: u64 = 32;
 /// How far a look reads for a pack.
 const REACH: u64 = 1024 * 1024;
+/// How near a seek comes to the pack it looks for.
+const NEAR: u64 = 64 * 1024;
 /// How much is read before and after a restart for the times there.
 const AROUND: u64 = 512 * 1024;
 
@@ -131,6 +133,25 @@ impl Clock {
         }
         Ok(pieces)
     }
+}
+
+/// Where to start reading for what comes at `ticks` of the timeline and after it: at a pack whose
+/// clock reference is before that, near the last such, or 0 where none was found. A packet comes
+/// before it's shown, so nothing earlier in the file is shown later, if its muxer kept the clock.
+pub(super) fn before<S: Source + ?Sized>(
+    source: &S,
+    pieces: &[Piece],
+    ticks: i64,
+) -> Result<u64, Error> {
+    let (mut low, mut top) = (0, source.size().unwrap_or(0));
+    while top.saturating_sub(low) > NEAR {
+        let mid = low + (top - low) / 2;
+        match next_pack(source, mid, top)? {
+            Some(pack) if time(pieces, pack.at, pack.scr) <= ticks => low = pack.at,
+            _ => top = mid,
+        }
+    }
+    Ok(low)
 }
 
 /// Where the clock starts again between two packs, the second's reference before the first's:

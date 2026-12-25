@@ -1,0 +1,281 @@
+use super::*;
+use crate::testing::time_field;
+
+/// Frames of 25 a second: 3,600 ticks each, 1,800 a field.
+const SEQUENCE_25: [u8; 22] = [
+    0, 0, 1, 0xB3, 0x04, 0x00, 0x30, 0x13, 0xFF, 0xFF, 0xE0, 0x18, // 64x48, 25 a second
+    0, 0, 1, 0xB5, 0x14, 0x82, 0x00, 0x01, 0x00, 0x00, // interlaced frames allowed
+];
+
+/// A picture of `kind` (1 I, 2 P, 3 B) at `reference` in its group, with `flags` for its coding
+/// extension's bytes with the structure and the field flags, and a slice of `size` bytes.
+fn picture(kind: u8, reference: u16, (structure, flags): (u8, u8), size: usize) -> Vec<u8> {
+    let mut out = vec![0, 0, 1, 0, (reference >> 2) as u8];
+    out.push((reference as u8 & 3) << 6 | kind << 3);
+    out.extend_from_slice(&[0xFF, 0xF8]);
+    out.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xFC | structure, flags, 0x80]);
+    out.extend_from_slice(&[0, 0, 1, 1]);
+    out.extend(std::iter::repeat_n(0x55, size));
+    out
+}
+
+const FRAME: (u8, u8) = (3, 0x80);
+/// Its first field shown again after its second.
+const REPEATED: (u8, u8) = (3, 0x82);
+
+/// A program stream of video cut into packets, each with the time given and its pack's clock
+/// there too.
+fn stream(packets: &[(Option<u64>, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &(pts, data) in packets {
+        let scr = pts.unwrap_or(0);
+        let bits = 1 << 46
+            | (scr >> 30) << 43
+            | 1 << 42
+            | (scr >> 15 & 0x7FFF) << 27
+            | 1 << 26
+            | (scr & 0x7FFF) << 11
+            | 1 << 10
+            | 1;
+        out.extend_from_slice(&[0, 0, 1, 0xBA]);
+        out.extend_from_slice(&u64::to_be_bytes(bits)[2..]);
+        out.extend_from_slice(&[1, 0x89, 0xC3, 0xF8]);
+        let mut header = vec![0x80, 0, 0];
+        if let Some(pts) = pts {
+            header = vec![0x80, 0x80, 5];
+            header.extend_from_slice(&time_field(0b0010, pts));
+        }
+        out.extend_from_slice(&[0, 0, 1, 0xE0]);
+        out.extend_from_slice(&((header.len() + data.len()) as u16).to_be_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+fn pictures(data: &[u8]) -> Vec<Picture> {
+    let limits = Limits::default();
+    let ps = super::super::read(data, &limits).unwrap();
+    let mut out = Vec::new();
+    each_picture(data, &ps, 0x1E0, &limits, |p| {
+        out.push(p);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    out
+}
+
+/// Each picture's time and whether it's a keyframe.
+fn times(data: &[u8]) -> Vec<(Option<i64>, bool)> {
+    pictures(data).iter().map(|p| (p.pts, p.keyframe)).collect()
+}
+
+#[test]
+fn cuts_frames_wherever_the_packets_were_cut() {
+    let first = [&SEQUENCE_25[..], &picture(1, 0, FRAME, 100)].concat();
+    let second = picture(2, 1, FRAME, 50);
+    let third = [
+        &[0, 0, 1, 0xB8, 0, 8, 0, 0x40][..],
+        &picture(1, 0, FRAME, 9),
+    ]
+    .concat();
+    let all = [&first[..], &second, &third].concat();
+    for size in [1, 2, 3, 5, 64, 200, all.len()] {
+        // Nothing before the first header belongs to a frame.
+        let junk = [0x55; 7];
+        let mut packets: Vec<(Option<u64>, &[u8])> = vec![(None, &junk)];
+        packets.extend(all.chunks(size).map(|c| (None, c)));
+        let found = pictures(&stream(&packets));
+        let data: Vec<_> = found.iter().map(|p| p.data.clone()).collect();
+        assert_eq!(
+            data,
+            [first.clone(), second.clone(), third.clone()],
+            "{size}"
+        );
+        let keys: Vec<_> = found.iter().map(|p| p.keyframe).collect();
+        assert_eq!(keys, [true, false, true]);
+        assert!(found.iter().all(|p| p.pts.is_none()));
+    }
+}
+
+#[test]
+fn a_time_is_the_first_picture_headers_in_its_packet() {
+    let first = [&SEQUENCE_25[..], &picture(1, 0, FRAME, 40)].concat();
+    let rest = [picture(2, 1, FRAME, 40), picture(2, 2, FRAME, 40)].concat();
+    // The second packet starts within the first picture, whose time isn't in it.
+    let (a, b) = first.split_at(50);
+    let data = stream(&[(Some(9000), a), (Some(12_600), &[b, &rest].concat())]);
+    assert_eq!(
+        times(&data),
+        [
+            (Some(9000), true),
+            (Some(12_600), false),
+            (Some(16_200), false)
+        ]
+    );
+}
+
+#[test]
+fn counts_times_in_the_order_frames_are_shown() {
+    let group = |pts: [Option<u64>; 4]| {
+        let coded = [
+            [&SEQUENCE_25[..], &picture(1, 2, FRAME, 9)].concat(),
+            picture(3, 0, FRAME, 9),
+            picture(3, 1, FRAME, 9),
+            picture(2, 3, FRAME, 9),
+        ];
+        let packets: Vec<_> = pts
+            .into_iter()
+            .zip(&coded)
+            .map(|(t, c)| (t, &c[..]))
+            .collect();
+        let found: Vec<_> = times(&stream(&packets)).iter().map(|t| t.0).collect();
+        found
+    };
+    let expected = [17_200, 10_000, 13_600, 20_800].map(Some);
+    // The I-picture is shown after both B-pictures: any one time gives the others.
+    for i in 0..4 {
+        let mut pts = [None; 4];
+        pts[i] = expected[i].map(|t: i64| t as u64);
+        if i < 3 {
+            assert_eq!(group(pts), expected, "{i}");
+        } else {
+            // Those before it were given already.
+            assert_eq!(group(pts), [None, None, None, expected[3]]);
+        }
+    }
+    assert_eq!(group([None; 4]), [None; 4]);
+}
+
+#[test]
+fn counts_the_fields_a_frame_is_shown_for() {
+    let coded = [
+        [&SEQUENCE_25[..], &picture(1, 0, REPEATED, 9)].concat(),
+        picture(2, 1, FRAME, 9),
+        // Two fields of one frame, the second its own picture.
+        picture(1, 2, (1, 0), 9),
+        picture(2, 2, (2, 0), 9),
+        picture(2, 3, FRAME, 9),
+    ];
+    let mut packets: Vec<(Option<u64>, &[u8])> = coded.iter().map(|c| (None, &c[..])).collect();
+    packets[0].0 = Some(10_000);
+    let data = stream(&packets);
+    assert_eq!(
+        times(&data),
+        [
+            (Some(10_000), true),
+            (Some(15_400), false),
+            (Some(19_000), true),
+            (Some(22_600), false)
+        ]
+    );
+    assert_eq!(
+        pictures(&data)[2].data,
+        [&coded[2][..], &coded[3][..]].concat()
+    );
+}
+
+#[test]
+fn stops_when_told_and_refuses_a_frame_past_the_limits() {
+    let first = [&SEQUENCE_25[..], &picture(1, 0, FRAME, 100)].concat();
+    let next = picture(1, 1, FRAME, 100);
+    let data = stream(&[(Some(0), &first), (None, &next), (None, &next)]);
+    let ps = super::super::read(&data[..], &Limits::default()).unwrap();
+    let mut seen = 0;
+    each_picture(&data[..], &ps, 0x1E0, &Limits::default(), |_| {
+        seen += 1;
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+    let limits = Limits {
+        max_allocation: 120,
+        ..Limits::default()
+    };
+    assert!(
+        each_picture(&data[..], &ps, 0x1E0, &limits, |_| Ok(
+            ControlFlow::Continue(())
+        ))
+        .is_err()
+    );
+}
+
+/// Two minutes of a keyframe a second and P-pictures, a packet each, with a sequence header
+/// before every keyframe or the first alone.
+fn long(repeated: bool) -> Vec<u8> {
+    let coded: Vec<_> = (0..3000u16)
+        .map(|n| {
+            let own = picture(if n % 25 == 0 { 1 } else { 2 }, n % 25, FRAME, 200);
+            if n == 0 || repeated && n % 25 == 0 {
+                [&SEQUENCE_25[..], &own].concat()
+            } else {
+                own
+            }
+        })
+        .collect();
+    let packets: Vec<(Option<u64>, &[u8])> = (0..)
+        .zip(&coded)
+        .map(|(n, c)| (Some(90_000 + n * 3600), &c[..]))
+        .collect();
+    stream(&packets)
+}
+
+#[test]
+fn starts_near_a_time_at_a_keyframe_it_can_decode() {
+    let limits = Limits::default();
+    let from = |data: &[u8], from: i64| {
+        let ps = super::super::read(data, &limits).unwrap();
+        let mut out = Vec::new();
+        each_picture_from(data, &ps, 0x1E0, from, &limits, |p| {
+            out.push(p);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        out
+    };
+    let data = long(true);
+    let all = pictures(&data);
+    assert_eq!(all.len(), 3000);
+    // A minute and a half in: from a few seconds before, and the same frames from there on.
+    let near = from(&data, 91 * 90_000 + 7);
+    assert!(near.len() < all.len() / 3, "{}", near.len());
+    assert!(all.ends_with(&near));
+    let first = near.iter().find(|p| p.keyframe).unwrap();
+    assert!(first.pts.unwrap() <= 91 * 90_000);
+    // Before the file's start, and past its end.
+    assert_eq!(from(&data, -5), all);
+    assert!(all.ends_with(&from(&data, i64::MAX)));
+    // With one sequence header, decoding can start nowhere but at it.
+    let data = long(false);
+    assert_eq!(from(&data, 91 * 90_000), pictures(&data));
+}
+
+#[test]
+fn headers_alone_say_the_same_of_every_frame() {
+    let data = long(true);
+    let ps = super::super::read(&data[..], &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    each_picture_header(&data[..], &ps, 0x1E0, &Limits::default(), |p| {
+        assert!(p.data.len() < 100);
+        out.push((p.offset, p.pts, p.keyframe));
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    let whole: Vec<_> = pictures(&data)
+        .iter()
+        .map(|p| (p.offset, p.pts, p.keyframe))
+        .collect();
+    assert_eq!(out, whole);
+}
+
+#[test]
+fn small_frames_in_one_packet_hold_no_more_room_than_they_take() {
+    let one = picture(2, 0, FRAME, 1);
+    let data = stream(&[(Some(0), &one.repeat(2000))]);
+    let found = pictures(&data);
+    assert_eq!(found.len(), 2000);
+    assert!(found.iter().all(|p| p.data == one));
+    // The last few share the buffer with little else.
+    let room: usize = found.iter().map(|p| p.data.capacity()).sum();
+    assert!(room < 4 * data.len(), "{room} for {}", data.len());
+}

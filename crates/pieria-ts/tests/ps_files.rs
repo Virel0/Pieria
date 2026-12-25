@@ -10,7 +10,7 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
-use pieria_ts::ps::{NAVIGATION, ProgramStream, each_chunk, read};
+use pieria_ts::ps::{NAVIGATION, ProgramStream, each_chunk, each_picture, read};
 
 fn bytes(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -216,4 +216,44 @@ fn a_file_cut_anywhere_reads_or_fails_without_panicking() {
         // of header.
         assert_eq!(result.is_ok(), len >= 2062 + 23, "cut at {len}");
     }
+}
+
+/// Every frame's time, in the order they're shown, and the keyframes'.
+fn frames(data: &[u8]) -> (Vec<i64>, Vec<i64>) {
+    let ps = open(data);
+    let (mut all, mut keys) = (Vec::new(), Vec::new());
+    each_picture(data, &ps, 0x1E0, &Limits::default(), |p| {
+        all.push(p.pts.unwrap());
+        if p.keyframe {
+            keys.push(p.pts.unwrap());
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    all.sort_unstable();
+    (all, keys)
+}
+
+#[test]
+fn every_frame_has_its_time_though_packets_give_few() {
+    // ffprobe: 25 frames, 0.54 s to 1.5 s, 0.04 s apart, keyframes at 0.54, 1.02 and 1.5; the
+    // second and third are in packets without a time.
+    let one = bytes("ps-ac3.vob");
+    let (all, keys) = frames(&one);
+    assert_eq!(
+        all,
+        (0..25).map(|n| 48_600 + n * 3600).collect::<Vec<i64>>()
+    );
+    assert_eq!(keys, [48_600, 91_800, 135_000]);
+    // ffprobe: from -0.377689 s, across the wrap.
+    let (all, _) = frames(&bytes("ps-wrap.vob"));
+    assert_eq!(
+        all,
+        (0..25).map(|n| n * 3600 - 33_992).collect::<Vec<i64>>()
+    );
+    // Joined, the second's follow the first's, after its sound's end 0.024 s past its picture's.
+    let (all, keys) = frames(&[&one[..], &one].concat());
+    let second = (0..25).map(|n| 48_600 + 92_160 + n * 3600);
+    assert_eq!(all[25..], second.collect::<Vec<i64>>());
+    assert_eq!(keys.len(), 6);
 }

@@ -52,7 +52,7 @@ pub(crate) struct Sink<'a, 'f> {
     damaged: Option<&'a AtomicU64>,
     /// The first block's time, in ticks of a clock with that many ticks a second, where the
     /// container gives a time rather than a sample.
-    timed: Option<(u64, u64)>,
+    timed: Option<(i128, u64)>,
 }
 
 /// Where a container says a block starts, at the rate it counts samples at.
@@ -122,16 +122,16 @@ impl<'a, 'f> Sink<'a, 'f> {
 
     /// Says the first block plays at `ticks` of a clock with `per_second` ticks a second: its
     /// position is that time at the rate it decodes at.
-    pub(crate) fn place_at_time(&mut self, ticks: u64, per_second: u64) {
-        self.timed = Some((ticks, per_second.max(1)));
+    pub(crate) fn place_at_time(&mut self, ticks: impl Into<i128>, per_second: u64) {
+        self.timed = Some((ticks.into(), per_second.max(1)));
     }
 
     /// The position of the block of `len` samples at `rate` about to be handed out.
     fn position_of(&mut self, len: u64, rate: u32) -> i64 {
         let counted = self.position;
         if let (None, Some((ticks, per_second))) = (counted, self.timed) {
-            let at = (u128::from(ticks) * u128::from(rate) + u128::from(per_second / 2))
-                / u128::from(per_second);
+            let at = (ticks * i128::from(rate) + i128::from(per_second / 2))
+                .div_euclid(i128::from(per_second));
             return i64::try_from(at).unwrap_or(i64::MAX);
         }
         let Some(placed) = self.placed.take() else {
