@@ -5,3 +5,8 @@
   before.
 - `pieria-mpeg2`'s `jobs::Stream` hands on a stream's pictures as a GPU decoder needs them, and
   `pieria-vaapi`'s `Vaapi::mpeg2_decoder` decodes them.
+
+### Changed
+
+- `pieria transcode` encodes the next segment while it writes the last one, which takes less time
+  where the output is large.

@@ -278,7 +278,10 @@ Pieria already has, with no codec of its own:
   first picture. `--channels`, `--levels`, `--compress` and `--audio-bitrate` don't go with a copy,
   nor a bit rate with FLAC or ALAC (status 2).
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
-  thread encodes and writes, a third converts the audio. For FLAC and ALAC the third sends the
+  thread encodes, a third writes what it put out, and a fourth converts the audio. Every picture of a
+  segment is out of the encoder before the segment is written, so on one thread the GPU's encoder
+  stood still meanwhile. One segment (or call's part of one) at most waits to be written or is being
+  written while the next is encoded. For FLAC and ALAC the audio's thread sends the
   frames on in order, a thread of its own decodes and two encode a frame each: decoding six
   channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross
   as host memory, up to four ahead of the encoder, or as surfaces where both sides are VA-API's on

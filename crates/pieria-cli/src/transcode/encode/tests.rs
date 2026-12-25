@@ -14,6 +14,7 @@ use crate::transcode::setup::Sound;
 use crate::transcode::video::Cuts;
 
 mod codecs;
+mod writing;
 
 const MS: i64 = 1_000_000;
 
