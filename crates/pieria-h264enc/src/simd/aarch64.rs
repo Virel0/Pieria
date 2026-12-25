@@ -14,8 +14,8 @@ mod halves;
 mod measures;
 mod transform;
 
-pub(super) use halves::halves;
-pub(super) use measures::{sad, satd, satd_4x4, satd_8x8};
+pub(super) use halves::half;
+pub(super) use measures::{sad, sad_within, satd, satd_4x4, satd_8x8};
 pub(super) use transform::{forward_4x4, forward_8x8, levels};
 
 use std::arch::aarch64::{uint8x8_t, uint8x16_t, vdup_n_u8, vdupq_n_u8, vld1_u8, vld1q_u8};

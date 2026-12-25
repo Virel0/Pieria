@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 use crate::cost::Lambda;
 use crate::interp::{self, Halves};
 use crate::mb::Vector;
-use crate::pixels::{sad, satd};
+use crate::pixels::satd;
 use crate::plane::{PAD, Window};
 
 /// Whole lines a macroblock's vector may reach up and down. Down decides how many rows of the
@@ -22,6 +22,9 @@ const _: () = assert!(PAST + 8 + interp::AFTER <= 16 + PAD);
 
 /// The most steps of the large hexagon.
 const STEPS: usize = 8;
+
+/// The large hexagon's corners, in turn around it.
+const HEXAGON: [Vector; 6] = [[-2, 0], [-1, -2], [1, -2], [2, 0], [1, 2], [-1, 2]];
 
 /// The search of one macroblock.
 #[derive(Clone, Copy)]
@@ -45,7 +48,7 @@ pub(crate) struct Found<const W: usize, const H: usize> {
 }
 
 /// The samples at half places around a macroblock moved by a whole vector, kept for its parts.
-pub(crate) type Kept = OnceCell<(Vector, Halves)>;
+pub(crate) type Kept<'a> = OnceCell<(Vector, Halves<'a>)>;
 
 /// The nearest whole vector.
 fn whole(mv: Vector) -> Vector {
@@ -91,11 +94,7 @@ impl<'a> Search<'a> {
     ) -> [[u8; W]; H] {
         let [dx, dy] = mv.map(|v| isize::from(v >> 2));
         let (x, y) = ((self.x + ox) as isize + dx, (self.y + oy) as isize + dy);
-        if mv.iter().all(|v| v & 3 == 0) {
-            let rows = self.window.luma(x, y);
-            return rows.map_or([[0; W]; H], |rows| rows.map(|row| *row));
-        }
-        Halves::new(self.window, (x, y), (W, H)).at((0, 0), mv.map(|v| v & 3))
+        interp::luma(self.window, (x, y), mv.map(|v| v & 3))
     }
 
     /// The best whole vector, in whole samples, for `block`, the macroblock's part at (`ox`, `oy`),
@@ -109,20 +108,19 @@ impl<'a> Search<'a> {
         starts: &[Vector],
     ) -> (Vector, u32) {
         let (x, y) = ((self.x + ox) as isize, (self.y + oy) as isize);
-        let cost = |[dx, dy]: Vector| {
-            let rows = self.window.luma(x + isize::from(dx), y + isize::from(dy));
-            let bits = self.lambda.vector([4 * dx, 4 * dy], from);
-            rows.map_or(u32::MAX, |rows| sad(block, &rows) + bits)
-        };
-        let mut best = ([0; 2], cost([0; 2]));
+        let mut best = ([0; 2], u32::MAX);
         let try_at = |best: &mut (Vector, u32), mv: Vector| {
-            if self.holds(mv) {
-                let cost = cost(mv);
-                if cost < best.1 {
-                    *best = (mv, cost);
-                }
+            let bits = self.lambda.vector(mv.map(|v| 4 * v), from);
+            if !self.holds(mv) || bits >= best.1 {
+                return;
+            }
+            let [dx, dy] = mv.map(isize::from);
+            let sum = self.window.sad(block, (x + dx, y + dy), best.1 - bits);
+            if sum < best.1 - bits {
+                *best = (mv, sum + bits);
             }
         };
+        try_at(&mut best, [0; 2]);
         let mut tried = [0; 2];
         for &start in std::iter::once(&from).chain(starts) {
             let [least, most] = self.across;
@@ -133,14 +131,23 @@ impl<'a> Search<'a> {
                 tried = start;
             }
         }
+        // Of the hexagon around a corner of the last, only that corner's side is new.
+        let mut side = None;
         for _ in 0..STEPS {
-            let [cx, cy] = best.0;
-            for [dx, dy] in [[-2, 0], [-1, -2], [1, -2], [2, 0], [1, 2], [-1, 2]] {
-                try_at(&mut best, [cx + dx, cy + dy]);
+            let ([cx, cy], mut moved) = (best.0, None);
+            for (i, [dx, dy]) in HEXAGON.into_iter().enumerate() {
+                if side.is_none_or(|side: usize| (i + 7 - side) % 6 < 3) {
+                    let before = best.0;
+                    try_at(&mut best, [cx + dx, cy + dy]);
+                    if best.0 != before {
+                        moved = Some(i);
+                    }
+                }
             }
-            if best.0 == [cx, cy] {
+            if moved.is_none() {
                 break;
             }
+            side = moved;
         }
         let [cx, cy] = best.0;
         for [dx, dy] in [
@@ -166,7 +173,7 @@ impl<'a> Search<'a> {
         block: &[[u8; W]; H],
         (ox, oy): (usize, usize),
         (from, whole): (Vector, Vector),
-        kept: &Kept,
+        kept: &Kept<'a>,
     ) -> Found<W, H> {
         let [ax, ay] = whole;
         let around = |(ox, oy): (usize, usize)| {
@@ -230,12 +237,12 @@ mod tests {
     use crate::plane::strip_of;
 
     /// A whole search.
-    fn run<const W: usize, const H: usize>(
-        s: &Search<'_>,
+    fn run<'a, const W: usize, const H: usize>(
+        s: &Search<'a>,
         block: &[[u8; W]; H],
         at: (usize, usize),
         (from, starts): (Vector, &[Vector]),
-        kept: &Kept,
+        kept: &Kept<'a>,
     ) -> Found<W, H> {
         let whole = s.nearest(block, at, from, starts).0;
         s.refine(block, at, (from, whole), kept)

@@ -8,6 +8,7 @@
 //! place of its row's own last ones, which the next strip holds.
 
 use crate::intra::{Around, Edges};
+use crate::pixels::sad_within;
 
 /// Luma lines a strip holds above its row's, and chroma lines.
 pub(crate) const LIFT: usize = 4;
@@ -194,18 +195,46 @@ impl<'s> Window<'s> {
         block(&self.y, x + PAD as isize, y - self.top)
     }
 
+    /// The luma samples from the picture's column `x`, line `y` on, as far as they are held; none
+    /// for a place that isn't.
+    #[inline(always)]
+    pub(crate) fn luma_line(&self, x: isize, y: isize) -> &'s [u8] {
+        tail(&self.y, x + PAD as isize, y - self.top)
+    }
+
+    /// The sum of absolute differences of `block` and the picture's samples from (`x`, `y`) on, or
+    /// `limit` or more where it is no less; `u32::MAX` for a place not held.
+    #[inline(always)]
+    pub(crate) fn sad<const W: usize, const H: usize>(
+        &self,
+        block: &[[u8; W]; H],
+        (x, y): (isize, isize),
+        limit: u32,
+    ) -> u32 {
+        let place = usize::try_from(x + PAD as isize).ok();
+        let place = place.zip(usize::try_from(y - self.top).ok());
+        let held = place.and_then(|(x, y)| {
+            let lines = self.y.get(y..)?.first_chunk::<H>()?;
+            Some((lines, x))
+        });
+        held.map_or(u32::MAX, |(lines, x)| sad_within(block, lines, x, limit))
+    }
+
     /// The samples of Cb (0) or Cr (1) from column `x` of line `y` of its plane on; none for a
     /// place not held.
     #[inline(always)]
     pub(crate) fn chroma(&self, plane: usize, x: isize, y: isize) -> &'s [u8] {
-        let (x, y) = (x + PAD_C as isize, y - self.top / 2);
-        let line = usize::try_from(y).ok().and_then(|y| {
-            let lines = self.c.get(plane)?;
-            lines.get(y).copied()
-        });
-        let from = usize::try_from(x).ok().zip(line);
-        from.and_then(|(x, line)| line.get(x..)).unwrap_or_default()
+        let lines = self.c.get(plane).map_or(&[][..], Vec::as_slice);
+        tail(lines, x + PAD_C as isize, y - self.top / 2)
     }
+}
+
+/// The samples from column `x` of line `y` of `lines` on.
+#[inline(always)]
+fn tail<'s>(lines: &[&'s [u8]], x: isize, y: isize) -> &'s [u8] {
+    let place = usize::try_from(x).ok().zip(usize::try_from(y).ok());
+    let line = place.and_then(|(x, y)| lines.get(y)?.get(x..));
+    line.unwrap_or_default()
 }
 
 /// The block at column `x` of line `y` of `lines`, by rows.

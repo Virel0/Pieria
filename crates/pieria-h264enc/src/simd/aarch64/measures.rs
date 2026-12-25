@@ -18,6 +18,17 @@ pub(in crate::simd) fn sad<const W: usize, const H: usize>(
     neon!(sad_neon(source, rows))
 }
 
+/// [`crate::pixels::sad_within`] on aarch64.
+#[inline(always)]
+pub(in crate::simd) fn sad_within<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    neon!(sad_within_neon(source, lines, x, limit))
+}
+
 /// [`crate::pixels::satd`] on aarch64.
 #[inline(always)]
 pub(in crate::simd) fn satd<const W: usize, const H: usize>(
@@ -58,6 +69,32 @@ fn sad_neon<const W: usize, const H: usize>(source: &[[u8; W]; H], rows: &[&[u8;
         }
     }
     vaddlvq_u16(sum)
+}
+
+#[target_feature(enable = "neon")]
+fn sad_within_neon<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    const { assert!(W == 8 || W == 16) };
+    let mut total = 0;
+    for (source, lines) in source.chunks(8).zip(lines.chunks(8)) {
+        let mut sum = vdupq_n_u16(0);
+        for (s, line) in source.iter().zip(lines) {
+            sum = if W == 8 {
+                vabal_u8(sum, load_8(s, 0), load_8(line, x))
+            } else {
+                vpadalq_u8(sum, vabdq_u8(load_16(s, 0), load_16(line, x)))
+            };
+        }
+        total += vaddlvq_u16(sum);
+        if total >= limit {
+            break;
+        }
+    }
+    total
 }
 
 /// Sums and differences.

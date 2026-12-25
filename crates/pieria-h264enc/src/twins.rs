@@ -1,7 +1,7 @@
 //! The vector code beside its twins, for the `h264enc_simd` fuzz target to compare and the
 //! `kernels` example to time (see `docs/decisions/simd.md`). Not part of the crate's interface.
 
-use crate::interp::Halves;
+use crate::interp::{Half, Plane};
 use crate::simd;
 
 /// An instruction set the processor can run.
@@ -37,26 +37,29 @@ pub fn satd_8x8<const W: usize, const H: usize>(
     simd::satd_8x8(at.0, a, b)
 }
 
-/// The samples at whole and half places around a block.
-pub struct Planes(Halves);
+/// The samples at half places around a block.
+pub struct Planes([Plane; 3]);
 
 impl Planes {
-    /// The lines of the four planes that mean something for a block of `size`.
+    /// The lines of the three planes that mean something for a block of `size`.
     pub fn used(&self, size: (usize, usize)) -> Vec<&[u8]> {
-        let h = &self.0;
-        [&h.whole, &h.across, &h.down, &h.centre]
-            .into_iter()
-            .flat_map(|plane| plane.iter().take(size.1 + 2))
-            .filter_map(|line| line.get(..size.0 + 2))
-            .collect()
+        let lines = self
+            .0
+            .iter()
+            .flat_map(|plane| plane.iter().take(size.1 + 2));
+        lines.filter_map(|line| line.get(..size.0 + 2)).collect()
     }
 }
 
 /// The samples around a block of `size`, 8 or 16 each way, from `lines`.
 pub fn halves(at: Set, lines: &[[u8; 32]; 23], size: (usize, usize)) -> Planes {
-    let mut out = Halves::NONE;
-    simd::halves(at.0, lines, size, &mut out);
-    Planes(out)
+    let lines = lines.each_ref();
+    let lines = lines.get(..size.1 + 7).unwrap_or_default();
+    Planes([Half::Across, Half::Down, Half::Centre].map(|half| {
+        let mut out = Plane::default();
+        simd::half(at.0, half, lines, size.0 + 2, &mut out);
+        out
+    }))
 }
 
 /// The 4x4 forward transform of a residual.

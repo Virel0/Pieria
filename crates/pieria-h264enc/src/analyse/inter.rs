@@ -71,7 +71,7 @@ struct Bench<'a> {
     /// By list.
     searches: [Search<'a>; 2],
     /// By list, what the whole macroblock's search found around its vector.
-    kept: [Kept; 2],
+    kept: [Kept<'a>; 2],
     /// The lists there are: list 0 alone in a P picture.
     lists: Lists,
     /// Direct prediction, if there is any and it reaches no further than vectors may.

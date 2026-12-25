@@ -56,6 +56,42 @@ pub(crate) fn sad_twin<const W: usize, const H: usize>(
     sum
 }
 
+/// The sum of absolute differences of `source` and the samples from column `x` of `lines` on, or
+/// of its first lines alone, a multiple of eight, if they come to `limit`.
+#[inline(always)]
+pub(crate) fn sad_within<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    simd::sad_within(simd::level(), source, lines, x, limit)
+}
+
+/// [`sad_within`] in plain Rust.
+pub(crate) fn sad_within_twin<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    let mut sum = 0;
+    for (source, lines) in source.chunks(8).zip(lines.chunks(8)) {
+        for (s, line) in source.iter().zip(lines) {
+            let line = line.get(x..).unwrap_or_default();
+            sum += s
+                .iter()
+                .zip(line)
+                .map(|(a, &b)| u32::from(a.abs_diff(b)))
+                .sum::<u32>();
+        }
+        if sum >= limit {
+            break;
+        }
+    }
+    sum
+}
+
 /// The sum of squared differences of two blocks.
 #[inline(always)]
 pub(crate) fn squares<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {

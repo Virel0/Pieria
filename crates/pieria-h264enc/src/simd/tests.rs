@@ -51,6 +51,27 @@ fn measures<const W: usize, const H: usize>() {
             let rows = b.each_ref();
             assert_eq!(sad(at, &a, &rows), pixels::sad_twin(&a, &rows), "{at:?}");
             assert_eq!(satd(at, &a, &b), pixels::satd_twin(&a, &b), "{at:?}");
+            // From within longer lines, up to a limit that is met or not.
+            let whole = pixels::sad_twin(&a, &rows);
+            let lines: [[u8; 32]; H] = std::array::from_fn(|y| {
+                std::array::from_fn(|x| {
+                    x.checked_sub(5)
+                        .map_or(9, |x| b[y].get(x).map_or(7, |&s| s))
+                })
+            });
+            let lines = lines.each_ref().map(|line| line.as_slice());
+            for limit in [0, whole / 3, whole, whole + 1] {
+                let sum = sad_within(at, &a, &lines, 5, limit);
+                assert_eq!(sum, pixels::sad_within_twin(&a, &lines, 5, limit), "{at:?}");
+                assert!(
+                    if limit > whole {
+                        sum == whole
+                    } else {
+                        sum >= limit
+                    },
+                    "{at:?}"
+                );
+            }
             let eights = pixels::satd_8x8_twin(&a, &b);
             assert_eq!(satd_8x8(at, &a, &b), eights, "{at:?}");
         }
@@ -73,22 +94,31 @@ fn measures_equal_their_twins() {
 #[test]
 fn half_samples_equal_their_twins() {
     let mut noise = Noise(2);
-    for size in [(16, 16), (16, 8), (8, 16), (8, 8)] {
-        for _ in 0..if cfg!(miri) { 2 } else { 200 } {
-            let lines: Lines = noise.samples();
-            let mut twin = Halves::NONE;
-            interp::fill_twin(&lines, size.1, &mut twin);
-            for at in sets() {
-                let mut out = Halves::NONE;
-                halves(at, &lines, size, &mut out);
-                for (out, twin) in [
-                    (&out.whole, &twin.whole),
-                    (&out.across, &twin.across),
-                    (&out.down, &twin.down),
-                    (&out.centre, &twin.centre),
-                ] {
-                    for (out, twin) in out.iter().zip(twin).take(size.1 + 2) {
-                        assert_eq!(out[..size.0 + 2], twin[..size.0 + 2], "{size:?} {at:?}");
+    for (width, height) in [
+        (16, 16),
+        (16, 8),
+        (8, 16),
+        (8, 8),
+        (18, 18),
+        (18, 10),
+        (10, 18),
+    ] {
+        for _ in 0..if cfg!(miri) { 2 } else { 100 } {
+            let lines: [[u8; 32]; interp::TAKEN] = noise.samples();
+            let lines = lines.each_ref();
+            let lines = &lines[..height + 5];
+            for of in [Half::Across, Half::Down, Half::Centre] {
+                let mut twin = Plane::default();
+                interp::half_twin(of, lines, &mut twin);
+                for at in sets() {
+                    let mut out = Plane::default();
+                    half(at, of, lines, width, &mut out);
+                    for (out, twin) in out.iter().zip(&twin).take(height) {
+                        assert_eq!(
+                            out[..width],
+                            twin[..width],
+                            "{width}x{height} {of:?} {at:?}"
+                        );
                     }
                 }
             }

@@ -7,23 +7,67 @@ use std::arch::aarch64::{
     vreinterpretq_s16_u16, vst1_u8,
 };
 
-use super::load_16;
-use crate::interp::{Halves, Lines};
+use super::{load_8, load_16};
+use crate::interp::{Half, Line, Plane, TAKEN};
 
-/// [`crate::interp::fill`] on aarch64.
+/// [`crate::simd::half`] on aarch64.
 #[inline(always)]
-pub(in crate::simd) fn halves(lines: &Lines, size: (usize, usize), out: &mut Halves) {
-    neon!(halves_neon(lines, size, out));
+pub(in crate::simd) fn half(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
+    neon!(half_neon(half, lines, columns, out));
 }
 
-/// Eight columns at a time, those of the last eight overlapping the ones before.
+/// Eight columns at a time, two more by the last eight, which overlap the ones before.
 #[target_feature(enable = "neon")]
-fn halves_neon(lines: &Lines, (width, height): (usize, usize), out: &mut Halves) {
-    column(lines, 0, height, out);
-    if width > 8 {
-        column(lines, 8, height, out);
+fn half_neon(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
+    let last = (!columns.is_multiple_of(8)).then(|| columns - 8);
+    for x in (0..columns / 8).map(|x| 8 * x).chain(last) {
+        match half {
+            Half::Across => {
+                for (out, line) in out.iter_mut().zip(lines.iter().skip(2)) {
+                    store(out, x, vqrshrun_n_s16::<5>(sums(line, x)));
+                }
+            }
+            Half::Down => {
+                let mut rows = [vdup_n_u8(0); TAKEN];
+                for (row, line) in rows.iter_mut().zip(lines) {
+                    *row = load_8(*line, x + 2);
+                }
+                let held = rows.get(..lines.len()).unwrap_or_default();
+                for (out, six) in out.iter_mut().zip(held.windows(6)) {
+                    if let Some(six) = six.first_chunk::<6>() {
+                        store(out, x, vqrshrun_n_s16::<5>(taps(*six)));
+                    }
+                }
+            }
+            Half::Centre => {
+                let mut rows = [vdupq_n_s16(0); TAKEN];
+                for (row, line) in rows.iter_mut().zip(lines) {
+                    *row = sums(line, x);
+                }
+                let held = rows.get(..lines.len()).unwrap_or_default();
+                for (out, six) in out.iter_mut().zip(held.windows(6)) {
+                    if let Some(six) = six.first_chunk::<6>() {
+                        store(out, x, centre(*six));
+                    }
+                }
+            }
+        }
     }
-    column(lines, width - 6, height, out);
+}
+
+/// The 6-tap sums across `line` of the 8 samples from column `x + 2` on.
+#[inline]
+#[target_feature(enable = "neon")]
+fn sums(line: Line<'_>, x: usize) -> int16x8_t {
+    let v = load_16(line, x);
+    taps([
+        vget_low_u8(v),
+        vget_low_u8(vextq_u8::<1>(v, v)),
+        vget_low_u8(vextq_u8::<2>(v, v)),
+        vget_low_u8(vextq_u8::<3>(v, v)),
+        vget_low_u8(vextq_u8::<4>(v, v)),
+        vget_low_u8(vextq_u8::<5>(v, v)),
+    ])
 }
 
 /// The 6-tap sums (8-241) of 8 lanes of samples.
@@ -59,45 +103,5 @@ fn store(row: &mut [u8], x: usize, v: uint8x8_t) {
     if let Some(s) = row.get_mut(x..).and_then(<[u8]>::first_chunk_mut::<8>) {
         // SAFETY: the array holds the 8 bytes written.
         unsafe { vst1_u8(s.as_mut_ptr(), v) };
-    }
-}
-
-/// Columns `x` to `x + 7` of every plane.
-#[inline]
-#[target_feature(enable = "neon")]
-fn column(lines: &Lines, x: usize, height: usize, out: &mut Halves) {
-    // Six lines' samples and sums across, the oldest first.
-    let mut rows = [vdup_n_u8(0); 6];
-    let mut sums = [vdupq_n_s16(0); 6];
-    let mut next = |line: &[u8; 32]| {
-        let v = load_16(line, x);
-        let sum = taps([
-            vget_low_u8(v),
-            vget_low_u8(vextq_u8::<1>(v, v)),
-            vget_low_u8(vextq_u8::<2>(v, v)),
-            vget_low_u8(vextq_u8::<3>(v, v)),
-            vget_low_u8(vextq_u8::<4>(v, v)),
-            vget_low_u8(vextq_u8::<5>(v, v)),
-        ]);
-        let [_, a, b, c, d, e] = rows;
-        rows = [a, b, c, d, e, vget_low_u8(vextq_u8::<2>(v, v))];
-        let [_, a, b, c, d, e] = sums;
-        sums = [a, b, c, d, e, sum];
-        (rows, sums)
-    };
-    let (before, rest) = lines.split_at(5);
-    for line in before {
-        next(line);
-    }
-    let whole = out.whole.iter_mut().zip(&mut out.across);
-    let half = out.down.iter_mut().zip(&mut out.centre);
-    let planes = whole.zip(half).take(height + 2);
-    for (((whole, across), (down, middle)), line) in planes.zip(rest) {
-        let (rows, sums) = next(line);
-        let ([_, _, row, ..], [_, _, sum, ..]) = (rows, sums);
-        store(whole, x, row);
-        store(across, x, vqrshrun_n_s16::<5>(sum));
-        store(down, x, vqrshrun_n_s16::<5>(taps(rows)));
-        store(middle, x, centre(sums));
     }
 }

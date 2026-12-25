@@ -3,27 +3,81 @@
 use std::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_add_epi32, _mm_cvtepu8_epi16, _mm_madd_epi16, _mm_maddubs_epi16,
     _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16, _mm_setr_epi8, _mm_setzero_si128,
-    _mm_shuffle_epi8, _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32, _mm_srli_si128,
-    _mm_storel_epi64, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    _mm_shuffle_epi8, _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32, _mm_storel_epi64,
+    _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
-use super::load_16;
-use crate::interp::{Halves, Lines, TAKEN};
+use super::{load_8, load_16};
+use crate::interp::{Half, Line, Plane, TAKEN};
 
-/// [`crate::interp::fill`] on x86-64.
+/// [`crate::simd::half`] on x86-64.
 #[inline(always)]
-pub(in crate::simd) fn halves(lines: &Lines, size: (usize, usize), out: &mut Halves) {
-    checked!(halves_sse41(lines, size, out));
+pub(in crate::simd) fn half(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
+    checked!(half_sse41(half, lines, columns, out));
 }
 
-/// Eight columns at a time, those of the last eight overlapping the ones before.
+/// Eight columns at a time, two more by the last eight, which overlap the ones before.
 #[target_feature(enable = "sse4.1")]
-fn halves_sse41(lines: &Lines, (width, height): (usize, usize), out: &mut Halves) {
-    column(lines, 0, height, out);
-    if width > 8 {
-        column(lines, 8, height, out);
+fn half_sse41(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
+    let last = (!columns.is_multiple_of(8)).then(|| columns - 8);
+    for x in (0..columns / 8).map(|x| 8 * x).chain(last) {
+        match half {
+            Half::Across => {
+                for (out, line) in out.iter_mut().zip(lines.iter().skip(2)) {
+                    store(out, x, rounded(sums(line, x)));
+                }
+            }
+            Half::Down => {
+                let row = |line: Line<'_>| _mm_cvtepu8_epi16(load_8(line, x + 2));
+                runs(lines, out, x, row, |six| rounded(down(six)));
+            }
+            Half::Centre => runs(lines, out, x, |line| sums(line, x), |six| centre(six)),
+        }
     }
-    column(lines, width - 6, height, out);
+}
+
+/// Stores in each line of `out` from column `x` on what `of` makes of the six registers `row`
+/// makes of its lines.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn runs(
+    lines: &[Line<'_>],
+    out: &mut Plane,
+    x: usize,
+    row: impl Fn(Line<'_>) -> __m128i,
+    of: impl Fn(&[__m128i; 6]) -> __m128i,
+) {
+    let mut rows = [_mm_setzero_si128(); TAKEN];
+    for (into, line) in rows.iter_mut().zip(lines) {
+        *into = row(line);
+    }
+    let held = rows.get(..lines.len()).unwrap_or_default();
+    for (out, six) in out.iter_mut().zip(held.windows(6)) {
+        if let Some(six) = six.first_chunk::<6>() {
+            store(out, x, of(six));
+        }
+    }
+}
+
+/// The 6-tap sums across `line` of the 8 samples from column `x + 2` on.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn sums(line: Line<'_>, x: usize) -> __m128i {
+    let v = load_16(line, x);
+    across([
+        _mm_shuffle_epi8(
+            v,
+            _mm_setr_epi8(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8),
+        ),
+        _mm_shuffle_epi8(
+            v,
+            _mm_setr_epi8(2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10),
+        ),
+        _mm_shuffle_epi8(
+            v,
+            _mm_setr_epi8(4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12),
+        ),
+    ])
 }
 
 /// `a` and `b` in turn in every 16-bit half of a register of bytes.
@@ -108,56 +162,5 @@ fn store(row: &mut [u8], x: usize, v: __m128i) {
     if let Some(s) = row.get_mut(x..).and_then(<[u8]>::first_chunk_mut::<8>) {
         // SAFETY: the array holds the 8 bytes written.
         unsafe { _mm_storel_epi64(s.as_mut_ptr().cast::<__m128i>(), v) };
-    }
-}
-
-/// Columns `x` to `x + 7` of every plane.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn column(lines: &Lines, x: usize, height: usize, out: &mut Halves) {
-    let turn = |a: i8| {
-        let b = a + 1;
-        _mm_setr_epi8(
-            a,
-            b,
-            a + 1,
-            b + 1,
-            a + 2,
-            b + 2,
-            a + 3,
-            b + 3,
-            a + 4,
-            b + 4,
-            a + 5,
-            b + 5,
-            a + 6,
-            b + 6,
-            a + 7,
-            b + 7,
-        )
-    };
-    let turns = [turn(0), turn(2), turn(4)];
-    // Every line's samples in 16 bits, and its sums across.
-    let mut rows = [_mm_setzero_si128(); TAKEN];
-    let mut sums = [_mm_setzero_si128(); TAKEN];
-    let held = rows.iter_mut().zip(&mut sums).zip(lines);
-    for ((row, sum), line) in held.take(height + 7) {
-        let v = load_16(line, x);
-        *row = _mm_cvtepu8_epi16(_mm_srli_si128::<2>(v));
-        *sum = across(turns.map(|turn| _mm_shuffle_epi8(v, turn)));
-    }
-    let whole = out.whole.iter_mut().zip(&mut out.across);
-    let half = out.down.iter_mut().zip(&mut out.centre);
-    let six = rows.windows(6).zip(sums.windows(6));
-    let planes = whole.zip(half).take(height + 2);
-    for (((whole, b), (h, j)), (rows, sums)) in planes.zip(six) {
-        let (Some(rows), Some(sums)) = (rows.first_chunk::<6>(), sums.first_chunk::<6>()) else {
-            return;
-        };
-        let ([_, _, row, ..], [_, _, sum, ..]) = (rows, sums);
-        store(whole, x, _mm_packus_epi16(*row, *row));
-        store(b, x, rounded(*sum));
-        store(h, x, rounded(down(rows)));
-        store(j, x, centre(sums));
     }
 }

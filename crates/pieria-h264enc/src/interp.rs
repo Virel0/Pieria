@@ -1,40 +1,51 @@
 //! Inter prediction samples (ITU-T H.264, 8.4.2.2): luma at quarter samples, made from the
 //! samples at whole and half places around a block, and chroma at eighth samples.
 
+use std::cell::OnceCell;
+
 use crate::mb::Vector;
 use crate::pixels::mean;
 use crate::plane::Window;
 use crate::simd;
 
-/// Lines and samples a [`Halves`] holds past a block of 16: one before it and one after.
+/// Lines and samples a [`Plane`] holds past a block of 16: one before it and one after.
 const SIDE: usize = 18;
 
-/// Samples a [`Halves`] takes of each line, for the filter's sake, and of those the ones from
+/// Samples a [`Plane`] takes of each line, for the filter's sake, and of those the ones from
 /// its block's first on, whatever the block's width.
 pub(crate) const TAKEN: usize = SIDE + 5;
 pub(crate) const AFTER: usize = TAKEN - 3;
 
-/// The lines a [`Halves`] is made from, its block's first sample three lines down and three
-/// samples in, each with room past its samples for registers.
-pub(crate) type Lines = [[u8; 32]; TAKEN];
+/// A line a plane is made from, two samples before the plane's first, with room past what it
+/// takes for registers.
+pub(crate) type Line<'a> = &'a [u8; 32];
 
-/// The samples at whole and half places around a block at a whole place, from one sample
-/// before it each way to one after: at line `y + 1`, sample `x + 1`, of
-/// - `whole` the sample G at (x, y) of the block,
-/// - `across` b, half a sample right of it,
-/// - `down` h, half a sample below it, and
-/// - `centre` j, half a sample both ways.
+/// Samples at one of the half places beside whole ones, those wanted from the first on.
+pub(crate) type Plane = [[u8; SIDE]; SIDE];
+
+/// The half places beside a whole sample G.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Half {
+    /// b, half a sample right of it.
+    Across,
+    /// h, half a sample below it.
+    Down,
+    /// j, half a sample both ways.
+    Centre,
+}
+
+/// The samples at half places around a block at a whole place, from one sample before it each way
+/// to one after, each plane made when it is first asked for.
 ///
-/// Every quarter sample is one of these or the mean of two (table 8-12's formulas), so every
-/// vector within three quarters of a sample of the block's is predicted from them.
-///
-/// Of a block of `width` × `height` they hold the first `width + 2` samples of the first
-/// `height + 2` lines. The others mean nothing.
-pub(crate) struct Halves {
-    pub(crate) whole: [[u8; SIDE]; SIDE],
-    pub(crate) across: [[u8; SIDE]; SIDE],
-    pub(crate) down: [[u8; SIDE]; SIDE],
-    pub(crate) centre: [[u8; SIDE]; SIDE],
+/// Every quarter sample is one of these, a whole one or the mean of two (table 8-12's formulas),
+/// so every vector within three quarters of a sample of the block's is predicted from them.
+pub(crate) struct Halves<'a> {
+    window: &'a Window<'a>,
+    /// The block's first sample in the picture, and its width and height, 8 or 16 each.
+    start: (isize, isize),
+    size: (usize, usize),
+    /// By [`Half`].
+    planes: [OnceCell<Plane>; 3],
 }
 
 /// The 6-tap filter's sum (8-241).
@@ -61,30 +72,103 @@ fn rounded<const W: usize, const BITS: u32>(sums: &[i32; W]) -> [u8; W] {
     sums.map(|v| ((v + (1 << (BITS - 1))) >> BITS).clamp(0, 255) as u8)
 }
 
-impl Halves {
-    /// The samples around the block of `width` × `height`, 8 or 16 each, whose first sample is
-    /// the picture's (`x`, `y`).
-    pub(crate) fn new(from: &Window, (x, y): (isize, isize), size: (usize, usize)) -> Self {
-        let mut lines = [[0; 32]; TAKEN];
-        for (into, line) in lines.iter_mut().zip(y - 3..).take(size.1 + 7) {
-            if let Some([line]) = from.luma::<TAKEN, 1>(x - 3, line)
-                && let Some(into) = into.first_chunk_mut()
-            {
-                *into = *line;
+/// The first `columns` samples of `rows` lines of the plane `half` whose first sample is beside
+/// the picture's (`x`, `y`).
+fn plane(
+    window: &Window<'_>,
+    half: Half,
+    (x, y): (isize, isize),
+    (columns, rows): (usize, usize),
+) -> Plane {
+    let mut spare = [[0; 32]; TAKEN];
+    let mut lines = [&[0; 32]; TAKEN];
+    for ((into, spare), line) in lines.iter_mut().zip(&mut spare).zip(y - 2..).take(rows + 5) {
+        let line = window.luma_line(x - 2, line);
+        *into = line.first_chunk().unwrap_or_else(|| {
+            // By the end of the line there is no room for registers.
+            for (into, s) in spare.iter_mut().zip(line) {
+                *into = *s;
             }
-        }
-        let mut out = Self::NONE;
-        simd::halves(simd::level(), &lines, size, &mut out);
-        out
+            spare
+        });
     }
+    let mut out = [[0; SIDE]; SIDE];
+    let lines = lines.get(..rows + 5).unwrap_or_default();
+    simd::half(simd::level(), half, lines, columns, &mut out);
+    out
+}
 
-    /// Samples of 0.
-    pub(crate) const NONE: Self = Self {
-        whole: [[0; SIDE]; SIDE],
-        across: [[0; SIDE]; SIDE],
-        down: [[0; SIDE]; SIDE],
-        centre: [[0; SIDE]; SIDE],
-    };
+/// The prediction at a place `right` and `below` quarters of a sample from a whole one, from the
+/// blocks `part` gives: of whole samples or a plane's, so many right and below.
+#[inline(always)]
+fn quarter<const W: usize, const H: usize>(
+    (right, below): (i16, i16),
+    part: impl Fn(Option<Half>, usize, usize) -> [[u8; W]; H],
+) -> [[u8; W]; H] {
+    let (b, h, j) = (Some(Half::Across), Some(Half::Down), Some(Half::Centre));
+    let (past, under) = (usize::from(right == 3), usize::from(below == 3));
+    // Figure 8-4's places.
+    match (right, below) {
+        (0, 0) => part(None, 0, 0),
+        (2, 0) => part(b, 0, 0),
+        (0, 2) => part(h, 0, 0),
+        (2, 2) => part(j, 0, 0),
+        (_, 0) => mean(part(b, 0, 0), &part(None, past, 0)),
+        (0, _) => mean(part(h, 0, 0), &part(None, 0, under)),
+        (2, _) => mean(part(j, 0, 0), &part(b, 0, under)),
+        (_, 2) => mean(part(j, 0, 0), &part(h, past, 0)),
+        _ => mean(part(b, 0, under), &part(h, past, 0)),
+    }
+}
+
+/// The `W` × `H` block of `plane` from (`x`, `y`) on.
+#[inline(always)]
+fn block<const W: usize, const H: usize>(plane: &Plane, (x, y): (usize, usize)) -> [[u8; W]; H] {
+    let mut out = [[0; W]; H];
+    for (out, line) in out.iter_mut().zip(plane.get(y..).unwrap_or_default()) {
+        if let Some(s) = line.get(x..).and_then(<[u8]>::first_chunk::<W>) {
+            *out = *s;
+        }
+    }
+    out
+}
+
+/// The `W` × `H` whole samples from the picture's (`x`, `y`) on.
+#[inline(always)]
+fn whole<const W: usize, const H: usize>(
+    window: &Window<'_>,
+    (x, y): (isize, isize),
+) -> [[u8; W]; H] {
+    let rows = window.luma(x, y);
+    rows.map_or([[0; W]; H], |rows| rows.map(|row| *row))
+}
+
+/// The luma block of `W` × `H` samples predicted by a vector to the picture's (`x`, `y`) and
+/// `quarters`, each 0 to 3, past it.
+pub(crate) fn luma<const W: usize, const H: usize>(
+    window: &Window<'_>,
+    (x, y): (isize, isize),
+    [right, below]: Vector,
+) -> [[u8; W]; H] {
+    quarter((right, below), |half, past, under| {
+        let at = (x + past as isize, y + under as isize);
+        match half {
+            None => whole(window, at),
+            Some(half) => block(&plane(window, half, at, (W, H)), (0, 0)),
+        }
+    })
+}
+
+impl<'a> Halves<'a> {
+    /// The samples around the block of `size` whose first sample is the picture's `start`.
+    pub(crate) fn new(window: &'a Window<'a>, start: (isize, isize), size: (usize, usize)) -> Self {
+        Self {
+            window,
+            start,
+            size,
+            planes: Default::default(),
+        }
+    }
 
     /// The prediction by a vector `dx`, `dy` quarter samples from the block's, each −3 to 3,
     /// of the `W` × `H` samples from (`x`, `y`) of the block.
@@ -94,42 +178,38 @@ impl Halves {
         (x, y): (usize, usize),
         [dx, dy]: Vector,
     ) -> [[u8; W]; H] {
-        // The place's whole sample, one line and sample in, and what is past it.
-        let base = |d: i16, at: usize| (at as isize + 1 + isize::from(d >> 2)) as usize;
-        let (x, y) = (base(dx, x), base(dy, y));
-        let part = |plane: &[[u8; SIDE]; SIDE], right: usize, below: usize| {
-            let mut out = [[0; W]; H];
-            let lines = plane.get(y + below..).unwrap_or_default();
-            for (out, line) in out.iter_mut().zip(lines) {
-                if let Some(s) = line.get(x + right..).and_then(<[u8]>::first_chunk::<W>) {
-                    *out = *s;
-                }
-            }
-            out
-        };
-        let (g, b, h, j) = (&self.whole, &self.across, &self.down, &self.centre);
-        // Figure 8-4's places by how far right and down, in quarters.
-        match (dx & 3, dy & 3) {
-            (0, 0) => part(g, 0, 0),
-            (2, 0) => part(b, 0, 0),
-            (0, 2) => part(h, 0, 0),
-            (2, 2) => part(j, 0, 0),
-            (right, 0) => mean(part(b, 0, 0), &part(g, usize::from(right == 3), 0)),
-            (0, below) => mean(part(h, 0, 0), &part(g, 0, usize::from(below == 3))),
-            (2, below) => mean(part(j, 0, 0), &part(b, 0, usize::from(below == 3))),
-            (right, 2) => mean(part(j, 0, 0), &part(h, usize::from(right == 3), 0)),
-            (right, below) => mean(
-                part(b, 0, usize::from(below == 3)),
-                &part(h, usize::from(right == 3), 0),
-            ),
-        }
+        let (sx, sy) = self.start;
+        // The place's whole sample, and where it is in a plane: one line and sample in.
+        let (ox, oy) = (
+            x as isize + isize::from(dx >> 2),
+            y as isize + isize::from(dy >> 2),
+        );
+        let (px, py) = ((ox + 1) as usize, (oy + 1) as usize);
+        quarter((dx & 3, dy & 3), |half, past, under| {
+            let Some(half) = half else {
+                let at = (sx + ox + past as isize, sy + oy + under as isize);
+                return whole(self.window, at);
+            };
+            let [across, down, centre] = &self.planes;
+            let cell = match half {
+                Half::Across => across,
+                Half::Down => down,
+                Half::Centre => centre,
+            };
+            let (width, height) = self.size;
+            let make = || plane(self.window, half, (sx - 1, sy - 1), (width + 2, height + 2));
+            block(cell.get_or_init(make), (px + past, py + under))
+        })
     }
 }
 
-/// Fills `out` with the samples around a block of `height` lines from `lines`, in plain Rust.
-pub(crate) fn fill_twin(lines: &Lines, height: usize, out: &mut Halves) {
-    // Each line's sums across, for `across` and, filtered down, `centre`.
-    let sums = lines.map(|line| {
+/// Fills `out` with a plane from `lines`, five more than it has, in plain Rust.
+pub(crate) fn half_twin(half: Half, lines: &[Line<'_>], out: &mut Plane) {
+    let middle = |line: Line<'_>| -> [i16; SIDE] {
+        let at = line.get(2..).and_then(<[u8]>::first_chunk::<SIDE>);
+        at.map_or([0; SIDE], |s| s.map(i16::from))
+    };
+    let across = |line: Line<'_>| {
         let mut sums = [0i16; SIDE];
         for (sum, w) in sums.iter_mut().zip(line.windows(6)) {
             if let &[a, b, c, d, e, f] = w {
@@ -138,25 +218,17 @@ pub(crate) fn fill_twin(lines: &Lines, height: usize, out: &mut Halves) {
             }
         }
         sums
-    });
-    let middle = |line: &[u8; 32]| -> [u8; SIDE] {
-        let at = line.get(2..).and_then(<[u8]>::first_chunk::<SIDE>);
-        at.copied().unwrap_or([0; SIDE])
     };
-    let six = lines.windows(6).zip(sums.windows(6)).take(height + 2);
-    let whole = out.whole.iter_mut().zip(&mut out.across);
-    let half = out.down.iter_mut().zip(&mut out.centre);
-    for (((whole, across), (down, centre)), (l, s)) in whole.zip(half).zip(six) {
-        let (Some(l), Some(s)) = (l.first_chunk::<6>(), s.first_chunk::<6>()) else {
+    for (out, lines) in out.iter_mut().zip(lines.windows(6)) {
+        let Some(lines) = lines.first_chunk::<6>() else {
             break;
         };
-        let [_, _, line, ..] = l;
-        let [_, _, sum, ..] = s;
-        *whole = middle(line);
-        *across = rounded::<SIDE, 5>(&sum.map(i32::from));
-        let l = l.map(|line| middle(&line));
-        *down = rounded::<SIDE, 5>(&filter_down(l.each_ref()));
-        *centre = rounded::<SIDE, 10>(&filter_down(s.each_ref()));
+        let [_, _, line, ..] = lines;
+        *out = match half {
+            Half::Across => rounded::<SIDE, 5>(&across(line).map(i32::from)),
+            Half::Down => rounded::<SIDE, 5>(&filter_down(lines.map(middle).each_ref())),
+            Half::Centre => rounded::<SIDE, 10>(&filter_down(lines.map(across).each_ref())),
+        };
     }
 }
 

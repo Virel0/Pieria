@@ -11,13 +11,13 @@
 //! - **Sums of transformed differences** ([`satd`], [`satd_4x4`], [`satd_8x8`]): the Hadamard
 //!   transforms' sums and differences in 16-bit lanes, two 4x4 blocks or a line of an 8x8 one
 //!   to a register; the last step is taken as the larger magnitude, as the twins take it.
-//! - **The samples at half places around a block** ([`halves`]): the 6-tap filter across and
-//!   down eight columns at a time, each line's sums across kept for the five lines after it.
+//! - **The samples at half places** ([`half`]): the 6-tap filter across, down or both ways,
+//!   eight columns at a time.
 //! - **The forward transforms** ([`forward_4x4`], [`forward_8x8`]) in 16-bit lanes, as the
 //!   twins' numbers are: two lines of four to a register on x86-64, one of eight on both.
 //! - **Quantisation** ([`levels`]): magnitudes multiplied into 32 bits, eight at a time.
 
-use crate::interp::{self, Halves, Lines};
+use crate::interp::{self, Half, Line, Plane};
 use crate::{pixels, quant, transform};
 
 #[cfg(target_arch = "aarch64")]
@@ -85,6 +85,22 @@ pub(crate) fn sad<const W: usize, const H: usize>(
     }
 }
 
+/// [`pixels::sad_within`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sad_within<const W: usize, const H: usize>(
+    at: Level,
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    match at.0 {
+        Kind::Scalar => pixels::sad_within_twin(source, lines, x, limit),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::sad_within(source, lines, x, limit),
+    }
+}
+
 /// [`pixels::satd`] with the instructions of `at`.
 #[inline(always)]
 pub(crate) fn satd<const W: usize, const H: usize>(
@@ -123,14 +139,14 @@ pub(crate) fn satd_8x8<const W: usize, const H: usize>(
     }
 }
 
-/// Fills `out` with the samples around a block of `size`, 8 or 16 each way, from `lines`,
-/// with the instructions of `at`.
+/// Fills the first `columns` samples, 8 or 16 or two more, of `out`'s lines with a plane from
+/// `lines`, five more than there are of those, with the instructions of `at`.
 #[inline(always)]
-pub(crate) fn halves(at: Level, lines: &Lines, size: (usize, usize), out: &mut Halves) {
+pub(crate) fn half(at: Level, half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
     match at.0 {
-        Kind::Scalar => interp::fill_twin(lines, size.1, out),
+        Kind::Scalar => interp::half_twin(half, lines, out),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-        Kind::Vector => vector::halves(lines, size, out),
+        Kind::Vector => vector::half(half, lines, columns, out),
     }
 }
 

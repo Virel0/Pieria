@@ -19,6 +19,17 @@ pub(in crate::simd) fn sad<const W: usize, const H: usize>(
     checked!(sad_sse41(source, rows))
 }
 
+/// [`crate::pixels::sad_within`] on x86-64.
+#[inline(always)]
+pub(in crate::simd) fn sad_within<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    checked!(sad_within_sse41(source, lines, x, limit))
+}
+
 /// [`crate::pixels::satd`] on x86-64.
 #[inline(always)]
 pub(in crate::simd) fn satd<const W: usize, const H: usize>(
@@ -85,6 +96,35 @@ fn sad_sse41<const W: usize, const H: usize>(source: &[[u8; W]; H], rows: &[&[u8
         }
     }
     both_halves(sum)
+}
+
+#[target_feature(enable = "sse4.1")]
+fn sad_within_sse41<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    lines: &[&[u8]; H],
+    x: usize,
+    limit: u32,
+) -> u32 {
+    const { assert!(W == 8 || W == 16) };
+    let mut total = 0;
+    for (source, lines) in source.chunks(8).zip(lines.chunks(8)) {
+        let mut sum = _mm_setzero_si128();
+        for (s, line) in source.iter().zip(lines) {
+            sum = _mm_add_epi32(
+                sum,
+                if W == 8 {
+                    _mm_sad_epu8(load_8(s, 0), load_8(line, x))
+                } else {
+                    _mm_sad_epu8(load_16(s, 0), load_16(line, x))
+                },
+            );
+        }
+        total += both_halves(sum);
+        if total >= limit {
+            break;
+        }
+    }
+    total
 }
 
 /// Sums and differences.
