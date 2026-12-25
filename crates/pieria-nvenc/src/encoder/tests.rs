@@ -92,6 +92,7 @@ fn settings(gop: u32, lookahead: u8) -> Settings {
         tuning: Tuning::HighQuality,
         lookahead,
         adaptive_quantisation: false,
+        sample_aspect_ratio: None,
     }
 }
 

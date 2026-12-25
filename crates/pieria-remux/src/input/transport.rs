@@ -8,7 +8,7 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{h264, hevc, mpeg2};
+use pieria_headers::{h264, hevc, mpeg2, nal};
 use pieria_ts::{Payload, TransportStream, each_payload_between, first_pts_between};
 
 use super::{Packet, Role, Start, Wanted};
@@ -36,6 +36,9 @@ const STRETCH: u64 = 4 << 20;
 
 /// A stretch this short is walked rather than halved.
 const NEAR: u64 = 1 << 20;
+
+/// What's said of a stream whose times fall: its pictures can't be placed by them.
+const JUMPS_BACK: &str = "a transport stream whose clock jumps back";
 
 fn unsupported(what: &'static str) -> Error {
     Error::Unsupported { at: 0, what }
@@ -77,6 +80,23 @@ fn is_keyframe(kind: u8, data: &[u8]) -> bool {
     }
 }
 
+/// Whether `data`, of a stream of `kind`, holds the headers its pictures are decoded with: the
+/// sequence's. A stream may give them at its start alone, and decoding can't start at a keyframe
+/// without them.
+fn has_headers(kind: u8, data: &[u8]) -> bool {
+    let head = data.get(..HEAD).unwrap_or(data);
+    let unit = |wanted: &dyn Fn(u8) -> bool| {
+        let units = nal::annex_b(head);
+        units.iter().any(|u| u.first().is_some_and(|&b| wanted(b)))
+    };
+    match kind {
+        MPEG2 => matches!(mpeg2::find_sequence(head), Ok(Some(_))),
+        H264 => unit(&|header| header & 0x1F == 7),
+        HEVC => unit(&|header| (header >> 1) & 0x3F == 33),
+        _ => false,
+    }
+}
+
 /// When the stream with packet ID `id` starts, in 90 kHz ticks on the file's timeline: its first
 /// presentation time, if it has any.
 pub fn transport_time(ts: &TransportStream, id: u64) -> Option<i64> {
@@ -85,6 +105,39 @@ pub fn transport_time(ts: &TransportStream, id: u64) -> Option<i64> {
         .filter(|s| u64::from(s.pid) == id)
         .find_map(|s| s.first_pts)?;
     Some(unwrapped(origin(ts), first))
+}
+
+/// How many places of a file [`transport_rises`] looks at.
+const PLACES: u64 = 16;
+
+/// Refuses the stream with packet ID `id` where its times, at [`PLACES`] places spread over the
+/// file and at its end, fall by more than frames are reordered: the clock jumped back somewhere
+/// between, as where recordings are joined. One that fell and caught up again between two
+/// places is only seen as it's read.
+pub fn transport_rises<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    id: u64,
+) -> Result<(), Error> {
+    let (pid, _) = stream(ts, id)?;
+    let size = source.size().ok_or(unsupported("a file of unknown size"))?;
+    let origin = origin(ts);
+    let mut times = Vec::new();
+    for place in 0..PLACES {
+        let from = size / PLACES * place;
+        let near = from..size.min(from.saturating_add(NEAR));
+        times.push(first_pts_between(source, ts, pid, near)?);
+    }
+    let mut streams = ts.programs.iter().flat_map(|p| &p.streams);
+    times.push(streams.find(|s| s.pid == pid).and_then(|s| s.last_pts));
+    let mut latest = i64::MIN;
+    for time in times.into_iter().flatten().map(|t| unwrapped(origin, t)) {
+        if time < latest.saturating_sub(REORDER) {
+            return Err(unsupported(JUMPS_BACK));
+        }
+        latest = latest.max(time);
+    }
+    Ok(())
 }
 
 /// Calls `each` with the video frames of `tracks`, as [`each_packet`](super::each_packet) does.
@@ -140,10 +193,12 @@ pub(super) fn each<S: Source + ?Sized>(
 }
 
 /// Where to read video stream `id` from for the picture shown at `time` (in ticks on the file's
-/// timeline): its last keyframe shown at or before that, or none where no keyframe is.
+/// timeline): its last keyframe shown at or before that which has the sequence's headers with it,
+/// or none where no such keyframe is.
 ///
 /// A transport stream has no index, so the place is found by halving the file, its times
-/// taken to rise from start to end, and the keyframe by reading back from there.
+/// taken to rise from start to end, and the keyframe by reading back from there. Where what's
+/// read shows that they don't, as in recordings joined end to end, that's refused.
 pub fn transport_start<S: Source + ?Sized>(
     source: &S,
     ts: &TransportStream,
@@ -158,11 +213,17 @@ pub fn transport_start<S: Source + ?Sized>(
     loop {
         let from = end.saturating_sub(stretch);
         let mut found = None;
+        let mut before = i64::MIN;
         let look = |p: &Payload, marked: bool| {
-            if let Some(pts) = p.pts.map(|t| unwrapped(origin, t))
-                && pts <= time
-                && (marked || is_keyframe(kind, &p.data))
-            {
+            let Some(pts) = p.pts.map(|t| unwrapped(origin, t)) else {
+                return Ok(ControlFlow::Continue(()));
+            };
+            let decoded = p.dts.map_or(pts, |t| unwrapped(origin, t));
+            if decoded < before {
+                return Err(unsupported(JUMPS_BACK));
+            }
+            before = decoded;
+            if pts <= time && (marked || is_keyframe(kind, &p.data)) && has_headers(kind, &p.data) {
                 found = Some(Start {
                     at: p.offset,
                     keyframe_pts: pts,
@@ -188,12 +249,20 @@ fn past<S: Source + ?Sized>(
 ) -> Result<u64, Error> {
     let size = source.size().ok_or(unsupported("a file of unknown size"))?;
     let (mut low, mut high) = (0, size);
+    // The earliest and latest times the frames between them can have.
+    let (mut least, mut most) = (i64::MIN, i64::MAX);
     while high - low > NEAR {
         let middle = low + (high - low) / 2;
-        match first_pts_between(source, ts, pid, middle..high)? {
-            Some(t) if unwrapped(origin, t) <= time => low = middle,
+        let first = first_pts_between(source, ts, pid, middle..high)?;
+        let first = first.map(|t| unwrapped(origin, t));
+        if first.is_some_and(|t| t < least || t > most) {
+            return Err(unsupported(JUMPS_BACK));
+        }
+        match first {
+            Some(t) if t <= time => (low, least) = (middle, t.saturating_sub(REORDER)),
             // Past it, or no frame starts from here on.
-            _ => high = middle,
+            Some(t) => (high, most) = (middle, t.saturating_add(REORDER)),
+            None => high = middle,
         }
     }
     Ok(high)

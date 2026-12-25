@@ -9,4 +9,5 @@
 ### Fixed
 
 - `pieria-mpeg2` drops the bytes of pictures already decoded when each push ends inside a picture. It
-  kept them all, so a long stream stopped at the memory limit, in `pieria decode` too.
+  kept them all, so a long stream stopped at the memory limit, and `pieria decode` took more memory
+  than it needed.

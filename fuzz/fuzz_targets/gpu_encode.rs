@@ -72,6 +72,7 @@ fuzz_target!(|data: &[u8]| {
         _ => RateControl::Vbr(input.u64()),
     };
     let settings = Settings {
+        sample_aspect_ratio: None,
         width: input.size(),
         height: input.size(),
         frame_rate: [input.u32(), input.u32()],

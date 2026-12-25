@@ -6,7 +6,9 @@ use super::*;
 mod av1;
 mod hevc;
 mod hosted;
+mod lost_audio;
 mod mpeg2;
+mod recordings;
 mod sources;
 
 #[test]

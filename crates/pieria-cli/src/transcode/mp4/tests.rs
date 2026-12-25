@@ -65,6 +65,7 @@ fn writes_one_file_with_its_movie_first_and_the_audio_lined_up() {
         described: None,
     };
     let video = VideoSetup {
+        aspect: None,
         codec: VideoCodec::H264,
         size: [176, 144],
         colour: Some(([1, 1, 1], false)),
@@ -143,6 +144,7 @@ fn stereo() -> AudioSetup {
 
 fn h264() -> VideoSetup {
     VideoSetup {
+        aspect: None,
         codec: VideoCodec::H264,
         size: [176, 144],
         colour: None,

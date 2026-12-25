@@ -61,6 +61,8 @@ pub(crate) struct VideoSetup {
     pub(crate) size: [u32; 2],
     /// H.273's primaries, transfer and matrix, and whether the range is full, where known.
     pub(crate) colour: Option<([u8; 3], bool)>,
+    /// The pixels' shape, width to height, unless square or unsaid.
+    pub(crate) aspect: Option<[u16; 2]>,
 }
 
 /// Writes the segments.
@@ -210,7 +212,9 @@ pub(crate) fn video_track(video: VideoSetup, record: Vec<u8>) -> Result<TrackSet
             height: side(video.size[1])?,
             codec,
         },
-        extra: video.colour.map(colr).into_iter().collect(),
+        extra: (video.colour.map(colr).into_iter())
+            .chain(video.aspect.map(pasp))
+            .collect(),
     })
 }
 
@@ -224,6 +228,15 @@ fn colr(([primaries, transfer, matrix], full): ([u8; 3], bool)) -> ExtraBox {
     body.push(if full { 0x80 } else { 0 });
     ExtraBox {
         kind: *b"colr",
+        body,
+    }
+}
+
+/// A `pasp` box: the pixels' width to height, as 32 bits each.
+fn pasp(aspect: [u16; 2]) -> ExtraBox {
+    let body = aspect.map(|n| u32::from(n).to_be_bytes()).concat();
+    ExtraBox {
+        kind: *b"pasp",
         body,
     }
 }

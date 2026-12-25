@@ -173,6 +173,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         input: input.clone(),
         output: output.clone(),
         settings: Settings {
+            sample_aspect_ratio: None,
             width: width?,
             height: height?,
             frame_rate,

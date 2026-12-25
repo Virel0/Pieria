@@ -62,6 +62,7 @@ pub(crate) fn decoding(
                 depth,
                 frame_rate,
                 gop,
+                aspect: None,
             };
             Some(encode::after_processor(&o.encoder, &shape)?)
         }

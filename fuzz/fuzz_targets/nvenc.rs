@@ -148,6 +148,7 @@ fuzz_target!(|data: &[u8]| {
         tuning: Tuning::HighQuality,
         lookahead: lookahead % 4,
         adaptive_quantisation: false,
+        sample_aspect_ratio: None,
     };
     let (real_sets, real) = match codec {
         Codec::Hevc => hevc_parts(),

@@ -96,3 +96,31 @@ fn compressed_audio_gets_a_run_in_and_starts_on_the_grid() {
     // Less than the run-in before it: from the stream's start.
     assert_eq!((near.cut, near.trim, near.frame), (0, 11 * 4096, 11));
 }
+
+#[test]
+fn a_later_runs_compressed_frames_are_the_full_runs_byte_for_byte() {
+    // The gain depends on all that came before: the run-in brings it to the full run's.
+    let starts = [0, 14_000 * MS, 25_000 * MS];
+    for release_ms in [250.0, 2_000.0, 9_000.0] {
+        for codec in [Become::Flac, Become::Alac] {
+            let wanted = Wanted {
+                compress: Some(pieria_compress::Settings {
+                    release_ms,
+                    ..pieria_compress::Settings::DEFAULT
+                }),
+                ..wanted(codec)
+            };
+            let (setup, full) = sent(&wanted, Run::of(&starts, 0));
+            for from in 1..starts.len() {
+                let (later_setup, later) = sent(&wanted, Run::of(&starts, from));
+                assert_eq!(later_setup, setup);
+                let first = starts[from] * 48 / MS;
+                let at = full.iter().position(|f| f.samples >= first).unwrap();
+                assert!(
+                    later == full[at..],
+                    "{codec:?}, {release_ms} ms, from {from}"
+                );
+            }
+        }
+    }
+}

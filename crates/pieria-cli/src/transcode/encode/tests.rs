@@ -111,6 +111,7 @@ fn encode(
         Queue::new(receive)
     });
     let encoding = Encoding {
+        aspect: None,
         wanted: Wanted {
             codec: VideoCodec::H264,
             choice: Choice::Auto,
@@ -128,6 +129,7 @@ fn encode(
         settled: None,
     };
     let shape = Shape {
+        aspect: None,
         size: SIZE,
         depth: 8,
         frame_rate: [25, 1],
@@ -421,6 +423,7 @@ fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, P
     let mut cuts = crate::transcode::setup::cuts(&plan);
     let recorder = Recorder::default();
     let encoding = Encoding {
+        aspect: None,
         wanted: o.encoder,
         frame_rate: [25, 1],
         gop,
@@ -431,6 +434,7 @@ fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, P
         settled: None,
     };
     let shape = Shape {
+        aspect: None,
         size: SIZE,
         depth: 8,
         frame_rate: [25, 1],
@@ -564,6 +568,7 @@ fn with_audio(
     let offset = if fmp4 { 10_000 * MS } else { 0 };
     let hls = Hls::new(&dir, (from, starts), fmp4, offset).unwrap();
     let shape = Shape {
+        aspect: None,
         size: SIZE,
         depth: 8,
         frame_rate: [25, 1],
@@ -588,6 +593,7 @@ fn with_audio(
         let spawned = sound.spawn(scope, (&path, wanted), opened, run);
         let (queue, _thread) = spawned.unwrap();
         let encoding = Encoding {
+            aspect: None,
             wanted: Wanted {
                 codec: VideoCodec::H264,
                 choice: Choice::Auto,

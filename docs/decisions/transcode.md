@@ -93,13 +93,38 @@ Pieria already has, with no codec of its own:
   gives keyframes on it: it doesn't start at zero, and `--starts` name times on it. There is
   no index, so a run from a later segment finds its keyframe by halving the file on its times
   and reading back from there, 4 MiB at first and twice as much each time none is found, rather
-  than reading everything before it. Times are taken to rise from the file's start to its end: in
-  a recording whose clock jumps back a later run may find another place. A packet may hold
+  than reading everything before it. It starts only at a keyframe that has the sequence's headers
+  with it: a stream may give them once, and then every run reads from the start. A packet may hold
   several pictures and gives the first alone a time. The rest could be timed only by guessing, so
   the second picture of a packet stops the run with status 4. That is seen only once it is
-  decoded, so files may have been written by then. The audio is decoded as from any file, and
-  starts at its own first time. Copying it is refused: its frames don't start with the packets,
-  and nothing here cuts them out yet.
+  decoded, so files may have been written by then. Copying the audio is refused: its frames don't
+  start with the packets, and nothing here cuts them out yet.
+- **A transport stream's clock** (Decided 2026-12-25) must rise from the file's start to its end.
+  Where recordings are joined it can start again, and the run stops with status 4. `pieria
+  keyframes` and `pieria probe`, where the host's `--starts` come from, give such times as they're
+  stored, so a timeline carried on across the jump would match no start. Sixteen places of the
+  file and its end are looked at before anything is written, whichever segment the run starts at;
+  a jump that they don't show stops the run at the first picture shown no later than the one before
+  it, or a later run where it's looking for its keyframe. A later run that reads only what comes
+  after a jump none of these show isn't stopped. A clock that jumps forward past a whole
+  segment is status 4 too.
+- **Lost audio** (Decided 2026-12-25): a transport stream's audio starts at its first
+  presentation time, and each packet's own time is then followed. A gap of more than 10 ms is
+  filled with silence, and samples more than 10 ms early are dropped as far as they overlap what
+  went before. Less is taken for rounding: a tick, or a millisecond where the times came from
+  Matroska. 10 ms is under one frame of the usual codecs (10.7 ms for DTS), so one lost frame
+  shows. Counted samples alone would leave the sound out of step from the first lost packet to the
+  end. Every run follows the times from the stream's start, so a later run's audio is the full
+  run's as **Audio** says.
+- **The pixels' shape** (Decided 2026-12-25) is kept as Melete's ffmpeg commands keep it:
+  `scale=-2:H` with no `setsar` leaves the display shape as it was, so 720 × 576 of 64:45 becomes
+  600 × 480 of 64:45, and a width rounded to an even number is made up for (1920 × 1080 to 854 ×
+  480 gives 1280:1281). It's written in H.264's and H.265's VUI by every encoder, in a `pasp` box
+  in MP4 and fMP4, and as Matroska's display size where the source has none. Matroska's display
+  size counts before the stream's own shape. Square pixels, and those nobody gave a shape, are
+  left unsaid.
+- **A picture size or bit depth that changes** part way (Decided 2026-12-25) stops the run with
+  status 4 on every encoder; the segments before it stand.
 - **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
   AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
   Audio is only copied, as from Matroska: `pieria-audio` doesn't decode it from AVI.

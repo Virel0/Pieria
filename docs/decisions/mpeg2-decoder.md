@@ -11,7 +11,9 @@ picture types and extensions H.262 reserves. Its inverse DCT is Annex A's exact 
 Frames come out in display order (6.1.1.11): a B-frame as soon as it is decoded, a reference
 frame when the next one is. Pictures that predict from a frame the stream doesn't hold are
 passed over and counted: P- and B-pictures before the first I-frame, and the B-pictures of an
-open group of pictures that the stream starts in. The B-pictures right after the first I-frame
+open group of pictures that the stream starts in. So are pictures before the first sequence
+header, as where a recording starts part way through a group; a stream with no sequence header at
+all is refused. The B-pictures right after the first I-frame
 after a group of pictures header with `broken_link` set are left out too, as 6.3.8 allows; with
 `closed_gop` set they decode from the I-frame alone. A picture with no slice, or without its
 picture coding extension, is passed over rather than concealed whole. A field picture whose

@@ -43,7 +43,8 @@
 //! `#EXT-X-ENDLIST` when the run is done. Pictures keep their times, moved on by
 //! `--offset-ms`; fMP4 with audio needs 1,000 or more, as it can't hold the AAC encoder's first
 //! frame before zero (status 2 below that). A segment no picture falls in fails the run
-//! (status 5), as a host waiting for it would wait for ever; where decoding stops part way, the
+//! (status 5, or 4 where a transport stream's clock jumped past it), as a host waiting for it would
+//! wait for ever; where decoding stops part way, the
 //! segment it was in is neither written nor listed.
 //!
 //! **Whole files.** With `--format mp4` or `mkv`, OUT is one file and `--starts`, `--from` and
@@ -108,7 +109,9 @@ use crate::input::open_audio;
 use crate::open;
 use crate::{Failure, USAGE, failure, print_json};
 
+mod aspect;
 mod audio;
+mod cutting;
 mod encode;
 mod encoders;
 mod hls;
@@ -191,6 +194,8 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
     }
+    let size = processing.scale.unwrap_or([details.width, details.height]);
+    let aspect = aspect::written((&file, stream.id), details, size);
     options::check_api(o, &processing)?;
     let script = script(o, start.as_ref().map(|s| s.1))?;
     let input = video::Input {
@@ -220,6 +225,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         wanted: o.encoder,
         frame_rate,
         gop: plan.gop,
+        aspect,
         colour: colour(tagged(&input, details).as_ref(), &processing),
         last: plan.last,
         output,
@@ -335,17 +341,19 @@ fn decode_and_encode(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let mut cuts = cuts(plan);
+        let clocked = matches!(input.file, pieria_remux::File::Ts(_));
+        let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
-            let Some(segment) = cuts.place(ns) else {
+            let depth = depth_of(frame);
+            let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());
             };
             let mut data = returned.try_recv().unwrap_or_default();
             data.clear();
             data.extend_from_slice(frame.data);
             let picture = Decoded {
-                depth: depth_of(frame),
+                depth,
                 size: frame.size,
                 data,
                 ns,
@@ -374,7 +382,7 @@ fn decode_and_encode(
         // Where the encoder stopped first, its failure is the one to give.
         match (decoded, encoded) {
             (Err(_), Err(e)) if stopped => Err(e),
-            (Err(d), _) => Err(d),
+            (Err(d), _) => Err(cutting.refused().unwrap_or(d)),
             (Ok(_), encoded) => encoded,
         }
     })

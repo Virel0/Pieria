@@ -75,6 +75,8 @@ pub(crate) struct Encoding<'a> {
     pub(crate) gop: u32,
     /// The pictures' colour, as the container describes it.
     pub(crate) colour: Option<([u8; 3], bool)>,
+    /// The pixels' shape, width to height, unless square or unsaid.
+    pub(crate) aspect: Option<[u16; 2]>,
     /// The last segment's number, which the run must reach: a host waits for every segment of
     /// a list it gave; none for a whole file.
     pub(crate) last: Option<usize>,
@@ -100,6 +102,7 @@ pub(crate) fn run(
         depth: first.depth,
         frame_rate: encoding.frame_rate,
         gop: encoding.gop,
+        aspect: encoding.aspect,
     };
     let placements = match (encoding.settled, encoding.wanted.choice) {
         (Some(settled), _) => vec![settled],
@@ -296,6 +299,7 @@ impl<'a> Writing<'a> {
             codec: wanted.codec,
             size: shape.size,
             colour,
+            aspect: shape.aspect,
         };
         output.set_streams(video, audio_setup);
         Ok(Self {

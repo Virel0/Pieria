@@ -7,7 +7,7 @@ use super::{
     IDR_W_RADL, MERGE_CANDIDATES, MV_LENGTH, SLICE_B, TRAIL_R, bit_depth_minus8, init_qp, poc,
     profile_idc, slice_type,
 };
-use crate::encode::h264::Targets;
+use crate::encode::h264::{EXTENDED_SAR, Targets};
 use crate::encode::plan::Plan;
 use crate::ffi::INVALID_ID;
 use crate::ffi::enc_hevc::{
@@ -29,7 +29,10 @@ pub(crate) fn sequence_parameter(plan: &Plan) -> SequenceParameter {
         | u32::from(t.sao) << 12
         | u32::from(t.temporal_mvp) << 15
         | 1 << 16; // low_delay_seq: no picture refers to a later one
-    let vui_fields = 1 << 3 // vui_timing_info_present_flag
+    let shape = plan.settings.sample_aspect_ratio;
+    let [sar_width, sar_height] = shape.unwrap_or_default().map(u32::from);
+    let vui_fields = u32::from(shape.is_some()) // aspect_ratio_info_present_flag
+        | 1 << 3 // vui_timing_info_present_flag
         | 1 << 4 // bitstream_restriction_flag
         | 1 << 6 // motion_vectors_over_pic_boundaries_flag
         | 1 << 7 // restricted_ref_pic_lists_flag
@@ -53,6 +56,9 @@ pub(crate) fn sequence_parameter(plan: &Plan) -> SequenceParameter {
         max_transform_hierarchy_depth_intra: t.depth_intra,
         vui_parameters_present_flag: 1,
         vui_fields,
+        aspect_ratio_idc: shape.map_or(0, |_| EXTENDED_SAR),
+        sar_width,
+        sar_height,
         vui_num_units_in_tick: den,
         vui_time_scale: num,
         max_bytes_per_pic_denom: 2,

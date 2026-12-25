@@ -36,6 +36,7 @@ fn encode(
         frame_rate: [25, 1],
         rate_control,
         quality_level: 0,
+        sample_aspect_ratio: None,
         gop,
     };
     let gpu = crate::vulkan::shared_gpu();
@@ -232,6 +233,7 @@ fn the_default_bitrate_keeps_1080p30_within_its_level() {
             frame_rate: [30, 1],
             rate_control: RateControl::Vbr(bitrate),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 60,
         };
         let gpu = crate::vulkan::shared_gpu();
@@ -296,6 +298,7 @@ fn refuses_an_av1_picture_no_device_takes() {
             frame_rate: [25, 1],
             rate_control: RateControl::ConstantQp(120),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 5,
         };
         let gpu = crate::vulkan::shared_gpu();

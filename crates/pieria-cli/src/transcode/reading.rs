@@ -60,13 +60,17 @@ impl Read {
 /// its start, and that keyframe's time in nanoseconds. None from the first segment, or where no
 /// keyframe comes before it. For VC-1 whose timestamps are decoding times, the keyframe before
 /// that one ([`vc1::start_keyframe`]). A transport stream has no index: its keyframe is found
-/// by halving the file ([`pieria_remux::transport_start`]).
+/// by halving the file ([`pieria_remux::transport_start`]), and one seen to jump back is refused
+/// whichever segment the run starts at.
 pub(crate) fn start(
     source: &std::fs::File,
     file: &File<'_>,
     (stream, codec, tracks): (&pieria_probe::Stream, Codec, &Tracks),
     o: &Options,
 ) -> Result<Option<(Start, i64)>, Failure> {
+    if let File::Ts(ts) = file {
+        pieria_remux::transport_rises(source, ts, tracks.video).map_err(failure)?;
+    }
     if o.from == 0 {
         return Ok(None);
     }

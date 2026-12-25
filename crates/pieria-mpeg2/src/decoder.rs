@@ -44,6 +44,8 @@ pub struct Decoder {
     pub(crate) sequence: Option<Sequence>,
     /// A sequence header waiting for its sequence extension.
     header: Option<(Sequence, Matrices)>,
+    /// Whether pictures were passed over before the first sequence header.
+    headless: bool,
     pub(crate) matrices: Matrices,
     /// The picture being gathered.
     pub(crate) pending: Option<Pending>,
@@ -77,6 +79,7 @@ impl Decoder {
             cursor: 0,
             sequence: None,
             header: None,
+            headless: false,
             matrices: Matrices::default(),
             pending: None,
             group: None,
@@ -128,6 +131,12 @@ impl Decoder {
     pub fn finish(&mut self, out: &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error> {
         self.units(true, out)?;
         self.end_picture(out)?;
+        if self.headless && self.sequence.is_none() {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "MPEG-2 pictures without a sequence header",
+            });
+        }
         self.flush(out)
     }
 
@@ -216,11 +225,17 @@ impl Decoder {
             SEQUENCE_HEADER => self.header = Some(headers::sequence_header(body, at)?),
             GROUP => self.group = Some(headers::group_header(body, at)?),
             PICTURE => {
-                if self.header.is_some() || self.sequence.is_none() {
+                if self.header.is_some() {
                     return Err(Error::Unsupported {
                         at,
-                        what: "MPEG-1 video, or pictures before any sequence header",
+                        what: "MPEG-1 video",
                     });
+                }
+                if self.sequence.is_none() {
+                    // A recording may start part way through a group of pictures: decoding
+                    // starts at the first sequence header.
+                    self.headless = true;
+                    return Ok(());
                 }
                 let (temporal_reference, kind) = headers::picture_header(body, at)?;
                 let tag = if at < self.tags.from {

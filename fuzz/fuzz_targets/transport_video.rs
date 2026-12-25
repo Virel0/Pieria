@@ -11,7 +11,7 @@ use std::ops::ControlFlow;
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_probe::{Codec, Container, Details};
-use pieria_remux::{Elementary, File, Start, Tracks, each_packet, transport_start};
+use pieria_remux::{Elementary, File, Start, Tracks, each_packet, transport_rises, transport_start};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits::default();
@@ -33,6 +33,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(ts) = pieria_ts::read(file, &limits) else {
         return;
     };
+    let _ = transport_rises(file, &ts, stream.id);
     let read = File::Ts(&ts);
     let elementary = Elementary::read(file, &read, stream, &limits);
     let tracks = Tracks {

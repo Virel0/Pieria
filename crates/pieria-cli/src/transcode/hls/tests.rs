@@ -43,6 +43,7 @@ fn times_before_zero_dont_fit_a_fragment() {
 #[test]
 fn the_video_track_says_its_colour() {
     let video = VideoSetup {
+        aspect: None,
         codec: VideoCodec::H265,
         size: [1920, 1080],
         colour: Some(([9, 16, 9], false)),
@@ -53,8 +54,23 @@ fn the_video_track_says_its_colour() {
     // As ffmpeg writes limited BT.2020 PQ.
     assert_eq!(track.extra[0].body, b"nclx\x00\x09\x00\x10\x00\x09\x00");
     let unsaid = VideoSetup {
+        aspect: None,
         colour: None,
         ..video
     };
     assert!(video_track(unsaid, vec![1]).unwrap().extra.is_empty());
+}
+
+#[test]
+fn the_video_track_says_its_pixels_shape() {
+    let video = VideoSetup {
+        aspect: Some([64, 45]),
+        codec: VideoCodec::H264,
+        size: [600, 480],
+        colour: Some(([1, 1, 1], false)),
+    };
+    let track = video_track(video, vec![1, 2, 3]).unwrap();
+    let kinds: Vec<&[u8; 4]> = track.extra.iter().map(|e| &e.kind).collect();
+    assert_eq!(kinds, [b"colr", b"pasp"]);
+    assert_eq!(track.extra[1].body, [0, 0, 0, 64, 0, 0, 0, 45]);
 }

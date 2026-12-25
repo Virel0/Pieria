@@ -89,6 +89,8 @@ pub(crate) struct Shape {
     pub(crate) frame_rate: [u32; 2],
     /// Pictures per call at most.
     pub(crate) gop: u32,
+    /// The pixels' shape, width to height, unless square or unsaid.
+    pub(crate) aspect: Option<[u16; 2]>,
 }
 
 /// Fills a picture of the encoder's shape and says whether it did: no at the end of the
@@ -233,6 +235,7 @@ fn settings(wanted: &Wanted, shape: &Shape) -> Settings {
         frame_rate: shape.frame_rate,
         rate_control: rate_control(wanted, shape),
         quality_level: wanted.quality_level,
+        sample_aspect_ratio: shape.aspect,
         gop: shape.gop,
     }
 }
@@ -304,6 +307,7 @@ fn nvenc(
         tuning: pieria_nvenc::Tuning::HighQuality,
         lookahead: 0,
         adaptive_quantisation: false,
+        sample_aspect_ratio: shape.aspect,
     };
     let device = u32::try_from(device.unwrap_or(0))
         .map_err(|_| unsupported("no CUDA device of that number"))?;

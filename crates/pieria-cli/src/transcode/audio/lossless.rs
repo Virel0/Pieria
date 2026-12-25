@@ -16,8 +16,8 @@ use std::sync::mpsc::SyncSender;
 
 use pieria_alac as alac;
 use pieria_audio::Audio;
-use pieria_core::audio::{Block, FloatBlock};
-use pieria_core::{Error, Limits, Threads};
+use pieria_core::audio::Block;
+use pieria_core::{Error, Limits};
 use pieria_downmix::Levels;
 use pieria_flac as flac;
 use pieria_fmp4::{AudioCodec, SampleEntry, TrackSetup, setup};
@@ -25,11 +25,13 @@ use pieria_remux::Carried;
 
 use super::super::hls::ticks;
 use super::start::RUN_IN;
-use super::{AudioFrame, AudioSetup, Become, Described, Message, Run, Wanted, shape};
+use super::{
+    AudioFrame, AudioSetup, Become, Described, Kept, Message, Run, Wanted, decoded, shape,
+};
 use crate::convert::compressing::Compressing;
 use crate::convert::mixing::{self, Mixing};
 use crate::convert::samples::{Shape, convert};
-use crate::{Failure, failure, open};
+use crate::{Failure, failure};
 
 /// The samples a frame holds.
 pub(super) const FRAME: u32 = 4096;
@@ -41,26 +43,9 @@ pub(super) fn encode(
     (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) -> Result<(), Failure> {
-    let source = open(name)?;
     let mut job = Job::new(wanted, (run, zero_ns));
-    let mut refused: Option<Failure> = None;
-    let decoded = pieria_audio::each_block_threaded(
-        &source,
-        Some(wanted.stream),
-        &Limits::default(),
-        Threads::ONE,
-        |audio, speakers| match job.block(audio, speakers, send) {
-            Ok(flow) => Ok(flow),
-            Err(f) => {
-                refused = Some(f);
-                Ok(ControlFlow::Break(()))
-            }
-        },
-    );
-    if let Some(f) = refused {
-        return Err(f);
-    }
-    decoded.map_err(failure)?;
+    let mut block = |audio: &Audio<'_>, speakers: &[u32]| job.block(audio, speakers, send);
+    decoded(name, wanted.stream, &mut block)?;
     job.finish(send)
 }
 
@@ -397,48 +382,6 @@ fn shape_of(codec: Become, audio: &Audio<'_>, speakers: &[u32]) -> Result<Shape,
 
 fn changed() -> Failure {
     Failure::new(4, "audio whose channels, depth or rate change midway")
-}
-
-/// Room for a block without its first samples.
-#[derive(Default)]
-struct Kept {
-    ints: Vec<i32>,
-    floats: Vec<f32>,
-}
-
-impl Kept {
-    /// `audio` without each channel's first `skip` samples, copied where there are any.
-    fn after<'a>(&'a mut self, audio: Audio<'a>, skip: usize) -> Audio<'a> {
-        if skip == 0 {
-            return audio;
-        }
-        match audio {
-            Audio::Int(b) => {
-                without(b.samples, (b.len, skip), &mut self.ints);
-                Audio::Int(Block {
-                    len: b.len - skip,
-                    samples: &self.ints,
-                    ..b
-                })
-            }
-            Audio::Float(b) => {
-                without(b.samples, (b.len, skip), &mut self.floats);
-                Audio::Float(FloatBlock {
-                    len: b.len - skip,
-                    samples: &self.floats,
-                    ..b
-                })
-            }
-        }
-    }
-}
-
-/// `samples`, planar with `len` a channel, without each channel's first `skip`, into `out`.
-fn without<T: Copy>(samples: &[T], (len, skip): (usize, usize), out: &mut Vec<T>) {
-    out.clear();
-    for channel in samples.chunks_exact(len.max(1)) {
-        out.extend_from_slice(channel.get(skip..).unwrap_or_default());
-    }
 }
 
 #[cfg(test)]

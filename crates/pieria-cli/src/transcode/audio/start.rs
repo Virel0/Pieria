@@ -13,7 +13,7 @@
 
 use pieria_aac::encoder::BATCH;
 use pieria_audio::Audio;
-use pieria_core::audio::FloatBlock;
+use pieria_core::audio::{Block, FloatBlock};
 use pieria_resample::Resampler;
 
 use super::super::hls::ticks;
@@ -87,5 +87,47 @@ pub(super) fn trim_block<'a>(
         len: block.len - skip,
         samples: out,
         ..block
+    }
+}
+
+/// Room for a block without its first samples.
+#[derive(Default)]
+pub(super) struct Kept {
+    ints: Vec<i32>,
+    floats: Vec<f32>,
+}
+
+impl Kept {
+    /// `audio` without each channel's first `skip` samples, copied where there are any.
+    pub(super) fn after<'a>(&'a mut self, audio: Audio<'a>, skip: usize) -> Audio<'a> {
+        if skip == 0 {
+            return audio;
+        }
+        match audio {
+            Audio::Int(b) => {
+                without(b.samples, (b.len, skip), &mut self.ints);
+                Audio::Int(Block {
+                    len: b.len - skip,
+                    samples: &self.ints,
+                    ..b
+                })
+            }
+            Audio::Float(b) => {
+                without(b.samples, (b.len, skip), &mut self.floats);
+                Audio::Float(FloatBlock {
+                    len: b.len - skip,
+                    samples: &self.floats,
+                    ..b
+                })
+            }
+        }
+    }
+}
+
+/// `samples`, planar with `len` a channel, without each channel's first `skip`, into `out`.
+fn without<T: Copy>(samples: &[T], (len, skip): (usize, usize), out: &mut Vec<T>) {
+    out.clear();
+    for channel in samples.chunks_exact(len.max(1)) {
+        out.extend_from_slice(channel.get(skip..).unwrap_or_default());
     }
 }
