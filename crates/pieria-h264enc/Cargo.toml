@@ -1,0 +1,20 @@
+[package]
+name = "pieria-h264enc"
+description = "Encoding H.264 video on the processor, from the published specification."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
+pieria-h264 = { path = "../pieria-h264" }
+pieria-headers = { path = "../pieria-headers" }
+
+[lints]
+workspace = true

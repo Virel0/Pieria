@@ -1,0 +1,203 @@
+//! A picture while it is coded and predicted from.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::bits::nal;
+use crate::cabac::Coder;
+use crate::chain::{Chain, lock};
+use crate::deblock;
+use crate::edge::Line;
+use crate::mb::Mb;
+use crate::params::{Header, Shape};
+use crate::plane::{LIFT, LIFT_C, Source, Strip};
+use crate::row::Row;
+
+/// Memory of pictures no longer needed, for the next ones.
+#[derive(Debug, Default)]
+pub(crate) struct Pool {
+    strips: Mutex<Vec<Strip>>,
+    sources: Mutex<Vec<Source>>,
+}
+
+impl Pool {
+    /// A strip for `columns` macroblocks, which may hold another's samples.
+    pub(crate) fn strip(&self, columns: usize) -> Strip {
+        let kept = lock(&self.strips).pop();
+        kept.unwrap_or_else(|| Strip::new(columns))
+    }
+
+    /// A source holding copies of the planes `y` and `c`, `width` bytes a line.
+    pub(crate) fn source(&self, y: &[u8], c: &[u8], width: usize) -> Source {
+        let mut source = lock(&self.sources).pop().unwrap_or_default();
+        for (into, from) in [(&mut source.y, y), (&mut source.c, c)] {
+            into.clear();
+            into.extend_from_slice(from);
+        }
+        source.width = width;
+        source
+    }
+}
+
+/// A row's macroblocks and levels, for the entropy coder.
+type Syntax = (Vec<Mb>, Vec<i16>);
+
+/// A picture being coded, or being predicted from.
+#[derive(Debug)]
+pub(crate) struct Picture {
+    pub(crate) header: Header,
+    pub(crate) columns: usize,
+    pub(crate) rows: usize,
+    pub(crate) source: Source,
+    /// What each row passes to the one below.
+    pub(crate) lines: Vec<Line>,
+    pub(crate) pool: Arc<Pool>,
+    /// The rows reconstructed and deblocked, but for the last lines, which the next one's
+    /// deblocking changes in its own strip.
+    strips: Vec<OnceLock<Strip>>,
+    /// How many of them are there, from the top.
+    ready: AtomicUsize,
+    /// Deblocking, which leaves each row's macroblocks to the next.
+    filter: Chain<Row, Vec<Mb>>,
+    /// Entropy coding.
+    coder: Chain<Syntax, Option<Coder>>,
+    /// The access unit, when all is done.
+    data: OnceLock<Vec<u8>>,
+}
+
+/// What a row's coming to the end of its work brought about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// More lines to predict from.
+    Strip,
+    /// The whole picture.
+    Done,
+}
+
+impl Picture {
+    pub(crate) fn new(shape: &Shape, header: Header, source: Source, pool: Arc<Pool>) -> Self {
+        let (columns, rows) = (shape.columns(), shape.rows());
+        let coder = Coder::new(header.slice(), columns, header.key, header.qp);
+        Self {
+            header,
+            columns,
+            rows,
+            source,
+            lines: (0..rows).map(|_| Line::new(columns)).collect(),
+            pool,
+            strips: (0..rows).map(|_| OnceLock::new()).collect(),
+            ready: AtomicUsize::new(0),
+            filter: Chain::new(Vec::new()),
+            coder: Chain::new(Some(coder)),
+            data: OnceLock::new(),
+        }
+    }
+
+    /// Strip `row`, if it is there.
+    pub(crate) fn strip(&self, row: usize) -> Option<&Strip> {
+        self.strips.get(row)?.get()
+    }
+
+    /// How many strips are there, from the top.
+    pub(crate) fn ready(&self) -> usize {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// The coded picture, if it is done.
+    pub(crate) fn data(&self) -> Option<&Vec<u8>> {
+        self.data.get()
+    }
+
+    /// Takes row `number`, coded, through deblocking and entropy coding, with any others that
+    /// waited for it; `tell` hears of each event as it happens.
+    pub(crate) fn finish(&self, shape: &Shape, number: usize, row: Row, tell: impl Fn(Event)) {
+        self.filter.push(number, row, |number, mut row, above| {
+            self.deblock(number, &mut row, above);
+            above.clone_from(&row.mbs);
+            if let Some(place) = self.strips.get(number) {
+                // Each row comes once, so its place is empty.
+                let _ = place.set(row.strip);
+            }
+            self.ready.store(number + 1, Ordering::Release);
+            tell(Event::Strip);
+            let syntax = (row.mbs, row.levels);
+            self.coder
+                .push(number, syntax, |number, (mbs, levels), coder| {
+                    let last = number + 1 == self.rows;
+                    if let Some(coder) = coder {
+                        coder.row(&mbs, &levels, last);
+                    }
+                    if let Some(coder) = coder.take_if(|_| last) {
+                        let mut unit = if self.header.key {
+                            shape.parameter_sets()
+                        } else {
+                            Vec::new()
+                        };
+                        nal(&mut unit, self.header.nal_byte(), &coder.finish());
+                        let _ = self.data.set(unit);
+                        tell(Event::Done);
+                    }
+                });
+        });
+    }
+
+    /// Deblocks a row, the macroblocks above it being `above`.
+    fn deblock(&self, number: usize, row: &mut Row, above: &[Mb]) {
+        let before = number.checked_sub(1).and_then(|n| self.strip(n));
+        if let Some(before) = before {
+            // The strip above's last lines, not deblocked against this row yet.
+            let tail = |from: &[u8], into: &mut [u8], lines: usize, width: usize| {
+                let last = from.get(from.len() - lines * width..);
+                let into = into.get_mut(..lines * width);
+                if let (Some(into), Some(last)) = (into, last) {
+                    into.copy_from_slice(last);
+                }
+            };
+            let width = row.strip.width;
+            tail(&before.y, &mut row.strip.y, LIFT, width);
+            for (from, into) in before.c.iter().zip(&mut row.strip.c) {
+                tail(from, into, LIFT_C, width / 2);
+            }
+        }
+        deblock::row(&mut row.strip, &row.mbs, before.map(|_| above));
+    }
+
+    /// The picture's reconstruction as NV12, cropped to `shape`, its last strip being there.
+    pub(crate) fn reconstruction(&self, shape: &Shape) -> Vec<u8> {
+        let (width, height) = (shape.width, shape.height);
+        let mut out = Vec::with_capacity(width * height * 3 / 2);
+        let line = |y: usize, side: usize, lift: usize| {
+            let row = ((y + lift) / side).min(self.rows - 1);
+            (self.strip(row), y + lift - row * side)
+        };
+        for y in 0..height {
+            if let (Some(strip), at) = line(y, 16, LIFT) {
+                let from = at * strip.width;
+                out.extend_from_slice(strip.y.get(from..from + width).unwrap_or_default());
+            }
+        }
+        for y in 0..height / 2 {
+            if let (Some(strip), at) = line(y, 8, LIFT_C) {
+                let from = at * strip.width / 2;
+                let [u, v] = &strip.c;
+                let of = |c: &[u8]| {
+                    c.iter()
+                        .skip(from)
+                        .take(width / 2)
+                        .copied()
+                        .collect::<Vec<_>>()
+                };
+                out.extend(of(u).into_iter().zip(of(v)).flat_map(|(u, v)| [u, v]));
+            }
+        }
+        out
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        let strips = self.strips.iter_mut().filter_map(OnceLock::take);
+        lock(&self.pool.strips).extend(strips);
+        lock(&self.pool.sources).push(std::mem::take(&mut self.source));
+    }
+}

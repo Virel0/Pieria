@@ -1,0 +1,301 @@
+//! The level, the parameter sets and the slice headers of the streams the encoder writes
+//! (ITU-T H.264, 7.3.2.1, 7.3.2.2, 7.3.3 and annexes A and E).
+
+use pieria_core::Error;
+
+use crate::bits::{BitWriter, nal};
+
+/// Table A-1's limits for levels 1 to 6.2, leaving out 1b: `level_idc`, MaxMBPS (macroblocks a
+/// second) and MaxFS (macroblocks a frame).
+const LEVELS: [(u8, u64, u64); 19] = [
+    (10, 1_485, 99),
+    (11, 3_000, 396),
+    (12, 6_000, 396),
+    (13, 11_880, 396),
+    (20, 11_880, 396),
+    (21, 19_800, 792),
+    (22, 20_250, 1_620),
+    (30, 40_500, 1_620),
+    (31, 108_000, 3_600),
+    (32, 216_000, 5_120),
+    (40, 245_760, 8_192),
+    (41, 245_760, 8_192),
+    (42, 522_240, 8_704),
+    (50, 589_824, 22_080),
+    (51, 983_040, 36_864),
+    (52, 2_073_600, 36_864),
+    (60, 4_177_920, 139_264),
+    (61, 8_355_840, 139_264),
+    (62, 16_711_680, 139_264),
+];
+
+/// Bits of `frame_num` and of the order count's low part: enough that consecutive pictures
+/// always differ, as each picture is a reference and refers to the one before.
+const COUNT_BITS: u32 = 8;
+
+/// The QP `pic_init_qp_minus26` gives.
+const INIT_QP: i32 = 26;
+
+/// The lowest level that takes pictures of `width` × `height` macroblocks at `rate` frames a
+/// second, a numerator and a denominator (A.3.1 and A.3.3). Bit rates are not counted, as a
+/// constant quantiser promises none.
+fn level(width: u64, height: u64, rate: [u32; 2]) -> Option<u8> {
+    let [num, den] = rate.map(u64::from);
+    let size = width * height;
+    LEVELS
+        .iter()
+        .find(|&&(_, speed, most)| {
+            size <= most
+                && width * width <= 8 * most
+                && height * height <= 8 * most
+                && size * num <= speed * den
+        })
+        .map(|&(idc, ..)| idc)
+}
+
+/// The shape of a stream's pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shape {
+    /// Width and height in luma samples, both even.
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    /// Frames a second, a numerator and a denominator.
+    pub(crate) rate: [u32; 2],
+    level: u8,
+}
+
+impl Shape {
+    /// The shape of `width` × `height` pictures at `rate`; refused where no level takes them,
+    /// or where 4:2:0 can't show the size (7.4.2.1.1: cropping goes by two samples).
+    pub(crate) fn new(width: u32, height: u32, rate: [u32; 2]) -> Result<Self, Error> {
+        if width == 0 || height == 0 || rate.contains(&0) {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "H.264 encoder settings",
+            });
+        }
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "H.264 pictures of an odd width or height",
+            });
+        }
+        let blocks = |side: u32| u64::from(side.div_ceil(16));
+        let level = level(blocks(width), blocks(height), rate).ok_or(Error::Unsupported {
+            at: 0,
+            what: "H.264 pictures larger or faster than any level takes",
+        })?;
+        Ok(Self {
+            width: width as usize,
+            height: height as usize,
+            rate,
+            level,
+        })
+    }
+
+    /// Macroblocks across.
+    pub(crate) fn columns(&self) -> usize {
+        self.width.div_ceil(16)
+    }
+
+    /// Macroblocks down.
+    pub(crate) fn rows(&self) -> usize {
+        self.height.div_ceil(16)
+    }
+
+    /// The sequence and picture parameter sets, as NAL units after start codes.
+    pub(crate) fn parameter_sets(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        nal(&mut out, 0x67, &self.sequence());
+        nal(&mut out, 0x68, &picture());
+        out
+    }
+
+    /// `seq_parameter_set_rbsp()` (7.3.2.1.1): High profile, 8 bits 4:2:0, frames only, one
+    /// reference picture.
+    fn sequence(&self) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.u(8, 100);
+        w.u(8, 0);
+        w.u(8, u32::from(self.level));
+        w.ue(0); // seq_parameter_set_id
+        w.ue(1); // chroma_format_idc
+        w.ue(0); // bit_depth_luma_minus8
+        w.ue(0); // bit_depth_chroma_minus8
+        w.flag(false); // qpprime_y_zero_transform_bypass_flag
+        w.flag(false); // seq_scaling_matrix_present_flag
+        w.ue(COUNT_BITS - 4); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(COUNT_BITS - 4); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1); // max_num_ref_frames
+        w.flag(false); // gaps_in_frame_num_value_allowed_flag
+        w.ue(self.columns() as u32 - 1);
+        w.ue(self.rows() as u32 - 1);
+        w.flag(true); // frame_mbs_only_flag
+        w.flag(true); // direct_8x8_inference_flag
+        let past = [
+            16 * self.columns() - self.width,
+            16 * self.rows() - self.height,
+        ];
+        w.flag(past != [0, 0]); // frame_cropping_flag
+        if past != [0, 0] {
+            // Left, right, top and bottom, each in two samples.
+            let [right, bottom] = past.map(|p| p as u32 / 2);
+            for offset in [0, right, 0, bottom] {
+                w.ue(offset);
+            }
+        }
+        w.flag(true); // vui_parameters_present_flag
+        self.usability(&mut w);
+        w.trailing()
+    }
+
+    /// `vui_parameters()` (E.1.1): the frame rate, and that pictures come out as they are
+    /// decoded.
+    fn usability(&self, w: &mut BitWriter) {
+        w.flag(false); // aspect_ratio_info_present_flag
+        w.flag(false); // overscan_info_present_flag
+        w.flag(false); // video_signal_type_present_flag
+        w.flag(false); // chroma_loc_info_present_flag
+        let [num, den] = self.rate;
+        // A tick is a field's time, so a frame takes two (E.2.1).
+        let ticks = num.checked_mul(2);
+        w.flag(ticks.is_some()); // timing_info_present_flag
+        if let Some(ticks) = ticks {
+            w.u(32, den);
+            w.u(32, ticks);
+            w.flag(true); // fixed_frame_rate_flag
+        }
+        w.flag(false); // nal_hrd_parameters_present_flag
+        w.flag(false); // vcl_hrd_parameters_present_flag
+        w.flag(false); // pic_struct_present_flag
+        w.flag(true); // bitstream_restriction_flag
+        w.flag(true); // motion_vectors_over_pic_boundaries_flag
+        w.ue(0); // max_bytes_per_pic_denom
+        w.ue(0); // max_bits_per_mb_denom
+        w.ue(13); // log2_max_mv_length_horizontal
+        w.ue(9); // log2_max_mv_length_vertical
+        w.ue(0); // max_num_reorder_frames
+        w.ue(1); // max_dec_frame_buffering
+    }
+}
+
+/// `pic_parameter_set_rbsp()` (7.3.2.2): CABAC, one reference, 8x8 transforms allowed.
+fn picture() -> Vec<u8> {
+    let mut w = BitWriter::default();
+    w.ue(0); // pic_parameter_set_id
+    w.ue(0); // seq_parameter_set_id
+    w.flag(true); // entropy_coding_mode_flag
+    w.flag(false); // bottom_field_pic_order_in_frame_present_flag
+    w.ue(0); // num_slice_groups_minus1
+    w.ue(0); // num_ref_idx_l0_default_active_minus1
+    w.ue(0); // num_ref_idx_l1_default_active_minus1
+    w.flag(false); // weighted_pred_flag
+    w.u(2, 0); // weighted_bipred_idc
+    w.se(0); // pic_init_qp_minus26
+    w.se(0); // pic_init_qs_minus26
+    w.se(0); // chroma_qp_index_offset
+    w.flag(false); // deblocking_filter_control_present_flag
+    w.flag(false); // constrained_intra_pred_flag
+    w.flag(false); // redundant_pic_cnt_present_flag
+    w.flag(true); // transform_8x8_mode_flag
+    w.flag(false); // pic_scaling_matrix_present_flag
+    w.se(0); // second_chroma_qp_index_offset
+    w.trailing()
+}
+
+/// A picture as its slice header tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Header {
+    /// An IDR picture of intra macroblocks; the rest are P pictures.
+    pub(crate) key: bool,
+    /// Pictures since the last key picture.
+    pub(crate) since_key: u64,
+    /// Key pictures up to this one.
+    pub(crate) keys: u64,
+    /// The slice's QP.
+    pub(crate) qp: u8,
+}
+
+impl Header {
+    /// The header byte of the NAL unit holding the picture's slice (7.3.1).
+    pub(crate) fn nal_byte(&self) -> u8 {
+        if self.key { 0x65 } else { 0x41 }
+    }
+
+    /// `slice_header()` of the picture's one slice (7.3.3), with the ones that align the
+    /// slice's data.
+    pub(crate) fn slice(&self) -> Vec<u8> {
+        let count = |n: u64| (n % (1 << COUNT_BITS)) as u32;
+        let mut w = BitWriter::default();
+        w.ue(0); // first_mb_in_slice
+        w.ue(if self.key { 7 } else { 5 }); // slice_type: all of the picture's
+        w.ue(0); // pic_parameter_set_id
+        w.u(COUNT_BITS, count(self.since_key)); // frame_num
+        if self.key {
+            w.ue((self.keys % 65_536) as u32); // idr_pic_id
+        }
+        w.u(COUNT_BITS, count(2 * self.since_key)); // pic_order_cnt_lsb
+        if self.key {
+            w.flag(false); // no_output_of_prior_pics_flag
+            w.flag(false); // long_term_reference_flag
+        } else {
+            w.flag(false); // num_ref_idx_active_override_flag
+            w.flag(false); // ref_pic_list_modification_flag_l0
+            w.flag(false); // adaptive_ref_pic_marking_mode_flag
+            w.ue(0); // cabac_init_idc
+        }
+        w.se(i32::from(self.qp) - INIT_QP); // slice_qp_delta
+        w.align_ones()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pieria_core::Limits;
+    use pieria_headers::h264::{parse_picture, parse_sequence};
+    use pieria_headers::nal::annex_b;
+
+    use super::*;
+
+    #[test]
+    fn levels_hold_the_usual_sizes() {
+        let of = |w, h, fps| Shape::new(w, h, [fps, 1]).map(|s| s.level);
+        assert_eq!(of(1920, 1080, 30), Ok(40));
+        assert_eq!(of(1920, 1080, 60), Ok(42));
+        assert_eq!(of(1280, 720, 30), Ok(31));
+        assert_eq!(of(3840, 2160, 30), Ok(51));
+        assert_eq!(of(16, 16, 30), Ok(10));
+        assert!(matches!(of(16_896, 16, 30), Err(Error::Unsupported { .. })));
+        assert!(matches!(
+            of(1920, 1080, 2100),
+            Err(Error::Unsupported { .. })
+        ));
+        assert!(matches!(of(63, 64, 30), Err(Error::Unsupported { .. })));
+        assert!(matches!(of(0, 64, 30), Err(Error::Invalid { .. })));
+    }
+
+    #[test]
+    fn parameter_sets_read_back() {
+        for (w, h) in [(1920, 1080), (176, 144), (2, 2), (854, 480)] {
+            let shape = Shape::new(w, h, [30_000, 1_001]).unwrap();
+            let sets = shape.parameter_sets();
+            let units = annex_b(&sets);
+            let [sequence, picture] = units[..] else {
+                panic!("{} units", units.len());
+            };
+            let sps = parse_sequence(sequence, &Limits::default()).unwrap();
+            assert_eq!(
+                (
+                    sps.pic_width_in_mbs_minus1,
+                    sps.pic_height_in_map_units_minus1
+                ),
+                (w.div_ceil(16) - 1, h.div_ceil(16) - 1)
+            );
+            assert_eq!(sps.profile_idc, 100);
+            assert_eq!(sps.max_num_ref_frames, 1);
+            let pps = parse_picture(picture, &sps, &Limits::default()).unwrap();
+            assert!(pps.entropy_coding_mode && pps.transform_8x8_mode);
+        }
+    }
+}

@@ -1,0 +1,247 @@
+//! Motion search: whole samples by hexagons (Zhu, Lin and Chau, "Hexagon-based search pattern
+//! for fast block motion estimation", IEEE Transactions on Circuits and Systems for Video
+//! Technology, 2002) from the best of the neighbours' vectors, then halves and quarters.
+
+use crate::cost::Lambda;
+use crate::interp::Halves;
+use crate::mb::Vector;
+use crate::pixels::{sad_at, satd};
+use crate::plane::Window;
+
+/// Whole lines a macroblock's vector may reach up and down. Down decides how many rows of the
+/// reference picture a row waits for, so both are the format's, whatever the threads.
+pub(crate) const UP: i16 = 44;
+pub(crate) const DOWN: i16 = 40;
+
+/// Whole samples a predicted macroblock may lie past the picture's sides.
+const PAST: usize = 24;
+
+/// The most steps of the large hexagon.
+const STEPS: usize = 8;
+
+/// The search of one macroblock.
+#[derive(Clone, Copy)]
+pub(crate) struct Search<'a> {
+    pub(crate) window: &'a Window,
+    /// The macroblock's first sample in the picture.
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    /// The whole samples a vector may go to, across and down: least and most.
+    pub(crate) across: [i16; 2],
+    pub(crate) lambda: Lambda,
+}
+
+/// What a search found for a block.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Found<const W: usize, const H: usize> {
+    pub(crate) mv: Vector,
+    /// The transformed differences' sum and the vector's bits.
+    pub(crate) cost: u32,
+    pub(crate) prediction: [[u8; W]; H],
+}
+
+/// The nearest whole vector.
+fn whole(mv: Vector) -> Vector {
+    mv.map(|v| (v + 2) >> 2)
+}
+
+impl<'a> Search<'a> {
+    /// The search of the macroblock at (`x`, `y`) of a picture `width` samples wide.
+    pub(crate) fn new(
+        window: &'a Window,
+        (x, y): (usize, usize),
+        width: usize,
+        lambda: Lambda,
+    ) -> Self {
+        // A level's largest width is 16880 samples, within an i16; vectors go −2048 to 2047.75
+        // samples across (table A-1's note), which 2000 whole samples keep to.
+        let side = |room: usize| (room + PAST).min(2_000) as i16;
+        Self {
+            window,
+            x,
+            y,
+            across: [-side(x), side(width - 16 - x)],
+            lambda,
+        }
+    }
+
+    /// Whether the samples a vector points at are held, and allowed.
+    pub(crate) fn reaches(&self, [x, y]: Vector) -> bool {
+        let [least, most] = self.across;
+        (4 * least..=4 * most).contains(&x) && (-4 * UP..=4 * DOWN).contains(&y)
+    }
+
+    fn holds(&self, [x, y]: Vector) -> bool {
+        let [least, most] = self.across;
+        (least..=most).contains(&x) && (-UP..=DOWN).contains(&y)
+    }
+
+    /// The macroblock's part at (`ox`, `oy`) predicted by `mv`.
+    pub(crate) fn predict<const W: usize, const H: usize>(
+        &self,
+        (ox, oy): (usize, usize),
+        mv: Vector,
+    ) -> [[u8; W]; H] {
+        let [dx, dy] = mv.map(|v| isize::from(v >> 2));
+        let (x, y) = ((self.x + ox) as isize + dx, (self.y + oy) as isize + dy);
+        if mv.iter().all(|v| v & 3 == 0) {
+            let mut out = [[0; W]; H];
+            let lines = self.window.luma(x, y).chunks(self.window.stride.max(1));
+            for (out, line) in out.iter_mut().zip(lines) {
+                if let Some(line) = line.first_chunk::<W>() {
+                    *out = *line;
+                }
+            }
+            return out;
+        }
+        Halves::new(self.window, x, y, H).at((0, 0), mv.map(|v| v & 3))
+    }
+
+    /// The best vector for `block`, the macroblock's part at (`ox`, `oy`), whose vector is
+    /// coded as its difference from `from`, starting from `starts` too.
+    pub(crate) fn run<const W: usize, const H: usize>(
+        &self,
+        block: &[[u8; W]; H],
+        (ox, oy): (usize, usize),
+        from: Vector,
+        starts: &[Vector],
+    ) -> Found<W, H> {
+        let (x, y) = ((self.x + ox) as isize, (self.y + oy) as isize);
+        let (window, stride) = (self.window, self.window.stride);
+        let cost = |[dx, dy]: Vector| {
+            let at = window.luma(x + isize::from(dx), y + isize::from(dy));
+            let bits = self.lambda.vector([4 * dx, 4 * dy], from);
+            sad_at(block, at, stride).saturating_add(bits)
+        };
+        let mut best = ([0; 2], cost([0; 2]));
+        let try_at = |best: &mut (Vector, u32), mv: Vector| {
+            if self.holds(mv) {
+                let cost = cost(mv);
+                if cost < best.1 {
+                    *best = (mv, cost);
+                }
+            }
+        };
+        let mut tried = [0; 2];
+        for &start in std::iter::once(&from).chain(starts) {
+            let [least, most] = self.across;
+            let [sx, sy] = whole(start);
+            let start = [sx.clamp(least, most), sy.clamp(-UP, DOWN)];
+            if start != [0; 2] && start != tried {
+                try_at(&mut best, start);
+                tried = start;
+            }
+        }
+        for _ in 0..STEPS {
+            let [cx, cy] = best.0;
+            for [dx, dy] in [[-2, 0], [-1, -2], [1, -2], [2, 0], [1, 2], [-1, 2]] {
+                try_at(&mut best, [cx + dx, cy + dy]);
+            }
+            if best.0 == [cx, cy] {
+                break;
+            }
+        }
+        let [cx, cy] = best.0;
+        for [dx, dy] in [
+            [0, -1],
+            [-1, 0],
+            [1, 0],
+            [0, 1],
+            [-1, -1],
+            [1, -1],
+            [-1, 1],
+            [1, 1],
+        ] {
+            try_at(&mut best, [cx + dx, cy + dy]);
+        }
+        self.refine(block, (x, y), from, best.0)
+    }
+
+    /// The best vector around the whole one `at` for the block at (`x`, `y`) of the picture: the
+    /// halves next to it, then the quarters next to the best.
+    fn refine<const W: usize, const H: usize>(
+        &self,
+        block: &[[u8; W]; H],
+        (x, y): (isize, isize),
+        from: Vector,
+        at: Vector,
+    ) -> Found<W, H> {
+        let [ax, ay] = at;
+        let halves = Halves::new(self.window, x + isize::from(ax), y + isize::from(ay), H);
+        let measure = |[dx, dy]: Vector| {
+            let prediction = halves.at((0, 0), [dx, dy]);
+            let mv = [4 * ax + dx, 4 * ay + dy];
+            Found {
+                mv,
+                cost: satd(block, &prediction) + self.lambda.vector(mv, from),
+                prediction,
+            }
+        };
+        let (mut centre, mut best) = ([0; 2], measure([0; 2]));
+        for step in [2, 1] {
+            let [cx, cy] = centre;
+            for [dx, dy] in [[0, -step], [-step, 0], [step, 0], [0, step]] {
+                let d = [cx + dx, cy + dy];
+                let found = measure(d);
+                // The limits are the whole vector's, so a fraction past them is left out.
+                if found.cost < best.cost && self.reaches(found.mv) {
+                    (centre, best) = (d, found);
+                }
+            }
+        }
+        best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plane::Strip;
+
+    /// A smooth picture 96 samples wide of three rows, whose sample at (x, y) is `sample`'s.
+    fn window(sample: impl Fn(isize, isize) -> u8) -> Window {
+        let strips: Vec<Strip> = (0..3isize)
+            .map(|row| {
+                let mut s = Strip::new(6);
+                for (i, v) in s.y.iter_mut().enumerate() {
+                    *v = sample(i as isize % 96, 16 * row + i as isize / 96 - 4);
+                }
+                s
+            })
+            .collect();
+        let mut w = Window::default();
+        w.fill((-32, 76), 3, |row| strips.get(row));
+        w
+    }
+
+    #[test]
+    fn a_shift_is_found_and_stays_in_reach() {
+        let wave = |x: f64, y: f64| {
+            (128.0 + 60.0 * (x / 9.0 + y / 23.0).sin() + 50.0 * (y / 7.0 - x / 31.0).cos()) as u8
+        };
+        let w = window(|x, y| wave(x as f64, y as f64));
+        for (dx, dy) in [(0.0, 0.0), (5.0, -3.0), (-7.5, 4.0), (2.25, 1.75)] {
+            let block: [[u8; 16]; 16] = std::array::from_fn(|y| {
+                std::array::from_fn(|x| wave(32.0 + x as f64 + dx, 16.0 + y as f64 + dy))
+            });
+            let s = Search::new(&w, (32, 16), 96, Lambda::new(10));
+            let found = s.run(&block, (0, 0), [0; 2], &[]);
+            let [x, y] = found.mv.map(|v| f64::from(v) / 4.0);
+            assert!(
+                (x - dx).abs() <= 0.25 && (y - dy).abs() <= 0.25,
+                "{:?}",
+                found.mv
+            );
+            assert_eq!(found.prediction, s.predict((0, 0), found.mv));
+            // Partitions find the same for their part.
+            let part: [[u8; 8]; 8] =
+                std::array::from_fn(|y| std::array::from_fn(|x| block[8 + y][8 + x]));
+            let found = s.run(&part, (8, 8), found.mv, &[]);
+            assert_eq!(found.prediction, s.predict((8, 8), found.mv));
+        }
+        // The vector wanted is out of reach, so the nearest in it is as far as it goes.
+        let s = Search::new(&w, (0, 0), 96, Lambda::new(10));
+        assert_eq!(s.across, [-24, 104]);
+        assert!(!s.reaches([-100, 0]) && !s.reaches([0, 164]) && s.reaches([-96, 160]));
+    }
+}
