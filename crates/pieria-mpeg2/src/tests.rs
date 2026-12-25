@@ -250,3 +250,41 @@ fn a_worker_that_stops_ends_the_decode_with_a_thread_error() {
         .expect("the decode hung");
     assert_eq!(result, Ok(Err(pieria_core::Error::Thread)));
 }
+
+/// Splits `data` into its pictures, each from its picture header, or from the sequence or group
+/// header before it.
+fn pictures(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut open = false;
+    for (at, w) in data.windows(4).enumerate() {
+        let header = matches!(w, [0, 0, 1, 0xB3 | 0xB8]);
+        let picture = *w == [0, 0, 1, 0];
+        if (header || picture) && !open {
+            starts.push(at);
+        }
+        open = header || (open && !picture);
+    }
+    let ends = starts.iter().skip(1).copied().chain([data.len()]);
+    starts.iter().zip(ends).map(|(&s, e)| &data[s..e]).collect()
+}
+
+#[test]
+fn a_long_stream_pushed_a_picture_at_a_time_stays_within_the_limits() {
+    let data = file("progressive.m2v");
+    let pictures = pictures(&data);
+    // Room for a frame and for each picture, not for the whole stream many times over.
+    let limits = Limits {
+        max_allocation: 64 << 10,
+        ..Limits::default()
+    };
+    let mut d = Decoder::new(limits);
+    let mut frames = 0;
+    let times = 1 + (128 << 10) / data.len();
+    for _ in 0..times {
+        for p in &pictures {
+            d.push(p, &mut |_| frames += 1).unwrap();
+        }
+    }
+    d.finish(&mut |_| frames += 1).unwrap();
+    assert_eq!(frames, times * pictures.len());
+}
