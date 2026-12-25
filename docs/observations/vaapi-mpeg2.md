@@ -2,8 +2,8 @@
 
 How a driver took and decoded MPEG-2 on 2026-12-25: the low-power x86-64 machine of
 `vaapi-encode.md`, whose integrated GPU decodes through the iHD driver 26.3.5 with libva 2.24.1.
-ffmpeg n9.1 ran there as a black box. The kernel's log had no line about the GPU failing or
-resetting before or after any run.
+ffmpeg n9.1 ran there as a black box. The kernel's log was read after each run, and none added a line
+about the GPU failing or resetting.
 
 ## What `va.h` leaves open
 
@@ -40,9 +40,22 @@ transform is Annex A's exact one, over every frame of its test files:
 | `alternate` (alternate scan) | 1 | 0.001 |
 | `odd`, `odd-49x37` | 1 | 0.003 |
 
-Ten seconds of interlaced 1920x1080 were decoded by ffmpeg through the driver and with its
-floating-point transform, whose frames are `pieria-mpeg2`'s in every test file: no sample of 251 frames
-differed by more than 2, and the mean difference of luma was 0.0008.
+And over longer clips, encoded by ffmpeg from public films in open groups with two B-pictures between
+references, or written by the test writer of `pieria-mpeg2`:
+
+| Clip | Frames | Largest difference | Mean | Samples off by more than 1 |
+|---|---:|---:|---:|---:|
+| 640x360, progressive | 240 | 2 | 0.0013 | 71 |
+| 2048x872, progressive | 240 | 2 | 0.0004 | 92 |
+| 1920x1080, interlaced frame pictures | 250 | 2 | 0.0009 | 382 |
+| 720x576, interlaced frame pictures | 500 | 3 | 0.0017 | 412 |
+| 192x128, field and frame pictures, 20 streams in one | 200 | 0 | 0 | 0 |
+| 720x576, 1280x720, 352x288 and 720x576 again, in one stream | 192 | 3 | 0.0012 | 47 |
+
+**ffmpeg through the same driver gives the same samples**, bit for bit, in every test file and clip
+here. Where a stream changes size ffmpeg leaves out the last frame before each change, with its own decoder
+too; every other frame is the same. No field pictures with whole blocks of coefficients were at hand, as
+ffmpeg's encoder makes none: those here have DC coefficients only.
 
 ## Not tried
 

@@ -85,6 +85,7 @@ those of `va/va.h`, filled from H.262 (02/2000).
   can't refer to another frame.
 - **Field pairs** decode into one surface. The second field is another picture to the driver, but the
   surface isn't exchanged for a spare between the two.
+- **Another size.** A sequence the open session can't hold opens another one, on a display of its own.
 - **Who asks.** Only `pieria transcode` under `--api auto`, beside a VA-API encoder
   (`transcode.md`). `--api vaapi` still refuses MPEG-2 (exit status 4), in `gpu-decode` too.
 

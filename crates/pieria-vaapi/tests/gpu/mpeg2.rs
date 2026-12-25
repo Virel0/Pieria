@@ -4,7 +4,7 @@
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Frame;
-use pieria_vaapi::Vaapi;
+use pieria_vaapi::{Process, Vaapi};
 
 /// A frame as it is put out: its size, its tag, and its samples as NV12.
 type Shown = ([u32; 2], Option<u64>, Vec<u8>);
@@ -43,6 +43,11 @@ fn on_the_processor(data: &[u8]) -> Vec<Shown> {
 
 /// What the driver makes of `data`.
 fn on_the_gpu(vaapi: &Vaapi, data: &[u8]) -> Vec<Shown> {
+    processed(vaapi, data, None)
+}
+
+/// What the driver makes of `data`, each picture then processed as `process` says.
+fn processed(vaapi: &Vaapi, data: &[u8], process: Option<Process>) -> Vec<Shown> {
     let mut frames = Vec::new();
     let mut take = |f: &Frame<'_>| {
         assert_eq!(f.order as usize, frames.len());
@@ -50,6 +55,9 @@ fn on_the_gpu(vaapi: &Vaapi, data: &[u8]) -> Vec<Shown> {
         Ok(())
     };
     let mut decoder = vaapi.mpeg2_decoder(None, &Limits::default());
+    if let Some(process) = process {
+        decoder.set_process(process);
+    }
     for (n, piece) in pieces(data) {
         decoder.set_tag(Some(n));
         decoder.push(piece, &mut take).unwrap();
@@ -109,4 +117,24 @@ fn decodes_a_stream_that_changes_size() {
     assert!(sizes.len() > 2, "{sizes:?}");
     let seen = differences(&got, &want, "sizes");
     assert!(seen.0 <= 1 && seen.1 <= 100, "{seen:?}");
+}
+
+/// Pictures scaled to one size come out the same whether their stream follows one of another size,
+/// for which the decoder opened another session, or stands alone.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2 and processes video"]
+fn scales_a_stream_that_changes_size() {
+    let vaapi = Vaapi::open().unwrap();
+    let to = Process {
+        size: Some([32, 32]),
+        ..Process::default()
+    };
+    let streams = ["odd", "interlaced", "fields", "progressive"].map(|n| file(&format!("{n}.m2v")));
+    let samples = |data: &[u8]| -> Vec<Vec<u8>> {
+        let frames = processed(&vaapi, data, Some(to));
+        assert!(frames.iter().all(|f| f.0 == [32, 32]));
+        frames.into_iter().map(|f| f.2).collect()
+    };
+    let alone: Vec<_> = streams.iter().flat_map(|s| samples(s)).collect();
+    assert_eq!(samples(&streams.concat()), alone);
 }
