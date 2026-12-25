@@ -77,6 +77,12 @@ impl ProcessSession {
         &self.setup
     }
 
+    /// Whether it was opened on `display`, whose surfaces alone it takes.
+    pub(crate) fn is_on(&self, display: &Arc<Display>) -> bool {
+        let mut targets = self.targets.iter();
+        targets.all(|t| Arc::ptr_eq(t.display(), display))
+    }
+
     /// Whether a picture put out may be held as well as those that are: there is then a surface
     /// left for the next.
     pub(crate) fn spares(&mut self) -> bool {

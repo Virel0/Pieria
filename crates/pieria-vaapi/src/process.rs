@@ -74,7 +74,10 @@ impl Processor {
             },
             None => self.wanted,
         });
-        if let Some(open) = self.session.as_mut().filter(|s| *s.setup() == setup) {
+        // A decoder that starts over for a larger picture does so on a display of its own.
+        let on = session.display();
+        let fits = |s: &&mut ProcessSession| *s.setup() == setup && s.is_on(on);
+        if let Some(open) = self.session.as_mut().filter(fits) {
             let (surface, written) = session.process(slot, (crop, colour), open)?;
             return Ok(Picture::new(surface, out, written));
         }

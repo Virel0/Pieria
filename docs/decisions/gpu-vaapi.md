@@ -135,6 +135,8 @@ sequence has begun. That is so through VA-API only: the Vulkan shader, which NVD
 processor's pictures go through as well, takes a new sequence's colour at once, for the last pictures
 of the one before too. Tone mapping, subtitles and Dolby Vision aren't done here: they stay with the
 Vulkan shader (`gpu-shaders.md`).
+A decoder that starts over for a stream's larger pictures opens another display. Its pictures are
+then processed by a session opened again there, as a driver knows only its own display's surfaces.
 
 Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within
 0.0003 of each other at 720, 480 and 360 rows. Encoded almost without loss, the driver's is up to

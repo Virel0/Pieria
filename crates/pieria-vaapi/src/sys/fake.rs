@@ -7,6 +7,7 @@ mod table;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::Display;
@@ -99,9 +100,11 @@ impl State {
 }
 
 impl Fake {
-    /// A driver, and a display on it.
+    /// A driver, and a display on it, whose IDs no other's are.
     pub(crate) fn open() -> (&'static Self, Display) {
+        static OPENED: AtomicU32 = AtomicU32::new(0);
         let fake: &'static Self = Box::leak(Box::default());
+        fake.state().last = OPENED.fetch_add(1, Ordering::Relaxed) << 16;
         let display = Display {
             f: table::FUNCTIONS,
             handle: ptr::from_ref(fake).cast_mut().cast(),

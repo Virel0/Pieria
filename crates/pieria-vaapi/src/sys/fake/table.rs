@@ -243,6 +243,8 @@ unsafe extern "C" fn render_picture(
             s.colours.push(said);
             p.surface
         });
+        let there = source.is_none_or(|id| s.surfaces.contains(&id));
+        s.breaks(!there, "a picture read from no surface of the display");
         if let (Some(source), Some(c)) = (source, s.contexts.get_mut(&context)) {
             c.used.insert(source);
         }

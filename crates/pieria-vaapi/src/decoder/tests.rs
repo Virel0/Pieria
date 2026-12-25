@@ -5,7 +5,7 @@ use pieria_gpu::decode::Codec;
 use super::*;
 use crate::ffi::vpp::siting;
 use crate::ffi::{FOURCC_NV12, rt_format};
-use crate::sys::{Setup, fake::Fake};
+use crate::sys::{Display, Setup, fake::Fake};
 
 const FORMAT: Format = Format {
     codec: Codec::H264,
@@ -47,11 +47,8 @@ impl Picture for Job {
     }
 }
 
-/// Pictures of one sequence put out after the first of the next is decoded, as reordered ones are,
-/// are processed in their own sequence's colour, whatever the decoder was told of the next's.
-#[test]
-fn pictures_are_processed_in_their_own_sequence_s_colour() {
-    let (fake, display) = Fake::open();
+/// A session opened for [`FORMAT`] on `display`, as a decoder has one.
+fn opened(display: Display) -> Opened {
     let limits = Limits::default();
     let setup = Setup {
         profile: 0,
@@ -62,7 +59,7 @@ fn pictures_are_processed_in_their_own_sequence_s_colour() {
         spare: 0,
         progressive: true,
     };
-    let mut opened = Opened {
+    Opened {
         session: Session::open(display, setup, &limits).unwrap(),
         name: String::new(),
         format: FORMAT,
@@ -74,7 +71,15 @@ fn pictures_are_processed_in_their_own_sequence_s_colour() {
         dropped: 0,
         frame: Vec::new(),
         limits,
-    };
+    }
+}
+
+/// Pictures of one sequence put out after the first of the next is decoded, as reordered ones are,
+/// are processed in their own sequence's colour, whatever the decoder was told of the next's.
+#[test]
+fn pictures_are_processed_in_their_own_sequence_s_colour() {
+    let (fake, display) = Fake::open();
+    let mut opened = opened(display);
     let wanted = |chroma_location, full_range| Process {
         size: Some([32, 24]),
         bit_depth: None,
@@ -115,4 +120,36 @@ fn pictures_are_processed_in_their_own_sequence_s_colour() {
     assert_eq!(got, want);
     drop((processor, opened));
     fake.assert_over();
+}
+
+/// A decoder that starts over, as VP9's and MPEG-2's do for a sequence the session can't hold, opens
+/// another display. Its pictures are processed there, though they come out at the size asked for
+/// before: a driver knows its own display's surfaces alone.
+#[test]
+fn pictures_are_processed_on_the_display_they_are_on() {
+    let mut processor = Processor::new(Process {
+        size: Some([32, 32]),
+        ..Process::default()
+    });
+    let crop = Crop {
+        origin: [0, 0],
+        size: [64, 48],
+        bytes: 1,
+    };
+    let mut lent = Vec::new();
+    let fakes = [(), ()].map(|()| {
+        let (fake, display) = Fake::open();
+        let mut opened = opened(display);
+        for slot in [0, 1] {
+            opened.decode(&Job { slot, colour: None }).unwrap();
+            let limits = opened.limits;
+            let at = (usize::from(slot), &crop, None);
+            let made = processor.run(&mut opened.session, at, (2, &limits));
+            lent.push(made.unwrap());
+        }
+        assert_eq!(fake.colours().len(), 2);
+        fake
+    });
+    drop((lent, processor));
+    fakes.iter().for_each(|fake| fake.assert_over());
 }
