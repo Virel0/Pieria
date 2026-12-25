@@ -249,3 +249,30 @@ fn a_later_run_after_a_gap_sends_the_full_runs_bytes() {
         );
     }
 }
+
+#[test]
+fn a_later_run_reads_avis_pcm_from_near_its_segment() {
+    // The ramp, whose samples say their place: 3.5 s is sample 15,435, and the run starts reading
+    // a second and a half before.
+    let name = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-audio/tests/files/pcm-ramp.avi")
+        .into_os_string();
+    let run = Run::of(&[0, 3_500 * MS], 1);
+    let near = Near::find(&name, &wanted(Become::Flac), (run, 0));
+    let mut firsts = Vec::new();
+    let told = near
+        .unwrap()
+        .unwrap()
+        .decoded(&name, 0, &mut |audio, _, at| {
+            let Audio::Int(block) = audio else {
+                panic!("PCM of 16 bits")
+            };
+            firsts.push((at, block.samples[0]));
+            Ok(ControlFlow::Continue(()))
+        });
+    assert!(told.unwrap());
+    let (at, sample) = firsts[0];
+    let at = at.unwrap();
+    assert!((4_410..=8_820).contains(&at), "{at}");
+    assert_eq!(i64::from(sample), at as i64 - 15_000);
+}

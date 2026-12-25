@@ -62,7 +62,7 @@ pub(crate) enum Frames {
 /// in LATM, and the speakers of its channels.
 pub(crate) struct AacFrames {
     decoder: Option<pieria_aac::Decoder>,
-    adts: bool,
+    pub(crate) adts: bool,
     latm: Option<Latm>,
     speakers: Vec<u32>,
 }

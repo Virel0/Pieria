@@ -9,6 +9,10 @@ use pieria_core::Error;
 use pieria_core::audio::{Block, FloatBlock};
 use pieria_pcm::Audio;
 
+mod count;
+
+pub(crate) use count::{By, Count};
+
 /// The caller's function, given each block and the speaker of each of its channels.
 pub(crate) type Each<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error> + 'a;
 
@@ -73,6 +77,9 @@ pub(crate) struct Sink<'a, 'f> {
     first_pts: Option<u64>,
     delay: u64,
     timed_told: Option<&'a Cell<Option<Timed>>>,
+    /// How a container without times places its blocks, and the frames lost before the next one.
+    count: Option<Count>,
+    lost: u64,
 }
 
 /// When a container says a block starts, from the time of the stream's first block.
@@ -168,6 +175,8 @@ impl<'a, 'f> Sink<'a, 'f> {
             first_pts: None,
             delay: 0,
             timed_told: None,
+            count: None,
+            lost: 0,
         }
     }
 
@@ -192,9 +201,12 @@ impl<'a, 'f> Sink<'a, 'f> {
     }
 
     /// Says when the next block is shown, as a transport stream's packet states it, in ticks of its
-    /// clock.
-    pub(crate) fn state(&mut self, pts: u64) {
-        self.stated = Some(pts);
+    /// clock; or its number, where the container [counts](Sink::count) them.
+    pub(crate) fn state(&mut self, stated: u64) {
+        match self.count {
+            Some(count) => self.numbered(count, stated),
+            None => self.stated = Some(stated),
+        }
     }
 
     /// Tells `cell` where each block's own time puts it, just before the block goes to the caller.
@@ -342,6 +354,7 @@ impl<'a, 'f> Sink<'a, 'f> {
             Audio::Int(b) => b.sample_rate,
             Audio::Float(b) => b.sample_rate,
         };
+        self.count_block(whole);
         let position = self.position_of(whole, rate);
         self.position = Some(position.saturating_add(i64::try_from(whole).unwrap_or(i64::MAX)));
         let stated = self.stated.take();

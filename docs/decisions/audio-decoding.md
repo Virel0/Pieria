@@ -27,6 +27,21 @@ AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever 
 header, its AAC in LATM as a run of LOAS frames, each stepped over whole if it doesn't decode,
 and its Blu-ray LPCM a packet at a time.
 
+AVI's PCM (8-bit unsigned, 9 to 32-bit integers, 32 and 64-bit floats), MPEG audio of every layer,
+AC-3, DTS and AAC are decoded too (Decided 2026-12-25), read with `pieria-avi`. AVI writers cut
+compressed audio into chunks of any size, so all but AAC without ADTS headers is decoded as one
+run of bytes. AAC is taken as ADTS where its first chunk starts with such a header, whatever its
+setup says. PCM is decoded a chunk at a time, and bytes at a chunk's end that don't make a whole
+sample are dropped, as ffmpeg drops them.
+
+AVI gives no times, only a stream's start and how long one of its samples lasts. PCM is placed by
+its count of samples. Where a chunk is a frame (a sample size of 0, and a tick within 0.1% of the
+length of the first frame decoded), its number places it. Any other stream is counted in bytes, at a
+rate its header rounds, averages or gets wrong; ffmpeg times frames by it, so its sound drifts
+from the picture where the rate is off (`docs/observations/avi.md`). Here such a stream's samples
+are counted instead, and the bytes stepped over between two frames count as the frames they would
+have held, by the size of the one before.
+
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
 Pieria decoder; WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`
 doesn't decode yet, as signalled in its setup or found in a frame's SBR data (a stream the probe

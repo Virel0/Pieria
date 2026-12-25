@@ -140,7 +140,9 @@ Pieria already has, with no codec of its own:
   MPEG-2; VC-1's headers aren't followed.
 - **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
   AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
-  Audio is only copied, as from Matroska: `pieria-audio` doesn't decode it from AVI.
+  Its audio becomes AAC, FLAC or ALAC, or is copied, as from Matroska. Decided 2026-12-25: it
+  starts at its stream's `dwStart`, and later sound is placed by the count of samples or frames
+  (`audio-decoding.md`), as AVI gives no times: frames that don't decode leave as much silence.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments (with the audio's
@@ -228,14 +230,14 @@ Pieria already has, with no codec of its own:
   (`pieria_flac::Encoder::numbered_from`): a later run needs no run-in, and its frames are the
   full run's byte for byte. Only `--compress` needs one, for the compressor's gain; it's as long
   as AAC's in samples. Decided 2026-12-25: such a run starts reading a second before what it needs,
-  found through Matroska's cues or MP4's sample tables, for FLAC, ALAC, PCM, WavPack, TrueHD and
+  found through Matroska's cues, MP4's sample tables or AVI's index, for FLAC, ALAC, PCM, WavPack, TrueHD and
   DTS. From the stream's start, a seek 27 minutes into six channels of TrueHD waited 13.9 s for
   its first segment, and now waits 0.13 s. The sample a block starts with is worked
   out from its times alone, so that a later run is told what the full run is, across gaps too: at
   once where frames last longer than the times may be off, and otherwise once two quarters of a
   second of them agree. Where they don't by the run's first sample, as after a gap of part of a
-  frame, it's decoded from the stream's start. Other codecs and
-  transport streams are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
+  frame, it's decoded from the stream's start. Other codecs,
+  transport streams and AVI's audio counted in bytes other than PCM are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
   the sizes and the MD5 they can carry are left unknown.
 - **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and
   described by the code `pieria remux` copies audio with (`pieria_remux::AudioCopy`), so a segment
@@ -287,8 +289,7 @@ Pieria already has, with no codec of its own:
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
 transport streams and AVI, video other than H.264 and H.265 in the last two but for
-MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, AVI's audio unless
-copied, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2, where the encoder's GPU isn't a
 Vulkan device),

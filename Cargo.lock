@@ -276,6 +276,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-avi",
  "pieria-bits",
  "pieria-core",
  "pieria-dts",

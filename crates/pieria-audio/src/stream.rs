@@ -53,6 +53,10 @@ pub(crate) struct ByteStream {
     data: Vec<u8>,
     at: usize,
     stamps: Stamps,
+    /// The bytes stepped over since the last frame decoded.
+    skipped: usize,
+    /// The bytes that frame took, and those stepped over before it.
+    last: (usize, usize),
 }
 
 impl ByteStream {
@@ -65,6 +69,11 @@ impl ByteStream {
     ) -> Result<(), Error> {
         self.stamps.note(self.data.len(), pts);
         self.push(bytes, limits)
+    }
+
+    /// The bytes the last frame decoded took, and those stepped over right before it.
+    pub(crate) fn last(&self) -> (usize, usize) {
+        self.last
     }
 
     /// Takes `bytes` in, within `limits`.
@@ -98,11 +107,16 @@ impl ByteStream {
             if let Some(pts) = self.stamps.at(self.at) {
                 sink.state(pts);
             }
+            if self.skipped > 0 && self.last.0 > 0 {
+                sink.stepped_over(self.skipped, self.last.0);
+            }
             match frames.decode(rest, sink) {
                 Ok(sent) => {
                     let (flow, used) = sent?;
                     tally.decoded += 1;
-                    self.at += used.clamp(1, rest.len());
+                    let used = used.clamp(1, rest.len());
+                    self.at += used;
+                    self.last = (used, std::mem::take(&mut self.skipped));
                     if flow.is_break() {
                         return Ok(flow);
                     }
@@ -120,7 +134,9 @@ impl ByteStream {
                     // A TrueHD unit whose framing passes its checks but that didn't decode (its
                     // lossless check failed, or it came before a restart header) is stepped
                     // over whole, so that the next unit is the one decoded next.
-                    self.at += frames.truehd_unit(rest).unwrap_or(1);
+                    let over = frames.truehd_unit(rest).unwrap_or(1);
+                    self.at += over;
+                    self.skipped = self.skipped.saturating_add(over);
                 }
             }
         }

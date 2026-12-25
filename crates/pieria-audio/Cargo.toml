@@ -12,6 +12,7 @@ publish.workspace = true
 pieria-aac = { path = "../pieria-aac" }
 pieria-ac3 = { path = "../pieria-ac3" }
 pieria-alac = { path = "../pieria-alac" }
+pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }
 pieria-dts = { path = "../pieria-dts" }
 pieria-flac = { path = "../pieria-flac" }

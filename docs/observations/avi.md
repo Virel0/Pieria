@@ -27,6 +27,23 @@ ones.
 | OpenDML | a super index in each stream list, its standard indexes (`ix00`, `ix01`) at the end of each part's `movi` list, `idx1` for the first part only, `dmlh` counting every stream's chunks together | the 1.8 GB file: all 8,001 packets the same as ffprobe's, from OpenDML, from `idx1` with the second part walked, and from a walk alone |
 | `vprp`'s frame aspect ratio | across in the high word, down in the low: `0x00040003` for 4:3, `0x00100009` for 16:9 | ffprobe's sample aspect ratio follows a changed value |
 
+## Audio in chunks cut anywhere
+
+20 s streams from ffmpeg 9.0's encoders (MP3 at a constant and a variable rate, MP2, AC-3, DTS, AAC
+raw and in ADTS, and PCM of every size), put into AVI files by a script that cuts them into chunks
+of any length and sets every header field. ffmpeg's decoded samples and ffprobe's packet times:
+
+| What | Observed |
+|---|---|
+| Compressed streams with a sample size of 1, cut anywhere | the raw stream's samples, every frame; an MP3 encoder's delay isn't dropped |
+| Their times | the byte a frame starts at, over the header's bytes a second; no other clock |
+| A header with the wrong byte rate, or an average one over a variable rate | times off by as much (22.46 s at the end of 20 s), the samples the same |
+| AAC with ADTS headers, tags 0x00FF and 0x1600, cut anywhere | decoded whole |
+| PCM chunks that aren't whole samples of every channel | the bytes left at a chunk's end dropped, the next chunk read from its start |
+| PCM with a sample size of 0 or 1 | the same samples |
+| `dwInitialFrames` | changes no time |
+| `idx1` wrong or ended half way through | every sample still decoded, the chunks found by walking the data |
+
 ## Codes and codecs
 
 ffprobe names a stream's codec by the code ffmpeg wrote, whatever its case, for these codes:
