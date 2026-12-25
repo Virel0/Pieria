@@ -64,10 +64,8 @@ pub(crate) struct Sink<'a, 'f> {
     /// The first block's time, in ticks of a clock with that many ticks a second, where the
     /// container gives a time rather than a sample.
     timed: Option<(i128, u64)>,
-    /// The time a transport stream states for the next block, and where each block's is told, if
-    /// anywhere.
+    /// The time a transport stream states for the next block.
     stated: Option<u64>,
-    stated_told: Option<&'a Cell<Option<u64>>>,
     /// The time the container gives the next block, a transport stream's first presentation time,
     /// the delay the trim drops (at the rate the trim counts at), and where each block's place by
     /// its time is told, if anywhere.
@@ -166,7 +164,6 @@ impl<'a, 'f> Sink<'a, 'f> {
             timed: None,
             damaged: None,
             stated: None,
-            stated_told: None,
             time: None,
             first_pts: None,
             delay: 0,
@@ -192,12 +189,6 @@ impl<'a, 'f> Sink<'a, 'f> {
     /// out, just before the block goes to the caller.
     pub(crate) fn tell(&mut self, cell: &'a Cell<i64>) {
         self.told = Some(cell);
-    }
-
-    /// Tells `cell` the time stated for each block ([`Sink::state`]), just before the block goes to
-    /// the caller.
-    pub(crate) fn tell_stated(&mut self, cell: &'a Cell<Option<u64>>) {
-        self.stated_told = Some(cell);
     }
 
     /// Says when the next block is shown, as a transport stream's packet states it, in ticks of its
@@ -354,9 +345,6 @@ impl<'a, 'f> Sink<'a, 'f> {
         let position = self.position_of(whole, rate);
         self.position = Some(position.saturating_add(i64::try_from(whole).unwrap_or(i64::MAX)));
         let stated = self.stated.take();
-        if let Some(told) = self.stated_told {
-            told.set(stated);
-        }
         let tail = std::mem::take(&mut self.tail);
         let tail = self.scaled(tail);
         let cut = whole - tail.min(whole);

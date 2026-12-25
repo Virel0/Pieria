@@ -25,8 +25,6 @@ pub(crate) struct Seek<'a> {
     /// at the stream's start.
     pub(crate) from_ns: Option<u64>,
     told: Option<&'a Cell<i64>>,
-    /// Where the time a transport stream states for each block is told.
-    stated: Option<&'a Cell<Option<u64>>>,
     /// Where the place each block's own time gives it is told.
     timed: Option<&'a Cell<Option<Timed>>>,
     /// Where frames handed out with part of their audio damaged are counted.
@@ -41,9 +39,6 @@ impl<'a> Seek<'a> {
     {
         if let Some(told) = self.told {
             sink.tell(told);
-        }
-        if let Some(stated) = self.stated {
-            sink.tell_stated(stated);
         }
         if let Some(timed) = self.timed {
             sink.tell_timed(timed);
@@ -111,34 +106,6 @@ pub fn each_block_from<S: Source + Sync + ?Sized>(
         Threads::ONE,
         &seek,
         &mut found,
-        &mut each,
-    )
-}
-
-/// Decodes as [`each_block`](crate::each_block) does, telling `each` with every block the time its
-/// container states for it, where that is a transport stream: the presentation time of the PES
-/// packet whose first frame the block is, in ticks of the stream's 90 kHz clock, which wraps at 33
-/// bits. The packet's other frames have none, and neither do other containers' blocks. Where packets
-/// were lost, or the stream was cut, the times say so and the count of samples doesn't.
-pub fn each_block_stated<S: Source + Sync + ?Sized>(
-    source: &S,
-    stream: Option<usize>,
-    limits: &Limits,
-    mut each: impl FnMut(&Audio<'_>, &[u32], Option<u64>) -> Result<ControlFlow<()>, Error>,
-) -> Result<Decoded, Error> {
-    let stated = Cell::new(None);
-    let seek = Seek {
-        stated: Some(&stated),
-        ..Seek::default()
-    };
-    let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, stated.get());
-    decode(
-        source,
-        stream,
-        limits,
-        Threads::ONE,
-        &seek,
-        &mut |_| {},
         &mut each,
     )
 }

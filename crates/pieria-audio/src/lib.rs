@@ -73,7 +73,7 @@ use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
 pub use sink::Timed;
 pub use speakers::alac_order;
 use window::Seek;
-pub use window::{each_block_from, each_block_stated, each_block_timed};
+pub use window::{each_block_from, each_block_timed};
 
 use crate::native::Native;
 use crate::sink::Sink;

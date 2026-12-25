@@ -13,7 +13,6 @@
 
 ### Added
 
-- `pieria_audio::each_block_stated`, which tells the time a transport stream states for each block,
-  and `each_block_timed`, which places each block by its container's time.
+- `pieria_audio::each_block_timed`, which places each block by its container's time.
 - `sample_aspect_ratio` in `pieria-gpu`'s and `pieria-nvenc`'s encoder settings, and
   `pieria_remux::transport_rises`.
