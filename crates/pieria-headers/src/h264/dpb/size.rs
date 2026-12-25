@@ -17,6 +17,9 @@ pub(super) struct Params {
     pub(super) max_frame_num: u32,
     /// `PicWidthInMbs` and `FrameHeightInMbs`.
     pub(super) size: (u32, u32),
+    /// `bit_depth_luma_minus8` and `bit_depth_chroma_minus8`: pictures of another depth can't
+    /// share a slot, nor be referred to.
+    pub(super) depth: (u8, u8),
     /// Whether order counts are coded as LSBs, so frames inferred for gaps have none.
     pub(super) lsb_counts: bool,
 }
@@ -28,6 +31,7 @@ impl Params {
             references: usize::from(sps.max_num_ref_frames).max(1),
             max_frame_num: sps.max_frame_num(),
             size: (sps.width_in_mbs(), sps.frame_height_in_mbs()),
+            depth: (sps.bit_depth_luma_minus8, sps.bit_depth_chroma_minus8),
             lsb_counts: matches!(sps.pic_order_cnt, PicOrderCntType::Lsb { .. }),
         }
     }

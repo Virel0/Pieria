@@ -341,6 +341,26 @@ fn misuse_and_changes_without_an_idr_picture_are_refused() {
 }
 
 #[test]
+fn a_new_bit_depth_changes_the_buffer_as_a_new_size_does() {
+    for depths in [(2, 2), (0, 1), (1, 0)] {
+        let mut run = Run::new(sequence(2, 4, false));
+        run.picture(&frame('D', 0, 0, true));
+        run.picture(&frame('P', 1, 4, true));
+        assert_eq!(run.out, [], "both wait");
+        (
+            run.sps.bit_depth_luma_minus8,
+            run.sps.bit_depth_chroma_minus8,
+        ) = depths;
+        let before = run.dpb.references();
+        let refused = run.dpb.begin_picture(&run.sps, &frame('P', 2, 8, true));
+        assert!(refused.is_err(), "no IDR picture begins the new depth");
+        assert_eq!(run.dpb.references(), before, "left as it was");
+        run.picture(&frame('D', 0, 0, true));
+        assert_eq!(run.out, [0, 4], "put out at the IDR picture");
+    }
+}
+
+#[test]
 fn a_picture_whose_marking_fails_is_dropped() {
     let mut run = Run::new(sequence(2, 4, false));
     run.picture(&frame('D', 0, 0, true));
