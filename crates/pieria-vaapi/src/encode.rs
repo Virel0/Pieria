@@ -85,7 +85,7 @@ impl Encoder {
     /// Encodes one segment as [`Encoder::encode_segment_from_buffers`] does, where `next` may
     /// give a picture a decoder lent instead ([`Picture`]). One on the encoder's own device
     /// ([`open_beside`]) that lies as the encoder reads pictures is encoded from the decoder's
-    /// surface, and dropped once its bitstream has been read; at most five are held at once.
+    /// surface, and dropped once its bitstream has been read; at most three are held at once.
     /// Any other is copied through host memory.
     pub fn encode_segment_from(
         &mut self,

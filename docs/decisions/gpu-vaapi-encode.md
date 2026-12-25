@@ -9,9 +9,11 @@ headers compiled with a C compiler.
   Main 10) with an encoding entrypoint,
   or the node `--device` names. `VAEntrypointEncSlice` where the driver offers it, else
   `VAEntrypointEncSliceLP`. The config asks for 4:2:0 surfaces, the rate-control mode and the
-  packed headers below; four pictures are in flight, each with its own source surface and coded
-  buffer, and one more surface than pictures in flight holds the reconstructed pictures in
-  turn, so no picture overwrites a reconstruction one in flight writes or reads.
+  packed headers below; two pictures are in flight, each with its own coded buffer and, once a
+  picture is copied in, source surface, and one more surface than pictures in flight holds the reconstructed pictures in
+  turn, so no picture overwrites a reconstruction one in flight writes or reads. Four in flight
+  were no faster and took more GPU memory
+  (`docs/benchmarks/2026-12-25-transcode-surfaces.md`).
 - **Stream:** the same as the Vulkan encoder's: High profile, CABAC, the 8x8 transform, one
   reference frame, picture order count type 0, one slice per picture, `frame_num` and the order
   count's low bits wide enough not to wrap in a segment, `idr_pic_id` counting segments, the
@@ -47,7 +49,7 @@ headers compiled with a C compiler.
 - **Pictures lent** (Decided 2026-12-25): an encoder opened beside a decoder's picture works on the
   decoder's display, where that is on the render node wanted, and encodes the picture from the
   surface it was decoded into (`gpu-vaapi.md`). It waits for the picture first, which says whether
-  decoding failed, and holds it until its bitstream was read: at most five at once. A picture from
+  decoding failed, and holds it until its bitstream was read: at most three at once. A picture from
   another display, or in a surface smaller than the coded size, is copied through host memory.
 - **Below a lent picture:** H.264 encodes whole macroblocks of 16, and an H.265 decoder may write
   only up to a multiple of 8, so 1080 rows leave 8 that hold whatever was in the memory. They do

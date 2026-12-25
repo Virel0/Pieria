@@ -75,6 +75,20 @@ Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it 
   surface to move to. Past that it is read out as before, so a slow encoder never stops the
   decoder. Where a driver refuses the spare surfaces, the session opens without them and nothing
   is lent.
+- **When things are destroyed.** A driver goes on with a job after `vaEndPicture` returned, and one
+  measured failed or crashed when a context went while a picture made through it was still lent
+  (`docs/observations/vaapi-surfaces.md`). So a job is submitted in one place
+  (`Buffers::submit`), and the surface it writes then holds everything it uses: its buffers, the
+  context and config, and the surfaces it reads. They are let go of only after a wait for that
+  surface said that the job is over, and the last holder destroys them. A session that ends, whether
+  the size changed, something failed or its owner stopped early, first waits for all its surfaces,
+  lent ones too. A surface whose jobs are over isn't waited for again, as the same driver crashed
+  when asked about one whose context was gone. If a driver's wait fails without saying that the job is over, what the job uses is
+  never destroyed. libva's header doesn't say when a buffer may go, so buffers are held too.
+- **How many spares.** As many as the pictures an encoder may hold: two waiting for it, one being
+  handed over at each end, the first of the next segment and the three it keeps. Together they take
+  at most four times `Limits::max_allocation`, and there are none where one surface is larger than
+  that limit. With fewer, pictures are copied.
 - **Not lent:** pictures cropped on the left or the top, since VA-API's encoders read from the
   surface's corner, and range-mapped VC-1. These are read out.
 - **Waiting.** The driver measured fails `vaSyncSurface` on a surface that another thread is
@@ -85,13 +99,16 @@ Processing (Decided 2026-12-25): a decoder can also change its pictures' size an
 driver's video processing (`VAEntrypointVideoProc`), from surface to surface, before they are lent
 or read out. The source surface is held until the picture made from it was waited for. Both sides
 name the same colour standard, range and chroma siting, so colours stay as they are coded. It asks
-for the driver's high-quality scaling where the size changes. Where the size isn't whole macroblocks of 16, which an encoder
-reads, further jobs stretch the source's last two columns and rows over the rest of the surface,
+for the driver's high-quality scaling where the size changes. Where more than half of either side
+has to go, the picture is halved first, as often as it takes, in surfaces that belong to the target:
+past 2:1 the driver measured lets fine detail alias. Where the size isn't whole macroblocks of 16,
+which an encoder reads, further jobs stretch the source's last two columns and rows over the rest of the surface,
 so nobody has to pad the picture later. Each has a transparent background, which leaves what the
 others wrote. They aren't put in the picture's own job, since a picture kept at its size then came
 out softer, by 4 dB of luma. Where a driver refuses these jobs, the encoder pads as before.
 A driver that refuses to process at all is found out by the first picture, as an unsupported
-stream (exit status 4). Tone mapping, subtitles and Dolby Vision aren't done here:
+stream (exit status 4): it is waited for at once, as a driver may take a job and fail it. Colour
+siting and range go with each picture, so a stream that changes them alone keeps its surfaces. Tone mapping, subtitles and Dolby Vision aren't done here:
 they stay with the Vulkan shader (`gpu-shaders.md`).
 
 Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within

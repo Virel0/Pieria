@@ -405,7 +405,11 @@ fn vaapi_failure(e: &pieria_vaapi::encode::EncodeError) -> Failure {
         E::Write(_) => 1,
         _ => 5,
     };
-    Failure::new(code, e.to_string())
+    let driver = matches!(
+        e,
+        E::Va(..) | E::Driver(_) | E::Output(_) | E::Unsupported(_)
+    );
+    Failure::new(code, e.to_string()).by_driver(driver)
 }
 
 fn nvenc_failure(e: &pieria_nvenc::Error) -> Failure {

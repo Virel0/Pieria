@@ -41,6 +41,7 @@ mod slices;
 mod slots;
 #[allow(unsafe_code)]
 mod sys;
+mod unfinished;
 mod vc1;
 mod vp9;
 

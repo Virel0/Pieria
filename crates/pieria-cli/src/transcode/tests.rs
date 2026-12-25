@@ -4,6 +4,7 @@ use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 mod av1;
+mod fallback;
 mod hevc;
 mod hosted;
 mod lost_audio;

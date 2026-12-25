@@ -26,6 +26,7 @@ use crate::ffi::{self, ConfigAttrib};
 use crate::nodes::Node;
 use crate::query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR};
 
+mod context;
 mod decode;
 mod encode;
 mod load;
@@ -35,7 +36,7 @@ mod surface;
 
 pub(crate) use decode::{Session, Setup};
 pub(crate) use encode::{EncodeSession, EncodeSetup};
-pub(crate) use process::{ProcessSession, ProcessSetup};
+pub(crate) use process::{Colour, ProcessSession, ProcessSetup, halves};
 pub(crate) use reader::Reader;
 pub(crate) use surface::Surface;
 
@@ -62,8 +63,9 @@ unsafe impl Send for Display {}
 // SAFETY: as above, and libva and its drivers lock their own state against calls made at once
 // (the same guide, whose example decodes on one thread and encodes the same surfaces on another,
 // through one display). What the guide leaves to the caller is each object's own order of use:
-// contexts and buffers belong to one session, whose methods take it whole, and a surface two
-// sessions share is written by neither while the other holds it (`crate::slots`).
+// contexts and buffers belong to one session, whose methods take it whole, a context is destroyed
+// only by its last holder (`context`), and a surface two sessions share is written by neither while
+// the other holds it (`crate::slots`).
 unsafe impl Sync for Display {}
 
 fn va_ok(status: ffi::Status) -> Result<(), Failure> {

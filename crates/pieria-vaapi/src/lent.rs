@@ -19,9 +19,6 @@ pub struct Picture {
     /// How much of the surface, from its top left, holds what was decoded or processed; the rest
     /// holds whatever was in the memory.
     written: [u32; 2],
-    /// Where the picture was processed, the decoder's surface it is made from, held until it was
-    /// waited for: the GPU may read it until then.
-    source: Option<Arc<Surface>>,
 }
 
 impl fmt::Debug for Picture {
@@ -39,21 +36,7 @@ impl Picture {
             surface,
             crop,
             written,
-            source: None,
         }
-    }
-
-    /// The picture processed into `surface`, whose top left `crop` names and of which `written`
-    /// was written, from `source`; none where it was waited for.
-    pub(crate) fn processed(
-        surface: Arc<Surface>,
-        crop: Crop,
-        written: [u32; 2],
-        source: Option<Arc<Surface>>,
-    ) -> Self {
-        let mut picture = Self::new(surface, crop, written);
-        picture.source = source;
-        picture
     }
 
     /// Its width and height, after cropping.
@@ -77,9 +60,7 @@ impl Picture {
 
     /// Waits for the picture to be decoded, and for whatever reads it.
     pub(crate) fn wait(&mut self) -> Result<(), DecodeError> {
-        let waited = self.surface.wait();
-        self.source = None;
-        waited.map_err(|status| DecodeError::Va("vaSyncSurface", status))
+        (self.surface.wait()).map_err(|status| DecodeError::Va("vaSyncSurface", status))
     }
 
     /// Whether an encoder that reads its surface to `coded` samples reads some never written.
@@ -95,7 +76,7 @@ impl Picture {
         self.written
     }
 
-    pub(crate) fn surface(&self) -> &Surface {
+    pub(crate) fn surface(&self) -> &Arc<Surface> {
         &self.surface
     }
 
@@ -106,10 +87,8 @@ impl Picture {
 
 impl Drop for Picture {
     fn drop(&mut self) {
-        // The decoder may write what the picture is made from only once that is done.
-        if self.source.is_some() {
-            let _ = self.wait();
-        }
+        // A processed picture's surface holds the decoder's until it was waited for.
+        let _ = self.surface.wait();
     }
 }
 

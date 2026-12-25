@@ -4,7 +4,7 @@ use std::ffi::{c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
-use super::{EncodeSession, va};
+use super::{EncodeSession, Surface, va};
 use crate::encode::error::EncodeError;
 use crate::encode::upload::{Layout, copy_padded};
 use crate::error::DecodeError;
@@ -31,18 +31,10 @@ pub(in crate::sys) enum Upload {
 }
 
 impl EncodeSession {
-    fn sync(&self, surface: Id) -> Result<(), EncodeError> {
-        let d = &self.display;
-        // SAFETY: an initialised display and a surface of its own, the session's or one lent.
-        va("vaSyncSurface", unsafe {
-            (d.f.sync_surface)(d.handle, surface)
-        })
-    }
-
     /// The surface `slot`'s picture is encoded from: the one lent, or its source surface.
-    pub(super) fn input(&self, slot: usize) -> Result<Id, EncodeError> {
+    pub(super) fn input(&mut self, slot: usize) -> Result<Arc<Surface>, EncodeError> {
         match self.lent.get(slot) {
-            Some(Some(picture)) => Ok(picture.surface().id()),
+            Some(Some(picture)) => Ok(Arc::clone(picture.surface())),
             _ => self.source(slot),
         }
     }
@@ -106,8 +98,9 @@ impl EncodeSession {
 
     /// Copies `picture` into `slot`'s source surface, padded to the coded size.
     pub(crate) fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), EncodeError> {
-        let surface = self.source(slot)?;
-        self.sync(surface)?;
+        let source = self.source(slot)?;
+        synced(&source)?;
+        let surface = source.id();
         if !matches!(self.upload, Upload::Own(_)) {
             match self.derived(surface, |image, data| self.copy_in(picture, image, data)) {
                 Ok(()) => {
@@ -271,9 +264,8 @@ impl EncodeSession {
         out: &mut Vec<u8>,
         max: usize,
     ) -> Result<(), EncodeError> {
-        let source = self.input(slot)?;
+        synced(&*self.input(slot)?)?;
         let coded = self.coded(slot);
-        self.sync(source)?;
         let d = &self.display;
         let mut mapped: *mut c_void = ptr::null_mut();
         // SAFETY: an initialised display and a coded buffer it made, whose picture was waited
@@ -294,6 +286,11 @@ impl EncodeSession {
         }
         read.and(unmapped)
     }
+}
+
+/// Waits for every job on `surface`.
+fn synced(surface: &Surface) -> Result<(), EncodeError> {
+    (surface.wait()).map_err(|status| EncodeError::Va("vaSyncSurface", status))
 }
 
 /// Why a picture lent couldn't be taken.

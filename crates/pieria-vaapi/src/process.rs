@@ -1,12 +1,15 @@
 //! Changing decoded pictures' size or bit depth on the GPU that decoded them, with the driver's
 //! video processing.
 
+use pieria_core::Limits;
+
 use crate::error::{DecodeError, unsupported};
 use crate::ffi::vpp::siting;
 use crate::ffi::{FOURCC_NV12, FOURCC_P010, rt_format};
 use crate::lent::Picture;
 use crate::readback::Crop;
-use crate::sys::{ProcessSession, ProcessSetup, Session};
+use crate::slots::spares;
+use crate::sys::{Colour, ProcessSession, ProcessSetup, Session, halves};
 
 /// How a decoder's pictures are processed ([`crate::H264Decoder::set_process`]). Colours stay as
 /// they are coded.
@@ -23,8 +26,8 @@ pub struct Process {
     pub full_range: bool,
 }
 
-/// What a decoder processes its pictures with: what was asked for, and the session its last
-/// picture opened.
+/// What a decoder processes its pictures with: what was asked for, and the session open for
+/// pictures of the last one's size.
 pub(crate) struct Processor {
     wanted: Process,
     session: Option<ProcessSession>,
@@ -44,31 +47,41 @@ impl Processor {
     }
 
     /// Processes the part `crop` names of the picture in `session`'s `slot`, with `held` others
-    /// held at most. Opening for the first picture, or for one of another size, is refused as
+    /// held at most, fewer where `limits` leave no room. Opening for the first picture, or for one of another size, is refused as
     /// unsupported where the driver does.
     pub(crate) fn run(
         &mut self,
         session: &mut Session,
         (slot, crop): (usize, &Crop),
-        held: usize,
+        (held, limits): (usize, &Limits),
     ) -> Result<Picture, DecodeError> {
-        let (setup, out) = setup(&self.wanted, crop, held)?;
+        let (mut setup, out) = setup(&self.wanted, crop, held)?;
+        let sample_bytes = if setup.fourcc == FOURCC_P010 { 2 } else { 1 };
+        setup.held = spares(limits, (setup.size, sample_bytes), held);
         let refused = |e| match e {
             DecodeError::Va(..) | DecodeError::Driver(_) => {
                 unsupported(format!("processing pictures: {e}"))
             }
             e => e,
         };
+        let colour = Colour {
+            siting: place(self.wanted.chroma_location),
+            full_range: self.wanted.full_range,
+        };
         if let Some(open) = self.session.as_mut().filter(|s| *s.setup() == setup) {
-            let (surface, written, source) = session.process(slot, crop, open)?;
-            return Ok(Picture::processed(surface, out, written, source));
+            let (surface, written) = session.process(slot, (crop, colour), open)?;
+            return Ok(Picture::new(surface, out, written));
         }
+        // Pictures the old session made may still be lent, and not done: it waits for them.
         self.session = None;
         let mut opened = ProcessSession::open(session.display(), setup).map_err(refused)?;
-        let made = session.process(slot, crop, &mut opened);
-        let (surface, written, source) = made.map_err(refused)?;
+        let made = session.process(slot, (crop, colour), &mut opened);
+        let (surface, written) = made.map_err(refused)?;
+        let mut picture = Picture::new(surface, out, written);
+        // A driver may take the job and fail it, which only waiting shows.
+        picture.wait().map_err(refused)?;
         self.session = Some(opened);
-        Ok(Picture::processed(surface, out, written, source))
+        Ok(picture)
     }
 
     /// Whether the picture just put out may be held rather than read out at once.
@@ -96,8 +109,7 @@ fn setup(wanted: &Process, crop: &Crop, held: usize) -> Result<(ProcessSetup, Cr
         rt_format,
         fourcc,
         held,
-        siting: place(wanted.chroma_location),
-        full_range: wanted.full_range,
+        halves: halves(crop.size, size),
     };
     let out = Crop {
         origin: [0, 0],
@@ -148,8 +160,24 @@ mod tests {
         };
         let (s, out) = setup(&wanted, &crop([1920, 1080], 2), 0).unwrap();
         assert_eq!((s.rt_format, s.fourcc), (rt_format::YUV420, FOURCC_NV12));
-        assert_eq!((s.siting, s.full_range), (0x05, true));
         assert_eq!(out, crop([1280, 720], 1));
+    }
+
+    #[test]
+    fn colour_alone_opens_no_other_session() {
+        let crop = crop([1920, 1080], 1);
+        let of = |chroma_location, full_range| {
+            let wanted = Process {
+                size: Some([640, 360]),
+                chroma_location,
+                full_range,
+                ..Process::default()
+            };
+            setup(&wanted, &crop, 2).unwrap().0
+        };
+        assert_eq!(of(0, false), of(2, true));
+        assert_eq!(of(0, false).halves, [[960, 540]]);
+        assert_eq!([place(0), place(2), place(9)], [0x06, 0x05, 0x06]);
     }
 
     #[test]

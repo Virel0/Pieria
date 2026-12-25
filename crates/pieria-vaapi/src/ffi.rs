@@ -54,6 +54,10 @@ pub(crate) type Status = c_int;
 
 /// `VA_STATUS_SUCCESS`.
 pub(crate) const STATUS_SUCCESS: Status = 0;
+/// `VA_STATUS_ERROR_ALLOCATION_FAILED`.
+pub(crate) const STATUS_ALLOCATION_FAILED: Status = 0x02;
+/// `VA_STATUS_ERROR_DECODING_ERROR`.
+pub(crate) const STATUS_DECODING_ERROR: Status = 0x17;
 
 /// `VAProfile` values, as the header numbers them.
 pub(crate) mod profile {

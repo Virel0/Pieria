@@ -4,11 +4,13 @@
 
 use std::ffi::c_int;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, MutexGuard};
 
 use super::Display;
+use super::context::{Buffers, Uses};
 use crate::ffi::{self, INVALID_ID, Id};
+use crate::unfinished::Unfinished;
 
 /// A surface, destroyed when it's dropped.
 pub(crate) struct Surface {
@@ -16,12 +18,27 @@ pub(crate) struct Surface {
     /// The size it was made at.
     extent: [u32; 2],
     fourcc: u32,
-    /// Whether work on it was submitted that nobody has waited for.
-    unwaited: AtomicBool,
-    /// Held while the surface is waited for, and from the beginning to the end of a picture
-    /// encoded from it: a driver fails a wait between the two.
-    claimed: Mutex<()>,
+    /// The jobs submitted on it that nobody has waited for. It is claimed while it's waited for,
+    /// and while one is submitted.
+    jobs: Unfinished<Job>,
+    /// What the driver answered to the last wait for one.
+    last: AtomicI32,
     display: Arc<Display>,
+}
+
+/// What an unfinished job on a surface keeps.
+struct Job {
+    _made_of: Buffers,
+    uses: Uses,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // The job is over, so those on what it read are too, and what they use may go.
+        for surface in &self.uses.reads {
+            let _ = surface.wait();
+        }
+    }
 }
 
 impl Surface {
@@ -59,8 +76,8 @@ impl Surface {
                     id,
                     extent,
                     fourcc,
-                    unwaited: AtomicBool::new(false),
-                    claimed: Mutex::new(()),
+                    jobs: Unfinished::new(),
+                    last: AtomicI32::new(ffi::STATUS_SUCCESS),
                     display: Arc::clone(display),
                 })
             })
@@ -85,45 +102,71 @@ impl Surface {
 
     /// Keeps every other holder from waiting for the surface until what is given is dropped.
     pub(crate) fn claim(&self) -> MutexGuard<'_, ()> {
-        // Nothing is kept in it, so a holder that panicked left nothing half done.
-        self.claimed.lock().unwrap_or_else(PoisonError::into_inner)
+        self.jobs.claim()
     }
 
-    /// Waits for everything submitted on the surface.
+    /// Holds what a job about to be submitted on the surface is made of and `uses`, until somebody
+    /// waited for the surface.
+    pub(super) fn hold(&self, made_of: Buffers, uses: Uses) {
+        self.jobs.begin(Job {
+            _made_of: made_of,
+            uses,
+        });
+    }
+
+    /// Waits for the jobs on the surface, if any is left, and says whether the last one went wrong,
+    /// whoever waited for it. Without one the driver isn't asked: one measured crashed when asked
+    /// about a picture that was done, whose context was gone.
     pub(crate) fn wait(&self) -> Result<(), ffi::Status> {
-        let _claim = self.claim();
-        // Cleared before waiting: work submitted after the wait began is marked by whoever
-        // submits it, which nobody does while another holds the surface.
-        self.unwaited.store(false, Ordering::Release);
-        // SAFETY: an initialised display and a surface it made, not yet destroyed.
-        match unsafe { (self.display.f.sync_surface)(self.display.handle, self.id) } {
+        let waited = self.jobs.wait(|| {
+            let status = self.sync();
+            // Where decoding failed the job is over, though what it made is damaged. Any other
+            // failure doesn't say that it is.
+            let over = matches!(status, ffi::STATUS_SUCCESS | ffi::STATUS_DECODING_ERROR);
+            self.last.store(status, Ordering::Relaxed);
+            (over, status)
+        });
+        match waited.unwrap_or_else(|| self.last.load(Ordering::Relaxed)) {
             ffi::STATUS_SUCCESS => Ok(()),
             status => Err(status),
         }
     }
 
-    /// Notes that the picture in the surface goes on without being waited for.
-    pub(crate) fn leave_unwaited(&self) {
-        self.unwaited.store(true, Ordering::Release);
+    /// Asks the driver to finish everything on the surface, whose context is still open.
+    pub(super) fn sync(&self) -> ffi::Status {
+        // SAFETY: an initialised display and a surface it made, not yet destroyed.
+        unsafe { (self.display.f.sync_surface)(self.display.handle, self.id) }
     }
+}
 
-    /// Waits for the surface if a picture in it went on unwaited and nobody has waited since:
-    /// a driver fails a later wait on a surface decoded into again before the last decode into
-    /// it was waited for.
-    pub(crate) fn settle(&self) -> Result<(), ffi::Status> {
-        if self.unwaited.load(Ordering::Acquire) {
-            self.wait()?;
-        }
-        Ok(())
+/// Waits for every job on `surfaces`, a session's own, which it's about to let go of with the context
+/// that jobs on one use the others through. Whether they are over: where the driver won't say so,
+/// none of them is ever destroyed.
+pub(super) fn finish<'a>(surfaces: impl Iterator<Item = &'a Arc<Surface>> + Clone) -> bool {
+    for surface in surfaces.clone() {
+        let _ = surface.wait();
     }
+    let left = surfaces.clone().any(|s| s.jobs.any());
+    if left {
+        surfaces.for_each(|s| std::mem::forget(Arc::clone(s)));
+    }
+    !left
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        let _ = self.wait();
+        if self.jobs.any() {
+            // The driver won't say that the jobs are over, so nothing they use may go: it is left
+            // to the end of the process, with the display.
+            std::mem::forget(self.jobs.take());
+            std::mem::forget(Arc::clone(&self.display));
+            return;
+        }
         let mut id = self.id;
         let one: c_int = 1;
-        // SAFETY: a surface this display made, destroyed once, by its last holder; whoever
-        // submitted work on it waits for it before letting go. The ID is a live local's.
+        // SAFETY: a surface this display made, destroyed once, by its last holder, with no job on
+        // it left; a job that reads it holds it. The ID is a live local's.
         let _ = unsafe { (self.display.f.destroy_surfaces)(self.display.handle, &mut id, one) };
     }
 }

@@ -18,8 +18,9 @@ use crate::nodes::Node;
 use crate::sys::{Display, EncodeSession, EncodeSetup, Libva};
 
 /// Pictures in flight: each has its own source surface and coded buffer, so the GPU encodes
-/// while the next picture is read and uploaded, as the Vulkan and NVENC encoders keep.
-const SLOTS: usize = 4;
+/// one while the next is read and uploaded. More were no faster, and each takes two pictures of
+/// the GPU's memory (`docs/decisions/gpu-vaapi-encode.md`).
+const SLOTS: usize = 2;
 
 /// Why a node didn't take the settings.
 #[derive(Debug)]

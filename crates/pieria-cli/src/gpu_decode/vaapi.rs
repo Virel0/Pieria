@@ -153,5 +153,7 @@ pub(crate) fn failure(e: DecodeError) -> Failure {
         DecodeError::Write(_) => 1,
         _ => 5,
     };
-    Failure::new(code, e.to_string())
+    use DecodeError as E;
+    let driver = matches!(e, E::Va(..) | E::Driver(_) | E::Unsupported(_));
+    Failure::new(code, e.to_string()).by_driver(driver)
 }

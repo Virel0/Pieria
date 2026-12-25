@@ -10,6 +10,29 @@
 
 use std::sync::Arc;
 
+use pieria_core::Limits;
+
+/// How much the surfaces beyond those a stream needs may take together, as so many times
+/// [`Limits::max_allocation`]: 256 MiB by default, ten 3840x2160 surfaces of 10-bit samples.
+const SPARE_ALLOCATIONS: u64 = 4;
+
+/// How many of `wanted` surfaces beyond those a stream needs may be made for 4:2:0 pictures of
+/// `extent` with `sample_bytes` a sample: none where one alone goes past
+/// [`Limits::max_allocation`], and no more than [`SPARE_ALLOCATIONS`] allows together.
+pub(crate) fn spares(
+    limits: &Limits,
+    (extent, sample_bytes): ([u32; 2], u64),
+    wanted: usize,
+) -> usize {
+    let [width, height] = extent.map(|v| u64::from(v.next_multiple_of(16)));
+    let bytes = (width * height * 3 / 2).saturating_mul(sample_bytes);
+    if bytes == 0 || limits.allocation(bytes, 0).is_err() {
+        return 0;
+    }
+    let most = limits.max_allocation.saturating_mul(SPARE_ALLOCATIONS) / bytes;
+    usize::try_from(most).map_or(wanted, |most| most.min(wanted))
+}
+
 /// The surfaces: one for each slot, and spares.
 pub(crate) struct Slots<T> {
     held: Vec<Arc<T>>,
@@ -32,7 +55,7 @@ impl<T> Slots<T> {
     }
 
     /// Every surface, the slots' first.
-    pub(crate) fn all(&self) -> impl Iterator<Item = &Arc<T>> {
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Arc<T>> + Clone {
         self.held.iter().chain(&self.spare)
     }
 

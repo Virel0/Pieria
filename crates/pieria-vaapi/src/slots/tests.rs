@@ -79,3 +79,20 @@ fn never_writes_a_surface_somebody_reads_and_never_runs_dry() {
         assert!(most >= spare as usize, "{spare} spares were never all used");
     }
 }
+
+#[test]
+fn spares_stay_within_the_limits() {
+    let limits = Limits::default();
+    // 1920x1088 takes 3 MB at 8 bits, 3840x2160 25 MB at 10, 7680x4320 100 MB.
+    assert_eq!(spares(&limits, ([1920, 1080], 1), 8), 8);
+    assert_eq!(spares(&limits, ([3840, 2160], 2), 8), 8);
+    assert_eq!(spares(&limits, ([3840, 2160], 2), 30), 10);
+    assert_eq!(spares(&limits, ([7680, 4320], 2), 8), 0);
+    let tight = Limits {
+        max_allocation: 4 << 20,
+        ..limits
+    };
+    assert_eq!(spares(&tight, ([1920, 1080], 1), 8), 5);
+    assert_eq!(spares(&tight, ([3840, 2160], 2), 8), 0);
+    assert_eq!(spares(&tight, ([0, 1080], 1), 8), 0);
+}

@@ -91,7 +91,7 @@ Pieria already has, with no codec of its own:
   use it yet, and `--api cpu` with processing stays refused (status 2) for every codec.
 - **Pictures stay on the GPU between VA-API's decoder and encoder** (Decided 2026-12-25): where both
   are on one render node, the encoder takes the decoder's surface (`gpu-vaapi.md`,
-  `gpu-vaapi-encode.md`), up to twelve lent at once. Everything else crosses in host memory as
+  `gpu-vaapi-encode.md`), up to eight lent at once. Everything else crosses in host memory as
   before: another GPU, another encoder, and any picture the decoder or the encoder can't share.
   Which it is, is settled picture by picture, so nothing has to be known before writing, and the
   output is the same either way but for the rows a decoder wrote below the crop.
@@ -100,6 +100,10 @@ Pieria already has, with no codec of its own:
   were refused before (status 4). Tone mapping, burned-in subtitles and Dolby Vision still need
   Vulkan. `--api vaapi` with processing stays refused (status 2). A driver that lists the
   processing and then refuses it fails at the first picture, before anything is written (status 4).
+  A driver may also fail later, when a picture is waited for. If nothing has been written, the run
+  starts again with its pictures copied, and if the driver fails that too it is status 4, so the
+  host can take another tool. Once something has been written it is status 5 with the driver's
+  answer, as for any run that stops part way.
 - **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264, H.265 and MPEG-2, read with
   `pieria-ts` a PES packet at a time, a packet without a time belonging to the picture before it.
   The timeline is the file's own clock, unwrapped from its earliest time, as `pieria probe`

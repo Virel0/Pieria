@@ -1,14 +1,13 @@
 //! An encoding session on one display: its config, context, surfaces and coded buffers, the
 //! buffers each picture is encoded with, and the pictures' way in and bitstreams' way out.
 
-use std::ffi::{c_int, c_void};
-use std::mem::size_of;
-use std::ptr;
 use std::sync::Arc;
 
 use pieria_core::Limits;
 
-use super::Display;
+use super::context::{Buffers, Config, Context, Failed, Plain, Uses};
+use super::surface::finish;
+use super::{Display, Surface};
 use crate::encode::error::EncodeError;
 use crate::encode::params::Param;
 use crate::ffi::enc::{
@@ -45,15 +44,16 @@ pub(crate) struct EncodeSetup {
     pub(crate) coded_capacity: u32,
 }
 
-/// An encoding session. Dropping it waits for the driver, then destroys what it made, in
-/// reverse, then lets go of the pictures lent to it and its display.
+/// An encoding session. Dropping it waits for its jobs, then lets go of what it made: its coded
+/// buffers, its context, its surfaces and the pictures lent to it, and its display, in that order.
 pub(crate) struct EncodeSession {
     setup: EncodeSetup,
-    config: Id,
-    context: Id,
-    /// The source surfaces, one per slot, then the reconstructed pictures', one more.
-    surfaces: Vec<Id>,
-    coded: Vec<Id>,
+    context: Arc<Context>,
+    /// The source surfaces, one per slot: none until a picture is first copied in.
+    sources: Vec<Arc<Surface>>,
+    /// The reconstructed pictures', one more than the slots.
+    reconstructed: Vec<Arc<Surface>>,
+    coded: Vec<Arc<Buffers>>,
     /// How pictures go in: through an image derived from the surface, or one of Pieria's.
     upload: io::Upload,
     /// The picture lent that each slot encodes from in place of its source surface, held until
@@ -68,10 +68,6 @@ pub(crate) struct EncodeSession {
     display: Arc<Display>,
 }
 
-/// A structure libva takes in a parameter buffer: plain `#[repr(C)]` data translated from its
-/// headers, whose bytes a driver reads as the C structure.
-trait Plain: Copy {}
-
 impl Plain for SequenceParameter {}
 impl Plain for PictureParameter {}
 impl Plain for SliceParameter {}
@@ -83,22 +79,6 @@ impl Plain for Misc<MiscRateControl> {}
 impl Plain for Misc<MiscFrameRate> {}
 impl Plain for Misc<MiscHrd> {}
 impl Plain for Misc<MiscQualityLevel> {}
-
-/// Buffers created for one picture, destroyed when it is dropped.
-struct Buffers<'a> {
-    display: &'a Display,
-    ids: Vec<Id>,
-}
-
-impl Drop for Buffers<'_> {
-    fn drop(&mut self) {
-        for &id in &self.ids {
-            // SAFETY: a buffer this display created for the session's context, destroyed once;
-            // the picture it was rendered into has ended, and drivers keep what they still read.
-            let _ = unsafe { (self.display.f.destroy_buffer)(self.display.handle, id) };
-        }
-    }
-}
 
 pub(super) fn va(call: &'static str, status: ffi::Status) -> Result<(), EncodeError> {
     match status {
@@ -114,11 +94,31 @@ impl EncodeSession {
         setup: EncodeSetup,
         limits: &Limits,
     ) -> Result<Self, EncodeError> {
+        let mut attribs = [
+            ConfigAttrib {
+                type_: attrib::RT_FORMAT,
+                value: setup.rt_format,
+            },
+            ConfigAttrib {
+                type_: enc_attrib::RATE_CONTROL,
+                value: setup.rate_control,
+            },
+            ConfigAttrib {
+                type_: enc_attrib::PACKED_HEADERS,
+                value: setup.packed_headers,
+            },
+        ];
+        let does = (setup.profile, setup.entrypoint);
+        let config = Config::new(&display, does, &mut attribs).map_err(failed)?;
+        // One for every picture in flight, and one for the reference of the oldest.
+        let reconstructed = surfaces(&display, &setup, setup.slots + 1)?;
+        let flag = ffi::PROGRESSIVE;
+        let context = Context::new(config, setup.coded, flag, &reconstructed).map_err(failed)?;
         let mut session = Self {
             setup,
-            config: INVALID_ID,
-            context: INVALID_ID,
-            surfaces: Vec::new(),
+            context,
+            sources: Vec::new(),
+            reconstructed,
             coded: Vec::new(),
             upload: io::Upload::Untried,
             lent: (0..setup.slots).map(|_| None).collect(),
@@ -127,137 +127,38 @@ impl EncodeSession {
             limits: *limits,
             display,
         };
-        session.create_config()?;
-        session.create_surfaces()?;
-        session.create_context()?;
         session.create_coded()?;
         Ok(session)
     }
 
-    fn create_config(&mut self) -> Result<(), EncodeError> {
-        let s = &self.setup;
-        let mut attribs = [
-            ConfigAttrib {
-                type_: attrib::RT_FORMAT,
-                value: s.rt_format,
-            },
-            ConfigAttrib {
-                type_: enc_attrib::RATE_CONTROL,
-                value: s.rate_control,
-            },
-            ConfigAttrib {
-                type_: enc_attrib::PACKED_HEADERS,
-                value: s.packed_headers,
-            },
-        ];
-        let count = c_int::try_from(attribs.len()).unwrap_or(0);
-        let d = &self.display;
-        // SAFETY: an initialised display; `attribs` holds `count` attributes the driver reads;
-        // the ID is written to a live field.
-        va("vaCreateConfig", unsafe {
-            (d.f.create_config)(
-                d.handle,
-                s.profile,
-                s.entrypoint,
-                attribs.as_mut_ptr(),
-                count,
-                &mut self.config,
-            )
-        })
-    }
-
-    fn create_surfaces(&mut self) -> Result<(), EncodeError> {
-        let [width, height] = self.setup.coded;
-        // Each slot's source surface, then a reconstruction for every picture in flight and one
-        // for the reference of the oldest.
-        let total = 2 * self.setup.slots + 1;
-        let count = u32::try_from(total).map_err(|_| EncodeError::Invalid("too many surfaces"))?;
-        let mut surfaces = vec![INVALID_ID; total];
-        let d = &self.display;
-        // SAFETY: an initialised display; `surfaces` has room for the `count` IDs written, and
-        // no attributes are passed.
-        let status = unsafe {
-            (d.f.create_surfaces)(
-                d.handle,
-                self.setup.rt_format,
-                width,
-                height,
-                surfaces.as_mut_ptr(),
-                count,
-                ptr::null_mut(),
-                0,
-            )
-        };
-        va("vaCreateSurfaces", status)?;
-        let made = surfaces.iter().all(|&s| s != INVALID_ID);
-        self.surfaces = surfaces;
-        if !made {
-            return Err(EncodeError::Driver("fewer surfaces than asked for"));
-        }
-        Ok(())
-    }
-
-    fn create_context(&mut self) -> Result<(), EncodeError> {
-        let [width, height] = self.setup.coded.map(|v| c_int::try_from(v).unwrap_or(0));
-        let count = c_int::try_from(self.surfaces.len()).unwrap_or(0);
-        let d = &self.display;
-        // SAFETY: an initialised display and a config it made; the surfaces are its own,
-        // `count` of them; the ID is written to a live field.
-        va("vaCreateContext", unsafe {
-            (d.f.create_context)(
-                d.handle,
-                self.config,
-                width,
-                height,
-                ffi::PROGRESSIVE,
-                self.surfaces.as_mut_ptr(),
-                count,
-                &mut self.context,
-            )
-        })
-    }
-
     fn create_coded(&mut self) -> Result<(), EncodeError> {
         for _ in 0..self.setup.slots {
-            let mut id = INVALID_ID;
-            let d = &self.display;
-            // SAFETY: an initialised display and its context; no data is given, so the driver
-            // allocates the buffer's `coded_capacity` bytes itself; the ID is written to a live
-            // local.
-            va("vaCreateBuffer", unsafe {
-                (d.f.create_buffer)(
-                    d.handle,
-                    self.context,
-                    buffer::CODED,
-                    self.setup.coded_capacity,
-                    1,
-                    ptr::null_mut(),
-                    &mut id,
-                )
-            })?;
-            self.coded.push(id);
+            let size = self.setup.coded_capacity;
+            let made = Buffers::empty(&self.context, buffer::CODED, size).map_err(failed)?;
+            self.coded.push(Arc::new(made));
         }
         Ok(())
     }
 
-    /// The source surface of `slot`.
-    fn source(&self, slot: usize) -> Result<Id, EncodeError> {
-        self.surfaces
-            .get(slot)
-            .copied()
-            .filter(|_| slot < self.setup.slots)
+    /// The source surface of `slot`, made with the others' the first time one is needed: pictures
+    /// lent are encoded from their own.
+    fn source(&mut self, slot: usize) -> Result<Arc<Surface>, EncodeError> {
+        if self.sources.is_empty() {
+            self.sources = surfaces(&self.display, &self.setup, self.setup.slots)?;
+        }
+        (self.sources.get(slot).map(Arc::clone))
             .ok_or(EncodeError::Invalid("a slot past the encoder's"))
     }
 
     /// The surface reconstruction `index` (0 to the slots' count) goes to.
     pub(crate) fn reconstructed(&self, index: usize) -> Id {
-        let at = self.setup.slots + index % (self.setup.slots + 1);
-        self.surfaces.get(at).copied().unwrap_or(INVALID_ID)
+        let at = index % (self.setup.slots + 1);
+        self.reconstructed.get(at).map_or(INVALID_ID, |s| s.id())
     }
 
     /// The coded buffer of `slot`.
     pub(crate) fn coded(&self, slot: usize) -> Id {
-        self.coded.get(slot).copied().unwrap_or(INVALID_ID)
+        self.coded.get(slot).map_or(INVALID_ID, |b| b.id())
     }
 
     /// How many pictures may be in flight.
@@ -265,57 +166,20 @@ impl EncodeSession {
         self.setup.slots
     }
 
-    /// Creates a buffer of `kind` holding `item`, or `bytes` where given.
-    fn buffer<T: Plain>(
-        &self,
-        kind: i32,
-        item: &T,
-        made: &mut Buffers<'_>,
-    ) -> Result<(), EncodeError> {
-        let size = u32::try_from(size_of::<T>()).unwrap_or(0);
-        self.raw_buffer(kind, ptr::from_ref(item).cast::<c_void>(), size, made)
-    }
-
-    fn raw_buffer(
-        &self,
-        kind: i32,
-        data: *const c_void,
-        size: u32,
-        made: &mut Buffers<'_>,
-    ) -> Result<(), EncodeError> {
-        let mut id = INVALID_ID;
-        let d = &self.display;
-        // SAFETY: an initialised display and its context; `data` points to `size` bytes of plain
-        // data, live during the call, which the driver copies and doesn't write; the ID is
-        // written to a live local.
-        va("vaCreateBuffer", unsafe {
-            (d.f.create_buffer)(
-                d.handle,
-                self.context,
-                kind,
-                size,
-                1,
-                data.cast_mut(),
-                &mut id,
-            )
-        })?;
-        made.ids.push(id);
-        Ok(())
-    }
-
-    /// Creates the buffers `param` stands for.
-    fn param_buffers(&self, param: &Param, made: &mut Buffers<'_>) -> Result<(), EncodeError> {
+    /// Adds the buffers `param` stands for to `made`.
+    fn param_buffers(param: &Param, made: &mut Buffers) -> Result<(), Failed> {
+        use std::slice::from_ref;
         match param {
-            Param::H264Sequence(p) => self.buffer(buffer::SEQUENCE_PARAMETER, &**p, made),
-            Param::H264Picture(p) => self.buffer(buffer::PICTURE_PARAMETER, &**p, made),
-            Param::H264Slice(p) => self.buffer(buffer::SLICE_PARAMETER, &**p, made),
-            Param::HevcSequence(p) => self.buffer(buffer::SEQUENCE_PARAMETER, &**p, made),
-            Param::HevcPicture(p) => self.buffer(buffer::PICTURE_PARAMETER, &**p, made),
-            Param::HevcSlice(p) => self.buffer(buffer::SLICE_PARAMETER, &**p, made),
-            Param::RateControl(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
-            Param::FrameRate(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
-            Param::Hrd(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
-            Param::QualityLevel(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
+            Param::H264Sequence(p) => made.add(buffer::SEQUENCE_PARAMETER, from_ref(&**p)),
+            Param::H264Picture(p) => made.add(buffer::PICTURE_PARAMETER, from_ref(&**p)),
+            Param::H264Slice(p) => made.add(buffer::SLICE_PARAMETER, from_ref(&**p)),
+            Param::HevcSequence(p) => made.add(buffer::SEQUENCE_PARAMETER, from_ref(&**p)),
+            Param::HevcPicture(p) => made.add(buffer::PICTURE_PARAMETER, from_ref(&**p)),
+            Param::HevcSlice(p) => made.add(buffer::SLICE_PARAMETER, from_ref(&**p)),
+            Param::RateControl(p) => made.add(buffer::MISC_PARAMETER, from_ref(p)),
+            Param::FrameRate(p) => made.add(buffer::MISC_PARAMETER, from_ref(p)),
+            Param::Hrd(p) => made.add(buffer::MISC_PARAMETER, from_ref(p)),
+            Param::QualityLevel(p) => made.add(buffer::MISC_PARAMETER, from_ref(p)),
             Param::Packed {
                 kind,
                 data,
@@ -328,11 +192,8 @@ impl EncodeSession {
                     has_emulation_bytes: u8::from(*emulation_prevented),
                     ..PackedHeaderParameter::default()
                 };
-                self.buffer(buffer::PACKED_HEADER_PARAMETER, &header, made)?;
-                let size = u32::try_from(data.len())
-                    .map_err(|_| EncodeError::Invalid("a packed header past 4 GiB"))?;
-                let bytes = data.as_ptr().cast::<c_void>();
-                self.raw_buffer(buffer::PACKED_HEADER_DATA, bytes, size, made)
+                made.add(buffer::PACKED_HEADER_PARAMETER, from_ref(&header))?;
+                made.add_bytes(buffer::PACKED_HEADER_DATA, data)
             }
         }
     }
@@ -340,67 +201,47 @@ impl EncodeSession {
     /// Encodes the picture in `slot`, lent or in its source surface, with `params`.
     pub(crate) fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError> {
         let source = self.input(slot)?;
-        let mut made = Buffers {
-            display: &self.display,
-            ids: Vec::with_capacity(2 * params.len()),
-        };
+        let mut made = Buffers::new(&self.context);
         for param in params {
-            self.param_buffers(param, &mut made)?;
+            Self::param_buffers(param, &mut made).map_err(failed)?;
         }
-        let count = c_int::try_from(made.ids.len()).unwrap_or(0);
-        let d = &self.display;
-        // The decoder may wait for a surface it lent at any time, but not until this has ended.
-        let lent = self.lent.get(slot).and_then(Option::as_ref);
-        let _claim = lent.map(|picture| picture.surface().claim());
-        // SAFETY: an initialised display, its context and a surface of the display's, the
-        // session's own or one held while it's lent (`lent`).
-        va("vaBeginPicture", unsafe {
-            (d.f.begin_picture)(d.handle, self.context, source)
-        })?;
-        // SAFETY: the buffers were made for this context, `count` of them; the driver reads the
-        // list during the call.
-        let rendered = va("vaRenderPicture", unsafe {
-            (d.f.render_picture)(d.handle, self.context, made.ids.as_mut_ptr(), count)
-        });
-        // SAFETY: ends the picture begun above, whether rendering failed or not, so the context
-        // is ready for the next.
-        let ended = va("vaEndPicture", unsafe {
-            (d.f.end_picture)(d.handle, self.context)
-        });
-        rendered.and(ended)
+        let uses = Uses {
+            reads: self.reconstructed.iter().map(Arc::clone).collect(),
+            _writes: self.coded.get(slot).map(Arc::clone),
+        };
+        made.submit(&source, uses).map_err(failed)
     }
+}
+
+/// `count` surfaces of the size `setup` encodes at.
+fn surfaces(
+    display: &Arc<Display>,
+    setup: &EncodeSetup,
+    count: usize,
+) -> Result<Vec<Arc<Surface>>, EncodeError> {
+    let formats = (setup.rt_format, setup.fourcc);
+    let made = Surface::make(display, formats, setup.coded, count)
+        .map_err(|status| EncodeError::Va("vaCreateSurfaces", status))?;
+    if made.len() == count {
+        Ok(made)
+    } else {
+        Err(EncodeError::Driver("fewer surfaces than asked for"))
+    }
+}
+
+fn failed((call, status): Failed) -> EncodeError {
+    EncodeError::Va(call, status)
 }
 
 impl Drop for EncodeSession {
     fn drop(&mut self) {
-        for picture in self.lent.iter_mut().flatten() {
-            let _ = picture.wait();
-        }
-        let d = &self.display;
-        // SAFETY: each object was made on this display, is destroyed once, after what was made
-        // from it (the coded buffers and the image before the context, the context before the
-        // surfaces and its config), and only if it was made. Waiting on each source surface
-        // first lets the driver finish every picture in flight.
-        unsafe {
-            for &s in &self.surfaces {
-                let _ = (d.f.sync_surface)(d.handle, s);
-            }
-            for &b in &self.coded {
-                let _ = (d.f.destroy_buffer)(d.handle, b);
-            }
-            if let io::Upload::Own(image) = self.upload {
-                let _ = (d.f.destroy_image)(d.handle, image.image_id);
-            }
-            if self.context != INVALID_ID {
-                let _ = (d.f.destroy_context)(d.handle, self.context);
-            }
-            if !self.surfaces.is_empty() {
-                let count = c_int::try_from(self.surfaces.len()).unwrap_or(0);
-                let _ = (d.f.destroy_surfaces)(d.handle, self.surfaces.as_mut_ptr(), count);
-            }
-            if self.config != INVALID_ID {
-                let _ = (d.f.destroy_config)(d.handle, self.config);
-            }
+        let lent = self.lent.iter().flatten().map(Picture::surface);
+        let own = self.sources.iter().chain(&self.reconstructed);
+        if let (true, io::Upload::Own(image)) = (finish(lent.chain(own)), &self.upload) {
+            let d = &self.display;
+            // SAFETY: an image made on this display, destroyed once; every job on the surfaces it
+            // was copied to is over.
+            let _ = unsafe { (d.f.destroy_image)(d.handle, image.image_id) };
         }
     }
 }

@@ -13,11 +13,13 @@ use crate::lent::Picture as Lent;
 use crate::open::open;
 use crate::process::{Process, Processor};
 use crate::readback::Crop;
+use crate::slots::spares;
 use crate::sys::Session;
 
 /// How many surfaces a decoder has beyond its slots' where its pictures are processed: each keeps
-/// the surface it was made from until it is waited for. Without a spare one the decoder waits.
-const SOURCES: usize = 6;
+/// the surface it was made from until it is waited for. Without a spare one the decoder waits. More
+/// were slower (`docs/benchmarks/2026-12-25-transcode-surfaces.md`).
+const SOURCES: usize = 2;
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
@@ -296,6 +298,8 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             (None, Some(lending)) => lending.spare,
             (None, None) => 0,
         };
+        let sample_bytes = if format.bit_depth > 8 { 2 } else { 1 };
+        let spare = spares(&self.limits, (format.coded_extent, sample_bytes), spare);
         let open = |spare| {
             let wanted = (format, profiles, spare);
             open(self.vaapi, self.device, wanted, &self.limits)
@@ -401,9 +405,6 @@ impl Opened {
         }
         let read = to.read;
         let lent = read && to.lending.is_some_and(|to| self.lend(slot, crop, to));
-        if !read {
-            self.session.leave_unwaited(usize::from(slot))?;
-        }
         if !read || lent {
             let frame = Frame {
                 size: [width, height],
@@ -444,7 +445,7 @@ impl Opened {
         }
         let held = to.lending.as_ref().map_or(0, |l| l.spare);
         let at = (usize::from(slot), &crop);
-        let mut picture = processor.run(&mut self.session, at, held)?;
+        let mut picture = processor.run(&mut self.session, at, (held, &self.limits))?;
         let size = picture.size();
         self.frame.clear();
         match to.lending {

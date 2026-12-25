@@ -20,6 +20,7 @@ use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
 use super::units::{self, ParameterSets};
 use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
+use give::give;
 
 /// A decoded picture on its way to the encoder.
 #[derive(Debug)]
@@ -431,7 +432,7 @@ fn part(
             if p.size != shape.size || p.depth != shape.depth {
                 return Err(std::io::Error::other(OTHER_SHAPE));
             }
-            give(&mut p, room)?;
+            give(&mut p, room, &mut aborted)?;
             times.push(p.ns);
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(p.data);
@@ -464,31 +465,6 @@ fn part(
 
 const OTHER_SHAPE: &str = "a picture of another size or depth";
 
-/// Puts `p` in `room`: a picture lent goes on as it is where the encoder takes such, and
-/// elsewhere is read into host memory first.
-fn give(p: &mut Decoded, room: Room<'_>) -> std::io::Result<()> {
-    if let Some(mut picture) = p.lent.take() {
-        if let Room::Lent(_, to) = room {
-            *to = Some(picture);
-            return Ok(());
-        }
-        (picture.read(&Limits::default(), &mut p.data))
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-    }
-    let bytes = match &room {
-        Room::Fixed(picture) => picture.len(),
-        Room::Buffer(picture) | Room::Lent(picture, _) => picture.len(),
-    };
-    if p.data.len() != bytes {
-        return Err(std::io::Error::other(OTHER_SHAPE));
-    }
-    match room {
-        Room::Fixed(picture) => picture.copy_from_slice(&p.data),
-        Room::Buffer(picture) | Room::Lent(picture, _) => std::mem::swap(picture, &mut p.data),
-    }
-    Ok(())
-}
-
 /// A frame's duration at `frame_rate`, in nanoseconds.
 fn frame_ns([num, den]: [u32; 2]) -> i64 {
     i64::from(den) * 1_000_000_000 / i64::from(num.max(1))
@@ -498,5 +474,6 @@ fn missing() -> Failure {
     Failure::new(5, "a segment that no picture falls in")
 }
 
+mod give;
 #[cfg(test)]
 mod tests;
