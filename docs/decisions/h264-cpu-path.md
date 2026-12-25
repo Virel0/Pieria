@@ -15,9 +15,20 @@ and handles them as it does a GPU's.
   found, so on a Linux machine with a GPU the answer is a directory listing and `auto` chooses as
   before. The choice is made before decoding starts: a GPU that fails part way never hands a
   stream to the processor, as VA-API never takes over from Vulkan Video (`gpu-vaapi.md`).
+- **9 and 10 bits:** with `auto` and no `--device`, `gpu-decode`, `trickplay` and `black-frames`
+  send H.264 of 9 or 10 bits at 4:2:0 to the processor on every machine, as MPEG-2 always goes
+  there: no GPU interface here decodes it, so with a GPU the job would only end with status 4.
+  What counts is the sample format, not the profile named: a stream that says High 10 and holds
+  8 bits keeps the choice above, as every 8-bit stream does. Where a file was probed (`trickplay`,
+  `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to its first
+  sequence parameter set, at most 16 MiB of them, and then decodes those first. Only an H.264
+  stream under `auto` is read ahead. A named GPU interface or `--device` still ends with status 4,
+  and so does a stream that begins at 8 bits on a GPU and turns to 10 part way. `transcode`
+  isn't connected yet: `auto` gives such a file to the processor only on a machine with no GPU
+  interface, as before.
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
-  profiles other than Baseline, Main and High, formats other than 4:2:0 at 8 bits, slice
-  groups, data partitioning, SP and SI slices. The status is 4, as the GPU path gives for what
+  profiles other than Baseline, Main, High, High 10 and High 4:2:2 at 4:2:0, formats other than
+  4:2:0 at 8, 9 or 10 bits, slice groups, data partitioning, SP and SI slices. The status is 4, as the GPU path gives for what
   it doesn't decode. Field pictures (PAFF) and MBAFF frames are decoded, as `pieria-h264`
   decodes them (decided 2026-12-14). A sequence parameter set can change at any IDR picture,
   so a refused picture can come part way, after pictures were handed on:
@@ -28,12 +39,13 @@ and handles them as it does a GPU's.
   - `transcode` leaves the segments already whole and listed and the list not ended, as it does
     when a GPU stops part way; the segment the picture fell in is neither written nor listed.
   `black-frames` prints nothing then, as on a GPU.
-- **Output:** the GPU path's. Each frame is NV12, cropped, in output order, with the tag of the
+- **Output:** the GPU path's. Each frame is NV12, or P010 at 9 and 10 bits, cropped, in output order, with the tag of the
   unit its first slice came in, so `gpu-decode` writes the same bytes (raw or YUV4MPEG2), and
   `trickplay`, `black-frames` and `transcode` time and use pictures as they use a GPU's. The
   summary's `api` and the jobs' `decoder` say `cpu`; `gpu-decode`'s `device` says `processor`,
   its setup time is 0, and its format (profile, level, sizes, `interlaced`) is the first
-  picture's sequence's, worked out as the GPU path works it out. Its stats are the GPU path's
+  picture's sequence's, worked out as the GPU path works it out, with the depth the sequence
+  says (9 for 9 bits, written in P010's top bits, and as 10-bit samples in YUV4MPEG2). Its stats are the GPU path's
   counters; the decoder's own damaged slices and concealed macroblocks aren't in the summary.
 - **Threads:** pictures decode on one thread more than the processors offered, at most 16, as
   ffmpeg's decoder takes (`threads.md`), or on `--threads` in `trickplay` and `black-frames`; `black-frames` then measures on one thread, as
@@ -59,7 +71,8 @@ ones checked against ffmpeg for the GPU path. A machine with a GPU keeps the GPU
 choices and the owner's routing rules (`gpu-per-device.md`, `nvdec.md`) don't change, and a GPU
 that fails is reported rather than covered by a slower path. Refusing what the decoder doesn't do
 yet is better than wrong pictures: Melete falls back to ffmpeg for those files, as it does today
-where no GPU decodes them.
+where no GPU decodes them. For 10 bits there is no GPU path to keep, so nothing is lost by the
+processor taking it everywhere (decided 2026-12-24).
 
 Checked: a stream whose third IDR picture begins a High 10 sequence, after 12 frames (a field
 picture until fields were decoded): `gpu-decode` leaves no OUT, raw or YUV4MPEG2; `trickplay`
@@ -81,6 +94,14 @@ picture as ffmpeg's decoder does, at its file's time. On a machine with no GPU i
 chose the processor and the existing tests that accept either a GPU's result or status 4 now
 check the processor's result.
 
+At 9 and 10 bits (2026-12-24): `gpu-decode` with no `--api` writes the frames of four 10-bit
+streams (CAVLC, CABAC, MBAFF, field pictures), three of them from Matroska too, and of a 9-bit
+one as YUV4MPEG2, as ffmpeg's decoder does by CRC-32; `trickplay` takes the keyframes ffmpeg takes
+from a High 10 file, and `black-frames` gives every second of its four windows what ffmpeg's
+`blackframe` gave, with the default threads, one and three. The choice is tested for every
+interface, codec and device, and the reading ahead for a stream cut before its first sequence
+parameter set, one with none, and one that turns to 10 bits after beginning at 8.
+
 Speed, on a 300-second 1080p High H.264 file made from `testsrc2` (B-frames, a keyframe every 4
 s), on a 16-core aarch64 machine against ffmpeg 9.0 with its default threads, median of three runs
 after one: `trickplay --width 320 --interval 10` took 0.27 s to ffmpeg's 0.44 s (0.87 s of CPU
@@ -89,4 +110,4 @@ to 0.55 s, peak 75 MiB to 77 MiB); `black-frames` over a 60-second window took 1
 frames on the processor are slower than ffmpeg's: the speed rule (`speed-and-memory.md`) isn't
 met there yet, and `auto` uses it only where the job otherwise fails with status 4.
 
-Date: 2026-12-14
+Date: 2026-12-24

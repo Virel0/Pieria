@@ -261,3 +261,23 @@ fn measures_the_frames_ffmpeg_measures_from_vp9_on_the_gpu() {
         );
     }
 }
+
+#[test]
+fn measures_the_frames_ffmpeg_measures_from_ten_bit_h264_on_any_machine() {
+    // The share file's frames as High 10, which no GPU decodes: with no `--api`, on the
+    // processor whatever the machine has, every second as ffmpeg measures it.
+    for threads in ["", "--threads 1", "--threads 3"] {
+        for (start, length, want) in ffmpeg_windows("h264-share-10bit-96x64.blackframe") {
+            let mut command = vec![file("h264-share-10bit-96x64.mkv")];
+            command.extend(args(&format!(
+                "--start {start} --length {length} {threads}"
+            )));
+            let report = measure(&options(&command).unwrap()).unwrap();
+            assert_eq!(report.frames, want, "from {start} for {length} {threads}");
+            assert_eq!(
+                (report.width, report.height, report.decoder),
+                (160, 106, "cpu")
+            );
+        }
+    }
+}

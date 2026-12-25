@@ -16,7 +16,8 @@
 //! It prints the seconds as one line of JSON: `frames`, each second's `t` and `pblack`, then
 //! the `width` and `height` measured and the `decoder` (`vulkan`, `vaapi`, `nvdec`, or `cpu`
 //! for MPEG-2 and for H.264, H.265 and AV1 decoded on the processor: with `--api cpu`, or with
-//! `auto` where the machine has no GPU interface at all, as `gpu-decode` chooses).
+//! `auto` where the machine has no GPU interface at all, and H.264 of 9 or 10 bits with `auto`
+//! on every machine, as `gpu-decode` chooses).
 
 use std::ffi::OsString;
 use std::rc::Rc;
@@ -27,6 +28,7 @@ use serde::Serialize;
 
 use pieria_gpu::decode::Codec as GpuCodec;
 
+use crate::gpu_decode::cpu::deep;
 use crate::gpu_decode::{Api, cpu, seconds_ns};
 use crate::stills::decoding::{Plan, Shown, Want, decode};
 use crate::stills::grey::{grey, needs_chroma};
@@ -159,6 +161,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
     let limits = Limits::default();
     let opened = open_video(&o.input, o.stream, &limits)?;
     let height = crate::trickplay::picture_height(o.width, opened.size);
+    let h264 = deep::settled(o.api, GpuCodec::H264, None, opened.deep);
     let measuring = Measuring {
         to: (o.width, height),
         threshold: o.threshold,
@@ -168,7 +171,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         // (on Linux it can watch the processors for 50 ms).
         threads: match opened.codec {
             Codec::Mpeg2 => 1,
-            Codec::H264 if on_processor(o.api, GpuCodec::H264, &limits) => 1,
+            Codec::H264 if on_processor(h264, GpuCodec::H264, &limits) => 1,
             Codec::H265 if on_processor(o.api, GpuCodec::H265, &limits) => 1,
             Codec::Av1 if on_processor(o.api, GpuCodec::Av1, &limits) => 1,
             _ => o.threads.unwrap_or_else(Threads::free).get(),

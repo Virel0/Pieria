@@ -12,6 +12,7 @@ use pieria_probe::{Container, Details, Stream};
 use pieria_remux::Elementary;
 use pieria_ts::TransportStream;
 
+use crate::gpu_decode::cpu::deep;
 use crate::{Failure, failure, open};
 
 /// The codecs stills are decoded from.
@@ -71,6 +72,9 @@ pub(crate) struct Opened {
     /// sets in its configuration allow (the largest `sps_max_sub_layers_minus1`); none where
     /// one doesn't read.
     pub(crate) hevc_top_layer: Option<u8>,
+    /// Whether it is H.264 of a kind only the processor decodes
+    /// ([`crate::gpu_decode::cpu::deep`]).
+    pub(crate) deep: bool,
 }
 
 /// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
@@ -162,6 +166,7 @@ pub(crate) fn open_video(
         .map_or(40_000_000, |(n, d)| {
             i64::try_from(d * 1_000_000_000 / n).unwrap_or(40_000_000)
         });
+    let deep = codec == Codec::H264 && deep::probed(video);
     let colour = own_colour(&kind, codec, &stream, video);
     Ok(Opened {
         file,
@@ -176,6 +181,7 @@ pub(crate) fn open_video(
         frame_ns,
         elementary,
         hevc_top_layer,
+        deep,
     })
 }
 
