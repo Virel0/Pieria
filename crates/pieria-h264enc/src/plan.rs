@@ -111,6 +111,12 @@ fn new(before: &Waiting, this: &Waiting, usual: u32) -> bool {
             || this.look.apart(&before.look) > 2 * usual + 8)
 }
 
+/// The pictures waiting that a run of more than one may end at, at half size.
+pub(crate) fn ends(waiting: &VecDeque<Waiting>, between: usize) -> impl Iterator<Item = Arc<Look>> {
+    let most = waiting.iter().take(between + 1).take_while(|w| !w.key);
+    most.skip(1).map(|w| Arc::clone(&w.look))
+}
+
 /// How many of the pictures waiting come next as one run, the last of them a P picture and those
 /// before it B pictures, at most `between`: as many, up to a key picture, as cost the least for
 /// each, or a tenth more than fewer do. The first one waiting isn't a key picture.
@@ -118,16 +124,15 @@ fn new(before: &Waiting, this: &Waiting, usual: u32) -> bool {
 /// B pictures count for three quarters of what P pictures in their places would. They take about
 /// half the bits, but are coarser as well; three quarters did best of what was tried. The P picture
 /// after them is predicted from `last`, the one before the run: mostly the worse the longer the
-/// run, but not where what moves is a whole number of samples away after some of them only.
-pub(crate) fn run(waiting: &VecDeque<Waiting>, last: &Look, between: usize) -> usize {
+/// run, but not where what moves is a whole number of samples away after some of them only. What
+/// they cost after it is in `far`, for those that [`ends`] gives.
+pub(crate) fn run(waiting: &VecDeque<Waiting>, far: &[Costs], between: usize) -> usize {
     let (mut saved, mut best) = (0, (1, u64::MAX));
-    let most = waiting.iter().take(between + 1);
-    for (w, run) in most.take_while(|w| !w.key).zip(1..) {
-        let near = w.costs().inter;
-        let far = match run {
-            1 => near,
-            _ => w.look.against(Some(last)).0.inter,
-        };
+    let first = waiting.front().map(Waiting::costs).unwrap_or_default();
+    let far = std::iter::once(&first).chain(far);
+    let most = waiting.iter().take(between + 1).zip(far);
+    for ((w, far), run) in most.take_while(|(w, _)| !w.key).zip(1..) {
+        let (near, far) = (w.costs().inter, far.inter);
         // Of twelve pictures, which every length divides.
         let cost = (far + 3 * saved / 4) * (12 / run);
         if 10 * cost <= best.1.saturating_mul(11) {
@@ -209,6 +214,10 @@ mod tests {
 
     #[test]
     fn runs_are_long_where_pictures_are_alike_and_end_before_key_ones() {
+        let run = |pictures: &VecDeque<Waiting>, last: &Look, between| {
+            let far = ends(pictures, between).map(|look| look.against(Some(last)).0);
+            super::run(pictures, &far.collect::<Vec<_>>(), between)
+        };
         let still = |_: usize, x: usize, y: usize| scene(0, x as f64, y as f64);
         let mut pictures = waiting(9, still);
         let last = pictures.pop_front().unwrap().look;
@@ -229,6 +238,7 @@ mod tests {
         };
         let mut pictures = waiting(9, scroll);
         let last = pictures.pop_front().unwrap().look;
-        assert_eq!(run(&pictures, &last, 3), 3);
+        let far = ends(&pictures, 3).map(|look| look.against(Some(&last)).0);
+        assert_eq!(run(&pictures, &far.collect::<Vec<_>>(), 3), 3);
     }
 }

@@ -8,10 +8,10 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::chain::lock;
-use crate::look::Look;
+use crate::look::{Costs, Look};
 use crate::params::Shape;
 use crate::picture::{Event, Picture, References};
 use crate::row::{self, AHEAD, BELOW};
@@ -39,8 +39,8 @@ impl Active {
 
 #[derive(Debug, Default)]
 struct State {
-    /// Pictures to look at, each with the one before it.
-    looks: VecDeque<(Arc<Look>, Option<Arc<Look>>)>,
+    /// Pictures to look at, and to compare.
+    looks: VecDeque<Glance>,
     /// In coding order.
     active: VecDeque<Active>,
     /// No more pictures come.
@@ -59,13 +59,22 @@ impl State {
     }
 }
 
+/// Something to find out of pictures at half size.
+#[derive(Debug)]
+enum Glance {
+    /// What there is to a picture after the one before it.
+    Measure(Arc<Look>, Option<Arc<Look>>),
+    /// What the first costs after the second.
+    Compare([Arc<Look>; 2], Arc<OnceLock<Costs>>),
+}
+
 /// What a thread does next.
 #[derive(Debug)]
 enum Task {
     /// A row to code.
     Row(Arc<Picture>, References, usize),
-    /// A picture to look at.
-    Look(Arc<Look>, Option<Arc<Look>>),
+    /// Pictures to look at.
+    Look(Glance),
 }
 
 /// The pictures in work, shared by the threads that code them.
@@ -107,7 +116,28 @@ impl Flow {
 
     /// Adds a picture to look at, `before` being the one before it.
     pub(crate) fn look(&self, look: Arc<Look>, before: Option<Arc<Look>>) {
-        lock(&self.state).looks.push_back((look, before));
+        self.glance(Glance::Measure(look, before));
+    }
+
+    /// Adds pictures to be compared: what each of `looks` costs after `last`, once it is known.
+    pub(crate) fn compare(
+        &self,
+        looks: impl Iterator<Item = Arc<Look>>,
+        last: &Arc<Look>,
+    ) -> Vec<Arc<OnceLock<Costs>>> {
+        let one = |look| {
+            let costs = Arc::default();
+            self.glance(Glance::Compare(
+                [look, Arc::clone(last)],
+                Arc::clone(&costs),
+            ));
+            costs
+        };
+        looks.map(one).collect()
+    }
+
+    fn glance(&self, glance: Glance) {
+        lock(&self.state).looks.push_back(glance);
         self.changed.notify_one();
     }
 
@@ -173,8 +203,13 @@ impl Flow {
     fn run(&self, task: Task) {
         let (picture, references, row) = match task {
             Task::Row(picture, references, row) => (picture, references, row),
-            Task::Look(look, before) => {
-                look.measure(before.as_deref());
+            Task::Look(glance) => {
+                match glance {
+                    Glance::Measure(look, before) => look.measure(before.as_deref()),
+                    Glance::Compare([look, last], costs) => {
+                        let _ = costs.set(look.against(Some(&last)).0);
+                    }
+                }
                 return self.wake_all();
             }
         };
@@ -203,8 +238,8 @@ impl Flow {
 /// The first picture to look at, or else the first row that can be coded, of the first picture
 /// that has one.
 fn take(state: &mut State) -> Option<Task> {
-    if let Some((look, before)) = state.looks.pop_front() {
-        return Some(Task::Look(look, before));
+    if let Some(glance) = state.looks.pop_front() {
+        return Some(Task::Look(glance));
     }
     let at = state.active.iter().position(Active::ready)?;
     let active = state.active.get_mut(at)?;

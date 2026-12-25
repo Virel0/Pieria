@@ -58,16 +58,23 @@ pub(crate) struct Costs {
     pub(crate) coarse: [u64; 2],
 }
 
+/// What is told of a picture by all its samples.
+#[derive(Debug)]
+struct Whole {
+    /// How many samples have each value, by fours.
+    tones: [u32; 64],
+    /// The sum of each column, and of each line.
+    sums: [Vec<u32>; 2],
+}
+
 /// A picture at half size, whole macroblocks of it, the last samples repeated past its edges.
 #[derive(Debug, Default)]
 pub(crate) struct Look {
     y: Vec<u8>,
     columns: usize,
     rows: usize,
-    /// How many samples have each value, by fours.
-    tones: Vec<u32>,
-    /// The sum of each column, and of each line.
-    sums: [Vec<u32>; 2],
+    /// What it is in all, worked out by the first thread to ask.
+    whole: OnceLock<Whole>,
     /// Against the picture before it: the costs, and the vector of each macroblock.
     found: OnceLock<(Costs, Vec<Vector>)>,
 }
@@ -77,43 +84,49 @@ impl Look {
     pub(crate) fn new(source: &Source, (columns, rows): (usize, usize)) -> Self {
         let (width, stride) = (source.width, SIDE * columns);
         let lines = (source.y.len() / width.max(1)).max(1);
-        let mut y = Vec::with_capacity(stride * SIDE * rows);
-        for n in 0..SIDE * rows {
+        let mut y = vec![0; stride * SIDE * rows];
+        for (n, out) in y.chunks_exact_mut(stride.max(1)).enumerate() {
             let line = |n: usize| {
                 let start = n.min(lines - 1) * width;
                 source.y.get(start..start + width).unwrap_or_default()
             };
             let above = line(2 * n).as_chunks::<2>().0;
             let below = line(2 * n + 1).as_chunks::<2>().0;
-            let pairs = above.iter().zip(below);
-            let mean = |(&[a, b], &[c, d]): (&[u8; 2], &[u8; 2])| {
-                ((u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d) + 2) >> 2) as u8
-            };
-            let end = y.len() + stride;
-            y.extend(pairs.map(mean).take(stride));
-            let last = y.last().copied().unwrap_or(0);
-            y.resize(end, last);
-        }
-        let mut tones = vec![0; 64];
-        let mut sums = [vec![0; stride], Vec::with_capacity(SIDE * rows)];
-        let [across, down] = &mut sums;
-        for line in y.chunks_exact(stride.max(1)) {
-            for (&s, sum) in line.iter().zip(across.iter_mut()) {
-                *sum += u32::from(s);
-                if let Some(count) = tones.get_mut(usize::from(s / 4)) {
-                    *count += 1;
-                }
+            for ((out, &[a, b]), &[c, d]) in out.iter_mut().zip(above).zip(below) {
+                let sum = u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d);
+                *out = ((sum + 2) >> 2) as u8;
             }
-            down.push(line.iter().map(|&s| u32::from(s)).sum());
+            let (inside, past) = out.split_at_mut((width / 2).min(stride));
+            past.fill(inside.last().copied().unwrap_or(0));
         }
         Self {
-            tones,
-            sums,
             y,
+            whole: OnceLock::new(),
             columns,
             rows,
             found: OnceLock::new(),
         }
+    }
+
+    fn whole(&self) -> &Whole {
+        self.whole.get_or_init(|| {
+            let stride = SIDE * self.columns;
+            let mut tones = [0; 64];
+            let mut sums = [vec![0; stride], Vec::with_capacity(SIDE * self.rows)];
+            let [across, down] = &mut sums;
+            for line in self.y.chunks_exact(stride.max(1)) {
+                for (&s, sum) in line.iter().zip(across.iter_mut()) {
+                    *sum += u32::from(s);
+                }
+                for &s in line {
+                    if let Some(count) = tones.get_mut(usize::from(s / 4)) {
+                        *count += 1;
+                    }
+                }
+                down.push(line.iter().map(|&s| u32::from(s)).sum());
+            }
+            Whole { tones, sums }
+        })
     }
 
     /// Its costs against the picture before it, once [`Look::measure`] has run.
@@ -136,7 +149,7 @@ impl Look {
     /// How much its tones differ from `other`'s, from 0 for the same ones to 256 for none in
     /// common.
     pub(crate) fn apart(&self, other: &Look) -> u32 {
-        let pairs = self.tones.iter().zip(&other.tones);
+        let pairs = self.whole().tones.iter().zip(&other.whole().tones);
         let apart: u64 = pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
         (128 * apart / (self.y.len() as u64).max(1)) as u32
     }
@@ -144,8 +157,8 @@ impl Look {
     /// The way most of it has moved since `other`, by where the sums of its columns and of its
     /// lines are found again.
     fn drift(&self, other: &Look) -> Vector {
-        let [across, down] = &self.sums;
-        let [across_other, down_other] = &other.sums;
+        let [across, down] = &self.whole().sums;
+        let [across_other, down_other] = &other.whole().sums;
         [moved(across, across_other), moved(down, down_other)]
     }
 

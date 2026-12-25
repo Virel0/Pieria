@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use pieria_core::{Error, Limits, Threads};
 
 use crate::flow::Flow;
-use crate::look::Look;
+use crate::look::{Costs, Look};
 use crate::params::{Header, PYRAMID, Role, Shape};
 use crate::picture::{self, Output, Picture, Pool, References, Size};
 use crate::plan::{self, Waiting};
@@ -294,7 +294,13 @@ impl Encoder<'_> {
             let Some(anchor) = self.anchor.clone() else {
                 return Ok(());
             };
-            let run = plan::run(&self.waiting, &anchor, self.shape.between);
+            let between = self.shape.between;
+            let far = self
+                .flow
+                .compare(plan::ends(&self.waiting, between), &anchor);
+            self.work_until(|| far.iter().all(|costs| costs.get().is_some()))?;
+            let far: Vec<Costs> = far.iter().filter_map(|c| c.get().copied()).collect();
+            let run = plan::run(&self.waiting, &far, between);
             let before = self.last.clone();
             self.code(run - 1, Role::P)?;
             let after = self.last.clone();
