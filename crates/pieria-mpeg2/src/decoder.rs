@@ -51,7 +51,19 @@ pub struct Decoder {
     pub(crate) group: Option<(bool, bool)>,
     pub(crate) frames: Frames,
     pub(crate) stats: Stats,
+    tags: Tags,
     pub(crate) workers: Option<Workers>,
+}
+
+/// The tags of the bytes pushed last ([`Decoder::set_tag`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct Tags {
+    next: Option<u64>,
+    /// Where in the stream the last push's bytes start, its tag, and that of the push before: a
+    /// header may be read only once the bytes after it come.
+    from: u64,
+    last: Option<u64>,
+    before: Option<u64>,
 }
 
 impl Decoder {
@@ -70,6 +82,7 @@ impl Decoder {
             group: None,
             frames: Frames::default(),
             stats: Stats::default(),
+            tags: Tags::default(),
             workers: None,
         }
     }
@@ -84,6 +97,12 @@ impl Decoder {
         self.stats
     }
 
+    /// Tags the bytes pushed from now on with `tag`, such as the place of the frame of a file
+    /// they came from: the frames whose first picture header they hold carry it when given out.
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tags.next = tag;
+    }
+
     /// Decodes `data`, the stream's next bytes, giving `out` each frame that is ready. Fails on
     /// a stream it can't go on with: MPEG-1 video or a scalable one, a sequence past the
     /// limits, a header out of shape. Damage within slices isn't an error: the macroblocks it
@@ -95,6 +114,12 @@ impl Decoder {
                 limit: pieria_core::Limit::Allocation,
             });
         }
+        self.tags = Tags {
+            next: self.tags.next,
+            from: self.base + self.buffer.len() as u64,
+            last: self.tags.next,
+            before: self.tags.last,
+        };
         self.buffer.extend_from_slice(data);
         self.units(false, out)
     }
@@ -142,12 +167,20 @@ impl Decoder {
         Ok(())
     }
 
-    /// Drops what is before the next unit from the buffer, unless a picture's slices are
-    /// still there.
+    /// Drops what is before the next unit from the buffer, or before the slices of the picture
+    /// being gathered: a stream pushed a picture at a time always has one.
     fn tidy(&mut self) {
-        if self.pending.as_ref().is_none_or(|p| p.slices.is_empty()) {
-            self.drain(self.cursor);
+        let slices = self.pending.as_mut().map(|p| &mut p.slices);
+        let slices = slices.filter(|s| !s.is_empty());
+        let Some(slices) = slices else {
+            return self.drain(self.cursor);
+        };
+        let n = slices.first().map_or(0, |s| s.start).min(self.cursor);
+        for s in slices {
+            s.start -= n;
+            s.end -= n;
         }
+        self.drain(n);
     }
 
     /// Drops the buffer's first `n` bytes.
@@ -190,7 +223,12 @@ impl Decoder {
                     });
                 }
                 let (temporal_reference, kind) = headers::picture_header(body, at)?;
-                self.pending = Some(Pending::new(temporal_reference, kind));
+                let tag = if at < self.tags.from {
+                    self.tags.before
+                } else {
+                    self.tags.last
+                };
+                self.pending = Some(Pending::new(temporal_reference, kind, tag));
             }
             SEQUENCE_END => self.flush(out)?,
             _ => {}

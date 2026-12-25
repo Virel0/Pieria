@@ -26,15 +26,17 @@ pub(crate) struct SliceRef {
 pub(crate) struct Pending {
     pub(crate) temporal_reference: u16,
     pub(crate) kind: PictureType,
+    pub(crate) tag: Option<u64>,
     pub(crate) coding: Option<Coding>,
     pub(crate) slices: Vec<SliceRef>,
 }
 
 impl Pending {
-    pub(crate) fn new(temporal_reference: u16, kind: PictureType) -> Self {
+    pub(crate) fn new(temporal_reference: u16, kind: PictureType, tag: Option<u64>) -> Self {
         Self {
             temporal_reference,
             kind,
+            tag,
             coding: None,
             slices: Vec::new(),
         }
@@ -169,6 +171,7 @@ impl Decoder {
                 repeat_first_field: coding.repeat_first_field && !field,
                 field_pictures: field,
                 concealed: 0,
+                tag: pending.tag,
             };
             let (decodable, broken_link) = self.decodable(pending.kind);
             let planes = if decodable {

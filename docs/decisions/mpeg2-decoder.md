@@ -49,6 +49,10 @@ same rate. The sequence display extension's colour description goes into the sum
 the YUV4MPEG2 header as `XCOLORPRIMARIES`, `XCOLORTRC` and `XCOLORMATRIX`, which have no
 standard name in that format.
 
+`pieria transcode` hands the decoder a frame of the file's at a time, tagged with its number
+(`Decoder::set_tag`), and each frame comes out with the tag of the bytes its picture started in
+(`Picture::tag`), so it is timed by the file and not by the frame rate (`transcode.md`).
+
 Why: MPEG-2 is the video of DVDs and of television recordings, and decoding it on the processor
 lets Pieria take those files where no GPU decodes them. H.262's patents have expired and its
 2000 edition is free, so Pieria can write the decoder from the specification as the plan says.

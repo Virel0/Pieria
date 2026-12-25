@@ -38,6 +38,7 @@ fn no_device_is_guessed() {
 fn host(vulkan: &OnceCell<Gpu>) -> Host<'_> {
     Host {
         vulkan,
+        device: None,
         limits: Limits::default(),
         process: None,
         overlays: None,
@@ -149,4 +150,56 @@ fn processed_pictures_keep_their_tags_and_ask_for_bitmaps_by_them() {
         *asked.borrow(),
         [(0, Some(4), [32, 16]), (1, Some(2), [32, 16])]
     );
+}
+
+/// Decodes a 10-bit test stream on the processor, its pictures processed as `process` says on the
+/// first Vulkan device that's a GPU if there's a `process`: each picture's bytes.
+fn ten_bits_on_the_processor(process: Option<Process>) -> Vec<Vec<u8>> {
+    use crate::gpu_decode::cpu;
+    let limits = Limits::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/hevc-main10-176x144.h265");
+    let data = std::fs::read(path).unwrap();
+    let vulkan = OnceCell::new();
+    let host = process.map(|_| {
+        let devices = pieria_gpu::capabilities(&limits).devices;
+        let device = devices.iter().position(|d| d.kind != "cpu");
+        (&vulkan, device.expect("a GPU"))
+    });
+    let mut got = Vec::new();
+    let codec = pieria_gpu::decode::Codec::H265;
+    cpu::with_decoder(codec, (None, &limits), host, |d| {
+        if let (Decoder::Hosted(d), Some(process)) = (&mut *d, process) {
+            d.set_process(process);
+        }
+        let mut sink = |f: &Frame<'_>| {
+            got.push(f.data.to_vec());
+            Ok(())
+        };
+        for unit in pieria_headers::nal::annex_b(&data) {
+            d.push(unit, &mut sink)?;
+        }
+        d.finish(&mut sink)
+    })
+    .map_err(|s| s.failure.message)
+    .unwrap();
+    got
+}
+
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn ten_bit_pictures_of_the_processor_come_out_at_eight_bits() {
+    let deep = ten_bits_on_the_processor(None);
+    let shallow = ten_bits_on_the_processor(Some(Process {
+        bit_depth: Some(8),
+        ..Process::default()
+    }));
+    assert_eq!((deep.len(), shallow.len()), (12, 12));
+    for (p010, nv12) in deep.iter().zip(&shallow) {
+        assert_eq!(p010.len(), 2 * nv12.len());
+        for (ten, &eight) in p010.as_chunks::<2>().0.iter().zip(nv12) {
+            let ten = i32::from(u16::from_le_bytes(*ten) >> 6);
+            assert!((ten - 4 * i32::from(eight)).abs() <= 4, "{ten} as {eight}");
+        }
+    }
 }

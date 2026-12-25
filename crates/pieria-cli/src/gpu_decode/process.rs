@@ -10,7 +10,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::burn::Coding;
 use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Siting, Transfer};
-use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, nal, vc1};
+use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, mpeg2, nal, vc1};
 
 use crate::Failure;
 
@@ -124,8 +124,8 @@ fn vc1_layer_height(unit: &[u8]) -> Option<u32> {
 
 impl Stream {
     /// A stream of `codec` at its start, in a container that describes its colour as
-    /// `container`: VC-1's colour is the description, which the probe reads from the stream's
-    /// own sequence header; the other codecs' is read as their units go by.
+    /// `container`: VC-1's and MPEG-2's colour is the description, which the probe reads from the
+    /// stream's own sequence header; the other codecs' is read as their units go by.
     pub(crate) fn starting(codec: Codec, container: Option<&pieria_probe::Colour>) -> Self {
         let described = |c: &pieria_probe::Colour| Described {
             primaries: c.primaries,
@@ -134,7 +134,9 @@ impl Stream {
             full_range: c.full_range.unwrap_or(false),
         };
         Self {
-            colour: container.filter(|_| codec == Codec::Vc1).map(described),
+            colour: container
+                .filter(|_| matches!(codec, Codec::Vc1 | Codec::Mpeg2))
+                .map(described),
             ..Self::default()
         }
     }
@@ -187,6 +189,7 @@ impl Stream {
             },
             Codec::Av1 => self.see_av1(unit),
             Codec::Vc1 => self.see_vc1(unit),
+            Codec::Mpeg2 => self.see_mpeg2(unit),
             // VP9's colour is read by `Vp9Colour`, which keeps the stream's state from frame
             // to frame.
             Codec::Vp9 => {}
@@ -213,6 +216,18 @@ impl Stream {
             && let Ok(s) = vc1::parse_sequence_header(&nal::rbsp(rest))
         {
             self.sequence(self.colour, 0, s.max_coded_height);
+        }
+    }
+
+    /// Takes in a frame of MPEG-2 that starts with a sequence header, which gives the pictures'
+    /// height and rate. Their colour stays the container's description, as VC-1's does; the
+    /// samples are narrow range, and 4:2:0 chroma sits at H.273's type 0 (H.262, figure 6-1).
+    fn see_mpeg2(&mut self, unit: &[u8]) {
+        if unit.starts_with(&[0, 0, 1, 0xB3])
+            && let Ok(Some(s)) = mpeg2::find_sequence(unit)
+        {
+            self.sequence(self.colour, 0, s.height);
+            self.frame = s.frame_rate.map(|(n, d)| (u64::from(d), u64::from(n)));
         }
     }
 

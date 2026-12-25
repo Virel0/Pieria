@@ -1,14 +1,14 @@
 Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: the video of a
-Matroska or MP4 file, a transport stream or an AVI file decoded on the GPU, its pictures processed there (scaling, tone mapping, burned-in
-subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
-copied, written as HLS segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
-codec of its own:
+Matroska or MP4 file, a transport stream or an AVI file decoded on the GPU (or, as below, on the
+processor), its pictures processed there (scaling, tone mapping, burned-in subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
+copied, written as HLS segments that start where the host's `--starts` say. It joins pieces
+Pieria already has, with no codec of its own:
 
 - **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
   codec and pictures are processed; otherwise through VA-API where no Vulkan device
   decodes an H.264 or H.265 stream and a VA-API driver does; H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`). Decided
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there. Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
@@ -71,7 +71,23 @@ codec of its own:
   exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
-- **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264 and H.265, read with
+- **MPEG-2** (Decided 2026-12-24: from Matroska and transport streams, in 4:2:0) is decoded by
+  `pieria-mpeg2` on the processor whatever GPU the machine has, as no GPU decoder of Pieria's
+  takes it; `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is settled before
+  decoding starts, as for the other codecs decoded on the processor. Each frame is encoded once,
+  at its own time in the file: `repeat_first_field`, which `pieria decode` follows, adds none.
+  Interlaced frames go out with their two fields woven, as they are stored; nothing here
+  deinterlaces.
+- **MPEG-2's pictures are processed on the encoder's GPU.** The picture shader runs on Vulkan
+  devices, and takes pictures from host memory, as it does NVDEC's. So under `--api auto` an
+  MPEG-2 picture goes from the processor to the shader, comes back to host memory, and goes to
+  the encoder. The Vulkan device is settled before anything is written: the encoder's own under
+  Vulkan Video, the one at the render node's place on the PCI bus under VA-API, the one NVIDIA
+  device under NVENC, and the first GPU where the encoder is left to choose its device. None is
+  status 4, rather than another GPU or the processor's own Vulkan device. The step is not tied to
+  the codec: it takes NV12 or P010 from any decoder on the processor. H.264, H.265 and AV1 don't
+  use it yet, and `--api cpu` with processing stays refused (status 2) for every codec.
+- **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264, H.265 and MPEG-2, read with
   `pieria-ts` a PES packet at a time, a packet without a time belonging to the picture before it.
   The timeline is the file's own clock, unwrapped from its earliest time, as `pieria probe`
   gives keyframes on it: it doesn't start at zero, and `--starts` name times on it. There is
@@ -218,10 +234,12 @@ codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
-transport streams and AVI, video other than H.264 and H.265 in the last two, AVI's audio unless
-copied, video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+transport streams and AVI, video other than H.264 and H.265 in the last two but for
+MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, AVI's audio unless
+copied, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream,
+neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2, where the encoder's GPU isn't a
+Vulkan device),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport stream, Matroska output from
 other than Matroska, and

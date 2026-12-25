@@ -8,7 +8,7 @@ use std::thread::{Scope, ScopedJoinHandle};
 
 use pieria_core::Limits;
 use pieria_headers::vp9;
-use pieria_probe::{Details, Report};
+use pieria_probe::{Chroma, Details, Report};
 use pieria_remux::{File, Start, Tracks};
 
 use pieria_gpu::decode::Codec;
@@ -31,13 +31,18 @@ use crate::{Failure, failure};
 /// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
 /// ([`encode::after_processor`]); none is status 4.
+/// MPEG-2 always goes to the processor, its pictures processed or not ([`processed_on`]).
 pub(crate) fn decoding(
     o: &Options,
     processing: &Wanted,
     (codec, details): (Codec, &pieria_probe::Video),
     (depth, frame_rate, gop): (u8, [u32; 2], u32),
 ) -> Result<(Api, Option<Placement>), Failure> {
+    if codec == Codec::Mpeg2 && details.chroma.is_some_and(|c| c != Chroma::Yuv420) {
+        return Err(Failure::new(4, cpu::mpeg2::NOT_420));
+    }
     let api = match (o.api, codec) {
+        (Api::Auto, Codec::Mpeg2) => Api::Cpu,
         (Api::Auto, Codec::Vc1) => {
             let present = pieria_nvenc::nvdec::present;
             super::vc1::auto(o.encoder.device, details.profile, &present)?
@@ -53,7 +58,7 @@ pub(crate) fn decoding(
     let settled = match o.encoder.choice {
         Choice::Auto => {
             let shape = Shape {
-                size: [details.width, details.height],
+                size: processing.scale.unwrap_or([details.width, details.height]),
                 depth,
                 frame_rate,
                 gop,
@@ -65,13 +70,28 @@ pub(crate) fn decoding(
     Ok((Api::Cpu, settled))
 }
 
+/// For video decoded through `api` as [`decoding`] settled, the Vulkan device that processes the
+/// processor's pictures, where `processing` asks for any: beside the encoder
+/// ([`encode::processed_beside`]). Settled before anything is written, so none is refused there.
+/// A GPU's decoder processes its own pictures.
+pub(crate) fn processed_on(
+    o: &Options,
+    processing: &Wanted,
+    (api, settled): (Api, Option<Placement>),
+) -> Result<Option<usize>, Failure> {
+    if api != Api::Cpu || !processing.any() {
+        return Ok(None);
+    }
+    encode::processed_beside(settled, &o.encoder).map(Some)
+}
+
 /// The most packets [`source_depth`] reads for a VP9 frame header, as `pieria-probe` looks at
 /// a track's first 16 samples for its timing: a file whose first packets don't read, or flag
 /// no keyframe, isn't read to its end before decoding starts.
 const DEPTH_PACKETS: usize = 16;
 
-/// The source's bit depth: as the probe gives it, but for VP9 as the container itself says
-/// (Matroska's `BitsPerChannel`, which it seldom gives), else as the colour configuration of
+/// The source's bit depth: as the probe gives it, but 8 for MPEG-2, and for VP9 as the
+/// container itself says (Matroska's `BitsPerChannel`, which it seldom gives), else as the colour configuration of
 /// the first frame from `start` that reads does (VP9 Bitstream & Decoding Process Specification
 /// v0.7, 6.2.2), looking no further than the first keyframe or [`DEPTH_PACKETS`] packets; none
 /// where neither says. The probe's VP9 depth, from the file's first frame alone, isn't taken:
@@ -81,8 +101,11 @@ pub(crate) fn source_depth(
     (tracks, start): (&Tracks, Option<Start>),
     (codec, details): (Codec, &pieria_probe::Video),
 ) -> Result<Option<u8>, Failure> {
-    if codec != Codec::Vp9 {
-        return Ok(details.bit_depth);
+    match codec {
+        Codec::Vp9 => {}
+        // MPEG-2 has no other, and the probe says none.
+        Codec::Mpeg2 => return Ok(Some(8)),
+        _ => return Ok(details.bit_depth),
     }
     if let Some(bits) = Container::of(file, tracks.video).bit_depth {
         return Ok(Some(bits));

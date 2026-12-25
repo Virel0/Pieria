@@ -8,7 +8,7 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{h264, hevc};
+use pieria_headers::{h264, hevc, mpeg2};
 use pieria_ts::{Payload, TransportStream, each_payload_between, first_pts_between};
 
 use super::{Packet, Role, Start, Wanted};
@@ -17,7 +17,8 @@ use super::{Packet, Role, Start, Wanted};
 pub(crate) const CLOCK: u32 = 90_000;
 const MASK: u64 = (1 << 33) - 1;
 
-/// The transport stream types of H.264 and H.265 video (H.222.0, table 2-34).
+/// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
+const MPEG2: u8 = 0x02;
 const H264: u8 = 0x1B;
 const HEVC: u8 = 0x24;
 
@@ -69,6 +70,7 @@ fn stream(ts: &TransportStream, id: u64) -> Result<(u16, u8), Error> {
 fn is_keyframe(kind: u8, data: &[u8]) -> bool {
     let head = data.get(..HEAD).unwrap_or(data);
     match kind {
+        MPEG2 => mpeg2::starts_keyframe(head),
         H264 => h264::starts_keyframe(head),
         HEVC => hevc::starts_keyframe(head),
         _ => false,

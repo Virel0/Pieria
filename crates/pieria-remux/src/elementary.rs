@@ -16,6 +16,9 @@
 //! none come first. AVI's come as [`crate::each_packet`] gives them, after 4-byte lengths, and
 //! the parameter sets the file stores apart come first.
 //!
+//! MPEG-2 comes a frame of the file's at a time, start codes and all: from Matroska after its
+//! CodecPrivate, which holds the sequence header, and from a transport stream as it is.
+//!
 //! Dolby Vision's base layer is decoded alone, as the plain HEVC (or H.264, or AV1) it is: in
 //! HEVC, the units of the two types Dolby uses for its RPUs and enhancement layer (62 and 63,
 //! unspecified in H.265's table 7-1) are left out. A track whose base layer isn't meant to be
@@ -53,8 +56,8 @@ enum Split {
         hevc: bool,
         dropped: &'static [u8],
     },
-    /// The frame, whole, unless it has no bytes: an AV1 temporal unit, or a VP9 frame or
-    /// superframe.
+    /// The frame, whole, unless it has no bytes: an AV1 temporal unit, a VP9 frame or
+    /// superframe, or an MPEG-2 frame.
     Av1,
     /// Units after start codes (VC-1's Advanced profile, annex E, and transport streams' H.264
     /// and HEVC), less those of the types listed (HEVC's).
@@ -116,20 +119,9 @@ impl Elementary {
             None => &[],
         };
         if let File::Ts(_) = file {
-            let hevc = match stream.codec {
-                Codec::H264 => false,
-                Codec::Hevc => true,
-                _ => {
-                    return Err(unsupported(
-                        "decoding video other than H.264 or HEVC from a transport stream",
-                    ));
-                }
-            };
+            let split = in_transport(&stream.codec, dropped)?;
             return Ok(Self {
-                split: Split::StartCodes {
-                    hevc,
-                    dropped: if hevc { dropped } else { &[] },
-                },
+                split,
                 config: Vec::new(),
                 tick: tick(file, id)?,
             });
@@ -174,9 +166,10 @@ impl Elementary {
             // Each frame is a VP9 frame or superframe, handed on whole as AV1's temporal units
             // are; VP9 has no setup data a decoder needs.
             Codec::Vp9 => (Split::Av1, Vec::new()),
+            Codec::Mpeg2Video => mpeg2(file, id)?,
             _ => {
                 return Err(unsupported(
-                    "decoding video other than H.264, HEVC, AV1, VC-1 or VP9",
+                    "decoding video other than H.264, HEVC, AV1, VC-1, VP9 or MPEG-2",
                 ));
             }
         };
@@ -255,6 +248,36 @@ impl Elementary {
             Split::StartCodes { dropped, .. } => Ok(without(nal::annex_b(frame), dropped)),
         }
     }
+}
+
+/// How a transport stream's video of `codec` is split, HEVC less the units `dropped`.
+fn in_transport(codec: &Codec, dropped: &'static [u8]) -> Result<Split, Error> {
+    match codec {
+        Codec::H264 => Ok(Split::StartCodes {
+            hevc: false,
+            dropped: &[],
+        }),
+        Codec::Hevc => Ok(Split::StartCodes {
+            hevc: true,
+            dropped,
+        }),
+        Codec::Mpeg2Video => Ok(Split::Av1),
+        _ => Err(unsupported(
+            "decoding video other than H.264, HEVC or MPEG-2 from a transport stream",
+        )),
+    }
+}
+
+/// How MPEG-2 track `id` of a Matroska file is split, and its sequence header.
+fn mpeg2(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
+    let File::Matroska(mkv) = file else {
+        return Err(unsupported(
+            "decoding MPEG-2 other than from Matroska or a transport stream",
+        ));
+    };
+    let track = mkv.tracks.iter().find(|t| t.number == id);
+    let header = track.map(|t| t.codec_private.clone());
+    Ok((Split::Av1, header.into_iter().collect()))
 }
 
 /// HEVC `units` but those of the types in `dropped`.

@@ -1,9 +1,9 @@
-//! NVDEC's pictures through the picture shader: NVDEC hands each picture on in host memory, so
-//! where pictures are processed (scaled, tone-mapped, subtitles burned in) each goes through
-//! `pieria-gpu`'s processor for pictures from the host ([`PictureProcessor`]) on the same GPU's
-//! Vulkan device, one at a time, and comes back in host memory, as the pictures of Vulkan
+//! Pictures decoded into host memory through the picture shader: NVDEC and the decoders on the
+//! processor hand each picture on there, as NV12 or P010, so where pictures are processed (scaled, tone-mapped, subtitles burned in) each goes through
+//! `pieria-gpu`'s processor for pictures from the host ([`PictureProcessor`]) on a Vulkan device,
+//! NVDEC's on the same GPU's and the processor's on the one its caller names, one at a time, and comes back in host memory, as the pictures of Vulkan
 //! Video's decoders do (docs/decisions/transcode.md). Without processing the pictures pass as
-//! NVDEC gave them.
+//! the decoder gave them.
 
 use std::cell::OnceCell;
 use std::io;
@@ -20,9 +20,9 @@ use super::run::{Backend, Stopped};
 use super::{Sink, failure, no_gpu};
 
 /// NVIDIA's PCI vendor ID.
-const NVIDIA: u32 = 0x10DE;
+pub(crate) const NVIDIA: u32 = 0x10DE;
 
-/// An NVDEC decoder whose pictures are processed on its GPU's Vulkan device where asked.
+/// A decoder into host memory whose pictures are processed on a Vulkan device where asked.
 pub(crate) struct Hosted<'g> {
     inner: Decoder<'g>,
     host: Host<'g>,
@@ -32,6 +32,8 @@ pub(crate) struct Hosted<'g> {
 struct Host<'g> {
     /// Where Vulkan is opened, once a picture needs processing.
     vulkan: &'g OnceCell<Gpu>,
+    /// The Vulkan device that processes, or none for that of the GPU the decoder names.
+    device: Option<usize>,
     limits: Limits,
     process: Option<Process>,
     overlays: Option<Box<dyn Overlays + 'g>>,
@@ -49,6 +51,7 @@ impl<'g> Hosted<'g> {
             inner,
             host: Host {
                 vulkan,
+                device: None,
                 limits: *limits,
                 process: None,
                 overlays: None,
@@ -56,6 +59,24 @@ impl<'g> Hosted<'g> {
                 shown: 0,
             },
         }
+    }
+
+    /// `inner`, a decoder on the processor, its pictures processed on the Vulkan device numbered
+    /// `device`.
+    pub(crate) fn on_device(
+        inner: Decoder<'g>,
+        vulkan: &'g OnceCell<Gpu>,
+        device: usize,
+        limits: &Limits,
+    ) -> Self {
+        let mut hosted = Self::new(inner, vulkan, limits);
+        hosted.host.device = Some(device);
+        hosted
+    }
+
+    /// The interface the decoder inside decodes through.
+    pub(crate) fn api(&self) -> &'static str {
+        self.inner.api()
     }
 
     /// The decoder inside, to change.
@@ -177,8 +198,8 @@ impl<'g> Host<'g> {
             .map_err(|e| failure(e).into())
     }
 
-    /// Opens the processor for `settings` on the Vulkan device of the GPU named `name`,
-    /// opening Vulkan first if nothing has; refused (status 4) where Vulkan lists no device of
+    /// Opens the processor for `settings` on the device settled, else on the Vulkan device of the
+    /// GPU named `name`, opening Vulkan first if nothing has; refused (status 4) where Vulkan lists no device of
     /// that GPU, rather than process on another one.
     fn open(
         &self,
@@ -193,7 +214,8 @@ impl<'g> Host<'g> {
                 self.vulkan.get_or_init(|| opened)
             }
         };
-        let device = vulkan_device(name, &vulkan.devices()).ok_or_else(|| {
+        let of_decoder = || vulkan_device(name, &vulkan.devices());
+        let device = self.device.or_else(of_decoder).ok_or_else(|| {
             failure(DecodeError::Unsupported(
                 "Vulkan lists no device of the GPU NVDEC decodes on, to process its pictures"
                     .to_owned(),

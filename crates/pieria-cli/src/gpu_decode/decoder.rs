@@ -35,7 +35,8 @@ pub(crate) enum Decoder<'a> {
     Nvdec(Box<NvdecAv1Decoder>),
     NvVc1(Box<NvdecVc1Decoder>),
     NvVp9(Box<NvdecVp9Decoder>),
-    /// An NVDEC decoder whose pictures may be processed on their way out.
+    /// A decoder that hands its pictures on in host memory, NVDEC's or the processor's, whose
+    /// pictures may be processed on their way out.
     Hosted(Box<Hosted<'a>>),
     Cpu(Box<CpuDecoder<'a>>),
 }
@@ -104,7 +105,8 @@ impl<'a> Decoder<'a> {
         match self {
             Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Vp9(_) => "vulkan",
             Self::VaH264(_) | Self::VaH265(_) | Self::VaVc1(_) | Self::VaVp9(_) => "vaapi",
-            Self::Nvdec(_) | Self::NvVc1(_) | Self::NvVp9(_) | Self::Hosted(_) => "nvdec",
+            Self::Nvdec(_) | Self::NvVc1(_) | Self::NvVp9(_) => "nvdec",
+            Self::Hosted(d) => d.api(),
             Self::Cpu(_) => "cpu",
         }
     }
@@ -139,8 +141,9 @@ impl<'a> Decoder<'a> {
             | Self::Cpu(_) => None,
         }
     }
-    /// Has Vulkan Video's decoders process each picture as `p` says, and NVDEC's pictures
-    /// processed on their way out ([`Hosted`]); the others refuse.
+    /// Has Vulkan Video's decoders process each picture as `p` says, and the pictures of a decoder
+    /// that hands them on in host memory processed on their way out ([`Hosted`]); the others
+    /// refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         match self {
             Self::H264(d) => d.set_process(Some(p)),

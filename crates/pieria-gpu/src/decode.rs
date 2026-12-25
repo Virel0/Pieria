@@ -74,6 +74,8 @@ pub enum Codec {
     Vc1,
     /// VP9.
     Vp9,
+    /// MPEG-2 video, which nothing here decodes: `pieria-mpeg2` does, on the processor.
+    Mpeg2,
 }
 
 /// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened

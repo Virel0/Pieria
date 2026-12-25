@@ -226,3 +226,57 @@ fn auto_after_nvdec_stays_on_the_card_of_the_decoders_name() {
     let got = placements(&nvenc, &on("nvdec", "Discrete GPU"), &vulkan, &nodes).unwrap();
     assert_eq!(got, [Placement::Nvenc(Some(1))]);
 }
+
+/// [`machine`]'s Vulkan devices, and the processor's own (lavapipe, say) before them.
+fn shaders() -> Vec<Shader> {
+    let (vulkan, _) = machine();
+    let software = Shader {
+        seen: Seen {
+            name: "Software".to_owned(),
+            pci_bus: None,
+        },
+        nvidia: false,
+        gpu: false,
+    };
+    let gpus = vulkan.into_iter().map(|seen| Shader {
+        nvidia: seen.name.starts_with("Discrete"),
+        gpu: true,
+        seen,
+    });
+    std::iter::once(software).chain(gpus).collect()
+}
+
+#[test]
+fn the_processors_pictures_are_processed_on_the_encoders_gpu() {
+    let (_, nodes) = machine();
+    let on = |encoder| processing(encoder, &shaders(), &nodes);
+    assert_eq!(on(Placement::Vulkan(Some(2))).unwrap(), 2);
+    // The render node's GPU, by its place on the PCI bus.
+    assert_eq!(on(Placement::Vaapi(Some(0))).unwrap(), 2);
+    // NVENC's number is CUDA's: the one NVIDIA device.
+    assert_eq!(on(Placement::Nvenc(None)).unwrap(), 1);
+    assert_eq!(on(Placement::Nvenc(Some(0))).unwrap(), 1);
+    // An encoder that picks its own device: the first that's a GPU.
+    assert_eq!(on(Placement::Vulkan(None)).unwrap(), 1);
+    assert_eq!(on(Placement::Vaapi(None)).unwrap(), 1);
+}
+
+#[test]
+fn processing_never_moves_to_another_gpu() {
+    let (_, nodes) = machine();
+    let refused = |encoder, vulkan: &[Shader]| {
+        let f = processing(encoder, vulkan, &nodes).unwrap_err();
+        assert_eq!((f.code, f.message.as_str()), (4, NO_SHADER));
+    };
+    // Its GPU isn't a Vulkan device, or there's no such device or node.
+    refused(Placement::Vaapi(Some(1)), &shaders());
+    refused(Placement::Vaapi(Some(7)), &shaders());
+    refused(Placement::Vulkan(Some(3)), &shaders());
+    // Two NVIDIA devices that CUDA's number doesn't tell apart, or none.
+    let mut two = shaders();
+    two[2].nvidia = true;
+    refused(Placement::Nvenc(Some(0)), &two);
+    refused(Placement::Nvenc(None), &shaders()[2..]);
+    // Only the processor's own device.
+    refused(Placement::Vulkan(None), &shaders()[..1]);
+}

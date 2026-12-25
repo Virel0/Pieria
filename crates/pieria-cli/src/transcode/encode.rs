@@ -14,8 +14,9 @@ use super::audio::Queue;
 use super::encoders::{self, Choice, Shape, VideoCodec, VideoEncoder, Wanted};
 use super::hls::{Picture, Segment, VideoSetup};
 use super::output::Output;
-use super::placement::{self, DecodedOn, Encodes, Placement, Seen};
+use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
 use super::units::{self, ParameterSets};
+use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
 
 /// A decoded picture on its way to the encoder.
@@ -115,13 +116,7 @@ pub(crate) fn run(
                     pci_bus: d.pci_bus,
                 })
                 .collect();
-            let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
-                .into_iter()
-                .map(|n| Seen {
-                    name: n.name,
-                    pci_bus: n.pci_bus,
-                })
-                .collect();
+            let nodes = nodes();
             placement::placements(&encoding.wanted, &on, &vulkan, &nodes)?
         }
         (None, _) => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
@@ -156,13 +151,7 @@ pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placemen
             pci_bus: d.pci_bus,
         })
         .collect();
-    let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
-        .into_iter()
-        .map(|n| Seen {
-            name: n.name,
-            pci_bus: n.pci_bus,
-        })
-        .collect();
+    let nodes = nodes();
     let encodes = Encodes {
         vulkan: encodes_vulkan,
         nodes: nodes_encoding(wanted.codec, shape.depth, &nodes),
@@ -172,6 +161,45 @@ pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placemen
     placement::first_taken(&candidates, &mut |p| {
         encoders::open(&mut gpu, wanted, shape, &[p]).map(|_| ())
     })
+}
+
+/// The render nodes, in VA-API's numbering.
+fn nodes() -> Vec<Seen> {
+    let nodes = pieria_vaapi::render_nodes().into_iter();
+    nodes
+        .map(|n| Seen {
+            name: n.name,
+            pci_bus: n.pci_bus,
+        })
+        .collect()
+}
+
+/// The Vulkan device to process pictures decoded on the processor on ([`placement::processing`]),
+/// by its number in `pieria gpu`'s order: beside the encoder `settled` before decoding, or else
+/// the one `wanted` names.
+pub(crate) fn processed_beside(
+    settled: Option<Placement>,
+    wanted: &Wanted,
+) -> Result<usize, Failure> {
+    let named = || placement::placements(wanted, &DecodedOn::default(), &[], &[]);
+    let encoder = match settled {
+        Some(p) => p,
+        None => (named()?.into_iter().next())
+            .ok_or_else(|| Failure::new(4, placement::NO_GPU_ENCODER))?,
+    };
+    let devices = pieria_gpu::capabilities(&pieria_core::Limits::default()).devices;
+    let vulkan: Vec<Shader> = devices
+        .into_iter()
+        .map(|d| Shader {
+            nvidia: d.vendor_id == NVIDIA,
+            gpu: d.kind != "cpu",
+            seen: Seen {
+                name: d.name,
+                pci_bus: d.pci_bus,
+            },
+        })
+        .collect();
+    placement::processing(encoder, &vulkan, &nodes())
 }
 
 /// Whether each of `nodes` has a VA-API driver that started and lists encoding of `codec` at

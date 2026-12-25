@@ -1,4 +1,4 @@
-//! Reads any bytes as a transport stream and its first H.264 or H.265 stream's frames as
+//! Reads any bytes as a transport stream and its first H.264, H.265 or MPEG-2 stream's frames as
 //! `pieria transcode` reads them, from the start and from the keyframe before a time taken from
 //! the last bytes: nothing panics; no more bytes come out than the file holds; the keyframe found is
 //! shown at or before the time, and reading from it gives the last frames of the whole reading,
@@ -26,7 +26,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let Some(stream) = report.streams.iter().find(|s| {
-        matches!(s.details, Details::Video(_)) && matches!(s.codec, Codec::H264 | Codec::Hevc)
+        matches!(s.details, Details::Video(_)) && matches!(s.codec, Codec::H264 | Codec::Hevc | Codec::Mpeg2Video)
     }) else {
         return;
     };

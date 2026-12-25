@@ -18,12 +18,13 @@
 //! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
 //! ```
 //!
-//! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
-//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1 or VP9, decoded
+//! FILE is a Matroska, WebM, MP4 or QuickTime file, a transport stream or an AVI file; `--video` and `--audio` name streams by
+//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1, VP9 or MPEG-2, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
 //! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
-//! where the machine has no GPU interface at all; VP9 only through a driver it was seen to decode
+//! where the machine has no GPU interface at all, MPEG-2 always on it, its pictures processed on
+//! the encoder's GPU's Vulkan device; VP9 only through a driver it was seen to decode
 //! exactly through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
 //! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
 //! the processor only without processing, the processor for H.264, H.265 and AV1, NVDEC
@@ -84,6 +85,7 @@
 //! another container or codec, no GPU that decodes or encodes it, or audio the codec or the
 //! output can't carry.
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::sync::mpsc;
 use std::thread;
@@ -97,6 +99,7 @@ use pieria_remux::File;
 use pieria_remux::Tracks;
 use serde::Serialize;
 
+use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
 use crate::gpu_decode::vp9_choice;
@@ -205,12 +208,13 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let sound = sound((&source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
-    let (api, settled) = decoding(
+    let settled = decoding(
         o,
         &processing,
         (codec, details),
         (depth, frame_rate, plan.gop),
     )?;
+    let process_on = processed_on(o, &processing, settled)?;
     let output = output(o, (&source, &read), stream.id, &plan)?;
     let encoding = Encoding {
         wanted: o.encoder,
@@ -220,11 +224,11 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         last: plan.last,
         output,
         audio: None,
-        settled,
+        settled: settled.1,
     };
     let (decoded, encoded) = run_threads(
         o,
-        (api, &plan),
+        (settled.0, process_on, &plan),
         (&input, &processed),
         encoding,
         sound.as_ref(),
@@ -282,21 +286,27 @@ fn output<'a>(
 /// that used Vulkan ended.
 fn run_threads(
     o: &Options,
-    (api, plan): (Api, &Plan),
+    (api, process_on, plan): (Api, Option<usize>, &Plan),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: Encoding<'_>,
     sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
-    let exact = || vp9_choice::exact_vulkan(&limits);
-    let device = vp9_choice::processed_device((o.api, api), input.codec, o.encoder.device, &exact)?;
     let run = |decoder: &mut Decoder<'_>| {
         let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
         Ok(((decoder.api(), name), result))
     };
-    let (decoded_by, result) =
-        with_decoder((api, input.codec, device), (None, &limits), run).map_err(|s| s.failure)?;
+    let vulkan = OnceCell::new();
+    let ran = if let Some(on) = process_on {
+        cpu::with_decoder(input.codec, (None, &limits), Some((&vulkan, on)), run)
+    } else {
+        let exact = || vp9_choice::exact_vulkan(&limits);
+        let apis = (o.api, api);
+        let device = vp9_choice::processed_device(apis, input.codec, o.encoder.device, &exact)?;
+        with_decoder((api, input.codec, device), (None, &limits), run)
+    };
+    let (decoded_by, result) = ran.map_err(|s| s.failure)?;
     Ok((decoded_by, result?))
 }
 
@@ -393,9 +403,10 @@ fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream,
         pieria_probe::Codec::Av1 => Codec::Av1,
         pieria_probe::Codec::Vc1 => Codec::Vc1,
         pieria_probe::Codec::Vp9 => Codec::Vp9,
+        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
         _ => {
             return Err(unsupported(
-                "transcoding video other than H.264, H.265, AV1, VC-1 or VP9",
+                "transcoding video other than H.264, H.265, AV1, VC-1, VP9 or MPEG-2",
             ));
         }
     };

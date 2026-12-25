@@ -74,7 +74,7 @@ pub(crate) struct Container {
 impl Container {
     /// What a decoder of `codec` is told beside `stream`, a video stream of `file`: for VP9
     /// what the container says ([`Container::of`]), for the others the colour the probe gives,
-    /// which only VC-1's decoders take from it.
+    /// which only VC-1 and MPEG-2 take from it.
     pub(crate) fn for_stream(file: &File<'_>, stream: &pieria_probe::Stream, codec: Codec) -> Self {
         if codec == Codec::Vp9 {
             return Self::of(file, stream.id);
@@ -111,7 +111,7 @@ impl Container {
         }
     }
 
-    /// A stream of `codec` at its start ([`Stream::starting`], which takes VC-1's colour from
+    /// A stream of `codec` at its start ([`Stream::starting`], which takes VC-1's and MPEG-2's colour from
     /// `colour`): for VP9, with the light this container gives, which VP9 has nowhere else;
     /// other codecs' light comes from their own units.
     pub(crate) fn stream(&self, codec: Codec) -> Stream {

@@ -7,8 +7,8 @@ and handles them as it does a GPU's.
 - **Choosing it:** `--api cpu` decodes H.264 on the processor whatever GPUs the machine has, and
   H.265 and AV1 as `hevc-cpu-path.md` and `av1-cpu-path.md` say;
   any other codec is refused with status 4 (MPEG-2, which
-  `trickplay` and `black-frames` always decode on the processor, is unchanged). With `--api auto`,
-  the default, an H.264 stream with no `--device` goes to the processor only where the machine has
+  `trickplay`, `black-frames` and `transcode` always decode on the processor, is unchanged). With
+  `--api auto`, the default, an H.264 stream with no `--device` goes to the processor only where the machine has
   no GPU interface at all: no render node in the system's device files, no NVIDIA library for
   NVDEC (`libcuda.so.1` and `libnvcuvid.so.1` don't load), and no Vulkan device listing a video
   decoding operation. They are asked in that order, the cheapest first, and only until one is

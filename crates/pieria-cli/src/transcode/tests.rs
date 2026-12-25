@@ -6,6 +6,7 @@ use super::*;
 mod av1;
 mod hevc;
 mod hosted;
+mod mpeg2;
 mod sources;
 
 #[test]

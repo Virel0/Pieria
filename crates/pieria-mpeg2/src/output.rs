@@ -16,6 +16,7 @@ pub(crate) struct Meta {
     pub(crate) repeat_first_field: bool,
     pub(crate) field_pictures: bool,
     pub(crate) concealed: u32,
+    pub(crate) tag: Option<u64>,
 }
 
 /// A decoded frame and what its pictures said.
@@ -46,6 +47,10 @@ pub struct Picture<'a> {
     pub field_pictures: bool,
     /// How many of its macroblocks were concealed, as damage or missing slices left them.
     pub concealed: u32,
+    /// The tag of the bytes its first picture's header came in ([`Decoder::set_tag`]).
+    ///
+    /// [`Decoder::set_tag`]: crate::Decoder::set_tag
+    pub tag: Option<u64>,
     planes: &'a Planes,
 }
 
@@ -61,6 +66,7 @@ impl<'a> Picture<'a> {
             repeat_first_field: m.repeat_first_field,
             field_pictures: m.field_pictures,
             concealed: m.concealed,
+            tag: m.tag,
             planes: &frame.planes,
         }
     }

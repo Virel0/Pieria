@@ -157,6 +157,26 @@ fn transcodes_transport_streams_and_avi_on_their_own_timelines() {
 }
 
 #[test]
+#[ignore = "needs a GPU that encodes H.264, a Vulkan device too"]
+fn transcodes_mpeg2_as_it_is_and_scaled() {
+    let list = "0,300000000,600000000";
+    for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-interlaced-176x144.mkv"] {
+        for (extra, size) in [(&[][..], (176, 144)), (&["--height", "72"], (88, 72))] {
+            let args = [&["--codec", "h264", "--qp", "30"], extra].concat();
+            let (dir, summary) = run("mpeg2", name, list, &args);
+            assert_eq!((summary.width, summary.height), size, "{name}");
+            assert_eq!((summary.decode_api, summary.pictures), ("cpu", 24));
+            check_ts(&dir, name, &[0, 300 * MS, 600 * MS], 0, false);
+            let from = [&args[..], &["--from", "2"]].concat();
+            let (later, _) = run("mpeg2-later", name, list, &from);
+            check_ts(&later, name, &[0, 300 * MS, 600 * MS], 2, false);
+            let _ = std::fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(later);
+        }
+    }
+}
+
+#[test]
 #[ignore = "needs a GPU that decodes H.265 and encodes H.265 through VA-API"]
 fn transcodes_h265_into_fmp4_segments() {
     let (dir, summary) = run(
