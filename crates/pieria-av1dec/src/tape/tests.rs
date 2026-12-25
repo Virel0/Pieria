@@ -117,3 +117,48 @@ fn levels_come_back_as_they_were_written() {
     }
     assert!(reel.transform().is_none());
 }
+
+#[test]
+fn a_reel_starts_at_any_row_of_superblocks_that_was_marked() {
+    test_frame(|f| {
+        let mut tape = Tape::default();
+        // Three rows of superblocks, of two, none and one block, each with a transform block
+        // whose coefficient is its block's number, and the first with a palette.
+        let mut number = 0;
+        for (row, blocks) in [2, 0, 1].into_iter().enumerate() {
+            for col in 0..blocks {
+                number += 1;
+                tape.transform(0, [0, 0], 0);
+                tape.coefs(0, 1);
+                tape.coef(0, number);
+                let mut b = Block::plain(f, row * 16, col * 16, block::B4X4);
+                b.palette_size = [usize::from(number == 1) * 2, 0];
+                b.palette[0][0] = 77;
+                tape.block(&b, None);
+            }
+            tape.end_row();
+        }
+        let first_of = |row: usize| {
+            let mut reel = tape.reel_at(row);
+            let b = reel.block(row * 16, 0, 16)?;
+            let (_, coefs) = reel.transform()?;
+            Some((
+                b.row(),
+                coefs.first().map(|&word| word >> 10),
+                reel.palettes()[0][0],
+            ))
+        };
+        assert_eq!(first_of(0), Some((0, Some(1), 77)));
+        assert_eq!(
+            first_of(1),
+            None,
+            "a row with no block gives none of the next"
+        );
+        assert_eq!(first_of(2), Some((32, Some(3), 0)));
+        assert_eq!(first_of(3), None);
+        assert_eq!(first_of(9), None, "a row never marked");
+        // Forgetting what was read forgets the rows.
+        tape.clear();
+        assert!(tape.reel_at(1).block(16, 0, 16).is_none() && tape.rows.is_empty());
+    });
+}

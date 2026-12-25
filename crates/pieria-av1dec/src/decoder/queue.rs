@@ -1,17 +1,20 @@
 //! The frames with the worker threads, in decoding order, and what each worker takes next.
 //!
 //! A frame's tiles are read, on any threads, once the frames it takes its CDFs, segments and
-//! motion from are read; then one thread paints it. Painting starts in decoding order, so when
-//! a painter waits for lines of an earlier frame, a thread is painting that frame, and the
-//! earliest waits for none: no thread waits forever.
+//! motion from are read; then one thread begins painting it, and takes each of its rows of
+//! superblocks that no other thread took. Painting starts in decoding order, so when a painter
+//! waits for lines of an earlier frame, a thread is painting that frame, and the earliest waits
+//! for none: no thread waits forever.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use pieria_core::Error;
 
+use super::frame::Found;
 use super::grained::Grained;
 use super::job::{Task, Worker};
+use crate::tools::Tools;
 
 /// The most bytes that what was read of frames may take before they are painted, counting for a
 /// frame being read the most it could leave. A frame is read whatever it takes once every frame
@@ -83,6 +86,8 @@ enum Stage {
 enum Job {
     Read(Arc<Task>, usize),
     Paint(Arc<Task>),
+    /// A row of superblocks of a frame being painted.
+    Row(Arc<Task>),
     Grain(Arc<Grained>),
 }
 
@@ -119,6 +124,12 @@ impl State {
                 }
             }
             ahead += 1;
+        }
+        // A row of a frame being painted before another frame: the earliest waits for nothing,
+        // and those after it wait for its lines.
+        let painting = |slot: &&Slot| slot.stage == Stage::Painting && slot.task.has_a_row();
+        if let Some(slot) = self.frames.iter().find(painting) {
+            return Some(Job::Row(Arc::clone(&slot.task)));
         }
         let mut frames = self.frames.iter_mut();
         let slot = frames.find(|slot| slot.stage != Stage::Painting)?;
@@ -270,16 +281,12 @@ impl Queue {
                 }
             }
             Job::Paint(task) => {
-                let found = task.paint(worker)?;
-                let mut state = self.lock();
-                // Once the queue is stopped the frame may have been predicted from frames given
-                // up, and is as good as not decoded. If it isn't, none was given up until now.
-                if state.over.is_none() {
-                    let _ = task.report.set(found);
-                }
-                state.frames.retain(|slot| !Arc::ptr_eq(&slot.task, task));
-                drop(state);
-                self.finished.notify_all();
+                let found = task.paint(worker, &|| self.wake())?;
+                self.painted(task, found);
+            }
+            Job::Row(task) => {
+                let found = task.row(worker, &|| self.wake());
+                self.painted(task, found);
             }
             Job::Grain(frame) => {
                 frame.bytes()?;
@@ -290,6 +297,30 @@ impl Queue {
         }
         self.work.notify_all();
         Ok(())
+    }
+
+    /// Has a waiting worker look for a job again.
+    fn wake(&self) {
+        // Not between its look and its wait.
+        drop(self.lock());
+        self.work.notify_one();
+    }
+
+    /// Takes `task` off the queue if `found` is what decoding its frame found: the worker did
+    /// the last of it.
+    fn painted(&self, task: &Arc<Task>, found: Option<(Found, Tools)>) {
+        let Some(found) = found else {
+            return;
+        };
+        let mut state = self.lock();
+        // Once the queue is stopped the frame may have been predicted from frames given up,
+        // and is as good as not decoded. If it isn't, none was given up until now.
+        if state.over.is_none() {
+            let _ = task.report.set(found);
+        }
+        state.frames.retain(|slot| !Arc::ptr_eq(&slot.task, task));
+        drop(state);
+        self.finished.notify_all();
     }
 }
 

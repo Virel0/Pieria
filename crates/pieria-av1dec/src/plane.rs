@@ -14,8 +14,10 @@ use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_twin};
 use crate::simd::interp::Source;
 
 mod grid;
+mod seam;
 
 pub(crate) use grid::{Cell, Grid};
+use seam::Seam;
 
 /// A sample as a plane holds it: a byte at 8 bits, a 16-bit number above.
 pub(crate) trait Sample:
@@ -95,6 +97,8 @@ pub(crate) struct Plane<T: Copy = u16> {
     pub(crate) height: usize,
     /// The first line it still holds.
     top: usize,
+    /// For a band of a plane, the lines it shares with the bands above and below it.
+    seam: Seam<T>,
 }
 
 #[cfg(test)]
@@ -130,6 +134,7 @@ impl<T: Sample> Plane<T> {
             width,
             height,
             top: 0,
+            seam: Seam::default(),
         })
     }
 
@@ -147,12 +152,15 @@ impl<T: Sample> Plane<T> {
             width,
             height,
             top: 0,
+            seam: Seam::default(),
         })
     }
 
-    /// Makes the lines before `line` final: they are others' to read from now on.
+    /// Makes the lines before `line` final, as far as the plane holds them: they are others'
+    /// to read from now on.
     pub(crate) fn publish(&mut self, line: usize) {
-        let line = line.clamp(self.top, self.height);
+        let held = self.top + self.data.len() / self.width.max(1);
+        let line = line.clamp(self.top, self.height.min(held));
         self.data.publish((line - self.top) * self.width);
         self.top = line;
     }
@@ -177,7 +185,7 @@ impl<T: Sample> Plane<T> {
     #[inline]
     pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[T] {
         let Some(at) = self.place(y).filter(|_| x < self.width) else {
-            return &[];
+            return self.seam.above(x, self.top.checked_sub(1) == Some(y), len);
         };
         let len = len.min(self.width - x);
         self.data.get(at + x..at + x + len).unwrap_or_default()

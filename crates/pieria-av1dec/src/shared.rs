@@ -1,11 +1,15 @@
-//! Numbers one thread fills in from the first while others read those that are final: the one
+//! Numbers a thread fills in from the first while others read those that are final: the one
 //! `unsafe` of the crate outside its `simd` module (`docs/decisions/av1-cpu-decoder.md`).
 //!
 //! A buffer is in two parts, split at a count that only grows. The numbers before it are final:
-//! any thread reads them through [`Filled`]. Those from it on belong to the buffer's one
-//! [`Rest`], which can't be copied and alone reads and writes them, and gives the first of them
-//! up by raising the count ([`Rest::publish`]). The count is raised with release ordering after
-//! the numbers are written, and read with acquire ordering before they are.
+//! any thread reads them through [`Filled`]. Those from it on belong to the buffer's [`Rest`],
+//! which can't be copied and alone reads and writes them, and gives the first of them up by
+//! raising the count ([`Rest::publish`]). The count is raised with release ordering after the
+//! numbers are written, and read with acquire ordering before they are.
+//!
+//! A `Rest` may be cut in two ([`Rest::split_off`]), each with numbers of its own that no other
+//! holds, so that several threads write a buffer at once, each its part, and put together again
+//! ([`Rest::join`]). Only the one that holds the first numbers not final yet raises the count.
 
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
@@ -27,7 +31,8 @@ pub(crate) struct Filled<T: Copy> {
 }
 
 // SAFETY: the buffer is owned by this value. Through it only the numbers before `filled` are
-// reached, to read, which nothing writes any more; the others only through the one `Rest`. So
+// reached, to read, which nothing writes any more; each of the others only through the one
+// `Rest` that holds it. So
 // threads sharing this, or taking it over, can't make two of them touch a number at once with
 // one writing. The numbers go between threads, hence the bounds on `T`.
 unsafe impl<T: Copy + Send + Sync> Send for Filled<T> {}
@@ -42,8 +47,8 @@ impl<T: Copy> Filled<T> {
         // SAFETY: `filled` never passes `len`, so the first `n` numbers lie inside the buffer,
         // which holds a value in each from the start (`Rest::new`). They were written before
         // the release store that made `n` visible, which the acquire load above saw, and never
-        // are again: the one `Rest` gives out only the numbers from the count on, which never
-        // goes back. The buffer is freed as this is dropped, which needs it exclusively, so no
+        // are again: a `Rest` gives out only numbers from the count on, which never goes
+        // back. The buffer is freed as this is dropped, which needs it exclusively, so no
         // slice borrowed from it remains.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), n) }
     }
@@ -62,12 +67,15 @@ impl<T: Copy> Drop for Filled<T> {
     }
 }
 
-/// The numbers of a buffer that aren't final yet, as a slice; there is one for a buffer.
+/// Numbers of a buffer that aren't final yet, as a slice: all of them, or after
+/// [`Rest::split_off`] some that no other `Rest` of the buffer holds.
 #[derive(Debug)]
 pub(crate) struct Rest<T: Copy> {
     of: Arc<Filled<T>>,
-    /// Its first number: `of.filled`, which only this changes.
+    /// Its first number, and the one after its last. For the `Rest` that holds the buffer's
+    /// first numbers not final yet, `from` is `of.filled`, which only that one changes.
     from: usize,
+    to: usize,
 }
 
 impl<T: Copy> Rest<T> {
@@ -84,6 +92,7 @@ impl<T: Copy> Rest<T> {
                 pool,
             }),
             from: 0,
+            to: len,
         }
     }
 
@@ -93,10 +102,40 @@ impl<T: Copy> Rest<T> {
     }
 
     /// Makes the first `n` of these numbers final, or as many as there are: they leave this
-    /// slice.
+    /// slice. Only where it holds the buffer's first numbers that aren't final: another does
+    /// nothing, as those before its own are not its to give up.
     pub(crate) fn publish(&mut self, n: usize) {
-        self.from += n.min(self.len());
+        // Only the `Rest` whose numbers start at the count changes it, and of those only one
+        // has any: no other thread stores the count between this load and the store below.
+        let n = n.min(self.len());
+        if n == 0 || self.of.filled.load(Ordering::Relaxed) != self.from {
+            return;
+        }
+        self.from += n;
         self.of.filled.store(self.from, Ordering::Release);
+    }
+
+    /// Keeps the first `n` of these numbers, or as many as there are, and gives the others as
+    /// a `Rest` of their own.
+    pub(crate) fn split_off(&mut self, n: usize) -> Self {
+        let at = self.from + n.min(self.len());
+        let others = Self {
+            of: Arc::clone(&self.of),
+            from: at,
+            to: self.to,
+        };
+        self.to = at;
+        others
+    }
+
+    /// Takes over the numbers of `next`, if they are the same buffer's and follow these;
+    /// gives `next` back if not.
+    pub(crate) fn join(&mut self, next: Self) -> Result<(), Self> {
+        if !Arc::ptr_eq(&self.of, &next.of) || self.to != next.from {
+            return Err(next);
+        }
+        self.to = next.to;
+        Ok(())
     }
 }
 
@@ -105,14 +144,12 @@ impl<T: Copy> Deref for Rest<T> {
 
     #[inline]
     fn deref(&self) -> &[T] {
-        // SAFETY: `from` never passes `len`, so the numbers lie inside the buffer, which holds a
-        // value in each from the start and lives as long as `of`. Only `&mut` of this one
-        // `Rest` writes them, which can't be while the slice borrows it.
+        // SAFETY: `from` never passes `to`, nor `to` the buffer's length, so the numbers lie
+        // inside the buffer, which holds a value in each from the start and lives as long as
+        // `of`. No other `Rest` holds them (see `deref_mut`), and only `&mut` of this one
+        // writes them, which can't be while the slice borrows it.
         unsafe {
-            std::slice::from_raw_parts(
-                self.of.data.as_ptr().add(self.from),
-                self.of.len - self.from,
-            )
+            std::slice::from_raw_parts(self.of.data.as_ptr().add(self.from), self.to - self.from)
         }
     }
 }
@@ -120,13 +157,17 @@ impl<T: Copy> Deref for Rest<T> {
 impl<T: Copy> DerefMut for Rest<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
-        // SAFETY: as for `deref`. Nothing else refers to these numbers while the slice lives:
-        // `Filled` gives only those before its count, which is `from`, and this one `Rest` of
-        // the buffer is borrowed.
+        // SAFETY: as for `deref`. Nothing else refers to these numbers while the slice lives.
+        // The buffer's `Rest`s hold ranges that don't overlap: `new` makes one of the whole
+        // buffer, `split_off` cuts one's range in two, `join` makes one of two ranges that
+        // touch, taking the other `Rest`, and `publish` shortens a range from its start; none
+        // can be copied. `Filled` gives only the numbers before its count, which is never past
+        // the start of any range: it is the start of the first one whenever it is stored, and
+        // the others start further on. And this `Rest` is borrowed.
         unsafe {
             std::slice::from_raw_parts_mut(
                 self.of.data.as_ptr().add(self.from),
-                self.of.len - self.from,
+                self.to - self.from,
             )
         }
     }
