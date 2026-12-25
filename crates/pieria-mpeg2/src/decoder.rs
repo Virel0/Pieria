@@ -44,6 +44,8 @@ pub struct Decoder {
     pub(crate) sequence: Option<Sequence>,
     /// A sequence header waiting for its sequence extension.
     header: Option<(Sequence, Matrices)>,
+    /// Whether pictures were passed over before the first sequence header.
+    headless: bool,
     pub(crate) matrices: Matrices,
     /// The picture being gathered.
     pub(crate) pending: Option<Pending>,
@@ -51,7 +53,19 @@ pub struct Decoder {
     pub(crate) group: Option<(bool, bool)>,
     pub(crate) frames: Frames,
     pub(crate) stats: Stats,
+    tags: Tags,
     pub(crate) workers: Option<Workers>,
+}
+
+/// The tags of the bytes pushed last ([`Decoder::set_tag`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct Tags {
+    next: Option<u64>,
+    /// Where in the stream the last push's bytes start, its tag, and that of the push before: a
+    /// header may be read only once the bytes after it come.
+    from: u64,
+    last: Option<u64>,
+    before: Option<u64>,
 }
 
 impl Decoder {
@@ -65,11 +79,13 @@ impl Decoder {
             cursor: 0,
             sequence: None,
             header: None,
+            headless: false,
             matrices: Matrices::default(),
             pending: None,
             group: None,
             frames: Frames::default(),
             stats: Stats::default(),
+            tags: Tags::default(),
             workers: None,
         }
     }
@@ -84,6 +100,12 @@ impl Decoder {
         self.stats
     }
 
+    /// Tags the bytes pushed from now on with `tag`, such as the place of the frame of a file
+    /// they came from: the frames whose first picture header they hold carry it when given out.
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tags.next = tag;
+    }
+
     /// Decodes `data`, the stream's next bytes, giving `out` each frame that is ready. Fails on
     /// a stream it can't go on with: MPEG-1 video or a scalable one, a sequence past the
     /// limits, a header out of shape. Damage within slices isn't an error: the macroblocks it
@@ -95,6 +117,12 @@ impl Decoder {
                 limit: pieria_core::Limit::Allocation,
             });
         }
+        self.tags = Tags {
+            next: self.tags.next,
+            from: self.base + self.buffer.len() as u64,
+            last: self.tags.next,
+            before: self.tags.last,
+        };
         self.buffer.extend_from_slice(data);
         self.units(false, out)
     }
@@ -103,6 +131,12 @@ impl Decoder {
     pub fn finish(&mut self, out: &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error> {
         self.units(true, out)?;
         self.end_picture(out)?;
+        if self.headless && self.sequence.is_none() {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "MPEG-2 pictures without a sequence header",
+            });
+        }
         self.flush(out)
     }
 
@@ -191,14 +225,25 @@ impl Decoder {
             SEQUENCE_HEADER => self.header = Some(headers::sequence_header(body, at)?),
             GROUP => self.group = Some(headers::group_header(body, at)?),
             PICTURE => {
-                if self.header.is_some() || self.sequence.is_none() {
+                if self.header.is_some() {
                     return Err(Error::Unsupported {
                         at,
-                        what: "MPEG-1 video, or pictures before any sequence header",
+                        what: "MPEG-1 video",
                     });
                 }
+                if self.sequence.is_none() {
+                    // A recording may start part way through a group of pictures: decoding
+                    // starts at the first sequence header.
+                    self.headless = true;
+                    return Ok(());
+                }
                 let (temporal_reference, kind) = headers::picture_header(body, at)?;
-                self.pending = Some(Pending::new(temporal_reference, kind));
+                let tag = if at < self.tags.from {
+                    self.tags.before
+                } else {
+                    self.tags.last
+                };
+                self.pending = Some(Pending::new(temporal_reference, kind, tag));
             }
             SEQUENCE_END => self.flush(out)?,
             _ => {}

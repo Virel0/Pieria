@@ -281,6 +281,7 @@ pub(super) fn try_output_times(name: &OsString) -> Result<(Vec<i64>, usize), Dec
             ),
             // AV1's stream reader puts each frame out as it reads it, and has no end.
             Codec::Av1 => drive!(pieria_gpu::decode::av1::Stream::new(&limits), next, p, out),
+            Codec::Mpeg2 => unreachable!("no file here is chosen as MPEG-2"),
             // No file timed here is VC-1; its last anchor would come out at the end.
             Codec::Vc1 => drive!(pieria_gpu::decode::vc1::Stream::new(&limits), next, p, out),
             // Each VP9 frame shown comes out as it is read.

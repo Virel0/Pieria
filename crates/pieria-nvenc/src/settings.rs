@@ -31,6 +31,9 @@ pub struct Settings {
     pub lookahead: u8,
     /// Spatial adaptive quantisation: fewer bits where the eye notices less.
     pub adaptive_quantisation: bool,
+    /// The pixels' shape, width to height, to write in the stream's headers; none for
+    /// pixels that are square or of a shape nobody said.
+    pub sample_aspect_ratio: Option<[u16; 2]>,
 }
 
 /// How the encoder spends bits.
@@ -359,14 +362,18 @@ pub(crate) fn initialize_codec_params(
     codec: Codec,
     config: *mut Config,
 ) -> InitializeParams {
+    let [sar_width, sar_height] = settings
+        .sample_aspect_ratio
+        .unwrap_or([1, 1])
+        .map(u32::from);
     InitializeParams {
         version: ffi::INITIALIZE_PARAMS_VER,
         encode_guid: codec.guid(),
         preset_guid: settings.preset_guid(),
         encode_width: settings.width,
         encode_height: settings.height,
-        dar_width: settings.width,
-        dar_height: settings.height,
+        dar_width: settings.width.saturating_mul(sar_width),
+        dar_height: settings.height.saturating_mul(sar_height),
         frame_rate_num: settings.frame_rate[0],
         frame_rate_den: settings.frame_rate[1],
         enable_encode_async: 0,

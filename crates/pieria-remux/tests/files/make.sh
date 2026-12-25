@@ -366,6 +366,27 @@ for chunk in hls/c*.m4s; do
 done
 rm -r hls
 
+# The same video with 24-bit FLAC that starts 100 ms late, in Matroska, and ffmpeg's fMP4 copy
+# of it with the audio converted to FLAC as Melete asks where a player takes it, in frames of
+# 4,096 samples. Pieria's copy must hold the same samples at the same times, the same frames of
+# each track in each segment.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-copy.mkv -itsoffset 0.1 -f lavfi \
+  -i 'aevalsrc=0.02*sin(1000*t)|0.01*sin(700*t):s=16000:d=2.3' \
+  -map 0:v -map 1:a -c:v copy -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 hevc-flac.mkv
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:hevc-flac.mkv -map 0:0 -map 0:1 -sn -dn \
+  -max_muxing_queue_size 2048 -c:v copy -tag:v hvc1 -c:a flac -frame_size 4096 -ac 2 \
+  -avoid_negative_ts disabled -hls_segment_options "$options" -f hls -hls_time 0.001 \
+  -hls_list_size 0 -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -start_number 0 \
+  -output_ts_offset 10.000 -hls_segment_filename 'hls/c%d.m4s' hls/ffmpeg.m3u8
+mv hls/init.mp4 hevc-flac-mkv.init.mp4
+for chunk in hls/c*.m4s; do
+  n=${chunk#hls/c}
+  mv "$chunk" "hevc-flac-mkv.${n%.m4s}.m4s"
+done
+rm -r hls
+
 # AAC in LATM at 48 kHz, from ffmpeg's encoder through a transport stream into Matroska, which
 # ffmpeg writes as an A_MS/ACM track of LOAS frames. Then the segments ffmpeg's HLS muxer makes
 # of it with Melete's copy options and no video, as for the audio alone above. ffmpeg's MP4

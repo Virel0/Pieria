@@ -22,6 +22,7 @@ fn encodes_the_video_again_and_copies_the_rest() {
     let path = dir.join("out.mkv");
     let mut out: Box<dyn Output> = Box::new(MkvFile::create((&source, &mkv), 1, &path).unwrap());
     let video = VideoSetup {
+        aspect: None,
         codec: VideoCodec::H264,
         size: [176, 144],
         colour: None,
@@ -101,6 +102,7 @@ fn compressed_tracks_it_cant_restore_are_refused() {
     let path = dir.join("out.mkv");
     let mut out = MkvFile::create((&source, &mkv), 1, &path).unwrap();
     out.video = Some(VideoSetup {
+        aspect: None,
         codec: VideoCodec::H264,
         size: [176, 144],
         colour: None,
@@ -123,6 +125,7 @@ fn pictures_given_another_colour_are_described_by_its_codes() {
     ));
     let out = MkvFile::create((&source, &mkv), 1, &path).unwrap();
     let video = VideoSetup {
+        aspect: None,
         codec: VideoCodec::H265,
         size: [88, 72],
         colour: Some(([1, 1, 1], false)),
@@ -156,6 +159,7 @@ fn a_run_that_stops_leaves_no_temporary_file() {
     let mut out: Box<dyn Output> = Box::new(MkvFile::create((&source, &mkv), 1, &path).unwrap());
     out.set_streams(
         VideoSetup {
+            aspect: None,
             codec: VideoCodec::H264,
             size: [176, 144],
             colour: None,
@@ -175,4 +179,57 @@ fn a_run_that_stops_leaves_no_temporary_file() {
     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
     assert!(left.is_empty(), "{left:?}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pixels_that_arent_square_give_a_display_size_where_the_source_has_none() {
+    let subtitle = ass_track("S_TEXT/ASS", SCRIPT, 0);
+    let source_bytes = matroska(Some(0), &subtitle, &[]);
+    let source_path = saved("transcode-shape.mkv", &source_bytes);
+    let source = std::fs::File::open(&*source_path).unwrap();
+    let mkv = pieria_mkv::read(&source, &Limits::default()).unwrap();
+    let name = format!("pieria-transcode-shape-{}.mkv", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let out = MkvFile::create((&source, &mkv), 1, &path).unwrap();
+    for (aspect, shown) in [
+        (Some([64, 45]), (Some(853), Some(480))),
+        (None, (None, None)),
+    ] {
+        let video = VideoSetup {
+            aspect,
+            codec: VideoCodec::H264,
+            size: [600, 480],
+            colour: None,
+        };
+        let tracks = out.tracks(video, vec![1, 2, 3]).unwrap();
+        let v = tracks[0].video.as_ref().unwrap();
+        assert_eq!((v.display_width, v.display_height), shown);
+    }
+}
+
+#[test]
+fn a_shape_of_the_narrowest_pixels_still_has_a_display_size() {
+    let subtitle = ass_track("S_TEXT/ASS", SCRIPT, 0);
+    let source_bytes = matroska(Some(0), &subtitle, &[]);
+    let source_path = saved("transcode-narrow.mkv", &source_bytes);
+    let source = std::fs::File::open(&*source_path).unwrap();
+    let mut mkv = pieria_mkv::read(&source, &Limits::default()).unwrap();
+    let video = mkv.tracks[0].video.as_mut().unwrap();
+    (video.display_width, video.display_height) = (None, None);
+    let name = format!("pieria-transcode-narrow-{}.mkv", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let out = MkvFile::create((&source, &mkv), 1, &path).unwrap();
+    for (aspect, wide) in [([1, u16::MAX], 1), ([64, 45], 250)] {
+        let video = VideoSetup {
+            aspect: Some(aspect),
+            codec: VideoCodec::H264,
+            size: [176, 144],
+            colour: None,
+        };
+        let tracks = out.tracks(video, vec![1, 2, 3]).unwrap();
+        let v = tracks[0].video.as_ref().unwrap();
+        assert_eq!((v.display_width, v.display_height), (Some(wide), Some(144)));
+    }
+    drop(out);
+    let _ = std::fs::remove_file(crate::transcode::mp4::beside(&path, ".pictures.part"));
 }

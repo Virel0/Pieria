@@ -251,6 +251,36 @@ fn passes_on_input_errors() {
 }
 
 #[test]
+fn takes_pictures_in_buffers_of_the_callers_own() {
+    let bytes = 64 * 32 * 3 / 2;
+    let mut encoding =
+        Encoding::new(Fake::new(Sets::None), plan64(false), &Limits::default()).unwrap();
+    let mut lent = vec![vec![1; bytes], vec![2; bytes]];
+    let mut taken = Vec::new();
+    let mut next = |picture: &mut Vec<u8>| {
+        let Some(own) = lent.pop() else {
+            return Ok(false);
+        };
+        taken.push(std::mem::replace(picture, own));
+        Ok(true)
+    };
+    let stats = encoding
+        .encode_segment_from_buffers(&mut next, &mut Vec::new())
+        .unwrap();
+    assert_eq!(stats.pictures, 2);
+    // The encoder's own buffer, then the first picture's, done with once uploaded.
+    assert_eq!(taken, [vec![0; bytes], vec![2; bytes]]);
+    let mut short = |picture: &mut Vec<u8>| {
+        picture.pop();
+        Ok(true)
+    };
+    assert_eq!(
+        encoding.encode_segment_from_buffers(&mut short, &mut Vec::new()),
+        Err(EncodeError::Invalid("a picture of another size"))
+    );
+}
+
+#[test]
 fn leads_hevc_segments_with_three_parameter_sets() {
     use crate::encode::hevc;
     use crate::encode::testing::hevc_low_power;

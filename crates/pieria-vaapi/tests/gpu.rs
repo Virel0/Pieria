@@ -191,6 +191,7 @@ mod encode {
             frame_rate: [25, 1],
             rate_control: RateControl::ConstantQp(28),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 20,
         }
     }
@@ -349,6 +350,7 @@ mod encode_hevc {
             frame_rate: [25, 1],
             rate_control: RateControl::ConstantQp(30),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 20,
         };
         let limits = Limits::default();

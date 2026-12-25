@@ -86,7 +86,7 @@ pub(crate) fn sps(plan: &Plan) -> Vec<u8> {
 /// bitstream restriction saying pictures come out in decoding order, as the Vulkan encoder's.
 fn vui(plan: &Plan, b: &mut Bits) {
     let [num, den] = plan.settings.frame_rate;
-    b.flag(false); // aspect_ratio_info_present_flag
+    aspect(plan, b);
     b.flag(false); // overscan_info_present_flag
     b.flag(false); // video_signal_type_present_flag
     b.flag(false); // chroma_loc_info_present_flag
@@ -106,6 +106,20 @@ fn vui(plan: &Plan, b: &mut Bits) {
     b.ue(0); // max_num_reorder_frames
     b.ue(1); // max_dec_frame_buffering
 }
+
+/// The pixels' shape: `aspect_ratio_info_present_flag` and, where there's one, `Extended_SAR` with
+/// its two numbers (H.264 and H.265, E.2.1 and table E-1).
+pub(super) fn aspect(plan: &Plan, b: &mut Bits) {
+    b.flag(plan.settings.sample_aspect_ratio.is_some());
+    if let Some([width, height]) = plan.settings.sample_aspect_ratio {
+        b.u(u32::from(EXTENDED_SAR), 8); // aspect_ratio_idc
+        b.u(u32::from(width), 16); // sar_width
+        b.u(u32::from(height), 16); // sar_height
+    }
+}
+
+/// `aspect_ratio_idc` where the two numbers follow.
+pub(super) const EXTENDED_SAR: u8 = 255;
 
 /// `log2_max_mv_length_*`: H.264's largest, its value when absent (E.2.1).
 const MV_LENGTH: u32 = 15;
@@ -193,7 +207,10 @@ pub(crate) fn sequence_parameter(plan: &Plan) -> SequenceParameter {
         | 1 << 5 // direct_8x8_inference_flag
         | u32::from(plan.log2_max_frame_num - 4) << 6
         | u32::from(plan.log2_max_poc_lsb - 4) << 12;
-    let vui_fields = 1 << 1 // timing_info_present_flag
+    let shape = plan.settings.sample_aspect_ratio;
+    let [sar_width, sar_height] = shape.unwrap_or_default().map(u32::from);
+    let vui_fields = u32::from(shape.is_some()) // aspect_ratio_info_present_flag
+        | 1 << 1 // timing_info_present_flag
         | 1 << 2 // bitstream_restriction_flag
         | MV_LENGTH << 3
         | MV_LENGTH << 8
@@ -214,6 +231,9 @@ pub(crate) fn sequence_parameter(plan: &Plan) -> SequenceParameter {
         frame_crop_bottom_offset: bottom,
         vui_parameters_present_flag: 1,
         vui_fields,
+        aspect_ratio_idc: shape.map_or(0, |_| EXTENDED_SAR),
+        sar_width,
+        sar_height,
         num_units_in_tick: den,
         time_scale: num.saturating_mul(2),
         ..SequenceParameter::default()

@@ -4,6 +4,8 @@
 //! ```text
 //! pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
 //!              [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
+//!              [--audio-codec copy|flac|alac] [--channels 1|2|6]
+//!              [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]
 //!              [--threads N]
 //! pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
 //!              [--offset-ms MS]
@@ -28,6 +30,11 @@
 //! `--threads` above 1, the default where the processor has more than one
 //! core, packets are read on a thread of their own while the segments are written; `--threads 1`
 //! does both on one thread, with the same output.
+//!
+//! Beside video in fMP4, `--audio-codec flac` or `alac` encodes the audio anew without loss
+//! (`remux/converted.rs`), folded down to `--channels` at most (2 by default) as `--levels` says
+//! and compressed as `--compress` says, as `pieria transcode` does, on its threads whatever
+//! `--threads` says.
 
 use std::ffi::OsString;
 use std::ops::ControlFlow;
@@ -36,17 +43,20 @@ use std::path::PathBuf;
 use pieria_core::{Error, Limits, Threads, pipeline};
 use pieria_probe::{Details, Report};
 use pieria_remux::{
-    Chunk, Chunker, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, audio_samples,
+    Chunk, Chunker, Clock, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, audio_samples,
     clocks, each_packet, start_at,
 };
 
+use crate::transcode::audio::Wanted;
 use crate::{Failure, failure, open};
 
 mod audio;
+mod converted;
 pub(crate) mod matroska;
 pub(crate) mod output;
 pub(crate) mod segment;
 
+use converted::{Converted, Given, decoded_at};
 use output::{Output, write_atomically, write_failure};
 
 /// How many packets, and how many of their bytes, the reading thread hands over at a time: up to
@@ -60,13 +70,15 @@ const BATCH_BYTES: usize = 1 << 20;
 pub(crate) const NO_VIDEO: usize = usize::MAX;
 
 /// What `pieria remux` was asked to do.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Options {
     pub(crate) file: OsString,
     pub(crate) dir: PathBuf,
     /// The video stream, or [`NO_VIDEO`] for an audio-only copy.
     pub(crate) video: usize,
     pub(crate) audio: Option<usize>,
+    /// What the audio becomes, where it isn't copied.
+    pub(crate) convert: Option<Wanted>,
     pub(crate) starts: Vec<i64>,
     pub(crate) from: usize,
     pub(crate) offset_ms: i64,
@@ -88,6 +100,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         dir: PathBuf::from(dir),
         video: NO_VIDEO,
         audio: None,
+        convert: None,
         starts: Vec::new(),
         from: 0,
         offset_ms: 0,
@@ -96,6 +109,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         fmp4: None,
         threads: Threads::default(),
     };
+    let mut given = Given::default();
     while let Some((flag, after)) = rest.split_first() {
         if flag == "--dolby-vision" || flag == "--dolby-vision-81" {
             o.dolby_vision = true;
@@ -124,10 +138,11 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
                     .map(|s| s.parse().ok())
                     .collect::<Option<_>>()?;
             }
-            _ => return None,
+            other => given.take(other, value)?,
         }
         rest = after;
     }
+    o.convert = given.wanted(o.audio, o.video != NO_VIDEO)?;
     let rising = o.starts.windows(2).all(|w| matches!(w, [a, b] if a < b));
     let streams = o.video != NO_VIDEO || o.audio.is_some();
     (streams && rising && o.from < o.starts.len()).then_some(o)
@@ -180,53 +195,86 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     if o.video == NO_VIDEO {
         return audio::copy(o, &source, &file, &report, &limits);
     }
+    beside_video(o, (&source, &file), &report, &limits)
+}
+
+/// Copies the video, with the audio beside it copied or converted.
+fn beside_video(
+    o: &Options,
+    (source, file): (&std::fs::File, &File<'_>),
+    report: &Report,
+    limits: &Limits,
+) -> Result<(), Failure> {
     let matroska = matches!(file, File::Matroska(_));
-    let (tracks, streams) = choose(&report, o, matroska)?;
-    let clocks = clocks(&file, &tracks).map_err(failure)?;
+    let (mut tracks, mut streams) = choose(report, o, matroska)?;
+    let fmp4 = fmp4(o.fmp4, streams.video);
+    let convert = converted::wanted(o, fmp4)?;
+    let language = streams.audio.and_then(|a| a.language.as_deref());
+    if convert.is_some() {
+        // Only the video is copied.
+        (tracks.audio, tracks.audio_samples, streams.audio) = (None, None, None);
+    }
+    let mut clocks = clocks(file, &tracks).map_err(failure)?;
     let scale = clocks.0.timescale;
     let starts: Vec<i64> = o.starts.iter().map(|&ns| rescale_ns(ns, scale)).collect();
     let start = match starts.get(o.from) {
         Some(&pts) if o.from > 0 => {
-            Some(start_at(&source, &file, tracks.video, pts, &limits).map_err(failure)?)
+            Some(start_at(source, file, tracks.video, pts, limits).map_err(failure)?)
         }
         _ => None,
     };
     let offset_ns = o.offset_ms.saturating_mul(1_000_000);
-    let fmp4 = fmp4(o.fmp4, streams.video);
-    let muxer = if fmp4 {
-        Muxer::Fmp4(
-            Fmp4::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?,
-        )
+    let mut muxer = if fmp4 {
+        Muxer::Fmp4(Fmp4::new(source, file, &tracks, &streams, offset_ns, limits).map_err(failure)?)
     } else {
-        Muxer::Ts(Ts::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?)
+        Muxer::Ts(Ts::new(source, file, &tracks, &streams, offset_ns, limits).map_err(failure)?)
     };
     // Refused before anything is written, so no init.mp4 claims a profile the frames don't have.
-    let to_81 = To81::new(&file, &tracks, &streams).map_err(failure)?;
-    std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
-    if let Muxer::Fmp4(f) = &muxer {
-        write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
-    }
-    let copy = Copy {
-        to_81,
-        out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
-        segmenter: Segmenter::new(starts, o.from, clocks),
-        chunker: Chunker::new(),
-        muxer,
-    };
-    let read = |each: &mut dyn FnMut(Packet) -> bool| {
-        each_packet(&source, &file, &tracks, start, &limits, |packet| {
-            Ok(if each(packet) {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
+    let to_81 = To81::new(file, &tracks, &streams).map_err(failure)?;
+    std::thread::scope(|scope| {
+        let converted = match convert {
+            Some(w) => {
+                let from = match start {
+                    Some(s) => decoded_at((source, file), &tracks, s, clocks.0)?,
+                    None => None,
+                };
+                let input = (source, file);
+                Some(Converted::start(scope, (&o.file, w), input, report, from)?)
+            }
+            None => None,
+        };
+        if let (Some(c), Muxer::Fmp4(f)) = (&converted, &mut muxer) {
+            f.add_audio(c.track().clone(), language).map_err(failure)?;
+            clocks.1 = Some(c.clock());
+        }
+        std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
+        if let Muxer::Fmp4(f) = &muxer {
+            write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
+        }
+        let copy = Copy {
+            to_81,
+            out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
+            segmenter: Segmenter::new(starts, o.from, clocks),
+            chunker: Chunker::new(),
+            muxer,
+            converted,
+            video_clock: clocks.0,
+        };
+        let read = |each: &mut dyn FnMut(Packet) -> bool| {
+            each_packet(source, file, &tracks, start, limits, |packet| {
+                Ok(if each(packet) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
             })
-        })
-    };
-    if o.threads.get() > 1 {
-        read_ahead(copy, read)
-    } else {
-        on_one_thread(copy, read)
-    }
+        };
+        if o.threads.get() > 1 {
+            read_ahead(copy, read)
+        } else {
+            on_one_thread(copy, read)
+        }
+    })
 }
 
 /// Reads the packets and copies them on the calling thread.
@@ -283,6 +331,9 @@ struct Copy<'a> {
     segmenter: Segmenter,
     chunker: Chunker,
     muxer: Muxer,
+    /// The audio, where it's converted: the packets read are then the video's only.
+    converted: Option<Converted>,
+    video_clock: Clock,
 }
 
 impl Copy<'_> {
@@ -295,8 +346,33 @@ impl Copy<'_> {
         if let Some(t) = &mut self.to_81 {
             t.packet(&mut packet).map_err(failure)?;
         }
-        for (segment, placed) in self.segmenter.push(packet) {
-            let chunks = self.chunker.push(segment, placed);
+        let dts = packet.dts;
+        let placed = self.segmenter.push(packet);
+        self.placed(placed, give)?;
+        self.convert(Some((dts, self.video_clock)), give)
+    }
+
+    /// Places the converted audio, if any, up to the video frame decoded at `until`, or all of it.
+    fn convert(
+        &mut self,
+        until: Option<(i64, Clock)>,
+        give: &mut impl FnMut(Vec<u8>),
+    ) -> Result<(), Failure> {
+        let Some(c) = &mut self.converted else {
+            return Ok(());
+        };
+        let placed = c.feed(&mut self.segmenter, until)?;
+        self.placed(placed, give)
+    }
+
+    /// Writes the chunks that frames now `placed` complete.
+    fn placed(
+        &mut self,
+        placed: Vec<(usize, Packet)>,
+        give: &mut impl FnMut(Vec<u8>),
+    ) -> Result<(), Failure> {
+        for (segment, packet) in placed {
+            let chunks = self.chunker.push(segment, packet);
             self.write(chunks, give)?;
         }
         Ok(())
@@ -304,10 +380,9 @@ impl Copy<'_> {
 
     /// Writes the chunks still held, then the finished list.
     fn finish(mut self, give: &mut impl FnMut(Vec<u8>)) -> Result<(), Failure> {
-        for (segment, placed) in self.segmenter.finish() {
-            let chunks = self.chunker.push(segment, placed);
-            self.write(chunks, give)?;
-        }
+        self.convert(None, give)?;
+        let placed = self.segmenter.finish();
+        self.placed(placed, give)?;
         let chunks = self.chunker.finish();
         self.write(chunks, give)?;
         // Hosts list every segment from the starts and wait for each file: one that would be

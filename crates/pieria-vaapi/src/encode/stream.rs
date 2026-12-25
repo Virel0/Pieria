@@ -86,6 +86,16 @@ impl<H: Hardware> Encoding<H> {
         next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,
         out: &mut dyn Write,
     ) -> Result<SegmentStats, EncodeError> {
+        self.encode_segment_from_buffers(&mut |picture| next(picture), out)
+    }
+
+    /// As [`Encoding::encode_segment`], but `next` may put a buffer of its own, of the same
+    /// size, in the place of the one it's lent.
+    pub(crate) fn encode_segment_from_buffers(
+        &mut self,
+        next: &mut dyn FnMut(&mut Vec<u8>) -> std::io::Result<bool>,
+        out: &mut dyn Write,
+    ) -> Result<SegmentStats, EncodeError> {
         if self.failed {
             return Err(EncodeError::Invalid(
                 "the encoder stopped at an earlier failure",
@@ -98,9 +108,10 @@ impl<H: Hardware> Encoding<H> {
 
     fn segment(
         &mut self,
-        next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,
+        next: &mut dyn FnMut(&mut Vec<u8>) -> std::io::Result<bool>,
         out: &mut dyn Write,
     ) -> Result<SegmentStats, EncodeError> {
+        let bytes = self.frame.len();
         let slots = self.hardware.slots().max(1);
         let mut pending = VecDeque::with_capacity(slots);
         let mut stats = SegmentStats::default();
@@ -110,6 +121,9 @@ impl<H: Hardware> Encoding<H> {
             }
             if !next(&mut self.frame).map_err(|e| EncodeError::Input(e.kind()))? {
                 break;
+            }
+            if self.frame.len() != bytes {
+                return Err(EncodeError::Invalid("a picture of another size"));
             }
             let slot = usize::try_from(position).unwrap_or(0) % slots;
             let pic = picture(position, self.segments, self.plan.log2_max_frame_num);

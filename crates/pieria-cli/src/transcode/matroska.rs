@@ -104,9 +104,14 @@ impl<'a> MkvFile<'a> {
         if let Some(v) = encoded.video.as_mut() {
             v.pixel_width = u64::from(video.size[0]);
             v.pixel_height = u64::from(video.size[1]);
-            // The display size keeps the source's shape where it gave one.
+            // The display size keeps the source's shape where it gave one; else it follows the
+            // stream's, at the stored height, as ffmpeg sizes it.
             if v.display_width.is_none() {
-                v.display_height = None;
+                let [width, height] = video.size.map(u64::from);
+                let shown = video.aspect.map(|a| a.map(u64::from));
+                // At least 1: a display size of 0 is none at all.
+                v.display_width = shown.map(|[w, h]| ((width * w + h / 2) / h.max(1)).max(1));
+                v.display_height = shown.map(|_| height);
             }
             // The source's colour stays where the pictures keep it; tone-mapped or given
             // another matrix, they're described by their codes alone.

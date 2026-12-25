@@ -57,12 +57,21 @@ fn vui(plan: &Plan) -> std_video::StdVideoH264SequenceParameterSetVui {
     flags.set_timing_info_present_flag(1);
     flags.set_fixed_frame_rate_flag(1);
     flags.set_bitstream_restriction_flag(1);
+    let shape = plan.settings.sample_aspect_ratio;
+    flags.set_aspect_ratio_info_present_flag(u32::from(shape.is_some()));
+    let [sar_width, sar_height] = shape.unwrap_or_default();
     std_video::StdVideoH264SequenceParameterSetVui {
         flags,
-        aspect_ratio_idc:
-            std_video::StdVideoH264AspectRatioIdc_STD_VIDEO_H264_ASPECT_RATIO_IDC_UNSPECIFIED,
-        sar_width: 0,
-        sar_height: 0,
+        aspect_ratio_idc: match shape {
+            Some(_) => {
+                std_video::StdVideoH264AspectRatioIdc_STD_VIDEO_H264_ASPECT_RATIO_IDC_EXTENDED_SAR
+            }
+            None => {
+                std_video::StdVideoH264AspectRatioIdc_STD_VIDEO_H264_ASPECT_RATIO_IDC_UNSPECIFIED
+            }
+        },
+        sar_width,
+        sar_height,
         // Unspecified video format, colours as unspecified: written only with
         // video_signal_type_present_flag, which isn't set.
         video_format: 5,

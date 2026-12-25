@@ -243,3 +243,16 @@ fn fills_low_delay_b_structures_with_list_1_repeating_list_0() {
     assert_eq!(idr_slice.slice_type, SLICE_I);
     assert_eq!(idr_slice.ref_pic_list1[0].flags, PICTURE_INVALID);
 }
+
+#[test]
+fn writes_the_pixels_shape_in_the_header_and_the_structure() {
+    let mut plan = hevc(Codec::Hevc, 600, 480);
+    plan.settings.sample_aspect_ratio = Some([64, 45]);
+    let parsed = parse_sequence(unit(&sps(&plan)), &Limits::default()).unwrap();
+    assert_eq!(parsed.vui.unwrap().sample_aspect_ratio(), Some((64, 45)));
+    let seq = sequence_parameter(&plan);
+    // As without a shape, with bit 0 set.
+    assert_eq!(seq.vui_fields, 0x1efd9);
+    let shape = (seq.aspect_ratio_idc, seq.sar_width, seq.sar_height);
+    assert_eq!(shape, (255, 64, 45));
+}

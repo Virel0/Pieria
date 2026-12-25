@@ -12,7 +12,7 @@ use pieria_mkv::Track;
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Place, Tally};
-use crate::sink::{Each, Placed, Sink, Trim};
+use crate::sink::{Each, Placed, Sink, Time, Trim};
 use crate::window::Seek;
 use crate::{speakers, unsupported};
 
@@ -49,35 +49,33 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     };
     frames.seek_dts(from.is_some());
     // Read from a cluster midway, the codec's delay is behind: the blocks' times place them.
-    let trim = Trim {
-        skip: if from.is_some() { 0 } else { skip },
-        keep: None,
-    };
+    let trim = Trim::from_start(skip, from.is_none());
     // Even where HE-AAC decodes at twice the rate the track gives, ffmpeg drops the codec delay
     // as samples at the track's rate (`docs/observations/m4a-gapless.md`).
     let mut sink = Sink::new(each, trim);
     seek.tell(&mut sink);
+    sink.delayed(skip);
     let (skip, rate_f) = (skip as f64, f64::from(rate));
-    let fixed = matches!(
-        codec,
-        Codec::Aac
-            | Codec::Ac3
-            | Codec::Eac3
-            | Codec::Dts
-            | Codec::TrueHd
-            | Codec::Mp3
-            | Codec::Mp2
-            | Codec::Mp1
-            | Codec::Opus
-    );
+    let fixed = even(codec);
     let at_time = |timestamp: i64| timestamp as f64 * scale as f64 * rate_f / 1e9 - skip;
     // Frames start every frame's length from the track's first block, which needn't be the
     // timeline's 0 (sound that starts after the picture): the grid is anchored there, at the
     // nearest sample to its time, where decoding from the start puts it.
-    let grid = if fixed {
-        first_block(source, &mkv, number, limits)?.map(|t| at_time(t).round())
+    // A Vorbis stream's first packet decodes to nothing: its sound starts with the second.
+    let silent = usize::from(*codec == Codec::Vorbis);
+    let first_time = if fixed || seek.times() {
+        block_time(source, &mkv, (number, silent), limits)?
     } else {
         None
+    };
+    let grid = first_time.filter(|_| fixed).map(|t| at_time(t).round());
+    let time = |timestamp: i64| {
+        let ticks = timestamp.saturating_sub(first_time?);
+        Some(Time {
+            seconds: ticks as f64 * scale as f64 / 1e9,
+            within: scale as f64 / 1e9,
+            fixed,
+        })
     };
     let placed = |timestamp: i64| Placed {
         at: at_time(timestamp),
@@ -109,6 +107,11 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             sink.place(placed(frame.timestamp));
             first = false;
         }
+        sink.time(
+            (frame.lace.index == 0)
+                .then_some(frame.timestamp)
+                .and_then(time),
+        );
         // Padding at a block's start (a negative value) wasn't seen from any writer: only the
         // end's is dropped.
         let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
@@ -130,6 +133,28 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     })?;
     tally.verdict()?;
     Ok(sink.samples)
+}
+
+/// Whether `codec`'s frames all hold as many samples.
+fn even(codec: &Codec) -> bool {
+    matches!(
+        codec,
+        Codec::Aac
+            | Codec::Ac3
+            | Codec::Eac3
+            | Codec::Dts
+            | Codec::TrueHd
+            | Codec::Mp3
+            | Codec::Mp2
+            | Codec::Mp1
+            | Codec::Opus
+            // Their encoders and muxers keep to one length but for the last. Where one doesn't, a
+            // block still sits within what its time allows.
+            | Codec::Flac
+            | Codec::Alac
+            | Codec::WavPack
+            | Codec::Pcm
+    )
 }
 
 /// The decoder for `track`, and its sample rate as the track gives it.
@@ -224,20 +249,25 @@ fn cluster_before<S: Source + ?Sized>(
     })
 }
 
-/// The time of track `number`'s first block, in the segment's ticks; `None` for a track
-/// without any.
-fn first_block<S: Source + ?Sized>(
+/// The time of track `number`'s first frame after `skipped` others, in the segment's ticks; `None`
+/// for a track without one.
+fn block_time<S: Source + ?Sized>(
     source: &S,
     mkv: &pieria_mkv::Matroska,
-    number: u64,
+    (number, skipped): (u64, usize),
     limits: &Limits,
 ) -> Result<Option<i64>, Error> {
-    let mut first = None;
+    let (mut seen, mut time) = (0, None);
     pieria_mkv::each_frame(source, mkv, &[number], None, limits, |frame| {
-        first = Some(frame.timestamp);
-        Ok(ControlFlow::Break(()))
+        seen += 1;
+        Ok(if seen > skipped {
+            time = Some(frame.timestamp);
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
     })?;
-    Ok(first)
+    Ok(time)
 }
 
 /// A Cluster element's ID (Matroska, RFC 9559).

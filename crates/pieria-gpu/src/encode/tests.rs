@@ -31,6 +31,7 @@ fn settings(width: u32, height: u32, fps: u32, rate_control: RateControl) -> Set
         frame_rate: [fps, 1],
         rate_control,
         quality_level: 0,
+        sample_aspect_ratio: None,
         gop: 60,
     }
 }

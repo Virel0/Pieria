@@ -15,6 +15,7 @@ use pieria_ts::TransportStream;
 
 use crate::frames::{ByteStream, Frames, Tally};
 use crate::sink::{Each, Sink, Trim};
+use crate::stream::Stamps;
 use crate::unsupported;
 use crate::window::Seek;
 
@@ -37,6 +38,8 @@ pub(crate) fn decode<S: Source + ?Sized>(
     })?;
     let mut sink = Sink::new(each, Trim::default());
     seek.tell(&mut sink);
+    let mut streams = ts.programs.iter().flat_map(|p| &p.streams);
+    sink.times_from(streams.find(|s| s.pid == pid).and_then(|s| s.first_pts));
     if seek.from_ns.is_some() {
         place_first(source, &ts, pid, limits, &mut sink)?;
     }
@@ -62,6 +65,9 @@ pub(crate) fn decode<S: Source + ?Sized>(
     };
     if matches!(frames, Frames::BluRay(..)) {
         pieria_ts::each_payload(source, &ts, pid, limits, |p| {
+            if let Some(pts) = p.pts {
+                sink.state(pts);
+            }
             frames.packet(&p.data, &mut sink, &mut tally)
         })?;
     } else {
@@ -74,7 +80,7 @@ pub(crate) fn decode<S: Source + ?Sized>(
             } else {
                 std::borrow::Cow::Borrowed(p.data.as_slice())
             };
-            stream.push(&data, limits)?;
+            stream.push_stated(&data, p.pts, limits)?;
             let flow = stream.drain(&mut frames, &mut sink, &mut tally, false)?;
             stopped = flow.is_break();
             Ok(flow)
@@ -175,8 +181,10 @@ fn opus<S: Source + ?Sized>(
         ))?;
     let mut frames = Frames::opus(&pieria_opus::ts::config(code)?)?;
     let mut data = Vec::new();
+    let mut stamps = Stamps::default();
     pieria_ts::each_payload(source, ts, pid, limits, |p| {
         limits.allocation(data.len().saturating_add(p.data.len()) as u64, p.offset)?;
+        stamps.note(data.len(), p.pts);
         data.extend_from_slice(&p.data);
         let mut at = 0;
         let mut flow = ControlFlow::Continue(());
@@ -184,6 +192,9 @@ fn opus<S: Source + ?Sized>(
             match AccessUnit::parse(rest) {
                 Ok(unit) => {
                     let packet = rest.get(unit.packet.clone()).unwrap_or_default();
+                    if let Some(pts) = stamps.at(at) {
+                        sink.state(pts);
+                    }
                     flow = frames.packet(packet, sink, tally)?;
                     at += unit.len();
                     if flow.is_break() {
@@ -194,7 +205,9 @@ fn opus<S: Source + ?Sized>(
                 Err(_) => at += 1,
             }
         }
-        data.drain(..at.min(data.len()));
+        let read = at.min(data.len());
+        data.drain(..read);
+        stamps.drop(read);
         Ok(flow)
     })?;
     Ok(())

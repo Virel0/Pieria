@@ -13,6 +13,7 @@ pub(crate) mod tools;
 use pieria_gpu::encode::{Picture, RateControl};
 
 use super::bits::{Bits, nal_unit};
+use super::h264::aspect;
 use super::plan::{Codec, Plan};
 
 /// NAL unit types (table 7-1).
@@ -165,8 +166,9 @@ pub(crate) fn sps(plan: &Plan) -> Vec<u8> {
 /// The VUI: the frame rate as timing information and a bitstream restriction.
 fn vui(plan: &Plan, b: &mut Bits) {
     let [num, den] = plan.settings.frame_rate;
-    for _ in 0..4 {
-        // aspect ratio, overscan, video signal type and chroma location: absent
+    aspect(plan, b);
+    for _ in 0..3 {
+        // overscan, video signal type and chroma location: absent
         b.flag(false);
     }
     b.flag(false); // neutral_chroma_indication_flag

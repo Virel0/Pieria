@@ -1,10 +1,12 @@
 //! `pieria transcode`'s audio: one stream decoded, cut where the first segment starts, folded
 //! down and compressed where asked (as `pieria convert` folds and compresses), resampled to a
-//! rate AAC has where it has another, and encoded to AAC LC, on a thread of its own.
+//! rate AAC has where it has another, and encoded to AAC LC, on a thread of its own; or encoded
+//! without loss to FLAC or ALAC ([`lossless`]), or copied as it is ([`copying`]).
 //!
 //! The stream is decoded from its start, as `pieria-audio` decodes, and the samples before the
 //! first segment's start dropped. Its first sample is shown at its time zero: the timestamp of
-//! a Matroska track's first block, or the start of an MP4 file's presentation. Frame k of the
+//! a Matroska track's first block, the start of an MP4 file's presentation, or a transport
+//! stream's first presentation time. The later times are followed too ([`timeline`]). Frame k of the
 //! encoder is then shown at that sample's time plus `k × 1,024` samples, less the encoder's
 //! delay, as ffmpeg's AAC frames start 1,024 samples before the audio they carry.
 //!
@@ -21,7 +23,7 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 use pieria_aac::encoder::{DELAY, Encoder, Rate, Settings};
 use pieria_audio::Audio;
 use pieria_core::audio::FloatBlock;
-use pieria_core::{Error, Limits, Threads};
+use pieria_core::{Error, Limits};
 use pieria_downmix::Levels;
 use pieria_resample::Resampler;
 
@@ -31,51 +33,36 @@ use crate::convert::compressing::Compressing;
 use crate::convert::mixing::{self, Mixing};
 use crate::{Failure, failure, open};
 
-/// Audio frames made ahead of the segments.
+/// AAC frames made ahead of the segments.
 const AUDIO_AHEAD: usize = 512;
+/// Frames copied, or encoded without loss, ahead of the segments: these are larger, a lossless
+/// one of 5.1 sound up to 74 KB.
+const FRAMES_AHEAD: usize = 128;
 
+mod copying;
+mod end;
+mod lossless;
 mod queue;
+mod setup;
 mod start;
+mod timeline;
 
+pub(crate) use copying::Copying;
 pub(crate) use queue::Queue;
-use start::{RUN_IN, Start, trim_block};
+pub(crate) use setup::{AudioFrame, AudioSetup, Become, Described};
+pub(crate) use start::Run;
+use start::{Kept, Start, trim_block};
+use timeline::Timeline;
 
 /// The samples an AAC frame holds.
 pub(crate) const FRAME: u32 = 1024;
-
-/// What the encoded stream is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AudioSetup {
-    /// The AudioSpecificConfig.
-    pub(crate) config: [u8; 2],
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: u8,
-    /// Bits per second asked for.
-    pub(crate) bit_rate: u32,
-}
-
-impl AudioSetup {
-    /// `samples` of the stream's rate in nanoseconds, rounded down.
-    pub(crate) fn ns(&self, samples: i64) -> i64 {
-        let ns = i128::from(samples) * 1_000_000_000 / i128::from(self.sample_rate.max(1));
-        i64::try_from(ns).unwrap_or(0)
-    }
-}
-
-/// One AAC frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AudioFrame {
-    /// When it's shown, in samples of the stream's rate on the file's timeline.
-    pub(crate) samples: i64,
-    /// The raw data block.
-    pub(crate) data: Vec<u8>,
-}
 
 /// The audio asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Wanted {
     /// The stream, by its place in the probe's report.
     pub(crate) stream: usize,
+    pub(crate) codec: Become,
     /// The most channels: 1, 2 or 6.
     pub(crate) channels: u8,
     /// Kilobits per second; by default 192 up to two channels and 384 above, as Melete asks.
@@ -94,41 +81,21 @@ pub(crate) enum Message {
     End(Result<(), Failure>),
 }
 
-/// Where a run's audio is cut, and where its own frames start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Run {
-    /// The first segment's start, whichever segment the run starts at: the frames count from
-    /// there, so every run's frames fall where the full run's do.
-    pub(crate) from_ns: i64,
-    /// For a run from a later segment, that segment's start: the frames shown before it
-    /// belong to earlier segments and aren't sent.
-    pub(crate) later_ns: Option<i64>,
-    /// For a run from a later segment, the frames encoded and left out before the first it
-    /// sends ([`start`]).
-    pub(crate) run_in: u64,
-}
-
-impl Run {
-    /// A run from segment `from` of those starting at `starts`.
-    pub(crate) fn of(starts: &[i64], from: usize) -> Self {
-        Self {
-            from_ns: starts.first().copied().unwrap_or(0),
-            later_ns: starts.get(from).copied().filter(|_| from > 0),
-            run_in: RUN_IN,
-        }
-    }
-}
-
 /// Starts a thread in `scope` that decodes and encodes the audio of the file named `name` as
 /// `wanted` asks for `run`, the stream's first sample being at `zero_ns` on the file's
-/// timeline; gives the queue its frames come through, and the thread.
+/// timeline; gives the queue its frames come through, and the thread. A stream to copy is read by
+/// [`Copying::spawn`] instead.
 pub(crate) fn spawn<'scope>(
     scope: &'scope Scope<'scope, '_>,
     name: &'scope OsString,
     wanted: &'scope Wanted,
     (run, zero_ns): (Run, i64),
 ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
-    let (send, frames) = mpsc::sync_channel(AUDIO_AHEAD);
+    let ahead = match wanted.codec.lossless() {
+        true => FRAMES_AHEAD,
+        false => AUDIO_AHEAD,
+    };
+    let (send, frames) = mpsc::sync_channel(ahead);
     let spawned = thread::Builder::new()
         .spawn_scoped(scope, move || produce(name, wanted, (run, zero_ns), &send));
     let thread = spawned.map_err(|_| failure(Error::Thread))?;
@@ -137,13 +104,16 @@ pub(crate) fn spawn<'scope>(
 
 /// Decodes and encodes the audio as [`spawn`] says, sending what it makes on `send`. Stops
 /// early, without an error, if nobody is listening any more.
-fn produce(
+pub(crate) fn produce(
     name: &OsString,
     wanted: &Wanted,
     (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) {
-    let ended = encode(name, wanted, (run, zero_ns), send);
+    let ended = match wanted.codec.lossless() {
+        true => lossless::encode(name, wanted, (run, zero_ns), send),
+        false => encode(name, wanted, (run, zero_ns), send),
+    };
     // Nobody may be listening: then nothing needs to know.
     let _ = send.send(Message::End(ended));
 }
@@ -154,28 +124,50 @@ fn encode(
     (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) -> Result<(), Failure> {
+    let mut job = Job::of(wanted, (run, zero_ns));
+    let mut block = |audio: &Audio<'_>, speakers: &[u32]| job.block(audio, speakers, send);
+    decoded(name, (wanted.stream, zero_ns), &mut block)?;
+    job.finish(send).map(|_| ())
+}
+
+/// What takes decoded blocks, with the speakers their channels feed.
+type Take<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Failure> + 'a;
+
+/// Hands `block` stream `stream` of the file named `name`, whose first sample is shown at
+/// `zero_ns`, decoded from its start, each block where the file says it's shown ([`timeline`]);
+/// stops where it breaks off or fails.
+fn decoded(
+    name: &OsString,
+    (stream, zero_ns): (usize, i64),
+    block: &mut Take<'_>,
+) -> Result<(), Failure> {
     let source = open(name)?;
     let limits = Limits::default();
-    let mut job = Job::of(wanted, (run, zero_ns));
-    let mut refused: Option<Failure> = None;
-    let decoded = pieria_audio::each_block_threaded(
-        &source,
-        Some(wanted.stream),
-        &limits,
-        Threads::ONE,
-        |audio, speakers| match job.block(audio, speakers, send) {
-            Ok(flow) => Ok(flow),
-            Err(f) => {
-                refused = Some(f);
-                Ok(ControlFlow::Break(()))
-            }
-        },
-    );
+    let end_ns = end::of(&source)?.map(|end| end.saturating_sub(zero_ns));
+    let mut timeline = Timeline::until(end_ns);
+    let (mut refused, mut stopped) = (None, false);
+    let mut fed: Vec<u32> = Vec::new();
+    let each = |audio: &Audio<'_>, speakers: &[u32], timed| {
+        if fed != speakers {
+            fed = speakers.to_vec();
+        }
+        let placed = timeline.place(audio, timed, &mut |audio| block(audio, speakers));
+        let flow = placed.unwrap_or_else(|f| {
+            refused = Some(f);
+            ControlFlow::Break(())
+        });
+        stopped = flow.is_break();
+        Ok(flow)
+    };
+    let ended = pieria_audio::each_block_timed(&source, Some(stream), &limits, None, each);
     if let Some(f) = refused {
         return Err(f);
     }
-    decoded.map_err(failure)?;
-    job.finish(send).map(|_| ())
+    ended.map_err(failure)?;
+    if !stopped {
+        let _ = timeline.finish(&mut |audio| block(audio, &fed))?;
+    }
+    Ok(())
 }
 
 /// The conversion under way.
@@ -227,7 +219,7 @@ impl<'w> Job<'w> {
         let run = Run {
             from_ns,
             later_ns: None,
-            run_in: RUN_IN,
+            run_in: start::RUN_IN,
         };
         Self::of(wanted, (run, zero_ns))
     }
@@ -364,8 +356,9 @@ impl Started {
             sample_rate: settings.sample_rate,
             channels,
             bit_rate: bits,
+            described: None,
         };
-        if send.send(Message::Setup(setup)).is_err() {
+        if send.send(Message::Setup(setup.clone())).is_err() {
             return Err(Failure::new(1, "the transcode stopped"));
         }
         let delay = i64::try_from(DELAY).unwrap_or(0);
@@ -459,6 +452,8 @@ fn sent(send: &SyncSender<Message>, clock: &mut Clock, data: &[u8]) -> Result<()
     }
     let frame = AudioFrame {
         samples,
+        placed: samples,
+        lasts: i64::from(FRAME),
         data: data.to_vec(),
     };
     send.send(Message::Frame(frame)).map_err(|_| Error::Thread)

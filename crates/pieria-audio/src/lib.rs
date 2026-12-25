@@ -70,9 +70,10 @@ pub use ahead::{each_block_threaded, each_block_with_codec};
 use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
+pub use sink::Timed;
 pub use speakers::alac_order;
 use window::Seek;
-pub use window::each_block_from;
+pub use window::{each_block_from, each_block_timed};
 
 use crate::native::Native;
 use crate::sink::Sink;

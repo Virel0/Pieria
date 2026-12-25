@@ -21,7 +21,7 @@ use crate::{Failure, USAGE, failure};
 pub(crate) mod compressing;
 pub(crate) mod flac;
 pub(crate) mod mixing;
-mod samples;
+pub(crate) mod samples;
 pub(crate) mod tags;
 
 use compressing::Compressing;

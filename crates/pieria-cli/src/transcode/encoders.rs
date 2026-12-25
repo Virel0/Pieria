@@ -89,11 +89,21 @@ pub(crate) struct Shape {
     pub(crate) frame_rate: [u32; 2],
     /// Pictures per call at most.
     pub(crate) gop: u32,
+    /// The pixels' shape, width to height, unless square or unsaid.
+    pub(crate) aspect: Option<[u16; 2]>,
+}
+
+/// Where an encoder takes its next picture.
+pub(crate) enum Room<'r> {
+    /// Memory of the encoder's or its driver's, which the picture is copied into.
+    Fixed(&'r mut [u8]),
+    /// A buffer of a picture's size, which the picture's own may change places with.
+    Buffer(&'r mut Vec<u8>),
 }
 
 /// Fills a picture of the encoder's shape and says whether it did: no at the end of the
 /// segment.
-pub(crate) type Next<'a> = dyn FnMut(&mut [u8]) -> io::Result<bool> + 'a;
+pub(crate) type Next<'a> = dyn FnMut(Room<'_>) -> io::Result<bool> + 'a;
 
 /// A video encoder that encodes a closed group of pictures at a time.
 pub(crate) trait VideoEncoder {
@@ -233,6 +243,7 @@ fn settings(wanted: &Wanted, shape: &Shape) -> Settings {
         frame_rate: shape.frame_rate,
         rate_control: rate_control(wanted, shape),
         quality_level: wanted.quality_level,
+        sample_aspect_ratio: shape.aspect,
         gop: shape.gop,
     }
 }
@@ -249,7 +260,7 @@ impl VideoEncoder for Vulkan<'_> {
     fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
         let stats = self
             .0
-            .encode_segment(next, out)
+            .encode_segment(&mut |picture| next(Room::Fixed(picture)), out)
             .map_err(|e| vulkan_failure(&e))?;
         Ok(stats.pictures)
     }
@@ -267,7 +278,7 @@ impl VideoEncoder for Vaapi {
     fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
         let stats = self
             .0
-            .encode_segment(next, out)
+            .encode_segment_from_buffers(&mut |picture| next(Room::Buffer(picture)), out)
             .map_err(|e| vaapi_failure(&e))?;
         Ok(stats.pictures)
     }
@@ -304,6 +315,7 @@ fn nvenc(
         tuning: pieria_nvenc::Tuning::HighQuality,
         lookahead: 0,
         adaptive_quantisation: false,
+        sample_aspect_ratio: shape.aspect,
     };
     let device = u32::try_from(device.unwrap_or(0))
         .map_err(|_| unsupported("no CUDA device of that number"))?;
@@ -331,7 +343,7 @@ impl VideoEncoder for Nvenc {
         let mut pictures = 0u32;
         self.packets.clear();
         while pictures < self.gop {
-            let filled = next(&mut self.picture)
+            let filled = next(Room::Buffer(&mut self.picture))
                 .map_err(|e| Failure::new(5, format!("can't take a picture: {}", e.kind())))?;
             if !filled {
                 break;

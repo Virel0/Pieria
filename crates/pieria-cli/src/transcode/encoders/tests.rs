@@ -34,6 +34,7 @@ fn av1_at_1080p30_by_default_claims_level_4_and_keeps_its_bitrate() {
         depth: 8,
         frame_rate: [30, 1],
         gop: 60,
+        aspect: None,
     };
     // VBR, not a constant quantizer, which bounds no bitrate.
     let rate = rate_control(&o.encoder, &shape);

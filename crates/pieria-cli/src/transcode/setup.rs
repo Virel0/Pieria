@@ -2,18 +2,21 @@
 //! and size to encode at, the subtitles, where the audio starts, the colour the container
 //! describes, the frame rate the encoder is told, and the segments.
 
+use std::ffi::OsString;
 use std::ops::ControlFlow;
+use std::thread::{Scope, ScopedJoinHandle};
 
 use pieria_core::Limits;
 use pieria_headers::vp9;
-use pieria_probe::{Details, Report};
+use pieria_probe::{Chroma, Details, Report};
 use pieria_remux::{File, Start, Tracks};
 
 use pieria_gpu::decode::Codec;
 
+use super::audio::{self, Become, Copying, Queue, Run};
 use super::encode;
 use super::encoders::{Choice, MOST_PICTURES, Shape, VideoCodec};
-use super::options::Options;
+use super::options::{Format, Options};
 use super::placement::Placement;
 use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::cpu;
@@ -28,13 +31,18 @@ use crate::{Failure, failure};
 /// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
 /// ([`encode::after_processor`]); none is status 4.
+/// MPEG-2 always goes to the processor, its pictures processed or not ([`processed_on`]).
 pub(crate) fn decoding(
     o: &Options,
     processing: &Wanted,
     (codec, details): (Codec, &pieria_probe::Video),
     (depth, frame_rate, gop): (u8, [u32; 2], u32),
 ) -> Result<(Api, Option<Placement>), Failure> {
+    if codec == Codec::Mpeg2 && details.chroma.is_some_and(|c| c != Chroma::Yuv420) {
+        return Err(Failure::new(4, cpu::mpeg2::NOT_420));
+    }
     let api = match (o.api, codec) {
+        (Api::Auto, Codec::Mpeg2) => Api::Cpu,
         (Api::Auto, Codec::Vc1) => {
             let present = pieria_nvenc::nvdec::present;
             super::vc1::auto(o.encoder.device, details.profile, &present)?
@@ -50,10 +58,11 @@ pub(crate) fn decoding(
     let settled = match o.encoder.choice {
         Choice::Auto => {
             let shape = Shape {
-                size: [details.width, details.height],
+                size: processing.scale.unwrap_or([details.width, details.height]),
                 depth,
                 frame_rate,
                 gop,
+                aspect: None,
             };
             Some(encode::after_processor(&o.encoder, &shape)?)
         }
@@ -62,13 +71,28 @@ pub(crate) fn decoding(
     Ok((Api::Cpu, settled))
 }
 
+/// For video decoded through `api` as [`decoding`] settled, the Vulkan device that processes the
+/// processor's pictures, where `processing` asks for any: beside the encoder
+/// ([`encode::processed_beside`]). Settled before anything is written, so none is refused there.
+/// A GPU's decoder processes its own pictures.
+pub(crate) fn processed_on(
+    o: &Options,
+    processing: &Wanted,
+    (api, settled): (Api, Option<Placement>),
+) -> Result<Option<usize>, Failure> {
+    if api != Api::Cpu || !processing.any() {
+        return Ok(None);
+    }
+    encode::processed_beside(settled, &o.encoder).map(Some)
+}
+
 /// The most packets [`source_depth`] reads for a VP9 frame header, as `pieria-probe` looks at
 /// a track's first 16 samples for its timing: a file whose first packets don't read, or flag
 /// no keyframe, isn't read to its end before decoding starts.
 const DEPTH_PACKETS: usize = 16;
 
-/// The source's bit depth: as the probe gives it, but for VP9 as the container itself says
-/// (Matroska's `BitsPerChannel`, which it seldom gives), else as the colour configuration of
+/// The source's bit depth: as the probe gives it, but 8 for MPEG-2, and for VP9 as the
+/// container itself says (Matroska's `BitsPerChannel`, which it seldom gives), else as the colour configuration of
 /// the first frame from `start` that reads does (VP9 Bitstream & Decoding Process Specification
 /// v0.7, 6.2.2), looking no further than the first keyframe or [`DEPTH_PACKETS`] packets; none
 /// where neither says. The probe's VP9 depth, from the file's first frame alone, isn't taken:
@@ -78,8 +102,11 @@ pub(crate) fn source_depth(
     (tracks, start): (&Tracks, Option<Start>),
     (codec, details): (Codec, &pieria_probe::Video),
 ) -> Result<Option<u8>, Failure> {
-    if codec != Codec::Vp9 {
-        return Ok(details.bit_depth);
+    match codec {
+        Codec::Vp9 => {}
+        // MPEG-2 has no other, and the probe says none.
+        Codec::Mpeg2 => return Ok(Some(8)),
+        _ => return Ok(details.bit_depth),
     }
     if let Some(bits) = Container::of(file, tracks.video).bit_depth {
         return Ok(Some(bits));
@@ -162,9 +189,69 @@ pub(crate) fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Scrip
     Ok(Some(script))
 }
 
-/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
-/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
-/// first edit that shows media and the video's times include the empty edits.
+/// Where the audio written comes from.
+pub(crate) enum Sound {
+    /// Decoded and encoded again, the stream's first sample shown at this time in nanoseconds.
+    Decoded(i64),
+    /// Copied as it is.
+    Copied(Box<Copying>),
+}
+
+impl Sound {
+    /// Starts a thread in `scope` that sends the audio `o` asks for, for `run`; gives the queue
+    /// its frames come through, and the thread.
+    pub(crate) fn spawn<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        (name, wanted): (&'scope OsString, &'scope audio::Wanted),
+        (source, file): (&'scope std::fs::File, &'scope File<'_>),
+        run: Run,
+    ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
+        match self {
+            Self::Decoded(zero_ns) => audio::spawn(scope, name, wanted, (run, *zero_ns)),
+            Self::Copied(copying) => copying.spawn(scope, (source, file), run),
+        }
+    }
+}
+
+/// Where the audio comes from, if any is asked for: refused with status 4 where the output
+/// can't carry it, before anything is written.
+pub(crate) fn sound(
+    (source, file): (&std::fs::File, &File<'_>),
+    report: &Report,
+    o: &Options,
+) -> Result<Option<Sound>, Failure> {
+    let Some(wanted) = &o.audio else {
+        return Ok(None);
+    };
+    let mp4 = o.format() != Format::Ts;
+    if wanted.codec == Become::Copy {
+        let stream = audio_stream(report, wanted.stream)?;
+        let copying = Copying::new((source, file), stream, mp4)?;
+        return Ok(Some(Sound::Copied(Box::new(copying))));
+    }
+    if wanted.codec.lossless() && !mp4 {
+        return Err(Failure::new(
+            4,
+            "MPEG-TS segments don't carry FLAC or ALAC (--format fmp4 does)",
+        ));
+    }
+    audio_zero(source, file, report, o).map(|ns| Some(Sound::Decoded(ns)))
+}
+
+/// The stream `--audio` names by its place in `report`.
+pub(crate) fn audio_stream(
+    report: &Report,
+    index: usize,
+) -> Result<&pieria_probe::Stream, Failure> {
+    report
+        .streams
+        .get(index)
+        .filter(|s| matches!(s.details, Details::Audio(_)))
+        .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))
+}
+
+/// When the audio stream `o` asks for shows its first sample ([`first_sample_ns`]); 0 without one.
 pub(crate) fn audio_zero(
     source: &std::fs::File,
     file: &File<'_>,
@@ -174,18 +261,35 @@ pub(crate) fn audio_zero(
     let Some(wanted) = &o.audio else {
         return Ok(0);
     };
-    let stream = report
-        .streams
-        .get(wanted.stream)
-        .filter(|s| matches!(s.details, Details::Audio(_)))
-        .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))?;
+    first_sample_ns(source, file, audio_stream(report, wanted.stream)?)
+}
+
+/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
+/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
+/// first edit that shows media and the video's times include the empty edits; in a transport
+/// stream, its first presentation time. An AVI file's audio, which `pieria-audio` doesn't decode, is
+/// refused (status 4).
+pub(crate) fn first_sample_ns(
+    source: &std::fs::File,
+    file: &File<'_>,
+    stream: &pieria_probe::Stream,
+) -> Result<i64, Failure> {
     let mkv = match file {
         File::Matroska(mkv) => mkv,
         File::Mp4(movie) => {
             let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
             return Ok(track.map_or(0, |t| empty_edits_ns(&t.edits, movie.timescale)));
         }
-        File::Avi(..) => return Ok(0),
+        File::Avi(..) => {
+            return Err(Failure::new(
+                4,
+                "an AVI file's audio isn't decoded yet (--audio-codec copy copies it)",
+            ));
+        }
+        File::Ts(ts) => {
+            let first = pieria_remux::transport_time(ts, stream.id).unwrap_or(0);
+            return Ok(super::video::nanoseconds(first, (1, 90_000)));
+        }
     };
     let limits = Limits::default();
     let first = pieria_mkv::first_frames(source, mkv, &[stream.id], 1, &limits).map_err(failure)?;

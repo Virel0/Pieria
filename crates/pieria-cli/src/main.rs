@@ -30,7 +30,8 @@
 //! scores raw frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE
 //! COPY --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
 //! `pieria transcode FILE DIR ...` decodes a video stream on the GPU, processes and encodes it
-//! there again, converts an audio stream to AAC, and writes HLS segments (see [`transcode`]).
+//! there again, converts an audio stream to AAC, FLAC or ALAC or copies it, and writes HLS
+//! segments (see [`transcode`]).
 //! `pieria subtitles FILE [STREAM] --pictures DIR` saves a picture subtitle stream's pictures as
 //! PNG files and lists them (see [`pictures`]).
 //! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
@@ -53,7 +54,8 @@
 //! (`gpu-decode` and `transcode` take no `--threads`, so always). A host that runs them in the
 //! background should also start them at a low priority (`docs/decisions/threads.md`). `--threads N`
 //! sets the count, and `--threads 1` runs the job on one thread. `remux` starts at most one thread
-//! beside its own, to read ahead, so it doesn't measure.
+//! beside its own, to read ahead, and four to convert audio, whatever `--threads` says, so it
+//! doesn't measure.
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -147,7 +149,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--copy-tags] [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
-                    [--threads N]
+                    [--audio-codec copy|flac|alac] [--channels 1|2|6]
+                    [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
        pieria remux FILE OUT --format mkv [--streams N,N,...]
@@ -170,7 +173,8 @@ const USAGE: &str = "usage: pieria probe FILE
                         [--preset p1..p7] [--device N] [--scale WxH | --height H]
                         [--filter bilinear|bicubic] [--depth 8|10] [--matrix bt709|bt601]
                         [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
-                        [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
+                        [--audio N [--audio-codec aac|copy|flac|alac]
+                                   [--channels 1|2|6] [--audio-bitrate KBPS]
                                    [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
        pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
        pieria decode IN -o OUT [--threads N]

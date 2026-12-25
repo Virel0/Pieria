@@ -7,7 +7,8 @@
 //! as ffmpeg's muxer does; its frames go in decode order across the two streams, video first
 //! where they tie. An fMP4 segment is one fragment holding the video's samples, then the
 //! audio's; the video counts 90 kHz ticks, the audio its samples. Each picture lasts until the
-//! next, the last of a segment until the next segment's first; each audio frame 1,024 samples.
+//! next, the last of a segment until the next segment's first; each audio frame its samples, or
+//! where it's copied until the next.
 
 use std::path::Path;
 
@@ -15,9 +16,10 @@ use pieria_core::Error;
 use pieria_fmp4::{
     AudioCodec, ExtraBox, SampleEntry, TrackRun, TrackSetup, VideoCodec as Mp4Video, setup,
 };
+use pieria_remux::Carried;
 use pieria_ts::{Codec as TsCodec, StreamSetup, Writer};
 
-use super::audio::{AudioFrame, AudioSetup, FRAME};
+use super::audio::{AudioFrame, AudioSetup};
 use super::encoders::VideoCodec;
 use super::output::{Leftovers, Output};
 use super::units::{ParameterSets, Sample};
@@ -27,10 +29,13 @@ use crate::{Failure, failure};
 /// MPEG-TS's clock, and the clock fMP4's video counts in.
 const CLOCK: u32 = 90_000;
 const VIDEO_ID: u32 = 1;
-const AUDIO_ID: u32 = 2;
+pub(crate) const AUDIO_ID: u32 = 2;
 /// The packet IDs ffmpeg gives a program's video and audio.
 const VIDEO_PID: u16 = 0x100;
 const AUDIO_PID: u16 = 0x101;
+
+/// The most MPEG-TS bytes gathered before they're written, but for the last frame's.
+const PIECE: usize = 1 << 20;
 
 /// One picture to write: its time in nanoseconds on the file's timeline, and its sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +64,8 @@ pub(crate) struct VideoSetup {
     pub(crate) size: [u32; 2],
     /// H.273's primaries, transfer and matrix, and whether the range is full, where known.
     pub(crate) colour: Option<([u8; 3], bool)>,
+    /// The pixels' shape, width to height, unless square or unsaid.
+    pub(crate) aspect: Option<[u16; 2]>,
 }
 
 /// Writes the segments.
@@ -126,13 +133,7 @@ impl<'a> Hls<'a> {
                 language: None,
             }];
             if let Some(a) = &self.audio {
-                setups.push(StreamSetup {
-                    pid: AUDIO_PID,
-                    codec: TsCodec::Aac {
-                        config: a.config.to_vec(),
-                    },
-                    language: None,
-                });
+                setups.push(audio_stream(a)?);
             }
             return Ok(Muxer::Ts(Writer::new(&setups).map_err(failure)?));
         }
@@ -156,8 +157,20 @@ impl Output for Hls<'_> {
         if self.muxer.is_none() {
             self.muxer = Some(self.start(sets)?);
         }
+        let part = self.dir.join(format!(
+            "seg{}.{}.part",
+            segment.number,
+            if self.fmp4 { "m4s" } else { "ts" }
+        ));
+        // Written on to the segment's temporary file; it's put in place once whole.
+        self.leftovers.add(part.clone());
         let bytes = match &mut self.muxer {
-            Some(Muxer::Ts(writer)) => ts(writer, segment, self.offset_ns, self.audio.as_ref()),
+            Some(Muxer::Ts(writer)) => {
+                let out = &mut self.out;
+                let mut piece = |bytes: &[u8]| out.append(segment.number, bytes);
+                let audio = self.audio.as_ref();
+                Ok(ts(writer, segment, (self.offset_ns, audio), &mut piece)?)
+            }
             Some(Muxer::Fmp4 { sequence }) => {
                 let fragment = fragment(*sequence, segment, self.offset_ns, self.audio.as_ref());
                 *sequence = sequence.saturating_add(1);
@@ -168,14 +181,7 @@ impl Output for Hls<'_> {
         .map_err(failure)?;
         let first = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
         let (_, start) = *self.open.get_or_insert((segment.number, first));
-        let part = self.dir.join(format!(
-            "seg{}.{}.part",
-            segment.number,
-            if self.fmp4 { "m4s" } else { "ts" }
-        ));
         if !segment.ends {
-            // Written on to the segment's temporary file; it's put in place once whole.
-            self.leftovers.add(part);
             return self.out.append(segment.number, &bytes);
         }
         self.open = None;
@@ -214,7 +220,9 @@ pub(crate) fn video_track(video: VideoSetup, record: Vec<u8>) -> Result<TrackSet
             height: side(video.size[1])?,
             codec,
         },
-        extra: video.colour.map(colr).into_iter().collect(),
+        extra: (video.colour.map(colr).into_iter())
+            .chain(video.aspect.map(pasp))
+            .collect(),
     })
 }
 
@@ -232,8 +240,37 @@ fn colr(([primaries, transfer, matrix], full): ([u8; 3], bool)) -> ExtraBox {
     }
 }
 
-/// The audio track's setup: `mp4a` with AAC's configuration, counting samples.
+/// A `pasp` box: the pixels' width to height, as 32 bits each.
+fn pasp(aspect: [u16; 2]) -> ExtraBox {
+    let body = aspect.map(|n| u32::from(n).to_be_bytes()).concat();
+    ExtraBox {
+        kind: *b"pasp",
+        body,
+    }
+}
+
+/// The audio stream's setup in MPEG-TS: AAC's, or the stream's own.
+fn audio_stream(audio: &AudioSetup) -> Result<StreamSetup, Failure> {
+    match audio.described.as_deref().map(|d| &d.carried) {
+        None => Ok(StreamSetup {
+            pid: AUDIO_PID,
+            codec: TsCodec::Aac {
+                config: audio.config.to_vec(),
+            },
+            language: None,
+        }),
+        Some(Carried::Ts(stream)) => Ok(stream.clone()),
+        // Refused with the options, before anything is opened.
+        Some(Carried::Mp4(_)) => Err(Failure::new(4, "MPEG-TS segments don't carry this audio")),
+    }
+}
+
+/// The audio track's setup: the stream's own, or `mp4a` with AAC's configuration, counting
+/// samples.
 pub(crate) fn audio_track(audio: &AudioSetup) -> Result<TrackSetup, Error> {
+    if let Some(track) = audio.mp4() {
+        return Ok(track.clone());
+    }
     let esds = setup::esds(
         // ffmpeg gives the track's ID.
         AUDIO_ID as u16,
@@ -256,13 +293,14 @@ pub(crate) fn audio_track(audio: &AudioSetup) -> Result<TrackSetup, Error> {
     })
 }
 
-/// A segment as an MPEG-TS file.
+/// A segment as MPEG-TS, handed to `piece` a megabyte or so at a time, so that it isn't held in
+/// memory beside its samples; gives what's left at the end.
 fn ts(
     writer: &mut Writer,
     segment: &Segment<'_>,
-    offset_ns: i64,
-    audio: Option<&AudioSetup>,
-) -> Result<Vec<u8>, Error> {
+    (offset_ns, audio): (i64, Option<&AudioSetup>),
+    piece: &mut dyn FnMut(&[u8]) -> Result<(), Failure>,
+) -> Result<Vec<u8>, Failure> {
     let at = |ns: i64| ticks(ns.saturating_add(offset_ns), CLOCK);
     let mut frames: Vec<pieria_ts::Frame<'_>> = segment
         .pictures
@@ -277,7 +315,7 @@ fn ts(
         .collect();
     if let Some(a) = audio {
         frames.extend(segment.audio.iter().map(|f| {
-            let t = at(a.ns(f.samples));
+            let t = a.in_ts(f, offset_ns, CLOCK);
             pieria_ts::Frame {
                 stream: 1,
                 pts: t,
@@ -289,11 +327,14 @@ fn ts(
     }
     // A stable sort keeps each stream's order; a tie puts the video first.
     frames.sort_by_key(|f| (f.dts, f.stream));
-    let size: usize = frames.iter().map(|f| f.data.len()).sum();
-    let mut out = Vec::with_capacity(size.saturating_add(size / 8).saturating_add(1024));
+    let mut out = Vec::new();
     writer.start_chunk(&mut out);
     for frame in &frames {
-        writer.write_frame(frame, &mut out)?;
+        writer.write_frame(frame, &mut out).map_err(failure)?;
+        if out.len() >= PIECE {
+            piece(&out)?;
+            out.clear();
+        }
     }
     writer.end_chunk(&mut out);
     Ok(out)
@@ -325,21 +366,26 @@ fn fragment(
             samples: &video,
         });
     }
+    let laid = audio.and_then(|a| Some((a, a.laid(segment.audio)?)));
+    let (first, durations) = laid.map_or((None, Vec::new()), |(a, (first, durations))| {
+        (Some((a, first)), durations)
+    });
     let sound: Vec<pieria_fmp4::Sample<'_>> = segment
         .audio
         .iter()
-        .map(|f| pieria_fmp4::Sample {
+        .zip(durations)
+        .map(|(f, duration)| pieria_fmp4::Sample {
             data: &f.data,
-            duration: FRAME,
+            duration,
             composition_offset: 0,
             sync: true,
         })
         .collect();
-    if let (Some(a), Some(first)) = (audio, segment.audio.first()) {
-        let offset = ticks(offset_ns, a.sample_rate);
+    if let Some((a, first)) = first {
+        let offset = ticks(offset_ns, a.timescale());
         runs.push(TrackRun {
             track_id: AUDIO_ID,
-            base_decode_time: base(first.samples.saturating_add(offset))?,
+            base_decode_time: base(first.saturating_add(offset))?,
             samples: &sound,
         });
     }

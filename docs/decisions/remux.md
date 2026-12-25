@@ -82,6 +82,28 @@ stream of many slices a picture grows past the file's size. A Matroska file stor
 once, so its frames aren't counted. An edit list moving times further than a 64-bit timestamp
 holds is refused too, rather than taken as no move.
 
+Decided 2026-12-25: `--audio-codec flac|alac` beside video in fMP4 decodes the audio and encodes
+it without loss, as Melete has ffmpeg do where a player takes FLAC or ALAC but not the source's
+codec.
+- The encoder, its frames of 4,096 samples, bit depths, fold-down (`--channels`, 2 by default),
+  `--levels` and `--compress` are `pieria transcode`'s (`transcode.md`), and so are its threads,
+  whatever `--threads` says.
+- A frame is placed as a copied one is, by when it's shown against the keyframes' decode times,
+  so each segment holds the frames ffmpeg's copy puts there, at the same times.
+- Frame k holds the samples from 4,096 × k after the stream's first in every copy. One from a
+  later keyframe finds when that keyframe is decoded, leaves out the frames before it, and gives
+  the from-start copy's audio byte for byte. ffmpeg's restart starts its frames afresh near the
+  keyframe, so its segments don't meet the earlier copy's exactly.
+- The samples follow the source's own times, as `transcode`'s do (**Lost audio** in `transcode.md`):
+  silence stands where the source's audio is missing, as ffmpeg's FLAC leaves the gap in its
+  times, so the sound after it stays in step.
+- A later copy starts reading the audio near its keyframe, as `transcode`'s later runs with FLAC
+  or ALAC do.
+- Video no longer waits for audio once the converted audio has ended, so a short track doesn't
+  keep the rest of the video in memory.
+- MPEG-TS, and audio Pieria doesn't decode, are refused with status 4 before anything is
+  written. AAC isn't offered beside copied video yet.
+
 A segment made by Pieria and one made by ffmpeg don't share an init segment (time scales and a
 few header fields differ), so a host should make all of one session's segments with the same
 tool.

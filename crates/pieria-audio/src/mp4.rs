@@ -10,7 +10,7 @@ use pieria_mp4::{EntryKind, Gapless, Movie, Track};
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Tally};
-use crate::sink::{Each, Placed, Sink, Trim};
+use crate::sink::{Each, Placed, Sink, Time, Trim};
 use crate::window::Seek;
 use crate::{speakers, unsupported};
 
@@ -76,9 +76,9 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         None => {
             let (start, empty_ns) = seek_start(seek, &movie, track, edit.start)?;
             frames.seek_dts(start.is_some());
-            let skip = if start.is_some() { 0 } else { skip };
-            let mut sink = Sink::new(each, Trim { skip, keep: None });
+            let mut sink = Sink::new(each, Trim::from_start(skip, start.is_none()));
             seek.tell(&mut sink);
+            sink.delayed(skip);
             let per_tick = f64::from(rate) / f64::from(track.timescale.max(1));
             let late = empty_ns as f64 * f64::from(rate) / 1e9;
             let placed = |decode_time: u64| Placed {
@@ -121,6 +121,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                 if seek.from_ns.is_some() {
                     sink.place(placed(from));
                 }
+                sink.time(Some(Time::of_ticks(from, track.timescale)));
                 frames.place_at_time(from, track.timescale);
                 // The part of the sample past the edit's end, by the tables' times, is dropped
                 // from what it decodes to. AC-3's frames last 1,536 samples and AAC's 1,024, which

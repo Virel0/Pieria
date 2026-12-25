@@ -92,6 +92,17 @@ fn every_block_sits_where_its_samples_say() {
 }
 
 #[test]
+fn frames_of_one_length_sit_exactly_from_the_first() {
+    // A frame of 512 samples has only one place within half a millisecond, 2.2 samples.
+    let data = read("pcm-ramp.mka");
+    for from_ns in (15..50).map(|tenth| tenth * 100_000_000) {
+        for (at, first, _) in blocks(&data, from_ns) {
+            assert_eq!(first, ramp(at), "from {from_ns}, block at {at}");
+        }
+    }
+}
+
+#[test]
 fn reading_starts_near_the_time_asked_for() {
     for name in ["pcm-ramp.mka", "pcm-ramp.mp4"] {
         let data = read(name);

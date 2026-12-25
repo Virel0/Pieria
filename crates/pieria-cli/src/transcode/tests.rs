@@ -1,9 +1,15 @@
+use pieria_probe::Container;
+
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 mod av1;
 mod hevc;
 mod hosted;
+mod lost_audio;
+mod mpeg2;
+mod recordings;
+mod sources;
 
 #[test]
 fn widths_follow_ffmpegs_scale_to_a_height() {
@@ -324,40 +330,62 @@ type OnProcessor = (
 
 /// Decodes `path` as `transcode` does, through `--api cpu`.
 fn decoded_on_the_processor(path: &std::path::Path) -> OnProcessor {
+    decoded_from(path, None)
+}
+
+/// [`decoded_on_the_processor`], reading from where a run from a segment that starts at `at`
+/// nanoseconds reads.
+fn decoded_from(path: &std::path::Path, at: Option<i64>) -> OnProcessor {
+    decoded_seeing(path, at, None)
+}
+
+/// [`decoded_from`], telling `seen` each picture's shape in the source.
+fn decoded_seeing(
+    path: &std::path::Path,
+    at: Option<i64>,
+    seen: Option<&dyn Fn(Option<shapes::Shape>)>,
+) -> OnProcessor {
     use crate::gpu_decode::container::tests::crc32;
     use crate::gpu_decode::run::Stopped;
     let limits = Limits::default();
     let source = std::fs::File::open(path).unwrap();
     let report = pieria_probe::probe(&source, &limits).unwrap();
-    let read = match report.container {
-        Container::Matroska | Container::WebM => {
-            Read::Matroska(pieria_mkv::read(&source, &limits).unwrap())
-        }
-        _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
-    };
+    let read = Read::open(&source, &report.container, &limits).unwrap();
     let file = read.file();
     let (stream, codec) = video_stream(&report, 0).unwrap();
     let Details::Video(details) = &stream.details else {
         panic!("{}: no video", path.display())
+    };
+    let tracks = Tracks {
+        video: stream.id,
+        audio: None,
+        reorder_frames: details.reorder_frames.unwrap_or(0),
+        frame_rate: details.frame_rate.unwrap_or((1, 1)),
+        audio_samples: None,
     };
     let input = video::Input {
         source: &source,
         file: &file,
         stream,
         codec,
-        tracks: Tracks {
-            video: stream.id,
-            audio: None,
-            reorder_frames: details.reorder_frames.unwrap_or(0),
-            frame_rate: details.frame_rate.unwrap_or((1, 1)),
-            audio_samples: None,
-        },
-        start: None,
+        tracks,
+        start: at.and_then(|at| {
+            let args = format!(
+                "in out --video 0 --starts {},{at} --from 1 --codec h264",
+                i64::MIN / 1024
+            );
+            let args: Vec<OsString> = args.split(' ').map(OsString::from).collect();
+            let o = options::options(&args).unwrap();
+            start(&source, &file, (stream, codec, &tracks), &o)
+                .unwrap()
+                .map(|s| s.0)
+        }),
     };
     let wanted = crate::gpu_decode::process::Wanted::default();
     let processing = video::Processing {
         wanted: &wanted,
         script: None,
+        seen,
     };
     let (mut got, mut told) = (Vec::new(), Vec::new());
     let threads = Some(pieria_core::Threads::new(2));
@@ -453,4 +481,27 @@ fn reads_no_more_than_16_packets_for_vp9s_depth() {
     // A packet flagged as a keyframe ends it at once.
     let mut scan = setup::DepthScan::default();
     assert!(scan.take(&[0xFF; 8], true).is_break());
+}
+
+#[test]
+fn audio_the_output_cant_carry_is_refused_before_anything_is_written() {
+    let file = |name: &str| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        root.join("../pieria-remux/tests/files").join(name)
+    };
+    let out = std::env::temp_dir().join(format!("pieria-refused-audio-{}", std::process::id()));
+    for (source, flags) in [
+        // MPEG-TS has no FLAC or ALAC.
+        ("h264-lead.mkv", "--audio 1 --audio-codec flac"),
+        ("h264-lead.mkv", "--audio 1 --audio-codec alac"),
+    ] {
+        let text = format!("--video 0 --starts 0 --codec h264 {flags}");
+        let mut args = vec![file(source).into_os_string(), out.clone().into_os_string()];
+        args.extend(text.split_whitespace().map(OsString::from));
+        let o = options::options(&args).unwrap();
+        let refused = transcode(&o).unwrap_err();
+        assert_eq!(refused.code, 4, "{source}: {}", refused.message);
+        assert!(refused.message.contains("MPEG-TS"), "{}", refused.message);
+        assert!(!out.exists());
+    }
 }

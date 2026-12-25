@@ -10,6 +10,9 @@ use super::Decoder;
 use super::nvdec::Api;
 use crate::Failure;
 
+/// Why VA-API doesn't take MPEG-2.
+const NO_MPEG2: &str = "MPEG-2 isn't decoded through VA-API yet";
+
 /// Whether a stream of `codec` is decoded through VA-API, as `api` asks: always with `--api
 /// vaapi` (which refuses AV1, not decoded through VA-API yet); with `auto`, for H.264 and H.265
 /// with no `--device` (which numbers Vulkan's devices there), where `vulkan_offers` says no
@@ -26,6 +29,7 @@ pub(crate) fn chosen(
 ) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Vaapi, Codec::Av1) => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
+        (Api::Vaapi, Codec::Mpeg2) => Err(Failure::new(4, NO_MPEG2)),
         (Api::Vaapi, Codec::H264 | Codec::H265 | Codec::Vc1 | Codec::Vp9) => Ok(true),
         (Api::Auto, Codec::H264 | Codec::H265) if device.is_none() => {
             Ok(!vulkan_offers(codec) && vaapi_offers(codec))
@@ -41,7 +45,7 @@ pub(crate) fn vulkan_offers(codec: Codec, limits: &Limits) -> bool {
         Codec::H264 => "decode-h264",
         Codec::H265 => "decode-h265",
         Codec::Av1 => "decode-av1",
-        Codec::Vc1 | Codec::Vp9 => return false,
+        Codec::Vc1 | Codec::Vp9 | Codec::Mpeg2 => return false,
     };
     pieria_gpu::capabilities(limits).devices.iter().any(|d| {
         d.video
@@ -58,6 +62,7 @@ pub(crate) fn vaapi_offers(codec: Codec) -> bool {
         Codec::Av1 => "av1-",
         Codec::Vc1 => "vc1-",
         Codec::Vp9 => "vp9-",
+        Codec::Mpeg2 => return false,
     };
     pieria_vaapi::capabilities()
         .devices
@@ -86,6 +91,7 @@ pub(crate) fn decoder<'g>(
         Codec::Vc1 => Ok(Decoder::VaVc1(Box::new(vaapi.vc1_decoder(device, limits)))),
         Codec::Av1 => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
         Codec::Vp9 => Ok(Decoder::VaVp9(Box::new(vaapi.vp9_decoder(device, limits)))),
+        Codec::Mpeg2 => Err(Failure::new(4, NO_MPEG2)),
     }
 }
 

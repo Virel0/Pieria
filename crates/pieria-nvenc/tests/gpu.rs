@@ -21,6 +21,7 @@ fn settings() -> Settings {
         tuning: Tuning::HighQuality,
         lookahead: 0,
         adaptive_quantisation: false,
+        sample_aspect_ratio: None,
     }
 }
 
@@ -77,6 +78,7 @@ fn frees_each_session_so_many_can_be_opened_in_turn() {
         let settings = Settings {
             lookahead,
             adaptive_quantisation: lookahead % 2 == 1,
+            sample_aspect_ratio: None,
             rate_control: RateControl::Vbr(1_000_000),
             ..settings()
         };
@@ -116,6 +118,7 @@ fn encodes_with_lookahead_and_adaptive_quantisation_at_a_bitrate() {
         rate_control: RateControl::Vbr(500_000),
         lookahead: 4,
         adaptive_quantisation: true,
+        sample_aspect_ratio: None,
         ..settings()
     };
     let packets = encode(settings);

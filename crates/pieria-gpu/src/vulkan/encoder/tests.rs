@@ -109,6 +109,7 @@ fn two_segments(rate_control: RateControl) -> Vec<u8> {
         frame_rate: [25, 1],
         rate_control,
         quality_level: 0,
+        sample_aspect_ratio: None,
         gop: 5,
     };
     let gpu = crate::vulkan::shared_gpu();
@@ -165,11 +166,34 @@ fn opens_an_encoder_and_reads_back_its_parameter_sets() {
             frame_rate: [25, 1],
             rate_control: RateControl::ConstantQp(30),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 5,
         };
         let gpu = crate::vulkan::shared_gpu();
         let encoder = gpu.h264_encoder(None, &settings).unwrap();
         check_parameter_sets(&encoder);
+    });
+}
+
+/// Needs a GPU whose Vulkan driver encodes H.264, as [`encodes_closed_segments_at_constant_qp`]
+/// says.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
+fn writes_the_pixels_shape_in_the_parameter_sets() {
+    crate::vulkan::on_gpu_thread(|| {
+        let settings = Settings {
+            width: 352,
+            height: 288,
+            frame_rate: [25, 1],
+            rate_control: RateControl::ConstantQp(30),
+            quality_level: 0,
+            sample_aspect_ratio: Some([64, 45]),
+            gop: 5,
+        };
+        let gpu = crate::vulkan::shared_gpu();
+        let encoder = gpu.h264_encoder(None, &settings).unwrap();
+        let (sets, _) = encoder.parameter_sets();
+        assert_eq!(sets.unwrap().sps.sample_aspect_ratio, Some((64, 45)));
     });
 }
 
@@ -209,6 +233,7 @@ fn refuses_a_picture_no_device_takes() {
             frame_rate: [25, 1],
             rate_control: RateControl::ConstantQp(30),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 5,
         };
         assert!(matches!(
@@ -251,6 +276,7 @@ fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
         frame_rate: [25, 1],
         rate_control,
         quality_level: 0,
+        sample_aspect_ratio: None,
         gop: 5,
     };
     let gpu = crate::vulkan::shared_gpu();
@@ -399,6 +425,7 @@ fn refuses_h265_main_10_for_now() {
             frame_rate: [25, 1],
             rate_control: RateControl::ConstantQp(30),
             quality_level: 0,
+            sample_aspect_ratio: None,
             gop: 5,
         };
         let gpu = crate::vulkan::shared_gpu();

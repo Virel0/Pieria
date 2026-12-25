@@ -87,7 +87,7 @@ pub(crate) fn with_decoder<R>(
     body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
 ) -> Result<R, Stopped> {
     if cpu::chosen(api, codec, device, &|i| cpu::present(i, limits))? {
-        return cpu::with_decoder(codec, (threads, limits), body);
+        return cpu::with_decoder(codec, (threads, limits), None, body);
     }
     let (gpu, mut va) = (OnceCell::new(), None);
     let mut decoder = open_decoder(&gpu, &mut va, api, codec, device, limits)?;
@@ -134,7 +134,7 @@ pub(crate) fn open_decoder<'g>(
         failure: no_gpu(e),
         handover: match codec {
             Codec::Av1 => Handover::BeforeFrames,
-            Codec::H264 | Codec::H265 | Codec::Vc1 | Codec::Vp9 => Handover::No,
+            _ => Handover::No,
         },
         discard_output: false,
     })?;
@@ -144,6 +144,8 @@ pub(crate) fn open_decoder<'g>(
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(device, limits))),
         Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(device, limits))),
         Codec::Vc1 => return Err(Failure::new(4, "Vulkan Video doesn't decode VC-1").into()),
+        // Always decoded on the processor (`cpu::chosen`).
+        Codec::Mpeg2 => return Err(Failure::new(4, "Vulkan Video doesn't decode MPEG-2").into()),
         Codec::Vp9 => Decoder::Vp9(Box::new(gpu.vp9_decoder(device, limits))),
     })
 }

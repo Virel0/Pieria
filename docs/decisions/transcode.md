@@ -1,14 +1,14 @@
-Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: a Matroska or
-MP4 file's video decoded on the GPU, its pictures processed there (scaling, tone mapping, burned-in
-subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, written as HLS
-segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
-codec of its own:
+Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: the video of a
+Matroska or MP4 file, a transport stream or an AVI file decoded on the GPU (or, as below, on the
+processor), its pictures processed there (scaling, tone mapping, burned-in subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
+copied, written as HLS segments that start where the host's `--starts` say. It joins pieces
+Pieria already has, with no codec of its own:
 
 - **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
   codec and pictures are processed; otherwise through VA-API where no Vulkan device
   decodes an H.264 or H.265 stream and a VA-API driver does; H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`). Decided
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there. Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
@@ -56,8 +56,9 @@ codec of its own:
   out to host memory, as `gpu-decode` has it do. Where pictures are processed (scaled,
   tone-mapped, a depth changed, subtitles burned in), each goes from there through the picture
   shader on a Vulkan device of its own queue (`pieria-gpu`'s processor for pictures from the
-  host), one at a time, and comes back to host memory, where the encoder takes it as it takes
-  every decoder's pictures. The Vulkan device is the NVIDIA one of the name CUDA gives the
+  host), and comes back to host memory, where the encoder takes it as it takes every decoder's
+  pictures. Up to three pictures are on that queue at once (`gpu-shaders.md`), so the next one
+  decodes while the GPU works. The Vulkan device is the NVIDIA one of the name CUDA gives the
   decoder's, else the only NVIDIA one; with none, or two that can't be told apart, the run is
   refused (status 4) rather than moved to another GPU. `--encoder auto` after NVDEC likewise
   stays on the Vulkan device of the decoder's name. Decided 2026-12-18: the host copy, not
@@ -71,6 +72,75 @@ codec of its own:
   exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
+- **MPEG-2** (Decided 2026-12-24: from Matroska and transport streams, in 4:2:0) is decoded by
+  `pieria-mpeg2` on the processor whatever GPU the machine has, as no GPU decoder of Pieria's
+  takes it; `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is settled before
+  decoding starts, as for the other codecs decoded on the processor. Each frame is encoded once,
+  at its own time in the file: `repeat_first_field`, which `pieria decode` follows, adds none.
+  Interlaced frames go out with their two fields woven, as they are stored; nothing here
+  deinterlaces.
+- **MPEG-2's pictures are processed on the encoder's GPU.** The picture shader runs on Vulkan
+  devices, and takes pictures from host memory, as it does NVDEC's. So under `--api auto` an
+  MPEG-2 picture goes from the processor to the shader, comes back to host memory, and goes to
+  the encoder. The Vulkan device is settled before anything is written: the encoder's own under
+  Vulkan Video, the one at the render node's place on the PCI bus under VA-API, the one NVIDIA
+  device under NVENC, and the first GPU where the encoder is left to choose its device. None is
+  status 4, rather than another GPU or the processor's own Vulkan device. The step is not tied to
+  the codec: it takes NV12 or P010 from any decoder on the processor. H.264, H.265 and AV1 don't
+  use it yet, and `--api cpu` with processing stays refused (status 2) for every codec.
+- **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264, H.265 and MPEG-2, read with
+  `pieria-ts` a PES packet at a time, a packet without a time belonging to the picture before it.
+  The timeline is the file's own clock, unwrapped from its earliest time, as `pieria probe`
+  gives keyframes on it: it doesn't start at zero, and `--starts` name times on it. There is
+  no index, so a run from a later segment finds its keyframe by halving the file on its times
+  and reading back from there, 4 MiB at first and twice as much each time none is found, rather
+  than reading everything before it. It starts only at a keyframe that has the sequence's headers
+  with it: a stream may give them once, and then every run reads from the start. A packet may hold
+  several pictures and gives the first alone a time. The rest could be timed only by guessing, so
+  the second picture of a packet stops the run with status 4. That is seen only once it is
+  decoded, so files may have been written by then. Copying the audio is refused: its frames don't
+  start with the packets, and nothing here cuts them out yet.
+- **A transport stream's clock** (Decided 2026-12-25) must rise from the file's start to its end.
+  Where recordings are joined it can start again, and the run stops with status 4. `pieria
+  keyframes` and `pieria probe`, where the host's `--starts` come from, give such times as they're
+  stored, so a timeline carried on across the jump would match no start. Sixteen places of the
+  file and its end are looked at before anything is written, whichever segment the run starts at;
+  a jump that they don't show stops the run at the first picture shown no later than the one before
+  it, or a later run where it's looking for its keyframe. A later run that reads only what comes
+  after a jump none of these show isn't stopped. A clock that jumps forward past a whole
+  segment is status 4 too.
+- **Lost audio** (Decided 2026-12-25): the audio starts at its first time in the file, a transport
+  stream's at its first stated one even where that packet doesn't decode, and each block's own time
+  is then followed, in every container that gives them. A gap of more than 10 ms is filled with
+  silence, and samples more than 10 ms early are dropped as far as they overlap what went before.
+  Less is taken for rounding: a tick, or Matroska's millisecond. 10 ms is under one frame of the
+  usual codecs (10.7 ms for DTS), so one lost frame shows. Counted samples alone would leave the
+  sound out of step from the first lost packet to the end. Where a codec's frames all last the
+  same, a gap leads to the start of a frame, which its time names exactly.
+  One time may be wrong. A move of more than half a second waits for the next time to bear it out,
+  with at most a second of sound held back, and silence stops a second past the video's end. Sound
+  whose times fall more than 2 s behind what was handed on, twice in a row, is status 4: its
+  recording started again, and its pictures would be paired with the other's sound. A wrong time
+  within half a second still moves the sound until the next.
+- **Frames without a decoding time**: H.222.0 lets one be left out only where a frame is decoded when
+  it's shown, but some muxers never give any, and B-pictures' times then fall. Until a stream gives
+  one, a later run takes times up to 2 s back, for up to 16 frames in a row, for reordering and no
+  jump.
+- **The pixels' shape** (Decided 2026-12-25) is kept as Melete's ffmpeg commands keep it:
+  `scale=-2:H` with no `setsar` leaves the display shape as it was, so 720 × 576 of 64:45 becomes
+  600 × 480 of 64:45, and a width rounded to an even number is made up for (1920 × 1080 to 854 ×
+  480 gives 1280:1281). It's written in H.264's and H.265's VUI by every encoder, in a `pasp` box
+  in MP4 and fMP4, and as Matroska's display size where the source has none. Matroska's display
+  size counts before the stream's own shape. Square pixels, and those nobody gave a shape, are
+  left unsaid.
+- **A picture size, pixel shape or bit depth that changes** part way (Decided 2026-12-25) stops the
+  run with status 4 on every encoder; the segments before it stand. The size and shape are the
+  source's, read from the headers each picture is coded under, as scaled pictures all come out of one
+  size. The shape is compared only where the container doesn't give one, and for H.264, H.265 and
+  MPEG-2; VC-1's headers aren't followed.
+- **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
+  AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
+  Audio is only copied, as from Matroska: `pieria-audio` doesn't decode it from AVI.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments (with the audio's
@@ -150,9 +220,46 @@ codec of its own:
   first segment does, rather than being refused. A run numbers its fMP4 fragments and counts its
   MPEG-TS packets from its own first segment, so a later run's segments carry the same pictures
   and audio times in files that differ in those counters.
+- **Audio without loss** (`--audio-codec flac|alac`, in fMP4 or MP4): decoded, cut, folded down
+  and compressed as for AAC, then encoded as `pieria convert` does: integers of up to 16 bits as
+  16, wider ones and floats as 24 (ALAC keeps 32-bit integers whole), at the source's rate. Frame
+  k holds the samples from 4,096 × k after the full run's first, and depends on nothing but its
+  samples and, in FLAC, its number, which a later run's encoder starts from
+  (`pieria_flac::Encoder::numbered_from`): a later run needs no run-in, and its frames are the
+  full run's byte for byte. Only `--compress` needs one, for the compressor's gain; it's as long
+  as AAC's in samples. Decided 2026-12-25: such a run starts reading a second before what it needs,
+  found through Matroska's cues or MP4's sample tables, for FLAC, ALAC, PCM, WavPack, TrueHD and
+  DTS. From the stream's start, a seek 27 minutes into six channels of TrueHD waited 13.9 s for
+  its first segment, and now waits 0.13 s. The sample a block starts with is worked
+  out from its times alone, so that a later run is told what the full run is, across gaps too: at
+  once where frames last longer than the times may be off, and otherwise once two quarters of a
+  second of them agree. Where they don't by the run's first sample, as after a gap of part of a
+  frame, it's decoded from the stream's start. Other codecs and
+  transport streams are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
+  the sizes and the MD5 they can carry are left unknown.
+- **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and
+  described by the code `pieria remux` copies audio with (`pieria_remux::AudioCopy`), so a segment
+  carries the audio packets ffmpeg's copy gives it, at the same times. `--starts` name times
+  pictures are shown at, and the pictures encoded here are decoded in that order, so a frame
+  belongs to the segment whose first picture is the last shown at or before the time stored for
+  it, where `remux` compares with a keyframe's decode time. The frame before the first picture, an
+  encoder's priming, goes in the first segment, as there. Two things differ from `remux`. A run
+  from a later segment reads the track from the file's start, so its times, counted in samples,
+  are exactly the full run's, where `remux` counts afresh from the later keyframe; the cost is
+  reading the file up to there. And an fMP4 fragment starts at its first frame's own time, not
+  where the last fragment ended, for the same reason: at most a tick of the file's clock (1 ms for
+  Matroska) apart. In a whole MP4 file nothing is taken for priming but what's stored before the
+  first picture. `--channels`, `--levels`, `--compress` and `--audio-bitrate` don't go with a copy,
+  nor a bit rate with FLAC or ALAC (status 2).
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
-  thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
-  four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
+  thread encodes and writes, a third converts the audio. For FLAC and ALAC the third sends the
+  frames on in order, a thread of its own decodes and two encode a frame each: decoding six
+  channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross as host memory, up to
+  four ahead of the encoder. An encoder that copies a picture from memory of its own (VA-API's,
+  NVENC's) takes the picture's buffer in exchange for its last one, rather than copy it twice.
+  A segment's samples are the one copy of it held while it's written: the encoder's output is
+  let go once split into them, and MPEG-TS goes to the segment's temporary file a megabyte at a
+  time. The decoder's device is destroyed only after the encoding thread
   has ended.
 
 - **Whole files** (`--format mp4|mkv`, OUT a file rather than a folder, no `--starts`): the same
@@ -178,13 +285,18 @@ codec of its own:
   as it comes (a long HLS segment in parts to its temporary file), so what's held stays bounded
   however long a segment or file runs.
 
-Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
-video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
+transport streams and AVI, video other than H.264 and H.265 in the last two but for
+MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, AVI's audio unless
+copied, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream,
-encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
+neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2, where the encoder's GPU isn't a
+Vulkan device),
+encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
+copied audio the output's container can't carry or from a transport stream, Matroska output from
+other than Matroska, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
-audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
+audio mode (one-pass loudness), progress lines while a whole file is made, seeking within audio that becomes AAC (a run from a later segment decodes it from the
 stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1
 in MPEG-TS (refused, status 2).
 

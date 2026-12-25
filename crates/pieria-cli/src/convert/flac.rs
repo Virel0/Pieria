@@ -13,10 +13,9 @@ use pieria_core::audio::Block;
 use pieria_core::{Error, Limits, Threads};
 use pieria_downmix::Levels;
 use pieria_flac::{Encoder, STREAMINFO_AT, Settings, file_header, stream_info_block};
-use pieria_probe::speakers::{C, CS, L, LFE1, LS, LSR, LSS, R, RS, RSR, RSS};
 
 use super::mixing::{self, Mixing};
-use super::samples::from_float;
+use super::samples::{Shape, convert};
 use super::tags::{Given, vorbis_names};
 use crate::input::open_audio;
 use crate::{Failure, USAGE, failure};
@@ -124,14 +123,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
 /// The encoding under way.
 struct Job {
     encoder: Encoder,
-    /// For each of FLAC's channels in turn, the (folded) channel it takes.
-    order: Vec<usize>,
-    /// How far each integer moves up (or down, negative), or None for floats.
-    shift: Option<i32>,
-    /// The stream's shape after folding: channels and rate.
-    shape: (u8, u32),
-    /// FLAC's bit depth.
-    depth: u8,
+    /// The stream's shape after folding, as FLAC holds it.
+    shape: Shape,
     /// The block in FLAC's order and bit depth.
     planar: Vec<i32>,
 }
@@ -145,28 +138,15 @@ impl Job {
         tags: &[(String, String)],
         out: &mut BufWriter<File>,
     ) -> Result<Self, Failure> {
-        let (rate, channels, bits, float) = match audio {
-            Audio::Int(b) => (b.sample_rate, b.channels, b.bits_per_sample, false),
-            Audio::Float(b) => (b.sample_rate, b.channels, 32, true),
-        };
-        // As ffmpeg's encoder takes samples: up to 16 bits as 16, wider and floats as 24.
-        let (depth, shift) = match (float, bits) {
-            (true, _) => (24, None),
-            (false, 0..=16) => (16, Some(16 - i32::from(bits))),
-            (false, _) => (24, Some(24 - i32::from(bits))),
-        };
-        let order = order(channels, speakers)?;
-        let settings = Settings::new(rate, channels, depth);
+        let shape = Shape::flac(audio, speakers)?;
+        let settings = Settings::new(shape.sample_rate, shape.channels, shape.depth);
         let encoder = Encoder::new(settings, &Limits::default()).map_err(failure)?;
         let names: Vec<(&str, &str)> = tags.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let header = file_header(&encoder.stream_info(), &names, 0).map_err(failure)?;
         out.write_all(&header).map_err(write_failure)?;
         Ok(Self {
             encoder,
-            order,
-            shift,
-            shape: (channels, rate),
-            depth,
+            shape,
             planar: Vec::new(),
         })
     }
@@ -177,33 +157,16 @@ impl Job {
             Audio::Int(b) => (b.channels, b.sample_rate, b.len),
             Audio::Float(b) => (b.channels, b.sample_rate, b.len),
         };
-        if (channels, rate) != self.shape {
+        if (channels, rate) != (self.shape.channels, self.shape.sample_rate) {
             return Err(failure(Error::Unsupported {
                 at: 0,
                 what: "audio whose channels or rate change midway",
             }));
         }
-        self.planar.clear();
-        for &from in &self.order {
-            match (audio, self.shift) {
-                (Audio::Int(b), Some(shift)) => {
-                    let channel = b.channel(from).unwrap_or_default();
-                    let moved = channel.iter().map(|&s| match shift {
-                        0.. => s << shift,
-                        _ => s >> -shift,
-                    });
-                    self.planar.extend(moved);
-                }
-                (Audio::Float(b), None) => {
-                    let channel = b.channel(from).unwrap_or_default();
-                    self.planar.extend(channel.iter().map(|&x| from_float(x)));
-                }
-                _ => {}
-            }
-        }
+        convert(audio, &self.shape, &mut self.planar);
         let block = Block {
             sample_rate: rate,
-            bits_per_sample: self.depth,
+            bits_per_sample: self.shape.depth,
             channels,
             len,
             samples: &self.planar,
@@ -249,37 +212,4 @@ fn fold<'m>(
 
 fn write_failure(e: std::io::Error) -> Failure {
     Failure::new(1, format!("can't write the output: {}", e.kind()))
-}
-
-/// For each of FLAC's channels, the decoded channel it takes: FLAC's order for the count
-/// (RFC 9639, 9.1.3), its surround pair taking the source's one pair at the side or the back,
-/// as ALAC's does. Channels whose speakers aren't known go in order, as the layout FLAC assumes
-/// for their count. Others are refused, so the host can run ffmpeg, which marks the layout.
-fn order(channels: u8, speakers: &[u32]) -> Result<Vec<usize>, Failure> {
-    let refuse = |what| failure(Error::Unsupported { at: 0, what });
-    if channels <= 2 || speakers.iter().all(|&s| s == 0) {
-        return Ok((0..usize::from(channels)).collect());
-    }
-    let wanted: &[u32] = match channels {
-        3 => &[L, R, C],
-        4 => &[L, R, LS, RS],
-        5 => &[L, R, C, LS, RS],
-        6 => &[L, R, C, LFE1, LS, RS],
-        7 => &[L, R, C, LFE1, CS, LSS, RSS],
-        8 => &[L, R, C, LFE1, LSR, RSR, LSS, RSS],
-        _ => return Err(refuse("FLAC with more than 8 channels")),
-    };
-    let surrounds = channels <= 6;
-    wanted
-        .iter()
-        .map(|&w| {
-            let takes: &[u32] = match w {
-                LS if surrounds => &[LS, LSS, LSR],
-                RS if surrounds => &[RS, RSS, RSR],
-                _ => &[w],
-            };
-            speakers.iter().position(|s| takes.contains(s))
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| refuse("channels other than the speakers FLAC assumes for their count"))
 }

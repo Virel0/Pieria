@@ -3,7 +3,8 @@
 //! speakers match its channels; the samples handed out add up to what the decoder says; and
 //! whatever is measured is a finite number, the true peak never below the sample peak. Decoded
 //! again from a time the first byte gives, as `pieria pcm` does, with Matroska's cues and MP4's
-//! sample tables to seek by, the same holds.
+//! sample tables to seek by, the same holds, and with each block's time told, as `pieria transcode`
+//! does, that is a finite number too.
 
 #![no_main]
 
@@ -68,6 +69,23 @@ fuzz_target!(|data: &[u8]| {
     });
     if let Ok(decoded) = decoded {
         assert_eq!(decoded.samples, counted);
+    }
+    // From the start and from there, with each block's place by its container's time.
+    for from_ns in [None, Some(from_ns)] {
+        let mut counted = 0u64;
+        let decoded = pieria_audio::each_block_timed(data, None, &limits, from_ns, |audio, speakers, timed| {
+            let (channels, len) = match audio {
+                Audio::Int(b) => (b.channels, b.len),
+                Audio::Float(b) => (b.channels, b.len),
+            };
+            assert_eq!(speakers.len(), usize::from(channels));
+            assert!(timed.is_none_or(|t| t.at.is_finite() && t.within >= 0.0), "{timed:?}");
+            counted += len as u64;
+            Ok(ControlFlow::Continue(()))
+        });
+        if let Ok(decoded) = decoded {
+            assert_eq!(decoded.samples, counted);
+        }
     }
     let Ok(Some(meter)) = pieria_loudness::measure_file(data, None, &limits) else {
         return;

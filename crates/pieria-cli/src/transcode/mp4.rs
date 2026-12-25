@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use pieria_aac::encoder::DELAY;
 use pieria_fmp4::{WholeTrack, file_type, whole_movie};
 
-use super::audio::{AudioSetup, FRAME};
+use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup, audio_track, ticks, video_track};
 use super::output::{Leftovers, Output};
@@ -48,7 +48,7 @@ pub(crate) struct Mp4File<'a> {
     audio: Option<AudioSetup>,
     record: Option<Vec<u8>>,
     tables: [Table; 2],
-    /// The first picture's time, and the first audio frame's in samples.
+    /// The first picture's time, and the first audio frame's in its track's ticks.
     first_ns: Option<i64>,
     first_audio: Option<i64>,
     /// The samples' file, removed if the run stops before OUT is in place.
@@ -141,9 +141,14 @@ impl<'a> Mp4File<'a> {
             // The edit skips the encoder's priming and whatever comes before the first
             // picture, and ends that much sooner; sound that starts after the picture waits
             // behind an empty edit for as long as it starts later.
-            let start = ticks(self.first_ns.unwrap_or(0), audio.sample_rate);
+            let start = ticks(self.first_ns.unwrap_or(0), audio.timescale());
             let lead = start.saturating_sub(self.first_audio.unwrap_or(start));
-            let priming = i64::try_from(DELAY).unwrap_or(0);
+            // Copied frames and lossless ones say all there is to skip by their times.
+            let priming = match &audio.described {
+                None => i64::try_from(DELAY).unwrap_or(0),
+                Some(_) => 0,
+            };
+            let aac = audio.described.as_ref().is_none_or(|d| d.aac);
             let skip = lead.max(priming);
             let delay = skip.saturating_sub(lead);
             tracks.push(WholeTrack {
@@ -156,7 +161,7 @@ impl<'a> Mp4File<'a> {
                 media_start: u64::try_from(skip).unwrap_or(0),
                 trim: u64::try_from(skip).unwrap_or(0),
                 delay: u64::try_from(delay).unwrap_or(0),
-                roll: Some(-1),
+                roll: aac.then_some(-1),
             });
         }
         then(&tracks)
@@ -206,9 +211,12 @@ impl Output for Mp4File<'_> {
             self.sample(0, &p.sample.data, duration)?;
         }
         self.chunk(1, segment.audio.len())?;
-        for f in segment.audio {
-            self.first_audio.get_or_insert(f.samples);
-            self.sample(1, &f.data, FRAME)?;
+        let laid = self.audio.as_ref().and_then(|a| a.laid(segment.audio));
+        if let Some((first, durations)) = laid {
+            self.first_audio.get_or_insert(first);
+            for (f, duration) in segment.audio.iter().zip(durations) {
+                self.sample(1, &f.data, duration)?;
+            }
         }
         Ok(())
     }

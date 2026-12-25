@@ -15,6 +15,7 @@ fn the_audio_track_is_aac_counting_its_samples() {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     };
     let track = audio_track(&audio).unwrap();
     assert_eq!((track.id, track.timescale), (2, 48_000));
@@ -42,6 +43,7 @@ fn times_before_zero_dont_fit_a_fragment() {
 #[test]
 fn the_video_track_says_its_colour() {
     let video = VideoSetup {
+        aspect: None,
         codec: VideoCodec::H265,
         size: [1920, 1080],
         colour: Some(([9, 16, 9], false)),
@@ -52,8 +54,112 @@ fn the_video_track_says_its_colour() {
     // As ffmpeg writes limited BT.2020 PQ.
     assert_eq!(track.extra[0].body, b"nclx\x00\x09\x00\x10\x00\x09\x00");
     let unsaid = VideoSetup {
+        aspect: None,
         colour: None,
         ..video
     };
     assert!(video_track(unsaid, vec![1]).unwrap().extra.is_empty());
+}
+
+#[test]
+fn the_video_track_says_its_pixels_shape() {
+    let video = VideoSetup {
+        aspect: Some([64, 45]),
+        codec: VideoCodec::H264,
+        size: [600, 480],
+        colour: Some(([1, 1, 1], false)),
+    };
+    let track = video_track(video, vec![1, 2, 3]).unwrap();
+    let kinds: Vec<&[u8; 4]> = track.extra.iter().map(|e| &e.kind).collect();
+    assert_eq!(kinds, [b"colr", b"pasp"]);
+    assert_eq!(track.extra[1].body, [0, 0, 0, 64, 0, 0, 0, 45]);
+}
+
+#[test]
+fn a_large_segment_is_written_in_pieces_and_leaves_nothing_where_one_fails() {
+    use crate::transcode::units::{Sample, samples};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/h264-pyramid-176x144.h264");
+    let mut sets = ParameterSets::default();
+    samples(VideoCodec::H264, &std::fs::read(path).unwrap(), &mut sets).unwrap();
+    let pictures: Vec<Picture> = (0..12i64)
+        .map(|i| {
+            let mut data = 300_001u32.to_be_bytes().to_vec();
+            data.push(if i == 0 { 0x65 } else { 0x41 });
+            data.resize(300_005, 0x80 + i as u8);
+            Picture {
+                ns: i * 40_000_000,
+                sample: Sample {
+                    data,
+                    keyframe: i == 0,
+                },
+            }
+        })
+        .collect();
+    let segment = Segment {
+        number: 0,
+        pictures: &pictures,
+        end_ns: 480_000_000,
+        audio: &[],
+        ends: true,
+    };
+    let codec = TsCodec::H264 {
+        record: sets.record(VideoCodec::H264).unwrap(),
+    };
+    let writer = || {
+        let video = StreamSetup {
+            pid: VIDEO_PID,
+            codec: codec.clone(),
+            language: None,
+        };
+        Writer::new(&[video]).unwrap()
+    };
+    let mut whole = Vec::new();
+    let mut one = writer();
+    one.start_chunk(&mut whole);
+    for p in &pictures {
+        let frame = pieria_ts::Frame {
+            stream: 0,
+            pts: p.ns * 9 / 100_000,
+            dts: p.ns * 9 / 100_000,
+            keyframe: p.sample.keyframe,
+            data: &p.sample.data,
+        };
+        one.write_frame(&frame, &mut whole).unwrap();
+    }
+    one.end_chunk(&mut whole);
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let mut keep = |bytes: &[u8]| {
+        pieces.push(bytes.to_vec());
+        Ok(())
+    };
+    let rest = ts(&mut writer(), &segment, (0, None), &mut keep).unwrap();
+    pieces.push(rest);
+    assert!(pieces.len() > 3);
+    assert!(pieces.iter().all(|p| p.len() < PIECE + 400_000));
+    assert!(pieces.concat() == whole, "the pieces make the segment");
+
+    // The ninth picture's sample claims more bytes than it has: the first pieces are written,
+    // then removed.
+    let dir = std::env::temp_dir().join(format!("pieria-hls-pieces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut broken = pictures.clone();
+    broken[8].sample.data[..4].copy_from_slice(&[0xFF; 4]);
+    let mut hls = Hls::new(&dir, (0, &[0]), false, 0).unwrap();
+    let video = VideoSetup {
+        aspect: None,
+        codec: VideoCodec::H264,
+        size: [176, 144],
+        colour: None,
+    };
+    hls.set_streams(video, None);
+    let broken = Segment {
+        pictures: &broken,
+        ..segment
+    };
+    assert!(hls.write(&broken, &sets).is_err());
+    assert!(dir.join("seg0.ts.part").exists());
+    drop(hls);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

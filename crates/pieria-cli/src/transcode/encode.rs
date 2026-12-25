@@ -11,11 +11,12 @@ use std::sync::mpsc::{Receiver, Sender};
 use pieria_gpu::Gpu;
 
 use super::audio::Queue;
-use super::encoders::{self, Choice, Shape, VideoCodec, VideoEncoder, Wanted};
+use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
 use super::hls::{Picture, Segment, VideoSetup};
 use super::output::Output;
-use super::placement::{self, DecodedOn, Encodes, Placement, Seen};
+use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
 use super::units::{self, ParameterSets};
+use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
 
 /// A decoded picture on its way to the encoder.
@@ -74,6 +75,8 @@ pub(crate) struct Encoding<'a> {
     pub(crate) gop: u32,
     /// The pictures' colour, as the container describes it.
     pub(crate) colour: Option<([u8; 3], bool)>,
+    /// The pixels' shape, width to height, unless square or unsaid.
+    pub(crate) aspect: Option<[u16; 2]>,
     /// The last segment's number, which the run must reach: a host waits for every segment of
     /// a list it gave; none for a whole file.
     pub(crate) last: Option<usize>,
@@ -99,6 +102,7 @@ pub(crate) fn run(
         depth: first.depth,
         frame_rate: encoding.frame_rate,
         gop: encoding.gop,
+        aspect: encoding.aspect,
     };
     let placements = match (encoding.settled, encoding.wanted.choice) {
         (Some(settled), _) => vec![settled],
@@ -115,13 +119,7 @@ pub(crate) fn run(
                     pci_bus: d.pci_bus,
                 })
                 .collect();
-            let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
-                .into_iter()
-                .map(|n| Seen {
-                    name: n.name,
-                    pci_bus: n.pci_bus,
-                })
-                .collect();
+            let nodes = nodes();
             placement::placements(&encoding.wanted, &on, &vulkan, &nodes)?
         }
         (None, _) => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
@@ -156,13 +154,7 @@ pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placemen
             pci_bus: d.pci_bus,
         })
         .collect();
-    let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
-        .into_iter()
-        .map(|n| Seen {
-            name: n.name,
-            pci_bus: n.pci_bus,
-        })
-        .collect();
+    let nodes = nodes();
     let encodes = Encodes {
         vulkan: encodes_vulkan,
         nodes: nodes_encoding(wanted.codec, shape.depth, &nodes),
@@ -172,6 +164,45 @@ pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placemen
     placement::first_taken(&candidates, &mut |p| {
         encoders::open(&mut gpu, wanted, shape, &[p]).map(|_| ())
     })
+}
+
+/// The render nodes, in VA-API's numbering.
+fn nodes() -> Vec<Seen> {
+    let nodes = pieria_vaapi::render_nodes().into_iter();
+    nodes
+        .map(|n| Seen {
+            name: n.name,
+            pci_bus: n.pci_bus,
+        })
+        .collect()
+}
+
+/// The Vulkan device to process pictures decoded on the processor on ([`placement::processing`]),
+/// by its number in `pieria gpu`'s order: beside the encoder `settled` before decoding, or else
+/// the one `wanted` names.
+pub(crate) fn processed_beside(
+    settled: Option<Placement>,
+    wanted: &Wanted,
+) -> Result<usize, Failure> {
+    let named = || placement::placements(wanted, &DecodedOn::default(), &[], &[]);
+    let encoder = match settled {
+        Some(p) => p,
+        None => (named()?.into_iter().next())
+            .ok_or_else(|| Failure::new(4, placement::NO_GPU_ENCODER))?,
+    };
+    let devices = pieria_gpu::capabilities(&pieria_core::Limits::default()).devices;
+    let vulkan: Vec<Shader> = devices
+        .into_iter()
+        .map(|d| Shader {
+            nvidia: d.vendor_id == NVIDIA,
+            gpu: d.kind != "cpu",
+            seen: Seen {
+                name: d.name,
+                pci_bus: d.pci_bus,
+            },
+        })
+        .collect();
+    placement::processing(encoder, &vulkan, &nodes())
 }
 
 /// Whether each of `nodes` has a VA-API driver that started and lists encoding of `codec` at
@@ -228,7 +259,7 @@ fn encode_all(
         held = done.next;
         ended = done.ends;
         let next_ns = held.as_ref().map(|p| p.ns);
-        writing.write(n, &done.bytes, done.times, (next_ns, ended))?;
+        writing.write(n, done.bytes, done.times, (next_ns, ended))?;
     }
     if writing.last.is_some_and(|last| number != Some(last)) {
         return Err(missing());
@@ -268,6 +299,7 @@ impl<'a> Writing<'a> {
             codec: wanted.codec,
             size: shape.size,
             colour,
+            aspect: shape.aspect,
         };
         output.set_streams(video, audio_setup);
         Ok(Self {
@@ -293,11 +325,13 @@ impl<'a> Writing<'a> {
     fn write(
         &mut self,
         n: usize,
-        bytes: &[u8],
+        bytes: Vec<u8>,
         times: Vec<i64>,
         (next_ns, ends): (Option<i64>, bool),
     ) -> Result<(), Failure> {
-        let samples = units::samples(self.codec, bytes, &mut self.sets).map_err(failure)?;
+        let samples = units::samples(self.codec, &bytes, &mut self.sets).map_err(failure)?;
+        // The samples are copies: a segment isn't held in memory twice while it's written.
+        drop(bytes);
         if samples.len() != times.len() {
             return Err(Failure::new(
                 5,
@@ -369,8 +403,8 @@ fn part(
     let mut stopped = false;
     let mut aborted = None;
     {
-        let mut next = |picture: &mut [u8]| {
-            let p = match current.take() {
+        let mut next = |room: Room<'_>| {
+            let mut p = match current.take() {
                 Some(p) => p,
                 None => match take(receive) {
                     Ok(Some(p)) => p,
@@ -389,10 +423,17 @@ fn part(
                 stopped = true;
                 return Ok(false);
             }
-            if p.size != shape.size || p.depth != shape.depth || p.data.len() != picture.len() {
+            let bytes = match &room {
+                Room::Fixed(picture) => picture.len(),
+                Room::Buffer(picture) => picture.len(),
+            };
+            if p.size != shape.size || p.depth != shape.depth || p.data.len() != bytes {
                 return Err(std::io::Error::other("a picture of another size or depth"));
             }
-            picture.copy_from_slice(&p.data);
+            match room {
+                Room::Fixed(picture) => picture.copy_from_slice(&p.data),
+                Room::Buffer(picture) => std::mem::swap(picture, &mut p.data),
+            }
             times.push(p.ns);
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(p.data);

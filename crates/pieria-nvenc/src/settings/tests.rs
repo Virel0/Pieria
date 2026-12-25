@@ -11,6 +11,7 @@ pub(crate) fn settings() -> Settings {
         tuning: Tuning::HighQuality,
         lookahead: 0,
         adaptive_quantisation: false,
+        sample_aspect_ratio: None,
     }
 }
 
@@ -143,6 +144,7 @@ fn configures_lookahead_and_adaptive_quantisation_when_asked() {
     let s = Settings {
         lookahead: 16,
         adaptive_quantisation: true,
+        sample_aspect_ratio: None,
         ..settings()
     };
     configure(&mut config, &s);
@@ -219,4 +221,20 @@ fn initializes_each_codec_with_its_guid() {
         let init = initialize_codec_params(&settings(), codec, &mut config);
         assert_eq!(init.encode_guid, guid);
     }
+}
+
+#[test]
+fn the_display_shape_is_the_pictures_times_the_pixels() {
+    let mut config = EMPTY_CONFIG;
+    let square = initialize_params(&settings(), &mut config);
+    assert_eq!((square.dar_width, square.dar_height), (1920, 1080));
+    let s = Settings {
+        width: 600,
+        height: 480,
+        sample_aspect_ratio: Some([64, 45]),
+        ..settings()
+    };
+    let init = initialize_params(&s, &mut config);
+    // 16:9.
+    assert_eq!(init.dar_width * 9, init.dar_height * 16);
 }
