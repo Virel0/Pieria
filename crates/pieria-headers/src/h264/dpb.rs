@@ -289,10 +289,10 @@ impl Dpb {
 
     /// Takes `params` as the sequence's at an IDR picture, emptying the buffer: without output
     /// where the picture sets `no_output_of_prior_pics_flag`, and after putting out the pictures
-    /// waiting, into `output`, where only the picture's size or the buffer's changed. C.4.4 has
-    /// the HRD infer the flag there, but its note asks decoders to handle such changes more
-    /// gracefully, and a joined stream would lose its last frames. Elsewhere they must be the
-    /// sequence's.
+    /// waiting, into `output`, where only the picture's size, its bit depth or the buffer's size
+    /// changed. C.4.4 has the HRD infer the flag there, but its note asks decoders to handle such
+    /// changes more gracefully, and a joined stream would lose its last frames. Elsewhere they
+    /// must be the sequence's.
     fn activate(
         &mut self,
         slice: &SliceHeader,
@@ -308,9 +308,9 @@ impl Dpb {
                         ..
                     })
                 );
-                let changed = self
-                    .active
-                    .is_some_and(|a| a.frames != params.frames || a.size != params.size);
+                let changed = self.active.is_some_and(|a| {
+                    a.frames != params.frames || a.size != params.size || a.depth != params.depth
+                });
                 if changed && !no_output {
                     while self.bump(output).is_ok() {}
                 }

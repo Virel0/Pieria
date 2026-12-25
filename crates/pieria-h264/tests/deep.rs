@@ -219,3 +219,62 @@ fn other_depths_and_formats_are_refused() {
         }
     }
 }
+
+/// The units of a stream of 8 bits a sample beside this crate's deep ones, or of a deep one.
+fn stream(name: &str) -> Vec<Vec<u8>> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let data = std::fs::read(folder.join(name)).unwrap();
+    annex_b(&data).into_iter().map(<[u8]>::to_vec).collect()
+}
+
+/// ffmpeg's CRC-32 of each frame of the stream `name`.
+fn crcs(name: &str) -> Vec<u32> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(folder.join(name).with_extension("crc")).unwrap();
+    let crc = |l: &str| u32::from_str_radix(l.trim(), 16).unwrap();
+    text.lines().map(crc).collect()
+}
+
+#[test]
+fn frames_waiting_where_the_depth_changes_at_the_same_size_are_put_out() {
+    // B-frames wait at the IDR picture that changes the depth and nothing else.
+    let (eight, ten) = ("cabac-temporal.h264", "deep/ten-cabac.264");
+    let nine = "deep/nine-cavlc.264";
+    for (first, then) in [(eight, ten), (ten, eight), (ten, nine), (nine, eight)] {
+        let units = [stream(first), stream(then)].concat();
+        let want = [crcs(first), crcs(then)].concat();
+        for threads in [1, 2, 4, 16] {
+            // ffmpeg's checksums of 9 bits are of planes, so of those only the count is checked.
+            let (frames, stats) = decode(&units, threads, false).unwrap();
+            assert_eq!(
+                frames.len(),
+                want.len(),
+                "{first}, {then}, {threads} threads"
+            );
+            for ((_, bits, data), want) in frames.iter().zip(&want) {
+                assert!(*bits == 9 || crc32_ieee(data) == *want, "{first}, {then}");
+            }
+            assert_eq!((stats.dropped_pictures, stats.missing_references), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn a_new_depth_without_an_idr_picture_is_left_out() {
+    // As a new size is: the pictures of the new depth are dropped, and no frame before is lost.
+    let ten = stream("deep/ten-cabac.264");
+    let later = ten.into_iter().filter(|u| u[0] & 0x1F != 5);
+    let units: Vec<Vec<u8>> = stream("cabac-temporal.h264")
+        .into_iter()
+        .chain(later)
+        .collect();
+    for threads in [1, 2, 4] {
+        let (frames, stats) = decode(&units, threads, false).unwrap();
+        let ours: Vec<u32> = frames.iter().map(|(_, _, d)| crc32_ieee(d)).collect();
+        assert_eq!(ours, crcs("cabac-temporal.h264"), "{threads} threads");
+        assert!(
+            stats.dropped_pictures > 0 && stats.missing_references == 0,
+            "{stats:?}"
+        );
+    }
+}

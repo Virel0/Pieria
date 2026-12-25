@@ -37,3 +37,31 @@ fn refuses_h264_whose_depth_changes_part_way() {
         assert!(written.is_empty());
     }
 }
+
+#[test]
+fn slices_the_decoder_passes_over_dont_say_the_depth() {
+    // A slice of an 8-bit sequence that no picture begins with, then a whole 10-bit stream: cut
+    // to its header's first bytes, which name its parameter sets.
+    let ten = std::fs::read(stream("ten-cavlc.264")).unwrap();
+    let eight = std::fs::read(crates().join("pieria-h264/tests/files/cavlc-main.h264")).unwrap();
+    let units = annex_b(&eight);
+    let mut data = Vec::new();
+    for unit in units
+        .iter()
+        .filter(|u| matches!(u[0] & 0x1F, 7 | 8))
+        .take(2)
+    {
+        data.extend([&[0, 0, 1], *unit].concat());
+    }
+    let slice = units.iter().find(|u| u[0] & 0x1F == 5).unwrap();
+    data.extend([&[0, 0, 1], &slice[..3]].concat());
+    data.extend(&ten);
+    let name = format!("pieria-passed-over-{}.h264", std::process::id());
+    let input = std::env::temp_dir().join(name);
+    std::fs::write(&input, &data).unwrap();
+    let (summary, written) = gpu_decode_cpu(&input, "");
+    std::fs::remove_file(&input).unwrap();
+    let s = summary.unwrap();
+    assert_eq!((s.bit_depth, s.profile_idc, s.skipped_slices), (10, 110, 1));
+    assert_eq!(written.len(), 8 * 128 * 96 * 3);
+}

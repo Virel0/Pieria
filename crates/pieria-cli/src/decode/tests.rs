@@ -147,3 +147,36 @@ fn decodes_h264_alike_on_any_threads_and_lists_each_size() {
         (128, 96, 18)
     );
 }
+
+#[test]
+fn says_the_depth_of_h264_and_lists_each() {
+    // 9 and 10 bits are both written in two bytes, which nothing in the pictures tells apart.
+    let files = [
+        "cabac-temporal.h264",
+        "deep/ten-cavlc.264",
+        "deep/nine-cavlc.264",
+    ];
+    let name = |end: &str| {
+        std::env::temp_dir().join(format!("pieria-depths-{}.{end}", std::process::id()))
+    };
+    let (input, out) = (name("264"), name("yuv"));
+    let read =
+        |f: &&str| std::fs::read(h264_file(&format!("pieria-h264/tests/files/{f}"))).unwrap();
+    let decoded = |streams: &[&str]| {
+        std::fs::write(&input, streams.iter().flat_map(read).collect::<Vec<u8>>()).unwrap();
+        h264::decode(&input.clone().into(), &out.clone().into(), None).unwrap()
+    };
+    let alone = files.map(|f| decoded(&[f]).bit_depth);
+    let together = decoded(&files);
+    let bytes = std::fs::read(&out).unwrap().len() as u64;
+    std::fs::remove_file(&input).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!((alone, together.bit_depth), ([8, 10, 9], 8));
+    let depths: Vec<u8> = together.sizes.iter().map(|s| s.bit_depth).collect();
+    assert_eq!(depths, [8, 10, 9]);
+    let size = |s: &h264::Sizes| {
+        let samples = u64::from(s.width) * u64::from(s.height) * 3 / 2;
+        samples * s.frames * if s.bit_depth > 8 { 2 } else { 1 }
+    };
+    assert_eq!(together.sizes.iter().map(size).sum::<u64>(), bytes);
+}

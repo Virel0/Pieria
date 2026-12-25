@@ -107,8 +107,9 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   levels past 16 bits and the like are refused or clamped where a conformant stream can't
   reach them, so nothing overflows. A macroblock that reads past its slice's data is concealed
   with the rest. No `unsafe` outside the `simd` module (below). The `h264_cpu` fuzz target
-  checks that nothing panics or hangs and that every frame is a whole NV12 picture; `h264_deep`
-  does so for any depth, and that one thread and three give the same frames.
+  checks that nothing panics or hangs and that every frame is a whole picture, NV12 at 8 bits
+  and P010 above; `h264_deep` does so for any depth, and that one thread and three give the same
+  frames.
 - **Tables:** the CAVLC code tables, CABAC's range and transition tables, context
   initialisation values, scans, quantisation and deblocking tables were written from the
   specification's tables. The tests check what can be checked without the text: each VLC table

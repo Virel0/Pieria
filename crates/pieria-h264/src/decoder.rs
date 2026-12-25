@@ -164,6 +164,12 @@ impl Decoder {
         self.stats
     }
 
+    /// Whether a picture has begun and not ended: after a slice, whether the decoder took it, or a
+    /// slice before it, as a picture's rather than passing over them all.
+    pub fn in_picture(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Takes the next NAL unit, whole with its header byte, handing pictures to `sink` as they
     /// are ready, in output order. Refuses a stream the decoder doesn't decode, and stops when
     /// the sink fails.
