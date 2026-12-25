@@ -107,6 +107,44 @@ impl<T: Sample> Picture<T> {
         }
     }
 
+    /// Cuts the picture into bands of `lines` luma lines with chroma's beside them
+    /// ([`Plane::bands`]), and is left with no line.
+    pub(crate) fn bands(&mut self, lines: usize, limits: &Limits) -> Result<Vec<Self>, Error> {
+        let [luma, u, v] = &mut self.planes;
+        let luma = luma.bands(lines, limits)?;
+        let mut chroma =
+            [u.bands(lines / 2, limits)?, v.bands(lines / 2, limits)?].map(Vec::into_iter);
+        let (width, height) = (self.width, self.height);
+        let (bit_depth, monochrome) = (self.bit_depth, self.monochrome);
+        let bands = luma.into_iter().map(|luma| {
+            let [u, v] = chroma
+                .each_mut()
+                .map(|bands| bands.next().unwrap_or_default());
+            Self {
+                planes: [luma, u, v],
+                width,
+                height,
+                bit_depth,
+                monochrome,
+            }
+        });
+        Ok(bands.collect())
+    }
+
+    /// Takes back `band`, the next of its bands in order. Says whether it was.
+    pub(crate) fn join(&mut self, band: Self) -> bool {
+        let planes = self.planes.iter_mut().zip(band.planes);
+        planes.fold(true, |all, (to, band)| to.join(band) && all)
+    }
+
+    /// Hands the band below what this band's last line holds before luma sample `end`, with
+    /// chroma's beside it ([`Plane::hand_down`]).
+    pub(crate) fn hand_down(&mut self, end: usize) {
+        for (plane, held) in self.planes.iter_mut().enumerate() {
+            held.hand_down(end.div_ceil(1 + usize::from(plane > 0)));
+        }
+    }
+
     /// A copy of the picture, counted against `limits` as a new one is.
     #[cfg(test)]
     pub(crate) fn clone_within(&self, limits: &Limits) -> Result<Self, Error> {
@@ -216,6 +254,36 @@ impl Image {
                 }
             }
         });
+    }
+
+    /// [`Picture::bands`].
+    pub(crate) fn bands(&mut self, lines: usize, limits: &Limits) -> Result<Vec<Self>, Error> {
+        Ok(match self {
+            Self::Bytes(p) => p
+                .bands(lines, limits)?
+                .into_iter()
+                .map(Self::Bytes)
+                .collect(),
+            Self::Words(p) => p
+                .bands(lines, limits)?
+                .into_iter()
+                .map(Self::Words)
+                .collect(),
+        })
+    }
+
+    /// [`Picture::join`]: false for a band of the other kind of sample, too.
+    pub(crate) fn join(&mut self, band: Self) -> bool {
+        match (self, band) {
+            (Self::Bytes(p), Self::Bytes(band)) => p.join(band),
+            (Self::Words(p), Self::Words(band)) => p.join(band),
+            _ => false,
+        }
+    }
+
+    /// [`Picture::hand_down`].
+    pub(crate) fn hand_down(&mut self, end: usize) {
+        of_either!(self, p => p.hand_down(end));
     }
 
     /// [`Picture::shared`].

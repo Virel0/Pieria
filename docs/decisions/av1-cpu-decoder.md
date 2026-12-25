@@ -130,6 +130,13 @@ superres and film grain.
     columns of zeros are left out, and a DC coefficient alone gives one value.
   - The transforms as the specification lists them stay in the tests: there every transform
     of every stream decoded runs both ways and must give the same samples.
+  - The intra predictors work along the edges. The samples a row of a block takes from the
+    edge above lie side by side there, a sample or two apart, so a row is one loop over them
+    with the row's own weight or shift, where each sample asked for its place before; the
+    edges are gathered a row and a column at a time. The predictors as the specification
+    lists them, a sample at a time, stay in the tests, which compare the two on random edges
+    for every block size, mode and angle, with and without upsampled edges
+    (`docs/benchmarks/2026-12-24-av1-cpu-intra.md`).
   - The filters after the tiles go over the frame together, in steps of 64 luma rows and in
     place, in place of one whole frame after another: no copy of the frame is made, and its
     samples are still in the caches from one filter to the next. A step ends for each filter
@@ -172,7 +179,10 @@ superres and film grain.
   both (`docs/benchmarks/2026-12-24-av1-cpu-coefficients.md`), and the inverse transforms in
   SSE4.1 (`docs/benchmarks/2026-12-24-av1-cpu-transforms.md`). So did the loop filter and
   the costs of CDEF's directions, and the CDEF filter of samples held in bytes has a kernel of
-  its own (`docs/benchmarks/2026-12-24-av1-cpu-loop-filters.md`).
+  its own (`docs/benchmarks/2026-12-24-av1-cpu-loop-filters.md`). The loop filter's lanes take
+  a row's samples and give them back themselves, bytes widened and narrowed in the register
+  where they went through an array of 16-bit numbers
+  (`docs/benchmarks/2026-12-24-av1-cpu-edges.md`).
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
     No row of a plane is reached through a pointer. A symbol is too little to ask the
@@ -216,37 +226,63 @@ superres and film grain.
     they start from is there: the CDFs of the primary reference frame, which are kept as soon
     as the tile they come from is read, and the segments and motion vectors of other frames
     where it uses them. Up to three frames are read ahead of the next one to paint.
-  - **Painting a frame,** by one worker, a row of superblocks across all its tiles at a time,
-    with the filters following and each step's finished lines published. A block that predicts
-    from another frame waits for the lines its vectors reach. A frame with intra block copy is
-    painted a tile after another, as its blocks may copy from any tile before their own.
+  - **Painting a frame,** a row of superblocks after another, with the filters following and
+    each step's finished lines published. A block that predicts from another frame waits for
+    the lines its vectors reach. One worker begins a frame and takes its rows in order, to the
+    last; another with nothing to read takes the next row of the earliest frame that has one
+    worth taking, before it begins a frame of its own, so a frame the others wait for is
+    painted by all of them. A row is worth taking once the row above it is two superblocks
+    ahead, which is what it waits for at each superblock: a block predicts from the samples
+    above it and above to its right, and from nothing else outside its row. Each row is painted
+    in a band of the frame that its worker alone holds; the last line of a band is handed to
+    the band below a superblock at a time, as it is before the filters, in a buffer of its own.
+    The filters run over the bands that are back, in order, by whichever worker ends a row
+    they waited for, one at a time. A frame with intra block copy is painted by one worker, a
+    tile after another, as its blocks may copy from any tile before their own.
   - **Adding film grain** to a frame to hand on, and writing it as NV12 or P010, at most three
     ahead of the calling thread.
   - Painting starts in decoding order, and a frame waits only for earlier ones, so the
-    earliest never waits and no thread waits forever. A job that fails or panics gives up
+    earliest never waits and no thread waits forever: every row of a frame has a worker, the
+    one that began the frame if no other, and a row waits only for the row above it, taken
+    before it, and for earlier frames. A job that fails or panics gives up
     every frame with the workers, which lets go whoever waits for one, and the decode ends
-    with an error. A frame painted meanwhile may have been predicted from one given up, so it
-    isn't handed on: only frames finished before that are.
+    with an error; a row that stops halfway lets go the rows below it. A frame painted
+    meanwhile may have been predicted from one given up, so it isn't handed on: only frames
+    finished before that are.
   - What the units led to waits in a queue in the stream's order: a frame's statistics are
     counted and its error given when its turn comes, so both are those of one thread, also
     where the sink fails or a later unit is refused. Every limit is checked before a frame is
     handed to the workers, so none refuses one later.
-  - **Its `unsafe`** (`src/shared.rs`) is that of `h264-shared-planes.md` with one difference:
-    the frame is painted and filtered in the shared buffer itself, not copied into it. A
-    buffer has one writer, which holds the numbers past a count as a slice of its own and gives
+  - **Its `unsafe`** (`src/shared.rs`) is that of `h264-shared-planes.md` with two differences.
+    The frame is painted and filtered in the shared buffer itself, not copied into it. A
+    buffer's numbers past a count belong to its writer, as a slice of its own, which gives
     them up by raising the count; readers get a slice of those before it. The count goes up
     with release ordering after the numbers are written and is read with acquire ordering.
+    And the writer's slice can be cut into parts, each a value that can't be copied and holds
+    a range of the numbers no other holds: cutting divides one range in two, joining takes
+    the part whose range follows and makes one of the two, and nothing else changes a range
+    but giving up its first numbers. So two parts never reach the same number, whichever
+    threads hold them, and the count stays at or before the start of every range: only the
+    part whose range starts at the count raises it, and a part with no number left never
+    stores it, so no two threads store it at once and it never goes back. The part that
+    raises it reads it with acquire ordering first, so that whoever sees its count also sees
+    what the parts before it wrote, whichever thread made that final. A row's band of the
+    frame is such a part of each plane, and so is the line a band hands down. A part goes
+    from the worker that painted it to the one that joins it through a lock, which orders the
+    writes before the count that makes them final.
     One thread decodes into the same buffers, with nobody reading a frame before it is whole,
-    and is the twin the tests and the fuzz target compare with. Miri runs the module's tests.
+    and is the twin the tests and the fuzz target compare with. Miri runs the module's tests,
+    and ThreadSanitizer the tests that decode on threads.
   - **Memory is bounded** by the frames with the workers, two more than the threads, and the
-    eight reference slots. Each frame with the workers keeps the bytes of its unit; a frame
-    being painted has its planes, and one read ahead its grid of blocks and its tapes. Tapes
+    eight reference slots. Each frame with the workers keeps the bytes of its unit; one read
+    ahead has its grid of blocks and its tapes, and one being painted has its planes as well. Tapes
     take 256 MiB at most together, unless one frame alone needs more: a frame being read
     counts for the most its tiles' bytes could make of it. Up to five threads read two
     frames ahead of the next to paint, and more read three
-    (`docs/benchmarks/2026-12-24-av1-cpu-memory.md`). The bands of a frame's grid go as the
-    filters pass them. Film grain is added to 32 rows at a time, copied from the frame. Planes and bands are kept for reuse, at most 32 of each kind, and
-    those of a size no longer used go first.
+    (`docs/benchmarks/2026-12-24-av1-cpu-memory.md`). A frame's grid goes once the frame is
+    painted, and its tapes with it: its rows read them until then. Film grain is added to 32
+    rows at a time, copied from the frame. Planes and bands are kept for reuse, at most 32 of
+    each kind, and those of a size no longer used go first.
   - **The default count** is one more than the processors, at most 12, and 1 on one processor
     (`default_threads`). On four processors a fifth worker saved 1.5 % of the time and a
     sixth less than 1 %, for some 10 MB each; on sixteen, workers past the twelfth saved 2 %

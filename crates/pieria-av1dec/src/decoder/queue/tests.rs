@@ -1,29 +1,39 @@
-//! How many frames workers read ahead of the painting: no output shows it, only the time and
-//! the memory a decode takes.
+//! How many frames workers read ahead of the painting, and what they take first: no output
+//! shows it, only the time and the memory a decode takes.
+
+use std::cell::Cell;
 
 use pieria_core::Limits;
 
 use super::super::Decoder;
-use super::super::setup::Stored;
+use super::super::setup::{Setup, Stored};
 use super::*;
 use crate::craft::{Config, craft};
 use crate::finished::Finished;
+
+/// The key frame that the stream of `config` starts with, to decode, once `edit` changed what
+/// is known of it.
+fn frame(config: &Config, edit: impl FnOnce(&mut Setup)) -> Task {
+    let unit = craft(config).units.swap_remove(0);
+    let mut d = Decoder::new(&Limits::default());
+    let frame = d.read_unit(&unit).unwrap().swap_remove(0);
+    let mut setup = d.setup(&frame, frame.decode.as_ref().unwrap()).unwrap();
+    let picture = Finished::new(setup.shape());
+    let stored = Arc::new(Stored::new(&setup.ctx_unread(), picture));
+    edit(&mut setup);
+    Task::new(setup, unit.into(), stored)
+}
 
 /// A key frame to decode, its header saying it has `rows` rows of 4x4 blocks and as many
 /// columns: what sets the bytes counted for it. Its tiles have no end of data.
 fn key_frame(rows: u32) -> Task {
     let mut config = Config::random(1, [64, 64]);
     config.tiles_log2 = 0;
-    let unit = craft(&config).units.swap_remove(0);
-    let mut d = Decoder::new(&Limits::default());
-    let frame = d.read_unit(&unit).unwrap().swap_remove(0);
-    let mut setup = d.setup(&frame, frame.decode.as_ref().unwrap()).unwrap();
-    let picture = Finished::new(setup.shape());
-    let stored = Arc::new(Stored::new(&setup.ctx_unread(), picture));
-    let size = &mut setup.header.size;
-    (size.mi_rows, size.mi_cols) = (rows, rows);
-    setup.tiles.iter_mut().for_each(|tile| tile.size = 1 << 40);
-    Task::new(setup, unit.into(), stored)
+    frame(&config, |setup| {
+        let size = &mut setup.header.size;
+        (size.mi_rows, size.mi_cols) = (rows, rows);
+        setup.tiles.iter_mut().for_each(|tile| tile.size = 1 << 40);
+    })
 }
 
 /// A queue for `workers` that was sent `frames`.
@@ -75,4 +85,34 @@ fn frames_are_read_ahead_while_what_they_leave_fits_in_256_mb() {
         assert_eq!(begin(&queue), fit, "{rows} rows, {bytes} bytes each");
     }
     assert!(begun.iter().all(|&n| n > 0), "{begun:?}");
+}
+
+#[test]
+fn a_row_of_the_frame_being_painted_comes_before_the_next_frame() {
+    let mut config = Config::random(1, [448, 320]);
+    config.intrabc = false;
+    let queue = sent(2, (0..2).map(|_| frame(&config, |_| ())));
+    let mut worker = Worker::default();
+    // Both are read before the first is painted.
+    let first = loop {
+        match queue.next() {
+            Some(Job::Paint(task)) => break task,
+            job => queue.run(&job.unwrap(), &mut worker).unwrap(),
+        }
+    };
+    let second = Arc::clone(&queue.lock().frames[1].task);
+    let rows = Cell::new(0);
+    let look = || {
+        // What another worker would be given now, which leaves the row to this one.
+        if first.has_a_row() {
+            let job = queue.next();
+            assert!(matches!(job, Some(Job::Row(task)) if Arc::ptr_eq(&task, &first)));
+            rows.set(rows.get() + 1);
+        }
+    };
+    let found = first.paint(&mut worker, &look).unwrap();
+    assert!(rows.get() > 0, "no row was worth another worker's while");
+    queue.painted(&first, found);
+    let job = queue.next();
+    assert!(matches!(job, Some(Job::Paint(task)) if Arc::ptr_eq(&task, &second)));
 }

@@ -46,7 +46,8 @@ afterwards. Threads are used in two ways:
   lines (`hevc-cpu-decoder.md`).
   AV1's frames go in two steps, as nearly every one starts from the CDFs the frame before it
   ended with: their tiles are read on any threads, a few frames ahead, and each frame is then
-  painted by one worker, which waits for the lines its vectors reach (`av1-cpu-decoder.md`).
+  painted a row of superblocks apart from another, by one worker or by several, each waiting
+  for the row above and for the lines its vectors reach (`av1-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).

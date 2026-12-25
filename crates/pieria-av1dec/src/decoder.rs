@@ -23,6 +23,7 @@ mod queue;
 mod setup;
 mod threaded;
 mod tiles;
+mod wave;
 
 use events::Event;
 use frame::{Found, decode_frame};

@@ -1,16 +1,18 @@
 //! A frame on worker threads: its tiles read, each on any thread, and the frame then painted
-//! and filtered by one, a row of superblocks at a time, its finished lines published for the
-//! frames that predict from it.
+//! and filtered, a row of superblocks at a time, its finished lines published for the frames
+//! that predict from it. The rows go to several workers (`wave.rs`), but for a frame with
+//! intra block copy, which one worker paints.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pieria_core::Error;
 
-use super::filters::{AnyFilters, STEP, done_after, steps};
+use super::filters::{AnyFilters, done_after, steps};
 use super::frame::{Found, conceal, grids, picture};
 use super::merge::{Left, Part, merge, part_grids};
 use super::setup::{Read, Setup, Stored};
 use super::tiles::{End, FromUnit, TileSource};
+use super::wave::Wave;
 use crate::cdf::Cdfs;
 use crate::frame::FrameCtx;
 use crate::motion_field::MotionField;
@@ -37,6 +39,8 @@ pub(super) struct Task {
     /// What reading each tile left, and then what the painter takes.
     parts: Mutex<Vec<Option<Part>>>,
     left: Mutex<Option<Left>>,
+    /// Its rows of superblocks, once it is being painted, if workers paint them apart.
+    wave: OnceLock<Result<Wave, Error>>,
     /// Makes its first job panic, for a test.
     #[cfg(test)]
     pub(super) panics: bool,
@@ -53,7 +57,7 @@ struct Start {
 pub(super) type Worker = Option<Workspace>;
 
 /// `lock`, whatever a thread that stopped left of it.
-fn held<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn held<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -69,6 +73,7 @@ impl Task {
             start: OnceLock::new(),
             parts: Mutex::new((0..tiles).map(|_| None).collect()),
             left: Mutex::new(None),
+            wave: OnceLock::new(),
             #[cfg(test)]
             panics: false,
         }
@@ -118,7 +123,12 @@ impl Task {
         let symbols = source.open(number, place, !f.hdr.disable_cdf_update);
         let scratch = Scratch::new(f.mi_cols, f.mi_rows, limits)?;
         let mut tile = Tile::new(f, symbols, start.cdfs.clone(), to, at, scratch);
-        let whole = tile.decode(|_, _, _| {});
+        // Each row of superblocks is marked on the tape, for the workers that paint them apart.
+        let whole = tile.decode(|tile, _, col| {
+            if col + tile.f.sb4 >= tile.at.col_end {
+                tile.tape.end_row();
+            }
+        });
         let (symbols, cdfs, scratch) = tile.finish();
         // First of all, as the next frame waits for them.
         if setup.saves_cdfs_of(number) {
@@ -154,9 +164,15 @@ impl Task {
         Ok(bytes)
     }
 
-    /// Paints the frame, its tiles read, and filters it. Gives what decoding it found, which is
-    /// for the queue to report.
-    pub(super) fn paint(&self, worker: &mut Worker) -> Result<(Found, Tools), Error> {
+    /// Begins painting the frame, its tiles read, and paints the rows of superblocks that no
+    /// other worker takes ([`Task::row`]), with the filters following. `woke` is called when a
+    /// row may be worth another worker's while. Gives what decoding the frame found, which is
+    /// for the queue to report, if this worker did the last of it.
+    pub(super) fn paint(
+        &self,
+        worker: &mut Worker,
+        woke: &dyn Fn(),
+    ) -> Result<Option<(Found, Tools)>, Error> {
         let Some(mut left) = held(&self.left).take() else {
             return Err(Error::Thread);
         };
@@ -165,17 +181,46 @@ impl Task {
         let canvas = picture(&f, limits, pools)?;
         let filters = AnyFilters::new(&f, &canvas, limits, &mut left.tools)?;
         self.stored.picture.begin(filters.shared(&canvas));
-        let mut painting = Painting {
-            task: self,
-            f,
-            canvas,
-            workspace: worker.get_or_insert_with(Workspace::new),
-            filters,
-            step: 0,
-        };
-        painting.run(&mut left);
-        left.mi.release(usize::MAX, &pools.blocks);
-        Ok((left.found, left.tools))
+        if f.hdr.allow_intrabc {
+            // Its blocks may copy from any row above their own, in any tile before it.
+            let mut painting = Painting {
+                task: self,
+                f,
+                canvas,
+                workspace: worker.get_or_insert_with(Workspace::new),
+                filters,
+                step: 0,
+            };
+            painting.run(&mut left);
+            left.mi.release(usize::MAX, &pools.blocks);
+            return Ok(Some((left.found, left.tools)));
+        }
+        let wave = self
+            .wave
+            .get_or_init(|| Wave::new(&f, canvas, filters, left, limits));
+        let wave = wave.as_ref().map_err(Clone::clone)?;
+        let workspace = worker.get_or_insert_with(Workspace::new);
+        // Every row gets a worker: this one takes those no other did, to the last.
+        while wave.next_row().is_some() {
+            if let Some(found) = wave.row(self, workspace, woke) {
+                return Ok(Some(found));
+            }
+        }
+        Ok(wave.row(self, workspace, woke))
+    }
+
+    /// Whether a row of the frame waits for a worker, that could paint it at once.
+    pub(super) fn has_a_row(&self) -> bool {
+        let wave = self.wave.get().and_then(|wave| wave.as_ref().ok());
+        wave.is_some_and(Wave::has_a_row)
+    }
+
+    /// Paints a row of the frame, which is being painted, if one is left. Gives what decoding
+    /// the frame found if this worker did the last of it.
+    pub(super) fn row(&self, worker: &mut Worker, woke: &dyn Fn()) -> Option<(Found, Tools)> {
+        let wave = self.wave.get()?.as_ref().ok()?;
+        wave.next_row()?;
+        wave.row(self, worker.get_or_insert_with(Workspace::new), woke)
     }
 
     /// Lets go every thread that waits for the frame, which won't be decoded to its end.
@@ -184,7 +229,7 @@ impl Task {
     }
 }
 
-/// A frame being painted.
+/// A frame being painted by one worker.
 struct Painting<'a> {
     task: &'a Task,
     f: FrameCtx<'a>,
@@ -199,44 +244,19 @@ struct Painting<'a> {
 type Unpainted<'t> = (Option<Reel<'t>>, Bounds);
 
 impl Painting<'_> {
-    /// Paints the frame from what is `left` of reading it, and publishes it.
+    /// Paints the frame from what is `left` of reading it, each tile whole before the next, as
+    /// an intra block copy may read any tile before its own; then filters and publishes it.
+    /// Such a frame has no filters to follow the painting closely.
     fn run(&mut self, left: &mut Left) {
         let tapes = std::mem::take(&mut left.tapes);
-        let mut tiles: Vec<Unpainted<'_>> = tapes
-            .iter()
-            .enumerate()
-            .map(|(number, tape)| {
-                let reel = tape.as_ref().map(Tape::reel);
-                (reel, self.task.setup.bounds(number))
-            })
-            .collect();
-        // An intra block copy may read any tile before its own, so there each is painted whole
-        // before the next. Such a frame has no filters to follow the painting closely.
-        let abreast = if self.f.hdr.allow_intrabc {
-            1
-        } else {
-            usize::from(self.f.hdr.tile_info.tile_cols).max(1)
-        };
-        for tiles in tiles.chunks_mut(abreast) {
-            let Some(&(
-                _,
-                Bounds {
-                    row_start, row_end, ..
-                },
-            )) = tiles.first()
-            else {
-                continue;
-            };
-            for row in (row_start..row_end).step_by(self.f.sb4) {
-                for tile in &mut *tiles {
-                    self.superblocks(tile, row, left);
-                }
-                if !self.f.hdr.allow_intrabc {
-                    self.filter(row + self.f.sb4, left);
-                }
+        for (number, tape) in tapes.iter().enumerate() {
+            let at = self.task.setup.bounds(number);
+            let mut tile = (tape.as_ref().map(Tape::reel), at);
+            for row in (at.row_start..at.row_end).step_by(self.f.sb4) {
+                self.superblocks(&mut tile, row, left);
             }
         }
-        self.filter(self.f.mi_rows, left);
+        self.filter(left);
     }
 
     /// Paints the row of superblocks from `row` of a tile, or conceals it.
@@ -269,13 +289,9 @@ impl Painting<'_> {
         }
     }
 
-    /// Runs the filters over what may be filtered with the first `painted` rows of 4x4 blocks
-    /// painted, and publishes the lines they are done with.
-    fn filter(&mut self, painted: usize, left: &mut Left) {
-        let whole = painted >= self.f.mi_rows;
-        // The superblocks below what is painted predict from its last row as it is before the
-        // filters, which a step may change up to its end.
-        while self.step < steps(&self.f) && (whole || painted > (self.step + 1) * STEP) {
+    /// Runs the filters over the frame, which is painted, and publishes its lines.
+    fn filter(&mut self, left: &mut Left) {
+        while self.step < steps(&self.f) {
             let blocks = (&left.mi, &left.cdef_idx, &left.lr);
             self.filters.step(
                 &self.f,
@@ -288,10 +304,6 @@ impl Painting<'_> {
             let lines = done_after(&self.f, self.step);
             self.filters.publish(&mut self.canvas, lines);
             self.task.stored.picture.publish(lines);
-            // The next step reads the row of blocks above its own, and the painter that above
-            // the superblocks not painted yet, which is further down.
-            let read = ((self.step * STEP).saturating_sub(2)).min(left.mi.height);
-            left.mi.release(read, &self.task.setup.pools.blocks);
         }
     }
 }

@@ -198,63 +198,113 @@ impl Painter<'_> {
         } else {
             [0, 0]
         };
-        let derivative = |a: i32| i32::from(at(&DR_INTRA_DERIVATIVE, a.max(0) as usize));
-        let blend = |a: i32, b: i32, shift: i32| round2(a * (32 - shift) + b * shift, 5) as u16;
         let tools = &mut *self.tools;
-        if angle < 90 {
-            tools.hit(Tool::DirectionalAbove);
-            let dx = derivative(angle);
-            let max_base = ((w + h - 1) << up_above) as i32;
-            for (i, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
-                let at_row = (i as i32 + 1) * dx;
-                let shift = ((at_row << up_above) >> 1) & 0x1F;
-                for (j, p) in row.iter_mut().enumerate() {
-                    let base = (at_row >> (6 - up_above)) + ((j as i32) << up_above);
-                    *p = if base < max_base {
-                        blend(e.above(base), e.above(base + 1), shift)
-                    } else {
-                        e.above(max_base) as u16
-                    };
-                }
+        tools.hit_if(angle < 90, Tool::DirectionalAbove);
+        tools.hit_if(angle > 90 && angle < 180, Tool::DirectionalBoth);
+        tools.hit_if(angle > 180, Tool::DirectionalLeft);
+        fill(e, pred, [w, h], angle, [up_above, up_left]);
+    }
+}
+
+/// `DR_INTRA_DERIVATIVE` of an angle.
+fn derivative(angle: i32) -> i32 {
+    i32::from(at(&DR_INTRA_DERIVATIVE, angle.max(0) as usize))
+}
+
+/// Two samples of an edge blended by `shift` thirty-seconds of the way to the second.
+#[inline(always)]
+fn blend(a: u16, b: u16, shift: i32) -> u16 {
+    round2(i32::from(a) * (32 - shift) + i32::from(b) * shift, 5) as u16
+}
+
+/// Blends each sample of `edge` with the one after it into `row`, every sample of the edge if
+/// `up` is 0 and every other one if it is 1.
+#[inline(always)]
+fn along(row: &mut [u16], edge: &[u16], up: u32, shift: i32) {
+    let after = edge.get(1..).unwrap_or_default();
+    if up == 0 {
+        for (p, (&a, &b)) in row.iter_mut().zip(edge.iter().zip(after)) {
+            *p = blend(a, b, shift);
+        }
+    } else {
+        let pairs = edge.iter().step_by(2).zip(after.iter().step_by(2));
+        for (p, (&a, &b)) in row.iter_mut().zip(pairs) {
+            *p = blend(a, b, shift);
+        }
+    }
+}
+
+/// The directional intra prediction process, from edges that are filtered and upsampled as
+/// `up` says (`upsampleAbove`, `upsampleLeft`): the samples a row takes from the edge above lie
+/// side by side there, so a row is worked out along it.
+pub(super) fn fill(e: &Edges, pred: &mut [u16], [w, h]: [usize; 2], angle: i32, up: [u32; 2]) {
+    let [up_above, up_left] = up;
+    let rows = pred.chunks_exact_mut(w).take(h);
+    if angle < 90 {
+        let dx = derivative(angle);
+        let max_base = (w + h - 1) << up_above;
+        let above = e.above_from(0);
+        let last = at(above, max_base);
+        for (i, row) in rows.enumerate() {
+            let at_row = (i as i32 + 1) * dx;
+            let shift = ((at_row << up_above) >> 1) & 0x1F;
+            let base = (at_row >> (6 - up_above)) as usize;
+            // The places before `max_base`; the others take the sample there.
+            let near = max_base.saturating_sub(base).div_ceil(1 << up_above).min(w);
+            let (near, far) = row.split_at_mut(near);
+            along(near, above.get(base..).unwrap_or_default(), up_above, shift);
+            far.fill(last);
+        }
+    } else if angle > 90 && angle < 180 {
+        let (dx, dy) = (derivative(180 - angle), derivative(angle - 90));
+        // From two before the first sample, as far back as an upsampled edge is read.
+        let above = e.above_from(-2);
+        for (i, row) in rows.enumerate() {
+            // A place's sample above lies `j << up_above` after that of the first, whose
+            // shift it shares: `j << 6` adds nothing below the bits a place takes.
+            let at_first = -(i as i32 + 1) * dx;
+            let first = at_first >> (6 - up_above);
+            let shift = ((at_first << up_above) >> 1) & 0x1F;
+            // The places whose sample above lies before the edge's start take the left edge.
+            let from_left = (-(1 << up_above) - first).max(0) as usize;
+            let from_left = from_left.div_ceil(1 << up_above).min(w);
+            let (left, right) = row.split_at_mut(from_left);
+            for (j, p) in left.iter_mut().enumerate() {
+                let at_left = ((i as i32) << 6) - (j as i32 + 1) * dy;
+                let base = at_left >> (6 - up_left);
+                let shift = ((at_left << up_left) >> 1) & 0x1F;
+                *p = blend(e.left(base) as u16, e.left(base + 1) as u16, shift);
             }
-        } else if angle > 90 && angle < 180 {
-            tools.hit(Tool::DirectionalBoth);
-            let (dx, dy) = (derivative(180 - angle), derivative(angle - 90));
-            for (i, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
-                for (j, p) in row.iter_mut().enumerate() {
-                    let (i, j) = (i as i32, j as i32);
-                    let at_above = (j << 6) - (i + 1) * dx;
-                    let base = at_above >> (6 - up_above);
-                    *p = if base >= -(1 << up_above) {
-                        let shift = ((at_above << up_above) >> 1) & 0x1F;
-                        blend(e.above(base), e.above(base + 1), shift)
-                    } else {
-                        let at_left = (i << 6) - (j + 1) * dy;
-                        let base = at_left >> (6 - up_left);
-                        let shift = ((at_left << up_left) >> 1) & 0x1F;
-                        blend(e.left(base), e.left(base + 1), shift)
-                    };
-                }
+            let base = first + ((from_left as i32) << up_above) + 2;
+            let edge = above.get(base.max(0) as usize..).unwrap_or_default();
+            along(right, edge, up_above, shift);
+        }
+    } else if angle > 180 {
+        let dy = derivative(270 - angle);
+        // Where each column's samples start in the left edge, and its shift.
+        let mut columns = [(0usize, 0i32); 64];
+        for (j, (base, shift)) in columns.iter_mut().enumerate().take(w) {
+            let at_col = (j as i32 + 1) * dy;
+            *base = (at_col >> (6 - up_left)) as usize;
+            *shift = ((at_col << up_left) >> 1) & 0x1F;
+        }
+        let left = e.left_from(0);
+        for (i, row) in rows.enumerate() {
+            let left = left.get(i << up_left..).unwrap_or_default();
+            for (p, &(base, shift)) in row.iter_mut().zip(&columns) {
+                let pair = left.get(base..).and_then(|from| from.first_chunk::<2>());
+                let [a, b] = pair.copied().unwrap_or_default();
+                *p = blend(a, b, shift);
             }
-        } else if angle > 180 {
-            tools.hit(Tool::DirectionalLeft);
-            let dy = derivative(270 - angle);
-            for (i, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
-                for (j, p) in row.iter_mut().enumerate() {
-                    let at_col = (j as i32 + 1) * dy;
-                    let base = (at_col >> (6 - up_left)) + ((i as i32) << up_left);
-                    let shift = ((at_col << up_left) >> 1) & 0x1F;
-                    *p = blend(e.left(base), e.left(base + 1), shift);
-                }
-            }
-        } else if angle == 90 {
-            for (i, p) in pred.iter_mut().take(w * h).enumerate() {
-                *p = e.above((i % w) as i32) as u16;
-            }
-        } else {
-            for (i, row) in pred.chunks_exact_mut(w).take(h).enumerate() {
-                row.fill(e.left(i as i32) as u16);
-            }
+        }
+    } else if angle == 90 {
+        let above = e.above_from(0).get(..w).unwrap_or_default();
+        for row in rows {
+            row.iter_mut().zip(above).for_each(|(p, &above)| *p = above);
+        }
+    } else {
+        for (row, &left) in rows.zip(e.left_from(0)) {
+            row.fill(left);
         }
     }
 }

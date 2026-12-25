@@ -14,8 +14,10 @@ use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_twin};
 use crate::simd::interp::Source;
 
 mod grid;
+mod seam;
 
 pub(crate) use grid::{Cell, Grid};
+use seam::Seam;
 
 /// A sample as a plane holds it: a byte at 8 bits, a 16-bit number above.
 pub(crate) trait Sample:
@@ -32,6 +34,10 @@ pub(crate) trait Sample:
     fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize);
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
+    /// The samples `row`, whichever they are.
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]>;
+    /// [`Sample::either`], to write.
+    fn either_mut(row: &mut [Self]) -> Either<&mut [u8], &mut [u16]>;
 }
 
 impl Sample for u8 {
@@ -57,6 +63,16 @@ impl Sample for u8 {
 
     fn pool(pools: &Pools) -> &Pool<Self> {
         &pools.bytes
+    }
+
+    #[inline(always)]
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]> {
+        Either::Bytes(row)
+    }
+
+    #[inline(always)]
+    fn either_mut(row: &mut [Self]) -> Either<&mut [u8], &mut [u16]> {
+        Either::Bytes(row)
     }
 }
 
@@ -84,6 +100,16 @@ impl Sample for u16 {
     fn pool(pools: &Pools) -> &Pool<Self> {
         &pools.words
     }
+
+    #[inline(always)]
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]> {
+        Either::Words(row)
+    }
+
+    #[inline(always)]
+    fn either_mut(row: &mut [Self]) -> Either<&mut [u8], &mut [u16]> {
+        Either::Words(row)
+    }
 }
 
 /// One colour plane, its samples a line after another with no padding. Its first lines may be
@@ -95,6 +121,8 @@ pub(crate) struct Plane<T: Copy = u16> {
     pub(crate) height: usize,
     /// The first line it still holds.
     top: usize,
+    /// For a band of a plane, the lines it shares with the bands above and below it.
+    seam: Seam<T>,
 }
 
 #[cfg(test)]
@@ -130,6 +158,7 @@ impl<T: Sample> Plane<T> {
             width,
             height,
             top: 0,
+            seam: Seam::default(),
         })
     }
 
@@ -147,12 +176,15 @@ impl<T: Sample> Plane<T> {
             width,
             height,
             top: 0,
+            seam: Seam::default(),
         })
     }
 
-    /// Makes the lines before `line` final: they are others' to read from now on.
+    /// Makes the lines before `line` final, as far as the plane holds them: they are others'
+    /// to read from now on.
     pub(crate) fn publish(&mut self, line: usize) {
-        let line = line.clamp(self.top, self.height);
+        let held = self.top + self.data.len() / self.width.max(1);
+        let line = line.clamp(self.top, self.height.min(held));
         self.data.publish((line - self.top) * self.width);
         self.top = line;
     }
@@ -177,7 +209,7 @@ impl<T: Sample> Plane<T> {
     #[inline]
     pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[T] {
         let Some(at) = self.place(y).filter(|_| x < self.width) else {
-            return &[];
+            return self.seam.above(x, self.top.checked_sub(1) == Some(y), len);
         };
         let len = len.min(self.width - x);
         self.data.get(at + x..at + x + len).unwrap_or_default()
