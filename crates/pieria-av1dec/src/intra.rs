@@ -9,6 +9,8 @@ use crate::tape::Plan;
 use crate::tools::Tool;
 use crate::util::{at, put};
 
+#[cfg(test)]
+mod by_the_book;
 mod cfl;
 mod directional;
 mod plain;
@@ -36,6 +38,20 @@ impl Edges {
     #[inline(always)]
     fn left(&self, i: i32) -> i32 {
         i32::from(at(&self.left, (i + BEFORE as i32) as usize))
+    }
+
+    /// `AboveRow` from index `from` on, which is -[`BEFORE`] at least.
+    #[inline(always)]
+    fn above_from(&self, from: i32) -> &[u16] {
+        let from = (from + BEFORE as i32) as usize;
+        self.above.get(from..).unwrap_or_default()
+    }
+
+    /// `LeftCol` from index `from` on, which is -[`BEFORE`] at least.
+    #[inline(always)]
+    fn left_from(&self, from: i32) -> &[u16] {
+        let from = (from + BEFORE as i32) as usize;
+        self.left.get(from..).unwrap_or_default()
     }
 
     /// One of the edges: `LeftCol` if `left`.
@@ -145,9 +161,10 @@ fn edges_of<T: Sample>(
         let limit = max_x.min(x + if call.have_above_right { 2 * w } else { w } - 1);
         let row = plane.row(x, y - 1, limit + 1 - x);
         let last = row.last().copied().unwrap_or_default();
-        for (i, a) in above.iter_mut().enumerate() {
-            *a = row.get(i).copied().unwrap_or(last).into();
-        }
+        // The samples there are, and the last of them again after it.
+        let (near, far) = above.split_at_mut(row.len().min(n));
+        near.iter_mut().zip(row).for_each(|(a, &s)| *a = s.into());
+        far.fill(last.into());
     } else if call.have_left {
         above.fill(plane.get(x - 1, y).into());
     } else {
@@ -156,9 +173,19 @@ fn edges_of<T: Sample>(
     let left = edges.left.get_mut(BEFORE..BEFORE + n).unwrap_or_default();
     if call.have_left {
         let limit = max_y.min(y + if call.have_below_left { 2 * h } else { h } - 1);
-        for (i, l) in left.iter_mut().enumerate() {
-            *l = plane.get(x - 1, limit.min(y + i)).into();
+        // The column's samples down to the limit, a line apart, and the last of them again
+        // after it; 0 from where the plane ends, if it ends before.
+        let rows = (limit + 1).saturating_sub(y);
+        let (mut found, mut last) = (0, T::default());
+        if let Some((column, stride)) = plane.from(x - 1, y) {
+            let column = column.iter().step_by(stride).take(rows);
+            for (l, &s) in left.iter_mut().zip(column) {
+                (*l, last) = (s.into(), s);
+                found += 1;
+            }
         }
+        let after = if found == rows { last } else { T::default() };
+        left.get_mut(found..).unwrap_or_default().fill(after.into());
     } else if call.have_above {
         left.fill(plane.get(x, y - 1).into());
     } else {

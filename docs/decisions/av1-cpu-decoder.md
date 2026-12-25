@@ -130,6 +130,13 @@ superres and film grain.
     columns of zeros are left out, and a DC coefficient alone gives one value.
   - The transforms as the specification lists them stay in the tests: there every transform
     of every stream decoded runs both ways and must give the same samples.
+  - The intra predictors work along the edges. The samples a row of a block takes from the
+    edge above lie side by side there, a sample or two apart, so a row is one loop over them
+    with the row's own weight or shift, where each sample asked for its place before; the
+    edges are gathered a row and a column at a time. The predictors as the specification lists them, a sample at
+    a time, stay in the tests, which compare the two on random edges for every block size,
+    mode and angle, with and without upsampled edges
+    (`docs/benchmarks/2026-12-24-av1-cpu-intra.md`).
   - The filters after the tiles go over the frame together, in steps of 64 luma rows and in
     place, in place of one whole frame after another: no copy of the frame is made, and its
     samples are still in the caches from one filter to the next. A step ends for each filter
