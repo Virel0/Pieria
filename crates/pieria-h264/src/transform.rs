@@ -157,6 +157,8 @@ pub(crate) fn luma_dc_of<S: Sample>(c: &mut [i32; 16], scale: i32, qp: u8) {
 }
 
 /// `A c A` with A the 4x4 matrix of 8-320, rows then columns.
+// Always inlined, as `coeff_token` of `cavlc.rs` is and for the same reason.
+#[inline(always)]
 fn hadamard_4x4(c: &[i32; 16], f: &mut [i64; 16]) {
     let mut t = [0i64; 16];
     for (row, out) in c

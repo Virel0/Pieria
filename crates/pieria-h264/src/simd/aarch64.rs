@@ -239,9 +239,11 @@ fn idct8_pass(v: [int32x4_t; 8]) -> [int32x4_t; 8] {
 /// columns 4 to 7. A row's eight values are in two vectors; the block's 4x4 quarters are
 /// transposed so that the rows' pass has a row in each lane, then transposed back so that the
 /// columns' pass has a column in each lane.
+/// Compiled for each depth `BITS`, though none uses it, so that each has one caller to be inlined
+/// into: `inline(always)` can't go with `target_feature`.
 #[inline]
 #[target_feature(enable = "neon")]
-pub(super) fn idct8(d: &[i32; 64]) -> ([int32x4_t; 8], [int32x4_t; 8]) {
+pub(super) fn idct8<const BITS: u32>(d: &[i32; 64]) -> ([int32x4_t; 8], [int32x4_t; 8]) {
     let mut left = [vdupq_n_s32(0); 8];
     let mut right = [vdupq_n_s32(0); 8];
     for ((l, r), row) in left
@@ -281,7 +283,7 @@ pub(super) fn idct8(d: &[i32; 64]) -> ([int32x4_t; 8], [int32x4_t; 8]) {
 #[inline]
 #[target_feature(enable = "neon")]
 fn idct8_add_neon(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
-    let (lo, hi) = idct8(d);
+    let (lo, hi) = idct8::<8>(d);
     let mut out = [[0u8; 8]; 8];
     for (((o, p), l), h) in out.iter_mut().zip(px).zip(lo).zip(hi) {
         let wide = p.map(i32::from);

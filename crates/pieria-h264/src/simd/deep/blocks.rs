@@ -39,7 +39,7 @@ pub(super) fn idct4_add<const B: u32>(d: &[i32; 16], px: &[[Deep<B>; 4]; 4]) -> 
 #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
 pub(super) fn idct8_add<const B: u32>(d: &[i32; 64], px: &[[Deep<B>; 8]; 8]) -> [[Deep<B>; 8]; 8] {
-    let (left, right) = idct8(d);
+    let (left, right) = idct8::<B>(d);
     let mut out = [[Deep(0); 8]; 8];
     for (((o, p), l), r) in out.iter_mut().zip(px).zip(left).zip(right) {
         *o = store(clip::<B>(add_signed(narrow(l, r), load(p))));

@@ -94,8 +94,10 @@ jobs:
               crates/pieria-audio/tests/files/latm-*.mka fuzz/corpus/latm/
           elif [ "$TARGET" = h264 ] || [ "$TARGET" = h264_decode ]; then
             find crates/pieria-headers/tests/files -type f -name '*.h264' -exec cp {} "fuzz/corpus/$TARGET/" \;
-          elif [ "$TARGET" = h264_cpu ] || [ "$TARGET" = h264_deep ]; then
-            find crates/pieria-h264/tests/files -type f -name '*.h264' -exec cp {} "fuzz/corpus/$TARGET/" \;
+          elif [ "$TARGET" = h264_cpu ]; then
+            find crates/pieria-h264/tests/files -type f -name '*.h264' -exec cp {} fuzz/corpus/h264_cpu/ \;
+          elif [ "$TARGET" = h264_deep ]; then
+            cp crates/pieria-h264/tests/files/*.h264 crates/pieria-h264/tests/files/deep/*.264 fuzz/corpus/h264_deep/
           elif [ "$TARGET" = dts_lossless ] || [ "$TARGET" = dts_fixed ]; then
             find crates/pieria-dts/tests/files crates/pieria-audio/tests/files -type f \( -name '*.dts' -o -name '*.dtshd' \) \
               -exec cp {} "fuzz/corpus/$TARGET/" \;

@@ -30,6 +30,9 @@ fn lookup(bits: &mut impl Peek, lut: &Lut) -> Result<Vlc, Corrupt> {
 }
 
 /// `coeff_token` for `nc` (9.2.1): `TrailingOnes` and `TotalCoeff`.
+// Each depth is compiled apart, which leaves the compiler several callers: always inlined, as
+// where there was one, since a call here costs 8-bit streams up to 2 % more instructions.
+#[inline(always)]
 fn coeff_token(bits: &mut Ahead<'_>, nc: i32) -> Result<(u8, u8), Corrupt> {
     let table = match nc {
         -1 => 3,

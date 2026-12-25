@@ -1,5 +1,5 @@
 //! Decodes H.264 streams of 9 and 10 bits a sample: x264's 10-bit ones, the same said to be of
-//! 9 bits, and field pictures crafted from them (`files/make.sh`), against ffmpeg's decoder, as
+//! 9 bits, and field pictures crafted from them (`files/deep/make.sh`), against ffmpeg's decoder, as
 //! CRC-32s of each frame in output order, on one thread and on several; hand-made I_PCM
 //! macroblocks, whose samples the stream gives; and what of these profiles is refused.
 
@@ -46,7 +46,7 @@ fn decode<U: AsRef<[u8]>>(
 }
 
 fn file(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/files/{name}.h264"))
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/files/deep/{name}.264"))
 }
 
 /// Checks that `name`, of `bits` a sample, decodes to ffmpeg's frames, cleanly, on one thread

@@ -169,12 +169,13 @@ out: ffmpeg's decoder reports an error in it where a frame macroblock's left sam
 a field pair of an intra and an inter macroblock.
 
 9 and 10 bits were checked the same way, on 1, 4 and 16 threads, against ffmpeg's decoder: ten
-committed streams (`tests/files/make.sh`; x264 writes 10 bits, and the `nine` example rewrites
+committed streams (`tests/files/deep/make.sh`; x264 writes 10 bits, and the `nine` example rewrites
 its parameter sets for 9, whose slice data then says other pictures, the same in both
-decoders), and about 200 made locally by x264 over both entropy coders, QPs from below 0 to 51,
+decoders), and about 240 made locally by x264 over both entropy coders, QPs from below 0 to 51,
 MBAFF, crafted field pictures, scaling matrices, weights, sizes and slices a picture at random.
-Every frame is the same but for the streams with constrained intra prediction and bottom field
-first noted above, where ffmpeg's decoder reports an error, at 8 bits as at 10. QPs of
+Every frame is the same but in MBAFF streams with constrained intra prediction, as noted above:
+ffmpeg's decoder reports an error in some of them, at 8 bits as at 10, and x264's own
+reconstruction of them is neither decoder's, which is still to be looked into. QPs of
 neighbouring macroblocks more than 26 apart are what found a mistake: CABAC's `mb_qp_delta`
 stopped at the codes 8 bits allow.
 

@@ -170,6 +170,8 @@ type Lines = (usize, usize);
 /// picture it predicts from (x, y), and in the luma and chroma planes. A field macroblock of
 /// an MBAFF frame predicts from fields, at its place in its field, and writes its field's
 /// lines.
+// Always inlined, as `coeff_token` of `cavlc.rs` is and for the same reason.
+#[inline(always)]
 fn place(
     s: &Slice<'_>,
     pic: &Current,

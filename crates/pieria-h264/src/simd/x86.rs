@@ -291,9 +291,11 @@ fn idct8_pass(v: [__m128i; 8]) -> [__m128i; 8] {
 /// The 8x8 inverse transform (8.5.13.2), rounded and shifted, as NEON does it: columns 0 to 3
 /// of each row, then columns 4 to 7. The block's 4x4 quarters are transposed so that the rows'
 /// pass has a row in each lane, then back so that the columns' pass has a column in each lane.
+/// Compiled for each depth `BITS`, though none uses it, so that each has one caller to be inlined
+/// into: `inline(always)` can't go with `target_feature`.
 #[inline]
 #[target_feature(enable = "sse2")]
-pub(super) fn idct8(d: &[i32; 64]) -> ([__m128i; 8], [__m128i; 8]) {
+pub(super) fn idct8<const BITS: u32>(d: &[i32; 64]) -> ([__m128i; 8], [__m128i; 8]) {
     let mut left = [_mm_setzero_si128(); 8];
     let mut right = [_mm_setzero_si128(); 8];
     for ((l, r), row) in left
@@ -333,7 +335,7 @@ pub(super) fn idct8(d: &[i32; 64]) -> ([__m128i; 8], [__m128i; 8]) {
 #[inline]
 #[target_feature(enable = "sse2")]
 fn idct8_add_sse2(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
-    let (lo, hi) = idct8(d);
+    let (lo, hi) = idct8::<8>(d);
     let mut out = [[0u8; 8]; 8];
     let zero = _mm_setzero_si128();
     for (((o, p), l), h) in out.iter_mut().zip(px).zip(lo).zip(hi) {
