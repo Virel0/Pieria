@@ -10,15 +10,14 @@ finer choices follow, and the host apps keep ffmpeg until it passes the speed ru
   the same quality and bit rate (`speed-and-memory.md`), on x86-64 with glibc and on aarch64.
 - **Sources:** the specification, through the tables and clause references `pieria-h264` and
   `pieria-gpu` already hold from it. The specification's own text was not opened for this crate:
-  the ITU gives it only as a file to download. Checking the syntax tables and the limits of
-  table A-1 against it is still open; `MaxCPB` and `MinCR` are in no other crate, so nothing
-  here has confirmed them. And papers that describe methods rather than a code base, each named where
-  it is used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing modes by distortion
-  plus λ times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and Chau 2002 (hexagon
-  search), Meenderinck et al. 2009 (the wave of rows), and Kamaci, Altunbasak and Mersereau
-  2005 (a picture's bits as a power of its quantiser's step). No source of x264, OpenH264, the JM
-  reference software, FFmpeg or any other encoder or decoder is read, nor descriptions of their
-  code. ffmpeg and libx264 are run as black boxes, to check streams and to compare with.
+  the ITU gives it only as a file to download. And papers that describe methods rather than a code
+  base, each named where it is used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing
+  modes by distortion plus λ times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and
+  Chau 2002 (hexagon search), Meenderinck et al. 2009 (the wave of rows), Kamaci, Altunbasak and
+  Mersereau 2005 (a picture's bits as a power of its quantiser's step), and Shannon 1948 (the rate
+  of Gaussian noise at a distortion, which the look ahead's cost is). No source of x264, OpenH264,
+  the JM reference software, FFmpeg or any other encoder or decoder is read, nor descriptions of
+  their code. ffmpeg and libx264 are run as black boxes, to check streams and to compare with.
 - **Tools used:** High profile; I, P and B pictures; all of Intra 4x4, 8x8, 16x16 and chroma
   prediction; inter partitions down to 8x8 with vectors at quarter samples, from the picture
   before, the one after or the mean of both; spatial direct prediction; the 4x4 and 8x8
@@ -38,21 +37,58 @@ finer choices follow, and the host apps keep ffmpeg until it passes the speed ru
   thirds of a sample a picture, where every third picture is whole samples away.
 - **A look ahead** at half the width and height: each picture's cost to predict from itself and
   from the one before, by a small search, as tasks for the same threads. Twelve pictures wait for
-  it. It chooses the runs, tells scene cuts, which become key pictures unless they last for one
-  picture as flashes do, gives the rate control its costs, and gives the search of the whole
-  macroblock a vector to start from, which alone saved 2 to 9 % of bits on three of four clips.
+  it. It chooses the runs, tells scene cuts, gives the rate control its costs, and gives the
+  search of the whole macroblock a vector to start from, which alone saved 2 to 9 % of bits on
+  three of four clips. Each search also starts from the way the whole picture drifts, found from
+  the sums of its columns and lines, as a pan of 31 samples a picture was lost without it.
+- **Where the look ahead's numbers come from:** its first version took half size, blocks of 8,
+  Hadamard sums and a constant of 4 a block, and had neither a source nor a measurement for any of
+  them. No encoder's source was opened for it, but it resembles what libx264 is generally known to
+  do, and that general knowledge can't be ruled out as where it came from. So this part was chosen
+  again from measurements of how well a cost says a picture's bits
+  (`docs/benchmarks/2026-12-25-h264-look-ahead.md`):
+  - *Half size* is the smallest that doesn't lose accuracy; full size takes three times as long.
+  - *Blocks of 8* give each macroblock its vector, and 16 did worse on some clips.
+  - *The cost* is now `log2(1 + mean square / D)` a sample, from Shannon's rate of Gaussian noise.
+    It says the bits of the 1080p clips a fifth better than Hadamard sums or plain differences. `D`
+    is 16 for scene cuts and runs, and 64 for the bits at the middle quantiser, as 16 took a still
+    scene under light noise for dear; at the coarsest quantiser it is 4096.
+  - *The constant* is 1, a sixty-fourth of what one binary logarithm counts for: anything from 0 to
+    4 does much the same, and it only keeps a still picture from costing nothing. 4 has no merit of
+    its own.
+- **A scene cut** is a picture little of which is predicted from the one before, and which differs
+  from that one in kind: more is left than of that one, or it takes a quarter more or less by
+  itself, or its tones differ by much more than they do within either scene. The last two are what
+  tell a cut to a simpler scene. It becomes a key picture unless it lasts for one picture, as
+  flashes do.
 - **Rate control:** a picture's bits are modelled as its cost times a factor learnt for its role,
   falling with the quantiser as measured on the benchmark's clips. The quantiser is the one at
   which the pictures seen, and as many more like them and the ones before as six seconds hold,
   bring the stream back to its target; coarser if the model says the buffer wouldn't last through
-  the pictures seen. It may read only the sizes of pictures eight before in coding order, or four
-  just after a scene cut, and takes those between as modelled, so the bytes don't depend on the
-  threads.
+  the pictures seen. At most a second and a half of overspending is made up for: what the coarsest
+  quantiser itself overspent is past saving, and starved the next scene for tens of seconds
+  before. It may read only the sizes of pictures eight before in coding order, or four just after
+  a scene cut, and takes those between as modelled, so the bytes don't depend on the threads.
 - **A picture has a most it may take,** from its model, the buffer and the level (A.3.1), and the
   macroblocks still to come go coarser when those done say that it would pass it. What a row may
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
   any number of threads. The tests hold streams, noise and cuts among them, to the buffer of
   annex C; the bound isn't a proof, as a picture's last macroblocks are estimated.
+- **Where the buffer can still run empty:** a scene that needs the coarsest quantiser and more
+  bits than come in lives on what the buffer holds. Once the look ahead shows one, everything goes
+  at that quantiser. Before that nothing says it is coming, so the pictures seen are to leave two
+  fifths of the buffer, or no less than there is. Of 960 pairs of synthetic scenes at 320x180, 75
+  pictures each, the coarsest quantiser from the start would have lasted in 725, and this did in
+  709; the version before failed 34 of 619. In the 16 the first scene had spent what the second,
+  some 1.4 to 1.6 times the rate at that quantiser, needed later on. Of 379 random clips where it
+  would have lasted, five failed. Keeping back three fifths cost clip D 8 % more bits by SSIM than
+  two fifths.
+- **Memory is bounded up front:** the pictures waiting, in work and kept for others to be
+  predicted from may take sixteen times what the host's `Limits` allow one allocation, 1 GiB by
+  default. Fewer pictures are in work at once where that is too much, and a size is refused at
+  which not even one fits: by default 6144x3456 is taken and 7680x4320, which no job writes, is
+  not. A picture's source goes when it is coded and its strips once no other is predicted from it,
+  whether or not the host has taken its data.
 - **Forced key pictures** are the caller's to ask for, picture by picture: at given times it asks
   at the first picture shown at or after each.
 - **The level** written is the lowest whose limits take the picture's size, macroblocks a second,
@@ -75,9 +111,9 @@ finer choices follow, and the host apps keep ffmpeg until it passes the speed ru
     16 cores and about 330 MB on 4.
   The wave costs no bits, and one more thread costs a row's working memory; a picture more is kept
   in work for every three threads.
-- **Threads by default:** as many as the processors the process may run on, up to twelve. On 16 cores
-  the wave gained in full up to eight, 5 to 10 % from ten to twelve, and nothing past that but
-  processor time.
+- **Threads by default:** as many as the processors the process may run on, up to twelve. On 16
+  cores the wave gained in full up to eight, 5 to 10 % from ten to twelve, and nothing past that
+  but processor time.
 - **The same bytes** come out for the same input and settings at any thread count, and on every
   architecture: nothing a row reads depends on when it is coded. Floating point is used by the
   rate control alone, and only operations every machine rounds alike.

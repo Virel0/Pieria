@@ -9,7 +9,7 @@ use pieria_core::{Error, Limits, Threads};
 use crate::flow::Flow;
 use crate::look::Look;
 use crate::params::{Header, PYRAMID, Role, Shape};
-use crate::picture::{Picture, Pool, References};
+use crate::picture::{self, Output, Picture, Pool, References};
 use crate::plan::{self, Waiting};
 use crate::rate::{Control, LAG, Load, Rate};
 use crate::tables::MAX_QP;
@@ -66,8 +66,8 @@ pub struct Encoder<'f> {
     waiting: VecDeque<Waiting>,
     /// The last picture pushed, at half size.
     seen: Option<Arc<Look>>,
-    /// Pictures being coded, or coded and not taken, in coding order, with their numbers.
-    coding: VecDeque<(u64, Arc<Picture>)>,
+    /// What comes of the pictures being coded, or coded and not taken, in coding order.
+    coding: VecDeque<Coding>,
     /// The last key or P picture coded.
     last: Option<Arc<Picture>>,
     /// That one at half size.
@@ -79,6 +79,14 @@ pub struct Encoder<'f> {
     sizes: VecDeque<Arc<OnceLock<u64>>>,
     /// How many may be in work at once.
     most: usize,
+}
+
+/// What is to come of a picture.
+#[derive(Debug)]
+struct Coding {
+    number: u64,
+    key: bool,
+    output: Arc<Output>,
 }
 
 /// Counts the slice headers go by.
@@ -97,8 +105,10 @@ struct Next {
 /// Runs `job` with an encoder for pictures of `settings`, coding on `threads` threads, the
 /// calling one among them. The stream is the same for every number of them.
 ///
-/// Fails if `settings` can't be encoded, or need more memory than `limits` allow, or if a
-/// thread can't be started or stops.
+/// Fails if `settings` can't be encoded, or if a thread can't be started or stops, or if the
+/// encoder may need more memory than 16 times what `limits` allow one allocation. Before that
+/// it has fewer pictures in work at once than would keep all threads busy. What [`Encoder::take`]
+/// gives isn't counted: it is the caller's to take in time.
 pub fn encode<T>(
     settings: Settings,
     threads: Threads,
@@ -128,10 +138,9 @@ pub fn encode<T>(
             what: "H.264 encoder settings",
         });
     }
-    let (columns, rows) = (shape.columns() as u64, shape.rows() as u64);
-    limits.allocation(columns * rows * 384, 0)?;
-    let flow = Flow::new(shape);
     let threads = threads.get();
+    let most = in_work(threads, &shape, limits)?;
+    let flow = Flow::new(shape);
     let mut encoder = Encoder {
         flow: &flow,
         settings,
@@ -145,7 +154,7 @@ pub fn encode<T>(
         next: Next::default(),
         control: Control::new(settings.rate, f64::from(den) / f64::from(num)),
         sizes: VecDeque::new(),
-        most: in_work(threads),
+        most,
     };
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
@@ -182,13 +191,35 @@ impl Drop for Closing<'_> {
 
 /// How many pictures are in work at once: one is enough for a thread, and the wave down one
 /// picture leaves threads idle only at its ends. More than [`LAG`] would wait for each other's
-/// sizes.
-fn in_work(threads: usize) -> usize {
-    match threads {
+/// sizes. Fewer where `limits` have no room for as many of `shape`, and an error where they have
+/// none for one.
+fn in_work(threads: usize, shape: &Shape, limits: &Limits) -> Result<usize, Error> {
+    let wanted = match threads {
         1 => 1,
         _ => (2 + threads / 3).min(LAG),
+    };
+    let blocks = shape.columns() as u64 * shape.rows() as u64;
+    limits.allocation(blocks * 384, 0)?;
+    let room = Limits {
+        max_allocation: limits.max_allocation.saturating_mul(ALLOCATIONS),
+        ..*limits
+    };
+    // The pictures waiting; and the last key or P pictures of this run and of the one before, and
+    // the B picture between them that others are predicted from.
+    let waiting = plan::AHEAD as u64 * plan::memory(blocks);
+    // One more is let go of by the thread that finished it a moment after it is done.
+    let kept = 4 * picture::memory(shape, false);
+    let each = picture::memory(shape, true);
+    let need = |count: usize| waiting + kept + count as u64 * each;
+    let fits = |&count: &usize| room.allocation(need(count), 0).is_ok();
+    if let Some(count) = (1..=wanted).rev().find(fits) {
+        return Ok(count);
     }
+    room.allocation(need(1), 0).map(|_| 1)
 }
+
+/// How many times what [`Limits`] allow one allocation an encoder may take in all.
+const ALLOCATIONS: u64 = 16;
 
 /// The most threads [`default_threads`] gives.
 const MOST_THREADS: usize = 12;
@@ -234,13 +265,13 @@ impl Encoder<'_> {
 
     /// The next picture in coding order, if it is done.
     pub fn take(&mut self) -> Option<Coded> {
-        let (number, picture) = self.coding.pop_front_if(|(_, p)| p.data().is_some())?;
-        let reconstruct = self.settings.reconstruction;
+        let coding = self.coding.pop_front_if(|c| c.output.done())?;
+        let (data, reconstruction) = coding.output.take()?;
         Some(Coded {
-            data: picture.data().cloned().unwrap_or_default(),
-            number,
-            key: picture.header.role == Role::Key,
-            reconstruction: reconstruct.then(|| picture.reconstruction(&self.shape)),
+            data,
+            number: coding.number,
+            key: coding.key,
+            reconstruction,
         })
     }
 
@@ -357,12 +388,16 @@ impl Encoder<'_> {
             (source, look),
             distance,
             quantiser.most.min(self.shape.most),
-            pool,
+            (pool, self.settings.reconstruction),
         );
         let picture = Arc::new(picture);
         self.sizes.push_back(Arc::clone(&picture.bits));
         self.flow.push(Arc::clone(&picture), references);
-        self.coding.push_back((number, Arc::clone(&picture)));
+        self.coding.push_back(Coding {
+            number,
+            key: role == Role::Key,
+            output: Arc::clone(&picture.output),
+        });
         Ok(Some(picture))
     }
 
@@ -381,12 +416,7 @@ impl Encoder<'_> {
 
     /// Codes until at most `left` of the pictures started aren't done.
     fn wait(&self, left: usize) -> Result<(), Error> {
-        let working = || {
-            self.coding
-                .iter()
-                .filter(|(_, p)| p.data().is_none())
-                .count()
-        };
+        let working = || self.coding.iter().filter(|c| !c.output.done()).count();
         self.work_until(|| working() <= left)
     }
 
@@ -397,5 +427,48 @@ impl Encoder<'_> {
             return Err(Error::Thread);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chain::lock;
+
+    #[test]
+    fn pictures_done_give_their_samples_back_before_they_are_taken() {
+        let settings = Settings {
+            width: 64,
+            height: 48,
+            frame_rate: (25, 1),
+            rate: Rate::Quantiser(30),
+            between: 3,
+            reconstruction: true,
+        };
+        let (y, uv) = ([90; 64 * 48], [128; 64 * 24]);
+        let threads = Threads::new(4);
+        let most = in_work(
+            4,
+            &Shape::new([64, 48], [25, 1], 3, [0; 2]).unwrap(),
+            &Limits::default(),
+        )
+        .unwrap();
+        encode(settings, threads, &Limits::default(), |encoder| {
+            for _ in 0..100 {
+                encoder.push(&Frame { y: &y, uv: &uv }, false)?;
+            }
+            encoder.finish()?;
+            // Every source there ever was is here but the last picture's: as many as were ever
+            // held at once, threads letting go of theirs a moment after a picture is done.
+            let sources = lock(&encoder.pool.sources).len();
+            assert!(
+                (1..=plan::AHEAD + most + 3 + threads.get()).contains(&sources),
+                "{sources}"
+            );
+            assert!(lock(&encoder.pool.strips).len() <= 3 * (most + 3 + threads.get()));
+            assert_eq!(std::iter::from_fn(|| encoder.take()).count(), 100);
+            Ok(())
+        })
+        .unwrap();
     }
 }

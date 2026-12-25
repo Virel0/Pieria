@@ -92,6 +92,24 @@ fn settings_out_of_range_are_refused() {
 }
 
 #[test]
+fn more_memory_than_allowed_in_all_is_refused() {
+    let size = |width, height| Settings {
+        width,
+        height,
+        ..SETTINGS
+    };
+    // 1 GiB in all by default: enough for four thousand lines across, not for eight.
+    start(size(4096, 2304), &Limits::default()).unwrap();
+    let large = start(size(8192, 4320), &Limits::default());
+    assert!(matches!(large, Err(Error::TooLarge { .. })));
+    let more = Limits {
+        max_allocation: 256 << 20,
+        ..Limits::default()
+    };
+    start(size(8192, 4320), &more).unwrap();
+}
+
+#[test]
 fn a_frame_of_another_size_is_refused_and_the_next_one_coded() {
     let raw = moving("pan", 64, 48, 1);
     let (y, uv) = raw.split_at(64 * 48);

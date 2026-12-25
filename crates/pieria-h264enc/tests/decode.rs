@@ -161,3 +161,24 @@ fn quality_and_size_follow_the_quantiser() {
         last = (stream.len(), error);
     }
 }
+
+#[test]
+fn a_long_stream_with_one_key_picture_decodes_to_its_reconstruction() {
+    // `frame_num` starts over after 256 reference pictures and the order count after 128
+    // pictures, here twice and more, at every place of a run of B pictures.
+    for (between, frames) in [(0, 530), (1, 530), (2, 530), (3, 1060)] {
+        let settings = Settings {
+            width: 32,
+            height: 32,
+            frame_rate: (25, 1),
+            rate: Rate::Quantiser(30),
+            between,
+            reconstruction: true,
+        };
+        let raw = moving("pan", 32, 32, frames);
+        let coded = encoded(settings, 0, 2, &raw).unwrap();
+        assert_eq!(coded.iter().filter(|c| c.key).count(), 1);
+        let (stream, shown) = joined(&coded);
+        assert!(decoded(&stream) == shown, "{between} B pictures");
+    }
+}

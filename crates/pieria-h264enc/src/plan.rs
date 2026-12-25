@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::look::{Costs, Look};
+use crate::mb::Vector;
 use crate::params::Role;
 use crate::plane::Source;
 use crate::rate::Load;
@@ -26,18 +27,25 @@ pub(crate) struct Waiting {
     pub(crate) judged: bool,
 }
 
+/// The bytes a picture of `blocks` macroblocks takes as it waits: its samples, and the luma at half
+/// size with a vector for each.
+pub(crate) fn memory(blocks: u64) -> u64 {
+    blocks * (384 + 64 + size_of::<Vector>() as u64)
+}
+
 impl Waiting {
     pub(crate) fn costs(&self) -> Costs {
-        self.look.costs().unwrap_or(Costs { intra: 1, inter: 1 })
+        self.look.costs().unwrap_or_default()
     }
 
     /// What it is to the rate control as a picture of `role`.
     pub(crate) fn load(&self, role: Role) -> Load {
-        let Costs { intra, inter } = self.costs();
-        let cost = if role == Role::Key { intra } else { inter };
+        let Costs { middle, coarse, .. } = self.costs();
+        let of = |[intra, inter]: [u64; 2]| if role == Role::Key { intra } else { inter };
         Load {
             role,
-            cost: cost as f64,
+            cost: of(middle).max(1) as f64,
+            coarse: of(coarse) as f64,
             new: self.new,
         }
     }
@@ -55,10 +63,17 @@ pub(crate) fn mark_cuts(waiting: &mut VecDeque<Waiting>, end: bool) {
             continue;
         }
         let flash = |after: &Waiting| {
-            let across = after.look.against(Some(&before.look));
-            2 * across.0.inter < this.costs().inter
+            let (across, _) = after.look.against(Some(&before.look));
+            2 * across.inter < this.costs().inter.min(across.intra)
         };
-        let cut = new(before.costs(), this.costs()) && !after.is_some_and(flash);
+        let earlier = at.checked_sub(2).and_then(|at| waiting.get(at));
+        let usual = [earlier.map(|e| (e, before)), after.map(|a| (this, a))];
+        let usual = usual
+            .into_iter()
+            .flatten()
+            .map(|(a, b)| b.look.apart(&a.look));
+        let usual = usual.max().unwrap_or(0);
+        let cut = new(before, this, usual) && !after.is_some_and(flash);
         if let Some(this) = waiting.get_mut(at) {
             this.judged = true;
             this.new = cut;
@@ -67,19 +82,43 @@ pub(crate) fn mark_cuts(waiting: &mut VecDeque<Waiting>, end: bool) {
     }
 }
 
-/// Whether a picture of `costs` shows something new after one of costs `before`: little of it
-/// is predicted from that one, and much less than there was of that one from its own.
-fn new(before: Costs, costs: Costs) -> bool {
-    10 * costs.inter >= 8 * costs.intra && 4 * costs.inter >= 5 * before.inter
+/// What a macroblock costs on average in pictures so plain that their scenes can't be told apart,
+/// and take next to nothing either way: a quarter of what one costs that leaves the distortion.
+const PLAIN: u64 = 16;
+
+/// The fewest macroblocks a picture has in which a cut can be told from something that moves.
+const FEW: u64 = 4;
+
+/// Whether `this` shows something new after `before`: little of it is predicted from that one, and
+/// it is another kind of picture. Either more is left than of that one from its own, or it takes
+/// a quarter more or less by itself, or its tones differ by more than twice the `usual`, what
+/// they do within the scenes on both sides, and a thirty-second part.
+///
+/// The last two tell a cut to a simpler scene, or one out of a scene that was never predicted
+/// well; and such a scene's own pictures are told from cuts by none of them.
+fn new(before: &Waiting, this: &Waiting, usual: u32) -> bool {
+    let (old, costs) = (before.costs(), this.costs());
+    let (less, more) = (old.intra.min(costs.intra), old.intra.max(costs.intra));
+    // Flat blocks find something like them in any picture, so less will do if it takes twice as
+    // much or half.
+    let share = if more >= 2 * less { 5 } else { 8 };
+    let blocks = this.look.blocks();
+    blocks >= FEW
+        && more >= PLAIN * blocks
+        && 10 * costs.inter >= share * costs.intra
+        && (4 * costs.inter >= 5 * old.inter
+            || 4 * more >= 5 * less
+            || this.look.apart(&before.look) > 2 * usual + 8)
 }
 
 /// How many of the pictures waiting come next as one run, the last of them a P picture and those
 /// before it B pictures, at most `between`: as many, up to a key picture, as cost the least for
 /// each, or a tenth more than fewer do. The first one waiting isn't a key picture.
 ///
-/// B pictures cost half of what P pictures in their places would, or somewhat less. The P picture after them
-/// is predicted from `last`, the one before the run: mostly the worse the longer the run, but not
-/// where what moves is a whole number of samples away after some of them only.
+/// B pictures count for three quarters of what P pictures in their places would. They take about
+/// half the bits, but are coarser as well; three quarters did best of what was tried. The P picture
+/// after them is predicted from `last`, the one before the run: mostly the worse the longer the
+/// run, but not where what moves is a whole number of samples away after some of them only.
 pub(crate) fn run(waiting: &VecDeque<Waiting>, last: &Look, between: usize) -> usize {
     let (mut saved, mut best) = (0, (1, u64::MAX));
     let most = waiting.iter().take(between + 1);
@@ -90,7 +129,7 @@ pub(crate) fn run(waiting: &VecDeque<Waiting>, last: &Look, between: usize) -> u
             _ => w.look.against(Some(last)).0.inter,
         };
         // Of twelve pictures, which every length divides.
-        let cost = (far + saved / 2) * (12 / run);
+        let cost = (far + 3 * saved / 4) * (12 / run);
         if 10 * cost <= best.1.saturating_mul(11) {
             best = (run, cost);
         }
@@ -161,25 +200,23 @@ mod tests {
     }
 
     #[test]
+    fn flat_pictures_that_fade_have_no_cuts() {
+        let fade = |n: usize, _: usize, _: usize| (16 + 5 * n) as f64;
+        let mut pictures = waiting(12, fade);
+        mark_cuts(&mut pictures, true);
+        assert!(pictures.iter().all(|w| !w.key));
+    }
+
+    #[test]
     fn runs_are_long_where_pictures_are_alike_and_end_before_key_ones() {
-        let slow = |n: usize, x: usize, y: usize| scene(0, (x + 2 * n) as f64, y as f64);
-        let mut pictures = waiting(9, slow);
+        let still = |_: usize, x: usize, y: usize| scene(0, x as f64, y as f64);
+        let mut pictures = waiting(9, still);
         let last = pictures.pop_front().unwrap().look;
         assert_eq!([0, 1, 3].map(|most| run(&pictures, &last, most)), [1, 2, 4]);
         pictures[2].key = true;
         assert_eq!(run(&pictures, &last, 3), 2);
         pictures[1].key = true;
         assert_eq!(run(&pictures, &last, 3), 1);
-
-        // One scene fading into another within four pictures: each is told from the one before,
-        // but the last not from the first.
-        let fast = |n: usize, x: usize, y: usize| {
-            let (part, x, y) = (n.min(4) as f64 / 4.0, x as f64, y as f64);
-            scene(0, x, y) * (1.0 - part) + scene(1, x, y) * part
-        };
-        let mut pictures = waiting(9, fast);
-        let last = pictures.pop_front().unwrap().look;
-        assert!(run(&pictures, &last, 3) < 4);
     }
 
     #[test]

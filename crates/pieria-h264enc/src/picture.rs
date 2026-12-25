@@ -17,8 +17,8 @@ use crate::row::Row;
 /// Memory of pictures no longer needed, for the next ones.
 #[derive(Debug, Default)]
 pub(crate) struct Pool {
-    strips: Mutex<Vec<Strip>>,
-    sources: Mutex<Vec<Source>>,
+    pub(crate) strips: Mutex<Vec<Strip>>,
+    pub(crate) sources: Mutex<Vec<Source>>,
 }
 
 impl Pool {
@@ -38,6 +38,25 @@ impl Pool {
         source.width = width;
         source
     }
+}
+
+/// About the most bytes a picture of `shape` takes, in work with all its rows' levels, or done and
+/// kept to predict from.
+pub(crate) fn memory(shape: &Shape, work: bool) -> u64 {
+    let (columns, rows) = (shape.columns() as u64, shape.rows() as u64);
+    let strip = |width: u64, lines: usize| width * lines as u64;
+    let pad = PAD as u64;
+    let strips =
+        strip(16 * columns + 2 * pad, 16 + LIFT) + strip(16 * columns + 2 * pad, 8 + LIFT_C);
+    let blocks = columns * rows;
+    // The source, the bottoms of its macroblocks and, in work, their syntax.
+    let lines = Line::MEMORY as u64;
+    let syntax = if work {
+        size_of::<Mb>() as u64 + 2 * 384
+    } else {
+        0
+    };
+    crate::plan::memory(blocks) + rows * strips + blocks * (lines + 1 + syntax)
 }
 
 /// A row's macroblocks and levels, for the entropy coder.
@@ -70,9 +89,32 @@ pub(crate) struct Picture {
     filter: Chain<Row, Vec<Mb>>,
     /// Entropy coding.
     coder: Chain<Syntax, Option<Coder>>,
-    /// The access unit, when all is done, and its bits, which outlive the picture.
-    data: OnceLock<Vec<u8>>,
+    /// Whether decoders' reconstruction is asked for.
+    reconstruct: bool,
+    /// What comes of it, and its bits, which outlive the picture.
+    pub(crate) output: Arc<Output>,
     pub(crate) bits: Arc<OnceLock<u64>>,
+}
+
+/// What comes of a picture, once all is done. It outlives the picture, whose samples go back to
+/// the [`Pool`] when nothing is predicted from them any more, however late this is taken.
+#[derive(Debug, Default)]
+pub(crate) struct Output(OnceLock<(Vec<u8>, Option<Vec<u8>>)>);
+
+impl Output {
+    /// Whether it is there.
+    pub(crate) fn done(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// The access unit and the reconstruction asked for, if they are there.
+    pub(crate) fn take(self: Arc<Self>) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+        match Arc::try_unwrap(self) {
+            Ok(Self(output)) => output.into_inner(),
+            // The picture is still predicted from.
+            Err(shared) => shared.0.get().cloned(),
+        }
+    }
 }
 
 /// The pictures one is predicted from, by list: the one before it and the one after it.
@@ -94,7 +136,7 @@ impl Picture {
         (source, look): (Source, Arc<Look>),
         distance: [i16; 2],
         most: u64,
-        pool: Arc<Pool>,
+        (pool, reconstruct): (Arc<Pool>, bool),
     ) -> Self {
         let (columns, rows) = (shape.columns(), shape.rows());
         let coder = Coder::new(header.slice(), columns, header.role, header.qp);
@@ -113,7 +155,8 @@ impl Picture {
             ready: AtomicUsize::new(0),
             filter: Chain::new(Vec::new()),
             coder: Chain::new(Some(coder)),
-            data: OnceLock::new(),
+            reconstruct,
+            output: Arc::default(),
             bits: Arc::default(),
         }
     }
@@ -131,11 +174,6 @@ impl Picture {
     /// How many strips are there, from the top.
     pub(crate) fn ready(&self) -> usize {
         self.ready.load(Ordering::Acquire)
-    }
-
-    /// The coded picture, if it is done.
-    pub(crate) fn data(&self) -> Option<&Vec<u8>> {
-        self.data.get()
     }
 
     /// Takes row `number`, coded, through deblocking and entropy coding, with any others that
@@ -176,7 +214,8 @@ impl Picture {
                         };
                         nal(&mut unit, self.header.nal_byte(), &coder.finish());
                         let _ = self.bits.set(8 * unit.len() as u64);
-                        let _ = self.data.set(unit);
+                        let whole = self.reconstruct.then(|| self.reconstruction(shape));
+                        let _ = self.output.0.set((unit, whole));
                         tell(Event::Done);
                     }
                 });
@@ -205,7 +244,7 @@ impl Picture {
     }
 
     /// The picture's reconstruction as NV12, cropped to `shape`, its last strip being there.
-    pub(crate) fn reconstruction(&self, shape: &Shape) -> Vec<u8> {
+    fn reconstruction(&self, shape: &Shape) -> Vec<u8> {
         let (width, height) = (shape.width, shape.height);
         let mut out = Vec::with_capacity(width * height * 3 / 2);
         let line = |y: usize, side: usize, lift: usize| {

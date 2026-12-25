@@ -1,11 +1,17 @@
 //! A first look at each picture, before its place in the stream is chosen: how well it is
 //! predicted from the one before it and from itself, measured on the picture at half its width
 //! and height, whose 8x8 blocks are the macroblocks.
+//!
+//! A cost stands for bits. A residual of mean square `e` takes about `log2(1 + e / D)` halves
+//! of a bit a sample at the distortion `D`, the rate of Gaussian noise (Shannon, "A
+//! mathematical theory of communication", 1948, part V) but for the 1, which keeps it from
+//! going below 0. Of the sizes, measures and constants tried, this said best what pictures then
+//! took (`docs/benchmarks/2026-12-25-h264-look-ahead.md`).
 
 use std::sync::OnceLock;
 
 use crate::mb::Vector;
-use crate::pixels::{mean, sad, satd};
+use crate::pixels::{mean, sad, squares};
 use crate::plane::Source;
 
 /// Samples a block's side has at half size.
@@ -17,17 +23,39 @@ const STEPS: usize = 12;
 /// The most whole samples a vector goes each way, at half size.
 const REACH: i16 = 64;
 
-/// What the levels of a macroblock are about worth when a prediction leaves nothing, so that
-/// still pictures don't cost nothing.
-const LEAST: u32 = 4;
+/// What a macroblock costs when a prediction leaves nothing, so that still pictures don't cost
+/// nothing: the best of what was tried from 0 to 128.
+const LEAST: u32 = 1;
 
-/// What a picture costs to predict: sums of absolute transformed differences at half size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The binary logarithm of the squares' sum over a block at which a sample's mean square is the
+/// distortion, 16: for telling what a picture is predicted from.
+const EVEN: u32 = 10;
+
+/// The same, 64 and 4096, for the bits at the quantisers 30 and 51, whose steps are about eleven
+/// times apart.
+const MIDDLE: u32 = 12;
+const COARSE: u32 = 18;
+
+/// What a block costs whose prediction leaves squares adding up to `left`: 64 times
+/// `log2(1 + left / 2^even)`, straight between whole logarithms.
+fn rate(left: u32, even: u32) -> u32 {
+    let x = left.saturating_add(1 << even);
+    let whole = x.ilog2();
+    // The part past the power of two, in sixty-fourths of it.
+    64 * (whole - even) + ((x - (1 << whole)) >> (whole - 6))
+}
+
+/// What a picture costs to predict, each macroblock's [`rate`] added up.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Costs {
     /// Each macroblock from the samples beside it.
     pub(crate) intra: u64,
     /// Each macroblock from another picture, or from the samples beside it where that is less.
     pub(crate) inter: u64,
+    /// Both again as far as they are left at the quantiser 30, and at the coarsest: what stands
+    /// for a picture's bits.
+    pub(crate) middle: [u64; 2],
+    pub(crate) coarse: [u64; 2],
 }
 
 /// A picture at half size, whole macroblocks of it, the last samples repeated past its edges.
@@ -36,6 +64,10 @@ pub(crate) struct Look {
     y: Vec<u8>,
     columns: usize,
     rows: usize,
+    /// How many samples have each value, by fours.
+    tones: Vec<u32>,
+    /// The sum of each column, and of each line.
+    sums: [Vec<u32>; 2],
     /// Against the picture before it: the costs, and the vector of each macroblock.
     found: OnceLock<(Costs, Vec<Vector>)>,
 }
@@ -62,7 +94,21 @@ impl Look {
             let last = y.last().copied().unwrap_or(0);
             y.resize(end, last);
         }
+        let mut tones = vec![0; 64];
+        let mut sums = [vec![0; stride], Vec::with_capacity(SIDE * rows)];
+        let [across, down] = &mut sums;
+        for line in y.chunks_exact(stride.max(1)) {
+            for (&s, sum) in line.iter().zip(across.iter_mut()) {
+                *sum += u32::from(s);
+                if let Some(count) = tones.get_mut(usize::from(s / 4)) {
+                    *count += 1;
+                }
+            }
+            down.push(line.iter().map(|&s| u32::from(s)).sum());
+        }
         Self {
+            tones,
+            sums,
             y,
             columns,
             rows,
@@ -80,6 +126,27 @@ impl Look {
     pub(crate) fn vectors(&self, row: usize) -> &[Vector] {
         let all = self.found.get().map_or(&[][..], |(_, vectors)| vectors);
         all.chunks(self.columns.max(1)).nth(row).unwrap_or_default()
+    }
+
+    /// How many macroblocks it has.
+    pub(crate) fn blocks(&self) -> u64 {
+        (self.columns * self.rows) as u64
+    }
+
+    /// How much its tones differ from `other`'s, from 0 for the same ones to 256 for none in
+    /// common.
+    pub(crate) fn apart(&self, other: &Look) -> u32 {
+        let pairs = self.tones.iter().zip(&other.tones);
+        let apart: u64 = pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+        (128 * apart / (self.y.len() as u64).max(1)) as u32
+    }
+
+    /// The way most of it has moved since `other`, by where the sums of its columns and of its
+    /// lines are found again.
+    fn drift(&self, other: &Look) -> Vector {
+        let [across, down] = &self.sums;
+        let [across_other, down_other] = &other.sums;
+        [moved(across, across_other), moved(down, down_other)]
     }
 
     /// Works out what there is to find, from nothing but itself if there is no picture `before` it.
@@ -105,8 +172,9 @@ impl Look {
 
     /// The costs of predicting it from `other`, and each macroblock's vector.
     pub(crate) fn against(&self, other: Option<&Look>) -> (Costs, Vec<Vector>) {
-        let mut costs = Costs { intra: 0, inter: 0 };
+        let mut costs = Costs::default();
         let mut vectors: Vec<Vector> = Vec::with_capacity(self.rows * self.columns);
+        let drift = other.map_or([0; 2], |other| self.drift(other));
         for row in 0..self.rows {
             let mut left = [0; 2];
             for column in 0..self.columns {
@@ -124,12 +192,18 @@ impl Look {
                             .copied()
                             .unwrap_or_default()
                     };
-                    let (mv, cost) = other.search(&block, at, [left, near(0), near(1)]);
+                    let (mv, cost) = other.search(&block, at, [left, near(0), near(1), drift]);
                     left = mv;
                     inter = inter.min(cost);
                 }
-                costs.intra += u64::from(intra + LEAST);
-                costs.inter += u64::from(inter + LEAST);
+                costs.intra += u64::from(rate(intra, EVEN) + LEAST);
+                costs.inter += u64::from(rate(inter, EVEN) + LEAST);
+                for (sum, left) in costs.middle.iter_mut().zip([intra, inter]) {
+                    *sum += u64::from(rate(left, MIDDLE) + LEAST);
+                }
+                for (sum, left) in costs.coarse.iter_mut().zip([intra, inter]) {
+                    *sum += u64::from(rate(left, COARSE));
+                }
                 vectors.push(left);
             }
         }
@@ -165,7 +239,7 @@ impl Look {
                 (best, least) = (way, cost);
             }
         }
-        satd(block, &best)
+        squares(block, &best)
     }
 
     /// The best vector found from `starts` for `block`, which lies at (`x`, `y`) of the picture
@@ -174,7 +248,7 @@ impl Look {
         &self,
         block: &[[u8; SIDE]; SIDE],
         (x, y): (isize, isize),
-        starts: [Vector; 3],
+        starts: [Vector; 4],
     ) -> (Vector, u32) {
         let at = |[dx, dy]: Vector| self.block(x + isize::from(dx), y + isize::from(dy));
         let cost = |mv: Vector| {
@@ -238,8 +312,27 @@ impl Look {
             let four = at(dx, 0).zip(at(0, dy)).zip(at(dx, dy));
             try_at(four.map(|((a, b), c)| mean(mean(whole, &a), &mean(b, &c))));
         }
-        satd(block, &best.1)
+        squares(block, &best.1)
     }
+}
+
+/// How far on from their places in `before` the `sums` are found, at most [`REACH`] either way and
+/// with at least half of them in both.
+fn moved(sums: &[u32], before: &[u32]) -> i16 {
+    let reach = REACH.min((sums.len() / 2) as i16);
+    let mut best = (0, u64::MAX, 1);
+    for by in std::iter::once(0).chain(-reach..=reach) {
+        let skip = usize::from(by.unsigned_abs());
+        let (a, b) = if by < 0 { (skip, 0) } else { (0, skip) };
+        let pairs = sums.iter().skip(a).zip(before.iter().skip(b));
+        let left: u64 = pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+        let count = (sums.len() - skip) as u64;
+        // The least for each of those compared.
+        if u128::from(left) * u128::from(best.2) < u128::from(best.1) * u128::from(count) {
+            best = (by, left, count);
+        }
+    }
+    best.0
 }
 
 #[cfg(test)]
@@ -281,7 +374,7 @@ mod tests {
         moved.measure(Some(&first));
         let costs = moved.costs().unwrap();
         // Of the 20 macroblocks 8 are partly new, at the right and the bottom.
-        assert!(3 * costs.inter < costs.intra, "{costs:?}");
+        assert!(5 * costs.inter < 2 * costs.intra, "{costs:?}");
         assert_eq!((moved.vectors(1)[2], moved.vectors(4)), ([3, 2], &[][..]));
         let noise = look(|x, y| ((x * 7_919) ^ (y * 104_729) ^ (x * y * 31)) as u8);
         let (costs, _) = noise.against(Some(&first));

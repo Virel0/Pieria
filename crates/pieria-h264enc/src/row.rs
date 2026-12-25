@@ -72,7 +72,7 @@ pub(crate) fn code(
     let own = picture.lines.get(row)?;
     let above = row.checked_sub(1).and_then(|r| picture.lines.get(r));
     let mut left: Option<Coded> = None;
-    let mut bits = 0;
+    let mut bits = [0; 2];
     let (mut above_left, mut up) = (None, bottom(above, 0, failed).ok()?);
     for column in 0..columns {
         let above_right = bottom(above, column + 1, failed).ok()?;
@@ -105,7 +105,11 @@ pub(crate) fn code(
         let [u, v] = &coded.samples.c;
         out.strip.put(column, &coded.samples.y, [u, v]);
         out.mbs.push(coded.mb);
-        bits += estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
+        let some = estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
+        let finer = finer(analyst.qp().saturating_sub(picture.header.qp));
+        for (sum, some) in bits.iter_mut().zip([some, (some * finer) >> 8]) {
+            *sum = u32::try_from(some).map_or(u32::MAX, |some| sum.saturating_add(some));
+        }
         own.push(&lower(&coded, bits));
         if column + 1 == AHEAD.min(columns) {
             ahead();
@@ -162,6 +166,12 @@ fn estimate(mb: &Mb, levels: &[i16]) -> u64 {
     }
 }
 
+/// How many 256ths of its bits a macroblock takes at a quantiser `steps` finer, by the rule of
+/// [`held`].
+fn finer(steps: u8) -> u64 {
+    (0..steps).fold(256, |times, _| times + times / 7)
+}
+
 /// The quantiser from macroblock `column` of `row` on: the picture's own, or coarser where the
 /// macroblocks before say that at that one the picture would take more bits than it may; and
 /// whether there are bits to spare for raw macroblocks.
@@ -171,23 +181,31 @@ fn estimate(mb: &Mb, levels: &[i16]) -> u64 {
 /// it needs of it.
 fn held(picture: &Picture, row: usize, column: usize) -> (u8, bool) {
     let own = picture.header.qp;
-    let mut seen = (0, 0);
+    let (mut bits, mut fine, mut count) = (0, 0, 0);
+    // Those of this row and the one above alone: where the picture has turned costly, the rest is
+    // taken to be so too.
+    let mut last = [0; 2];
     for (above, line) in picture.lines.iter().take(row + 1).rev().enumerate() {
         let done = match above {
             0 => column,
             _ => (column.max(AHEAD - 2) + 1 + above).min(picture.columns),
         };
-        seen = (seen.0 + line.bits(done), seen.1 + done as u64);
+        let [taken, at_own] = line.bits(done).map(u64::from);
+        (bits, fine, count) = (bits + taken, fine + at_own, count + done as u64);
+        if above < 2 {
+            last = [fine, count];
+        }
     }
-    let (bits, count) = seen;
     let rest = (picture.rows * picture.columns) as u64 - count;
     // A tenth is left for what the estimates are out by.
     let room = (picture.most - picture.most / 10).saturating_sub(bits);
-    let mut wanted = bits * rest / count.max(1);
+    let [near, few] = last;
+    let mut wanted = (fine * rest / count.max(1)).max(near * rest / few.max(1));
     let raw = room.saturating_sub(wanted) > 2 * HOLD as u64 * u64::from(RAW_BITS);
     let mut qp = own;
     while wanted > room && qp < MAX_QP {
-        // A step of the quantiser takes about an eighth of the bits.
+        // A step of the quantiser takes about an eighth of the bits. Where it takes less, as of
+        // noise at fine ones, the macroblocks coded meanwhile have it go further the next time.
         wanted -= wanted / 8;
         qp += 1;
     }
@@ -195,7 +213,7 @@ fn held(picture: &Picture, row: usize, column: usize) -> (u8, bool) {
 }
 
 /// What the row below needs of a macroblock.
-fn lower(coded: &Coded, bits: u64) -> Bottom {
+fn lower(coded: &Coded, bits: [u32; 2]) -> Bottom {
     let [.., y] = coded.samples.y;
     let [[.., u], [.., v]] = coded.samples.c;
     Bottom {

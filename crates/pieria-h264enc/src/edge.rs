@@ -16,8 +16,9 @@ pub(crate) struct Bottom {
     pub(crate) motion: [[Motion; 2]; 2],
     /// Its lower 4x4 blocks' prediction modes, as [`crate::analyse::Near`] gives them.
     pub(crate) modes: [u8; 4],
-    /// About how many bits it and the macroblocks to its left take.
-    pub(crate) bits: u64,
+    /// About how many bits it and the macroblocks to its left take, and would at the picture's
+    /// own quantiser.
+    pub(crate) bits: [u32; 2],
 }
 
 /// A [`Bottom`] in words that any thread may write and read, which order nothing by themselves:
@@ -34,6 +35,9 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    /// The bytes a macroblock takes.
+    pub(crate) const MEMORY: usize = size_of::<Slot>();
+
     pub(crate) fn new(columns: usize) -> Self {
         Self {
             slots: std::iter::repeat_with(Slot::default)
@@ -79,7 +83,7 @@ impl Line {
             past,
             ahead,
             u64::from_le_bytes(info),
-            bottom.bits,
+            together(bottom.bits),
         ];
         for (word, value) in words.iter().zip(values) {
             word.store(value, Ordering::Relaxed);
@@ -111,15 +115,15 @@ impl Line {
             c: [u.to_le_bytes(), v.to_le_bytes()],
             motion: [motion(past, [a, b]), motion(ahead, [c, d])],
             modes: [m0, m1, m2, m3],
-            bits,
+            bits: apart(bits),
         })
     }
 
     /// The [`Bottom::bits`] of the first `count` macroblocks, once they are done.
-    pub(crate) fn bits(&self, count: usize) -> u64 {
+    pub(crate) fn bits(&self, count: usize) -> [u32; 2] {
         let slot = count.checked_sub(1).and_then(|at| self.slots.get(at));
         let bits = slot.map(|Slot([.., bits])| bits.load(Ordering::Relaxed));
-        bits.unwrap_or(0)
+        apart(bits.unwrap_or(0))
     }
 }
 
@@ -127,6 +131,14 @@ impl Line {
 fn halves(y: [u8; 16]) -> [[u8; 8]; 2] {
     let (halves, _) = y.as_chunks::<8>();
     halves.first_chunk().copied().unwrap_or_default()
+}
+
+fn together([a, b]: [u32; 2]) -> u64 {
+    u64::from(a) << 32 | u64::from(b)
+}
+
+fn apart(word: u64) -> [u32; 2] {
+    [(word >> 32) as u32, word as u32]
 }
 
 fn packed([[a, b], [c, d]]: [Vector; 2]) -> u64 {
@@ -157,14 +169,14 @@ mod tests {
                     [Motion::Without, Motion::Moves([-1, 0])],
                 ],
                 modes: [0, 8, 2, 3],
-                bits: 70_000,
+                bits: [70_000, 90_000],
             },
             Bottom {
                 y,
                 c: [[1; 8]; 2],
                 motion: [[Motion::Without; 2]; 2],
                 modes: [2; 4],
-                bits: 1 << 40,
+                bits: [1 << 30, u32::MAX],
             },
         ];
         for (i, b) in bottoms.iter().enumerate() {
@@ -173,6 +185,7 @@ mod tests {
         }
         assert_eq!([0, 1].map(|i| line.get(i)), bottoms.map(Some));
         assert_eq!(line.get(2), None);
-        assert_eq!([0, 1, 2].map(|n| line.bits(n)), [0, 70_000, 1 << 40]);
+        let sums = [[0; 2], [70_000, 90_000], [1 << 30, u32::MAX]];
+        assert_eq!([0, 1, 2].map(|n| line.bits(n)), sums);
     }
 }
