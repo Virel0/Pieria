@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::gpu_decode::container::tests::crcs;
+use crate::gpu_decode::process::Wanted;
+use crate::transcode::placement::Placement;
 
 fn files() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files")
@@ -66,6 +68,27 @@ fn frames_coded_as_two_fields_come_once_each_at_their_times() {
         );
         assert_eq!(times, want, "{name}");
     }
+}
+
+#[test]
+fn a_gpu_decodes_mpeg2_only_beside_a_vaapi_encoder() {
+    let node = |extra: &str, settled| {
+        setup::node_beside(&options_for("mpeg2-open-gop-176x144.mkv", extra), settled)
+    };
+    let auto = "--codec h264 --qp 30";
+    assert_eq!(node(auto, Some(Placement::Vaapi(Some(1)))), Some(Some(1)));
+    assert_eq!(node(auto, Some(Placement::Vaapi(None))), Some(None));
+    assert_eq!(node(auto, Some(Placement::Vulkan(Some(0)))), None);
+    assert_eq!(node(auto, Some(Placement::Nvenc(None))), None);
+    let vaapi = "--codec h264 --qp 30 --encoder vaapi";
+    assert_eq!(node(vaapi, None), Some(None));
+    assert_eq!(node("--codec h264 --qp 30 --encoder nvenc", None), None);
+}
+
+#[test]
+fn a_render_node_that_is_not_there_leaves_mpeg2_to_the_processor() {
+    let (limits, wanted) = (Limits::default(), Wanted::default());
+    assert!(!vaapi::takes_mpeg2(Some(63), [176, 144], &wanted, &limits));
 }
 
 #[test]

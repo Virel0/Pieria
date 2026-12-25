@@ -74,7 +74,8 @@ pub enum Codec {
     Vc1,
     /// VP9.
     Vp9,
-    /// MPEG-2 video, which nothing here decodes: `pieria-mpeg2` does, on the processor.
+    /// MPEG-2 video, which nothing here decodes: `pieria-mpeg2` does, on the processor, and
+    /// `pieria-vaapi` with its jobs.
     Mpeg2,
 }
 

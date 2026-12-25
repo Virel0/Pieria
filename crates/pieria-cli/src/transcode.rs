@@ -23,8 +23,9 @@
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
 //! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
-//! where the machine has no GPU interface at all, MPEG-2 always on it, its pictures processed on
-//! the encoder's GPU's Vulkan device; VP9 only through a driver it was seen to decode
+//! where the machine has no GPU interface at all; MPEG-2 on it too, its pictures processed on
+//! the encoder's GPU's Vulkan device, but through VA-API where its driver encodes them and
+//! takes the stream; VP9 only through a driver it was seen to decode
 //! exactly through, as `gpu-decode` chooses one; VC-1's Advanced profile through NVDEC where NVIDIA's
 //! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
 //! the processor only without processing, the processor for H.264, H.265 and AV1, NVDEC

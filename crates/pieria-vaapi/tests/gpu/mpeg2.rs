@@ -72,9 +72,7 @@ fn differences(got: &[Shown], want: &[Shown], what: &str) -> (u8, u64) {
         }
         count += got.2.len() as u64;
     }
-    let mean = 1000 * sum / count.max(1);
-    println!("{what}: at most {most}, mean {mean} thousandths");
-    (most, mean)
+    (most, 1000 * sum / count.max(1))
 }
 
 /// Progressive and interlaced frame pictures, alternate scan, sizes that aren't whole macroblocks,
@@ -96,4 +94,19 @@ fn decodes_every_frame_nearly_as_pieria_s_decoder_does() {
         let seen = differences(&got, &want, name);
         assert!(seen.0 <= most && seen.1 <= mean, "{name}: {seen:?}");
     }
+}
+
+/// Sequences of other sizes, larger and smaller, progressive and interlaced, in one stream.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2"]
+fn decodes_a_stream_that_changes_size() {
+    let vaapi = Vaapi::open().unwrap();
+    let names = ["odd-49x37", "interlaced", "fields", "progressive", "odd"];
+    let data = names.map(|n| file(&format!("{n}.m2v"))).concat();
+    let (got, want) = (on_the_gpu(&vaapi, &data), on_the_processor(&data));
+    let mut sizes: Vec<_> = want.iter().map(|f| f.0).collect();
+    sizes.dedup();
+    assert!(sizes.len() > 2, "{sizes:?}");
+    let seen = differences(&got, &want, "sizes");
+    assert!(seen.0 <= 1 && seen.1 <= 100, "{seen:?}");
 }

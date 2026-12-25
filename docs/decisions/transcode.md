@@ -9,7 +9,7 @@ Pieria already has, with no codec of its own:
   decodes an H.264 or H.265 stream and a VA-API driver does, which then also scales and changes the
   bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there. Decided
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 there unless VA-API encodes and decodes it. Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
@@ -74,13 +74,22 @@ Pieria already has, with no codec of its own:
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
 - **MPEG-2** (Decided 2026-12-24: from Matroska and transport streams, in 4:2:0) is decoded by
-  `pieria-mpeg2` on the processor whatever GPU the machine has, as no GPU decoder of Pieria's
-  takes it; `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is settled before
-  decoding starts, as for the other codecs decoded on the processor. Each frame is encoded once,
-  at its own time in the file: `repeat_first_field`, which `pieria decode` follows, adds none.
+  `pieria-mpeg2` on the processor, or under `--api auto` through VA-API beside a VA-API encoder
+  (Decided 2026-12-25, below); `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is
+  settled before decoding starts, as for the other codecs decoded on the processor. Each frame is
+  encoded once, at its own time in the file: `repeat_first_field`, which `pieria decode` follows,
+  adds none. A frame coded as two fields is one picture at its first field's time, whether the file
+  holds both in one packet or each in its own.
   Interlaced frames go out with their two fields woven, as they are stored; nothing here
   deinterlaces.
-- **MPEG-2's pictures are processed on the encoder's GPU.** The picture shader runs on Vulkan
+- **MPEG-2 stays on a VA-API encoder's GPU** (Decided 2026-12-25). Where the encoder is VA-API's, its
+  render node's driver decodes a Simple or Main profile stream of that size, and it does the scaling
+  asked for, then it decodes, and the pictures stay on the GPU. That is settled before anything is
+  written, by opening a decoder for the stream's size; the processor decodes wherever the answer is
+  no. Another encoder takes its pictures from host memory, so the processor goes on decoding for it.
+  A driver may round the inverse DCT differently from `pieria-mpeg2`, as H.262's Annex A allows
+  (`docs/observations/vaapi-mpeg2.md`). `--api vaapi` stays refused: nothing needs to force it.
+- **MPEG-2's pictures decoded on the processor are processed on the encoder's GPU.** The picture shader runs on Vulkan
   devices, and takes pictures from host memory, as it does NVDEC's. So under `--api auto` an
   MPEG-2 picture goes from the processor to the shader, comes back to host memory, and goes to
   the encoder. The Vulkan device is settled before anything is written: the encoder's own under

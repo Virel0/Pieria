@@ -1,0 +1,52 @@
+//! MPEG-2 decoded, scaled and encoded by one VA-API driver.
+
+use super::*;
+
+/// Where the VA-API driver that encodes decodes MPEG-2 too, it does both, and scales: every frame
+/// once, at its time, and the same bytes each run.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2, encodes H.264 and processes video"]
+fn transcodes_mpeg2_through_vaapi_alone() {
+    let (list, starts) = ("0,300000000,600000000", [0, 300 * MS, 600 * MS]);
+    for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-interlaced-176x144.mkv"] {
+        for (extra, size) in [(&[][..], (176, 144)), (&["--height", "72"], (88, 72))] {
+            let vaapi = ["--codec", "h264", "--qp", "30", "--encoder", "vaapi"];
+            let args = [&vaapi[..], extra].concat();
+            let segment = || {
+                let (dir, summary) = run("mpeg2-va", name, list, &args);
+                assert_eq!((summary.width, summary.height), size, "{name}");
+                assert_eq!((summary.decode_api, summary.pictures), ("vaapi", 24));
+                check_ts(&dir, name, &starts, 0, false);
+                let bytes = std::fs::read(dir.join("seg1.ts")).unwrap();
+                let _ = std::fs::remove_dir_all(dir);
+                bytes
+            };
+            assert_eq!(segment(), segment(), "{name}");
+            let from = [&args[..], &["--from", "1"]].concat();
+            let (later, _) = run("mpeg2-va-later", name, list, &from);
+            check_ts(&later, name, &starts, 1, false);
+            let _ = std::fs::remove_dir_all(later);
+        }
+    }
+}
+
+/// Frames coded as two fields, both in one packet or each in its own, come out once each, at their
+/// first field's time.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2 and encodes H.264"]
+fn transcodes_field_pictures_through_vaapi_alone() {
+    let args = ["--codec", "h264", "--qp", "30", "--encoder", "vaapi"];
+    for (name, first) in [
+        ("mpeg2-fields-96x64.mkv", 40),
+        ("mpeg2-fields-96x64.ts", 1440),
+        ("mpeg2-field-packets-96x64.ts", 1440),
+        ("mpeg2-untimed-fields-96x64.ts", 1440),
+    ] {
+        let (dir, summary) = run("mpeg2-va-fields", name, "0", &args);
+        assert_eq!((summary.decode_api, summary.pictures), ("vaapi", 10));
+        let times = ts_pictures(&dir.join("seg0.ts"), false);
+        let want: Vec<_> = (0..10).map(|n| (90 * (first + 40 * n), n == 0)).collect();
+        assert_eq!(times, want, "{name}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

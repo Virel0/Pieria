@@ -1,9 +1,9 @@
 //! H.264, H.265 and AV1 decoded on the processor by `pieria-h264`, `pieria-hevc` and
 //! `pieria-av1dec`, and MPEG-2 by `pieria-mpeg2` ([`mpeg2`]), behind the interface the GPU
 //! decoders share ([`CpuDecoder`]), and when a stream goes to it ([`chosen`]): with `--api cpu`,
-//! or with `auto` where the machine has no GPU interface at all, MPEG-2 always
-//! (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
-//! docs/decisions/av1-cpu-path.md).
+//! or with `auto` where the machine has no GPU interface at all, and MPEG-2
+//! wherever VA-API doesn't take it (docs/decisions/h264-cpu-path.md,
+//! docs/decisions/hevc-cpu-path.md, docs/decisions/av1-cpu-path.md).
 
 use std::cell::OnceCell;
 use std::time::Duration;

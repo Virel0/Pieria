@@ -57,11 +57,11 @@ fn steps(data: &[u8]) -> (Vec<Step>, Stats) {
 }
 
 fn jobs(steps: &[Step]) -> Vec<&Job> {
-    let job = |s| match s {
-        &Step::Decode(ref job) => Some(&**job),
+    let jobs = steps.iter().filter_map(|s| match s {
+        Step::Decode(job) => Some(&**job),
         Step::Output { .. } => None,
-    };
-    steps.iter().filter_map(job).collect()
+    });
+    jobs.collect()
 }
 
 /// The stand-in's slots.
