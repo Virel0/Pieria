@@ -17,12 +17,47 @@ use pieria_core::audio::{Block, FloatBlock};
 use pieria_resample::Resampler;
 
 use super::super::hls::ticks;
-use super::{FRAME, Run, floats};
+use super::{FRAME, floats};
 
 /// Frames a run from a later segment encodes and leaves out before the first frame it sends,
 /// at least. Measured (`docs/benchmarks/2026-12-19-audio-run-in.md`): after this many, the
 /// frames sent were the full run's in 794 of 800 stereo starts; twice as many barely did better.
 pub(crate) const RUN_IN: u64 = 512;
+
+/// Where a run's audio is cut, and where its own frames start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Run {
+    /// The first segment's start, whichever segment the run starts at: the frames count from
+    /// there, so every run's frames fall where the full run's do.
+    pub(crate) from_ns: i64,
+    /// For a run from a later segment, that segment's start: the frames shown before it
+    /// belong to earlier segments and aren't sent.
+    pub(crate) later_ns: Option<i64>,
+    /// For a run from a later segment, the frames encoded and left out before the first it
+    /// sends ([`Start`]).
+    pub(crate) run_in: u64,
+}
+
+impl Run {
+    /// A run from segment `from` of those starting at `starts`.
+    pub(crate) fn of(starts: &[i64], from: usize) -> Self {
+        Self {
+            from_ns: starts.first().copied().unwrap_or(0),
+            later_ns: starts.get(from).copied().filter(|_| from > 0),
+            run_in: RUN_IN,
+        }
+    }
+
+    /// A run beside copied video, which takes the stream from its first sample, at `zero_ns`:
+    /// one whose video starts at `later_ns` leaves out the frames shown before it.
+    pub(crate) fn beside_copied(zero_ns: i64, later_ns: Option<i64>) -> Self {
+        Self {
+            from_ns: zero_ns,
+            later_ns,
+            run_in: RUN_IN,
+        }
+    }
+}
 
 /// Where a run cuts its audio and starts its encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

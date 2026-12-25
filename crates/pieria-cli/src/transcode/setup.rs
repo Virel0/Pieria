@@ -240,7 +240,10 @@ pub(crate) fn sound(
 }
 
 /// The stream `--audio` names by its place in `report`.
-fn audio_stream(report: &Report, index: usize) -> Result<&pieria_probe::Stream, Failure> {
+pub(crate) fn audio_stream(
+    report: &Report,
+    index: usize,
+) -> Result<&pieria_probe::Stream, Failure> {
     report
         .streams
         .get(index)
@@ -248,11 +251,7 @@ fn audio_stream(report: &Report, index: usize) -> Result<&pieria_probe::Stream, 
         .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))
 }
 
-/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
-/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
-/// first edit that shows media and the video's times include the empty edits; in a transport
-/// stream, its first presentation time. An AVI file's audio, which `pieria-audio` doesn't decode, is
-/// refused (status 4).
+/// When the audio stream `o` asks for shows its first sample ([`first_sample_ns`]); 0 without one.
 pub(crate) fn audio_zero(
     source: &std::fs::File,
     file: &File<'_>,
@@ -262,7 +261,19 @@ pub(crate) fn audio_zero(
     let Some(wanted) = &o.audio else {
         return Ok(0);
     };
-    let stream = audio_stream(report, wanted.stream)?;
+    first_sample_ns(source, file, audio_stream(report, wanted.stream)?)
+}
+
+/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
+/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
+/// first edit that shows media and the video's times include the empty edits; in a transport
+/// stream, its first presentation time. An AVI file's audio, which `pieria-audio` doesn't decode, is
+/// refused (status 4).
+pub(crate) fn first_sample_ns(
+    source: &std::fs::File,
+    file: &File<'_>,
+    stream: &pieria_probe::Stream,
+) -> Result<i64, Failure> {
     let mkv = match file {
         File::Matroska(mkv) => mkv,
         File::Mp4(movie) => {

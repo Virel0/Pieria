@@ -49,7 +49,8 @@ mod timeline;
 pub(crate) use copying::Copying;
 pub(crate) use queue::Queue;
 pub(crate) use setup::{AudioFrame, AudioSetup, Become, Described};
-use start::{Kept, RUN_IN, Start, trim_block};
+pub(crate) use start::Run;
+use start::{Kept, Start, trim_block};
 use timeline::Timeline;
 
 /// The samples an AAC frame holds.
@@ -77,31 +78,6 @@ pub(crate) enum Message {
     Setup(AudioSetup),
     Frame(AudioFrame),
     End(Result<(), Failure>),
-}
-
-/// Where a run's audio is cut, and where its own frames start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Run {
-    /// The first segment's start, whichever segment the run starts at: the frames count from
-    /// there, so every run's frames fall where the full run's do.
-    pub(crate) from_ns: i64,
-    /// For a run from a later segment, that segment's start: the frames shown before it
-    /// belong to earlier segments and aren't sent.
-    pub(crate) later_ns: Option<i64>,
-    /// For a run from a later segment, the frames encoded and left out before the first it
-    /// sends ([`start`]).
-    pub(crate) run_in: u64,
-}
-
-impl Run {
-    /// A run from segment `from` of those starting at `starts`.
-    pub(crate) fn of(starts: &[i64], from: usize) -> Self {
-        Self {
-            from_ns: starts.first().copied().unwrap_or(0),
-            later_ns: starts.get(from).copied().filter(|_| from > 0),
-            run_in: RUN_IN,
-        }
-    }
 }
 
 /// Starts a thread in `scope` that decodes and encodes the audio of the file named `name` as
@@ -226,7 +202,7 @@ impl<'w> Job<'w> {
         let run = Run {
             from_ns,
             later_ns: None,
-            run_in: RUN_IN,
+            run_in: start::RUN_IN,
         };
         Self::of(wanted, (run, zero_ns))
     }

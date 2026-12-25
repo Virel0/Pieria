@@ -110,7 +110,7 @@ use crate::open;
 use crate::{Failure, USAGE, failure, print_json};
 
 mod aspect;
-mod audio;
+pub(crate) mod audio;
 mod cutting;
 mod encode;
 mod encoders;
@@ -121,7 +121,7 @@ mod options;
 mod output;
 mod placement;
 mod reading;
-mod setup;
+pub(crate) mod setup;
 mod units;
 mod vc1;
 mod video;

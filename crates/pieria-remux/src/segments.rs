@@ -20,6 +20,8 @@ pub struct Segmenter {
     clocks: (Clock, Option<Clock>),
     video: VecDeque<Packet>,
     audio: VecDeque<Packet>,
+    /// Whether every audio frame has come.
+    audio_ended: bool,
 }
 
 impl Segmenter {
@@ -34,6 +36,7 @@ impl Segmenter {
             clocks,
             video: VecDeque::new(),
             audio: VecDeque::new(),
+            audio_ended: false,
         }
     }
 
@@ -44,6 +47,13 @@ impl Segmenter {
             Role::Video => self.video.push_back(packet),
             Role::Audio => self.audio.push_back(packet),
         }
+        self.place(false)
+    }
+
+    /// Says that no more audio comes, and gives back the video frames that waited for it: those
+    /// after them aren't held.
+    pub fn end_audio(&mut self) -> Vec<(usize, Packet)> {
+        self.audio_ended = true;
         self.place(false)
     }
 
@@ -64,7 +74,7 @@ impl Segmenter {
         loop {
             let take_video = match (self.video.front(), self.audio.front()) {
                 (Some(v), Some(a)) => !self.before(a, v),
-                (Some(_), None) => !has_audio || end,
+                (Some(_), None) => !has_audio || self.audio_ended || end,
                 (None, Some(_)) => false,
                 (None, None) => break,
             };

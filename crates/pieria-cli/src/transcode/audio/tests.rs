@@ -2,6 +2,7 @@ use std::sync::mpsc;
 
 use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
 
+use super::start::RUN_IN;
 use super::*;
 
 const S: i64 = 1_000_000_000;

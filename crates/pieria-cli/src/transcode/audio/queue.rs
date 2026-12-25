@@ -75,6 +75,14 @@ impl Queue {
         }
     }
 
+    /// The next frame, or none once the stream has ended.
+    pub(crate) fn frame(&mut self) -> Result<Option<AudioFrame>, Failure> {
+        while self.held.is_none() && !self.ended {
+            self.next()?;
+        }
+        Ok(self.held.take())
+    }
+
     /// Takes the next message: a frame into `held`, the setup, or the end.
     fn next(&mut self) -> Result<(), Failure> {
         match self.receive.recv() {

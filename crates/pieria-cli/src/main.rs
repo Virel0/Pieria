@@ -54,7 +54,8 @@
 //! (`gpu-decode` and `transcode` take no `--threads`, so always). A host that runs them in the
 //! background should also start them at a low priority (`docs/decisions/threads.md`). `--threads N`
 //! sets the count, and `--threads 1` runs the job on one thread. `remux` starts at most one thread
-//! beside its own, to read ahead, so it doesn't measure.
+//! beside its own, to read ahead, and four to convert audio, whatever `--threads` says, so it
+//! doesn't measure.
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -146,7 +147,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--copy-tags] [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
-                    [--threads N]
+                    [--audio-codec copy|flac|alac] [--channels 1|2|6]
+                    [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
        pieria remux FILE OUT --format mkv [--streams N,N,...]

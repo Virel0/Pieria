@@ -90,15 +90,28 @@ impl Fmp4 {
         })
     }
 
-    fn add_host_aac(&mut self, tag: Option<&str>, layout: crate::HostAac) -> Result<(), Error> {
+    /// Adds the audio track `track` describes beside the video, for frames made anew rather
+    /// than copied: their times come in its ticks. `tag` is the source's language.
+    pub fn add_audio(&mut self, track: TrackSetup, tag: Option<&str>) -> Result<(), Error> {
         if self.tracks.len() != 1 {
-            return Err(unsupported("two audio tracks in a host fragment"));
+            return Err(unsupported("two audio tracks in a copy"));
         }
+        let rate = track.timescale;
+        self.tracks.push(TrackSetup {
+            id: AUDIO_ID,
+            language: tag.and_then(language),
+            ..track
+        });
+        self.clocks[1] = (Clock { timescale: rate }, rate);
+        Ok(())
+    }
+
+    fn add_host_aac(&mut self, tag: Option<&str>, layout: crate::HostAac) -> Result<(), Error> {
         let rate = 48_000;
-        self.tracks.push(pieria_fmp4::TrackSetup {
+        let track = TrackSetup {
             id: AUDIO_ID,
             timescale: rate,
-            language: tag.and_then(language),
+            language: None,
             entry: SampleEntry::Audio {
                 sample_rate: rate,
                 channels: u16::from(layout.channels()),
@@ -106,9 +119,8 @@ impl Fmp4 {
                 codec: matroska_audio(&Codec::Aac, &layout.config(), || Ok(Vec::new()))?,
             },
             extra: Vec::new(),
-        });
-        self.clocks[1] = (crate::Clock { timescale: rate }, rate);
-        Ok(())
+        };
+        self.add_audio(track, tag)
     }
 
     /// The init segment.
