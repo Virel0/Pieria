@@ -114,6 +114,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria probe-source
        pieria keyframes-source [STREAM]
        pieria keyframes-source STREAM --avc-idr
+       pieria schedule-source 0 1 --m2ts-window
+       pieria segment-source 0 1 first|START_NS end|END_NS --m2ts-window
        pieria keyframes-source 0 --m2ts-avc
        pieria segment-source 0 1 first|START_NS end|END_NS --m2ts-avc
        pieria subtitles-source STREAM --to webvtt
@@ -227,7 +229,13 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             if option == "--m2ts-avc"
                 && (command == "segment-source" || command == "keyframes-source") =>
         {
-            ranges::m2ts_job(command, rest)
+            ranges::m2ts_job(command, rest, false)
+        }
+        [command, rest @ .., option]
+            if option == "--m2ts-window"
+                && (command == "schedule-source" || command == "segment-source") =>
+        {
+            ranges::m2ts_job(command, rest, true)
         }
         [command, rest @ ..]
             if command == "segment-source"

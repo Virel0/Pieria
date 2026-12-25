@@ -1,6 +1,9 @@
 //! Short M2TS sources can be checked in full within one host budget. Make a lossless
 //! conversion to the existing writer's sample format. Index and cut use the same checks.
 
+mod schedule;
+pub(super) use schedule::{schedule, window};
+
 use pieria_core::{Error, Limits, Source, read_exact_at};
 use pieria_headers::{aac, h264, nal};
 use pieria_probe::{AudioProfile, Chroma, Codec, Details, Keyframe, KeyframeList};
@@ -41,36 +44,7 @@ impl Clip {
         read_exact_at(source, 0, &mut bytes)?;
         let [video, audio] = pieria_ts::avc_clip(&bytes, limits)?;
         let report = pieria_probe::probe(&bytes, limits)?;
-        let [v, a] = report.streams.as_slice() else {
-            return Err(unsupported());
-        };
-        let (Details::Video(pic), Details::Audio(sound)) = (&v.details, &a.details) else {
-            return Err(unsupported());
-        };
-        if v.codec != Codec::H264
-            || a.codec != Codec::Aac
-            || pic.hdr.is_some()
-            || pic.dolby_vision.is_some()
-            || pic.hdr10_plus
-            || pic.chroma != Some(Chroma::Yuv420)
-            || pic.bit_depth != Some(8)
-            || pic.interlaced != Some(false)
-            || sound.profile != Some(AudioProfile::AacLc)
-            || sound.sample_rate != Some(48000)
-            || sound.channels != Some(2)
-        {
-            return Err(unsupported());
-        }
-        let (num, den) = pic.frame_rate.ok_or_else(unsupported)?;
-        if num == 0
-            || den == 0
-            || den > 1001
-            || !(15..=60).contains(&(num / den))
-            || 90000 * den % num != 0
-        {
-            return Err(unsupported());
-        }
-        let step = i64::try_from(90000 * den / num).map_err(|_| unsupported())?;
+        let (pic, step) = format(&report)?;
         let origin = pts(video.first().ok_or_else(unsupported)?)?
             .min(pts(audio.first().ok_or_else(unsupported)?)?);
         let (mut samples, record, keyframes) = pictures(video, origin, step, limits)?;
@@ -82,7 +56,7 @@ impl Clip {
         {
             return Err(unsupported());
         }
-        soundtrack(&mut samples, audio, origin, end)?;
+        soundtrack(&mut samples, audio, origin, 0, end, true)?;
         samples.sort_by_key(|s| s.dts);
         Ok(Self {
             index: KeyframeList {
@@ -112,60 +86,66 @@ impl Clip {
         {
             return Err(unsupported());
         }
-        let mut writer = Writer::new(&[
-            StreamSetup {
-                pid: 256,
-                codec: pieria_ts::Codec::H264 {
-                    record: self.record,
-                },
-                language: None,
-            },
-            StreamSetup {
-                pid: 257,
-                codec: pieria_ts::Codec::Aac {
-                    config: vec![0x11, 0x90],
-                },
-                language: None,
-            },
-        ])?;
-        let mut out = vec![];
-        writer.start_chunk(&mut out);
-        let (mut picture, mut sound) = (false, false);
-        for sample in self.samples {
-            let time = ns(sample.pts);
-            if start.is_some_and(|a| time < a) || end.is_some_and(|b| time >= b) {
-                continue;
-            }
-            if sample.stream == 0 {
-                if !picture && !sample.keyframe {
-                    return Err(unsupported());
-                }
-                picture = true;
-            } else {
-                sound = true;
-            }
-            writer.write_frame(
-                &Frame {
-                    stream: sample.stream,
-                    pts: sample.pts,
-                    dts: sample.dts,
-                    keyframe: sample.keyframe,
-                    data: &sample.data,
-                },
-                &mut out,
-            )?;
-            if out.len() > 16 * 1024 * 1024 {
-                return Err(unsupported());
-            }
-        }
-        writer.end_chunk(&mut out);
-        if !picture || !sound || out.len() > 16 * 1024 * 1024 {
-            return Err(unsupported());
-        }
-        Ok(out)
+        emit(self.samples, self.record, start, end)
     }
 }
 
+fn emit(
+    samples: Vec<Sample>,
+    record: Vec<u8>,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<Vec<u8>, Error> {
+    let mut writer = Writer::new(&[
+        StreamSetup {
+            pid: 256,
+            codec: pieria_ts::Codec::H264 { record },
+            language: None,
+        },
+        StreamSetup {
+            pid: 257,
+            codec: pieria_ts::Codec::Aac {
+                config: vec![0x11, 0x90],
+            },
+            language: None,
+        },
+    ])?;
+    let mut out = vec![];
+    writer.start_chunk(&mut out);
+    let (mut picture, mut sound) = (false, false);
+    for sample in samples {
+        let time = ns(sample.pts);
+        if start.is_some_and(|a| time < a) || end.is_some_and(|b| time >= b) {
+            continue;
+        }
+        if sample.stream == 0 {
+            if !picture && !sample.keyframe {
+                return Err(unsupported());
+            }
+            picture = true;
+        } else {
+            sound = true;
+        }
+        writer.write_frame(
+            &Frame {
+                stream: sample.stream,
+                pts: sample.pts,
+                dts: sample.dts,
+                keyframe: sample.keyframe,
+                data: &sample.data,
+            },
+            &mut out,
+        )?;
+        if out.len() > 16 * 1024 * 1024 {
+            return Err(unsupported());
+        }
+    }
+    writer.end_chunk(&mut out);
+    if !picture || !sound || out.len() > 16 * 1024 * 1024 {
+        return Err(unsupported());
+    }
+    Ok(out)
+}
 fn pts(p: &Payload) -> Result<i64, Error> {
     p.pts
         .and_then(|t| t.try_into().ok())
@@ -178,10 +158,12 @@ fn soundtrack(
     samples: &mut Vec<Sample>,
     audio: Vec<Payload>,
     origin: i64,
+    start: i64,
     end: i64,
+    last: bool,
 ) -> Result<(), Error> {
     let mut time = pts(audio.first().ok_or_else(unsupported)?)? - origin;
-    if time > 1920 {
+    if time < 0 || time > start + 1920 {
         return Err(unsupported());
     }
     for p in audio {
@@ -214,7 +196,7 @@ fn soundtrack(
             time += 1920;
         }
     }
-    if time.abs_diff(end) > 1920 {
+    if (last && time.abs_diff(end) > 1920) || (!last && time < end) {
         return Err(unsupported());
     }
     Ok(())
@@ -375,4 +357,38 @@ impl Config {
         }
         Ok((header.idr, frame))
     }
+}
+
+fn format(report: &pieria_probe::Report) -> Result<(&pieria_probe::Video, i64), Error> {
+    let [v, a] = report.streams.as_slice() else {
+        return Err(unsupported());
+    };
+    let (Details::Video(pic), Details::Audio(sound)) = (&v.details, &a.details) else {
+        return Err(unsupported());
+    };
+    if v.codec != Codec::H264
+        || a.codec != Codec::Aac
+        || pic.hdr.is_some()
+        || pic.dolby_vision.is_some()
+        || pic.hdr10_plus
+        || pic.chroma != Some(Chroma::Yuv420)
+        || pic.bit_depth != Some(8)
+        || pic.interlaced != Some(false)
+        || sound.profile != Some(AudioProfile::AacLc)
+        || sound.sample_rate != Some(48000)
+        || sound.channels != Some(2)
+    {
+        return Err(unsupported());
+    }
+    let (num, den) = pic.frame_rate.ok_or_else(unsupported)?;
+    if num == 0
+        || den == 0
+        || den > 1001
+        || !(15..=60).contains(&(num / den))
+        || 90000 * den % num != 0
+    {
+        return Err(unsupported());
+    }
+    let step = i64::try_from(90000 * den / num).map_err(|_| unsupported())?;
+    Ok((pic, step))
 }
