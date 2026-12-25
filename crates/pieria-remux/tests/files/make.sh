@@ -411,6 +411,14 @@ for kind in fmp4 mpegts; do
   rm -r hls
 done
 
+# 14 s of bursts of tone in FLAC beside HEVC, longer than the 512 to 528 frames of 1,024 samples
+# that a copy from a later segment encodes before its first.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc=s=64x64:r=2 \
+  -f lavfi -i 'aevalsrc=0.02*sin(3000*t)*gt(sin(5*t)\,0.6):s=48000' -t 14 \
+  -c:v libx265 -preset fast -crf 45 -x265-params log-level=error:bframes=0:keyint=4:info=0 \
+  -c:a flac -sample_fmt s16 hevc-flac-long.mkv
+
 # AAC in LATM at 48 kHz, from ffmpeg's encoder through a transport stream into Matroska, which
 # ffmpeg writes as an A_MS/ACM track of LOAS frames. Then the segments ffmpeg's HLS muxer makes
 # of it with Melete's copy options and no video, as for the audio alone above. ffmpeg's MP4

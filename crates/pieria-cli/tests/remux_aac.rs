@@ -77,6 +77,12 @@ fn in_fmp4(init: &[u8], segment: &[u8], n: usize) -> Vec<Frame> {
 
 /// The same of a transport stream, whose AAC frames come several to a packet behind headers.
 fn in_ts(segment: &[u8], n: usize) -> Vec<Frame> {
+    // 1,024 samples at 16 kHz.
+    in_ts_of(segment, n, 5760)
+}
+
+/// The same where an audio frame lasts `frame` ticks.
+fn in_ts_of(segment: &[u8], n: usize, frame: i64) -> Vec<Frame> {
     let limits = Limits::default();
     let ts = pieria_ts::read(segment, &limits).unwrap();
     let mut out = Vec::new();
@@ -92,8 +98,7 @@ fn in_ts(segment: &[u8], n: usize) -> Vec<Frame> {
             let Some(h) = rest.get(..7) else { break };
             assert_eq!((h[0], h[1] & 0xF6), (0xFF, 0xF0), "an ADTS header");
             let len = usize::from(h[3] & 3) << 11 | usize::from(h[4]) << 3 | usize::from(h[5] >> 5);
-            // 1,024 samples at 16 kHz.
-            let at = shown + k * 5760;
+            let at = shown + k * frame;
             out.push((at, at, rest[7..len].to_vec()));
             rest = &rest[len..];
         }
@@ -173,6 +178,33 @@ fn a_copy_from_a_later_segment_has_the_from_start_copys_audio() {
         assert!(sound(&full).len() > 15, "{format}");
         assert!(sound(&full) == sound(&later), "{format}");
     }
+}
+
+/// The copy from the file's start encodes 564 frames before the second segment (one before the
+/// sound, then 562.5 frames' worth), the later one the last 512 to 528 of those. Both then have the same state, which `transcode`'s measurements found
+/// after most starts, not all.
+#[test]
+fn a_later_copy_has_the_same_audio_after_a_run_in_shorter_than_what_comes_before() {
+    let sound = |test: &str, from: &[&str]| {
+        let always = ["--starts", "0,12000000000", "--format", "ts"];
+        let aac = ["--audio-codec", "aac", "--offset-ms", "10000"];
+        let extra = [&always[..], &aac, from].concat();
+        let (out, dir) = remux_file("hevc-flac-long.mkv", test, &extra);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{test}: {said}");
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap_or_default();
+        let files = TS.map(read);
+        let _ = std::fs::remove_dir_all(&dir);
+        files
+    };
+    let full = sound("long-full", &[]);
+    let later = sound("long-later", &["--from", "1"]);
+    assert!(later[0].is_empty());
+    let frames = |data: &[u8]| in_ts_of(data, 1, 1920);
+    assert_eq!(frames(&full[0]).len(), 564);
+    let (full, later) = (frames(&full[1]), frames(&later[1]));
+    assert!(full.len() > 90 && times(&full) == times(&later));
+    assert!(full == later, "other bytes");
 }
 
 #[test]
