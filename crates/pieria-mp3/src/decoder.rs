@@ -29,6 +29,8 @@ pub struct Decoder {
     /// The frame being decoded's main data, kept to reuse its memory.
     main: Vec<u8>,
     channels: [Channel; 2],
+    /// None until the first Layer III frame.
+    work: Option<Box<Work>>,
     out: Vec<f32>,
 }
 
@@ -38,13 +40,27 @@ struct Channel {
     polyphase: Polyphase,
 }
 
-/// One granule's work space.
+/// One granule's work space, kept from one to the next to reuse its memory: nothing in it is read
+/// before the granule at hand has written it.
+#[derive(Debug, Clone)]
 struct Work {
     values: [i32; 576],
     lines: [[f32; 576]; 2],
     tops: [usize; 2],
     factors: [ScaleFactors; 2],
     slots: [[f32; 32]; 18],
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            values: [0; 576],
+            lines: [[0.0; 576]; 2],
+            tops: [0; 2],
+            factors: [ScaleFactors::default(); 2],
+            slots: [[0.0; 32]; 18],
+        }
+    }
 }
 
 impl Decoder {
@@ -93,11 +109,15 @@ impl Decoder {
         self.reservoir.drain(..excess);
         let channels = header.channels();
         let samples = header.samples();
-        self.out.clear();
         self.out.resize(channels * samples, 0.0);
         let decoded = if whole {
-            self.granules(&header, &side, &main)
+            // Writes every sample, unless it fails.
+            let mut work = self.work.take().unwrap_or_default();
+            let decoded = self.granules(&header, &side, &main, &mut work);
+            self.work = Some(work);
+            decoded
         } else {
+            self.out.fill(0.0);
             Ok(())
         };
         self.main = main;
@@ -140,18 +160,17 @@ impl Decoder {
         Ok((block, length))
     }
 
-    fn granules(&mut self, header: &Header, side: &SideInfo, main: &[u8]) -> Result<(), Error> {
+    fn granules(
+        &mut self,
+        header: &Header,
+        side: &SideInfo,
+        main: &[u8],
+        work: &mut Work,
+    ) -> Result<(), Error> {
         let bands = Bands::of(header.rate_table());
         let channels = header.channels();
         let samples = header.samples();
         let intensity = header.mode == 1 && header.mode_extension & 1 == 1;
-        let mut work = Work {
-            values: [0; 576],
-            lines: [[0.0; 576]; 2],
-            tops: [0; 2],
-            factors: [ScaleFactors::default(); 2],
-            slots: [[0.0; 32]; 18],
-        };
         let mut first = [ScaleFactors::default(); 2];
         let mut pos = 0usize;
         for (gr, granule) in side.granules.iter().enumerate().take(header.granules()) {
@@ -191,7 +210,7 @@ impl Decoder {
                 stereo::joint(header, right, factors, &bands, &mut work.lines)?;
             }
             for (ch, g) in granule.iter().enumerate().take(channels) {
-                self.synthesize(g, &bands, &mut work, ch, gr * 576 + ch * samples);
+                self.synthesize(g, &bands, work, ch, gr * 576 + ch * samples);
             }
         }
         Ok(())
@@ -222,3 +241,6 @@ impl Decoder {
         state.polyphase.granule(&work.slots, out);
     }
 }
+
+#[cfg(test)]
+mod tests;

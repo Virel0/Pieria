@@ -5,6 +5,7 @@ mod extended;
 mod layouts;
 mod rate;
 mod sets;
+mod slots;
 mod wide;
 mod writer;
 
