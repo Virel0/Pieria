@@ -43,6 +43,7 @@ fn near(value: Option<u8>) -> Near {
         motion: [mvpred::Around::default(); 2],
         still: 0,
         seen: [[0; 2]; 2],
+        direct: [None; 2],
         left_modes: [if there { 2 } else { NO_MODE }; 4],
         above_modes: [if there { 2 } else { NO_MODE }; 4],
     }
@@ -136,7 +137,7 @@ fn a_b_picture_takes_the_past_the_future_or_the_mean_of_both() {
         y: 16,
         width: 96,
     };
-    let coded = |of: &dyn Fn(isize, isize) -> u8| {
+    let beside = |beside, of: &dyn Fn(isize, isize) -> u8| {
         let block = samples(|p, x, y| {
             let at = (32 + x as isize, 16 + y as isize);
             if p > 0 { 100 } else { of(at.0, at.1) }
@@ -146,8 +147,10 @@ fn a_b_picture_takes_the_past_the_future_or_the_mean_of_both() {
         for motion in &mut near.motion {
             motion.left = [Motion::Moves([60, 40]); 2];
         }
+        near.direct = beside;
         Analyst::new(24).code(&block, &near, Some(&from), &mut Vec::new())
     };
+    let coded = |of: &dyn Fn(isize, isize) -> u8| beside([None; 2], of);
     let first = coded(&|x, y| wave(x + 2, y, -15)).mb;
     assert_eq!(
         (first.kind, first.lists[0]),
@@ -164,4 +167,10 @@ fn a_b_picture_takes_the_past_the_future_or_the_mean_of_both() {
     // A quarter off in one is made up for by a quarter the other way in the other.
     let vectors = both.mv.iter().flatten().flatten();
     assert!(vectors.clone().all(|v| v.abs_diff(4) <= 1), "{:?}", both.mv);
+    // Unless it costs no more than it does beside, and that was found by searches.
+    let of = |x, y| wave(x + 1, y + 1, 0);
+    let dear = Some(1 << 20);
+    let kinds = [[dear; 2], [dear, None], [Some(1); 2]].map(|d| beside(d, &of).mb.kind);
+    let whole = Kind::Inter(Split::Whole);
+    assert_eq!(kinds, [Kind::Direct, whole, whole]);
 }

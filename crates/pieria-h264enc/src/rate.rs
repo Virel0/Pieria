@@ -108,7 +108,7 @@ pub enum Rate {
         /// The bits it holds. Pictures are held to sizes at which a decoder that waits until it
         /// is nine tenths full has each in time: where even the coarsest quantiser spends more
         /// than the rate has, blocks go without what mends the least. Some may still come late at
-        /// rates that have next to no bits for each macroblock, about five or fewer.
+        /// rates that have next to no bits for each macroblock, about a dozen or fewer.
         buffer: u64,
     },
 }
@@ -381,7 +381,7 @@ impl Control {
         let own = self.bits(&load, f64::from(qp));
         // With no room if all goes wrong, it is held near the model. A key picture may have more of
         // what is left, as others are predicted from it and the next one is far.
-        let part = if load.role == Role::Key { 2.0 } else { 4.0 };
+        let part = if load.role == Role::Key { 2.0 } else { 5.0 };
         let tight = (1.5 * own).min(held / part).max(0.0);
         let spare = (worst - SPARE * buffer - need.1).max(tight);
         let allowed = (OVER * own + BESIDE * most * self.time).min(spare);

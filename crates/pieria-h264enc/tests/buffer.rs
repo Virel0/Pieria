@@ -125,9 +125,80 @@ fn no_picture_comes_late_where_the_coarsest_quantiser_would_do() {
     }
 }
 
+/// A tone from 0 to 255 at (`x`, `y`) of the texture `seed`: random ones at the corners of cells
+/// of `cell` samples, and between those in proportion.
+fn texture((x, y): (f64, f64), cell: f64, seed: i64) -> f64 {
+    let (x, y) = (x / cell, y / cell);
+    let (across, down) = (x - x.floor(), y - y.floor());
+    let corner = |a: i64, b: i64| random(x.floor() as i64 + a, y.floor() as i64 + b, seed) as f64;
+    let row = |b| corner(0, b) * (1.0 - across) + corner(1, b) * across;
+    row(0) * (1.0 - down) + row(1) * down
+}
+
+/// 0 to 255 by `x`, `y` and `seed`.
+fn random(x: i64, y: i64, seed: i64) -> i64 {
+    let n = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+    let n = (n ^ seed.wrapping_mul(0xC2B2_AE3D)) as u64;
+    let n = (n ^ (n >> 15)).wrapping_mul(0x2545_F491_4F6C_DD1D);
+    ((n ^ (n >> 29)) & 255) as i64
+}
+
+/// Sample (`x`, `y`) of plane `p` of picture `f`: 35 still ones, 20 of a fast pan, 5 of a slow and
+/// blurred one, and then a slow one under noise.
+fn film(f: i64, p: i64, (x, y): (i64, i64)) -> u8 {
+    let side = if p == 0 { 1.0 } else { 2.0 };
+    let (at, t) = ((x as f64 * side, y as f64 * side), f as f64);
+    let moved = |dx: f64, dy: f64| (at.0 + dx * t, at.1 + dy * t);
+    let two = |at, [a, b]: [f64; 2], [m, n]: [i64; 2], share: f64| {
+        texture(at, a, m + p) * share + texture(at, b, n + p) * (1.0 - share)
+    };
+    let tone = match f {
+        ..35 => two(at, [5.0, 40.0], [3, 9], 0.6),
+        35..55 => texture(moved(31.0, 17.0), 6.0, 5 + p),
+        55..60 => two(moved(1.5, 0.7), [12.0, 60.0], [5, 9], 0.5),
+        _ => {
+            let noise = (random(x, y, 991 * f + p) - 128) * 10 / 128;
+            texture(moved(1.5, 0.7), 24.0, 5 + p) + noise as f64
+        }
+    };
+    tone.clamp(0.0, 255.0) as u8
+}
+
+#[test]
+fn no_picture_comes_late_when_a_scene_costs_far_more_than_the_ones_before() {
+    let mut raw = Vec::new();
+    for f in 0..76 {
+        let luma = (0..180).flat_map(|y| (0..320).map(move |x| (x, y)));
+        raw.extend(luma.map(|at| film(f, 0, at)));
+        let chroma = (0..90).flat_map(|y| (0..160).map(move |x| (x, y)));
+        raw.extend(chroma.flat_map(|at| [1, 2].map(|p| film(f, p, at))));
+    }
+    let (target, buffer) = (57_600, 115_200);
+    let rate = Rate::Bits {
+        target,
+        most: target,
+        buffer,
+    };
+    let left = |rate| {
+        let settings = Settings {
+            width: 320,
+            height: 180,
+            frame_rate: (5, 1),
+            rate,
+            ..SCENE
+        };
+        let coded = encoded(settings, 0, 4, &raw).unwrap();
+        least(&coded, (target as f64, buffer as f64), 5.0) / buffer as f64
+    };
+    let (coarsest, least) = (left(SCENE.rate), left(rate));
+    println!("{least:.3}, at the coarsest quantiser {coarsest:.3}");
+    assert!(coarsest > 0.5);
+    assert!(least >= 0.0, "{least:.3}");
+}
+
 #[test]
 fn no_picture_comes_late_where_even_the_coarsest_quantiser_takes_too_much() {
-    let target = 40_000;
+    let target = 25_000;
     let rate = Rate::Bits {
         target,
         most: target,
@@ -137,7 +208,7 @@ fn no_picture_comes_late_where_even_the_coarsest_quantiser_takes_too_much() {
         let raw = [scene(a, 0..50), scene(b, 50..100)].concat();
         let left = |rate| {
             let coded = encoded(Settings { rate, ..SCENE }, 100, 4, &raw).unwrap();
-            least(&coded, (4e4, 8e4), 25.0) / 8e4
+            least(&coded, (2.5e4, 5e4), 25.0) / 5e4
         };
         let (coarsest, least) = (left(SCENE.rate), left(rate));
         println!("{a} then {b}: {least:.2}, at the coarsest quantiser {coarsest:.2}");
@@ -148,23 +219,25 @@ fn no_picture_comes_late_where_even_the_coarsest_quantiser_takes_too_much() {
 
 #[test]
 fn an_easy_scene_after_a_hard_one_soon_has_the_rate_again() {
-    // Noise would take several times this at any quantiser, so it leaves the buffer low and the rate
-    // overspent.
-    let target = 60_000;
+    // Noise takes more than this even at the coarsest quantiser.
+    let target = 40_000;
     let rate = Rate::Bits {
         target,
         most: target,
         buffer: 2 * target,
     };
     let raw = [scene("noise", 0..100), scene("pan", 0..150)].concat();
-    let coded = encoded(Settings { rate, ..SCENE }, 0, 4, &raw).unwrap();
-    let second = |n: u64| {
-        let of = coded.iter().filter(|c| c.number / 25 == n);
-        of.map(|c| 8 * c.data.len() as u64).sum::<u64>() as f64 / target as f64
+    let seconds = |rate| -> Vec<f64> {
+        let coded = encoded(Settings { rate, ..SCENE }, 0, 4, &raw).unwrap();
+        let second = |n: u64| {
+            let of = coded.iter().filter(|c| c.number / 25 == n);
+            of.map(|c| 8 * c.data.len() as u64).sum::<u64>() as f64 / target as f64
+        };
+        (0..10).map(second).collect()
     };
-    let seconds: Vec<f64> = (0..10).map(second).collect();
-    println!("{seconds:.2?}");
-    assert!(seconds[..4].iter().sum::<f64>() > 4.0);
+    let (coarsest, seconds) = (seconds(SCENE.rate), seconds(rate));
+    println!("{seconds:.2?}, at the coarsest quantiser {coarsest:.2?}");
+    assert!(coarsest[..4].iter().all(|&s| s > 1.0));
     assert!(seconds[7..].iter().all(|&s| s > 0.7), "{seconds:.2?}");
 }
 

@@ -74,20 +74,20 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
   any number of threads. The tests hold streams, noise and cuts among them, to the buffer of
   annex C; the bound isn't a proof, as a picture's last macroblocks are estimated.
-- **Past the coarsest quantiser** a picture still has a way to take fewer bits: λ goes on growing as
-  if there were quantisers up to 75, so that blocks and at last whole macroblocks go without levels
-  that mend little for their bits, and intra macroblocks keep their means alone or nothing. Before,
-  a scene that needed the coarsest quantiser and more bits than came in lived on what the buffer
-  held, and ran it empty if the scene before had spent that. Coding a picture again would not have
-  helped, as those were at the coarsest quantiser already. How many times its estimate a picture
-  really took is made up for in the next ones, and a macroblock that takes an eighth of what its
-  picture has left is coded again coarser: at most 42 of 490,000 on the benchmark's clips.
+- **Past the coarsest quantiser** a picture still has a way to take fewer bits: λ goes on growing
+  as if there were quantisers up to 75, so that blocks and at last whole macroblocks go without
+  levels that mend little for their bits, and intra macroblocks keep their means alone or nothing.
+  Before, a scene that needed the coarsest quantiser and more bits than came in lived on what the
+  buffer held, and ran it empty if the scene before had spent that. Coding a picture again would
+  not have helped, as those were at the coarsest quantiser already. How many times its estimate a
+  picture really took is made up for in the next ones, and a macroblock that takes an eighth of
+  what its picture has left is coded again coarser: at most 67 of 490,000 on the benchmark's clips.
 - **What the buffer was tried on:** 960 pairs of synthetic scenes at 320x180, 75 pictures each. It
-  never ran empty, nor in the 235 of them where the coarsest quantiser from the start would have
-  emptied it; the version before failed 230. Of 1,280 random clips two failed, at one picture a
-  second and five bits a macroblock, where that quantiser took 80 and 570 times what came in. Of
-  777 random streams of any size and rate none failed that had 8 bits a macroblock, 150 more for
-  the picture and a buffer of two pictures.
+  never ran empty; the version before failed 230 of them, 16 of which the coarsest quantiser from
+  the start would have met. Of 2,180 random clips two failed, both at one picture a second and 5 to
+  13 bits a macroblock, where that quantiser took 50 and 350 times what the buffer holds. Of 777
+  random streams of any size and rate none failed that had 8 bits a macroblock, 150 more for the
+  picture and a buffer of two pictures.
 - **Memory is bounded up front:** the pictures waiting, in work and kept for others to be
   predicted from may take sixteen times what the host's `Limits` allow one allocation, 1 GiB by
   default. Fewer pictures are in work at once where that is too much, and a size is refused at
@@ -123,10 +123,10 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   architecture: nothing a row reads depends on when it is coded. Floating point is used by the
   rate control alone, and only operations every machine rounds alike.
 - **No `unsafe` outside `simd`:** a reconstructed picture is kept as one strip for each macroblock
-  row, one thread's alone while it is made and never changed once others may read it. Strips have the
-  picture's edges repeated beside them and are read where they lie. The first version copied the
-  lines a row's vectors can reach into a window for each row, some 20 MB a picture and reference
-  at 1080p, which B pictures would have doubled.
+  row, one thread's alone while it is made and never changed once others may read it. Strips have
+  the picture's edges repeated beside them and are read where they lie. The first version copied
+  the lines a row's vectors can reach into a window for each row, some 20 MB a picture and
+  reference at 1080p, which B pictures would have doubled.
 - **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops
   a profile put first: sums of absolute and transformed differences, the samples at half places,
   the forward transforms and quantisation. Each gives its twin's bits, so the streams stay as
@@ -135,6 +135,19 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   instructions for it: the edge filters, the intra predictors, the inverse transforms and the sums
   of squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
   `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`.
+- **Trials are left out where they seldom win,** each choice measured by bits and time, slow-moving
+  video first (`docs/benchmarks/2026-12-25-h264-cpu-encoder-trials.md`):
+  - *Direct prediction goes without a search* where it costs at most an eighth more than it does
+    left and above, if searches there found nothing better. So at most every other macroblock does:
+    with more, a wrong vector was handed on and one clip took 7 to 11 % more bits.
+  - *Smaller partitions* are tried where the whole one leaves enough and one quarter differs an
+    eighth more than another, from the lists of the whole one's best, to half samples only.
+  - *Smaller intra blocks* are tried in P and B pictures only where a whole intra one costs less
+    than inter prediction.
+  - *A list* whose whole vector does half as badly again as the other's isn't looked at closer.
+  - *Weights:* a B macroblock other than direct is charged 4 bits for what it costs those after it,
+    and an intra one in a P picture 3, which saved bits. 10 had been a guess.
+  These come from this project's own counts and measurements; no encoder's source was read.
 - **Exactness is checked** by reconstructing every picture in the encoder and comparing it, byte
   for byte, with what `pieria-h264` and ffmpeg decode: the tests hold 29 synthetic streams with
   ffmpeg's checksums, the fuzz target `h264_encode` decodes whatever it encodes and codes it

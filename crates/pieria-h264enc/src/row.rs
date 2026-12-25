@@ -241,6 +241,7 @@ fn lower(coded: &Coded, bits: [u32; 2]) -> Bottom {
         c: [u, v],
         motion: coded.motion().map(|[_, _, a, b]| [a, b]),
         modes: coded.lower_modes,
+        direct: coded.direct,
         bits,
     }
 }
@@ -294,6 +295,7 @@ fn near(left: Option<&Coded>, [above_left, above, above_right]: [Option<Bottom>;
         motion: [around(0), around(1)],
         still: 0,
         seen: [[0; 2]; 2],
+        direct: [left.and_then(|l| l.direct), above.and_then(|a| a.direct)],
         left_modes: left.map_or([NO_MODE; 4], |l| l.right_modes),
         above_modes: above.map_or([NO_MODE; 4], |a| a.modes),
     }

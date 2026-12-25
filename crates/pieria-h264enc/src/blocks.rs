@@ -23,6 +23,12 @@ fn scanned<const N: usize>(levels: &[i16; N], scan: &[u8; N]) -> [i16; N] {
     scan.map(|at| levels.get(usize::from(at)).copied().unwrap_or(0))
 }
 
+/// Whether a block has no levels. Without a branch at each, it is done in a few instructions.
+#[inline(always)]
+fn none<const N: usize>(levels: &[i16; N]) -> bool {
+    levels.iter().fold(0, |any, level| any | level) == 0
+}
+
 /// Codes a 4x4 block; its levels go to `out` if there are any.
 pub(crate) fn code_4x4(
     source: &[[u8; 4]; 4],
@@ -31,7 +37,7 @@ pub(crate) fn code_4x4(
     out: &mut Vec<i16>,
 ) -> Option<[[u8; 4]; 4]> {
     let levels = quant.levels_4x4(&forward_4x4(&residual(source, prediction)));
-    if levels == [0; 16] {
+    if none(&levels) {
         return None;
     }
     out.extend_from_slice(&scanned(&levels, &ZIGZAG_4X4));
@@ -46,7 +52,7 @@ pub(crate) fn code_8x8(
     out: &mut Vec<i16>,
 ) -> Option<[[u8; 8]; 8]> {
     let levels = quant.levels_8x8(&forward_8x8(&residual(source, prediction)));
-    if levels == [0; 64] {
+    if none(&levels) {
         return None;
     }
     out.extend_from_slice(&scanned(&levels, &ZIGZAG_8X8));
@@ -176,7 +182,7 @@ pub(crate) fn code_16x16(
         *levels = without_dc(quant.levels_4x4(&w));
         if !all {
             *levels = [0; 16];
-        } else if *levels != [0; 16] {
+        } else if !none(levels) {
             pattern.nonzero |= 1 << i;
             pattern.cbp = 15;
         }
@@ -260,7 +266,7 @@ impl Chroma {
             out.extend_from_slice(dc);
         }
         for (i, levels) in self.ac.iter().flatten().enumerate() {
-            if *levels != [0; 16] {
+            if !none(levels) {
                 pattern.nonzero |= 1 << (CHROMA_BITS as usize + i);
                 pattern.cbp = 2 << 4;
                 out.extend_from_slice(&scanned(levels, &ZIGZAG_4X4));
@@ -297,8 +303,8 @@ pub(crate) fn code_chroma(
     pattern
 }
 
-/// The same for an inter macroblock, or one that must be thrifty, whose levels must mend what their bits cost at `lambda`,
-/// those of other than DC terms by themselves too.
+/// The same for an inter macroblock, or one that must be thrifty, whose levels must mend what
+/// their bits cost at `lambda`, those of other than DC terms by themselves too.
 pub(crate) fn code_inter_chroma(
     source: &[[[u8; 8]; 8]; 2],
     picture: &mut [[[u8; 8]; 8]; 2],

@@ -39,6 +39,8 @@ pub(crate) struct Near {
     pub(crate) still: u8,
     /// By list, a vector the whole macroblock may well have moved by.
     pub(crate) seen: [Vector; 2],
+    /// The [`Coded::direct`] of the macroblocks left and above.
+    pub(crate) direct: [Option<u32>; 2],
     /// The prediction modes of the 4x4 blocks left, from the top, and above, from the left:
     /// DC's for a macroblock that isn't I_NxN, [`NO_MODE`] for none.
     pub(crate) left_modes: [u8; 4],
@@ -50,6 +52,8 @@ pub(crate) struct Near {
 pub(crate) struct Coded {
     pub(crate) mb: Mb,
     pub(crate) samples: Samples,
+    /// In a B picture, the cost of direct prediction where a search found nothing better.
+    pub(crate) direct: Option<u32>,
     /// The modes of its right 4x4 blocks and its lower ones, as [`Near`] gives them.
     pub(crate) right_modes: [u8; 4],
     pub(crate) lower_modes: [u8; 4],
@@ -151,6 +155,7 @@ impl Analyst {
                 ..Mb::default()
             },
             samples: *source,
+            direct: None,
             right_modes: [crate::intra::DC; 4],
             lower_modes: [crate::intra::DC; 4],
         }
@@ -178,6 +183,7 @@ impl Analyst {
         Coded {
             mb,
             samples: Samples { y: luma.y, c },
+            direct: None,
             right_modes: [r0, r1, r2, r3],
             lower_modes: [l0, l1, l2, r3],
         }

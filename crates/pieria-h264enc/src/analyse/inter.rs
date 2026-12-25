@@ -1,8 +1,10 @@
 //! The choice of a P or B picture's macroblocks: skipped or direct, one partition or several,
 //! each from the picture before, the one after or the mean of both, or intra.
 
+mod bounds;
 mod moves;
 
+use bounds::{uneven, usual};
 pub(super) use moves::motion;
 use moves::{Moves, chroma_by};
 
@@ -10,30 +12,31 @@ use super::{Analyst, Coded, From, Near};
 use crate::blocks::{Pattern, code_inter, code_inter_chroma, part, place};
 use crate::intra;
 use crate::mb::{BOTH, Kind, Lists, Mb, PAST, Split, Vector};
-use crate::motion::Search;
+use crate::motion::{Kept, Search};
 use crate::mvpred::{Motion, direct};
 use crate::pixels::{mean, sad, satd, satd_8x8};
 use crate::plane::Samples;
 
 /// The transformed differences, in λs, under which a macroblock's prediction is tried as it is
 /// (P_Skip or B_Skip), is taken without trying smaller partitions, and without trying intra.
-const TRY_SKIP: u32 = 40;
-const TRY_PARTS: u32 = 48;
+const TRY_SKIP: u32 = 24;
+const TRY_PARTS: u32 = 72;
 const TRY_INTRA: u32 = 64;
 
 /// Bits an intra macroblock takes more in a P picture than in an I picture, and in a B picture,
-/// about: its type's prefix, and what a prediction this smooth leaves to code beside inter
-/// ones.
-const P_INTRA: u32 = 10;
+/// about: its type's prefix, and in a B picture, which nothing is predicted from, what a
+/// prediction this smooth leaves to code beside inter ones.
+const P_INTRA: u32 = 3;
 const B_INTRA: u32 = 16;
 
-/// Bits of an inter type, but for those of its parts, about.
+/// Bits of an inter type, but for those of its parts, about: in a B picture with what it costs the
+/// macroblocks after it that their vectors are no longer the one direct prediction goes by.
 fn split_bits(b: bool, split: Split) -> u32 {
     match (b, split) {
         (false, Split::Whole) => 1,
         (false, Split::Quarters) => 7,
         (false, _) => 3,
-        (true, Split::Whole) => 0,
+        (true, Split::Whole) => 4,
         (true, _) => 6,
     }
 }
@@ -67,6 +70,8 @@ struct Bench<'a> {
     near: &'a Near,
     /// By list.
     searches: [Search<'a>; 2],
+    /// By list, what the whole macroblock's search found around its vector.
+    kept: [Kept; 2],
     /// The lists there are: list 0 alone in a P picture.
     lists: Lists,
     /// Direct prediction, if there is any and it reaches no further than vectors may.
@@ -93,6 +98,7 @@ impl Analyst {
             source,
             near,
             searches: from.windows.map(search),
+            kept: [Kept::new(), Kept::new()],
             lists: from.lists,
             direct: None,
         };
@@ -102,13 +108,20 @@ impl Analyst {
         }
         let skip = unsaid.map_or([[0; 2]; 2], |m| m.mv.map(|[first, ..]| first));
         bench.direct = unsaid.filter(|_| bench.b());
+        let usual = usual(near.direct);
+        if let Some(direct) = bench.direct.filter(|direct| direct.cost <= usual) {
+            return Coded {
+                direct: None,
+                ..self.moved(&bench, &direct, true, out)
+            };
+        }
         let moves = self.chosen(&bench, skip);
         let intra = self.lambda.of(if bench.b() { B_INTRA } else { P_INTRA });
         let limit = moves.cost.saturating_sub(intra);
         if limit > self.lambda.of(TRY_INTRA) {
-            // Smaller intra blocks are worth their time only where a whole one is near.
+            // Smaller intra blocks are worth their time only where a whole one is better.
             let (.., whole) = self.best_16x16(&source.y, near);
-            if whole < limit.saturating_mul(5) / 4 {
+            if whole < limit {
                 let start = out.len();
                 let luma = self.intra_luma(&source.y, near, limit, out);
                 if luma.cost < limit {
@@ -204,7 +217,7 @@ impl Analyst {
             mv: moves.mv,
             ..Mb::default()
         };
-        Some(inter(mb, Samples { y, c }))
+        Some(inter(mb, Samples { y, c }, moves.cost))
     }
 
     /// The best inter prediction, the vectors `skip` being ones to start from.
@@ -244,16 +257,16 @@ impl Analyst {
         if let Some(direct) = bench.direct.filter(|d| d.cost <= best.cost) {
             best = direct;
         }
-        if best.cost > self.lambda.of(TRY_PARTS) {
-            self.partitions(bench, whole.mv, &mut best);
+        if best.cost > self.lambda.of(TRY_PARTS) && uneven(&bench.source.y, &best.y) {
+            self.partitions(bench, (whole.lists, whole.mv), &mut best);
         }
         best
     }
 
-    /// Tries vectors for each quarter, and for the halves where the quarters' suggest it, and
-    /// puts what costs less than `best` in its place.
-    fn partitions(&self, bench: &Bench<'_>, whole: [Vector; 2], best: &mut Moves) {
-        let quarters = self.split(bench, Split::Quarters, &[(bench.lists, whole); 4]);
+    /// Tries vectors for each quarter from the lists of the `whole` macroblock's best, and for the
+    /// halves where the quarters' suggest it, and puts what costs less than `best` in its place.
+    fn partitions(&self, bench: &Bench<'_>, whole: (Lists, [Vector; 2]), best: &mut Moves) {
+        let quarters = self.split(bench, Split::Quarters, &[whole; 4]);
         let quarter = |b: usize| {
             let lists = quarters.lists.get(b).copied().unwrap_or(0);
             let mv = quarters.mv.map(|mv| mv.get(b).copied().unwrap_or_default());
@@ -362,24 +375,31 @@ impl Analyst {
             true => self.lambda.of(list_bits(split, lists)),
             false => 0,
         };
-        let run = |list: usize, search: &Search<'_>, expected, starts| {
+        // Whole vectors first. A list much worse at those isn't looked at closer.
+        let whole: [Option<(Vector, u32)>; 2] = std::array::from_fn(|list| {
+            let search = bench
+                .searches
+                .get(list)
+                .filter(|_| tries >> list & 1 == 1)?;
+            let (&from, starts) = expected.get(list).zip(starts.get(list))?;
+            Some(search.nearest(&block, at, from, starts))
+        });
+        let least = whole.iter().flatten().map(|&(_, cost)| cost).min();
+        let far = least.map_or(0, |least| least + least / 2);
+        let run = |list: usize| {
+            let (mv, _) = whole.get(list).copied()?.filter(|&(_, cost)| cost <= far)?;
+            let (search, kept) = bench.searches.get(list).zip(bench.kept.get(list))?;
+            let from = expected.get(list).copied()?;
+            let found = search.refine(&block, at, (from, mv), kept);
             let lists = 1 << list;
-            (tries & lists != 0).then(|| {
-                let found = search.run(&block, at, expected, starts);
-                let mut mv = [[0; 2]; 2];
-                if let Some(mv) = mv.get_mut(list) {
-                    *mv = found.mv;
-                }
-                Part {
-                    lists,
-                    mv,
-                    y: found.prediction,
-                    cost: found.cost + bits(lists),
-                }
+            Some(Part {
+                lists,
+                mv: [0, 1].map(|l| if l == list { found.mv } else { [0; 2] }),
+                y: found.prediction,
+                cost: found.cost + bits(lists),
             })
         };
-        let ([past, ahead], [from, other], [s0, s1]) = (&bench.searches, expected, starts);
-        let (past, ahead) = match (run(0, past, from, s0), run(1, ahead, other, s1)) {
+        let (past, ahead) = match (run(0), run(1)) {
             (Some(past), Some(ahead)) => (past, ahead),
             (Some(one), None) | (None, Some(one)) => return one,
             (None, None) => {
@@ -393,7 +413,8 @@ impl Analyst {
         };
         let mv = [past.mv[0], ahead.mv[1]];
         let y = mean(past.y, &ahead.y);
-        let vectors = self.lambda.vector(mv[0], from) + self.lambda.vector(mv[1], other);
+        let vectors =
+            self.lambda.vector(mv[0], expected[0]) + self.lambda.vector(mv[1], expected[1]);
         let both = Part {
             lists: BOTH,
             mv,
@@ -433,7 +454,7 @@ impl Analyst {
         if skips && mb.cbp == 0 {
             (mb.kind, mb.mvd) = (Kind::Skip, [[[0; 2]; 4]; 2]);
         }
-        inter(mb, Samples { y, c })
+        inter(mb, Samples { y, c }, moves.cost)
     }
 }
 
@@ -448,11 +469,12 @@ struct Place {
     tries: (Split, Lists),
 }
 
-/// An inter macroblock as what follows sees it.
-fn inter(mb: Mb, samples: Samples) -> Coded {
+/// An inter macroblock whose prediction costs `cost`, as what follows sees it.
+fn inter(mb: Mb, samples: Samples, cost: u32) -> Coded {
     Coded {
         mb,
         samples,
+        direct: matches!(mb.kind, Kind::Skip | Kind::Direct).then_some(cost),
         right_modes: [intra::DC; 4],
         lower_modes: [intra::DC; 4],
     }

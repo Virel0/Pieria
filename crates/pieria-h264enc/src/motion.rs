@@ -2,6 +2,8 @@
 //! for fast block motion estimation", IEEE Transactions on Circuits and Systems for Video
 //! Technology, 2002) from the best of the neighbours' vectors, then halves and quarters.
 
+use std::cell::OnceCell;
+
 use crate::cost::Lambda;
 use crate::interp::{self, Halves};
 use crate::mb::Vector;
@@ -41,6 +43,9 @@ pub(crate) struct Found<const W: usize, const H: usize> {
     pub(crate) cost: u32,
     pub(crate) prediction: [[u8; W]; H],
 }
+
+/// The samples at half places around a macroblock moved by a whole vector, kept for its parts.
+pub(crate) type Kept = OnceCell<(Vector, Halves)>;
 
 /// The nearest whole vector.
 fn whole(mv: Vector) -> Vector {
@@ -93,15 +98,16 @@ impl<'a> Search<'a> {
         Halves::new(self.window, (x, y), (W, H)).at((0, 0), mv.map(|v| v & 3))
     }
 
-    /// The best vector for `block`, the macroblock's part at (`ox`, `oy`), whose vector is
-    /// coded as its difference from `from`, starting from `starts` too.
-    pub(crate) fn run<const W: usize, const H: usize>(
+    /// The best whole vector, in whole samples, for `block`, the macroblock's part at (`ox`, `oy`),
+    /// and its cost by plain differences. Its vector is coded as its difference from `from`, and the
+    /// search starts from `starts` too.
+    pub(crate) fn nearest<const W: usize, const H: usize>(
         &self,
         block: &[[u8; W]; H],
         (ox, oy): (usize, usize),
         from: Vector,
         starts: &[Vector],
-    ) -> Found<W, H> {
+    ) -> (Vector, u32) {
         let (x, y) = ((self.x + ox) as isize, (self.y + oy) as isize);
         let cost = |[dx, dy]: Vector| {
             let rows = self.window.luma(x + isize::from(dx), y + isize::from(dy));
@@ -149,23 +155,39 @@ impl<'a> Search<'a> {
         ] {
             try_at(&mut best, [cx + dx, cy + dy]);
         }
-        self.refine(block, (x, y), from, best.0)
+        best
     }
 
-    /// The best vector around the whole one `at` for the block at (`x`, `y`) of the picture: the
-    /// halves next to it, then the quarters next to the best.
-    fn refine<const W: usize, const H: usize>(
+    /// The best vector around the whole one `whole` for the macroblock's part at (`ox`, `oy`): the
+    /// halves next to it, then the quarters next to the best. What the whole macroblock's search
+    /// finds around `whole` is `kept` for those of its parts after it.
+    pub(crate) fn refine<const W: usize, const H: usize>(
         &self,
         block: &[[u8; W]; H],
-        (x, y): (isize, isize),
-        from: Vector,
-        at: Vector,
+        (ox, oy): (usize, usize),
+        (from, whole): (Vector, Vector),
+        kept: &Kept,
     ) -> Found<W, H> {
-        let [ax, ay] = at;
-        let start = (x + isize::from(ax), y + isize::from(ay));
-        let halves = Halves::new(self.window, start, (W, H));
+        let [ax, ay] = whole;
+        let around = |(ox, oy): (usize, usize)| {
+            let (x, y) = ((self.x + ox) as isize, (self.y + oy) as isize);
+            let start = (x + isize::from(ax), y + isize::from(ay));
+            Halves::new(self.window, start, (W, H))
+        };
+        let kept = match (W, H) {
+            (16, 16) => Some(kept.get_or_init(|| (whole, around((0, 0))))),
+            _ => kept.get(),
+        };
+        let own;
+        let (halves, at) = match kept {
+            Some((of, halves)) if *of == whole => (halves, (ox, oy)),
+            _ => {
+                own = around((ox, oy));
+                (&own, (0, 0))
+            }
+        };
         let measure = |[dx, dy]: Vector| {
-            let prediction = halves.at((0, 0), [dx, dy]);
+            let prediction = halves.at(at, [dx, dy]);
             let mv = [4 * ax + dx, 4 * ay + dy];
             Found {
                 mv,
@@ -174,15 +196,28 @@ impl<'a> Search<'a> {
             }
         };
         let (mut centre, mut best) = ([0; 2], measure([0; 2]));
-        for step in [2, 1] {
-            let [cx, cy] = centre;
-            for [dx, dy] in [[0, -step], [-step, 0], [step, 0], [0, step]] {
-                let d = [cx + dx, cy + dy];
-                let found = measure(d);
-                // The limits are the whole vector's, so a fraction past them is left out.
-                if found.cost < best.cost && self.reaches(found.mv) {
-                    (centre, best) = (d, found);
-                }
+        let mut try_at = |d: Vector| {
+            let found = measure(d);
+            // The limits are the whole vector's, so a fraction past them is left out.
+            if found.cost < best.cost && self.reaches(found.mv) {
+                (centre, best) = (d, found);
+            }
+            (centre, found.cost)
+        };
+        let [(_, up), (_, left), (_, right), (moved, down)] =
+            [[0, -2], [-2, 0], [2, 0], [0, 2]].map(&mut try_at);
+        if moved == [0; 2] {
+            if (W, H) != (16, 16) {
+                // A part gains too little by quarters to look for them.
+                return best;
+            }
+            // The better quarters are towards the better halves.
+            try_at([0, if up <= down { -1 } else { 1 }]);
+            try_at([if left <= right { -1 } else { 1 }, 0]);
+        } else {
+            let [cx, cy] = moved;
+            for [dx, dy] in [[0, -1], [-1, 0], [1, 0], [0, 1]] {
+                try_at([cx + dx, cy + dy]);
             }
         }
         best
@@ -193,6 +228,18 @@ impl<'a> Search<'a> {
 mod tests {
     use super::*;
     use crate::plane::strip_of;
+
+    /// A whole search.
+    fn run<const W: usize, const H: usize>(
+        s: &Search<'_>,
+        block: &[[u8; W]; H],
+        at: (usize, usize),
+        (from, starts): (Vector, &[Vector]),
+        kept: &Kept,
+    ) -> Found<W, H> {
+        let whole = s.nearest(block, at, from, starts).0;
+        s.refine(block, at, (from, whole), kept)
+    }
 
     #[test]
     fn a_shift_is_found_and_stays_in_reach() {
@@ -207,7 +254,7 @@ mod tests {
                 std::array::from_fn(|x| wave(32.0 + x as f64 + dx, 16.0 + y as f64 + dy))
             });
             let s = Search::new(&w, (32, 16), 96, Lambda::new(10));
-            let found = s.run(&block, (0, 0), [0; 2], &[]);
+            let found = run(&s, &block, (0, 0), ([0; 2], &[]), &Kept::new());
             let [x, y] = found.mv.map(|v| f64::from(v) / 4.0);
             assert!(
                 (x - dx).abs() <= 0.25 && (y - dy).abs() <= 0.25,
@@ -218,8 +265,18 @@ mod tests {
             // Partitions find the same for their part.
             let part: [[u8; 8]; 8] =
                 std::array::from_fn(|y| std::array::from_fn(|x| block[8 + y][8 + x]));
-            let found = s.run(&part, (8, 8), found.mv, &[]);
-            assert_eq!(found.prediction, s.predict((8, 8), found.mv));
+            let from = (found.mv, &[][..]);
+            let kept = Kept::new();
+            let of_part = run(&s, &part, (8, 8), from, &kept);
+            assert_eq!(of_part.prediction, s.predict((8, 8), of_part.mv));
+            // A part's search keeps nothing for the others, the macroblock's does.
+            assert!(kept.get().is_none());
+            run(&s, &block, (0, 0), from, &kept);
+            let again = run(&s, &part, (8, 8), from, &kept);
+            assert_eq!(
+                (again.mv, again.prediction),
+                (of_part.mv, of_part.prediction)
+            );
         }
         // The vector wanted is out of reach, so the nearest in it is as far as it goes.
         let s = Search::new(&w, (0, 0), 96, Lambda::new(10));
@@ -240,7 +297,8 @@ mod tests {
                 assert_eq!(s.predict((0, 0), mv), [[200; 16]; 16], "{mv:?}");
                 assert_eq!(s.predict((8, 8), mv), [[200; 8]; 8], "{mv:?}");
             }
-            let found = s.run(&[[200; 8]; 8], (8, 8), [most, 0], &[]);
+            let from = ([most, 0], &[][..]);
+            let found = run(&s, &[[200; 8]; 8], (8, 8), from, &Kept::new());
             assert_eq!(found.prediction, [[200; 8]; 8]);
         }
     }

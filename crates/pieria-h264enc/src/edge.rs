@@ -16,6 +16,8 @@ pub(crate) struct Bottom {
     pub(crate) motion: [[Motion; 2]; 2],
     /// Its lower 4x4 blocks' prediction modes, as [`crate::analyse::Near`] gives them.
     pub(crate) modes: [u8; 4],
+    /// Its [`crate::analyse::Coded::direct`].
+    pub(crate) direct: Option<u32>,
     /// About how many bits it and the macroblocks to its left take, and would at the picture's
     /// own quantiser.
     pub(crate) bits: [u32; 2],
@@ -72,8 +74,10 @@ impl Line {
             }))
         });
         let [[a, b], [c, d]] = bottom.motion.map(|list| list.map(uses));
+        // A mode takes four bits, and no cost is 0.
         let [m0, m1, m2, m3] = bottom.modes;
-        let info = [m0, m1, m2, m3, a, b, c, d];
+        let info = [m0 | m1 << 4, m2 | m3 << 4, a | b << 1 | c << 2 | d << 3, 0];
+        let info = [u32::from_le_bytes(info), bottom.direct.unwrap_or(0)];
         let [past, ahead] = vectors;
         let values = [
             u64::from_le_bytes(y0),
@@ -82,7 +86,7 @@ impl Line {
             u64::from_le_bytes(v),
             past,
             ahead,
-            u64::from_le_bytes(info),
+            together(info),
             together(bottom.bits),
         ];
         for (word, value) in words.iter().zip(values) {
@@ -103,18 +107,20 @@ impl Line {
         {
             *y = *s;
         }
-        let [m0, m1, m2, m3, a, b, c, d] = info.to_le_bytes();
-        let motion = |vectors: u64, uses: [u8; 2]| {
+        let [info, direct] = apart(info);
+        let [m01, m23, uses, _] = info.to_le_bytes();
+        let motion = |vectors: u64, uses: u8| {
             let [x, y] = unpacked(vectors).map(Motion::Moves);
-            let [first, second] = uses.map(|uses| uses == 1);
+            let [first, second] = [uses & 1 != 0, uses & 2 != 0];
             let of = |uses, m| if uses { m } else { Motion::Without };
             [of(first, x), of(second, y)]
         };
         Some(Bottom {
             y,
             c: [u.to_le_bytes(), v.to_le_bytes()],
-            motion: [motion(past, [a, b]), motion(ahead, [c, d])],
-            modes: [m0, m1, m2, m3],
+            motion: [motion(past, uses), motion(ahead, uses >> 2)],
+            modes: [m01 & 15, m01 >> 4, m23 & 15, m23 >> 4],
+            direct: (direct != 0).then_some(direct),
             bits: apart(bits),
         })
     }
@@ -169,6 +175,7 @@ mod tests {
                     [Motion::Without, Motion::Moves([-1, 0])],
                 ],
                 modes: [0, 8, 2, 3],
+                direct: Some(1 << 24),
                 bits: [70_000, 90_000],
             },
             Bottom {
@@ -176,6 +183,7 @@ mod tests {
                 c: [[1; 8]; 2],
                 motion: [[Motion::Without; 2]; 2],
                 modes: [2; 4],
+                direct: None,
                 bits: [1 << 30, u32::MAX],
             },
         ];
