@@ -118,10 +118,44 @@ fn nine_bit_pictures_are_written_in_the_top_bits() {
     assert_eq!(frames, crcs(&input.with_extension("crc")));
 }
 
+/// The H.264 stream `path`, its sequence parameter sets saying `profile`, their other fields as
+/// they were.
+fn said_to_be(path: &Path, profile: u8) -> Vec<Vec<u8>> {
+    let data = std::fs::read(path).unwrap();
+    let mut units: Vec<Vec<u8>> = annex_b(&data).into_iter().map(<[u8]>::to_vec).collect();
+    for unit in units.iter_mut().filter(|u| u[0] & 0x1F == 7) {
+        unit[1] = profile;
+    }
+    units
+}
+
+/// `units` as an Annex B byte stream.
+fn joined(units: &[Vec<u8>]) -> Vec<u8> {
+    units
+        .iter()
+        .flat_map(|u| [&[0, 0, 1], &u[..]].concat())
+        .collect()
+}
+
+/// Why the GPU interfaces' H.264 reader, which needs no GPU, refuses `units`; none if it takes
+/// them.
+fn refused_by_gpus(units: &[Vec<u8>]) -> Option<String> {
+    let mut stream = pieria_gpu::decode::Stream::new(&Limits::default());
+    let mut steps = Vec::new();
+    let refused = units.iter().find_map(|u| stream.push(u, &mut steps).err());
+    refused.map(|e| e.to_string())
+}
+
 #[test]
 fn what_asks_for_a_gpu_still_refuses_ten_bits() {
-    // An interface or device named, or processing, which only a GPU does: whether the machine has
-    // none or one that doesn't decode the profile.
+    let eight = crates().join("pieria-h264/tests/files/cavlc-high.h264");
+    let ten = stream("ten-cavlc");
+    // Every GPU's reader refuses the profile, and so says why, with a GPU or without.
+    let why = refused_by_gpus(&said_to_be(&ten, 110)).unwrap();
+    assert!(why.contains("H.264 profile 110"), "{why}");
+    assert_eq!(refused_by_gpus(&said_to_be(&eight, 100)), None);
+    // An interface or device named, or processing, which only a GPU does: where that takes 8
+    // bits here, 10 are refused for the profile, and elsewhere both for what is missing.
     for asked in [
         ["--api", "vulkan"],
         ["--api", "vaapi"],
@@ -129,8 +163,12 @@ fn what_asks_for_a_gpu_still_refuses_ten_bits() {
         ["--device", "0"],
         ["--scale", "64x48"],
     ] {
-        let (summary, _) = run(&stream("ten-cavlc"), "yuv", &asked);
-        assert_eq!(summary.map(|_| ()).map_err(|f| f.code), Err(4), "{asked:?}");
+        let failure = run(&ten, "yuv", &asked).0.unwrap_err();
+        assert_eq!(failure.code, 4, "{asked:?}");
+        match run(&eight, "yuv", &asked).0 {
+            Ok(_) => assert!(failure.message.contains(&why), "{}", failure.message),
+            Err(alike) => assert_eq!(failure.message, alike.message, "{asked:?}"),
+        }
     }
 }
 
