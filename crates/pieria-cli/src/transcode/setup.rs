@@ -2,7 +2,9 @@
 //! and size to encode at, the subtitles, where the audio starts, the colour the container
 //! describes, the frame rate the encoder is told, and the segments.
 
+use std::ffi::OsString;
 use std::ops::ControlFlow;
+use std::thread::{Scope, ScopedJoinHandle};
 
 use pieria_core::Limits;
 use pieria_headers::vp9;
@@ -11,9 +13,10 @@ use pieria_remux::{File, Start, Tracks};
 
 use pieria_gpu::decode::Codec;
 
+use super::audio::{self, Become, Copying, Queue, Run};
 use super::encode;
 use super::encoders::{Choice, MOST_PICTURES, Shape, VideoCodec};
-use super::options::Options;
+use super::options::{Format, Options};
 use super::placement::Placement;
 use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::cpu;
@@ -162,6 +165,65 @@ pub(crate) fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Scrip
     Ok(Some(script))
 }
 
+/// Where the audio written comes from.
+pub(crate) enum Sound {
+    /// Decoded and encoded again, the stream's first sample shown at this time in nanoseconds.
+    Decoded(i64),
+    /// Copied as it is.
+    Copied(Box<Copying>),
+}
+
+impl Sound {
+    /// Starts a thread in `scope` that sends the audio `o` asks for, for `run`; gives the queue
+    /// its frames come through, and the thread.
+    pub(crate) fn spawn<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        (name, wanted): (&'scope OsString, &'scope audio::Wanted),
+        (source, file): (&'scope std::fs::File, &'scope File<'_>),
+        run: Run,
+    ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
+        match self {
+            Self::Decoded(zero_ns) => audio::spawn(scope, name, wanted, (run, *zero_ns)),
+            Self::Copied(copying) => copying.spawn(scope, (source, file), run),
+        }
+    }
+}
+
+/// Where the audio comes from, if any is asked for: refused with status 4 where the output
+/// can't carry it, before anything is written.
+pub(crate) fn sound(
+    (source, file): (&std::fs::File, &File<'_>),
+    report: &Report,
+    o: &Options,
+) -> Result<Option<Sound>, Failure> {
+    let Some(wanted) = &o.audio else {
+        return Ok(None);
+    };
+    let mp4 = o.format() != Format::Ts;
+    if wanted.codec == Become::Copy {
+        let stream = audio_stream(report, wanted.stream)?;
+        let copying = Copying::new((source, file), stream, mp4)?;
+        return Ok(Some(Sound::Copied(Box::new(copying))));
+    }
+    if wanted.codec.lossless() && !mp4 {
+        return Err(Failure::new(
+            4,
+            "MPEG-TS segments don't carry FLAC or ALAC (--format fmp4 does)",
+        ));
+    }
+    audio_zero(source, file, report, o).map(|ns| Some(Sound::Decoded(ns)))
+}
+
+/// The stream `--audio` names by its place in `report`.
+fn audio_stream(report: &Report, index: usize) -> Result<&pieria_probe::Stream, Failure> {
+    report
+        .streams
+        .get(index)
+        .filter(|s| matches!(s.details, Details::Audio(_)))
+        .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))
+}
+
 /// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
 /// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
 /// first edit that shows media and the video's times include the empty edits.
@@ -174,11 +236,7 @@ pub(crate) fn audio_zero(
     let Some(wanted) = &o.audio else {
         return Ok(0);
     };
-    let stream = report
-        .streams
-        .get(wanted.stream)
-        .filter(|s| matches!(s.details, Details::Audio(_)))
-        .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))?;
+    let stream = audio_stream(report, wanted.stream)?;
     let mkv = match file {
         File::Matroska(mkv) => mkv,
         File::Mp4(movie) => {

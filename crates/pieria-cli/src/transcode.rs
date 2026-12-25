@@ -1,6 +1,7 @@
 //! `pieria transcode`: decodes a video stream on the GPU, processes its pictures there (scaling,
 //! tone mapping, burned-in subtitles), encodes them again on the GPU, converts an audio stream
-//! to AAC, and writes HLS segments, as Melete's transcode job has ffmpeg do.
+//! to AAC, FLAC or ALAC or copies it, and writes HLS segments, as Melete's transcode job has
+//! ffmpeg do.
 //!
 //! ```text
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
@@ -11,7 +12,8 @@
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
 //!                  [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
-//!                  [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
+//!                  [--audio N [--audio-codec aac|copy|flac|alac]
+//!                             [--channels 1|2|6] [--audio-bitrate KBPS]
 //!                             [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
 //! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
 //! ```
@@ -73,10 +75,14 @@
 //! two channels, 384 above, by default). Each segment holds the audio frames shown before the
 //! next segment's first picture. A run from a later segment puts its frames where a run from
 //! the first segment does, at the same times: it encodes a run-in of about 11 s before its
-//! segment and leaves those frames out (`transcode/audio/start.rs`).
+//! segment and leaves those frames out (`transcode/audio/start.rs`). `--audio-codec flac` or
+//! `alac` encodes it without loss instead, in fMP4 or MP4, and `copy` copies the stream as it is,
+//! placed and timed as `pieria remux` does; a later run's frames are then the full run's
+//! (`transcode/audio/lossless.rs`, `transcode/audio/copying.rs`).
 //!
 //! The summary is one line of JSON. Exit status 4 means something here can't be done:
-//! another container or codec, no GPU that decodes or encodes it, or audio AAC can't carry.
+//! another container or codec, no GPU that decodes or encodes it, or audio the codec or the
+//! output can't carry.
 
 use std::ffi::OsString;
 use std::sync::mpsc;
@@ -215,7 +221,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         wanted: &processing,
         script: script.as_ref(),
     };
-    let zero_ns = audio_zero(&source, &file, &report, o)?;
+    let sound = sound((&source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
     let (api, settled) = decoding(
@@ -235,7 +241,13 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         audio: None,
         settled,
     };
-    let (decoded, encoded) = run_threads(o, (api, &plan), (&input, &processed), encoding, zero_ns)?;
+    let (decoded, encoded) = run_threads(
+        o,
+        (api, &plan),
+        (&input, &processed),
+        encoding,
+        sound.as_ref(),
+    )?;
     Ok(Summary {
         decode_api: decoded.0,
         decoder: decoded.1,
@@ -292,13 +304,13 @@ fn run_threads(
     (api, plan): (Api, &Plan),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: Encoding<'_>,
-    zero_ns: i64,
+    sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
     let exact = || vp9_choice::exact_vulkan(&limits);
     let device = vp9_choice::processed_device((o.api, api), input.codec, o.encoder.device, &exact)?;
     let run = |decoder: &mut Decoder<'_>| {
-        let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, zero_ns));
+        let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
         Ok(((decoder.api(), name), result))
     };
@@ -313,7 +325,7 @@ fn decode_and_encode(
     plan: &Plan,
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     decoder: &mut Decoder<'_>,
-    (mut encoding, zero_ns): (Encoding<'_>, i64),
+    (mut encoding, sound): (Encoding<'_>, Option<&Sound>),
 ) -> Result<Encoded, Failure> {
     let run = audio::Run::of(&plan.starts, plan.from);
     let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
@@ -321,8 +333,9 @@ fn decode_and_encode(
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     thread::scope(|scope| {
         let mut audio_thread = None;
-        if let Some(wanted) = &o.audio {
-            let (queue, thread) = audio::spawn(scope, &o.file, wanted, (run, zero_ns))?;
+        if let (Some(sound), Some(wanted)) = (sound, &o.audio) {
+            let file = (input.source, input.file);
+            let (queue, thread) = sound.spawn(scope, (&o.file, wanted), file, run)?;
             encoding.audio = Some(queue);
             audio_thread = Some(thread);
         }

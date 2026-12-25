@@ -9,6 +9,7 @@ const S: i64 = 1_000_000_000;
 fn wanted(channels: u8) -> Wanted {
     Wanted {
         stream: 0,
+        codec: Become::Aac,
         channels,
         bit_rate: None,
         levels: None,
@@ -121,11 +122,14 @@ fn the_queue_hands_out_a_segment_at_a_time() {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     };
-    send.send(Message::Setup(setup)).unwrap();
+    send.send(Message::Setup(setup.clone())).unwrap();
     for k in 0..10 {
         let frame = AudioFrame {
             samples: k * 4800,
+            placed: k * 4800,
+            lasts: 1024,
             data: vec![k as u8],
         };
         send.send(Message::Frame(frame)).unwrap();
@@ -284,6 +288,7 @@ fn setup_ns(samples: i64) -> i64 {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     }
     .ns(samples)
 }
@@ -489,7 +494,7 @@ fn furthest(wanted: &Wanted, source: &Source<'_>, starts: &[i64], from: usize) -
             Message::Frame(f) => Some(f.clone()),
             _ => None,
         });
-        (*setup, frames.collect())
+        (setup.clone(), frames.collect())
     };
     let (setup, full) = all(Run::of(starts, 0));
     let (_, later) = all(Run::of(starts, from));

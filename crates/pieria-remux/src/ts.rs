@@ -15,7 +15,7 @@ pub(crate) const CLOCK: u32 = 90_000;
 /// audio stream alone on the first.
 pub(crate) const FIRST_PID: u16 = 0x100;
 const VIDEO_PID: u16 = FIRST_PID;
-const AUDIO_PID: u16 = 0x101;
+pub(crate) const AUDIO_PID: u16 = 0x101;
 
 /// Writes a copy's chunks as MPEG-TS.
 #[derive(Debug)]

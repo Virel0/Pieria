@@ -1,7 +1,7 @@
 Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: a Matroska or
 MP4 file's video decoded on the GPU, its pictures processed there (scaling, tone mapping, burned-in
-subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, written as HLS
-segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
+subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
+copied, written as HLS segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
 codec of its own:
 
 - **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
@@ -150,6 +150,29 @@ codec of its own:
   first segment does, rather than being refused. A run numbers its fMP4 fragments and counts its
   MPEG-TS packets from its own first segment, so a later run's segments carry the same pictures
   and audio times in files that differ in those counters.
+- **Audio without loss** (`--audio-codec flac|alac`, in fMP4 or MP4): decoded, cut, folded down
+  and compressed as for AAC, then encoded as `pieria convert` does: integers of up to 16 bits as
+  16, wider ones and floats as 24 (ALAC keeps 32-bit integers whole), at the source's rate. Frame
+  k holds the samples from 4,096 × k after the full run's first, and depends on nothing but its
+  samples and, in FLAC, its number, which a later run's encoder starts from
+  (`pieria_flac::Encoder::numbered_from`): a later run needs no run-in, and its frames are the
+  full run's byte for byte. Only `--compress` needs one, for the compressor's gain; it's as long
+  as AAC's in samples. The STREAMINFO and ALAC's configuration are written before the audio, so
+  the sizes and the MD5 they can carry are left unknown.
+- **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and
+  described by the code `pieria remux` copies audio with (`pieria_remux::AudioCopy`), so a segment
+  carries the audio packets ffmpeg's copy gives it, at the same times. `--starts` name times
+  pictures are shown at, and the pictures encoded here are decoded in that order, so a frame
+  belongs to the segment whose first picture is the last shown at or before the time stored for
+  it, where `remux` compares with a keyframe's decode time. The frame before the first picture, an
+  encoder's priming, goes in the first segment, as there. Two things differ from `remux`. A run
+  from a later segment reads the track from the file's start, so its times, counted in samples,
+  are exactly the full run's, where `remux` counts afresh from the later keyframe; the cost is
+  reading the file up to there. And an fMP4 fragment starts at its first frame's own time, not
+  where the last fragment ended, for the same reason: at most a tick of the file's clock (1 ms for
+  Matroska) apart. In a whole MP4 file nothing is taken for priming but what's stored before the
+  first picture. `--channels`, `--levels`, `--compress` and `--audio-bitrate` don't go with a copy,
+  nor a bit rate with FLAC or ALAC (status 2).
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
   thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
   four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
@@ -182,7 +205,8 @@ Refused with status 4, so the host falls back to ffmpeg: files other than Matros
 video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream,
-encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
+encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
+copied audio the output's container can't carry, Matroska output from MP4, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
 stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1

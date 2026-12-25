@@ -100,6 +100,7 @@ struct Given {
     preset: Option<u8>,
     device: Option<usize>,
     audio: Option<usize>,
+    audio_codec: Option<audio::Become>,
     channels: Option<u8>,
     audio_bitrate: Option<u32>,
     levels: Option<pieria_downmix::Levels>,
@@ -175,6 +176,7 @@ fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<
         "--depth" => o.depth = Some(value.parse().ok().filter(|d| matches!(d, 8 | 10))?),
         "--height" => o.height = Some(value.parse().ok().filter(|&h: &u32| h > 0)?),
         "--subtitle-stream" => o.subtitle_stream = Some(number(value)?),
+        "--audio-codec" => g.audio_codec = Some(audio::Become::named(value)?),
         "--channels" => g.channels = Some(value.parse().ok().filter(|c| [1, 2, 6].contains(c))?),
         "--audio-bitrate" => g.audio_bitrate = Some(value.parse().ok().filter(|&k| k > 0)?),
         "--levels" => g.levels = Some(mixing::levels(value)?),
@@ -252,21 +254,7 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     if unprocessed && (o.processing.any() || o.height.is_some()) {
         return None;
     }
-    let audio_flags = g.channels.is_some()
-        || g.audio_bitrate.is_some()
-        || g.levels.is_some()
-        || g.compress.is_some();
-    o.audio = match g.audio {
-        Some(stream) => Some(audio::Wanted {
-            stream,
-            channels: g.channels.unwrap_or(2),
-            bit_rate: g.audio_bitrate,
-            levels: g.levels,
-            compress: g.compress,
-        }),
-        None if audio_flags => return None,
-        None => None,
-    };
+    o.audio = audio(&g)?;
     // fMP4 can't hold a time before zero, and the AAC encoder's first frame starts 1,024
     // samples before the audio: with audio, fMP4 needs its times moved on. Refused up front,
     // before an init segment or a first segment is written.
@@ -274,6 +262,30 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         return None;
     }
     Some(o)
+}
+
+/// The audio the flags ask for, if any: outside AAC no bit rate is taken, and a stream copied
+/// isn't folded down or compressed. None where they don't go together.
+fn audio(g: &Given) -> Option<Option<audio::Wanted>> {
+    let changes = g.channels.is_some() || g.levels.is_some() || g.compress.is_some();
+    let codec = g.audio_codec.unwrap_or_default();
+    let Some(stream) = g.audio else {
+        let flags = changes || g.audio_bitrate.is_some() || g.audio_codec.is_some();
+        return (!flags).then_some(None);
+    };
+    let refused = match codec {
+        audio::Become::Aac => false,
+        audio::Become::Copy => changes || g.audio_bitrate.is_some(),
+        audio::Become::Flac | audio::Become::Alac => g.audio_bitrate.is_some(),
+    };
+    (!refused).then_some(Some(audio::Wanted {
+        stream,
+        codec,
+        channels: g.channels.unwrap_or(2),
+        bit_rate: g.audio_bitrate,
+        levels: g.levels,
+        compress: g.compress,
+    }))
 }
 
 fn format(value: &str) -> Option<Format> {

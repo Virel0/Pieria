@@ -2,7 +2,7 @@
 
 /// `ticks` of a clock with `from` ticks a second, in ticks of one with `to`, rounded to the
 /// nearest, halves away from zero.
-pub(crate) fn rescale(ticks: i64, from: u32, to: u32) -> i64 {
+pub fn rescale(ticks: i64, from: u32, to: u32) -> i64 {
     let (from, to) = (i128::from(from.max(1)), i128::from(to));
     let scaled = i128::from(ticks) * to;
     let half = from / 2;

@@ -287,7 +287,7 @@ fn video_setup<S: Source + ?Sized>(
     })
 }
 
-fn audio_setup<S: Source + ?Sized>(
+pub(crate) fn audio_setup<S: Source + ?Sized>(
     source: &S,
     file: &File<'_>,
     id: u64,

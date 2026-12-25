@@ -1,6 +1,7 @@
 //! `pieria transcode`'s audio: one stream decoded, cut where the first segment starts, folded
 //! down and compressed where asked (as `pieria convert` folds and compresses), resampled to a
-//! rate AAC has where it has another, and encoded to AAC LC, on a thread of its own.
+//! rate AAC has where it has another, and encoded to AAC LC, on a thread of its own; or encoded
+//! without loss to FLAC or ALAC ([`lossless`]), or copied as it is ([`copying`]).
 //!
 //! The stream is decoded from its start, as `pieria-audio` decodes, and the samples before the
 //! first segment's start dropped. Its first sample is shown at its time zero: the timestamp of
@@ -31,51 +32,32 @@ use crate::convert::compressing::Compressing;
 use crate::convert::mixing::{self, Mixing};
 use crate::{Failure, failure, open};
 
-/// Audio frames made ahead of the segments.
+/// AAC frames made ahead of the segments.
 const AUDIO_AHEAD: usize = 512;
+/// Frames copied, or encoded without loss, ahead of the segments: these are larger, a lossless
+/// one of 5.1 sound up to 74 KB.
+const FRAMES_AHEAD: usize = 128;
 
+mod copying;
+mod lossless;
 mod queue;
+mod setup;
 mod start;
 
+pub(crate) use copying::Copying;
 pub(crate) use queue::Queue;
+pub(crate) use setup::{AudioFrame, AudioSetup, Become, Described};
 use start::{RUN_IN, Start, trim_block};
 
 /// The samples an AAC frame holds.
 pub(crate) const FRAME: u32 = 1024;
-
-/// What the encoded stream is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AudioSetup {
-    /// The AudioSpecificConfig.
-    pub(crate) config: [u8; 2],
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: u8,
-    /// Bits per second asked for.
-    pub(crate) bit_rate: u32,
-}
-
-impl AudioSetup {
-    /// `samples` of the stream's rate in nanoseconds, rounded down.
-    pub(crate) fn ns(&self, samples: i64) -> i64 {
-        let ns = i128::from(samples) * 1_000_000_000 / i128::from(self.sample_rate.max(1));
-        i64::try_from(ns).unwrap_or(0)
-    }
-}
-
-/// One AAC frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AudioFrame {
-    /// When it's shown, in samples of the stream's rate on the file's timeline.
-    pub(crate) samples: i64,
-    /// The raw data block.
-    pub(crate) data: Vec<u8>,
-}
 
 /// The audio asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Wanted {
     /// The stream, by its place in the probe's report.
     pub(crate) stream: usize,
+    pub(crate) codec: Become,
     /// The most channels: 1, 2 or 6.
     pub(crate) channels: u8,
     /// Kilobits per second; by default 192 up to two channels and 384 above, as Melete asks.
@@ -121,14 +103,19 @@ impl Run {
 
 /// Starts a thread in `scope` that decodes and encodes the audio of the file named `name` as
 /// `wanted` asks for `run`, the stream's first sample being at `zero_ns` on the file's
-/// timeline; gives the queue its frames come through, and the thread.
+/// timeline; gives the queue its frames come through, and the thread. A stream to copy is read by
+/// [`Copying::spawn`] instead.
 pub(crate) fn spawn<'scope>(
     scope: &'scope Scope<'scope, '_>,
     name: &'scope OsString,
     wanted: &'scope Wanted,
     (run, zero_ns): (Run, i64),
 ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
-    let (send, frames) = mpsc::sync_channel(AUDIO_AHEAD);
+    let ahead = match wanted.codec.lossless() {
+        true => FRAMES_AHEAD,
+        false => AUDIO_AHEAD,
+    };
+    let (send, frames) = mpsc::sync_channel(ahead);
     let spawned = thread::Builder::new()
         .spawn_scoped(scope, move || produce(name, wanted, (run, zero_ns), &send));
     let thread = spawned.map_err(|_| failure(Error::Thread))?;
@@ -143,7 +130,10 @@ fn produce(
     (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) {
-    let ended = encode(name, wanted, (run, zero_ns), send);
+    let ended = match wanted.codec.lossless() {
+        true => lossless::encode(name, wanted, (run, zero_ns), send),
+        false => encode(name, wanted, (run, zero_ns), send),
+    };
     // Nobody may be listening: then nothing needs to know.
     let _ = send.send(Message::End(ended));
 }
@@ -364,8 +354,9 @@ impl Started {
             sample_rate: settings.sample_rate,
             channels,
             bit_rate: bits,
+            described: None,
         };
-        if send.send(Message::Setup(setup)).is_err() {
+        if send.send(Message::Setup(setup.clone())).is_err() {
             return Err(Failure::new(1, "the transcode stopped"));
         }
         let delay = i64::try_from(DELAY).unwrap_or(0);
@@ -459,6 +450,8 @@ fn sent(send: &SyncSender<Message>, clock: &mut Clock, data: &[u8]) -> Result<()
     }
     let frame = AudioFrame {
         samples,
+        placed: samples,
+        lasts: i64::from(FRAME),
         data: data.to_vec(),
     };
     send.send(Message::Frame(frame)).map_err(|_| Error::Thread)

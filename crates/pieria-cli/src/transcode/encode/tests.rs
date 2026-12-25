@@ -10,7 +10,10 @@ use crate::transcode::audio::{AudioFrame, AudioSetup, Message, Queue};
 use crate::transcode::encoders::{Choice, Next, VideoCodec};
 use crate::transcode::hls::{Hls, Segment, VideoSetup};
 use crate::transcode::output::Output;
+use crate::transcode::setup::Sound;
 use crate::transcode::video::Cuts;
+
+mod codecs;
 
 const MS: i64 = 1_000_000;
 
@@ -278,11 +281,14 @@ fn audio(first: i64, count: i64) -> Vec<Message> {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     };
     let mut messages = vec![Message::Setup(setup)];
     messages.extend((0..count).map(|k| {
         Message::Frame(AudioFrame {
             samples: first + k * 1024,
+            placed: first + k * 1024,
+            lasts: 1024,
             data: vec![0x21, 0x10, k as u8],
         })
     }));
@@ -522,18 +528,39 @@ fn a_run_stopped_part_way_through_a_long_segment_leaves_no_part_file() {
 /// and its queue, pictures every 40 ms from 30 ms through a fake encoder. Gives each segment
 /// written, as its file's bytes.
 fn with_the_files_audio(name: &str, (starts, from): (&[i64], usize), fmp4: bool) -> Vec<Vec<u8>> {
-    use crate::transcode::audio::{self, Run};
-    let dir = scratch(name);
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/files/av-late-audio-176x144.mkv")
-        .into_os_string();
+    use crate::transcode::audio;
+    let file =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files/av-late-audio-176x144.mkv");
     let wanted = audio::Wanted {
         stream: 1,
+        codec: audio::Become::Aac,
         channels: 2,
         bit_rate: None,
         levels: None,
         compress: None,
     };
+    let source = std::fs::File::open(&file).unwrap();
+    let mkv = pieria_mkv::read(&source, &Limits::default()).unwrap();
+    let opened = (&source, &pieria_remux::File::Matroska(&mkv));
+    let sound = (&Sound::Decoded(79 * MS), &wanted);
+    let shown = pictures(30 * MS, 25, starts, from);
+    with_audio(name, (starts, from), fmp4, (&file, opened), sound, shown).1
+}
+
+/// Runs segments `from` on of those starting at `starts` as a transcode does but for its
+/// pictures, `shown`, which go through a fake encoder: the audio `wanted` of the file at `path`,
+/// `opened`, comes from `sound`'s thread through its queue. Gives fMP4's init segment (empty for MPEG-TS)
+/// and each segment written.
+fn with_audio(
+    name: &str,
+    (starts, from): (&[i64], usize),
+    fmp4: bool,
+    (path, opened): (&Path, (&std::fs::File, &pieria_remux::File<'_>)),
+    (sound, wanted): (&Sound, &crate::transcode::audio::Wanted),
+    shown: Vec<Decoded>,
+) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let dir = scratch(name);
+    let path = path.as_os_str().to_owned();
     let offset = if fmp4 { 10_000 * MS } else { 0 };
     let hls = Hls::new(&dir, (from, starts), fmp4, offset).unwrap();
     let shape = Shape {
@@ -549,7 +576,7 @@ fn with_the_files_audio(name: &str, (starts, from): (&[i64], usize), fmp4: bool)
         calls: Vec::new(),
     };
     let (send, receive) = mpsc::channel();
-    let mut pictures = pictures(30 * MS, 25, starts, from).into_iter();
+    let mut pictures = shown.into_iter();
     let first = pictures.next().unwrap();
     for p in pictures {
         send.send(Fed::Picture(p)).unwrap();
@@ -557,8 +584,9 @@ fn with_the_files_audio(name: &str, (starts, from): (&[i64], usize), fmp4: bool)
     send.send(Fed::End).unwrap();
     let (back, _returned) = mpsc::channel();
     let done = std::thread::scope(|scope| {
-        let times = (Run::of(starts, from), 79 * MS);
-        let (queue, _thread) = audio::spawn(scope, &file, &wanted, times).unwrap();
+        let run = crate::transcode::audio::Run::of(starts, from);
+        let spawned = sound.spawn(scope, (&path, wanted), opened, run);
+        let (queue, _thread) = spawned.unwrap();
         let encoding = Encoding {
             wanted: Wanted {
                 codec: VideoCodec::H264,
@@ -581,10 +609,14 @@ fn with_the_files_audio(name: &str, (starts, from): (&[i64], usize), fmp4: bool)
     assert_eq!(done.unwrap().segments, (starts.len() - from) as u64);
     let extension = if fmp4 { "m4s" } else { "ts" };
     let segments = (from..starts.len())
-        .map(|n| std::fs::read(dir.join(format!("seg{n}.{extension}"))).unwrap())
-        .collect();
+        .map(|n| std::fs::read(dir.join(format!("seg{n}.{extension}"))).unwrap());
+    let segments = segments.collect();
+    let init = match fmp4 {
+        true => std::fs::read(dir.join("init.mp4")).unwrap(),
+        false => Vec::new(),
+    };
     std::fs::remove_dir_all(dir).unwrap();
-    segments
+    (init, segments)
 }
 
 #[test]

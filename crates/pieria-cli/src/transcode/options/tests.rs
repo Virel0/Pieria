@@ -233,3 +233,36 @@ fn starts_further_than_104_days_from_zero_are_refused() {
         assert!(refused.message.contains("2^53 ns"), "{}", refused.message);
     }
 }
+
+#[test]
+fn takes_an_audio_codec_and_refuses_flags_that_dont_go_with_it() {
+    use crate::transcode::audio::Become;
+    let base = "in.mkv out --video 0 --starts 0 --codec h264 --audio 1";
+    for (flags, codec) in [
+        ("", Become::Aac),
+        ("--audio-codec aac --audio-bitrate 128", Become::Aac),
+        ("--audio-codec copy", Become::Copy),
+        ("--audio-codec flac --channels 2", Become::Flac),
+        ("--audio-codec alac --channels 6", Become::Alac),
+    ] {
+        let o = options(&args(&format!("{base} {flags}"))).unwrap();
+        assert_eq!(o.audio.unwrap().codec, codec, "{flags}");
+    }
+    for flags in [
+        // A copy is the stream as it is.
+        "--audio-codec copy --channels 2",
+        "--audio-codec copy --audio-bitrate 128",
+        "--audio-codec copy --levels 1,1,0",
+        // Without loss, the samples set the bit rate.
+        "--audio-codec flac --audio-bitrate 128",
+        "--audio-codec alac --audio-bitrate 128",
+        "--audio-codec opus",
+    ] {
+        assert!(
+            options(&args(&format!("{base} {flags}"))).is_none(),
+            "{flags}"
+        );
+    }
+    let without = "in.mkv out --video 0 --starts 0 --codec h264 --audio-codec copy";
+    assert!(options(&args(without)).is_none());
+}

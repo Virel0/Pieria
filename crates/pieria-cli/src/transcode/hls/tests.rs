@@ -15,6 +15,7 @@ fn the_audio_track_is_aac_counting_its_samples() {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     };
     let track = audio_track(&audio).unwrap();
     assert_eq!((track.id, track.timescale), (2, 48_000));

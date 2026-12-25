@@ -44,6 +44,8 @@ fn audio_frames(first: i64, count: i64) -> Vec<AudioFrame> {
     (0..count)
         .map(|k| AudioFrame {
             samples: first + k * 1024,
+            placed: first + k * 1024,
+            lasts: 1024,
             data: vec![0x21, k as u8],
         })
         .collect()
@@ -60,6 +62,7 @@ fn writes_one_file_with_its_movie_first_and_the_audio_lined_up() {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     };
     let video = VideoSetup {
         codec: VideoCodec::H264,
@@ -134,6 +137,7 @@ fn stereo() -> AudioSetup {
         sample_rate: 48_000,
         channels: 2,
         bit_rate: 192_000,
+        described: None,
     }
 }
 
@@ -253,4 +257,69 @@ fn samples_move_up_in_place() {
     assert_eq!(moved.len(), 1037);
     assert_eq!(&moved[37..], &data[..]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audio_that_isnt_encoded_to_aac_here_has_no_priming_to_skip() {
+    use crate::transcode::audio::Described;
+    let track = |codec| pieria_fmp4::TrackSetup {
+        id: 2,
+        timescale: 48_000,
+        language: Some(*b"fra"),
+        entry: pieria_fmp4::SampleEntry::Audio {
+            sample_rate: 48_000,
+            channels: 2,
+            sample_size: 16,
+            codec,
+        },
+        extra: Vec::new(),
+    };
+    let private = [&b"fLaC\x80\0\0\x22"[..], &[0x10; 34]].concat();
+    let flac = pieria_fmp4::AudioCodec::Flac {
+        dfla: pieria_fmp4::setup::dfla(&private).unwrap(),
+    };
+    // (Its frames' first time, what's skipped.) A copied stream's own frames before the first
+    // picture are skipped, a lossless one's all play.
+    for (first, skipped) in [(0i64, 0), (-1024, 1024)] {
+        let name = format!("pieria-transcode-mp4-flac-{}{first}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.mp4");
+        let mut file: Box<dyn Output> = Box::new(Mp4File::create(&path).unwrap());
+        let setup = AudioSetup {
+            described: Some(std::sync::Arc::new(Described {
+                carried: pieria_remux::Carried::Mp4(track(flac.clone())),
+                clock: 48_000,
+                aac: false,
+            })),
+            ..stereo()
+        };
+        file.set_streams(h264(), Some(setup));
+        let mut frames = audio_frames(first, 4);
+        for (k, f) in frames.iter_mut().enumerate() {
+            f.samples = first + k as i64 * 4096;
+            f.lasts = if k == 3 { 1000 } else { 4096 };
+        }
+        let segment = Segment {
+            number: 0,
+            pictures: &pictures(0, 10),
+            end_ns: 400 * MS,
+            audio: &frames,
+            ends: true,
+        };
+        file.write(&segment, &sets()).unwrap();
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let limits = Limits::default();
+        let movie = pieria_mp4::read(&bytes, &limits).unwrap();
+        assert_eq!(movie.tracks[1].edits[0].media_time, Some(skipped));
+        let mut lasts = Vec::new();
+        pieria_mp4::each_sample(&bytes, &movie, &[2], None, &limits, |s| {
+            lasts.push(s.duration);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        assert_eq!(lasts, [4096, 4096, 4096, 1000]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -30,7 +30,8 @@
 //! scores raw frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE
 //! COPY --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
 //! `pieria transcode FILE DIR ...` decodes a video stream on the GPU, processes and encodes it
-//! there again, converts an audio stream to AAC, and writes HLS segments (see [`transcode`]).
+//! there again, converts an audio stream to AAC, FLAC or ALAC or copies it, and writes HLS
+//! segments (see [`transcode`]).
 //! `pieria subtitles FILE [STREAM] --pictures DIR` saves a picture subtitle stream's pictures as
 //! PNG files and lists them (see [`pictures`]).
 //! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
@@ -168,7 +169,8 @@ const USAGE: &str = "usage: pieria probe FILE
                         [--preset p1..p7] [--device N] [--scale WxH | --height H]
                         [--filter bilinear|bicubic] [--depth 8|10] [--matrix bt709|bt601]
                         [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
-                        [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
+                        [--audio N [--audio-codec aac|copy|flac|alac]
+                                   [--channels 1|2|6] [--audio-bitrate KBPS]
                                    [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
        pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
        pieria decode IN -o OUT [--threads N]

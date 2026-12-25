@@ -128,3 +128,31 @@ fn an_error_from_the_caller_stops_the_push() {
     };
     assert!(encoder.push(&block(&audio, 5000), refuse).is_err());
 }
+
+#[test]
+fn an_encoder_numbered_from_a_later_frame_makes_the_whole_streams_frames() {
+    let samples = stereo(10 * 4096 + 100);
+    let settings = Settings::new(44_100, 2, 16);
+    let (whole, _) = encode(settings, std::slice::from_ref(&samples));
+    let len = samples.len() / 2;
+    let from = 7;
+    let rest: Vec<i32> = samples
+        .chunks(len)
+        .flat_map(|c| c[from * 4096..].to_vec())
+        .collect();
+    let mut frames = Vec::new();
+    let mut keep = |f: Frame<'_>| {
+        frames.push(f.data.to_vec());
+        Ok(())
+    };
+    let mut encoder = Encoder::new(settings, &Limits::default())
+        .unwrap()
+        .numbered_from(from as u32);
+    encoder
+        .push(&block(&rest, rest.len() / 2), &mut keep)
+        .unwrap();
+    encoder.finish(&mut keep).unwrap();
+    let whole: Vec<Vec<u8>> = whole.into_iter().map(|(data, ..)| data).collect();
+    assert!(frames == whole[from..]);
+    assert!(frames[0] != whole[0]);
+}

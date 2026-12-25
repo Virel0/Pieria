@@ -454,3 +454,26 @@ fn reads_no_more_than_16_packets_for_vp9s_depth() {
     let mut scan = setup::DepthScan::default();
     assert!(scan.take(&[0xFF; 8], true).is_break());
 }
+
+#[test]
+fn audio_the_output_cant_carry_is_refused_before_anything_is_written() {
+    let file = |name: &str| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        root.join("../pieria-remux/tests/files").join(name)
+    };
+    let out = std::env::temp_dir().join(format!("pieria-refused-audio-{}", std::process::id()));
+    for (source, flags) in [
+        // MPEG-TS has no FLAC or ALAC.
+        ("h264-lead.mkv", "--audio 1 --audio-codec flac"),
+        ("h264-lead.mkv", "--audio 1 --audio-codec alac"),
+    ] {
+        let text = format!("--video 0 --starts 0 --codec h264 {flags}");
+        let mut args = vec![file(source).into_os_string(), out.clone().into_os_string()];
+        args.extend(text.split_whitespace().map(OsString::from));
+        let o = options::options(&args).unwrap();
+        let refused = transcode(&o).unwrap_err();
+        assert_eq!(refused.code, 4, "{source}: {}", refused.message);
+        assert!(refused.message.contains("MPEG-TS"), "{}", refused.message);
+        assert!(!out.exists());
+    }
+}
