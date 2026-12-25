@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The vector code beside its twins, for the `h264enc_simd` fuzz target and the `kernels` example.
+twins = []
+
 [dependencies]
 pieria-core = { path = "../pieria-core" }
 
@@ -18,3 +22,7 @@ pieria-headers = { path = "../pieria-headers" }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "kernels"
+required-features = ["twins"]

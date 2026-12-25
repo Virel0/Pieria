@@ -4,14 +4,19 @@
 use crate::mb::Vector;
 use crate::pixels::mean;
 use crate::plane::Window;
+use crate::simd;
 
 /// Lines and samples a [`Halves`] holds past a block of 16: one before it and one after.
 const SIDE: usize = 18;
 
 /// Samples a [`Halves`] takes of each line, for the filter's sake, and of those the ones from
 /// its block's first on, whatever the block's width.
-const TAKEN: usize = SIDE + 5;
+pub(crate) const TAKEN: usize = SIDE + 5;
 pub(crate) const AFTER: usize = TAKEN - 3;
+
+/// The lines a [`Halves`] is made from, its block's first sample three lines down and three
+/// samples in, each with room past its samples for registers.
+pub(crate) type Lines = [[u8; 32]; TAKEN];
 
 /// The samples at whole and half places around a block at a whole place, from one sample
 /// before it each way to one after: at line `y + 1`, sample `x + 1`, of
@@ -22,11 +27,14 @@ pub(crate) const AFTER: usize = TAKEN - 3;
 ///
 /// Every quarter sample is one of these or the mean of two (table 8-12's formulas), so every
 /// vector within three quarters of a sample of the block's is predicted from them.
+///
+/// Of a block of `width` × `height` they hold the first `width + 2` samples of the first
+/// `height + 2` lines. The others mean nothing.
 pub(crate) struct Halves {
-    whole: [[u8; SIDE]; SIDE],
-    across: [[u8; SIDE]; SIDE],
-    down: [[u8; SIDE]; SIDE],
-    centre: [[u8; SIDE]; SIDE],
+    pub(crate) whole: [[u8; SIDE]; SIDE],
+    pub(crate) across: [[u8; SIDE]; SIDE],
+    pub(crate) down: [[u8; SIDE]; SIDE],
+    pub(crate) centre: [[u8; SIDE]; SIDE],
 }
 
 /// The 6-tap filter's sum (8-241).
@@ -54,54 +62,29 @@ fn rounded<const W: usize, const BITS: u32>(sums: &[i32; W]) -> [u8; W] {
 }
 
 impl Halves {
-    /// The samples around the block whose first sample is the picture's (`x`, `y`), `height`
-    /// lines of it.
-    pub(crate) fn new(from: &Window, x: isize, y: isize, height: usize) -> Self {
-        const LINES: usize = SIDE + 5;
-        let mut lines = [[0u8; TAKEN]; LINES];
-        for (into, line) in lines.iter_mut().zip(y - 3..).take(height + 7) {
-            if let Some([line]) = from.luma(x - 3, line) {
+    /// The samples around the block of `width` × `height`, 8 or 16 each, whose first sample is
+    /// the picture's (`x`, `y`).
+    pub(crate) fn new(from: &Window, (x, y): (isize, isize), size: (usize, usize)) -> Self {
+        let mut lines = [[0; 32]; TAKEN];
+        for (into, line) in lines.iter_mut().zip(y - 3..).take(size.1 + 7) {
+            if let Some([line]) = from.luma::<TAKEN, 1>(x - 3, line)
+                && let Some(into) = into.first_chunk_mut()
+            {
                 *into = *line;
             }
         }
-        // Each line's sums across, for `across` and, filtered down, `centre`.
-        let sums = lines.map(|line| {
-            let mut sums = [0i16; SIDE];
-            for (sum, w) in sums.iter_mut().zip(line.windows(6)) {
-                if let &[a, b, c, d, e, f] = w {
-                    let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(i16::from);
-                    *sum = a + f - 5 * (b + e) + 20 * (c + d);
-                }
-            }
-            sums
-        });
-        let mut out = Self {
-            whole: [[0; SIDE]; SIDE],
-            across: [[0; SIDE]; SIDE],
-            down: [[0; SIDE]; SIDE],
-            centre: [[0; SIDE]; SIDE],
-        };
-        let middle = |line: &[u8; TAKEN]| -> [u8; SIDE] {
-            let at = line.get(2..).and_then(<[u8]>::first_chunk::<SIDE>);
-            at.copied().unwrap_or([0; SIDE])
-        };
-        let six = lines.windows(6).zip(sums.windows(6)).take(height + 2);
-        let whole = out.whole.iter_mut().zip(&mut out.across);
-        let half = out.down.iter_mut().zip(&mut out.centre);
-        for (((whole, across), (down, centre)), (l, s)) in whole.zip(half).zip(six) {
-            let (Some(l), Some(s)) = (l.first_chunk::<6>(), s.first_chunk::<6>()) else {
-                break;
-            };
-            let [_, _, line, ..] = l;
-            let [_, _, sum, ..] = s;
-            *whole = middle(line);
-            *across = rounded::<SIDE, 5>(&sum.map(i32::from));
-            let l = l.map(|line| middle(&line));
-            *down = rounded::<SIDE, 5>(&filter_down(l.each_ref()));
-            *centre = rounded::<SIDE, 10>(&filter_down(s.each_ref()));
-        }
+        let mut out = Self::NONE;
+        simd::halves(simd::level(), &lines, size, &mut out);
         out
     }
+
+    /// Samples of 0.
+    pub(crate) const NONE: Self = Self {
+        whole: [[0; SIDE]; SIDE],
+        across: [[0; SIDE]; SIDE],
+        down: [[0; SIDE]; SIDE],
+        centre: [[0; SIDE]; SIDE],
+    };
 
     /// The prediction by a vector `dx`, `dy` quarter samples from the block's, each −3 to 3,
     /// of the `W` × `H` samples from (`x`, `y`) of the block.
@@ -140,6 +123,40 @@ impl Halves {
                 &part(h, usize::from(right == 3), 0),
             ),
         }
+    }
+}
+
+/// Fills `out` with the samples around a block of `height` lines from `lines`, in plain Rust.
+pub(crate) fn fill_twin(lines: &Lines, height: usize, out: &mut Halves) {
+    // Each line's sums across, for `across` and, filtered down, `centre`.
+    let sums = lines.map(|line| {
+        let mut sums = [0i16; SIDE];
+        for (sum, w) in sums.iter_mut().zip(line.windows(6)) {
+            if let &[a, b, c, d, e, f] = w {
+                let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(i16::from);
+                *sum = a + f - 5 * (b + e) + 20 * (c + d);
+            }
+        }
+        sums
+    });
+    let middle = |line: &[u8; 32]| -> [u8; SIDE] {
+        let at = line.get(2..).and_then(<[u8]>::first_chunk::<SIDE>);
+        at.copied().unwrap_or([0; SIDE])
+    };
+    let six = lines.windows(6).zip(sums.windows(6)).take(height + 2);
+    let whole = out.whole.iter_mut().zip(&mut out.across);
+    let half = out.down.iter_mut().zip(&mut out.centre);
+    for (((whole, across), (down, centre)), (l, s)) in whole.zip(half).zip(six) {
+        let (Some(l), Some(s)) = (l.first_chunk::<6>(), s.first_chunk::<6>()) else {
+            break;
+        };
+        let [_, _, line, ..] = l;
+        let [_, _, sum, ..] = s;
+        *whole = middle(line);
+        *across = rounded::<SIDE, 5>(&sum.map(i32::from));
+        let l = l.map(|line| middle(&line));
+        *down = rounded::<SIDE, 5>(&filter_down(l.each_ref()));
+        *centre = rounded::<SIDE, 10>(&filter_down(s.each_ref()));
     }
 }
 

@@ -7,6 +7,8 @@
 //! column vectors with the basis's. So the level that gives `W` back is `64 W / (p q V 2^(QP /
 //! 6))`: a multiplier for each `QP % 6` and kind of place, worked out below, and a shift.
 
+use crate::simd;
+
 /// `normAdjust4x4` (8-315) for `QP % 6`: at places with both coordinates even, both odd, and
 /// the rest.
 const NORM_4X4: [[u64; 3]; 6] = [
@@ -37,9 +39,9 @@ const PRODUCT_8: [u64; 8] = [256, 289, 160, 289, 256, 289, 160, 289];
 /// A `QP % 6`'s multipliers and `normAdjust` values by raster place.
 struct Factors {
     /// Of 2^15 in a 4x4 block, and 2^16 in an 8x8 one.
-    by_4x4: [i32; 16],
+    by_4x4: [i16; 16],
     norm_4x4: [i32; 16],
-    by_8x8: [i32; 64],
+    by_8x8: [i16; 64],
     norm_8x8: [i32; 64],
 }
 
@@ -76,7 +78,7 @@ static FACTORS: [Factors; 6] = {
             let v = NORM_8X8[m][class_8x8(i, j)];
             // 2^16 · 256 / (p q V), the products in thirty-seconds, to the nearest.
             let under = PRODUCT_8[i] * PRODUCT_8[j] * v;
-            all[m].by_8x8[p] = (((1 << 34) + under / 2) / under) as i32;
+            all[m].by_8x8[p] = (((1 << 34) + under / 2) / under) as i16;
             all[m].norm_8x8[p] = v as i32;
             if p < 16 {
                 let (i, j) = (p / 4, p % 4);
@@ -90,7 +92,7 @@ static FACTORS: [Factors; 6] = {
                 let v = NORM_4X4[m][class];
                 // 2^15 · 64 / (p q V), to the nearest.
                 let under = PRODUCT_4[i] * PRODUCT_4[j] * v;
-                all[m].by_4x4[p] = (((1 << 21) + under / 2) / under) as i32;
+                all[m].by_4x4[p] = (((1 << 21) + under / 2) / under) as i16;
                 all[m].norm_4x4[p] = v as i32;
             }
             p += 1;
@@ -122,6 +124,20 @@ fn level(v: i32, by: i32, round: i32, bits: u32) -> i32 {
     (magnitude ^ sign) - sign
 }
 
+/// The levels of a block `w`, `round` being added to each product before its shift by `bits`,
+/// in plain Rust.
+pub(crate) fn levels_twin<const N: usize>(
+    w: &[i16; N],
+    by: &[i16; N],
+    (round, bits): (i32, u32),
+) -> [i16; N] {
+    let mut out = [0; N];
+    for ((out, &w), &by) in out.iter_mut().zip(w).zip(by) {
+        *out = level(i32::from(w), i32::from(by), round, bits) as i16;
+    }
+    out
+}
+
 impl Quant {
     /// The quantiser at `qp`, 0 to 51, of intra or inter blocks.
     pub(crate) fn new(qp: u8, intra: bool) -> Self {
@@ -150,12 +166,8 @@ impl Quant {
     /// The levels of the transformed 4x4 block `w`, by raster place.
     pub(crate) fn levels_4x4(&self, w: &[i16; 16]) -> [i16; 16] {
         let bits = 15 + self.shift;
-        let round = self.round(bits);
-        let mut out = [0; 16];
-        for ((out, &w), &by) in out.iter_mut().zip(w).zip(&self.factors.by_4x4) {
-            *out = level(i32::from(w), by, round, bits) as i16;
-        }
-        out
+        let rounding = (self.round(bits), bits);
+        simd::levels(simd::level(), w, &self.factors.by_4x4, rounding)
     }
 
     /// The scaled coefficients of the 4x4 block of `levels` (8.5.12.1).
@@ -170,12 +182,8 @@ impl Quant {
     /// The levels of the transformed 8x8 block `w`.
     pub(crate) fn levels_8x8(&self, w: &[i16; 64]) -> [i16; 64] {
         let bits = 16 + self.shift;
-        let round = self.round(bits);
-        let mut out = [0; 64];
-        for ((out, &w), &by) in out.iter_mut().zip(w).zip(&self.factors.by_8x8) {
-            *out = level(i32::from(w), by, round, bits) as i16;
-        }
-        out
+        let rounding = (self.round(bits), bits);
+        simd::levels(simd::level(), w, &self.factors.by_8x8, rounding)
     }
 
     /// The scaled coefficients of the 8x8 block of `levels` (8.5.13.1).
@@ -191,7 +199,7 @@ impl Quant {
     #[inline(always)]
     fn dc(&self) -> (i32, i32) {
         let ([by, ..], [norm, ..]) = (&self.factors.by_4x4, &self.factors.norm_4x4);
-        (*by, *norm)
+        (i32::from(*by), *norm)
     }
 
     /// The levels of Intra_16x16's luma DC terms `w`, transformed ([`crate::transform`]).

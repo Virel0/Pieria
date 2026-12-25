@@ -90,7 +90,7 @@ impl<'a> Search<'a> {
             let rows = self.window.luma(x, y);
             return rows.map_or([[0; W]; H], |rows| rows.map(|row| *row));
         }
-        Halves::new(self.window, x, y, H).at((0, 0), mv.map(|v| v & 3))
+        Halves::new(self.window, (x, y), (W, H)).at((0, 0), mv.map(|v| v & 3))
     }
 
     /// The best vector for `block`, the macroblock's part at (`ox`, `oy`), whose vector is
@@ -162,7 +162,8 @@ impl<'a> Search<'a> {
         at: Vector,
     ) -> Found<W, H> {
         let [ax, ay] = at;
-        let halves = Halves::new(self.window, x + isize::from(ax), y + isize::from(ay), H);
+        let start = (x + isize::from(ax), y + isize::from(ay));
+        let halves = Halves::new(self.window, start, (W, H));
         let measure = |[dx, dy]: Vector| {
             let prediction = halves.at((0, 0), [dx, dy]);
             let mv = [4 * ax + dx, 4 * ay + dy];

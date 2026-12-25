@@ -1,8 +1,8 @@
 Decision: Pieria encodes H.264 on the processor with an encoder of its own, the crate
 `pieria-h264enc`, written from ITU-T H.264's free 2024 edition and published papers, so that a
 server with no usable GPU can convert video without ffmpeg. It codes I, P and B pictures at a
-constant quantiser or to a bit rate, a cap and a decoder's buffer, in plain Rust. Vector code and
-finer choices follow, and the host apps keep ffmpeg until it passes the speed rule.
+constant quantiser or to a bit rate, a cap and a decoder's buffer, in Rust with vector code in its
+hottest loops. Finer choices follow, and the host apps keep ffmpeg until it passes the speed rule.
 
 - **The job to match** is ffmpeg's libx264 at `-preset veryfast` with a target bit rate, a cap
   and a buffer, key pictures forced at given segment starts, 8-bit 4:2:0 output, often scaled to
@@ -117,12 +117,19 @@ finer choices follow, and the host apps keep ffmpeg until it passes the speed ru
 - **The same bytes** come out for the same input and settings at any thread count, and on every
   architecture: nothing a row reads depends on when it is coded. Floating point is used by the
   rate control alone, and only operations every machine rounds alike.
-- **No `unsafe`:** a reconstructed picture is kept as one strip for each macroblock row, one
+- **No `unsafe` outside `simd`:** a reconstructed picture is kept as one strip for each macroblock row, one
   thread's alone while it is made and never changed once others may read it. Strips have the
   picture's edges repeated beside them and are read where they lie. The first version copied the
   lines a row's vectors can reach into a window for each row, some 20 MB a picture and reference
-  at 1080p, which B pictures would have doubled. Vector code, when it comes, is the one place
-  `unsafe` is allowed (`simd.md`).
+  at 1080p, which B pictures would have doubled.
+- **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops
+  a profile put first: sums of absolute and transformed differences, the samples at half places,
+  the forward transforms and quantisation. Each gives its twin's bits, so the streams stay as
+  they were. The arrays it is given have fixed sizes, so no window over a plane is needed. Left
+  in plain Rust, as each takes under 3 % of the time, or the compiler already uses vector
+  instructions for it: the edge filters, the intra predictors, the inverse transforms and the sums
+  of squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
+  `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`.
 - **Exactness is checked** by reconstructing every picture in the encoder and comparing it, byte
   for byte, with what `pieria-h264` and ffmpeg decode: the tests hold 29 synthetic streams with
   ffmpeg's checksums, the fuzz target `h264_encode` decodes whatever it encodes and codes it

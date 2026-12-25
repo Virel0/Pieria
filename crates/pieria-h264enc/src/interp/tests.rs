@@ -58,7 +58,7 @@ fn predictions_are_the_clauses_formulas() {
     });
     let w = Window::new((-28, 76), 3, |row| strips.get(row));
     for (x, y) in [(16isize, 16isize), (-20, 3), (40, 38), (5, -16)] {
-        let halves = Halves::new(&w, x, y, 16);
+        let halves = Halves::new(&w, (x, y), (16, 16));
         for (dx, dy) in (-3..=3).flat_map(|a| (-3..=3).map(move |b| (a, b))) {
             let got: [[u8; 16]; 16] = halves.at((0, 0), [dx, dy]);
             let (ox, oy) = (x + isize::from(dx >> 2), y + isize::from(dy >> 2));

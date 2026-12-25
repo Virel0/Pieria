@@ -5,8 +5,16 @@
 //! inner products with the basis the inverse transform adds up, each scaled so as to stay in
 //! whole numbers; what the scaling leaves is made up for in [`crate::quant`].
 
+use crate::simd;
+
 /// The 4x4 forward transform of the residual `r`: rows, then columns.
+#[inline(always)]
 pub(crate) fn forward_4x4(r: &[[i16; 4]; 4]) -> [i16; 16] {
+    simd::forward_4x4(simd::level(), r)
+}
+
+/// [`forward_4x4`] in plain Rust.
+pub(crate) fn forward_4x4_twin(r: &[[i16; 4]; 4]) -> [i16; 16] {
     let across = r.map(|[a, b, c, d]| {
         let (s0, s1, d0, d1) = (a + d, b + c, a - d, b - c);
         [s0 + s1, 2 * d0 + d1, s0 - s1, d0 - 2 * d1]
@@ -70,7 +78,13 @@ fn turned<T: Copy + Default>(rows: &[[T; 8]; 8]) -> [[T; 8]; 8] {
 }
 
 /// The 8x8 forward transform of the residual `r`.
+#[inline(always)]
 pub(crate) fn forward_8x8(r: &[[i16; 8]; 8]) -> [i16; 64] {
+    simd::forward_8x8(simd::level(), r)
+}
+
+/// [`forward_8x8`] in plain Rust.
+pub(crate) fn forward_8x8_twin(r: &[[i16; 8]; 8]) -> [i16; 64] {
     let once = turned(&r.map(forward_8));
     flat(&turned(&once.map(forward_8)))
 }

@@ -38,8 +38,13 @@ mod plane;
 mod quant;
 mod rate;
 mod row;
+#[allow(unsafe_code)]
+mod simd;
 mod tables;
 mod transform;
+#[cfg(feature = "twins")]
+#[doc(hidden)]
+pub mod twins;
 
 pub use encoder::{Coded, Encoder, Frame, Settings, default_threads, encode};
 pub use rate::Rate;

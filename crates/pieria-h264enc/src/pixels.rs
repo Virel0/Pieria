@@ -1,4 +1,8 @@
-//! Measures between blocks of samples, held by rows: what the searches compare predictions by.
+//! Measures between blocks of samples, held by rows: what the searches compare predictions by. The
+//! functions named `_twin` are plain Rust, for a processor without the vector instructions
+//! [`crate::simd`] has code for.
+
+use crate::simd;
 
 /// The residual of `source` against `prediction`.
 #[inline(always)]
@@ -32,6 +36,15 @@ pub(crate) fn mean<const W: usize, const H: usize>(
 /// The sum of absolute differences of `source` and the block of `rows`.
 #[inline(always)]
 pub(crate) fn sad<const W: usize, const H: usize>(
+    source: &[[u8; W]; H],
+    rows: &[&[u8; W]; H],
+) -> u32 {
+    simd::sad(simd::level(), source, rows)
+}
+
+/// [`sad`] in plain Rust.
+#[inline(always)]
+pub(crate) fn sad_twin<const W: usize, const H: usize>(
     source: &[[u8; W]; H],
     rows: &[&[u8; W]; H],
 ) -> u32 {
@@ -88,7 +101,13 @@ fn satd_8x4([a, b, c, d]: [[i16; 8]; 4]) -> u32 {
 
 /// The sum of absolute transformed differences of two blocks whose sides are multiples of 4
 /// and whose width is one of 8.
+#[inline(always)]
 pub(crate) fn satd<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    simd::satd(simd::level(), a, b)
+}
+
+/// [`satd`] in plain Rust.
+pub(crate) fn satd_twin<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
     let r = residual(a, b);
     let mut sum = 0;
     for four in r.as_chunks::<4>().0 {
@@ -105,14 +124,29 @@ pub(crate) fn satd<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W
 }
 
 /// [`satd`] of two 4x4 blocks.
+#[inline(always)]
 pub(crate) fn satd_4x4(a: &[[u8; 4]; 4], b: &[[u8; 4]; 4]) -> u32 {
+    simd::satd_4x4(simd::level(), a, b)
+}
+
+/// [`satd_4x4`] in plain Rust.
+pub(crate) fn satd_4x4_twin(a: &[[u8; 4]; 4], b: &[[u8; 4]; 4]) -> u32 {
     let wide = residual(a, b).map(|[a, b, c, d]| [a, b, c, d, 0, 0, 0, 0]);
     satd_8x4(wide)
 }
 
 /// The sum of absolute values of the 8x8 Hadamard transforms of the blocks' difference, a
 /// quarter of it, which puts it on [`satd`]'s scale: what an 8x8 transform is judged by.
+#[inline(always)]
 pub(crate) fn satd_8x8<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    simd::satd_8x8(simd::level(), a, b)
+}
+
+/// [`satd_8x8`] in plain Rust.
+pub(crate) fn satd_8x8_twin<const W: usize, const H: usize>(
+    a: &[[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> u32 {
     let r = residual(a, b);
     let mut sum = 0;
     for eight in r.as_chunks::<8>().0 {

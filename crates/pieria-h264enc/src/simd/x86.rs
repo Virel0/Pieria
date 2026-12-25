@@ -1,0 +1,44 @@
+//! x86-64: SSE4.1, checked for at run time.
+
+/// Calls a function compiled for SSE4.1.
+macro_rules! checked {
+    ($call:expr) => {
+        // SAFETY: `super` calls this only when matching a `Level` of SSE4.1, which only
+        // `super::level` and `super::sets` make, after `is_x86_feature_detected!("sse4.1")`
+        // said the processor has it; the function called needs nothing else.
+        unsafe { $call }
+    };
+}
+
+mod halves;
+mod measures;
+mod transform;
+
+pub(super) use halves::halves;
+pub(super) use measures::{sad, satd, satd_4x4, satd_8x8};
+pub(super) use transform::{forward_4x4, forward_8x8, levels};
+
+use std::arch::x86_64::{__m128i, _mm_loadl_epi64, _mm_loadu_si128, _mm_setzero_si128};
+
+/// The 8 samples of `line` from column `x` on in the low half, zeros where it doesn't hold
+/// them.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load_8(line: &[u8], x: usize) -> __m128i {
+    match line.get(x..).and_then(<[u8]>::first_chunk::<8>) {
+        // SAFETY: the array holds the 8 bytes read.
+        Some(s) => unsafe { _mm_loadl_epi64(s.as_ptr().cast::<__m128i>()) },
+        None => _mm_setzero_si128(),
+    }
+}
+
+/// The 16 samples of `line` from column `x` on, zeros where it doesn't hold them.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load_16(line: &[u8], x: usize) -> __m128i {
+    match line.get(x..).and_then(<[u8]>::first_chunk::<16>) {
+        // SAFETY: the array holds the 16 bytes read.
+        Some(s) => unsafe { _mm_loadu_si128(s.as_ptr().cast::<__m128i>()) },
+        None => _mm_setzero_si128(),
+    }
+}
