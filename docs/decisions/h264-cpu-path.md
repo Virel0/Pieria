@@ -23,14 +23,16 @@ and handles them as it does a GPU's.
   `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to its first
   sequence parameter set, at most 16 MiB of them, and then decodes those first. Only an H.264
   stream under `auto` is read ahead. A named GPU interface or `--device` still ends with status 4,
-  and so does a stream that begins at 8 bits on a GPU and turns to 10 part way. `transcode`
+  and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not. `transcode`
   isn't connected yet: `auto` gives such a file to the processor only on a machine with no GPU
   interface, as before.
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
   profiles other than Baseline, Main, High, High 10 and High 4:2:2 at 4:2:0, formats other than
-  4:2:0 at 8, 9 or 10 bits, slice groups, data partitioning, SP and SI slices. The status is 4, as the GPU path gives for what
-  it doesn't decode. Field pictures (PAFF) and MBAFF frames are decoded, as `pieria-h264`
-  decodes them (decided 2026-12-14). A sequence parameter set can change at any IDR picture,
+  4:2:0 at 8, 9 or 10 bits, slice groups, data partitioning, SP and SI slices. A later sequence
+  of another bit depth than the first picture's is refused too, as `av1-cpu-path.md` refuses
+  AV1's: the summary and the layout of the frames are the first one's. The status is 4, as the
+  GPU path gives for what it doesn't decode. Field pictures (PAFF) and MBAFF frames are decoded,
+  as `pieria-h264` decodes them (decided 2026-12-14). A sequence parameter set can change at any IDR picture,
   so a refused picture can come part way, after pictures were handed on:
   - `gpu-decode` then removes OUT (a regular file; a device or pipe is left), so no frames of a
     stream it refused are left behind;
@@ -39,14 +41,14 @@ and handles them as it does a GPU's.
   - `transcode` leaves the segments already whole and listed and the list not ended, as it does
     when a GPU stops part way; the segment the picture fell in is neither written nor listed.
   `black-frames` prints nothing then, as on a GPU.
-- **Output:** the GPU path's. Each frame is NV12, or P010 at 9 and 10 bits, cropped, in output order, with the tag of the
-  unit its first slice came in, so `gpu-decode` writes the same bytes (raw or YUV4MPEG2), and
+- **Output:** the GPU path's. Each frame is NV12, or P010 at 9 and 10 bits, cropped, in
+  output order, with the tag of the unit its first slice came in, so `gpu-decode` writes the same bytes (raw or YUV4MPEG2), and
   `trickplay`, `black-frames` and `transcode` time and use pictures as they use a GPU's. The
   summary's `api` and the jobs' `decoder` say `cpu`; `gpu-decode`'s `device` says `processor`,
   its setup time is 0, and its format (profile, level, sizes, `interlaced`) is the first
   picture's sequence's, worked out as the GPU path works it out, with the depth the sequence
-  says (9 for 9 bits, written in P010's top bits, and as 10-bit samples in YUV4MPEG2). Its stats are the GPU path's
-  counters; the decoder's own damaged slices and concealed macroblocks aren't in the summary.
+  says (9 for 9 bits, written in P010's top bits, and as 10-bit samples in YUV4MPEG2). Its
+  stats are the GPU path's counters; the decoder's own damaged slices and concealed macroblocks aren't in the summary.
 - **Threads:** pictures decode on one thread more than the processors offered, at most 16, as
   ffmpeg's decoder takes (`threads.md`), or on `--threads` in `trickplay` and `black-frames`; `black-frames` then measures on one thread, as
   for MPEG-2, whose decoding threads already keep the processors busy.
