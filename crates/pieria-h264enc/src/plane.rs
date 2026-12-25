@@ -1,5 +1,5 @@
 //! Where samples are kept: the source picture, the strips a picture is reconstructed in, a
-//! macroblock row each, and the window of a reference picture a row predicts from.
+//! macroblock row each, and the window of a reference picture's lines a row predicts from.
 //!
 //! A strip is one row's alone while it is made, and is read by other pictures only once
 //! nothing changes it any more. That is why the pictures in work share no plane, and why this
@@ -18,7 +18,8 @@ pub(crate) const PAD: usize = 32;
 const PAD_C: usize = PAD / 2;
 
 /// The macroblock row `row` of a picture, reconstructed: its planes `16 · columns` and
-/// `8 · columns` samples wide, with no padding.
+/// `8 · columns` samples wide, with [`PAD`] samples (`PAD / 2` of chroma) past both ends, which
+/// repeat the line's first and last once [`Strip::finish`] has run.
 #[derive(Debug, Default)]
 pub(crate) struct Strip {
     /// Lines `16 · row − 4` to `16 · row + 15`: the first four, the next strip's until its row is
@@ -26,26 +27,43 @@ pub(crate) struct Strip {
     pub(crate) y: Vec<u8>,
     /// Lines `8 · row − 2` to `8 · row + 7` of Cb and Cr.
     pub(crate) c: [Vec<u8>; 2],
-    /// Samples to a luma line.
-    pub(crate) width: usize,
+    /// Samples from a luma line to the next, twice those of a chroma line.
+    pub(crate) stride: usize,
 }
 
 impl Strip {
     /// A strip for `columns` macroblocks, its samples 0.
     pub(crate) fn new(columns: usize) -> Self {
-        let chroma = || vec![0; 8 * columns * (8 + LIFT_C)];
+        let stride = 16 * columns + 2 * PAD;
+        let chroma = || vec![0; stride / 2 * (8 + LIFT_C)];
         Self {
-            y: vec![0; 16 * columns * (16 + LIFT)],
+            y: vec![0; stride * (16 + LIFT)],
             c: [chroma(), chroma()],
-            width: 16 * columns,
+            stride,
         }
     }
 
     /// Puts macroblock `column`'s samples in place.
     pub(crate) fn put(&mut self, column: usize, y: &[[u8; 16]; 16], c: [&[[u8; 8]; 8]; 2]) {
-        put(&mut self.y, self.width, (16 * column, LIFT), y);
+        put(&mut self.y, self.stride, (PAD + 16 * column, LIFT), y);
         for (plane, block) in self.c.iter_mut().zip(c) {
-            put(plane, self.width / 2, (8 * column, LIFT_C), block);
+            let at = (PAD_C + 8 * column, LIFT_C);
+            put(plane, self.stride / 2, at, block);
+        }
+    }
+
+    /// Repeats each line's first and last samples past its ends, its samples being final.
+    pub(crate) fn finish(&mut self) {
+        let [u, v] = &mut self.c;
+        for (plane, pad) in [(&mut self.y, PAD), (u, PAD_C), (v, PAD_C)] {
+            for line in plane.chunks_exact_mut(self.stride * pad / PAD) {
+                let (before, line) = line.split_at_mut(pad);
+                let (inside, after) = line.split_at_mut(line.len() - pad);
+                if let (Some(&first), Some(&last)) = (inside.first(), inside.last()) {
+                    before.fill(first);
+                    after.fill(last);
+                }
+            }
         }
     }
 }
@@ -127,74 +145,83 @@ fn clipped<const N: usize>(
     })
 }
 
-/// The lines of a reference picture a macroblock row may predict from, whole, with [`PAD`]
-/// samples repeated past both ends, and its first and last lines past the top and bottom.
+/// The lines of a reference picture a macroblock row may predict from, in the picture's own
+/// strips, its first and last ones standing for those past the top and bottom.
 #[derive(Debug, Default)]
-pub(crate) struct Window {
-    y: Vec<u8>,
-    c: [Vec<u8>; 2],
-    /// Samples to a line of `y`; half as many to one of `c`.
-    pub(crate) stride: usize,
+pub(crate) struct Window<'s> {
+    y: Vec<&'s [u8]>,
+    c: [Vec<&'s [u8]>; 2],
     /// The picture's line the first of `y` is, even; half of it for `c`.
     top: isize,
 }
 
-impl Window {
-    /// Takes the luma lines from `top`, which is even, up to `end`, and the chroma lines beside
-    /// them, out of a picture's strips, `strip(row)` for the `rows` of them.
-    pub(crate) fn fill<'s>(
-        &mut self,
+impl<'s> Window<'s> {
+    /// The luma lines from `top`, which is even, up to `end`, and the chroma lines beside them,
+    /// of the picture whose strips are `strip(row)` for the `rows` of them.
+    pub(crate) fn new(
         (top, end): (isize, isize),
         rows: usize,
         strip: impl Fn(usize) -> Option<&'s Strip>,
-    ) {
-        let Some(width) = strip(0).map(|s| s.width) else {
-            return;
-        };
-        self.stride = width + 2 * PAD;
-        self.top = top;
-        let plane = |out: &mut Vec<u8>, of: fn(&Strip) -> &[u8], half: usize| {
-            let (side, lift, pad) = (16 / half, LIFT / half, PAD / half);
-            let width = width / half;
-            out.clear();
-            for line in top / half as isize..end / half as isize {
+    ) -> Self {
+        let plane = |of: fn(&Strip) -> &[u8], half: usize| {
+            let (side, lift) = (16 / half, LIFT / half);
+            let lines = top / half as isize..end / half as isize;
+            let line = |line: isize| {
                 let line = line.clamp(0, (rows * side) as isize - 1) as usize;
                 let row = ((line + lift) / side).min(rows - 1);
-                let start = (line + lift - row * side) * width;
-                let samples = strip(row).and_then(|s| of(s).get(start..start + width));
-                let samples = samples.unwrap_or_default();
-                let ends = (samples.first(), samples.last());
-                let (first, last) = (ends.0.map_or(0, |&s| s), ends.1.map_or(0, |&s| s));
-                out.resize(out.len() + pad, first);
-                out.extend_from_slice(samples);
-                out.resize(out.len() + pad, last);
-            }
+                let strip = strip(row)?;
+                let stride = strip.stride / half;
+                let start = (line + lift - row * side) * stride;
+                of(strip).get(start..start + stride)
+            };
+            lines.map(|n| line(n).unwrap_or_default()).collect()
         };
-        plane(&mut self.y, |s| &s.y, 1);
-        let [u, v] = &mut self.c;
-        plane(u, |s| &s.c[0], 2);
-        plane(v, |s| &s.c[1], 2);
+        Self {
+            y: plane(|s| &s.y, 1),
+            c: [plane(|s| &s.c[0], 2), plane(|s| &s.c[1], 2)],
+            top,
+        }
     }
 
-    /// The luma samples from the picture's column `x`, line `y` on, lines [`Window::stride`]
-    /// apart; none for a place not held.
+    /// The `W` × `H` luma samples from the picture's column `x`, line `y` on; `None` for a place
+    /// not held.
     #[inline(always)]
-    pub(crate) fn luma(&self, x: isize, y: isize) -> &[u8] {
-        let (x, y) = (x + PAD as isize, y - self.top);
-        let at = usize::try_from(x).ok().zip(usize::try_from(y).ok());
-        at.and_then(|(x, y)| self.y.get(y * self.stride + x..))
-            .unwrap_or_default()
+    pub(crate) fn luma<const W: usize, const H: usize>(
+        &self,
+        x: isize,
+        y: isize,
+    ) -> Option<[&'s [u8; W]; H]> {
+        block(&self.y, x + PAD as isize, y - self.top)
     }
 
-    /// The samples of Cb (0) or Cr (1) from column `x`, line `y` of its plane on.
+    /// The samples of Cb (0) or Cr (1) from column `x` of line `y` of its plane on; none for a
+    /// place not held.
     #[inline(always)]
-    pub(crate) fn chroma(&self, plane: usize, x: isize, y: isize) -> &[u8] {
+    pub(crate) fn chroma(&self, plane: usize, x: isize, y: isize) -> &'s [u8] {
         let (x, y) = (x + PAD_C as isize, y - self.top / 2);
-        let at = usize::try_from(x).ok().zip(usize::try_from(y).ok());
-        let samples = self.c.get(plane).map_or(&[][..], |c| c);
-        at.and_then(|(x, y)| samples.get(y * (self.stride / 2) + x..))
-            .unwrap_or_default()
+        let line = usize::try_from(y).ok().and_then(|y| {
+            let lines = self.c.get(plane)?;
+            lines.get(y).copied()
+        });
+        let from = usize::try_from(x).ok().zip(line);
+        from.and_then(|(x, line)| line.get(x..)).unwrap_or_default()
     }
+}
+
+/// The block at column `x` of line `y` of `lines`, by rows.
+#[inline(always)]
+fn block<'s, const W: usize, const H: usize>(
+    lines: &[&'s [u8]],
+    x: isize,
+    y: isize,
+) -> Option<[&'s [u8; W]; H]> {
+    let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+    let lines = lines.get(y..)?.first_chunk::<H>()?;
+    let mut out = [&[0; W]; H];
+    for (out, line) in out.iter_mut().zip(lines) {
+        *out = line.get(x..)?.first_chunk()?;
+    }
+    Some(out)
 }
 
 /// Where the macroblock starts in a [`Bench`]'s lines, and lines above it.
@@ -281,6 +308,31 @@ impl Bench {
     }
 }
 
+/// Strip `row` of a picture `columns` macroblocks wide whose sample at column `x`, line `y` of
+/// plane `p` is `of(p, x, y)`.
+#[cfg(test)]
+pub(crate) fn strip_of(
+    columns: usize,
+    row: usize,
+    of: impl Fn(usize, usize, isize) -> u8,
+) -> Strip {
+    let mut strip = Strip::new(columns);
+    let stride = strip.stride;
+    let [u, v] = &mut strip.c;
+    for (p, plane) in [&mut strip.y, u, v].into_iter().enumerate() {
+        let half = if p == 0 { 1 } else { 2 };
+        for (line, samples) in plane.chunks_exact_mut(stride / half).enumerate() {
+            let y = (16 * row + line * half) as isize - LIFT as isize;
+            let inside = samples.iter_mut().skip(PAD / half);
+            for (x, s) in inside.take(16 * columns / half).enumerate() {
+                *s = of(p, x, y / half as isize);
+            }
+        }
+    }
+    strip.finish();
+    strip
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,24 +343,16 @@ mod tests {
         let sample = |x: usize, y: usize| (3 * x + 5 * y) as u8;
         let strips: Vec<Strip> = (0..3)
             .map(|row| {
-                let mut s = Strip::new(2);
-                for (i, v) in s.y.iter_mut().enumerate() {
-                    *v = sample(i % 32, (16 * row + i / 32).saturating_sub(4));
-                }
-                for (p, c) in s.c.iter_mut().enumerate() {
-                    for (i, v) in c.iter_mut().enumerate() {
-                        *v = sample(i % 16, (8 * row + i / 16).saturating_sub(2)) ^ p as u8;
-                    }
-                }
-                s
+                strip_of(2, row, |p, x, y| {
+                    sample(x, y.max(0) as usize) ^ p.saturating_sub(1) as u8
+                })
             })
             .collect();
-        let mut w = Window::default();
-        w.fill((-10, 60), 3, |row| strips.get(row));
+        let w = Window::new((-10, 60), 3, |row| strips.get(row));
         for y in -10..60isize {
             for x in -32..64isize {
                 let inside = sample(x.clamp(0, 31) as usize, y.clamp(0, 47) as usize);
-                assert_eq!(w.luma(x, y)[0], inside, "({x}, {y})");
+                assert_eq!(w.luma::<1, 1>(x, y), Some([&[inside]]), "({x}, {y})");
             }
         }
         for y in -5..30isize {
@@ -318,7 +362,11 @@ mod tests {
                 assert_eq!(w.chroma(1, x, y)[0], inside ^ 1);
             }
         }
-        assert!(w.luma(-33, 0).is_empty() && w.luma(0, 60).is_empty());
+        assert_eq!(
+            (w.luma::<1, 1>(-33, 0), w.luma::<1, 2>(0, 59)),
+            (None, None)
+        );
+        assert_eq!(w.luma::<16, 1>(49, 0), None);
     }
 
     #[test]

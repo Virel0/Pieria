@@ -12,18 +12,17 @@ mod common;
 
 use std::path::Path;
 
-use common::{encoded, moving};
+use common::{encoded, moving, shown};
 use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
 use pieria_h264::Decoder;
-use pieria_h264enc::{Coded, Settings};
+use pieria_h264enc::{Coded, Rate, Settings};
 use pieria_headers::nal::annex_b;
 
-/// The stream `coded` makes and the reconstructions with it.
+/// The stream `coded` makes and the reconstructions with it, in the order shown.
 fn joined(coded: &[Coded]) -> (Vec<u8>, Vec<u8>) {
     let stream = coded.iter().flat_map(|c| c.data.clone()).collect();
-    let frames = coded.iter().flat_map(|c| c.reconstruction.clone().unwrap());
-    (stream, frames.collect())
+    (stream, shown(coded))
 }
 
 /// What Pieria's decoder makes of `stream`, as `nv12`; it must find nothing wrong with it.
@@ -43,18 +42,60 @@ fn decoded(stream: &[u8]) -> Vec<u8> {
     frames
 }
 
-/// The lines of `files/decoded.txt`: the picture, its numbers, and the checksums.
-fn cases() -> Vec<(String, [u32; 5], [String; 2])> {
+/// A line of `files/decoded.txt`: the picture and its settings, and the checksums.
+struct Case {
+    name: String,
+    kind: String,
+    settings: Settings,
+    interval: usize,
+    frames: usize,
+    crcs: [String; 2],
+}
+
+fn cases() -> Vec<Case> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/decoded.txt");
     let list = std::fs::read_to_string(path).unwrap();
     let case = |line: &str| {
         let fields: Vec<&str> = line.split(' ').collect();
-        let [kind, numbers @ .., stream, frames] = &fields[..] else {
+        let [
+            kind,
+            width,
+            height,
+            quality,
+            interval,
+            between,
+            frames,
+            stream,
+            decoded,
+        ] = fields[..]
+        else {
             panic!("bad line {line:?}");
         };
-        let numbers: Vec<u32> = numbers.iter().map(|n| n.parse().unwrap()).collect();
-        let crcs = [stream, frames].map(|s| s.to_string());
-        (kind.to_string(), numbers.try_into().unwrap(), crcs)
+        let numbers: Vec<u64> = quality.split(':').map(|n| n.parse().unwrap()).collect();
+        let rate = match numbers[..] {
+            [target, most, buffer] => Rate::Bits {
+                target,
+                most,
+                buffer,
+            },
+            [qp] => Rate::Quantiser(qp as u8),
+            _ => panic!("bad line {line:?}"),
+        };
+        Case {
+            name: line.to_string(),
+            kind: kind.to_string(),
+            settings: Settings {
+                width: width.parse().unwrap(),
+                height: height.parse().unwrap(),
+                frame_rate: (1, 1),
+                rate,
+                between: between.parse().unwrap(),
+                reconstruction: true,
+            },
+            interval: interval.parse().unwrap(),
+            frames: frames.parse().unwrap(),
+            crcs: [stream, decoded].map(str::to_string),
+        }
     };
     list.lines().map(case).collect()
 }
@@ -62,33 +103,32 @@ fn cases() -> Vec<(String, [u32; 5], [String; 2])> {
 #[test]
 fn reconstructions_are_what_decoders_make_on_any_number_of_threads() {
     let cases = cases();
-    assert!(cases.len() >= 15);
-    for (kind, numbers, crcs) in cases {
-        let [width, height, qp, interval, frames] = numbers;
-        let settings = Settings {
-            width,
-            height,
-            frame_rate: (25, 1),
-            qp: qp as u8,
-            reconstruction: true,
-        };
-        let raw = moving(&kind, width, height, i64::from(frames));
-        let coded = encoded(settings, interval as usize, 1, &raw).unwrap();
-        assert_eq!(coded.len(), frames as usize);
-        for (n, c) in coded.iter().enumerate() {
-            let key = n == 0 || interval > 0 && n % interval as usize == 0;
-            assert_eq!(c.key, key);
+    assert!(cases.len() >= 25);
+    for case in cases {
+        let (settings, interval, name) = (case.settings, case.interval, &case.name);
+        let raw = moving(
+            &case.kind,
+            settings.width,
+            settings.height,
+            case.frames as i64,
+        );
+        let coded = encoded(settings, interval, 1, &raw).unwrap();
+        assert_eq!(coded.len(), case.frames);
+        for c in &coded {
+            let n = c.number as usize;
+            let asked = n == 0 || interval > 0 && n.is_multiple_of(interval);
+            let cut = case.kind == "cuts" && n.is_multiple_of(9);
+            assert_eq!(c.key, asked || cut, "{name}: picture {n}");
         }
         let (stream, reconstruction) = joined(&coded);
-        let name = format!("{kind} {numbers:?}");
         assert!(
             decoded(&stream) == reconstruction,
             "{name}: Pieria's decoder differs"
         );
         let crc = |data: &[u8]| format!("{:08x}", crc32_ieee(data));
-        assert_eq!([crc(&stream), crc(&reconstruction)], crcs, "{name}");
-        for threads in [2, 5] {
-            let again = encoded(settings, interval as usize, threads, &raw).unwrap();
+        assert_eq!([crc(&stream), crc(&reconstruction)], case.crcs, "{name}");
+        for threads in [2, 16] {
+            let again = encoded(settings, interval, threads, &raw).unwrap();
             assert!(again == coded, "{name} on {threads} threads");
         }
     }
@@ -103,7 +143,8 @@ fn quality_and_size_follow_the_quantiser() {
             width: 176,
             height: 144,
             frame_rate: (25, 1),
-            qp,
+            rate: Rate::Quantiser(qp),
+            between: 0,
             reconstruction: true,
         };
         let (stream, frames) = joined(&encoded(settings, 0, 1, &raw).unwrap());

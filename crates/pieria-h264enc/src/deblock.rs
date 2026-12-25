@@ -1,9 +1,9 @@
 //! The deblocking filter (ITU-T H.264, 8.7) of a picture that is one slice of frame
-//! macroblocks with one reference, a macroblock row at a time: each macroblock's vertical edges
+//! macroblocks with one reference to a list, a macroblock row at a time: each macroblock's vertical edges
 //! left to right, then its horizontal ones top to bottom.
 
-use crate::mb::{Kind, Mb};
-use crate::plane::{LIFT, LIFT_C, Strip};
+use crate::mb::{Kind, Mb, Vector};
+use crate::plane::{LIFT, LIFT_C, PAD, Strip};
 use crate::tables::chroma_qp;
 
 mod filter;
@@ -119,19 +119,23 @@ fn strengths(mb: &Mb, beside: Option<&Mb>, edge: usize, way: Way) -> Strengths {
         if coded(mb, q) || coded(other, p) {
             return 2;
         }
-        let vector = |mb: &Mb, (x, y): (usize, usize)| {
-            let at = y / 2 * 2 + x / 2;
-            mb.mv.get(at).copied().unwrap_or_default()
-        };
-        let ([ax, ay], [bx, by]) = (vector(mb, q), vector(other, p));
-        u8::from(ax.abs_diff(bx) >= 4 || ay.abs_diff(by) >= 4)
+        // The lists' pictures differ, so blocks that use the same pictures use the same lists;
+        // a list neither uses has vectors of zero.
+        let at = |(x, y): (usize, usize)| y / 2 * 2 + x / 2;
+        let mut apart = mb.lists.get(at(q)) != other.lists.get(at(p));
+        for (own, theirs) in mb.mv.iter().zip(&other.mv) {
+            let of = |mv: &[Vector; 4], b| mv.get(b).copied().unwrap_or_default();
+            let ([ax, ay], [bx, by]) = (of(own, at(q)), of(theirs, at(p)));
+            apart |= ax.abs_diff(bx) >= 4 || ay.abs_diff(by) >= 4;
+        }
+        u8::from(apart)
     })
 }
 
 /// Filters row `row`, whose macroblocks are `mbs`, in its strip, which holds the lines above it
 /// too, `above` being the macroblocks there.
 pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
-    let width = strip.width;
+    let stride = strip.stride;
     let mut left: Option<&Mb> = None;
     for (column, mb) in mbs.iter().enumerate() {
         let up = above.and_then(|a| a.get(column));
@@ -150,12 +154,12 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
                 let mean = |a: u8, b: u8| ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
                 if let Some(t) = thresholds::<16>(bs, mean(qp(mb), other)) {
                     let at = match way {
-                        Way::Across => LIFT * width + 16 * column + 4 * edge,
-                        Way::Down => (LIFT + 4 * edge) * width + 16 * column,
+                        Way::Across => LIFT * stride + PAD + 16 * column + 4 * edge,
+                        Way::Down => (LIFT + 4 * edge) * stride + PAD + 16 * column,
                     };
                     match way {
-                        Way::Across => luma_across(&mut strip.y, width, at, &t),
-                        Way::Down => luma_down(&mut strip.y, width, at, &t),
+                        Way::Across => luma_across(&mut strip.y, stride, at, &t),
+                        Way::Down => luma_down(&mut strip.y, stride, at, &t),
                     }
                 }
                 if edge % 2 == 1 {
@@ -163,16 +167,16 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
                 }
                 let qp = mean(chroma_qp(qp(mb)), chroma_qp(other));
                 if let Some(t) = thresholds::<8>(bs, qp) {
-                    let width = width / 2;
+                    let (stride, pad) = (stride / 2, PAD / 2);
                     for plane in &mut strip.c {
                         match way {
                             Way::Across => {
-                                let at = LIFT_C * width + 8 * column + 2 * edge;
-                                chroma_across(plane, width, at, &t);
+                                let at = LIFT_C * stride + pad + 8 * column + 2 * edge;
+                                chroma_across(plane, stride, at, &t);
                             }
                             Way::Down => {
-                                let at = (LIFT_C + 2 * edge) * width + 8 * column;
-                                chroma_down(plane, width, at, &t);
+                                let at = (LIFT_C + 2 * edge) * stride + pad + 8 * column;
+                                chroma_down(plane, stride, at, &t);
                             }
                         }
                     }
@@ -184,12 +188,12 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
 }
 
 /// Filters the vertical luma edge left of sample `at`, over sixteen lines.
-fn luma_across(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<16>) {
+fn luma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
     let mut v = [[0i16; 16]; 8];
     let Some(from) = plane.get_mut(at - 4..) else {
         return;
     };
-    for (i, line) in from.chunks_mut(width).take(16).enumerate() {
+    for (i, line) in from.chunks_mut(stride).take(16).enumerate() {
         for (v, &s) in v.iter_mut().zip(line.iter()) {
             if let Some(v) = v.get_mut(i) {
                 *v = i16::from(s);
@@ -199,7 +203,7 @@ fn luma_across(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<16>) {
     if !luma(&mut v, t) {
         return;
     }
-    for (i, line) in from.chunks_mut(width).take(16).enumerate() {
+    for (i, line) in from.chunks_mut(stride).take(16).enumerate() {
         for (s, v) in line.iter_mut().zip(&v) {
             *s = v.get(i).map_or(0, |&v| v as u8);
         }
@@ -207,12 +211,12 @@ fn luma_across(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<16>) {
 }
 
 /// Filters the horizontal luma edge above sample `at`, over sixteen samples.
-fn luma_down(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<16>) {
+fn luma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
     let mut v = [[0i16; 16]; 8];
-    let Some(from) = plane.get_mut(at - 4 * width..) else {
+    let Some(from) = plane.get_mut(at - 4 * stride..) else {
         return;
     };
-    for (v, line) in v.iter_mut().zip(from.chunks_mut(width)) {
+    for (v, line) in v.iter_mut().zip(from.chunks_mut(stride)) {
         if let Some(line) = line.first_chunk::<16>() {
             *v = line.map(i16::from);
         }
@@ -220,7 +224,7 @@ fn luma_down(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<16>) {
     if !luma(&mut v, t) {
         return;
     }
-    for (v, line) in v.iter().zip(from.chunks_mut(width)) {
+    for (v, line) in v.iter().zip(from.chunks_mut(stride)) {
         if let Some(line) = line.first_chunk_mut::<16>() {
             *line = v.map(|v| v as u8);
         }
@@ -228,12 +232,12 @@ fn luma_down(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<16>) {
 }
 
 /// Filters the vertical chroma edge left of sample `at`, over eight lines.
-fn chroma_across(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<8>) {
+fn chroma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) {
     let mut v = [[0i16; 8]; 4];
     let Some(from) = plane.get_mut(at - 2..) else {
         return;
     };
-    for (i, line) in from.chunks_mut(width).take(8).enumerate() {
+    for (i, line) in from.chunks_mut(stride).take(8).enumerate() {
         for (v, &s) in v.iter_mut().zip(line.iter()) {
             if let Some(v) = v.get_mut(i) {
                 *v = i16::from(s);
@@ -241,7 +245,7 @@ fn chroma_across(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<8>) {
         }
     }
     chroma(&mut v, t);
-    for (i, line) in from.chunks_mut(width).take(8).enumerate() {
+    for (i, line) in from.chunks_mut(stride).take(8).enumerate() {
         for (s, v) in line.iter_mut().zip(&v) {
             *s = v.get(i).map_or(0, |&v| v as u8);
         }
@@ -249,18 +253,18 @@ fn chroma_across(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<8>) {
 }
 
 /// Filters the horizontal chroma edge above sample `at`, over eight samples.
-fn chroma_down(plane: &mut [u8], width: usize, at: usize, t: &Thresholds<8>) {
+fn chroma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) {
     let mut v = [[0i16; 8]; 4];
-    let Some(from) = plane.get_mut(at - 2 * width..) else {
+    let Some(from) = plane.get_mut(at - 2 * stride..) else {
         return;
     };
-    for (v, line) in v.iter_mut().zip(from.chunks_mut(width)) {
+    for (v, line) in v.iter_mut().zip(from.chunks_mut(stride)) {
         if let Some(line) = line.first_chunk::<8>() {
             *v = line.map(i16::from);
         }
     }
     chroma(&mut v, t);
-    for (v, line) in v.iter().zip(from.chunks_mut(width)) {
+    for (v, line) in v.iter().zip(from.chunks_mut(stride)) {
         if let Some(line) = line.first_chunk_mut::<8>() {
             *line = v.map(|v| v as u8);
         }

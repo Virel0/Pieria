@@ -1,7 +1,8 @@
 use super::*;
 use crate::intra::Edges;
+use crate::mb::{AHEAD, BOTH, PAST, Split};
 use crate::mvpred::Motion;
-use crate::plane::Strip;
+use crate::plane::{Strip, strip_of};
 
 /// A macroblock's samples by a formula of plane, column and row.
 fn samples(of: impl Fn(usize, usize, usize) -> u8) -> Samples {
@@ -39,7 +40,9 @@ fn near(value: Option<u8>) -> Near {
         },
         above_right: [v; 8],
         chroma: [chroma; 2],
-        motion: mvpred::Around::default(),
+        motion: [mvpred::Around::default(); 2],
+        still: 0,
+        seen: [[0; 2]; 2],
         left_modes: [if there { 2 } else { NO_MODE }; 4],
         above_modes: [if there { 2 } else { NO_MODE }; 4],
     }
@@ -71,22 +74,12 @@ fn a_predicted_macroblock_is_skipped_moved_or_split_as_its_parts_move() {
         let (x, y) = (x as f64, y as f64);
         (128.0 + 55.0 * (x / 3.1 + y / 9.0).sin() + 60.0 * (y / 3.7 - x / 8.0).cos()) as u8
     };
-    let strips: Vec<Strip> = (0..3isize)
-        .map(|row| {
-            let mut s = Strip::new(6);
-            for (i, v) in s.y.iter_mut().enumerate() {
-                *v = reference(i as isize % 96, 16 * row + i as isize / 96 - 4);
-            }
-            for c in &mut s.c {
-                c.fill(100);
-            }
-            s
-        })
-        .collect();
-    let mut window = Window::default();
-    window.fill((-32, 76), 3, |row| strips.get(row));
+    let luma = |p, x, y| if p > 0 { 100 } else { reference(x as isize, y) };
+    let strips: Vec<Strip> = (0..3).map(|row| strip_of(6, row, luma)).collect();
+    let window = Window::new((-32, 76), 3, |row| strips.get(row));
     let from = From {
-        window: &window,
+        windows: [&window; 2],
+        lists: PAST,
         x: 32,
         y: 16,
         width: 96,
@@ -100,21 +93,75 @@ fn a_predicted_macroblock_is_skipped_moved_or_split_as_its_parts_move() {
             reference(32 + x as isize + dx, 16 + y as isize + dy)
         });
         let mut near = near(Some(0));
-        near.motion.left = [Motion::Moves([0, 0]); 2];
+        near.motion[0].left = [Motion::Moves([0, 0]); 2];
         Analyst::new(24).code(&moved, &near, Some(&from), &mut Vec::new())
     };
-    assert_eq!(coded(&|_, _| (0, 0)).mb.kind, Kind::PSkip);
+    assert_eq!(coded(&|_, _| (0, 0)).mb.kind, Kind::Skip);
     let whole = coded(&|_, _| (3, -2)).mb;
-    assert_eq!((whole.kind, whole.mv), (Kind::P16x16, [[12, -8]; 4]));
+    assert_eq!(
+        (whole.kind, whole.mv[0]),
+        (Kind::Inter(Split::Whole), [[12, -8]; 4])
+    );
     let rows = coded(&|_, y| if y < 8 { (3, 0) } else { (-3, 1) }).mb;
-    assert_eq!(rows.kind, Kind::P16x8);
-    assert_eq!(rows.mv, [[12, 0], [12, 0], [-12, 4], [-12, 4]]);
+    assert_eq!(rows.kind, Kind::Inter(Split::Rows));
+    assert_eq!(rows.mv[0], [[12, 0], [12, 0], [-12, 4], [-12, 4]]);
     let columns = coded(&|x, _| if x < 8 { (3, 0) } else { (-3, 1) }).mb;
-    assert_eq!(columns.kind, Kind::P8x16);
+    assert_eq!(columns.kind, Kind::Inter(Split::Columns));
     let quarters = coded(&|x, y| if (x < 8) == (y < 8) { (3, 0) } else { (-3, 1) }).mb;
-    assert_eq!(quarters.kind, Kind::P8x8);
+    assert_eq!(quarters.kind, Kind::Inter(Split::Quarters));
     // What no vector gives is coded from the samples beside it.
     let flat = samples(|p, _, _| if p > 0 { 100 } else { 0 });
     let coded = Analyst::new(24).code(&flat, &near(Some(0)), Some(&from), &mut Vec::new());
     assert!(coded.mb.kind.intra());
+}
+
+#[test]
+fn a_b_picture_takes_the_past_the_future_or_the_mean_of_both() {
+    // Two pictures of the same waves, one darker and one brighter, and macroblocks made of them.
+    let wave = |x: isize, y: isize, by: i16| {
+        let (x, y) = (x as f64, y as f64);
+        let v = 128.0 + 50.0 * (x / 3.1 + y / 9.0).sin() + 50.0 * (y / 3.7 - x / 8.0).cos();
+        (v as i16 + by) as u8
+    };
+    let strips = |by: i16| -> Vec<Strip> {
+        let of = move |p, x, y| if p > 0 { 100 } else { wave(x as isize, y, by) };
+        (0..3).map(|row| strip_of(6, row, of)).collect()
+    };
+    let (past, ahead) = (strips(-15), strips(15));
+    let [past, ahead] = [&past, &ahead].map(|s| Window::new((-32, 76), 3, |row| s.get(row)));
+    let from = From {
+        windows: [&past, &ahead],
+        lists: BOTH,
+        x: 32,
+        y: 16,
+        width: 96,
+    };
+    let coded = |of: &dyn Fn(isize, isize) -> u8| {
+        let block = samples(|p, x, y| {
+            let at = (32 + x as isize, 16 + y as isize);
+            if p > 0 { 100 } else { of(at.0, at.1) }
+        });
+        // Neighbours that move otherwise, so that direct prediction is no use.
+        let mut near = near(Some(0));
+        for motion in &mut near.motion {
+            motion.left = [Motion::Moves([60, 40]); 2];
+        }
+        Analyst::new(24).code(&block, &near, Some(&from), &mut Vec::new())
+    };
+    let first = coded(&|x, y| wave(x + 2, y, -15)).mb;
+    assert_eq!(
+        (first.kind, first.lists[0]),
+        (Kind::Inter(Split::Whole), PAST)
+    );
+    assert_eq!(first.mv[0], [[8, 0]; 4]);
+    let second = coded(&|x, y| wave(x, y - 3, 15)).mb;
+    assert_eq!((second.lists[0], second.mv[1]), (AHEAD, [[0, -12]; 4]));
+    let both = coded(&|x, y| wave(x + 1, y + 1, 0)).mb;
+    assert_eq!(
+        (both.kind, both.lists[0]),
+        (Kind::Inter(Split::Whole), BOTH)
+    );
+    // A quarter off in one is made up for by a quarter the other way in the other.
+    let vectors = both.mv.iter().flatten().flatten();
+    assert!(vectors.clone().all(|v| v.abs_diff(4) <= 1), "{:?}", both.mv);
 }

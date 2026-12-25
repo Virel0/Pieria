@@ -5,11 +5,13 @@ mod intra;
 #[cfg(test)]
 mod tests;
 
-use crate::blocks::{code_chroma, most_bits, predict_chroma};
+use crate::blocks::{code_chroma, level_bits, most_bits, predict_chroma};
 use crate::cost::Lambda;
 use crate::intra::Around;
-use crate::mb::{Kind, Mb, Vector};
+use crate::mb::{Kind, Lists, Mb, Vector};
 use crate::mvpred;
+use crate::mvpred::Motion;
+use crate::pixels::squares;
 use crate::plane::{Samples, Window};
 use crate::quant::Quant;
 
@@ -20,6 +22,9 @@ pub(crate) const NO_MODE: u8 = 0xFF;
 /// 3200 it may take (A.3.1) by enough for the estimate's error and the rest of its syntax.
 const PCM_BITS: usize = 2_600;
 
+/// The bits of a macroblock's raw samples.
+pub(crate) const RAW_BITS: u32 = 8 * 384;
+
 /// What a macroblock is coded beside.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Near {
@@ -27,7 +32,12 @@ pub(crate) struct Near {
     pub(crate) luma: Around<16, 16>,
     pub(crate) above_right: [u8; 8],
     pub(crate) chroma: [Around<8, 8>; 2],
-    pub(crate) motion: mvpred::Around,
+    /// By list.
+    pub(crate) motion: [mvpred::Around; 2],
+    /// In a B picture, which 8x8 blocks stand still in the picture after, as bits.
+    pub(crate) still: u8,
+    /// By list, a vector the whole macroblock may well have moved by.
+    pub(crate) seen: [Vector; 2],
     /// The prediction modes of the 4x4 blocks left, from the top, and above, from the left:
     /// DC's for a macroblock that isn't I_NxN, [`NO_MODE`] for none.
     pub(crate) left_modes: [u8; 4],
@@ -53,10 +63,12 @@ pub(crate) struct Analyst {
     inter: Quant,
 }
 
-/// Where a P picture's macroblock lies and what it predicts from.
+/// Where a P or B picture's macroblock lies and what it predicts from.
 #[derive(Clone, Copy)]
 pub(crate) struct From<'a> {
-    pub(crate) window: &'a Window,
+    /// By list; a P picture has no use for the second.
+    pub(crate) windows: [&'a Window<'a>; 2],
+    pub(crate) lists: Lists,
     pub(crate) x: usize,
     pub(crate) y: usize,
     /// The coded picture's width in samples.
@@ -83,7 +95,11 @@ impl Analyst {
         }
     }
 
-    /// Codes a macroblock, of a P picture if `from` says what it may predict from; its levels
+    pub(crate) fn qp(&self) -> u8 {
+        self.qp
+    }
+
+    /// Codes a macroblock, of a P or B picture if `from` says what it may predict from; its levels
     /// go to `out`.
     pub(crate) fn code(
         &self,
@@ -100,10 +116,18 @@ impl Analyst {
                 self.with_intra_chroma(source, near, luma, out)
             }
         };
-        if out.get(start..).map_or(0, most_bits) <= PCM_BITS {
+        let levels = out.get(start..).unwrap_or_default();
+        let cost = |samples: &Samples| {
+            let chroma = source.c.iter().zip(&samples.c);
+            let chroma: u32 = chroma.map(|(a, b)| squares(a, b)).sum();
+            squares(&source.y, &samples.y) + chroma + self.lambda.of_squares(level_bits(levels, 16))
+        };
+        if most_bits(levels) <= PCM_BITS
+            && (levels.len() < 128 || cost(&coded.samples) <= self.lambda.of_squares(RAW_BITS))
+        {
             return coded;
         }
-        // Raw samples, which take fewer bits and lose nothing.
+        // Raw samples, which lose nothing.
         out.truncate(start);
         let [u, v] = &source.c;
         let chroma = u.iter().chain(v).flatten();
@@ -131,7 +155,7 @@ impl Analyst {
         out: &mut Vec<i16>,
     ) -> Coded {
         let (mode, mut c) = predict_chroma(&source.c, &near.chroma);
-        let pattern = code_chroma(&source.c, &mut c, (self.qp, true), out);
+        let pattern = code_chroma(&source.c, &mut c, self.qp, out);
         let mut mb = luma.mb;
         mb.chroma_mode = mode;
         mb.cbp |= pattern.cbp;
@@ -143,6 +167,13 @@ impl Analyst {
             right_modes: [r0, r1, r2, r3],
             lower_modes: [l0, l1, l2, r3],
         }
+    }
+}
+
+impl Coded {
+    /// Its 8x8 blocks as vector prediction sees them, by list.
+    pub(crate) fn motion(&self) -> [[Motion; 4]; 2] {
+        inter::motion(&self.mb.lists, &self.mb.mv)
     }
 }
 

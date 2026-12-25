@@ -8,9 +8,10 @@ use crate::cabac::Coder;
 use crate::chain::{Chain, lock};
 use crate::deblock;
 use crate::edge::Line;
+use crate::look::Look;
 use crate::mb::Mb;
-use crate::params::{Header, Shape};
-use crate::plane::{LIFT, LIFT_C, Source, Strip};
+use crate::params::{Header, Role, Shape};
+use crate::plane::{LIFT, LIFT_C, PAD, Source, Strip};
 use crate::row::Row;
 
 /// Memory of pictures no longer needed, for the next ones.
@@ -49,21 +50,33 @@ pub(crate) struct Picture {
     pub(crate) columns: usize,
     pub(crate) rows: usize,
     pub(crate) source: Source,
+    /// Its first look, whose vectors searches start from, and how many pictures before it and
+    /// after it the ones it is predicted from are.
+    pub(crate) look: Arc<Look>,
+    pub(crate) distance: [i16; 2],
+    /// The most bits it may take.
+    pub(crate) most: u64,
     /// What each row passes to the one below.
     pub(crate) lines: Vec<Line>,
     pub(crate) pool: Arc<Pool>,
     /// The rows reconstructed and deblocked, but for the last lines, which the next one's
     /// deblocking changes in its own strip.
     strips: Vec<OnceLock<Strip>>,
+    /// Each row's macroblocks' [`Mb::still`], if B pictures may need them: there with its strip.
+    still: Vec<OnceLock<Vec<u8>>>,
     /// How many of them are there, from the top.
     ready: AtomicUsize,
     /// Deblocking, which leaves each row's macroblocks to the next.
     filter: Chain<Row, Vec<Mb>>,
     /// Entropy coding.
     coder: Chain<Syntax, Option<Coder>>,
-    /// The access unit, when all is done.
+    /// The access unit, when all is done, and its bits, which outlive the picture.
     data: OnceLock<Vec<u8>>,
+    pub(crate) bits: Arc<OnceLock<u64>>,
 }
+
+/// The pictures one is predicted from, by list: the one before it and the one after it.
+pub(crate) type References = [Option<Arc<Picture>>; 2];
 
 /// What a row's coming to the end of its work brought about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,27 +88,44 @@ pub(crate) enum Event {
 }
 
 impl Picture {
-    pub(crate) fn new(shape: &Shape, header: Header, source: Source, pool: Arc<Pool>) -> Self {
+    pub(crate) fn new(
+        shape: &Shape,
+        header: Header,
+        (source, look): (Source, Arc<Look>),
+        distance: [i16; 2],
+        most: u64,
+        pool: Arc<Pool>,
+    ) -> Self {
         let (columns, rows) = (shape.columns(), shape.rows());
-        let coder = Coder::new(header.slice(), columns, header.key, header.qp);
+        let coder = Coder::new(header.slice(), columns, header.role, header.qp);
         Self {
             header,
             columns,
             rows,
             source,
+            look,
+            distance,
+            most,
             lines: (0..rows).map(|_| Line::new(columns)).collect(),
             pool,
             strips: (0..rows).map(|_| OnceLock::new()).collect(),
+            still: (0..rows).map(|_| OnceLock::new()).collect(),
             ready: AtomicUsize::new(0),
             filter: Chain::new(Vec::new()),
             coder: Chain::new(Some(coder)),
             data: OnceLock::new(),
+            bits: Arc::default(),
         }
     }
 
     /// Strip `row`, if it is there.
     pub(crate) fn strip(&self, row: usize) -> Option<&Strip> {
         self.strips.get(row)?.get()
+    }
+
+    /// Which blocks of row `row`'s macroblocks stand still, once its strip is there.
+    pub(crate) fn still(&self, row: usize) -> Option<&[u8]> {
+        self.still.get(row)?.get().map(Vec::as_slice)
     }
 
     /// How many strips are there, from the top.
@@ -112,8 +142,19 @@ impl Picture {
     /// waited for it; `tell` hears of each event as it happens.
     pub(crate) fn finish(&self, shape: &Shape, number: usize, row: Row, tell: impl Fn(Event)) {
         self.filter.push(number, row, |number, mut row, above| {
+            // A macroblock that codes no quantiser has the one before it (7.4.5).
+            let mut qp = above.last().map_or(self.header.qp, |mb| mb.qp);
+            for mb in &mut row.mbs {
+                if mb.codes_qp() {
+                    qp = mb.qp;
+                }
+                mb.qp = qp;
+            }
             self.deblock(number, &mut row, above);
             above.clone_from(&row.mbs);
+            if let Some(place) = self.still.get(number) {
+                let _ = place.set(row.mbs.iter().map(Mb::still).collect());
+            }
             if let Some(place) = self.strips.get(number) {
                 // Each row comes once, so its place is empty.
                 let _ = place.set(row.strip);
@@ -128,12 +169,13 @@ impl Picture {
                         coder.row(&mbs, &levels, last);
                     }
                     if let Some(coder) = coder.take_if(|_| last) {
-                        let mut unit = if self.header.key {
+                        let mut unit = if self.header.role == Role::Key {
                             shape.parameter_sets()
                         } else {
                             Vec::new()
                         };
                         nal(&mut unit, self.header.nal_byte(), &coder.finish());
+                        let _ = self.bits.set(8 * unit.len() as u64);
                         let _ = self.data.set(unit);
                         tell(Event::Done);
                     }
@@ -146,20 +188,20 @@ impl Picture {
         let before = number.checked_sub(1).and_then(|n| self.strip(n));
         if let Some(before) = before {
             // The strip above's last lines, not deblocked against this row yet.
-            let tail = |from: &[u8], into: &mut [u8], lines: usize, width: usize| {
-                let last = from.get(from.len() - lines * width..);
-                let into = into.get_mut(..lines * width);
-                if let (Some(into), Some(last)) = (into, last) {
+            let tail = |from: &[u8], into: &mut [u8], len: usize| {
+                let last = from.get(from.len() - len..);
+                if let (Some(into), Some(last)) = (into.get_mut(..len), last) {
                     into.copy_from_slice(last);
                 }
             };
-            let width = row.strip.width;
-            tail(&before.y, &mut row.strip.y, LIFT, width);
+            let stride = row.strip.stride;
+            tail(&before.y, &mut row.strip.y, LIFT * stride);
             for (from, into) in before.c.iter().zip(&mut row.strip.c) {
-                tail(from, into, LIFT_C, width / 2);
+                tail(from, into, LIFT_C * stride / 2);
             }
         }
         deblock::row(&mut row.strip, &row.mbs, before.map(|_| above));
+        row.strip.finish();
     }
 
     /// The picture's reconstruction as NV12, cropped to `shape`, its last strip being there.
@@ -172,13 +214,13 @@ impl Picture {
         };
         for y in 0..height {
             if let (Some(strip), at) = line(y, 16, LIFT) {
-                let from = at * strip.width;
+                let from = at * strip.stride + PAD;
                 out.extend_from_slice(strip.y.get(from..from + width).unwrap_or_default());
             }
         }
         for y in 0..height / 2 {
             if let (Some(strip), at) = line(y, 8, LIFT_C) {
-                let from = at * strip.width / 2;
+                let from = (at * strip.stride + PAD) / 2;
                 let [u, v] = &strip.c;
                 let of = |c: &[u8]| {
                     c.iter()

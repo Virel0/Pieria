@@ -15,24 +15,42 @@ pub(crate) fn residual<const W: usize, const H: usize>(
     out
 }
 
-/// The sum of absolute differences of `source` and the block whose first sample is `from[0]`,
-/// with rows `stride` apart; `u32::MAX` if `from` doesn't hold the block.
+/// The mean of two predictions (8-273 and table 8-12's quarter samples).
 #[inline(always)]
-pub(crate) fn sad_at<const W: usize, const H: usize>(
+pub(crate) fn mean<const W: usize, const H: usize>(
+    mut a: [[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> [[u8; W]; H] {
+    for (a, b) in a.iter_mut().zip(b) {
+        for (a, &b) in a.iter_mut().zip(b) {
+            *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
+        }
+    }
+    a
+}
+
+/// The sum of absolute differences of `source` and the block of `rows`.
+#[inline(always)]
+pub(crate) fn sad<const W: usize, const H: usize>(
     source: &[[u8; W]; H],
-    from: &[u8],
-    stride: usize,
+    rows: &[&[u8; W]; H],
 ) -> u32 {
     let mut sum = 0;
-    let mut rows = from.chunks(stride.max(1));
-    for s in source {
-        let Some(r) = rows.next().and_then(|r| r.first_chunk::<W>()) else {
-            return u32::MAX;
-        };
-        sum += s
-            .iter()
-            .zip(r)
-            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+    for (s, r) in source.iter().zip(rows) {
+        let row = s.iter().zip(*r);
+        sum += row.map(|(&a, &b)| u32::from(a.abs_diff(b))).sum::<u32>();
+    }
+    sum
+}
+
+/// The sum of squared differences of two blocks.
+#[inline(always)]
+pub(crate) fn squares<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    let mut sum = 0;
+    for (a, b) in a.iter().zip(b) {
+        let row = a.iter().zip(b);
+        sum += row
+            .map(|(&a, &b)| u32::from(a.abs_diff(b)).pow(2))
             .sum::<u32>();
     }
     sum
@@ -186,7 +204,7 @@ mod tests {
                 .zip(b.iter().flatten())
                 .map(|(&a, &b)| u32::from(a.abs_diff(b)))
                 .sum();
-            assert_eq!(sad_at(&a, b.as_flattened(), 16), sad);
+            assert_eq!(super::sad(&a, &b.each_ref()), sad);
             let fours = model::<4>(&a, &b);
             assert_eq!(satd(&a, &b), fours.iter().sum::<u32>() / 2);
             let eights: u32 = model::<8>(&a, &b).iter().map(|s| (s + 2) >> 2).sum();
@@ -199,10 +217,5 @@ mod tests {
             };
             assert_eq!(satd_4x4(&a, &b), model::<4>(&wide(a), &wide(b))[0] / 2);
         }
-    }
-
-    #[test]
-    fn a_block_not_held_costs_the_most() {
-        assert_eq!(sad_at(&[[0u8; 16]; 16], &[0; 255], 16), u32::MAX);
     }
 }

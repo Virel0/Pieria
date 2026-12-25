@@ -3,14 +3,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::analyse::{Analyst, Coded, From, NO_MODE, Near};
+use crate::analyse::{Analyst, Coded, From, NO_MODE, Near, RAW_BITS};
+use crate::blocks::level_bits;
 use crate::edge::{Bottom, Line};
 use crate::intra::{Around, Edges};
-use crate::mb::{Kind, Mb};
+use crate::mb::{BOTH, Kind, Mb, PAST, Vector};
 use crate::motion::{DOWN, UP};
-use crate::mvpred::{self, Motion};
-use crate::picture::Picture;
+use crate::mvpred;
+use crate::picture::{Picture, References};
 use crate::plane::{Strip, Window};
+use crate::tables::MAX_QP;
 
 /// Luma lines a prediction may take above and below what its whole vector points at, and the
 /// chroma's as much: three above for the 6-tap filter, four below for it and the search.
@@ -25,6 +27,10 @@ const _: () = assert!(16 + DOWN as isize + MARGIN <= 16 * BELOW as isize + 12);
 /// for each other at every one.
 pub(crate) const AHEAD: usize = 8;
 
+/// How many macroblocks are coded between looks at how many bits the picture takes, fewer in
+/// pictures less than four times as wide.
+const HOLD: usize = 8;
+
 /// A row coded, before deblocking.
 #[derive(Debug)]
 pub(crate) struct Row {
@@ -33,27 +39,31 @@ pub(crate) struct Row {
     pub(crate) levels: Vec<i16>,
 }
 
-/// Codes macroblock row `row` of `picture`, predicting from `reference` unless it is an intra
-/// picture; `window` is room to work in. `None` if `failed` is set while it waits for the row
-/// above. Calls `ahead` when it is far enough along for the next row to start.
+/// Codes macroblock row `row` of `picture`, predicting from `references`: none for an intra
+/// picture, the one before for a P picture, and the one after too for a B picture. `None` if
+/// `failed` is set while it waits for the row above. Calls `ahead` when it is far enough along
+/// for the next row to start.
 pub(crate) fn code(
     picture: &Picture,
-    reference: Option<&Picture>,
+    references: &References,
     row: usize,
-    window: &mut Window,
     failed: &AtomicBool,
     ahead: impl Fn(),
 ) -> Option<Row> {
     let columns = picture.columns;
-    if let Some(reference) = reference {
-        let top = 16 * row as isize;
-        let reach = (
-            top - UP as isize - MARGIN,
-            top + 16 + DOWN as isize + MARGIN,
-        );
-        window.fill(reach, picture.rows, |row| reference.strip(row));
-    }
-    let analyst = Analyst::new(picture.header.qp);
+    let top = 16 * row as isize;
+    let reach = (
+        top - UP as isize - MARGIN,
+        top + 16 + DOWN as isize + MARGIN,
+    );
+    let [past, after] = references.each_ref().map(|reference| {
+        let reference = reference.as_deref()?;
+        Some(Window::new(reach, picture.rows, |r| reference.strip(r)))
+    });
+    let vectors = picture.look.vectors(row);
+    let still = references[1].as_ref().and_then(|r| r.still(row));
+    let mut analyst = Analyst::new(picture.header.qp);
+    let mut raw = false;
     let mut out = Row {
         strip: picture.pool.strip(columns),
         mbs: Vec::with_capacity(columns),
@@ -62,28 +72,55 @@ pub(crate) fn code(
     let own = picture.lines.get(row)?;
     let above = row.checked_sub(1).and_then(|r| picture.lines.get(r));
     let mut left: Option<Coded> = None;
+    let mut bits = 0;
     let (mut above_left, mut up) = (None, bottom(above, 0, failed).ok()?);
     for column in 0..columns {
         let above_right = bottom(above, column + 1, failed).ok()?;
-        let near = near(left.as_ref(), [above_left, up, above_right]);
+        let mut near = near(left.as_ref(), [above_left, up, above_right]);
+        let still = still.and_then(|s| s.get(column));
+        near.still = still.copied().unwrap_or(0);
+        near.seen = seen(vectors.get(column), picture.distance);
         let source = picture.source.macroblock(column, row);
-        let from = reference.map(|_| From {
-            window,
+        let from = past.as_ref().map(|past| From {
+            windows: [past, after.as_ref().unwrap_or(past)],
+            lists: if after.is_some() { BOTH } else { PAST },
             x: 16 * column,
             y: 16 * row,
             width: 16 * columns,
         });
-        let coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
+        if column.is_multiple_of(HOLD.min(columns.div_ceil(4))) {
+            let qp;
+            (qp, raw) = held(picture, row, column);
+            if qp != analyst.qp() {
+                analyst = Analyst::new(qp);
+            }
+        }
+        let start = out.levels.len();
+        let mut coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
+        while coded.mb.kind == Kind::IPcm && !raw && analyst.qp() < MAX_QP {
+            out.levels.truncate(start);
+            analyst = Analyst::new((analyst.qp() + 6).min(MAX_QP));
+            coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
+        }
         let [u, v] = &coded.samples.c;
         out.strip.put(column, &coded.samples.y, [u, v]);
         out.mbs.push(coded.mb);
-        own.push(&lower(&coded));
+        bits += estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
+        own.push(&lower(&coded, bits));
         if column + 1 == AHEAD.min(columns) {
             ahead();
         }
         (left, above_left, up) = (Some(coded), up, above_right);
     }
     Some(out)
+}
+
+/// The vectors to the pictures `distance` before and after that a macroblock has if it goes on
+/// moving as `vector` says it did from the picture before it, at half size.
+fn seen(vector: Option<&Vector>, [before, after]: [i16; 2]) -> [Vector; 2] {
+    let vector = vector.copied().unwrap_or_default();
+    // Halves of a sample there are eight quarters here. A search holds them to its reach.
+    [before, -after].map(|times| vector.map(|v| v.saturating_mul(8).saturating_mul(times)))
 }
 
 /// The job failed, so what a row waits for may never come.
@@ -116,20 +153,57 @@ fn bottom(
     Ok(above.get(column))
 }
 
+/// About how many bits a macroblock with these `levels` takes.
+fn estimate(mb: &Mb, levels: &[i16]) -> u64 {
+    match mb.kind {
+        Kind::Skip => 1,
+        Kind::IPcm => u64::from(RAW_BITS),
+        _ => 8 + u64::from(level_bits(levels, 16)),
+    }
+}
+
+/// The quantiser from macroblock `column` of `row` on: the picture's own, or coarser where the
+/// macroblocks before say that at that one the picture would take more bits than it may; and
+/// whether there are bits to spare for raw macroblocks.
+///
+/// The macroblocks before are those that are done whatever the threads: each row is as far
+/// behind the one above as [`code`] lets it start, and then stays one macroblock behind what
+/// it needs of it.
+fn held(picture: &Picture, row: usize, column: usize) -> (u8, bool) {
+    let own = picture.header.qp;
+    let mut seen = (0, 0);
+    for (above, line) in picture.lines.iter().take(row + 1).rev().enumerate() {
+        let done = match above {
+            0 => column,
+            _ => (column.max(AHEAD - 2) + 1 + above).min(picture.columns),
+        };
+        seen = (seen.0 + line.bits(done), seen.1 + done as u64);
+    }
+    let (bits, count) = seen;
+    let rest = (picture.rows * picture.columns) as u64 - count;
+    // A tenth is left for what the estimates are out by.
+    let room = (picture.most - picture.most / 10).saturating_sub(bits);
+    let mut wanted = bits * rest / count.max(1);
+    let raw = room.saturating_sub(wanted) > 2 * HOLD as u64 * u64::from(RAW_BITS);
+    let mut qp = own;
+    while wanted > room && qp < MAX_QP {
+        // A step of the quantiser takes about an eighth of the bits.
+        wanted -= wanted / 8;
+        qp += 1;
+    }
+    (qp, raw)
+}
+
 /// What the row below needs of a macroblock.
-fn lower(coded: &Coded) -> Bottom {
+fn lower(coded: &Coded, bits: u64) -> Bottom {
     let [.., y] = coded.samples.y;
     let [[.., u], [.., v]] = coded.samples.c;
-    let [_, _, a, b] = coded.mb.mv.map(Motion::Moves);
     Bottom {
         y,
         c: [u, v],
-        motion: if coded.mb.kind.intra() {
-            [Motion::Intra; 2]
-        } else {
-            [a, b]
-        },
+        motion: coded.motion().map(|[_, _, a, b]| [a, b]),
         modes: coded.lower_modes,
+        bits,
     }
 }
 
@@ -159,27 +233,29 @@ fn near(left: Option<&Coded>, [above_left, above, above_right]: [Option<Bottom>;
         Some(l) => l.samples.c.each_ref().map(Some),
         None => [None; 2],
     };
-    let first = |[a, ..]: [Motion; 2]| a;
-    let second = |[_, b]: [Motion; 2]| b;
-    let beside = left.map(|l| match l.mb.kind {
-        Kind::INxN | Kind::I16x16 | Kind::IPcm => [Motion::Intra; 2],
-        _ => {
-            let [_, b, _, d] = l.mb.mv.map(Motion::Moves);
-            [b, d]
+    let around = |list: usize| {
+        let of = |b: Option<Bottom>| {
+            let motion = b.and_then(|b| b.motion.get(list).copied());
+            motion.unwrap_or_default()
+        };
+        let beside = left.and_then(|l| l.motion().get(list).copied());
+        let ([_, b, _, d], [above_right, _]) = (beside.unwrap_or_default(), of(above_right));
+        mvpred::Around {
+            left: [b, d],
+            above: of(above),
+            above_right,
+            above_left: of(above_left)[1],
         }
-    });
+    };
     Near {
         luma,
         above_right: above_right.map_or([0; 8], |a| {
             a.y.first_chunk::<8>().copied().unwrap_or_default()
         }),
         chroma: [chroma(|[u, _]| u, u), chroma(|[_, v]| v, v)],
-        motion: mvpred::Around {
-            left: beside.unwrap_or_default(),
-            above: above.map_or([Motion::Absent; 2], |a| a.motion),
-            above_right: above_right.map_or(Motion::Absent, |a| first(a.motion)),
-            above_left: above_left.map_or(Motion::Absent, |a| second(a.motion)),
-        },
+        motion: [around(0), around(1)],
+        still: 0,
+        seen: [[0; 2]; 2],
         left_modes: left.map_or([NO_MODE; 4], |l| l.right_modes),
         above_modes: above.map_or([NO_MODE; 4], |a| a.modes),
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::plane::Strip;
+use crate::plane::strip_of;
 
 /// Luma sample (`x`, `y`) at quarter place (`fx`, `fy`) by the clause's formulas (8.4.2.2.1).
 fn model(s: &dyn Fn(isize, isize) -> i32, x: isize, y: isize, fx: i16, fy: i16) -> u8 {
@@ -50,23 +50,13 @@ fn predictions_are_the_clauses_formulas() {
         let v = (h ^ h >> 15).wrapping_mul(3_266_489_917) >> 24;
         (if v % 3 == 0 { v } else { 255 * (v % 2) }) as i32
     };
-    let strips: Vec<Strip> = (0..3isize)
-        .map(|row| {
-            let mut s = Strip::new(3);
-            for (i, v) in s.y.iter_mut().enumerate() {
-                *v = sample(i as isize % 48, 16 * row + i as isize / 48 - 4) as u8;
-            }
-            for (i, v) in s.c[1].iter_mut().enumerate() {
-                *v = sample(
-                    i as isize % 24,
-                    (8 * row + i as isize / 24 - 2).clamp(0, 23),
-                ) as u8;
-            }
-            s
+    let strips = [0, 1, 2].map(|row| {
+        strip_of(3, row, |p, x, y| match p {
+            0 => sample(x as isize, y) as u8,
+            _ => sample(x as isize, y.clamp(0, 23)) as u8,
         })
-        .collect();
-    let mut w = Window::default();
-    w.fill((-28, 76), 3, |row| strips.get(row));
+    });
+    let w = Window::new((-28, 76), 3, |row| strips.get(row));
     for (x, y) in [(16isize, 16isize), (-20, 3), (40, 38), (5, -16)] {
         let halves = Halves::new(&w, x, y, 16);
         for (dx, dy) in (-3..=3).flat_map(|a| (-3..=3).map(move |b| (a, b))) {

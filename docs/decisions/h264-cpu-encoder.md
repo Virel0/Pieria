@@ -1,31 +1,63 @@
 Decision: Pieria encodes H.264 on the processor with an encoder of its own, the crate
 `pieria-h264enc`, written from ITU-T H.264's free 2024 edition and published papers, so that a
-server with no usable GPU can convert video without ffmpeg. This first part is a correct encoder
-at a constant quantiser with its threading model in place; rate control and the work on quality
-and speed follow, and the host apps keep ffmpeg until it passes the speed rule.
+server with no usable GPU can convert video without ffmpeg. It codes I, P and B pictures at a
+constant quantiser or to a bit rate, a cap and a decoder's buffer, in plain Rust. Vector code and
+finer choices follow, and the host apps keep ffmpeg until it passes the speed rule.
 
 - **The job to match** is ffmpeg's libx264 at `-preset veryfast` with a target bit rate, a cap
   and a buffer, key pictures forced at given segment starts, 8-bit 4:2:0 output, often scaled to
   1080p or 720p, at default threads. The goal is no more wall time and no more memory than that at
   the same quality and bit rate (`speed-and-memory.md`), on x86-64 with glibc and on aarch64.
 - **Sources:** the specification, through the tables and clause references `pieria-h264` and
-  `pieria-gpu` already hold from it (the specification's own text was not opened again for this
-  part), and papers that describe methods rather than a code base, each named where
+  `pieria-gpu` already hold from it. The specification's own text was not opened for this crate:
+  the ITU gives it only as a file to download. Checking the syntax tables and the limits of
+  table A-1 against it is still open; `MaxCPB` and `MinCR` are in no other crate, so nothing
+  here has confirmed them. And papers that describe methods rather than a code base, each named where
   it is used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing modes by distortion
   plus λ times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and Chau 2002 (hexagon
-  search), and Meenderinck et al. 2009 (the wave of rows). No source of x264, OpenH264, the JM
+  search), Meenderinck et al. 2009 (the wave of rows), and Kamaci, Altunbasak and Mersereau
+  2005 (a picture's bits as a power of its quantiser's step). No source of x264, OpenH264, the JM
   reference software, FFmpeg or any other encoder or decoder is read, nor descriptions of their
   code. ffmpeg and libx264 are run as black boxes, to check streams and to compare with.
-- **Tools used:** High profile; I and P pictures, each predicted from the one before; all of
-  Intra 4x4, 8x8, 16x16 and chroma prediction; inter partitions down to 8x8 with vectors at
-  quarter samples; the 4x4 and 8x8 transforms chosen by macroblock; P_Skip; CABAC with
-  `cabac_init_idc` 0; the deblocking filter at its default strength; I_PCM where a macroblock's
-  levels would take more than the 3,200 bits it may (A.3.1), which is told from an estimate.
-- **Tools left out:** B pictures, scene cuts, a changing quantiser and rate control, which come
-  next. CAVLC, as every device the apps serve decodes CABAC in High profile. Interlaced coding,
-  weighted prediction, several references, partitions under 8x8, scaling matrices and other
-  formats than 8-bit 4:2:0: each costs time at this speed, or no job asks for it. Odd sizes are
-  refused, as 4:2:0 cropping goes by two samples.
+- **Tools used:** High profile; I, P and B pictures; all of Intra 4x4, 8x8, 16x16 and chroma
+  prediction; inter partitions down to 8x8 with vectors at quarter samples, from the picture
+  before, the one after or the mean of both; spatial direct prediction; the 4x4 and 8x8
+  transforms chosen by macroblock; P_Skip and B_Skip; CABAC with `cabac_init_idc` 0; the
+  deblocking filter at its default strength; I_PCM where levels would cost more, by squared error
+  plus λ times bits, or might pass the 3200 bits a macroblock may take. An inter block whose
+  levels cost more than they mend goes without.
+- **Not used,** for now or for good: CAVLC, as every device the apps serve decodes CABAC in High
+  profile. Interlaced coding, weighted prediction, several references, partitions under 8x8,
+  scaling matrices and other formats than 8-bit 4:2:0: each costs time at this speed, or no job
+  asks for it. Odd sizes are refused, as 4:2:0 cropping goes by two samples.
+- **B pictures: up to three in a row, the middle one a reference for the others.** Without that
+  reference, BD-rate by SSIM of all planes against libx264 was 2 points better on one clip, 4
+  worse on another and the same on a third, so it pays a little; it holds four pictures in a
+  decoder instead of two, which the level written counts. A run is as long as costs the least for
+  each picture by the look ahead. Always taking three lost 38 % by SSIM on a pattern scrolling two
+  thirds of a sample a picture, where every third picture is whole samples away.
+- **A look ahead** at half the width and height: each picture's cost to predict from itself and
+  from the one before, by a small search, as tasks for the same threads. Twelve pictures wait for
+  it. It chooses the runs, tells scene cuts, which become key pictures unless they last for one
+  picture as flashes do, gives the rate control its costs, and gives the search of the whole
+  macroblock a vector to start from, which alone saved 2 to 9 % of bits on three of four clips.
+- **Rate control:** a picture's bits are modelled as its cost times a factor learnt for its role,
+  falling with the quantiser as measured on the benchmark's clips. The quantiser is the one at
+  which the pictures seen, and as many more like them and the ones before as six seconds hold,
+  bring the stream back to its target; coarser if the model says the buffer wouldn't last through
+  the pictures seen. It may read only the sizes of pictures eight before in coding order, or four
+  just after a scene cut, and takes those between as modelled, so the bytes don't depend on the
+  threads.
+- **A picture has a most it may take,** from its model, the buffer and the level (A.3.1), and the
+  macroblocks still to come go coarser when those done say that it would pass it. What a row may
+  know of the rows above is fixed by how far behind them it must stay, so this too is the same on
+  any number of threads. The tests hold streams, noise and cuts among them, to the buffer of
+  annex C; the bound isn't a proof, as a picture's last macroblocks are estimated.
+- **Forced key pictures** are the caller's to ask for, picture by picture: at given times it asks
+  at the first picture shown at or after each.
+- **The level** written is the lowest whose limits take the picture's size, macroblocks a second,
+  pictures held, and the cap and buffer of the rate asked for. At a constant quantiser no rate is
+  promised and none is counted.
 - **Threads: a wave of macroblock rows down each picture and across pictures,** with one slice a
   picture. A row is coded once the row above is ahead of it and the reference picture's rows its
   vectors can reach are deblocked: vectors reach at most 40 samples down, so a row waits for
@@ -43,29 +75,28 @@ and speed follow, and the host apps keep ffmpeg until it passes the speed rule.
     16 cores and about 330 MB on 4.
   The wave costs no bits, and one more thread costs a row's working memory; a picture more is kept
   in work for every three threads.
+- **Threads by default:** as many as the processors the process may run on, up to twelve. On 16 cores
+  the wave gained in full up to eight, 5 to 10 % from ten to twelve, and nothing past that but
+  processor time.
 - **The same bytes** come out for the same input and settings at any thread count, and on every
-  architecture: nothing a row reads depends on when it is coded, and no choice uses floating
-  point. Rate control has to keep this: it may read only the sizes of pictures a fixed distance
-  back in coding order, not those that happen to be done.
+  architecture: nothing a row reads depends on when it is coded. Floating point is used by the
+  rate control alone, and only operations every machine rounds alike.
 - **No `unsafe`:** a reconstructed picture is kept as one strip for each macroblock row, one
-  thread's alone while it is made and never changed once others may read it. A row copies the
-  lines its vectors can reach out of the reference's strips into a window of its own, with the
-  picture's edges repeated. That is some 22 MB of copying for a 1080p picture. Vector code, when
-  it comes, is the one place `unsafe` is allowed (`simd.md`).
-- **Rate control, as planned:** a target, a cap and a buffer, held to the hypothetical reference
-  decoder's rules (annex C) by a check of its own in the tests. Until then the level written
-  counts only the picture's size and rate, not its bits, and the least compression ratio of
-  A.3.1 isn't enforced.
+  thread's alone while it is made and never changed once others may read it. Strips have the
+  picture's edges repeated beside them and are read where they lie. The first version copied the
+  lines a row's vectors can reach into a window for each row, some 20 MB a picture and reference
+  at 1080p, which B pictures would have doubled. Vector code, when it comes, is the one place
+  `unsafe` is allowed (`simd.md`).
 - **Exactness is checked** by reconstructing every picture in the encoder and comparing it, byte
-  for byte, with what `pieria-h264` and ffmpeg decode: the tests hold fifteen synthetic streams
-  with ffmpeg's checksums, the fuzz target `h264_encode` decodes whatever it encodes and codes it
+  for byte, with what `pieria-h264` and ffmpeg decode: the tests hold 29 synthetic streams with
+  ffmpeg's checksums, the fuzz target `h264_encode` decodes whatever it encodes and codes it
   again on more threads, and `bench/h264_speed.py` compares every stream it times.
-- **Quality and speed are measured** by `bench/h264_speed.py` on synthetic 1080p clips at four
-  quantisers against libx264's veryfast preset at constant quantisers, with SSIM and, where
-  ffmpeg has it, VMAF, as BD-rate (`bench/bd_rate.py`), with wall time, processor time and peak
-  memory. Constant quantisers leave out libx264's adaptive quantisation and rate control, so the
-  comparison that decides, at the job's own command, waits for Pieria's rate control.
-  The first numbers are in `docs/benchmarks/2026-12-25-h264-cpu-encoder.md`.
+- **Quality and speed are measured** by `bench/h264_speed.py` on synthetic clips against
+  libx264's veryfast preset: at constant quantisers, which compares the coding tools, and with
+  the host app's own command, its rate, cap, buffer, key pictures and scaling, which decides. SSIM
+  and, where ffmpeg has it, VMAF are taken at the rate each really produced, as BD-rate
+  (`bench/bd_rate.py`), with wall time, processor time and peak memory. The numbers are in
+  `docs/benchmarks/2026-12-25-h264-cpu-encoder.md`.
 
 Why: every H.264 encoder Pieria has is a GPU's, so a server without one keeps ffmpeg for its most
 common job. The threading model comes first because it decides what may depend on what: slices

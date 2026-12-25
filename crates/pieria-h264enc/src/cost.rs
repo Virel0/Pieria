@@ -26,6 +26,13 @@ impl Lambda {
         (self.0 * bits + 8) >> 4
     }
 
+    /// What `bits` bits cost on the scale of a sum of squared differences: with λ squared, as
+    /// Sullivan and Wiegand have it.
+    #[inline(always)]
+    pub(crate) fn of_squares(self, bits: u32) -> u32 {
+        (self.0 * self.0 / 16 * bits) >> 4
+    }
+
     /// What coding vector `mv` with prediction `from` costs.
     #[inline(always)]
     pub(crate) fn vector(self, mv: Vector, from: Vector) -> u32 {

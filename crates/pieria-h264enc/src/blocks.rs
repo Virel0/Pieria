@@ -1,9 +1,10 @@
 //! Coding blocks against their predictions: transform, levels, and the reconstruction every
 //! decoder makes from them.
 
+use crate::cost::Lambda;
 use crate::intra::{Around, chroma_8x8, chroma_number, square_allowed};
 use crate::mb::{CHROMA_BITS, CHROMA_DC_BITS, LUMA_DC_BIT};
-use crate::pixels::{residual, satd};
+use crate::pixels::{residual, satd, squares};
 use crate::quant::Quant;
 use crate::tables::{BLOCK_XY, ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 use crate::transform::{add_4x4, add_8x8, forward_4x4, forward_8x8, hadamard_2x2, hadamard_4x4};
@@ -52,13 +53,13 @@ pub(crate) fn code_8x8(
     Some(add_8x8(&quant.scaled_8x8(&levels), prediction))
 }
 
-/// The `N`-square block at (`x`, `y`) of `from`.
+/// The `N` × `M` block at (`x`, `y`) of `from`.
 #[inline(always)]
-pub(crate) fn part<const N: usize, const W: usize, const H: usize>(
+pub(crate) fn part<const N: usize, const M: usize, const W: usize, const H: usize>(
     from: &[[u8; W]; H],
     (x, y): (usize, usize),
-) -> [[u8; N]; N] {
-    let mut out = [[0; N]; N];
+) -> [[u8; N]; M] {
+    let mut out = [[0; N]; M];
     for (out, line) in out.iter_mut().zip(from.get(y..).unwrap_or_default()) {
         if let Some(s) = line.get(x..).and_then(<[u8]>::first_chunk::<N>) {
             *out = *s;
@@ -69,10 +70,10 @@ pub(crate) fn part<const N: usize, const W: usize, const H: usize>(
 
 /// Puts `block` at (`x`, `y`) of `into`.
 #[inline(always)]
-pub(crate) fn place<const N: usize, const W: usize, const H: usize>(
+pub(crate) fn place<const N: usize, const M: usize, const W: usize, const H: usize>(
     into: &mut [[u8; W]; H],
     (x, y): (usize, usize),
-    block: &[[u8; N]; N],
+    block: &[[u8; N]; M],
 ) {
     let lines = into.get_mut(y..).unwrap_or_default();
     for (line, row) in lines.iter_mut().zip(block) {
@@ -88,37 +89,70 @@ pub(crate) fn bits_8x8(b8: usize) -> u32 {
 }
 
 /// Codes an inter macroblock's luma over `picture`, its prediction, which becomes its
-/// reconstruction.
+/// reconstruction. An 8x8 block whose levels cost more bits than they mend at `lambda` goes
+/// without.
 pub(crate) fn code_inter(
     source: &[[u8; 16]; 16],
     picture: &mut [[u8; 16]; 16],
     eight: bool,
-    quant: &Quant,
+    (quant, lambda): (&Quant, Lambda),
     out: &mut Vec<i16>,
 ) -> Pattern {
     let mut pattern = Pattern::default();
     for (b8, blocks) in BLOCK_XY.as_chunks::<4>().0.iter().enumerate() {
+        let at = (b8 % 2 * 8, b8 / 2 * 8);
+        let (wanted, before): ([[u8; 8]; 8], _) = (part(source, at), part(picture, at));
+        let (start, mut nonzero, mut coded) = (out.len(), 0, before);
         if eight {
-            let at = (b8 % 2 * 8, b8 / 2 * 8);
-            let coded = code_8x8(&part(source, at), &part(picture, at), quant, out);
-            if let Some(block) = coded {
-                place(picture, at, &block);
-                pattern.cbp |= 1 << b8;
-                pattern.nonzero |= bits_8x8(b8);
+            if let Some(block) = code_8x8(&wanted, &before, quant, out) {
+                (coded, nonzero) = (block, bits_8x8(b8));
             }
+        } else {
+            for (i, &(x, y)) in blocks.iter().enumerate() {
+                let at = (i % 2 * 4, i / 2 * 4);
+                let block = code_4x4(&part(&wanted, at), &part(&before, at), quant, out);
+                if let Some(block) = block {
+                    place(&mut coded, at, &block);
+                    nonzero |= 1 << (4 * y + x);
+                }
+            }
+        }
+        if nonzero == 0 {
             continue;
         }
-        for &(x, y) in blocks {
-            let at = (4 * x, 4 * y);
-            let coded = code_4x4(&part(source, at), &part(picture, at), quant, out);
-            if let Some(block) = coded {
-                place(picture, at, &block);
-                pattern.cbp |= 1 << b8;
-                pattern.nonzero |= 1 << (4 * y + x);
+        let bits = level_bits(
+            out.get(start..).unwrap_or_default(),
+            if eight { 64 } else { 16 },
+        );
+        if squares(&wanted, &before) <= squares(&wanted, &coded) + lambda.of_squares(bits) {
+            out.truncate(start);
+            continue;
+        }
+        place(picture, at, &coded);
+        pattern.cbp |= 1 << b8;
+        pattern.nonzero |= nonzero;
+    }
+    pattern
+}
+
+/// About how many bits the levels of blocks of `size`, in scan order, take, with what says that
+/// there are any.
+pub(crate) fn level_bits(levels: &[i16], size: usize) -> u32 {
+    // In halves of a bit: a zero before the last level takes one, a level its place, size and
+    // sign. Set by BD-rate over the benchmark's clips, chroma counted.
+    let mut bits = 8;
+    for block in levels.chunks(size) {
+        let mut zeros = 0;
+        for &level in block {
+            if level == 0 {
+                zeros += 1;
+            } else {
+                bits += zeros + 8 + 4 * level.unsigned_abs().ilog2();
+                zeros = 0;
             }
         }
     }
-    pattern
+    bits / 2
 }
 
 /// Codes an Intra_16x16 macroblock's luma over `picture`, its prediction, which becomes its
@@ -184,54 +218,123 @@ fn add_with_dc<const N: usize>(
     }
 }
 
-/// Codes both chroma components of a macroblock at luma QP `qp` over `picture`, their
+/// Chroma's levels, transformed and quantised.
+struct Chroma {
+    quant: Quant,
+    /// By component, the DC terms, and each block's others.
+    dc: [[i16; 4]; 2],
+    ac: [[[i16; 16]; 4]; 2],
+}
+
+impl Chroma {
+    fn new(source: &[[[u8; 8]; 8]; 2], picture: &[[[u8; 8]; 8]; 2], quant: Quant) -> Self {
+        let mut out = Self {
+            quant,
+            dc: [[0; 4]; 2],
+            ac: [[[0; 16]; 4]; 2],
+        };
+        let into = out.dc.iter_mut().zip(&mut out.ac);
+        for ((dc, ac), (source, picture)) in into.zip(source.iter().zip(picture)) {
+            let mut means = [0; 4];
+            for (i, (levels, mean)) in ac.iter_mut().zip(&mut means).enumerate() {
+                let at = (4 * (i % 2), 4 * (i / 2));
+                let w = forward_4x4(&residual::<4, 4>(&part(source, at), &part(picture, at)));
+                *mean = w.first().map_or(0, |&v| i32::from(v));
+                *levels = without_dc(quant.levels_4x4(&w));
+            }
+            *dc = quant.levels_chroma_dc(hadamard_2x2(means));
+        }
+        out
+    }
+
+    /// Puts its levels out in the order coded (7.3.5.3), and says which there are.
+    fn put(&self, out: &mut Vec<i16>) -> Pattern {
+        let mut pattern = Pattern::default();
+        for (c, dc) in self.dc.iter().enumerate().filter(|(_, dc)| **dc != [0; 4]) {
+            pattern.nonzero |= 1 << (CHROMA_DC_BITS as usize + c);
+            pattern.cbp = 1 << 4;
+            out.extend_from_slice(dc);
+        }
+        for (i, levels) in self.ac.iter().flatten().enumerate() {
+            if *levels != [0; 16] {
+                pattern.nonzero |= 1 << (CHROMA_BITS as usize + i);
+                pattern.cbp = 2 << 4;
+                out.extend_from_slice(&scanned(levels, &ZIGZAG_4X4));
+            }
+        }
+        pattern
+    }
+
+    /// Reconstructs over `picture`, the prediction.
+    fn add(&self, picture: &mut [[[u8; 8]; 8]; 2]) {
+        for ((dc, ac), picture) in self.dc.iter().zip(&self.ac).zip(picture) {
+            let dc = self.quant.scaled_chroma_dc(hadamard_2x2(dc.map(i32::from)));
+            for (i, (levels, dc)) in ac.iter().zip(dc).enumerate() {
+                let at = (4 * (i % 2), 4 * (i / 2));
+                add_with_dc(picture, at, self.quant.scaled_4x4(levels), dc);
+            }
+        }
+    }
+}
+
+/// Codes both chroma components of an intra macroblock at luma QP `qp` over `picture`, their
 /// predictions, which become their reconstructions (8.5.4).
 pub(crate) fn code_chroma(
     source: &[[[u8; 8]; 8]; 2],
     picture: &mut [[[u8; 8]; 8]; 2],
-    (qp, intra): (u8, bool),
+    qp: u8,
     out: &mut Vec<i16>,
 ) -> Pattern {
-    let quant = Quant::new(chroma_qp(qp), intra);
-    let mut pattern = Pattern::default();
-    let mut levels = [[[0; 16]; 4]; 2];
-    let mut scaled_dc = [[0; 4]; 2];
-    for (c, (source, picture)) in source.iter().zip(picture.iter()).enumerate() {
-        let mut dc = [0; 4];
-        let blocks = levels.iter_mut().skip(c).take(1).flatten();
-        for (i, (levels, dc)) in blocks.zip(&mut dc).enumerate() {
-            let at = (4 * (i % 2), 4 * (i / 2));
-            let w = forward_4x4(&residual::<4, 4>(&part(source, at), &part(picture, at)));
-            *dc = w.first().map_or(0, |&v| i32::from(v));
-            *levels = without_dc(quant.levels_4x4(&w));
-            if *levels != [0; 16] {
-                pattern.nonzero |= 1 << (CHROMA_BITS as usize + 4 * c + i);
-                pattern.cbp = 2 << 4;
-            }
-        }
-        let dc = quant.levels_chroma_dc(hadamard_2x2(dc));
-        if dc != [0; 4] {
-            pattern.nonzero |= 1 << (CHROMA_DC_BITS as usize + c);
-            pattern.cbp = pattern.cbp.max(1 << 4);
-            out.extend_from_slice(&dc);
-        }
-        if let Some(scaled) = scaled_dc.get_mut(c) {
-            *scaled = quant.scaled_chroma_dc(hadamard_2x2(dc.map(i32::from)));
-        }
-    }
-    if pattern.cbp == 0 {
-        return pattern;
-    }
-    for ((levels, dc), picture) in levels.iter().zip(scaled_dc).zip(picture) {
-        for (i, (levels, dc)) in levels.iter().zip(dc).enumerate() {
-            if *levels != [0; 16] {
-                out.extend_from_slice(&scanned(levels, &ZIGZAG_4X4));
-            }
-            let at = (4 * (i % 2), 4 * (i / 2));
-            add_with_dc(picture, at, quant.scaled_4x4(levels), dc);
-        }
+    let chroma = Chroma::new(source, picture, Quant::new(chroma_qp(qp), true));
+    let pattern = chroma.put(out);
+    if pattern.cbp != 0 {
+        chroma.add(picture);
     }
     pattern
+}
+
+/// The same for an inter macroblock, whose levels must mend what their bits cost at `lambda`,
+/// those of other than DC terms by themselves too.
+pub(crate) fn code_inter_chroma(
+    source: &[[[u8; 8]; 8]; 2],
+    picture: &mut [[[u8; 8]; 8]; 2],
+    (qp, lambda): (u8, Lambda),
+    out: &mut Vec<i16>,
+) -> Pattern {
+    let mut chroma = Chroma::new(source, picture, Quant::new(chroma_qp(qp), false));
+    let start = out.len();
+    let error = |picture: &[[[u8; 8]; 8]; 2]| {
+        let both = source.iter().zip(picture);
+        both.map(|(a, b)| squares(a, b)).sum::<u32>()
+    };
+    let none = error(picture);
+    let mut best = (Pattern::default(), *picture, none);
+    loop {
+        let from = out.len();
+        let pattern = chroma.put(out);
+        if pattern.cbp == 0 {
+            break;
+        }
+        let mut coded = *picture;
+        chroma.add(&mut coded);
+        let bits = level_bits(out.get(from..).unwrap_or_default(), 16);
+        let cost = error(&coded) + lambda.of_squares(bits);
+        if cost < best.2 {
+            best = (pattern, coded, cost);
+            out.drain(start..from);
+        } else {
+            out.truncate(from);
+        }
+        if pattern.cbp == 1 << 4 {
+            break;
+        }
+        chroma.ac = [[[0; 16]; 4]; 2];
+    }
+    if best.0.cbp == 0 {
+        out.truncate(start);
+    }
+    *picture = best.1;
+    best.0
 }
 
 /// The best intra prediction of both chroma components by their transformed differences:

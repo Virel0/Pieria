@@ -1,42 +1,86 @@
-//! The choice of a P picture's macroblocks: skipped, one vector or several, or intra.
+//! The choice of a P or B picture's macroblocks: skipped or direct, one partition or several,
+//! each from the picture before, the one after or the mean of both, or intra.
 
-use super::{Analyst, Coded, From, Near, difference};
-use crate::blocks::{Pattern, code_chroma, code_inter, part, place};
-use crate::interp::chroma;
+mod moves;
+
+pub(super) use moves::motion;
+use moves::{Moves, chroma_by};
+
+use super::{Analyst, Coded, From, Near};
+use crate::blocks::{Pattern, code_inter, code_inter_chroma, part, place};
 use crate::intra;
-use crate::mb::{Kind, Mb, Vector};
+use crate::mb::{BOTH, Kind, Lists, Mb, PAST, Split, Vector};
 use crate::motion::Search;
-use crate::mvpred::Motion;
-use crate::pixels::{sad_at, satd, satd_8x8};
+use crate::mvpred::{Motion, direct};
+use crate::pixels::{mean, sad, satd, satd_8x8};
 use crate::plane::Samples;
 
 /// The transformed differences, in λs, under which a macroblock's prediction is tried as it is
-/// (P_Skip), is taken without trying smaller partitions, and without trying intra.
+/// (P_Skip or B_Skip), is taken without trying smaller partitions, and without trying intra.
 const TRY_SKIP: u32 = 40;
 const TRY_PARTS: u32 = 48;
 const TRY_INTRA: u32 = 64;
 
-/// Bits of the inter types with their transform flags and, for P_8x8, its parts' types, about.
-fn type_bits(kind: Kind) -> u32 {
-    match kind {
-        Kind::P16x16 => 1,
-        Kind::P8x8 => 7,
-        _ => 3,
+/// Bits an intra macroblock takes more in a P picture than in an I picture, and in a B picture,
+/// about: its type's prefix, and what a prediction this smooth leaves to code beside inter
+/// ones.
+const P_INTRA: u32 = 10;
+const B_INTRA: u32 = 16;
+
+/// Bits of an inter type, but for those of its parts, about.
+fn split_bits(b: bool, split: Split) -> u32 {
+    match (b, split) {
+        (false, Split::Whole) => 1,
+        (false, Split::Quarters) => 7,
+        (false, _) => 3,
+        (true, Split::Whole) => 0,
+        (true, _) => 6,
     }
 }
 
-/// An inter prediction chosen.
+/// Bits a B partition takes to say that it predicts from `lists`, about.
+fn list_bits(split: Split, lists: Lists) -> u32 {
+    match (split, lists) {
+        (Split::Whole, BOTH) => 6,
+        (Split::Quarters, BOTH) => 5,
+        (Split::Whole | Split::Quarters, _) => 3,
+        _ => 0,
+    }
+}
+
+/// The bits of direct prediction, of a macroblock or an 8x8 block, about.
+const DIRECT_BITS: u32 = 1;
+
+/// The best prediction found for one partition.
 #[derive(Debug, Clone, Copy)]
-struct Moves {
-    kind: Kind,
-    mv: [Vector; 4],
-    mvd: [Vector; 4],
-    y: [[u8; 16]; 16],
+struct Part<const W: usize, const H: usize> {
+    lists: Lists,
+    /// By list, as far as the search went.
+    mv: [Vector; 2],
+    y: [[u8; W]; H],
     cost: u32,
 }
 
+/// What a macroblock's inter choices are made from.
+struct Bench<'a> {
+    source: &'a Samples,
+    near: &'a Near,
+    /// By list.
+    searches: [Search<'a>; 2],
+    /// The lists there are: list 0 alone in a P picture.
+    lists: Lists,
+    /// Direct prediction, if there is any and it reaches no further than vectors may.
+    direct: Option<Moves>,
+}
+
+impl Bench<'_> {
+    fn b(&self) -> bool {
+        self.lists == BOTH
+    }
+}
+
 impl Analyst {
-    /// Codes a macroblock of a P picture.
+    /// Codes a macroblock of a P or B picture.
     pub(super) fn predicted(
         &self,
         source: &Samples,
@@ -44,189 +88,335 @@ impl Analyst {
         from: &From<'_>,
         out: &mut Vec<i16>,
     ) -> Coded {
-        let search = Search::new(from.window, (from.x, from.y), from.width, self.lambda);
-        let skip = near.motion.skip();
-        if let Some(coded) = self.skipped(source, &search, skip) {
+        let search = |window| Search::new(window, (from.x, from.y), from.width, self.lambda);
+        let mut bench = Bench {
+            source,
+            near,
+            searches: from.windows.map(search),
+            lists: from.lists,
+            direct: None,
+        };
+        let unsaid = self.unsaid(&bench);
+        if let Some(coded) = unsaid.as_ref().and_then(|m| self.skipped(&bench, m)) {
             return coded;
         }
-        let mut moves = self.one_vector(source, near, &search, skip);
-        if moves.cost > self.lambda.of(TRY_PARTS) {
-            self.partitions(source, near, &search, &mut moves);
-        }
-        if moves.cost > self.lambda.of(TRY_INTRA) {
+        let skip = unsaid.map_or([[0; 2]; 2], |m| m.mv.map(|[first, ..]| first));
+        bench.direct = unsaid.filter(|_| bench.b());
+        let moves = self.chosen(&bench, skip);
+        let intra = self.lambda.of(if bench.b() { B_INTRA } else { P_INTRA });
+        let limit = moves.cost.saturating_sub(intra);
+        if limit > self.lambda.of(TRY_INTRA) {
             // Smaller intra blocks are worth their time only where a whole one is near.
             let (.., whole) = self.best_16x16(&source.y, near);
-            if whole < moves.cost.saturating_mul(5) / 4 {
+            if whole < limit.saturating_mul(5) / 4 {
                 let start = out.len();
-                let luma = self.intra_luma(&source.y, near, moves.cost, out);
-                if luma.cost < moves.cost {
+                let luma = self.intra_luma(&source.y, near, limit, out);
+                if luma.cost < limit {
                     return self.with_intra_chroma(source, near, luma, out);
                 }
                 out.truncate(start);
             }
         }
-        self.moved(source, &search, skip, &moves, out)
+        // Without levels, what may go unsaid does.
+        let skips = match moves.kind {
+            Kind::Inter(split) => {
+                split == Split::Whole && !bench.b() && unsaid.is_some_and(|m| m.mv == moves.mv)
+            }
+            _ => true,
+        };
+        self.moved(&bench, &moves, skips, out)
     }
 
-    /// The macroblock as P_Skip, if its prediction by vector `mv` leaves no level to code.
-    fn skipped(&self, source: &Samples, search: &Search<'_>, mv: Vector) -> Option<Coded> {
-        if !search.reaches(mv) {
+    /// The prediction a macroblock has that says nothing of its vectors: P_Skip's, or direct
+    /// prediction. `None` if it reaches further than vectors may.
+    fn unsaid(&self, bench: &Bench<'_>) -> Option<Moves> {
+        let near = bench.near;
+        let (lists, mv) = if bench.b() {
+            direct(&near.motion, near.still)
+        } else {
+            let [past, _] = &near.motion;
+            (PAST, [[past.skip(); 4], [[0; 2]; 4]])
+        };
+        let used = |list: usize| lists >> list & 1 == 1;
+        let lies = |(list, (search, mv)): (usize, (&Search<'_>, &[Vector; 4]))| {
+            !used(list) || mv.iter().all(|&mv| search.reaches(mv))
+        };
+        if !bench.searches.iter().zip(&mv).enumerate().all(lies) {
             return None;
         }
-        let mut y = search.predict((0, 0), mv);
-        if sad_at(&source.y, y.as_flattened(), 16) > self.lambda.of(2 * TRY_SKIP)
-            || satd(&source.y, &y) > self.lambda.of(TRY_SKIP)
+        let one = |list: usize| {
+            let (search, mv) = bench.searches.get(list).zip(mv.get(list))?;
+            let [first, ..] = *mv;
+            if mv == &[first; 4] {
+                return Some(search.predict((0, 0), first));
+            }
+            let mut y = [[0; 16]; 16];
+            for (b, &mv) in mv.iter().enumerate() {
+                let at = (b % 2 * 8, b / 2 * 8);
+                place::<8, 8, 16, 16>(&mut y, at, &search.predict(at, mv));
+            }
+            Some(y)
+        };
+        let y = match lists {
+            BOTH => mean(one(0)?, &one(1)?),
+            PAST => one(0)?,
+            _ => one(1)?,
+        };
+        Some(Moves {
+            kind: Kind::Direct,
+            lists: [lists; 4],
+            direct: 0,
+            mv,
+            mvd: [[[0; 2]; 4]; 2],
+            y,
+            cost: satd(&bench.source.y, &y) + self.lambda.of(DIRECT_BITS),
+        })
+    }
+
+    /// The macroblock as P_Skip or B_Skip, if the prediction `moves` leaves no level to code.
+    fn skipped(&self, bench: &Bench<'_>, moves: &Moves) -> Option<Coded> {
+        let (source, mut y) = (bench.source, moves.y);
+        if moves.cost > self.lambda.of(TRY_SKIP + DIRECT_BITS)
+            || sad(&source.y, &y.each_ref()) > self.lambda.of(2 * TRY_SKIP)
         {
             return None;
         }
         let mut levels = Vec::new();
-        let luma = code_inter(&source.y, &mut y, true, &self.inter, &mut levels);
+        let luma = code_inter(
+            &source.y,
+            &mut y,
+            true,
+            (&self.inter, self.lambda),
+            &mut levels,
+        );
         if luma.cbp != 0 {
             return None;
         }
-        let mut c = chroma_by(search, &[mv; 4], true);
-        let pattern = code_chroma(&source.c, &mut c, (self.qp, false), &mut levels);
+        let mut c = chroma_by(&bench.searches, &moves.lists, &moves.mv);
+        let pattern = code_inter_chroma(&source.c, &mut c, (self.qp, self.lambda), &mut levels);
         if pattern.cbp != 0 {
             return None;
         }
         let mb = Mb {
-            kind: Kind::PSkip,
+            kind: Kind::Skip,
             qp: self.qp,
-            mv: [mv; 4],
+            lists: moves.lists,
+            mv: moves.mv,
             ..Mb::default()
         };
         Some(inter(mb, Samples { y, c }))
     }
 
-    /// One vector for the whole macroblock.
-    fn one_vector(
-        &self,
-        source: &Samples,
-        near: &Near,
-        search: &Search<'_>,
-        skip: Vector,
-    ) -> Moves {
-        let kind = Kind::P16x16;
-        let expected = near.motion.predict(kind, 0, &[[0; 2]; 4]);
-        let ([left, _], [above, _]) = (near.motion.left, near.motion.above);
-        let around = [left, above, near.motion.above_right];
-        let starts = around.map(|m| match m {
-            Motion::Moves(v) => v,
-            _ => skip,
+    /// The best inter prediction, the vectors `skip` being ones to start from.
+    fn chosen(&self, bench: &Bench<'_>, skip: [Vector; 2]) -> Moves {
+        let starts = bench.near.motion.each_ref().map(|around| {
+            let ([left, _], [above, _]) = (around.left, around.above);
+            [left, above, around.above_right]
         });
-        let found = search.run::<16, 16>(&source.y, (0, 0), expected, &starts);
-        Moves {
-            kind,
-            mv: [found.mv; 4],
-            mvd: [difference(found.mv, expected), [0; 2], [0; 2], [0; 2]],
-            y: found.prediction,
-            cost: found.cost + self.lambda.of(type_bits(kind)),
+        let starts: [[Vector; 5]; 2] = std::array::from_fn(|list| {
+            let skip = skip.get(list).copied().unwrap_or_default();
+            let of = |m| match m {
+                Motion::Moves(v) => v,
+                _ => skip,
+            };
+            let [a, b, c] = starts.get(list).copied().unwrap_or_default().map(of);
+            let seen = bench.near.seen.get(list).copied().unwrap_or_default();
+            [a, b, c, skip, seen]
+        });
+        let expected = bench.near.motion.each_ref().map(|around| around.whole());
+        let whole = self.part::<16, 16>(
+            bench,
+            (0, 0),
+            expected,
+            starts.each_ref().map(<[Vector; 5]>::as_slice),
+            (Split::Whole, bench.lists),
+        );
+        let mut best = Moves {
+            kind: Kind::Inter(Split::Whole),
+            lists: [whole.lists; 4],
+            direct: 0,
+            mv: [[[0; 2]; 4]; 2],
+            mvd: [[[0; 2]; 4]; 2],
+            y: whole.y,
+            cost: whole.cost + self.lambda.of(split_bits(bench.b(), Split::Whole)),
+        };
+        best.take(0, Split::Whole, whole.lists, whole.mv, expected);
+        if let Some(direct) = bench.direct.filter(|d| d.cost <= best.cost) {
+            best = direct;
         }
+        if best.cost > self.lambda.of(TRY_PARTS) {
+            self.partitions(bench, whole.mv, &mut best);
+        }
+        best
     }
 
-    /// Tries a vector for each quarter, and for the halves where the quarters' suggest it,
-    /// and puts what costs less than `best` in its place.
-    fn partitions(&self, source: &Samples, near: &Near, search: &Search<'_>, best: &mut Moves) {
-        let [whole, ..] = best.mv;
-        let kind = Kind::P8x8;
-        let mut quarters = Moves {
-            kind,
-            mv: [[0; 2]; 4],
-            mvd: [[0; 2]; 4],
-            y: best.y,
-            cost: self.lambda.of(type_bits(kind)),
+    /// Tries vectors for each quarter, and for the halves where the quarters' suggest it, and
+    /// puts what costs less than `best` in its place.
+    fn partitions(&self, bench: &Bench<'_>, whole: [Vector; 2], best: &mut Moves) {
+        let quarters = self.split(bench, Split::Quarters, &[(bench.lists, whole); 4]);
+        let quarter = |b: usize| {
+            let lists = quarters.lists.get(b).copied().unwrap_or(0);
+            let mv = quarters.mv.map(|mv| mv.get(b).copied().unwrap_or_default());
+            (lists, mv)
         };
-        for b in 0..4 {
-            let at = (b % 2 * 8, b / 2 * 8);
-            let expected = near.motion.predict(kind, b, &quarters.mv);
-            let block: [[u8; 8]; 8] = part(&source.y, at);
-            let found = search.run(&block, at, expected, &[whole]);
-            quarters.take(b, &[b], found.mv, expected);
-            place(&mut quarters.y, at, &found.prediction);
-            quarters.cost += found.cost;
-        }
-        let [a, b, c, d] = quarters.mv;
-        let close = |a: Vector, b: Vector| a.iter().zip(&b).all(|(&a, &b)| a.abs_diff(b) <= 4);
         if quarters.cost < best.cost {
             *best = quarters;
         }
-        if close(a, b) && close(c, d) && !(close(a, c) && close(b, d)) {
-            self.halves(source, near, search, (Kind::P16x8, [a, c]), best);
-        } else if close(a, c) && close(b, d) && !(close(a, b) && close(c, d)) {
-            self.halves(source, near, search, (Kind::P8x16, [a, b]), best);
-        }
-    }
-
-    /// Tries two halves of `kind`, starting from the vectors `starts`.
-    fn halves(
-        &self,
-        source: &Samples,
-        near: &Near,
-        search: &Search<'_>,
-        (kind, starts): (Kind, [Vector; 2]),
-        best: &mut Moves,
-    ) {
-        let mut halves = Moves {
-            kind,
-            mv: [[0; 2]; 4],
-            mvd: [[0; 2]; 4],
-            y: best.y,
-            cost: self.lambda.of(type_bits(kind)),
+        let near = |a: Vector, b: Vector| a.iter().zip(&b).all(|(&a, &b)| a.abs_diff(b) <= 4);
+        let alike = |a: usize, b: usize| {
+            let (a, b) = (quarter(a), quarter(b));
+            a.0 == b.0 && a.1.iter().zip(&b.1).all(|(&a, &b)| near(a, b))
         };
-        for (&first, start) in kind.partitions().iter().zip(starts) {
-            let expected = near.motion.predict(kind, first, &halves.mv);
-            if kind == Kind::P16x8 {
-                let from = 4 * first;
-                let lines = source.y.get(from..).and_then(<[_]>::first_chunk::<8>);
-                let found = search.run(
-                    lines.unwrap_or(&[[0; 16]; 8]),
-                    (0, from),
-                    expected,
-                    &[start],
-                );
-                let into = halves.y.iter_mut().skip(from);
-                into.zip(found.prediction)
-                    .for_each(|(into, line)| *into = line);
-                halves.take(first, &[first, first + 1], found.mv, expected);
-                halves.cost += found.cost;
-            } else {
-                let from = 8 * first;
-                let mut block = [[0u8; 8]; 16];
-                for (into, line) in block.iter_mut().zip(&source.y) {
-                    let line = line.get(from..).and_then(<[u8]>::first_chunk::<8>);
-                    *into = line.copied().unwrap_or([0; 8]);
-                }
-                let found = search.run(&block, (from, 0), expected, &[start]);
-                for (into, line) in halves.y.iter_mut().zip(found.prediction) {
-                    into.iter_mut()
-                        .skip(from)
-                        .zip(line)
-                        .for_each(|(into, s)| *into = s);
-                }
-                halves.take(first, &[first, first + 2], found.mv, expected);
-                halves.cost += found.cost;
-            }
-        }
+        let across = alike(0, 1) && alike(2, 3);
+        let down = alike(0, 2) && alike(1, 3);
+        let split = match (across, down) {
+            (true, false) => Split::Rows,
+            (false, true) => Split::Columns,
+            _ => return,
+        };
+        let halves = self.split(bench, split, &[0, 1, 2, 3].map(quarter));
         if halves.cost < best.cost {
             *best = halves;
         }
     }
 
-    /// Codes a macroblock predicted as `moves` says.
-    fn moved(
+    /// The macroblock split as `split`, each partition trying the lists of its first 8x8 block
+    /// in `from` and starting from its vectors.
+    fn split(&self, bench: &Bench<'_>, split: Split, from: &[(Lists, [Vector; 2]); 4]) -> Moves {
+        let mut moves = Moves {
+            kind: Kind::Inter(split),
+            lists: [0; 4],
+            direct: 0,
+            mv: [[[0; 2]; 4]; 2],
+            mvd: [[[0; 2]; 4]; 2],
+            y: [[0; 16]; 16],
+            cost: self.lambda.of(split_bits(bench.b(), split)),
+        };
+        for &first in split.partitions() {
+            let (tries, starts) = from.get(first).copied().unwrap_or_default();
+            let at = (first % 2 * 8, first / 2 * 8);
+            let own = moves.motion();
+            let mut expected = [[0; 2]; 2];
+            for ((expected, around), own) in expected.iter_mut().zip(&bench.near.motion).zip(&own) {
+                *expected = around.predict(split, first, own);
+            }
+            let to = Place {
+                first,
+                at,
+                expected,
+                starts,
+                tries: (split, tries),
+            };
+            match split {
+                Split::Rows => self.take::<16, 8>(bench, &to, &mut moves),
+                Split::Columns => self.take::<8, 16>(bench, &to, &mut moves),
+                _ => self.take::<8, 8>(bench, &to, &mut moves),
+            }
+        }
+        moves
+    }
+
+    /// Adds the best prediction of the partition at `to` to `moves`.
+    fn take<const W: usize, const H: usize>(
         &self,
-        source: &Samples,
-        search: &Search<'_>,
-        skip: Vector,
-        moves: &Moves,
-        out: &mut Vec<i16>,
-    ) -> Coded {
-        let mut y = moves.y;
+        bench: &Bench<'_>,
+        to: &Place,
+        moves: &mut Moves,
+    ) {
+        let [past, ahead] = &to.starts;
+        let starts = [std::slice::from_ref(past), std::slice::from_ref(ahead)];
+        let found = self.part::<W, H>(bench, to.at, to.expected, starts, to.tries);
+        let (split, _) = to.tries;
+        if let Some(direct) = bench.direct.as_ref().filter(|_| split == Split::Quarters) {
+            let y: [[u8; W]; H] = part(&direct.y, to.at);
+            let source: [[u8; W]; H] = part(&bench.source.y, to.at);
+            let cost = satd(&source, &y) + self.lambda.of(DIRECT_BITS);
+            if cost <= found.cost {
+                place(&mut moves.y, to.at, &y);
+                moves.cost += cost;
+                moves.direct |= 1 << to.first;
+                let mv = direct
+                    .mv
+                    .map(|mv| mv.get(to.first).copied().unwrap_or_default());
+                let [lists, ..] = direct.lists;
+                return moves.take(to.first, split, lists, mv, mv);
+            }
+        }
+        place(&mut moves.y, to.at, &found.y);
+        moves.cost += found.cost;
+        moves.take(to.first, split, found.lists, found.mv, to.expected);
+    }
+
+    /// The best prediction of the `W` × `H` partition at `at`, whose vectors are coded as their
+    /// differences from `expected`, from the lists `tries` allows or the mean of both.
+    fn part<const W: usize, const H: usize>(
+        &self,
+        bench: &Bench<'_>,
+        at: (usize, usize),
+        expected: [Vector; 2],
+        starts: [&[Vector]; 2],
+        (split, tries): (Split, Lists),
+    ) -> Part<W, H> {
+        let block: [[u8; W]; H] = part(&bench.source.y, at);
+        let bits = |lists| match bench.b() {
+            true => self.lambda.of(list_bits(split, lists)),
+            false => 0,
+        };
+        let run = |list: usize, search: &Search<'_>, expected, starts| {
+            let lists = 1 << list;
+            (tries & lists != 0).then(|| {
+                let found = search.run(&block, at, expected, starts);
+                let mut mv = [[0; 2]; 2];
+                if let Some(mv) = mv.get_mut(list) {
+                    *mv = found.mv;
+                }
+                Part {
+                    lists,
+                    mv,
+                    y: found.prediction,
+                    cost: found.cost + bits(lists),
+                }
+            })
+        };
+        let ([past, ahead], [from, other], [s0, s1]) = (&bench.searches, expected, starts);
+        let (past, ahead) = match (run(0, past, from, s0), run(1, ahead, other, s1)) {
+            (Some(past), Some(ahead)) => (past, ahead),
+            (Some(one), None) | (None, Some(one)) => return one,
+            (None, None) => {
+                return Part {
+                    lists: PAST,
+                    mv: [[0; 2]; 2],
+                    y: [[0; W]; H],
+                    cost: u32::MAX / 8,
+                };
+            }
+        };
+        let mv = [past.mv[0], ahead.mv[1]];
+        let y = mean(past.y, &ahead.y);
+        let vectors = self.lambda.vector(mv[0], from) + self.lambda.vector(mv[1], other);
+        let both = Part {
+            lists: BOTH,
+            mv,
+            y,
+            cost: satd(&block, &y) + vectors + bits(BOTH),
+        };
+        let one = if past.cost <= ahead.cost { past } else { ahead };
+        // Every vector found goes along, to start the partitions' searches from.
+        if both.cost < one.cost {
+            both
+        } else {
+            Part { mv, ..one }
+        }
+    }
+
+    /// Codes a macroblock predicted as `moves` says, which is a skipped one if it `skips` and
+    /// has no levels.
+    fn moved(&self, bench: &Bench<'_>, moves: &Moves, skips: bool, out: &mut Vec<i16>) -> Coded {
+        let (source, mut y) = (bench.source, moves.y);
         let eight = satd_8x8(&source.y, &y) <= satd(&source.y, &y);
-        let luma = code_inter(&source.y, &mut y, eight, &self.inter, out);
-        let whole = moves.kind == Kind::P16x16;
-        let mut c = chroma_by(search, &moves.mv, whole);
-        let chroma = code_chroma(&source.c, &mut c, (self.qp, false), out);
+        let luma = code_inter(&source.y, &mut y, eight, (&self.inter, self.lambda), out);
+        let mut c = chroma_by(&bench.searches, &moves.lists, &moves.mv);
+        let chroma = code_inter_chroma(&source.c, &mut c, (self.qp, self.lambda), out);
         let Pattern { cbp, nonzero } = luma;
         let mut mb = Mb {
             kind: moves.kind,
@@ -234,29 +424,28 @@ impl Analyst {
             qp: self.qp,
             cbp: cbp | chroma.cbp,
             nonzero: nonzero | chroma.nonzero,
+            lists: moves.lists,
+            direct: moves.direct,
             mv: moves.mv,
             mvd: moves.mvd,
             ..Mb::default()
         };
-        if whole && mb.cbp == 0 && moves.mv == [skip; 4] {
-            (mb.kind, mb.mvd) = (Kind::PSkip, [[0; 2]; 4]);
+        if skips && mb.cbp == 0 {
+            (mb.kind, mb.mvd) = (Kind::Skip, [[[0; 2]; 4]; 2]);
         }
         inter(mb, Samples { y, c })
     }
 }
 
-impl Moves {
-    /// Gives the 8x8 blocks `covered` of the partition of block `first` its vector.
-    fn take(&mut self, first: usize, covered: &[usize], mv: Vector, expected: Vector) {
-        for &b in covered {
-            if let Some(into) = self.mv.get_mut(b) {
-                *into = mv;
-            }
-        }
-        if let Some(mvd) = self.mvd.get_mut(first) {
-            *mvd = difference(mv, expected);
-        }
-    }
+/// Where a partition lies, and what its search starts from.
+struct Place {
+    /// Its first 8x8 block.
+    first: usize,
+    at: (usize, usize),
+    /// By list, the vectors predicted and those to start from.
+    expected: [Vector; 2],
+    starts: [Vector; 2],
+    tries: (Split, Lists),
 }
 
 /// An inter macroblock as what follows sees it.
@@ -267,23 +456,4 @@ fn inter(mb: Mb, samples: Samples) -> Coded {
         right_modes: [intra::DC; 4],
         lower_modes: [intra::DC; 4],
     }
-}
-
-/// Both chroma components predicted by the vectors of the 8x8 luma blocks, all the same one if
-/// `whole`.
-fn chroma_by(search: &Search<'_>, mv: &[Vector; 4], whole: bool) -> [[[u8; 8]; 8]; 2] {
-    let (x, y) = (search.x / 2, search.y / 2);
-    [0, 1].map(|plane| {
-        if whole {
-            let [mv, ..] = *mv;
-            return chroma(search.window, plane, (x, y), mv);
-        }
-        let mut out = [[0; 8]; 8];
-        for (b, &mv) in mv.iter().enumerate() {
-            let at = (b % 2 * 4, b / 2 * 4);
-            let block: [[u8; 4]; 4] = chroma(search.window, plane, (x + at.0, y + at.1), mv);
-            place(&mut out, at, &block);
-        }
-        out
-    })
 }

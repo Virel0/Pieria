@@ -130,7 +130,7 @@ pub(crate) struct Cabac {
 
 impl Cabac {
     /// An encoder adding a slice's data to `out`, its contexts initialised (9.3.1.1) for an I
-    /// slice or a P slice at `qp`.
+    /// slice, or a P or B slice, at `qp`.
     pub(crate) fn new(out: Vec<u8>, intra: bool, qp: u8) -> Self {
         let table = if intra { &init::INIT_I } else { &init::INIT_P0 };
         let mut ctx = [0u8; CONTEXTS];

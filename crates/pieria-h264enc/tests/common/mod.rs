@@ -18,6 +18,10 @@ fn sample(kind: &str, size: (i64, i64), (f, p): (i64, i64), (x, y): (i64, i64)) 
     }
     let s = if p == 0 { 1 } else { 2 };
     let (gx, gy) = (16 * s * x, 16 * s * y);
+    let kind = match kind {
+        "cuts" if f / 9 % 2 == 1 => return 255 - sample("parts", size, (f, p), (x, y)),
+        _ => kind,
+    };
     let (gx, gy) = match kind {
         "zoom" => {
             let at = |g: i64, side: i64| (64 * g + 8 * side * f).div_euclid(64 + f);
@@ -41,6 +45,17 @@ pub fn moving(kind: &str, width: u32, height: u32, frames: i64) -> Vec<u8> {
         out.extend(chroma.flat_map(|at| [1, 2].map(|p| sample(kind, (w, h), (f, p), at))));
     }
     out
+}
+
+/// `coded`'s reconstructions in the order shown.
+pub fn shown(coded: &[Coded]) -> Vec<u8> {
+    let mut coded: Vec<&Coded> = coded.iter().collect();
+    coded.sort_by_key(|c| c.number);
+    let frames = coded.iter().map(|c| c.reconstruction.as_deref());
+    frames
+        .map(Option::unwrap_or_default)
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 /// Every frame of `raw` coded on `threads` threads, a key picture every `interval`, 0 for

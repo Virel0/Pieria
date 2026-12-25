@@ -2,17 +2,19 @@
 
 #![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+#[allow(dead_code, reason = "another test uses the rest")]
 mod common;
 
 use common::{encoded, moving};
 use pieria_core::{Error, Limits, Threads};
-use pieria_h264enc::{Frame, Settings, encode};
+use pieria_h264enc::{Frame, Rate, Settings, encode};
 
 const SETTINGS: Settings = Settings {
     width: 64,
     height: 48,
     frame_rate: (25, 1),
-    qp: 30,
+    rate: Rate::Quantiser(30),
+    between: 3,
     reconstruction: false,
 };
 
@@ -24,20 +26,58 @@ fn start(settings: Settings, limits: &Limits) -> Result<(), Error> {
 #[test]
 fn settings_out_of_range_are_refused() {
     let limits = Limits::default();
-    let mut settings = [SETTINGS; 7];
-    let [zero, odd, still, coarse, large, long, fine] = &mut settings;
+    let mut settings = [SETTINGS; 12];
+    let [
+        zero,
+        odd,
+        still,
+        coarse,
+        many,
+        none,
+        over,
+        thin,
+        large,
+        long,
+        wide,
+        fine,
+    ] = &mut settings;
     zero.width = 0;
     odd.height = 47;
     still.frame_rate = (25, 0);
-    coarse.qp = 52;
+    coarse.rate = Rate::Quantiser(52);
+    many.between = 4;
+    let bits = |target, most, buffer| Rate::Bits {
+        target,
+        most,
+        buffer,
+    };
+    none.rate = bits(0, 100, 100);
+    over.rate = bits(101, 100, 100);
+    // A twenty-fifth of a second of the rate, less one bit.
+    thin.rate = bits(100_000, 100_000, 3_999);
+    // More than the highest level's.
+    wide.rate = bits(1, 1_000_000_001, 1_000_000_001);
     (large.width, large.height) = (65_534, 65_534);
     long.width = u32::MAX - 1;
-    fine.qp = 51;
-    let [zero, odd, still, coarse, large, long, fine] = settings.map(|s| start(s, &limits));
-    for refused in [zero, still, coarse] {
+    fine.rate = bits(100_000, 100_000, 4_000);
+    let [
+        zero,
+        odd,
+        still,
+        coarse,
+        many,
+        none,
+        over,
+        thin,
+        large,
+        long,
+        wide,
+        fine,
+    ] = settings.map(|s| start(s, &limits));
+    for refused in [zero, still, coarse, many, none, over, thin] {
         assert!(matches!(refused, Err(Error::Invalid { .. })));
     }
-    for refused in [odd, large, long] {
+    for refused in [odd, large, long, wide] {
         assert!(matches!(refused, Err(Error::Unsupported { .. })));
     }
     fine.unwrap();

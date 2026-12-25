@@ -3,18 +3,20 @@
 //! Technology, 2002) from the best of the neighbours' vectors, then halves and quarters.
 
 use crate::cost::Lambda;
-use crate::interp::Halves;
+use crate::interp::{self, Halves};
 use crate::mb::Vector;
-use crate::pixels::{sad_at, satd};
-use crate::plane::Window;
+use crate::pixels::{sad, satd};
+use crate::plane::{PAD, Window};
 
 /// Whole lines a macroblock's vector may reach up and down. Down decides how many rows of the
 /// reference picture a row waits for, so both are the format's, whatever the threads.
 pub(crate) const UP: i16 = 44;
 pub(crate) const DOWN: i16 = 40;
 
-/// Whole samples a predicted macroblock may lie past the picture's sides.
-const PAST: usize = 24;
+/// Whole samples a predicted macroblock may lie past the picture's sides: as far as [`Halves`]
+/// finds the samples it takes held, also around a macroblock's right half.
+const PAST: usize = 20;
+const _: () = assert!(PAST + 8 + interp::AFTER <= 16 + PAD);
 
 /// The most steps of the large hexagon.
 const STEPS: usize = 8;
@@ -22,7 +24,7 @@ const STEPS: usize = 8;
 /// The search of one macroblock.
 #[derive(Clone, Copy)]
 pub(crate) struct Search<'a> {
-    pub(crate) window: &'a Window,
+    pub(crate) window: &'a Window<'a>,
     /// The macroblock's first sample in the picture.
     pub(crate) x: usize,
     pub(crate) y: usize,
@@ -48,7 +50,7 @@ fn whole(mv: Vector) -> Vector {
 impl<'a> Search<'a> {
     /// The search of the macroblock at (`x`, `y`) of a picture `width` samples wide.
     pub(crate) fn new(
-        window: &'a Window,
+        window: &'a Window<'a>,
         (x, y): (usize, usize),
         width: usize,
         lambda: Lambda,
@@ -85,14 +87,8 @@ impl<'a> Search<'a> {
         let [dx, dy] = mv.map(|v| isize::from(v >> 2));
         let (x, y) = ((self.x + ox) as isize + dx, (self.y + oy) as isize + dy);
         if mv.iter().all(|v| v & 3 == 0) {
-            let mut out = [[0; W]; H];
-            let lines = self.window.luma(x, y).chunks(self.window.stride.max(1));
-            for (out, line) in out.iter_mut().zip(lines) {
-                if let Some(line) = line.first_chunk::<W>() {
-                    *out = *line;
-                }
-            }
-            return out;
+            let rows = self.window.luma(x, y);
+            return rows.map_or([[0; W]; H], |rows| rows.map(|row| *row));
         }
         Halves::new(self.window, x, y, H).at((0, 0), mv.map(|v| v & 3))
     }
@@ -107,11 +103,10 @@ impl<'a> Search<'a> {
         starts: &[Vector],
     ) -> Found<W, H> {
         let (x, y) = ((self.x + ox) as isize, (self.y + oy) as isize);
-        let (window, stride) = (self.window, self.window.stride);
         let cost = |[dx, dy]: Vector| {
-            let at = window.luma(x + isize::from(dx), y + isize::from(dy));
+            let rows = self.window.luma(x + isize::from(dx), y + isize::from(dy));
             let bits = self.lambda.vector([4 * dx, 4 * dy], from);
-            sad_at(block, at, stride).saturating_add(bits)
+            rows.map_or(u32::MAX, |rows| sad(block, &rows) + bits)
         };
         let mut best = ([0; 2], cost([0; 2]));
         let try_at = |best: &mut (Vector, u32), mv: Vector| {
@@ -196,30 +191,16 @@ impl<'a> Search<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plane::Strip;
-
-    /// A smooth picture 96 samples wide of three rows, whose sample at (x, y) is `sample`'s.
-    fn window(sample: impl Fn(isize, isize) -> u8) -> Window {
-        let strips: Vec<Strip> = (0..3isize)
-            .map(|row| {
-                let mut s = Strip::new(6);
-                for (i, v) in s.y.iter_mut().enumerate() {
-                    *v = sample(i as isize % 96, 16 * row + i as isize / 96 - 4);
-                }
-                s
-            })
-            .collect();
-        let mut w = Window::default();
-        w.fill((-32, 76), 3, |row| strips.get(row));
-        w
-    }
+    use crate::plane::strip_of;
 
     #[test]
     fn a_shift_is_found_and_stays_in_reach() {
         let wave = |x: f64, y: f64| {
             (128.0 + 60.0 * (x / 9.0 + y / 23.0).sin() + 50.0 * (y / 7.0 - x / 31.0).cos()) as u8
         };
-        let w = window(|x, y| wave(x as f64, y as f64));
+        // A smooth picture 96 samples wide of three rows.
+        let strips = [0, 1, 2].map(|row| strip_of(6, row, |_, x, y| wave(x as f64, y as f64)));
+        let w = Window::new((-32, 76), 3, |row| strips.get(row));
         for (dx, dy) in [(0.0, 0.0), (5.0, -3.0), (-7.5, 4.0), (2.25, 1.75)] {
             let block: [[u8; 16]; 16] = std::array::from_fn(|y| {
                 std::array::from_fn(|x| wave(32.0 + x as f64 + dx, 16.0 + y as f64 + dy))
@@ -241,7 +222,25 @@ mod tests {
         }
         // The vector wanted is out of reach, so the nearest in it is as far as it goes.
         let s = Search::new(&w, (0, 0), 96, Lambda::new(10));
-        assert_eq!(s.across, [-24, 104]);
-        assert!(!s.reaches([-100, 0]) && !s.reaches([0, 164]) && s.reaches([-96, 160]));
+        assert_eq!(s.across, [-20, 100]);
+        assert!(!s.reaches([-84, 0]) && !s.reaches([0, 164]) && s.reaches([-80, 160]));
+    }
+
+    #[test]
+    fn whatever_is_in_reach_is_held() {
+        // Of a picture of one value every prediction is that value, past its sides too.
+        let strips = [0, 1, 2].map(|row| strip_of(4, row, |_, _, _| 200));
+        let w = Window::new((-48, 76), 3, |row| strips.get(row));
+        for x in [0, 48] {
+            let s = Search::new(&w, (x, 0), 64, Lambda::new(10));
+            let [least, most] = s.across.map(|v| 4 * v);
+            for mv in (least..=most).flat_map(|x| [-176, -175, 0, 159].map(|y| [x, y])) {
+                assert!(s.reaches(mv));
+                assert_eq!(s.predict((0, 0), mv), [[200; 16]; 16], "{mv:?}");
+                assert_eq!(s.predict((8, 8), mv), [[200; 8]; 8], "{mv:?}");
+            }
+            let found = s.run(&[[200; 8]; 8], (8, 8), [most, 0], &[]);
+            assert_eq!(found.prediction, [[200; 8]; 8]);
+        }
     }
 }

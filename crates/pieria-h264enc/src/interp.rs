@@ -2,10 +2,16 @@
 //! samples at whole and half places around a block, and chroma at eighth samples.
 
 use crate::mb::Vector;
+use crate::pixels::mean;
 use crate::plane::Window;
 
 /// Lines and samples a [`Halves`] holds past a block of 16: one before it and one after.
 const SIDE: usize = 18;
+
+/// Samples a [`Halves`] takes of each line, for the filter's sake, and of those the ones from
+/// its block's first on, whatever the block's width.
+const TAKEN: usize = SIDE + 5;
+pub(crate) const AFTER: usize = TAKEN - 3;
 
 /// The samples at whole and half places around a block at a whole place, from one sample
 /// before it each way to one after: at line `y + 1`, sample `x + 1`, of
@@ -52,11 +58,9 @@ impl Halves {
     /// lines of it.
     pub(crate) fn new(from: &Window, x: isize, y: isize, height: usize) -> Self {
         const LINES: usize = SIDE + 5;
-        const TAKEN: usize = SIDE + 5;
         let mut lines = [[0u8; TAKEN]; LINES];
-        let taken = from.luma(x - 3, y - 3).chunks(from.stride.max(1));
-        for (into, line) in lines.iter_mut().zip(taken).take(height + 7) {
-            if let Some(line) = line.first_chunk::<TAKEN>() {
+        for (into, line) in lines.iter_mut().zip(y - 3..).take(height + 7) {
+            if let Some([line]) = from.luma(x - 3, line) {
                 *into = *line;
             }
         }
@@ -121,27 +125,19 @@ impl Halves {
             out
         };
         let (g, b, h, j) = (&self.whole, &self.across, &self.down, &self.centre);
-        let mean = |mut a: [[u8; W]; H], b: [[u8; W]; H]| {
-            for (a, b) in a.iter_mut().zip(&b) {
-                for (a, &b) in a.iter_mut().zip(b) {
-                    *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
-                }
-            }
-            a
-        };
         // Figure 8-4's places by how far right and down, in quarters.
         match (dx & 3, dy & 3) {
             (0, 0) => part(g, 0, 0),
             (2, 0) => part(b, 0, 0),
             (0, 2) => part(h, 0, 0),
             (2, 2) => part(j, 0, 0),
-            (right, 0) => mean(part(b, 0, 0), part(g, usize::from(right == 3), 0)),
-            (0, below) => mean(part(h, 0, 0), part(g, 0, usize::from(below == 3))),
-            (2, below) => mean(part(j, 0, 0), part(b, 0, usize::from(below == 3))),
-            (right, 2) => mean(part(j, 0, 0), part(h, usize::from(right == 3), 0)),
+            (right, 0) => mean(part(b, 0, 0), &part(g, usize::from(right == 3), 0)),
+            (0, below) => mean(part(h, 0, 0), &part(g, 0, usize::from(below == 3))),
+            (2, below) => mean(part(j, 0, 0), &part(b, 0, usize::from(below == 3))),
+            (right, 2) => mean(part(j, 0, 0), &part(h, usize::from(right == 3), 0)),
             (right, below) => mean(
                 part(b, 0, usize::from(below == 3)),
-                part(h, usize::from(right == 3), 0),
+                &part(h, usize::from(right == 3), 0),
             ),
         }
     }
@@ -157,16 +153,13 @@ pub(crate) fn chroma<const W: usize, const H: usize>(
 ) -> [[u8; W]; H] {
     let [mx, my] = mv.map(i32::from);
     let (fx, fy) = ((mx & 7) as u16, (my & 7) as u16);
-    let first = from.chroma(
-        plane,
-        x as isize + (mx >> 3) as isize,
-        y as isize + (my >> 3) as isize,
-    );
-    let mut lines = first.chunks((from.stride / 2).max(1));
+    let x = x as isize + (mx >> 3) as isize;
+    let mut lines = y as isize + (my >> 3) as isize..;
     // A line's samples and the ones right of them, weighted across.
     let mut next = || {
         let mut out = [0u16; W];
-        if let Some(line) = lines.next().and_then(|l| l.get(..W + 1)) {
+        let line = lines.next().map_or(&[][..], |y| from.chroma(plane, x, y));
+        if let Some(line) = line.get(..W + 1) {
             for (out, pair) in out.iter_mut().zip(line.windows(2)) {
                 if let &[a, b] = pair {
                     *out = (8 - fx) * u16::from(a) + fx * u16::from(b);

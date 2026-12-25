@@ -12,17 +12,19 @@ pub(crate) struct Bottom {
     /// Its last luma line and those of Cb and Cr, before deblocking.
     pub(crate) y: [u8; 16],
     pub(crate) c: [[u8; 8]; 2],
-    /// Its lower two 8x8 blocks.
-    pub(crate) motion: [Motion; 2],
+    /// Its lower two 8x8 blocks, by list.
+    pub(crate) motion: [[Motion; 2]; 2],
     /// Its lower 4x4 blocks' prediction modes, as [`crate::analyse::Near`] gives them.
     pub(crate) modes: [u8; 4],
+    /// About how many bits it and the macroblocks to its left take.
+    pub(crate) bits: u64,
 }
 
 /// A [`Bottom`] in words that any thread may write and read, which order nothing by themselves:
 /// [`Line`]'s count does. A cache line's worth, so that neighbours don't contend.
 #[derive(Debug, Default)]
 #[repr(align(64))]
-struct Slot([AtomicU64; 6]);
+struct Slot([AtomicU64; 8]);
 
 /// The bottoms of a macroblock row, and how many of them are there.
 #[derive(Debug, Default)]
@@ -58,20 +60,26 @@ impl Line {
             return;
         };
         let ([y0, y1], [u, v]) = (halves(bottom.y), bottom.c);
-        let inter = matches!(bottom.motion, [Motion::Moves(_), _]);
-        let vectors = bottom.motion.map(|m| match m {
-            Motion::Moves(v) => v,
-            _ => [0; 2],
+        let uses = |m: Motion| u8::from(matches!(m, Motion::Moves(_)));
+        let vectors = bottom.motion.map(|list| {
+            packed(list.map(|m| match m {
+                Motion::Moves(v) => v,
+                _ => [0; 2],
+            }))
         });
+        let [[a, b], [c, d]] = bottom.motion.map(|list| list.map(uses));
         let [m0, m1, m2, m3] = bottom.modes;
-        let info = [m0, m1, m2, m3, u8::from(inter), 0, 0, 0];
+        let info = [m0, m1, m2, m3, a, b, c, d];
+        let [past, ahead] = vectors;
         let values = [
             u64::from_le_bytes(y0),
             u64::from_le_bytes(y1),
             u64::from_le_bytes(u),
             u64::from_le_bytes(v),
-            packed(vectors),
+            past,
+            ahead,
             u64::from_le_bytes(info),
+            bottom.bits,
         ];
         for (word, value) in words.iter().zip(values) {
             word.store(value, Ordering::Relaxed);
@@ -82,7 +90,8 @@ impl Line {
     /// Macroblock `column`'s, once [`Line::done`] says it is there.
     pub(crate) fn get(&self, column: usize) -> Option<Bottom> {
         let Slot(words) = self.slots.get(column)?;
-        let [y0, y1, u, v, vectors, info] = words.each_ref().map(|w| w.load(Ordering::Relaxed));
+        let [y0, y1, u, v, past, ahead, info, bits] =
+            words.each_ref().map(|w| w.load(Ordering::Relaxed));
         let mut y = [0; 16];
         for (y, s) in y
             .iter_mut()
@@ -90,18 +99,27 @@ impl Line {
         {
             *y = *s;
         }
-        let [m0, m1, m2, m3, inter, ..] = info.to_le_bytes();
-        let motion = if inter == 1 {
-            unpacked(vectors).map(Motion::Moves)
-        } else {
-            [Motion::Intra; 2]
+        let [m0, m1, m2, m3, a, b, c, d] = info.to_le_bytes();
+        let motion = |vectors: u64, uses: [u8; 2]| {
+            let [x, y] = unpacked(vectors).map(Motion::Moves);
+            let [first, second] = uses.map(|uses| uses == 1);
+            let of = |uses, m| if uses { m } else { Motion::Without };
+            [of(first, x), of(second, y)]
         };
         Some(Bottom {
             y,
             c: [u.to_le_bytes(), v.to_le_bytes()],
-            motion,
+            motion: [motion(past, [a, b]), motion(ahead, [c, d])],
             modes: [m0, m1, m2, m3],
+            bits,
         })
+    }
+
+    /// The [`Bottom::bits`] of the first `count` macroblocks, once they are done.
+    pub(crate) fn bits(&self, count: usize) -> u64 {
+        let slot = count.checked_sub(1).and_then(|at| self.slots.get(at));
+        let bits = slot.map(|Slot([.., bits])| bits.load(Ordering::Relaxed));
+        bits.unwrap_or(0)
     }
 }
 
@@ -134,14 +152,19 @@ mod tests {
             Bottom {
                 y,
                 c: [[7; 8], [0, 1, 2, 3, 4, 5, 6, 255]],
-                motion: [Motion::Moves([-5, 300]), Motion::Moves([8191, -8192])],
+                motion: [
+                    [Motion::Moves([-5, 300]), Motion::Moves([8191, -8192])],
+                    [Motion::Without, Motion::Moves([-1, 0])],
+                ],
                 modes: [0, 8, 2, 3],
+                bits: 70_000,
             },
             Bottom {
                 y,
                 c: [[1; 8]; 2],
-                motion: [Motion::Intra; 2],
+                motion: [[Motion::Without; 2]; 2],
                 modes: [2; 4],
+                bits: 1 << 40,
             },
         ];
         for (i, b) in bottoms.iter().enumerate() {
@@ -150,5 +173,6 @@ mod tests {
         }
         assert_eq!([0, 1].map(|i| line.get(i)), bottoms.map(Some));
         assert_eq!(line.get(2), None);
+        assert_eq!([0, 1, 2].map(|n| line.bits(n)), [0, 70_000, 1 << 40]);
     }
 }

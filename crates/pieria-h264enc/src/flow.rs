@@ -2,7 +2,7 @@
 //! pictures, after Meenderinck et al., "Parallel scalability of video decoders" (Journal of
 //! Signal Processing Systems, 2009), whose dependencies an encoder has too.
 //!
-//! A row may be coded once the row above is ahead of it and the reference picture's rows it can
+//! A row may be coded once the row above is ahead of it and the reference pictures' rows it can
 //! reach are deblocked. Nothing a row reads depends on when it is coded, so every number of
 //! threads writes the same stream.
 
@@ -11,16 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::chain::lock;
+use crate::look::Look;
 use crate::params::Shape;
-use crate::picture::{Event, Picture};
-use crate::plane::Window;
+use crate::picture::{Event, Picture, References};
 use crate::row::{self, AHEAD, BELOW};
 
 /// A picture some of whose rows no thread has taken yet.
 #[derive(Debug)]
 struct Active {
     picture: Arc<Picture>,
-    reference: Option<Arc<Picture>>,
+    references: References,
     /// The next row to take.
     next: usize,
 }
@@ -33,24 +33,39 @@ impl Active {
         let above = above.and_then(|above| self.picture.lines.get(above));
         let reaches = |r: &Arc<Picture>| r.ready() >= (self.next + BELOW + 1).min(rows);
         above.is_none_or(|a| a.done() >= AHEAD.min(columns))
-            && self.reference.as_ref().is_none_or(reaches)
+            && self.references.iter().flatten().all(reaches)
     }
 }
 
 #[derive(Debug, Default)]
 struct State {
+    /// Pictures to look at, each with the one before it.
+    looks: VecDeque<(Arc<Look>, Option<Arc<Look>>)>,
     /// In coding order.
     active: VecDeque<Active>,
     /// No more pictures come.
     closed: bool,
 }
 
-/// A row to code.
+impl State {
+    /// Whether there is work no thread has taken.
+    fn waits(&self) -> bool {
+        !self.looks.is_empty() || !self.active.is_empty()
+    }
+
+    /// Whether some of it can be done now.
+    fn ready(&self) -> bool {
+        !self.looks.is_empty() || self.active.iter().any(Active::ready)
+    }
+}
+
+/// What a thread does next.
 #[derive(Debug)]
-struct Task {
-    picture: Arc<Picture>,
-    reference: Option<Arc<Picture>>,
-    row: usize,
+enum Task {
+    /// A row to code.
+    Row(Arc<Picture>, References, usize),
+    /// A picture to look at.
+    Look(Arc<Look>, Option<Arc<Look>>),
 }
 
 /// The pictures in work, shared by the threads that code them.
@@ -90,11 +105,17 @@ impl Flow {
         self.failed.load(Ordering::Relaxed)
     }
 
+    /// Adds a picture to look at, `before` being the one before it.
+    pub(crate) fn look(&self, look: Arc<Look>, before: Option<Arc<Look>>) {
+        lock(&self.state).looks.push_back((look, before));
+        self.changed.notify_one();
+    }
+
     /// Adds a picture to code.
-    pub(crate) fn push(&self, picture: Arc<Picture>, reference: Option<Arc<Picture>>) {
+    pub(crate) fn push(&self, picture: Arc<Picture>, references: References) {
         lock(&self.state).active.push_back(Active {
             picture,
-            reference,
+            references,
             next: 0,
         });
         self.changed.notify_one();
@@ -106,6 +127,7 @@ impl Flow {
         state.closed = true;
         if abandon {
             state.active.clear();
+            state.looks.clear();
         }
         drop(state);
         self.changed.notify_all();
@@ -113,7 +135,7 @@ impl Flow {
 
     /// Codes rows until no more pictures come and every row is taken.
     pub(crate) fn work(&self) {
-        self.help(|state| state.closed && state.active.is_empty());
+        self.help(|state| state.closed && !state.waits());
     }
 
     /// Codes rows until `enough` says so, or the job fails.
@@ -123,24 +145,22 @@ impl Flow {
 
     fn help(&self, enough: impl Fn(&State) -> bool) {
         let _watch = Watch(self);
-        let mut window = Window::default();
         let mut state = lock(&self.state);
         while !self.failed() && !enough(&state) {
             let Some(task) = take(&mut state) else {
                 state = self.wait(state);
                 continue;
             };
-            let more = state.active.iter().any(Active::ready);
+            let more = state.ready();
             drop(state);
             if more {
                 self.changed.notify_one();
             }
-            self.code(&task, &mut window);
-            drop(task);
+            self.run(task);
             state = lock(&self.state);
         }
         // This thread may have been woken for a row it isn't going to take.
-        if state.active.iter().any(Active::ready) {
+        if state.ready() {
             self.changed.notify_one();
         }
     }
@@ -150,23 +170,21 @@ impl Flow {
         state.unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn code(&self, task: &Task, window: &mut Window) {
-        let reference = task.reference.as_deref();
+    fn run(&self, task: Task) {
+        let (picture, references, row) = match task {
+            Task::Row(picture, references, row) => (picture, references, row),
+            Task::Look(look, before) => {
+                look.measure(before.as_deref());
+                return self.wake_all();
+            }
+        };
         let tell = |event| match event {
             Event::Strip => self.wake_one(),
             Event::Done => self.wake_all(),
         };
         let ahead = || self.wake_one();
-        let row = row::code(
-            &task.picture,
-            reference,
-            task.row,
-            window,
-            &self.failed,
-            ahead,
-        );
-        if let Some(row) = row {
-            task.picture.finish(&self.shape, task.row, row, tell);
+        if let Some(coded) = row::code(&picture, &references, row, &self.failed, ahead) {
+            picture.finish(&self.shape, row, coded, tell);
         }
     }
 
@@ -182,15 +200,16 @@ impl Flow {
     }
 }
 
-/// The first row that can be coded, of the first picture that has one.
+/// The first picture to look at, or else the first row that can be coded, of the first picture
+/// that has one.
 fn take(state: &mut State) -> Option<Task> {
+    if let Some((look, before)) = state.looks.pop_front() {
+        return Some(Task::Look(look, before));
+    }
     let at = state.active.iter().position(Active::ready)?;
     let active = state.active.get_mut(at)?;
-    let task = Task {
-        picture: Arc::clone(&active.picture),
-        reference: active.reference.clone(),
-        row: active.next,
-    };
+    let references = active.references.clone();
+    let task = Task::Row(Arc::clone(&active.picture), references, active.next);
     active.next += 1;
     if active.next == active.picture.rows {
         state.active.remove(at);
@@ -204,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_stops_ends_every_wait() {
-        let shape = Shape::new(64, 48, [25, 1]).unwrap();
+        let shape = Shape::new([64, 48], [25, 1], 0, [0; 2]).unwrap();
         let flow = Flow::new(shape);
         std::thread::scope(|s| {
             let waiting = s.spawn(|| flow.work());

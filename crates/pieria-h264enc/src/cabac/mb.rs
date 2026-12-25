@@ -2,9 +2,12 @@
 //! CABAC codes it: each syntax element's binarization (9.3.2) and the contexts of its bins
 //! (9.3.3.1), which follow the macroblocks to the left and above.
 
+mod kind;
+
 use super::Cabac;
 use super::residual::Category;
-use crate::mb::{CHROMA_BITS, CHROMA_DC_BITS, Kind, LUMA_DC_BIT, Mb, Vector};
+use crate::mb::{AHEAD, CHROMA_BITS, CHROMA_DC_BITS, Kind, LUMA_DC_BIT, Mb, PAST, Vector};
+use crate::params::Role;
 use crate::tables::BLOCK_XY;
 
 /// The most bits `macroblock_layer()` may take (A.3.1): 128 more than I_PCM's samples.
@@ -17,6 +20,8 @@ pub(crate) const MOST_BITS: usize = 128 + 384 * 8;
 struct Beside {
     there: bool,
     skipped: bool,
+    /// B_Skip or B_Direct_16x16.
+    direct: bool,
     /// An `mb_type` other than I_NxN.
     not_nxn: bool,
     transform_8x8: bool,
@@ -25,15 +30,18 @@ struct Beside {
     cbp: u8,
     /// [`Mb::nonzero`], all ones for I_PCM.
     nonzero: u32,
-    /// Each 8x8 block's vector difference, as magnitudes.
-    mvd: [[u16; 2]; 4],
+    /// By list, each 8x8 block's vector difference, as magnitudes.
+    mvd: [Differences; 2],
 }
+
+/// The magnitudes of the vector differences of a macroblock's 8x8 blocks.
+type Differences = [[u16; 2]; 4];
 
 /// The coder of a picture's macroblocks, taken in raster order.
 #[derive(Debug)]
 pub(crate) struct Coder {
     cabac: Cabac,
-    intra: bool,
+    role: Role,
     left: Beside,
     /// The macroblock above each column, until the one below it is coded.
     above: Vec<Beside>,
@@ -56,12 +64,12 @@ impl<'a> Levels<'a> {
 }
 
 impl Coder {
-    /// The coder of a slice `width` macroblocks wide, an I slice or a P slice, at `qp`, its
-    /// data added to `header`, the slice's bytes up to there.
-    pub(crate) fn new(header: Vec<u8>, width: usize, intra: bool, qp: u8) -> Self {
+    /// The coder of the slice of a picture `width` macroblocks wide, at `qp`, its data added to
+    /// `header`, the slice's bytes up to there.
+    pub(crate) fn new(header: Vec<u8>, width: usize, role: Role, qp: u8) -> Self {
         Self {
-            cabac: Cabac::new(header, intra, qp),
-            intra,
+            cabac: Cabac::new(header, role == Role::Key, qp),
+            role,
             left: Beside::default(),
             above: vec![Beside::default(); width],
             column: 0,
@@ -96,6 +104,11 @@ impl Coder {
         self.cabac.finish()
     }
 
+    /// Whether the slice is a B slice.
+    fn b(&self) -> bool {
+        matches!(self.role, Role::B { .. })
+    }
+
     fn up(&self) -> Beside {
         self.above.get(self.column).copied().unwrap_or_default()
     }
@@ -107,16 +120,18 @@ impl Coder {
     }
 
     fn macroblock(&mut self, mb: &Mb, levels: &mut Levels<'_>) -> Beside {
-        if !self.intra {
+        if self.role != Role::Key {
             let inc = self.count(|b| !b.skipped);
-            self.cabac.decision(11 + inc, mb.kind == Kind::PSkip);
+            let base = if self.b() { 24 } else { 11 };
+            self.cabac.decision(base + inc, mb.kind == Kind::Skip);
         }
         let mut beside = Beside {
             there: true,
             not_nxn: true,
             ..Beside::default()
         };
-        if mb.kind == Kind::PSkip {
+        beside.direct = matches!(mb.kind, Kind::Skip | Kind::Direct);
+        if mb.kind == Kind::Skip {
             beside.skipped = true;
             self.qp_changed = false;
             return beside;
@@ -172,99 +187,50 @@ impl Coder {
         beside
     }
 
-    /// `mb_type` (tables 9-36 to 9-39), with P_8x8's four `sub_mb_type`s.
-    fn kind(&mut self, mb: &Mb) {
-        let c = &mut self.cabac;
-        // P types: ctxIdx 14 says intra, then 15 to 17.
-        let mut inter = |bins: [bool; 2]| {
-            c.decision(14, false);
-            c.decision(15, bins[0]);
-            c.decision(if bins[0] { 17 } else { 16 }, bins[1]);
-        };
-        match mb.kind {
-            Kind::P16x16 => inter([false, false]),
-            Kind::P8x8 => {
-                inter([false, true]);
-                for _ in 0..4 {
-                    self.cabac.decision(21, true);
-                }
-            }
-            Kind::P8x16 => inter([true, false]),
-            Kind::P16x8 => inter([true, true]),
-            Kind::PSkip => {}
-            Kind::INxN | Kind::I16x16 | Kind::IPcm => self.intra_kind(mb),
-        }
-    }
-
-    /// An intra `mb_type`, after a prefix in P slices.
-    fn intra_kind(&mut self, mb: &Mb) {
-        let nxn = mb.kind == Kind::INxN;
-        // The contexts of its bins: whether it isn't I_NxN, luma's pattern, chroma's two, and
-        // the mode's two.
-        let [first, luma, chroma, chroma2, mode, mode2] = if self.intra {
-            let inc = self.count(|b| b.not_nxn);
-            [3 + inc, 6, 7, 8, 9, 10]
-        } else {
-            self.cabac.decision(14, true);
-            [17, 18, 19, 19, 20, 20]
-        };
-        let c = &mut self.cabac;
-        c.decision(first, !nxn);
-        if nxn {
-            return;
-        }
-        c.terminate(mb.kind == Kind::IPcm);
-        if mb.kind == Kind::IPcm {
-            return;
-        }
-        c.decision(luma, mb.cbp & 15 != 0);
-        c.decision(chroma, mb.cbp >> 4 != 0);
-        if mb.cbp >> 4 != 0 {
-            c.decision(chroma2, mb.cbp >> 4 == 2);
-        }
-        c.decision(mode, mb.mode_16x16 & 2 != 0);
-        c.decision(mode2, mb.mode_16x16 & 1 != 0);
-    }
-
     fn transform_flag(&mut self, eight: bool) {
         let inc = self.count(|b| b.transform_8x8);
         self.cabac.decision(399 + inc, eight);
     }
 
-    /// The vector differences of an inter macroblock's partitions, and their magnitudes by 8x8
-    /// block. `ref_idx` isn't coded, as there is one reference.
-    fn differences(&mut self, mb: &Mb) -> [[u16; 2]; 4] {
-        let mut own = [[0; 2]; 4];
-        let covered: &[usize] = match mb.kind {
-            Kind::P16x16 => &[0, 1, 2, 3],
-            Kind::P16x8 => &[0, 1],
-            Kind::P8x16 => &[0, 2],
-            _ => &[0],
+    /// The vector differences of an inter macroblock's partitions, list by list, and their
+    /// magnitudes by 8x8 block. `ref_idx` isn't coded, as each list has one picture.
+    fn differences(&mut self, mb: &Mb) -> [Differences; 2] {
+        let mut out = [Differences::default(); 2];
+        let Kind::Inter(split) = mb.kind else {
+            return out;
         };
         let (left, up) = (self.left, self.up());
-        for &first in mb.kind.partitions() {
-            let of = |b: &[[u16; 2]; 4], i: usize| b.get(i).copied().unwrap_or_default();
-            let a = match first % 2 {
-                0 => of(&left.mvd, first + 1),
-                _ => of(&own, first - 1),
-            };
-            let b = match first / 2 {
-                0 => of(&up.mvd, first + 2),
-                _ => of(&own, first - 2),
-            };
-            let mvd = mb.mvd.get(first).copied().unwrap_or_default();
-            self.difference(mvd, [a[0] + b[0], a[1] + b[1]]);
-            for &c in covered {
-                if let Some(o) = own.get_mut(first + c) {
-                    // Held to what any context can tell apart.
-                    *o = mvd.map(|v| v.unsigned_abs().min(64));
+        let beside = left.mvd.iter().zip(&up.mvd);
+        for ((list, own), (left, up)) in [PAST, AHEAD].iter().zip(&mut out).zip(beside) {
+            let mvd = mb.mvd.get(usize::from(*list == AHEAD));
+            for &first in split.partitions() {
+                let uses = mb.lists.get(first).is_some_and(|l| l & list != 0);
+                if !uses || mb.direct >> first & 1 == 1 {
+                    continue;
+                }
+                let of = |b: &Differences, i: usize| b.get(i).copied().unwrap_or_default();
+                let a = match first % 2 {
+                    0 => of(left, first + 1),
+                    _ => of(own, first - 1),
+                };
+                let b = match first / 2 {
+                    0 => of(up, first + 2),
+                    _ => of(own, first - 2),
+                };
+                let mvd = mvd.and_then(|m| m.get(first)).copied().unwrap_or_default();
+                self.difference(mvd, [a[0] + b[0], a[1] + b[1]]);
+                for &c in split.covered() {
+                    if let Some(o) = own.get_mut(first + c) {
+                        // Held to what any context can tell apart.
+                        *o = mvd.map(|v| v.unsigned_abs().min(64));
+                    }
                 }
             }
         }
-        own
+        out
     }
 
-    /// `mvd_l0`: each component a unary prefix of up to 9, an Exp-Golomb suffix of order 3 and
+    /// `mvd_l0` or `mvd_l1`: each component a unary prefix of up to 9, an Exp-Golomb suffix of order 3 and
     /// a sign (9.3.2.3), the first bin's context by the neighbours' `sums` (9.3.3.1.1.7).
     fn difference(&mut self, mvd: Vector, sums: [u16; 2]) {
         for ((v, sum), base) in mvd.into_iter().zip(sums).zip([40, 47]) {
