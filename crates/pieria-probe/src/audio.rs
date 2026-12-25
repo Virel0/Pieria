@@ -3,7 +3,7 @@
 //! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, Vorbis's identification
 //! header, and FLAC's STREAMINFO however it's carried. What a codec's headers don't give comes from the container.
 
-use pieria_headers::{ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, opus, truehd, vorbis};
+use pieria_headers::{ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, lpcm_dvd, opus, truehd, vorbis};
 
 use crate::Codec;
 use crate::report::{Audio, AudioProfile};
@@ -48,6 +48,8 @@ pub(crate) enum Setup<'a> {
     Udts(&'a [u8]),
     /// The header before a Blu-ray LPCM packet's samples, and what follows it.
     BluRayLpcm(&'a [u8]),
+    /// The header before a DVD LPCM packet's samples, and what follows it.
+    DvdLpcm(&'a [u8]),
 }
 
 /// The details of an audio stream of `codec`, from its `setup` data, its first `frame` if the
@@ -60,6 +62,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         (Codec::AacLatm, Setup::AacConfig(d)) => latm_details(Some(d), frames),
         (Codec::AacLatm, _) => latm_details(None, frames),
         (Codec::Pcm, Setup::BluRayLpcm(d)) => lpcm_bluray_details(d),
+        (Codec::Pcm, Setup::DvdLpcm(d)) => lpcm_dvd_details(d),
         (Codec::Ac3, Setup::Dac3(d)) => dac3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Ac3 | Codec::Eac3, _) => frame.and_then(dolby),
@@ -108,6 +111,22 @@ fn lpcm_bluray_details(packet: &[u8]) -> Option<Audio> {
         sample_rate: Some(h.sample_rate),
         channels: Some(u32::from(h.channels)),
         speakers: speakers::blu_ray(h.channel_code).map(|order| mask(order.iter().copied())),
+        bit_depth: Some(h.bits),
+        profile: None,
+        encoder_delay: None,
+        atmos: Some(false),
+        dts_x: None,
+    })
+}
+
+/// DVD's LPCM, from the header before its samples.
+fn lpcm_dvd_details(packet: &[u8]) -> Option<Audio> {
+    let h = lpcm_dvd::parse_header(packet).ok()?;
+    let channels = u32::from(h.channels);
+    Some(Audio {
+        sample_rate: Some(h.sample_rate),
+        channels: Some(channels),
+        speakers: speakers::dvd(channels),
         bit_depth: Some(h.bits),
         profile: None,
         encoder_delay: None,

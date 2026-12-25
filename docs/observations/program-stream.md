@@ -1,0 +1,91 @@
+# DVD's private streams and ffprobe's reading of program streams, as observed
+
+ITU-T H.222.0 leaves private streams 1 and 2 to whoever uses them. DVD's use of them is in a
+specification that isn't free. It was learned from files ffmpeg 9.0.2 wrote (`-f vob`, `-f dvd`,
+`-f svcd`) from generated picture and tone, from ffprobe 9.0.2's answers for those files and for
+copies with single bytes changed, and from openly published descriptions: dvd.sourceforge.net's
+DVD-Video pages (a private stream's first byte is its number; private stream 2 carries
+navigation) and forum posts at doom9.org giving AC-3 from 0x80, DTS from 0x88 and LPCM from 0xA0.
+No other program's source was read.
+
+## Private stream 1 (PES stream ID 0xBD)
+
+The data's first byte numbers the stream. One file's packets were renumbered and ffprobe asked
+what it saw:
+
+| Number | ffprobe lists |
+|---|---|
+| 0x20 to 0x3F | `dvd_subtitle` |
+| 0x80 to 0x87 | `ac3` |
+| 0x88 to 0x8F, 0x98 to 0x9F | `dts` |
+| 0xA0 to 0xAF | `pcm_dvd`, or `mlp` where LPCM's header doesn't fit |
+| 0xB0 to 0xBF | `truehd` |
+| 0xC0 to 0xCF | `ac3` |
+| 0x00 to 0x1F, 0x40 to 0x7F, 0x90 to 0x97, 0xD0 to 0xFF | nothing |
+
+Tried were 0x00, 0x1F to 0x21, 0x3F, 0x40, 0x70, 0x7F, 0x87, 0x88, 0x8F to 0x91, 0x97, 0x98, 0x9F,
+0xA0, 0xA7, 0xA8, 0xAF, 0xB0, 0xB8, 0xC0, 0xC7, 0xCF, 0xD0 and 0xFF; 0x80, 0x88, 0xA0 and 0xA1 are
+among those ffmpeg wrote. The rest of each range is taken to go with its ends.
+
+For audio, three bytes follow the number: how many frames start in the packet, and a 16-bit
+pointer to the first of them, counted from 1 at the byte after the pointer; both are 0 where none
+starts. The pointer led to a sync word in all 298 packets that had one, in three files of AC-3, DTS
+and both.
+
+Subpictures have the number alone, and a unit that takes several packets has its time on the
+first.
+
+## LPCM's header
+
+LPCM has three more bytes before its samples, which the pointer counts over (it is 4 in every
+packet). The first (0x0C from ffmpeg) and third (0x80) aren't read. The second is the format:
+
+| Bits | Meaning | Confirmed by |
+|---|---|---|
+| 2 | depth: 0 16 bits, 1 20, 2 24; 3 isn't read by ffprobe | 0 and 2 asked of ffmpeg, all by ffprobe |
+| 2 | rate: 0 48,000 Hz, 1 96,000, 2 44,100, 3 32,000 | 0 and 1 asked of ffmpeg, all by ffprobe |
+| 1 | no effect seen | |
+| 3 | channels less one | 1, 2 and 6 asked of ffmpeg, all by ffprobe |
+
+ffprobe names the layouts mono, stereo, 2.1, 4.0, 5.0, 5.1, 6.1 and 7.1 for 1 to 8 channels, and
+gives the bit rate as rate times channels times depth.
+
+## Private stream 2 (0xBF)
+
+ffprobe lists a stream, `dvd_nav_packet` with ID 0x1BF, for packets of 980 bytes starting with 0
+and of 1,018 starting with 1, which ffmpeg's DVD muxer writes at each group of pictures. It
+listed nothing for 980 starting with 1 or 7, 1,018 starting with 0 or 7, or lengths 979, 1,017
+and 2,028.
+
+## Which streams ffprobe lists
+
+In the order their first packets come. In a file of 31 MB with a subtitle stream starting further
+in each time, ffprobe listed it at 4.66 MB and not at 5.16 MB, nor at 5.7, 6.2 or 7.2 MB; it did at
+21.7 MB of 31, with its own later packets near the end of the file, read for the duration. A
+PES stream ID of 0xF0, 0xFA or 0xFD holding MPEG-2 video wasn't listed. Scrambled packets
+(marked so, their data clear) were listed as any other.
+
+A language asked of ffmpeg (`language=fra`) wasn't in the file, and ffprobe gave none.
+
+## Times
+
+- A stream lasts from its first PES time to its last, plus: a frame for video, a frame for AC-3
+  and MPEG audio, the packet's samples for LPCM, nothing for DTS, as in transport streams
+  (`ts-durations.md`). The file lasts from the earliest first time to the latest of these ends,
+  audio's too where there's video.
+- The start is negative where the first time is in the clock's last 60 seconds: 8584533818 ticks
+  gave 95383.709089 s and 8584535618 gave -59.988600 s, either side of 2^33 less 5,400,000.
+- For two VOB files joined end to end, ffprobe gave the longer one's length: 5.92 s for files of
+  1.888 and 5.92 s in either order. `ffmpeg` decodes such a file on one timeline: two files of 50
+  frames came out 2 s after one another, the second's first frame right after the first's last.
+- A PES time belongs to the first frame that starts in the packet; ffprobe gives the frames
+  after it, in the same packet, times of its own or none.
+
+## Differences kept
+
+- `r_frame_rate` is an estimate from the times seen. Where packets hold several frames each, as in
+  tiny files, ffprobe gave 50/1 and 120/1 for video of 25/1 and 24000/1001, with a stream's end
+  moved to match.
+- An LPCM stream's last packet is counted at its exact length; ffprobe's was one or two ticks
+  (11 to 22 microseconds) shorter in some files.
+- MPEG audio has a `bit_rate` from ffprobe, and none from Pieria, as in transport streams.

@@ -281,6 +281,7 @@ impl Chosen {
             Container::Ogg => {
                 ogg::decode(source, report, stream.index, limits, threads, seek, each)
             }
+            Container::MpegPs => Err(unsupported("decoding audio from a program stream")),
             Container::Avi => Err(unsupported("decoding audio from an AVI file")),
             // Told apart by `Native::sniff` before the report; never reached.
             Container::Flac

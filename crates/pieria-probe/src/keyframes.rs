@@ -66,6 +66,12 @@ pub fn keyframes<S: Source + ?Sized>(
         Container::Matroska | Container::WebM => matroska(source, s.id, limits)?,
         Container::Mp4 | Container::QuickTime => mp4(source, s.id, limits)?,
         Container::MpegTs => ts(source, s.id, &s.codec, limits)?,
+        Container::MpegPs => {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "keyframes of a program stream",
+            });
+        }
         // Theora, Ogg's only video, isn't described as video.
         Container::Ogg => return Err(not_video()),
         Container::Avi => avi(source, s.id, limits)?,

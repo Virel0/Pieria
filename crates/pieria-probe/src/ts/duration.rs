@@ -10,7 +10,7 @@ use crate::report::{AudioProfile, Details};
 
 /// The commonest gap between a stream's first packets' presentation times, in presentation
 /// order: a video packet's frame, or the frames an audio packet holds.
-pub(super) fn packet_duration(own: &[&Payload]) -> Option<u64> {
+pub(crate) fn packet_duration(own: &[&Payload]) -> Option<u64> {
     // Each time as a signed offset from the first packet's, so the 33-bit clock may wrap
     // between them, and a frame shown before the first one (an open GOP's) sorts before it.
     let first = own.iter().find_map(|p| p.pts)?;
@@ -44,7 +44,7 @@ pub(super) fn packet_duration(own: &[&Payload]) -> Option<u64> {
 /// SBR), AC-3 and MPEG audio, whatever the packet holds; Blu-ray LPCM's whole packet; nothing
 /// for E-AC-3, DTS and Opus
 /// (`docs/observations/ts-durations.md`). `None` for the rest, whose packets' spacing counts.
-pub(super) fn last_frame(codec: &Codec, details: &Details, own: &[&Payload]) -> Option<u64> {
+pub(crate) fn last_frame(codec: &Codec, details: &Details, own: &[&Payload]) -> Option<u64> {
     let Details::Audio(a) = details else {
         return None;
     };

@@ -153,6 +153,11 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
                 "copying from a transport stream, which has no index",
             ));
         }
+        pieria_probe::Container::MpegPs => {
+            return Err(unsupported(
+                "copying from a program stream, which has no index",
+            ));
+        }
         pieria_probe::Container::Ogg => return Err(unsupported("copying from an Ogg file")),
         pieria_probe::Container::Avi => {
             avi = pieria_avi::read(&source, &limits).map_err(failure)?;

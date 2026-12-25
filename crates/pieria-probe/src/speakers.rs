@@ -143,6 +143,22 @@ pub fn blu_ray(code: u8) -> Option<&'static [u32]> {
     })
 }
 
+/// The speakers of a DVD LPCM stream of `channels` channels: the layouts ffprobe names for its
+/// counts (`docs/observations/program-stream.md`).
+pub fn dvd(channels: u32) -> Option<u32> {
+    Some(match channels {
+        1 => C,
+        2 => L | R,
+        3 => L | R | LFE1,
+        4 => L | R | C | CS,
+        5 => L | R | C | LS | RS,
+        6 => L | R | C | LS | RS | LFE1,
+        7 => L | R | C | LFE1 | CS | LSS | RSS,
+        8 => L | R | C | LFE1 | LSR | RSR | LSS | RSS,
+        _ => return None,
+    })
+}
+
 /// The speakers of FLAC's default channel assignment (RFC 9639, section 9.1.3) and Opus's
 /// mapping families 0 and 1 (RFC 7845, 5.1.1), which agree, for 1 to 8 channels. Their "back"
 /// or "rear" pair is the rear surrounds where side surrounds come too, else the surrounds.

@@ -1,4 +1,5 @@
-//! Reading MPEG transport streams, `.ts` and `.m2ts`, written from ITU-T H.222.0.
+//! Reading MPEG transport streams, `.ts` and `.m2ts`, written from ITU-T H.222.0, and program
+//! streams, `.mpg` and `.vob` ([`ps`]).
 //!
 //! [`read`] finds the packet size, then reads packets from the start of the file until it has
 //! the program association table, every program's map and each stream's first presentation
@@ -18,6 +19,7 @@ pub use clip::avc_clip;
 mod packet;
 mod payloads;
 mod pes;
+pub mod ps;
 mod psi;
 mod scan;
 mod write;

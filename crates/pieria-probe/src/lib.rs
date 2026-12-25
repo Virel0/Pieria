@@ -2,9 +2,9 @@
 //! chapters, attachments and tags, and each stream's codec and details, read from the container
 //! and the codecs' own headers.
 //!
-//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream, Ogg and AVI files, and
-//! files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF, WavPack
-//! and MPEG audio files, DTS-HD files and raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams.
+//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport and program stream, Ogg and AVI
+//! files, and files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF,
+//! WavPack and MPEG audio files, DTS-HD files and raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams.
 //! [`keyframes`] lists a video stream's keyframes in the containers.
 
 #![forbid(unsafe_code)]
@@ -19,6 +19,7 @@ mod mkv;
 mod mp4;
 mod ogg;
 mod packets;
+mod ps;
 mod rates;
 mod raw;
 mod report;
@@ -61,6 +62,7 @@ fn describe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, E
         [b'R', b'I', b'F', b'F'] if is_avi(source) => avi::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),
+        start if pieria_ts::ps::starts(start) => ps::probe(source, limits),
         // A raw stream's fifth byte can match Blu-ray's one-byte test: such a stream is read
         // as one where the transport stream reader refuses the file.
         _ if is_m2ts(source) => {

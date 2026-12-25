@@ -703,3 +703,10 @@ path = "fuzz_targets/jpeg_encode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "program_stream"
+path = "fuzz_targets/program_stream.rs"
+test = false
+doc = false
+bench = false

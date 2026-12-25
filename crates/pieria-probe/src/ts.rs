@@ -219,7 +219,7 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
 }
 
 /// The ADTS frames `data` holds one after another, as far as their lengths lead.
-fn adts_frames(data: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn adts_frames(data: &[u8]) -> Vec<&[u8]> {
     let mut frames = Vec::new();
     let mut rest = data;
     while let Ok(h) = pieria_headers::aac::parse_adts(rest) {
@@ -233,7 +233,7 @@ fn adts_frames(data: &[u8]) -> Vec<&[u8]> {
 }
 
 /// No container facts: a transport stream's tables carry none for audio.
-fn none() -> audio::Container {
+pub(crate) fn none() -> audio::Container {
     audio::Container {
         sample_rate: None,
         channels: None,
@@ -329,7 +329,7 @@ fn aac_framing(named: Codec, own: &[&Payload]) -> Codec {
 
 /// Whether `data` starts with a LOAS frame that the packet's end or another frame's sync word
 /// follows.
-fn starts_loas(data: &[u8]) -> bool {
+pub(crate) fn starts_loas(data: &[u8]) -> bool {
     matches!(
         latm::scan_loas(data, false, true),
         latm::Scan::Frame { skipped: 0, .. }
@@ -399,7 +399,7 @@ fn ac3_frames(data: &[u8]) -> (Option<&[u8]>, &[u8]) {
 }
 
 /// Whether any frame in `data` is E-AC-3.
-fn has_eac3(data: &[u8]) -> bool {
+pub(crate) fn has_eac3(data: &[u8]) -> bool {
     let mut rest = data;
     while let Ok(frame) = ac3::parse_syncframe(rest) {
         if matches!(frame, ac3::SyncFrame::Eac3(_)) {
@@ -438,6 +438,28 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
         _ => None,
     }
     .unwrap_or_default();
+    let average = average_frame_rate(codec, &facts, &units, own);
+    let mut v = video_from(codec, &facts, first);
+    v.frame_rate = packet_duration(own)
+        .map(|d| snap(CLOCK, d))
+        .or(v.frame_rate);
+    v.average_frame_rate = average;
+    v.dolby_vision = s
+        .descriptors
+        .iter()
+        .find(|d| d.tag == 0xB0)
+        .and_then(|d| dolby_vision::parse_ts_descriptor(&d.data).ok())
+        .map(|d| DolbyVision {
+            profile: d.profile,
+            level: d.level,
+            compatibility: d.bl_signal_compatibility_id,
+        });
+    v
+}
+
+/// A video stream's details from what its codec's headers say, its base rate among them, and
+/// its first frame, `first`.
+pub(crate) fn video_from(codec: &Codec, facts: &video::Facts, first: &[u8]) -> Video {
     let hdr = facts.colour.and_then(|c| match c.transfer {
         16 => Some(Hdr::Pq),
         18 => Some(Hdr::Hlg),
@@ -447,10 +469,8 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
         width: facts.width.unwrap_or(0),
         height: facts.height.unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio,
-        frame_rate: packet_duration(own)
-            .map(|d| snap(CLOCK, d))
-            .or(facts.frame_rate.map(|(n, d)| snap(n, d))),
-        average_frame_rate: average_frame_rate(codec, &facts, &units, own),
+        frame_rate: facts.frame_rate.map(|(n, d)| snap(n, d)),
+        average_frame_rate: None,
         profile: facts.profile,
         profile_name: facts.profile_name,
         level: facts.level,
@@ -459,23 +479,14 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
         colour: facts.colour,
         hdr,
         hdr10_plus: crate::hdr10_plus::in_frame(codec, first, crate::hdr10_plus::Units::StartCodes),
-        dolby_vision: s
-            .descriptors
-            .iter()
-            .find(|d| d.tag == 0xB0)
-            .and_then(|d| dolby_vision::parse_ts_descriptor(&d.data).ok())
-            .map(|d| DolbyVision {
-                profile: d.profile,
-                level: d.level,
-                compatibility: d.bl_signal_compatibility_id,
-            }),
+        dolby_vision: None,
         interlaced: facts.interlaced,
         parameter_sets_in_stream_only: false,
         reorder_frames: facts.reorder_frames,
     }
 }
 
-mod duration;
+pub(crate) mod duration;
 mod dvb;
 mod frame_rate;
 #[cfg(test)]
