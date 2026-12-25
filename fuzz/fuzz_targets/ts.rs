@@ -25,6 +25,9 @@ use pieria_ts::{
 fuzz_target!(|data: &[u8]| {
     write(data);
     let limits = Limits::default();
+    if let Ok((map, _)) = pieria_ts::avc_window(data, &limits, false, false) {
+        let _ = map.clock(data);
+    }
     if let Ok(tracks) = avc_clip(data, &limits) {
         let payloads = || tracks.iter().flatten();
         assert!(payloads().all(|p| p.offset % 192 == 0 && p.offset < data.len() as u64));
