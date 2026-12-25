@@ -9,3 +9,5 @@
 ### Fixed
 
 - AVI files whose index is wrong part way through, or ends early, are read whole.
+- `pieria transcode` takes AVI files whose H.264 or HEVC parameter sets come with the first keyframe
+  alone, as ffmpeg's encoders leave them. It stopped at the first picture, with status 1.

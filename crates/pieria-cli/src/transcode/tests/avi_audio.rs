@@ -89,3 +89,20 @@ fn sound_after_chunks_that_dont_decode_stays_in_step() {
     assert_eq!(holed[19..], whole[19..]);
     assert_ne!(holed[12], whole[12]);
 }
+
+#[test]
+fn a_file_with_its_parameter_sets_in_the_first_keyframe_alone_decodes_whole() {
+    let files = crates().join("pieria-cli/tests/files");
+    let path = files.join("h264-pyramid-176x144.avi");
+    let mut bare = std::fs::read(&path).unwrap();
+    // The bytes after the 40 of the video format's structure, as an encoder leaves them out.
+    let format = find(&bare, b"strf", 0).unwrap() + 4;
+    let size = u32::from_le_bytes(bare[format..format + 4].try_into().unwrap()) as usize;
+    assert!(size > 40);
+    bare[format + 4 + 40..format + 4 + size].fill(0);
+    let bare = saved("avi-bare.avi", &bare);
+    let (whole, _, _) = decoded_on_the_processor(&path);
+    let (got, _, ended) = decoded_on_the_processor(Path::new(&*bare));
+    assert_eq!(ended, Ok(24));
+    assert_eq!(got, whole);
+}

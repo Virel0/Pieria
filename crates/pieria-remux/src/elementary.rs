@@ -207,7 +207,15 @@ impl Elementary {
             }
         };
         let sets = crate::input::avi::parameter_sets(source, avi, index, stream.id, limits)?;
-        let units = nal::annex_b(&sets).into_iter();
+        // Sets read from the first keyframe come with the start of its first slice, which is its
+        // frame's to give.
+        let is_set = |unit: &&[u8]| {
+            unit.first().is_some_and(|&header| match hevc {
+                true => matches!(header >> 1 & 0x3F, 32..=34),
+                false => matches!(header & 0x1F, 7 | 8 | 13 | 15),
+            })
+        };
+        let units = nal::annex_b(&sets).into_iter().filter(is_set);
         Ok(Self {
             split: Split::Nal {
                 length_size: 4,

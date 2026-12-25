@@ -62,22 +62,10 @@ impl Frames {
             return own.is_some_and(|own| data.len().abs_diff(own) < LEAST);
         }
         match self {
-            Self::Aac(frames) => frames
-                .decoder
-                .as_mut()
-                .is_some_and(|d| d.decode(data).is_ok() && raw_taken(d, data) == data.len()),
+            Self::Aac(frames) => frames.holds_one(data),
             _ => false,
         }
     }
-}
-
-/// The bytes of `data` the raw AAC frame just decoded took, with padding after it.
-pub(super) fn raw_taken(decoder: &pieria_aac::Decoder, data: &[u8]) -> usize {
-    let taken = decoder.taken();
-    let rest = data.get(taken..).unwrap_or_default();
-    // No frame is shorter: a channel's element alone takes more.
-    let padding = rest.len() < 4 || rest.iter().all(|&b| b == 0);
-    if padding { data.len() } else { taken }
 }
 
 /// What was stepped over since the last frame that decoded.

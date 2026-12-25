@@ -140,11 +140,6 @@ impl Decoder {
         self.program.as_ref()
     }
 
-    /// The bytes the last frame decoded took of those given: data may follow it.
-    pub fn taken(&self) -> usize {
-        self.taken
-    }
-
     /// The core's samples per second.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
