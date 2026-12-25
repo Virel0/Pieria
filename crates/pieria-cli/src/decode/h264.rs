@@ -3,8 +3,8 @@
 //! a sample at 8 bits, and at 9 and 10 two bytes, little endian, holding the number it is.
 //! Pictures decode on `--threads` worker threads, or one more than the processors offered, at
 //! most 16, as ffmpeg's decoder takes (`pieria_h264::default_threads`); every count gives the
-//! same bytes. The summary lists the frames' sizes in runs, as a stream may change size at an
-//! IDR picture.
+//! same bytes. The summary lists the frames' sizes and bit depths in runs, as a stream may change
+//! either at an IDR picture.
 //! Exit status 4 means the stream needs what the decoder doesn't do (`pieria_h264::Decoder`
 //! names what it refuses).
 
@@ -22,11 +22,13 @@ use super::write_failed;
 use crate::gpu_decode::Units;
 use crate::{Failure, failure, open};
 
-/// A run of frames of one size.
+/// A run of frames of one size and bit depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct Sizes {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Bits a sample: above 8, each is written in two bytes.
+    pub(crate) bit_depth: u8,
     pub(crate) frames: u64,
 }
 
@@ -37,8 +39,10 @@ pub(crate) struct Summary {
     /// The first frame's size.
     pub(crate) width: u32,
     pub(crate) height: u32,
-    /// Every frame's size, in runs of frames of one size in output order: more than one where
-    /// the stream changes size at an IDR picture.
+    /// The first frame's bits a sample.
+    pub(crate) bit_depth: u8,
+    /// Every frame's size and bit depth, in runs of frames alike in both, in output order: more
+    /// than one where the stream changes either at an IDR picture.
     pub(crate) sizes: Vec<Sizes>,
     pub(crate) chroma: &'static str,
     pub(crate) frames: u64,
@@ -119,10 +123,13 @@ pub(crate) fn decode(
         d.set_planar(true);
         let mut sink = |f: &Frame<'_>| {
             match sizes.last_mut() {
-                Some(run) if [run.width, run.height] == f.size => run.frames += 1,
+                Some(run) if [run.width, run.height] == f.size && run.bit_depth == f.bit_depth => {
+                    run.frames += 1;
+                }
                 _ => sizes.push(Sizes {
                     width: f.size[0],
                     height: f.size[1],
+                    bit_depth: f.bit_depth,
                     frames: 1,
                 }),
             }
@@ -145,12 +152,14 @@ pub(crate) fn decode(
     let first = sizes.first().copied().unwrap_or(Sizes {
         width: 0,
         height: 0,
+        bit_depth: 0,
         frames: 0,
     });
     Ok(Summary {
         codec: "h264",
         width: first.width,
         height: first.height,
+        bit_depth: first.bit_depth,
         sizes,
         chroma: "4:2:0",
         frames: stats.frames,
