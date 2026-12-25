@@ -3,13 +3,14 @@
 
 use std::ffi::{c_int, c_void};
 use std::mem::size_of;
-use std::ptr;
+use std::sync::Arc;
 
 use pieria_core::Limits;
 
-use super::Display;
+use super::{Display, Reader, Surface};
 use crate::error::DecodeError;
-use crate::ffi::{self, ConfigAttrib, INVALID_ID, Id, Image, attrib, buffer, entrypoint};
+use crate::ffi::{self, ConfigAttrib, INVALID_ID, Id, attrib, buffer, entrypoint};
+use crate::slots::Slots;
 
 /// A structure libva takes in a buffer: plain `#[repr(C)]` data translated from its headers,
 /// whose bytes a driver reads as the C structure.
@@ -26,15 +27,6 @@ impl Param for ffi::vc1::SliceParameterBuffer {}
 impl Param for ffi::vp9::PictureParameterBuffer {}
 impl Param for ffi::vp9::SliceParameterBuffer {}
 
-/// How decoded pictures are read: from an image derived from the surface itself, or, where the
-/// driver can't derive one, copied by the driver into an image of Pieria's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Readback {
-    Untried,
-    Derive,
-    Copy,
-}
-
 /// What a session is opened for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Setup {
@@ -44,27 +36,29 @@ pub(crate) struct Setup {
     pub(crate) rt_format: u32,
     /// The image format pictures are read in: NV12 or P010.
     pub(crate) fourcc: u32,
-    /// The surfaces' width and height.
+    /// The pictures' decoded width and height.
     pub(crate) extent: [u32; 2],
-    /// How many surfaces: one per slot.
-    pub(crate) surfaces: usize,
+    /// How many slots, each with a surface.
+    pub(crate) slots: usize,
+    /// How many surfaces beyond the slots', which slots move to while theirs is lent.
+    pub(crate) spare: usize,
     /// Whether every picture is a progressive frame.
     pub(crate) progressive: bool,
 }
 
-/// A decoding session. Dropping it destroys what it made, in reverse, then its display.
+/// A decoding session. Dropping it destroys what it made, in reverse, then lets go of its
+/// surfaces and its display.
 pub(crate) struct Session {
     setup: Setup,
     config: Id,
     context: Id,
-    surfaces: Vec<Id>,
-    /// Pieria's own image, for reading pictures where deriving fails and for copying between
-    /// surfaces.
-    image: Option<Image>,
-    readback: Readback,
     limits: Limits,
-    // Declared last: dropped after `drop` has destroyed everything made on it.
-    display: Display,
+    reader: Reader,
+    /// The surfaces, and the ID of each slot's. One still lent when the session is dropped is
+    /// destroyed by whoever holds it.
+    slots: Slots<Surface>,
+    ids: Vec<Id>,
+    display: Arc<Display>,
 }
 
 /// Buffers created for one picture, destroyed when it is dropped.
@@ -90,6 +84,17 @@ fn va(call: &'static str, status: ffi::Status) -> Result<(), DecodeError> {
     }
 }
 
+impl Setup {
+    /// The size surfaces are made at: the pictures', in whole blocks of 16 samples where they are
+    /// lent, as an encoder reads whole macroblocks.
+    fn surface_extent(&self) -> [u32; 2] {
+        match self.spare {
+            0 => self.extent,
+            _ => self.extent.map(|v| v.next_multiple_of(16)),
+        }
+    }
+}
+
 impl Session {
     /// Opens a session for `setup` on `display`, within `limits`.
     pub(crate) fn open(
@@ -97,14 +102,16 @@ impl Session {
         setup: Setup,
         limits: &Limits,
     ) -> Result<Self, DecodeError> {
+        let display = Arc::new(display);
+        let extent = setup.surface_extent();
         let mut session = Self {
             setup,
             config: INVALID_ID,
             context: INVALID_ID,
-            surfaces: Vec::new(),
-            image: None,
-            readback: Readback::Untried,
             limits: *limits,
+            reader: Reader::new(&display, setup.fourcc, extent, limits),
+            slots: Slots::new(Vec::new(), 0),
+            ids: Vec::new(),
             display,
         };
         session.create_config()?;
@@ -120,7 +127,7 @@ impl Session {
 
     /// The surfaces, one per slot.
     pub(crate) fn surfaces(&self) -> &[Id] {
-        &self.surfaces
+        &self.ids
     }
 
     fn create_config(&mut self) -> Result<(), DecodeError> {
@@ -144,37 +151,23 @@ impl Session {
     }
 
     fn create_surfaces(&mut self) -> Result<(), DecodeError> {
-        let [width, height] = self.setup.extent;
-        let count = u32::try_from(self.setup.surfaces)
-            .map_err(|_| DecodeError::Internal("too many surfaces"))?;
-        let mut surfaces = vec![INVALID_ID; self.setup.surfaces];
-        let d = &self.display;
-        // SAFETY: an initialised display; `surfaces` has room for the `count` IDs written, and
-        // no attributes are passed.
-        let status = unsafe {
-            (d.f.create_surfaces)(
-                d.handle,
-                self.setup.rt_format,
-                width,
-                height,
-                surfaces.as_mut_ptr(),
-                count,
-                ptr::null_mut(),
-                0,
-            )
-        };
-        va("vaCreateSurfaces", status)?;
-        let made = surfaces.iter().all(|&s| s != INVALID_ID);
-        self.surfaces = surfaces;
-        if !made {
+        let s = &self.setup;
+        let total = s.slots + s.spare;
+        let formats = (s.rt_format, s.fourcc);
+        let made = Surface::make(&self.display, formats, s.surface_extent(), total)
+            .map_err(|status| DecodeError::Va("vaCreateSurfaces", status))?;
+        if made.len() != total {
             return Err(DecodeError::Driver("fewer surfaces than asked for"));
         }
+        self.slots = Slots::new(made, s.slots);
+        self.ids = self.slots.all().take(s.slots).map(|s| s.id()).collect();
         Ok(())
     }
 
     fn create_context(&mut self) -> Result<(), DecodeError> {
         let [width, height] = self.setup.extent.map(|v| c_int::try_from(v).unwrap_or(0));
-        let count = c_int::try_from(self.surfaces.len()).unwrap_or(0);
+        let mut surfaces: Vec<Id> = self.slots.all().map(|s| s.id()).collect();
+        let count = c_int::try_from(surfaces.len()).unwrap_or(0);
         let flag = if self.setup.progressive {
             ffi::PROGRESSIVE
         } else {
@@ -190,7 +183,7 @@ impl Session {
                 width,
                 height,
                 flag,
-                self.surfaces.as_mut_ptr(),
+                surfaces.as_mut_ptr(),
                 count,
                 &mut self.context,
             )
@@ -334,7 +327,7 @@ impl Session {
     /// Decodes into the surface of `slot` from the buffers `made`.
     fn render(&self, slot: usize, made: &mut Buffers<'_>) -> Result<(), DecodeError> {
         let target = *self
-            .surfaces
+            .ids
             .get(slot)
             .ok_or(DecodeError::Internal("a slot past the surfaces"))?;
         let count = c_int::try_from(made.ids.len()).unwrap_or(0);
@@ -359,23 +352,16 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // Waiting on each surface first lets the driver finish; one lent is waited for as well.
+        for surface in self.slots.all() {
+            let _ = surface.wait();
+        }
         let d = &self.display;
-        // SAFETY: each object was made on this display, is destroyed once, after what was made
-        // from it (the image and context before the surfaces, the context before its config),
-        // and only if it was made. Waiting on each surface first lets the driver finish.
+        // SAFETY: each object was made on this display, is destroyed once, the context before its
+        // config and before the surfaces (dropped after this), and only if it was made.
         unsafe {
-            for &s in &self.surfaces {
-                let _ = (d.f.sync_surface)(d.handle, s);
-            }
-            if let Some(image) = self.image {
-                let _ = (d.f.destroy_image)(d.handle, image.image_id);
-            }
             if self.context != INVALID_ID {
                 let _ = (d.f.destroy_context)(d.handle, self.context);
-            }
-            if !self.surfaces.is_empty() {
-                let count = c_int::try_from(self.surfaces.len()).unwrap_or(0);
-                let _ = (d.f.destroy_surfaces)(d.handle, self.surfaces.as_mut_ptr(), count);
             }
             if self.config != INVALID_ID {
                 let _ = (d.f.destroy_config)(d.handle, self.config);

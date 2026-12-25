@@ -4,6 +4,9 @@
 use std::ffi::{c_int, c_void};
 use std::mem::size_of;
 use std::ptr;
+use std::sync::Arc;
+
+use pieria_core::Limits;
 
 use super::Display;
 use crate::encode::error::EncodeError;
@@ -15,6 +18,7 @@ use crate::ffi::enc::{
 use crate::ffi::enc_h264::{PictureParameter, SequenceParameter, SliceParameter};
 use crate::ffi::enc_hevc;
 use crate::ffi::{self, ConfigAttrib, INVALID_ID, Id, attrib};
+use crate::lent::Picture;
 
 mod io;
 
@@ -42,7 +46,7 @@ pub(crate) struct EncodeSetup {
 }
 
 /// An encoding session. Dropping it waits for the driver, then destroys what it made, in
-/// reverse, then its display.
+/// reverse, then lets go of the pictures lent to it and its display.
 pub(crate) struct EncodeSession {
     setup: EncodeSetup,
     config: Id,
@@ -52,8 +56,16 @@ pub(crate) struct EncodeSession {
     coded: Vec<Id>,
     /// How pictures go in: through an image derived from the surface, or one of Pieria's.
     upload: io::Upload,
-    // Declared last: dropped after `drop` has destroyed everything made on it.
-    display: Display,
+    /// The picture lent that each slot encodes from in place of its source surface, held until
+    /// its bitstream has been read.
+    lent: Vec<Option<Picture>>,
+    /// Whether pictures lent can't be padded in their surfaces, once the driver refused.
+    unpadded: bool,
+    /// Where a picture lent that can't be encoded where it is goes on its way in.
+    copied: Vec<u8>,
+    limits: Limits,
+    // Declared last: let go of after `drop` has destroyed everything made on it.
+    display: Arc<Display>,
 }
 
 /// A structure libva takes in a parameter buffer: plain `#[repr(C)]` data translated from its
@@ -97,7 +109,11 @@ pub(super) fn va(call: &'static str, status: ffi::Status) -> Result<(), EncodeEr
 
 impl EncodeSession {
     /// Opens a session for `setup` on `display`.
-    pub(crate) fn open(display: Display, setup: EncodeSetup) -> Result<Self, EncodeError> {
+    pub(crate) fn open(
+        display: Arc<Display>,
+        setup: EncodeSetup,
+        limits: &Limits,
+    ) -> Result<Self, EncodeError> {
         let mut session = Self {
             setup,
             config: INVALID_ID,
@@ -105,6 +121,10 @@ impl EncodeSession {
             surfaces: Vec::new(),
             coded: Vec::new(),
             upload: io::Upload::Untried,
+            lent: (0..setup.slots).map(|_| None).collect(),
+            unpadded: false,
+            copied: Vec::new(),
+            limits: *limits,
             display,
         };
         session.create_config()?;
@@ -317,9 +337,9 @@ impl EncodeSession {
         }
     }
 
-    /// Encodes the picture in `slot`'s source surface with `params`.
+    /// Encodes the picture in `slot`, lent or in its source surface, with `params`.
     pub(crate) fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError> {
-        let source = self.source(slot)?;
+        let source = self.input(slot)?;
         let mut made = Buffers {
             display: &self.display,
             ids: Vec::with_capacity(2 * params.len()),
@@ -329,7 +349,11 @@ impl EncodeSession {
         }
         let count = c_int::try_from(made.ids.len()).unwrap_or(0);
         let d = &self.display;
-        // SAFETY: an initialised display, its context and one of the context's surfaces.
+        // The decoder may wait for a surface it lent at any time, but not until this has ended.
+        let lent = self.lent.get(slot).and_then(Option::as_ref);
+        let _claim = lent.map(|picture| picture.surface().claim());
+        // SAFETY: an initialised display, its context and a surface of the display's, the
+        // session's own or one held while it's lent (`lent`).
         va("vaBeginPicture", unsafe {
             (d.f.begin_picture)(d.handle, self.context, source)
         })?;
@@ -349,6 +373,9 @@ impl EncodeSession {
 
 impl Drop for EncodeSession {
     fn drop(&mut self) {
+        for picture in self.lent.iter_mut().flatten() {
+            let _ = picture.wait();
+        }
         let d = &self.display;
         // SAFETY: each object was made on this display, is destroyed once, after what was made
         // from it (the coded buffers and the image before the context, the context before the

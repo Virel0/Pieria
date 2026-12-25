@@ -13,7 +13,8 @@ use std::io;
 use pieria_core::Limits;
 use pieria_gpu::Gpu;
 use pieria_gpu::encode::{EncodeError, RateControl, Settings};
-use pieria_vaapi::encode::Codec as VaCodec;
+use pieria_vaapi::Picture;
+use pieria_vaapi::encode::{Codec as VaCodec, Given};
 
 use super::placement::Placement;
 use crate::Failure;
@@ -99,6 +100,8 @@ pub(crate) enum Room<'r> {
     Fixed(&'r mut [u8]),
     /// A buffer of a picture's size, which the picture's own may change places with.
     Buffer(&'r mut Vec<u8>),
+    /// Such a buffer, or for a picture lent on the GPU, the picture itself.
+    Lent(&'r mut Vec<u8>, &'r mut Option<Picture>),
 }
 
 /// Fills a picture of the encoder's shape and says whether it did: no at the end of the
@@ -119,11 +122,12 @@ pub(crate) trait VideoEncoder {
 
 /// Opens the first encoder of `placements` ([`super::placement`]) that takes `wanted` for
 /// pictures of `shape`: Vulkan Video's opens into `gpu`. One that refuses the settings (status
-/// 4) passes to the next; the last refusal is given where all refuse.
+/// 4) passes to the next; the last refusal is given where all refuse. VA-API's opens beside
+/// `lent`, the first picture where the decoder lends them on the GPU.
 pub(crate) fn open<'g>(
     gpu: &'g mut Option<Gpu>,
     wanted: &Wanted,
-    shape: &Shape,
+    (shape, lent): (&Shape, Option<&Picture>),
     placements: &[Placement],
 ) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
     let mut refused = None;
@@ -134,7 +138,7 @@ pub(crate) fn open<'g>(
                 Some(gpu) => open_vulkan(gpu, wanted, shape, device),
                 None => continue,
             },
-            Placement::Vaapi(device) => open_vaapi(wanted, shape, device),
+            Placement::Vaapi(device) => open_vaapi(wanted, (shape, lent), device),
             Placement::Nvenc(device) => open_nvenc(wanted, shape, device),
         };
         match opened {
@@ -149,7 +153,7 @@ pub(crate) fn open<'g>(
 /// VA-API's encoder on render node `device`, or the first that takes the settings.
 fn open_vaapi(
     wanted: &Wanted,
-    shape: &Shape,
+    (shape, lent): (&Shape, Option<&Picture>),
     device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
     let va_codec = match (wanted.codec, shape.depth) {
@@ -163,9 +167,15 @@ fn open_vaapi(
         }
     };
     let settings = settings(wanted, shape);
-    let encoder = pieria_vaapi::encode::open(va_codec, device, &settings, &Limits::default())
-        .map_err(|e| vaapi_failure(&e))?;
-    Ok(Box::new(Vaapi(encoder)))
+    let limits = Limits::default();
+    let encoder = match lent {
+        Some(picture) => {
+            let beside = (device, picture);
+            pieria_vaapi::encode::open_beside(va_codec, beside, &settings, &limits)
+        }
+        None => pieria_vaapi::encode::open(va_codec, device, &settings, &limits),
+    };
+    Ok(Box::new(Vaapi(encoder.map_err(|e| vaapi_failure(&e))?)))
 }
 
 /// NVENC's encoder on CUDA device `device` (0 if none).
@@ -276,9 +286,17 @@ impl VideoEncoder for Vaapi {
         self.0.device_name().to_owned()
     }
     fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
+        let mut given = |buffer: &mut Vec<u8>| {
+            let mut lent = None;
+            let filled = next(Room::Lent(buffer, &mut lent))?;
+            Ok(match lent {
+                Some(picture) => Given::Picture(picture),
+                None => Given::from(filled),
+            })
+        };
         let stats = self
             .0
-            .encode_segment_from_buffers(&mut |picture| next(Room::Buffer(picture)), out)
+            .encode_segment_from(&mut given, out)
             .map_err(|e| vaapi_failure(&e))?;
         Ok(stats.pictures)
     }

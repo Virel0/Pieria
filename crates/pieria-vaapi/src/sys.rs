@@ -6,15 +6,16 @@
 //!
 //! A [`Display`] owns its render node's file and libva's display on it, and terminates the
 //! display before the file closes and the libraries unload. libva's own messages to standard
-//! error are turned off on every display, as Pieria doesn't log. Raw pointers keep a display on
-//! the thread that opened it.
+//! error are turned off on every display, as Pieria doesn't log. A display may be shared between
+//! threads: a decoder's surfaces are lent to an encoder working beside it on the same one
+//! (`surface`).
 
 use std::ffi::{c_char, c_int};
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::ptr;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use pieria_core::{Error as CoreError, Limit};
 
@@ -28,9 +29,15 @@ use crate::query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR};
 mod decode;
 mod encode;
 mod load;
+mod process;
+mod reader;
+mod surface;
 
 pub(crate) use decode::{Session, Setup};
 pub(crate) use encode::{EncodeSession, EncodeSetup};
+pub(crate) use process::{ProcessSession, ProcessSetup};
+pub(crate) use reader::Reader;
+pub(crate) use surface::Surface;
 
 /// The most profiles or entrypoints a driver may say it lists before Pieria refuses to make room
 /// for them: several times what libva names.
@@ -41,10 +48,23 @@ pub(crate) struct Display {
     f: load::Functions,
     handle: ffi::Display,
     version: (i32, i32),
+    /// The render node's name: `renderD128`.
+    node_name: String,
     // Closed and unloaded after `drop` has terminated the display.
     _node: File,
-    _libraries: Rc<load::Libraries>,
+    _libraries: Arc<load::Libraries>,
 }
+
+// SAFETY: nothing of a display belongs to the thread that opened it: libva documents every
+// function as callable from any thread (va.h, "Multithreading Guide"), the node's file and the
+// libraries are the process's, and the fields are only read once the display is open.
+unsafe impl Send for Display {}
+// SAFETY: as above, and libva and its drivers lock their own state against calls made at once
+// (the same guide, whose example decodes on one thread and encodes the same surfaces on another,
+// through one display). What the guide leaves to the caller is each object's own order of use:
+// contexts and buffers belong to one session, whose methods take it whole, and a surface two
+// sessions share is written by neither while the other holds it (`crate::slots`).
+unsafe impl Sync for Display {}
 
 fn va_ok(status: ffi::Status) -> Result<(), Failure> {
     match status {
@@ -79,8 +99,12 @@ impl Display {
             f: va.f,
             handle,
             version: (0, 0),
+            node_name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             _node: node,
-            _libraries: Rc::clone(&va.libraries),
+            _libraries: Arc::clone(&va.libraries),
         };
         // SAFETY: a display libva just made; a null callback turns its messages off, and the
         // previous callback returned is libva's own default, not needed again.
@@ -115,6 +139,19 @@ impl Display {
             bytes.push(byte);
         }
         Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The render node's name.
+    pub(crate) fn node_name(&self) -> &str {
+        &self.node_name
+    }
+
+    /// The node and the driver's description of itself.
+    pub(crate) fn description(&self) -> String {
+        match self.vendor() {
+            Some(vendor) => format!("{}: {vendor}", self.node_name),
+            None => self.node_name.clone(),
+        }
     }
 
     /// A list the driver fills: room for as many entries as `most` says it may write, then

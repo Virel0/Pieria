@@ -1,6 +1,6 @@
 Decision: Pieria reaches AMD and Intel GPUs through VA-API with bindings of its own, in the
 `pieria-vaapi` crate. They are translated by hand from libva's public headers, `va/va.h` and
-`va/drm/va_drm.h`, and for decoding `va/va_dec_hevc.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
+`va/drm/va_drm.h`, for decoding `va/va_dec_hevc.h`, and for processing `va/va_vpp.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
 MIT-licensed with Intel's notice kept in the Rust file. Only what Pieria uses is declared, and the
 structures' sizes and field offsets are checked at build time against the values the headers give
 on x86-64 Linux. No bindings crate and no bindgen: Pieria loads `libva.so.2` and `libva-drm.so.2`
@@ -63,6 +63,44 @@ Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are 
 inside the mapped buffer, whose size `Limits` bounds.
 
 VC-1 is decoded through VA-API as `gpu-vc1-decode.md` says, and only when `--api vaapi` asks.
+
+Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it was decoded into
+(`pieria_vaapi::Picture`) instead of reading it out, for an encoder on the same display.
+
+- **Who owns a surface.** Whoever holds it, counted; the last to let go destroys it, so a picture
+  may outlive its decoder. The decoder writes only into surfaces nobody else holds. It has spare
+  ones, and a slot whose surface is still held when it is to be decoded into again takes a spare.
+  A lent picture may go on being a reference, as reading it changes nothing.
+- **Running dry.** A picture is lent only while the spares would still give every slot lent a
+  surface to move to. Past that it is read out as before, so a slow encoder never stops the
+  decoder. Where a driver refuses the spare surfaces, the session opens without them and nothing
+  is lent.
+- **Not lent:** pictures cropped on the left or the top, since VA-API's encoders read from the
+  surface's corner, and range-mapped VC-1. These are read out.
+- **Waiting.** The driver measured fails `vaSyncSurface` on a surface that another thread is
+  between `vaBeginPicture` and `vaEndPicture` with (`docs/observations/vaapi-surfaces.md`). So a
+  surface is claimed for the length of either, and a wait never falls between the two.
+
+Processing (Decided 2026-12-25): a decoder can also change its pictures' size and bit depth with the
+driver's video processing (`VAEntrypointVideoProc`), from surface to surface, before they are lent
+or read out. The source surface is held until the picture made from it was waited for. Both sides
+name the same colour standard, range and chroma siting, so colours stay as they are coded. It asks
+for the driver's high-quality scaling where the size changes. Where the size isn't whole macroblocks of 16, which an encoder
+reads, further jobs stretch the source's last two columns and rows over the rest of the surface,
+so nobody has to pad the picture later. Each has a transparent background, which leaves what the
+others wrote. They aren't put in the picture's own job, since a picture kept at its size then came
+out softer, by 4 dB of luma. Where a driver refuses these jobs, the encoder pads as before.
+A driver that refuses to process at all is found out by the first picture, as an unsupported
+stream (exit status 4). Tone mapping, subtitles and Dolby Vision aren't done here:
+they stay with the Vulkan shader (`gpu-shaders.md`).
+
+Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within
+0.0003 of each other at 720, 480 and 360 rows. Encoded almost without loss, the driver's is up to
+0.0006 lower at 720 and 480 rows and up to 0.0018 lower at 360. At such reductions it lets fine
+detail alias, and at 360 rows the encodes are 10 to 21 % larger for it. ffmpeg's `scale_vaapi`
+gives the same pictures. The output was the same from run to run.
+So it is used, and sharing surfaces with Vulkan as dma-bufs, which would keep the shader's
+quality at large reductions, isn't built.
 
 `pieria gpu-decode --api auto|vulkan|vaapi|nvdec|cpu` chooses the interface, and `--device` counts
 the chosen interface's devices (render nodes for VA-API). `vulkan`, `vaapi` and `nvdec` use that

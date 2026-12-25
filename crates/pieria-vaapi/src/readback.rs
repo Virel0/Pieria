@@ -70,5 +70,43 @@ pub(crate) fn copy(
         .ok_or(DecodeError::Driver("an image whose planes pass its data"))
 }
 
+/// Repeats the last column and row of a picture of `size`, `bytes` a sample, in a mapped `image` of
+/// its surface, over the rest of `coded`, as a picture is padded on its way into an encoder's
+/// surface. Nothing else is read or written. Every row must lie inside `data`.
+pub(crate) fn pad(
+    image: &Image,
+    data: &mut [u8],
+    [size, coded]: [[u32; 2]; 2],
+    bytes: u32,
+) -> Result<(), DecodeError> {
+    let [width, height] = size.map(|v| v as usize);
+    let [coded_width, coded_height] = coded.map(|v| v as usize);
+    let sample = bytes as usize;
+    let planes = [
+        (sample, height, coded_height),
+        (2 * sample, height / 2, coded_height / 2),
+    ];
+    for (index, (pixel, rows, coded_rows)) in planes.into_iter().enumerate() {
+        let offset = image.offsets.get(index).copied().unwrap_or(0) as usize;
+        let pitch = image.pitches.get(index).copied().unwrap_or(0) as usize;
+        let (row, coded_row) = (width * sample, coded_width * sample);
+        let end = offset + pitch * coded_rows.saturating_sub(1) + coded_row;
+        let empty = rows == 0 || row < pixel;
+        if empty || row > coded_row || rows > coded_rows || pitch < coded_row || end > data.len() {
+            return Err(DecodeError::Driver("an image smaller than its picture"));
+        }
+        for start in (offset..).step_by(pitch).take(rows) {
+            for to in (start + row..start + coded_row).step_by(pixel) {
+                data.copy_within(to - pixel..to, to);
+            }
+        }
+        let last = offset + (rows - 1) * pitch;
+        for start in (last..).step_by(pitch).take(coded_rows - rows + 1).skip(1) {
+            data.copy_within(last..last + coded_row, start);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

@@ -42,6 +42,7 @@ pub(crate) mod h264;
 pub(crate) mod hevc;
 pub(crate) mod vc1;
 pub(crate) mod vp9;
+pub(crate) mod vpp;
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("libva's structures are laid out here for 64-bit targets only");

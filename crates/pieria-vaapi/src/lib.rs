@@ -29,13 +29,16 @@ mod ffi;
 pub mod fuzzing;
 mod h264;
 mod hevc;
+mod lent;
 mod names;
 mod nodes;
 mod open;
+mod process;
 mod query;
 mod readback;
 mod report;
 mod slices;
+mod slots;
 #[allow(unsafe_code)]
 mod sys;
 mod vc1;
@@ -43,7 +46,9 @@ mod vp9;
 
 pub use driver::{Driver, Failure, InitAnswer, NodeAnswer};
 pub use error::DecodeError;
+pub use lent::Picture;
 pub use nodes::MAX_NODES;
+pub use process::Process;
 pub use query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR, report};
 pub use report::{Capabilities, Decode, Device, DeviceStatus, Profile, Status};
 
@@ -156,6 +161,23 @@ macro_rules! decoder_methods {
             /// None, as at the start, reads every picture.
             pub fn set_wanted(&mut self, wanted: Option<Box<dyn FnMut() -> bool>>) {
                 self.0.set_wanted(wanted);
+            }
+
+            /// Has pictures lent on the GPU rather than read out: each one `wanted` lets through
+            /// goes to `to` first, then to the sink with its size and order and no samples. Set
+            /// before the first unit; `spare` is how many pictures the taker may hold at once.
+            /// Past that, and where a picture isn't its surface's top left corner as it stands
+            /// (cropped on the left or the top, or range mapped), the picture is read out as
+            /// without lending, and only the sink hears of it.
+            pub fn set_lending(&mut self, spare: usize, to: Box<dyn FnMut(Picture)>) {
+                self.0.set_lending(spare, to);
+            }
+
+            /// Has the pictures to come put out at another size or bit depth, changed on the GPU
+            /// before they are read out or lent. A driver that doesn't is found out by the first
+            /// picture, which fails with [`DecodeError::Unsupported`].
+            pub fn set_process(&mut self, process: Process) {
+                self.0.set_process(process);
             }
 
             /// Tags the units that follow: each picture they bring reports the tag

@@ -8,11 +8,13 @@
 
 use std::sync::mpsc::{Receiver, Sender};
 
+use pieria_core::Limits;
 use pieria_gpu::Gpu;
+use pieria_vaapi::Picture;
 
 use super::audio::Queue;
 use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
-use super::hls::{Picture, Segment, VideoSetup};
+use super::hls::{Picture as Shown, Segment, VideoSetup};
 use super::output::Output;
 use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
 use super::units::{self, ParameterSets};
@@ -22,8 +24,10 @@ use crate::{Failure, failure};
 /// A decoded picture on its way to the encoder.
 #[derive(Debug)]
 pub(crate) struct Decoded {
-    /// NV12 or P010, without padding.
+    /// NV12 or P010, without padding; empty where the picture is `lent`.
     pub(crate) data: Vec<u8>,
+    /// The picture still in the decoder's surface on the GPU, where the decoder lends them.
+    pub(crate) lent: Option<Picture>,
     pub(crate) size: [u32; 2],
     /// 8 or 10.
     pub(crate) depth: u8,
@@ -110,7 +114,7 @@ pub(crate) fn run(
             let on = decoded_on
                 .recv()
                 .map_err(|_| Failure::new(5, "decoding stopped before the end of the stream"))?;
-            let limits = pieria_core::Limits::default();
+            let limits = Limits::default();
             let vulkan: Vec<Seen> = pieria_gpu::capabilities(&limits)
                 .devices
                 .into_iter()
@@ -125,7 +129,8 @@ pub(crate) fn run(
         (None, _) => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
     };
     let mut gpu: Option<Gpu> = None;
-    let mut encoder = encoders::open(&mut gpu, &encoding.wanted, &shape, &placements)?;
+    let lent = first.lent.as_ref();
+    let mut encoder = encoders::open(&mut gpu, &encoding.wanted, (&shape, lent), &placements)?;
     encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
 }
 
@@ -135,7 +140,7 @@ pub(crate) fn run(
 /// status 4. Vulkan Video encodes H.264 at 8 bits here, and VA-API H.264 (its High profile) and
 /// H.265 (Main and Main 10), as [`encoders::open`] opens them.
 pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placement, Failure> {
-    let limits = pieria_core::Limits::default();
+    let limits = Limits::default();
     let devices = pieria_gpu::capabilities(&limits).devices;
     let operation = (wanted.codec == VideoCodec::H264 && shape.depth == 8).then_some("encode-h264");
     let vulkan_encodes = devices.iter().map(|d| {
@@ -162,7 +167,7 @@ pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placemen
     let candidates = placement::after_processor(wanted.device, &vulkan, &nodes, &encodes)?;
     let mut gpu: Option<Gpu> = None;
     placement::first_taken(&candidates, &mut |p| {
-        encoders::open(&mut gpu, wanted, shape, &[p]).map(|_| ())
+        encoders::open(&mut gpu, wanted, (shape, None), &[p]).map(|_| ())
     })
 }
 
@@ -190,7 +195,7 @@ pub(crate) fn processed_beside(
         None => (named()?.into_iter().next())
             .ok_or_else(|| Failure::new(4, placement::NO_GPU_ENCODER))?,
     };
-    let devices = pieria_gpu::capabilities(&pieria_core::Limits::default()).devices;
+    let devices = pieria_gpu::capabilities(&Limits::default()).devices;
     let vulkan: Vec<Shader> = devices
         .into_iter()
         .map(|d| Shader {
@@ -342,10 +347,10 @@ impl<'a> Writing<'a> {
             Some(queue) => queue.until(next_ns)?,
             None => Vec::new(),
         };
-        let pictures: Vec<Picture> = times
+        let pictures: Vec<Shown> = times
             .into_iter()
             .zip(samples)
-            .map(|(ns, sample)| Picture { ns, sample })
+            .map(|(ns, sample)| Shown { ns, sample })
             .collect();
         let last_ns = pictures.last().map_or(0, |p| p.ns);
         let segment = Segment {
@@ -423,17 +428,10 @@ fn part(
                 stopped = true;
                 return Ok(false);
             }
-            let bytes = match &room {
-                Room::Fixed(picture) => picture.len(),
-                Room::Buffer(picture) => picture.len(),
-            };
-            if p.size != shape.size || p.depth != shape.depth || p.data.len() != bytes {
-                return Err(std::io::Error::other("a picture of another size or depth"));
+            if p.size != shape.size || p.depth != shape.depth {
+                return Err(std::io::Error::other(OTHER_SHAPE));
             }
-            match room {
-                Room::Fixed(picture) => picture.copy_from_slice(&p.data),
-                Room::Buffer(picture) => std::mem::swap(picture, &mut p.data),
-            }
+            give(&mut p, room)?;
             times.push(p.ns);
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(p.data);
@@ -462,6 +460,33 @@ fn part(
         next: held,
         ends: true,
     })
+}
+
+const OTHER_SHAPE: &str = "a picture of another size or depth";
+
+/// Puts `p` in `room`: a picture lent goes on as it is where the encoder takes such, and
+/// elsewhere is read into host memory first.
+fn give(p: &mut Decoded, room: Room<'_>) -> std::io::Result<()> {
+    if let Some(mut picture) = p.lent.take() {
+        if let Room::Lent(_, to) = room {
+            *to = Some(picture);
+            return Ok(());
+        }
+        (picture.read(&Limits::default(), &mut p.data))
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    let bytes = match &room {
+        Room::Fixed(picture) => picture.len(),
+        Room::Buffer(picture) | Room::Lent(picture, _) => picture.len(),
+    };
+    if p.data.len() != bytes {
+        return Err(std::io::Error::other(OTHER_SHAPE));
+    }
+    match room {
+        Room::Fixed(picture) => picture.copy_from_slice(&p.data),
+        Room::Buffer(picture) | Room::Lent(picture, _) => std::mem::swap(picture, &mut p.data),
+    }
+    Ok(())
 }
 
 /// A frame's duration at `frame_rate`, in nanoseconds.

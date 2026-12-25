@@ -50,6 +50,7 @@ fn segments(
     let wanted = AudioWanted { codec, ..NO_CHANGE };
     let shown = (from..starts.len())
         .map(|n| Decoded {
+            lent: None,
             data: vec![n as u8; BYTES],
             size: SIZE,
             depth: 8,

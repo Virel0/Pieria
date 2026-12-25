@@ -88,6 +88,7 @@
 
 use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
@@ -98,6 +99,7 @@ use pieria_probe::{Details, Report};
 #[cfg(test)]
 use pieria_remux::File;
 use pieria_remux::Tracks;
+use pieria_vaapi::Picture;
 use serde::Serialize;
 
 use crate::gpu_decode::cpu;
@@ -128,6 +130,7 @@ mod vc1;
 mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed};
+use encoders::Choice;
 use options::{Format, Options};
 use output::Output;
 use reading::{Read, start};
@@ -135,6 +138,11 @@ use setup::*;
 
 /// Pictures decoded ahead of the encoder.
 const PICTURES_AHEAD: usize = 4;
+
+/// The pictures an encoder may hold at once where the decoder lends them on the GPU: those
+/// decoded ahead, one being handed over at each end, the first of the next segment, and the five
+/// VA-API's encoder keeps ([`pieria_vaapi::encode::Encoder::encode_segment_from`]).
+const MOST_LENT: usize = PICTURES_AHEAD + 8;
 
 /// The summary printed when the run is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -343,6 +351,11 @@ fn decode_and_encode(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
+        let lent = Rc::new(Cell::new(None));
+        if matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi) {
+            let lent = Rc::clone(&lent);
+            decoder.set_lending(MOST_LENT, move |picture| lent.set(Some(picture)));
+        }
         let clocked = matches!(input.file, pieria_remux::File::Ts(_));
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
@@ -353,7 +366,8 @@ fn decode_and_encode(
             ..*processing
         };
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
-            let depth = depth_of(frame);
+            let lent = lent.take();
+            let depth = (lent.as_ref()).map_or_else(|| depth_of(frame), Picture::bit_depth);
             cutting.next_from(source.take());
             let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());
@@ -362,6 +376,7 @@ fn decode_and_encode(
             data.clear();
             data.extend_from_slice(frame.data);
             let picture = Decoded {
+                lent,
                 depth,
                 size: frame.size,
                 data,

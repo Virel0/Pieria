@@ -142,9 +142,13 @@ impl<'a> Decoder<'a> {
         }
     }
     /// Has Vulkan Video's decoders process each picture as `p` says, and the pictures of a decoder
-    /// that hands them on in host memory processed on their way out ([`Hosted`]); the others
-    /// refuse.
+    /// that hands them on in host memory processed on their way out ([`Hosted`]); VA-API's H.264
+    /// and H.265 decoders change size and bit depth ([`vaapi::process`]); the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
+        let more = || {
+            let why = "VA-API changes only pictures' size and bit depth";
+            DecodeError::Unsupported(why.to_owned())
+        };
         match self {
             Self::H264(d) => d.set_process(Some(p)),
             Self::H265(d) => d.set_process(Some(p)),
@@ -154,9 +158,13 @@ impl<'a> Decoder<'a> {
                 d.set_process(p);
                 Ok(())
             }
-            Self::VaH264(_)
-            | Self::VaH265(_)
-            | Self::VaVc1(_)
+            Self::VaH264(d) => vaapi::process(&p)
+                .map(|p| d.set_process(p))
+                .ok_or_else(more),
+            Self::VaH265(d) => vaapi::process(&p)
+                .map(|p| d.set_process(p))
+                .ok_or_else(more),
+            Self::VaVc1(_)
             | Self::VaVp9(_)
             | Self::Nvdec(_)
             | Self::NvVc1(_)
@@ -263,6 +271,22 @@ impl<'a> Decoder<'a> {
             | Self::Cpu(_) => {}
             Self::Hosted(d) => d.inner_mut().set_wanted(wanted),
         }
+    }
+
+    /// Has VA-API's H.264 and H.265 decoders lend their pictures to `to` on the GPU rather than
+    /// read them out, where it may hold `spare` at once; each then reaches the sink without
+    /// samples, right after. Whether it does: the other decoders' pictures come in host memory.
+    pub(crate) fn set_lending(
+        &mut self,
+        spare: usize,
+        to: impl FnMut(pieria_vaapi::Picture) + 'static,
+    ) -> bool {
+        match self {
+            Self::VaH264(d) => d.set_lending(spare, Box::new(to)),
+            Self::VaH265(d) => d.set_lending(spare, Box::new(to)),
+            _ => return false,
+        }
+        true
     }
 
     /// The GPU's time in the picture shader so far, where pictures are processed.

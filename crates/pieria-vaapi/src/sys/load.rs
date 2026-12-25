@@ -1,6 +1,6 @@
 //! Loading libva and libva-drm and looking up the functions Pieria calls.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use libloading::Library;
 
@@ -56,7 +56,7 @@ pub(crate) struct Functions {
 /// libva, loaded.
 pub(crate) struct Libva {
     pub(crate) f: Functions,
-    pub(crate) libraries: Rc<Libraries>,
+    pub(crate) libraries: Arc<Libraries>,
 }
 
 /// Why libva couldn't be loaded.
@@ -124,7 +124,7 @@ impl Libva {
         };
         Ok(Self {
             f,
-            libraries: Rc::new(Libraries { _drm: drm, _va: va }),
+            libraries: Arc::new(Libraries { _drm: drm, _va: va }),
         })
     }
 }

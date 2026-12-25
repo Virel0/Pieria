@@ -62,6 +62,12 @@ afterwards. Threads are used in two ways:
   before, an inter frame's search, filters and writing run at once as one set of jobs on threads
   started for the frame, each job handed out when what it reads is finished.
 
+Two threads may use one VA-API display at once: `transcode` decodes on one and encodes on another,
+and lends the pictures across as surfaces rather than copies (`gpu-vaapi.md`, Decided 2026-12-25).
+Surfaces are counted by `Arc`, and a decoder writes only into one it alone holds, so the count is
+the whole agreement about who may write. A lock in each surface keeps one thread from waiting for
+it while another is submitting a picture that reads it.
+
 How many threads is the host's choice, through `pieria_core::Threads`, beside `Limits`: the
 number of threads that decode at once, 1 to 64. With 1, no thread is started and the job runs as
 it always has. A host picks one of two counts, or its own:

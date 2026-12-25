@@ -77,6 +77,7 @@ fn pictures(first: i64, count: u8, starts: &[i64], from: usize) -> Vec<Decoded> 
         .filter_map(|i| {
             let ns = first + i64::from(i) * 40 * MS;
             Some(Decoded {
+                lent: None,
                 data: vec![i; BYTES],
                 size: SIZE,
                 depth: 8,
@@ -502,6 +503,7 @@ fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, P
             continue;
         };
         let p = Decoded {
+            lent: None,
             data: vec![i as u8; BYTES],
             size: SIZE,
             depth: 8,

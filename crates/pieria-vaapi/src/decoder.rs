@@ -8,10 +8,16 @@ use pieria_core::Limits;
 use pieria_gpu::decode::{Format, Frame, Stats, Step};
 
 use crate::Vaapi;
-use crate::error::DecodeError;
+use crate::error::{DecodeError, unsupported};
+use crate::lent::Picture as Lent;
 use crate::open::open;
+use crate::process::{Process, Processor};
 use crate::readback::Crop;
 use crate::sys::Session;
+
+/// How many surfaces a decoder has beyond its slots' where its pictures are processed: each keeps
+/// the surface it was made from until it is waited for. Without a spare one the decoder waits.
+const SOURCES: usize = 6;
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
@@ -101,6 +107,24 @@ pub(crate) struct Decoder<'v, F: FrontEnd> {
     broken: bool,
     /// Asked before each picture is read out; where it says no, the picture isn't.
     wanted: Option<Box<dyn FnMut() -> bool>>,
+    /// Who pictures are lent to, and how many it may hold at once.
+    lending: Option<Lending>,
+    /// What pictures are processed with, where they are.
+    processor: Option<Processor>,
+}
+
+/// Who pictures are lent to.
+struct Lending {
+    spare: usize,
+    to: Box<dyn FnMut(Lent)>,
+}
+
+/// Where a picture put out goes.
+struct To<'a> {
+    /// Whether it is looked at: otherwise it's handed on with no samples.
+    read: bool,
+    lending: Option<&'a mut Lending>,
+    processor: Option<&'a mut Processor>,
 }
 
 /// A session and what the decoder keeps beside it.
@@ -116,13 +140,11 @@ struct Opened {
     filled: Vec<bool>,
     /// Whether each slot holds a picture handed to the driver, which it may put out.
     holds: Vec<bool>,
-    /// Whether each slot holds a picture put out unread and not waited for: it is waited for
-    /// before the slot is decoded or copied into again.
-    unwaited: Vec<bool>,
     /// Pictures dropped before the driver saw them.
     dropped: u64,
     /// The picture being handed on.
     frame: Vec<u8>,
+    limits: Limits,
 }
 
 impl<'v, F: FrontEnd> Decoder<'v, F> {
@@ -139,6 +161,16 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             setup: Duration::ZERO,
             broken: false,
             wanted: None,
+            lending: None,
+            processor: None,
+        }
+    }
+
+    /// Has the pictures to come processed as `process` says.
+    pub(crate) fn set_process(&mut self, process: Process) {
+        match self.processor.as_mut() {
+            Some(p) => p.set(process),
+            None => self.processor = Some(Processor::new(process)),
         }
     }
 
@@ -147,6 +179,11 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// only before its slot is used again. None reads every picture.
     pub(crate) fn set_wanted(&mut self, wanted: Option<Box<dyn FnMut() -> bool>>) {
         self.wanted = wanted;
+    }
+
+    /// Has pictures lent to `to`, which holds at most `spare` at once.
+    pub(crate) fn set_lending(&mut self, spare: usize, to: Box<dyn FnMut(Lent)>) {
+        self.lending = Some(Lending { spare, to });
     }
 
     /// The node and its driver's description of itself, once a session is open.
@@ -218,9 +255,9 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                         .session
                         .as_ref()
                         .is_some_and(|s| !s.fits(&*job) && job.restarts());
-                    if stale && let Some(mut old) = self.session.take() {
+                    if stale && let Some(old) = self.session.take() {
                         // The pictures put out unread are waited for before their surfaces go.
-                        old.settle_all()?;
+                        old.session.settle_all()?;
                     }
                     if self.session.is_none() {
                         let started = Instant::now();
@@ -239,7 +276,12 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                 Step::Output { slot, order, tag } => {
                     if let Some(s) = self.session.as_mut() {
                         let read = self.wanted.as_mut().is_none_or(|w| w());
-                        s.output(slot, (order, tag), read, sink)?;
+                        let to = To {
+                            read,
+                            lending: self.lending.as_mut(),
+                            processor: self.processor.as_mut(),
+                        };
+                        s.output(slot, (order, tag), to, sink)?;
                     }
                 }
             }
@@ -249,7 +291,20 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
 
     fn open(&self, format: &Format) -> Result<Opened, DecodeError> {
         let profiles = F::Job::profiles(format)?;
-        let (session, name) = open(self.vaapi, self.device, format, profiles, &self.limits)?;
+        let spare = match (&self.processor, &self.lending) {
+            (Some(_), _) => SOURCES,
+            (None, Some(lending)) => lending.spare,
+            (None, None) => 0,
+        };
+        let open = |spare| {
+            let wanted = (format, profiles, spare);
+            open(self.vaapi, self.device, wanted, &self.limits)
+        };
+        // Where the driver gives no spare surfaces, no picture is lent.
+        let (session, name) = match open(spare) {
+            Err(_) if spare > 0 => open(0)?,
+            opened => opened?,
+        };
         Ok(Opened {
             session,
             name,
@@ -258,9 +313,9 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             slot_maps: vec![None; usize::from(format.slots)],
             filled: vec![false; usize::from(format.slots)],
             holds: vec![false; usize::from(format.slots)],
-            unwaited: vec![false; usize::from(format.slots)],
             dropped: 0,
             frame: Vec::new(),
+            limits: self.limits,
         })
     }
 }
@@ -269,14 +324,6 @@ impl Opened {
     /// Whether the session decodes `job`'s format ([`fits`]).
     fn fits<J: Picture>(&self, job: &J) -> bool {
         fits(&self.format, job.format(), J::fixed_profile())
-    }
-
-    /// Waits for every picture put out unread, before the session is closed.
-    fn settle_all(&mut self) -> Result<(), DecodeError> {
-        for slot in 0..self.unwaited.len() {
-            self.settle(slot)?;
-        }
-        Ok(())
     }
 
     /// Decodes a picture, after checking its sequence fits the session.
@@ -288,7 +335,7 @@ impl Opened {
             ));
         }
         let slot = usize::from(job.slot());
-        self.settle(slot)?;
+        self.session.renew(slot)?;
         if let Some(entry) = self.slot_formats.get_mut(slot) {
             *entry = *f;
         }
@@ -308,22 +355,9 @@ impl Opened {
         Ok(())
     }
 
-    /// Waits for the picture in `slot` if it went out unread and wasn't waited for: the
-    /// driver fails a later wait on a surface decoded into again before the last decode into
-    /// it was waited for.
-    fn settle(&mut self, slot: usize) -> Result<(), DecodeError> {
-        if let Some(entry) = self.unwaited.get_mut(slot)
-            && std::mem::replace(entry, false)
-        {
-            self.session.wait(slot)?;
-        }
-        Ok(())
-    }
-
     /// Fills slot `to`, a frame inferred for a gap, from slot `from`.
     fn conceal(&mut self, from: u8, to: u8) -> Result<(), DecodeError> {
-        self.settle(usize::from(from))?;
-        self.settle(usize::from(to))?;
+        self.session.renew(usize::from(to))?;
         self.session.copy(usize::from(from), usize::from(to))?;
         if let Some(entry) = self.filled.get_mut(usize::from(to)) {
             *entry = true;
@@ -340,12 +374,12 @@ impl Opened {
     }
 
     /// Reads out the picture in `slot` and hands it on, unless the slot holds nothing decoded;
-    /// without `read`, hands it on with no samples.
+    /// without `read`, or once lent, hands it on with no samples.
     fn output(
         &mut self,
         slot: u8,
         (order, tag): (i32, Option<u64>),
-        read: bool,
+        to: To<'_>,
         sink: &mut Sink<'_>,
     ) -> Result<(), DecodeError> {
         if self.holds.get(usize::from(slot)) != Some(&true) {
@@ -362,10 +396,15 @@ impl Opened {
             size: [width, height],
             bytes: if format.bit_depth > 8 { 2 } else { 1 },
         };
+        if to.read && to.processor.is_some() {
+            return self.processed((slot, crop), (order, tag), to, sink);
+        }
+        let read = to.read;
+        let lent = read && to.lending.is_some_and(|to| self.lend(slot, crop, to));
         if !read {
-            if let Some(entry) = self.unwaited.get_mut(usize::from(slot)) {
-                *entry = true;
-            }
+            self.session.leave_unwaited(usize::from(slot))?;
+        }
+        if !read || lent {
             let frame = Frame {
                 size: [width, height],
                 data: &[],
@@ -386,5 +425,55 @@ impl Opened {
             tag,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
+    }
+
+    /// Processes the picture in `slot` and hands it on, lent where there is a taker and another
+    /// surface to go on with.
+    fn processed(
+        &mut self,
+        (slot, crop): (u8, Crop),
+        (order, tag): (i32, Option<u64>),
+        to: To<'_>,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DecodeError> {
+        let processor = to
+            .processor
+            .ok_or(DecodeError::Internal("processing with no processor"))?;
+        if !matches!(self.slot_maps.get(usize::from(slot)), Some(None)) {
+            return Err(unsupported("processing a range-mapped picture"));
+        }
+        let held = to.lending.as_ref().map_or(0, |l| l.spare);
+        let at = (usize::from(slot), &crop);
+        let mut picture = processor.run(&mut self.session, at, held)?;
+        let size = picture.size();
+        self.frame.clear();
+        match to.lending {
+            Some(lending) if processor.spares() => (lending.to)(picture),
+            _ => picture.read(&self.limits, &mut self.frame)?,
+        }
+        let frame = Frame {
+            size,
+            data: &self.frame,
+            order,
+            tag,
+        };
+        sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
+    }
+
+    /// Lends the picture in `slot` to `lending`, where its surface holds it as an encoder takes
+    /// it, from the top left, and there are surfaces to go on with. Whether it did.
+    fn lend(&mut self, slot: u8, crop: Crop, lending: &mut Lending) -> bool {
+        let slot = usize::from(slot);
+        let Some(written) = self.slot_formats.get(slot).map(|f| f.coded_extent) else {
+            return false;
+        };
+        if crop.origin != [0, 0] || !matches!(self.slot_maps.get(slot), Some(None)) {
+            return false;
+        }
+        let Some(surface) = self.session.lend(slot) else {
+            return false;
+        };
+        (lending.to)(Lent::new(surface, crop, written));
+        true
     }
 }
