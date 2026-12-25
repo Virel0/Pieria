@@ -109,12 +109,12 @@ pub enum Rate {
         /// is nine tenths full has each in time: where even the coarsest quantiser spends more
         /// than the rate has, blocks go without what mends the least.
         ///
-        /// That is measured, not proven: thousands of random clips of 128 × 96 samples and more
-        /// came in time at rates with two dozen bits or more for each macroblock, key pictures at
-        /// least two seconds apart and room in the buffer for three pictures of the mean size.
-        /// Short of any of these some may come late: in smaller pictures, of which a single
-        /// macroblock is a large part, even at 256 bits for each, and in streams of key pictures
-        /// alone at any rate.
+        /// That is measured, not proven. Of thousands of random clips of 128 × 96 samples and
+        /// more, at rates with two dozen bits or more for each macroblock, key pictures at least
+        /// two seconds apart and room in the buffer for three pictures of the mean size, all but
+        /// three came in time: in those a picture was late by 3 to 22 % of the buffer. Short of
+        /// any of these more may come late: in smaller pictures, of which a single macroblock is a
+        /// large part, even at 256 bits for each, and in streams of key pictures alone at any rate.
         buffer: u64,
     },
 }

@@ -84,10 +84,11 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   what its picture has left is coded again coarser: at most 67 of 490,000 on the benchmark's clips.
 - **What the buffer was tried on:** 960 pairs of synthetic scenes at 320x180, 75 pictures each. It
   never ran empty; the version before failed 230 of them, 16 of which the coarsest quantiser from
-  the start would have met. Of 2,180 random clips two failed, both at one picture a second and 5 to
-  13 bits a macroblock, where that quantiser took 50 and 350 times what the buffer holds. Of 3,000
-  clips from 160x96 to 320x180 with 10 to 64 bits a macroblock two failed, both with room in the
-  buffer for only two pictures of the mean size.
+  the start would have met. Of 1,930 random clips five failed: four at one picture a second, where
+  the coarsest quantiser from the start failed too, and one at five, where it had room to spare. Of
+  3,000 clips from 160x96 to 320x180 with 10 to 64 bits a macroblock two failed, one of them with
+  room to spare by the coarsest quantiser. Open: the two that needn't have failed, by 3 and 7 % of
+  the buffer. The version before this one's trade of quality for speed fails on both too.
 - **What the buffer isn't promised for:** pictures under 128x96, where one macroblock is much of
   the picture. Clips failed at 28x36 with 35 and 48 bits a macroblock, and at 16x16 with 256. Nor
   streams of key pictures alone, one of which failed at 386x288 with 256 bits a macroblock and a
@@ -136,7 +137,8 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
 - **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops
   a profile put first: sums of absolute and transformed differences, the samples at half places,
   the forward transforms and quantisation. Each gives its twin's bits, so the streams stay as
-  they were. The arrays it is given have fixed sizes, so no window over a plane is needed. Left
+  they were. The arrays it is given have fixed sizes, so no window over a plane is needed; one
+  more reads a block and a place in a plane as slices, for the look ahead. Left
   in plain Rust, as each takes under 3 % of the time, or the compiler already uses vector
   instructions for it: the edge filters, the intra predictors, the inverse transforms and the sums
   of squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
@@ -146,14 +148,32 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   - *Direct prediction goes without a search* where it costs at most an eighth more than it does
     left and above, if searches there found nothing better. So at most every other macroblock does:
     with more, a wrong vector was handed on and one clip took 7 to 11 % more bits.
-  - *Smaller partitions* are tried where the whole one leaves enough and one quarter differs an
-    eighth more than another, from the lists of the whole one's best, to half samples only.
-  - *Smaller intra blocks* are tried in P and B pictures only where a whole intra one costs less
-    than inter prediction.
+  - *Smaller partitions* are tried where the whole one leaves enough and one quarter differs a
+    quarter more than another, from the lists of the whole one's best, to half samples only.
   - *A list* whose whole vector does half as badly again as the other's isn't looked at closer.
   - *Weights:* a B macroblock other than direct is charged 4 bits for what it costs those after it,
     and an intra one in a P picture 3, which saved bits. 10 had been a guess.
   These come from this project's own counts and measurements; no encoder's source was read.
+- **Quality above libx264's was traded for time.** The encoder took 3 to 15 % fewer bits
+  than libx264 by VMAF on all six jobs and 1.35 to 1.65 times as long on x86-64, on more cores
+  than libx264 used, so what was missing was processor time. Each tool left was taken out by itself
+  and its time and bits measured (`docs/benchmarks/2026-12-25-h264-cpu-encoder-speed.md`):
+  - *Smaller partitions* cost the most, 14 to 24 % of the time, for 0 to 7 % of bits. They are
+    tried where the whole macroblock leaves 576 λ of transformed differences in P pictures and
+    1152 in B pictures, not 72, which keeps them where they gain most.
+  - *Smaller intra blocks* are tried in key pictures alone, where they are needed. In the others
+    they gained at most half a point.
+  - *Quarter samples* are looked at only where a half sample beat the whole one: 2 to 4 % of the
+    time for about a point. Without any, bits rose by 4 to 16 points on four of six jobs.
+  - *Both transforms, the mean of both pictures, and early skipping no earlier* stay: each costs
+    more bits than its time is worth.
+  - *A shorter search and four neighbours instead of eight* stay out: they saved up to 5 %, but
+    a test shows moves they miss.
+- **The look ahead samples large pictures:** from 900 macroblocks on it goes by every other one,
+  checkered, and by one in eight where it only compares lengths of runs. Its costs stay within a
+  few percent of the whole picture's, bits within a point.
+- **The look ahead's comparisons of runs are tasks too,** not the calling thread's work: on twelve
+  threads the others had stood idle for 1.0 to 2.5 s in all while it did them.
 - **Exactness is checked** by reconstructing every picture in the encoder and comparing it, byte
   for byte, with what `pieria-h264` and ffmpeg decode: the tests hold 29 synthetic streams with
   ffmpeg's checksums, the fuzz target `h264_encode` decodes whatever it encodes and codes it
