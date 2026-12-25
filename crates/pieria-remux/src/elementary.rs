@@ -1,6 +1,6 @@
-//! A video track of a Matroska or MP4 file as the elementary stream a decoder takes, a unit at a
-//! time, with each frame's presentation time: what lets a decoder of H.264, HEVC or AV1 byte
-//! streams decode the video stored in those files.
+//! A video track of a Matroska, MP4 or AVI file, or a transport stream, as the elementary stream a
+//! decoder takes, a unit at a time, with each frame's presentation time: what lets a decoder of
+//! H.264, HEVC or AV1 byte streams decode the video stored in those files.
 //!
 //! H.264 and HEVC come as NAL units: the configuration record's (`avcC`, `hvcC`, or Matroska's
 //! CodecPrivate holding the same) parameter sets, and any SEI units it holds, first; then each
@@ -11,6 +11,10 @@
 //!
 //! VC-1 comes from Matroska as `elementary/vc1.rs` lays it out: the Advanced profile's units
 //! after their start codes, the Simple and Main profiles' frames whole after a sequence layer.
+//!
+//! A transport stream's H.264 and HEVC come after start codes, their parameter sets among them, so
+//! none come first. AVI's come as [`crate::each_packet`] gives them, after 4-byte lengths, and
+//! the parameter sets the file stores apart come first.
 //!
 //! Dolby Vision's base layer is decoded alone, as the plain HEVC (or H.264, or AV1) it is: in
 //! HEVC, the units of the two types Dolby uses for its RPUs and enhancement layer (62 and 63,
@@ -52,8 +56,9 @@ enum Split {
     /// The frame, whole, unless it has no bytes: an AV1 temporal unit, or a VP9 frame or
     /// superframe.
     Av1,
-    /// Units after start codes (VC-1's Advanced profile, annex E).
-    StartCodes,
+    /// Units after start codes (VC-1's Advanced profile, annex E, and transport streams' H.264
+    /// and HEVC), less those of the types listed (HEVC's).
+    StartCodes { hevc: bool, dropped: &'static [u8] },
     /// The frame, whole, even of no bytes (VC-1's Simple and Main profiles).
     Whole,
 }
@@ -77,7 +82,8 @@ impl Elementary {
     /// Matroska, a Dolby Vision track without a
     /// base layer to show alone, an H.264 or HEVC track without a configuration record that
     /// reads, an AV1 track whose record doesn't read, an MP4 track with more than one sample
-    /// description, and a track of an AVI file. Units of no bytes in the record are left out.
+    /// description, and a track of an AVI file, whose parameter sets [`Elementary::read`] reads.
+    /// Units of no bytes in the record are left out.
     pub fn new(file: &File<'_>, stream: &Stream) -> Result<Self, Error> {
         let Details::Video(video) = &stream.details else {
             return Err(unsupported("a stream that isn't video"));
@@ -104,6 +110,30 @@ impl Elementary {
                 "an MP4 track with more than one sample description",
             ));
         }
+        // Dolby Vision's layers HEVC's base layer is decoded without.
+        let dropped: &'static [u8] = match video.dolby_vision {
+            Some(_) => &DOLBY_VISION_UNITS,
+            None => &[],
+        };
+        if let File::Ts(_) = file {
+            let hevc = match stream.codec {
+                Codec::H264 => false,
+                Codec::Hevc => true,
+                _ => {
+                    return Err(unsupported(
+                        "decoding video other than H.264 or HEVC from a transport stream",
+                    ));
+                }
+            };
+            return Ok(Self {
+                split: Split::StartCodes {
+                    hevc,
+                    dropped: if hevc { dropped } else { &[] },
+                },
+                config: Vec::new(),
+                tick: tick(file, id)?,
+            });
+        }
         let (split, mut config) = match stream.codec {
             Codec::H264 => {
                 let c = config::parse_avc_config(&crate::ts::config(file, id, b"avcC")?)?;
@@ -116,10 +146,6 @@ impl Elementary {
             }
             Codec::Hevc => {
                 let c = config::parse_hevc_config(&crate::ts::config(file, id, b"hvcC")?)?;
-                let dropped: &'static [u8] = match video.dolby_vision {
-                    Some(_) => &DOLBY_VISION_UNITS,
-                    None => &[],
-                };
                 let units = c
                     .arrays
                     .into_iter()
@@ -163,6 +189,40 @@ impl Elementary {
         })
     }
 
+    /// [`Elementary::new`] for any file: an AVI file's parameter sets are read from `source`,
+    /// its H.264 or HEVC stream's own setup data or its first keyframe. Other video in AVI is
+    /// refused.
+    pub fn read<S: Source + ?Sized>(
+        source: &S,
+        file: &File<'_>,
+        stream: &Stream,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        let File::Avi(avi, index) = file else {
+            return Self::new(file, stream);
+        };
+        let hevc = match stream.codec {
+            Codec::H264 => false,
+            Codec::Hevc => true,
+            _ => {
+                return Err(unsupported(
+                    "decoding video other than H.264 or HEVC from AVI",
+                ));
+            }
+        };
+        let sets = crate::input::avi::parameter_sets(source, avi, index, stream.id, limits)?;
+        let units = nal::annex_b(&sets).into_iter();
+        Ok(Self {
+            split: Split::Nal {
+                length_size: 4,
+                hevc,
+                dropped: &[],
+            },
+            config: units.map(<[u8]>::to_vec).collect(),
+            tick: tick(file, stream.id)?,
+        })
+    }
+
     /// The units to hand the decoder before the first frame's.
     pub fn config(&self) -> &[Vec<u8>] {
         &self.config
@@ -175,7 +235,10 @@ impl Elementary {
 
     /// Whether the units are HEVC's.
     pub fn is_hevc(&self) -> bool {
-        matches!(self.split, Split::Nal { hevc: true, .. })
+        matches!(
+            self.split,
+            Split::Nal { hevc: true, .. } | Split::StartCodes { hevc: true, .. }
+        )
     }
 
     /// The units of `frame`, as stored, in order. A frame whose lengths run past its end, or
@@ -186,21 +249,23 @@ impl Elementary {
                 length_size,
                 dropped,
                 ..
-            } => {
-                let mut units = nal::length_prefixed(frame, length_size)?;
-                if !dropped.is_empty() {
-                    units.retain(|u| {
-                        !u.first()
-                            .is_some_and(|b| dropped.contains(&((b >> 1) & 0x3F)))
-                    });
-                }
-                Ok(units)
-            }
+            } => Ok(without(nal::length_prefixed(frame, length_size)?, dropped)),
             Split::Av1 if frame.is_empty() => Ok(Vec::new()),
             Split::Av1 | Split::Whole => Ok(vec![frame]),
-            Split::StartCodes => Ok(nal::annex_b(frame)),
+            Split::StartCodes { dropped, .. } => Ok(without(nal::annex_b(frame), dropped)),
         }
     }
+}
+
+/// HEVC `units` but those of the types in `dropped`.
+fn without<'a>(mut units: Vec<&'a [u8]>, dropped: &[u8]) -> Vec<&'a [u8]> {
+    if !dropped.is_empty() {
+        units.retain(|u| {
+            !u.first()
+                .is_some_and(|b| dropped.contains(&((b >> 1) & 0x3F)))
+        });
+    }
+    units
 }
 
 /// The seconds of one tick of track `id` of `file`: Matroska's timestamp scale, MP4's media
@@ -212,7 +277,9 @@ fn tick(file: &File<'_>, id: u64) -> Result<(u64, u64), Error> {
             let track = movie.tracks.iter().find(|t| u64::from(t.id) == id);
             (1, track.map_or(0, |t| u64::from(t.timescale)))
         }
-        File::Avi(..) => (0, 0),
+        // Shown at multiples of `dwScale` on a clock of `dwRate` ticks.
+        File::Avi(avi, _) => (1, u64::from(crate::input::avi::clock(avi, id)?.timescale)),
+        File::Ts(_) => (1, u64::from(crate::input::transport::CLOCK)),
     };
     if tick.0 == 0 || tick.1 == 0 {
         return Err(Error::Invalid {
@@ -258,7 +325,9 @@ pub fn each_video_frame<S: Source + ?Sized>(
                 })
             })
         }
-        File::Avi(..) => Err(unsupported("decoding an AVI file's video")),
+        File::Avi(..) | File::Ts(_) => Err(unsupported(
+            "a video track's frames as stored from other than Matroska or MP4",
+        )),
     }
 }
 

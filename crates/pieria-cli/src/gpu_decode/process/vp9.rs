@@ -107,7 +107,7 @@ impl Container {
                 .find(|t| u64::from(t.id) == id)
                 .and_then(|t| t.entries.first())
                 .map_or_else(Self::default, Self::of_entry),
-            File::Avi(..) => Self::default(),
+            File::Avi(..) | File::Ts(_) => Self::default(),
         }
     }
 

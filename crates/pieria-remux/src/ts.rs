@@ -101,6 +101,9 @@ impl Ts {
         let (video_clock, mut audio_clock) = crate::clocks(file, tracks)?;
         let id = tracks.video;
         let codec = match (&streams.video.codec, file) {
+            (_, File::Ts(_)) => {
+                return Err(unsupported("copying video from a transport stream"));
+            }
             (Codec::H264, File::Avi(avi, index)) => TsCodec::H264 {
                 record: crate::input::avi::avc_config(source, avi, index, id, limits)?,
             },
@@ -218,6 +221,8 @@ pub(crate) fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>
             pieria_avi::Format::Video(b) => Some(b.extra.clone()),
             pieria_avi::Format::Other(_) => None,
         },
+        // Its streams carry theirs among their frames.
+        File::Ts(_) => None,
     };
     found
         .filter(|c| !c.is_empty())
@@ -230,10 +235,13 @@ pub(crate) fn audio(
     id: u64,
     stream: &pieria_probe::Stream,
 ) -> Result<TsCodec, Error> {
+    if matches!(file, File::Ts(_)) {
+        return Err(unsupported("copying audio from a transport stream"));
+    }
     Ok(match stream.codec {
         Codec::Aac => {
             let config = match file {
-                File::Matroska(_) | File::Avi(..) => config(file, id, b"esds")?,
+                File::Matroska(_) | File::Avi(..) | File::Ts(_) => config(file, id, b"esds")?,
                 File::Mp4(_) => pieria_headers::esds::parse_esds(&config(file, id, b"esds")?)?
                     .decoder_specific_info
                     .ok_or(unsupported("AAC without its AudioSpecificConfig"))?,

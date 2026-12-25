@@ -186,7 +186,8 @@ pub(crate) fn decode<'f>(
     (out, on_device): (&mut Out<'_>, &'f mut OnDevice<'f>),
 ) -> Result<u64, Failure> {
     let limits = Limits::default();
-    let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
+    let elementary = Elementary::read(input.source, input.file, input.stream, &limits);
+    let elementary = elementary.map_err(failure)?;
     let tick = elementary.tick();
     let (times, undecided) = times(decoder, tick, &|| super::vc1::delayed(input, &limits))?;
     let presented = Rc::new(RefCell::new(times));
@@ -234,7 +235,9 @@ pub(crate) fn decode<'f>(
             on_device,
             told: false,
         };
+        let mut once = Once::new(input.file);
         let mut sink = |frame: &Frame<'_>| {
+            once.take(frame.tag)?;
             let ns = frame
                 .tag
                 .and_then(|tag| presented.borrow().pts(tag))
@@ -244,9 +247,55 @@ pub(crate) fn decode<'f>(
         };
         let mut next = || units.next(packets);
         let first = next()?;
-        run::feed(&mut watched, first, &mut next, 0, &mut sink).map_err(|s| s.failure)
+        let fed = run::feed(&mut watched, first, &mut next, 0, &mut sink);
+        fed.map_err(|s| once.refused().unwrap_or(s.failure))
     })
     .map_err(failure)?
+}
+
+/// Sees that a transport stream's pictures are each of a frame of their own. A PES packet may
+/// hold several pictures and give a time for the first alone; the others' aren't worked out, so
+/// a second picture of one packet stops the run (status 4). An index gives every frame of the
+/// other files its time.
+struct Once {
+    /// The frames the last pictures came from; none kept for other files.
+    recent: Option<VecDeque<u64>>,
+    twice: bool,
+}
+
+/// The pictures remembered: more than a decoder holds back, so more than may lie between two
+/// pictures of one packet.
+const RECENT: usize = 64;
+
+impl Once {
+    fn new(file: &File<'_>) -> Self {
+        Self {
+            recent: matches!(file, File::Ts(_)).then(VecDeque::new),
+            twice: false,
+        }
+    }
+
+    /// Notes a picture of the frame numbered `tag`.
+    fn take(&mut self, tag: Option<u64>) -> io::Result<()> {
+        let (Some(recent), Some(tag)) = (self.recent.as_mut(), tag) else {
+            return Ok(());
+        };
+        if recent.contains(&tag) {
+            self.twice = true;
+            return Err(io::Error::other("a second picture of one packet"));
+        }
+        if recent.len() == RECENT {
+            recent.pop_front();
+        }
+        recent.push_back(tag);
+        Ok(())
+    }
+
+    /// Why the run stopped, if for this.
+    fn refused(&self) -> Option<Failure> {
+        let what = "a transport stream with several pictures to a packet, all but one untimed";
+        self.twice.then(|| Failure::new(4, what))
+    }
 }
 
 /// The pictures' times for `decoder`, from timestamps of `tick` seconds each: each picture its

@@ -91,8 +91,10 @@ use std::time::Instant;
 
 use pieria_core::{Error, Limits};
 use pieria_gpu::decode::Codec;
-use pieria_probe::{Container, Details, Report};
-use pieria_remux::{File, Start, Tracks};
+use pieria_probe::{Details, Report};
+#[cfg(test)]
+use pieria_remux::File;
+use pieria_remux::Tracks;
 use serde::Serialize;
 
 use crate::gpu_decode::decoder::Decoder;
@@ -112,6 +114,7 @@ mod mp4;
 mod options;
 mod output;
 mod placement;
+mod reading;
 mod setup;
 mod units;
 mod vc1;
@@ -120,6 +123,7 @@ mod video;
 use encode::{Decoded, Encoded, Encoding, Fed};
 use options::{Format, Options};
 use output::Output;
+use reading::{Read, start};
 use setup::*;
 
 /// Pictures decoded ahead of the encoder.
@@ -155,35 +159,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     print_json(&summary)
 }
 
-/// The file read, as `pieria-remux` reads it.
-enum Read {
-    Matroska(pieria_mkv::Matroska),
-    Mp4(pieria_mp4::Movie),
-}
-
-impl Read {
-    fn file(&self) -> File<'_> {
-        match self {
-            Self::Matroska(mkv) => File::Matroska(mkv),
-            Self::Mp4(movie) => File::Mp4(movie),
-        }
-    }
-}
-
 fn transcode(o: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let limits = Limits::default();
     let source = open_audio(&o.file)?;
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
-    let read = match report.container {
-        Container::Matroska | Container::WebM => {
-            Read::Matroska(pieria_mkv::read(&source, &limits).map_err(failure)?)
-        }
-        Container::Mp4 | Container::QuickTime => {
-            Read::Mp4(pieria_mp4::read(&source, &limits).map_err(failure)?)
-        }
-        _ => return Err(unsupported("transcoding from other than Matroska or MP4")),
-    };
+    let read = Read::open(&source, &report.container, &limits)?;
     let file = read.file();
     let (stream, codec) = video_stream(&report, o.video)?;
     let Details::Video(details) = &stream.details else {
@@ -279,7 +260,7 @@ fn output<'a>(
         (Format::Mkv, Read::Matroska(mkv)) => {
             Box::new(matroska::MkvFile::create((source, mkv), video, &o.dir)?)
         }
-        (Format::Mkv, Read::Mp4(_)) => {
+        (Format::Mkv, _) => {
             return Err(unsupported("Matroska output from other than Matroska"));
         }
         (format, _) => {
@@ -419,51 +400,6 @@ fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream,
         }
     };
     Ok((stream, codec))
-}
-
-/// Where reading starts for a run from a later segment: the last keyframe shown at or before
-/// its start, and that keyframe's time in nanoseconds. None from the first segment, or where no
-/// keyframe comes before it. For VC-1 whose timestamps are decoding times, the keyframe before
-/// that one ([`vc1::start_keyframe`]).
-fn start(
-    source: &std::fs::File,
-    file: &File<'_>,
-    (stream, codec, tracks): (&pieria_probe::Stream, Codec, &Tracks),
-    o: &Options,
-) -> Result<Option<(Start, i64)>, Failure> {
-    if o.from == 0 {
-        return Ok(None);
-    }
-    let limits = Limits::default();
-    let at = o.starts.get(o.from).copied().unwrap_or(0);
-    let list = pieria_probe::keyframes(source, &limits, Some(o.video)).map_err(failure)?;
-    let (clock, _) = pieria_remux::clocks(file, tracks).map_err(failure)?;
-    let start_at = |keyframe: &pieria_probe::Keyframe| {
-        let ticks = hls::ticks(keyframe.pts_ns, clock.timescale);
-        pieria_remux::start_at(source, file, tracks.video, ticks, &limits).map_err(failure)
-    };
-    let stamps: Vec<i64> = list.keyframes.iter().map(|k| k.pts_ns).collect();
-    let delayed = |found: usize| match (codec, list.keyframes.get(found)) {
-        (Codec::Vc1, Some(keyframe)) => {
-            let input = video::Input {
-                source,
-                file,
-                stream,
-                codec,
-                tracks: *tracks,
-                start: Some(start_at(keyframe)?),
-            };
-            vc1::delayed(&input, &limits)
-        }
-        _ => Ok(None),
-    };
-    let chosen = vc1::start_keyframe(&stamps, at, &delayed)?;
-    let Some(keyframe) = chosen.and_then(|i| list.keyframes.get(i)) else {
-        return Ok(None);
-    };
-    let start = start_at(keyframe)?;
-    let first = list.keyframes.first().map_or(0, |k| k.pts_ns);
-    Ok(Some((start, keyframe.pts_ns.saturating_sub(first))))
 }
 
 fn unsupported(what: &'static str) -> Failure {

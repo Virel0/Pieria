@@ -168,3 +168,24 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=64x48:rate=24:duration=2" -f lavfi \
 # shellcheck disable=SC2086
 ffmpeg $quiet -i level.mp4 -itsoffset 0.5 -i level.mp4 -map 0:v -map 1:a -c copy \
   -movflags +faststart level-late.mp4
+
+# The H.264 and H.265 streams above in transport streams, as ffmpeg muxes them (a picture to a
+# PES packet, its clock from 1.4 s): H.264 beside a second of AAC that starts 0.1 s after it, and
+# alone as a Blu-ray's M2TS, each packet after a 4-byte arrival time. Then in AVI, which stores
+# no presentation times: H.264 beside a second of AC-3.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -itsoffset 0.1 -f lavfi \
+  -i sine=frequency=440:sample_rate=48000 -t 1 -map 0 -map 1 -c:v copy -c:a aac -b:a 64k \
+  -f mpegts h264-pyramid-176x144.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy -f mpegts -mpegts_m2ts_mode 1 \
+  h264-pyramid-176x144.m2ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -f mpegts hevc-open-gop-176x144.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -framerate 24 -i h264-pyramid-176x144.h264 -f lavfi \
+  -i sine=frequency=440:sample_rate=48000 -t 1 -map 0 -map 1 -c:v copy -c:a ac3 -b:a 64k \
+  h264-pyramid-176x144.avi
+# shellcheck disable=SC2086
+ffmpeg $quiet -framerate 24 -i hevc-open-gop-176x144.h265 -c copy -tag:v HEVC \
+  hevc-open-gop-176x144.avi

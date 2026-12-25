@@ -33,6 +33,7 @@ pub use fmp4::{AvcFragment, Fmp4, HevcFragment, Streams};
 pub use input::{
     Clock, File, Packet, Role, Start, Tracks, audio_clock, clocks, each_audio_packet, each_packet,
     edit_shift, start_at,
+    transport::{transport_start, transport_time},
 };
 pub use matroska::to_matroska;
 pub use sample_times::audio_samples;

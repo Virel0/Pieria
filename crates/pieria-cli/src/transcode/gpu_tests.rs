@@ -63,12 +63,7 @@ fn source_times(input: &str) -> Vec<i64> {
     let limits = Limits::default();
     let source = open(&file(input)).unwrap();
     let report = pieria_probe::probe(&source, &limits).unwrap();
-    let read = match report.container {
-        Container::Matroska | Container::WebM => {
-            Read::Matroska(pieria_mkv::read(&source, &limits).unwrap())
-        }
-        _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
-    };
+    let read = Read::open(&source, &report.container, &limits).unwrap();
     let file = read.file();
     let stream = &report.streams[0];
     let tracks = Tracks {
@@ -137,6 +132,28 @@ fn transcodes_h264_into_segments_that_start_at_their_starts() {
     check_ts(&later, "h264-pyramid-176x144.mp4", &starts, 1, false);
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(later);
+}
+
+#[test]
+#[ignore = "needs a GPU that decodes and encodes H.264"]
+fn transcodes_transport_streams_and_avi_on_their_own_timelines() {
+    for (name, first) in [
+        ("h264-pyramid-176x144.ts", 1_483),
+        ("h264-pyramid-176x144.m2ts", 1_483),
+        ("h264-pyramid-176x144.avi", 0),
+    ] {
+        let starts = [first, first + 400, first + 700].map(|ms| ms * MS);
+        let list = starts.map(|s| s.to_string()).join(",");
+        let args = ["--codec", "h264", "--qp", "30"];
+        let (dir, summary) = run("source", name, &list, &args);
+        assert_eq!((summary.segments, summary.pictures), (3, 24), "{name}");
+        check_ts(&dir, name, &starts, 0, false);
+        let from = [&args[..], &["--from", "2"]].concat();
+        let (later, _) = run("source-later", name, &list, &from);
+        check_ts(&later, name, &starts, 2, false);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(later);
+    }
 }
 
 #[test]

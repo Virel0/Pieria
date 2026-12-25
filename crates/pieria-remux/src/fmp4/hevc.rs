@@ -96,7 +96,11 @@ impl HevcFragment {
                 }
                 colour::mp4(entry, v.colour)?
             }
-            File::Avi(..) => return Err(unsupported("host fragments from AVI")),
+            File::Avi(..) | File::Ts(_) => {
+                return Err(unsupported(
+                    "host fragments from other than Matroska or MP4",
+                ));
+            }
         };
         let mut mux = Fmp4::new(source, file, tracks, streams, 10_000_000_000, limits)?;
         let video = mux.tracks.first_mut().ok_or_else(missing)?;

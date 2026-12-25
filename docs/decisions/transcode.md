@@ -1,5 +1,5 @@
-Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: a Matroska or
-MP4 file's video decoded on the GPU, its pictures processed there (scaling, tone mapping, burned-in
+Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: the video of a
+Matroska or MP4 file, a transport stream or an AVI file decoded on the GPU, its pictures processed there (scaling, tone mapping, burned-in
 subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
 copied, written as HLS segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
 codec of its own:
@@ -71,6 +71,22 @@ codec of its own:
   exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
+- **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264 and H.265, read with
+  `pieria-ts` a PES packet at a time, a packet without a time belonging to the picture before it.
+  The timeline is the file's own clock, unwrapped from its earliest time, as `pieria probe`
+  gives keyframes on it: it doesn't start at zero, and `--starts` name times on it. There is
+  no index, so a run from a later segment finds its keyframe by halving the file on its times
+  and reading back from there, 4 MiB at first and twice as much each time none is found, rather
+  than reading everything before it. Times are taken to rise from the file's start to its end: in
+  a recording whose clock jumps back a later run may find another place. A packet may hold
+  several pictures and gives the first alone a time. The rest could be timed only by guessing, so
+  the second picture of a packet stops the run with status 4. That is seen only once it is
+  decoded, so files may have been written by then. The audio is decoded as from any file, and
+  starts at its own first time. Copying it is refused: its frames don't start with the packets,
+  and nothing here cuts them out yet.
+- **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
+  AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
+  Audio is only copied, as from Matroska: `pieria-audio` doesn't decode it from AVI.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments (with the audio's
@@ -201,12 +217,14 @@ codec of its own:
   as it comes (a long HLS segment in parts to its temporary file), so what's held stays bounded
   however long a segment or file runs.
 
-Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
-video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
+transport streams and AVI, video other than H.264 and H.265 in the last two, AVI's audio unless
+copied, video other than H.264, H.265, AV1, VP9 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream,
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
-copied audio the output's container can't carry, Matroska output from MP4, and
+copied audio the output's container can't carry or from a transport stream, Matroska output from
+other than Matroska, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
 stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1

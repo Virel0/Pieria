@@ -1,9 +1,12 @@
+use pieria_probe::Container;
+
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 mod av1;
 mod hevc;
 mod hosted;
+mod sources;
 
 #[test]
 fn widths_follow_ffmpegs_scale_to_a_height() {
@@ -324,35 +327,47 @@ type OnProcessor = (
 
 /// Decodes `path` as `transcode` does, through `--api cpu`.
 fn decoded_on_the_processor(path: &std::path::Path) -> OnProcessor {
+    decoded_from(path, None)
+}
+
+/// [`decoded_on_the_processor`], reading from where a run from a segment that starts at `at`
+/// nanoseconds reads.
+fn decoded_from(path: &std::path::Path, at: Option<i64>) -> OnProcessor {
     use crate::gpu_decode::container::tests::crc32;
     use crate::gpu_decode::run::Stopped;
     let limits = Limits::default();
     let source = std::fs::File::open(path).unwrap();
     let report = pieria_probe::probe(&source, &limits).unwrap();
-    let read = match report.container {
-        Container::Matroska | Container::WebM => {
-            Read::Matroska(pieria_mkv::read(&source, &limits).unwrap())
-        }
-        _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
-    };
+    let read = Read::open(&source, &report.container, &limits).unwrap();
     let file = read.file();
     let (stream, codec) = video_stream(&report, 0).unwrap();
     let Details::Video(details) = &stream.details else {
         panic!("{}: no video", path.display())
+    };
+    let tracks = Tracks {
+        video: stream.id,
+        audio: None,
+        reorder_frames: details.reorder_frames.unwrap_or(0),
+        frame_rate: details.frame_rate.unwrap_or((1, 1)),
+        audio_samples: None,
     };
     let input = video::Input {
         source: &source,
         file: &file,
         stream,
         codec,
-        tracks: Tracks {
-            video: stream.id,
-            audio: None,
-            reorder_frames: details.reorder_frames.unwrap_or(0),
-            frame_rate: details.frame_rate.unwrap_or((1, 1)),
-            audio_samples: None,
-        },
-        start: None,
+        tracks,
+        start: at.and_then(|at| {
+            let args = format!(
+                "in out --video 0 --starts {},{at} --from 1 --codec h264",
+                i64::MIN / 1024
+            );
+            let args: Vec<OsString> = args.split(' ').map(OsString::from).collect();
+            let o = options::options(&args).unwrap();
+            start(&source, &file, (stream, codec, &tracks), &o)
+                .unwrap()
+                .map(|s| s.0)
+        }),
     };
     let wanted = crate::gpu_decode::process::Wanted::default();
     let processing = video::Processing {

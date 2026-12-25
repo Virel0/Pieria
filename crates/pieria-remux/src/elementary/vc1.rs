@@ -27,7 +27,10 @@ pub(super) fn layout(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), 
         b"WVC1" => {
             let units = nal::annex_b(&bitmap.extra);
             Ok((
-                Split::StartCodes,
+                Split::StartCodes {
+                    hevc: false,
+                    dropped: &[],
+                },
                 units.into_iter().map(<[u8]>::to_vec).collect(),
             ))
         }

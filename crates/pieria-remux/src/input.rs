@@ -13,6 +13,7 @@ use crate::sample_times::{Counted, counted_clock};
 pub(crate) mod avi;
 mod laces;
 mod mp4;
+pub(crate) mod transport;
 
 use laces::Laces;
 
@@ -113,6 +114,9 @@ pub enum File<'a> {
     Mp4(&'a Movie),
     /// An AVI file and its index. Its streams' IDs are their places in the file.
     Avi(&'a pieria_avi::Avi, &'a pieria_avi::Index),
+    /// A transport stream, whose streams' IDs are their packet IDs. Its video is read to be
+    /// decoded; nothing is copied from it.
+    Ts(&'a pieria_ts::TransportStream),
 }
 
 /// Each track's clock: the video's, then the audio's, which for audio counted in samples
@@ -124,6 +128,9 @@ pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>)
             timescale: mp4_track(movie, tracks.video)?.timescale,
         },
         File::Avi(a, _) => avi::clock(a, tracks.video)?,
+        File::Ts(_) => Clock {
+            timescale: transport::CLOCK,
+        },
     };
     let audio = tracks
         .audio
@@ -144,6 +151,9 @@ pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
             timescale: t.timescale,
         }),
         File::Avi(a, _) => avi::clock(a, audio),
+        File::Ts(_) => Ok(Clock {
+            timescale: transport::CLOCK,
+        }),
     }
 }
 
@@ -170,6 +180,11 @@ pub fn start_at<S: Source + ?Sized>(
         }
         File::Avi(a, index) => {
             return avi::start_at(source, a, index, video, keyframe_pts, limits);
+        }
+        File::Ts(ts) => {
+            return transport::transport_start(source, ts, video, keyframe_pts, limits)?
+                .filter(|s| s.keyframe_pts == keyframe_pts)
+                .ok_or(unlisted);
         }
         File::Mp4(movie) => {
             let track = mp4_track(movie, video)?;
@@ -224,6 +239,7 @@ pub fn each_packet<S: Source + ?Sized>(
         // AVI's audio is stored a frame or a set number of samples a chunk: its times count
         // samples already.
         File::Avi(a, index) => avi::each(source, a, index, wanted, start, limits, &mut each),
+        File::Ts(ts) => transport::each(source, ts, wanted, start, limits, &mut each),
     }
 }
 
@@ -263,6 +279,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
         File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
         File::Mp4(movie) => mp4::each(source, movie, wanted, None, limits, None, &mut each),
         File::Avi(a, index) => avi::each(source, a, index, wanted, None, limits, &mut each),
+        File::Ts(ts) => transport::each(source, ts, wanted, None, limits, &mut each),
     }
 }
 
@@ -401,7 +418,7 @@ fn send_ready(
 /// Matroska, which stores no such table.
 pub(crate) fn samples_last_alike(file: &File<'_>, id: u64) -> bool {
     match file {
-        File::Matroska(_) | File::Avi(..) => false,
+        File::Matroska(_) | File::Avi(..) | File::Ts(_) => false,
         File::Mp4(movie) => mp4_track(movie, id).is_ok_and(|t| {
             t.sample_tables
                 .times

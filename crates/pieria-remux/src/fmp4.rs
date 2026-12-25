@@ -71,7 +71,7 @@ impl Fmp4 {
         let video_out = match file {
             // Matroska counts in milliseconds or the like, and AVI in frames: 90 kHz holds both
             // exactly at the usual rates.
-            File::Matroska(_) | File::Avi(..) => 90_000,
+            File::Matroska(_) | File::Avi(..) | File::Ts(_) => 90_000,
             File::Mp4(_) => video_clock.timescale,
         };
         if let Some(v) = setups.first_mut() {
@@ -254,6 +254,7 @@ fn video_setup<S: Source + ?Sized>(
                 "copying video other than H.264 or HEVC from AVI",
             ));
         }
+        File::Ts(_) => return Err(unsupported("copying video from a transport stream")),
     };
     // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
     let converted = dolby_vision
@@ -346,6 +347,7 @@ pub(crate) fn audio_setup<S: Source + ?Sized>(
             }
             matroska_audio(&stream.codec, extra, first)?
         }
+        File::Ts(_) => return Err(unsupported("copying audio from a transport stream")),
     };
     let sample_size = match &codec {
         AudioCodec::Flac { .. } | AudioCodec::Alac { .. } => u16::from(a.bit_depth.unwrap_or(16)),

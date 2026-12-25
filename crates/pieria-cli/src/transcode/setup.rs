@@ -226,7 +226,9 @@ fn audio_stream(report: &Report, index: usize) -> Result<&pieria_probe::Stream, 
 
 /// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
 /// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
-/// first edit that shows media and the video's times include the empty edits.
+/// first edit that shows media and the video's times include the empty edits; in a transport
+/// stream, its first presentation time. An AVI file's audio, which `pieria-audio` doesn't decode, is
+/// refused (status 4).
 pub(crate) fn audio_zero(
     source: &std::fs::File,
     file: &File<'_>,
@@ -243,7 +245,16 @@ pub(crate) fn audio_zero(
             let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
             return Ok(track.map_or(0, |t| empty_edits_ns(&t.edits, movie.timescale)));
         }
-        File::Avi(..) => return Ok(0),
+        File::Avi(..) => {
+            return Err(Failure::new(
+                4,
+                "an AVI file's audio isn't decoded yet (--audio-codec copy copies it)",
+            ));
+        }
+        File::Ts(ts) => {
+            let first = pieria_remux::transport_time(ts, stream.id).unwrap_or(0);
+            return Ok(super::video::nanoseconds(first, (1, 90_000)));
+        }
     };
     let limits = Limits::default();
     let first = pieria_mkv::first_frames(source, mkv, &[stream.id], 1, &limits).map_err(failure)?;
