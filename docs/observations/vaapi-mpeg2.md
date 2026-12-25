@@ -57,6 +57,18 @@ here. Where a stream changes size ffmpeg leaves out the last frame before each c
 too; every other frame is the same. No field pictures with whole blocks of coefficients were at hand, as
 ffmpeg's encoder makes none: those here have DC coefficients only.
 
+**ffmpeg's software decoder gives others again.** Its transform isn't Annex A's exact one either, so
+nothing that decodes on this GPU can match it bit for bit, ffmpeg itself included: its own two paths differ
+by exactly as much as Pieria's VA-API path does from its software. The driver is nearer the exact transform
+(the table above) than ffmpeg's software is:
+
+| Clip | Frames | VA-API against ffmpeg's software: largest, mean | `pieria-mpeg2` against it: largest, mean |
+|---|---:|---:|---:|
+| 640x360, progressive | 240 | 3, 0.0083 | 2, 0.0084 |
+| 1920x1080, interlaced frame pictures | 250 | 3, 0.0068 | 3, 0.0067 |
+| 720x576, interlaced frame pictures | 48 | 2, 0.0107 | 2, 0.0111 |
+| 192x128, field and frame pictures | 200 | 0, 0 | 0, 0 |
+
 ## Not tried
 
 Damaged streams weren't given to the GPU. What Pieria makes up for them, and that a driver is always

@@ -5,7 +5,7 @@
 depth are now as fast as ffmpeg's or faster. Jobs that keep both take from 0.6 % less time to 1.5 %
 more, where they took 12 to 147 % more. All of these use less memory than ffmpeg, on the GPU too.
 MPEG-2, decoded on the processor, is as it was: slower than ffmpeg, and at its own size with more
-memory.
+memory. It was decoded through VA-API after this (`2026-12-25-mpeg2-vaapi.md`).
 
 ## Method
 
@@ -110,5 +110,6 @@ the rest as it is now. "Now" is two of each.
   is faster too.
 - **1920x1080 H.265 at its size** has 8 rows below the picture that were never written, and the
   processor fills them (`docs/observations/vaapi-surfaces.md`). It is 0.7 % behind.
-- **The long H.264 jobs with AAC** are 1.5 % behind. Why wasn't found.
+- **The long H.264 jobs with AAC** are 1.5 % behind. Why was found later: the encoder stood still while
+  a segment was written (`2026-12-25-mpeg2-vaapi.md`).
 - **GPU memory** of the 3840x2160 job to H.265 is 19 MiB more than before, and 76 less than ffmpeg's.
