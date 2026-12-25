@@ -53,7 +53,8 @@ macro_rules! both {
 
 fn check_edges<const B: u32>(n: &mut Numbers) {
     let mut on = [0; 4];
-    for _ in 0..8000 {
+    let rounds = if cfg!(miri) { 24 } else { 8000 };
+    for _ in 0..rounds {
         let (stride, first) = (16 + n.below(5) as usize, n.below(4) as usize);
         // Sometimes a few samples short, where nothing may be filtered.
         let len = first + 15 * stride + 8 + n.below(12) as usize - 3;
@@ -86,7 +87,10 @@ fn check_edges<const B: u32>(n: &mut Numbers) {
             *count += u32::from(x);
         }
     }
-    assert!(on.iter().all(|&n| (1000..8000).contains(&n)), "{on:?}");
+    assert!(
+        on.iter().all(|&n| (rounds / 8..rounds).contains(&n)),
+        "{on:?}"
+    );
 }
 
 #[test]
@@ -95,7 +99,7 @@ fn edges_match_their_twins() {
 }
 
 fn check_interpolation<const B: u32>(n: &mut Numbers) {
-    for _ in 0..3000 {
+    for _ in 0..if cfg!(miri) { 30 } else { 3000 } {
         let w = [4, 8, 16][n.below(3) as usize];
         let h = [4, 8, 16][n.below(3) as usize];
         // Just what the filter reaches, so its last rows end with the data.
@@ -134,7 +138,7 @@ fn interpolation_matches_its_twins() {
 
 fn check_residuals<const B: u32>(n: &mut Numbers) {
     let most = Deep::<B>::COEFFS;
-    for round in 0..20_000 {
+    for round in 0..if cfg!(miri) { 80 } else { 20_000 } {
         let mut level = |_| match (round % 4, n.below(8)) {
             (0, 0) => most - 1,
             (0, 1) => -most,
@@ -165,7 +169,7 @@ fn inverse_transforms_match_their_twins() {
 }
 
 fn check_mixed<const B: u32, const W: usize, const P: usize>(n: &mut Numbers) {
-    for _ in 0..2000 {
+    for _ in 0..if cfg!(miri) { 12 } else { 2000 } {
         let (p0, p1) = (n.samples::<B>(W * P), n.samples::<B>(W * P));
         let shift = n.below(9);
         let m = Mix {

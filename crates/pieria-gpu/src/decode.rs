@@ -30,11 +30,11 @@ pub mod vp9;
 pub use error::DecodeError;
 pub use stream::Stream;
 
-/// The format of an H.264 sequence, as the GPU path's decoders give it once a picture of it is
-/// decoded ([`Format`]), or why the GPU path doesn't decode it: so a decoder on the processor
-/// can describe the sequences it decodes the same way.
-pub fn h264_format(sps: &Sps) -> Result<Format, DecodeError> {
-    assembly::format(sps)
+/// The format of an H.264 sequence of 4:2:0 pictures, as the GPU path's decoders give it once a
+/// picture of it is decoded ([`Format`]). It checks nothing: a decoder on the processor takes
+/// sequences of 9 and 10 bits, which the GPU path refuses, and refuses the rest itself.
+pub fn h264_format(sps: &Sps) -> Format {
+    assembly::described(sps)
 }
 
 /// The format of an H.265 sequence of 4:2:0 pictures at 8 or 10 bits, as the GPU path's

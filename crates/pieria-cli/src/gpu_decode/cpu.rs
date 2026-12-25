@@ -308,7 +308,7 @@ impl Sets<h264::Sps> {
                 self.keep_sequence(sps.seq_parameter_set_id, sps);
             }
             8 => self.keep_picture(picture_ids(nal).ok()?),
-            1 | 5 => return h264_format(self.sequence(slice_pps_id(nal).ok()?)?).ok(),
+            1 | 5 => return Some(h264_format(self.sequence(slice_pps_id(nal).ok()?)?)),
             _ => {}
         }
         None

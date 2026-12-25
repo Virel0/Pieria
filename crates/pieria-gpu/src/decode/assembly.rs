@@ -34,6 +34,11 @@ pub(super) fn format(sps: &Sps) -> Result<Format, DecodeError> {
             "H.264 other than 4:2:0 at 8 bits (only that is decoded on a GPU)",
         ));
     }
+    Ok(described(sps))
+}
+
+/// The format of a sequence of 4:2:0 pictures, whether or not [`format`] takes it.
+pub(super) fn described(sps: &Sps) -> Format {
     let width = sps.width_in_mbs().saturating_mul(16);
     let height = sps.frame_height_in_mbs().saturating_mul(16);
     let (crop_w, crop_h) = sps.cropped_size();
@@ -42,11 +47,11 @@ pub(super) fn format(sps: &Sps) -> Result<Format, DecodeError> {
     // that may code fields (table 6-1, 7-19 to 7-22). Parsing checked the crop fits.
     let unit_y = if sps.frame_mbs_only { 2 } else { 4 };
     let slots = u8::try_from(slot_count(sps)).unwrap_or(u8::MAX);
-    Ok(Format {
+    Format {
         codec: Codec::H264,
         profile_idc: sps.profile_idc,
         level_idc: sps.level_idc,
-        bit_depth: 8,
+        bit_depth: sps.bit_depth_luma_minus8.saturating_add(8),
         coded_extent: [width, height],
         crop: [
             left.saturating_mul(2),
@@ -57,7 +62,7 @@ pub(super) fn format(sps: &Sps) -> Result<Format, DecodeError> {
         interlaced: !sps.frame_mbs_only,
         slots,
         references: sps.max_num_ref_frames.max(1),
-    })
+    }
 }
 
 /// Refuses a picture parameter set with slice groups (flexible macroblock ordering), which
