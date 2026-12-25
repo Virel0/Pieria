@@ -169,7 +169,8 @@ impl<'a> CpuDecoder<'a> {
             Engine::H264(d, sets) => {
                 of_one_depth(self.format, sink, |out| d.push(nal, out))?;
                 if self.format.is_none() {
-                    self.format = sets.h264(nal, &self.limits);
+                    // A slice passed over begins no picture, and says nothing of the first.
+                    self.format = sets.h264(nal, &self.limits).filter(|_| d.in_picture());
                 }
             }
             Engine::H265(d, sets) => {
