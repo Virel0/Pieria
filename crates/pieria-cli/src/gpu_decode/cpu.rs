@@ -4,9 +4,10 @@
 //! interface at all (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
 //! docs/decisions/av1-cpu-path.md).
 
+use std::io;
 use std::time::Duration;
 
-use pieria_core::{Limits, Threads};
+use pieria_core::{Error, Limits, Threads};
 use pieria_gpu::decode::{
     Codec, Format, Frame, PPS_IDS, SPS_IDS, Stats, h264_format, hevc, hevc_format,
 };
@@ -166,7 +167,7 @@ impl<'a> CpuDecoder<'a> {
     pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match &mut self.engine {
             Engine::H264(d, sets) => {
-                d.push(nal, &mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
+                of_one_depth(self.format, sink, |out| d.push(nal, out))?;
                 if self.format.is_none() {
                     self.format = sets.h264(nal, &self.limits);
                 }
@@ -189,9 +190,7 @@ impl<'a> CpuDecoder<'a> {
     /// Ends the stream, handing on the frames left.
     pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match &mut self.engine {
-            Engine::H264(d, _) => {
-                d.finish(&mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
-            }
+            Engine::H264(d, _) => of_one_depth(self.format, sink, |out| d.finish(out))?,
             Engine::H265(d, _) => {
                 d.finish(&mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
             }
@@ -257,6 +256,31 @@ impl<'a> CpuDecoder<'a> {
             Engine::Av1(d) => d.set_tag(tag),
         }
     }
+}
+
+/// Has the H.264 decoder take `step`, the frames it hands on going to `sink`. A frame of another
+/// bit depth than the first picture's `format` is refused, as AV1's is: the summary and the
+/// frames' layout are the first one's.
+fn of_one_depth(
+    format: Option<Format>,
+    sink: &mut Sink<'_>,
+    step: impl FnOnce(&mut pieria_h264::Sink<'_>) -> Result<(), pieria_h264::DecodeError>,
+) -> Result<(), Stopped> {
+    let mut changed = false;
+    let ran = step(&mut |f| {
+        if format.is_some_and(|first| first.bit_depth != f.bit_depth) {
+            changed = true;
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        sink(&frame(f.size, f.data, f.order, f.tag))
+    });
+    if changed {
+        return Err(stopped(Error::Unsupported {
+            at: 0,
+            what: "an H.264 stream whose bit depth changes",
+        }));
+    }
+    ran.map_err(Stopped::from)
 }
 
 /// The slice segments and pictures an H.265 stream's decoder has passed over.

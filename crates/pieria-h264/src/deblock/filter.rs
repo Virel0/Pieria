@@ -123,7 +123,8 @@ pub(crate) fn luma<const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> 
     luma_of::<u8, N>(v, t)
 }
 
-/// [`luma`] for samples `S`, whose thresholds `t` holds in units of 8 bits.
+/// The lines across a luma edge of samples `S`, filtered as `luma` says, with
+/// the thresholds `t` in units of 8 bits.
 #[inline(always)]
 pub(crate) fn luma_of<S: Sample, const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> bool {
     let mut any = false;
@@ -235,7 +236,8 @@ pub(crate) fn chroma<const N: usize>(v: &mut [[i16; N]; 4], t: &Thresholds<N>) -
     chroma_of::<u8, N>(v, t)
 }
 
-/// [`chroma`] for samples `S`, whose thresholds `t` holds in units of 8 bits.
+/// The lines across a chroma edge of samples `S`, filtered as `chroma` says, with
+/// the thresholds `t` in units of 8 bits.
 #[inline(always)]
 pub(crate) fn chroma_of<S: Sample, const N: usize>(
     v: &mut [[i16; N]; 4],
