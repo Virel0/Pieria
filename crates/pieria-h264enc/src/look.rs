@@ -58,6 +58,19 @@ pub(crate) struct Costs {
     pub(crate) coarse: [u64; 2],
 }
 
+impl Costs {
+    /// What `all` rows cost if `some` of them cost this.
+    fn of_rows(self, some: u64, all: u64) -> Self {
+        let of = |cost: u64| cost * all / some.max(1);
+        Self {
+            intra: of(self.intra),
+            inter: of(self.inter),
+            middle: self.middle.map(of),
+            coarse: self.coarse.map(of),
+        }
+    }
+}
+
 /// What is told of a picture by all its samples.
 #[derive(Debug)]
 struct Whole {
@@ -167,19 +180,26 @@ impl Look {
         self.found.get_or_init(|| self.against(before));
     }
 
-    /// Where the block at (`x`, `y`) starts in `y`, if it is all in the picture.
+    /// Where the block of `N` samples a side at (`x`, `y`) starts in `y`, if it is all in the
+    /// picture.
     #[inline(always)]
-    fn place(&self, x: isize, y: isize) -> Option<usize> {
+    fn place<const N: usize>(&self, x: isize, y: isize) -> Option<usize> {
         let stride = SIDE * self.columns;
         let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        (x + SIDE <= stride && y + SIDE <= SIDE * self.rows).then_some(y * stride + x)
+        (x + N <= stride && y + N <= SIDE * self.rows).then_some(y * stride + x)
     }
 
     /// The samples of the block at (`x`, `y`), if they are all in the picture.
     #[inline(always)]
     fn block(&self, x: isize, y: isize) -> Option<[&[u8; SIDE]; SIDE]> {
-        let start = self.place(x, y)?;
-        let mut out = [&[0; SIDE]; SIDE];
+        self.square(x, y)
+    }
+
+    /// The same for one of `N` samples a side.
+    #[inline(always)]
+    fn square<const N: usize>(&self, x: isize, y: isize) -> Option<[&[u8; N]; N]> {
+        let start = self.place::<N>(x, y)?;
+        let mut out = [&[0; N]; N];
         for (n, out) in out.iter_mut().enumerate() {
             *out = self
                 .y
@@ -189,12 +209,23 @@ impl Look {
         Some(out)
     }
 
+    /// About what predicting it from `other` costs, by one row of macroblocks in four.
+    pub(crate) fn roughly(&self, other: &Look) -> Costs {
+        let (costs, _) = self.rows_against(Some(other), 4);
+        costs.of_rows(self.rows.div_ceil(4) as u64, self.rows as u64)
+    }
+
     /// The costs of predicting it from `other`, and each macroblock's vector.
     pub(crate) fn against(&self, other: Option<&Look>) -> (Costs, Vec<Vector>) {
+        self.rows_against(other, 1)
+    }
+
+    /// The same for one macroblock row of each `step`.
+    fn rows_against(&self, other: Option<&Look>, step: usize) -> (Costs, Vec<Vector>) {
         let mut costs = Costs::default();
         let mut vectors: Vec<Vector> = Vec::with_capacity(self.rows * self.columns);
         let drift = other.map_or([0; 2], |other| self.drift(other));
-        for row in 0..self.rows {
+        for row in (0..self.rows).step_by(step) {
             let mut left = [0; 2];
             for column in 0..self.columns {
                 let at = ((SIDE * column) as isize, (SIDE * row) as isize);
@@ -274,7 +305,7 @@ impl Look {
             if mv.iter().any(|v| v.unsigned_abs() > REACH as u16) {
                 return u32::MAX;
             }
-            let start = self.place(x + isize::from(mv[0]), y + isize::from(mv[1]));
+            let start = self.place::<SIDE>(x + isize::from(mv[0]), y + isize::from(mv[1]));
             start.map_or(u32::MAX, |start| sad_plane(block, &self.y, start, stride))
         };
         let mut best = ([0; 2], cost([0; 2]));
@@ -309,9 +340,22 @@ impl Look {
     /// What the best prediction from the block at (`x`, `y`) or the places half a sample from
     /// it leaves of `block`: a whole sample's step at full size is half of one here.
     fn between(&self, block: &[[u8; SIDE]; SIDE], (x, y): (isize, isize)) -> u32 {
-        let at = |dx, dy| Some(self.block(x + dx, y + dy)?.map(|line| *line));
-        let Some(whole) = at(0, 0) else {
+        let Some(whole) = self.block(x, y).map(|lines| lines.map(|line| *line)) else {
             return u32::MAX;
+        };
+        // Mostly it and all around it is there at once.
+        let around: Option<[&[u8; SIDE + 2]; SIDE + 2]> = self.square(x - 1, y - 1);
+        let at = |dx: isize, dy: isize| match &around {
+            Some(around) => {
+                let mut out = [[0; SIDE]; SIDE];
+                let lines = around.get((1 + dy) as usize..).unwrap_or_default();
+                for (out, line) in out.iter_mut().zip(lines) {
+                    let from = line.get((1 + dx) as usize..);
+                    *out = *from.and_then(<[u8]>::first_chunk).unwrap_or(out);
+                }
+                Some(out)
+            }
+            None => Some(self.block(x + dx, y + dy)?.map(|line| *line)),
         };
         let mut best = (sad(block, &whole.each_ref()), whole);
         let mut try_at = |prediction: Option<[[u8; SIDE]; SIDE]>| {

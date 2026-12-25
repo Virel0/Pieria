@@ -4,7 +4,7 @@ use crate::blocks::part;
 use crate::pixels::satd;
 
 /// The cost up to which direct prediction is taken without a search, by what it costs `beside`,
-/// left and above, where searches found nothing better: an eighth more than their mean. What is left
+/// left and above, where searches found nothing better: a quarter more than their mean. What is left
 /// there is mostly noise that no vector predicts better. At most every other macroblock goes
 /// without a search so, or a wrong vector would be handed on through the whole picture.
 pub(super) fn usual(beside: [Option<u32>; 2]) -> u32 {
@@ -12,7 +12,7 @@ pub(super) fn usual(beside: [Option<u32>; 2]) -> u32 {
         return 0;
     };
     let mean = (a + b) / 2;
-    mean + mean / 8
+    mean + mean / 4
 }
 
 /// Whether one quarter's transformed differences are more than an eighth above another's. Where

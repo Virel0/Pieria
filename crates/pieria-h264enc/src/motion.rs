@@ -209,20 +209,11 @@ impl<'a> Search<'a> {
             if found.cost < best.cost && self.reaches(found.mv) {
                 (centre, best) = (d, found);
             }
-            (centre, found.cost)
+            centre
         };
-        let [(_, up), (_, left), (_, right), (moved, down)] =
-            [[0, -2], [-2, 0], [2, 0], [0, 2]].map(&mut try_at);
-        if moved == [0; 2] {
-            if (W, H) != (16, 16) {
-                // A part gains too little by quarters to look for them.
-                return best;
-            }
-            // The better quarters are towards the better halves.
-            try_at([0, if up <= down { -1 } else { 1 }]);
-            try_at([if left <= right { -1 } else { 1 }, 0]);
-        } else {
-            let [cx, cy] = moved;
+        let [.., [cx, cy]] = [[0, -2], [-2, 0], [2, 0], [0, 2]].map(&mut try_at);
+        // Where no half is better, a quarter gains too little to look for it.
+        if [cx, cy] != [0; 2] {
             for [dx, dy] in [[0, -1], [-1, 0], [1, 0], [0, 1]] {
                 try_at([cx + dx, cy + dy]);
             }

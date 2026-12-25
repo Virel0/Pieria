@@ -16,6 +16,13 @@ const OTHER: u32 = 4;
 const NXN_BITS: u32 = 2;
 const I16_BITS: u32 = 4;
 
+/// An Intra_16x16 mode with its prediction and cost.
+pub(super) struct Square {
+    mode: u8,
+    y: [[u8; 16]; 16],
+    pub(super) cost: u32,
+}
+
 /// A macroblock coded as I_NxN, until a choice takes it.
 struct Trial {
     luma: Luma,
@@ -23,46 +30,55 @@ struct Trial {
 }
 
 impl Analyst {
-    /// The best Intra_16x16 mode, its prediction and cost.
-    pub(super) fn best_16x16(
-        &self,
-        source: &[[u8; 16]; 16],
-        near: &Near,
-    ) -> (u8, [[u8; 16]; 16], u32) {
-        let mut best = (intra::DC, [[0; 16]; 16], u32::MAX);
+    /// The best Intra_16x16 mode.
+    pub(super) fn best_16x16(&self, source: &[[u8; 16]; 16], near: &Near) -> Square {
+        let mut best = Square {
+            mode: intra::DC,
+            y: [[0; 16]; 16],
+            cost: u32::MAX,
+        };
         for mode in [2, 0, 1, 3] {
             if square_allowed(mode, near.luma.edges) {
-                let predicted = luma_16x16(&near.luma, mode);
-                let cost = satd(source, &predicted) + self.lambda.of(I16_BITS);
-                if cost < best.2 {
-                    best = (mode, predicted, cost);
+                let y = luma_16x16(&near.luma, mode);
+                let cost = satd(source, &y) + self.lambda.of(I16_BITS);
+                if cost < best.cost {
+                    best = Square { mode, y, cost };
                 }
             }
         }
         best
     }
 
-    /// The best intra coding of a macroblock's luma; `limit` is the cost past which its smaller
-    /// blocks aren't tried to the end.
+    /// The best intra coding of a macroblock's luma.
     pub(super) fn intra_luma(
         &self,
         source: &[[u8; 16]; 16],
         near: &Near,
-        limit: u32,
         out: &mut Vec<i16>,
     ) -> Luma {
-        let (mode, mut y, cost) = self.best_16x16(source, near);
-        let pattern = if self.thrift > 0 {
-            self.thrifty_16x16(source, &mut y, out)
-        } else {
-            let limit = limit.min(cost);
-            let four = self.nxn(source, near, limit, false);
-            let limit = four.as_ref().map_or(limit, |t| t.luma.cost);
+        let whole = self.best_16x16(source, near);
+        if self.thrift == 0 {
+            let four = self.nxn(source, near, whole.cost, false);
+            let limit = four.as_ref().map_or(whole.cost, |t| t.luma.cost);
             let eight = self.nxn(source, near, limit, true);
             if let Some(trial) = eight.or(four) {
                 out.extend_from_slice(&trial.levels);
                 return trial.luma;
             }
+        }
+        self.whole_intra(source, whole, out)
+    }
+
+    /// Codes a macroblock's luma as Intra_16x16.
+    pub(super) fn whole_intra(
+        &self,
+        source: &[[u8; 16]; 16],
+        Square { mode, mut y, cost }: Square,
+        out: &mut Vec<i16>,
+    ) -> Luma {
+        let pattern = if self.thrift > 0 {
+            self.thrifty_16x16(source, &mut y, out)
+        } else {
             code_16x16(source, &mut y, (&self.intra, true), out)
         };
         Luma {

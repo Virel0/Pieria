@@ -202,7 +202,7 @@ pub(crate) fn code_16x16(
     let dc = quant.scaled_luma_dc(&hadamard_4x4(&dc.map(i32::from)));
     for (i, (levels, dc)) in levels.iter().zip(dc).enumerate() {
         let at = (4 * (i % 4), 4 * (i / 4));
-        add_with_dc(picture, at, quant.scaled_4x4(levels), dc);
+        add_with_dc(picture, at, (quant, levels), dc);
     }
     pattern
 }
@@ -214,17 +214,25 @@ fn without_dc(mut levels: [i16; 16]) -> [i16; 16] {
     levels
 }
 
-/// Adds the block of scaled coefficients `d`, `dc` in place of its first, at `at` of `picture`.
+/// Adds the block of `levels`, with the scaled DC term `dc` in place of its first, at `at` of
+/// `picture`.
 fn add_with_dc<const N: usize>(
     picture: &mut [[u8; N]; N],
     at: (usize, usize),
-    mut d: [i32; 16],
+    (quant, levels): (&Quant, &[i16; 16]),
     dc: i32,
 ) {
-    let [first, ..] = &mut d;
-    *first = dc;
-    if d != [0; 16] {
+    if !none(levels) {
+        let mut d = quant.scaled_4x4(levels);
+        let [first, ..] = &mut d;
+        *first = dc;
         let block = add_4x4(&d, &part(picture, at));
+        place(picture, at, &block);
+    } else if dc != 0 {
+        // The transform of a mean alone is the same everywhere (8.5.12.2).
+        let by = (dc + 32) >> 6;
+        let before: [[u8; 4]; 4] = part(picture, at);
+        let block = before.map(|row| row.map(|s| (i32::from(s) + by).clamp(0, 255) as u8));
         place(picture, at, &block);
     }
 }
@@ -282,7 +290,7 @@ impl Chroma {
             let dc = self.quant.scaled_chroma_dc(hadamard_2x2(dc.map(i32::from)));
             for (i, (levels, dc)) in ac.iter().zip(dc).enumerate() {
                 let at = (4 * (i % 2), 4 * (i / 2));
-                add_with_dc(picture, at, self.quant.scaled_4x4(levels), dc);
+                add_with_dc(picture, at, (&self.quant, levels), dc);
             }
         }
     }

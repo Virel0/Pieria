@@ -80,19 +80,35 @@ fn plane(
     (x, y): (isize, isize),
     (columns, rows): (usize, usize),
 ) -> Plane {
-    let mut spare = [[0; 32]; TAKEN];
+    let mut out = [[0; SIDE]; SIDE];
     let mut lines = [&[0; 32]; TAKEN];
-    for ((into, spare), line) in lines.iter_mut().zip(&mut spare).zip(y - 2..).take(rows + 5) {
-        let line = window.luma_line(x - 2, line);
-        *into = line.first_chunk().unwrap_or_else(|| {
-            // By the end of the line there is no room for registers.
-            for (into, s) in spare.iter_mut().zip(line) {
-                *into = *s;
-            }
-            spare
-        });
+    for (into, line) in lines.iter_mut().zip(y - 2..).take(rows + 5) {
+        let Some(line) = window.luma_line(x - 2, line).first_chunk() else {
+            return plane_at_end(window, half, (x, y), (columns, rows));
+        };
+        *into = line;
+    }
+    let lines = lines.get(..rows + 5).unwrap_or_default();
+    simd::half(simd::level(), half, lines, columns, &mut out);
+    out
+}
+
+/// [`plane`] by the end of the lines, where they have no room for registers.
+#[cold]
+fn plane_at_end(
+    window: &Window<'_>,
+    half: Half,
+    (x, y): (isize, isize),
+    (columns, rows): (usize, usize),
+) -> Plane {
+    let mut lines = [[0; 32]; TAKEN];
+    for (into, line) in lines.iter_mut().zip(y - 2..).take(rows + 5) {
+        for (into, s) in into.iter_mut().zip(window.luma_line(x - 2, line)) {
+            *into = *s;
+        }
     }
     let mut out = [[0; SIDE]; SIDE];
+    let lines = lines.each_ref();
     let lines = lines.get(..rows + 5).unwrap_or_default();
     simd::half(simd::level(), half, lines, columns, &mut out);
     out

@@ -124,23 +124,27 @@ impl Analyst {
         let coded = match from {
             Some(from) => self.predicted(source, near, from, out),
             None => {
-                let luma = self.intra_luma(&source.y, near, u32::MAX, out);
+                let luma = self.intra_luma(&source.y, near, out);
                 self.with_intra_chroma(source, near, luma, out)
             }
         };
         let levels = out.get(start..).unwrap_or_default();
-        let cost = |samples: &Samples| {
+        let dear = |samples: &Samples| {
+            let bits = level_bits(levels, 16);
+            // What takes less leaves no error that the bits of raw samples would be worth.
+            if bits < RAW_BITS / 2 {
+                return false;
+            }
             let chroma = source.c.iter().zip(&samples.c);
             let chroma: u32 = chroma.map(|(a, b)| squares(a, b)).sum();
-            squares(&source.y, &samples.y) + chroma + self.lambda.of_squares(level_bits(levels, 16))
+            let error = squares(&source.y, &samples.y) + chroma;
+            error + self.lambda.of_squares(bits) > self.lambda.of_squares(RAW_BITS)
         };
         // No level takes more than one bit and four times its size.
         let sizes: u32 = levels.iter().map(|l| u32::from(l.unsigned_abs())).sum();
         let few = levels.len() + 4 * sizes as usize <= PCM_BITS;
         if (few || most_bits(levels) <= PCM_BITS)
-            && (levels.len() < 128
-                || self.thrift > 0
-                || cost(&coded.samples) <= self.lambda.of_squares(RAW_BITS))
+            && (levels.len() < 128 || self.thrift > 0 || !dear(&coded.samples))
         {
             return coded;
         }

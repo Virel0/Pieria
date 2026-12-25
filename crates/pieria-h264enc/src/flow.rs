@@ -207,7 +207,7 @@ impl Flow {
                 match glance {
                     Glance::Measure(look, before) => look.measure(before.as_deref()),
                     Glance::Compare([look, last], costs) => {
-                        let _ = costs.set(look.against(Some(&last)).0);
+                        let _ = costs.set(look.roughly(&last));
                     }
                 }
                 return self.wake_all();

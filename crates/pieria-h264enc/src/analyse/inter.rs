@@ -18,10 +18,13 @@ use crate::pixels::{mean, sad, satd, satd_8x8};
 use crate::plane::Samples;
 
 /// The transformed differences, in λs, under which a macroblock's prediction is tried as it is
-/// (P_Skip or B_Skip), is taken without trying smaller partitions, and without trying intra.
+/// (P_Skip or B_Skip), is taken without trying smaller partitions in a P and in a B picture, and
+/// without trying intra in either.
 const TRY_SKIP: u32 = 24;
-const TRY_PARTS: u32 = 72;
-const TRY_INTRA: u32 = 64;
+const TRY_P_PARTS: u32 = 288;
+const TRY_B_PARTS: u32 = 576;
+const TRY_P_INTRA: u32 = 64;
+const TRY_B_INTRA: u32 = 256;
 
 /// Bits an intra macroblock takes more in a P picture than in an I picture, and in a B picture,
 /// about: its type's prefix, and in a B picture, which nothing is predicted from, what a
@@ -116,18 +119,17 @@ impl Analyst {
             };
         }
         let moves = self.chosen(&bench, skip);
-        let intra = self.lambda.of(if bench.b() { B_INTRA } else { P_INTRA });
-        let limit = moves.cost.saturating_sub(intra);
-        if limit > self.lambda.of(TRY_INTRA) {
-            // Smaller intra blocks are worth their time only where a whole one is better.
-            let (.., whole) = self.best_16x16(&source.y, near);
-            if whole < limit {
-                let start = out.len();
-                let luma = self.intra_luma(&source.y, near, limit, out);
-                if luma.cost < limit {
-                    return self.with_intra_chroma(source, near, luma, out);
-                }
-                out.truncate(start);
+        let (least, more) = match bench.b() {
+            true => (TRY_B_INTRA, B_INTRA),
+            false => (TRY_P_INTRA, P_INTRA),
+        };
+        let limit = moves.cost.saturating_sub(self.lambda.of(more));
+        if limit > self.lambda.of(least) {
+            // Smaller intra blocks gain nothing here for their time.
+            let whole = self.best_16x16(&source.y, near);
+            if whole.cost < limit {
+                let luma = self.whole_intra(&source.y, whole, out);
+                return self.with_intra_chroma(source, near, luma, out);
             }
         }
         // Without levels, what may go unsaid does.
@@ -257,7 +259,8 @@ impl Analyst {
         if let Some(direct) = bench.direct.filter(|d| d.cost <= best.cost) {
             best = direct;
         }
-        if best.cost > self.lambda.of(TRY_PARTS) && uneven(&bench.source.y, &best.y) {
+        let whole_does = if bench.b() { TRY_B_PARTS } else { TRY_P_PARTS };
+        if best.cost > self.lambda.of(whole_does) && uneven(&bench.source.y, &best.y) {
             self.partitions(bench, (whole.lists, whole.mv), &mut best);
         }
         best
