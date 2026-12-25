@@ -40,6 +40,7 @@ fn a_hosted_decoders_pictures_keep_their_frames_times() {
     let processing = video::Processing {
         wanted: &wanted,
         script: None,
+        seen: None,
     };
     let mut got = Vec::new();
     let threads = pieria_core::Threads::new(2);

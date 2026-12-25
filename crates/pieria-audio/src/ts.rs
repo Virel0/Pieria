@@ -38,6 +38,8 @@ pub(crate) fn decode<S: Source + ?Sized>(
     })?;
     let mut sink = Sink::new(each, Trim::default());
     seek.tell(&mut sink);
+    let mut streams = ts.programs.iter().flat_map(|p| &p.streams);
+    sink.times_from(streams.find(|s| s.pid == pid).and_then(|s| s.first_pts));
     if seek.from_ns.is_some() {
         place_first(source, &ts, pid, limits, &mut sink)?;
     }

@@ -86,7 +86,7 @@
 //! another container or codec, no GPU that decodes or encodes it, or audio the codec or the
 //! output can't carry.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
 use std::sync::mpsc;
 use std::thread;
@@ -122,6 +122,7 @@ mod output;
 mod placement;
 mod reading;
 pub(crate) mod setup;
+mod shapes;
 mod units;
 mod vc1;
 mod video;
@@ -209,6 +210,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let processed = video::Processing {
         wanted: &processing,
         script: script.as_ref(),
+        seen: None,
     };
     let sound = sound((&source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
@@ -344,8 +346,15 @@ fn decode_and_encode(
         let clocked = matches!(input.file, pieria_remux::File::Ts(_));
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
+        let source = Cell::new(None);
+        let seen = |shape| source.set(shape);
+        let processing = &video::Processing {
+            seen: Some(&seen),
+            ..*processing
+        };
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
             let depth = depth_of(frame);
+            cutting.next_from(source.take());
             let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());
             };

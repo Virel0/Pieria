@@ -46,3 +46,23 @@ fn an_indexed_files_empty_segment_is_left_to_the_encoding_thread() {
     assert_eq!(cutting.place(S, SD).unwrap(), Some(0));
     assert_eq!(cutting.place(13 * S, SD).unwrap(), Some(2));
 }
+
+#[test]
+fn a_picture_of_another_size_or_shape_in_the_source_is_refused_with_status_4() {
+    let hd = ([1280, 720], [1, 1]);
+    // All scaled to the same size.
+    for other in [([720, 576], [16, 15]), ([1280, 720], [4, 3])] {
+        let mut cutting = Cutting::new(Cuts::new(vec![6 * S, 12 * S], 0), true);
+        // Left out, so it may be of any.
+        cutting.next_from(Some(other));
+        assert_eq!(cutting.place(5 * S, SD).unwrap(), None);
+        cutting.next_from(Some(hd));
+        assert_eq!(cutting.place(6 * S, SD).unwrap(), Some(0));
+        // One whose headers don't read.
+        cutting.next_from(None);
+        assert_eq!(cutting.place(7 * S, SD).unwrap(), Some(0));
+        cutting.next_from(Some(other));
+        cutting.place(8 * S, SD).unwrap_err();
+        assert_eq!(cutting.refused().unwrap().code, 4);
+    }
+}

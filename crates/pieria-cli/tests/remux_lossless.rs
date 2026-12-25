@@ -162,6 +162,71 @@ fn a_copy_from_a_later_segment_has_the_from_start_copys_audio() {
     }
 }
 
+/// The test file without its audio blocks shown from `from` to `to`, in milliseconds: a file of its
+/// own, named for `test`.
+fn holed(test: &str, (from, to): (i64, i64)) -> PathBuf {
+    let limits = Limits::default();
+    let source = std::fs::File::open(file("hevc-flac.mkv")).unwrap();
+    let mkv = pieria_mkv::read(&source, &limits).unwrap();
+    let contents = pieria_mkv::Contents {
+        timestamp_scale: mkv.info.timestamp_scale,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
+        tracks: &mkv.tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let path = std::env::temp_dir().join(format!("pieria-holed-{}-{test}.mkv", std::process::id()));
+    let out = std::fs::File::create(&path).unwrap();
+    let mut writer = pieria_mkv::Writer::new(out, &contents, &limits).unwrap();
+    let [video, audio] = [0, 1].map(|n| mkv.tracks[n].number);
+    let mut lost = 0;
+    pieria_mkv::each_frame(&source, &mkv, &[video, audio], None, &limits, |frame| {
+        if frame.track == audio && (from..to).contains(&frame.timestamp) {
+            lost += 1;
+        } else {
+            writer.frame(frame).unwrap();
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert!(lost > 0, "nothing lost");
+    writer.finish().unwrap();
+    path
+}
+
+#[test]
+fn sound_after_lost_blocks_stays_at_its_own_time() {
+    let names = ["init.mp4", "seg0.m4s", "seg1.m4s"];
+    let whole = copied("whole", &["--audio-codec", "flac"], &names);
+    let (whole, _) = decoded(&[&whole[0], &whole[1], &whole[2]]);
+    let source = holed("gap", (400, 1000));
+    let read = |test: &str, extra: &[&str]| {
+        let extra = [&["--starts", STARTS, "--audio-codec", "flac"], extra].concat();
+        let (out, dir) = remux_file(source.to_str().unwrap(), test, &extra);
+        assert!(out.status.success(), "{:?}", out.stderr);
+        let files = names.map(|n| std::fs::read(dir.join(n)).unwrap_or_default());
+        let _ = std::fs::remove_dir_all(&dir);
+        files
+    };
+    let full = read("gap", &[]);
+    let later = read("gap-later", &["--from", "1"]);
+    std::fs::remove_file(&source).unwrap();
+    let (sound, _) = decoded(&[&full[0], &full[1], &full[2]]);
+    assert_eq!(sound.len(), whole.len());
+    // Silent for a while, and otherwise the same sound at the same places.
+    let other = sound.iter().zip(&whole).filter(|(a, b)| a != b);
+    assert!(other.clone().all(|(a, _)| *a == 0));
+    assert!(other.count() > 2 * 16_000 / 2, "half a second or more");
+    let audio = |s: &[Vec<u8>; 3]| samples(&[&s[0], &s[2]], 1);
+    assert!(!audio(&full).is_empty());
+    assert!(audio(&full) == audio(&later), "a later copy's audio");
+}
+
 #[test]
 fn what_it_cant_do_is_refused_before_anything_is_written() {
     for (n, (extra, status)) in [

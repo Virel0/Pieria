@@ -109,14 +109,23 @@ Pieria already has, with no codec of its own:
   it, or a later run where it's looking for its keyframe. A later run that reads only what comes
   after a jump none of these show isn't stopped. A clock that jumps forward past a whole
   segment is status 4 too.
-- **Lost audio** (Decided 2026-12-25): a transport stream's audio starts at its first
-  presentation time, and each packet's own time is then followed. A gap of more than 10 ms is
-  filled with silence, and samples more than 10 ms early are dropped as far as they overlap what
-  went before. Less is taken for rounding: a tick, or a millisecond where the times came from
-  Matroska. 10 ms is under one frame of the usual codecs (10.7 ms for DTS), so one lost frame
-  shows. Counted samples alone would leave the sound out of step from the first lost packet to the
-  end. Every run follows the times from the stream's start, so a later run's audio is the full
-  run's as **Audio** says.
+- **Lost audio** (Decided 2026-12-25): the audio starts at its first time in the file, a transport
+  stream's at its first stated one even where that packet doesn't decode, and each block's own time
+  is then followed, in every container that gives them. A gap of more than 10 ms is filled with
+  silence, and samples more than 10 ms early are dropped as far as they overlap what went before.
+  Less is taken for rounding: a tick, or Matroska's millisecond. 10 ms is under one frame of the
+  usual codecs (10.7 ms for DTS), so one lost frame shows. Counted samples alone would leave the
+  sound out of step from the first lost packet to the end. Where a codec's frames all last the
+  same, a gap leads to the start of a frame, which its time names exactly.
+  One time may be wrong. A move of more than half a second waits for the next time to bear it out,
+  with at most a second of sound held back, and silence stops a second past the video's end. Sound
+  whose times fall more than 2 s behind what was handed on, twice in a row, is status 4: its
+  recording started again, and its pictures would be paired with the other's sound. A wrong time
+  within half a second still moves the sound until the next.
+- **Frames without a decoding time**: H.222.0 lets one be left out only where a frame is decoded when
+  it's shown, but some muxers never give any, and B-pictures' times then fall. Until a stream gives
+  one, a later run takes times up to 2 s back, for up to 16 frames in a row, for reordering and no
+  jump.
 - **The pixels' shape** (Decided 2026-12-25) is kept as Melete's ffmpeg commands keep it:
   `scale=-2:H` with no `setsar` leaves the display shape as it was, so 720 × 576 of 64:45 becomes
   600 × 480 of 64:45, and a width rounded to an even number is made up for (1920 × 1080 to 854 ×
@@ -124,8 +133,11 @@ Pieria already has, with no codec of its own:
   in MP4 and fMP4, and as Matroska's display size where the source has none. Matroska's display
   size counts before the stream's own shape. Square pixels, and those nobody gave a shape, are
   left unsaid.
-- **A picture size or bit depth that changes** part way (Decided 2026-12-25) stops the run with
-  status 4 on every encoder; the segments before it stand.
+- **A picture size, pixel shape or bit depth that changes** part way (Decided 2026-12-25) stops the
+  run with status 4 on every encoder; the segments before it stand. The size and shape are the
+  source's, read from the headers each picture is coded under, as scaled pictures all come out of one
+  size. The shape is compared only where the container doesn't give one, and for H.264, H.265 and
+  MPEG-2; VC-1's headers aren't followed.
 - **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
   AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
   Audio is only copied, as from Matroska: `pieria-audio` doesn't decode it from AVI.
@@ -218,10 +230,11 @@ Pieria already has, with no codec of its own:
   as AAC's in samples. Decided 2026-12-25: such a run starts reading a second before what it needs,
   found through Matroska's cues or MP4's sample tables, for FLAC, ALAC, PCM, WavPack, TrueHD and
   DTS. From the stream's start, a seek 27 minutes into six channels of TrueHD waited 13.9 s for
-  its first segment, and now waits 0.13 s. In Matroska the sample a block starts with is worked
-  out from its times, taking blocks to be of one length, which gave the full run's bytes in every
-  file tried whose times agree with its count of samples. Where the times leave a gap, or a frame
-  doesn't decode, the later run follows the times and the full run doesn't. Other codecs and
+  its first segment, and now waits 0.13 s. The sample a block starts with is worked
+  out from its times alone, so that a later run is told what the full run is, across gaps too: at
+  once where frames last longer than the times may be off, and otherwise once two quarters of a
+  second of them agree. Where they don't by the run's first sample, as after a gap of part of a
+  frame, it's decoded from the stream's start. Other codecs and
   transport streams are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
   the sizes and the MD5 they can carry are left unknown.
 - **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and

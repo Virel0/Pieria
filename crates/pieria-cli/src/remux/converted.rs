@@ -188,3 +188,6 @@ pub(super) fn decoded_at(
     // A nanosecond early, whichever way it's rounded: the copy drops what comes before exactly.
     Ok(dts.map(|t| rescale(t, clock.timescale, 1_000_000_000).saturating_sub(1)))
 }
+
+#[cfg(test)]
+mod tests;

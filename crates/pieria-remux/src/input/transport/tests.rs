@@ -5,6 +5,12 @@ use super::*;
 /// A transport stream of `seconds` of H.264 at 25 fps, an IDR picture every second and `size`
 /// bytes a picture, its first shown at `first` ticks.
 fn stream_of(seconds: i64, size: usize, first: i64) -> Vec<u8> {
+    let times = (0..seconds * 25).map(|n| (first + n * 3600, first + n * 3600));
+    stream_shown(times, size)
+}
+
+/// [`stream_of`] with the presentation and decoding time of each picture.
+fn stream_shown(times: impl Iterator<Item = (i64, i64)>, size: usize) -> Vec<u8> {
     // A record of any parameter sets: nothing here decodes.
     let record = vec![
         1, 66, 0, 30, 0xFF, 0xE1, 0, 4, 0x67, 66, 0, 30, 1, 0, 2, 0x68, 0xCE,
@@ -17,7 +23,7 @@ fn stream_of(seconds: i64, size: usize, first: i64) -> Vec<u8> {
     let mut writer = Writer::new(&[setup]).unwrap();
     let mut out = Vec::new();
     writer.start_chunk(&mut out);
-    for n in 0..seconds * 25 {
+    for (n, (pts, dts)) in times.enumerate() {
         let key = n % 25 == 0;
         let unit = [
             &[if key { 0x65 } else { 0x41 }, 0x88][..],
@@ -27,8 +33,8 @@ fn stream_of(seconds: i64, size: usize, first: i64) -> Vec<u8> {
         let data = [&(unit.len() as u32).to_be_bytes()[..], &unit].concat();
         let frame = Frame {
             stream: 0,
-            pts: first + n * 3600,
-            dts: first + n * 3600,
+            pts,
+            dts,
             keyframe: key,
             data: &data,
         };
@@ -170,4 +176,101 @@ fn a_clock_that_jumps_back_is_refused_where_its_seen() {
     transport_rises(&near, &ts, 0x100).unwrap();
     let time = 126_000 + 10 * 90_000;
     refused(transport_start(&near, &ts, 0x100, time, &limits).map(drop));
+}
+
+/// Drops the decoding times of `file`'s PES packets, their flag cleared and their bytes made
+/// stuffing.
+fn without_decoding_times(file: &mut [u8]) -> usize {
+    let mut dropped = 0;
+    for at in 0..file.len() - 19 {
+        if file[at..].starts_with(&[0, 0, 1, 0xE0]) && file[at + 7] & 0xC0 == 0xC0 {
+            file[at + 7] &= !0x40;
+            file[at + 9] = file[at + 9] & 0x0F | 0x20;
+            file[at + 14..at + 19].fill(0xFF);
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
+#[test]
+fn frames_shown_out_of_order_without_decoding_times_are_no_jump() {
+    // Every fourth picture stored first and three B-pictures after it; the first of each second
+    // is a keyframe shown in order.
+    let shown = |n: i64| match (n % 25, n % 25 % 4) {
+        (0, _) => n,
+        (_, 1) => (n + 3).min(n / 25 * 25 + 24),
+        _ => n - 1,
+    };
+    let times = |n: i64| (90_000 + shown(n) * 3600, 90_000 + (n - 3) * 3600);
+    let mut file = stream_shown((0..500).map(times), 100);
+    assert!(without_decoding_times(&mut file) > 400);
+    let limits = Limits::default();
+    let ts = pieria_ts::read(&file, &limits).unwrap();
+    let all = frames(&file, None);
+    assert!(all.windows(2).any(|w| w[1].0 < w[0].0), "in order");
+    for second in [1, 7, 19] {
+        let key = all[second * 25];
+        assert!(key.1);
+        let start = transport_start(&file, &ts, 0x100, key.0 + 3600, &limits).unwrap();
+        assert_eq!(start.unwrap().keyframe_pts, key.0, "second {second}");
+    }
+    // A clock that jumps back further than frames are reordered still is one.
+    let mut joined = [stream_of(8, 100, 0), stream_of(20, 100, 3 * 90_000)].concat();
+    without_decoding_times(&mut joined);
+    let ts = pieria_ts::read(&joined, &limits).unwrap();
+    let start = transport_start(&joined, &ts, 0x100, 126_000 + 15 * 90_000, &limits);
+    assert!(matches!(start, Err(Error::Unsupported { what, .. }) if what == JUMPS_BACK));
+}
+
+#[test]
+fn a_clock_that_starts_again_at_the_very_end_shows_in_the_files_last_time() {
+    // Long enough that the last place looked at is before the restart, and the end of the file its
+    // last time is read from after it.
+    let joined = [stream_of(1200, 3000, 0), stream_of(60, 3000, 0)].concat();
+    let limits = Limits::default();
+    let ts = pieria_ts::read(&joined, &limits).unwrap();
+    let refused = transport_rises(&joined, &ts, 0x100);
+    assert!(matches!(refused, Err(Error::Unsupported { what, .. }) if what == JUMPS_BACK));
+}
+
+#[test]
+fn times_that_halving_shows_out_of_order_are_refused() {
+    let limits = Limits::default();
+    let second = 90_000;
+    // Falling where the later half is looked at, and rising where the sooner is.
+    for (joined, time) in [
+        ([stream_of(100, 6000, 0), stream_of(30, 6000, 0)], 200),
+        (
+            [
+                stream_of(53, 6000, 1000 * second),
+                stream_of(80, 6000, 500 * second),
+            ],
+            100,
+        ),
+    ] {
+        let joined = joined.concat();
+        let ts = pieria_ts::read(&joined, &limits).unwrap();
+        let start = transport_start(&joined, &ts, 0x100, time * second, &limits);
+        assert!(
+            matches!(start, Err(Error::Unsupported { what, .. }) if what == JUMPS_BACK),
+            "{start:?}"
+        );
+    }
+}
+
+#[test]
+fn times_fall_only_a_little_and_only_where_no_frame_is_given_a_decoding_time() {
+    let second = i64::from(CLOCK);
+    let rises = |frames: &[(i64, Option<i64>)]| {
+        let mut rises = Rises::default();
+        let mut frames = frames.iter();
+        frames.all(|&(pts, dts)| rises.next(pts, dts))
+    };
+    assert!(rises(&[(10 * second, None), (8 * second, None)]));
+    assert!(!rises(&[(10 * second, None), (8 * second - 1, None)]));
+    // Those before the first decoding time are left out.
+    let given = (11 * second, Some(9 * second));
+    assert!(rises(&[(10 * second, None), given, (9 * second, None)]));
+    assert!(!rises(&[given, (9 * second - 1, None)]));
 }

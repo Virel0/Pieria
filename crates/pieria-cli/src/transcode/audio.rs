@@ -6,7 +6,7 @@
 //! The stream is decoded from its start, as `pieria-audio` decodes, and the samples before the
 //! first segment's start dropped. Its first sample is shown at its time zero: the timestamp of
 //! a Matroska track's first block, the start of an MP4 file's presentation, or a transport
-//! stream's first presentation time, whose later ones are followed too ([`timeline`]). Frame k of the
+//! stream's first presentation time. The later times are followed too ([`timeline`]). Frame k of the
 //! encoder is then shown at that sample's time plus `k × 1,024` samples, less the encoder's
 //! delay, as ffmpeg's AAC frames start 1,024 samples before the audio they carry.
 //!
@@ -40,6 +40,7 @@ const AUDIO_AHEAD: usize = 512;
 const FRAMES_AHEAD: usize = 128;
 
 mod copying;
+mod end;
 mod lossless;
 mod queue;
 mod setup;
@@ -125,32 +126,48 @@ fn encode(
 ) -> Result<(), Failure> {
     let mut job = Job::of(wanted, (run, zero_ns));
     let mut block = |audio: &Audio<'_>, speakers: &[u32]| job.block(audio, speakers, send);
-    decoded(name, wanted.stream, &mut block)?;
+    decoded(name, (wanted.stream, zero_ns), &mut block)?;
     job.finish(send).map(|_| ())
 }
 
 /// What takes decoded blocks, with the speakers their channels feed.
 type Take<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Failure> + 'a;
 
-/// Hands `block` stream `stream` of the file named `name`, decoded from its start, each block
-/// where the file says it's shown ([`timeline`]); stops where it breaks off or fails.
-fn decoded(name: &OsString, stream: usize, block: &mut Take<'_>) -> Result<(), Failure> {
+/// Hands `block` stream `stream` of the file named `name`, whose first sample is shown at
+/// `zero_ns`, decoded from its start, each block where the file says it's shown ([`timeline`]);
+/// stops where it breaks off or fails.
+fn decoded(
+    name: &OsString,
+    (stream, zero_ns): (usize, i64),
+    block: &mut Take<'_>,
+) -> Result<(), Failure> {
     let source = open(name)?;
     let limits = Limits::default();
-    let mut timeline = Timeline::default();
-    let mut refused: Option<Failure> = None;
-    let each = |audio: &Audio<'_>, speakers: &[u32], stated: Option<u64>| {
-        let placed = timeline.place(audio, stated, &mut |audio| block(audio, speakers));
-        placed.or_else(|f| {
+    let end_ns = end::of(&source)?.map(|end| end.saturating_sub(zero_ns));
+    let mut timeline = Timeline::until(end_ns);
+    let (mut refused, mut stopped) = (None, false);
+    let mut fed: Vec<u32> = Vec::new();
+    let each = |audio: &Audio<'_>, speakers: &[u32], timed| {
+        if fed != speakers {
+            fed = speakers.to_vec();
+        }
+        let placed = timeline.place(audio, timed, &mut |audio| block(audio, speakers));
+        let flow = placed.unwrap_or_else(|f| {
             refused = Some(f);
-            Ok(ControlFlow::Break(()))
-        })
+            ControlFlow::Break(())
+        });
+        stopped = flow.is_break();
+        Ok(flow)
     };
-    let ended = pieria_audio::each_block_stated(&source, Some(stream), &limits, each);
-    match refused {
-        Some(f) => Err(f),
-        None => ended.map(drop).map_err(failure),
+    let ended = pieria_audio::each_block_timed(&source, Some(stream), &limits, None, each);
+    if let Some(f) = refused {
+        return Err(f);
     }
+    ended.map_err(failure)?;
+    if !stopped {
+        let _ = timeline.finish(&mut |audio| block(audio, &fed))?;
+    }
+    Ok(())
 }
 
 /// The conversion under way.

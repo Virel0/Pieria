@@ -3,6 +3,7 @@
 
 use std::io;
 
+use super::shapes::Shape;
 use super::video::Cuts;
 use crate::Failure;
 
@@ -15,6 +16,9 @@ pub(crate) struct Cutting {
     last: Option<usize>,
     /// The size and bit depth the encoder opened for: the first picture's.
     shape: Option<([u32; 2], u8)>,
+    /// The source's shape of the next picture, and of the first placed.
+    source: Option<Shape>,
+    first: Option<Shape>,
     refused: Option<&'static str>,
 }
 
@@ -25,8 +29,15 @@ impl Cutting {
             clocked,
             last: None,
             shape: None,
+            source: None,
+            first: None,
             refused: None,
         }
+    }
+
+    /// Says what shape the next picture had in the source, whatever it was scaled to.
+    pub(crate) fn next_from(&mut self, shape: Option<Shape>) {
+        self.source = shape;
     }
 
     /// The segment of a picture of `shape` shown at `ns`; none for one before the first
@@ -37,6 +48,11 @@ impl Cutting {
         };
         if *self.shape.get_or_insert(shape) != shape {
             return Err(self.refuse("video whose size or bit depth changes midway"));
+        }
+        if let Some(source) = self.source.take()
+            && *self.first.get_or_insert(source) != source
+        {
+            return Err(self.refuse("video whose size or pixels' shape changes midway"));
         }
         let last = self.last.replace(segment);
         if self.clocked && last.is_some_and(|last| segment > last + 1) {

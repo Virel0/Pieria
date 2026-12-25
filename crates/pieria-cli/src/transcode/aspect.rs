@@ -24,6 +24,11 @@ pub(crate) fn written(
     kept(shape, source, size)
 }
 
+/// Whether `file` itself says how track `track`'s pictures are shown, whatever their stream says.
+pub(crate) fn by_container(file: &File<'_>, track: u64) -> bool {
+    displayed(file, track, [1, 1]).is_some()
+}
+
 /// The shape a Matroska file's display size gives pictures of `source` size: the file's word
 /// counts before the stream's, as for ffmpeg. A size in centimetres or inches gives the same.
 fn displayed(file: &File<'_>, track: u64, source: [u32; 2]) -> Option<[u64; 2]> {

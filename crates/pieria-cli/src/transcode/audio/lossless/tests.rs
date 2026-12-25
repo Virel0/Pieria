@@ -190,3 +190,62 @@ fn a_transport_stream_is_read_from_its_start() {
     let near = Near::find(&name, &wanted(Become::Flac), (run, 0)).unwrap();
     assert_eq!(near, None);
 }
+
+/// `pcm-ramp.mka` with its clusters from the second on, and their cues, `later` ms later each, as
+/// where the frames between were lost.
+fn holed(name: &str, later: [u16; 5]) -> crate::testing::Saved {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-audio/tests/files/pcm-ramp.mka");
+    let mut data = std::fs::read(file).unwrap();
+    // The clusters' times and the cues', of two bytes each.
+    let places = [929_u16, 1858, 2786, 3715, 4644].map(|time| {
+        let [high, low] = time.to_be_bytes();
+        [0xE7, 0xB3].map(|id| {
+            let element = [id, 0x82, high, low];
+            data.windows(4).position(|w| w == element).unwrap() + 2
+        })
+    });
+    for (at, later) in places.into_iter().zip(later) {
+        for at in at {
+            let time = u16::from_be_bytes([data[at], data[at + 1]]) + later;
+            data[at..at + 2].copy_from_slice(&time.to_be_bytes());
+        }
+    }
+    crate::testing::saved(name, &data)
+}
+
+#[test]
+fn a_later_run_after_a_gap_sends_the_full_runs_bytes() {
+    // Three whole blocks lost: read from near the segment. Half a block's time besides: the
+    // times there don't tell the full run's place, so it's decoded from the start. So it is where
+    // they tell it only past the first sample the run needs.
+    for (n, (later, near_too)) in [
+        ([348; 5], true),
+        ([405; 5], false),
+        ([405, 405, 1045, 1045, 1045], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let saved = holed(&format!("ramp-holed-{n}.mka"), later);
+        let name = (*saved).to_owned();
+        let run = Run::of(&[0, 4_500 * MS], 1);
+        let near = Near::find(&name, &wanted(Become::Flac), (run, 0)).unwrap();
+        let mut firsts = Vec::new();
+        let told = near.unwrap().decoded(&name, 0, &mut |_, _, first| {
+            firsts.push(first);
+            Ok(ControlFlow::Continue(()))
+        });
+        assert_eq!(told.unwrap(), near_too, "{later:?} ms");
+        // The block at 1,858 ms, the 17th stored, three later than its count.
+        let first = near_too.then_some(Some(19 * 512));
+        assert_eq!(firsts.first().copied(), first, "{later:?} ms");
+        let full = sent_of(&name, Run::of(&[0], 0));
+        let from = full.iter().position(|f| f.samples >= 4_500 * 4410 / 1000);
+        let sent = sent_of(&name, run);
+        assert!(
+            !sent.is_empty() && sent == full[from.unwrap()..],
+            "{later:?} ms"
+        );
+    }
+}

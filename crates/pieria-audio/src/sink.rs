@@ -21,6 +21,17 @@ pub(crate) struct Trim {
     pub(crate) keep: Option<u64>,
 }
 
+impl Trim {
+    /// Drops the codec's delay, `skip`, where reading starts at the stream's `start`: midway it's
+    /// behind.
+    pub(crate) fn from_start(skip: u64, start: bool) -> Self {
+        Self {
+            skip: if start { skip } else { 0 },
+            keep: None,
+        }
+    }
+}
+
 /// Hands blocks to the caller through a [`Trim`], counting what it hands out.
 pub(crate) struct Sink<'a, 'f> {
     each: &'a mut Each<'f>,
@@ -57,6 +68,68 @@ pub(crate) struct Sink<'a, 'f> {
     /// anywhere.
     stated: Option<u64>,
     stated_told: Option<&'a Cell<Option<u64>>>,
+    /// The time the container gives the next block, a transport stream's first presentation time,
+    /// the delay the trim drops (at the rate the trim counts at), and where each block's place by
+    /// its time is told, if anywhere.
+    time: Option<Time>,
+    first_pts: Option<u64>,
+    delay: u64,
+    timed_told: Option<&'a Cell<Option<Timed>>>,
+}
+
+/// When a container says a block starts, from the time of the stream's first block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Time {
+    pub(crate) seconds: f64,
+    /// How far the time may be from the block's: a tick of the container's clock.
+    pub(crate) within: f64,
+    /// Whether the codec's frames all last the same.
+    pub(crate) fixed: bool,
+}
+
+impl Time {
+    /// `ticks` of an MP4 track's clock, for frames that all last the same.
+    pub(crate) fn of_ticks(ticks: u64, timescale: u32) -> Self {
+        let timescale = f64::from(timescale.max(1));
+        Self {
+            seconds: ticks as f64 / timescale,
+            within: 1.0 / timescale,
+            fixed: true,
+        }
+    }
+}
+
+/// Where a block's own time in the container puts it ([`crate::each_block_timed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timed {
+    /// Where the block's first sample handed out is shown, in samples at the block's rate after the
+    /// stream's first one.
+    pub at: f64,
+    /// How far `at` may be from the place meant, as the container rounds its times.
+    pub within: f64,
+    /// For a codec whose frames all last the same, where the stream's first frame starts, on the
+    /// same count: at or before 0, by the delay dropped from it.
+    pub frames_from: Option<f64>,
+}
+
+impl Timed {
+    /// Where the presentation time `pts` puts a block of `rate` Hz in a transport stream whose
+    /// first is `first`: the shorter way round the 33-bit clock.
+    #[must_use]
+    pub fn by_pts(pts: u64, first: u64, rate: u32) -> Self {
+        let ahead = pts.wrapping_sub(first) & ((1 << 33) - 1);
+        // Both below 2^33.
+        let ticks = match ahead < 1 << 32 {
+            true => ahead as f64,
+            false => ahead as f64 - (1u64 << 33) as f64,
+        };
+        let per_tick = f64::from(rate) / 90_000.0;
+        Self {
+            at: ticks * per_tick,
+            within: per_tick,
+            frames_from: None,
+        }
+    }
 }
 
 /// Where a container says a block starts, at the rate it counts samples at.
@@ -94,6 +167,10 @@ impl<'a, 'f> Sink<'a, 'f> {
             damaged: None,
             stated: None,
             stated_told: None,
+            time: None,
+            first_pts: None,
+            delay: 0,
+            timed_told: None,
         }
     }
 
@@ -127,6 +204,47 @@ impl<'a, 'f> Sink<'a, 'f> {
     /// clock.
     pub(crate) fn state(&mut self, pts: u64) {
         self.stated = Some(pts);
+    }
+
+    /// Tells `cell` where each block's own time puts it, just before the block goes to the caller.
+    pub(crate) fn tell_timed(&mut self, cell: &'a Cell<Option<Timed>>) {
+        self.timed_told = Some(cell);
+    }
+
+    /// Says when the next block starts, where its container gives it a time of its own.
+    pub(crate) fn time(&mut self, time: Option<Time>) {
+        self.time = time;
+    }
+
+    /// Says that times count from the stream's first presentation time, `pts`.
+    pub(crate) fn times_from(&mut self, pts: Option<u64>) {
+        self.first_pts = pts;
+    }
+
+    /// Says that the stream's first `samples` are dropped, whether or not this decode starts
+    /// with them.
+    pub(crate) fn delayed(&mut self, samples: u64) {
+        self.delay = samples;
+    }
+
+    /// Where its own time puts the block about to be handed out, of `rate` Hz and without its first
+    /// `dropped` samples.
+    fn timed(&mut self, stated: Option<u64>, (rate, dropped): (u32, u64)) -> Option<Timed> {
+        let time = self.time.take();
+        if let (Some(pts), Some(first)) = (stated, self.first_pts) {
+            let timed = Timed::by_pts(pts, first, rate);
+            return Some(Timed {
+                at: timed.at + dropped as f64,
+                ..timed
+            });
+        }
+        let time = time?;
+        let delay = self.scaled(self.delay) as f64;
+        Some(Timed {
+            at: time.seconds * f64::from(rate) - delay + dropped as f64,
+            within: time.within * f64::from(rate),
+            frames_from: time.fixed.then_some(-delay),
+        })
     }
 
     /// Says where the next block starts on the stream's timeline. A block's position is the
@@ -246,6 +364,10 @@ impl<'a, 'f> Sink<'a, 'f> {
         let len = most.map_or(cut, |most| cut.min(most));
         let dropped = self.trim.skip.min(len);
         self.trim.skip -= dropped;
+        let timed = self.timed(stated, (rate, dropped));
+        if let Some(told) = self.timed_told {
+            told.set(timed);
+        }
         let left = self.trim.keep.map_or(u64::MAX, |k| k - self.samples.min(k));
         let taken = (len - dropped).min(left);
         if taken > 0 {

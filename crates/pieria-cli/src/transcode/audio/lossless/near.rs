@@ -2,10 +2,10 @@
 //! to be decoded: a little before its first frame, where the container's index finds it and the
 //! source decodes to the same samples from there as from its start.
 //!
-//! `pieria_audio::each_block_from` says which sample of the stream a block starts with: in Matroska
-//! it works that out from times coarser than a sample, over the second it reads before the place
-//! asked for. Where the file's times leave a gap, or a frame doesn't decode, the later run follows
-//! the times and the full run its count of samples.
+//! Which of the stream's samples that is comes from the times of the blocks there
+//! ([`Timeline::find`]), as the full run follows them too: across a gap that lost whole frames, both
+//! have the later ones in the same place. Where the times leave it open, as after a gap of part of
+//! a frame, the later run decodes from the stream's start.
 
 use std::ffi::OsString;
 use std::ops::ControlFlow;
@@ -13,18 +13,24 @@ use std::ops::ControlFlow;
 use pieria_core::Limits;
 use pieria_probe::{Codec, Container};
 
+use super::super::end;
+use super::super::timeline::{Found, Timeline};
 use super::{Run, Start, Take, Wanted, run_in, shape};
 use crate::{Failure, failure, open};
+
+/// How long before a run's first sample its place has to be found, beside the second a decode from
+/// midway starts early anyway: time for the blocks' times to agree on it.
+const SOONER_NS: i64 = 500_000_000;
 
 /// Where a later run starts reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Near {
     /// The time to start at or before, in nanoseconds on the file's timeline.
     from_ns: u64,
-    /// Where the stream's first sample sits on that timeline, in samples.
-    first: i64,
     /// The first sample of the stream the run keeps.
-    cut: u64,
+    cut: i64,
+    /// Where the video ends, from the stream's first sample ([`Timeline::until`]).
+    end_ns: Option<i64>,
 }
 
 impl Near {
@@ -57,33 +63,29 @@ impl Near {
         if !indexed || !settles {
             return Ok(None);
         }
-        let mut first = None;
-        pieria_audio::each_block_from(
-            &source,
-            Some(wanted.stream),
-            &limits,
-            0,
-            |_| {},
-            |audio, _, at| {
-                first = Some((at, shape(audio).1));
-                Ok(ControlFlow::Break(()))
-            },
-        )
-        .map_err(failure)?;
-        Ok(first.map(|(first, rate)| {
+        let mut rate = None;
+        let each = |audio: &pieria_audio::Audio<'_>, _: &[u32]| {
+            rate = Some(shape(audio).1);
+            Ok(ControlFlow::Break(()))
+        };
+        pieria_audio::each_block(&source, Some(wanted.stream), &limits, each).map_err(failure)?;
+        let end_ns = end::of(&source)?.map(|end| end.saturating_sub(zero_ns));
+        Ok(rate.map(|rate| {
             let cut = Start::of(run, zero_ns, (rate, run_in(wanted))).cut;
-            let at = first.saturating_add(i64::try_from(cut).unwrap_or(i64::MAX));
-            let from_ns = i128::from(at) * 1_000_000_000 / i128::from(rate.max(1));
+            let cut = i64::try_from(cut).unwrap_or(i64::MAX);
+            let after_ns = i128::from(cut) * 1_000_000_000 / i128::from(rate.max(1));
+            let from_ns = i128::from(zero_ns) + after_ns - i128::from(SOONER_NS);
             Self {
                 from_ns: u64::try_from(from_ns.max(0)).unwrap_or(u64::MAX),
-                first,
                 cut,
+                end_ns,
             }
         }))
     }
 
-    /// Hands `block` stream `stream` of the file `name`, decoded from here. False, with nothing
-    /// handed on, where the first block that decodes comes too late.
+    /// Hands `block` stream `stream` of the file `name`, decoded from here, the first block with its
+    /// place in the stream. False, with nothing handed on, where that isn't told before the first
+    /// sample the run keeps.
     pub(super) fn decoded(
         &self,
         name: &OsString,
@@ -92,30 +94,48 @@ impl Near {
     ) -> Result<bool, Failure> {
         let source = open(name)?;
         let limits = Limits::default();
-        let (mut any, mut refused) = (false, None);
-        let ended = pieria_audio::each_block_from(
-            &source,
-            Some(stream),
-            &limits,
-            self.from_ns,
-            |_| {},
-            |audio, speakers, at| {
-                let at = u64::try_from(at.saturating_sub(self.first)).unwrap_or(0);
-                if !any && at > self.cut {
-                    return Ok(ControlFlow::Break(()));
+        let mut timeline = Timeline::until(self.end_ns);
+        let (mut any, mut refused, mut stopped) = (false, None, false);
+        let mut fed: Vec<u32> = Vec::new();
+        let each = |audio: &pieria_audio::Audio<'_>, speakers: &[u32], timed| {
+            if fed != speakers {
+                fed = speakers.to_vec();
+            }
+            let handed = if any {
+                timeline.place(audio, timed, &mut |audio| block(audio, speakers, None))
+            } else {
+                match timeline.find(audio, timed) {
+                    Found::At(at) if at <= self.cut => {
+                        any = true;
+                        let first = u64::try_from(at).ok();
+                        timeline.hand_on(audio, &mut |audio| block(audio, speakers, first))
+                    }
+                    Found::NotYet if timed.is_none_or(|t| t.at <= self.cut as f64) => {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    _ => return Ok(ControlFlow::Break(())),
                 }
-                any = true;
-                block(audio, speakers, Some(at)).or_else(|f| {
-                    refused = Some(f);
-                    Ok(ControlFlow::Break(()))
-                })
-            },
-        );
-        match (refused, any) {
-            (Some(f), _) => Err(f),
-            // What's wrong shows from the start too, or isn't.
-            (None, false) => Ok(false),
-            (None, true) => ended.map(|_| true).map_err(failure),
+            };
+            let flow = handed.unwrap_or_else(|f| {
+                refused = Some(f);
+                ControlFlow::Break(())
+            });
+            stopped = flow.is_break();
+            Ok(flow)
+        };
+        let from = Some(self.from_ns);
+        let ended = pieria_audio::each_block_timed(&source, Some(stream), &limits, from, each);
+        if let Some(f) = refused {
+            return Err(f);
         }
+        // Without any, what's wrong shows from the start too, or isn't.
+        if !any {
+            return Ok(false);
+        }
+        ended.map_err(failure)?;
+        if !stopped {
+            let _ = timeline.finish(&mut |audio| block(audio, &fed, None))?;
+        }
+        Ok(true)
     }
 }

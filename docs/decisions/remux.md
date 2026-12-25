@@ -94,6 +94,9 @@ codec.
   later keyframe finds when that keyframe is decoded, leaves out the frames before it, and gives
   the from-start copy's audio byte for byte. ffmpeg's restart starts its frames afresh near the
   keyframe, so its segments don't meet the earlier copy's exactly.
+- The samples follow the source's own times, as `transcode`'s do (**Lost audio** in `transcode.md`):
+  silence stands where the source's audio is missing, as ffmpeg's FLAC leaves the gap in its
+  times, so the sound after it stays in step.
 - A later copy starts reading the audio near its keyframe, as `transcode`'s later runs with FLAC
   or ALAC do.
 - Video no longer waits for audio once the converted audio has ended, so a short track doesn't

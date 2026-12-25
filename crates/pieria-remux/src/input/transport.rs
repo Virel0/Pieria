@@ -213,16 +213,14 @@ pub fn transport_start<S: Source + ?Sized>(
     loop {
         let from = end.saturating_sub(stretch);
         let mut found = None;
-        let mut before = i64::MIN;
+        let mut rises = Rises::default();
         let look = |p: &Payload, marked: bool| {
             let Some(pts) = p.pts.map(|t| unwrapped(origin, t)) else {
                 return Ok(ControlFlow::Continue(()));
             };
-            let decoded = p.dts.map_or(pts, |t| unwrapped(origin, t));
-            if decoded < before {
+            if !rises.next(pts, p.dts.map(|t| unwrapped(origin, t))) {
                 return Err(unsupported(JUMPS_BACK));
             }
-            before = decoded;
             if pts <= time && (marked || is_keyframe(kind, &p.data)) && has_headers(kind, &p.data) {
                 found = Some(Start {
                     at: p.offset,
@@ -236,6 +234,44 @@ pub fn transport_start<S: Source + ?Sized>(
             return Ok(found);
         }
         stretch = stretch.saturating_mul(2);
+    }
+}
+
+/// The most frames stored after one that's shown later than they are (H.264's and H.265's largest
+/// picture buffers).
+const REORDERED: u32 = 16;
+
+/// Whether a stream's times rise as its frames are stored.
+#[derive(Default)]
+struct Rises {
+    /// Whether a frame has given a decoding time.
+    stated: bool,
+    /// The latest time so far.
+    latest: Option<i64>,
+    /// The frames since the one that had it.
+    since: u32,
+}
+
+impl Rises {
+    /// Whether they still do with a frame shown at `pts` and decoded at `dts`, if given. A frame
+    /// without one is decoded when it's shown (H.222.0, 2.4.3.7). But some muxers never give any, and
+    /// their frames' times fall where they're shown out of order: for a few frames, where a clock
+    /// that jumped back stays behind.
+    fn next(&mut self, pts: i64, dts: Option<i64>) -> bool {
+        if dts.is_some() && !self.stated {
+            *self = Self {
+                stated: true,
+                ..Self::default()
+            };
+        }
+        let time = dts.unwrap_or(pts);
+        let latest = *self.latest.get_or_insert(time);
+        if time >= latest {
+            (self.latest, self.since) = (Some(time), 0);
+            return true;
+        }
+        self.since += 1;
+        !self.stated && self.since <= REORDERED && time >= latest.saturating_sub(REORDER)
     }
 }
 

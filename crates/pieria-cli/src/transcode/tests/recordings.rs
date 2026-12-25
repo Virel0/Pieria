@@ -145,3 +145,33 @@ fn a_clock_that_ends_before_it_starts_is_refused_whichever_segment_a_run_starts_
         assert!(!out.exists(), "{run}");
     }
 }
+
+#[test]
+fn each_picture_is_told_with_its_shape_in_the_source() {
+    // From the second group on, a 4:3 picture in place of square pixels: the aspect code of the
+    // sequence header, four bits after its start code and size.
+    let changed = edited("mpeg2-open-gop-176x144.ts", |n, packet| {
+        for at in 0..packet.len() - 8 {
+            if n >= 9 && packet[at..].starts_with(&[0, 0, 1, 0xB3]) {
+                packet[at + 7] = packet[at + 7] & 0x0F | 0x20;
+            }
+        }
+        true
+    });
+    let changed = saved("recording-shapes.ts", &changed);
+    let shapes = std::cell::RefCell::new(Vec::new());
+    let seen = |shape| shapes.borrow_mut().push(shape);
+    let (got, _, ended) = decoded_seeing(std::path::Path::new(&*changed), None, Some(&seen));
+    assert_eq!(ended, Ok(24));
+    let shapes = shapes.into_inner();
+    assert_eq!(shapes.len(), got.len());
+    let size = [176, 144];
+    let first = shapes
+        .iter()
+        .take_while(|s| **s == Some((size, [1, 1])))
+        .count();
+    // The changed group starts at the 14th picture stored, all of those before it shown sooner.
+    assert_eq!(first, 13);
+    let after = Some((size, [12, 11]));
+    assert!(shapes[first..].iter().all(|s| *s == after), "{shapes:?}");
+}

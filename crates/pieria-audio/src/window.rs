@@ -11,7 +11,7 @@ use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 use pieria_probe::Codec;
 
-use crate::sink::Sink;
+use crate::sink::{Sink, Timed};
 use crate::{Decoded, decode};
 
 /// How long before the time asked for a seek starts reading, so the decoder has settled (a
@@ -27,6 +27,8 @@ pub(crate) struct Seek<'a> {
     told: Option<&'a Cell<i64>>,
     /// Where the time a transport stream states for each block is told.
     stated: Option<&'a Cell<Option<u64>>>,
+    /// Where the place each block's own time gives it is told.
+    timed: Option<&'a Cell<Option<Timed>>>,
     /// Where frames handed out with part of their audio damaged are counted.
     damaged: Option<&'a AtomicU64>,
 }
@@ -43,9 +45,17 @@ impl<'a> Seek<'a> {
         if let Some(stated) = self.stated {
             sink.tell_stated(stated);
         }
+        if let Some(timed) = self.timed {
+            sink.tell_timed(timed);
+        }
         if let Some(damaged) = self.damaged {
             sink.count_damage(damaged);
         }
+    }
+
+    /// Whether blocks' own times are asked for.
+    pub(crate) fn times(&self) -> bool {
+        self.timed.is_some()
     }
 
     /// This seek, counting frames handed out with part of their audio damaged in `damaged`.
@@ -122,6 +132,37 @@ pub fn each_block_stated<S: Source + Sync + ?Sized>(
         ..Seek::default()
     };
     let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, stated.get());
+    decode(
+        source,
+        stream,
+        limits,
+        Threads::ONE,
+        &seek,
+        &mut |_| {},
+        &mut each,
+    )
+}
+
+/// Decodes as [`each_block`](crate::each_block) does, or with `from_ns` from a little before that
+/// time as [`each_block_from`] does, telling `each` with every block where its container's own time
+/// for it puts it ([`Timed`]): in a Matroska block, an MP4 sample or a transport stream's PES
+/// packet with a time, that of the first block decoded from it. Its other blocks have none, and
+/// neither do other files' or PCM's in MP4. Where frames were lost or left out, the times say so and
+/// the count of samples doesn't.
+pub fn each_block_timed<S: Source + Sync + ?Sized>(
+    source: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+    from_ns: Option<u64>,
+    mut each: impl FnMut(&Audio<'_>, &[u32], Option<Timed>) -> Result<ControlFlow<()>, Error>,
+) -> Result<Decoded, Error> {
+    let timed = Cell::new(None);
+    let seek = Seek {
+        from_ns,
+        timed: Some(&timed),
+        ..Seek::default()
+    };
+    let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, timed.get());
     decode(
         source,
         stream,

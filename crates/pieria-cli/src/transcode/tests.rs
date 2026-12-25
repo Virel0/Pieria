@@ -336,6 +336,15 @@ fn decoded_on_the_processor(path: &std::path::Path) -> OnProcessor {
 /// [`decoded_on_the_processor`], reading from where a run from a segment that starts at `at`
 /// nanoseconds reads.
 fn decoded_from(path: &std::path::Path, at: Option<i64>) -> OnProcessor {
+    decoded_seeing(path, at, None)
+}
+
+/// [`decoded_from`], telling `seen` each picture's shape in the source.
+fn decoded_seeing(
+    path: &std::path::Path,
+    at: Option<i64>,
+    seen: Option<&dyn Fn(Option<shapes::Shape>)>,
+) -> OnProcessor {
     use crate::gpu_decode::container::tests::crc32;
     use crate::gpu_decode::run::Stopped;
     let limits = Limits::default();
@@ -376,6 +385,7 @@ fn decoded_from(path: &std::path::Path, at: Option<i64>) -> OnProcessor {
     let processing = video::Processing {
         wanted: &wanted,
         script: None,
+        seen,
     };
     let (mut got, mut told) = (Vec::new(), Vec::new());
     let threads = Some(pieria_core::Threads::new(2));

@@ -23,6 +23,7 @@ use pieria_gpu::decode::{Codec, Frame};
 use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
 
 use super::placement::DecodedOn;
+use super::shapes::{Shape, Shapes};
 use super::vc1::Watch;
 use crate::gpu_decode::burn::{Script, Times};
 use crate::gpu_decode::container::Presented;
@@ -129,6 +130,9 @@ impl Input<'_> {
 pub(crate) struct Processing<'a> {
     pub(crate) wanted: &'a Wanted,
     pub(crate) script: Option<&'a Script>,
+    /// What hears of each picture's shape in the source, where that's known, just before the
+    /// picture is handed on.
+    pub(crate) seen: Option<&'a dyn Fn(Option<Shape>)>,
 }
 
 /// Where each picture goes, with its time in nanoseconds on the file's timeline.
@@ -191,6 +195,10 @@ pub(crate) fn decode<'f>(
     let tick = elementary.tick();
     let (times, undecided) = times(decoder, tick, &|| super::vc1::delayed(input, &limits))?;
     let presented = Rc::new(RefCell::new(times));
+    let by_container = super::aspect::by_container(input.file, input.stream.id);
+    let mut shapes = Shapes::new(input.codec, !by_container);
+    shapes.read(0, elementary.config());
+    let shapes = RefCell::new(shapes);
     let batch = Batch {
         items: BATCH_FRAMES,
         bytes: BATCH_BYTES,
@@ -217,6 +225,7 @@ pub(crate) fn decode<'f>(
             elementary: &elementary,
             pending: elementary.config().iter().cloned().collect(),
             presented: &presented,
+            shapes: &shapes,
             watch: undecided
                 .then(|| Watch::new(elementary.config(), &limits))
                 .flatten(),
@@ -244,6 +253,9 @@ pub(crate) fn decode<'f>(
                 .map(|pts| nanoseconds(pts, tick))
                 .ok_or_else(|| io::Error::other("a picture of no frame read"))?;
             timed.rising(ns)?;
+            if let Some(seen) = processing.seen {
+                seen(shapes.borrow().of(frame.tag));
+            }
             out(frame, ns)
         };
         let mut next = || units.next(packets);
@@ -352,6 +364,7 @@ struct Units<'e> {
     /// Units of the frame being handed on.
     pending: VecDeque<Vec<u8>>,
     presented: &'e RefCell<Presented>,
+    shapes: &'e RefCell<Shapes>,
     /// What reads the frames for what their timestamps are, until they say.
     watch: Option<Watch>,
 }
@@ -368,8 +381,9 @@ impl Units<'_> {
                 return Ok(None);
             };
             let packet = packet.map_err(failure)?;
-            self.presented.borrow_mut().read(packet.pts);
+            let number = self.presented.borrow_mut().read(packet.pts);
             let units = self.elementary.units(&packet.data).map_err(failure)?;
+            self.shapes.borrow_mut().read(number, &units);
             let read = (units.as_slice(), packet.pts);
             super::vc1::watched(&mut self.watch, read, &mut self.presented.borrow_mut());
             if let [unit] = units.as_slice()

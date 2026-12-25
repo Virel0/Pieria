@@ -109,7 +109,8 @@ impl<'a> MkvFile<'a> {
             if v.display_width.is_none() {
                 let [width, height] = video.size.map(u64::from);
                 let shown = video.aspect.map(|a| a.map(u64::from));
-                v.display_width = shown.map(|[w, h]| (width * w + h / 2) / h.max(1));
+                // At least 1: a display size of 0 is none at all.
+                v.display_width = shown.map(|[w, h]| ((width * w + h / 2) / h.max(1)).max(1));
                 v.display_height = shown.map(|_| height);
             }
             // The source's colour stays where the pictures keep it; tone-mapped or given

@@ -66,14 +66,14 @@ pub(super) fn encode(
         {
             return Ok(());
         }
-        decoded(name, wanted.stream, &mut |audio, speakers| {
+        decoded(name, (wanted.stream, zero_ns), &mut |audio, speakers| {
             block(audio, speakers, None)
         })
     })
 }
 
-/// What takes decoded blocks: each with the speakers its channels feed and, where decoding didn't
-/// start with the stream, its first sample's number in it.
+/// What takes decoded blocks: each with the speakers its channels feed and, for the first where
+/// decoding didn't start with the stream, its first sample's number in it.
 type Take<'a> = dyn FnMut(&Audio<'_>, &[u32], Option<u64>) -> Result<ControlFlow<()>, Failure> + 'a;
 
 /// Encodes the blocks `read` hands on, as [`encode`] says.
@@ -174,8 +174,6 @@ pub(super) struct Job<'w> {
     start: Option<Start>,
     /// Samples decoded so far, or passed over before the first one decoded.
     seen: u64,
-    /// Whether samples were kept yet.
-    taking: bool,
     /// The channels and rate decoded, once the first block came.
     source: Option<(u8, u32)>,
     mixing: Option<Mixing>,
@@ -214,7 +212,6 @@ impl<'w> Job<'w> {
             zero_ns,
             start: None,
             seen: 0,
-            taking: false,
             source: None,
             mixing: None,
             compressing: wanted.compress.map(Compressing::new),
@@ -226,11 +223,10 @@ impl<'w> Job<'w> {
         }
     }
 
-    /// Says that the next block starts at sample `at` of the stream, where that's known: each
-    /// says it better than the one before (`pieria_audio::each_block_from`), so it counts until
-    /// samples are kept, which then follow on from each other.
+    /// Says that the next block starts at sample `at` of the stream, where decoding didn't start
+    /// with the stream: the first block says so, and the rest follow on from each other.
     fn resume(&mut self, at: Option<u64>) {
-        if let Some(at) = at.filter(|_| !self.taking) {
+        if let Some(at) = at {
             self.seen = at;
         }
     }
@@ -262,7 +258,6 @@ impl<'w> Job<'w> {
         let skip = usize::try_from(start.cut.saturating_sub(seen))
             .unwrap_or(usize::MAX)
             .min(len);
-        self.taking |= skip < len;
         // A later run that starts past the audio's end still says what the stream is where the
         // full run has audio, so both end alike: with no frames in these segments.
         let full_has_audio = seen + len as u64 > start.before;
