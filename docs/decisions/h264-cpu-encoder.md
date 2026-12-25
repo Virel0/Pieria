@@ -45,7 +45,7 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   Hadamard sums and a constant of 4 a block, and had neither a source nor a measurement for any of
   them. No encoder's source was opened for it, but it resembles what libx264 is generally known to
   do, and that general knowledge can't be ruled out as where it came from. So this part was chosen
-  again from measurements of how well a cost says a picture's bits
+  again from this project's own measurements of how well a cost says a picture's bits
   (`docs/benchmarks/2026-12-25-h264-look-ahead.md`):
   - *Half size* is the smallest that doesn't lose accuracy; full size takes three times as long.
   - *Blocks of 8* give each macroblock its vector, and 16 did worse on some clips.
@@ -74,15 +74,20 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
   any number of threads. The tests hold streams, noise and cuts among them, to the buffer of
   annex C; the bound isn't a proof, as a picture's last macroblocks are estimated.
-- **Where the buffer can still run empty:** a scene that needs the coarsest quantiser and more
-  bits than come in lives on what the buffer holds. Once the look ahead shows one, everything goes
-  at that quantiser. Before that nothing says it is coming, so the pictures seen are to leave two
-  fifths of the buffer, or no less than there is. Of 960 pairs of synthetic scenes at 320x180, 75
-  pictures each, the coarsest quantiser from the start would have lasted in 725, and this did in
-  709; the version before failed 34 of 619. In the 16 the first scene had spent what the second,
-  some 1.4 to 1.6 times the rate at that quantiser, needed later on. Of 379 random clips where it
-  would have lasted, five failed. Keeping back three fifths cost clip D 8 % more bits by SSIM than
-  two fifths.
+- **Past the coarsest quantiser** a picture still has a way to take fewer bits: λ goes on growing as
+  if there were quantisers up to 75, so that blocks and at last whole macroblocks go without levels
+  that mend little for their bits, and intra macroblocks keep their means alone or nothing. Before,
+  a scene that needed the coarsest quantiser and more bits than came in lived on what the buffer
+  held, and ran it empty if the scene before had spent that. Coding a picture again would not have
+  helped, as those were at the coarsest quantiser already. How many times its estimate a picture
+  really took is made up for in the next ones, and a macroblock that takes an eighth of what its
+  picture has left is coded again coarser: at most 42 of 490,000 on the benchmark's clips.
+- **What the buffer was tried on:** 960 pairs of synthetic scenes at 320x180, 75 pictures each. It
+  never ran empty, nor in the 235 of them where the coarsest quantiser from the start would have
+  emptied it; the version before failed 230. Of 1,280 random clips two failed, at one picture a
+  second and five bits a macroblock, where that quantiser took 80 and 570 times what came in. Of
+  777 random streams of any size and rate none failed that had 8 bits a macroblock, 150 more for
+  the picture and a buffer of two pictures.
 - **Memory is bounded up front:** the pictures waiting, in work and kept for others to be
   predicted from may take sixteen times what the host's `Limits` allow one allocation, 1 GiB by
   default. Fewer pictures are in work at once where that is too much, and a size is refused at
@@ -117,8 +122,8 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
 - **The same bytes** come out for the same input and settings at any thread count, and on every
   architecture: nothing a row reads depends on when it is coded. Floating point is used by the
   rate control alone, and only operations every machine rounds alike.
-- **No `unsafe` outside `simd`:** a reconstructed picture is kept as one strip for each macroblock row, one
-  thread's alone while it is made and never changed once others may read it. Strips have the
+- **No `unsafe` outside `simd`:** a reconstructed picture is kept as one strip for each macroblock
+  row, one thread's alone while it is made and never changed once others may read it. Strips have the
   picture's edges repeated beside them and are read where they lie. The first version copied the
   lines a row's vectors can reach into a window for each row, some 20 MB a picture and reference
   at 1080p, which B pictures would have doubled.

@@ -1,10 +1,10 @@
 //! The choice between Intra_16x16, Intra_4x4 and Intra_8x8 luma prediction.
 
 use super::{Analyst, Luma, NO_MODE, Near};
-use crate::blocks::{Pattern, bits_8x8, code_4x4, code_8x8, code_16x16, part};
+use crate::blocks::{Pattern, bits_8x8, code_4x4, code_8x8, code_16x16, level_bits, part};
 use crate::intra::{self, Edges, Modes, filtered, luma_16x16, square_allowed};
 use crate::mb::{Kind, Mb};
-use crate::pixels::{satd, satd_4x4, satd_8x8};
+use crate::pixels::{satd, satd_4x4, satd_8x8, squares};
 use crate::plane::Bench;
 use crate::tables::BLOCK_XY;
 
@@ -52,15 +52,19 @@ impl Analyst {
         out: &mut Vec<i16>,
     ) -> Luma {
         let (mode, mut y, cost) = self.best_16x16(source, near);
-        let limit = limit.min(cost);
-        let four = self.nxn(source, near, limit, false);
-        let limit = four.as_ref().map_or(limit, |t| t.luma.cost);
-        let eight = self.nxn(source, near, limit, true);
-        if let Some(trial) = eight.or(four) {
-            out.extend_from_slice(&trial.levels);
-            return trial.luma;
-        }
-        let pattern = code_16x16(source, &mut y, &self.intra, out);
+        let pattern = if self.thrift > 0 {
+            self.thrifty_16x16(source, &mut y, out)
+        } else {
+            let limit = limit.min(cost);
+            let four = self.nxn(source, near, limit, false);
+            let limit = four.as_ref().map_or(limit, |t| t.luma.cost);
+            let eight = self.nxn(source, near, limit, true);
+            if let Some(trial) = eight.or(four) {
+                out.extend_from_slice(&trial.levels);
+                return trial.luma;
+            }
+            code_16x16(source, &mut y, (&self.intra, true), out)
+        };
         Luma {
             mb: Mb {
                 kind: Kind::I16x16,
@@ -74,6 +78,32 @@ impl Analyst {
             modes: [intra::DC; 16],
             cost,
         }
+    }
+
+    /// Codes an Intra_16x16 macroblock's luma over `picture`, its prediction, with all its levels,
+    /// the blocks' means or nothing, whichever costs the least.
+    fn thrifty_16x16(
+        &self,
+        source: &[[u8; 16]; 16],
+        picture: &mut [[u8; 16]; 16],
+        out: &mut Vec<i16>,
+    ) -> Pattern {
+        let (start, before) = (out.len(), *picture);
+        let mut best = (Pattern::default(), squares(source, &before));
+        for all in [false, true] {
+            let (from, mut coded) = (out.len(), before);
+            let pattern = code_16x16(source, &mut coded, (&self.intra, all), out);
+            let bits = level_bits(out.get(from..).unwrap_or_default(), 16);
+            let cost = squares(source, &coded).saturating_add(self.lambda.of_squares(bits));
+            if cost < best.1 {
+                best = (pattern, cost);
+                *picture = coded;
+                out.drain(start..from);
+            } else {
+                out.truncate(from);
+            }
+        }
+        best.0
     }
 
     /// The macroblock coded block by block with 4x4 or 8x8 prediction, each block from the

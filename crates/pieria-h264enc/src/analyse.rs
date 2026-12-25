@@ -5,8 +5,8 @@ mod intra;
 #[cfg(test)]
 mod tests;
 
-use crate::blocks::{code_chroma, level_bits, most_bits, predict_chroma};
-use crate::cost::Lambda;
+use crate::blocks::{code_chroma, code_inter_chroma, level_bits, most_bits, predict_chroma};
+use crate::cost::{Lambda, THRIFT};
 use crate::intra::Around;
 use crate::mb::{Kind, Lists, Mb, Vector};
 use crate::mvpred;
@@ -14,6 +14,7 @@ use crate::mvpred::Motion;
 use crate::pixels::squares;
 use crate::plane::{Samples, Window};
 use crate::quant::Quant;
+use crate::tables::MAX_QP;
 
 /// Standing for the prediction mode of a 4x4 block that isn't there.
 pub(crate) const NO_MODE: u8 = 0xFF;
@@ -58,6 +59,7 @@ pub(crate) struct Coded {
 #[derive(Clone, Copy)]
 pub(crate) struct Analyst {
     qp: u8,
+    thrift: u8,
     lambda: Lambda,
     intra: Quant,
     inter: Quant,
@@ -86,17 +88,23 @@ struct Luma {
 }
 
 impl Analyst {
-    pub(crate) fn new(qp: u8) -> Self {
+    /// Coding at the quantiser `steps`, or past the coarsest, by up to [`THRIFT`], at that one but
+    /// spending fewer bits still, the more so the further.
+    pub(crate) fn new(steps: u8) -> Self {
+        let steps = steps.min(MAX_QP + THRIFT);
+        let qp = steps.min(MAX_QP);
         Self {
             qp,
-            lambda: Lambda::new(qp),
+            thrift: steps - qp,
+            lambda: Lambda::new(steps),
             intra: Quant::new(qp, true),
             inter: Quant::new(qp, false),
         }
     }
 
-    pub(crate) fn qp(&self) -> u8 {
-        self.qp
+    /// The steps [`Analyst::new`] was given.
+    pub(crate) fn steps(&self) -> u8 {
+        self.qp + self.thrift
     }
 
     /// Codes a macroblock, of a P or B picture if `from` says what it may predict from; its levels
@@ -123,7 +131,9 @@ impl Analyst {
             squares(&source.y, &samples.y) + chroma + self.lambda.of_squares(level_bits(levels, 16))
         };
         if most_bits(levels) <= PCM_BITS
-            && (levels.len() < 128 || cost(&coded.samples) <= self.lambda.of_squares(RAW_BITS))
+            && (levels.len() < 128
+                || self.thrift > 0
+                || cost(&coded.samples) <= self.lambda.of_squares(RAW_BITS))
         {
             return coded;
         }
@@ -155,7 +165,11 @@ impl Analyst {
         out: &mut Vec<i16>,
     ) -> Coded {
         let (mode, mut c) = predict_chroma(&source.c, &near.chroma);
-        let pattern = code_chroma(&source.c, &mut c, self.qp, out);
+        let pattern = if self.thrift > 0 {
+            code_inter_chroma(&source.c, &mut c, (self.qp, self.lambda), out)
+        } else {
+            code_chroma(&source.c, &mut c, self.qp, out)
+        };
         let mut mb = luma.mb;
         mb.chroma_mode = mode;
         mb.cbp |= pattern.cbp;

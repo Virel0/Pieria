@@ -9,7 +9,7 @@ use pieria_core::{Error, Limits, Threads};
 use crate::flow::Flow;
 use crate::look::Look;
 use crate::params::{Header, PYRAMID, Role, Shape};
-use crate::picture::{self, Output, Picture, Pool, References};
+use crate::picture::{self, Output, Picture, Pool, References, Size};
 use crate::plan::{self, Waiting};
 use crate::rate::{Control, LAG, Load, Rate};
 use crate::tables::MAX_QP;
@@ -76,7 +76,7 @@ pub struct Encoder<'f> {
     next: Next,
     control: Control,
     /// The sizes, once they are known, of the pictures the control hasn't heard of.
-    sizes: VecDeque<Arc<OnceLock<u64>>>,
+    sizes: VecDeque<Arc<OnceLock<Size>>>,
     /// How many may be in work at once.
     most: usize,
 }
@@ -351,7 +351,7 @@ impl Encoder<'_> {
                 break;
             };
             self.work_until(|| size.get().is_some())?;
-            self.control.done(size.get().copied().unwrap_or(0));
+            self.control.done(size.get().copied().unwrap_or_default());
         }
         let quantiser = self.control.next(waiting.load(role), &self.after());
         let Waiting {
@@ -391,7 +391,7 @@ impl Encoder<'_> {
             (pool, self.settings.reconstruction),
         );
         let picture = Arc::new(picture);
-        self.sizes.push_back(Arc::clone(&picture.bits));
+        self.sizes.push_back(Arc::clone(&picture.size));
         self.flow.push(Arc::clone(&picture), references);
         self.coding.push_back(Coding {
             number,

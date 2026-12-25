@@ -126,8 +126,30 @@ fn no_picture_comes_late_where_the_coarsest_quantiser_would_do() {
 }
 
 #[test]
+fn no_picture_comes_late_where_even_the_coarsest_quantiser_takes_too_much() {
+    let target = 40_000;
+    let rate = Rate::Bits {
+        target,
+        most: target,
+        buffer: 2 * target,
+    };
+    for (a, b) in [("still", "noise"), ("large", "noise"), ("noise", "large")] {
+        let raw = [scene(a, 0..50), scene(b, 50..100)].concat();
+        let left = |rate| {
+            let coded = encoded(Settings { rate, ..SCENE }, 100, 4, &raw).unwrap();
+            least(&coded, (4e4, 8e4), 25.0) / 8e4
+        };
+        let (coarsest, least) = (left(SCENE.rate), left(rate));
+        println!("{a} then {b}: {least:.2}, at the coarsest quantiser {coarsest:.2}");
+        assert!(coarsest < 0.0);
+        assert!(least >= 0.0, "{a} then {b}: {least:.2}");
+    }
+}
+
+#[test]
 fn an_easy_scene_after_a_hard_one_soon_has_the_rate_again() {
-    // Noise takes several times this at any quantiser.
+    // Noise would take several times this at any quantiser, so it leaves the buffer low and the rate
+    // overspent.
     let target = 60_000;
     let rate = Rate::Bits {
         target,
@@ -142,7 +164,7 @@ fn an_easy_scene_after_a_hard_one_soon_has_the_rate_again() {
     };
     let seconds: Vec<f64> = (0..10).map(second).collect();
     println!("{seconds:.2?}");
-    assert!(seconds[..4].iter().all(|&s| s > 2.0));
+    assert!(seconds[..4].iter().sum::<f64>() > 4.0);
     assert!(seconds[7..].iter().all(|&s| s > 0.7), "{seconds:.2?}");
 }
 

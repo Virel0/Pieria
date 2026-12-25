@@ -10,6 +10,10 @@ use crate::mb::Vector;
 /// `16 · sqrt(0.85 · 2^((QP − 12) / 3))` for QP 0 to 5, each step of six doubling it, in 256ths.
 const LAMBDA: [u32; 6] = [944, 1_060, 1_190, 1_335, 1_499, 1_682];
 
+/// The most steps past the coarsest quantiser's that [`Lambda::new`] takes: there λ has blocks go
+/// without what mends little for its bits.
+pub(crate) const THRIFT: u8 = 24;
+
 /// λ at one QP, in sixteenths.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Lambda(u32);
@@ -30,7 +34,7 @@ impl Lambda {
     /// Sullivan and Wiegand have it.
     #[inline(always)]
     pub(crate) fn of_squares(self, bits: u32) -> u32 {
-        (self.0 * self.0 / 16 * bits) >> 4
+        (self.0 * self.0 / 16).saturating_mul(bits) >> 4
     }
 
     /// What coding vector `mv` with prediction `from` costs.

@@ -16,6 +16,7 @@
 use std::collections::VecDeque;
 
 use crate::params::Role;
+use crate::picture::Size;
 use crate::tables::MAX_QP;
 
 /// How many pictures before one the last size is that its quantiser depends on. It is no fewer
@@ -77,6 +78,11 @@ const SPARE: f64 = 0.15;
 const OVER: f64 = 5.0;
 const BESIDE: f64 = 1.0;
 
+/// How much of what pictures took more than their estimates counts on in each that follows, and the
+/// most times an estimate that is.
+const SHORT: f64 = 0.9;
+const MOST_SHORT: f64 = 2.0;
+
 /// The finest quantiser: past it a coarser one looks the same.
 const FINEST: f64 = 10.0;
 
@@ -100,10 +106,9 @@ pub enum Rate {
         /// The rate a decoder's buffer fills at, no less than `target`.
         most: u64,
         /// The bits it holds. Pictures are held to sizes at which a decoder that waits until it
-        /// is nine tenths full has each in time. Some may still come late in a scene that even
-        /// the coarsest quantiser spends more on than the rate has: always if that quantiser
-        /// alone would empty the buffer, and else only if what went before had spent what the
-        /// scene needs, as no more than the twelve pictures waiting are known.
+        /// is nine tenths full has each in time: where even the coarsest quantiser spends more
+        /// than the rate has, blocks go without what mends the least. Some may still come late at
+        /// rates that have next to no bits for each macroblock, about five or fewer.
         buffer: u64,
     },
 }
@@ -164,6 +169,8 @@ pub(crate) struct Control {
     usual: [[f64; 2]; 4],
     keys: f64,
     weights: f64,
+    /// How many times its estimate a picture lately took, 1 or more.
+    short: f64,
     /// Pictures given a quantiser since something new came.
     since: usize,
     /// The quantiser P pictures have now, if any picture has been given one.
@@ -227,6 +234,7 @@ impl Control {
             usual: [[0.0; 2]; 4],
             keys: 0.0,
             weights: 0.0,
+            short: 1.0,
             since: 0,
             base: None,
         }
@@ -243,7 +251,7 @@ impl Control {
     }
 
     /// Takes the size of the oldest picture not known yet.
-    pub(crate) fn done(&mut self, bits: u64) {
+    pub(crate) fn done(&mut self, size: Size) {
         let Some(Flying { load, qp, past, .. }) = self.flying.pop_front() else {
             return;
         };
@@ -255,7 +263,9 @@ impl Control {
         else {
             return;
         };
-        let bits = bits as f64;
+        let bits = size.bits as f64;
+        let short = bits / size.estimate.max(1) as f64;
+        self.short = short.clamp(1.0 + SHORT * (self.short - 1.0), MOST_SHORT);
         if past.is_none() {
             self.learn(&load, qp, bits);
         }
@@ -383,7 +393,7 @@ impl Control {
         });
         Quantiser {
             qp,
-            most: allowed as u64,
+            most: (allowed / self.short) as u64,
         }
     }
 
@@ -513,7 +523,11 @@ mod tests {
         let mut out = Vec::new();
         for n in 0..count {
             while waiting.len() > control.lag() {
-                control.done(waiting.pop_front().unwrap());
+                let bits = waiting.pop_front().unwrap();
+                control.done(Size {
+                    bits,
+                    estimate: bits,
+                });
             }
             let load = load(n);
             let quantiser = control.next(load, &[]);

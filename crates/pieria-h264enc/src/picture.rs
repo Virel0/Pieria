@@ -91,9 +91,9 @@ pub(crate) struct Picture {
     coder: Chain<Syntax, Option<Coder>>,
     /// Whether decoders' reconstruction is asked for.
     reconstruct: bool,
-    /// What comes of it, and its bits, which outlive the picture.
+    /// What comes of it, and its size, which outlive the picture.
     pub(crate) output: Arc<Output>,
-    pub(crate) bits: Arc<OnceLock<u64>>,
+    pub(crate) size: Arc<OnceLock<Size>>,
 }
 
 /// What comes of a picture, once all is done. It outlives the picture, whose samples go back to
@@ -115,6 +115,13 @@ impl Output {
             Err(shared) => shared.0.get().cloned(),
         }
     }
+}
+
+/// The bits a picture took, and what they were estimated at while its rows were coded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Size {
+    pub(crate) bits: u64,
+    pub(crate) estimate: u64,
 }
 
 /// The pictures one is predicted from, by list: the one before it and the one after it.
@@ -157,7 +164,7 @@ impl Picture {
             coder: Chain::new(Some(coder)),
             reconstruct,
             output: Arc::default(),
-            bits: Arc::default(),
+            size: Arc::default(),
         }
     }
 
@@ -213,7 +220,11 @@ impl Picture {
                             Vec::new()
                         };
                         nal(&mut unit, self.header.nal_byte(), &coder.finish());
-                        let _ = self.bits.set(8 * unit.len() as u64);
+                        let rows = self.lines.iter().map(|line| line.bits(self.columns));
+                        let _ = self.size.set(Size {
+                            bits: 8 * unit.len() as u64,
+                            estimate: rows.map(|[bits, _]| u64::from(bits)).sum(),
+                        });
                         let whole = self.reconstruct.then(|| self.reconstruction(shape));
                         let _ = self.output.0.set((unit, whole));
                         tell(Event::Done);

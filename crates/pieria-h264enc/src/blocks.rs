@@ -124,7 +124,9 @@ pub(crate) fn code_inter(
             out.get(start..).unwrap_or_default(),
             if eight { 64 } else { 16 },
         );
-        if squares(&wanted, &before) <= squares(&wanted, &coded) + lambda.of_squares(bits) {
+        if squares(&wanted, &before)
+            <= squares(&wanted, &coded).saturating_add(lambda.of_squares(bits))
+        {
             out.truncate(start);
             continue;
         }
@@ -156,11 +158,11 @@ pub(crate) fn level_bits(levels: &[i16], size: usize) -> u32 {
 }
 
 /// Codes an Intra_16x16 macroblock's luma over `picture`, its prediction, which becomes its
-/// reconstruction (8.5.2).
+/// reconstruction (8.5.2): the blocks' means alone if not `all`.
 pub(crate) fn code_16x16(
     source: &[[u8; 16]; 16],
     picture: &mut [[u8; 16]; 16],
-    quant: &Quant,
+    (quant, all): (&Quant, bool),
     out: &mut Vec<i16>,
 ) -> Pattern {
     // Each block's levels and its DC term, by raster place.
@@ -172,7 +174,9 @@ pub(crate) fn code_16x16(
         let w = forward_4x4(&residual::<4, 4>(&part(source, at), &part(picture, at)));
         *dc = w.first().map_or(0, |&v| i32::from(v));
         *levels = without_dc(quant.levels_4x4(&w));
-        if *levels != [0; 16] {
+        if !all {
+            *levels = [0; 16];
+        } else if *levels != [0; 16] {
             pattern.nonzero |= 1 << i;
             pattern.cbp = 15;
         }
@@ -293,7 +297,7 @@ pub(crate) fn code_chroma(
     pattern
 }
 
-/// The same for an inter macroblock, whose levels must mend what their bits cost at `lambda`,
+/// The same for an inter macroblock, or one that must be thrifty, whose levels must mend what their bits cost at `lambda`,
 /// those of other than DC terms by themselves too.
 pub(crate) fn code_inter_chroma(
     source: &[[[u8; 8]; 8]; 2],
@@ -318,7 +322,7 @@ pub(crate) fn code_inter_chroma(
         let mut coded = *picture;
         chroma.add(&mut coded);
         let bits = level_bits(out.get(from..).unwrap_or_default(), 16);
-        let cost = error(&coded) + lambda.of_squares(bits);
+        let cost = error(&coded).saturating_add(lambda.of_squares(bits));
         if cost < best.2 {
             best = (pattern, coded, cost);
             out.drain(start..from);

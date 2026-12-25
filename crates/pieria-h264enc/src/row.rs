@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::analyse::{Analyst, Coded, From, NO_MODE, Near, RAW_BITS};
 use crate::blocks::level_bits;
+use crate::cost::THRIFT;
 use crate::edge::{Bottom, Line};
 use crate::intra::{Around, Edges};
 use crate::mb::{BOTH, Kind, Mb, PAST, Vector};
@@ -30,6 +31,9 @@ pub(crate) const AHEAD: usize = 8;
 /// How many macroblocks are coded between looks at how many bits the picture takes, fewer in
 /// pictures less than four times as wide.
 const HOLD: usize = 8;
+
+/// The bits any macroblock may take, whatever is left for its picture.
+const ONE: u64 = 16;
 
 /// A row coded, before deblocking.
 #[derive(Debug)]
@@ -63,7 +67,7 @@ pub(crate) fn code(
     let vectors = picture.look.vectors(row);
     let still = references[1].as_ref().and_then(|r| r.still(row));
     let mut analyst = Analyst::new(picture.header.qp);
-    let mut raw = false;
+    let mut hold = Hold::default();
     let mut out = Row {
         strip: picture.pool.strip(columns),
         mbs: Vec::with_capacity(columns),
@@ -88,25 +92,28 @@ pub(crate) fn code(
             y: 16 * row,
             width: 16 * columns,
         });
-        if column.is_multiple_of(HOLD.min(columns.div_ceil(4))) {
-            let qp;
-            (qp, raw) = held(picture, row, column);
-            if qp != analyst.qp() {
-                analyst = Analyst::new(qp);
+        if column.is_multiple_of(HOLD.min(columns.div_ceil(8))) {
+            hold = held(picture, row, column);
+            if hold.steps != analyst.steps() {
+                analyst = Analyst::new(hold.steps);
             }
         }
         let start = out.levels.len();
-        let mut coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
-        while coded.mb.kind == Kind::IPcm && !raw && analyst.qp() < MAX_QP {
+        let (coded, some) = loop {
+            let coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
+            let some = estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
+            let raw = coded.mb.kind == Kind::IPcm && !hold.raw;
+            let steps = analyst.steps();
+            if !(raw || some > hold.each) || steps == MAX_QP + THRIFT {
+                break (coded, some);
+            }
             out.levels.truncate(start);
-            analyst = Analyst::new((analyst.qp() + 6).min(MAX_QP));
-            coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
-        }
+            analyst = Analyst::new((steps + 6).min(MAX_QP + THRIFT));
+        };
         let [u, v] = &coded.samples.c;
         out.strip.put(column, &coded.samples.y, [u, v]);
         out.mbs.push(coded.mb);
-        let some = estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
-        let finer = finer(analyst.qp().saturating_sub(picture.header.qp));
+        let finer = finer(analyst.steps().saturating_sub(picture.header.qp));
         for (sum, some) in bits.iter_mut().zip([some, (some * finer) >> 8]) {
             *sum = u32::try_from(some).map_or(u32::MAX, |some| sum.saturating_add(some));
         }
@@ -172,14 +179,24 @@ fn finer(steps: u8) -> u64 {
     (0..steps).fold(256, |times, _| times + times / 7)
 }
 
-/// The quantiser from macroblock `column` of `row` on: the picture's own, or coarser where the
-/// macroblocks before say that at that one the picture would take more bits than it may; and
-/// whether there are bits to spare for raw macroblocks.
+/// How the next macroblocks are coded.
+#[derive(Debug, Clone, Copy, Default)]
+struct Hold {
+    /// The quantiser, or past the coarsest how thrifty to be with it ([`Analyst::new`]).
+    steps: u8,
+    /// Whether there are bits to spare for raw macroblocks.
+    raw: bool,
+    /// The bits past which one is coded again coarser.
+    each: u64,
+}
+
+/// How the macroblocks from `column` of `row` on are coded: at the picture's own quantiser, or
+/// coarser where the ones before say that at that one the picture would take more bits than it may.
 ///
 /// The macroblocks before are those that are done whatever the threads: each row is as far
 /// behind the one above as [`code`] lets it start, and then stays one macroblock behind what
 /// it needs of it.
-fn held(picture: &Picture, row: usize, column: usize) -> (u8, bool) {
+fn held(picture: &Picture, row: usize, column: usize) -> Hold {
     let own = picture.header.qp;
     let (mut bits, mut fine, mut count) = (0, 0, 0);
     // Those of this row and the one above alone: where the picture has turned costly, the rest is
@@ -202,14 +219,17 @@ fn held(picture: &Picture, row: usize, column: usize) -> (u8, bool) {
     let [near, few] = last;
     let mut wanted = (fine * rest / count.max(1)).max(near * rest / few.max(1));
     let raw = room.saturating_sub(wanted) > 2 * HOLD as u64 * u64::from(RAW_BITS);
-    let mut qp = own;
-    while wanted > room && qp < MAX_QP {
+    let mut steps = own;
+    while wanted > room && steps < MAX_QP + THRIFT {
         // A step of the quantiser takes about an eighth of the bits. Where it takes less, as of
         // noise at fine ones, the macroblocks coded meanwhile have it go further the next time.
         wanted -= wanted / 8;
-        qp += 1;
+        steps += 1;
     }
-    (qp, raw)
+    // Some take many times what the ones before did, and a small picture has few after them to make
+    // up for one.
+    let each = (room / 8).max(ONE);
+    Hold { steps, raw, each }
 }
 
 /// What the row below needs of a macroblock.
