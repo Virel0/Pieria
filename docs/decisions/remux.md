@@ -102,7 +102,20 @@ codec.
 - Video no longer waits for audio once the converted audio has ended, so a short track doesn't
   keep the rest of the video in memory.
 - MPEG-TS, and audio Pieria doesn't decode, are refused with status 4 before anything is
-  written. AAC isn't offered beside copied video yet.
+  written.
+
+Decided 2026-12-25: `--audio-codec aac` beside video, in fMP4 and in MPEG-TS, decodes the audio and
+encodes it to AAC, for players that take the video but not its sound.
+- The encoder, its bit rate (`--audio-bitrate`, 192 kbit/s up to two channels and 384 above),
+  fold-down, `--levels`, `--compress` and threads are `pieria transcode`'s, as for FLAC and ALAC.
+- Frames of 1,024 samples start 1,024 before the stream's first sample, as ffmpeg's do. Each segment
+  holds as many as ffmpeg's copy with the same audio settings puts there, at the same times.
+- A later copy keeps the from-start copy's frame times. Its bytes are the same after the run-in
+  `transcode`'s later runs use (`transcode.md`, **Audio**).
+- fMP4 can't hold a time before zero, so there AAC needs `--offset-ms` of 1,000 or more, as in
+  `transcode`. Below that it is refused with status 2, before anything is written. MPEG-TS needs
+  none, since it already starts 1.4 s on.
+- `--audio-bitrate` with a copy, FLAC or ALAC is refused with status 2.
 
 A segment made by Pieria and one made by ffmpeg don't share an init segment (time scales and a
 few header fields differ), so a host should make all of one session's segments with the same

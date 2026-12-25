@@ -4,7 +4,8 @@
 //! ```text
 //! pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
 //!              [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
-//!              [--audio-codec copy|flac|alac] [--channels 1|2|6]
+//!              [--audio-codec copy|aac|flac|alac] [--channels 1|2|6]
+//!              [--audio-bitrate KBPS]
 //!              [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]
 //!              [--threads N]
 //! pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
@@ -31,8 +32,9 @@
 //! core, packets are read on a thread of their own while the segments are written; `--threads 1`
 //! does both on one thread, with the same output.
 //!
-//! Beside video in fMP4, `--audio-codec flac` or `alac` encodes the audio anew without loss
-//! (`remux/converted.rs`), folded down to `--channels` at most (2 by default) as `--levels` says
+//! Beside video, `--audio-codec aac` encodes the audio anew at `--audio-bitrate` (192 by default,
+//! 384 above two channels), and in fMP4 `flac` or `alac` does so without loss
+//! (`remux/converted.rs`). It's folded down to `--channels` at most (2 by default) as `--levels` says
 //! and compressed as `--compress` says, as `pieria transcode` does, on its threads whatever
 //! `--threads` says.
 
@@ -209,7 +211,7 @@ fn beside_video(
     let (mut tracks, mut streams) = choose(report, o, matroska)?;
     let fmp4 = fmp4(o.fmp4, streams.video);
     let convert = converted::wanted(o, fmp4)?;
-    let language = streams.audio.and_then(|a| a.language.as_deref());
+    let heard = streams.audio;
     if convert.is_some() {
         // Only the video is copied.
         (tracks.audio, tracks.audio_samples, streams.audio) = (None, None, None);
@@ -239,14 +241,12 @@ fn beside_video(
                     None => None,
                 };
                 let input = (source, file);
-                Some(Converted::start(scope, (&o.file, w), input, report, from)?)
+                let (c, setup) = Converted::start(scope, (&o.file, w), input, report, from)?;
+                clocks.1 = Some(c.join(&mut muxer, (file, heard), &setup)?);
+                Some(c)
             }
             None => None,
         };
-        if let (Some(c), Muxer::Fmp4(f)) = (&converted, &mut muxer) {
-            f.add_audio(c.track().clone(), language).map_err(failure)?;
-            clocks.1 = Some(c.clock());
-        }
         std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
         if let Muxer::Fmp4(f) = &muxer {
             write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
