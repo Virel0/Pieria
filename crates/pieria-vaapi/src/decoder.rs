@@ -17,8 +17,9 @@ use crate::slots::spares;
 use crate::sys::Session;
 
 /// How many surfaces a decoder has beyond its slots' where its pictures are processed: each keeps
-/// the surface it was made from until it is waited for. Without a spare one the decoder waits. More
-/// were slower (`docs/benchmarks/2026-12-25-transcode-surfaces.md`).
+/// the surface it was made from until it is waited for. Without a spare one the decoder waits for
+/// that picture's job, never for the encoder. More were no faster
+/// (`docs/benchmarks/2026-12-25-transcode-surfaces.md`).
 const SOURCES: usize = 2;
 
 /// Where decoded pictures go: called with each in output order.

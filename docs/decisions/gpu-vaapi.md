@@ -89,7 +89,10 @@ Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it 
 - **How many spares.** As many as the pictures an encoder may hold: two waiting for it, one being
   handed over at each end, the first of the next segment and the three it keeps. Together they take
   at most four times `Limits::max_allocation`, and there are none where one surface is larger than
-  that limit. With fewer, pictures are copied.
+  that limit. With fewer, pictures are copied. Where pictures are processed, two spare ones are
+  enough for the decoder: without one it waits for the job on the picture just made, on its own
+  thread, and never for the encoder. An encoder slowed to 25 ms a picture got the same bytes with
+  two, one and none.
 - **Not lent:** pictures cropped on the left or the top, since VA-API's encoders read from the
   surface's corner, and range-mapped VC-1. These are read out.
 - **Waiting.** A surface is claimed for the length of a wait, and from `vaBeginPicture` to
@@ -116,9 +119,12 @@ mapping, subtitles and Dolby Vision aren't done here: they stay with the Vulkan 
 Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within
 0.0003 of each other at 720, 480 and 360 rows. Encoded almost without loss, the driver's is up to
 0.0006 lower at 720 and 480 rows and up to 0.0018 lower at 360. At such reductions it lets fine
-detail alias, and at 360 rows the encodes are 10 to 21 % larger for it. ffmpeg's `scale_vaapi`
-gives the same pictures. The output was the same from run to run.
-So it is used, and sharing surfaces with Vulkan as dma-bufs, which would keep the shader's
+detail alias, and at 360 rows and one QP the encodes are 10 to 21 % larger than the shader's.
+ffmpeg's `scale_vaapi` gives the same pictures. The output was the same from run to run.
+Halving a picture before the last step was tried, as that takes fewer bits at the same QP. It isn't
+done: at equal VMAF or SSIM against the source, over four QPs, its files were larger on both films
+(`docs/observations/vaapi-surfaces.md`).
+So the driver's scaling is used, and sharing surfaces with Vulkan as dma-bufs, which would keep the shader's
 quality at large reductions, isn't built.
 
 `pieria gpu-decode --api auto|vulkan|vaapi|nvdec|cpu` chooses the interface, and `--device` counts

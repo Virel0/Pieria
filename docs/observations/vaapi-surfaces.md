@@ -28,7 +28,7 @@ A stream whose pictures changed only in range or chroma siting made `pieria tran
 video processing session. The old one's context was destroyed while pictures it had made were still
 lent. On 20 s of 1280x720 that changed so, scaled to 720 or 360 rows, 31 of 36 runs failed:
 `vaSyncSurface` answered `VA_STATUS_ERROR_INVALID_CONTEXT`, or the driver crashed. With every job's
-context, buffers and surfaces kept until it is over, none of @CRASH@ runs did.
+context, buffers and surfaces kept until it is over, none of 192 runs did.
 
 A build that kept them, but still called `vaSyncSurface` on a picture whose job had been waited for
 and whose context was gone, crashed in the driver in a test. Asked once for each job, it didn't.
@@ -128,6 +128,25 @@ At QP 8, where the encoder hides less, the driver's SSIM is lower by 0.0002 and 
 show aliasing, and aliased detail takes more bits.
 ffmpeg's `scale_vaapi`, in its default and its high-quality mode alike, was within 0.0001 of
 Pieria's, so what ffmpeg gives on this GPU aliases the same.
+
+**Halving first.** With pictures made half as large and then 360 rows high, each by the driver, files
+at one QP are 4 to 22 % smaller. To compare them at equal quality, the two films were encoded at QP 18, 23, 28 and 33,
+scaled back up to the source's size on the processor and compared with the source. This is how much
+larger each way's files are than those of the driver's one step, averaged over the range of
+quality they share:
+
+| Film | Scaled by | VMAF | SSIM, luma | SSIM, all planes |
+|---|---|---:|---:|---:|
+| Sintel | halving first | +56.0 % | +15.0 % | +12.9 % |
+| | ffmpeg's `scale_vaapi` | +3.0 % | +4.5 % | +4.8 % |
+| | ffmpeg on the processor, bicubic | -2.6 % | +2.4 % | +2.1 % |
+| Big Buck Bunny | halving first | +47.2 % | +6.0 % | +5.3 % |
+| | ffmpeg's `scale_vaapi` | +2.9 % | +4.3 % | +4.7 % |
+| | ffmpeg on the processor, bicubic | +11.4 % | +3.5 % | +3.2 % |
+
+That is scaled back up by a bicubic filter. By a Lanczos filter, halving first is 1.8 to 55.5 %
+larger, `scale_vaapi` 3.0 to 5.0 %, and bicubic between 3.2 % smaller and 9.7 % larger.
+So the larger files of the driver's one step hold more of the source than the smaller ones do.
 
 Every run of one job gave the same bytes. 10 bits to 8 comes out at 51.7 dB and an SSIM of 0.9947
 against the source.

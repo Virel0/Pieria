@@ -94,7 +94,8 @@ Pieria already has, with no codec of its own:
   `gpu-vaapi-encode.md`), up to eight lent at once. Everything else crosses in host memory as
   before: another GPU, another encoder, and any picture the decoder or the encoder can't share.
   Which it is, is settled picture by picture, so nothing has to be known before writing, and the
-  output is the same either way but for the rows a decoder wrote below the crop.
+  output is the same either way but for what lies outside the crop: what a decoder wrote there, or
+  the driver's processing.
   Under `auto`, where no Vulkan device decodes the H.264 or H.265 stream, `--height` and 10 bits to
   8 go through VA-API's video processing, if a driver lists it on the node that decodes; such runs
   were refused before (status 4). Tone mapping, burned-in subtitles and Dolby Vision still need

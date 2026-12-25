@@ -108,7 +108,8 @@ impl Context {
 impl Drop for Context {
     fn drop(&mut self) {
         // SAFETY: a context this display made, destroyed once, by its last holder: none of
-        // its buffers is left, nor a surface with an unfinished job of its. Its config is dropped after this.
+        // its buffers is left, nor a surface with an unfinished job of its. Its config is dropped
+        // after this.
         let _ = unsafe { (self.display.f.destroy_context)(self.display.handle, self.id) };
     }
 }
@@ -202,8 +203,8 @@ impl Buffers {
     }
 
     /// Submits the job these buffers make up, on `target`, which holds them and what else the job
-    /// `uses` until somebody waited for it. Nobody waits for it meanwhile: a driver fails a wait
-    /// between a picture's beginning and its end.
+    /// `uses` until somebody waited for it. Nobody waits for it between the picture's beginning and
+    /// its end, as a precaution (`docs/decisions/gpu-vaapi.md`).
     pub(super) fn submit(self, target: &Surface, uses: Uses) -> Result<(), Failed> {
         let context = Arc::clone(&self.context);
         let mut ids = self.ids.clone();
