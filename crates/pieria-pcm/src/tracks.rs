@@ -152,6 +152,13 @@ impl DvdDecoder {
         }
     }
 
+    /// Forgets what the packet before left over, where the next one doesn't go on from it: its
+    /// header doesn't say, and the samples would be put together wrongly from there on.
+    pub fn restart(&mut self) {
+        self.bytes.clear();
+        self.samples.clear();
+    }
+
     /// Decodes the packet data `packet` holds, its header and samples, with what the packet
     /// before left over. The block has no samples where not even one frame is whole yet.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Block<'_>, Error> {

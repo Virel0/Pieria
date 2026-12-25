@@ -40,3 +40,16 @@ fn tells_mpeg_1_and_mpeg_2_video_by_the_sequence_extension() {
     );
     assert_eq!(codec(&picture), None);
 }
+
+#[test]
+fn a_header_the_data_ends_after_tells_neither() {
+    let header = [
+        0, 0, 1, 0xB3, 0x04, 0x00, 0x30, 0x23, 0xFF, 0xFF, 0xE0, 0x18,
+    ];
+    let extension = [0, 0, 1, 0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00];
+    let whole = [&header[..], &extension].concat();
+    for end in header.len()..whole.len() {
+        assert_eq!(sequence(&whole[..end]).map(|s| s.0), None, "{end}");
+    }
+    assert_eq!(sequence(&whole).map(|s| s.0), Some(Codec::Mpeg2Video));
+}

@@ -6,13 +6,18 @@ Video is MPEG-2 alone. A program stream cuts video into packets anywhere, so
 both fields of a frame coded as two pictures together. A packet's time belongs to the first
 picture whose start code begins in it (ITU-T H.222.0, 2.4.3.7). The others' times are counted
 from it in the order the frames are shown: B-pictures before the I- or P-picture they follow, each
-for as many fields as its flags say (ITU-T H.262, 6.3.10). A keyframe is an I-picture. Only a
+for as many fields as its flags say (ITU-T H.262, 6.3.10), at the rate of the sequence header it
+came after. A time that comes with a frame's second field is one field after the frame's. A
+keyframe is an I-picture. Only a
 packet's own decode time is given. H.264 and HEVC in a program stream are refused by these
 jobs until a host needs them, and MPEG-1 video has no decoder here.
 
-Audio is AC-3, E-AC-3, DTS, MPEG audio of every layer, AAC in ADTS and DVD's LPCM at 16, 20 and
+Audio is AC-3 and E-AC-3, with DVD's header or without, DTS, MPEG audio of every layer, AAC in ADTS and DVD's LPCM at 16, 20 and
 24 bits, laid out as observed (`docs/observations/program-stream.md`). Samples left over at a
-packet's end wait for the next packet.
+packet's end wait for the next packet, but not across a join: where the clock starts again, or goes
+back by any amount and the stream's time doesn't go forward. LPCM's header can't tell that, being
+the same in every packet, and samples put together across a join would leave the channels
+swapped from there on.
 
 A window (`pcm --from`, `black-frames --start`) is sought by the packs' clock references, by
 bisection. For stills the reading starts at least 5 seconds before the time, further back until a

@@ -10,8 +10,11 @@
 
 mod common;
 
+use std::cell::Cell;
+use std::path::Path;
+
 use common::{audio, report, video};
-use pieria_core::Limits;
+use pieria_core::{Limits, Source};
 use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
 use pieria_probe::{Chroma, Codec, Container, Details, Report, probe};
 
@@ -146,4 +149,94 @@ fn joined_files_last_as_long_as_both() {
     // video, 2 s: the files hold 1 s of video and 1.024 s of audio each.
     assert_eq!(r.duration_ns, Some(925_333_333 + 1_024_000_000));
     assert_eq!(r.start_ns, Some(534_666_666));
+}
+
+/// A source that counts the bytes read from it.
+struct Counted {
+    data: Vec<u8>,
+    read: Cell<u64>,
+}
+
+impl Source for Counted {
+    fn size(&self) -> Option<u64> {
+        self.data.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.read_at(offset, buf)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+/// A pack with clock reference 0, and a PES packet of the stream `code`.
+fn packet(code: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8];
+    out.extend_from_slice(&[0, 0, 1, code]);
+    out.extend_from_slice(&(data.len() as u16 + 3).to_be_bytes());
+    out.extend_from_slice(&[0x80, 0, 0]);
+    out.extend_from_slice(data);
+    out
+}
+
+/// A sequence header of 64x48 with MPEG-2's extension.
+const HEADER: [u8; 22] = [
+    0, 0, 1, 0xB3, 0x04, 0x00, 0x30, 0x23, 0xFF, 0xFF, 0xE0, 0x18, //
+    0, 0, 1, 0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00,
+];
+
+/// The streams' codecs, and how much was read to tell them.
+fn codecs(data: Vec<u8>) -> (Vec<Codec>, u64) {
+    let source = Counted {
+        data,
+        read: Cell::new(0),
+    };
+    let r = probe(&source, &Limits::default()).unwrap();
+    let codecs = r.streams.iter().map(|s| s.codec.clone()).collect();
+    (codecs, source.read.get())
+}
+
+#[test]
+fn reads_no_more_of_a_long_file_for_little_video() {
+    const MIB: u64 = 1024 * 1024;
+    let sound = packet(0xC0, &[0; 2000]).repeat(32_000);
+    assert!(sound.len() as u64 > 60 * MIB);
+    // One still, its headers together or cut across packets with others between.
+    let still = packet(0xE0, &HEADER);
+    let (found, read) = codecs([&still[..], &sound].concat());
+    assert_eq!(found[0], Codec::Mpeg2Video);
+    assert!(read < 16 * MIB, "{read}");
+    let cut: Vec<u8> = HEADER
+        .iter()
+        .flat_map(|&b| [packet(0xE0, &[b]), packet(0xC0, &[0; 100])].concat())
+        .collect();
+    let (found, read) = codecs([&cut[..], &sound].concat());
+    assert_eq!(found[0], Codec::Mpeg2Video);
+    assert!(read < 32 * MIB, "{read}");
+    // Sixteen streams that hold no header.
+    let none: Vec<u8> = (0xE0..=0xEF).flat_map(|c| packet(c, &[7; 9])).collect();
+    let (found, read) = codecs([&none[..], &sound].concat());
+    assert_eq!(found.len(), 17);
+    assert_eq!(found[15], Codec::Other("ps.1EF".to_owned()));
+    assert!(read < 32 * MIB, "{read}");
+}
+
+#[test]
+fn a_blu_ray_stream_can_start_as_a_pack_does() {
+    let read = |name: &str| {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-ts/tests/files");
+        std::fs::read(files.join(name)).unwrap()
+    };
+    let mut data = read("lpcm.m2ts");
+    let before = probe(&data, &Limits::default()).unwrap();
+    // The first packet's arrival time, which nothing reads.
+    data[..4].copy_from_slice(&[0, 0, 1, 0xBA]);
+    let after = probe(&data, &Limits::default()).unwrap();
+    assert_eq!(after.container, Container::MpegTs);
+    assert_eq!(after, before);
+    // And a pack's fifth byte can be a transport packet's sync byte.
+    let mut data = read("ps-ac3.vob");
+    data[4] = 0x47;
+    let r = probe(&data, &Limits::default()).unwrap();
+    assert_eq!(r.container, Container::MpegPs);
 }

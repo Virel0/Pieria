@@ -107,3 +107,9 @@ ffmpeg $quiet -i ps-ac3.vob -itsoffset -0.5 -i ../../../pieria-subs/tests/files/
 # MPEG-1's system stream, which isn't read.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "${tone%1}0.1" -c:a mp2 -b:a 64k -f mpeg mpeg1-system.mpg
+# Its first two packs, then two thousand video packets without data, for the fuzzer to start from.
+# shellcheck disable=SC2046
+{
+  head -c 4096 ps-ac3.vob
+  printf '\000\000\001\340\000\003\200\000\000%.0s' $(seq 2000)
+} >ps-empty.vob

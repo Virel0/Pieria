@@ -59,6 +59,11 @@ pub(crate) fn decode<S: Source + ?Sized>(
     let mut tally = Tally::default();
     if matches!(frames, Frames::Dvd(..)) {
         each_chunk(source, &ps, id, |c| {
+            if let Frames::Dvd(decoder, _) = &mut frames
+                && c.restarts
+            {
+                decoder.restart();
+            }
             frames.packet(c.data, &mut sink, &mut tally)
         })?;
     } else {

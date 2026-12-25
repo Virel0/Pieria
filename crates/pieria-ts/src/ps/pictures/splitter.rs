@@ -16,7 +16,7 @@ const SLICES: std::ops::RangeInclusive<u8> = 0x01..=0xAF;
 const HEADERS: usize = 32;
 
 /// Where a packet's data starts in the stream, and what it says of the first picture in it.
-struct Mark {
+pub(super) struct Mark {
     at: u64,
     offset: u64,
     pts: Option<i64>,
@@ -37,11 +37,15 @@ pub(super) struct Splitter {
     header: Option<Mark>,
     /// Where in `data` that header, and the coding extension right after it, have ended.
     headers_end: usize,
-    marks: VecDeque<Mark>,
+    pub(super) marks: VecDeque<Mark>,
 }
 
 impl Splitter {
+    /// Takes in a packet's data. One without any starts no picture, so its time is of none.
     pub(super) fn push(&mut self, chunk: &Chunk<'_>) {
+        if chunk.data.is_empty() {
+            return;
+        }
         // Pictures cut off already leave what follows them.
         let done = self.start.unwrap_or(self.searched);
         if done > 0 {

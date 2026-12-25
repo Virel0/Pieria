@@ -19,20 +19,26 @@ use crate::{Codec, audio, bit_rates, rates, ts, video};
 
 /// The presentation clock's ticks per second.
 const CLOCK: u64 = 90_000;
-/// How much of a video stream is read for its first sequence header: first a little, where most
-/// have it, then as much as a recording cut between two may need.
-const VIDEO_READS: [usize; 2] = [64 * 1024, 4 * 1024 * 1024];
+/// How much of a video stream is looked at first for its headers.
+const LEAST: usize = 4096;
+/// The start codes of MPEG video's sequence header and of an extension (ITU-T H.262, table 6-1).
+const SEQUENCE: u8 = 0xB3;
+const EXTENSION: u8 = 0xB5;
 
 /// Describes the program stream in `source`, within `limits`.
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
     let file = ps::read(source, limits)?;
+    let mut videos = videos(source, &file)?;
     let mut streams = Vec::new();
     // Where each stream ends, in ticks, its last packet's length counted.
     let mut ends = Vec::new();
     for s in &file.streams {
         let own: Vec<&Payload> = s.first.iter().collect();
-        let joined: Vec<u8> = own.iter().flat_map(|p| p.data.iter().copied()).collect();
-        let (codec, details) = describe(source, &file, s, &joined)?;
+        let joined = joined(s);
+        let video = videos.iter_mut().find(|v| v.id == s.id);
+        let (codec, details) = video
+            .and_then(|v| v.found.take())
+            .unwrap_or_else(|| describe(s.id, &joined));
         let after = match &details {
             Details::Subtitle(_) | Details::Other => 0,
             Details::Video(v) => v.frame_rate.map_or(0, |(n, d)| {
@@ -100,18 +106,12 @@ fn lpcm_packet(s: &PsStream) -> Option<u64> {
     (bits * CLOCK).checked_div(sample * u64::from(header.sample_rate))
 }
 
-/// A stream's codec and details, from its number and its first packets' data, `first`.
-fn describe<S: Source + ?Sized>(
-    source: &S,
-    file: &ProgramStream,
-    s: &PsStream,
-    first: &[u8],
-) -> Result<(Codec, Details), Error> {
-    let other = Codec::Other(format!("ps.{:02X}", s.id));
-    let codec = match s.id {
-        0x1E0..=0x1EF => return video_stream(source, file, s.id, other),
+/// The codec and details of the stream numbered `id`, but for video, from its first packets'
+/// data, `first`.
+fn describe(id: u16, first: &[u8]) -> (Codec, Details) {
+    let codec = match id {
         0x20..=0x3F => {
-            return Ok((Codec::VobSub, Details::Subtitle(Subtitle { text: false })));
+            return (Codec::VobSub, Details::Subtitle(Subtitle { text: false }));
         }
         0x1C0..=0x1DF => mpeg_or_aac(first),
         // Named by their numbers, as ffprobe names them, but E-AC-3 by its frames.
@@ -126,7 +126,7 @@ fn describe<S: Source + ?Sized>(
         _ => None,
     };
     let Some(codec) = codec else {
-        return Ok((other, Details::Other));
+        return (Codec::Other(format!("ps.{id:02X}")), Details::Other);
     };
     let first = match codec {
         Codec::Mp1 | Codec::Mp2 | Codec::Mp3 => first
@@ -144,7 +144,7 @@ fn describe<S: Source + ?Sized>(
         _ => vec![first],
     };
     let details = audio::audio(&codec, setup, &frames, ts::none());
-    Ok((codec, Details::Audio(details)))
+    (codec, Details::Audio(details))
 }
 
 /// An MPEG audio stream's codec: the layer of its first frame that another follows, or AAC
@@ -179,46 +179,94 @@ fn mpeg_audio_start(data: &[u8]) -> Option<usize> {
     })
 }
 
-/// A video stream's codec and details, from its first sequence header.
-fn video_stream<S: Source + ?Sized>(
-    source: &S,
-    file: &ProgramStream,
+/// A video stream whose first sequence header or parameter set is looked for.
+struct Video {
     id: u16,
-    other: Codec,
-) -> Result<(Codec, Details), Error> {
-    for most in VIDEO_READS {
-        let mut data: Vec<u8> = Vec::new();
-        ps::each_chunk(source, file, id, |c| {
-            data.extend_from_slice(c.data);
-            Ok(if data.len() < most {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            })
-        })?;
-        if let Some((codec, facts)) = sequence(&data) {
-            let mut v = ts::video_from(&codec, &facts, &data);
-            v.average_frame_rate = facts
-                .frame_rate
-                .and_then(|(n, d)| rates::nearest(n.into(), d.into(), rates::WIDE));
-            return Ok((codec, Details::Video(v)));
-        }
-        if data.len() < most {
-            break;
-        }
+    data: Vec<u8>,
+    /// How much of its data there is to be before it's looked at again: twice as much each time,
+    /// so that it isn't gone through for each packet.
+    enough: usize,
+    found: Option<(Codec, Details)>,
+    /// Whether what's found is all there is to find.
+    whole: bool,
+}
+
+impl Video {
+    fn look(&mut self) {
+        self.enough = self.data.len().saturating_mul(2).max(LEAST);
+        let Some((codec, facts)) = sequence(&self.data) else {
+            return;
+        };
+        let mut v = ts::video_from(&codec, &facts, &self.data);
+        v.average_frame_rate = facts
+            .frame_rate
+            .and_then(|(n, d)| rates::nearest(n.into(), d.into(), rates::WIDE));
+        // Whether MPEG-2 is interlaced is in the first picture's headers, after the sequence's.
+        self.whole = codec != Codec::Mpeg2Video || v.interlaced.is_some();
+        self.found = Some((codec, Details::Video(v)));
     }
-    Ok((other, Details::Other))
+}
+
+/// What the video streams' headers say, from their first packets, or where those don't hold them
+/// from one walk of the start of the file.
+fn videos<S: Source + ?Sized>(source: &S, file: &ProgramStream) -> Result<Vec<Video>, Error> {
+    let mut videos: Vec<Video> = file
+        .streams
+        .iter()
+        .filter(|s| (0x1E0..=0x1EF).contains(&s.id))
+        .map(|s| {
+            let mut v = Video {
+                id: s.id,
+                data: joined(s),
+                enough: 0,
+                found: None,
+                whole: false,
+            };
+            v.look();
+            v.data.clear();
+            v
+        })
+        .collect();
+    if videos.iter().all(|v| v.whole) {
+        return Ok(videos);
+    }
+    ps::each_early_video(source, |id, data| {
+        let Some(v) = videos.iter_mut().find(|v| v.id == id && !v.whole) else {
+            return ControlFlow::Continue(());
+        };
+        v.data.extend_from_slice(data);
+        if v.data.len() >= v.enough {
+            v.look();
+            if videos.iter().all(|v| v.whole) {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    })?;
+    for v in videos.iter_mut().filter(|v| !v.whole) {
+        v.look();
+    }
+    Ok(videos)
+}
+
+/// A stream's first packets' data put together.
+fn joined(s: &PsStream) -> Vec<u8> {
+    s.first.iter().flat_map(|p| p.data.clone()).collect()
 }
 
 /// The video codec whose sequence header or parameter set `data` holds first, and what it says:
-/// MPEG-2's sequence header has an extension after it, which MPEG-1's doesn't.
+/// MPEG-2's sequence header has an extension right after it, which MPEG-1's doesn't. None where
+/// the data ends before that's told.
 fn sequence(data: &[u8]) -> Option<(Codec, video::Facts)> {
     if let Ok(Some(s)) = mpeg2::find_sequence(data) {
-        return Some(if s.profile_and_level.is_some() {
-            (Codec::Mpeg2Video, video::mpeg2(data).unwrap_or_default())
-        } else {
-            (Codec::Mpeg1Video, video::Facts::default())
-        });
+        if s.profile_and_level.is_some() {
+            return Some((Codec::Mpeg2Video, video::mpeg2(data).unwrap_or_default()));
+        }
+        let mut codes = data
+            .windows(4)
+            .filter_map(|w| w.strip_prefix(&[0, 0, 1])?.first());
+        codes.find(|&&code| code == SEQUENCE)?;
+        return (*codes.next()? != EXTENSION).then(|| (Codec::Mpeg1Video, video::Facts::default()));
     }
     let units = nal::annex_b(data);
     let of = |matches: fn(u8) -> bool, read: fn(&[u8]) -> Option<video::Facts>| {

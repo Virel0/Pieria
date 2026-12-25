@@ -21,11 +21,18 @@ what it saw:
 | 0xA0 to 0xAF | `pcm_dvd`, or `mlp` where LPCM's header doesn't fit |
 | 0xB0 to 0xBF | `truehd` |
 | 0xC0 to 0xCF | `ac3` |
-| 0x00 to 0x1F, 0x40 to 0x7F, 0x90 to 0x97, 0xD0 to 0xFF | nothing |
+| 0x49, 0x69 | `ivtv_vbi` |
+| the rest of 0x00 to 0x1F, 0x40 to 0x7F, 0x90 to 0x97 and 0xD0 to 0xFF | nothing |
 
-Tried were 0x00, 0x1F to 0x21, 0x3F, 0x40, 0x70, 0x7F, 0x87, 0x88, 0x8F to 0x91, 0x97, 0x98, 0x9F,
-0xA0, 0xA7, 0xA8, 0xAF, 0xB0, 0xB8, 0xC0, 0xC7, 0xCF, 0xD0 and 0xFF; 0x80, 0x88, 0xA0 and 0xA1 are
-among those ffmpeg wrote. The rest of each range is taken to go with its ends.
+Every number of the last two rows was tried, with DVD's audio header after it. Of the others,
+0x20, 0x21, 0x3F, 0x87, 0x88, 0x8F, 0x98, 0x9F, 0xA0, 0xA7, 0xA8, 0xAF, 0xB0, 0xB8, 0xC0, 0xC7 and
+0xCF were; 0x80, 0x88, 0xA0 and 0xA1 are among those ffmpeg wrote. The rest of each range is taken
+to go with its ends.
+
+Data that starts straight with an AC-3 or E-AC-3 frame, without a number or header, is listed as
+0x80, `ac3` or `eac3` as its frames are. So was data that starts with the sync word 0B 77 and no
+frame's header. Where such a stream's packets started within frames, ffprobe took the byte each
+started with for a number, and listed up to six streams more.
 
 For audio, three bytes follow the number: how many frames start in the packet, and a 16-bit
 pointer to the first of them, counted from 1 at the byte after the pointer; both are 0 where none
@@ -60,8 +67,10 @@ channel count:
   each, then the low 8 bits of each.
 - 20 bits: the same groups, the low 4 bits of two samples to a byte, the first in the high half.
 - A packet can end within a group or a frame, and the next packet goes on from there: 5.1 at 24
-  bits came in packets of 1,998 bytes, 55 frames and a half, though each packet's pointer still
-  gave 4. So the pointer doesn't say where a frame starts.
+  bits came in packets of 1,998 bytes, 111 frames but 166 groups and a half, though each packet's
+  pointer still gave 4. So the pointer doesn't say where a group starts, and neither does any other
+  byte before the samples: all seven were the same in every packet of a stream, in each of 11
+  files.
 
 At the end of a stream cut within a group, ffmpeg gave up to two frames fewer than the bytes hold.
 

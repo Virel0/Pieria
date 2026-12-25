@@ -279,3 +279,69 @@ fn small_frames_in_one_packet_hold_no_more_room_than_they_take() {
     let room: usize = found.iter().map(|p| p.data.capacity()).sum();
     assert!(room < 4 * data.len(), "{room} for {}", data.len());
 }
+
+#[test]
+fn packets_without_data_take_no_room() {
+    let first = [&SEQUENCE_25[..], &picture(1, 0, FRAME, 100)].concat();
+    let mut splitter = Splitter::default();
+    let mut push = |data: &[u8], pts| {
+        splitter.push(&crate::ps::Chunk {
+            offset: 0,
+            pts,
+            dts: None,
+            data,
+            frame_at: None,
+            restarts: false,
+        });
+        assert!(splitter.next(false).is_none());
+        splitter.marks.len()
+    };
+    push(&first, Some(9000));
+    // Empty, or of a byte each.
+    let held = (0..1000).map(|_| push(&[], Some(5))).max();
+    assert!(held < Some(8), "{held:?}");
+    let held = (0..1000).map(|_| push(&[0x55], Some(5))).max();
+    assert!(held < Some(8), "{held:?}");
+    // The time of one without data is no picture's.
+    let data = stream(&[(Some(9000), &first), (Some(1), &[]), (None, &first)]);
+    assert_eq!(times(&data), [(Some(9000), true), (Some(12_600), true)]);
+}
+
+#[test]
+fn frames_before_a_new_rate_keep_theirs() {
+    // 30,000 / 1001 frames a second: 3,003 ticks each.
+    let mut faster = SEQUENCE_25;
+    faster[7] = 0x14;
+    let mut coded = vec![[&SEQUENCE_25[..], &picture(1, 0, FRAME, 9)].concat()];
+    coded.extend((1..25).map(|n| picture(2, n, FRAME, 9)));
+    // The last frame at the old rate is held, with a B-picture shown before it.
+    coded.push(picture(2, 26, FRAME, 9));
+    coded.push(picture(3, 25, FRAME, 9));
+    coded.push([&faster[..], &picture(1, 0, FRAME, 9)].concat());
+    coded.push(picture(2, 1, FRAME, 9));
+    let mut packets: Vec<(Option<u64>, &[u8])> = coded.iter().map(|c| (None, &c[..])).collect();
+    packets[0].0 = Some(5400);
+    let found: Vec<_> = times(&stream(&packets)).iter().map(|t| t.0).collect();
+    assert_eq!(
+        found[24..],
+        [91_800, 99_000, 95_400, 102_600, 105_603].map(Some)
+    );
+}
+
+#[test]
+fn a_second_fields_time_is_a_field_after_its_frames() {
+    let coded = [
+        [&SEQUENCE_25[..], &picture(1, 0, (1, 0), 9)].concat(),
+        picture(2, 0, (2, 0), 9),
+        picture(2, 1, FRAME, 9),
+    ];
+    let packets = [
+        (None, &coded[0][..]),
+        (Some(32_400), &coded[1]),
+        (None, &coded[2]),
+    ];
+    assert_eq!(
+        times(&stream(&packets)),
+        [(Some(30_600), true), (Some(34_200), false)]
+    );
+}

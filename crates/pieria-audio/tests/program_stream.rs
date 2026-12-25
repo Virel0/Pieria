@@ -12,6 +12,7 @@ use std::path::Path;
 
 use pieria_audio::{Audio, each_block, each_block_from};
 use pieria_core::Limits;
+use pieria_probe::Codec;
 use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
 use pieria_ts::ps::each_chunk;
 
@@ -150,4 +151,59 @@ fn starts_near_a_time_with_the_same_samples() {
     assert!((26 * 48_000..=30 * 48_000).contains(&start), "{start}");
     // The first frame lacks the one before it to overlap with.
     assert!(all.ends_with(&near[1..]));
+}
+
+/// `es` in a program stream as the packets of stream `code`, `size` bytes in each, after `head`.
+fn wrapped(es: &[u8], code: u8, head: &[u8], size: usize) -> Vec<u8> {
+    es.chunks(size)
+        .flat_map(|data| {
+            let mut out = vec![0, 0, 1, 0xBA, 0x44, 0, 4, 0, 4, 1, 1, 0x89, 0xC3, 0xF8];
+            out.extend_from_slice(&[0, 0, 1, code]);
+            let length = 3 + head.len() + data.len();
+            out.extend_from_slice(&(length as u16).to_be_bytes());
+            out.extend_from_slice(&[0x80, 0, 0]);
+            out.extend_from_slice(head);
+            out.extend_from_slice(data);
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn aac_and_e_ac_3_decode_as_the_raw_streams() {
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let aac = std::fs::read(files.join("aac-he.aac")).unwrap();
+    let eac3 = std::fs::read(files.join("eac3.eac3")).unwrap();
+    // E-AC-3 with DVD's number and header, which says that no frame starts, and without them.
+    for (es, code, head, codec) in [
+        (&aac, 0xC0, &[][..], Codec::Aac),
+        (&eac3, 0xBD, &[0x80, 0, 0, 0], Codec::Eac3),
+        (&eac3, 0xBD, &[], Codec::Eac3),
+    ] {
+        let raw = decode(es, None);
+        assert!(!raw.0.is_empty());
+        for size in [1000, 2000, 5000] {
+            let data = wrapped(es, code, head, size);
+            let r = pieria_probe::probe(&data, &Limits::default()).unwrap();
+            assert_eq!(r.streams.len(), 1, "{codec:?} {size}");
+            assert_eq!(r.streams[0].codec, codec);
+            assert!(decode(&data, None) == raw, "{codec:?} {size}");
+        }
+    }
+}
+
+#[test]
+fn lpcm_joined_within_a_group_of_samples_keeps_its_channels() {
+    let whole = read("ps-audio.vob");
+    // The first 5.1 packet, in the third pack, ends half way into a group.
+    let cut = &whole[..3 * 2048];
+    let (alone, _) = decode(cut, Some(1));
+    let (all, _) = decode(&whole, Some(1));
+    let (joined, _) = decode(&[cut, &whole].concat(), Some(1));
+    assert!(!alone.is_empty());
+    assert!(joined == [&alone[..], &all].concat());
+    // A damaged clock reference alone joins nothing.
+    let mut damaged = whole.clone();
+    damaged[7 * 2048 + 4..][..6].copy_from_slice(&[0x44, 0, 4, 0, 4, 1]);
+    assert!(decode(&damaged, Some(1)).0 == all);
 }

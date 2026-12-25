@@ -132,6 +132,8 @@ fn pictures<S: Source + ?Sized>(
     chunks(source, ps, id, start, |chunk| {
         let held = splitter.data.len().saturating_add(chunk.data.len());
         limits.allocation(held as u64, chunk.offset)?;
+        let marks = splitter.marks.len().saturating_add(1);
+        limits.elements(marks as u64, chunk.offset)?;
         splitter.push(chunk);
         while let Some(coded) = splitter.next(false) {
             if run.take(coded, each)?.is_break() {
@@ -180,7 +182,12 @@ impl Run {
         if let Some(mut first) = self.field.take() {
             if first.pairs_with(&coded) {
                 first.picture.data.extend_from_slice(&coded.picture.data);
-                first.picture.pts = first.picture.pts.or(coded.picture.pts);
+                // A time that came with the second field is a field after the frame's.
+                let own = coded
+                    .picture
+                    .pts
+                    .map(|t| t.saturating_sub(ticks(1, self.rate)));
+                first.picture.pts = first.picture.pts.or(own);
                 return self.frame(first, 2, each);
             }
             if self.frame(first, 1, each)?.is_break() {
@@ -191,6 +198,12 @@ impl Run {
         if let Some((_, SEQUENCE)) = next_code(&coded.picture.data, 0)
             && let Ok(Some(s)) = mpeg2::find_sequence(&coded.picture.data)
         {
+            if s.frame_rate.is_some()
+                && s.frame_rate != self.rate
+                && self.new_rate(each)?.is_break()
+            {
+                return Ok(ControlFlow::Break(()));
+            }
             self.rate = s.frame_rate.or(self.rate);
             self.progressive = s.progressive_sequence == Some(true);
         }
@@ -209,21 +222,28 @@ impl Run {
         self.frame(coded, fields, each)
     }
 
+    /// Settles the frames before a new rate at theirs, and counts on from after them.
+    fn new_rate(&mut self, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
+        let flow = self.settle(each)?;
+        self.next = self
+            .next
+            .map(|(from, since)| (from.saturating_add(ticks(since, self.rate)), 0));
+        Ok(flow)
+    }
+
     fn frame(
         &mut self,
         coded: Coded,
         fields: i64,
         each: &mut Each<'_>,
     ) -> Result<ControlFlow<()>, Error> {
-        self.bytes = self.bytes.saturating_add(coded.picture.data.len());
-        let ends = coded.kind != 3 || self.held.len() >= HELD || self.bytes > HELD_BYTES;
-        if ends {
-            let own = coded.picture.data.len();
-            if self.settle(each)?.is_break() {
-                return Ok(ControlFlow::Break(()));
-            }
-            self.bytes = own;
+        let own = coded.picture.data.len();
+        let bytes = self.bytes.saturating_add(own);
+        let ends = coded.kind != 3 || self.held.len() >= HELD || bytes > HELD_BYTES;
+        if ends && self.settle(each)?.is_break() {
+            return Ok(ControlFlow::Break(()));
         }
+        self.bytes = self.bytes.saturating_add(own);
         self.held.push((coded, fields));
         Ok(ControlFlow::Continue(()))
     }
@@ -257,6 +277,7 @@ impl Run {
                 *since += *fields;
             }
         }
+        self.bytes = 0;
         for (coded, _) in self.held.drain(..) {
             if each(coded.picture)?.is_break() {
                 return Ok(ControlFlow::Break(()));

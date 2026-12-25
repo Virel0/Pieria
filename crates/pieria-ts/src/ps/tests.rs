@@ -78,6 +78,8 @@ fn numbers_private_stream_1_as_ffprobe_was_seen_to() {
         (0x20, true),
         (0x3F, true),
         (0x40, false),
+        (0x49, true),
+        (0x69, true),
         (0x7F, false),
         (0x80, true),
         (0x87, true),
@@ -92,14 +94,15 @@ fn numbers_private_stream_1_as_ffprobe_was_seen_to() {
     ] {
         let data = [
             pack(0, 0),
-            pes(0xE0, 0x80, None, &[0]),
             pes(0xBD, 0x80, None, &[number, 1, 0, 1, 9, 9]),
+            pes(0xE0, 0x80, None, &[0]),
         ]
         .concat();
         let expected = if listed {
-            vec![0x1E0, u16::from(number)]
+            [u16::from(number), 0x1E0]
         } else {
-            vec![0x1E0]
+            // After those it does, whose places it leaves as they are.
+            [0x1E0, u16::from(number)]
         };
         assert_eq!(ids(&data), expected, "{number:02x}");
     }
@@ -181,4 +184,153 @@ fn a_clock_that_slips_a_little_does_not_start_again() {
     // One packet alone has no step to end by, so the second starts at its time.
     assert_eq!(ps.time(1000, 60_000), 100_000);
     assert_eq!(ps.time(0, 60_000), 60_000);
+}
+
+/// AC-3's sync word and header for 48,000 Hz, 32 kbit/s and stereo: a frame of 128 bytes.
+fn ac3_frame() -> Vec<u8> {
+    let mut frame = vec![0x0B, 0x77, 0, 0, 0x00, 0x40, 0x40];
+    frame.resize(128, 0x20);
+    frame
+}
+
+#[test]
+fn reads_ac3_that_dvds_header_does_not_precede() {
+    let frame = ac3_frame();
+    let two = [&frame[..], &frame].concat();
+    // Its packets cut anywhere: the second starts within a frame, with a subpicture's number.
+    let (a, b) = two.split_at(150);
+    let data = [
+        pack(0, 0),
+        pes(0xE0, 0x80, None, &[0]),
+        pes(0xBD, 0x80, Some(9000), a),
+        pes(0xBD, 0x80, Some(9500), b),
+    ]
+    .concat();
+    assert_eq!(b[0], 0x20);
+    let ps = open(&data).unwrap();
+    assert_eq!(ids(&data), [0x1E0, 0x80]);
+    assert_eq!(ps.streams[1].first_pts, Some(9000));
+    let mut seen = Vec::new();
+    each_chunk(&data[..], &ps, 0x80, |c| {
+        seen.extend_from_slice(c.data);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(seen, two);
+    // The file starts within a frame: what comes before the first whole one is of it too.
+    let cut = [
+        pack(0, 0),
+        pes(0xBD, 0x80, None, b),
+        pes(0xBD, 0x80, None, a),
+    ]
+    .concat();
+    assert_eq!(ids(&cut), [0x80]);
+    // The sync word alone, with no frame's header after it, is a number DVD doesn't use.
+    let not = [
+        pack(0, 0),
+        pes(0xBD, 0x80, None, &[0x0B, 0x77, 0, 0, 0xFF, 0xFF, 0xFF]),
+    ]
+    .concat();
+    assert_eq!(ids(&not), [0x0B]);
+}
+
+/// A minute and more of video, a packet and a pack each 40 ms, with the clock reference `scr`
+/// gives for the pack at a time.
+fn minutes(packets: u64, scr: impl Fn(u64) -> u64) -> Vec<u8> {
+    (0..packets)
+        .flat_map(|n| {
+            let t = 90_000 + n * 3600;
+            [
+                pack(scr(n).min(WRAPS - 1), 0),
+                pes(0xE0, 0x80, Some(t + 27_000), &[0; 20]),
+                pes(0xC0, 0x80, Some(t + 9_000), &[0; 20]),
+            ]
+            .concat()
+        })
+        .collect()
+}
+
+const WRAPS: u64 = 1 << 33;
+
+#[test]
+fn a_damaged_clock_reference_moves_nothing() {
+    let right = |n: u64| 90_000 + n * 3600;
+    let last = |data: &[u8]| {
+        let ps = open(data).unwrap();
+        ps.streams.iter().map(|s| s.last_pts).collect::<Vec<_>>()
+    };
+    let whole = last(&minutes(3000, right));
+    assert_eq!(whole[0], Some(117_000 + 2999 * 3600));
+    type Damage = fn(u64) -> Option<u64>;
+    let damages: [Damage; 7] = [
+        |n| (n == 1000).then_some(0),
+        // One that jumps ahead, which the next goes back from.
+        |n| (n == 1000).then_some(400_000_000),
+        |n| (n % 300 == 7).then_some(n),
+        // Several in a row.
+        |n| (1000..1010).contains(&n).then_some(5),
+        |n| (n == 2999).then_some(0),
+        |n| (n == 0).then_some(400_000_000),
+        // Damage to the first, and to others later.
+        |n| (n == 0 || n % 700 == 9).then_some(400_000_000),
+    ];
+    for (i, damage) in damages.iter().enumerate() {
+        let data = minutes(3000, |n| damage(n).unwrap_or(right(n)));
+        assert_eq!(last(&data), whole, "{i}");
+    }
+    // A damaged pack before any time leaves a join after it to be seen.
+    let one = minutes(100, right);
+    let two = [&pack(400_000_000, 0)[..], &one, &one].concat();
+    assert_eq!(last(&two)[0], Some(117_000 + 199 * 3600 + 18_000));
+}
+
+#[test]
+fn a_damaged_clock_reference_moves_nothing_where_few_packs_are_looked_at() {
+    // 20 MB, most of it past what's read pack by pack.
+    let padding = pes(0xBE, 0xFF, None, &[0xFF; 6500]);
+    let file = |damaged: bool, from: u64, packets: u64| -> Vec<u8> {
+        (from..from + packets)
+            .flat_map(|n| {
+                let t = 90_000 + n * 3600;
+                // Every fifth pack from 100 on, so that some looks land on one.
+                let scr = if damaged && n % 5 == 0 && n > 100 {
+                    0
+                } else {
+                    t
+                };
+                [
+                    pack(scr, 0),
+                    pes(0xE0, 0x80, Some(t + 27_000), &[0; 20]),
+                    padding.clone(),
+                ]
+                .concat()
+            })
+            .collect()
+    };
+    let last = |data: &[u8]| open(data).unwrap().streams[0].last_pts;
+    assert_eq!(last(&file(false, 0, 3000)), Some(117_000 + 2999 * 3600));
+    assert_eq!(last(&file(true, 0, 3000)), Some(117_000 + 2999 * 3600));
+    // Joined there, the times still go on from one part to the next.
+    let two = [file(true, 0, 2000), file(true, 0, 1000)].concat();
+    assert_eq!(last(&two), Some(117_000 + 2999 * 3600));
+}
+
+#[test]
+fn a_file_can_last_longer_than_half_the_clock() {
+    // A pack every ten minutes, for 14 hours, and for three days.
+    for hours in [14, 72] {
+        let data: Vec<u8> = (0..=hours * 6)
+            .flat_map(|n: u64| {
+                let t = n * 600 * 90_000 + 45_000;
+                [
+                    pack(t % WRAPS, 0),
+                    pes(0xE0, 0x80, Some((t + 9000) % WRAPS), &[0]),
+                ]
+                .concat()
+            })
+            .collect();
+        let s = &open(&data).unwrap().streams[0];
+        let length = s.last_pts.unwrap() - s.first_pts.unwrap();
+        assert_eq!(length, hours as i64 * 3600 * 90_000);
+    }
 }

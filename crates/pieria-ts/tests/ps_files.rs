@@ -257,3 +257,20 @@ fn every_frame_has_its_time_though_packets_give_few() {
     assert_eq!(all[25..], second.collect::<Vec<i64>>());
     assert_eq!(keys.len(), 6);
 }
+
+#[test]
+fn packets_without_data_change_no_frame() {
+    let frames = |data: &[u8]| {
+        let mut out = Vec::new();
+        each_picture(data, &open(data), 0x1E0, &Limits::default(), |p| {
+            out.push(p);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        out
+    };
+    let data = bytes("ps-empty.vob");
+    assert_eq!(chunks(&data, &open(&data), 0x1E0).len(), 2001);
+    assert!(!frames(&data).is_empty());
+    assert_eq!(frames(&data), frames(&data[..4096]));
+}

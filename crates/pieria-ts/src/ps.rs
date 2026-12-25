@@ -3,8 +3,8 @@
 //!
 //! [`read`] walks the start of the file for its streams, each with its first packets and first
 //! presentation time, and the end for each stream's latest. [`each_chunk`] walks one stream's
-//! packets, and [`each_picture`] an MPEG-2 video stream's frames. A program stream carries no list of its streams that every file has, so a stream is
-//! known from its first packet. DVD's numbering of the streams it puts in private stream 1 is
+//! packets, and [`each_picture`] an MPEG-2 video stream's frames. A program stream carries no
+//! list of its streams that every file has, so a stream is known from its first packet. DVD's numbering of the streams it puts in private stream 1 is
 //! read as observed (`docs/observations/program-stream.md`).
 //!
 //! Times come out on one timeline, in 90 kHz ticks: on across the 33-bit clock's wrap, and on
@@ -32,6 +32,8 @@ use units::{Mark, Packet, Unit, walk};
 const HEAD: u64 = 8 * 1024 * 1024;
 /// How far from the end it looks for each stream's last time.
 const TAIL: u64 = 4 * 1024 * 1024;
+/// How far into the file [`each_early_video`] goes: seconds of video at any rate MPEG-2 allows.
+const EARLY: u64 = 16 * 1024 * 1024;
 /// How many of each stream's first packets are kept.
 const FIRST: usize = 8;
 
@@ -41,10 +43,13 @@ pub const NAVIGATION: u16 = 0x1BF;
 /// A program stream's streams and its timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramStream {
-    /// The streams, in the order their first packets come.
+    /// The streams, in the order their first packets come, after them those ffprobe lists none
+    /// for, so that the others have its places.
     pub streams: Vec<Stream>,
     /// Where the clock starts, and starts again.
     pieces: Vec<Piece>,
+    /// Whether private stream 1 is AC-3 alone, without DVD's numbers.
+    bare_ac3: bool,
 }
 
 /// One stream of a program stream.
@@ -53,7 +58,7 @@ pub struct Stream {
     /// Its number, as ffprobe gives it: 0x100 and its PES stream ID (0x1E0 to 0x1EF video, 0x1C0
     /// to 0x1DF audio, [`NAVIGATION`]), or in private stream 1 its number there, the packets'
     /// first byte (0x20 to 0x3F subpictures, 0x80 to 0x87 AC-3, 0x88 to 0x8F DTS, 0xA0 to 0xAF
-    /// LPCM).
+    /// LPCM). Private stream 1 that is AC-3 without a number has 0x80.
     pub id: u16,
     /// Its first presentation time, in ticks of the timeline.
     pub first_pts: Option<i64>,
@@ -81,6 +86,9 @@ pub struct Chunk<'a> {
     pub data: &'a [u8],
     /// Where in `data` the first frame that starts in it does, where DVD's header says.
     pub frame_at: Option<usize>,
+    /// Whether the clock started again since the stream's packet before, however little it went
+    /// back: this packet's data doesn't go on from that one's.
+    pub restarts: bool,
 }
 
 impl ProgramStream {
@@ -118,16 +126,11 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<ProgramSt
             });
         }
     }
-    let mut found = Found::default();
-    let mut clock = Clock::default();
-    walk(source, 0, HEAD, |unit, at| {
-        match unit {
-            Unit::Pack(scr) => clock.push(Mark { at, scr }),
-            Unit::Packet(p) => found.packet(&p, at, limits)?,
-            Unit::Other => {}
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
+    // One packet that starts with a frame says it of all of them, those before it too.
+    let (bare_ac3, (mut found, clock)) = match head(source, limits, false)? {
+        Some(read) => (false, read),
+        None => (true, head(source, limits, true)?.unwrap_or_default()),
+    };
     let pieces = clock.pieces(source, HEAD)?;
     // Each stream's number, latest time and that packet's length.
     let mut last: Vec<(u16, i64, usize)> = Vec::new();
@@ -136,6 +139,7 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<ProgramSt
             let Unit::Packet(p) = unit else {
                 return Ok(ControlFlow::Continue(()));
             };
+            let p = p.bare(bare_ac3);
             if at >= HEAD {
                 // A stream first seen here, as late subtitles are, comes after the others.
                 found.packet(&p, at, limits)?;
@@ -164,10 +168,49 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<ProgramSt
         }
         s
     });
+    let (mut streams, unlisted): (Vec<_>, Vec<_>) = streams.partition(|s| is_listed(s.id));
+    streams.extend(unlisted);
     Ok(ProgramStream {
-        streams: streams.collect(),
+        streams,
         pieces,
+        bare_ac3,
     })
+}
+
+/// Reads the start of the file for its streams and its clock's restarts. None where private
+/// stream 1 turns out to be AC-3 without DVD's numbers, and wasn't read so (`bare_ac3`).
+fn head<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    bare_ac3: bool,
+) -> Result<Option<(Found, Clock)>, Error> {
+    let mut found = Found::default();
+    let mut clock = Clock::default();
+    let mut other = false;
+    walk(source, 0, HEAD, |unit, at| {
+        match unit {
+            Unit::Pack(scr) => clock.pack(Mark { at, scr }),
+            Unit::Packet(p) => {
+                if !bare_ac3 && p.is_bare_ac3() {
+                    other = true;
+                    return Ok(ControlFlow::Break(()));
+                }
+                let p = p.bare(bare_ac3);
+                found.packet(&p, at, limits)?;
+                if let Some(pts) = p.pts {
+                    clock.time(p.id, pts);
+                }
+            }
+            Unit::Other => {}
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok((!other).then_some((found, clock)))
+}
+
+/// Whether ffprobe lists a stream for `id`: all but for some numbers in private stream 1.
+fn is_listed(id: u16) -> bool {
+    !matches!(id, 0..=0x1F | 0x40..=0x48 | 0x4A..=0x68 | 0x6A..=0x7F | 0x90..=0x97 | 0xD0..=0xFF)
 }
 
 /// Calls `each` with every PES packet of stream `id`, in file order, until the file ends or
@@ -203,22 +246,83 @@ fn chunks<S: Source + ?Sized>(
     start: u64,
     mut each: impl FnMut(&Chunk<'_>) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
+    let mut joins = Joins::default();
     walk(source, start, u64::MAX, |unit, at| {
-        let Unit::Packet(p) = unit else {
-            return Ok(ControlFlow::Continue(()));
+        let p = match unit {
+            Unit::Pack(scr) => {
+                joins.pack(scr);
+                return Ok(ControlFlow::Continue(()));
+            }
+            Unit::Packet(p) => p.bare(ps.bare_ac3),
+            Unit::Other => return Ok(ControlFlow::Continue(())),
         };
         if p.id != id {
             return Ok(ControlFlow::Continue(()));
         }
         p.refuse_scrambled(at)?;
+        let restarts = clock::piece(&ps.pieces, at).map_or(0, |piece| piece.restarts);
         each(&Chunk {
-            offset: at,
-            pts: p.pts.map(|t| ps.time(at, t)),
-            dts: p.dts.map(|t| ps.time(at, t)),
-            data: p.data,
-            frame_at: p.frame_at,
+            restarts: joins.packet(restarts, p.pts),
+            ..chunk(ps, &p, at)
         })
     })
+}
+
+/// Calls `each` with the number and data of every packet of a video stream that starts in the
+/// first 16 MiB of the file, until it says to stop: for a stream's headers, where its first
+/// packets don't hold them.
+pub fn each_early_video<S: Source + ?Sized>(
+    source: &S,
+    mut each: impl FnMut(u16, &[u8]) -> ControlFlow<()>,
+) -> Result<(), Error> {
+    walk(source, 0, EARLY, |unit, at| match unit {
+        Unit::Packet(p) if (0x1E0..=0x1EF).contains(&p.id) => {
+            p.refuse_scrambled(at)?;
+            Ok(each(p.id, p.data))
+        }
+        _ => Ok(ControlFlow::Continue(())),
+    })
+}
+
+/// Packet `p`, which starts at byte `at`, with its times on the timeline.
+fn chunk<'a>(ps: &ProgramStream, p: &Packet<'a>, at: u64) -> Chunk<'a> {
+    Chunk {
+        offset: at,
+        pts: p.pts.map(|t| ps.time(at, t)),
+        dts: p.dts.map(|t| ps.time(at, t)),
+        data: p.data,
+        frame_at: p.frame_at,
+        restarts: false,
+    }
+}
+
+/// Tells whether one stream's packets go on from one another. The timeline takes a clock that
+/// goes back a little as going on; but where the stream's time doesn't go forward either, two
+/// files were joined.
+#[derive(Default)]
+struct Joins {
+    /// The last pack's clock reference, and whether one went back since the last packet.
+    scr: Option<u64>,
+    back: bool,
+    /// The last packet's piece and stored time.
+    last: Option<(usize, Option<u64>)>,
+}
+
+impl Joins {
+    fn pack(&mut self, scr: u64) {
+        self.back |= self.scr.is_some_and(|last| clock::ahead(last, scr) < 0);
+        self.scr = Some(scr);
+    }
+
+    /// Whether the next packet, in the piece after `restarts` restarts, comes after a join.
+    fn packet(&mut self, restarts: usize, pts: Option<u64>) -> bool {
+        let back = std::mem::take(&mut self.back);
+        let Some((before, last)) = self.last.replace((restarts, pts)) else {
+            return false;
+        };
+        let halts = |(last, pts)| clock::ahead(last, pts) <= 0;
+        before != restarts || back && last.zip(pts).is_some_and(halts)
+    }
 }
 
 /// The streams found so far, each with where its first time was stored and the time.

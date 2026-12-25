@@ -4,8 +4,10 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Source};
+use pieria_headers::ac3;
 
 use super::NAVIGATION;
+use super::clock::ahead;
 use crate::pes;
 use crate::scan::fill;
 
@@ -13,6 +15,9 @@ use crate::scan::fill;
 const END: u8 = 0xB9;
 pub(super) const PACK: u8 = 0xBA;
 const SYSTEM: u8 = 0xBB;
+
+/// The number AC-3 is listed by where private stream 1 has none: DVD's first, as ffprobe does.
+const AC3: u16 = 0x80;
 
 /// Private streams 1 and 2.
 const PRIVATE_1: u8 = 0xBD;
@@ -51,9 +56,30 @@ pub(super) struct Packet<'a> {
     pub data: &'a [u8],
     /// Where in `data` the first frame that starts in the packet does, where DVD's header says.
     pub frame_at: Option<usize>,
+    /// All the data of a packet of private stream 1, its number and header too.
+    private: Option<&'a [u8]>,
 }
 
 impl Packet<'_> {
+    /// Whether this is private stream 1's, and starts with an AC-3 or E-AC-3 frame.
+    pub fn is_bare_ac3(&self) -> bool {
+        self.private.is_some_and(starts_ac3)
+    }
+
+    /// This packet in a file whose private stream 1 is AC-3 alone, without DVD's numbers and
+    /// headers: what looks like one is then a frame's data.
+    pub fn bare(self, file_is: bool) -> Self {
+        match self.private {
+            Some(data) if file_is => Self {
+                id: AC3,
+                data,
+                frame_at: starts_ac3(data).then_some(0),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// An error if the packet is scrambled, as copy-protected DVDs' are.
     pub fn refuse_scrambled(&self, at: u64) -> Result<(), Error> {
         if self.scrambled {
@@ -82,21 +108,43 @@ pub(super) fn walk<S: Source + ?Sized>(
     walk_by(source, from, to, block.clamp(PACK_SIZE, BLOCK), each)
 }
 
-/// The first pack that starts between `from` and `to`, reading a little at a time.
-pub(super) fn next_pack<S: Source + ?Sized>(
+/// The first pack that starts between `from` and `to` whose clock reference the next one's bears
+/// out, so that a damaged one isn't gone by, or the first of all where none of a few is. Reads a
+/// little at a time.
+pub(super) fn steady_pack<S: Source + ?Sized>(
     source: &S,
     from: u64,
     to: u64,
 ) -> Result<Option<Mark>, Error> {
-    let mut found = None;
-    walk_by(source, from, to, 2 * PACK_SIZE, |unit, at| {
-        if let Unit::Pack(scr) = unit {
-            found = Some(Mark { at, scr });
+    let (mut first, mut last): (Option<Mark>, Option<Mark>) = (None, None);
+    let mut seen = 0;
+    // The one after the last may start past `to`.
+    let end = to.saturating_add(LONGEST as u64);
+    walk_by(source, from, end, 3 * PACK_SIZE, |unit, at| {
+        if at >= to && last.is_none() {
+            return Ok(ControlFlow::Break(()));
         }
-        Ok(ControlFlow::Break(()))
+        let Unit::Pack(scr) = unit else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        if last.is_some_and(|l| STEADY.contains(&ahead(l.scr, scr))) {
+            first = last;
+            return Ok(ControlFlow::Break(()));
+        }
+        seen += 1;
+        if at >= to || seen == 6 {
+            return Ok(ControlFlow::Break(()));
+        }
+        last = Some(Mark { at, scr });
+        first = first.or(last);
+        Ok(ControlFlow::Continue(()))
     })?;
-    Ok(found)
+    Ok(first)
 }
+
+/// How far a pack's clock reference is from the one before it, in ticks: up to ten seconds, far
+/// more than H.222.0's 0.7.
+const STEADY: std::ops::RangeInclusive<i64> = 0..=10 * 90_000;
 
 /// A DVD's pack, and the usual size elsewhere.
 const PACK_SIZE: usize = 2048;
@@ -216,6 +264,7 @@ fn packet(code: u8, data: &[u8]) -> Option<Packet<'_>> {
             scrambled: false,
             data: body,
             frame_at: None,
+            private: None,
         });
     }
     if !matches!(code, PRIVATE_1 | 0xC0..=0xEF) {
@@ -229,10 +278,10 @@ fn packet(code: u8, data: &[u8]) -> Option<Packet<'_>> {
     let (start, _) = pes::data_start(data)?;
     let body = data.get(start..)?;
     let (pts, dts) = pes::timestamps(data);
-    let (id, body, frame_at) = if code == PRIVATE_1 {
-        private_1(body)?
-    } else {
-        (0x100 | u16::from(code), body, None)
+    let private = (code == PRIVATE_1).then_some(body);
+    let (id, body, frame_at) = match private {
+        Some(body) => private_1(body)?,
+        None => (0x100 | u16::from(code), body, None),
     };
     Some(Packet {
         id,
@@ -241,16 +290,19 @@ fn packet(code: u8, data: &[u8]) -> Option<Packet<'_>> {
         scrambled: flags >> 4 & 3 != 0,
         data: body,
         frame_at,
+        private,
     })
 }
 
 /// Private stream 1's data as DVD numbers and heads it: the stream's number; for audio then how
 /// many frames start in the packet, and where the first does, counted from 1 at the byte after.
-/// None for the numbers ffprobe lists no stream for.
+/// Data that starts with an AC-3 frame has neither. Any other number is taken to be one.
 fn private_1(body: &[u8]) -> Option<(u16, &[u8], Option<usize>)> {
+    if starts_ac3(body) {
+        return Some((AC3, body, Some(0)));
+    }
     let (&number, rest) = body.split_first()?;
     match number {
-        0x20..=0x3F => Some((number.into(), rest, None)),
         0x80..=0x8F | 0x98..=0xCF => {
             let ([_, hi, lo], data) = rest.split_first_chunk::<3>()?;
             let first = usize::from(u16::from_be_bytes([*hi, *lo])).checked_sub(1);
@@ -258,6 +310,12 @@ fn private_1(body: &[u8]) -> Option<(u16, &[u8], Option<usize>)> {
             let first = first.filter(|&at| at < data.len() && !(0xA0..=0xAF).contains(&number));
             Some((number.into(), data, first))
         }
-        _ => None,
+        _ => Some((number.into(), rest, None)),
     }
+}
+
+/// Whether `data` starts with the header of an AC-3 or E-AC-3 frame, not the sync word alone,
+/// which starts as a stream numbered 0x0B would.
+fn starts_ac3(data: &[u8]) -> bool {
+    data.starts_with(&[0x0B, 0x77]) && ac3::parse_syncframe(data).is_ok()
 }
