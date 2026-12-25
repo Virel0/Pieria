@@ -282,9 +282,9 @@ impl Wave {
             }
             let whole = rows.joined == rows.bands.len();
             let painted = rows.joined * f.sb4;
-            // The step that ends where the painted bands do waits for the band below, as a
-            // lone painter's does.
-            let runs = |step: usize| step < steps(&f) && (whole || painted > (step + 1) * STEP);
+            // A step may end where the painted bands do: the band below was handed the line
+            // above it as it is before the filters.
+            let runs = |step: usize| step < steps(&f) && (whole || painted >= (step + 1) * STEP);
             if !runs(filtering.step) {
                 if !whole || rows.ended {
                     rows.filtering = Some(filtering);
