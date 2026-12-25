@@ -13,7 +13,7 @@ use crate::sample::{Kernels, Sample};
 /// The first `W` rows of `p`, rows `P` apart, each one's first `W` samples; `None` where `p`
 /// doesn't hold them.
 #[inline(always)]
-fn rows_of<S, const W: usize, const P: usize>(p: &[S]) -> Option<&[[S; P]; W]> {
+pub(super) fn rows_of<S, const W: usize, const P: usize>(p: &[S]) -> Option<&[[S; P]; W]> {
     p.as_chunks::<P>().0.first_chunk::<W>()
 }
 

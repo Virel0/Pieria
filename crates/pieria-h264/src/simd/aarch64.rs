@@ -151,15 +151,11 @@ fn transpose4(v: [int32x4_t; 4]) -> [int32x4_t; 4] {
     ]
 }
 
-/// [`super::idct4_add`] with NEON: the rows' pass on the transposed block (each lane a row),
-/// the columns' pass on it transposed back, then rounded. The residual is narrowed to 16 bits
-/// with saturation and added to the samples with saturation, two rows to a vector, and the
-/// sums narrowed to bytes with saturation. That clips as the twin does: a residual past 16
-/// bits stays past the samples' range whatever sample is added to it. The samples go from
-/// their rows to the vectors through registers, and the block comes back in one store.
+/// The 4x4 inverse transform (8.5.12.2), its rows rounded and shifted: the rows' pass on the
+/// transposed block (each lane a row), then the columns' pass on it transposed back.
 #[inline]
 #[target_feature(enable = "neon")]
-fn idct4_add_neon(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
+pub(super) fn idct4(d: &[i32; 16]) -> [int32x4_t; 4] {
     let mut rows = [vdupq_n_s32(0); 4];
     for (reg, row) in rows.iter_mut().zip(d.as_chunks::<4>().0) {
         // SAFETY: the load reads the 4 numbers of an array of 4.
@@ -167,7 +163,18 @@ fn idct4_add_neon(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
     }
     let f = transpose4(idct4_pass(transpose4(rows)));
     let round = vdupq_n_s32(32);
-    let [r0, r1, r2, r3] = idct4_pass(f).map(|v| vqmovn_s32(vshrq_n_s32::<6>(vaddq_s32(v, round))));
+    idct4_pass(f).map(|v| vshrq_n_s32::<6>(vaddq_s32(v, round)))
+}
+
+/// [`super::idct4_add`] with NEON. The residual is narrowed to 16 bits
+/// with saturation and added to the samples with saturation, two rows to a vector, and the
+/// sums narrowed to bytes with saturation. That clips as the twin does: a residual past 16
+/// bits stays past the samples' range whatever sample is added to it. The samples go from
+/// their rows to the vectors through registers, and the block comes back in one store.
+#[inline]
+#[target_feature(enable = "neon")]
+fn idct4_add_neon(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
+    let [r0, r1, r2, r3] = idct4(d).map(|v| vqmovn_s32(v));
     // Two rows of samples, each a 32-bit number, as eight 16-bit lanes.
     let widen = |a: &[u8; 4], b: &[u8; 4]| {
         let pair = u64::from(u32::from_le_bytes(*a)) | u64::from(u32::from_le_bytes(*b)) << 32;
@@ -228,13 +235,13 @@ fn idct8_pass(v: [int32x4_t; 8]) -> [int32x4_t; 8] {
     ]
 }
 
-/// [`super::idct8_add`] with NEON: a row's eight values in two vectors; the block's 4x4
-/// quarters transposed so that the rows' pass has a row in each lane, then transposed back so
-/// that the columns' pass has a column in each lane; then rounded, added and narrowed with
-/// saturation.
+/// The 8x8 inverse transform (8.5.13.2), rounded and shifted: columns 0 to 3 of each row, then
+/// columns 4 to 7. A row's eight values are in two vectors; the block's 4x4 quarters are
+/// transposed so that the rows' pass has a row in each lane, then transposed back so that the
+/// columns' pass has a column in each lane.
 #[inline]
 #[target_feature(enable = "neon")]
-fn idct8_add_neon(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+pub(super) fn idct8(d: &[i32; 64]) -> ([int32x4_t; 8], [int32x4_t; 8]) {
     let mut left = [vdupq_n_s32(0); 8];
     let mut right = [vdupq_n_s32(0); 8];
     for ((l, r), row) in left
@@ -263,16 +270,26 @@ fn idct8_add_neon(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
     let [g4, g5, g6, g7] = transpose4([u0, u1, u2, u3]);
     let [k0, k1, k2, k3] = transpose4([t4, t5, t6, t7]);
     let [k4, k5, k6, k7] = transpose4([u4, u5, u6, u7]);
-    let lo = idct8_pass([g0, g1, g2, g3, g4, g5, g6, g7]);
-    let hi = idct8_pass([k0, k1, k2, k3, k4, k5, k6, k7]);
+    let round = |v| vshrq_n_s32::<6>(vaddq_s32(v, vdupq_n_s32(32)));
+    (
+        idct8_pass([g0, g1, g2, g3, g4, g5, g6, g7]).map(round),
+        idct8_pass([k0, k1, k2, k3, k4, k5, k6, k7]).map(round),
+    )
+}
+
+/// [`super::idct8_add`] with NEON: the residual added and narrowed with saturation.
+#[inline]
+#[target_feature(enable = "neon")]
+fn idct8_add_neon(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    let (lo, hi) = idct8(d);
     let mut out = [[0u8; 8]; 8];
     for (((o, p), l), h) in out.iter_mut().zip(px).zip(lo).zip(hi) {
         let wide = p.map(i32::from);
         let (pa, pb) = wide.split_at(4);
         // SAFETY: each load reads 4 numbers of a half of an array of 8, 4 long.
         let (pa, pb) = unsafe { (vld1q_s32(pa.as_ptr()), vld1q_s32(pb.as_ptr())) };
-        let sa = vaddq_s32(vshrq_n_s32::<6>(vaddq_s32(l, vdupq_n_s32(32))), pa);
-        let sb = vaddq_s32(vshrq_n_s32::<6>(vaddq_s32(h, vdupq_n_s32(32))), pb);
+        let sa = vaddq_s32(l, pa);
+        let sb = vaddq_s32(h, pb);
         let narrow = vqmovun_s16(vcombine_s16(vqmovn_s32(sa), vqmovn_s32(sb)));
         // SAFETY: the store writes the 8 bytes of an array of 8.
         unsafe { vst1_u8(o.as_mut_ptr(), narrow) };

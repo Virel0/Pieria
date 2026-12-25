@@ -72,7 +72,13 @@ fn matches(name: &str, bits: u8, planar: bool) {
 
 #[test]
 fn ten_bit_frames_match_ffmpeg() {
-    for name in ["ten-cavlc", "ten-cabac", "ten-low-cavlc", "ten-low-cabac"] {
+    for name in [
+        "ten-cavlc",
+        "ten-cabac",
+        "ten-low-cavlc",
+        "ten-low-cabac",
+        "ten-steps",
+    ] {
         matches(name, 10, false);
     }
 }

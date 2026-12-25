@@ -399,6 +399,8 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
     }
 
     fn qp_delta(&mut self) -> Result<i32, Corrupt> {
+        // The code of the largest change, `-(26 + QpBdOffsetY / 2)` (7.4.5, 9.1.1).
+        let most = 52 + L::S::QP_BD_OFFSET as u32;
         let mut k = 0u32;
         if self.decision(60 + usize::from(self.last_qp_delta)) == 1 {
             k = 1;
@@ -406,7 +408,7 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
             while self.decision(ctx) == 1 {
                 k += 1;
                 ctx = 63;
-                if k > 52 {
+                if k > most {
                     return Err(Corrupt);
                 }
             }

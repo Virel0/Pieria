@@ -3,6 +3,8 @@
 
 use crate::simd;
 
+pub mod deep;
+
 /// 16 rows of 8 samples.
 pub type Rows = [[u8; 8]; 16];
 

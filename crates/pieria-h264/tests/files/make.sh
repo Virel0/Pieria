@@ -210,6 +210,8 @@ high10 ten-cabac "scale=122x90," 10 -bf 3 \
 # take the longest codes.
 high10 ten-low-cavlc "crop=48:32," 2 -coder 0 -x264-params qp=2:keyint=2:bframes=0
 high10 ten-low-cabac "crop=48:32," 2 -x264-params qp=2:keyint=2:bframes=0
+# Neighbouring macroblocks up to 32 QPs apart, further than 8 bits allow, in CABAC.
+high10 ten-steps "" 2 -x264-params aq-mode=1:aq-strength=3:crf=4:keyint=2
 # MBAFF frames, CABAC and CAVLC.
 high10 ten-mbaff-cabac "tinterlace=interleave_top," 6 -bf 2 -flags +ildct+ilme \
   -x264-params tff=1:level=2.1:direct=temporal:ref=3:crf=22
@@ -224,8 +226,8 @@ high10 bottom "$woven" 8 -vf field=bottom -coder 0 -x264-params "$gop"
 cargo run --quiet --release -p pieria-h264 --example fields -- ten-paff.h264 frames.h264 \
   top.h264 bottom.h264 fF
 rm frames.h264 top.h264 bottom.h264
-for name in ten-cavlc ten-cabac ten-low-cavlc ten-low-cabac ten-mbaff-cabac ten-mbaff-cavlc \
-  ten-paff; do
+for name in ten-cavlc ten-cabac ten-low-cavlc ten-low-cabac ten-steps ten-mbaff-cabac \
+  ten-mbaff-cavlc ten-paff; do
   ffmpeg -hide_banner -loglevel error -cpuflags 0 -i "$name.h264" -fps_mode passthrough \
     -pix_fmt p010le -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done

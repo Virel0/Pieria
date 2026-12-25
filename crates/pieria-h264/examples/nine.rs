@@ -10,11 +10,11 @@ use pieria_headers::nal::annex_b;
 
 /// The first bits after `level_idc` of a 10-bit 4:2:0 stream: `seq_parameter_set_id` 0 (`1`),
 /// `chroma_format_idc` 1 (`010`), then 2 twice (`011`), as a 16-bit number.
-const TEN: u16 = 0b1_010_011_011_000000;
+const TEN: u16 = 0b1010_0110_1100_0000;
 /// The same with 1 twice (`010`).
-const NINE: u16 = 0b1_010_010_010_000000;
+const NINE: u16 = 0b1010_0100_1000_0000;
 /// The bits those are.
-const MASK: u16 = 0b1_111_111_111_000000;
+const MASK: u16 = 0b1111_1111_1100_0000;
 
 fn main() -> Result<(), Failure> {
     let mut args = std::env::args().skip(1);

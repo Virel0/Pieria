@@ -67,7 +67,7 @@ mod x86;
 pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
 pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
 pub(crate) use block::{copy_of, lift_of, mean, put_mean_of, put_of};
-pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin};
+pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin, put_mixed_twin_of};
 
 /// What the deblocking filter filters an edge's 16 lanes with: α and β (table 8-16) for lanes 0
 /// to 7 and for lanes 8 to 15 (a luma edge's two halves alike; a chroma edge's Cb and Cr lines,
