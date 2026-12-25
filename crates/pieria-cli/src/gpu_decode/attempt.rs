@@ -122,7 +122,7 @@ impl Stream {
 }
 
 /// Decodes `stream`, its units after the first read by `next`, as `target` says, into
-/// `output`: H.264 of more than 8 bits on the processor where the choice is Pieria's ([`deep`]).
+/// `output`: H.264 no GPU takes on the processor where the choice is Pieria's ([`deep`]).
 fn decode_stream(
     target: &Target<'_>,
     mut stream: Stream,

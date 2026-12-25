@@ -16,8 +16,8 @@
 //! It prints the seconds as one line of JSON: `frames`, each second's `t` and `pblack`, then
 //! the `width` and `height` measured and the `decoder` (`vulkan`, `vaapi`, `nvdec`, or `cpu`
 //! for MPEG-2 and for H.264, H.265 and AV1 decoded on the processor: with `--api cpu`, or with
-//! `auto` where the machine has no GPU interface at all, and H.264 of 9 or 10 bits with `auto`
-//! on every machine, as `gpu-decode` chooses).
+//! `auto` where the machine has no GPU interface at all, and H.264 of 9 or 10 bits, or said to be
+//! High 10 or High 4:2:2, with `auto` on every machine, as `gpu-decode` chooses).
 
 use std::ffi::OsString;
 use std::rc::Rc;

@@ -1,7 +1,8 @@
-//! H.264 of 9 and 10 bits a sample (High 10), which no GPU interface here decodes: `auto` sends
-//! it to the processor whatever GPUs the machine has (docs/decisions/h264-cpu-path.md), so what
-//! a stream is must be known before its decoder is opened: from the probe where a file has been
-//! probed ([`probed`]), or else from the stream's first sequence parameter set ([`Ahead`]).
+//! H.264 of 9 and 10 bits a sample (High 10), and of 8 where the stream says it is High 10 or
+//! High 4:2:2, which no GPU interface here decodes: `auto` sends it to the processor whatever
+//! GPUs the machine has (docs/decisions/h264-cpu-path.md), so what a stream is must be known
+//! before its decoder is opened: from the probe where a file has been probed ([`probed`]), or
+//! else from the stream's first sequence parameter set ([`Ahead`]).
 
 use std::collections::VecDeque;
 
@@ -37,15 +38,22 @@ pub(crate) fn settled(api: Api, codec: Codec, device: Option<usize>, deep: bool)
     }
 }
 
-/// Whether the probe says `video`, H.264's, is what only the processor decodes: 4:2:0 at 9 or 10
-/// bits.
-pub(crate) fn probed(video: &Video) -> bool {
-    video.chroma == Some(Chroma::Yuv420) && matches!(video.bit_depth, Some(9 | 10))
+/// Whether 4:2:0 H.264 of `profile` (`profile_idc`) at `bits` a sample is what only the processor
+/// decodes: 9 or 10 bits, or 8 in High 10 (110) or High 4:2:2 (122), as the GPU interfaces take
+/// no profile above High.
+const fn only_here(profile: u32, bits: u8) -> bool {
+    matches!((profile, bits), (_, 9 | 10) | (110 | 122, 8))
 }
 
-/// Whether the sequence `sps` is what only the processor decodes, as [`probed`].
+/// Whether the probe says `video`, H.264's, is what only the processor decodes.
+pub(crate) fn probed(video: &Video) -> bool {
+    video.chroma == Some(Chroma::Yuv420)
+        && matches!((video.profile, video.bit_depth), (Some(p), Some(b)) if only_here(p, b))
+}
+
+/// Whether the sequence `sps` is what only the processor decodes.
 fn is_deep(sps: &Sps) -> bool {
-    sps.chroma_format_idc == 1 && matches!(sps.bit_depth_luma_minus8, 1 | 2)
+    sps.chroma_format_idc == 1 && only_here(sps.profile_idc.into(), 8 + sps.bit_depth_luma_minus8)
 }
 
 /// A stream's units, some of which may have been read ahead.
@@ -66,8 +74,8 @@ impl<'a, 'n> Ahead<'a, 'n> {
         }
     }
 
-    /// Whether the H.264 stream's first sequence parameter set that reads is of 9 or 10 bits at
-    /// 4:2:0, reading ahead no further than it, or than [`MOST`].
+    /// Whether the H.264 stream's first sequence parameter set that reads is of what only the
+    /// processor decodes, reading ahead no further than it, or than [`MOST`].
     pub(crate) fn deep(&mut self, limits: &Limits) -> Result<bool, Failure> {
         let (mut seen, mut taken) = (0, 0_usize);
         loop {

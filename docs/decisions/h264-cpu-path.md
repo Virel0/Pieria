@@ -15,12 +15,13 @@ and handles them as it does a GPU's.
   found, so on a Linux machine with a GPU the answer is a directory listing and `auto` chooses as
   before. The choice is made before decoding starts: a GPU that fails part way never hands a
   stream to the processor, as VA-API never takes over from Vulkan Video (`gpu-vaapi.md`).
-- **9 and 10 bits:** with `auto` and no `--device`, `gpu-decode`, `trickplay` and `black-frames`
-  send H.264 of 9 or 10 bits at 4:2:0 to the processor on every machine, as MPEG-2 always goes
-  there: no GPU interface here decodes it, so with a GPU the job would only end with status 4.
-  What counts is the sample format, not the profile named: a stream that says High 10 and holds
-  8 bits keeps the choice above, as every 8-bit stream does. Where a file was probed (`trickplay`,
-  `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to its first
+- **9 and 10 bits, and the profiles above High:** with `auto` and no `--device`, `gpu-decode`,
+  `trickplay` and `black-frames` send H.264 of 9 or 10 bits at 4:2:0 to the processor on every
+  machine, as MPEG-2 always goes there: no GPU interface here decodes it, so with a GPU the job
+  would only end with status 4. A stream of 8 bits at 4:2:0 that says High 10 or High 4:2:2
+  goes there too, for the same reason: the GPU path takes only Baseline, Main and High (decided
+  2026-12-25). Every other 8-bit stream keeps the choice above. Where a file was probed
+  (`trickplay`, `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to its first
   sequence parameter set, at most 16 MiB of them, and then decodes those first. Only an H.264
   stream under `auto` is read ahead. A named GPU interface or `--device` still ends with status 4,
   and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not. `transcode`
@@ -102,7 +103,9 @@ one as YUV4MPEG2, as ffmpeg's decoder does by CRC-32; `trickplay` takes the keyf
 from a High 10 file, and `black-frames` gives every second of its four windows what ffmpeg's
 `blackframe` gave, with the default threads, one and three. The choice is tested for every
 interface, codec and device, and the reading ahead for a stream cut before its first sequence
-parameter set, one with none, and one that turns to 10 bits after beginning at 8.
+parameter set, one with none, and one that turns to 10 bits after beginning at 8. An 8-bit High
+stream relabelled High 10 and High 4:2:2 is refused by the reader the GPU interfaces share, and
+written by `gpu-decode` with no `--api` as ffmpeg's decoder decodes the original (2026-12-25).
 
 Speed, on a 300-second 1080p High H.264 file made from `testsrc2` (B-frames, a keyframe every 4
 s), on a 16-core aarch64 machine against ffmpeg 9.0 with its default threads, median of three runs
@@ -112,4 +115,4 @@ to 0.55 s, peak 75 MiB to 77 MiB); `black-frames` over a 60-second window took 1
 frames on the processor are slower than ffmpeg's: the speed rule (`speed-and-memory.md`) isn't
 met there yet, and `auto` uses it only where the job otherwise fails with status 4.
 
-Date: 2026-12-24
+Date: 2026-12-25

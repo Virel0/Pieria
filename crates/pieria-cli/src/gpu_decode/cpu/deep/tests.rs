@@ -1,10 +1,11 @@
-//! H.264 of 9 and 10 bits through the jobs: chosen for the processor under `auto` whatever the
+//! H.264 no GPU takes through the jobs: chosen for the processor under `auto` whatever the
 //! machine has, and its pictures those `pieria-h264` and ffmpeg's decoder give.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use pieria_headers::nal::annex_b;
+use pieria_probe::Details;
 
 use super::*;
 use crate::gpu_decode::container::tests::{crc32, crcs};
@@ -168,6 +169,41 @@ fn what_asks_for_a_gpu_still_refuses_ten_bits() {
         match run(&eight, "yuv", &asked).0 {
             Ok(_) => assert!(failure.message.contains(&why), "{}", failure.message),
             Err(alike) => assert_eq!(failure.message, alike.message, "{asked:?}"),
+        }
+    }
+}
+
+#[test]
+fn eight_bits_said_to_be_of_a_deeper_profile_go_to_the_processor() {
+    // No GPU's reader takes the profiles above High, whatever the samples are.
+    let eight = crates().join("pieria-h264/tests/files/cavlc-high.h264");
+    let want = crcs(&eight.with_extension("crc"));
+    for (profile, alone) in [(100, false), (110, true), (122, true)] {
+        let units = said_to_be(&eight, profile);
+        assert_eq!(refused_by_gpus(&units).is_some(), alone, "{profile}");
+        let mut none = || Ok(None);
+        let sps = units.iter().find(|u| u[0] & 0x1F == 7).cloned();
+        let deep = Ahead::new(sps, &mut none).deep(&Limits::default());
+        assert!(deep.is_ok_and(|d| d == alone), "{profile}: from the stream");
+        let bytes = joined(&units);
+        let mkv = saved(
+            &format!("said-{profile}.mkv"),
+            &h264_matroska(&bytes, [128, 96]),
+        );
+        let file = std::fs::File::open(&*mkv).unwrap();
+        let report = pieria_probe::probe(&file, &Limits::default()).unwrap();
+        let video = report.streams.iter().find_map(|s| match &s.details {
+            Details::Video(v) => Some(v),
+            _ => None,
+        });
+        assert_eq!(probed(video.unwrap()), alone, "{profile}: from the probe");
+        if alone {
+            let (summary, written) = run(Path::new(&*mkv), "yuv", &[]);
+            let s = summary.unwrap_or_else(|f| panic!("{}", f.message));
+            let is = (s.api, s.profile_idc, s.bit_depth, s.pixel_format);
+            assert_eq!(is, ("cpu", profile, 8, "nv12"));
+            let frames: Vec<u32> = written.chunks(128 * 96 * 3 / 2).map(crc32).collect();
+            assert_eq!(frames, want, "{profile}");
         }
     }
 }

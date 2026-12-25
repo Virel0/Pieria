@@ -1,7 +1,7 @@
 //! H.264, H.265 and AV1 decoded on the processor by `pieria-h264`, `pieria-hevc` and
 //! `pieria-av1dec`, behind the interface the GPU decoders share ([`CpuDecoder`]), and when a
 //! stream goes to it: with `--api cpu`, or with `auto` where the machine has no GPU interface at
-//! all ([`chosen`]) and, for H.264 of 9 or 10 bits, on every machine ([`deep`])
+//! all ([`chosen`]) and, for H.264 of the kinds no GPU takes, on every machine ([`deep`])
 //! (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
 //! docs/decisions/av1-cpu-path.md).
 
