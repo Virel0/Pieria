@@ -8,7 +8,7 @@ use crate::testing::{crates, saved};
 use crate::transcode::audio::{AudioFrame, Message, Run};
 
 /// The test file's AC-3 frames, of 48 ms each.
-fn ac3() -> Vec<Vec<u8>> {
+pub(super) fn ac3() -> Vec<Vec<u8>> {
     let ac3 = std::fs::read(crates().join("pieria-audio/tests/files/ac3-stereo.ac3")).unwrap();
     let mut frames = Vec::new();
     let mut rest = ac3.as_slice();

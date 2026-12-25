@@ -57,7 +57,7 @@ impl AudioCopy {
             File::Matroska(_) => true,
             File::Mp4(_) => !mp4,
             // Counted in samples as stored.
-            File::Avi(..) | File::Ts(_) => false,
+            File::Avi(..) | File::Ts(_) | File::Ps(_) => false,
         };
         Ok(Self {
             id,

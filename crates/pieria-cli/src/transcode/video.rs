@@ -266,7 +266,7 @@ pub(crate) fn decode<'f>(
     .map_err(failure)?
 }
 
-/// Sees that a transport stream's times place its pictures, and stops the run (status 4) where
+/// Sees that a transport or program stream's times place its pictures, and stops the run (status 4) where
 /// they don't: at a second picture of one packet, as a PES packet may hold several and give a
 /// time for the first alone, and at a picture shown no later than the one before it, as where
 /// recordings are joined and the clock starts again. Neither's time is worked out, and `pieria
@@ -287,7 +287,7 @@ const RECENT: usize = 64;
 impl Timed {
     fn new(file: &File<'_>) -> Self {
         Self {
-            recent: matches!(file, File::Ts(_)).then(VecDeque::new),
+            recent: super::reading::clocked(file).then(VecDeque::new),
             last: None,
             refused: None,
         }
@@ -313,7 +313,7 @@ impl Timed {
     /// Notes when the picture is shown, in nanoseconds.
     fn rising(&mut self, ns: i64) -> io::Result<()> {
         if self.recent.is_some() && self.last.replace(ns).is_some_and(|last| ns <= last) {
-            return self.refuse("a transport stream whose clock jumps back");
+            return self.refuse("a file whose clock jumps back");
         }
         Ok(())
     }

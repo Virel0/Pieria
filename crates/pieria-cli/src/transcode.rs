@@ -343,7 +343,7 @@ fn decode_and_encode(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let clocked = matches!(input.file, pieria_remux::File::Ts(_));
+        let clocked = reading::clocked(input.file);
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
         let source = Cell::new(None);
