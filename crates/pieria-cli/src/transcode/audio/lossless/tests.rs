@@ -2,6 +2,8 @@ use std::sync::mpsc;
 
 use pieria_probe::speakers::{L, R};
 
+use pieria_core::audio::Block;
+
 use super::*;
 
 const MS: i64 = 1_000_000;
@@ -20,7 +22,24 @@ fn wanted(codec: Become) -> Wanted {
 /// Thirty seconds of 16-bit stereo at 48 kHz, louder and quieter by turns, in blocks of 1,152.
 fn sent(wanted: &Wanted, run: Run) -> (AudioSetup, Vec<AudioFrame>) {
     let (send, receive) = mpsc::sync_channel(10_000);
-    let mut job = Job::new(wanted, (run, 0));
+    let read = |each: &mut Take<'_>| {
+        blocks(each);
+        Ok(())
+    };
+    encode_blocks(wanted, (run, 0), &send, read).unwrap();
+    drop(send);
+    let mut messages = receive.into_iter();
+    let Some(Message::Setup(setup)) = messages.next() else {
+        panic!("no setup first")
+    };
+    let frames = messages.map(|m| match m {
+        Message::Frame(f) => f,
+        other => panic!("{other:?}"),
+    });
+    (setup, frames.collect())
+}
+
+fn blocks(each: &mut Take<'_>) {
     for b in 0..1250i64 {
         let one = |c: i64| {
             (0..1152).map(move |i| {
@@ -37,20 +56,9 @@ fn sent(wanted: &Wanted, run: Run) -> (AudioSetup, Vec<AudioFrame>) {
             len: 1152,
             samples: &samples,
         };
-        let flow = job.block(&Audio::Int(block), &[L, R], &send).unwrap();
+        let flow = each(&Audio::Int(block), &[L, R], None).unwrap();
         assert!(flow.is_continue());
     }
-    job.finish(&send).unwrap();
-    drop(send);
-    let mut messages = receive.into_iter();
-    let Some(Message::Setup(setup)) = messages.next() else {
-        panic!("no setup first")
-    };
-    let frames = messages.map(|m| match m {
-        Message::Frame(f) => f,
-        other => panic!("{other:?}"),
-    });
-    (setup, frames.collect())
 }
 
 #[test]
@@ -123,4 +131,62 @@ fn a_later_runs_compressed_frames_are_the_full_runs_byte_for_byte() {
             }
         }
     }
+}
+
+/// The frames of `run` of the first audio stream of `name`, a test file of `pieria-audio`.
+fn sent_of(name: &OsString, run: Run) -> Vec<AudioFrame> {
+    let (send, receive) = mpsc::sync_channel(10_000);
+    encode(name, &wanted(Become::Flac), (run, 0), &send).unwrap();
+    drop(send);
+    let frames = receive.into_iter().filter_map(|m| match m {
+        Message::Frame(f) => Some(f),
+        _ => None,
+    });
+    frames.collect()
+}
+
+#[test]
+fn a_later_run_reads_from_near_its_segment_and_sends_the_full_runs_bytes() {
+    // 5 s of FLAC whose samples say their place, at 4,410 Hz; Matroska's times
+    // are in milliseconds, 4.41 samples.
+    let files = ["pcm-ramp.mka", "pcm-ramp.mp4"];
+    for (file, later) in files
+        .iter()
+        .flat_map(|f| [3_000, 3_800, 4_900].map(|ms| (f, ms)))
+    {
+        let name = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pieria-audio/tests/files")
+            .join(file)
+            .into_os_string();
+        let run = Run::of(&[0, later * MS], 1);
+        let near = Near::find(&name, &wanted(Become::Flac), (run, 0))
+            .unwrap()
+            .unwrap();
+        let mut first = None;
+        let all = near.decoded(&name, 0, &mut |_, _, at| {
+            first = first.or(at);
+            Ok(ControlFlow::Continue(()))
+        });
+        assert!(all.unwrap(), "{file}");
+        assert!(first.unwrap() > 0, "{file}: read from the start");
+
+        let full = sent_of(&name, Run::of(&[0], 0));
+        let from = full.iter().position(|f| f.samples >= later * 4410 / 1000);
+        let from = from.unwrap_or(full.len());
+        assert!(from > 0, "{file}");
+        assert!(
+            sent_of(&name, run) == full[from..],
+            "{file}, from {later} ms"
+        );
+    }
+}
+
+#[test]
+fn a_transport_stream_is_read_from_its_start() {
+    let name = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-audio/tests/files/dts.ts")
+        .into_os_string();
+    let run = Run::of(&[0, 100 * MS], 1);
+    let near = Near::find(&name, &wanted(Become::Flac), (run, 0)).unwrap();
+    assert_eq!(near, None);
 }

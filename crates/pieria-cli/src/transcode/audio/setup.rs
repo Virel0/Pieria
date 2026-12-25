@@ -85,10 +85,15 @@ impl AudioSetup {
 
     /// Whether `frame` belongs after a segment that ends where a picture is shown, at `end_ns`.
     pub(crate) fn from(&self, frame: &AudioFrame, end_ns: i64) -> bool {
+        self.after(frame.placed, end_ns)
+    }
+
+    /// The same of a frame placed at `placed`.
+    pub(crate) fn after(&self, placed: i64, end_ns: i64) -> bool {
         match &self.described {
-            None => self.ns(frame.placed) >= end_ns,
+            None => self.ns(placed) >= end_ns,
             // Rounded as the picture's time was, so a frame stored at that time comes after it.
-            Some(d) => rescale(frame.placed, d.clock, 1_000_000_000) >= end_ns,
+            Some(d) => rescale(placed, d.clock, 1_000_000_000) >= end_ns,
         }
     }
 

@@ -69,6 +69,12 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             | Codec::Mp2
             | Codec::Mp1
             | Codec::Opus
+            // Their encoders and muxers keep to one length but for the last. Where one doesn't, a
+            // block still sits within what its time allows.
+            | Codec::Flac
+            | Codec::Alac
+            | Codec::WavPack
+            | Codec::Pcm
     );
     let at_time = |timestamp: i64| timestamp as f64 * scale as f64 * rate_f / 1e9 - skip;
     // Frames start every frame's length from the track's first block, which needn't be the

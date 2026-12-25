@@ -215,7 +215,14 @@ Pieria already has, with no codec of its own:
   samples and, in FLAC, its number, which a later run's encoder starts from
   (`pieria_flac::Encoder::numbered_from`): a later run needs no run-in, and its frames are the
   full run's byte for byte. Only `--compress` needs one, for the compressor's gain; it's as long
-  as AAC's in samples. The STREAMINFO and ALAC's configuration are written before the audio, so
+  as AAC's in samples. Decided 2026-12-25: such a run starts reading a second before what it needs,
+  found through Matroska's cues or MP4's sample tables, for FLAC, ALAC, PCM, WavPack, TrueHD and
+  DTS. From the stream's start, a seek 27 minutes into six channels of TrueHD waited 13.9 s for
+  its first segment, and now waits 0.13 s. In Matroska the sample a block starts with is worked
+  out from its times, taking blocks to be of one length, which gave the full run's bytes in every
+  file tried whose times agree with its count of samples. Where the times leave a gap, or a frame
+  doesn't decode, the later run follows the times and the full run doesn't. Other codecs and
+  transport streams are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
   the sizes and the MD5 they can carry are left unknown.
 - **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and
   described by the code `pieria remux` copies audio with (`pieria_remux::AudioCopy`), so a segment
@@ -232,7 +239,9 @@ Pieria already has, with no codec of its own:
   first picture. `--channels`, `--levels`, `--compress` and `--audio-bitrate` don't go with a copy,
   nor a bit rate with FLAC or ALAC (status 2).
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
-  thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
+  thread encodes and writes, a third converts the audio. For FLAC and ALAC the third sends the
+  frames on in order, a thread of its own decodes and two encode a frame each: decoding six
+  channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross as host memory, up to
   four ahead of the encoder. An encoder that copies a picture from memory of its own (VA-API's,
   NVENC's) takes the picture's buffer in exchange for its last one, rather than copy it twice.
   A segment's samples are the one copy of it held while it's written: the encoder's output is
@@ -274,7 +283,7 @@ encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALA
 copied audio the output's container can't carry or from a transport stream, Matroska output from
 other than Matroska, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
-audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
+audio mode (one-pass loudness), progress lines while a whole file is made, seeking within audio that becomes AAC (a run from a later segment decodes it from the
 stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1
 in MPEG-TS (refused, status 2).
 
