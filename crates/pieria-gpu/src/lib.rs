@@ -268,6 +268,27 @@ impl PictureProcessor<'_> {
     ) -> Result<(), DecodeError> {
         self.0.process_with(data, order, bitmaps, sink)
     }
+
+    /// As [`PictureProcessor::process_with`], without waiting for the GPU to finish `picture`: its
+    /// result goes to the `sink` of a later call, with its order and tag. A few pictures are on the
+    /// GPU at once; results come in the order the pictures did, the last of them from
+    /// [`PictureProcessor::finish`].
+    pub fn queue(
+        &mut self,
+        picture: &Frame<'_>,
+        bitmaps: &[picture::burn::Bitmap],
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.0.queue(picture, bitmaps, sink)
+    }
+
+    /// Hands on the pictures [`PictureProcessor::queue`] still has on the GPU, waiting for each.
+    pub fn finish(
+        &mut self,
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.0.finish(sink)
+    }
 }
 
 /// The methods the decoders share.

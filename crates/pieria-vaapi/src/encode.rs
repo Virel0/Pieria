@@ -68,6 +68,17 @@ impl Encoder {
     ) -> Result<SegmentStats, EncodeError> {
         self.encoding.encode_segment(next, out)
     }
+
+    /// Encodes one segment as [`Encoder::encode_segment`] does, each picture in a buffer of
+    /// `next`'s own: `next` is lent the encoder's, of a picture's size, and may put another of
+    /// the same size in its place, which saves copying the picture.
+    pub fn encode_segment_from_buffers(
+        &mut self,
+        next: &mut dyn FnMut(&mut Vec<u8>) -> std::io::Result<bool>,
+        out: &mut dyn std::io::Write,
+    ) -> Result<SegmentStats, EncodeError> {
+        self.encoding.encode_segment_from_buffers(next, out)
+    }
 }
 
 /// Opens an encoder for `settings` in `codec` on the render node numbered `device` (in the

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use pieria_gpu::Gpu;
 
 use super::audio::Queue;
-use super::encoders::{self, Choice, Shape, VideoCodec, VideoEncoder, Wanted};
+use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
 use super::hls::{Picture, Segment, VideoSetup};
 use super::output::Output;
 use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
@@ -259,7 +259,7 @@ fn encode_all(
         held = done.next;
         ended = done.ends;
         let next_ns = held.as_ref().map(|p| p.ns);
-        writing.write(n, &done.bytes, done.times, (next_ns, ended))?;
+        writing.write(n, done.bytes, done.times, (next_ns, ended))?;
     }
     if writing.last.is_some_and(|last| number != Some(last)) {
         return Err(missing());
@@ -325,11 +325,13 @@ impl<'a> Writing<'a> {
     fn write(
         &mut self,
         n: usize,
-        bytes: &[u8],
+        bytes: Vec<u8>,
         times: Vec<i64>,
         (next_ns, ends): (Option<i64>, bool),
     ) -> Result<(), Failure> {
-        let samples = units::samples(self.codec, bytes, &mut self.sets).map_err(failure)?;
+        let samples = units::samples(self.codec, &bytes, &mut self.sets).map_err(failure)?;
+        // The samples are copies: a segment isn't held in memory twice while it's written.
+        drop(bytes);
         if samples.len() != times.len() {
             return Err(Failure::new(
                 5,
@@ -401,8 +403,8 @@ fn part(
     let mut stopped = false;
     let mut aborted = None;
     {
-        let mut next = |picture: &mut [u8]| {
-            let p = match current.take() {
+        let mut next = |room: Room<'_>| {
+            let mut p = match current.take() {
                 Some(p) => p,
                 None => match take(receive) {
                     Ok(Some(p)) => p,
@@ -421,10 +423,17 @@ fn part(
                 stopped = true;
                 return Ok(false);
             }
-            if p.size != shape.size || p.depth != shape.depth || p.data.len() != picture.len() {
+            let bytes = match &room {
+                Room::Fixed(picture) => picture.len(),
+                Room::Buffer(picture) => picture.len(),
+            };
+            if p.size != shape.size || p.depth != shape.depth || p.data.len() != bytes {
                 return Err(std::io::Error::other("a picture of another size or depth"));
             }
-            picture.copy_from_slice(&p.data);
+            match room {
+                Room::Fixed(picture) => picture.copy_from_slice(&p.data),
+                Room::Buffer(picture) => std::mem::swap(picture, &mut p.data),
+            }
             times.push(p.ns);
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(p.data);

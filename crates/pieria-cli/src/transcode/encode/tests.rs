@@ -53,7 +53,8 @@ impl VideoEncoder for Fake {
         let mut picture = vec![0; self.size];
         let mut n = 0;
         out.extend_from_slice(&self.sets);
-        let mut filled = |p: &mut [u8]| next(p).map_err(|e| Failure::new(3, e.to_string()));
+        let mut filled =
+            |p: &mut [u8]| next(Room::Fixed(p)).map_err(|e| Failure::new(3, e.to_string()));
         while n < self.gop && filled(&mut picture)? {
             let kind = if n == 0 { 0x65 } else { 0x41 };
             // A last byte that isn't zero, which Annex B would take for the next start code's.
@@ -174,6 +175,59 @@ fn payloads(ts: &[u8], pid: u16) -> Vec<(u64, Vec<u8>)> {
     })
     .unwrap();
     out
+}
+
+/// An encoder that takes one picture in fixed memory or in a buffer of its own, and keeps it.
+struct Takes {
+    fixed: bool,
+    taken: Vec<u8>,
+}
+
+impl VideoEncoder for Takes {
+    fn api(&self) -> &'static str {
+        "fake"
+    }
+    fn device(&self) -> String {
+        "fake".to_owned()
+    }
+    fn segment(&mut self, next: &mut Next<'_>, _: &mut Vec<u8>) -> Result<u32, Failure> {
+        self.taken = vec![0xEE; BYTES];
+        let room = match self.fixed {
+            true => Room::Fixed(&mut self.taken),
+            false => Room::Buffer(&mut self.taken),
+        };
+        assert!(next(room).unwrap());
+        Ok(1)
+    }
+}
+
+#[test]
+fn an_encoders_buffer_changes_places_with_the_pictures() {
+    let shape = Shape {
+        aspect: None,
+        size: SIZE,
+        depth: 8,
+        frame_rate: [25, 1],
+        gop: 1,
+    };
+    for fixed in [true, false] {
+        let first = pictures(0, 8, &[0], 0).pop().unwrap();
+        let (sent, encoded) = (first.data.as_ptr(), first.data.clone());
+        let (send, receive) = mpsc::channel();
+        send.send(Fed::End).unwrap();
+        let (back, returned) = mpsc::channel();
+        let mut encoder = Takes {
+            fixed,
+            taken: Vec::new(),
+        };
+        part(&mut encoder, first, &receive, &back, &shape).unwrap();
+        assert_eq!(encoder.taken, encoded);
+        // The buffer that goes back to the decoder: the picture's own, or the encoder's.
+        let returned = returned.recv().unwrap();
+        assert_eq!(encoder.taken.as_ptr() == sent, !fixed);
+        assert_eq!(returned.as_ptr() == sent, fixed);
+        assert_eq!(returned.len(), BYTES);
+    }
 }
 
 #[test]

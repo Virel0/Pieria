@@ -1,7 +1,7 @@
 //! Pictures decoded into host memory through the picture shader: NVDEC and the decoders on the
 //! processor hand each picture on there, as NV12 or P010, so where pictures are processed (scaled, tone-mapped, subtitles burned in) each goes through
 //! `pieria-gpu`'s processor for pictures from the host ([`PictureProcessor`]) on a Vulkan device,
-//! NVDEC's on the same GPU's and the processor's on the one its caller names, one at a time, and comes back in host memory, as the pictures of Vulkan
+//! NVDEC's on the same GPU's and the processor's on the one its caller names, a few at once while the next ones decode, and comes back in host memory, as the pictures of Vulkan
 //! Video's decoders do (docs/decisions/transcode.md). Without processing the pictures pass as
 //! the decoder gave them.
 
@@ -137,7 +137,15 @@ impl<'g> Hosted<'g> {
         };
         let result = step(inner, &mut processed);
         // The processor's own failure, not the decoder's report that its sink refused.
-        stopped.map_or(result, Err)
+        if let Some(stopped) = stopped {
+            return Err(stopped);
+        }
+        if result.is_err() {
+            // The pictures before the one the decoder failed on are handed on, as without
+            // processing.
+            host.drain(sink)?;
+        }
+        result
     }
 }
 
@@ -150,13 +158,15 @@ impl Backend for Hosted<'_> {
     }
 
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        self.through(sink, |decoder, sink| decoder.finish(sink))
+        self.through(sink, |decoder, sink| decoder.finish(sink))?;
+        self.host.drain(sink)
     }
 }
 
 impl<'g> Host<'g> {
     /// Processes `frame`, decoded on the device named `name` at `depth` bits (from its bytes
-    /// where the decoder doesn't say), and hands the result to `sink` with the frame's tag.
+    /// where the decoder doesn't say); results go to `sink` in order, with their frames' tags, this
+    /// one's in a later call or [`Host::drain`].
     fn picture(
         &mut self,
         frame: &Frame<'_>,
@@ -169,7 +179,8 @@ impl<'g> Host<'g> {
         let depth = depth.unwrap_or_else(|| depth_of(frame));
         let settings = process.settings(frame.size, depth);
         if self.shader.as_ref().is_none_or(|(_, s)| *s != settings) {
-            // The old processor goes before a new one is made.
+            // The old processor goes, its pictures handed on, before a new one is made.
+            self.drain(sink)?;
             self.shader = None;
             self.shader = Some((self.open(name, &process, &settings)?, settings));
         }
@@ -184,18 +195,17 @@ impl<'g> Host<'g> {
                 .map_err(failure)?,
             None => Vec::new(),
         };
-        let tag = frame.tag;
-        let mut tagged = |out: &Frame<'_>| {
-            sink(&Frame {
-                size: out.size,
-                data: out.data,
-                order: out.order,
-                tag,
-            })
-        };
         processor
-            .process_with(frame.data, frame.order, &bitmaps, &mut tagged)
+            .queue(frame, &bitmaps, sink)
             .map_err(|e| failure(e).into())
+    }
+
+    /// Hands on the pictures still in the processor.
+    fn drain(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        match self.shader.as_mut() {
+            Some((processor, _)) => processor.finish(sink).map_err(|e| failure(e).into()),
+            None => Ok(()),
+        }
     }
 
     /// Opens the processor for `settings` on the device settled, else on the Vulkan device of the

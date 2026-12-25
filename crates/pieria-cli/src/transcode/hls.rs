@@ -34,6 +34,9 @@ pub(crate) const AUDIO_ID: u32 = 2;
 const VIDEO_PID: u16 = 0x100;
 const AUDIO_PID: u16 = 0x101;
 
+/// The most MPEG-TS bytes gathered before they're written, but for the last frame's.
+const PIECE: usize = 1 << 20;
+
 /// One picture to write: its time in nanoseconds on the file's timeline, and its sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Picture {
@@ -154,8 +157,20 @@ impl Output for Hls<'_> {
         if self.muxer.is_none() {
             self.muxer = Some(self.start(sets)?);
         }
+        let part = self.dir.join(format!(
+            "seg{}.{}.part",
+            segment.number,
+            if self.fmp4 { "m4s" } else { "ts" }
+        ));
+        // Written on to the segment's temporary file; it's put in place once whole.
+        self.leftovers.add(part.clone());
         let bytes = match &mut self.muxer {
-            Some(Muxer::Ts(writer)) => ts(writer, segment, self.offset_ns, self.audio.as_ref()),
+            Some(Muxer::Ts(writer)) => {
+                let out = &mut self.out;
+                let mut piece = |bytes: &[u8]| out.append(segment.number, bytes);
+                let audio = self.audio.as_ref();
+                Ok(ts(writer, segment, (self.offset_ns, audio), &mut piece)?)
+            }
             Some(Muxer::Fmp4 { sequence }) => {
                 let fragment = fragment(*sequence, segment, self.offset_ns, self.audio.as_ref());
                 *sequence = sequence.saturating_add(1);
@@ -166,14 +181,7 @@ impl Output for Hls<'_> {
         .map_err(failure)?;
         let first = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
         let (_, start) = *self.open.get_or_insert((segment.number, first));
-        let part = self.dir.join(format!(
-            "seg{}.{}.part",
-            segment.number,
-            if self.fmp4 { "m4s" } else { "ts" }
-        ));
         if !segment.ends {
-            // Written on to the segment's temporary file; it's put in place once whole.
-            self.leftovers.add(part);
             return self.out.append(segment.number, &bytes);
         }
         self.open = None;
@@ -285,13 +293,14 @@ pub(crate) fn audio_track(audio: &AudioSetup) -> Result<TrackSetup, Error> {
     })
 }
 
-/// A segment as an MPEG-TS file.
+/// A segment as MPEG-TS, handed to `piece` a megabyte or so at a time, so that it isn't held in
+/// memory beside its samples; gives what's left at the end.
 fn ts(
     writer: &mut Writer,
     segment: &Segment<'_>,
-    offset_ns: i64,
-    audio: Option<&AudioSetup>,
-) -> Result<Vec<u8>, Error> {
+    (offset_ns, audio): (i64, Option<&AudioSetup>),
+    piece: &mut dyn FnMut(&[u8]) -> Result<(), Failure>,
+) -> Result<Vec<u8>, Failure> {
     let at = |ns: i64| ticks(ns.saturating_add(offset_ns), CLOCK);
     let mut frames: Vec<pieria_ts::Frame<'_>> = segment
         .pictures
@@ -318,11 +327,14 @@ fn ts(
     }
     // A stable sort keeps each stream's order; a tie puts the video first.
     frames.sort_by_key(|f| (f.dts, f.stream));
-    let size: usize = frames.iter().map(|f| f.data.len()).sum();
-    let mut out = Vec::with_capacity(size.saturating_add(size / 8).saturating_add(1024));
+    let mut out = Vec::new();
     writer.start_chunk(&mut out);
     for frame in &frames {
-        writer.write_frame(frame, &mut out)?;
+        writer.write_frame(frame, &mut out).map_err(failure)?;
+        if out.len() >= PIECE {
+            piece(&out)?;
+            out.clear();
+        }
     }
     writer.end_chunk(&mut out);
     Ok(out)

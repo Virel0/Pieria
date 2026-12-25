@@ -1,6 +1,6 @@
 //! Burning bitmaps in after the shader: which composite, if any, a [`Processor`] runs.
 
-use super::Processor;
+use super::{IN_FLIGHT, Processor};
 use crate::decode::DecodeError;
 use crate::picture::burn::{Coding, Target};
 use crate::vulkan::compute::burn::Overlay;
@@ -16,15 +16,11 @@ impl Processor<'_> {
     /// Refused after a failure: a submission that timed out may still be running and using
     /// the composite's objects.
     pub(crate) fn set_burn_in_to(&mut self, target: Option<Target>) -> Result<(), DecodeError> {
-        if self.broken {
-            return Err(DecodeError::Unsupported(
-                "the processor failed earlier".to_owned(),
-            ));
-        }
+        self.refuse_broken()?;
+        self.wait_all()?;
         if let Some(mut old) = self.overlay.take() {
             // SAFETY: this device's. The processor hasn't failed, so every submission was
-            // waited for until its fence signalled (a timeout breaks it, refused above): none
-            // is pending.
+            // just waited for until its fence signalled (a timeout breaks it): none is pending.
             unsafe { old.destroy(&self.device) };
         }
         if let Some(target) = target {
@@ -32,7 +28,7 @@ impl Processor<'_> {
                 &self.device,
                 &self.pipeline,
                 target,
-                (1, self.max_range),
+                (IN_FLIGHT, self.max_range),
                 &self.limits,
             )?;
             self.overlay = Some(overlay);

@@ -56,8 +56,9 @@ Pieria already has, with no codec of its own:
   out to host memory, as `gpu-decode` has it do. Where pictures are processed (scaled,
   tone-mapped, a depth changed, subtitles burned in), each goes from there through the picture
   shader on a Vulkan device of its own queue (`pieria-gpu`'s processor for pictures from the
-  host), one at a time, and comes back to host memory, where the encoder takes it as it takes
-  every decoder's pictures. The Vulkan device is the NVIDIA one of the name CUDA gives the
+  host), and comes back to host memory, where the encoder takes it as it takes every decoder's
+  pictures. Up to three pictures are on that queue at once (`gpu-shaders.md`), so the next one
+  decodes while the GPU works. The Vulkan device is the NVIDIA one of the name CUDA gives the
   decoder's, else the only NVIDIA one; with none, or two that can't be told apart, the run is
   refused (status 4) rather than moved to another GPU. `--encoder auto` after NVDEC likewise
   stays on the Vulkan device of the decoder's name. Decided 2026-12-18: the host copy, not
@@ -232,7 +233,11 @@ Pieria already has, with no codec of its own:
   nor a bit rate with FLAC or ALAC (status 2).
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
   thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
-  four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
+  four ahead of the encoder. An encoder that copies a picture from memory of its own (VA-API's,
+  NVENC's) takes the picture's buffer in exchange for its last one, rather than copy it twice.
+  A segment's samples are the one copy of it held while it's written: the encoder's output is
+  let go once split into them, and MPEG-TS goes to the segment's temporary file a megabyte at a
+  time. The decoder's device is destroyed only after the encoding thread
   has ended.
 
 - **Whole files** (`--format mp4|mkv`, OUT a file rather than a folder, no `--starts`): the same
