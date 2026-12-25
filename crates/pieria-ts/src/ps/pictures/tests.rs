@@ -351,6 +351,36 @@ fn a_second_fields_time_is_a_field_after_its_frames() {
     );
 }
 
+#[test]
+fn a_time_with_a_second_field_is_the_next_frames_that_starts_in_its_packet() {
+    // Frames of two fields, the packets cut before each second field: each time is that of the
+    // first frame to start in its packet, as ffmpeg's muxer counts them.
+    let fields = |n: u16| [picture(1, n, (1, 0), 9), picture(2, n, (2, 0), 9)];
+    let [a, b, c] = [0, 1, 2].map(fields);
+    let first = [&SEQUENCE_25[..], &a[0]].concat();
+    let second = [&a[1][..], &b[0]].concat();
+    let third = [&b[1][..], &c[0]].concat();
+    for stated in [Some(9000), None] {
+        let packets = [
+            (stated, &first[..]),
+            (Some(12_600), &second),
+            (Some(16_200), &third),
+            (None, &c[1]),
+        ];
+        let found: Vec<_> = times(&stream(&packets)).iter().map(|t| t.0).collect();
+        let want = [stated.map(|t| t as i64), Some(12_600), Some(16_200)];
+        assert_eq!(found, want);
+    }
+    // A field after the first field's time, it's the second field's own.
+    let packets = [
+        (Some(9000), &first[..]),
+        (Some(10_800), &second),
+        (None, &b[1]),
+    ];
+    let found: Vec<_> = times(&stream(&packets)).iter().map(|t| t.0).collect();
+    assert_eq!(found, [Some(9000), Some(12_600)]);
+}
+
 /// Every frame's time and data that reading from [`keyframe_before`] `time` gives from that
 /// keyframe on, and the place in the file it reads from.
 fn later(data: &[u8], time: i64) -> Option<(Vec<Picture>, u64)> {

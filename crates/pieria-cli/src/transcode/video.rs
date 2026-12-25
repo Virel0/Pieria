@@ -252,7 +252,7 @@ pub(crate) fn decode<'f>(
                 .and_then(|tag| presented.borrow().pts(tag))
                 .map(|pts| nanoseconds(pts, tick))
                 .ok_or_else(|| io::Error::other("a picture of no frame read"))?;
-            timed.rising(ns)?;
+            let ns = timed.rising(ns)?;
             if let Some(seen) = processing.seen {
                 seen(shapes.borrow().of(frame.tag));
             }
@@ -268,15 +268,23 @@ pub(crate) fn decode<'f>(
 
 /// Sees that a transport or program stream's times place its pictures, and stops the run (status 4) where
 /// they don't: at a second picture of one packet, as a PES packet may hold several and give a
-/// time for the first alone, and at a picture shown no later than the one before it, as where
-/// recordings are joined and the clock starts again. Neither's time is worked out, and `pieria
-/// keyframes`, which segments are cut by, gives the times as stored. An index gives every frame of
-/// the other files its time.
+/// time for the first alone, and where the clock starts again, as where recordings are joined.
+/// Neither's time is worked out, and `pieria keyframes`, which segments are cut by, gives the times as
+/// stored. An index gives every frame of the other files its time.
+///
+/// A picture or two may come out after ones shown later without the clock starting again: where a
+/// picture's header was lost, the one held back for it comes out late. Those are placed after the
+/// one before them, so that times never fall.
 struct Timed {
     /// The frames the last pictures came from; none kept for other files.
     recent: Option<VecDeque<u64>>,
-    /// The last picture's time.
-    last: Option<i64>,
+    /// The latest time a picture had, the one the last picture was given, and how far that was
+    /// from the one before it.
+    latest: Option<i64>,
+    given: i64,
+    step: i64,
+    /// How many pictures in a row had an earlier one.
+    behind: usize,
     refused: Option<&'static str>,
 }
 
@@ -284,11 +292,19 @@ struct Timed {
 /// pictures of one packet.
 const RECENT: usize = 64;
 
+/// The most pictures in a row placed after the one before them, more than one lost packet makes
+/// late, and how far behind it they may be: the clock started again past either.
+const BEHIND: usize = 3;
+const BEHIND_NS: i64 = 2_000_000_000;
+
 impl Timed {
     fn new(file: &File<'_>) -> Self {
         Self {
             recent: super::reading::clocked(file).then(VecDeque::new),
-            last: None,
+            latest: None,
+            given: 0,
+            step: 0,
+            behind: 0,
             refused: None,
         }
     }
@@ -310,12 +326,25 @@ impl Timed {
         Ok(())
     }
 
-    /// Notes when the picture is shown, in nanoseconds.
-    fn rising(&mut self, ns: i64) -> io::Result<()> {
-        if self.recent.is_some() && self.last.replace(ns).is_some_and(|last| ns <= last) {
-            return self.refuse("a file whose clock jumps back");
+    /// Notes when the picture is shown, in nanoseconds, and gives the time it's placed at.
+    fn rising(&mut self, ns: i64) -> io::Result<i64> {
+        let Some(latest) = self.latest.filter(|_| self.recent.is_some()) else {
+            (self.latest, self.given) = (Some(ns), ns);
+            return Ok(ns);
+        };
+        self.behind = if ns > latest { 0 } else { self.behind + 1 };
+        if self.behind > BEHIND || latest.saturating_sub(ns) > BEHIND_NS {
+            return self.refuse("a file whose clock jumps back").map(|()| ns);
         }
-        Ok(())
+        // Half a picture on, so that the times after it are caught up with.
+        let at = if ns > self.given {
+            self.step = ns - self.given;
+            ns
+        } else {
+            self.given.saturating_add((self.step / 2).max(1))
+        };
+        (self.latest, self.given) = (Some(latest.max(ns)), at);
+        Ok(at)
     }
 
     fn refuse(&mut self, what: &'static str) -> io::Result<()> {

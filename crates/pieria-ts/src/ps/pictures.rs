@@ -242,6 +242,8 @@ fn pictures<S: Source + ?Sized>(
 struct Run {
     /// A field whose frame's other field may come next.
     field: Option<Coded>,
+    /// The next frame's time and decoding time, which came with a field before it.
+    passed: Option<(i64, Option<i64>)>,
     /// Each with the fields it's shown for, and whether its time is sure.
     held: Vec<(Coded, i64, bool)>,
     /// How many bytes those are.
@@ -262,16 +264,16 @@ type Each<'a> = dyn FnMut(Picture, bool) -> Result<ControlFlow<()>, Error> + 'a;
 
 impl Run {
     /// Takes the next picture, giving `each` those whose times it settles.
-    fn take(&mut self, coded: Coded, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
+    fn take(&mut self, mut coded: Coded, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
+        if let Some((pts, dts)) = self.passed.take()
+            && coded.picture.pts.is_none()
+        {
+            (coded.picture.pts, coded.picture.dts) = (Some(pts), dts);
+        }
         if let Some(mut first) = self.field.take() {
             if first.pairs_with(&coded) {
                 first.picture.data.extend_from_slice(&coded.picture.data);
-                // A time that came with the second field is a field after the frame's.
-                let own = coded
-                    .picture
-                    .pts
-                    .map(|t| t.saturating_sub(ticks(1, self.rate)));
-                first.picture.pts = first.picture.pts.or(own);
+                self.second_field(&mut first.picture, &coded);
                 return self.frame(first, 2, each);
             }
             if self.frame(first, 1, each)?.is_break() {
@@ -304,6 +306,25 @@ impl Run {
             (false, true, _) => 3,
         };
         self.frame(coded, fields, each)
+    }
+
+    /// Takes the time that came with `second`, the other field of the frame `first`: a field after
+    /// the frame's, or, as ffmpeg's muxer counts both fields as one, that of the frame after them
+    /// that starts in the same packet.
+    fn second_field(&mut self, first: &mut Picture, second: &Coded) {
+        let Some(time) = second.picture.pts else {
+            return;
+        };
+        let field = ticks(1, self.rate);
+        let own = match first.pts {
+            Some(pts) => time.abs_diff(pts.saturating_add(field)) <= field.unsigned_abs() / 2,
+            None => !second.shared,
+        };
+        if own {
+            first.pts = first.pts.or(Some(time.saturating_sub(field)));
+        } else if second.shared {
+            self.passed = Some((time, second.picture.dts));
+        }
     }
 
     /// Settles the frames before a new rate at theirs, and counts on from after them.

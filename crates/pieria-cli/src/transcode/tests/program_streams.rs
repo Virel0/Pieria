@@ -183,6 +183,28 @@ fn a_clock_that_starts_again_is_refused_whichever_segment_a_run_starts_at() {
 }
 
 #[test]
+fn a_lost_pack_costs_a_picture_or_two_and_no_later_ones_time() {
+    let whole = saved("program-unlost.vob", &file(long(4, 0)));
+    let (whole, _, _) = decoded_on_the_processor(Path::new(&*whole));
+    let last = |got: &[(i64, u32)]| got.last().map(|g| g.0);
+    // The pack each picture of the second second starts in: I-, P- and B-pictures.
+    for n in 24..48 {
+        let mut packs = long(4, 0);
+        let clock = n * 3750;
+        let first = packs.iter().position(|p| p.0 == clock).unwrap();
+        packs.remove(first);
+        let lost = saved(&format!("program-lost-{n}.vob"), &file(packs));
+        let (got, _, ended) = decoded_on_the_processor(Path::new(&*lost));
+        assert!(ended.is_ok(), "{n}: {ended:?}");
+        assert!(got.len() + 3 >= whole.len(), "{n}: {}", got.len());
+        assert!(got.windows(2).all(|p| p[0].0 < p[1].0), "{n}");
+        assert_eq!(last(&got), last(&whole), "{n}");
+        // Two seconds on, every picture is at its own time again.
+        assert_eq!(got[got.len() - 24..], whole[72..], "{n}");
+    }
+}
+
+#[test]
 fn what_isnt_mpeg2_or_would_be_copied_is_refused_before_anything_is_written() {
     let folder = crates().join("pieria-ts/tests/files");
     let mut mpeg1 = std::fs::read(folder.join("ps-ac3.vob")).unwrap();

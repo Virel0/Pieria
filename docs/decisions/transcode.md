@@ -108,8 +108,8 @@ Pieria already has, with no codec of its own:
   known to be the one the full run gives it: stated, or counted from a stated one at a known rate.
   A clock that starts again is refused as a transport stream's is, though the reader carries its
   timeline on across the join: the sound and the pictures of a part needn't end together. That is
-  seen where the reader sees it (`program-stream.md`), before anything is written, or else at the
-  first picture shown no later than the one before it. Lost audio is filled in as below, by the
+  seen where the reader sees it (`program-stream.md`), before anything is written, or else once
+  pictures stay behind the ones before them, as below. Lost audio is filled in as below, by the
   times of the packets. Copying the audio is refused. A program stream's packets have no fixed place,
   so in a damaged file a later run may take for a pack what the full run reads as a packet's data;
   only in an undamaged one are its pictures sure to be the full run's.
@@ -118,8 +118,12 @@ Pieria already has, with no codec of its own:
   keyframes` and `pieria probe`, where the host's `--starts` come from, give such times as they're
   stored, so a timeline carried on across the jump would match no start. Sixteen places of the
   file and its end are looked at before anything is written, whichever segment the run starts at;
-  a jump that they don't show stops the run at the first picture shown no later than the one before
-  it, or a later run where it's looking for its keyframe. A later run that reads only what comes
+  a jump that they don't show stops the run at the first picture shown over 2 seconds before the
+  latest one, or the fourth in a row shown before it, or a later run where it's looking for its
+  keyframe. Fewer aren't a jump: where a packet with a picture's header is lost, the I- or
+  P-picture the decoder held back for it comes out after B-pictures shown later. Such a picture is
+  placed half a picture after the one before it, so times never fall and those after it keep
+  theirs. A later run that reads only what comes
   after a jump none of these show isn't stopped. A clock that jumps forward past a whole
   segment is status 4 too.
 - **Lost audio** (Decided 2026-12-25): the audio starts at its first time in the file, a transport
