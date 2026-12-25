@@ -1,8 +1,10 @@
 //! Rows of superblocks painted by several workers: the frames are those of one thread, and one
 //! worker ends each.
 
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use pieria_core::{Limits, Threads};
 
@@ -159,4 +161,37 @@ fn a_row_waits_until_the_row_above_is_far_enough() {
     });
     // What is painted already is not waited for.
     progress.wait(3);
+}
+
+#[test]
+fn a_row_that_panics_lets_go_the_row_below() {
+    let mut config = Config::random(1, [448, 320]);
+    // One tile, or the second row may wait for nothing.
+    (config.intrabc, config.tiles_log2) = (false, 0);
+    let task = Arc::new(read(&config).0);
+    let (ended, end) = mpsc::channel();
+    let (first, first_ended) = (Arc::clone(&task), ended.clone());
+    std::thread::spawn(move || {
+        // Two superblocks into the first row, once the other thread has the second.
+        let stop = || {
+            while first.has_a_row() {
+                std::thread::yield_now();
+            }
+            panic!("a worker stopping, for a test");
+        };
+        let paint = || first.paint(&mut Worker::default(), &stop).is_ok();
+        let painted = catch_unwind(AssertUnwindSafe(paint));
+        first_ended.send(painted.is_err()).unwrap();
+    });
+    std::thread::spawn(move || {
+        while !task.has_a_row() {
+            std::thread::yield_now();
+        }
+        // It waits for the rest of the row above, which won't come.
+        let found = task.row(&mut Worker::default(), &|| ());
+        ended.send(found.is_none()).unwrap();
+    });
+    for _ in 0..2 {
+        assert_eq!(end.recv_timeout(Duration::from_secs(30)), Ok(true));
+    }
 }

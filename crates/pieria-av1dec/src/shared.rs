@@ -9,7 +9,9 @@
 //!
 //! A `Rest` may be cut in two ([`Rest::split_off`]), each with numbers of its own that no other
 //! holds, so that several threads write a buffer at once, each its part, and put together again
-//! ([`Rest::join`]). Only the one that holds the first numbers not final yet raises the count.
+//! ([`Rest::join`]). Only the one that holds the first numbers not final yet raises the count,
+//! once it has read it with acquire ordering too: whoever sees the count it stores then also
+//! sees the numbers before its own, which another thread may have made final.
 
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
@@ -32,9 +34,9 @@ pub(crate) struct Filled<T: Copy> {
 
 // SAFETY: the buffer is owned by this value. Through it only the numbers before `filled` are
 // reached, to read, which nothing writes any more; each of the others only through the one
-// `Rest` that holds it. So
-// threads sharing this, or taking it over, can't make two of them touch a number at once with
-// one writing. The numbers go between threads, hence the bounds on `T`.
+// `Rest` that holds it. So threads sharing this, or taking it over, can't make two of them
+// touch a number at once with one writing. The numbers go between threads, hence the bounds
+// on `T`.
 unsafe impl<T: Copy + Send + Sync> Send for Filled<T> {}
 // SAFETY: as for `Send`.
 unsafe impl<T: Copy + Send + Sync> Sync for Filled<T> {}
@@ -46,9 +48,10 @@ impl<T: Copy> Filled<T> {
         let n = self.filled.load(Ordering::Acquire);
         // SAFETY: `filled` never passes `len`, so the first `n` numbers lie inside the buffer,
         // which holds a value in each from the start (`Rest::new`). They were written before
-        // the release store that made `n` visible, which the acquire load above saw, and never
-        // are again: a `Rest` gives out only numbers from the count on, which never goes
-        // back. The buffer is freed as this is dropped, which needs it exclusively, so no
+        // the release store that made `n` visible, which the acquire load above saw: the last
+        // of them by the thread that stored it, and those before by threads whose own stores
+        // it had acquired (`Rest::publish`). They never are again: a `Rest` gives out only
+        // numbers from the count on, which never goes back. The buffer is freed as this is dropped, which needs it exclusively, so no
         // slice borrowed from it remains.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), n) }
     }
@@ -107,8 +110,10 @@ impl<T: Copy> Rest<T> {
     pub(crate) fn publish(&mut self, n: usize) {
         // Only the `Rest` whose numbers start at the count changes it, and of those only one
         // has any: no other thread stores the count between this load and the store below.
+        // Acquired, as the part before may be another thread's, that made it final and never
+        // met this one: the store below then says that its numbers are written as well.
         let n = n.min(self.len());
-        if n == 0 || self.of.filled.load(Ordering::Relaxed) != self.from {
+        if n == 0 || self.of.filled.load(Ordering::Acquire) != self.from {
             return;
         }
         self.from += n;

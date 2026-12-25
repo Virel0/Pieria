@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, mpsc};
 
 use super::*;
@@ -189,4 +190,37 @@ fn threads_write_their_parts_at_once_while_readers_see_what_is_final() {
         }
         assert_eq!(next, PARTS);
     });
+}
+
+#[test]
+fn threads_that_never_meet_make_their_parts_final_one_after_the_other() {
+    // Only the count goes from the first thread to the second, and from it to the reader: Miri
+    // finds a race if it doesn't carry the first one's numbers as well.
+    for _ in 0..if cfg!(miri) { 16 } else { 200 } {
+        let mut first = Rest::new(vec![0u16; 8], None);
+        let (filled, mut second) = (first.shared(), first.split_off(4));
+        let whole = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                first.fill(1);
+                first.publish(4);
+            });
+            scope.spawn(|| {
+                second.fill(2);
+                while !second.is_empty() {
+                    second.publish(4);
+                    std::thread::yield_now();
+                }
+                whole.store(true, Ordering::Relaxed);
+            });
+            scope.spawn(|| {
+                // The flag orders nothing: a look at the count before would.
+                while !whole.load(Ordering::Relaxed) {
+                    std::thread::yield_now();
+                }
+                let seen = filled.filled();
+                assert!([1, 1, 1, 1, 2, 2, 2, 2].starts_with(seen));
+            });
+        });
+    }
 }

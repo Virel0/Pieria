@@ -133,9 +133,9 @@ superres and film grain.
   - The intra predictors work along the edges. The samples a row of a block takes from the
     edge above lie side by side there, a sample or two apart, so a row is one loop over them
     with the row's own weight or shift, where each sample asked for its place before; the
-    edges are gathered a row and a column at a time. The predictors as the specification lists them, a sample at
-    a time, stay in the tests, which compare the two on random edges for every block size,
-    mode and angle, with and without upsampled edges
+    edges are gathered a row and a column at a time. The predictors as the specification
+    lists them, a sample at a time, stay in the tests, which compare the two on random edges
+    for every block size, mode and angle, with and without upsampled edges
     (`docs/benchmarks/2026-12-24-av1-cpu-intra.md`).
   - The filters after the tiles go over the frame together, in steps of 64 luma rows and in
     place, in place of one whole frame after another: no copy of the frame is made, and its
@@ -264,7 +264,9 @@ superres and film grain.
     but giving up its first numbers. So two parts never reach the same number, whichever
     threads hold them, and the count stays at or before the start of every range: only the
     part whose range starts at the count raises it, and a part with no number left never
-    stores it, so no two threads store it at once and it never goes back. A row's band of the
+    stores it, so no two threads store it at once and it never goes back. The part that
+    raises it reads it with acquire ordering first, so that whoever sees its count also sees
+    what the parts before it wrote, whichever thread made that final. A row's band of the
     frame is such a part of each plane, and so is the line a band hands down. A part goes
     from the worker that painted it to the one that joins it through a lock, which orders the
     writes before the count that makes them final.
@@ -272,14 +274,15 @@ superres and film grain.
     and is the twin the tests and the fuzz target compare with. Miri runs the module's tests,
     and ThreadSanitizer the tests that decode on threads.
   - **Memory is bounded** by the frames with the workers, two more than the threads, and the
-    eight reference slots. Each frame with the workers keeps the bytes of its unit; a frame
-    being painted has its planes, and one read ahead its grid of blocks and its tapes. Tapes
+    eight reference slots. Each frame with the workers keeps the bytes of its unit; one read
+    ahead has its grid of blocks and its tapes, and one being painted has its planes as well. Tapes
     take 256 MiB at most together, unless one frame alone needs more: a frame being read
     counts for the most its tiles' bytes could make of it. Up to five threads read two
     frames ahead of the next to paint, and more read three
     (`docs/benchmarks/2026-12-24-av1-cpu-memory.md`). A frame's grid goes once the frame is
-    painted: its rows read it until then. Film grain is added to 32 rows at a time, copied from the frame. Planes and bands are kept for reuse, at most 32 of each kind, and
-    those of a size no longer used go first.
+    painted, and its tapes with it: its rows read them until then. Film grain is added to 32
+    rows at a time, copied from the frame. Planes and bands are kept for reuse, at most 32 of
+    each kind, and those of a size no longer used go first.
   - **The default count** is one more than the processors, at most 12, and 1 on one processor
     (`default_threads`). On four processors a fifth worker saved 1.5 % of the time and a
     sixth less than 1 %, for some 10 MB each; on sixteen, workers past the twelfth saved 2 %
