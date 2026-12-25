@@ -76,8 +76,8 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   - *Vector code* (`simd/deep`): the transforms, the interpolation filters, weighted prediction
     and the deblocking filter, in 16-bit lanes, written once over the few instructions that
     NEON's file and SSE2's name alike, each with a twin: the plain-Rust code of 8 bits compiled
-    for these samples. The means of two predictions have none, as written vectors gained
-    nothing over the compiler's (`docs/benchmarks/2026-12-24-h264-cpu-ten-bits.md`).
+    for these samples. The means of two predictions have none, as the compiler's
+    own vectors are faster on x86-64 (`docs/benchmarks/2026-12-24-h264-cpu-ten-bits.md`).
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
   first picture needing them begins: 4:2:2, 4:4:4 and monochrome, the 4:4:4 profiles, Extended,
   more than 10 bits, luma and chroma of different depths, lossless macroblocks, slice groups,
