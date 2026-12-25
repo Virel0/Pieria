@@ -19,10 +19,11 @@ use crate::plane::Samples;
 
 /// The transformed differences, in λs, under which a macroblock's prediction is tried as it is
 /// (P_Skip or B_Skip), is taken without trying smaller partitions in a P and in a B picture, and
-/// without trying intra in either.
+/// without trying intra in either. Partitions take more time than any other trial and gain
+/// little where the whole macroblock leaves less than this; intra stays in B pictures for flashes.
 const TRY_SKIP: u32 = 24;
-const TRY_P_PARTS: u32 = 288;
-const TRY_B_PARTS: u32 = 576;
+const TRY_P_PARTS: u32 = 576;
+const TRY_B_PARTS: u32 = 1152;
 const TRY_P_INTRA: u32 = 64;
 const TRY_B_INTRA: u32 = 256;
 
