@@ -23,6 +23,9 @@ const STEPS: usize = 12;
 /// The most whole samples a vector goes each way, at half size.
 const REACH: i16 = 64;
 
+/// The macroblocks a picture has from which on every other one stands for them all.
+const MANY: usize = 900;
+
 /// What a macroblock costs when a prediction leaves nothing, so that still pictures don't cost
 /// nothing: the best of what was tried from 0 to 128.
 const LEAST: u32 = 1;
@@ -59,8 +62,8 @@ pub(crate) struct Costs {
 }
 
 impl Costs {
-    /// What `all` rows cost if `some` of them cost this.
-    fn of_rows(self, some: u64, all: u64) -> Self {
+    /// What `all` macroblocks cost if `some` of them cost this.
+    fn of_all(self, some: u64, all: u64) -> Self {
         let of = |cost: u64| cost * all / some.max(1);
         Self {
             intra: of(self.intra),
@@ -74,7 +77,7 @@ impl Costs {
 /// What is told of a picture by all its samples.
 #[derive(Debug)]
 struct Whole {
-    /// How many samples have each value, by fours.
+    /// How many samples have each value, by fours: of every other line of a large picture.
     tones: [u32; 64],
     /// The sum of each column, and of each line.
     sums: [Vec<u32>; 2],
@@ -127,11 +130,13 @@ impl Look {
             let mut tones = [0; 64];
             let mut sums = [vec![0; stride], Vec::with_capacity(SIDE * self.rows)];
             let [across, down] = &mut sums;
-            for line in self.y.chunks_exact(stride.max(1)) {
+            let every = self.every();
+            for (n, line) in self.y.chunks_exact(stride.max(1)).enumerate() {
                 for (&s, sum) in line.iter().zip(across.iter_mut()) {
                     *sum += u32::from(s);
                 }
-                for &s in line {
+                let counted = if n.is_multiple_of(every) { line } else { &[] };
+                for &s in counted {
                     if let Some(count) = tones.get_mut(usize::from(s / 4)) {
                         *count += 1;
                     }
@@ -164,7 +169,8 @@ impl Look {
     pub(crate) fn apart(&self, other: &Look) -> u32 {
         let pairs = self.whole().tones.iter().zip(&other.whole().tones);
         let apart: u64 = pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
-        (128 * apart / (self.y.len() as u64).max(1)) as u32
+        let counted = (self.y.len() / self.every()) as u64;
+        (128 * apart / counted.max(1)) as u32
     }
 
     /// The way most of it has moved since `other`, by where the sums of its columns and of its
@@ -209,25 +215,39 @@ impl Look {
         Some(out)
     }
 
-    /// About what predicting it from `other` costs, by one row of macroblocks in four.
+    /// About what predicting it from `other` costs, by a quarter of what [`Look::against`] goes by.
     pub(crate) fn roughly(&self, other: &Look) -> Costs {
-        let (costs, _) = self.rows_against(Some(other), 4);
-        costs.of_rows(self.rows.div_ceil(4) as u64, self.rows as u64)
+        self.by_some(Some(other), 4 * self.every()).0
     }
 
     /// The costs of predicting it from `other`, and each macroblock's vector.
     pub(crate) fn against(&self, other: Option<&Look>) -> (Costs, Vec<Vector>) {
-        self.rows_against(other, 1)
+        self.by_some(other, self.every())
     }
 
-    /// The same for one macroblock row of each `step`.
-    fn rows_against(&self, other: Option<&Look>, step: usize) -> (Costs, Vec<Vector>) {
-        let mut costs = Costs::default();
+    /// How many macroblocks there are for each that is looked at.
+    fn every(&self) -> usize {
+        if self.rows * self.columns < MANY {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// The same by one macroblock in `every`, spread over all rows and columns as new things come
+    /// in at the edges: the others have the vector of the one before.
+    fn by_some(&self, other: Option<&Look>, every: usize) -> (Costs, Vec<Vector>) {
+        let (mut costs, mut looked) = (Costs::default(), 0);
         let mut vectors: Vec<Vector> = Vec::with_capacity(self.rows * self.columns);
         let drift = other.map_or([0; 2], |other| self.drift(other));
-        for row in (0..self.rows).step_by(step) {
+        for row in 0..self.rows {
             let mut left = [0; 2];
             for column in 0..self.columns {
+                if !(3 * row + column).is_multiple_of(every) {
+                    vectors.push(left);
+                    continue;
+                }
+                looked += 1;
                 let at = ((SIDE * column) as isize, (SIDE * row) as isize);
                 let block = self.block(at.0, at.1);
                 let block = block.map_or([[0; SIDE]; SIDE], |lines| lines.map(|line| *line));
@@ -257,7 +277,7 @@ impl Look {
                 vectors.push(left);
             }
         }
-        (costs, vectors)
+        (costs.of_all(looked, self.blocks()), vectors)
     }
 
     /// What the best of a flat, a vertical and a horizontal prediction leaves of the block at
@@ -449,5 +469,43 @@ mod tests {
         // Nothing to predict costs the least there is.
         let (flat, _) = look(|_, _| 128).against(Some(&look(|_, _| 128)));
         assert_eq!(flat.inter, 20 * u64::from(LEAST));
+    }
+
+    #[test]
+    fn some_macroblocks_of_a_large_picture_cost_what_all_do() {
+        let size = (40, 24);
+        let picture = |of: &dyn Fn(usize, usize) -> u8| {
+            let samples = (0..384).flat_map(|y| (0..640).map(move |x| (x, y)));
+            let source = Source {
+                y: samples.map(|(x, y)| of(x, y)).collect(),
+                c: Vec::new(),
+                width: 640,
+            };
+            Look::new(&source, size)
+        };
+        // Waves that move, with grain that is another every time, the more the further down.
+        let grain =
+            |x: usize, y: usize, n: usize| (x * 7_919 + y * 104_729 + n) * 31 % 251 * y / 6000;
+        let [first, moved] = [0, 1].map(|n| {
+            picture(&|x, y| wave(x + 6 * n, y + 4 * n).saturating_add(grain(x, y, n * 77) as u8))
+        });
+        assert_eq!(moved.every(), 2);
+        let (all, _) = moved.by_some(Some(&first), 1);
+        let (some, vectors) = moved.against(Some(&first));
+        for of in [&some, &moved.roughly(&first)] {
+            let pairs = [(of.intra, all.intra), (of.inter, all.inter)];
+            let coarse = of.coarse.into_iter().zip(all.coarse);
+            let middle = of.middle.into_iter().zip(all.middle);
+            for (of, all) in pairs.into_iter().chain(middle).chain(coarse) {
+                // A tenth of a unit for each is next to nothing: a logarithm more is 64.
+                let much = 8 * all + 10 * moved.blocks();
+                assert!(100 * of.abs_diff(all) <= much, "{of} {all}");
+            }
+        }
+        // Those between have the vectors beside them.
+        assert_eq!(
+            (vectors.len(), &vectors[202..205]),
+            (40 * 24, &[[3, 2]; 3][..])
+        );
     }
 }
