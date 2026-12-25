@@ -95,7 +95,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
                 };
                 let job = match &mut job {
                     Some(job) => job,
-                    None => job.insert(Job::start(audio, speakers, &tags, &mut out)?),
+                    None => job.insert(Job::start((audio, speakers), &tags, o.threads, &mut out)?),
                 };
                 job.push(audio, &mut out)
             });
@@ -131,16 +131,17 @@ struct Job {
 
 impl Job {
     /// The job for a stream whose first block (folded if asked) is `audio`; writes the file's
-    /// start, with `tags`.
+    /// start, with `tags`. The encoder works on `threads` threads.
     fn start(
-        audio: &Audio<'_>,
-        speakers: &[u32],
+        (audio, speakers): (&Audio<'_>, &[u32]),
         tags: &[(String, String)],
+        threads: Threads,
         out: &mut BufWriter<File>,
     ) -> Result<Self, Failure> {
         let shape = Shape::flac(audio, speakers)?;
         let settings = Settings::new(shape.sample_rate, shape.channels, shape.depth);
-        let encoder = Encoder::new(settings, &Limits::default()).map_err(failure)?;
+        let encoder =
+            Encoder::with_threads(settings, &Limits::default(), threads).map_err(failure)?;
         let names: Vec<(&str, &str)> = tags.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let header = file_header(&encoder.stream_info(), &names, 0).map_err(failure)?;
         out.write_all(&header).map_err(write_failure)?;

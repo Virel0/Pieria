@@ -12,11 +12,12 @@
 //! `docs/decisions/flac-encoder.md` says what each compression level does.
 
 use pieria_core::audio::Block;
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 use pieria_headers::flac::StreamInfo;
 
-use crate::md5::{BlockMd5, Md5};
+use crate::md5::Md5;
 
+mod batch;
 mod frame;
 mod header;
 mod lpc;
@@ -30,8 +31,16 @@ mod writer;
 pub use metadata::{STREAMINFO_AT, codec_private, file_header, stream_info_block};
 pub use settings::Settings;
 
-use frame::FrameWriter;
+use batch::{Job, Worker};
 use settings::Tools;
+
+/// Frames in a batch for each thread, where there are several: enough that starting the threads
+/// costs little beside the work.
+const PER_THREAD: usize = 8;
+
+/// The most frames in a batch, unless there are more threads, so the samples waiting (32 KiB a
+/// stereo frame) don't grow with the threads.
+const MOST_PER_BATCH: usize = 32;
 
 /// A frame the encoder made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,15 +53,23 @@ pub struct Frame<'a> {
     pub samples: u32,
 }
 
-/// Encodes audio to FLAC frames, a block at a time.
+/// Encodes audio to FLAC frames, a block at a time, on one thread or several.
+///
+/// With more than one thread, whole frames wait in a batch, a few for each thread, which the
+/// threads then encode; the frames and the STREAMINFO are the same, byte for byte, whatever the
+/// threads.
 #[derive(Debug)]
 pub struct Encoder {
     settings: Settings,
     tools: Tools,
-    /// Samples waiting for a whole block, planar: channel `c`'s from `c × block_size`.
+    /// Samples waiting to be encoded, frame after frame, each planar: frame `f`'s channel `c`
+    /// from `(f × channels + c) × block_size`.
     pending: Vec<i32>,
-    /// Samples per channel in `pending`.
+    /// Whole frames in `pending`, and samples per channel in the frame after them.
+    whole: usize,
     held: usize,
+    /// Frames in a batch.
+    batch: usize,
     /// The next frame's number.
     frames: u32,
     /// Samples per channel encoded so far.
@@ -60,31 +77,53 @@ pub struct Encoder {
     md5: Md5,
     /// The smallest and largest frames so far, in bytes.
     frame_sizes: Option<(u32, u32)>,
-    writer: FrameWriter,
+    /// One for each thread.
+    workers: Vec<Worker>,
 }
 
 impl Encoder {
-    /// An encoder for the stream `settings` describes. Its buffers, a block for each channel a
-    /// few times over, are sized within `limits`.
+    /// An encoder for the stream `settings` describes, on the calling thread. Its buffers, a
+    /// block for each channel a few times over, are sized within `limits`.
     pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
+        Self::with_threads(settings, limits, Threads::ONE)
+    }
+
+    /// An encoder that encodes on `threads` threads, started for each batch of frames and joined
+    /// before [`Encoder::push`] or [`Encoder::finish`] returns.
+    pub fn with_threads(
+        settings: Settings,
+        limits: &Limits,
+        threads: Threads,
+    ) -> Result<Self, Error> {
         settings.check()?;
+        let threads = threads.get();
+        let batch = if threads > 1 {
+            (threads * PER_THREAD).min(MOST_PER_BATCH.max(threads))
+        } else {
+            1
+        };
         let block = u64::from(settings.block_size);
-        // Blocks of 4-byte samples: the pending one, a signal and a residual for each channel
-        // (for stereo, each of left, right, mid and side), and three to try predictors in; and
-        // two of 8-byte numbers, the window and the windowed block.
+        // Blocks of 4-byte samples: the pending ones, and their frames written at worst; for each
+        // thread a signal and a residual for each channel (for stereo, each of left, right, mid
+        // and side), and three to try predictors in; and two of 8-byte numbers, the window and
+        // the windowed block.
         let channels = u64::from(settings.channels);
-        let blocks = channels + 2 * channels.max(4) + 3;
-        limits.allocation(block * 4 * blocks + block * 16, 0)?;
+        let per_thread = block * 4 * (2 * channels.max(4) + 3) + block * 16;
+        let waiting = block * 4 * 2 * channels * batch as u64;
+        limits.allocation(waiting + per_thread * threads as u64, 0)?;
+        let frame = usize::from(settings.block_size) * usize::from(settings.channels);
         Ok(Self {
             settings,
             tools: Tools::level(settings.level),
-            pending: vec![0; usize::from(settings.block_size) * usize::from(settings.channels)],
+            pending: vec![0; batch * frame],
+            whole: 0,
             held: 0,
+            batch,
             frames: 0,
             samples: 0,
             md5: Md5::new(),
             frame_sizes: None,
-            writer: FrameWriter::default(),
+            workers: (0..threads).map(|_| Worker::default()).collect(),
         })
     }
 
@@ -123,12 +162,13 @@ impl Encoder {
     ) -> Result<(), Error> {
         self.check(block)?;
         let size = usize::from(self.settings.block_size);
+        let channels = usize::from(block.channels);
         let mut done = 0;
         while done < block.len {
             let take = (size - self.held).min(block.len - done);
-            for c in 0..usize::from(block.channels) {
+            for c in 0..channels {
                 let from = block.channel(c).and_then(|s| s.get(done..done + take));
-                let at = c * size + self.held;
+                let at = (self.whole * channels + c) * size + self.held;
                 let to = self.pending.get_mut(at..at + take);
                 if let (Some(from), Some(to)) = (from, to) {
                     to.copy_from_slice(from);
@@ -137,19 +177,23 @@ impl Encoder {
             self.held += take;
             done += take;
             if self.held == size {
-                self.flush(&mut each)?;
+                self.whole += 1;
+                self.held = 0;
+                if self.whole == self.batch {
+                    self.flush(&mut each)?;
+                }
             }
         }
         Ok(())
     }
 
-    /// Encodes what's left as a last, shorter frame, calling `each` with it, and gives the final
-    /// STREAMINFO.
+    /// Encodes what's left, the last frame shorter where it isn't a whole block, calling `each`
+    /// with every frame, and gives the final STREAMINFO.
     pub fn finish(
         mut self,
         mut each: impl FnMut(Frame<'_>) -> Result<(), Error>,
     ) -> Result<StreamInfo, Error> {
-        if self.held > 0 {
+        if self.whole > 0 || self.held > 0 {
             self.flush(&mut each)?;
         }
         let mut info = self.stream_info();
@@ -160,7 +204,8 @@ impl Encoder {
     /// Refuses a block that doesn't match the settings or holds a sample outside its bit depth.
     fn check(&self, block: &Block<'_>) -> Result<(), Error> {
         let s = &self.settings;
-        let at = self.samples + self.held as u64;
+        let waiting = self.whole * usize::from(s.block_size) + self.held;
+        let at = self.samples + waiting as u64;
         if block.channels != s.channels
             || block.bits_per_sample != s.bits_per_sample
             || block.sample_rate != s.sample_rate
@@ -189,58 +234,56 @@ impl Encoder {
         Ok(())
     }
 
-    /// Encodes the pending samples as a frame and hands it to `each`.
+    /// Encodes the pending frames, the last shorter if `held` says so, and hands each to `each`
+    /// in order.
     fn flush(
         &mut self,
         each: &mut impl FnMut(Frame<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let size = usize::from(self.settings.block_size);
-        let n = self.held;
         let channels = usize::from(self.settings.channels);
-        if n < size {
+        let n = self.held;
+        if n > 0 {
             // A last, shorter block: each channel's samples moved up against the one before.
+            let at = self.whole * channels * size;
             for c in 1..channels {
-                self.pending.copy_within(c * size..c * size + n, c * n);
+                let from = at + c * size;
+                self.pending.copy_within(from..from + n, at + c * n);
             }
         }
-        let samples = self.pending.get(..n * channels).unwrap_or_default();
-        let s = &self.settings;
-        Block {
-            sample_rate: s.sample_rate,
-            bits_per_sample: s.bits_per_sample,
-            channels: s.channels,
-            len: n,
-            samples,
-        }
-        .update_md5(&mut self.md5);
-        if self.frames > i32::MAX as u32 {
-            return Err(Error::Unsupported {
-                at: self.samples,
-                what: "more frames than a frame number holds",
-            });
-        }
-        let header = header::Header {
-            block_size: n as u32,
-            sample_rate: s.sample_rate,
-            channel_code: 0,
-            bits_per_sample: s.bits_per_sample,
+        let job = Job {
+            settings: &self.settings,
+            tools: &self.tools,
+            pending: &self.pending,
+            count: self.whole + usize::from(n > 0),
+            last: if n > 0 { n } else { size },
             number: self.frames,
         };
-        let data = self.writer.encode(samples, &header, &self.tools);
-        let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
-        self.frame_sizes = Some(match self.frame_sizes {
-            Some((low, high)) => (low.min(len), high.max(len)),
-            None => (len, len),
-        });
-        let frame = Frame {
-            data,
-            first_sample: self.samples,
-            samples: n as u32,
-        };
-        self.frames += 1;
-        self.samples += n as u64;
+        batch::encode(&mut self.workers, &job, &mut self.md5)?;
+        self.whole = 0;
         self.held = 0;
-        each(frame)
+        for (data, n) in batch::frames(&self.workers) {
+            if self.frames > i32::MAX as u32 {
+                return Err(Error::Unsupported {
+                    at: self.samples,
+                    what: "more frames than a frame number holds",
+                });
+            }
+            let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+            self.frame_sizes = Some(match self.frame_sizes {
+                Some((low, high)) => (low.min(len), high.max(len)),
+                None => (len, len),
+            });
+            let frame = Frame {
+                data,
+                first_sample: self.samples,
+                samples: n as u32,
+            };
+            self.frames += 1;
+            self.samples += n as u64;
+            each(frame)?;
+        }
+        Ok(())
     }
 }
 

@@ -32,6 +32,15 @@ pub(crate) struct Seek<'a> {
 }
 
 impl<'a> Seek<'a> {
+    /// A seek to `from_ns` that tells `told` the position of each block.
+    pub(crate) fn telling(from_ns: u64, told: &'a Cell<i64>) -> Self {
+        Self {
+            from_ns: Some(from_ns),
+            told: Some(told),
+            ..Self::default()
+        }
+    }
+
     /// Has `sink` tell where its blocks sit, if this seek asks.
     pub(crate) fn tell<'s>(&self, sink: &mut Sink<'s, '_>)
     where
@@ -93,11 +102,7 @@ pub fn each_block_from<S: Source + Sync + ?Sized>(
     mut each: impl FnMut(&Audio<'_>, &[u32], i64) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
     let told = Cell::new(0);
-    let seek = Seek {
-        from_ns: Some(from_ns),
-        told: Some(&told),
-        ..Seek::default()
-    };
+    let seek = Seek::telling(from_ns, &told);
     let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, told.get());
     decode(
         source,
