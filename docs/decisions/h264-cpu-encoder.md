@@ -85,9 +85,13 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
 - **What the buffer was tried on:** 960 pairs of synthetic scenes at 320x180, 75 pictures each. It
   never ran empty; the version before failed 230 of them, 16 of which the coarsest quantiser from
   the start would have met. Of 2,180 random clips two failed, both at one picture a second and 5 to
-  13 bits a macroblock, where that quantiser took 50 and 350 times what the buffer holds. Of 777
-  random streams of any size and rate none failed that had 8 bits a macroblock, 150 more for the
-  picture and a buffer of two pictures.
+  13 bits a macroblock, where that quantiser took 50 and 350 times what the buffer holds. Of 3,000
+  clips from 160x96 to 320x180 with 10 to 64 bits a macroblock two failed, both with room in the
+  buffer for only two pictures of the mean size.
+- **What the buffer isn't promised for:** pictures under 128x96, where one macroblock is much of
+  the picture. Clips failed at 28x36 with 35 and 48 bits a macroblock, and at 16x16 with 256. Nor
+  streams of key pictures alone, one of which failed at 386x288 with 256 bits a macroblock and a
+  buffer of a quarter of a second. `Rate::Bits` says so. No job asks for either.
 - **Memory is bounded up front:** the pictures waiting, in work and kept for others to be
   predicted from may take sixteen times what the host's `Limits` allow one allocation, 1 GiB by
   default. Fewer pictures are in work at once where that is too much, and a size is refused at
@@ -98,7 +102,9 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   at the first picture shown at or after each.
 - **The level** written is the lowest whose limits take the picture's size, macroblocks a second,
   pictures held, and the cap and buffer of the rate asked for. At a constant quantiser no rate is
-  promised and none is counted.
+  promised and none is counted. Open until the limits are checked against the specification's own
+  text: whether a level also bounds the pictures a second by themselves. The encoder doesn't, and
+  writes 16x16 at 1,000 a second as level 1.
 - **Threads: a wave of macroblock rows down each picture and across pictures,** with one slice a
   picture. A row is coded once the row above is ahead of it and the reference picture's rows its
   vectors can reach are deblocked: vectors reach at most 40 samples down, so a row waits for

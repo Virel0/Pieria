@@ -107,8 +107,14 @@ pub enum Rate {
         most: u64,
         /// The bits it holds. Pictures are held to sizes at which a decoder that waits until it
         /// is nine tenths full has each in time: where even the coarsest quantiser spends more
-        /// than the rate has, blocks go without what mends the least. Some may still come late at
-        /// rates that have next to no bits for each macroblock, about a dozen or fewer.
+        /// than the rate has, blocks go without what mends the least.
+        ///
+        /// That is measured, not proven: thousands of random clips of 128 × 96 samples and more
+        /// came in time at rates with two dozen bits or more for each macroblock, key pictures at
+        /// least two seconds apart and room in the buffer for three pictures of the mean size.
+        /// Short of any of these some may come late: in smaller pictures, of which a single
+        /// macroblock is a large part, even at 256 bits for each, and in streams of key pictures
+        /// alone at any rate.
         buffer: u64,
     },
 }

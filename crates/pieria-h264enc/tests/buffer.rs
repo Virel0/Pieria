@@ -196,6 +196,69 @@ fn no_picture_comes_late_when_a_scene_costs_far_more_than_the_ones_before() {
     assert!(least >= 0.0, "{least:.3}");
 }
 
+/// `count` pictures of 320 × 180, their samples by picture, plane and place.
+fn clip(count: i64, sample: impl Fn(i64, i64, (i64, i64)) -> u8) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for f in 0..count {
+        let luma = (0..180).flat_map(|y| (0..320).map(move |x| (x, y)));
+        raw.extend(luma.map(|at| sample(f, 0, at)));
+        let chroma = (0..90).flat_map(|y| (0..160).map(move |x| (x, y)));
+        raw.extend(chroma.flat_map(|at| [1, 2].map(|p| sample(f, p, at))));
+    }
+    raw
+}
+
+/// The least a buffer of `buffer` bits, of which `target` come in a second, holds as the pictures
+/// `raw` of [`clip`] leave it at five a second, as a share of it.
+fn left_of(buffer: u64, target: u64, between: u8, raw: &[u8]) -> f64 {
+    let settings = Settings {
+        width: 320,
+        height: 180,
+        frame_rate: (5, 1),
+        rate: Rate::Bits {
+            target,
+            most: target,
+            buffer,
+        },
+        between,
+        reconstruction: false,
+    };
+    let coded = encoded(settings, 0, 4, raw).unwrap();
+    least(&coded, (target as f64, buffer as f64), 5.0) / buffer as f64
+}
+
+#[test]
+fn no_picture_comes_late_as_a_still_one_fades_in() {
+    // Each takes a little more than the ones before say, and its rows are coded ever coarser: what
+    // they would have taken at the picture's own quantiser has to be known all the same.
+    let raw = clip(90, |f, p, (x, y)| {
+        let side = if p == 0 { 1.0 } else { 2.0 };
+        let tone = texture((x as f64 * side, y as f64 * side), 5.0, 3 + p);
+        (tone * (f as f64 / 50.0).min(1.0)) as u8
+    });
+    let least = left_of(28_800, 28_800, 3, &raw);
+    println!("{least:.3}");
+    assert!(least >= 0.0, "{least:.3}");
+}
+
+#[test]
+fn no_picture_comes_late_in_a_long_hard_scene_with_a_small_buffer() {
+    // Every picture of a fast pan costs the same, so what is spent on the first isn't there later.
+    let raw = clip(120, |f, p, (x, y)| {
+        if f < 20 {
+            return random(x, y, 7 * f + p) as u8;
+        }
+        let (side, t) = (if p == 0 { 1.0 } else { 2.0 }, f as f64);
+        let at = (x as f64 * side + 31.0 * t, y as f64 * side + 17.0 * t);
+        texture(at, 6.0, 5 + p) as u8
+    });
+    for (buffer, target) in [(14_000, 28_800), (16_800, 33_600)] {
+        let least = left_of(buffer, target, 0, &raw);
+        println!("{buffer} at {target}: {least:.3}");
+        assert!(least >= 0.0, "{buffer} at {target}: {least:.3}");
+    }
+}
+
 #[test]
 fn no_picture_comes_late_where_even_the_coarsest_quantiser_takes_too_much() {
     let target = 25_000;
@@ -239,6 +302,30 @@ fn an_easy_scene_after_a_hard_one_soon_has_the_rate_again() {
     println!("{seconds:.2?}, at the coarsest quantiser {coarsest:.2?}");
     assert!(coarsest[..4].iter().all(|&s| s > 1.0));
     assert!(seconds[7..].iter().all(|&s| s > 0.7), "{seconds:.2?}");
+}
+
+#[test]
+fn a_long_hard_scene_leaves_no_debt_for_the_next_to_pay() {
+    // Twelve seconds of noise, for which the buffer may fill at three times the rate, go far past
+    // what the rate allows. Ten seconds of a pan after it can't make up for that, and shouldn't.
+    let target = 20_000;
+    let rate = Rate::Bits {
+        target,
+        most: 3 * target,
+        buffer: 3 * target,
+    };
+    let raw = [scene("noise", 0..300), scene("pan", 0..250)].concat();
+    let coded = encoded(Settings { rate, ..SCENE }, 0, 4, &raw).unwrap();
+    let share = |seconds: std::ops::Range<u64>| {
+        let pictures = 25 * seconds.start..25 * seconds.end;
+        let of = coded.iter().filter(|c| pictures.contains(&c.number));
+        let bits: usize = of.map(|c| 8 * c.data.len()).sum();
+        bits as f64 / (target * (seconds.end - seconds.start)) as f64
+    };
+    let (hard, easy) = (share(0..12), share(14..22));
+    println!("{hard:.2} of the rate, then {easy:.2}");
+    assert!(hard > 1.5, "{hard:.2}");
+    assert!(easy > 0.7, "{easy:.2}");
 }
 
 #[test]
