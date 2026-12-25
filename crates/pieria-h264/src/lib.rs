@@ -42,6 +42,7 @@ mod picture;
 mod recon;
 mod residual;
 mod rows;
+mod sample;
 #[allow(unsafe_code)]
 mod simd;
 mod slice;

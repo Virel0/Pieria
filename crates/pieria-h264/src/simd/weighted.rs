@@ -1,11 +1,12 @@
 //! Weighted sample prediction (8.4.2.3.2) of a square block, written where it lies in a
-//! plane: each sample is `((a * w0 + b * w1 + round) >> shift) + offset`, clipped to 8 bits,
+//! plane: each sample is `((a * w0 + b * w1 + round) >> shift) + offset`, clipped to its bits,
 //! with `a` and `b` the two predictions' samples. Formula 8-273 for two predictions is that
 //! as it stands; 8-271 and 8-272 for one are that with the other's weight 0. The vector code
 //! works the two products and their sum in 32-bit lanes with one multiply-and-add, which is
 //! exact for weights of 16 bits; the twin does the same a sample at a time.
 
 use super::window::Window;
+use crate::sample::Sample;
 use crate::weights::Weight;
 
 #[cfg(target_arch = "aarch64")]
@@ -29,7 +30,8 @@ pub(crate) struct Mix {
 /// The largest `logWD` a [`Mix`] is made for; the syntax gives 7 at most (7.4.3.2).
 const MOST_LOG_WD: u32 = 15;
 
-/// The largest offset, either way, a [`Mix`] is made for; the syntax gives 8 bits.
+/// The largest offset, either way, a [`Mix`] is made for; the syntax gives 8 bits, and samples
+/// of 10 bits take it times 4.
 const MOST_OFFSET: i32 = 1 << 20;
 
 impl Mix {
@@ -69,10 +71,10 @@ impl Mix {
 
     /// One sample from the two predictions' `a` and `b`.
     #[inline]
-    pub(crate) fn sample(&self, a: u8, b: u8) -> u8 {
+    pub(crate) fn sample<S: Sample>(&self, a: S, b: S) -> S {
         let [w0, w1] = self.w;
-        let sum = i32::from(a) * i32::from(w0) + i32::from(b) * i32::from(w1) + self.round;
-        ((sum >> self.shift) + self.offset).clamp(0, 255) as u8
+        let sum = a.int() * i32::from(w0) + b.int() * i32::from(w1) + self.round;
+        S::clip((sum >> self.shift) + self.offset)
     }
 }
 
@@ -104,11 +106,11 @@ pub(crate) fn put_mixed<const W: usize, const P: usize>(
 
 /// [`put_mixed`] in plain Rust, a row at a time from what is left of the plane; a row that
 /// doesn't fit ends it. Its twin.
-pub(crate) fn put_mixed_twin<const W: usize, const P: usize>(
-    plane: &mut [u8],
+pub(crate) fn put_mixed_twin_of<S: Sample, const W: usize, const P: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    (p0, p1): (&[u8], &[u8]),
+    (p0, p1): (&[S], &[S]),
     m: &Mix,
 ) {
     let (rows0, rows1) = (p0.as_chunks::<P>().0, p1.as_chunks::<P>().0);
@@ -127,6 +129,17 @@ pub(crate) fn put_mixed_twin<const W: usize, const P: usize>(
         }
         rest = from.get_mut(stride..).unwrap_or_default();
     }
+}
+
+/// [`put_mixed_twin_of`] at 8 bits.
+pub(crate) fn put_mixed_twin<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    p: (&[u8], &[u8]),
+    m: &Mix,
+) {
+    put_mixed_twin_of::<u8, W, P>(plane, first, stride, p, m);
 }
 
 #[cfg(test)]

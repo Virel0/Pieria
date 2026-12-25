@@ -4,11 +4,15 @@
 //! prediction.
 //!
 //! Coefficients are held in raster order. A conformant stream keeps every scaled coefficient
-//! within 16 bits (8.5.12.1); a damaged one may not, so each is clamped there, which keeps the
-//! transforms' sums within 32 bits and changes nothing in a conformant stream.
+//! within 8 bits more than its samples have, 16 at 8 bits (8.5.12.1); a damaged one may not, so
+//! each is clamped there, which keeps the transforms' sums within 32 bits and changes nothing in
+//! a conformant stream.
+
+use std::marker::PhantomData;
 
 use pieria_headers::h264::ScalingLists;
 
+use crate::sample::{Kernels, Sample};
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, norm_4x4, norm_8x8};
 
 /// The level scales of a picture: `LevelScale4x4` for each of the six 4x4 scaling lists (intra
@@ -50,10 +54,12 @@ impl LevelScales {
     }
 }
 
-/// A value clamped to 16 bits, as a conformant stream's scaled coefficients are.
+/// A value clamped as a conformant stream's scaled coefficients are for samples `S`: to 16 bits
+/// at 8 bits.
 #[inline]
-fn clamp16(v: i64) -> i32 {
-    v.clamp(-32768, 32767) as i32
+fn clamp<S: Sample>(v: i64) -> i32 {
+    let most = i64::from(S::COEFFS);
+    v.clamp(-most, most - 1) as i32
 }
 
 /// How the levels of a block are scaled (8.5.12.1, 8.5.13.1): its list's scales for `qp % 6`
@@ -66,14 +72,16 @@ fn clamp16(v: i64) -> i32 {
 /// the 32 added can't carry past. One form asks for no shift by a count held in a register and
 /// keeps two values through a block's levels where the two forms kept four.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Scale<'a> {
+pub(crate) struct Scale<'a, S = u8> {
     table: &'a [i32],
     /// `2^(qp / 6 + 6 - b)`.
     by: i64,
+    /// The samples the block's residual is added to, which say how large a scaled level is.
+    of: PhantomData<S>,
 }
 
-impl<'a> Scale<'a> {
-    /// The scaling of a 4x4 block at `qp` with `table`.
+impl<'a, S: Sample> Scale<'a, S> {
+    /// The scaling of a 4x4 block at `qp` (`QP'Y` or `QP'C`) with `table`.
     pub(crate) fn of_4x4(table: &'a [i32; 16], qp: u8) -> Self {
         Self::with(table, u32::from(qp / 6), 4)
     }
@@ -84,21 +92,25 @@ impl<'a> Scale<'a> {
     }
 
     /// The scaling where `qp / 6` is `shift` and the transform's sums carry `bits` more, 4 or
-    /// 6. A QP is at most 51, so `shift` is at most 8.
+    /// 6. A QP is at most 51 at 8 bits, so `shift` is at most 8, and 63 at 10, which makes it 10.
     fn with(table: &'a [i32], shift: u32, bits: u32) -> Self {
         Self {
             table,
-            by: 1 << (shift + 6).saturating_sub(bits).min(10),
+            by: 1
+                << (shift + 6)
+                    .saturating_sub(bits)
+                    .min(10 + S::QP_BD_OFFSET as u32 / 6),
+            of: PhantomData,
         }
     }
 
-    /// Level `level` at raster position `p`, scaled. A level is within 17 bits and a scale
-    /// within 14, so the product by at most `2^10` is far inside 64 bits.
+    /// Level `level` at raster position `p`, scaled. A level is within 19 bits and a scale
+    /// within 14, so the product by at most `2^12` is far inside 64 bits.
     #[inline(always)]
     pub(crate) fn apply(&self, level: i32, p: usize) -> i32 {
         let s = self.table.get(p).copied().unwrap_or(0);
         let product = i64::from(level) * i64::from(s);
-        clamp16(product.wrapping_mul(self.by).wrapping_add(32) >> 6)
+        clamp::<S>(product.wrapping_mul(self.by).wrapping_add(32) >> 6)
     }
 }
 
@@ -107,7 +119,7 @@ impl<'a> Scale<'a> {
 /// other blocks' DC terms. The decoder scales each level as it reads it ([`Scale`]).
 #[cfg(test)]
 pub(crate) fn scale_4x4(c: &mut [i32; 16], scale: &[i32; 16], qp: u8, dc_apart: bool) {
-    let s = Scale::of_4x4(scale, qp);
+    let s: Scale<'_> = Scale::of_4x4(scale, qp);
     for (p, v) in c.iter_mut().enumerate().skip(usize::from(dc_apart)) {
         *v = s.apply(*v, p);
     }
@@ -116,21 +128,27 @@ pub(crate) fn scale_4x4(c: &mut [i32; 16], scale: &[i32; 16], qp: u8, dc_apart: 
 /// Scales an 8x8 block's coefficients (8.5.13.1) at `qp` with `scale`.
 #[cfg(test)]
 pub(crate) fn scale_8x8(c: &mut [i32; 64], scale: &[i32; 64], qp: u8) {
-    let s = Scale::of_8x8(scale, qp);
+    let s: Scale<'_> = Scale::of_8x8(scale, qp);
     for (p, v) in c.iter_mut().enumerate() {
         *v = s.apply(*v, p);
     }
 }
 
+/// [`luma_dc_of`] at 8 bits.
+#[cfg(test)]
+pub(crate) fn luma_dc(c: &mut [i32; 16], scale: i32, qp: u8) {
+    luma_dc_of::<u8>(c, scale, qp);
+}
+
 /// The inverse transform of Intra_16x16's luma DC coefficients and their scaling (8.5.10):
 /// `c` in raster order of the 4x4 blocks, `scale` `LevelScale4x4(QP % 6, 0, 0)`.
-pub(crate) fn luma_dc(c: &mut [i32; 16], scale: i32, qp: u8) {
+pub(crate) fn luma_dc_of<S: Sample>(c: &mut [i32; 16], scale: i32, qp: u8) {
     let mut f = [0i64; 16];
     hadamard_4x4(c, &mut f);
     let shift = u32::from(qp / 6);
     for (v, &f) in c.iter_mut().zip(&f) {
         let product = f * i64::from(scale);
-        *v = clamp16(if shift >= 6 {
+        *v = clamp::<S>(if shift >= 6 {
             product << (shift - 6)
         } else {
             (product + (1 << (5 - shift))) >> (6 - shift)
@@ -174,10 +192,16 @@ fn hadamard_4x4(c: &[i32; 16], f: &mut [i64; 16]) {
     }
 }
 
+/// [`chroma_dc_of`] at 8 bits.
+#[cfg(test)]
+pub(crate) fn chroma_dc(c: &mut [i32; 4], scale: i32, qp: u8) {
+    chroma_dc_of::<u8>(c, scale, qp);
+}
+
 /// The inverse transform of a 4:2:0 chroma component's DC coefficients and their scaling
 /// (8.5.11): `c` the four blocks' DC terms in raster order, `scale` `LevelScale4x4(QPC % 6,
 /// 0, 0)`.
-pub(crate) fn chroma_dc(c: &mut [i32; 4], scale: i32, qp: u8) {
+pub(crate) fn chroma_dc_of<S: Sample>(c: &mut [i32; 4], scale: i32, qp: u8) {
     let [a, b, cc, d] = c.map(i64::from);
     let f = [
         a + b + cc + d,
@@ -187,7 +211,7 @@ pub(crate) fn chroma_dc(c: &mut [i32; 4], scale: i32, qp: u8) {
     ];
     let shift = u32::from(qp / 6);
     for (v, f) in c.iter_mut().zip(f) {
-        *v = clamp16(((f * i64::from(scale)) << shift) >> 5);
+        *v = clamp::<S>(((f * i64::from(scale)) << shift) >> 5);
     }
 }
 
@@ -222,41 +246,46 @@ pub(crate) fn idct4_block(d: &[i32; 16]) -> [[i32; 4]; 4] {
 }
 
 /// Adds the inverse transform of the scaled 4x4 block `d` to the 4x4 samples of `plane` at
-/// `offset` with rows `stride` apart, clipped to 8 bits (8.5.12.2 and 8.5.14), with vector
+/// `offset` with rows `stride` apart, clipped to the samples' bits (8.5.12.2 and 8.5.14), with vector
 /// instructions where the processor has them ([`crate::simd::idct4_add`]).
-pub(crate) fn add_4x4(d: &[i32; 16], plane: &mut [u8], offset: usize, stride: usize) {
-    let mut px = [[0u8; 4]; 4];
+pub(crate) fn add_4x4<S: Kernels>(d: &[i32; 16], plane: &mut [S], offset: usize, stride: usize) {
+    let mut px = [[S::default(); 4]; 4];
     for (y, row) in px.iter_mut().enumerate() {
         let at = offset + y * stride;
-        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<4>) else {
+        let Some(run) = plane.get(at..).and_then(<[S]>::first_chunk::<4>) else {
             return;
         };
         *row = *run;
     }
-    let out = crate::simd::idct4_add(d, &px);
+    let out = S::idct4_add(d, &px);
     for (y, row) in out.iter().enumerate() {
         let at = offset + y * stride;
-        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<4>) {
+        if let Some(run) = plane.get_mut(at..).and_then(<[S]>::first_chunk_mut::<4>) {
             *run = *row;
         }
     }
 }
 
 /// Adds a 4x4 block that is its DC term alone: every sample `(dc + 32) >> 6`.
-pub(crate) fn add_dc_4x4(dc: i32, plane: &mut [u8], offset: usize, stride: usize) {
+pub(crate) fn add_dc_4x4<S: Sample>(dc: i32, plane: &mut [S], offset: usize, stride: usize) {
     let v = (dc + 32) >> 6;
     add_rows(&[[v; 4]; 4], plane, offset, stride);
 }
 
-/// Adds the residual rows `r` to the samples at `offset`, clipped to 8 bits.
-fn add_rows<const N: usize>(r: &[[i32; N]; N], plane: &mut [u8], offset: usize, stride: usize) {
+/// Adds the residual rows `r` to the samples at `offset`, clipped to their bits.
+fn add_rows<S: Sample, const N: usize>(
+    r: &[[i32; N]; N],
+    plane: &mut [S],
+    offset: usize,
+    stride: usize,
+) {
     for (y, row) in r.iter().enumerate() {
         let start = offset + y * stride;
         let Some(samples) = plane.get_mut(start..start + N) else {
             return;
         };
         for (s, &v) in samples.iter_mut().zip(row) {
-            *s = (i32::from(*s) + v).clamp(0, 255) as u8;
+            *s = S::clip(s.int() + v);
         }
     }
 }
@@ -313,21 +342,21 @@ pub(crate) fn idct8_block(d: &[i32; 64]) -> [[i32; 8]; 8] {
 }
 
 /// Adds the inverse transform of the scaled 8x8 block `d` to the samples at `offset`, clipped
-/// to 8 bits (8.5.13.2 and 8.5.14), with vector instructions where the processor has them
+/// to the samples' bits (8.5.13.2 and 8.5.14), with vector instructions where the processor has them
 /// ([`crate::simd::idct8_add`]).
-pub(crate) fn add_8x8(d: &[i32; 64], plane: &mut [u8], offset: usize, stride: usize) {
-    let mut px = [[0u8; 8]; 8];
+pub(crate) fn add_8x8<S: Kernels>(d: &[i32; 64], plane: &mut [S], offset: usize, stride: usize) {
+    let mut px = [[S::default(); 8]; 8];
     for (y, row) in px.iter_mut().enumerate() {
         let at = offset + y * stride;
-        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<8>) else {
+        let Some(run) = plane.get(at..).and_then(<[S]>::first_chunk::<8>) else {
             return;
         };
         *row = *run;
     }
-    let out = crate::simd::idct8_add(d, &px);
+    let out = S::idct8_add(d, &px);
     for (y, row) in out.iter().enumerate() {
         let at = offset + y * stride;
-        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
+        if let Some(run) = plane.get_mut(at..).and_then(<[S]>::first_chunk_mut::<8>) {
             *run = *row;
         }
     }

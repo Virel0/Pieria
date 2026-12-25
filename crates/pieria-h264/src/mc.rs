@@ -6,6 +6,7 @@
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
 use crate::picture::{Current, held};
+use crate::sample::Kept;
 use crate::simd;
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
@@ -15,14 +16,16 @@ pub(crate) mod interp;
 mod put;
 
 use interp::Whole;
-use put::{Area, plain, put};
+#[cfg(test)]
+use put::put;
+use put::{Area, plain, put_of};
 
 /// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
-fn lines_of<'a>(
-    plane: &'a [u8],
+fn lines_of<'a, S>(
+    plane: &'a [S],
     width: usize,
     (first, step): (usize, usize),
-) -> impl Fn(usize) -> &'a [u8] {
+) -> impl Fn(usize) -> &'a [S] {
     move |y| {
         let at = (first + y * step) * width;
         plane.get(at..at + width).unwrap_or_default()
@@ -42,8 +45,8 @@ struct Fetch {
 /// Where a block's samples go in the picture's planes, luma then chroma, for a prediction
 /// that needs no weighting: `luma` and `chroma` say which of them may be written straight
 /// from the reference.
-struct Straight<'a> {
-    planes: [&'a mut [u8]; 3],
+struct Straight<'a, S> {
+    planes: [&'a mut [S]; 3],
     areas: [Area; 2],
     luma: bool,
     chroma: [bool; 2],
@@ -51,10 +54,10 @@ struct Straight<'a> {
 
 /// Copies the square block `a` of a plane held whole (`held` and its `size`) from (`x`, `y`)
 /// of it to `plane`, where the block lies inside the reference; says whether it did.
-fn straight(
-    plane: &mut [u8],
+fn straight<S: Kept>(
+    plane: &mut [S],
     a: Area,
-    held: Whole<'_>,
+    held: Whole<'_, S>,
     size: (usize, usize),
     at: (isize, isize),
 ) -> bool {
@@ -65,10 +68,10 @@ fn straight(
         return false;
     };
     match a.w {
-        16 => simd::copy::<16>(plane, a.at, a.stride, src),
-        8 => simd::copy::<8>(plane, a.at, a.stride, src),
-        4 => simd::copy::<4>(plane, a.at, a.stride, src),
-        2 => simd::copy::<2>(plane, a.at, a.stride, src),
+        16 => simd::copy_of::<S, 16>(plane, a.at, a.stride, src),
+        8 => simd::copy_of::<S, 8>(plane, a.at, a.stride, src),
+        4 => simd::copy_of::<S, 4>(plane, a.at, a.stride, src),
+        2 => simd::copy_of::<S, 2>(plane, a.at, a.stride, src),
         _ => false,
     }
 }
@@ -77,11 +80,11 @@ fn straight(
 /// plane `to` allows it for, at a whole-sample vector and with the reference's plane held
 /// whole and the block inside it, straight into the picture. Says which planes were written
 /// so, luma, Cb and Cr: their predictions are then not made.
-fn fetch(
+fn fetch<S: Kept>(
     view: View<'_>,
     f: Fetch,
-    (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], &mut [u8; 64]),
-    to: Option<Straight<'_>>,
+    (l, cb, cr): (&mut [S; 256], &mut [S; 64], &mut [S; 64]),
+    to: Option<Straight<'_, S>>,
 ) -> [bool; 3] {
     let size = view.size();
     let (cw, ch) = (size.0 / 2, size.1 / 2);
@@ -154,10 +157,10 @@ fn chroma_vector(mv: [i32; 2], current: Option<bool>, reference: &RefPic<'_>) ->
 }
 
 /// The predictions of one block from each list it uses, before weighting.
-struct Preds {
-    luma: [[u8; 256]; 2],
-    cb: [[u8; 64]; 2],
-    cr: [[u8; 64]; 2],
+struct Preds<S> {
+    luma: [[S; 256]; 2],
+    cb: [[S; 64]; 2],
+    cr: [[S; 64]; 2],
 }
 
 /// A plane's first sample of a block and the distance between its lines.
@@ -194,12 +197,12 @@ fn place(
 
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
 /// macroblock `mb`.
-fn block(
+fn block<S: Kept>(
     s: &Slice<'_>,
     pic: &mut Current,
     (mb, bx, by): (usize, usize, usize),
     (w, h): (usize, usize),
-    p: &mut Preds,
+    p: &mut Preds<S>,
 ) {
     let w8 = pic.mbs_x * 2;
     let refs = pic
@@ -231,7 +234,8 @@ fn block(
     let used = (u0.is_some(), u1.is_some());
     let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
     let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
-    let weights = [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)));
+    let weights =
+        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>));
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
@@ -273,8 +277,9 @@ fn block(
                 mvc,
                 size: (w, h),
             };
+            let [y, cb_plane, cr_plane] = S::planes_mut(&mut pic.planes);
             let to = alone.then_some(Straight {
-                planes: [&mut pic.planes.y, &mut pic.planes.cb, &mut pic.planes.cr],
+                planes: [y, cb_plane, cr_plane],
                 areas,
                 luma: weights[0].is_none(),
                 chroma: [weights[1].is_none(), weights[2].is_none()],
@@ -282,19 +287,20 @@ fn block(
             done = fetch(view, f, (l, cb, cr), to);
         }
     }
+    let [to_y, to_cb, to_cr] = S::planes_mut(&mut pic.planes);
     let [l0, l1] = &p.luma;
     let [luma, chroma] = areas;
     let [wt, cb_wt, cr_wt] = &weights;
     if !done[0] {
-        put::<16>(&mut pic.planes.y, luma, (l0, l1), used, wt.as_ref());
+        put_of::<S, 16>(to_y, luma, (l0, l1), used, wt.as_ref());
     }
     let [c0, c1] = &p.cb;
     if !done[1] {
-        put::<8>(&mut pic.planes.cb, chroma, (c0, c1), used, cb_wt.as_ref());
+        put_of::<S, 8>(to_cb, chroma, (c0, c1), used, cb_wt.as_ref());
     }
     let [c0, c1] = &p.cr;
     if !done[2] {
-        put::<8>(&mut pic.planes.cr, chroma, (c0, c1), used, cr_wt.as_ref());
+        put_of::<S, 8>(to_cr, chroma, (c0, c1), used, cr_wt.as_ref());
     }
 }
 
@@ -346,12 +352,12 @@ fn one_motion(pic: &Current, (x, y): (usize, usize), n: usize) -> Option<bool> {
 }
 
 /// Forms the inter prediction of macroblock `mb` in the picture, from the motion in its grids.
-pub(crate) fn predict(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     let mut p = Preds {
-        luma: [[0; 256]; 2],
-        cb: [[0; 64]; 2],
-        cr: [[0; 64]; 2],
+        luma: [[S::default(); 256]; 2],
+        cb: [[S::default(); 64]; 2],
+        cr: [[S::default(); 64]; 2],
     };
     let same = |pic: &Current, a: (usize, usize), b: (usize, usize)| {
         let w4 = pic.w4();

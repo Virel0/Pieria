@@ -8,11 +8,12 @@
 
 use super::window::Window;
 use crate::mc::interp::Src;
+use crate::sample::{Kernels, Sample};
 
 /// The first `W` rows of `p`, rows `P` apart, each one's first `W` samples; `None` where `p`
 /// doesn't hold them.
 #[inline(always)]
-fn rows_of<const W: usize, const P: usize>(p: &[u8]) -> Option<&[[u8; P]; W]> {
+fn rows_of<S, const W: usize, const P: usize>(p: &[S]) -> Option<&[[S; P]; W]> {
     p.as_chunks::<P>().0.first_chunk::<W>()
 }
 
@@ -20,17 +21,17 @@ fn rows_of<const W: usize, const P: usize>(p: &[u8]) -> Option<&[[u8; P]; W]> {
 /// of `plane` from `first`, `stride` apart. Where the rows don't all lie in the plane, those
 /// that do are written ([`put_twin`]).
 #[inline(always)]
-pub(crate) fn put<const W: usize, const P: usize>(
-    plane: &mut [u8],
+pub(crate) fn put_of<S: Sample, const W: usize, const P: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    p: &[u8],
+    p: &[S],
 ) {
-    let Some(rows) = rows_of::<W, P>(p) else {
-        return put_twin::<W, P>(plane, first, stride, p);
+    let Some(rows) = rows_of::<S, W, P>(p) else {
+        return put_twin_of::<S, W, P>(plane, first, stride, p);
     };
-    let Some(mut w) = Window::<W, W>::new(plane, first, stride) else {
-        return put_twin::<W, P>(plane, first, stride, p);
+    let Some(mut w) = Window::<W, W, &mut [S]>::new(plane, first, stride) else {
+        return put_twin_of::<S, W, P>(plane, first, stride, p);
     };
     for (i, row) in rows.iter().enumerate() {
         if let Some(samples) = row.first_chunk::<W>() {
@@ -42,21 +43,21 @@ pub(crate) fn put<const W: usize, const P: usize>(
 /// Writes the means, rounded up, of the `W` by `W` blocks of the predictions `p0` and `p1`
 /// (8-273 with the default weights), as [`put`] writes one.
 #[inline(always)]
-pub(crate) fn put_mean<const W: usize, const P: usize>(
-    plane: &mut [u8],
+pub(crate) fn put_mean_of<S: Kernels, const W: usize, const P: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    (p0, p1): (&[u8], &[u8]),
+    (p0, p1): (&[S], &[S]),
 ) {
-    let (Some(rows0), Some(rows1)) = (rows_of::<W, P>(p0), rows_of::<W, P>(p1)) else {
-        return put_mean_twin::<W, P>(plane, first, stride, (p0, p1));
+    let (Some(rows0), Some(rows1)) = (rows_of::<S, W, P>(p0), rows_of::<S, W, P>(p1)) else {
+        return put_mean_twin_of::<S, W, P>(plane, first, stride, (p0, p1));
     };
-    let Some(mut w) = Window::<W, W>::new(plane, first, stride) else {
-        return put_mean_twin::<W, P>(plane, first, stride, (p0, p1));
+    let Some(mut w) = Window::<W, W, &mut [S]>::new(plane, first, stride) else {
+        return put_mean_twin_of::<S, W, P>(plane, first, stride, (p0, p1));
     };
     for (i, (r0, r1)) in rows0.iter().zip(rows1).enumerate() {
         if let (Some(a), Some(b)) = (r0.first_chunk::<W>(), r1.first_chunk::<W>()) {
-            w.put(i, 0, mean(a, b));
+            w.put(i, 0, S::means(a, b));
         }
     }
 }
@@ -66,7 +67,7 @@ pub(crate) fn put_mean<const W: usize, const P: usize>(
 /// one 64-bit number: `(a | b) - ((a ^ b) >> 1)` is the mean rounded up, and with the shift's
 /// bits kept from crossing into the sample below, every sample of the word is its own.
 #[inline(always)]
-fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
+pub(crate) fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
     let mut out = [0; W];
     if W > 8 {
         for ((o, &x), &z) in out.iter_mut().zip(a).zip(b) {
@@ -96,15 +97,15 @@ fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
 /// writes nothing where a row would pass the end of `plane` or of `src`'s samples, or the rows
 /// of either would overlap.
 #[inline(always)]
-pub(crate) fn copy<const W: usize>(
-    plane: &mut [u8],
+pub(crate) fn copy_of<S: Sample, const W: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    src: Src<'_>,
+    src: Src<'_, S>,
 ) -> bool {
     let windows = (
-        Window::<W, W, &[u8]>::over(src.data, src.origin, src.stride),
-        Window::<W, W>::new(plane, first, stride),
+        Window::<W, W, &[S]>::over(src.data, src.origin, src.stride),
+        Window::<W, W, &mut [S]>::new(plane, first, stride),
     );
     let (Some(from), Some(mut to)) = windows else {
         return false;
@@ -120,8 +121,11 @@ pub(crate) fn copy<const W: usize>(
 /// whether it did; it writes nothing where a row would pass the end of `src`'s samples, its
 /// rows would overlap, or `p` doesn't hold `W` rows of `W` samples.
 #[inline(always)]
-pub(crate) fn lift<const W: usize, const P: usize>(p: &mut [u8], src: Src<'_>) -> bool {
-    let from = Window::<W, W, &[u8]>::over(src.data, src.origin, src.stride);
+pub(crate) fn lift_of<S: Sample, const W: usize, const P: usize>(
+    p: &mut [S],
+    src: Src<'_, S>,
+) -> bool {
+    let from = Window::<W, W, &[S]>::over(src.data, src.origin, src.stride);
     let rows = p.as_chunks_mut::<P>().0.first_chunk_mut::<W>();
     let (Some(from), Some(rows), true) = (from, rows, P >= W) else {
         return false;
@@ -136,14 +140,17 @@ pub(crate) fn lift<const W: usize, const P: usize>(p: &mut [u8], src: Src<'_>) -
 
 /// [`lift`] in plain Rust: the same asked first, then each sample copied by its index. Its
 /// twin.
-pub(crate) fn lift_twin<const W: usize, const P: usize>(p: &mut [u8], src: Src<'_>) -> bool {
+pub(crate) fn lift_twin_of<S: Sample, const W: usize, const P: usize>(
+    p: &mut [S],
+    src: Src<'_, S>,
+) -> bool {
     let fits = square_fits::<W>(src.data.len(), src.origin, src.stride);
     if !fits || P < W || p.len() / P < W {
         return false;
     }
     for r in 0..W {
         for c in 0..W {
-            let sample = src.data.get(src.at(r, c)).copied().unwrap_or(0);
+            let sample = src.data.get(src.at(r, c)).copied().unwrap_or_default();
             if let Some(d) = p.get_mut(r * P + c) {
                 *d = sample;
             }
@@ -165,11 +172,11 @@ fn square_fits<const W: usize>(len: usize, first: usize, stride: usize) -> bool 
 
 /// [`put`] in plain Rust, a row at a time from what is left of the plane; a row that doesn't
 /// fit ends it. Its twin.
-pub(crate) fn put_twin<const W: usize, const P: usize>(
-    plane: &mut [u8],
+pub(crate) fn put_twin_of<S: Sample, const W: usize, const P: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    p: &[u8],
+    p: &[S],
 ) {
     let mut rest = plane.get_mut(first..).unwrap_or_default();
     for row in p.as_chunks::<P>().0.iter().take(W) {
@@ -184,11 +191,11 @@ pub(crate) fn put_twin<const W: usize, const P: usize>(
 }
 
 /// [`put_mean`] in plain Rust, as [`put_twin`]. Its twin.
-pub(crate) fn put_mean_twin<const W: usize, const P: usize>(
-    plane: &mut [u8],
+pub(crate) fn put_mean_twin_of<S: Sample, const W: usize, const P: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    (p0, p1): (&[u8], &[u8]),
+    (p0, p1): (&[S], &[S]),
 ) {
     let (rows0, rows1) = (p0.as_chunks::<P>().0, p1.as_chunks::<P>().0);
     let mut rest = plane.get_mut(first..).unwrap_or_default();
@@ -202,7 +209,7 @@ pub(crate) fn put_mean_twin<const W: usize, const P: usize>(
             return;
         };
         for ((o, &x), &z) in dst.iter_mut().zip(a).zip(b) {
-            *o = ((u16::from(x) + u16::from(z) + 1) >> 1) as u8;
+            *o = x.mean(z);
         }
         rest = from.get_mut(stride..).unwrap_or_default();
     }
@@ -210,11 +217,11 @@ pub(crate) fn put_mean_twin<const W: usize, const P: usize>(
 
 /// [`copy`] in plain Rust: the same rows asked for first, then each sample copied by its
 /// index. Its twin.
-pub(crate) fn copy_twin<const W: usize>(
-    plane: &mut [u8],
+pub(crate) fn copy_twin_of<S: Sample, const W: usize>(
+    plane: &mut [S],
     first: usize,
     stride: usize,
-    src: Src<'_>,
+    src: Src<'_, S>,
 ) -> bool {
     if !square_fits::<W>(plane.len(), first, stride)
         || !square_fits::<W>(src.data.len(), src.origin, src.stride)
@@ -223,13 +230,91 @@ pub(crate) fn copy_twin<const W: usize>(
     }
     for r in 0..W {
         for c in 0..W {
-            let sample = src.data.get(src.at(r, c)).copied().unwrap_or(0);
+            let sample = src.data.get(src.at(r, c)).copied().unwrap_or_default();
             if let Some(d) = plane.get_mut(first + r * stride + c) {
                 *d = sample;
             }
         }
     }
     true
+}
+
+/// [`put_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn put<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    p: &[u8],
+) {
+    put_of::<u8, W, P>(plane, first, stride, p);
+}
+
+/// [`put_mean_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn put_mean<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    (p0, p1): (&[u8], &[u8]),
+) {
+    put_mean_of::<u8, W, P>(plane, first, stride, (p0, p1));
+}
+
+/// [`put_twin_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn put_twin<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    p: &[u8],
+) {
+    put_twin_of::<u8, W, P>(plane, first, stride, p);
+}
+
+/// [`put_mean_twin_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn put_mean_twin<const W: usize, const P: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    (p0, p1): (&[u8], &[u8]),
+) {
+    put_mean_twin_of::<u8, W, P>(plane, first, stride, (p0, p1));
+}
+
+/// [`copy_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn copy<const W: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    src: Src<'_>,
+) -> bool {
+    copy_of::<u8, W>(plane, first, stride, src)
+}
+
+/// [`copy_twin_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn copy_twin<const W: usize>(
+    plane: &mut [u8],
+    first: usize,
+    stride: usize,
+    src: Src<'_>,
+) -> bool {
+    copy_twin_of::<u8, W>(plane, first, stride, src)
+}
+
+/// [`lift_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn lift<const W: usize, const P: usize>(p: &mut [u8], src: Src<'_>) -> bool {
+    lift_of::<u8, W, P>(p, src)
+}
+
+/// [`lift_twin_of`] at 8 bits.
+#[inline(always)]
+pub(crate) fn lift_twin<const W: usize, const P: usize>(p: &mut [u8], src: Src<'_>) -> bool {
+    lift_twin_of::<u8, W, P>(p, src)
 }
 
 #[cfg(test)]

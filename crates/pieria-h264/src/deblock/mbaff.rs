@@ -8,15 +8,16 @@
 use super::filter::{self, LUMA_LINES};
 use super::{chroma, chroma_qp_av, edge, luma, qp, strength, thresholds};
 use crate::picture::{Current, Kind, MbInfo, held};
+use crate::sample::Kept;
 
 /// Runs the deblocking filter over grid rows `range` of an MBAFF frame, two to a pair row, in
 /// address order; the pair rows above must have been filtered already.
-pub(super) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
+pub(super) fn rows<S: Kept>(pic: &mut Current, range: std::ops::Range<usize>) {
     let w = pic.mbs_x;
     for pair_row in range.start / 2..range.end.div_ceil(2) {
         for x in 0..w {
             for half in 0..2 {
-                macroblock(pic, (2 * pair_row + half) * w + x);
+                macroblock::<S>(pic, (2 * pair_row + half) * w + x);
             }
         }
     }
@@ -72,7 +73,7 @@ fn line_params(bs: u8, qp_av: i32, offsets: (i8, i8)) -> ((i16, i16), (i16, i16)
 /// Filters macroblock `g`: its left edge line by line, its inner vertical edges, its top edge
 /// (twice in field mode for a frame macroblock under a field pair), then its inner horizontal
 /// edges, each luma then chroma. Luma and chroma are apart, so each sees the order of 8.7.
-fn macroblock(pic: &mut Current, g: usize) {
+fn macroblock<S: Kept>(pic: &mut Current, g: usize) {
     let m = pic.mb(g);
     if m.kind == Kind::None || m.filter.0 == 1 {
         return;
@@ -83,24 +84,29 @@ fn macroblock(pic: &mut Current, g: usize) {
         o.kind != Kind::None && (m.filter.0 != 2 || o.slice == m.slice)
     };
     if !g.is_multiple_of(w) {
-        left_edge(pic, g, &m, &open);
+        left_edge::<S>(pic, g, &m, &open);
     }
-    inner(pic, g, &m, true);
+    inner::<S>(pic, g, &m, true);
     let row = g / w;
     let bottom = row % 2 == 1;
     if row >= 2 || (bottom && !m.field) {
-        top_edge(pic, g, &m, &open);
+        top_edge::<S>(pic, g, &m, &open);
     }
-    inner(pic, g, &m, false);
+    inner::<S>(pic, g, &m, false);
 }
 
 /// The left edge of macroblock `g`, luma and chroma, each line against the macroblock holding
 /// the sample left of it: beside a pair of its own kind, one macroblock holds them all.
-fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, usize) -> bool) {
+fn left_edge<S: Kept>(
+    pic: &mut Current,
+    g: usize,
+    m: &MbInfo,
+    open: &dyn Fn(&Current, usize) -> bool,
+) {
     let w = pic.mbs_x;
     let left_top = ((g / w) & !1) * w + g % w - 1;
     if pic.mb(left_top).field == m.field {
-        left_edge_alike(pic, g, m, open);
+        left_edge_alike::<S>(pic, g, m, open);
         return;
     }
     let width = pic.planes.width;
@@ -128,12 +134,8 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
         }
         let (bt, ab) = line_params(*bs, (qp(&p) + qp(m) + 1) >> 1, offsets);
         let at = held(y * width + x0 - 4, luma_base);
-        if let Some(line) = pic
-            .planes
-            .y
-            .get_mut(at..)
-            .and_then(<[u8]>::first_chunk_mut::<8>)
-        {
+        let [plane, ..] = S::planes_mut(&mut pic.planes);
+        if let Some(line) = plane.get_mut(at..).and_then(<[S]>::first_chunk_mut::<8>) {
             filter::luma_one(line, bt, ab);
         }
     }
@@ -152,14 +154,11 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
         let y = cline0 + cdy * k;
         let base = pic.planes.base(cwidth, 8);
         for comp in 0..2 {
-            let (bt, ab) = line_params(bs, chroma_qp_av(&p, m, comp), offsets);
-            let plane = if comp == 0 {
-                &mut pic.planes.cb
-            } else {
-                &mut pic.planes.cr
-            };
+            let (bt, ab) = line_params(bs, chroma_qp_av::<S>(&p, m, comp), offsets);
+            let [_, cb, cr] = S::planes_mut(&mut pic.planes);
+            let plane = if comp == 0 { cb } else { cr };
             let at = held(y * cwidth + cx0 - 2, base);
-            if let Some(line) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<4>) {
+            if let Some(line) = plane.get_mut(at..).and_then(<[S]>::first_chunk_mut::<4>) {
                 filter::chroma_one(line, bt, ab);
             }
         }
@@ -170,7 +169,7 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
 /// ones: every line's sample to the left lies in the macroblock of that pair in the same place
 /// (a frame macroblock's lines in the one at its height, a field macroblock's in the one of
 /// its parity), at the same line of it, so the edge is filtered whole, as a frame's.
-fn left_edge_alike(
+fn left_edge_alike<S: Kept>(
     pic: &mut Current,
     g: usize,
     m: &MbInfo,
@@ -192,23 +191,27 @@ fn left_edge_alike(
     let offsets = (m.filter.1, m.filter.2);
     let e = edge(bs, [(qp(&p) + qp(m) + 1) >> 1; 2], offsets, false);
     let held_first = held(first, pic.planes.base(width, 16));
-    luma(&mut pic.planes.y, held_first, stride, true, &e);
+    luma::<S>(pic, held_first, stride, true, &e);
     let (cfirst, cstride) = pic.place(g, width / 2, 8);
     let cfirst = held(cfirst, pic.planes.base(width / 2, 8));
     let e = edge(
         bs,
-        [0, 1].map(|comp| chroma_qp_av(&p, m, comp)),
+        [0, 1].map(|comp| chroma_qp_av::<S>(&p, m, comp)),
         offsets,
         true,
     );
-    let planes = &mut pic.planes;
-    chroma(&mut planes.cb, &mut planes.cr, cfirst, cstride, true, &e);
+    chroma::<S>(pic, cfirst, cstride, true, &e);
 }
 
 /// The top edge of macroblock `g`: against the macroblock above in its own lines, or for a
 /// frame macroblock topping a pair under a field pair, against each field macroblock of that
 /// pair in turn, on that field's lines.
-fn top_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, usize) -> bool) {
+fn top_edge<S: Kept>(
+    pic: &mut Current,
+    g: usize,
+    m: &MbInfo,
+    open: &dyn Fn(&Current, usize) -> bool,
+) {
     let w = pic.mbs_x;
     let width = pic.planes.width;
     let (first, stride) = pic.place(g, width, 16);
@@ -237,25 +240,24 @@ fn top_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, usi
         let offsets = (m.filter.1, m.filter.2);
         let e = edge(bs, [(qp(&p) + qp(m) + 1) >> 1; 2], offsets, false);
         let q0 = held(q_line * width + x0, pic.planes.base(width, 16));
-        luma(&mut pic.planes.y, q0, step * width, false, &e);
+        luma::<S>(pic, q0, step * width, false, &e);
         let cwidth = width / 2;
         // Chroma's first line of q0: the luma line's, halved within its field.
         let c_line = (q_line - q_line % step) / 2 + q_line % step;
         let e = edge(
             bs,
-            [0, 1].map(|comp| chroma_qp_av(&p, m, comp)),
+            [0, 1].map(|comp| chroma_qp_av::<S>(&p, m, comp)),
             offsets,
             true,
         );
         let q0 = held(c_line * cwidth + x0 / 2, pic.planes.base(cwidth, 8));
-        let planes = &mut pic.planes;
-        chroma(&mut planes.cb, &mut planes.cr, q0, step * cwidth, false, &e);
+        chroma::<S>(pic, q0, step * cwidth, false, &e);
     }
 }
 
 /// The inner edges of macroblock `g`, vertical or horizontal, luma and chroma, on its own
 /// lines.
-fn inner(pic: &mut Current, g: usize, m: &MbInfo, vertical: bool) {
+fn inner<S: Kept>(pic: &mut Current, g: usize, m: &MbInfo, vertical: bool) {
     let width = pic.planes.width;
     let (first, stride) = pic.place(g, width, 16);
     let (cfirst, cstride) = pic.place(g, width / 2, 8);
@@ -276,13 +278,13 @@ fn inner(pic: &mut Current, g: usize, m: &MbInfo, vertical: bool) {
         } else {
             first + 4 * k * stride
         };
-        luma(&mut pic.planes.y, q0, stride, vertical, &e);
+        luma::<S>(pic, q0, stride, vertical, &e);
         if k != 2 {
             continue;
         }
         let e = edge(
             bs,
-            [0, 1].map(|comp| chroma_qp_av(m, m, comp)),
+            [0, 1].map(|comp| chroma_qp_av::<S>(m, m, comp)),
             offsets,
             true,
         );
@@ -291,7 +293,6 @@ fn inner(pic: &mut Current, g: usize, m: &MbInfo, vertical: bool) {
         } else {
             cfirst + 4 * cstride
         };
-        let planes = &mut pic.planes;
-        chroma(&mut planes.cb, &mut planes.cr, q0, cstride, vertical, &e);
+        chroma::<S>(pic, q0, cstride, vertical, &e);
     }
 }

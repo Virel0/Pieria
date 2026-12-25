@@ -9,6 +9,7 @@ use pieria_headers::h264::Structure;
 
 use crate::frame::Frame;
 use crate::output::Crop;
+use crate::sample::Kept;
 
 /// What a frame store's samples were decoded as.
 #[derive(Debug, Clone)]
@@ -148,6 +149,14 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Bits per sample.
+    pub(crate) fn bits(&self) -> u32 {
+        match self {
+            Self::Whole(f) | Self::Lines(f, _) | Self::Woven(f, _) => f.bits,
+            Self::Missing => 8,
+        }
+    }
+
     /// Waits until luma line `y` (past the bottom for all of it) and every line above it are
     /// final.
     pub(crate) fn wait_line(&self, y: usize) {
@@ -175,7 +184,7 @@ impl<'a> View<'a> {
     }
 
     /// Luma line `y`; empty where it isn't there.
-    pub(crate) fn luma(&self, y: usize) -> &'a [u8] {
+    pub(crate) fn luma<S: Kept>(&self, y: usize) -> &'a [S] {
         match self {
             Self::Whole(f) => f.luma(y),
             Self::Lines(f, bottom) => f.luma(2 * y + usize::from(*bottom)),
@@ -185,7 +194,7 @@ impl<'a> View<'a> {
     }
 
     /// Line `y` of chroma component `comp` (0 for Cb, 1 for Cr).
-    pub(crate) fn chroma(&self, comp: usize, y: usize) -> &'a [u8] {
+    pub(crate) fn chroma<S: Kept>(&self, comp: usize, y: usize) -> &'a [S] {
         match self {
             Self::Whole(f) => f.chroma(comp, y),
             Self::Lines(f, bottom) => f.chroma(comp, 2 * y + usize::from(*bottom)),

@@ -6,6 +6,7 @@ use crate::error::Corrupt;
 use crate::mbtype::{self, MbType};
 use crate::picture::{Current, Kind, Layout, MbInfo, block_xy};
 use crate::recon::{self, Coeffs};
+use crate::sample::Sample;
 use crate::slice::{Slice, SliceKind};
 use crate::transform::Scale;
 use crate::{inter, residual};
@@ -57,13 +58,13 @@ impl Here {
 /// Where a residual block's levels go: the one coded `i`-th into `out` at the raster place
 /// `scan[i]` gives, scaled there by `scale` (8.5.12.1, 8.5.13.1) where it is given (DC blocks
 /// are scaled after their transform).
-pub(crate) struct Levels<'a> {
+pub(crate) struct Levels<'a, S = u8> {
     pub(crate) out: &'a mut [i32],
     pub(crate) scan: &'a [u8],
-    pub(crate) scale: Option<Scale<'a>>,
+    pub(crate) scale: Option<Scale<'a, S>>,
 }
 
-impl Levels<'_> {
+impl<S: Sample> Levels<'_, S> {
     /// Puts the level coded `i`-th.
     #[inline(always)]
     pub(crate) fn put(&mut self, i: usize, level: i32) {
@@ -79,7 +80,7 @@ impl Levels<'_> {
     }
 }
 
-impl Levels<'_> {
+impl<S: Sample> Levels<'_, S> {
     /// Puts the levels `levels`, each coded at the place of `places` beside it: [`Levels::put`]
     /// for each, with whether they are scaled asked once for them all.
     #[inline(always)]
@@ -154,11 +155,11 @@ pub(crate) trait Entropy {
         pic: &Current,
         at: Here,
         block: Block,
-        out: Levels<'_>,
+        out: Levels<'_, <Self::L as Layout>::S>,
         max: usize,
     ) -> Result<u8, Corrupt>;
     /// An I_PCM macroblock's 384 samples.
-    fn pcm(&mut self, samples: &mut [u8; 384]) -> Result<(), Corrupt>;
+    fn pcm(&mut self, samples: &mut [<Self::L as Layout>::S; 384]) -> Result<(), Corrupt>;
     /// Says that the macroblock coded no `mb_qp_delta` (CABAC's context for the next one).
     fn no_qp_delta(&mut self) {}
     /// Whether this is CABAC, which codes an 8x8 block's coefficients as one block.
@@ -235,16 +236,13 @@ pub(crate) fn macroblock<E: Entropy>(
     let i16 = matches!(ty, MbType::I16x16 { .. });
     if cbp != 0 || i16 {
         let delta = e.qp_delta()?;
-        if !(-26..=25).contains(&delta) {
-            return Err(Corrupt);
-        }
-        s.qp = (s.qp + delta + 52) % 52;
+        s.qp = next_qp::<<E::L as Layout>::S>(s.qp, delta)?;
         residual::read(e, (s, pic), at, (cbp, i16, t8), coeffs)?;
     } else {
         e.no_qp_delta();
         residual::none(pic, mb);
     }
-    let qp = u8::try_from(s.qp).unwrap_or(0);
+    let qp = i8::try_from(s.qp).unwrap_or(0);
     if let Some(m) = pic.mbs.get_mut(mb) {
         m.qp = qp;
         m.nonzero = coeffs.nonzero();
@@ -252,6 +250,17 @@ pub(crate) fn macroblock<E: Entropy>(
     }
     recon::macroblock::<E::L>(s, pic, mb, ty, coeffs);
     Ok(())
+}
+
+/// `QPY` of a macroblock with `mb_qp_delta` `delta` after one with `QPY` `qp` (7.4.5): it goes
+/// round from its largest, 51, to its least, `-QpBdOffsetY`.
+#[inline(always)]
+fn next_qp<S: Sample>(qp: i32, delta: i32) -> Result<i32, Corrupt> {
+    let below = S::QP_BD_OFFSET;
+    if !(-(26 + below / 2)..=25 + below / 2).contains(&delta) {
+        return Err(Corrupt);
+    }
+    Ok((qp + delta + 52 + 2 * below) % (52 + below) - below)
 }
 
 /// The kind the neighbours see of a macroblock of type `ty`.
@@ -376,7 +385,7 @@ fn predicted_mode<L: Layout>(
 
 /// An I_PCM macroblock: its samples as they are, and its neighbours told it's all coded.
 fn pcm<E: Entropy>(e: &mut E, s: &Slice<'_>, pic: &mut Current, mb: usize) -> Result<(), Corrupt> {
-    let mut samples = [0u8; 384];
+    let mut samples = [<E::L as Layout>::S::default(); 384];
     e.pcm(&mut samples)?;
     e.no_qp_delta();
     recon::pcm::<E::L>(pic, mb, &samples);
@@ -386,7 +395,7 @@ fn pcm<E: Entropy>(e: &mut E, s: &Slice<'_>, pic: &mut Current, mb: usize) -> Re
     if let Some(m) = pic.mbs.get_mut(mb) {
         *m = MbInfo {
             cbp: 0x2F,
-            qp: u8::try_from(s.qp).unwrap_or(0),
+            qp: i8::try_from(s.qp).unwrap_or(0),
             dc_coded: 7,
             nonzero: 0xFFFF,
             ..*m

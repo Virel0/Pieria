@@ -6,6 +6,7 @@ use super::{CONTEXTS, Cabac, Engine};
 use crate::error::Corrupt;
 use crate::layer::{Block, Here, Levels};
 use crate::picture::{Current, Kind, Layout, block_xy};
+use crate::sample::Sample;
 
 /// `ctxIdxInc` of `significant_coeff_flag` in a frame 8x8 block by `levelListIdx` (table 9-43).
 const SIG_8X8: [u8; 63] = [
@@ -181,7 +182,7 @@ impl<L: Layout> Cabac<'_, L> {
         pic: &Current,
         at: Here,
         block: Block,
-        out: Levels<'_>,
+        out: Levels<'_, L::S>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         let (cat, coded_base, mut sig_base, abs_base) = category(block);
@@ -208,13 +209,13 @@ impl<L: Layout> Cabac<'_, L> {
 /// `coded_ctx` (none for 8x8 blocks), its significance map with contexts from `sig_base`, and
 /// its levels with contexts from `abs_base`.
 #[inline(always)]
-fn block_bins(
+fn block_bins<S: Sample>(
     e: &mut Engine<'_>,
     ctx: &mut [u8; CONTEXTS],
     (cat, field): (u8, bool),
     (coded_ctx, sig_base, abs_base): (usize, usize, usize),
     max: usize,
-    out: Levels<'_>,
+    out: Levels<'_, S>,
 ) -> Result<u8, Corrupt> {
     if cat != 5 && ctx.get_mut(coded_ctx).map_or(0, |s| e.decision(s)) == 0 {
         return Ok(0);
@@ -361,12 +362,12 @@ fn map_8x8(
 /// The levels of the coefficients at `positions`, the last first (9.3.2.3 and 9.3.3.1.3), with
 /// the category's level contexts `abs`, each put in `out`.
 #[inline(always)]
-fn levels(
+fn levels<S: Sample>(
     e: &mut Engine<'_>,
     abs: &mut [u8; 10],
     cat: u8,
     positions: &[u8],
-    mut out: Levels<'_>,
+    mut out: Levels<'_, S>,
 ) -> Result<(), Corrupt> {
     let (mut gt1, mut eq1) = (0usize, 0usize);
     let most_gt1 = if cat == 3 { 3 } else { 4 };
@@ -388,7 +389,7 @@ fn levels(
                 v += e.exp_golomb(0)?;
             }
         }
-        let level = i32::try_from(v + 1).map_err(|_| Corrupt)?.min(32768);
+        let level = i32::try_from(v + 1).map_err(|_| Corrupt)?.min(S::COEFFS);
         let level = if e.bypass() == 1 { -level } else { level };
         out.put(usize::from(pos), level);
         if v == 0 {

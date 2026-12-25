@@ -2,8 +2,11 @@
 //! filter and later pictures: kinds, coded block patterns, QPs, counts of coefficients, intra
 //! modes, motion vectors and references, each in a picture-wide grid.
 
+use std::marker::PhantomData;
+
 use pieria_core::{Error, Limits};
 
+use crate::sample::Kept;
 use crate::tables::BLOCK_XY;
 
 mod beside;
@@ -54,8 +57,8 @@ pub(crate) struct MbInfo {
     pub(crate) kind: Kind,
     /// `CodedBlockPatternLuma` in the low four bits, `CodedBlockPatternChroma` above them.
     pub(crate) cbp: u8,
-    /// `QPY`.
-    pub(crate) qp: u8,
+    /// `QPY`: below 0, down to `-QpBdOffsetY`, only above 8 bits.
+    pub(crate) qp: i8,
     pub(crate) transform_8x8: bool,
     /// `intra_chroma_pred_mode`.
     pub(crate) chroma_mode: u8,
@@ -106,6 +109,8 @@ impl Motion {
 #[derive(Debug, Default)]
 pub(crate) struct Current {
     pub(crate) planes: Planes,
+    /// Bits per sample.
+    pub(crate) bits: u32,
     pub(crate) motion: Motion,
     /// Macroblocks across and down.
     pub(crate) mbs_x: usize,
@@ -127,11 +132,18 @@ pub(crate) struct Current {
 }
 
 impl Current {
-    /// A picture of `mbs_x` by `mbs_y` macroblocks, within `limits`.
+    /// A picture of `mbs_x` by `mbs_y` macroblocks at 8 bits, within `limits`.
+    #[cfg(test)]
     pub(crate) fn new(mbs_x: usize, mbs_y: usize, limits: &Limits) -> Result<Self, Error> {
+        Self::of::<u8>(mbs_x, mbs_y, limits)
+    }
+
+    /// A picture of `mbs_x` by `mbs_y` macroblocks of samples `S`, within `limits`.
+    pub(crate) fn of<S: Kept>(mbs_x: usize, mbs_y: usize, limits: &Limits) -> Result<Self, Error> {
         let mbs = limits.elements((mbs_x * mbs_y) as u64, 0)?;
         Ok(Self {
-            planes: Planes::new(mbs_x, mbs_y, 0, limits)?,
+            planes: Planes::new(mbs_x, mbs_y, S::default(), limits)?,
+            bits: S::BITS,
             motion: Motion::new(mbs, limits)?,
             mbs_x,
             mbs_y,
@@ -438,28 +450,32 @@ impl Current {
 }
 
 /// How a picture's macroblocks lie, as the lookups of neighbouring blocks see them: in raster
-/// order ([`Raster`], frames and fields), or in pairs ([`Pairs`], MBAFF frames). A picture's
-/// slices are decoded by code made apart for each, so the lookups of one hold no test of the
-/// other.
+/// order ([`Raster`], frames and fields), or in pairs ([`Pairs`], MBAFF frames), and what its
+/// samples are. A picture's slices are decoded by code made apart for each, so the lookups of
+/// one hold no test of the other, and the code for one bit depth none of another's.
 pub(crate) trait Layout {
     /// Whether macroblocks come in pairs.
     const PAIRS: bool;
+    /// The picture's samples.
+    type S: Kept;
 }
 
 /// Macroblocks in raster order.
 #[derive(Debug)]
-pub(crate) struct Raster;
+pub(crate) struct Raster<S = u8>(PhantomData<S>);
 
 /// Macroblocks in pairs: an MBAFF frame.
 #[derive(Debug)]
-pub(crate) struct Pairs;
+pub(crate) struct Pairs<S = u8>(PhantomData<S>);
 
-impl Layout for Raster {
+impl<S: Kept> Layout for Raster<S> {
     const PAIRS: bool = false;
+    type S = S;
 }
 
-impl Layout for Pairs {
+impl<S: Kept> Layout for Pairs<S> {
     const PAIRS: bool = true;
+    type S = S;
 }
 
 /// Where 4x4 block `blk` of macroblock `mb` lies in the picture's 4x4 grid, as (x, y).

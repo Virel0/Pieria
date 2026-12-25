@@ -3,6 +3,7 @@
 
 use pieria_headers::h264::PredWeightTable;
 
+use crate::sample::Sample;
 use crate::slice::RefPic;
 
 /// The weights and offset applied to one or two predictions: `log_wd` is `logWD`.
@@ -11,6 +12,18 @@ pub(crate) struct Weight {
     pub(crate) log_wd: u32,
     pub(crate) w: [i32; 2],
     pub(crate) o: [i32; 2],
+}
+
+impl Weight {
+    /// The weighting for samples `S`: the offsets are in units of 8 bits (8.4.2.3:
+    /// `o = offset * (1 << (BitDepth - 8))`).
+    #[inline(always)]
+    pub(crate) fn at_depth<S: Sample>(self) -> Self {
+        Self {
+            o: self.o.map(|o| o << S::UP),
+            ..self
+        }
+    }
 }
 
 /// How a slice weights its predictions.
@@ -109,24 +122,24 @@ fn explicit(table: &PredWeightTable, plane: usize, r: [i8; 2]) -> Weight {
 
 /// One prediction weighted (8-271 and 8-272).
 #[inline]
-pub(crate) fn one(p: u8, w: i32, o: i32, log_wd: u32) -> u8 {
-    let p = i32::from(p);
+pub(crate) fn one<S: Sample>(p: S, w: i32, o: i32, log_wd: u32) -> S {
+    let p = p.int();
     let v = if log_wd >= 1 {
         ((p * w + (1 << (log_wd - 1))) >> log_wd) + o
     } else {
         p * w + o
     };
-    v.clamp(0, 255) as u8
+    S::clip(v)
 }
 
 /// Two predictions weighted (8-273).
 #[inline]
-pub(crate) fn two(p0: u8, p1: u8, wt: &Weight) -> u8 {
+pub(crate) fn two<S: Sample>(p0: S, p1: S, wt: &Weight) -> S {
     let [w0, w1] = wt.w;
     let [o0, o1] = wt.o;
-    let v = ((i32::from(p0) * w0 + i32::from(p1) * w1 + (1 << wt.log_wd)) >> (wt.log_wd + 1))
+    let v = ((p0.int() * w0 + p1.int() * w1 + (1 << wt.log_wd)) >> (wt.log_wd + 1))
         + ((o0 + o1 + 1) >> 1);
-    v.clamp(0, 255) as u8
+    S::clip(v)
 }
 
 #[cfg(test)]

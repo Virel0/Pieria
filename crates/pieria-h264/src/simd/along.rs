@@ -6,6 +6,7 @@
 
 use super::window::Window;
 use super::{Edge, chroma_edge_twin, line, line_mut, luma_edge_twin};
+use crate::sample::Sample;
 
 #[cfg(target_arch = "aarch64")]
 use super::aarch64::{self as arch, has_neon as has_vectors};
@@ -54,8 +55,13 @@ pub(crate) fn chroma_along(
 
 /// [`luma_along`] in plain Rust: the rows copied out, filtered by [`luma_edge_twin`], and p2 to
 /// q2 written back. Its twin.
-pub(crate) fn luma_along_twin(plane: &mut [u8], first: usize, stride: usize, e: &Edge) -> bool {
-    let mut rows = [[0u8; 16]; 8];
+pub(crate) fn luma_along_twin<S: Sample>(
+    plane: &mut [S],
+    first: usize,
+    stride: usize,
+    e: &Edge,
+) -> bool {
+    let mut rows = [[S::default(); 16]; 8];
     for (k, row) in rows.iter_mut().enumerate() {
         let Some(run) = line(plane, first, stride, k) else {
             return false;
@@ -75,18 +81,18 @@ pub(crate) fn luma_along_twin(plane: &mut [u8], first: usize, stride: usize, e: 
 
 /// [`chroma_along`] in plain Rust: each row of Cb beside the same row of Cr, filtered by
 /// [`chroma_edge_twin`], and p0 and q0 written back to each. Its twin.
-pub(crate) fn chroma_along_twin(
-    cb: &mut [u8],
-    cr: &mut [u8],
+pub(crate) fn chroma_along_twin<S: Sample>(
+    cb: &mut [S],
+    cr: &mut [S],
     first: usize,
     stride: usize,
     e: &Edge,
 ) -> bool {
-    let mut rows = [[0u8; 16]; 4];
+    let mut rows = [[S::default(); 16]; 4];
     for (k, row) in rows.iter_mut().enumerate() {
         let (Some(a), Some(b)) = (
-            line::<8>(cb, first, stride, k),
-            line::<8>(cr, first, stride, k),
+            line::<S, 8>(cb, first, stride, k),
+            line::<S, 8>(cr, first, stride, k),
         ) else {
             return false;
         };
@@ -100,7 +106,7 @@ pub(crate) fn chroma_along_twin(
     for (k, row) in rows.iter().enumerate().take(3).skip(1) {
         let (lo, hi) = row.split_at(8);
         for (plane, half) in [&mut *cb, &mut *cr].into_iter().zip([lo, hi]) {
-            if let Some(run) = line_mut::<8>(plane, first, stride, k) {
+            if let Some(run) = line_mut::<S, 8>(plane, first, stride, k) {
                 run.copy_from_slice(half);
             }
         }

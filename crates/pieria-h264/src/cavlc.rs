@@ -4,6 +4,7 @@
 use crate::bits::{Ahead, Bits, Peek};
 use crate::error::Corrupt;
 use crate::layer::Levels;
+use crate::sample::Sample;
 
 pub(crate) mod mb;
 mod runs;
@@ -87,8 +88,8 @@ fn long_level_code(bits: &mut Ahead<'_>, prefix: u32, suffix_length: u32) -> i64
 }
 
 /// The levels of a block's nonzero coefficients (9.2.2), highest frequency first, into
-/// `levels`.
-fn levels(
+/// `levels`, each within what the levels of samples `S` go to.
+fn levels_of<S: Sample>(
     bits: &mut Ahead<'_>,
     ones: u8,
     total: u8,
@@ -125,7 +126,7 @@ fn levels(
         // An even code is a positive level, an odd one a negative: (code + 2) >> 1 either way.
         let size = (code + 2) >> 1;
         let value = if code % 2 == 0 { size } else { -size };
-        *level = value.clamp(-32768, 32767) as i32;
+        *level = value.clamp(-i64::from(S::COEFFS), i64::from(S::COEFFS) - 1) as i32;
         if suffix_length == 0 {
             suffix_length = 1;
         }
@@ -134,6 +135,17 @@ fn levels(
         }
     }
     Ok(())
+}
+
+/// [`levels_of`] at 8 bits.
+#[cfg(test)]
+fn levels(
+    bits: &mut Ahead<'_>,
+    ones: u8,
+    total: u8,
+    levels: &mut [i32; 16],
+) -> Result<(), Corrupt> {
+    levels_of::<u8>(bits, ones, total, levels)
 }
 
 /// Reads one `residual_block_cavlc()` (7.3.5.3.2) of at most `max` coefficients with `nc` the
@@ -146,7 +158,7 @@ pub(crate) fn residual_block(
     max: usize,
     coeffs: &mut [i32],
 ) -> Result<u8, Corrupt> {
-    let out = Levels {
+    let out: Levels<'_> = Levels {
         out: coeffs,
         scan: &crate::tables::CODED_ORDER,
         scale: None,
@@ -156,11 +168,11 @@ pub(crate) fn residual_block(
 
 /// [`residual_block`] putting the levels in `out`; only the nonzero levels are written. The
 /// block's codes are read with the bits ahead held in a register ([`Ahead`]).
-pub(crate) fn residual_block_into(
+pub(crate) fn residual_block_into<S: Sample>(
     bits: &mut Bits<'_>,
     nc: i32,
     max: usize,
-    out: Levels<'_>,
+    out: Levels<'_, S>,
 ) -> Result<u8, Corrupt> {
     let mut ahead = Ahead::new(bits);
     let total = block_codes(&mut ahead, nc, max, out);
@@ -170,11 +182,11 @@ pub(crate) fn residual_block_into(
 
 /// The codes of [`residual_block_into`], from `bits`.
 #[inline(always)]
-fn block_codes(
+fn block_codes<S: Sample>(
     bits: &mut Ahead<'_>,
     nc: i32,
     max: usize,
-    mut out: Levels<'_>,
+    mut out: Levels<'_, S>,
 ) -> Result<u8, Corrupt> {
     let (ones, total) = coeff_token(bits, nc)?;
     if total == 0 {
@@ -184,7 +196,7 @@ fn block_codes(
         return Err(Corrupt);
     }
     let mut level = [0; 16];
-    levels(bits, ones, total, &mut level)?;
+    levels_of::<S>(bits, ones, total, &mut level)?;
     let mut zeros_left = 0;
     if usize::from(total) < max {
         let lut = if max == 4 {

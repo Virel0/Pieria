@@ -12,7 +12,8 @@ use pieria_headers::h264::{
 
 use crate::error::{DecodeError, unsupported};
 use crate::frame::Pool;
-use crate::output::{Frame, Stats, nv12, planar};
+use crate::output::{Frame, Stats, planar, semi_planar};
+use crate::sample::at_depth;
 use crate::store::Stored;
 
 mod checks;
@@ -345,10 +346,15 @@ impl Decoder {
             };
             let crop = r.stored.crop;
             r.stored.wait_all();
-            let to = if self.planar { planar } else { nv12 };
-            to(r.stored.view(Structure::Frame), crop, &mut self.out);
+            let view = r.stored.view(Structure::Frame);
+            let bits = view.bits();
+            at_depth!(bits, S => {
+                let to = if self.planar { planar::<S> } else { semi_planar::<S> };
+                to(view, crop, &mut self.out);
+            });
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
+                bit_depth: bits as u8,
                 data: &self.out,
                 order: r.order,
                 tag: r.tag,
