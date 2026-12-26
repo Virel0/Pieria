@@ -17,6 +17,38 @@ pub(crate) use crate::mc::predict;
 /// vectors are predicted by.
 type Partition = ((usize, usize, usize, usize), Rule);
 
+/// Writes `value` to the `h` rows of `w` (4, 2 or 1) places of `grid`, whose rows are `width`
+/// long, from place (`x`, `y`) on, a row at a time.
+#[inline(always)]
+fn write<T: Copy>(
+    grid: &mut [T],
+    width: usize,
+    (x, y, w, h): (usize, usize, usize, usize),
+    value: T,
+) {
+    match w {
+        4 => write_rows::<T, 4>(grid, width, (x, y, h), value),
+        2 => write_rows::<T, 2>(grid, width, (x, y, h), value),
+        _ => write_rows::<T, 1>(grid, width, (x, y, h), value),
+    }
+}
+
+/// [`write`] of rows of `W`.
+#[inline(always)]
+fn write_rows<T: Copy, const W: usize>(
+    grid: &mut [T],
+    width: usize,
+    (x, y, h): (usize, usize, usize),
+    value: T,
+) {
+    for row in y..y + h {
+        let places = grid.get_mut(row * width + x..);
+        if let Some(places) = places.and_then(<[T]>::first_chunk_mut::<W>) {
+            *places = [value; W];
+        }
+    }
+}
+
 /// Writes reference index `r` of list `list` to the 8x8 blocks the 4x4 area (x, y, w, h) of
 /// the grid covers.
 fn write_ref(pic: &mut Current, list: usize, (x, y, w, h): (usize, usize, usize, usize), r: i8) {
@@ -36,61 +68,51 @@ fn write_ref(pic: &mut Current, list: usize, (x, y, w, h): (usize, usize, usize,
 }
 
 /// Writes vector `mv` of list `list`, and the magnitudes of its difference `mvd`, to the 4x4
-/// area (x, y, w, h) of the grid. `both` is for an area of the first list that doesn't use the
-/// second: the second's zero vector and differences are then written with the first's, each
-/// block's two as one, and nothing is left to write when the second list's turn comes.
+/// area (x, y, w, h) of the grid, which has one motion. The first list's are read before the
+/// second's, and written with zeros for the second list: nothing is left to write for an area
+/// that doesn't use it.
 fn write_mv(
     pic: &mut Current,
-    (list, both): (usize, bool),
-    (x, y, w, h): (usize, usize, usize, usize),
+    list: usize,
+    area: (usize, usize, usize, usize),
     mv: [i32; 2],
     mvd: [i32; 2],
 ) {
-    let w4 = pic.w4();
     let mv = mv.map(|v| v.clamp(-32768, 32767) as i16);
     let mvd = mvd.map(|v| v.unsigned_abs().min(255) as u8);
-    for yy in y..y + h {
-        for xx in x..x + w {
-            let i = yy * w4 + xx;
-            if let Some(e) = pic.motion.mv.get_mut(i) {
-                if both {
-                    *e = [mv, [0; 2]];
-                } else if let Some(e) = e.get_mut(list) {
-                    *e = mv;
-                }
-            }
-            if let Some(e) = pic.mvd.get_mut(i) {
-                if both {
-                    *e = [mvd, [0; 2]];
-                } else if let Some(e) = e.get_mut(list) {
-                    *e = mvd;
-                }
-            }
-        }
+    if list == 0 {
+        return write_both(pic, area, [mv, [0; 2]], [mvd, [0; 2]]);
     }
+    let at = area.1 * pic.w4() + area.0;
+    let first = |v: Option<&[[i16; 2]; 2]>| v.map_or([0; 2], |&[first, _]| first);
+    let mv = [first(pic.motion.mv.get(at)), mv];
+    let mvd = [pic.mvd.get(at).map_or([0; 2], |&[first, _]| first), mvd];
+    write_both(pic, area, mv, mvd);
 }
 
-/// Writes the vectors `mv` of both lists, with no differences, to the 4x4 area (x, y, w, h)
-/// of the grid: a directly predicted block's, each block's two vectors as one.
-fn write_direct(pic: &mut Current, (x, y, w, h): (usize, usize, usize, usize), mv: [[i32; 2]; 2]) {
+/// Writes both lists' vectors `mv`, and the magnitudes of their differences `mvd`, to the 4x4
+/// area (x, y, w, h) of the grid.
+fn write_both(
+    pic: &mut Current,
+    area: (usize, usize, usize, usize),
+    mv: [[i16; 2]; 2],
+    mvd: [[u8; 2]; 2],
+) {
     let w4 = pic.w4();
+    write(&mut pic.motion.mv, w4, area, mv);
+    write(&mut pic.mvd, w4, area, mvd);
+}
+
+/// Writes the vectors `mv` of both lists, with no differences, to the 4x4 area `area` of the
+/// grid: a directly predicted block's.
+fn write_direct(pic: &mut Current, area: (usize, usize, usize, usize), mv: [[i32; 2]; 2]) {
     let mv = mv.map(|v| v.map(|c| c.clamp(-32768, 32767) as i16));
-    for yy in y..y + h {
-        for xx in x..x + w {
-            let i = yy * w4 + xx;
-            if let Some(e) = pic.motion.mv.get_mut(i) {
-                *e = mv;
-            }
-            if let Some(e) = pic.mvd.get_mut(i) {
-                *e = [[0; 2]; 2];
-            }
-        }
-    }
+    write_both(pic, area, mv, [[0; 2]; 2]);
 }
 
 /// Gives macroblock `mb` no motion: an intra macroblock's, as its neighbours see it.
 pub(crate) fn no_motion(pic: &mut Current, mb: usize) {
-    pic.set_motion(mb, [-1; 2], [[0; 2]; 2], [-1; 2]);
+    pic.set_motion(mb, [-1; 2], ([[0; 2]; 2], [[0; 2]; 2]), [-1; 2]);
 }
 
 /// Records the pictures the references of macroblock `mb` name, for the deblocking filter and
@@ -119,8 +141,14 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
 }
 
 /// Gives all of macroblock `mb` the motion `refs` and `mv`, with the pictures the references
-/// name ([`set_pics`]).
-fn one_motion(s: &Slice<'_>, pic: &mut Current, mb: usize, (refs, mv): BlockMotion) {
+/// name ([`set_pics`]) and the magnitudes `mvd` of the vectors' differences.
+fn one_motion(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    (refs, mv): BlockMotion,
+    mvd: [[u8; 2]; 2],
+) {
     let mut pics = [-1; 2];
     for (list, (id, &r)) in pics.iter_mut().zip(&refs).enumerate() {
         if let Some(p) = s.reference(list, r) {
@@ -128,7 +156,7 @@ fn one_motion(s: &Slice<'_>, pic: &mut Current, mb: usize, (refs, mv): BlockMoti
         }
     }
     let mv = mv.map(|v| v.map(|c| c.clamp(-32768, 32767) as i16));
-    pic.set_motion(mb, refs, mv, pics);
+    pic.set_motion(mb, refs, (mv, mvd), pics);
 }
 
 /// The partitions of an inter macroblock of shape `shape`.
@@ -176,6 +204,13 @@ pub(crate) fn prediction<E: Entropy>(
     let mb = at.mb;
     let mut known = None;
     let small = match ty {
+        MbType::Inter {
+            shape: Shape::Whole,
+            pred: [pred, _],
+        } => {
+            undivided(e, s, pic, at, pred)?;
+            return Ok((false, Some(Shape::Whole)));
+        }
         MbType::Inter { shape, pred } => {
             whole(e, s, pic, at, shape, pred)?;
             known = Some(shape);
@@ -228,21 +263,57 @@ fn whole<E: Entropy>(
     }
     for list in 0..2 {
         for (p, &((x, y, w, h), rule)) in parts.iter().enumerate() {
-            let [r0, r1] = refs.get(p).copied().unwrap_or([-1; 2]);
-            let r = if list == 0 { r0 } else { r1 };
+            let r = refs.get(p).and_then(|l| l.get(list)).copied().unwrap_or(-1);
             let area = (ox + x, oy + y, w, h);
-            // A partition of the first list alone has the second's zeros written with it.
-            let both = r0 >= 0 && r1 < 0;
             if r < 0 {
-                if !both {
-                    write_mv(pic, (list, false), area, [0, 0], [0, 0]);
+                if list == 0 {
+                    write_mv(pic, list, area, [0, 0], [0, 0]);
                 }
                 continue;
             }
             let before = BLOCK_INDEX.get(y * 4 + x).copied().unwrap_or(0);
-            vector(e, pic, at, (list, both), (area, before), (r, rule))?;
+            vector(e, pic, at, list, (area, before), (r, rule))?;
         }
     }
+    Ok(())
+}
+
+/// The motion of a macroblock of one partition predicting as `pred` says. What is read and
+/// predicted from lies in other macroblocks, so the grids are written once, at the end, in
+/// whole rows ([`Current::set_motion`]).
+fn undivided<E: Entropy>(
+    e: &mut E,
+    s: &Slice<'_>,
+    pic: &mut Current,
+    at: Here,
+    pred: Pred,
+) -> Result<(), Corrupt> {
+    let (x, y) = at.first;
+    let uses = [pred & L0 != 0, pred & L1 != 0];
+    let mut refs = [-1i8; 2];
+    for (list, (r, uses)) in refs.iter_mut().zip(uses).enumerate() {
+        if uses {
+            *r = read_ref(e, s, pic, at, list, (x, y, 0))?;
+        }
+    }
+    let (mut mv, mut mvd) = ([[0; 2]; 2], [[0; 2]; 2]);
+    let part = Part {
+        x,
+        y,
+        w: 4,
+        before: 0,
+    };
+    for (list, ((mv, mvd), r)) in mv.iter_mut().zip(&mut mvd).zip(refs).enumerate() {
+        if r < 0 {
+            continue;
+        }
+        let d = e.mvd(pic, at, list, (x, y, 0))?;
+        let n = mvpred::abc::<E::L>(pic, (at.mb, at.slice), list, part);
+        let mvp = mvpred::predict(n, r, Rule::Median);
+        *mv = [mvp[0].wrapping_add(d[0]), mvp[1].wrapping_add(d[1])];
+        *mvd = d.map(|v| v.unsigned_abs().min(255) as u8);
+    }
+    one_motion(s, pic, at.mb, (refs, mv), mvd);
     Ok(())
 }
 
@@ -251,7 +322,7 @@ fn vector<E: Entropy>(
     e: &mut E,
     pic: &mut Current,
     at: Here,
-    (list, both): (usize, bool),
+    list: usize,
     ((x, y, w, h), before): ((usize, usize, usize, usize), u8),
     (r, rule): (i8, Rule),
 ) -> Result<(), Corrupt> {
@@ -260,7 +331,7 @@ fn vector<E: Entropy>(
     let n = mvpred::abc::<E::L>(pic, (at.mb, at.slice), list, part);
     let mvp = mvpred::predict(n, r, rule);
     let mv = [mvp[0].wrapping_add(mvd[0]), mvp[1].wrapping_add(mvd[1])];
-    write_mv(pic, (list, both), (x, y, w, h), mv, mvd);
+    write_mv(pic, list, (x, y, w, h), mv, mvd);
     Ok(())
 }
 
@@ -320,21 +391,23 @@ fn eight<E: Entropy>(
             if sub.direct() {
                 continue;
             }
-            let [r0, r1] = refs.get(b8).copied().unwrap_or([-1; 2]);
-            let r = if list == 0 { r0 } else { r1 };
-            let both = r0 >= 0 && r1 < 0;
+            let r = refs
+                .get(b8)
+                .and_then(|l| l.get(list))
+                .copied()
+                .unwrap_or(-1);
             let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
             for &(sx, sy, w, h) in sub.shape.parts() {
                 let (x, y) = (bx + usize::from(sx), by + usize::from(sy));
                 let area = (ox + x, oy + y, usize::from(w), usize::from(h));
                 if r < 0 {
-                    if !both {
-                        write_mv(pic, (list, false), area, [0, 0], [0, 0]);
+                    if list == 0 {
+                        write_mv(pic, list, area, [0, 0], [0, 0]);
                     }
                     continue;
                 }
                 let before = BLOCK_INDEX.get(y * 4 + x).copied().unwrap_or(0);
-                vector(e, pic, at, (list, both), (area, before), (r, Rule::Median))?;
+                vector(e, pic, at, list, (area, before), (r, Rule::Median))?;
             }
         }
     }
@@ -370,7 +443,7 @@ fn direct_whole<L: Layout>(
     let [first, ..] = stills;
     let one = stills == [first; 4];
     if one {
-        one_motion(s, pic, mb, sp.motion(first));
+        one_motion(s, pic, mb, sp.motion(first), [[0; 2]; 2]);
     } else {
         for (b8, &still) in stills.iter().enumerate() {
             let (refs, mv) = sp.motion(still);
@@ -467,6 +540,6 @@ pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) ->
     }
     let (x, y) = pic.first_block(mb);
     let mv = mvpred::p_skip::<L>(pic, (mb, s.num), x, y);
-    one_motion(s, pic, mb, ([0, -1], [mv, [0, 0]]));
+    one_motion(s, pic, mb, ([0, -1], [mv, [0, 0]]), [[0; 2]; 2]);
     true
 }

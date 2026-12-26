@@ -283,8 +283,9 @@ pub(crate) fn set_modes(pic: &mut Current, mb: usize, mode: u8) {
     let first = y * w4 + x;
     for row in 0..4 {
         let at = first + row * w4;
-        if let Some(modes) = pic.modes.get_mut(at..at + 4) {
-            modes.fill(mode);
+        let modes = pic.modes.get_mut(at..);
+        if let Some(four) = modes.and_then(<[u8]>::first_chunk_mut::<4>) {
+            *four = [mode; 4];
         }
     }
 }

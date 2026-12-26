@@ -92,15 +92,21 @@ fn set_chroma_count(pic: &mut Current, at: Place, comp: usize, blk: usize, n: u8
     }
 }
 
-/// Gives every block of macroblock `mb` the count `n`.
+/// Gives every block of macroblock `mb` the count `n`, a row of the grids at a time.
 fn fill(pic: &mut Current, mb: usize, n: u8) {
     let at = Place::of(pic, mb);
-    for blk in 0..16 {
-        set_count(pic, at, blk, n);
+    set_rows::<4>(&mut pic.counts, (at.luma, at.w4), n);
+    for counts in &mut pic.chroma_counts {
+        set_rows::<2>(counts, (at.chroma, at.w2), n);
     }
-    for comp in 0..2 {
-        for blk in 0..4 {
-            set_chroma_count(pic, at, comp, blk, n);
+}
+
+/// Gives the `N` by `N` blocks from block `first` of a grid `width` wide the count `n`.
+fn set_rows<const N: usize>(counts: &mut [u8], (first, width): (usize, usize), n: u8) {
+    for row in 0..N {
+        let at = first + row * width;
+        if let Some(blocks) = counts.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<N>) {
+            *blocks = [n; N];
         }
     }
 }

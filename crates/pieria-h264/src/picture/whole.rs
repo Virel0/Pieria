@@ -6,12 +6,13 @@ use super::Current;
 
 impl Current {
     /// Gives all of macroblock `mb` one motion: reference indices `refs` and vectors `mv` of
-    /// the two lists, the pictures `pics` the references name, and no vector differences.
+    /// the two lists with the magnitudes `mvd` of their differences, and the pictures `pics` the
+    /// references name.
     pub(crate) fn set_motion(
         &mut self,
         mb: usize,
         refs: [i8; 2],
-        mv: [[i16; 2]; 2],
+        (mv, mvd): ([[i16; 2]; 2], [[u8; 2]; 2]),
         pics: [i32; 2],
     ) {
         let w = self.mbs_x.max(1);
@@ -25,7 +26,7 @@ impl Current {
             }
             let differences = self.mvd.get_mut(at..);
             if let Some(four) = differences.and_then(<[_]>::first_chunk_mut::<4>) {
-                *four = [[[0; 2]; 2]; 4];
+                *four = [mvd; 4];
             }
         }
         for row in 0..2 {
