@@ -85,7 +85,7 @@ fn quick(step: &Step, bl: &Picture) {
     let (mut one, mut shared) = (Vec::new(), Vec::new());
     for (threads, out) in [(1, &mut one), (3, &mut shared)] {
         let threads = Threads::new(threads);
-        quick.picture(&packed(&bl, given), bl.size, threads, &limits, out).unwrap();
+        quick.picture(&packed(&bl, given), bl.size, threads, out).unwrap();
     }
     assert_eq!(one, shared);
     let exact = packed(&compose(&step.composer, &bl, &limits).unwrap(), depth);

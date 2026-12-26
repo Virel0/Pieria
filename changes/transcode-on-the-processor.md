@@ -8,3 +8,8 @@
   size below.
 - `pieria transcode --dolby-vision 5` turns Dolby Vision profile 5 into SDR with `--tonemap`, in
   builds with `dolby-vision-5`: without a GPU all of it on the processor.
+
+### Changed
+
+- `pieria transcode` and `gpu-decode` refuse `--tonemap` beside `--matrix bt601` (status 4) and no
+  longer ignore the matrix: tone-mapped pictures are BT.709's.

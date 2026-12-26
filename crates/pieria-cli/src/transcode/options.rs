@@ -359,10 +359,12 @@ fn unprocessed(o: &Options) -> Option<&'static str> {
     }
 }
 
-/// Refuses `--api vaapi` or `cpu` ([`unprocessed`], status 2) where the run processes pictures: a depth the source doesn't have needs them as scaling does. Known
-/// only once the source's depth is, so checked before anything starts rather than with the
-/// other flags.
+/// Refuses processing that doesn't go together ([`Processing::check`]), and `--api vaapi` or `cpu`
+/// ([`unprocessed`], status 2) where the run processes pictures: a depth the source doesn't have
+/// needs them as scaling does. Known only once the source's depth is, so checked before anything
+/// starts rather than with the other flags.
 pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {
+    processing.check()?;
     let Some(name) = unprocessed(o) else {
         return Ok(());
     };

@@ -62,6 +62,17 @@ impl Wanted {
         self.tonemap.is_none()
     }
 
+    /// Refuses (exit status 4) what doesn't go together, whatever the stream.
+    pub(crate) fn check(&self) -> Result<(), Failure> {
+        if self.tonemap.is_some() && self.matrix.is_some_and(|m| m != Matrix::Bt709) {
+            return Err(Failure::new(
+                4,
+                "--tonemap puts out BT.709, matrix included: no other --matrix goes with it",
+            ));
+        }
+        Ok(())
+    }
+
     /// Takes `flag` and its `value` if it is one of these: `Some(true)` when taken,
     /// `Some(false)` when it isn't one of these, `None` when the value isn't understood.
     pub(crate) fn take(&mut self, flag: &str, value: &str) -> Option<bool> {
@@ -307,7 +318,8 @@ impl Stream {
     }
 
     /// The processing `wanted` comes to for this stream, once its sequence has come; refused
-    /// with exit status 4 where tone mapping is asked of a stream that isn't PQ or HLG.
+    /// with exit status 4 where tone mapping is asked of a stream that isn't PQ or HLG, or beside a
+    /// matrix other than BT.709's.
     pub(crate) fn process(&self, wanted: &Wanted) -> Result<Option<Process>, Failure> {
         if !wanted.any() || !self.sequence {
             return Ok(None);
@@ -323,6 +335,7 @@ impl Stream {
             };
             return out.process(wanted);
         }
+        wanted.check()?;
         let full_range = self.colour.is_some_and(|c| c.full_range);
         let siting = Siting::from_type(self.siting).unwrap_or_default();
         let mut process = Process {

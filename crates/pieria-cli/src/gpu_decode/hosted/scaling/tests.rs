@@ -155,3 +155,52 @@ fn bitmaps_are_laid_over_what_was_scaled_with_the_pictures_own_coding() {
         assert_eq!(clear, [128; 96]);
     }
 }
+
+/// The decoder holds its picture under limits of its own; a scaler told to hold no more than one
+/// allocation of the job's refused 10-bit pictures past 22 megapixels.
+#[test]
+fn a_picture_the_decoder_was_allowed_is_scaled() {
+    let mut scaling = Scaling::new(&Limits {
+        max_allocation: 100,
+        ..Limits::default()
+    });
+    let half = Process {
+        size: Some([8, 8]),
+        bit_depth: Some(8),
+        ..Process::default()
+    };
+    assert_eq!(made(&mut scaling, &half), Ok(([8, 8], vec![128; 96])));
+}
+
+#[test]
+fn subtitles_lie_at_reference_white_in_hdr_pictures() {
+    let mut scaling = Scaling::new(&Limits::default());
+    let white = || {
+        vec![Bitmap {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            pixels: [255; 16].into(),
+            alpha: 255,
+        }]
+    };
+    // 203 cd/m2 is 58 % of PQ's signal and 75 % of HLG's; SDR's white is code 235.
+    for (hdr, code) in [
+        (Some(Transfer::Pq), 143),
+        (Some(Transfer::Hlg), 180),
+        (None, 235),
+    ] {
+        let process = Process {
+            bit_depth: Some(8),
+            burn_in: Some(Coding {
+                matrix: Matrix::Bt709,
+                full_range: false,
+            }),
+            burn_in_hdr: hdr,
+            ..Process::default()
+        };
+        let (_, bytes) = burned(&mut scaling, &process, white()).unwrap();
+        assert_eq!(bytes[..3], [code, code, 128], "{hdr:?}");
+    }
+}
