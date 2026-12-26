@@ -1,10 +1,11 @@
-//! `--audio-codec flac` and `alac`: the audio beside copied video, decoded and encoded without
-//! loss by `pieria transcode`'s encoder ([`crate::transcode::audio`]), on threads of their own.
+//! `--audio-codec aac`, `flac` and `alac`: the audio beside copied video, decoded and encoded by
+//! `pieria transcode`'s encoders ([`crate::transcode::audio`]), on threads of their own.
 //!
 //! Its frames go into the copy as the copied ones do: placed among the video's by when they're
-//! shown, in the segment of the last keyframe decoded at or before that. Frame k holds the
-//! samples from 4,096 × k after the stream's first, whichever segment the copy starts at, so a
-//! restarted copy's audio is the from-start copy's byte for byte.
+//! shown, in the segment of the last keyframe decoded at or before that. Frame k of FLAC and ALAC
+//! holds the samples from 4,096 × k after the stream's first, and of AAC those from 1,024 × (k - 1),
+//! whichever segment the copy starts at. So a restarted copy's frames fall where the from-start
+//! copy's do: FLAC's and ALAC's byte for byte, AAC's as nearly as `transcode`'s later runs.
 
 use std::ffi::OsString;
 use std::ops::ControlFlow;
@@ -14,12 +15,14 @@ use pieria_compress as compress;
 use pieria_core::Limits;
 use pieria_downmix::Levels;
 use pieria_fmp4::TrackSetup;
-use pieria_probe::Report;
+use pieria_probe::{Report, Stream};
 use pieria_remux::{Clock, File, Packet, Role, Segmenter, Start, Tracks, each_packet, rescale};
 
-use super::Options;
+use super::{Muxer, Options};
 use crate::convert::mixing;
-use crate::transcode::audio::{self, AudioFrame, Become, Queue, Run, Wanted};
+use crate::transcode::audio::{self, AudioFrame, AudioSetup, Become, Queue, Run, Wanted};
+use crate::transcode::hls::audio_track;
+use crate::transcode::options::FMP4_AUDIO_OFFSET_MS;
 use crate::transcode::setup::{audio_stream, first_sample_ns};
 use crate::{Failure, failure};
 
@@ -28,6 +31,7 @@ use crate::{Failure, failure};
 pub(super) struct Given {
     codec: Option<Become>,
     channels: Option<u8>,
+    bit_rate: Option<u32>,
     levels: Option<Levels>,
     compress: Option<compress::Settings>,
 }
@@ -37,10 +41,13 @@ impl Given {
     pub(super) fn take(&mut self, flag: &str, value: &str) -> Option<()> {
         match flag {
             "--audio-codec" => {
-                self.codec = Some(Become::named(value).filter(|&c| c != Become::Aac)?);
+                self.codec = Some(Become::named(value)?);
             }
             "--channels" => {
                 self.channels = Some(value.parse().ok().filter(|c| [1, 2, 6].contains(c))?);
+            }
+            "--audio-bitrate" => {
+                self.bit_rate = Some(value.parse().ok().filter(|&k| k > 0)?);
             }
             "--levels" => self.levels = Some(mixing::levels(value)?),
             "--compress" => self.compress = Some(compress::parse(value)?),
@@ -54,16 +61,21 @@ impl Given {
     pub(super) fn wanted(self, audio: Option<usize>, video: bool) -> Option<Option<Wanted>> {
         let codec = self.codec.unwrap_or(Become::Copy);
         if codec == Become::Copy {
-            let changes =
-                self.channels.is_some() || self.levels.is_some() || self.compress.is_some();
+            let changes = self.channels.is_some()
+                || self.bit_rate.is_some()
+                || self.levels.is_some()
+                || self.compress.is_some();
             return (!changes && (self.codec.is_none() || audio.is_some())).then_some(None);
+        }
+        if codec.lossless() && self.bit_rate.is_some() {
+            return None;
         }
         let stream = audio.filter(|_| video)?;
         Some(Some(Wanted {
             stream,
             codec,
             channels: self.channels.unwrap_or(2),
-            bit_rate: None,
+            bit_rate: self.bit_rate,
             levels: self.levels,
             compress: self.compress,
         }))
@@ -82,37 +94,47 @@ pub(super) struct Converted {
 impl Converted {
     /// Starts converting what `wanted` names in the file `o` names, for a copy whose first
     /// video frame is decoded at `from_ns`, or from the file's start without it. Waits for the
-    /// first block decoded, which says what the stream is.
+    /// first block decoded, which says what the stream is; gives that too.
     pub(super) fn start<'scope>(
         scope: &'scope Scope<'scope, '_>,
         (name, wanted): (&'scope OsString, &'scope Wanted),
         (source, file): (&std::fs::File, &File<'_>),
         report: &Report,
         from_ns: Option<i64>,
-    ) -> Result<Self, Failure> {
+    ) -> Result<(Self, AudioSetup), Failure> {
         let zero_ns = first_sample_ns(source, file, audio_stream(report, wanted.stream)?)?;
         let run = Run::beside_copied(zero_ns, from_ns);
         let (mut queue, _) = audio::spawn(scope, name, wanted, (run, zero_ns))?;
-        let track = queue.setup()?.mp4().cloned();
-        let track = track.ok_or_else(|| Failure::new(4, "audio without a track to hold it"))?;
-        Ok(Self {
+        let setup = queue.setup()?;
+        let made = Self {
             queue,
-            track,
+            track: audio_track(&setup).map_err(failure)?,
             last: None,
             ended: false,
-        })
+        };
+        Ok((made, setup))
     }
 
-    /// The track its frames go in.
-    pub(super) fn track(&self) -> &TrackSetup {
-        &self.track
-    }
-
-    /// The clock its frames' times come in.
-    pub(super) fn clock(&self) -> Clock {
-        Clock {
-            timescale: self.track.timescale,
+    /// Adds the audio, `setup`, to what `muxer` writes, in the language of `heard`, the stream of
+    /// `file` it's made from; gives the clock its frames' times come in.
+    pub(super) fn join(
+        &self,
+        muxer: &mut Muxer,
+        (file, heard): (&File<'_>, Option<&Stream>),
+        setup: &AudioSetup,
+    ) -> Result<Clock, Failure> {
+        match (muxer, heard) {
+            (Muxer::Fmp4(f), _) => {
+                let language = heard.and_then(|a| a.language.as_deref());
+                f.add_audio(self.track.clone(), language)
+            }
+            (Muxer::Ts(t), Some(a)) => t.add_aac((file, a), &setup.config, setup.sample_rate),
+            (Muxer::Ts(_), None) => Ok(()),
         }
+        .map_err(failure)?;
+        Ok(Clock {
+            timescale: self.track.timescale,
+        })
     }
 
     /// Hands `segmenter` the frames that place a video frame decoded at `dts` on `video`'s
@@ -159,10 +181,18 @@ fn packet(frame: AudioFrame) -> Packet {
     }
 }
 
-/// What the audio of `o` becomes, if it isn't copied: refused with status 4 where the copy is
-/// `fmp4` or not and can't carry it.
+/// What the audio of `o` becomes, if it isn't copied: refused where the copy, `fmp4` or not,
+/// can't carry it.
 pub(super) fn wanted(o: &Options, fmp4: bool) -> Result<Option<&Wanted>, Failure> {
-    if o.convert.is_some() && !fmp4 {
+    let lossless = o.convert.as_ref().map(|w| w.codec.lossless());
+    // As `transcode` refuses it: AAC's first frame starts before the audio.
+    if fmp4 && lossless == Some(false) && o.offset_ms < FMP4_AUDIO_OFFSET_MS {
+        return Err(Failure::new(
+            2,
+            "AAC in fMP4 needs --offset-ms of 1000 or more",
+        ));
+    }
+    if lossless == Some(true) && !fmp4 {
         return Err(Failure::new(
             4,
             "MPEG-TS segments don't carry FLAC or ALAC (--format fmp4 does)",

@@ -6,7 +6,8 @@ Pieria already has, with no codec of its own:
 
 - **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever it decodes the
   codec and pictures are processed; otherwise through VA-API where no Vulkan device
-  decodes an H.264 or H.265 stream and a VA-API driver does; H.264, H.265 and AV1 on the processor
+  decodes an H.264 or H.265 stream and a VA-API driver does, which then also scales and changes the
+  bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
   `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there, and H.264 of the kinds no GPU
   takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`). Decided
@@ -91,6 +92,22 @@ Pieria already has, with no codec of its own:
   it too (decided 2026-12-25), as an H.264 output is of 8 bits; 9-bit pictures go in as the
   10-bit ones P010 makes them. Other H.264, H.265 and AV1 don't use it yet, and `--api cpu` with
   processing stays refused (status 2) for every codec.
+- **Pictures stay on the GPU between VA-API's decoder and encoder** (Decided 2026-12-25): where both
+  are on one render node, the encoder takes the decoder's surface (`gpu-vaapi.md`,
+  `gpu-vaapi-encode.md`), up to eight lent at once. Everything else crosses in host memory as
+  before: another GPU, another encoder, and any picture the decoder or the encoder can't share.
+  Which it is, is settled picture by picture, so nothing has to be known before writing, and the
+  output is the same either way but for what lies outside the crop: what a decoder wrote there, or
+  the driver's processing.
+  Under `auto`, where no Vulkan device decodes the H.264 or H.265 stream, `--height` and 10 bits to
+  8 go through VA-API's video processing, if a driver lists it on the node that decodes; such runs
+  were refused before (status 4). Tone mapping, burned-in subtitles and Dolby Vision still need
+  Vulkan. `--api vaapi` with processing stays refused (status 2). A driver that lists the
+  processing and then refuses it fails at the first picture, before anything is written (status 4).
+  A driver may also fail later, when a picture is waited for. If nothing has been written, the run
+  starts again with its pictures copied, and if the driver fails that too it is status 4, so the
+  host can take another tool. Once something has been written it is status 5 with the driver's
+  answer, as for any run that stops part way.
 - **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264, H.265 and MPEG-2, read with
   `pieria-ts` a PES packet at a time, a packet without a time belonging to the picture before it.
   The timeline is the file's own clock, unwrapped from its earliest time, as `pieria probe`
@@ -257,8 +274,9 @@ Pieria already has, with no codec of its own:
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
   thread encodes and writes, a third converts the audio. For FLAC and ALAC the third sends the
   frames on in order, a thread of its own decodes and two encode a frame each: decoding six
-  channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross as host memory, up to
-  four ahead of the encoder. An encoder that copies a picture from memory of its own (VA-API's,
+  channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross
+  as host memory, up to four ahead of the encoder, or as surfaces where both sides are VA-API's on
+  one GPU, up to two ahead. An encoder that copies a picture from memory of its own (VA-API's,
   NVENC's) takes the picture's buffer in exchange for its last one, rather than copy it twice.
   A segment's samples are the one copy of it held while it's written: the encoder's output is
   let go once split into them, and MPEG-TS goes to the segment's temporary file a megabyte at a
@@ -293,8 +311,9 @@ transport streams and AVI, video other than H.264 and H.265 in the last two but 
 MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, AVI's audio unless
 copied, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2 and 10-bit H.264, where the encoder's GPU isn't a
-Vulkan device),
+neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2 and 10-bit H.264, where the
+encoder's GPU isn't a Vulkan device; another size or bit depth of other H.264 and of H.265 only
+needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport stream, Matroska output from
 other than Matroska, and
@@ -308,8 +327,10 @@ Pieria, checked on its own against ffmpeg; joining them gives the job without ne
 Segments made a closed group of pictures at a time match how Pieria's encoders already work
 (`docs/decisions/gpu-encode-segments.md`) and let a run start at any segment with the same output.
 Keeping the encoder behind one interface lets NVIDIA's HEVC and AV1 encoders, being built
-separately, plug in without touching the command. Pictures cross through host memory because
-the decoders and encoders each own their device and memory today; handing GPU memory across
-would be a change to each of them.
+separately, plug in without touching the command. Most pictures cross
+through host memory because the decoders and encoders each own their device and memory. VA-API's
+two share a display instead: that is the path of the GPUs least able to spare the copies, and
+copying was what was left of the gap to ffmpeg there
+(`docs/benchmarks/2026-12-25-transcode-surfaces.md`).
 
 Date: 2026-12-12

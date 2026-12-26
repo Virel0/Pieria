@@ -9,6 +9,8 @@ use pieria_core::Limits;
 
 use super::*;
 
+mod ten_bits;
+
 const MS: i64 = 1_000_000;
 
 fn file(name: &str) -> OsString {
@@ -177,23 +179,6 @@ fn transcodes_mpeg2_as_it_is_and_scaled() {
 }
 
 #[test]
-#[ignore = "needs a GPU that encodes H.264, a Vulkan device too"]
-fn transcodes_ten_bit_h264_as_it_is_and_scaled() {
-    let name = "stills/h264-share-10bit-96x64.mkv";
-    for (extra, size) in [(&[][..], (96, 64)), (&["--height", "128"], (192, 128))] {
-        let args = [&["--codec", "h264", "--qp", "30"], extra].concat();
-        // 10 pictures each: an encoder may put an IDR picture of its own after 12.
-        let starts: Vec<i64> = (0..6).map(|n| n * 2000 * MS).collect();
-        let listed: Vec<String> = starts.iter().map(i64::to_string).collect();
-        let (dir, summary) = run("h264-10bit", name, &listed.join(","), &args);
-        assert_eq!((summary.width, summary.height), size);
-        assert_eq!((summary.decode_api, summary.bit_depth), ("cpu", 8));
-        check_ts(&dir, name, &starts, 0, false);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
 #[ignore = "needs a GPU that decodes H.265 and encodes H.265 through VA-API"]
 fn transcodes_h265_into_fmp4_segments() {
     let (dir, summary) = run(
@@ -236,7 +221,7 @@ fn transcodes_h265_into_fmp4_segments() {
 }
 
 #[test]
-#[ignore = "needs a GPU whose Vulkan driver decodes H.264, and an H.264 encoder"]
+#[ignore = "needs a GPU that decodes H.264 through Vulkan or VA-API, and an H.264 encoder"]
 fn scales_on_the_gpu_before_encoding() {
     let (dir, summary) = run(
         "scaled",
@@ -245,8 +230,36 @@ fn scales_on_the_gpu_before_encoding() {
         &["--codec", "h264", "--qp", "30", "--height", "72"],
     );
     assert_eq!((summary.width, summary.height), (88, 72));
-    assert_eq!(summary.decode_api, "vulkan");
+    let api = summary.decode_api;
+    assert!(["vulkan", "vaapi"].contains(&api), "{api}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Where Vulkan Video doesn't decode, the VA-API driver that decodes scales and changes the depth
+/// too: every picture once, at its time, and the same bytes each run.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes H.264 and H.265 Main 10, encodes H.264 and \
+            processes video, and no Vulkan driver that decodes them"]
+fn scales_and_changes_depth_through_vaapi() {
+    let ten = "hevc-main10-176x144.mkv";
+    for (input, height, size) in [
+        ("h264-pyramid-176x144.mkv", Some("72"), (88, 72)),
+        (ten, Some("72"), (88, 72)),
+        (ten, None, (176, 144)),
+    ] {
+        let mut extra = vec!["--codec", "h264", "--qp", "30"];
+        extra.extend(height.iter().flat_map(|h| ["--height", *h]));
+        let segment = || {
+            let (dir, summary) = run("va-scaled", input, "0", &extra);
+            assert_eq!((summary.width, summary.height), size, "{input}");
+            assert_eq!((summary.decode_api, summary.bit_depth), ("vaapi", 8));
+            check_ts(&dir, input, &[0], 0, false);
+            let bytes = std::fs::read(dir.join("seg0.ts")).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            bytes
+        };
+        assert_eq!(segment(), segment(), "{input}");
+    }
 }
 
 /// Runs `transcode FILE OUT --video 0 EXTRA` for a whole file.

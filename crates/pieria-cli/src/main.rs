@@ -149,7 +149,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--copy-tags] [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
-                    [--audio-codec copy|flac|alac] [--channels 1|2|6]
+                    [--audio-codec copy|aac|flac|alac] [--channels 1|2|6]
+                    [--audio-bitrate KBPS]
                     [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
@@ -215,6 +216,8 @@ fn main() -> ExitCode {
 pub(crate) struct Failure {
     code: u8,
     message: String,
+    /// Whether a VA-API driver stopped it, or refused.
+    driver: bool,
 }
 
 impl Failure {
@@ -222,7 +225,13 @@ impl Failure {
         Self {
             code,
             message: message.into(),
+            driver: false,
         }
+    }
+
+    /// One a VA-API driver gave cause for, where `driver` says so.
+    pub(crate) fn by_driver(self, driver: bool) -> Self {
+        Self { driver, ..self }
     }
 }
 

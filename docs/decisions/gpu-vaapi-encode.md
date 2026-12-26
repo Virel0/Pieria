@@ -9,9 +9,12 @@ headers compiled with a C compiler.
   Main 10) with an encoding entrypoint,
   or the node `--device` names. `VAEntrypointEncSlice` where the driver offers it, else
   `VAEntrypointEncSliceLP`. The config asks for 4:2:0 surfaces, the rate-control mode and the
-  packed headers below; four pictures are in flight, each with its own source surface and coded
-  buffer, and one more surface than pictures in flight holds the reconstructed pictures in
-  turn, so no picture overwrites a reconstruction one in flight writes or reads.
+  packed headers below; two pictures are in flight, each with its own coded buffer and, once a
+  picture is copied in, source surface, and one more surface than pictures in flight holds the
+  reconstructed pictures in turn, so no picture overwrites a reconstruction one in flight writes or
+  reads. Four in flight were no faster and took more GPU memory
+  (`docs/benchmarks/2026-12-25-transcode-surfaces.md`). A job's buffers and surfaces are held until
+  it is over (`gpu-vaapi.md`).
 - **Stream:** the same as the Vulkan encoder's: High profile, CABAC, the 8x8 transform, one
   reference frame, picture order count type 0, one slice per picture, `frame_num` and the order
   count's low bits wide enough not to wrap in a segment, `idr_pic_id` counting segments, the
@@ -44,6 +47,26 @@ headers compiled with a C compiler.
   from it, or, where the driver can't derive one, through an image of Pieria's that the driver
   copies in (`vaPutImage`); the picture is padded to the coded size by repeating its last
   column and row.
+- **Pictures lent** (Decided 2026-12-25): an encoder opened beside a decoder's picture works on the
+  decoder's display, where that is on the render node wanted, and encodes the picture from the
+  surface it was decoded into (`gpu-vaapi.md`). It waits for the picture first, which says whether
+  decoding failed, and holds it until its bitstream was read: at most three at once. A picture from
+  another display, or in a surface smaller than the coded size, is copied through host memory.
+- **Below a lent picture:** H.264 encodes whole macroblocks of 16, and an H.265 decoder may write
+  only up to a multiple of 8, so 1080 rows leave 8 that hold whatever was in the memory. They do
+  reach the picture, as those macroblocks hold visible rows too: with black there the last 8
+  visible rows lost 2 dB of luma and 5 dB of chroma, and ffmpeg's VA-API path, which leaves them,
+  comes out the same. So where the
+  encoder reads past what was written, those rows and columns get the picture's last ones, in the
+  surface itself through an image derived from it, as a copied picture is padded. The output is then
+  the copying path's, byte for byte. A processed picture comes with its edges filled already
+  (`gpu-vaapi.md`). The decoder may still predict from that surface, but H.265
+  clamps every reference sample to the picture (8.5.3.3.3), so it never reads what is padded.
+  A driver that derives no image has such pictures copied.
+  Where the decoder did write there (1920x1088 coded, cropped to 1080), what the stream holds stays:
+  nothing is copied only to make the bytes equal. The bytes then differ from the copying path's, in
+  those rows' content alone, and SSIM and size are level. With pure green coded below the crop, no
+  green showed above it (`docs/observations/vaapi-surfaces.md`).
 - **Driver answers are untrusted:** a mapped image must hold every row its layout says it has,
   within four times the picture's size; a coded buffer's list is read for at most 64 segments,
   each with a data pointer, starting at bit 0, not marked corrupt, and all of them within the

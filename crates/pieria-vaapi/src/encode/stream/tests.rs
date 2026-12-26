@@ -27,6 +27,8 @@ struct Fake {
     /// The reconstructed and reference surfaces of each slot's picture in flight.
     surfaces: Vec<Option<(Id, Option<Id>)>>,
     uploads: usize,
+    /// The picture lent that each slot holds.
+    lent: Vec<Option<std::rc::Rc<()>>>,
     idr_params: Vec<usize>,
     fail_read_at: Option<usize>,
     reads: usize,
@@ -39,6 +41,7 @@ impl Fake {
             coded: vec![None; 2],
             surfaces: vec![None; 2],
             uploads: 0,
+            lent: vec![None; 2],
             idr_params: Vec::new(),
             fail_read_at: None,
             reads: 0,
@@ -67,6 +70,8 @@ impl Fake {
 }
 
 impl Hardware for Fake {
+    type Lent = std::rc::Rc<()>;
+
     fn slots(&self) -> usize {
         self.coded.len()
     }
@@ -82,6 +87,12 @@ impl Hardware for Fake {
     fn upload(&mut self, _slot: usize, picture: &[u8]) -> Result<(), EncodeError> {
         assert_eq!(picture.len(), 64 * 32 * 3 / 2);
         self.uploads += 1;
+        Ok(())
+    }
+
+    fn accept(&mut self, slot: usize, picture: Self::Lent) -> Result<(), EncodeError> {
+        assert!(self.lent[slot].is_none(), "a slot whose picture is held");
+        self.lent[slot] = Some(picture);
         Ok(())
     }
 
@@ -111,6 +122,7 @@ impl Hardware for Fake {
         }
         out.extend(self.coded[slot].take().unwrap());
         self.surfaces[slot] = None;
+        self.lent[slot] = None;
         Ok(())
     }
 }
@@ -281,6 +293,42 @@ fn takes_pictures_in_buffers_of_the_callers_own() {
 }
 
 #[test]
+fn holds_a_picture_lent_until_its_bitstream_is_read() {
+    use std::rc::Rc;
+    let mut encoding =
+        Encoding::new(Fake::new(Sets::None), plan64(false), &Limits::default()).unwrap();
+    // Pictures lent, but for the second, which comes in host memory.
+    let surfaces: Vec<Rc<()>> = (0..3).map(|_| Rc::new(())).collect();
+    let held = |surfaces: &[Rc<()>]| -> Vec<bool> {
+        surfaces.iter().map(|s| Rc::strong_count(s) > 1).collect()
+    };
+    let mut seen = Vec::new();
+    let mut at = 0;
+    let mut next = |_: &mut Vec<u8>| {
+        seen.push(held(&surfaces));
+        at += 1;
+        Ok(match at {
+            2 => Given::Buffer,
+            1 | 3 => Given::Picture(Rc::clone(&surfaces[at - 1])),
+            _ => Given::Nothing,
+        })
+    };
+    let stats = encoding
+        .encode_segment_from(&mut next, &mut Vec::new())
+        .unwrap();
+    assert_eq!(stats.pictures, 3);
+    assert_eq!(encoding.hardware.uploads, 1);
+    // Two are encoded at once: the first is let go only as the third comes.
+    let first = [
+        [false, false, false],
+        [true, false, false],
+        [false, false, false],
+    ];
+    assert_eq!(seen, first);
+    assert_eq!(held(&surfaces), [false; 3], "the segment is out");
+}
+
+#[test]
 fn leads_hevc_segments_with_three_parameter_sets() {
     use crate::encode::hevc;
     use crate::encode::testing::hevc_low_power;
@@ -290,6 +338,10 @@ fn leads_hevc_segments_with_three_parameter_sets() {
     /// takes P010 pictures.
     struct Hevc(Vec<Option<bool>>);
     impl Hardware for Hevc {
+        type Lent = ();
+        fn accept(&mut self, _slot: usize, (): ()) -> Result<(), EncodeError> {
+            unreachable!("nothing is lent")
+        }
         fn slots(&self) -> usize {
             self.0.len()
         }

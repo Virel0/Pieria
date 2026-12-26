@@ -397,6 +397,15 @@ impl crate::decoder::Picture for Job {
         self.slot
     }
 
+    fn colour(&self) -> Option<(u8, bool)> {
+        let vui = self.sps.vui.as_ref();
+        let siting = vui
+            .and_then(|v| v.chroma_sample_loc)
+            .map_or(0, |(top, _)| top);
+        let colour = vui.and_then(|v| v.colour());
+        Some((siting, colour.is_some_and(|c| c.full_range)))
+    }
+
     /// Main streams decode with the Main profile, or Main 10 where the driver lacks Main;
     /// Main 10 streams with Main 10.
     fn profiles(format: &pieria_gpu::decode::Format) -> Result<&'static [i32], DecodeError> {

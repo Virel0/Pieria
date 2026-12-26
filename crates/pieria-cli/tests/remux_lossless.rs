@@ -233,7 +233,6 @@ fn what_it_cant_do_is_refused_before_anything_is_written() {
         // MPEG-TS carries neither.
         (&["--audio-codec", "flac", "--format", "ts"][..], 4),
         // Not made beside copied video, or not of copied audio.
-        (&["--audio-codec", "aac"], 2),
         (&["--channels", "2"], 2),
         (&["--audio-codec", "copy", "--levels", "0,0,0"], 2),
         (&["--audio-codec", "flac", "--channels", "3"], 2),

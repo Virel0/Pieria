@@ -2,6 +2,7 @@
 //! ([`super::hls`]), or one MP4 ([`super::mp4`]) or Matroska file ([`super::matroska`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::audio::AudioSetup;
 use super::hls::{Segment, VideoSetup};
@@ -16,6 +17,28 @@ pub(crate) trait Output: Send {
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure>;
     /// Finishes what's been written.
     fn finish(self: Box<Self>) -> Result<(), Failure>;
+}
+
+/// An output, and whether anything was written to it.
+pub(crate) struct Noted<'a> {
+    pub(crate) output: Box<dyn Output + 'a>,
+    /// Set before the first segment is written.
+    pub(crate) written: &'a AtomicBool,
+}
+
+impl Output for Noted<'_> {
+    fn set_streams(&mut self, video: VideoSetup, audio: Option<AudioSetup>) {
+        self.output.set_streams(video, audio);
+    }
+
+    fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {
+        self.written.store(true, Ordering::Relaxed);
+        self.output.write(segment, sets)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), Failure> {
+        self.output.finish()
+    }
 }
 
 /// Temporary files a run leaves only where it stops part way: removed when dropped, unless

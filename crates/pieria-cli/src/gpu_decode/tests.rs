@@ -327,6 +327,74 @@ fn chooses_vaapi_up_front_only_where_vulkan_does_not_decode() {
     }
 }
 
+/// A change of size or bit depth alone goes to the VA-API driver that decodes, where `auto`
+/// would decode through it anyway; colours, burning in and a filter by name stay the shader's.
+#[test]
+fn processes_through_vaapi_only_sizes_and_depths() {
+    let (yes, no) = (|_: Codec| true, |_: Codec| false);
+    let wanted = |flags: &str| {
+        let o = options(&args(&format!("in.h264 -o out.yuv {flags}")));
+        o.unwrap().wanted
+    };
+    let processes = |flags: &str| vaapi::processes(Codec::H264, None, &wanted(flags), &no, &yes);
+    for flags in [
+        "--scale 1280x720",
+        "--depth 8",
+        "--scale 1280x720 --depth 8",
+    ] {
+        assert!(processes(flags), "{flags}");
+    }
+    for more in ["--tonemap sdr", "--matrix bt709", "--filter bilinear"] {
+        assert!(!processes(&format!("--scale 1280x720 {more}")), "{more}");
+    }
+    assert!(!processes("--scale 1279x720"));
+    let burn = process::Wanted {
+        burn: true,
+        ..wanted("--scale 1280x720")
+    };
+    assert!(!vaapi::processes(Codec::H264, None, &burn, &no, &yes));
+    let size = wanted("--scale 1280x720");
+    let at = |codec, device, vulkan: &dyn Fn(Codec) -> bool, va: &dyn Fn(Codec) -> bool| {
+        vaapi::processes(codec, device, &size, vulkan, va)
+    };
+    assert!(at(Codec::H265, None, &no, &yes));
+    assert!(!at(Codec::H265, None, &yes, &yes), "Vulkan decodes it");
+    assert!(!at(Codec::H265, None, &no, &no), "no driver does both");
+    assert!(!at(Codec::H265, Some(0), &no, &yes));
+    assert!(!at(Codec::Vc1, None, &no, &yes));
+}
+
+/// VA-API's decoders take a change of size or depth with colours as they are, and nothing more.
+#[test]
+fn gives_vaapi_only_what_it_changes() {
+    use pieria_gpu::picture::{Colour, Matrix, Process, Siting};
+    let plain = Process {
+        size: Some([1280, 720]),
+        bit_depth: Some(8),
+        input_siting: Siting::TopLeft,
+        output_siting: Siting::TopLeft,
+        input_full_range: true,
+        output_full_range: true,
+        ..Process::default()
+    };
+    let given = vaapi::process(&plain).unwrap();
+    assert_eq!((given.size, given.bit_depth), (Some([1280, 720]), Some(8)));
+    assert_eq!((given.chroma_location, given.full_range), (2, true));
+    let recoloured = Process {
+        colour: Colour::Matrix {
+            from: Matrix::Bt601,
+            to: Matrix::Bt709,
+        },
+        ..plain
+    };
+    assert_eq!(vaapi::process(&recoloured), None);
+    let ranged = Process {
+        output_full_range: false,
+        ..plain
+    };
+    assert_eq!(vaapi::process(&ranged), None);
+}
+
 #[test]
 fn reads_the_processing_options() {
     let o = options(&args(

@@ -115,7 +115,7 @@ mod options;
 pub(crate) mod process;
 pub(crate) mod run;
 mod summary;
-mod vaapi;
+pub(crate) mod vaapi;
 pub(crate) mod vp9_choice;
 mod y4m;
 

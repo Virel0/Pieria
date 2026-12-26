@@ -1,5 +1,7 @@
 //! Opening an encoding session on the render node whose driver encodes the settings.
 
+use std::sync::Arc;
+
 use pieria_core::Limits;
 use pieria_gpu::encode::Settings;
 
@@ -10,13 +12,15 @@ use super::stream::Hardware;
 use crate::ffi::enc::attrib as enc_attrib;
 use crate::ffi::enc_hevc::attrib as hevc_attrib;
 use crate::ffi::{ATTRIB_NOT_SUPPORTED, Id, attrib, entrypoint};
+use crate::lent::Picture;
 use crate::names;
 use crate::nodes::Node;
 use crate::sys::{Display, EncodeSession, EncodeSetup, Libva};
 
 /// Pictures in flight: each has its own source surface and coded buffer, so the GPU encodes
-/// while the next picture is read and uploaded, as the Vulkan and NVENC encoders keep.
-const SLOTS: usize = 4;
+/// one while the next is read and uploaded. More were no faster, and each takes two pictures of
+/// the GPU's memory (`docs/decisions/gpu-vaapi-encode.md`).
+const SLOTS: usize = 2;
 
 /// Why a node didn't take the settings.
 #[derive(Debug)]
@@ -28,27 +32,33 @@ pub(super) enum Refusal {
 }
 
 /// Opens a session for `settings` in `codec` on `node`: its plan, the session, and its name
-/// (the node and the driver's description).
+/// (the node and the driver's description). It works on `beside`'s display where that is
+/// `node`'s, so it can take the pictures lent there, and on a display of its own elsewhere.
 pub(super) fn open_on(
-    va: &Libva,
+    (va, beside): (&Libva, Option<&Picture>),
     node: &Node,
     codec: Codec,
     settings: &Settings,
     driver_headers: bool,
     limits: &Limits,
 ) -> Result<(EncodeSession, Plan, String), Refusal> {
-    let display = Display::open(va, &node.path)
-        .map_err(|e| Refusal::NoDriver(unsupported(format!("{}: {e}", node.answer.name))))?;
+    let shared = beside
+        .map(Picture::display)
+        .filter(|d| d.node_name() == node.answer.name);
+    let display =
+        match shared {
+            Some(display) => Arc::clone(display),
+            None => Arc::new(Display::open(va, &node.path).map_err(|e| {
+                Refusal::NoDriver(unsupported(format!("{}: {e}", node.answer.name)))
+            })?),
+        };
     let caps = caps(&display, codec).map_err(Refusal::Driver)?;
     let plan = plan(settings, codec, &caps, driver_headers).map_err(Refusal::Driver)?;
     let in_flight = u64::from(plan.coded_capacity) * SLOTS as u64;
     limits
         .allocation(in_flight, 0)
         .map_err(|e| Refusal::Driver(e.into()))?;
-    let name = match display.vendor() {
-        Some(vendor) => format!("{}: {vendor}", node.answer.name),
-        None => node.answer.name.clone(),
-    };
+    let name = display.description();
     let setup = EncodeSetup {
         profile: codec.profile(),
         entrypoint: caps.entrypoint,
@@ -62,7 +72,7 @@ pub(super) fn open_on(
         slots: SLOTS,
         coded_capacity: plan.coded_capacity,
     };
-    let session = EncodeSession::open(display, setup).map_err(Refusal::Driver)?;
+    let session = EncodeSession::open(display, setup, limits).map_err(Refusal::Driver)?;
     Ok((session, plan, name))
 }
 
@@ -167,6 +177,8 @@ pub(super) fn first_that_works<C, T>(
 }
 
 impl Hardware for EncodeSession {
+    type Lent = Picture;
+
     fn slots(&self) -> usize {
         EncodeSession::slots(self)
     }
@@ -181,6 +193,10 @@ impl Hardware for EncodeSession {
 
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), EncodeError> {
         EncodeSession::upload(self, slot, picture)
+    }
+
+    fn accept(&mut self, slot: usize, picture: Picture) -> Result<(), EncodeError> {
+        EncodeSession::accept(self, slot, picture)
     }
 
     fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError> {

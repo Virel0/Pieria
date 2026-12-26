@@ -30,7 +30,9 @@ use pieria_gpu::encode::{SegmentStats, Settings};
 
 pub use error::EncodeError;
 pub use plan::{Codec, Headers, Plan};
+pub use stream::Given;
 
+use crate::lent::Picture;
 use crate::sys::{EncodeSession, Libva};
 
 /// An encoder on one render node, which encodes a segment at a time. After a failure it
@@ -79,6 +81,19 @@ impl Encoder {
     ) -> Result<SegmentStats, EncodeError> {
         self.encoding.encode_segment_from_buffers(next, out)
     }
+
+    /// Encodes one segment as [`Encoder::encode_segment_from_buffers`] does, where `next` may
+    /// give a picture a decoder lent instead ([`Picture`]). One on the encoder's own device
+    /// ([`open_beside`]) that lies as the encoder reads pictures is encoded from the decoder's
+    /// surface, and dropped once its bitstream has been read; at most three are held at once.
+    /// Any other is copied through host memory.
+    pub fn encode_segment_from(
+        &mut self,
+        next: &mut dyn FnMut(&mut Vec<u8>) -> std::io::Result<Given<Picture>>,
+        out: &mut dyn std::io::Write,
+    ) -> Result<SegmentStats, EncodeError> {
+        self.encoding.encode_segment_from(next, out)
+    }
 }
 
 /// Opens an encoder for `settings` in `codec` on the render node numbered `device` (in the
@@ -90,7 +105,18 @@ pub fn open(
     settings: &Settings,
     limits: &Limits,
 ) -> Result<Encoder, EncodeError> {
-    open_with(codec, device, settings, limits, false)
+    open_with(codec, (device, None), settings, limits, false)
+}
+
+/// As [`open`], for pictures a decoder lends, of which `picture` is one: on the same render node
+/// the encoder shares the decoder's device, so it can encode them where they are.
+pub fn open_beside(
+    codec: Codec,
+    (device, picture): (Option<usize>, &Picture),
+    settings: &Settings,
+    limits: &Limits,
+) -> Result<Encoder, EncodeError> {
+    open_with(codec, (device, Some(picture)), settings, limits, false)
 }
 
 /// As [`open`], but with the driver writing the parameter sets and slice headers even where it
@@ -102,12 +128,12 @@ pub fn open_with_driver_headers(
     settings: &Settings,
     limits: &Limits,
 ) -> Result<Encoder, EncodeError> {
-    open_with(codec, device, settings, limits, true)
+    open_with(codec, (device, None), settings, limits, true)
 }
 
 fn open_with(
     codec: Codec,
-    device: Option<usize>,
+    (device, beside): (Option<usize>, Option<&Picture>),
     settings: &Settings,
     limits: &Limits,
     driver_headers: bool,
@@ -123,7 +149,7 @@ fn open_with(
         None => nodes.iter().collect(),
     };
     let (session, plan, name) = open::first_that_works(chosen, |node| {
-        open::open_on(&va, node, codec, settings, driver_headers, limits)
+        open::open_on((&va, beside), node, codec, settings, driver_headers, limits)
     })?;
     let encoding = stream::Encoding::new(session, plan, limits)?;
     Ok(Encoder { encoding, name })

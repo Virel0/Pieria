@@ -1,6 +1,6 @@
 //! Loading libva and libva-drm and looking up the functions Pieria calls.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use libloading::Library;
 
@@ -14,6 +14,18 @@ const LIBVA_DRM: &str = "libva-drm.so.2";
 pub(crate) struct Libraries {
     _drm: Library,
     _va: Library,
+}
+
+#[cfg(test)]
+impl Libraries {
+    /// No library but the test's own process: for a table of functions of its own (`fake`).
+    pub(super) fn none() -> Arc<Self> {
+        let own = || libloading::os::unix::Library::this().into();
+        Arc::new(Self {
+            _drm: own(),
+            _va: own(),
+        })
+    }
 }
 
 /// The libva functions Pieria calls.
@@ -56,7 +68,7 @@ pub(crate) struct Functions {
 /// libva, loaded.
 pub(crate) struct Libva {
     pub(crate) f: Functions,
-    pub(crate) libraries: Rc<Libraries>,
+    pub(crate) libraries: Arc<Libraries>,
 }
 
 /// Why libva couldn't be loaded.
@@ -124,7 +136,7 @@ impl Libva {
         };
         Ok(Self {
             f,
-            libraries: Rc::new(Libraries { _drm: drm, _va: va }),
+            libraries: Arc::new(Libraries { _drm: drm, _va: va }),
         })
     }
 }
