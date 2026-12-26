@@ -135,6 +135,18 @@ impl Table {
         }
     }
 
+    /// Whether no edge inside a macroblock of `QPY` `qp` with these chroma QP offsets has a
+    /// sample to filter, nor one between two such macroblocks: α or β is 0 up to index 15 (table
+    /// 8-16), where no difference is below it. A chroma QP is at most `QPY` and its offset (table
+    /// 8-15), and an average of two at most the larger.
+    #[inline]
+    fn idle(&self, qp: i32, chroma_offsets: [i8; 2]) -> bool {
+        let [cb, cr] = chroma_offsets.map(i32::from);
+        let index = qp + cb.max(cr).max(0);
+        let (a, b) = self.offsets;
+        index + i32::from(a.min(b)) < 16
+    }
+
     /// [`params`] at average QP `qp_av`.
     #[inline(always)]
     fn at(&self, qp_av: i32) -> Params {
@@ -239,13 +251,13 @@ fn chroma_qp_av<S: Sample>(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
 /// for the first of each, `q` itself inside), with strengths `bs` (vertical, horizontal; by
 /// edge), luma then each chroma component, with the thresholds `table` holds for `q`'s slice.
 /// Those of the inner edges are looked up once, and serve an outer edge too where the
-/// macroblock across it has `q`'s QPs.
+/// macroblock across it has `q`'s QPs; `quiet` says they filter nothing ([`Table::idle`]).
 fn macroblock<S: Kept>(
     pic: &mut Current,
     (origin, q): ((usize, usize), &MbInfo),
     outer: [&MbInfo; 2],
     bs: &[[[u8; 4]; 4]; 2],
-    table: &Table,
+    (table, quiet): (&Table, bool),
 ) {
     let width = pic.planes.width;
     let cw = width / 2;
@@ -261,6 +273,9 @@ fn macroblock<S: Kept>(
                 continue;
             }
             let alike = k != 0 || (qp(p) == qp(q) && p.chroma_offsets == q.chroma_offsets);
+            if alike && quiet {
+                continue;
+            }
             let e = if alike {
                 lanes(b, &inner_luma, false)
             } else {
@@ -272,7 +287,9 @@ fn macroblock<S: Kept>(
                 ((my + 4 * k) * width + mx, (my / 2 + 2 * k) * cw + mx / 2)
             };
             let (q0, c0) = (held(q0, luma_base), held(c0, chroma_base));
-            luma::<S>(pic, q0, width, vertical, &e);
+            if alike || !e.idle() {
+                luma::<S>(pic, q0, width, vertical, &e);
+            }
             if k % 2 == 1 {
                 continue;
             }
@@ -282,7 +299,9 @@ fn macroblock<S: Kept>(
                 let across = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(p, q, comp)));
                 lanes(b, &across, true)
             };
-            chroma::<S>(pic, c0, cw, vertical, &e);
+            if alike || !e.idle() {
+                chroma::<S>(pic, c0, cw, vertical, &e);
+            }
         }
     }
 }
@@ -314,22 +333,29 @@ fn rows_of<S: Kept>(pic: &mut Current, range: std::ops::Range<usize>) {
         };
         let left = across(pic, (mx != 0).then(|| mb - 1));
         let top = across(pic, mb.checked_sub(mbs_x));
-        let origin = (mx * 4, my * 4);
-        let bs = strength::macroblock(pic, (&m, origin), [left.as_ref(), top.as_ref()]);
-        if bs == [[[0; 4]; 4]; 2] {
-            continue;
-        }
         let offsets = (m.filter.1, m.filter.2);
         let table = match &mut table {
             Some(t) if t.offsets == offsets => t,
             other => other.insert(Table::new(offsets)),
         };
+        // Where nothing filters at the QPs of the macroblock and of those beside it, the
+        // strengths aren't asked for.
+        let idle = |m: &MbInfo| table.idle(qp(m), m.chroma_offsets);
+        let quiet = idle(&m);
+        if quiet && left.as_ref().is_none_or(idle) && top.as_ref().is_none_or(idle) {
+            continue;
+        }
+        let origin = (mx * 4, my * 4);
+        let bs = strength::macroblock(pic, (&m, origin), [left.as_ref(), top.as_ref()]);
+        if bs == [[[0; 4]; 4]; 2] {
+            continue;
+        }
         macroblock::<S>(
             pic,
             (origin, &m),
             [&left.unwrap_or(m), &top.unwrap_or(m)],
             &bs,
-            table,
+            (table, quiet),
         );
     }
 }
