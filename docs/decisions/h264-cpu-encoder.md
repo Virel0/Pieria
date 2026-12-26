@@ -236,8 +236,9 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   in P and B pictures, longer runs of B pictures, small levels and shared bits together took films
   from about 21 % more bits than libx264 by SSIM to about 3 % fewer. Each constant was set on two
   films and three synthetic clips together. Scenes kept aside, coded once at the end, gained as
-  much, but had been further behind and still take 5 to 17 % more. At constant quantisers they
-  don't, so what is left to do there is how bits are shared among pictures
+  much, but had been further behind and still take 5 to 17 % more. About half of
+  that is how bits are shared among scenes: against libx264 at a constant quality, our constant
+  quantisers take 6 and 12 % more on two of them
   (`docs/benchmarks/2026-12-26-h264-cpu-encoder-quality.md`).
 - **Timings are the mean of four layouts of the code,** as where the compiler puts functions moves
   them by 3 to 6 %, more than most changes do.
