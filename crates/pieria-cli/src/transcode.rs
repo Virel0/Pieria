@@ -241,7 +241,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         (codec, details),
         (depth, frame_rate, plan.gop),
     )?;
-    let process_on = place(o, &processing, settled)?;
+    let process_on = place(o, &processing, (settled, [details.width, details.height]))?;
     let written = AtomicBool::new(false);
     let encoding = |settled| -> Result<Encoding<'_>, Failure> {
         Ok(Encoding {

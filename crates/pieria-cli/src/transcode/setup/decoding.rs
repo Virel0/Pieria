@@ -4,6 +4,7 @@
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
 use pieria_probe::Chroma;
+use pieria_scale::MAX_SHRINK;
 
 use crate::Failure;
 use crate::gpu_decode::cpu;
@@ -141,17 +142,25 @@ fn processed_by_vaapi(o: &Options, processing: &Wanted, codec: Codec) -> bool {
 
 /// Where the processor's pictures are processed, where `processing` asks for any: on the processor
 /// where it encodes them too and they're only scaled or changed from 10 bits to 8, and elsewhere
-/// on a Vulkan device ([`processed_on`]).
+/// on a Vulkan device ([`processed_on`]). Both refuse (status 4) pictures of `size` made more than
+/// [`MAX_SHRINK`] times smaller, here before anything is written.
 pub(crate) fn place(
     o: &Options,
     processing: &Wanted,
-    settled: (Api, Option<Placement>),
+    (settled, size): ((Api, Option<Placement>), [u32; 2]),
 ) -> Result<Option<cpu::Place>, Failure> {
     let here = settled == (Api::Cpu, Some(Placement::Processor));
-    if here && processing.any() && processing.only_scales() {
-        return Ok(Some(cpu::Place::Here));
+    let place = match here && processing.any() && processing.only_scales() {
+        true => Some(cpu::Place::Here),
+        false => processed_on(o, processing, settled)?.map(cpu::Place::Device),
+    };
+    let least = processing.scale.unwrap_or(size);
+    let shrinks = |(&side, to): (&u32, u32)| side > to.saturating_mul(MAX_SHRINK);
+    if place.is_some() && size.iter().zip(least).any(shrinks) {
+        let why = format!("pictures may shrink at most {MAX_SHRINK} times along each axis");
+        return Err(Failure::new(4, why));
     }
-    Ok(processed_on(o, processing, settled)?.map(cpu::Place::Device))
+    Ok(place)
 }
 
 /// For video decoded through `api` as [`decoding`] settled, the Vulkan device that processes the

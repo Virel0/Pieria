@@ -348,6 +348,7 @@ fn what_the_processor_doesnt_encode_is_refused_before_anything_is_written() {
         ("--codec h265", "8 bits"),
         ("--codec h265 --depth 10", "8 bits"),
         ("--height 71", "odd"),
+        ("--height 16", "shrink"),
         ("--qp 52", "settings"),
         ("--bitrate 2000M", "level"),
     ] {
