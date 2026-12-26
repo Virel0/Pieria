@@ -123,15 +123,19 @@ fn params(qp_av: i32, (offset_a, offset_b): (i8, i8)) -> Params {
 /// mostly share them, and each asks for three sets.
 struct Table {
     offsets: (i8, i8),
-    by_qp: [Params; 52],
+    /// From average QP −[`BELOW`] on: a chroma QP at 9 or 10 bits may be below 0.
+    by_qp: [Params; 64],
 }
+
+/// How far below 0 a chroma QP goes (`QpBdOffset` at 10 bits, 7.4.2.1.1).
+const BELOW: i32 = 12;
 
 impl Table {
     /// The table for `offsets`.
     fn new(offsets: (i8, i8)) -> Self {
         Self {
             offsets,
-            by_qp: std::array::from_fn(|qp| params(qp as i32, offsets)),
+            by_qp: std::array::from_fn(|qp| params(qp as i32 - BELOW, offsets)),
         }
     }
 
@@ -149,11 +153,15 @@ impl Table {
 
     /// [`params`] at average QP `qp_av`.
     #[inline(always)]
-    fn at(&self, qp_av: i32) -> Params {
-        let known = usize::try_from(qp_av).ok().and_then(|i| self.by_qp.get(i));
-        known
-            .copied()
-            .unwrap_or_else(|| params(qp_av, self.offsets))
+    fn at(&self, qp_av: i32) -> &Params {
+        const NOTHING: &Params = &Params {
+            alpha: 0,
+            beta: 0,
+            tc0: [-1; 8],
+        };
+        debug_assert!((-BELOW..=51).contains(&qp_av), "average QP {qp_av}");
+        let place = (qp_av + BELOW) as usize & 63;
+        self.by_qp.get(place).unwrap_or(NOTHING)
     }
 }
 
@@ -163,10 +171,10 @@ impl Table {
 /// quarter or on none (only an intra macroblock gives 4, to the whole edge it is on). Each
 /// quarter's tC0 is spread over its lanes by a multiplication.
 #[inline]
-fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
+fn lanes(bs: [u8; 4], p: [&Params; 2], chroma: bool) -> Edge {
     let [b0, b1, b2, b3] = bs;
     let [lo, hi] = if chroma {
-        [&p[0], &p[1]].map(|p| {
+        p.map(|p| {
             let quarters = [p.tc0(b0), 0, p.tc0(b1), 0, p.tc0(b2), 0, p.tc0(b3), 0];
             u64::from_le_bytes(quarters) * 0x0101
         })
@@ -174,7 +182,7 @@ fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
         let pair = |p: &Params, a: u8, b: u8| {
             (u64::from(p.tc0(a)) | u64::from(p.tc0(b)) << 32) * 0x0101_0101
         };
-        [pair(&p[0], b0, b1), pair(&p[1], b2, b3)]
+        [pair(p[0], b0, b1), pair(p[1], b2, b3)]
     };
     let tc0 = (u128::from(lo) | u128::from(hi) << 64).to_le_bytes();
     Edge {
@@ -188,7 +196,8 @@ fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
 /// [`lanes`] at average QP `qp_av` for lanes 0 to 7 and for lanes 8 to 15 and the slice's
 /// offsets.
 fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
-    lanes(bs, &qp_av.map(|qp| params(qp, offsets)), chroma)
+    let [lo, hi] = qp_av.map(|qp| params(qp, offsets));
+    lanes(bs, [&lo, &hi], chroma)
 }
 
 /// Filters a luma edge of the picture, whose lines are `stride` apart, `q0` being the first sample
@@ -274,9 +283,9 @@ fn macroblock<S: Kept>(
             }
             let alike = k != 0 || (qp(p) == qp(q) && p.chroma_offsets == q.chroma_offsets);
             let e = if alike {
-                lanes(b, &inner_luma, false)
+                lanes(b, inner_luma, false)
             } else {
-                lanes(b, &[table.at((qp(p) + qp(q) + 1) >> 1); 2], false)
+                lanes(b, [table.at((qp(p) + qp(q) + 1) >> 1); 2], false)
             };
             let (q0, c0) = if vertical {
                 (my * width + mx + 4 * k, (my / 2) * cw + mx / 2 + 2 * k)
@@ -289,10 +298,10 @@ fn macroblock<S: Kept>(
                 continue;
             }
             let e = if alike {
-                lanes(b, &inner_chroma, true)
+                lanes(b, inner_chroma, true)
             } else {
                 let across = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(p, q, comp)));
-                lanes(b, &across, true)
+                lanes(b, across, true)
             };
             chroma::<S>(pic, c0, cw, vertical, &e);
         }

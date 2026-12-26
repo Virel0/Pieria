@@ -320,7 +320,7 @@ fn block<S: Kept>(
     // reference's own samples too, they are copied with no prediction between.
     let alone = used.0 != used.1;
     let mut done = [false; 3];
-    for (list, rp) in [u0, u1].into_iter().enumerate() {
+    for (list, rp) in [&u0, &u1].into_iter().enumerate() {
         let Some(rp) = rp else {
             continue;
         };
@@ -335,7 +335,7 @@ fn block<S: Kept>(
         if let (Some(l), Some(cb), Some(cr)) =
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
-            let mvc = chroma_vector(mv, current, &rp);
+            let mvc = chroma_vector(mv, current, rp);
             let f = Fetch {
                 at: (x, y),
                 mv,
