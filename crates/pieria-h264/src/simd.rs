@@ -72,7 +72,7 @@ mod x86;
 
 pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
 pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
-pub(crate) use block::{copy_of, lift_of, mean, put_mean_of, put_of};
+pub(crate) use block::{copy_of, lift_of, mean, mean_of, put_mean_of, put_of};
 pub(crate) use stream::{stream, stream_twin};
 pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin, put_mixed_twin_of};
 

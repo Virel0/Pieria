@@ -15,6 +15,7 @@ use crate::weights::{Weight, Weights};
 
 pub(crate) mod interp;
 mod put;
+mod whole;
 
 use interp::Whole;
 #[cfg(test)]
@@ -430,7 +431,12 @@ fn macroblock<S: Kept>(
 ) {
     let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     match shape {
-        Some(Shape::Whole) => return block(s, pic, (mb, ox, oy), (16, 16), p),
+        Some(Shape::Whole) => {
+            if !whole::copied::<S>(s, pic, (ox, oy)) {
+                block(s, pic, (mb, ox, oy), (16, 16), p);
+            }
+            return;
+        }
         Some(Shape::Rows) => {
             block(s, pic, (mb, ox, oy), (16, 8), p);
             return block(s, pic, (mb, ox, oy + 2), (16, 8), p);
