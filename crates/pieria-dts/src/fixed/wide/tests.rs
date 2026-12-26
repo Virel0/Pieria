@@ -50,9 +50,9 @@ fn slots_at_2_22_are_refused() {
     let mut subbands = Box::new([[[0; 32]; crate::subframe::SLOTS]; crate::header::CHANNELS]);
     subbands[1][7][0] = 1 << 21;
     subbands[1][7][31] = -(1 << 21) + 1;
-    assert!(crate::fixed::decoder::measured_wide(&subbands).is_ok());
+    assert!(crate::fixed::decoder::measured(&subbands, 2, 8, true).is_ok());
     subbands[1][7][31] -= 1;
-    assert!(crate::fixed::decoder::measured_wide(&subbands).is_err());
+    assert!(crate::fixed::decoder::measured(&subbands, 2, 8, true).is_err());
     subbands[1][7][31] -= 1;
-    assert!(crate::fixed::decoder::measured_wide(&subbands).is_ok());
+    assert!(crate::fixed::decoder::measured(&subbands, 2, 8, true).is_ok());
 }
