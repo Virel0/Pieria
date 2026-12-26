@@ -1,5 +1,5 @@
-//! Where samples are kept: the source picture, the strips a picture is reconstructed in, a
-//! macroblock row each, and the window of a reference picture's lines a row predicts from.
+//! Where samples are kept: the strips a picture is reconstructed in, a macroblock row
+//! each, and the window of a reference picture's lines a row predicts from.
 //!
 //! A strip is one row's alone while it is made, and is read by other pictures only once
 //! nothing changes it any more. That is why the pictures in work share no plane, and why this
@@ -85,76 +85,11 @@ fn put<const N: usize>(
     }
 }
 
-/// A picture to encode, as NV12, its lines without padding.
-#[derive(Debug, Default)]
-pub(crate) struct Source {
-    pub(crate) y: Vec<u8>,
-    pub(crate) c: Vec<u8>,
-    pub(crate) width: usize,
-}
-
 /// A macroblock's samples: luma, then Cb and Cr.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Samples {
     pub(crate) y: [[u8; 16]; 16],
     pub(crate) c: [[[u8; 8]; 8]; 2],
-}
-
-impl Source {
-    /// The luma of macroblock (`column`, `row`), as [`Source::macroblock`] has it.
-    pub(crate) fn luma(&self, column: usize, row: usize) -> [[u8; 16]; 16] {
-        clipped::<16>(&self.y, self.width, 16 * column, 16 * row, 1)
-    }
-
-    /// Macroblock (`column`, `row`), its samples past the picture's edges repeating the last
-    /// ones inside.
-    pub(crate) fn macroblock(&self, column: usize, row: usize) -> Samples {
-        let y = self.luma(column, row);
-        let pairs = clipped::<16>(&self.c, self.width, 16 * column, 8 * row, 2);
-        let mut c = [[[0; 8]; 8]; 2];
-        let [u, v] = &mut c;
-        for ((pairs, u), v) in pairs.iter().zip(u).zip(v) {
-            let mut wide = [0u16; 8];
-            for (wide, &pair) in wide.iter_mut().zip(pairs.as_chunks::<2>().0) {
-                *wide = u16::from_le_bytes(pair);
-            }
-            *u = wide.map(|pair| pair as u8);
-            *v = wide.map(|pair| (pair >> 8) as u8);
-        }
-        Samples { y, c }
-    }
-}
-
-/// `N` lines of 16 bytes from column `x`, line `y` of `plane`, past its edges repeating the
-/// last `unit` bytes of a line and the last line.
-#[inline(always)]
-fn clipped<const N: usize>(
-    plane: &[u8],
-    width: usize,
-    x: usize,
-    y: usize,
-    unit: usize,
-) -> [[u8; 16]; N] {
-    let lines = (plane.len() / width.max(1)).max(1);
-    let mut out = [[0; 16]; N];
-    for (i, out) in out.iter_mut().enumerate() {
-        let start = (y + i).min(lines - 1) * width;
-        let line = plane.get(start..start + width).unwrap_or_default();
-        if let Some(whole) = line.get(x..x + 16) {
-            out.copy_from_slice(whole);
-            continue;
-        }
-        for (i, out) in out.iter_mut().enumerate() {
-            let at = x + i;
-            let at = if at < width {
-                at
-            } else {
-                width - unit + i % unit
-            };
-            *out = line.get(at).copied().unwrap_or(0);
-        }
-    }
-    out
 }
 
 /// The lines of a reference picture a macroblock row may predict from, in the picture's own
@@ -410,29 +345,5 @@ mod tests {
             (None, None)
         );
         assert_eq!(w.luma::<16, 1>(49, 0), None);
-    }
-
-    #[test]
-    fn source_macroblocks_repeat_the_last_samples() {
-        let (width, height) = (18, 20);
-        let y: Vec<u8> = (0..width * height).map(|i| (i * 7 % 251) as u8).collect();
-        let c: Vec<u8> = (0..width * height / 2)
-            .map(|i| (i * 11 % 253) as u8)
-            .collect();
-        let s = Source {
-            y: y.clone(),
-            c: c.clone(),
-            width,
-        };
-        let mb = s.macroblock(1, 1);
-        for (j, i) in (0..16).flat_map(|j| (0..16).map(move |i| (j, i))) {
-            let (x, line) = ((16 + i).min(17), (16 + j).min(19));
-            assert_eq!(mb.y[j][i], y[line * width + x]);
-        }
-        for (j, i) in (0..8).flat_map(|j| (0..8).map(move |i| (j, i))) {
-            let (x, line) = ((8 + i).min(8), (8 + j).min(9));
-            assert_eq!(mb.c[0][j][i], c[line * width + 2 * x]);
-            assert_eq!(mb.c[1][j][i], c[line * width + 2 * x + 1]);
-        }
     }
 }

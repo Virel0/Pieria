@@ -55,5 +55,5 @@ pub mod twins;
 
 pub use decoder::{Decoder, Sink, decode_threaded, default_threads};
 pub use error::DecodeError;
-pub use output::{Frame, Stats};
+pub use output::{Frame, Retained, Stats};
 pub use tools::Tool;

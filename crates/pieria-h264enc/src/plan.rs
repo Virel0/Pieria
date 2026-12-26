@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::look::{Costs, Look};
 use crate::mb::Vector;
 use crate::params::Role;
-use crate::plane::Source;
 use crate::rate::Load;
+use crate::source::Source;
 
 /// How many pictures wait before the first ones' places are chosen, if more are to come.
 pub(crate) const AHEAD: usize = 12;
@@ -154,11 +154,8 @@ mod tests {
         let mut before: Option<Arc<Look>> = None;
         let one = |n| {
             let at = (0..64).flat_map(|y| (0..96).map(move |x| (x, y)));
-            let source = Source {
-                y: at.map(|(x, y)| of(n, x, y) as u8).collect(),
-                c: Vec::new(),
-                width: 96,
-            };
+            let y: Vec<u8> = at.map(|(x, y)| of(n, x, y) as u8).collect();
+            let source = Source::of(&y, &[], 96);
             let look = Arc::new(Look::new(&source, (6, 4)));
             look.measure(before.as_deref());
             before = Some(Arc::clone(&look));

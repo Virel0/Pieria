@@ -4,7 +4,8 @@
 libx264 command, both without a GPU. On films it takes 8 to 28 % longer than ffmpeg, on a synthetic
 clip full of cuts 30 to 39 %, with at most about half the memory, so it misses the speed rule. The
 larger part of what is missing on the H.264 film to 720 rows is its decoding, not the encoder.
-Where HDR is tone-mapped it is 6 to 29 % faster than ffmpeg (the last section).
+Where HDR is tone-mapped it is 6 to 29 % faster than ffmpeg ("Tone mapping and subtitles").
+Later sections have what has changed since: films at their own size are now level with ffmpeg.
 
 ## Method
 
@@ -207,3 +208,45 @@ Whole jobs on x86-64, in seconds:
   kind, so that is only where their code lies.
 - **4K with tone mapping gains nothing** that these runs show: scaling is a small part of it.
 - The jobs write the same segments as before, byte for byte.
+
+## With pictures handed over, not copied
+
+A picture that keeps its size is now read by the encoder where the decoder has it, and one that is
+scaled is kept in the buffer it was made in, with Cb and Cr apart all the way
+([processor-scaling.md](../decisions/processor-scaling.md)). Before, chroma was put in turns and
+taken apart again, and the encoder copied each picture. The means of three runs in turn, memory the
+highest of the three. The first two jobs keep their size:
+
+| Job | | Wall (s) | Processor (s) | Peak memory (MiB) |
+|---|---|---:|---:|---:|
+| H.264 film, 1920x1080 | before | 32.38 | 127.6 | 205 |
+|  | after | 31.51 | 124.6 | 201 |
+|  | ffmpeg | 31.96 | 123.8 | 464 |
+| H.264 animation, 120 s | before | 59.44 | 234.0 | 179 |
+|  | after | 57.95 | 229.0 | 169 |
+|  | ffmpeg | 59.10 | 228.6 | 460 |
+| H.264 film, to 720 rows | before | 20.99 | 82.5 | 127 |
+|  | after | 20.62 | 81.0 | 126 |
+|  | ffmpeg | 19.54 | 74.9 | 305 |
+
+- **At their own size** both jobs are now 1 to 2 % faster than ffmpeg by the clock, with as much
+  processor time or up to 1 % more. The film to 720 rows still takes 6 % longer.
+- **What each part saves**, from one binary that could do either: for the film at its own size,
+  1.2 s of processor time for keeping the buffer and 2.0 s more for reading the decoder's picture.
+  To 720 rows, 0.7 s for keeping the buffer and making Cb and Cr apart, and 1.0 s for lending the
+  scaler the decoder's rows.
+
+No other job got slower. These are the means of two runs, or three for PQ, from a build with the same
+code before some functions moved to other files; the last row is from the binary that could do either:
+
+| Job | Wall before (s) | after | Processor before (s) | after | Peak memory before (MiB) | after |
+|---|---:|---:|---:|---:|---:|---:|
+| PQ 3840x2160, to 1080 rows | 34.25 | 33.76 | 132.9 | 130.9 | 369 | 367 |
+| H.265 1920x1080, 10 bits | 34.17 | 33.43 | 135.1 | 132.4 | 196 | 194 |
+| H.265 1920x1080, 10 bits, to 720 rows | 21.17 | 20.45 | 82.2 | 80.5 | 128 | 125 |
+| H.265 1920x1080, 8 bits, to 720 rows | 19.88 | 19.31 | 77.9 | 76.0 | 102 | 102 |
+| H.264 film with subtitles | 32.54 | 31.88 | 127.4 | 125.9 | 203 | 200 |
+| H.264 film with subtitles, to 720 rows | 21.02 | 20.56 | 82.2 | 80.6 | 136 | 134 |
+| H.265 1920x1080, 8 bits | 33.49 | 32.58 | 131.1 | 128.6 | 170 | 160 |
+
+Every job writes the same segments as before, byte for byte.

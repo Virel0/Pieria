@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use crate::even;
 use crate::mb::Vector;
 use crate::pixels::{mean, sad, sad_plane, squares};
-use crate::plane::Source;
+use crate::source::Source;
 
 /// Samples a block's side has at half size.
 const SIDE: usize = 8;
@@ -114,21 +114,17 @@ pub(crate) struct Look {
 impl Look {
     /// `source` at half size, of `columns` × `rows` macroblocks.
     pub(crate) fn new(source: &Source, (columns, rows): (usize, usize)) -> Self {
-        let (width, stride) = (source.width, SIDE * columns);
-        let lines = (source.y.len() / width.max(1)).max(1);
+        let planes = source.planes();
+        let (luma, stride) = (planes.luma, SIDE * columns);
         let mut y = vec![0; stride * SIDE * rows];
         for (n, out) in y.chunks_exact_mut(stride.max(1)).enumerate() {
-            let line = |n: usize| {
-                let start = n.min(lines - 1) * width;
-                source.y.get(start..start + width).unwrap_or_default()
-            };
-            let above = line(2 * n).as_chunks::<2>().0;
-            let below = line(2 * n + 1).as_chunks::<2>().0;
+            let above = luma.line(2 * n).as_chunks::<2>().0;
+            let below = luma.line(2 * n + 1).as_chunks::<2>().0;
             for ((out, &[a, b]), &[c, d]) in out.iter_mut().zip(above).zip(below) {
                 let sum = u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d);
                 *out = ((sum + 2) >> 2) as u8;
             }
-            let (inside, past) = out.split_at_mut((width / 2).min(stride));
+            let (inside, past) = out.split_at_mut(above.len().min(stride));
             past.fill(inside.last().copied().unwrap_or(0));
         }
         Self {
@@ -136,7 +132,7 @@ impl Look {
             whole: OnceLock::new(),
             columns,
             rows,
-            detail: even::usual(source, (columns, rows)),
+            detail: even::usual(&planes, (columns, rows)),
             found: OnceLock::new(),
         }
     }
@@ -494,11 +490,8 @@ mod tests {
     fn look(of: impl Fn(usize, usize) -> u8) -> Look {
         let (width, height) = (78, 62);
         let samples = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
-        let source = Source {
-            y: samples.map(|(x, y)| of(x, y)).collect(),
-            c: Vec::new(),
-            width,
-        };
+        let y: Vec<u8> = samples.map(|(x, y)| of(x, y)).collect();
+        let source = Source::of(&y, &[], width);
         Look::new(&source, (5, 4))
     }
 
@@ -541,11 +534,8 @@ mod tests {
         let size = (40, 24);
         let picture = |of: &dyn Fn(usize, usize) -> u8| {
             let samples = (0..384).flat_map(|y| (0..640).map(move |x| (x, y)));
-            let source = Source {
-                y: samples.map(|(x, y)| of(x, y)).collect(),
-                c: Vec::new(),
-                width: 640,
-            };
+            let y: Vec<u8> = samples.map(|(x, y)| of(x, y)).collect();
+            let source = Source::of(&y, &[], 640);
             Look::new(&source, size)
         };
         // Waves that move, with grain that is another every time, the more the further down.

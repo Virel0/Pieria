@@ -408,6 +408,7 @@ impl Decoder {
                 order: r.order,
                 tag: r.tag,
                 picture: (&r.picture, r.crop),
+                stored: &r.picture,
             };
             if let Err(e) = sink(&frame) {
                 self.failed_at(r);

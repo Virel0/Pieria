@@ -1,5 +1,5 @@
 use pieria_gpu::picture::burn::Coding;
-use pieria_gpu::picture::{Light, Process, SDR_WHITE, Transfer};
+use pieria_gpu::picture::{Light, Matrix, Process, SDR_WHITE, Transfer};
 
 use super::*;
 
@@ -207,5 +207,111 @@ fn subtitles_lie_at_reference_white_in_hdr_pictures() {
         };
         let (_, bytes) = burned(&mut scaling, &process, white()).unwrap();
         assert_eq!(bytes[..3], [code, code, 128], "{hdr:?}");
+    }
+}
+
+/// The picture `shared`, of `size`, as I420.
+fn copied(shared: &dyn pieria_h264enc::Shared, size: [u32; 2]) -> Vec<u8> {
+    let [w, h] = size.map(|side| side as usize);
+    let mut out = Vec::new();
+    for (plane, w, h) in [(0, w, h), (1, w / 2, h / 2), (2, w / 2, h / 2)] {
+        let (samples, stride) = shared.plane(plane);
+        let lines = samples.chunks(stride).take(h);
+        lines.for_each(|line| out.extend(&line[..w]));
+    }
+    out
+}
+
+/// Pictures the decoder holds go to the encoder as they lie there, or scaled with Cb and Cr apart,
+/// and say so: they are what is handed on in turns otherwise. With subtitles over them they stay in
+/// turns.
+#[test]
+fn pictures_handed_over_say_how_their_chroma_lies() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pieria-h264/tests/files/crop-122x92.h264"
+    );
+    let stream = std::fs::read(path).unwrap();
+    let process = |size| Process {
+        size,
+        burn_in: Some(Coding {
+            matrix: Matrix::Bt601,
+            full_range: false,
+        }),
+        ..Process::default()
+    };
+    let red = Bitmap {
+        x: 8,
+        y: 8,
+        width: 4,
+        height: 2,
+        pixels: [255, 0, 0, 255].repeat(8).into(),
+        alpha: 255,
+    };
+    for (size, bitmaps) in [
+        (None, vec![]),
+        (Some([62, 46]), vec![]),
+        (None, vec![red.clone()]),
+        (Some([62, 46]), vec![red]),
+    ] {
+        let process = process(size);
+        let mut scaling = Scaling::new(&Limits::default());
+        let buffers = Buffers::default();
+        let mut pictures = 0;
+        let mut each = |f: &pieria_h264::Frame<'_>| {
+            let frame = Frame {
+                size: f.size,
+                data: f.data,
+                order: f.order,
+                tag: f.tag,
+            };
+            let settings = process.settings(frame.size, 8);
+            let held = Held::H264(f);
+            if !bitmaps.is_empty() {
+                // One without, which nobody takes.
+                let mut over = |_: &Frame<'_>| Ok(());
+                let to = (Some(&buffers), &mut over as &mut Sink<'_>);
+                let settings = (&settings, &process);
+                let done = scaling.picture((&frame, Some(&held)), settings, vec![], to);
+                assert!(done.is_ok());
+            }
+            let mut got = [Vec::new(), Vec::new()];
+            for (over, got) in [None, Some(&buffers)].into_iter().zip(&mut got) {
+                let mut sink = |f: &Frame<'_>| {
+                    let shared = over.and_then(Buffers::take_shared);
+                    let as_it_lies = over.is_some() && bitmaps.is_empty() && size.is_none();
+                    assert_eq!(shared.is_some(), as_it_lies);
+                    *got = match (shared, over) {
+                        (Some(shared), _) => copied(&*shared, f.size),
+                        (None, Some(over)) => over.take(f, Vec::new()),
+                        (None, None) => f.data.to_vec(),
+                    };
+                    Ok(())
+                };
+                let to = (over, &mut sink as &mut Sink<'_>);
+                let bitmaps = bitmaps.clone();
+                let done =
+                    scaling.picture((&frame, Some(&held)), (&settings, &process), bitmaps, to);
+                assert!(done.is_ok());
+            }
+            let [mut on, over] = got;
+            if bitmaps.is_empty() {
+                assert!(size.is_none() || buffers.chroma() == Chroma::Planes);
+                let [w, h] = settings.output.size.map(|side| side as usize);
+                let pairs = on.split_off(w * h);
+                on.extend(pairs.iter().step_by(2));
+                on.extend(pairs.iter().skip(1).step_by(2));
+            }
+            assert!(on == over && !on.is_empty(), "{size:?}");
+            pictures += 1;
+            Ok(())
+        };
+        let mut decoder = pieria_h264::Decoder::new(&Limits::default());
+        decoder.set_in_place(true);
+        for nal in pieria_headers::nal::annex_b(&stream) {
+            decoder.push(nal, &mut each).unwrap();
+        }
+        decoder.finish(&mut each).unwrap();
+        assert!(pictures > 0);
     }
 }

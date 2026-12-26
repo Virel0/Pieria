@@ -11,15 +11,17 @@ use crate::edge::{Line, Measure};
 use crate::look::Look;
 use crate::mb::Mb;
 use crate::params::{Header, Role, Shape};
-use crate::plane::{LIFT, LIFT_C, PAD, Source, Strip};
+use crate::plane::{LIFT, LIFT_C, PAD, Strip};
 use crate::propagate::Worth;
 use crate::row::Row;
+use crate::source::Source;
 
 /// Memory of pictures no longer needed, for the next ones.
 #[derive(Debug, Default)]
 pub(crate) struct Pool {
     pub(crate) strips: Mutex<Vec<Strip>>,
-    pub(crate) sources: Mutex<Vec<Source>>,
+    /// What pictures' samples were in.
+    pub(crate) sources: Mutex<Vec<Vec<u8>>>,
 }
 
 impl Pool {
@@ -29,15 +31,9 @@ impl Pool {
         kept.unwrap_or_else(|| Strip::new(columns))
     }
 
-    /// A source holding copies of the planes `y` and `c`, `width` bytes a line.
-    pub(crate) fn source(&self, y: &[u8], c: &[u8], width: usize) -> Source {
-        let mut source = lock(&self.sources).pop().unwrap_or_default();
-        for (into, from) in [(&mut source.y, y), (&mut source.c, c)] {
-            into.clear();
-            into.extend_from_slice(from);
-        }
-        source.width = width;
-        source
+    /// Room for a picture's samples, which may hold another's.
+    pub(crate) fn room(&self) -> Vec<u8> {
+        lock(&self.sources).pop().unwrap_or_default()
     }
 }
 
@@ -311,6 +307,6 @@ impl Drop for Picture {
     fn drop(&mut self) {
         let strips = self.strips.iter_mut().filter_map(OnceLock::take);
         lock(&self.pool.strips).extend(strips);
-        lock(&self.pool.sources).push(std::mem::take(&mut self.source));
+        lock(&self.pool.sources).extend(self.source.take());
     }
 }

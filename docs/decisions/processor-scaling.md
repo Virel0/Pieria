@@ -77,10 +77,19 @@ are laid over them there.
 - **Read a row at a time from the decoder's own picture** (H.264 and H.265): the decoder used to copy
   each picture whole, and the scaler read it back from memory. It now asks for the rows around the
   one it makes (`Rows`), laid out as NV12 or P010, and holds only those, so they stay in the
-  processor's caches. Dolby Vision's curves and pictures of their own size still take a whole copy,
-  as do AV1's and MPEG-2's pictures.
-- **Handed to the encoder in the buffer it was made in**, and the buffer comes back for a later
-  picture, so nothing is copied in between.
+  processor's caches. Dolby Vision's curves still take a whole copy, as do AV1's and MPEG-2's
+  pictures.
+- **Rows of 8 bits are lent, not copied** (`Rows::line`). Cb and Cr lie apart in the decoder, so each
+  is filtered down alone. They were put in turns to be asked for and taken apart again.
+- **Handed to the encoder in the buffer it was made in**, with Cb and Cr apart as the encoder wants
+  them, and the encoder keeps it instead of a copy (`h264-cpu-encoder.md`). For each it takes, it
+  gives back one it is done with. Pictures with subtitles over them, and those whose colours change,
+  are made as NV12 and handed over the same way.
+- **A picture of its own size goes to the encoder where the decoder has it:** both hold it, and its
+  memory goes back to the decoder's pool once neither needs it. That is so for H.264 and H.265 of 8
+  bits with nothing laid over them; a frame whose fields were decoded apart is still copied. The
+  encoder holds some fifteen pictures while it looks ahead, which used to be copies beside the
+  decoder's own, so the peak of memory stays where it was.
 - **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for
   the decoder's workers most of the time, and scales a picture as each is handed on; a job has the
   encoder's threads and the decoder's already. They keep four cores 97 to 98 % busy, so a thread for

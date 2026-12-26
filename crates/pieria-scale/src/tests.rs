@@ -110,6 +110,86 @@ fn a_picture_read_by_rows_comes_out_the_same() {
     }
 }
 
+/// NV12's bytes `picture`, of `size`, as I420.
+fn apart(size: [u32; 2], picture: &[u8]) -> Vec<u8> {
+    let (luma, chroma) = picture.split_at((size[0] * size[1]) as usize);
+    let of = |channel| chroma.iter().skip(channel).step_by(2);
+    luma.iter().chain(of(0)).chain(of(1)).copied().collect()
+}
+
+/// A picture that lends the rows of the first `lends` of its planes, all of them only from 4 on:
+/// below that not a plane's last.
+struct Lent<'a> {
+    rows: ByRow<'a>,
+    apart: Vec<u8>,
+    lends: usize,
+}
+
+impl Rows for Lent<'_> {
+    fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        self.rows.row(chroma, y, out);
+    }
+
+    fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        let [w, h] = self.rows.settings.input.map(|s| s as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (start, wide, high) = match plane {
+            0 => (0, w, h),
+            _ => (w * h + (plane - 1) * cw * ch, cw, ch),
+        };
+        let lent = plane < self.lends && (self.lends > 3 || y + 1 < high);
+        lent.then(|| &self.apart[start + y * wide..][..wide])
+    }
+}
+
+/// Rows read where they lie make the picture that copies of them do, also where only some are
+/// lent, and with Cb and Cr put out apart it is that picture's bytes in another order.
+#[test]
+fn rows_lent_and_planes_put_out_make_the_same_picture() {
+    for (input, output) in [
+        ([64, 48], [40, 30]),
+        ([65, 47], [33, 25]),
+        ([16, 16], [50, 41]),
+        ([3, 1], [5, 7]),
+    ] {
+        let settings = settings(input, output);
+        let picture = noise(&settings, 6);
+        let mut scaler = Scaler::new(&settings, &Limits::default()).unwrap();
+        let pairs = scaled(&settings, &picture);
+        for lends in 0..5 {
+            let given = Lent {
+                rows: ByRow {
+                    picture: &picture,
+                    settings,
+                    asked: std::sync::Mutex::default(),
+                },
+                apart: apart(input, &picture),
+                lends,
+            };
+            for planes in [true, false] {
+                assert_eq!(scaler.set_planes(planes), planes);
+                let mut out = vec![7; 3];
+                scaler.rows(&given, &mut out).unwrap();
+                let same = match planes {
+                    true => out == apart(output, &pairs),
+                    false => out == pairs,
+                };
+                assert!(same, "{input:?} to {output:?}, {lends} lent, {planes}");
+            }
+            let asked = given.rows.asked.into_inner().unwrap();
+            assert_eq!(asked.is_empty(), lends > 3, "{lends} lent");
+        }
+    }
+    // Where colours change they stay in turns.
+    let settings = Settings {
+        depth: 10,
+        colour: tone_mapped(Transfer::Pq, [0.0, 1000.0]),
+        ..settings([16, 16], [8, 8])
+    };
+    let mut scaler = Scaler::new(&settings, &Limits::default()).unwrap();
+    assert!(!scaler.set_planes(true));
+}
+
 #[test]
 fn a_picture_of_its_own_size_stays_as_it_is() {
     for size in [[1, 1], [16, 16], [37, 21]] {

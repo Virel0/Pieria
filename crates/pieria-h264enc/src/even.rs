@@ -11,7 +11,7 @@
 
 use crate::look::rate;
 use crate::pixels::sums;
-use crate::plane::Source;
+use crate::source::Planes;
 use crate::tables::MAX_QP;
 
 /// The most steps a macroblock's quantiser is from its picture's.
@@ -37,7 +37,7 @@ pub(crate) fn detail(y: &[[u8; 16]; 16]) -> i32 {
 
 /// The mean [`detail`] of a picture's macroblocks, by some of them spread over all rows and
 /// columns.
-pub(crate) fn usual(source: &Source, (columns, rows): (usize, usize)) -> i32 {
+pub(crate) fn usual(source: &Planes<'_>, (columns, rows): (usize, usize)) -> i32 {
     let (mut sum, mut count) = (0i64, 0);
     for row in 0..rows {
         for column in (3 * row % EVERY..columns).step_by(EVERY) {
@@ -66,6 +66,7 @@ pub(crate) fn steps(steps: u8, qp: u8, own: i32, usual: i32, finer: i32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::Source;
 
     #[test]
     fn smooth_macroblocks_are_coded_finer_and_busy_ones_coarser() {
@@ -115,11 +116,8 @@ mod tests {
             }
         });
         let y: Vec<u8> = line.map(|s| s as u8).collect::<Vec<_>>().repeat(16 * rows);
-        let source = Source {
-            y,
-            c: Vec::new(),
-            width: 16 * columns,
-        };
+        let source = Source::of(&y, &[], 16 * columns);
+        let source = source.planes();
         let busy = detail(&source.luma(columns - 1, 0));
         assert_eq!(detail(&source.luma(0, 0)), 0);
         assert_eq!(usual(&source, (columns, rows)), busy / 2);

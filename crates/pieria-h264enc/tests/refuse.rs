@@ -5,9 +5,11 @@
 #[allow(dead_code, reason = "another test uses the rest")]
 mod common;
 
+use std::sync::Arc;
+
 use common::{encoded, moving};
 use pieria_core::{Error, Limits, Threads};
-use pieria_h264enc::{Frame, Rate, Settings, encode};
+use pieria_h264enc::{Chroma, Frame, Rate, Settings, Shared, encode};
 use pieria_headers::h264::parse_sequence;
 use pieria_headers::nal::annex_b;
 
@@ -221,5 +223,100 @@ fn a_stream_says_its_pixels_shape_where_it_is_told_one() {
         };
         let refused = start(settings, &Limits::default());
         assert!(matches!(refused, Err(Error::Invalid { .. })), "{shape:?}");
+    }
+}
+
+/// A picture handed over in its own buffer, its Cb and Cr in turns or apart, is coded as a copy of
+/// it is; and the buffers come round again, no more of them than the encoder holds at once.
+#[test]
+fn pictures_handed_over_are_coded_as_copies_and_their_buffers_given_back() {
+    const LUMA: usize = 64 * 48;
+    let count = 60;
+    let raw = moving("cuts", 64, 48, count);
+    let want = encoded(SETTINGS, 7, 1, &raw).unwrap();
+    for (threads, chroma) in [(1, Chroma::Pairs), (1, Chroma::Planes), (4, Chroma::Planes)] {
+        let mut made = 0;
+        let mut coded = Vec::new();
+        let done = encode(SETTINGS, Threads::new(threads), &Limits::default(), |e| {
+            let mut room = Vec::new();
+            for (n, frame) in raw.as_chunks::<{ LUMA * 3 / 2 }>().0.iter().enumerate() {
+                made += usize::from(room.capacity() == 0);
+                let mut own = room;
+                own.clear();
+                let (y, uv) = frame.split_at(LUMA);
+                own.extend_from_slice(y);
+                match chroma {
+                    Chroma::Pairs => own.extend_from_slice(uv),
+                    Chroma::Planes => {
+                        own.extend(uv.iter().step_by(2));
+                        own.extend(uv.iter().skip(1).step_by(2));
+                    }
+                }
+                room = e.push_owned(own, chroma, n % 7 == 0)?;
+                coded.extend(std::iter::from_fn(|| e.take()));
+            }
+            let short = e.push_owned(vec![0; LUMA], chroma, false);
+            assert!(matches!(short, Err(Error::Invalid { .. })));
+            e.finish()?;
+            coded.extend(std::iter::from_fn(|| e.take()));
+            Ok(())
+        });
+        done.unwrap();
+        assert!(coded == want, "{threads} threads, {chroma:?}");
+        assert!(made < count as usize / 2, "{made} buffers made");
+    }
+}
+
+/// A picture's planes, three samples past each line.
+#[derive(Debug)]
+struct Elsewhere([(Vec<u8>, usize); 3]);
+
+impl Elsewhere {
+    /// `frame`, NV12 of 64 by `height`.
+    fn new(frame: &[u8], height: usize) -> Self {
+        let (y, uv) = frame.split_at(64 * height);
+        let of = |channel| uv.iter().skip(channel).step_by(2).copied().collect();
+        Self(
+            [(y.to_vec(), 64), (of(0), 32), (of(1), 32)].map(|(plane, wide)| {
+                let lines = plane.chunks(wide).flat_map(|line| [line, &[9; 3]].concat());
+                (lines.collect(), wide + 3)
+            }),
+        )
+    }
+}
+
+impl Shared for Elsewhere {
+    fn plane(&self, plane: usize) -> (&[u8], usize) {
+        let plane = self.0.get(plane);
+        plane.map_or((&[], 0), |(samples, stride)| (samples, *stride))
+    }
+}
+
+#[test]
+fn pictures_shared_are_coded_as_copies_and_let_go_of() {
+    let raw = moving("cuts", 64, 48, 40);
+    let want = encoded(SETTINGS, 7, 1, &raw).unwrap();
+    for threads in [1, 4] {
+        let frames = raw.as_chunks::<{ 64 * 48 * 3 / 2 }>().0;
+        let pictures: Vec<_> = frames
+            .iter()
+            .map(|f| Arc::new(Elsewhere::new(f, 48)))
+            .collect();
+        let coded = encode(SETTINGS, Threads::new(threads), &Limits::default(), |e| {
+            let mut most = 0;
+            for (n, picture) in pictures.iter().enumerate() {
+                e.push_shared(Arc::clone(picture) as Arc<dyn Shared>, n % 7 == 0)?;
+                let held = pictures.iter().filter(|p| Arc::strong_count(p) > 1);
+                most = most.max(held.count());
+            }
+            assert!(most < 25, "{most} pictures held");
+            let small = Arc::new(Elsewhere::new(&raw[..64 * 40 * 3 / 2], 40));
+            let small = e.push_shared(small, false);
+            assert!(matches!(small, Err(Error::Invalid { .. })));
+            e.finish()?;
+            Ok(std::iter::from_fn(|| e.take()).collect::<Vec<_>>())
+        });
+        assert!(coded.unwrap() == want, "{threads} threads");
+        assert!(pictures.iter().all(|p| Arc::strong_count(p) == 1));
     }
 }

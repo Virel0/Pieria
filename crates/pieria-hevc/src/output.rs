@@ -1,6 +1,8 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
+use std::sync::Arc;
+
 use crate::finished::Picture;
 use crate::plane::{Part, Sample, lines};
 use crate::simd;
@@ -16,7 +18,7 @@ pub struct Frame<'a> {
     /// (rounded up, for odd sizes), with no padding. At 10 bits, P010: the same layout, each
     /// sample two bytes, little endian, in the top ten bits. Empty where the decoder was asked to
     /// leave them where they are ([`Decoder::set_in_place`](crate::Decoder::set_in_place)), for
-    /// [`Frame::row`] and [`Frame::pack`].
+    /// [`Frame::row`], [`Frame::pack`] and [`Frame::retain`].
     pub data: &'a [u8],
     /// Its `PicOrderCntVal`.
     pub order: i32,
@@ -25,6 +27,30 @@ pub struct Frame<'a> {
     pub tag: Option<u64>,
     /// The picture itself, finished, and the part of it handed on.
     pub(crate) picture: (&'a Picture, Crop),
+    /// Where it is kept.
+    pub(crate) stored: &'a Arc<Picture>,
+}
+
+/// A picture of 8 bits kept past its [`Frame`], as others that predict from it keep it: finished, so
+/// it changes no more, and its buffers go to a later picture once all have let go of it.
+#[derive(Debug, Clone)]
+pub struct Retained {
+    picture: Arc<Picture>,
+    crop: Crop,
+}
+
+impl Retained {
+    /// Its samples of luma (`plane` 0), Cb (1) or Cr (2), from the first one put out on, and how many
+    /// it is from one line to the next.
+    pub fn plane(&self, plane: usize) -> (&[u8], usize) {
+        let [left, top, ..] = part(self.crop, plane);
+        let view = self.picture.view(plane);
+        let samples = match view.samples {
+            Part::Bytes(samples) => samples.get(view.at(left, top)..),
+            Part::Words(_) => None,
+        };
+        (samples.unwrap_or_default(), view.width)
+    }
 }
 
 impl Frame<'_> {
@@ -66,10 +92,36 @@ impl Frame<'_> {
         }
     }
 
+    /// Row `y` of luma (`plane` 0), Cb (1) or Cr (2) in the decoded picture itself; none above 8
+    /// bits, or where the frame has no such row.
+    pub fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        let (picture, crop) = self.picture;
+        let [left, top, w, h] = part(crop, plane);
+        let view = picture.view(plane);
+        let at = view.at(left, top + y);
+        match view.samples {
+            Part::Bytes(samples) if y < h => samples.get(at..at + w),
+            _ => None,
+        }
+    }
+
     /// Puts the whole frame in `out` as NV12 or P010, as `data` holds it otherwise.
     pub fn pack(&self, out: &mut Vec<u8>) {
         let (picture, crop) = self.picture;
         write(picture, crop, out);
+    }
+
+    /// The picture itself, to be kept for longer than the frame; none above 8 bits, or where
+    /// decoding it stopped part way.
+    pub fn retain(&self) -> Option<Retained> {
+        let whole = |plane| {
+            let view = self.stored.view(plane);
+            matches!(view.samples, Part::Bytes(s) if s.len() >= view.width * view.height)
+        };
+        (0..3).all(whole).then(|| Retained {
+            picture: Arc::clone(self.stored),
+            crop: self.picture.1,
+        })
     }
 }
 
@@ -138,6 +190,14 @@ pub(crate) fn write(picture: &Picture, crop: Crop, out: &mut Vec<u8>) {
     }
 }
 
+/// What of `plane` lies in `crop`: Cb and Cr have half as many samples a side.
+fn part([left, top, w, h]: Crop, plane: usize) -> Crop {
+    match plane {
+        0 => [left, top, w, h],
+        _ => [left / 2, top / 2, w.div_ceil(2), h.div_ceil(2)],
+    }
+}
+
 /// Writes the numbers `from` shifted up by `up`, little endian. The twin of [`simd::raised`].
 pub(crate) fn raised(from: &[u16], up: u32, to: &mut [u8]) {
     for (to, &s) in to.as_chunks_mut().0.iter_mut().zip(from) {
@@ -175,6 +235,7 @@ mod tests {
         let mut d = Decoder::new(&Limits::default());
         d.set_in_place(true);
         let mut frames = 0;
+        let mut kept = Vec::new();
         let mut sink = |f: &Frame<'_>| {
             let f = Frame {
                 picture: (f.picture.0, [6, 10, 50, 30]),
@@ -187,6 +248,17 @@ mod tests {
                 f.row(n >= 30, if n < 30 { n } else { n - 30 }, row);
             }
             assert!(rows == whole && rows.len() == 50 * 45);
+            // The same with Cb and Cr apart, lent a row at a time.
+            let (luma, pairs) = whole.split_at(50 * 30);
+            let of = |channel| pairs.iter().skip(channel).step_by(2);
+            let want: Vec<u8> = luma.iter().chain(of(0)).chain(of(1)).copied().collect();
+            let rows = |plane, high| (0..high).map(move |y| (plane, y));
+            let rows = rows(0, 30).chain(rows(1, 15)).chain(rows(2, 15));
+            let lent: Vec<&[u8]> = rows.map(|(plane, y)| f.line(plane, y).unwrap()).collect();
+            assert!(lent.concat() == want);
+            let past = [(0, 30), (1, 15), (2, 15), (3, 0)];
+            assert!(past.iter().all(|&(plane, y)| f.line(plane, y).is_none()));
+            kept.push((f.retain().unwrap(), want));
             frames += 1;
             Ok(())
         };
@@ -195,5 +267,16 @@ mod tests {
         }
         d.finish(&mut sink).unwrap();
         assert!(frames > 0);
+        // Kept until the decoder is gone, each is still what it was.
+        drop(d);
+        for (picture, want) in kept {
+            let of = |(plane, w): (usize, usize)| {
+                let (samples, stride) = picture.plane(plane);
+                let lines = samples.chunks(stride).take(30 * w / 50);
+                lines.flat_map(|line| line[..w].to_vec()).collect()
+            };
+            let got: Vec<Vec<u8>> = [(0, 50), (1, 25), (2, 25)].map(of).to_vec();
+            assert!(got.concat() == want);
+        }
     }
 }

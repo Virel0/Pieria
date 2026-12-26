@@ -10,11 +10,13 @@
 //! The processor's encoder isn't a [`VideoEncoder`]: it is one encoder for the whole run, cut
 //! where the segments start ([`processor`]).
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 
 use pieria_core::{Error, Limits};
 use pieria_gpu::Gpu;
+use pieria_h264enc::{Chroma, Shared};
 use pieria_vaapi::Picture;
 
 use super::audio::Queue;
@@ -29,8 +31,13 @@ use writing::{Part, Writing};
 /// A decoded picture on its way to the encoder.
 #[derive(Debug)]
 pub(crate) struct Decoded {
-    /// NV12 or P010, without padding; empty where the picture is `lent`.
+    /// NV12 or P010, without padding; empty where the picture is `lent` or `shared`.
     pub(crate) data: Vec<u8>,
+    /// How Cb and Cr lie in it: in pairs but for an encoder on the processor.
+    pub(crate) chroma: Chroma,
+    /// The picture where its decoder on the processor has it, for an encoder there; `data` is empty
+    /// then.
+    pub(crate) shared: Option<Arc<dyn Shared>>,
     /// The picture still in the decoder's surface on the GPU, where the decoder lends them.
     pub(crate) lent: Option<Picture>,
     pub(crate) size: [u32; 2],

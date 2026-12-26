@@ -328,6 +328,7 @@ fn take(state: &mut State) -> Option<Task> {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::Source;
     use std::cell::RefCell;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Duration;
@@ -349,7 +350,7 @@ mod tests {
             .map(|n| (n * n / 7777 % 251) as u8)
             .collect();
         let pool = Arc::<crate::picture::Pool>::default();
-        let source = pool.source(&y, &y[..320 * 24], 320);
+        let source = Source::of(&y, &y[..320 * 24], 320);
         let look = Look::new(&source, (20, 3));
         look.measure(None);
         let since_key = u64::from(role != Role::Key);

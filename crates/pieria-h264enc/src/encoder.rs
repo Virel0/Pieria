@@ -15,6 +15,8 @@ use crate::propagate::{self, Worth};
 use crate::rate::{Control, LAG, Load, Rate};
 use crate::tables::MAX_QP;
 
+mod push;
+
 /// What is encoded, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -244,35 +246,6 @@ pub fn default_threads() -> Threads {
 }
 
 impl Encoder<'_> {
-    /// Takes the next `frame` shown, to be coded as a key picture if `key` or if it is the
-    /// first. Returns when there is room for another, which [`Encoder::take`] makes no
-    /// difference to; the calling thread codes meanwhile.
-    pub fn push(&mut self, frame: &Frame<'_>, key: bool) -> Result<(), Error> {
-        let (width, height) = (self.shape.width, self.shape.height);
-        if frame.y.len() != width * height || frame.uv.len() != width * height / 2 {
-            return Err(Error::Invalid {
-                at: 0,
-                what: "a picture of another size than the encoder's",
-            });
-        }
-        let number = self.next.number;
-        self.next.number += 1;
-        let source = self.pool.source(frame.y, frame.uv, width);
-        let look = Look::new(&source, (self.shape.columns(), self.shape.rows()));
-        let look = Arc::new(look);
-        let before = self.seen.replace(Arc::clone(&look));
-        self.flow.look(Arc::clone(&look), before);
-        self.waiting.push_back(Waiting {
-            source,
-            look,
-            number,
-            key: key || number == 0,
-            new: false,
-            judged: number == 0,
-        });
-        self.plan(false)
-    }
-
     /// The next picture in coding order, if it is done.
     pub fn take(&mut self) -> Option<Coded> {
         let coding = self.coding.pop_front_if(|c| c.output.done())?;
@@ -495,6 +468,7 @@ mod tests {
     use super::*;
     use crate::chain::lock;
     use crate::hold::held;
+    use crate::source::Source;
 
     #[test]
     fn pictures_done_give_their_samples_back_before_they_are_taken() {
@@ -591,7 +565,7 @@ mod tests {
                     &encoder.shape,
                     last.header,
                     (
-                        pool.source(&y, &uv, 64),
+                        Source::of(&y, &uv, 64),
                         Arc::clone(&last.look),
                         Worth::default(),
                     ),
