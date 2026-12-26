@@ -112,9 +112,8 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   at the first picture shown at or after each.
 - **The level** written is the lowest whose limits take the picture's size, macroblocks a second,
   pictures held, and the cap and buffer of the rate asked for. At a constant quantiser no rate is
-  promised and none is counted. Known gap: a level also bounds the pictures a second by
-  themselves, to 172 below level 6 and 300 from it (`fR` in A.3). The encoder doesn't keep to that
-  yet, and writes 16x16 at 1,000 a second as level 1.
+  promised and none is counted. A level also bounds the pictures a second by themselves, to 172
+  below level 6 and 300 from it (`fR` in A.3), so faster ones are refused, however small.
 - **Threads: a wave of macroblock rows down each picture and across pictures,** with one slice a
   picture. A row is coded once the row above is ahead of it and the reference picture's rows its
   vectors can reach are deblocked: vectors reach at most 40 samples down, so a row waits for

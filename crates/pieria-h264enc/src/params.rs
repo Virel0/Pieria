@@ -61,8 +61,11 @@ fn level(needs: &Needs) -> Option<(u8, u64, u64)> {
     let [num, den] = needs.rate.map(u64::from);
     let [width, height] = needs.size;
     let size = width * height;
-    let fits = |&&(_, [speed, most, held, bits, buffer, _]): &&(u8, [u64; 6])| {
+    let fits = |&&(idc, [speed, most, held, bits, buffer, _]): &&(u8, [u64; 6])| {
+        // However small they are, pictures come no faster than this (`fR`, A.3).
+        let fastest = if idc < 60 { 172 } else { 300 };
         size <= most
+            && num <= fastest * den
             && width * width <= 8 * most
             && height * height <= 8 * most
             && size * num <= speed * den
@@ -383,6 +386,13 @@ mod tests {
         assert_eq!(of(1280, 720, 30), Ok(31));
         assert_eq!(of(3840, 2160, 30), Ok(51));
         assert_eq!(of(16, 16, 30), Ok(10));
+        // Pictures a second have a limit of their own, 172 below level 6 and 300 from it.
+        assert_eq!(of(16, 16, 172), Ok(10));
+        assert_eq!(of(16, 16, 173), Ok(60));
+        assert_eq!(of(16, 16, 300), Ok(60));
+        assert_eq!(of(352, 288, 172), Ok(31));
+        assert_eq!(of(352, 288, 272), Ok(60));
+        assert!(matches!(of(16, 16, 301), Err(Error::Unsupported { .. })));
         // Level 1.1 has room for 900 macroblocks of pictures held, short of four of 396.
         assert_eq!(of(352, 288, 7), Ok(12));
         let bits = |bits| Shape::new([1920, 1080], [30, 1], 3, bits).map(|s| s.level);

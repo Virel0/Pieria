@@ -360,13 +360,15 @@ fn a_cut_to_a_simpler_scene_is_one_and_a_fast_pan_has_none() {
 #[test]
 fn no_picture_takes_more_than_its_level_allows() {
     // Noise that finer quantisers would keep whole. The levels of these sizes allow a picture half
-    // of its samples' bits at five a second, and a quarter at as many macroblocks a second as
-    // 720p has at 30: more than the coarsest quantiser takes, but not by half.
+    // of its samples' bits at five a second, and a quarter at 172 of the largest: more than the
+    // coarsest quantiser takes, but not by half. More pictures a second than 172 need level 6
+    // (A.3), where a picture may take half.
     for (width, height, fps, share) in [
         (64, 48, 5, 2),
         (176, 144, 5, 2),
         (352, 288, 5, 2),
-        (352, 288, 272, 4),
+        (352, 288, 172, 4),
+        (352, 288, 272, 2),
     ] {
         for qp in [0, 30] {
             let settings = Settings {
