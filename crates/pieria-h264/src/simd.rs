@@ -56,6 +56,7 @@
 //! These are for samples of 8 bits. [`deep`] has the ones for samples of 9 and 10.
 
 use crate::deblock::filter::{self, Thresholds};
+#[cfg(test)]
 use crate::mc::interp::{self, Src};
 use crate::sample::Sample;
 
@@ -64,6 +65,7 @@ mod aarch64;
 mod along;
 mod block;
 mod deep;
+mod filters;
 mod stream;
 mod weighted;
 mod window;
@@ -73,6 +75,10 @@ mod x86;
 pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
 pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
 pub(crate) use block::{copy_of, lift_of, mean, mean_of, put_mean_of, put_of};
+pub(crate) use filters::{
+    average, chroma_bilinear, chroma_pair, luma_centre, luma_horizontal, luma_quarter,
+    luma_vertical,
+};
 pub(crate) use stream::{stream, stream_twin};
 pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin, put_mixed_twin_of};
 
@@ -416,116 +422,6 @@ pub(crate) fn lanes_to_rows_twin<S: Sample>(lanes: &[[S; 16]; 8]) -> [[S; 8]; 16
         }
     }
     rows
-}
-
-/// The luma half samples `b` (8-241, 8-243) of a block `w` (16, 8 or 4) by `h` (at most 16)
-/// from rows `r0..r0 + h` of `src` (`r0` 2 or 3), into `out` with rows 16 apart. `src` holds
-/// the block's samples with 2 columns and rows before and 3 after.
-pub(crate) fn luma_horizontal(src: Src<'_>, r0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
-    #[cfg(target_arch = "aarch64")]
-    if aarch64::has_neon() {
-        return aarch64::luma_horizontal(src, r0, wh, out);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::luma_horizontal(src, r0, wh, out);
-    }
-    interp::horizontal_twin(src, r0, wh, out);
-}
-
-/// The luma half samples `h` (8-242, 8-244) of a block `w` by `h` from columns from `c0` (2 or
-/// 3) of `src`, into `out`.
-pub(crate) fn luma_vertical(src: Src<'_>, c0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
-    #[cfg(target_arch = "aarch64")]
-    if aarch64::has_neon() {
-        return aarch64::luma_vertical(src, c0, wh, out);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::luma_vertical(src, c0, wh, out);
-    }
-    interp::vertical_twin(src, c0, wh, out);
-}
-
-/// The luma centre half samples `j` (8-245) of a block `w` by `h`, into `out`.
-pub(crate) fn luma_centre(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
-    #[cfg(target_arch = "aarch64")]
-    if aarch64::has_neon() {
-        return aarch64::luma_centre(src, wh, out);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::luma_centre(src, wh, out);
-    }
-    interp::centre_twin(src, wh, out);
-}
-
-/// Replaces each of the `w` by `h` samples of `out` by its mean with `other`'s, rounded up.
-pub(crate) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)) {
-    #[cfg(target_arch = "aarch64")]
-    if aarch64::has_neon() {
-        return aarch64::average(out, other, wh);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::average(out, other, wh);
-    }
-    interp::average_twin(out, other, wh);
-}
-
-/// The luma samples at quarters (`fx`, `fy`) of a sample, one of them odd, of a block `w` by `h`
-/// (table 8-12), into `out`: the means of the two whole or half samples nearest.
-#[inline(always)]
-pub(crate) fn luma_quarter(
-    src: Src<'_>,
-    fractions: (i32, i32),
-    wh: (usize, usize),
-    out: &mut [u8; 256],
-) {
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::luma_quarter(src, fractions, wh, out);
-    }
-    interp::quarter(src, fractions, wh, out);
-}
-
-/// The chroma prediction (8-266) of a block `w` (8, 4 or 2) by `h` (at most 8) from `src`, which
-/// holds a column and row past it, with the bilinear filter's `weights` (each at most 64,
-/// summing to 64), into `out` with rows 8 apart.
-pub(crate) fn chroma_bilinear(
-    src: Src<'_>,
-    weights: [u16; 4],
-    wh: (usize, usize),
-    out: &mut [u8; 64],
-) {
-    #[cfg(target_arch = "aarch64")]
-    if aarch64::has_neon() {
-        return aarch64::chroma_bilinear(src, weights, wh, out);
-    }
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::chroma_bilinear(src, weights, wh, out);
-    }
-    interp::chroma_twin(src, weights, wh, out);
-}
-
-/// The chroma predictions (8-266) of a block `w` (8, 4 or 2) by `h` (at most 8) of both
-/// components, Cb then Cr, each as [`chroma_bilinear`] makes one, at `eighths` of a sample
-/// across and down (each at most 7).
-#[inline(always)]
-pub(crate) fn chroma_pair(
-    srcs: [Src<'_>; 2],
-    eighths: (u16, u16),
-    wh: (usize, usize),
-    out: [&mut [u8; 64]; 2],
-) {
-    #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
-        return x86::chroma_pair(srcs, eighths, wh, out);
-    }
-    for (src, out) in srcs.into_iter().zip(out) {
-        chroma_bilinear(src, interp::weights(eighths), wh, out);
-    }
 }
 
 #[cfg(test)]

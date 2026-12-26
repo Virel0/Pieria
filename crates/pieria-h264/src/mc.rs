@@ -11,16 +11,17 @@ use crate::sample::{Kept, Nine, Ten};
 use crate::simd;
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
-use crate::weights::{Weight, Weights};
 
 pub(crate) mod interp;
 mod put;
 mod whole;
 
+#[cfg(test)]
+use crate::weights::Weight;
 use interp::Whole;
 #[cfg(test)]
 use put::put;
-use put::{Area, plain, put_of};
+use put::{Area, put_of, weights_of};
 
 /// Where a block is predicted from and to: its luma place in the picture, its luma vector and
 /// chroma vector, and its luma size.
@@ -237,47 +238,6 @@ fn place(
     }
 }
 
-/// The weights of luma, Cb and Cr for a block predicted from references `refs` of the lists,
-/// the pictures `pics` where the lists have them: None for a plane they change nothing of. Those
-/// the slice doesn't have settled are worked out into `own`.
-fn weights_of<'w, S: Kept>(
-    s: &'w Slice<'_>,
-    refs: [i8; 2],
-    pics: [Option<&RefPic<'_>>; 2],
-    own: &'w mut [Option<Weight>; 3],
-) -> [Option<&'w Weight>; 3] {
-    let [r0, r1] = refs;
-    let [p0, p1] = pics;
-    let used = (p0.is_some(), p1.is_some());
-    let work_out = || {
-        // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
-        let wrefs = match s.mb_parity {
-            Some(_) => refs.map(|r| r >> 1),
-            None => refs,
-        };
-        let wt = s.weights.of(0, wrefs, pics, s.mb_poc());
-        let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, pics);
-        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>))
-    };
-    // The slice has most blocks' weights settled, but for field macroblocks of MBAFF frames,
-    // whose references are fields the slice's lists don't name.
-    let settled = match (s.mb_parity, used) {
-        (None, (true, true)) => s.settled.of(refs),
-        (None, (true, false)) => s.settled.of([r0, -1]),
-        (None, (false, true)) => s.settled.of([-1, r1]),
-        _ => None,
-    };
-    debug_assert!(
-        settled.is_none_or(|w| [w.copied(); 3] == work_out()),
-        "weights settled"
-    );
-    if let Some(w) = settled {
-        return [w; 3];
-    }
-    *own = work_out();
-    own.each_ref().map(Option::as_ref)
-}
-
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
 /// macroblock `mb`.
 fn block<S: Kept>(
@@ -387,28 +347,6 @@ fn block<S: Kept>(
     if !done[2] {
         put_of::<S, 8>(to_cr, chroma, (c0, c1), used, cr_wt);
     }
-}
-
-/// The weights of Cb and of Cr for a block whose luma weights are `luma`, predicted from
-/// references `r` of the lists, the pictures `refs`. Only explicit weights differ between the
-/// planes: implicit ones, which take a division to work out, and the default serve the three.
-fn chroma_weights(
-    s: &Slice<'_>,
-    luma: Option<Weight>,
-    r: [i8; 2],
-    refs: [Option<&RefPic<'_>>; 2],
-) -> [Option<Weight>; 2] {
-    let each = || [1, 2].map(|plane| s.weights.of(plane, r, refs, s.mb_poc()));
-    let weights = match s.weights {
-        Weights::Explicit(_) => each(),
-        _ => [luma; 2],
-    };
-    debug_assert_eq!(
-        weights,
-        each(),
-        "the chroma planes' weights, each worked out"
-    );
-    weights
 }
 
 /// Whether the `n` x `n` 4x4 blocks from block (`x`, `y`) of the grid, `n` 2 or 4 and the
