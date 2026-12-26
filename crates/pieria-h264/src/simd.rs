@@ -92,16 +92,6 @@ pub struct Edge {
     pub strong: bool,
 }
 
-impl Edge {
-    /// Whether no line can be filtered: a difference is below α and one below β only where
-    /// neither is 0 (8-468).
-    #[inline(always)]
-    pub(crate) fn idle(&self) -> bool {
-        let none = |h: usize| self.alpha.get(h) == Some(&0) || self.beta.get(h) == Some(&0);
-        none(0) && none(1)
-    }
-}
-
 /// Filters a luma edge's 16 lines, each a lane of `rows` (p3, p2, p1, p0, q0, q1, q2, q3), with
 /// `e`. Says whether any line was filtered; p3 and q3 are only read.
 #[inline(always)]
