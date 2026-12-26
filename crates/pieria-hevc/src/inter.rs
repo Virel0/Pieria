@@ -123,7 +123,7 @@ struct Fetch {
 const WINDOW: usize = 64 + 7;
 
 /// Samples after each line of a window that nothing is worked out from, so that vectors, which
-/// take whole registers, find samples there.
+/// take whole registers, find samples there, and whole registers can be written.
 const SPARE: usize = 32;
 
 /// Interpolates `f` from `src` into `out`, a line of `f.w` after another, at 14 bits
@@ -196,20 +196,34 @@ fn surround<S: Sample>(
     // The columns left of the plane, and those before the ones right of it.
     let left = (-x).clamp(0, w as i32) as usize;
     let right = (last_x + 1 - x).clamp(0, w as i32) as usize;
-    for (line, to) in lines_mut(window, 0, stride, w).take(h).enumerate() {
+    let start = x.clamp(0, last_x) as usize;
+    for (line, to) in window.chunks_exact_mut(stride).take(h).enumerate() {
         let line = (y + line as i32).clamp(0, last_y) as usize;
         let from = src.at(0, line);
         let Some(from) = data.get(from..from + src.width) else {
             return;
         };
-        let start = x.clamp(0, last_x) as usize;
-        let (before, rest) = to.split_at_mut(left.min(to.len()));
-        let (inside, after) = rest.split_at_mut(right.saturating_sub(left));
-        before.fill(from.first().copied().unwrap_or_default());
+        if left > 0 {
+            pad(to, left, from.first());
+        }
+        let inside = to.get_mut(left..right.max(left)).unwrap_or_default();
         if let Some(from) = from.get(start..start + inside.len()) {
             inside.copy_from_slice(from);
         }
-        after.fill(from.last().copied().unwrap_or_default());
+        if right < w {
+            let to = to.get_mut(right..).unwrap_or_default();
+            pad(to, w - right, from.last());
+        }
+    }
+}
+
+/// Fills the first `n` of `to` with `value`, and as many after them as make the count a multiple of
+/// sixteen.
+#[inline(always)]
+fn pad<S: Sample>(to: &mut [S], n: usize, value: Option<&S>) {
+    let sixteen = [value.copied().unwrap_or_default(); 16];
+    for to in to.as_chunks_mut::<16>().0.iter_mut().take(n.div_ceil(16)) {
+        *to = sixteen;
     }
 }
 
