@@ -37,8 +37,65 @@ fn unsupported_audio() -> Error {
     }
 }
 
+// The requested input speakers can differ from every available AAC output.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Bed {
+    Front,
+    Quad,
+    Matching(HostAac),
+}
+
+impl Bed {
+    pub(super) fn parse(selector: &str) -> Option<Self> {
+        match selector {
+            "aac-mix30" => Some(Self::Front),
+            "aac-mixquad" => Some(Self::Quad),
+            "aac-mix51" => Some(Self::Matching(HostAac::Surround51)),
+            "aac-mix71" => Some(Self::Matching(HostAac::Surround71)),
+            _ => None,
+        }
+    }
+
+    fn positions(self) -> &'static [u32] {
+        use pieria_probe::speakers::{C, L, LS, R, RS};
+        match self {
+            Self::Front => &[L, R, C],
+            Self::Quad => &[L, R, LS, RS],
+            Self::Matching(_) => &[],
+        }
+    }
+
+    fn accepts(self, a: &pieria_probe::Audio) -> bool {
+        match self {
+            Self::Matching(HostAac::Surround71) => seven_one(a),
+            Self::Matching(layout) => {
+                a.channels == Some(u32::from(layout.channels()))
+                    && a.speakers == pieria_probe::speakers::from_aac(layout.channels())
+            }
+            _ => {
+                let expected = self.positions();
+                a.channels == Some(expected.len() as u32)
+                    && a.speakers == Some(expected.iter().fold(0, |mask, s| mask | s))
+            }
+        }
+    }
+
+    fn decoded(self, speakers: &[u32]) -> bool {
+        match self {
+            Self::Matching(HostAac::Stereo) => {
+                speakers == [pieria_probe::speakers::L, pieria_probe::speakers::R]
+            }
+            Self::Matching(layout) => speakers.len() == usize::from(layout.channels()),
+            _ => {
+                let expected = self.positions();
+                speakers.len() == expected.len() && expected.iter().all(|s| speakers.contains(s))
+            }
+        }
+    }
+}
+
 pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usize>, Failure> {
-    let Some(layout) = request.mix_from.or(request.aac) else {
+    let Some(output) = request.aac else {
         return Ok(None);
     };
     let stream = request
@@ -51,17 +108,18 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
     let Details::Audio(a) = &stream.details else {
         return Err(failure(unsupported_audio()));
     };
-    if request.mix_from.is_some()
-        && (!matches!(a.bit_depth, Some(16 | 24))
-            || (layout == HostAac::Surround51 && a.speakers != pieria_probe::speakers::from_aac(6)))
-    {
+    let bed = request.mix_from.unwrap_or(Bed::Matching(output));
+    if request.mix_from.is_some() && (!matches!(a.bit_depth, Some(16 | 24)) || !bed.accepts(a)) {
         return Err(failure(unsupported_audio()));
     }
     let compatible = match stream.codec {
-        Codec::TrueHd => match layout {
-            HostAac::Stereo => matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none()),
-            HostAac::Surround51 => a.channels == Some(6) && a.atmos == Some(false),
-            HostAac::Surround71 => a.atmos == Some(false) && seven_one(a),
+        Codec::TrueHd => match bed {
+            Bed::Front | Bed::Quad => false,
+            Bed::Matching(HostAac::Stereo) => {
+                matches!(a.channels, Some(1..=8)) || (mp4 && a.channels.is_none())
+            }
+            Bed::Matching(HostAac::Surround51) => a.channels == Some(6) && a.atmos == Some(false),
+            Bed::Matching(HostAac::Surround71) => a.atmos == Some(false) && seven_one(a),
         },
         // The channel count alone cannot distinguish a normal surround bed
         // from a height pair. Leave DTS:X and uncertain layouts to the caller.
@@ -69,11 +127,7 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
             a.profile == Some(AudioProfile::DtsHdMa)
                 && a.dts_x == Some(false)
                 && matches!(a.bit_depth, Some(16 | 24))
-                && a.channels == Some(u32::from(layout.channels()))
-                && match layout {
-                    HostAac::Surround71 => seven_one(a),
-                    _ => a.speakers == pieria_probe::speakers::from_aac(layout.channels()),
-                }
+                && bed.accepts(a)
         }
         _ => false,
     };
@@ -142,7 +196,7 @@ pub(super) fn render(
         .or_else(|| end_ns.and_then(|v| i64::try_from(v).ok()))
         .ok_or_else(invalid)?;
     let output = request.aac.ok_or_else(unsupported_audio)?;
-    let bed = request.mix_from.unwrap_or(output);
+    let bed = request.mix_from.unwrap_or(Bed::Matching(output));
     let mut window = Window::new(from, to, output, limits)?;
     let needed = window.end + LOOKAHEAD;
     let sound = around(needed.saturating_mul(SECOND) / i64::from(RATE))?;
@@ -175,11 +229,7 @@ pub(super) fn render(
                 return Err(unsupported_audio());
             };
             let (rate, channels) = (block.sample_rate, block.channels);
-            if *codec == Codec::Dts
-                && (channels != bed.channels()
-                    || (bed == HostAac::Stereo
-                        && speakers != [pieria_probe::speakers::L, pieria_probe::speakers::R]))
-            {
+            if *codec == Codec::Dts && !bed.decoded(speakers) {
                 return Err(unsupported_audio());
             }
             if rate != RATE
@@ -196,13 +246,13 @@ pub(super) fn render(
             };
             // Validate the decoded positions even for stereo output. Mixing uses
             // the original speaker order to find the weight of each plane.
-            if bed == HostAac::Surround71 {
+            if bed == Bed::Matching(HostAac::Surround71) {
                 let order = seven_order(speakers)?;
                 if request.mix_from.is_none() {
                     return window.add(audio, at, &order).map(more);
                 }
             }
-            if bed == HostAac::Surround51 {
+            if bed == Bed::Matching(HostAac::Surround51) {
                 let order = surround_order(speakers)?;
                 if request.mix_from.is_none() {
                     return window.add(audio, at, &order).map(more);
@@ -563,8 +613,47 @@ mod tests {
     }
 
     #[test]
-    fn master_audio_decodes_the_lossless_bed_for_both_layouts() {
+    fn smaller_dts_beds_require_the_right_speakers_at_probe_and_decode() {
+        use pieria_probe::speakers::{C, L, LFE1, LS, LSR, R, RS, RSR};
+        let front =
+            include_bytes!("../../../../pieria-dts/tests/files/xll-common.dtshd").as_slice();
+        let quad = include_bytes!("../../../../pieria-dts/tests/files/xll-16bit.dtshd").as_slice();
+        for (source, kind, good, wrong) in [
+            (front, "aac-mix30:0", &[C, L, R][..], &[L, R, LFE1][..]),
+            (quad, "aac-mixquad:0", &[L, R, LS, RS], &[L, R, LSR, RSR]),
+        ] {
+            let mut report = pieria_probe::probe(source, &Limits::default()).unwrap();
+            let parse_audio =
+                |arg: &str| parse("init-source".as_ref(), &["1".into(), arg.into()]).unwrap();
+            let request = parse_audio(kind);
+            assert!(matches!(selection(&request, &report), Ok(Some(0))));
+            assert_eq!(request.aac.unwrap().channels(), 2);
+            assert!(selection(&parse_audio("aac:0"), &report).is_err());
+            let bed = request.mix_from.unwrap();
+            assert!(bed.decoded(good));
+            assert!(!bed.decoded(wrong));
+            let mut duplicate = good.to_vec();
+            duplicate[0] = duplicate[1];
+            assert!(!bed.decoded(&duplicate));
+            let Details::Audio(a) = &mut report.streams[0].details else {
+                unreachable!()
+            };
+            a.speakers = Some(wrong.iter().fold(0, |mask, s| mask | s));
+            assert!(selection(&request, &report).is_err());
+        }
+    }
+
+    #[test]
+    fn master_audio_decodes_the_requested_lossless_beds() {
         for (source, choice) in [
+            (
+                include_bytes!("../../../../pieria-dts/tests/files/xll-common.dtshd").as_slice(),
+                "aac-mix30:0",
+            ),
+            (
+                include_bytes!("../../../../pieria-dts/tests/files/xll-16bit.dtshd").as_slice(),
+                "aac-mixquad:0",
+            ),
             (
                 include_bytes!("../../../../pieria-dts/tests/files/xll-prediction.dtshd")
                     .as_slice(),
