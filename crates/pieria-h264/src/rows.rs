@@ -48,6 +48,7 @@ impl<'f> Rows<'f> {
 
     /// Counts macroblock `mb` as decoded, then filters each row whose next row is decoded too,
     /// and publishes the rows that makes final. A macroblock decoded again counts once.
+    #[inline]
     pub(crate) fn decoded(&mut self, pic: &mut Current, mb: usize) {
         let Some(c) = self.counted.get_mut(mb) else {
             return;
@@ -58,7 +59,16 @@ impl<'f> Rows<'f> {
         *c = true;
         if let Some(n) = self.per_row.get_mut(pic.column_row(mb).1) {
             *n += 1;
+            if *n < pic.mbs_x {
+                return;
+            }
         }
+        self.row_decoded(pic);
+    }
+
+    /// What [`Rows::decoded`] does where a row's last macroblock was decoded.
+    #[inline(never)]
+    fn row_decoded(&mut self, pic: &mut Current) {
         let before = self.decoded;
         while self.per_row.get(self.decoded) == Some(&pic.mbs_x) {
             self.decoded += 1;

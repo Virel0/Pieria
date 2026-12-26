@@ -279,11 +279,17 @@ impl Frame {
     }
 
     /// Waits until the first `n` rows are published (all of them, for `n` past the picture).
+    #[inline]
     pub(crate) fn wait(&self, n: usize) {
         let n = n.min(self.mbs_y);
-        if self.published.load(Ordering::Acquire) >= n {
-            return;
+        if self.published.load(Ordering::Acquire) < n {
+            self.wait_long(n);
         }
+    }
+
+    /// [`Frame::wait`] for rows that weren't published when it looked.
+    #[cold]
+    fn wait_long(&self, n: usize) {
         let mut done = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         while *done < n {
             done = self.more.wait(done).unwrap_or_else(PoisonError::into_inner);
