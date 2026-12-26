@@ -82,3 +82,19 @@ fn no_sum_of_a_16x16_macroblocks_passes_16_bits() {
         }
     }
 }
+
+#[test]
+fn no_level_costs_less_than_the_least() {
+    // Blocks go without a transform by this: were a level cheaper, they would lose it.
+    let mut least = u32::MAX;
+    for size in [16, 64] {
+        for at in 0..64 {
+            for level in [1, -1, 2] {
+                let mut levels = [0; 64];
+                levels[at] = level;
+                least = least.min(level_bits(&levels, size));
+            }
+        }
+    }
+    assert_eq!(least, LEAST_BITS);
+}

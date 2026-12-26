@@ -1,6 +1,7 @@
 //! The vector code beside its twins, for the `h264enc_simd` fuzz target to compare and the
 //! `kernels` example to time (see `docs/decisions/simd.md`). Not part of the crate's interface.
 
+use crate::deblock::Edge;
 use crate::interp::{Half, Plane};
 use crate::simd;
 
@@ -103,4 +104,40 @@ pub fn levels<const N: usize>(
     rounding: (i32, u32),
 ) -> [i16; N] {
     simd::levels(at.0, w, by, rounding)
+}
+
+/// What the deblocking filter is told of an edge: α and β, each line's tC0 with −1 for one that
+/// stays, and whether it is strong.
+pub type Told = ([u8; 2], [i8; 16], bool);
+
+fn edge(([alpha, beta], tc0, strong): Told) -> Edge {
+    Edge {
+        alpha,
+        beta,
+        tc0,
+        strong,
+    }
+}
+
+/// The deblocking filter on a luma edge between the first four lines of `samples` and the others,
+/// and on one across lines of eight.
+pub fn deblock_luma(at: Set, samples: &[[u8; 16]; 8], e: Told) -> [[[u8; 16]; 8]; 2] {
+    let (mut down, mut across) = (*samples, *samples);
+    simd::luma_down(at.0, &mut down, &edge(e));
+    let lines = across.as_flattened_mut().as_chunks_mut().0;
+    if let Some(lines) = lines.first_chunk_mut() {
+        simd::luma_across(at.0, lines, &edge(e));
+    }
+    [down, across]
+}
+
+/// The same on chroma edges, across lines of four.
+pub fn deblock_chroma(at: Set, samples: &[[u8; 16]; 4], e: Told) -> [[[u8; 16]; 4]; 2] {
+    let (mut down, mut across) = (*samples, *samples);
+    simd::chroma_down(at.0, &mut down, &edge(e));
+    let lines = across.as_flattened_mut().as_chunks_mut().0;
+    if let Some(lines) = lines.first_chunk_mut() {
+        simd::chroma_across(at.0, lines, &edge(e));
+    }
+    [down, across]
 }

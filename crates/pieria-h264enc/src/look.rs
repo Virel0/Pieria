@@ -423,8 +423,8 @@ fn moved(sums: &[u32], before: &[u32]) -> i16 {
     for by in std::iter::once(0).chain(-reach..=reach) {
         let skip = usize::from(by.unsigned_abs());
         let (a, b) = if by < 0 { (skip, 0) } else { (0, skip) };
-        let pairs = sums.iter().skip(a).zip(before.iter().skip(b));
-        let left: u64 = pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+        let (a, b) = (sums.get(a..), before.get(b..));
+        let left = apart(a.unwrap_or_default(), b.unwrap_or_default());
         let count = (sums.len() - skip) as u64;
         // The least for each of those compared.
         if u128::from(left) * u128::from(best.2) < u128::from(best.1) * u128::from(count) {
@@ -432,6 +432,16 @@ fn moved(sums: &[u32], before: &[u32]) -> i16 {
         }
     }
     best.0
+}
+
+/// The sum of absolute differences of `a` and `b` as far as both go. A picture's sums are below
+/// 2^23, so that those of some of them fit 32 bits, in which the compiler does several at once.
+fn apart(a: &[u32], b: &[u32]) -> u64 {
+    let of = |(a, b): (&[u32], &[u32])| {
+        let pairs = a.iter().zip(b);
+        u64::from(pairs.map(|(&a, &b)| a.abs_diff(b)).sum::<u32>())
+    };
+    a.chunks(64).zip(b.chunks(64)).map(of).sum()
 }
 
 #[cfg(test)]

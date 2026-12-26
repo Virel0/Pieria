@@ -6,7 +6,7 @@ synthetic clips, and writes one CSV row per encode for bd_rate.py
     python3 h264_speed.py --encoder PATH/h264_encode --work DIR [--qps 22,26,30,34]
         [--rates 3000000,5000000,...] [--source 3840x2160] [--height 1080] [--frames 60]
         [--runs 2] [--threads default] [--clips A,B,C,D] [--x264 name:OPTIONS] ...
-        [--skip-x264] [--vmaf]
+        [--skip-x264] [--vmaf] [--films DIR]
 
 With --qps both code at constant quantisers. With --rates both run the host app's command: each
 rate as target and cap with a buffer of two seconds, a key picture every six seconds, and with
@@ -14,12 +14,16 @@ rate as target and cap with a buffer of two seconds, a key picture every six sec
 a pipe: its times and memory are then the sums of both processes', and the longer wall time.
 
 Clip A is sharp and noisy, B is clean, C moves slowly under light noise, and D cuts between
-four scenes, one with fast motion. Each encode is decoded with ffmpeg and scored against its
-source, scaled the same way, with its ssim filter, and with --vmaf by its libvmaf; Pieria's
-reconstruction must equal the decoded frames. Wall time, processor time and peak memory come
-from os.wait4, of the fastest of --runs runs that write the stream alone. `low` is the least
-a decoder's buffer holds over the stream in hundredths of its size, by the leaky bucket of
-ITU-T H.264 annex C filled to nine tenths first; below 0 a picture comes late.
+four scenes, one with fast motion. E and F are what films are like at a host's rates: pictures
+from 60 s into Sintel and Big Buck Bunny (Blender Foundation, CC BY 3.0), brought to the source's
+size from the files DIR/sintel.mkv and DIR/bbb.mkv.
+
+Each encode is decoded with ffmpeg and scored against its source, scaled the same way, with its
+ssim filter, and with --vmaf by its libvmaf; Pieria's reconstruction must equal the decoded
+frames. Wall time, processor time and peak memory come from os.wait4, of the fastest of --runs
+runs that write the stream alone. `low` is the least a decoder's buffer holds over the stream in
+hundredths of its size, by the leaky bucket of ITU-T H.264 annex C filled to nine tenths first;
+below 0 a picture comes late.
 --x264 adds a setting with more libx264 options, such as `slices:-x264-params sliced-threads=1`.
 Standard library only; ffmpeg and ffprobe are found on PATH.
 """
@@ -35,6 +39,8 @@ import sys
 import time
 
 FPS = 30
+FILMS = {"E": "sintel.mkv", "F": "bbb.mkv"}
+FILM_FPS = 24
 QUIET = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
 MOVING = "mandelbrot=s=%s:r=%d:start_scale=0.4:end_scale=0.39,scroll=h=0.003:v=0.0017"
 PART = "trim=duration=1.5,setpts=PTS-STARTPTS"
@@ -52,8 +58,23 @@ CLIPS = {
 }
 
 
-def raw(size):
-    return ["-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % size, "-r", str(FPS)]
+def raw(size, fps):
+    return ["-f", "rawvideo", "-pix_fmt", "nv12", "-s", "%dx%d" % size, "-r", str(fps)]
+
+
+def make(a, name, clip):
+    """Writes the pictures of clip `name` as NV12 to the file `clip`."""
+    if name in FILMS:
+        if not a.films:
+            sys.exit(f"clip {name} is made from a film: --films says where it is")
+        made = ["-ss", "60", "-i", os.path.join(a.films, FILMS[name]), "-map", "0:v:0"]
+        made += ["-vf", f"scale={a.source.replace('x', ':')}"]
+    else:
+        graph = CLIPS[name]
+        graph %= (a.source, FPS) * (graph.count("%") // 2)
+        made = ["-filter_complex", graph]
+    made += ["-frames:v", str(a.frames), "-pix_fmt", "nv12", "-f", "rawvideo", clip]
+    run([*QUIET, *made])
 
 
 def run(*cmds):
@@ -80,9 +101,9 @@ def run(*cmds):
 
 def score(stream, source, work, vmaf):
     """SSIM of luma and of all planes, and VMAF if asked or else 0, of a stream against its
-    source, given as ffmpeg's options for it and the filter it goes through."""
-    options, scale = source
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-r", str(FPS), "-i", stream, *options]
+    source, given as ffmpeg's options for it, the filter it goes through and its rate."""
+    options, scale, fps = source
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-r", str(fps), "-i", stream, *options]
     graph = f"[1:v]{scale}[s];[0:v]format=yuv420p[e];[e][s]"
     text = subprocess.run(
         [*cmd, "-lavfi", graph + "ssim", "-f", "null", "-"],
@@ -124,7 +145,7 @@ def exact(cmds, stream, size, work):
     return same
 
 
-def low(stream, rate):
+def low(stream, rate, fps):
     """The least a buffer of two seconds at `rate` holds, in hundredths of it."""
     cmd = ["ffprobe", "-v", "error", "-show_entries", "packet=size", "-of", "csv=p=0", stream]
     text = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
@@ -132,11 +153,11 @@ def low(stream, rate):
     for line in text.split():
         held -= 8 * int(line.split(",")[0])
         least = min(least, held)
-        held = min(max(held, 0) + rate / FPS, 2 * rate)
+        held = min(max(held, 0) + rate / fps, 2 * rate)
     return f"{100 * least / (2 * rate):.1f}"
 
 
-def commands(a, clip, stream, quality, settings):
+def commands(a, clip, fps, stream, quality, settings):
     """The size coded, how the source is read and scaled, and each config's commands."""
     width, height = map(int, a.source.split("x"))
     size, scale = (width, height), "format=yuv420p"
@@ -144,14 +165,14 @@ def commands(a, clip, stream, quality, settings):
         # As the filter rounds -2: to the nearest even width.
         size = (2 * round(width * a.height / height / 2), a.height)
         scale = f"scale=-2:{a.height},{scale}"
-    source = [*raw((width, height)), "-i", clip]
+    source = [*raw((width, height), fps), "-i", clip]
     seconds = 6 if a.rates else 0
     x264 = ["-qp", quality]
     if a.rates:
         x264 = ["-profile:v", "high", "-b:v", quality, "-maxrate", quality]
         x264 += ["-bufsize", str(2 * int(quality)), "-force_key_frames", "expr:gte(t,n_forced*6)"]
         quality = f"{quality}:{quality}:{2 * int(quality)}"
-    ours = [a.encoder, "-" if a.height else clip, str(size[0]), str(size[1]), str(FPS), quality]
+    ours = [a.encoder, "-" if a.height else clip, str(size[0]), str(size[1]), str(fps), quality]
     ours = [[*ours, stream, a.threads, str(seconds), "3"]]
     if a.height:
         pipe = ["-vf", scale, "-pix_fmt", "nv12", "-f", "rawvideo", "-"]
@@ -160,7 +181,7 @@ def commands(a, clip, stream, quality, settings):
     for config, more in settings.items():
         start = [*QUIET, *source, "-vf", scale, "-c:v", "libx264", "-preset", "veryfast"]
         jobs[config] = [[*start, *x264, *more, stream]]
-    return size, (source, scale), jobs
+    return size, (source, scale, fps), jobs
 
 
 def main():
@@ -175,6 +196,7 @@ def main():
     p.add_argument("--source", default="1920x1080")
     p.add_argument("--height", type=int, default=0)
     p.add_argument("--clips", default="A,B,C,D")
+    p.add_argument("--films", help="the folder with the films that clips E and F are made from")
     p.add_argument("--x264", action="append", default=[], help="name:OPTIONS, another setting")
     p.add_argument("--skip-x264", action="store_true")
     p.add_argument("--vmaf", action="store_true")
@@ -189,20 +211,18 @@ def main():
     for name in a.clips.split(","):
         clip = os.path.join(a.work, f"{name}-{a.source}-{a.frames}.nv12")
         if not os.path.exists(clip):
-            graph = CLIPS[name]
-            graph %= (a.source, FPS) * (graph.count("%") // 2)
-            made = ["-filter_complex", graph, "-frames:v", str(a.frames)]
-            run([*QUIET, *made, "-pix_fmt", "nv12", "-f", "rawvideo", clip])
+            make(a, name, clip)
+        fps = FILM_FPS if name in FILMS else FPS
         for quality in (a.rates or a.qps).split(","):
-            size, source, jobs = commands(a, clip, stream, quality, settings)
+            size, source, jobs = commands(a, clip, fps, stream, quality, settings)
             for config, cmds in jobs.items():
                 wall, cpu, peak = min(run(*cmds) for _ in range(a.runs))
                 scores = score(stream, source, a.work, a.vmaf)
                 bits = os.path.getsize(stream)
-                least = low(stream, int(quality)) if a.rates else ""
+                least = low(stream, int(quality), fps) if a.rates else ""
                 same = exact(cmds, stream, size, a.work) if config.startswith("pieria") else ""
                 row = [f"{name}-{size[1]}" if a.rates else name, config]
-                row += ["rate" if a.rates else "qp", quality, a.frames, FPS, bits]
+                row += ["rate" if a.rates else "qp", quality, a.frames, fps, bits]
                 row += [*scores[:2], f"{scores[2]:.3f}", f"{wall:.3f}", f"{cpu:.2f}"]
                 out.writerow([*row, f"{peak:.0f}", same, least])
                 sys.stdout.flush()

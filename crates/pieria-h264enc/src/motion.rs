@@ -45,7 +45,9 @@ pub(crate) struct Search<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Found<const W: usize, const H: usize> {
     pub(crate) mv: Vector,
-    /// The transformed differences' sum and the vector's bits.
+    /// The transformed differences' sum.
+    pub(crate) apart: u32,
+    /// The same and the vector's bits.
     pub(crate) cost: u32,
     pub(crate) prediction: [[u8; W]; H],
 }
@@ -203,9 +205,11 @@ impl<'a> Search<'a> {
         let measure = |[dx, dy]: Vector| {
             let prediction = halves.at(at, [dx, dy]);
             let mv = [4 * ax + dx, 4 * ay + dy];
+            let apart = satd(block, &prediction);
             Found {
                 mv,
-                cost: satd(block, &prediction) + self.lambda.vector(mv, from),
+                apart,
+                cost: apart + self.lambda.vector(mv, from),
                 prediction,
             }
         };

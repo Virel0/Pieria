@@ -120,6 +120,10 @@ pub(crate) fn code_inter(
     for (b8, blocks) in BLOCK_XY.as_chunks::<4>().0.iter().enumerate() {
         let at = (b8 % 2 * 8, b8 / 2 * 8);
         let (wanted, before): ([[u8; 8]; 8], _) = (part(source, at), part(picture, at));
+        let without = squares(&wanted, &before);
+        if without <= lambda.of_squares(LEAST_BITS) {
+            continue;
+        }
         let (start, mut nonzero, mut coded) = (out.len(), 0, before);
         if eight {
             if let Some(block) = code_8x8(&wanted, &before, quant, out) {
@@ -142,9 +146,7 @@ pub(crate) fn code_inter(
             out.get(start..).unwrap_or_default(),
             if eight { 64 } else { 16 },
         );
-        if squares(&wanted, &before)
-            <= squares(&wanted, &coded).saturating_add(lambda.of_squares(bits))
-        {
+        if without <= squares(&wanted, &coded).saturating_add(lambda.of_squares(bits)) {
             out.truncate(start);
             continue;
         }
@@ -154,6 +156,10 @@ pub(crate) fn code_inter(
     }
     pattern
 }
+
+/// The least [`level_bits`] gives where there is a level: a prediction off by no more than these
+/// cost can't be mended for less, which most are, and needs no transform.
+const LEAST_BITS: u32 = 8;
 
 /// About how many bits the levels of blocks of `size`, in scan order, take, with what says that
 /// there are any.
@@ -376,13 +382,16 @@ pub(crate) fn code_inter_chroma(
     (qp, lambda): (u8, Lambda),
     out: &mut Vec<i16>,
 ) -> Pattern {
-    let mut chroma = Chroma::new(source, picture, Quant::new(chroma_qp(qp), false));
-    let start = out.len();
     let error = |picture: &[[[u8; 8]; 8]; 2]| {
         let both = source.iter().zip(picture);
         both.map(|(a, b)| squares(a, b)).sum::<u32>()
     };
     let none = error(picture);
+    if none <= lambda.of_squares(LEAST_BITS) {
+        return Pattern::default();
+    }
+    let mut chroma = Chroma::new(source, picture, Quant::new(chroma_qp(qp), false));
+    let start = out.len();
     let mut best = (Pattern::default(), *picture, none);
     loop {
         let from = out.len();

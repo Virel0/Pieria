@@ -4,11 +4,13 @@
 
 use crate::mb::{Kind, Mb, Vector};
 use crate::plane::{LIFT, LIFT_C, PAD, Strip};
+use crate::simd;
 use crate::tables::chroma_qp;
 
 mod filter;
 
-use filter::{Thresholds, chroma, luma};
+pub(crate) use filter::Edge;
+pub(crate) use filter::{chroma_across_twin, chroma_down_twin, luma_across_twin, luma_down_twin};
 
 /// α′ by `indexA` (table 8-16).
 const ALPHA: [u8; 52] = [
@@ -79,26 +81,41 @@ fn qp(mb: &Mb) -> u8 {
     if mb.kind == Kind::IPcm { 0 } else { mb.qp }
 }
 
-/// What the filter uses on an edge of `N` lines, if it changes anything there.
-fn thresholds<const N: usize>(bs: Strengths, qp: u8) -> Option<Thresholds<N>> {
+/// What the filter uses on an edge at the mean `qp`, whose lines from `quarter[n]` on have the
+/// strength `bs[n]`, if it changes anything there.
+fn thresholds(bs: Strengths, qp: u8, quarter: [usize; 16]) -> Option<Edge> {
     let index = usize::from(qp);
-    let of = |t: &[u8; 52]| t.get(index).map_or(0, |&v| i16::from(v));
+    let of = |t: &[u8; 52]| t.get(index).copied().unwrap_or(0);
     let (alpha, beta) = (of(&ALPHA), of(&BETA));
-    if bs == [0; 4] || alpha == 0 || beta == 0 {
+    if alpha == 0 || beta == 0 {
         return None;
     }
     let row = index.checked_sub(17).and_then(|i| TC0.get(i));
     let tc0 = bs.map(|bs| match usize::from(bs).checked_sub(1) {
-        Some(i) => row.and_then(|r| r.get(i)).map_or(0, |&v| i16::from(v)),
-        None => 0,
+        Some(i) => row.and_then(|r| r.get(i)).map_or(0, |&v| v as i8),
+        None => -1,
     });
-    let spread = |v: [i16; 4]| std::array::from_fn(|i| v.get(4 * i / N).copied().unwrap_or(0));
-    Some(Thresholds {
+    Some(Edge {
         alpha,
         beta,
-        bs: spread(bs.map(i16::from)),
-        tc0: spread(tc0),
+        tc0: quarter.map(|n| tc0.get(n).copied().unwrap_or(-1)),
+        strong: bs == [4; 4],
     })
+}
+
+/// The quarter of a luma edge each of its lines is in.
+const LUMA: [usize; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
+
+/// The same of a chroma edge's lines, Cb's and then Cr's.
+const CHROMA: [usize; 16] = [0, 0, 1, 1, 2, 2, 3, 3, 0, 0, 1, 1, 2, 2, 3, 3];
+
+/// Whether nothing within `mb` is filtered: one prediction for all of it and no levels.
+fn even(mb: &Mb) -> bool {
+    let same = |mv: &[Vector; 4]| mv.iter().all(|v| Some(v) == mv.first());
+    !mb.kind.intra()
+        && mb.nonzero == 0
+        && mb.mv.iter().all(same)
+        && mb.lists.iter().all(|l| Some(l) == mb.lists.first())
 }
 
 /// The strengths along the edge between the 4x4 blocks numbered `edge` − 1 and `edge` across or
@@ -154,8 +171,9 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
     let mut left: Option<&Mb> = None;
     for (column, mb) in mbs.iter().enumerate() {
         let up = above.and_then(|a| a.get(column));
+        let edges = if even(mb) { 1 } else { 4 };
         for (way, beside) in [(Way::Across, left), (Way::Down, up)] {
-            for edge in 0..4 {
+            for edge in 0..edges {
                 let beside = if edge == 0 { beside } else { None };
                 if edge == 0 && beside.is_none() || edge % 2 == 1 && mb.transform_8x8 {
                     // Chroma has no edge at the odd ones, so it misses none.
@@ -167,7 +185,7 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
                 }
                 let other = qp(beside.unwrap_or(mb));
                 let mean = |a: u8, b: u8| ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
-                if let Some(t) = thresholds::<16>(bs, mean(qp(mb), other)) {
+                if let Some(t) = thresholds(bs, mean(qp(mb), other), LUMA) {
                     let at = match way {
                         Way::Across => LIFT * stride + PAD + 16 * column + 4 * edge,
                         Way::Down => (LIFT + 4 * edge) * stride + PAD + 16 * column,
@@ -181,18 +199,16 @@ pub(crate) fn row(strip: &mut Strip, mbs: &[Mb], above: Option<&[Mb]>) {
                     continue;
                 }
                 let qp = mean(chroma_qp(qp(mb)), chroma_qp(other));
-                if let Some(t) = thresholds::<8>(bs, qp) {
+                if let Some(t) = thresholds(bs, qp, CHROMA) {
                     let (stride, pad) = (stride / 2, PAD / 2);
-                    for plane in &mut strip.c {
-                        match way {
-                            Way::Across => {
-                                let at = LIFT_C * stride + pad + 8 * column + 2 * edge;
-                                chroma_across(plane, stride, at, &t);
-                            }
-                            Way::Down => {
-                                let at = (LIFT_C + 2 * edge) * stride + pad + 8 * column;
-                                chroma_down(plane, stride, at, &t);
-                            }
+                    match way {
+                        Way::Across => {
+                            let at = LIFT_C * stride + pad + 8 * column + 2 * edge;
+                            chroma_across(&mut strip.c, stride, at, &t);
+                        }
+                        Way::Down => {
+                            let at = (LIFT_C + 2 * edge) * stride + pad + 8 * column;
+                            chroma_down(&mut strip.c, stride, at, &t);
                         }
                     }
                 }
@@ -209,88 +225,78 @@ fn line<const N: usize>(plane: &mut [u8], at: usize) -> Option<&mut [u8; N]> {
 }
 
 /// Filters the vertical luma edge left of sample `at`, over sixteen lines.
-fn luma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
+fn luma_across(plane: &mut [u8], stride: usize, at: usize, e: &Edge) {
     let mut lines = [[0; 8]; 16];
     for (i, into) in lines.iter_mut().enumerate() {
         if let Some(line) = line(plane, at - 4 + i * stride) {
             *into = *line;
         }
     }
-    let mut v = turned(&lines).map(|line| line.map(i16::from));
-    if !luma(&mut v, t) {
-        return;
-    }
-    let lines: [[u8; 8]; 16] = turned(&v.map(|line| line.map(|v| v as u8)));
-    for (i, from) in lines.iter().enumerate() {
-        if let Some(line) = line(plane, at - 4 + i * stride) {
-            *line = *from;
-        }
-    }
-}
-
-/// `lines` with lines and columns changed over.
-#[inline(always)]
-fn turned<const W: usize, const H: usize>(lines: &[[u8; W]; H]) -> [[u8; H]; W] {
-    let mut out = [[0; H]; W];
-    for (y, line) in lines.iter().enumerate() {
-        for (out, &s) in out.iter_mut().zip(line) {
-            if let Some(out) = out.get_mut(y) {
-                *out = s;
+    if simd::luma_across(simd::level(), &mut lines, e) {
+        for (i, from) in lines.iter().enumerate() {
+            if let Some(line) = line(plane, at - 4 + i * stride) {
+                *line = *from;
             }
         }
     }
-    out
 }
 
 /// Filters the horizontal luma edge above sample `at`, over sixteen samples.
-fn luma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<16>) {
-    let mut v = [[0i16; 16]; 8];
-    for (i, v) in v.iter_mut().enumerate() {
-        if let Some(line) = line::<16>(plane, at + i * stride - 4 * stride) {
-            *v = line.map(i16::from);
-        }
-    }
-    if !luma(&mut v, t) {
-        return;
-    }
-    // The outermost lines never change.
-    for (i, v) in v.iter().enumerate().skip(1).take(6) {
-        if let Some(line) = line(plane, at + i * stride - 4 * stride) {
-            *line = v.map(|v| v as u8);
-        }
-    }
-}
-
-/// Filters the vertical chroma edge left of sample `at`, over eight lines.
-fn chroma_across(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) {
-    let mut lines = [[0; 4]; 8];
+fn luma_down(plane: &mut [u8], stride: usize, at: usize, e: &Edge) {
+    let mut lines = [[0; 16]; 8];
     for (i, into) in lines.iter_mut().enumerate() {
-        if let Some(line) = line(plane, at - 2 + i * stride) {
+        if let Some(line) = line(plane, at + i * stride - 4 * stride) {
             *into = *line;
         }
     }
-    let mut v = turned(&lines).map(|line| line.map(i16::from));
-    chroma(&mut v, t);
-    let lines: [[u8; 4]; 8] = turned(&v.map(|line| line.map(|v| v as u8)));
-    for (i, from) in lines.iter().enumerate() {
-        if let Some(line) = line(plane, at - 2 + i * stride) {
-            *line = *from;
+    if simd::luma_down(simd::level(), &mut lines, e) {
+        // The outermost lines never change.
+        for (i, from) in lines.iter().enumerate().skip(1).take(6) {
+            if let Some(line) = line(plane, at + i * stride - 4 * stride) {
+                *line = *from;
+            }
         }
     }
 }
 
-/// Filters the horizontal chroma edge above sample `at`, over eight samples.
-fn chroma_down(plane: &mut [u8], stride: usize, at: usize, t: &Thresholds<8>) {
-    let mut v = [[0i16; 8]; 4];
-    for (i, v) in v.iter_mut().enumerate() {
-        if let Some(line) = line::<8>(plane, at + i * stride - 2 * stride) {
-            *v = line.map(i16::from);
+/// Filters the vertical chroma edges left of sample `at` of both planes, over eight lines each.
+fn chroma_across(planes: &mut [Vec<u8>; 2], stride: usize, at: usize, e: &Edge) {
+    let mut lines = [[0; 4]; 16];
+    for (plane, lines) in planes.iter_mut().zip(lines.as_chunks_mut::<8>().0) {
+        for (i, into) in lines.iter_mut().enumerate() {
+            if let Some(line) = line(plane, at - 2 + i * stride) {
+                *into = *line;
+            }
         }
     }
-    chroma(&mut v, t);
-    for (i, v) in v.iter().enumerate().skip(1).take(2) {
-        if let Some(line) = line(plane, at + i * stride - 2 * stride) {
-            *line = v.map(|v| v as u8);
+    if simd::chroma_across(simd::level(), &mut lines, e) {
+        for (plane, lines) in planes.iter_mut().zip(lines.as_chunks::<8>().0) {
+            for (i, from) in lines.iter().enumerate() {
+                if let Some(line) = line(plane, at - 2 + i * stride) {
+                    *line = *from;
+                }
+            }
+        }
+    }
+}
+
+/// Filters the horizontal chroma edges above sample `at` of both planes, over eight samples each.
+fn chroma_down(planes: &mut [Vec<u8>; 2], stride: usize, at: usize, e: &Edge) {
+    let mut lines = [[0; 16]; 4];
+    for (i, into) in lines.iter_mut().enumerate() {
+        for (plane, into) in planes.iter_mut().zip(into.as_chunks_mut::<8>().0) {
+            if let Some(line) = line(plane, at + i * stride - 2 * stride) {
+                *into = *line;
+            }
+        }
+    }
+    if simd::chroma_down(simd::level(), &mut lines, e) {
+        for (i, from) in lines.iter().enumerate().skip(1).take(2) {
+            for (plane, from) in planes.iter_mut().zip(from.as_chunks::<8>().0) {
+                if let Some(line) = line(plane, at + i * stride - 2 * stride) {
+                    *line = *from;
+                }
+            }
         }
     }
 }
