@@ -419,8 +419,6 @@ impl SliceDecoder<'_> {
     pub(crate) fn predict_intra(&mut self, c: usize, x: usize, y: usize, log2: u32, mode: u8) {
         let n = 1usize << log2;
         let depth = self.p.bit_depth;
-        let mut around = Around { line: [0; 129], n };
-        self.gather(&mut around, c, x, y);
         let distance = (i32::from(mode) - 26)
             .abs()
             .min((i32::from(mode) - 10).abs());
@@ -429,7 +427,13 @@ impl SliceDecoder<'_> {
             16 => 1,
             _ => 0,
         };
-        if c == 0 && mode != 1 && n != 4 && distance > threshold {
+        let smooth = c == 0 && mode != 1 && n != 4 && distance > threshold;
+        // The DC mode, and those between straight across and straight down, read no further than
+        // the block's own columns and lines, but for smoothing, which reads one sample more.
+        let far = smooth || !matches!(mode, 1 | 10..=26);
+        let mut around = Around { line: [0; 129], n };
+        self.gather(&mut around, c, x, y, far);
+        if smooth {
             let strong = self.sps.strong_intra_smoothing_enabled && n == 32;
             let tool = if around.smooth(strong, depth) {
                 Tool::IntraStrong
@@ -449,8 +453,9 @@ impl SliceDecoder<'_> {
     }
 
     /// Takes the samples `around` the block at (`x`, `y`) of component `c`, those that may not be
-    /// used filled in (8.4.4.2.2).
-    fn gather(&mut self, around: &mut Around, c: usize, x: usize, y: usize) {
+    /// used filled in (8.4.4.2.2). Without `far`, those beyond the block's own columns and lines
+    /// may hold anything.
+    fn gather(&mut self, around: &mut Around, c: usize, x: usize, y: usize, far: bool) {
         let (sub, n) = (usize::from(c > 0), around.n);
         let Some(plane) = self.pic.planes.get(c) else {
             return;
@@ -468,9 +473,12 @@ impl SliceDecoder<'_> {
         let left = in_x || (x > 0 && there(x - 1, y));
         let top = in_y || (y > 0 && there(x, y - 1));
         let corner = (in_x && in_y) || (x > 0 && y > 0 && there(x - 1, y - 1));
+        let whole = left && top && corner && !self.pps.constrained_intra_pred;
+        // Those further on also fill in for nearer ones that aren't there.
+        let far = far || !whole;
         // A row of coding tree blocks further down is decoded later.
-        let below = x > 0 && (y + n) & mask != 0 && there(x - 1, y + n);
-        let right = y > 0 && there(x + n, y - 1);
+        let below = far && x > 0 && (y + n) & mask != 0 && there(x - 1, y + n);
+        let right = far && y > 0 && there(x + n, y - 1);
         let below = if below {
             n.min(plane.height - y - n)
         } else {
@@ -489,8 +497,10 @@ impl SliceDecoder<'_> {
                 around.along(d.get(at..at + plane.width).unwrap_or_default(), x, n + right);
             });
         }
-        if left && top && corner && !self.pps.constrained_intra_pred {
-            around.extend(n + below, n + right);
+        if whole {
+            if far {
+                around.extend(n + below, n + right);
+            }
             return;
         }
         let none = |there: bool| if there { 0 } else { n };
