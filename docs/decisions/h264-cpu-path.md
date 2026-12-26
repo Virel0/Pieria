@@ -18,13 +18,13 @@ and handles them as it does a GPU's.
 - **9 and 10 bits, and the profiles above High:** with `auto` and no `--device`, `gpu-decode`,
   `trickplay` and `black-frames` send H.264 of 9 or 10 bits at 4:2:0 to the processor on every
   machine, as MPEG-2 always goes there: no GPU interface here decodes it, so with a GPU the job
-  would only end with status 4. A stream of 8 bits at 4:2:0 that says High 10 or High 4:2:2
-  goes there too, for the same reason: the GPU path takes only Baseline, Main and High (decided
+  would only end with status 4. A stream of 8 bits at 4:2:0 that says High 10 or High 4:2:2 goes
+  there too, for the same reason: the GPU path takes only Baseline, Main and High (decided
   2026-12-25). Every other 8-bit stream keeps the choice above. Where a file was probed
-  (`trickplay`, `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to its first
-  sequence parameter set, at most 16 MiB of them, and then decodes those first. Only an H.264
-  stream under `auto` is read ahead. A named GPU interface or `--device` still ends with status 4,
-  and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not.
+  (`trickplay`, `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to
+  its first sequence parameter set, at most 16 MiB of them, and then decodes those first. Only an
+  H.264 stream under `auto` is read ahead. A named GPU interface or `--device` still ends with
+  status 4, and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not.
   `transcode` sends them to the processor too, by the probe, and as with MPEG-2 (`transcode.md`)
   whatever `--device` says, which then numbers the encoder's GPU (decided 2026-12-25).
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
@@ -42,14 +42,15 @@ and handles them as it does a GPU's.
   - `transcode` leaves the segments already whole and listed and the list not ended, as it does
     when a GPU stops part way; the segment the picture fell in is neither written nor listed.
   `black-frames` prints nothing then, as on a GPU.
-- **Output:** the GPU path's. Each frame is NV12, or P010 at 9 and 10 bits, cropped, in
-  output order, with the tag of the unit its first slice came in, so `gpu-decode` writes the same bytes (raw or YUV4MPEG2), and
-  `trickplay`, `black-frames` and `transcode` time and use pictures as they use a GPU's. The
-  summary's `api` and the jobs' `decoder` say `cpu`; `gpu-decode`'s `device` says `processor`,
-  its setup time is 0, and its format (profile, level, sizes, `interlaced`) is the first
-  picture's sequence's, worked out as the GPU path works it out, with the depth the sequence
-  says (9 for 9 bits, written in P010's top bits, and as 10-bit samples in YUV4MPEG2). Its
-  stats are the GPU path's counters; the decoder's own damaged slices and concealed macroblocks aren't in the summary.
+- **Output:** the GPU path's. Each frame is NV12, or P010 at 9 and 10 bits, cropped, in output
+  order, with the tag of the unit its first slice came in, so `gpu-decode` writes the same bytes
+  (raw or YUV4MPEG2), and `trickplay`, `black-frames` and `transcode` time and use pictures as they
+  use a GPU's. The summary's `api` and the jobs' `decoder` say `cpu`; `gpu-decode`'s `device` says
+  `processor`, its setup time is 0, and its format (profile, level, sizes, `interlaced`) is the
+  first picture's sequence's, worked out as the GPU path works it out, with the depth the sequence
+  says (9 for 9 bits, written in P010's top bits, and as 10-bit samples in YUV4MPEG2). Its stats
+  are the GPU path's counters; the decoder's own damaged slices and concealed macroblocks aren't in
+  the summary.
 - **Threads:** pictures decode on one thread more than the processors offered, at most 16, as
   ffmpeg's decoder takes (`threads.md`), or on `--threads` in `trickplay` and `black-frames`; `black-frames` then measures on one thread, as
   for MPEG-2, whose decoding threads already keep the processors busy.
@@ -99,14 +100,18 @@ chose the processor and the existing tests that accept either a GPU's result or 
 check the processor's result.
 
 At 9 and 10 bits (2026-12-24): `gpu-decode` with no `--api` writes the frames of four 10-bit
-streams (CAVLC, CABAC, MBAFF, field pictures), three of them from Matroska too, and of a 9-bit
-one as YUV4MPEG2, as ffmpeg's decoder does by CRC-32; `trickplay` takes the keyframes ffmpeg takes
-from a High 10 file, and `black-frames` gives every second of its four windows what ffmpeg's
+streams (CAVLC, CABAC, MBAFF, field pictures), three of them from Matroska too, and of a 9-bit one
+as YUV4MPEG2, as ffmpeg's decoder does by CRC-32; `trickplay` takes the keyframes ffmpeg takes from
+a High 10 file, and `black-frames` gives every second of its four windows what ffmpeg's
 `blackframe` gave, with the default threads, one and three. The choice is tested for every
 interface, codec and device, and the reading ahead for a stream cut before its first sequence
 parameter set, one with none, and one that turns to 10 bits after beginning at 8. An 8-bit High
 stream relabelled High 10 and High 4:2:2 is refused by the reader the GPU interfaces share, and
-written by `gpu-decode` with no `--api` as ffmpeg's decoder decodes the original (2026-12-25).
+written by `gpu-decode` with no `--api` as ffmpeg's decoder decodes the original (2026-12-25). On
+an x86-64 machine whose GPU decodes H.264 through VA-API, six 8-bit streams went to `vaapi` or were
+refused as before, and relabelled, all twelve went to `cpu` and gave the originals' bytes;
+`transcode` of 9- and 10-bit streams to H.264 and H.265, and of a relabelled one to H.264, gave
+every picture in order at the file's times, scaled or not (2026-12-25).
 
 Speed, on a 300-second 1080p High H.264 file made from `testsrc2` (B-frames, a keyframe every 4
 s), on a 16-core aarch64 machine against ffmpeg 9.0 with its default threads, median of three runs
