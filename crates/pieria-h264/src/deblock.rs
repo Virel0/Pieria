@@ -274,7 +274,9 @@ fn macroblock<S: Kept>(
     // Within the planes as held, which may start below the picture's top.
     let (luma_base, chroma_base) = (pic.planes.base(width, 16), pic.planes.base(cw, 8));
     let inner_luma = [table.at(qp(q)); 2];
-    let inner_chroma = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(q, q, comp)));
+    let inner_chroma = q
+        .chroma_offsets
+        .map(|offset| table.at(chroma_qpc::<S>(qp(q), i32::from(offset))));
     for (dir, (edges, p)) in bs.iter().zip(outer).enumerate() {
         let vertical = dir == 0;
         for (k, &b) in edges.iter().enumerate() {
