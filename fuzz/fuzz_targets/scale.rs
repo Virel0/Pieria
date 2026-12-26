@@ -1,13 +1,13 @@
-//! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places
-//! and a filter the first bytes choose, some of them refused: nothing panics, a picture comes out
-//! whole, the vector code gives its twins' bytes, and samples here and there are as near as integers
-//! allow to the filters' sums in 64-bit floats.
+//! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places,
+//! a filter and a matrix the first bytes choose, some of them refused: nothing panics, a picture
+//! comes out whole, the vector code gives its twins' bytes, and where colours are kept samples here
+//! and there are as near as integers allow to the filters' sums in 64-bit floats.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_scale::{Filter, Settings, twins};
+use pieria_scale::{Colour, Filter, Matrix, Settings, twins};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[w, h, to_w, to_h, form, sited], bytes)) = data.split_first_chunk::<6>() else {
@@ -27,6 +27,17 @@ fuzz_target!(|data: &[u8]| {
             Filter::Bicubic
         } else {
             Filter::Bilinear
+        },
+        colour: if form & 64 == 0 {
+            Colour::Keep
+        } else {
+            // Any coefficients, those no matrix has among them.
+            let part = |at: usize| bytes.get(at).map_or(0.2, |&b| f64::from(b) / 256.0);
+            let [from, to] = [0, 2].map(|at| Matrix {
+                kr: part(at),
+                kb: part(at + 1),
+            });
+            Colour::Matrix { from, to }
         },
     };
     let Ok(scalers) = twins::scalers(&settings, &Limits::default()) else {
@@ -55,7 +66,9 @@ fuzz_target!(|data: &[u8]| {
             None => first = Some(out),
         }
     }
-    let Some(out) = first else { return };
+    let Some(out) = first.filter(|_| settings.colour == Colour::Keep) else {
+        return;
+    };
     // The corners, the middle, and places the bytes choose.
     let some = bytes.iter().take(4).map(|&b| usize::from(b) * 997);
     for at in [0, out.len() / 2, out.len() - 1].into_iter().chain(some) {

@@ -3,11 +3,12 @@
 use std::arch::aarch64::{
     int16x8_t, int32x4_t, vaddq_s32, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_u8,
     vld1q_s16, vld1q_u8, vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmovl_u8,
-    vpaddq_s32, vqmovn_s32, vqmovun_s16, vqtbl1q_u8, vreinterpretq_s16_u8, vreinterpretq_s16_u16,
-    vreinterpretq_u8_s16, vreinterpretq_u16_u8, vshlq_s32, vshrq_n_u16, vst1_u8, vst1q_s16,
+    vpaddq_s32, vqmovn_s32, vqmovun_s16, vqshrn_high_n_s32, vqshrn_n_s32, vqtbl1q_u8,
+    vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_u8_s16, vreinterpretq_u16_u8,
+    vshlq_s32, vshrq_n_u16, vst1_u8, vst1q_s16,
 };
 
-use crate::plain;
+use crate::plain::{self, Mix};
 use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
 
 /// Calls a function compiled for NEON.
@@ -30,7 +31,17 @@ pub(super) fn down(rows: &[&[u8]], weights: &[i16], deep: bool, out: &mut [i16])
 
 /// [`plain::across`].
 pub(super) fn across(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
-    checked!(across_with(row, taps, bias, out));
+    checked!(across_eight(row, taps, bias, out));
+}
+
+/// [`plain::across_deep`].
+pub(super) fn across_deep(row: &[i16], taps: &Taps, out: &mut [i16]) {
+    checked!(across_fourteen(row, taps, out));
+}
+
+/// [`plain::mix`].
+pub(super) fn mix(rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
+    checked!(mix_with(rows, by, out));
 }
 
 /// Eight samples of `row` from the one at `x` on, in 16 bits each: zeros where it doesn't hold
@@ -107,16 +118,47 @@ fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], ou
 }
 
 #[target_feature(enable = "neon")]
-fn across_with(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
+fn across_eight(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
     let (blocks, rest) = out.as_chunks_mut::<8>();
     let done = 8 * blocks.len();
+    across_with(row, taps, bias, blocks, |block, sums| store(block, sums));
+    if !rest.is_empty() {
+        plain::across(done, row, taps, bias, out);
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn across_fourteen(row: &[i16], taps: &Taps, out: &mut [i16]) {
+    let (blocks, rest) = out.as_chunks_mut::<8>();
+    let done = 8 * blocks.len();
+    across_with(row, taps, plain::ONE / 2, blocks, |block, [low, high]| {
+        let row =
+            vqshrn_high_n_s32::<{ plain::SAMPLE }>(vqshrn_n_s32::<{ plain::SAMPLE }>(low), high);
+        // SAFETY: the array has the 16 bytes written.
+        unsafe { vst1q_s16(block.as_mut_ptr(), row) };
+    });
+    if !rest.is_empty() {
+        plain::across_deep(done, row, taps, out);
+    }
+}
+
+/// Puts the sums of each eight output samples, `bias` added, in `blocks` with `put`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn across_with<T>(
+    row: &[i16],
+    taps: &Taps,
+    bias: i32,
+    blocks: &mut [[T; 8]],
+    put: impl Fn(&mut [T; 8], [int32x4_t; 2]),
+) {
     let bias_4 = vdupq_n_s32(bias);
     if taps.each() == 1 {
         let by = taps.at(0).1.first().copied().unwrap_or(0);
         for (n, block) in blocks.iter_mut().enumerate() {
             let v = eight(row, PAD + 8 * n);
             let low = vmlal_n_s16(bias_4, vget_low_s16(v), by);
-            store(block, [low, vmlal_high_n_s16(bias_4, v, by)]);
+            put(block, [low, vmlal_high_n_s16(bias_4, v, by)]);
         }
     } else if !taps.fours().is_empty() {
         let (pairs, _) = taps.fours().as_chunks::<2>();
@@ -127,17 +169,33 @@ fn across_with(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
                 6 => fours.each_ref().map(|f| close::<3>(row, f)),
                 _ => fours.each_ref().map(|f| close::<PAIRS>(row, f)),
             };
-            store(block, sums.map(|s| vaddq_s32(s, bias_4)));
+            put(block, sums.map(|s| vaddq_s32(s, bias_4)));
         }
     } else {
         let mut each = taps.padded();
         for block in blocks {
             let low = vaddq_s32(four(row, &mut each), bias_4);
-            store(block, [low, vaddq_s32(four(row, &mut each), bias_4)]);
+            put(block, [low, vaddq_s32(four(row, &mut each), bias_4)]);
         }
     }
+}
+
+#[target_feature(enable = "neon")]
+fn mix_with(rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
+    let (blocks, rest) = out.as_chunks_mut::<8>();
+    let done = 8 * blocks.len();
+    let bias = vdupq_n_s32(by.bias);
+    for (n, block) in blocks.iter_mut().enumerate() {
+        let (mut low, mut high) = (bias, bias);
+        for (row, by) in rows.into_iter().zip(by.by) {
+            let row = eight(row, 8 * n);
+            low = vmlal_n_s16(low, vget_low_s16(row), by);
+            high = vmlal_high_n_s16(high, row, by);
+        }
+        store(block, [low, high]);
+    }
     if !rest.is_empty() {
-        plain::across(done, row, taps, bias, out);
+        plain::mix(done, rows, by, out);
     }
 }
 

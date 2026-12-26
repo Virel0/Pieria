@@ -58,7 +58,8 @@
 //!
 //! **Pictures.** `--scale WxH`, `--filter`, `--matrix` and `--tonemap` are `gpu-decode`'s;
 //! `--height H` scales to that height and the width ffmpeg's `scale=-2:H` gives (the nearest
-//! even number to the width that keeps the shape). The pictures are encoded at `--depth` bits,
+//! even number to the width that keeps the shape); pictures of an odd width or height, which no
+//! encoder here takes, are scaled to the even one below without either. The pictures are encoded at `--depth` bits,
 //! by default 8 for H.264 and for tone-mapped pictures, else the source's. `--subtitles` burns
 //! subtitles in as `gpu-decode` does, timed from the video stream's first picture.
 //!
@@ -69,8 +70,8 @@
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `cpu` is the processor's, for H.264 at 8 bits
 //! ([`encode::processor`]), which `auto` takes where no GPU's is usable. What decodes on the
-//! processor for it is scaled and changed from 10 bits to 8 there too, but tone-mapped, given
-//! another matrix or burned into only on a Vulkan GPU (status 4 without one). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
+//! processor for it is scaled, changed from 10 bits to 8 and given another matrix there too, but
+//! tone-mapped or burned into only on a Vulkan GPU (status 4 without one). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
 //! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index;
 //! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size
@@ -215,6 +216,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
     }
+    processing.scale = processing.scale.or(shown_even(details));
     let size = processing.scale.unwrap_or([details.width, details.height]);
     let aspect = aspect::written((&file, stream.id), details, size);
     options::check_api(o, &processing)?;

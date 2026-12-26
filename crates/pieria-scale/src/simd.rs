@@ -9,13 +9,15 @@
 //! - **Down** ([`down`]): eight columns at once in 16-bit lanes, multiplied and added into 32
 //!   bits, two rows at a time on x86-64.
 //! - **Across** ([`across`]): eight taps of a sample at a time, multiplied and added in pairs
-//!   into 32 bits, and four samples' sums added up together.
+//!   into 32 bits, and four samples' sums added up together. [`across_deep`] keeps 14 bits.
+//! - **Mix** ([`mix`]): eight samples of three rows at once, multiplied and added in pairs into
+//!   32 bits.
 //!
 //! No sum leaves its 32 bits: samples have at most 14 bits, and a filter's weights add up to at
 //! most 2^14, those above zero to less than a fifth more, which leaves rows filtered down within
 //! 16 bits too.
 
-use crate::plain;
+use crate::plain::{self, Mix};
 use crate::taps::Taps;
 
 #[cfg(target_arch = "aarch64")]
@@ -82,5 +84,23 @@ pub(crate) fn across(at: Level, row: &[i16], taps: &Taps, bias: i32, out: &mut [
         Kind::Scalar => plain::across(0, row, taps, bias, out),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::across(row, taps, bias, out),
+    }
+}
+
+/// [`plain::across_deep`] with the instructions of `at`.
+pub(crate) fn across_deep(at: Level, row: &[i16], taps: &Taps, out: &mut [i16]) {
+    match at.0 {
+        Kind::Scalar => plain::across_deep(0, row, taps, out),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::across_deep(row, taps, out),
+    }
+}
+
+/// [`plain::mix`] with the instructions of `at`.
+pub(crate) fn mix(at: Level, rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
+    match at.0 {
+        Kind::Scalar => plain::mix(0, rows, by, out),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::mix(rows, by, out),
     }
 }

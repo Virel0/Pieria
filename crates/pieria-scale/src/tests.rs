@@ -1,3 +1,4 @@
+use super::taps::{Along, Grid, MOST, PAD, Taps};
 use super::*;
 
 /// Pictures of `input` made `output`, 8 bits narrow range with chroma beside the left luma sample.
@@ -9,6 +10,7 @@ fn settings(input: [u32; 2], output: [u32; 2]) -> Settings {
         full_range: false,
         siting: [[0.0, 0.5]; 2],
         filter: Filter::Bicubic,
+        colour: Colour::Keep,
     }
 }
 
@@ -174,6 +176,82 @@ fn vector_code_gives_its_twins_pictures() {
     assert_eq!(tried, 28);
 }
 
+/// From BT.601's matrix to BT.709's.
+const MATRIX: Colour = Colour::Matrix {
+    from: Matrix {
+        kr: 0.299,
+        kb: 0.114,
+    },
+    to: Matrix {
+        kr: 0.2126,
+        kb: 0.0722,
+    },
+};
+
+#[test]
+fn vector_code_changes_colours_as_its_twins_do() {
+    for colour in [MATRIX] {
+        for (n, (input, output)) in [
+            ([96, 54], [64, 36]),
+            ([64, 48], [8, 6]),
+            ([37, 21], [37, 21]),
+            ([20, 34], [150, 34]),
+            ([1, 1], [2, 2]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (depth, full_range) in [(8, false), (10, false), (10, true)] {
+                let settings = Settings {
+                    depth,
+                    full_range,
+                    colour,
+                    ..settings(input, output)
+                };
+                let picture = noise(&settings, n as u32 + 1);
+                let made = simd::sets().into_iter().map(|at| {
+                    let mut out = Vec::new();
+                    let mut scaler = Scaler::at(at, &settings, &Limits::default()).unwrap();
+                    scaler.picture(&picture, &mut out).unwrap();
+                    out
+                });
+                let made: Vec<Vec<u8>> = made.collect();
+                assert_eq!(made[0].len(), samples(output));
+                assert!(made.windows(2).all(|w| w[0] == w[1]), "{settings:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_change_of_matrix_keeps_greys_and_moves_colours() {
+    let settings = Settings {
+        colour: MATRIX,
+        ..settings([16, 16], [16, 16])
+    };
+    let of = |[y, cb, cr]: [u8; 3]| {
+        let mut picture = vec![y; 256];
+        picture.extend([cb, cr].repeat(64));
+        let out = scaled(&settings, &picture);
+        [out[0], out[256], out[257]]
+    };
+    for grey in [0, 16, 100, 235, 255] {
+        assert_eq!(of([grey, 128, 128]), [grey, 128, 128]);
+    }
+    // Pure red, green and blue: the codes of each matrix, rounded.
+    for (from, to) in [
+        ([81, 90, 240], [63, 102, 240]),
+        ([145, 54, 34], [173, 42, 26]),
+        ([41, 240, 110], [32, 240, 118]),
+    ] {
+        let near = of(from)
+            .into_iter()
+            .zip(to)
+            .all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "{from:?}: {:?}", of(from));
+    }
+}
+
 #[test]
 fn no_sum_outgrows_its_integers() {
     let mut most = 0;
@@ -181,12 +259,20 @@ fn no_sum_outgrows_its_integers() {
         // From eight times smaller to four times larger, at every place a chroma sample sits.
         let input = (output * 7 % 641).clamp(output.div_ceil(4), output * 8);
         for (from, to) in [(0.0, 0.0), (0.5, 1.0), (1.0, 0.5)] {
-            for siting in [None, Some([from, to])] {
+            let [from, to] = [from, to].map(Grid::chroma);
+            for (from, to) in [
+                (Grid::LUMA, Grid::LUMA),
+                (from, to),
+                (from, Grid::LUMA),
+                (Grid::LUMA, to),
+            ] {
+                let every = |grid: Grid| grid.every as usize;
                 let along = Along {
-                    source: input as usize,
-                    count: output as usize,
+                    source: (input as usize).div_ceil(every(from)),
+                    count: (output as usize).div_ceil(every(to)),
                     ratio: f64::from(input) / f64::from(output),
-                    siting,
+                    from,
+                    to,
                 };
                 let taps = Taps::new(&along, Filter::Bicubic, f64::from(plain::ONE), 8);
                 assert!(taps.each() <= MOST);
@@ -220,6 +306,13 @@ fn what_no_scaler_takes_is_refused() {
         Settings { depth: 9, ..good },
         Settings {
             siting: [[0.0, f32::NAN], [0.0; 2]],
+            ..good
+        },
+        Settings {
+            colour: Colour::Matrix {
+                from: Matrix { kr: 0.5, kb: 0.5 },
+                to: Matrix { kr: 0.2, kb: 0.1 },
+            },
             ..good
         },
     ] {

@@ -252,8 +252,8 @@ pub(crate) const NO_SHADER: &str =
     "no Vulkan device found on the encoder's GPU to process the pictures on";
 
 /// Why it stops before processing them for the processor's encoder without a GPU.
-pub(crate) const ONLY_SCALES: &str = "without a Vulkan GPU, pictures are only scaled and changed \
-     from 10 bits to 8: tone mapping, another matrix and subtitles burned in need one";
+pub(crate) const ONLY_SCALES: &str = "without a Vulkan GPU, pictures are only scaled, changed \
+     from 10 bits to 8 and given another matrix: tone mapping and subtitles burned in need one";
 
 #[cfg(test)]
 mod tests;

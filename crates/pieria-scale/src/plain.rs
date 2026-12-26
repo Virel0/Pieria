@@ -9,8 +9,19 @@ pub(crate) const ONE: i32 = 1 << 14;
 /// The bits a row filtered down drops, from 8 bits a sample and from 10: 14 are left.
 pub(crate) const DOWN: [i32; 2] = [8, 10];
 
-/// The bits a filter across drops.
+/// The bits a filter across drops, and a [`Mix`], for samples of 8 bits.
 pub(crate) const ACROSS: i32 = 20;
+
+/// The bits a filter across drops for samples of 14.
+pub(crate) const SAMPLE: i32 = 14;
+
+/// A sum of three samples, each times its own weight, that makes one of 8 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mix {
+    pub(crate) by: [i16; 3],
+    /// Added before the last shift.
+    pub(crate) bias: i32,
+}
 
 /// The sample at `x` of a row at 8 bits, or `deep`, at 10 in the high bits of 16.
 fn sample(row: &[u8], x: usize, deep: bool) -> i32 {
@@ -34,9 +45,33 @@ pub(crate) fn down(start: usize, rows: &[&[u8]], weights: &[i16], deep: bool, ou
 
 /// Filters `row`, padded, across into `out` with `taps`, from its sample at `start` on.
 pub(crate) fn across(start: usize, row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
-    for (out, (first, weights)) in out.iter_mut().zip(taps.padded()).skip(start) {
-        let samples = row.get(first..).unwrap_or_default().iter().zip(weights);
-        let sum: i32 = samples.map(|(&s, &w)| i32::from(s) * i32::from(w)).sum();
+    for (out, sum) in out.iter_mut().skip(start).zip(sums(start, row, taps)) {
         *out = ((sum + bias) >> ACROSS).clamp(0, 255) as u8;
+    }
+}
+
+/// As [`across`] with weights that add up to [`ONE`], the samples put out with their 14 bits.
+pub(crate) fn across_deep(start: usize, row: &[i16], taps: &Taps, out: &mut [i16]) {
+    for (out, sum) in out.iter_mut().skip(start).zip(sums(start, row, taps)) {
+        *out = ((sum + ONE / 2) >> SAMPLE) as i16;
+    }
+}
+
+/// What the taps of each output sample from `start` on add up to.
+fn sums(start: usize, row: &[i16], taps: &Taps) -> impl Iterator<Item = i32> {
+    taps.padded().skip(start).map(|(first, weights)| {
+        let samples = row.get(first..).unwrap_or_default().iter().zip(weights);
+        samples.map(|(&s, &w)| i32::from(s) * i32::from(w)).sum()
+    })
+}
+
+/// Puts what `by` makes of each three samples of `rows` in `out`, from its sample at `start` on.
+pub(crate) fn mix(start: usize, rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
+    let [a, b, c] = rows;
+    let samples = a.iter().zip(b).zip(c).skip(start);
+    for (out, ((&a, &b), &c)) in out.iter_mut().skip(start).zip(samples) {
+        let of = [a, b, c].into_iter().zip(by.by);
+        let sum: i32 = of.map(|(s, w)| i32::from(s) * i32::from(w)).sum();
+        *out = ((sum + by.bias) >> ACROSS).clamp(0, 255) as u8;
     }
 }

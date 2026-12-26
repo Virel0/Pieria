@@ -231,6 +231,10 @@ done
 python3 split_fields.py mpeg2-fields-96x64.ts mpeg2-field-packets-96x64.ts timed
 python3 split_fields.py mpeg2-fields-96x64.ts mpeg2-untimed-fields-96x64.ts untimed
 crc mpeg2-fields-96x64.mkv
+# And that crate's stream of an odd size, which ffmpeg's encoder doesn't make either.
+# shellcheck disable=SC2086
+ffmpeg $quiet -fflags +genpts -r 25 -i ../../../pieria-mpeg2/tests/files/odd-49x37.m2v -c copy \
+  mpeg2-odd-49x37.mkv
 
 # Two sequences joined, with B pictures and other colour in each (matrix, transfer, range and
 # where chroma sits), so the first one's last pictures wait to be put out when the second one's
