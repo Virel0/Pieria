@@ -29,7 +29,14 @@ ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy -bsf:v h264_mp4toannexb -f h26
   h264-pyramid-176x144.h264
 crc h264-pyramid-176x144.h264
 
-# H.265 by libx265 the same way: B-pyramids of three B-frames, a CRA picture every 8 frames
+# H.264 at 30 frames a second, and 5 from the keyframe at 1 s on.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=64x48:rate=30 \
+  -vf 'select=lt(n\,30)+not(mod(n\,6)),format=yuv420p' -fps_mode vfr -t 2.6 -c:v libx264 \
+  -preset veryslow -crf 30 -bf 0 -force_key_frames 1 -bsf:v filter_units=remove_types=6 \
+  h264-uneven-64x48.mkv
+
+# H.265 by libx265 the same way as the first: B-pyramids of three B-frames, a CRA picture every 8 frames
 # whose leading pictures are RASL, SEI units dropped.
 x265='info=0:log-level=error'
 # shellcheck disable=SC2086

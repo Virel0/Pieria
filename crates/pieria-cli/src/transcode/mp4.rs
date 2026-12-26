@@ -4,7 +4,9 @@
 //! The samples are written to a file of their own beside OUT as they're encoded, a chunk of
 //! video then a chunk of audio per segment; at the end, OUT is put together under a temporary
 //! name (the file type, the movie box, then the samples copied after their header) and renamed
-//! into place. The video counts 90 kHz ticks, each picture lasting until the next; the audio its
+//! into place. The video counts 90 kHz ticks, each picture lasting until the next, and those coded
+//! in another order than they're shown in are decoded at a segment's times in order ([`order`]),
+//! the edit list starting where the first is shown; the audio its
 //! samples, its edit list skipping the AAC encoder's priming and what comes before the first
 //! picture, so both start together, or the sound behind an empty edit where it starts later.
 
@@ -18,6 +20,7 @@ use pieria_fmp4::{WholeTrack, file_type, whole_movie};
 use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup, audio_track, ticks, video_track};
+use super::order;
 use super::output::{Leftovers, Output};
 use super::units::ParameterSets;
 use crate::remux::output::write_failure;
@@ -31,6 +34,8 @@ const CLOCK: u32 = 90_000;
 struct Table {
     sizes: Vec<u32>,
     durations: Vec<u32>,
+    /// How long after its decoding each picture is shown, or before it.
+    shown: Vec<i32>,
     /// Whether each sample is a keyframe.
     sync: Vec<bool>,
     /// Each chunk's offset in the samples' file, and its count of samples.
@@ -125,14 +130,18 @@ impl<'a> Mp4File<'a> {
         };
         let [v, a] = &self.tables;
         let (video_chunks, audio_chunks) = (moved(v), moved(a));
+        // Moved on so that none is shown before it's decoded, as the edit list makes up for.
+        let sooner = v.shown.iter().map(|&s| s.saturating_neg()).max();
+        let sooner = sooner.unwrap_or(0).max(0);
+        let composition: Vec<i32> = v.shown.iter().map(|&s| s.saturating_add(sooner)).collect();
         let mut tracks = vec![WholeTrack {
             setup: &video_setup,
             sizes: &v.sizes,
             durations: &v.durations,
-            composition: &[],
+            composition: &composition,
             sync: &v.sync,
             chunks: &video_chunks,
-            media_start: 0,
+            media_start: u64::try_from(sooner).unwrap_or(0),
             trim: 0,
             delay: 0,
             roll: None,
@@ -200,12 +209,16 @@ impl Output for Mp4File<'_> {
             self.record = Some(sets.record(codec).map_err(failure)?);
         }
         self.chunk(0, segment.pictures.len())?;
-        for (i, p) in segment.pictures.iter().enumerate() {
+        let shown = order::shown(segment.pictures);
+        for (i, (p, &decoded)) in segment.pictures.iter().zip(&shown).enumerate() {
             self.first_ns.get_or_insert(p.ns);
-            let end = segment.pictures.get(i + 1).map_or(segment.end_ns, |n| n.ns);
-            let duration = ticks(end, CLOCK).saturating_sub(ticks(p.ns, CLOCK)).max(0);
+            let end = shown.get(i + 1).copied().unwrap_or(segment.end_ns);
+            let since = |ns| ticks(ns, CLOCK).saturating_sub(ticks(decoded, CLOCK));
+            let duration = since(end).max(0);
             if let Some(video) = self.tables.first_mut() {
                 video.sync.push(p.sample.keyframe);
+                let after = i32::try_from(since(p.ns)).map_err(|_| too_large())?;
+                video.shown.push(after);
             }
             let duration = u32::try_from(duration).map_err(|_| too_large())?;
             self.sample(0, &p.sample.data, duration)?;

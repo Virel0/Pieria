@@ -196,7 +196,8 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
     direct prediction by 8x8, two-way prediction, and the bits of the first and of later pictures
     (A.3.3). A macroblock has at most 8 vectors, where the strictest level allows 16 to two.
   - Parameter sets and VUI: constraint flags, cropping, timing, vector lengths, pictures reordered
-    and held (7.4.2.1.1, 7.4.2.2 and E.2.1). HRD parameters are left out, which stands for the
+    and held (7.4.2.1.1, 7.4.2.2 and E.2.1), and the pixels' shape where the caller gives one
+    (`Settings::sample_aspect_ratio`, as `Extended_SAR`). HRD parameters are left out, which stands for the
     level's own largest rate and buffer (E.2.2).
   - Order: the output of C.4 was run over the headers of 257 streams, up to three B pictures in a
     row, short and long, with key pictures at scene cuts and at given times. Every picture comes

@@ -8,6 +8,8 @@ mod common;
 use common::{encoded, moving};
 use pieria_core::{Error, Limits, Threads};
 use pieria_h264enc::{Frame, Rate, Settings, encode};
+use pieria_headers::h264::parse_sequence;
+use pieria_headers::nal::annex_b;
 
 const SETTINGS: Settings = Settings {
     width: 64,
@@ -16,6 +18,7 @@ const SETTINGS: Settings = Settings {
     rate: Rate::Quantiser(30),
     between: 3,
     reconstruction: false,
+    sample_aspect_ratio: None,
 };
 
 /// What starting an encoder of `settings` gives.
@@ -170,5 +173,32 @@ fn an_encoder_left_with_pictures_in_work_ends() {
             let stopped = std::panic::catch_unwind(|| run(|| panic!("as the test asks")));
             assert!(stopped.is_err());
         }
+    }
+}
+
+#[test]
+fn a_stream_says_its_pixels_shape_where_it_is_told_one() {
+    let raw = moving("pan", 64, 48, 1);
+    for shape in [None, Some([1280, 1281]), Some([64, 45])] {
+        let settings = Settings {
+            sample_aspect_ratio: shape,
+            ..SETTINGS
+        };
+        let coded = encoded(settings, 0, 1, &raw).unwrap();
+        let units = annex_b(&coded[0].data);
+        let sequence = units.iter().find(|u| u[0] & 0x1F == 7).unwrap();
+        let sps = parse_sequence(sequence, &Limits::default()).unwrap();
+        let vui = sps.vui.unwrap();
+        assert_eq!(vui.sample_aspect_ratio.map(<[u16; 2]>::from), shape);
+        // What follows it still reads.
+        assert!(vui.timing.is_some());
+    }
+    for shape in [[0, 1], [1, 0]] {
+        let settings = Settings {
+            sample_aspect_ratio: Some(shape),
+            ..SETTINGS
+        };
+        let refused = start(settings, &Limits::default());
+        assert!(matches!(refused, Err(Error::Invalid { .. })), "{shape:?}");
     }
 }

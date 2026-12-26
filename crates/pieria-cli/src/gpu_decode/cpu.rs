@@ -105,13 +105,25 @@ pub(crate) fn present(interface: Interface, limits: &Limits) -> bool {
 /// device's number in the order `pieria gpu` lists them.
 pub(crate) type Host<'g> = (&'g OnceCell<Gpu>, usize);
 
+/// Where frames decoded on the processor are processed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// On the processor, which only scales them and changes 10 bits to 8.
+    Here,
+    /// On the Vulkan device of this number, in the order `pieria gpu` lists them.
+    Device(usize),
+}
+
+/// The same, with where Vulkan is opened if it is a device.
+type Hosting<'g> = (&'g OnceCell<Gpu>, Place);
+
 /// `cpu` as the jobs take a decoder, its frames, NV12 or P010, processed on `host` if there is
 /// one ([`Hosted`]).
-fn decoder<'g>(cpu: CpuDecoder<'g>, host: Option<Host<'g>>, limits: &Limits) -> Decoder<'g> {
+fn decoder<'g>(cpu: CpuDecoder<'g>, host: Option<Hosting<'g>>, limits: &Limits) -> Decoder<'g> {
     let cpu = Decoder::Cpu(Box::new(cpu));
     match host {
-        Some((vulkan, device)) => {
-            Decoder::Hosted(Box::new(Hosted::on_device(cpu, vulkan, device, limits)))
+        Some((vulkan, place)) => {
+            Decoder::Hosted(Box::new(Hosted::placed(cpu, vulkan, place, limits)))
         }
         None => cpu,
     }
@@ -123,6 +135,17 @@ pub(crate) fn with_decoder<R>(
     codec: Codec,
     (threads, limits): (Option<Threads>, &Limits),
     host: Option<Host<'_>>,
+    body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
+) -> Result<R, Stopped> {
+    let host = host.map(|(vulkan, device)| (vulkan, Place::Device(device)));
+    with_decoder_at(codec, (threads, limits), host, body)
+}
+
+/// [`with_decoder`], the frames processed at the place `host` says.
+pub(crate) fn with_decoder_at<R>(
+    codec: Codec,
+    (threads, limits): (Option<Threads>, &Limits),
+    host: Option<Hosting<'_>>,
     body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
 ) -> Result<R, Stopped> {
     let ran = match codec {

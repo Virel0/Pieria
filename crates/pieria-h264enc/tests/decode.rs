@@ -91,6 +91,7 @@ fn cases() -> Vec<Case> {
                 rate,
                 between: between.parse().unwrap(),
                 reconstruction: true,
+                sample_aspect_ratio: None,
             },
             interval: interval.parse().unwrap(),
             frames: frames.parse().unwrap(),
@@ -146,6 +147,7 @@ fn quality_and_size_follow_the_quantiser() {
             rate: Rate::Quantiser(qp),
             between: 0,
             reconstruction: true,
+            sample_aspect_ratio: None,
         };
         let (stream, frames) = joined(&encoded(settings, 0, 1, &raw).unwrap());
         let error: u64 = raw
@@ -174,6 +176,7 @@ fn a_long_stream_with_one_key_picture_decodes_to_its_reconstruction() {
             rate: Rate::Quantiser(30),
             between,
             reconstruction: true,
+            sample_aspect_ratio: None,
         };
         let raw = moving("pan", 32, 32, frames);
         let coded = encoded(settings, 0, 2, &raw).unwrap();

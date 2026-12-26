@@ -91,6 +91,8 @@ pub(crate) struct Shape {
     level: u8,
     /// The most bits a picture may take at that level (A.3.3).
     pub(crate) most: u64,
+    /// The pixels' shape, width to height, where the stream is to say it.
+    pub(crate) aspect: Option<[u16; 2]>,
 }
 
 /// The reference pictures kept where B pictures are predicted from others: the ones before and
@@ -144,6 +146,7 @@ impl Shape {
             between,
             level,
             most: samples / least,
+            aspect: None,
         })
     }
 
@@ -203,10 +206,15 @@ impl Shape {
         w.trailing()
     }
 
-    /// `vui_parameters()` (E.1.1): the frame rate, and how many pictures a decoder has to hold
-    /// before it can show one.
+    /// `vui_parameters()` (E.1.1): the pixels' shape, the frame rate, and how many pictures a
+    /// decoder has to hold before it can show one.
     fn usability(&self, w: &mut BitWriter) {
-        w.flag(false); // aspect_ratio_info_present_flag
+        w.flag(self.aspect.is_some()); // aspect_ratio_info_present_flag
+        if let Some([width, height]) = self.aspect {
+            w.u(8, 255); // aspect_ratio_idc: Extended_SAR (table E-1)
+            w.u(16, u32::from(width)); // sar_width
+            w.u(16, u32::from(height)); // sar_height
+        }
         w.flag(false); // overscan_info_present_flag
         w.flag(false); // video_signal_type_present_flag
         w.flag(false); // chroma_loc_info_present_flag

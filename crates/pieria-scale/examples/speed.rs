@@ -1,0 +1,48 @@
+//! Times the scaler on made pictures with each instruction set the processor has:
+//!
+//!     cargo run --release --features twins --example speed -- 1920x1080 1280x720 8 200
+//!
+//! prints the milliseconds a picture takes, the twins' first.
+
+#![allow(clippy::print_stdout, clippy::unwrap_used, reason = "a benchmark")]
+
+use std::time::Instant;
+
+use pieria_core::Limits;
+use pieria_scale::{Filter, Settings, twins};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [input, output, depth, count] = args.as_slice() else {
+        println!("speed INPUT OUTPUT 8|10 PICTURES");
+        return;
+    };
+    let size = |text: &str| {
+        let (w, h) = text.split_once('x').unwrap();
+        [w, h].map(|side| side.parse::<u32>().unwrap())
+    };
+    let settings = Settings {
+        input: size(input),
+        output: size(output),
+        depth: depth.parse().unwrap(),
+        full_range: false,
+        siting: [[0.0, 0.5]; 2],
+        filter: Filter::Bicubic,
+    };
+    let [w, h] = settings.input;
+    let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
+    let bytes = samples * if settings.depth > 8 { 2 } else { 1 };
+    let picture: Vec<u8> = (0..bytes)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let count: u32 = count.parse().unwrap();
+    for mut scaler in twins::scalers(&settings, &Limits::default()).unwrap() {
+        let mut out = Vec::new();
+        let start = Instant::now();
+        for _ in 0..count {
+            scaler.picture(&picture, &mut out).unwrap();
+        }
+        let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(count);
+        println!("{each:.3} ms");
+    }
+}

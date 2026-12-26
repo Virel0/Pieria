@@ -29,6 +29,9 @@ pub struct Settings {
     pub between: u8,
     /// Whether each [`Coded`] gives the picture as decoders reconstruct it.
     pub reconstruction: bool,
+    /// The pixels' shape, width to height, neither 0, for the stream to say: none for square
+    /// pixels or where it isn't known.
+    pub sample_aspect_ratio: Option<[u16; 2]>,
 }
 
 /// A picture to encode: 4:2:0 at 8 bits as NV12, without padding.
@@ -122,7 +125,8 @@ pub fn encode<T>(
         Rate::Quantiser(_) => [0; 2],
         Rate::Bits { most, buffer, .. } => [most, buffer],
     };
-    let shape = Shape::new(size, [num, den], between, promised)?;
+    let mut shape = Shape::new(size, [num, den], between, promised)?;
+    shape.aspect = settings.sample_aspect_ratio;
     let wrong = match settings.rate {
         Rate::Quantiser(qp) => qp > MAX_QP,
         // A buffer has to hold a picture's time of what fills it.
@@ -132,7 +136,8 @@ pub fn encode<T>(
             buffer,
         } => target == 0 || most < target || buffer < most * u64::from(den) / u64::from(num),
     };
-    if wrong || between > PYRAMID {
+    let no_shape = settings.sample_aspect_ratio.is_some_and(|a| a.contains(&0));
+    if wrong || no_shape || between > PYRAMID {
         return Err(Error::Invalid {
             at: 0,
             what: "H.264 encoder settings",
@@ -451,6 +456,7 @@ mod tests {
             rate: Rate::Quantiser(30),
             between: 3,
             reconstruction: true,
+            sample_aspect_ratio: None,
         };
         let (y, uv) = ([90; 64 * 48], [128; 64 * 24]);
         let threads = Threads::new(4);
@@ -488,6 +494,7 @@ mod tests {
             rate: Rate::Quantiser(20),
             between: 0,
             reconstruction: false,
+            sample_aspect_ratio: None,
         };
         // Black and white by turns, sample by sample.
         let y: Vec<u8> = (0..176 * 144)
@@ -520,6 +527,7 @@ mod tests {
             rate: Rate::Quantiser(30),
             between: 0,
             reconstruction: false,
+            sample_aspect_ratio: None,
         };
         let (y, uv) = ([90; 64 * 48], [128; 64 * 24]);
         encode(settings, Threads::new(1), &Limits::default(), |encoder| {
@@ -564,6 +572,7 @@ mod tests {
             rate: Rate::Quantiser(30),
             between: 3,
             reconstruction: false,
+            sample_aspect_ratio: None,
         };
         let (y, uv) = ([90; 64 * 48], [128; 64 * 24]);
         let result = encode(settings, Threads::new(3), &Limits::default(), |encoder| {

@@ -7,7 +7,7 @@
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
 //!                  --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
 //!                  [--format ts|fmp4] [--offset-ms MS]
-//!                  [--api auto|vulkan|vaapi|nvdec|cpu] [--encoder auto|vulkan|vaapi|nvenc]
+//!                  [--api auto|vulkan|vaapi|nvdec|cpu] [--encoder auto|vulkan|vaapi|nvenc|cpu]
 //!                  [--quality-level L] [--preset p1..p7]
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
@@ -67,7 +67,10 @@
 //! decoding on the processor on the GPU `--device` numbers, or else the first that lists
 //! encoding of the codec and opens for the settings, settled before decoding starts; `vaapi`,
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
-//! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
+//! `--preset`, P4 by default). `cpu` is the processor's, for H.264 at 8 bits
+//! ([`encode::processor`]), which `auto` takes where no GPU's is usable. What decodes on the
+//! processor for it is scaled and changed from 10 bits to 8 there too, but tone-mapped, given
+//! another matrix or burned into only on a Vulkan GPU (status 4 without one). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
 //! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index;
 //! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size
@@ -124,6 +127,7 @@ pub(crate) mod hls;
 mod matroska;
 mod mp4;
 pub(crate) mod options;
+mod order;
 mod output;
 mod placement;
 mod reading;
@@ -231,13 +235,13 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let sound = sound((&source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
-    let settled = decoding(
+    let settled = decoding_anywhere(
         o,
         &processing,
         (codec, details),
         (depth, frame_rate, plan.gop),
     )?;
-    let process_on = processed_on(o, &processing, settled)?;
+    let process_on = place(o, &processing, (settled, [details.width, details.height]))?;
     let written = AtomicBool::new(false);
     let encoding = |settled| -> Result<Encoding<'_>, Failure> {
         Ok(Encoding {
@@ -335,7 +339,7 @@ fn output<'a>(
 /// saying whether it does.
 fn run_threads(
     o: &Options,
-    (api, process_on, plan, lending): (Api, Option<usize>, &Plan, &Cell<bool>),
+    (api, process_on, plan, lending): (Api, Option<cpu::Place>, &Plan, &Cell<bool>),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: Encoding<'_>,
     sound: Option<&Sound>,
@@ -352,7 +356,7 @@ fn run_threads(
     };
     let vulkan = OnceCell::new();
     let ran = if let Some(on) = process_on {
-        cpu::with_decoder(input.codec, (None, &limits), Some((&vulkan, on)), run)
+        cpu::with_decoder_at(input.codec, (None, &limits), Some((&vulkan, on)), run)
     } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
         let node = setup::node_beside(o, encoding_on).flatten();
         vaapi::with_decoder((input.codec, node), &limits, run)

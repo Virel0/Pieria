@@ -21,16 +21,18 @@ use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup};
 use super::mp4::beside;
+use super::order;
 use super::output::{Leftovers, Output};
 use super::units::ParameterSets;
 use crate::remux::output::write_failure;
 use crate::{Failure, failure};
 
-/// An encoded picture waiting in the pictures' file: its time in the file's ticks, whether
-/// it's a keyframe, and its size.
+/// An encoded picture waiting in the pictures' file: when it's shown and decoded, in the file's
+/// ticks, whether it's a keyframe, and its size.
 #[derive(Debug, Clone, Copy)]
 struct Stored {
     timestamp: i64,
+    decoded: i64,
     keyframe: bool,
     size: u32,
 }
@@ -203,7 +205,7 @@ impl<'a> MkvFile<'a> {
     }
 
     /// Writes the copied tracks' frames as the source stores them, each picture before the
-    /// first copied frame shown after it.
+    /// first copied frame shown after it's decoded.
     fn frames(&mut self, writer: &mut Writer<File>, tracks: &[Track]) -> Result<(), Failure> {
         let limits = Limits::default();
         self.pictures.flush().map_err(|e| write_failure(&e))?;
@@ -248,14 +250,14 @@ struct Pictures<'s> {
 }
 
 impl Pictures<'_> {
-    /// Writes the pictures shown at or before `until`, or all that are left.
+    /// Writes the pictures decoded at or before `until`, or all that are left.
     fn write_until(
         &mut self,
         writer: &mut Writer<File>,
         until: Option<i64>,
     ) -> Result<(), Failure> {
         while let Some(&p) = self.stored.get(self.next) {
-            if until.is_some_and(|t| p.timestamp > t) {
+            if until.is_some_and(|t| p.decoded > t) {
                 break;
             }
             let mut data = vec![0; p.size as usize];
@@ -290,14 +292,16 @@ impl Output for MkvFile<'_> {
             self.record = Some(sets.record(codec).map_err(failure)?);
         }
         let scale = i64::try_from(self.mkv.info.timestamp_scale.max(1)).unwrap_or(1_000_000);
-        for p in segment.pictures {
+        // Nanoseconds in the file's ticks, rounded to the nearest.
+        let ticks = |ns: i64| (ns + scale / 2).div_euclid(scale);
+        for (p, decoded) in segment.pictures.iter().zip(order::shown(segment.pictures)) {
             let data = &p.sample.data;
             self.pictures
                 .write_all(data)
                 .map_err(|e| write_failure(&e))?;
             self.stored.push(Stored {
-                // Nanoseconds in the file's ticks, rounded to the nearest.
-                timestamp: (p.ns + scale / 2).div_euclid(scale),
+                timestamp: ticks(p.ns),
+                decoded: ticks(decoded),
                 keyframe: p.sample.keyframe,
                 size: u32::try_from(data.len())
                     .map_err(|_| Failure::new(5, "a picture too large"))?,

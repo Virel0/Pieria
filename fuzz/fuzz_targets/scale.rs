@@ -1,0 +1,128 @@
+//! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places
+//! and a filter the first bytes choose, some of them refused: nothing panics, a picture comes out
+//! whole, the vector code gives its twins' bytes, and samples here and there are as near as integers
+//! allow to the filters' sums in 64-bit floats.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use pieria_core::Limits;
+use pieria_scale::{Filter, Settings, twins};
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&[w, h, to_w, to_h, form, sited], bytes)) = data.split_first_chunk::<6>() else {
+        return;
+    };
+    let output = [to_w, to_h].map(u32::from);
+    // Widths up to 1,020, and as often one near the output's.
+    let wide = u32::from(w) * if form & 1 == 0 { 1 } else { 4 };
+    let place = |at: u8| f32::from(sited >> at & 3) / if form & 32 == 0 { 3.0 } else { 2.0 };
+    let settings = Settings {
+        input: [wide, u32::from(h)],
+        output,
+        depth: if form & 2 == 0 { 8 } else { 10 },
+        full_range: form & 4 != 0,
+        siting: [[place(0), place(2)], [place(4), place(6)]],
+        filter: if form & 8 == 0 {
+            Filter::Bicubic
+        } else {
+            Filter::Bilinear
+        },
+    };
+    let Ok(scalers) = twins::scalers(&settings, &Limits::default()) else {
+        return;
+    };
+    let chroma = |[w, h]: [u32; 2]| 2 * w.div_ceil(2) * h.div_ceil(2);
+    let samples = |size: [u32; 2]| (size[0] * size[1] + chroma(size)) as usize;
+    let given = samples(settings.input) * if settings.depth > 8 { 2 } else { 1 };
+    // The bytes over and over, turned a little each time, or the extremes they choose between.
+    let picture: Vec<u8> = (0..given)
+        .map(|i| {
+            let byte = bytes.get(i % bytes.len().max(1)).copied().unwrap_or(0);
+            match form & 16 {
+                0 => byte.wrapping_add((i / bytes.len().max(1)) as u8),
+                _ => (byte >> (i % 7) & 1) * 255,
+            }
+        })
+        .collect();
+    let mut first: Option<Vec<u8>> = None;
+    for mut scaler in scalers {
+        let mut out = Vec::new();
+        assert!(scaler.picture(&picture, &mut out).is_ok());
+        assert_eq!(out.len(), samples(output));
+        match &first {
+            Some(first) => assert!(*first == out, "{settings:?}"),
+            None => first = Some(out),
+        }
+    }
+    let Some(out) = first else { return };
+    // The corners, the middle, and places the bytes choose.
+    let some = bytes.iter().take(4).map(|&b| usize::from(b) * 997);
+    for at in [0, out.len() / 2, out.len() - 1].into_iter().chain(some) {
+        let at = at % out.len();
+        let (got, exact) = (f64::from(out[at]), sum(&settings, &picture, at));
+        assert!(
+            (got - exact).abs() < 1.25,
+            "{at}: {got} for {exact}, {settings:?}"
+        );
+    }
+});
+
+/// What the sample at `at` of the picture put out comes to.
+fn sum(s: &Settings, picture: &[u8], at: usize) -> f64 {
+    let luma = |[w, h]: [u32; 2]| (w * h) as usize;
+    let chroma = at >= luma(s.output);
+    let (every, start, at) = match chroma {
+        true => (2, luma(s.input), at - luma(s.output)),
+        false => (1, 0, at),
+    };
+    let sized = |side: u32| side.div_ceil(every) as usize;
+    let [wide, high] = s.input.map(sized);
+    let row = sized(s.output[0]) * every as usize;
+    let (channel, to) = (at % every as usize, [at % row / every as usize, at / row]);
+    // Every source sample along an axis that counts, and for how much.
+    let taps = |axis: usize, count: usize| {
+        let ratio = f64::from(s.input[axis]) / f64::from(s.output[axis]);
+        let siting = s
+            .siting
+            .map(|s| if chroma { f64::from(s[axis]) } else { 0.0 });
+        let every = f64::from(every);
+        let place = every * to[axis] as f64 + siting[1] + 0.5;
+        let place = (place * ratio - 0.5 - siting[0]) / every;
+        let near = place.floor() as i64;
+        let taps: Vec<(usize, f64)> = (near - 17..=near + 17)
+            .map(|tap| {
+                let x = ((tap as f64 - place) / ratio.max(1.0)).abs();
+                let weight = match s.filter {
+                    Filter::Bilinear => (1.0 - x).max(0.0),
+                    Filter::Bicubic if x < 1.0 => (1.5 * x - 2.5) * x * x + 1.0,
+                    Filter::Bicubic if x < 2.0 => ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0,
+                    Filter::Bicubic => 0.0,
+                };
+                (tap.clamp(0, count as i64 - 1) as usize, weight)
+            })
+            .collect();
+        let all: f64 = taps.iter().map(|t| t.1).sum();
+        taps.into_iter().map(move |(at, w)| (at, w / all))
+    };
+    let across: Vec<(usize, f64)> = taps(0, wide).collect();
+    let mut sum = 0.0;
+    for (y, down) in taps(1, high) {
+        for &(x, by) in &across {
+            let at = start + (y * wide + x) * every as usize + channel;
+            let value = match s.depth {
+                8 => f64::from(picture[at]),
+                // The bits below the ten don't count.
+                _ => f64::from(u16::from_le_bytes([picture[2 * at], picture[2 * at + 1]]) >> 6),
+            };
+            sum += value * down * by;
+        }
+    }
+    let (middle, one) = (if chroma { 128.0 } else { 0.0 }, 255.0 / 1023.0);
+    let sum = match (s.depth, s.full_range) {
+        (8, _) => sum,
+        (_, false) => sum / 4.0,
+        (_, true) => (sum - 4.0 * middle) * one + middle,
+    };
+    sum.clamp(0.0, 255.0)
+}

@@ -3,6 +3,8 @@ use pieria_core::Limits;
 use super::reference::{Codes, kernel, largest_difference, noise, pack, run, unpack};
 use super::*;
 
+mod processor;
+
 fn layout(size: [u32; 2], bit_depth: u8, full_range: bool) -> Layout {
     Layout {
         size,

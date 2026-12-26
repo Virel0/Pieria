@@ -6,6 +6,9 @@
 //! takes), so it starts with an IDR picture. The encoder opens on the first picture, whose
 //! size and bit depth it takes. The segments are written on a thread of their own
 //! ([`writing`]), so that the encoder doesn't stand still meanwhile.
+//!
+//! The processor's encoder isn't a [`VideoEncoder`]: it is one encoder for the whole run, cut
+//! where the segments start ([`processor`]).
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
@@ -110,7 +113,38 @@ pub(crate) fn run(
         gop: encoding.gop,
         aspect: encoding.aspect,
     };
-    let placements = match (encoding.settled, encoding.wanted.choice) {
+    let placements = placements(&encoding, decoded_on);
+    if matches!(placements.as_deref(), Ok([Placement::Processor])) {
+        return processor::encode_all((first, &shape), encoding, receive, back);
+    }
+    let tried = placements.as_deref().unwrap_or_default().to_vec();
+    let mut gpu: Option<Gpu> = None;
+    let (wanted, lent) = (encoding.wanted, first.lent.as_ref());
+    let opened = placements.and_then(|p| encoders::open(&mut gpu, &wanted, (&shape, lent), &p));
+    let mut encoder = match opened {
+        Ok(encoder) => encoder,
+        // No GPU here has an encoder, or only the one that decoded, whose refuses the settings.
+        Err(f)
+            if f.code == 4
+                && encoding.settled.is_none()
+                && processor::stands_in(&wanted, &shape)
+                && !placement::elsewhere(&tried, &listed(&wanted, shape.depth).2) =>
+        {
+            processor::check(&wanted, &shape)?;
+            return processor::encode_all((first, &shape), encoding, receive, back);
+        }
+        Err(f) => return Err(f),
+    };
+    encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
+}
+
+/// The encoders to try: the one settled before decoding, the one named, or with `--encoder auto`
+/// those of the GPU `decoded_on` says decoded.
+fn placements(
+    encoding: &Encoding<'_>,
+    decoded_on: &Receiver<DecodedOn>,
+) -> Result<Vec<Placement>, Failure> {
+    Ok(match (encoding.settled, encoding.wanted.choice) {
         (Some(settled), _) => vec![settled],
         (None, Choice::Auto) => {
             let on = decoded_on
@@ -129,22 +163,38 @@ pub(crate) fn run(
             placement::placements(&encoding.wanted, &on, &vulkan, &nodes)?
         }
         (None, _) => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
-    };
-    let mut gpu: Option<Gpu> = None;
-    let lent = first.lent.as_ref();
-    let mut encoder = encoders::open(&mut gpu, &encoding.wanted, (&shape, lent), &placements)?;
-    encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
+    })
 }
 
 /// With `--encoder auto`, the encoder for a stream to be decoded on the processor, settled
 /// before decoding starts (`placement`'s rules): the first GPU that lists encoding of the codec
 /// at `shape`'s depth, or the one `--device` numbers, whose encoder opens for `shape`; none is
 /// status 4. Vulkan Video encodes H.264 at 8 bits here, and VA-API H.264 (its High profile) and
-/// H.265 (Main and Main 10), as [`encoders::open`] opens them.
+/// H.265 (Main and Main 10), as [`encoders::open`] opens them. H.264 at 8 bits goes to the
+/// processor where no GPU takes it ([`processor::stands_in`]).
 pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placement, Failure> {
-    let limits = Limits::default();
-    let devices = pieria_gpu::capabilities(&limits).devices;
-    let operation = (wanted.codec == VideoCodec::H264 && shape.depth == 8).then_some("encode-h264");
+    let (vulkan, nodes, encodes) = listed(wanted, shape.depth);
+    let mut gpu: Option<Gpu> = None;
+    let taken = placement::after_processor(wanted.device, &vulkan, &nodes, &encodes).and_then(
+        |candidates| {
+            placement::first_taken(&candidates, &mut |p| {
+                encoders::open(&mut gpu, wanted, (shape, None), &[p]).map(|_| ())
+            })
+        },
+    );
+    match taken {
+        Err(f) if f.code == 4 && processor::stands_in(wanted, shape) => {
+            processor::check(wanted, shape).map(|()| Placement::Processor)
+        }
+        taken => taken,
+    }
+}
+
+/// Vulkan's devices, the render nodes, and which of them list encoding of the codec `wanted` at
+/// `depth` bits.
+fn listed(wanted: &Wanted, depth: u8) -> (Vec<Seen>, Vec<Seen>, Encodes) {
+    let devices = pieria_gpu::capabilities(&Limits::default()).devices;
+    let operation = (wanted.codec == VideoCodec::H264 && depth == 8).then_some("encode-h264");
     let vulkan_encodes = devices.iter().map(|d| {
         let listed = |op| {
             d.video
@@ -164,13 +214,9 @@ pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placemen
     let nodes = nodes();
     let encodes = Encodes {
         vulkan: encodes_vulkan,
-        nodes: nodes_encoding(wanted.codec, shape.depth, &nodes),
+        nodes: nodes_encoding(wanted.codec, depth, &nodes),
     };
-    let candidates = placement::after_processor(wanted.device, &vulkan, &nodes, &encodes)?;
-    let mut gpu: Option<Gpu> = None;
-    placement::first_taken(&candidates, &mut |p| {
-        encoders::open(&mut gpu, wanted, (shape, None), &[p]).map(|_| ())
-    })
+    (vulkan, nodes, encodes)
 }
 
 /// The render nodes, in VA-API's numbering.
@@ -248,9 +294,22 @@ fn encode_all(
     receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
-    let mut writing = Writing::start(encoding, encoder, shape)?;
+    let by = (encoder.api(), encoder.device());
+    let writing = Writing::start(encoding, by, (shape, 0))?;
+    written(writing, first.ns, |last, parts| {
+        encode_parts(encoder, (first, shape), last, (receive, back), parts)
+    })
+}
+
+/// Runs `encode` with a thread beside it that writes the parts it hands on, up to the segment
+/// numbered, the audio starting at `first_ns`.
+fn written(
+    mut writing: Writing<'_>,
+    first_ns: i64,
+    encode: impl FnOnce(Option<usize>, &SyncSender<Part>) -> Result<(), Failure>,
+) -> Result<Encoded, Failure> {
     if let Some(queue) = &mut writing.audio {
-        queue.start(first.ns)?;
+        queue.start(first_ns)?;
     }
     let last = writing.last;
     thread::scope(|scope| {
@@ -265,7 +324,7 @@ fn encode_all(
                 Ok(writing)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let encoded = encode_parts(encoder, (first, shape), last, (receive, back), &parts);
+        let encoded = encode(last, &parts);
         drop(parts);
         // What was encoded last is written now. A part that couldn't be comes before whatever
         // the encoder met after it.
@@ -410,6 +469,7 @@ fn missing() -> Failure {
 }
 
 mod give;
+pub(crate) mod processor;
 #[cfg(test)]
 mod tests;
 mod writing;

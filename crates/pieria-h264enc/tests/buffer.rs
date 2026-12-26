@@ -49,6 +49,7 @@ fn no_picture_comes_late_and_the_rate_is_the_one_asked_for() {
             },
             between: 3,
             reconstruction: false,
+            sample_aspect_ratio: None,
         };
         let frames = 8 * i64::from(fps);
         let raw = moving(kind, 80, 64, frames);
@@ -95,6 +96,7 @@ const SCENE: Settings = Settings {
     rate: Rate::Quantiser(51),
     between: 3,
     reconstruction: false,
+    sample_aspect_ratio: None,
 };
 
 #[test]
@@ -222,6 +224,7 @@ fn left_of(buffer: u64, target: u64, between: u8, raw: &[u8]) -> f64 {
         },
         between,
         reconstruction: false,
+        sample_aspect_ratio: None,
     };
     let coded = encoded(settings, 0, 4, raw).unwrap();
     least(&coded, (target as f64, buffer as f64), 5.0) / buffer as f64
@@ -378,6 +381,7 @@ fn no_picture_takes_more_than_its_level_allows() {
                 rate: Rate::Quantiser(qp),
                 between: 1,
                 reconstruction: false,
+                sample_aspect_ratio: None,
             };
             let raw = moving("noise", width, height, 4);
             for c in encoded(settings, 3, 3, &raw).unwrap() {
@@ -422,6 +426,7 @@ fn left_by(
         },
         between,
         reconstruction: false,
+        sample_aspect_ratio: None,
     };
     let coded = encoded(settings, 0, 4, &raw).unwrap();
     least(&coded, (target as f64, buffer as f64), f64::from(rate)) / buffer as f64
@@ -499,6 +504,7 @@ fn a_picture_padded_for_its_bins_decodes_and_keeps_to_its_level() {
         rate: Rate::Quantiser(0),
         between: 0,
         reconstruction: true,
+        sample_aspect_ratio: None,
     };
     let coded = encoded(settings, 0, 3, &raw).unwrap();
     // The level of this size and rate allows half of the samples' bits.
@@ -545,6 +551,7 @@ fn no_picture_takes_more_than_its_level_allows_with_its_padding() {
                 rate: Rate::Quantiser(qp),
                 between: 0,
                 reconstruction: false,
+                sample_aspect_ratio: None,
             };
             let coded = encoded(settings, 0, 3, &raw).unwrap();
             let padded = |c: &Coded| c.data.ends_with(&[0, 0, 3, 0, 0, 3]);
@@ -586,6 +593,7 @@ fn no_picture_of_few_rows_takes_more_than_its_level_allows() {
             rate: Rate::Quantiser(qp),
             between: 3,
             reconstruction: false,
+            sample_aspect_ratio: None,
         };
         let coded = encoded(settings, 0, 4, &raw).unwrap();
         let share = coded.iter().map(|c| c.data.len() as f64 / most);
@@ -610,6 +618,7 @@ fn black_and_white_beside_grey_takes_no_more_than_its_level_allows() {
         rate: Rate::Quantiser(0),
         between: 0,
         reconstruction: false,
+        sample_aspect_ratio: None,
     };
     let coded = encoded(settings, 0, 4, &raw).unwrap();
     // Its level allows a quarter of the samples' bits.
@@ -639,6 +648,7 @@ fn no_picture_comes_late_for_the_padding_of_small_levels() {
             },
             between: 0,
             reconstruction: false,
+            sample_aspect_ratio: None,
         };
         let coded = encoded(settings, 0, 4, &raw).unwrap();
         let left = least(&coded, (most as f64, buffer as f64), 25.0) / buffer as f64;
@@ -672,6 +682,7 @@ fn no_picture_comes_late_for_its_padding() {
         },
         between: 3,
         reconstruction: false,
+        sample_aspect_ratio: None,
     };
     let coded = encoded(settings, 0, 4, &raw).unwrap();
     let left = least(&coded, (most as f64, buffer as f64), rate.into()) / buffer as f64;

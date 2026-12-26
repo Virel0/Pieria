@@ -1,0 +1,240 @@
+use super::*;
+
+/// Pictures of `input` made `output`, 8 bits narrow range with chroma beside the left luma sample.
+fn settings(input: [u32; 2], output: [u32; 2]) -> Settings {
+    Settings {
+        input,
+        output,
+        depth: 8,
+        full_range: false,
+        siting: [[0.0, 0.5]; 2],
+        filter: Filter::Bicubic,
+    }
+}
+
+fn samples([w, h]: [u32; 2]) -> usize {
+    (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)) as usize
+}
+
+/// A picture of any samples, by a simple generator.
+fn noise(settings: &Settings, seed: u32) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9) | 1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let count = samples(settings.input);
+    match settings.depth {
+        8 => (0..count).map(|_| next() as u8).collect(),
+        _ => (0..count)
+            .flat_map(|_| ((next() % 1024) as u16 * 64).to_le_bytes())
+            .collect(),
+    }
+}
+
+fn scaled(settings: &Settings, picture: &[u8]) -> Vec<u8> {
+    let mut out = vec![7; 3];
+    let mut scaler = Scaler::new(settings, &Limits::default()).unwrap();
+    scaler.picture(picture, &mut out).unwrap();
+    out
+}
+
+#[test]
+fn a_picture_of_its_own_size_stays_as_it_is() {
+    for size in [[1, 1], [16, 16], [37, 21]] {
+        let settings = settings(size, size);
+        let picture = noise(&settings, 5);
+        assert_eq!(scaled(&settings, &picture), picture, "{size:?}");
+    }
+}
+
+#[test]
+fn ten_bits_come_out_as_the_nearest_eight() {
+    // Every value, in luma and in chroma.
+    let settings = Settings {
+        depth: 10,
+        ..settings([64, 32], [64, 32])
+    };
+    let values: Vec<u16> = (0..samples([64, 32]))
+        .map(|i| (i * 7 % 1024) as u16)
+        .collect();
+    let picture: Vec<u8> = values.iter().flat_map(|v| (v * 64).to_le_bytes()).collect();
+    let narrow: Vec<u8> = values
+        .iter()
+        .map(|v| ((v + 2) / 4).min(255) as u8)
+        .collect();
+    assert_eq!(scaled(&settings, &picture), narrow);
+    let full = Settings {
+        full_range: true,
+        ..settings
+    };
+    let out = scaled(&full, &picture);
+    for (at, (&v, &got)) in values.iter().zip(&out).enumerate() {
+        let v = f64::from(v);
+        let want = match at < 64 * 32 {
+            true => v * 255.0 / 1023.0,
+            false => (v - 512.0) * 255.0 / 1023.0 + 128.0,
+        };
+        assert!(
+            (f64::from(got) - want.min(255.0)).abs() <= 0.501,
+            "{v}: {got}"
+        );
+    }
+}
+
+#[test]
+fn a_flat_picture_stays_flat() {
+    for (input, output) in [
+        ([48, 32], [32, 18]),
+        ([64, 64], [8, 8]),
+        ([18, 10], [50, 36]),
+    ] {
+        for value in [0, 16, 129, 255] {
+            let settings = settings(input, output);
+            let out = scaled(&settings, &vec![value; samples(input)]);
+            assert_eq!(out, vec![value; samples(output)], "{input:?} to {output:?}");
+        }
+    }
+}
+
+#[test]
+fn a_sample_alone_at_the_first_ones_place_is_still_filtered() {
+    // Chroma's first of two rows is where the output's only one is, but as three rows of luma become
+    // one, the filter reaches over the second too.
+    let settings = Settings {
+        siting: [[0.0, 1.0], [0.0, 0.0]],
+        ..settings([2, 3], [2, 1])
+    };
+    let picture = [&[128; 6][..], &[200, 200, 0, 0]].concat();
+    let out = scaled(&settings, &picture);
+    // At 0 with the cubic three times as wide: the first row and those above it repeated count
+    // for all but the second row and those below it.
+    assert_eq!(out[..2], [128; 2]);
+    let weight = |x: f64| match (x / 3.0).abs() {
+        x if x < 1.0 => (1.5 * x - 2.5) * x * x + 1.0,
+        x if x < 2.0 => ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0,
+        _ => 0.0,
+    };
+    let (mut first, mut all) = (0.0, 0.0);
+    for tap in -6..=6 {
+        all += weight(f64::from(tap));
+        first += if tap <= 0 {
+            weight(f64::from(tap))
+        } else {
+            0.0
+        };
+    }
+    let want = (200.0 * first / all).round() as u8;
+    assert_eq!(out[2..], [want; 2]);
+}
+
+#[test]
+fn vector_code_gives_its_twins_pictures() {
+    let mut tried = 0;
+    for depth in [8, 10] {
+        for filter in [Filter::Bilinear, Filter::Bicubic] {
+            for (n, (input, output)) in [
+                ([96, 54], [64, 36]),
+                ([96, 54], [96, 54]),
+                ([64, 48], [8, 6]),
+                ([63, 47], [41, 47]),
+                ([20, 34], [54, 34]),
+                ([1, 1], [2, 2]),
+                ([33, 2], [18, 7]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let settings = Settings {
+                    depth,
+                    filter,
+                    full_range: n % 2 == 0,
+                    siting: [[0.0, 0.5], [0.5, 0.0]],
+                    ..settings(input, output)
+                };
+                let picture = noise(&settings, n as u32 + 1);
+                let outs: Vec<Vec<u8>> = simd::sets()
+                    .into_iter()
+                    .map(|at| {
+                        let mut out = Vec::new();
+                        let limits = Limits::default();
+                        let mut scaler = Scaler::at(at, &settings, &limits).unwrap();
+                        scaler.picture(&picture, &mut out).unwrap();
+                        out
+                    })
+                    .collect();
+                assert_eq!(outs[0].len(), samples(output));
+                assert!(outs.windows(2).all(|w| w[0] == w[1]), "{settings:?}");
+                tried += 1;
+            }
+        }
+    }
+    assert_eq!(tried, 28);
+}
+
+#[test]
+fn no_sum_outgrows_its_integers() {
+    let mut most = 0;
+    for output in 1..=640u32 {
+        // From eight times smaller to four times larger, at every place a chroma sample sits.
+        let input = (output * 7 % 641).clamp(output.div_ceil(4), output * 8);
+        for (from, to) in [(0.0, 0.0), (0.5, 1.0), (1.0, 0.5)] {
+            for siting in [None, Some([from, to])] {
+                let along = Along {
+                    source: input as usize,
+                    count: output as usize,
+                    ratio: f64::from(input) / f64::from(output),
+                    siting,
+                };
+                let taps = Taps::new(&along, Filter::Bicubic, f64::from(plain::ONE), 8);
+                assert!(taps.each() <= MOST);
+                for at in 0..taps.len() {
+                    let (first, weights) = taps.at(at);
+                    let sum: i32 = weights.iter().map(|&w| i32::from(w)).sum();
+                    assert_eq!(sum, plain::ONE);
+                    let above: i32 = weights.iter().map(|&w| i32::from(w.max(0))).sum();
+                    most = most.max(above);
+                    let end = first + PAD as i32 + weights.len() as i32;
+                    assert!(first >= -(PAD as i32) && end <= input as i32 + 2 * PAD as i32);
+                }
+            }
+        }
+    }
+    // A row filtered down: the largest sample is 255 of 64ths, or 1023 of 16ths.
+    assert!(most * 5 < plain::ONE * 6, "{most}");
+    let row = 255 * 64 * i64::from(most) / i64::from(plain::ONE);
+    assert!(row < i64::from(i16::MAX));
+    assert!(row * i64::from(2 * most - plain::ONE) < i64::from(i32::MAX) / 2);
+}
+
+#[test]
+fn what_no_scaler_takes_is_refused() {
+    let good = settings([64, 48], [32, 24]);
+    let refused = |settings: Settings| Scaler::new(&settings, &Limits::default()).unwrap_err();
+    for wrong in [
+        settings([0, 48], [32, 24]),
+        settings([64, 48], [32, 0]),
+        settings([MAX_SIDE + 1, 48], [MAX_SIDE, 24]),
+        Settings { depth: 9, ..good },
+        Settings {
+            siting: [[0.0, f32::NAN], [0.0; 2]],
+            ..good
+        },
+    ] {
+        assert!(matches!(refused(wrong), Error::Invalid { .. }), "{wrong:?}");
+    }
+    let small = settings([64, 48], [7, 24]);
+    assert!(matches!(refused(small), Error::Unsupported { .. }));
+    let tight = Limits {
+        max_allocation: 64 * 48,
+        ..Limits::default()
+    };
+    assert!(Scaler::new(&good, &tight).is_err());
+    let mut scaler = Scaler::new(&good, &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    let short = vec![0; samples([64, 48]) - 1];
+    assert!(scaler.picture(&short, &mut out).is_err());
+    assert!(out.is_empty());
+}

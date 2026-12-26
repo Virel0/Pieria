@@ -41,6 +41,23 @@ impl Wanted {
         *self != Self::default()
     }
 
+    /// Whether no more was asked for than another size or bit depth.
+    pub(crate) fn only_scales(&self) -> bool {
+        let Self {
+            scale,
+            depth,
+            filter,
+            ..
+        } = *self;
+        let only = Self {
+            scale,
+            depth,
+            filter,
+            ..Self::default()
+        };
+        *self == only
+    }
+
     /// Takes `flag` and its `value` if it is one of these: `Some(true)` when taken,
     /// `Some(false)` when it isn't one of these, `None` when the value isn't understood.
     pub(crate) fn take(&mut self, flag: &str, value: &str) -> Option<bool> {

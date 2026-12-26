@@ -9,7 +9,10 @@
 //! the GPUs that list encoding of the codec at the depth asked for are tried in order, each
 //! Vulkan device that isn't the processor's (lavapipe's, say) before any render node, as `auto`
 //! tries Vulkan Video before VA-API, and the first that opens an encoder for the settings is
-//! taken ([`first_taken`]). This is settled before decoding starts: none is status 4.
+//! taken ([`first_taken`]). This is settled before decoding starts: none is status 4, but for
+//! H.264 at 8 bits, which then goes to the processor's encoder. That one is taken after a GPU's
+//! decoding too, where the GPU has no encoder that takes the settings and no other GPU lists one
+//! ([`elsewhere`]).
 //!
 //! The Vulkan device that decoded is known by its number, so two cards of one name are told
 //! apart; devices are then matched by their place on the PCI bus: Vulkan's devices as `pieria
@@ -42,6 +45,8 @@ pub(crate) enum Placement {
     Vulkan(Option<usize>),
     Vaapi(Option<usize>),
     Nvenc(Option<usize>),
+    /// The processor's encoder.
+    Processor,
 }
 
 /// The encoders to try, in order. `--encoder vulkan`, `vaapi` and `nvenc` give one each, on
@@ -58,6 +63,7 @@ pub(crate) fn placements(
         Choice::Vulkan => return Ok(vec![Placement::Vulkan(device)]),
         Choice::Vaapi => return Ok(vec![Placement::Vaapi(device)]),
         Choice::Nvenc => return Ok(vec![Placement::Nvenc(device)]),
+        Choice::Cpu => return Ok(vec![Placement::Processor]),
         Choice::Auto => {}
     }
     let (vulkan_at, node_at) = match on.api {
@@ -124,6 +130,17 @@ pub(crate) const NO_GPU_ENCODER: &str =
 pub(crate) struct Encodes {
     pub(crate) vulkan: Vec<bool>,
     pub(crate) nodes: Vec<bool>,
+}
+
+/// Whether a GPU other than the one whose encoders were `tried` lists encoding in `encodes`:
+/// `auto` then neither moves the work there nor to the processor.
+pub(crate) fn elsewhere(tried: &[Placement], encodes: &Encodes) -> bool {
+    let other = |list: &[bool], placed: fn(Option<usize>) -> Placement| {
+        (0..)
+            .zip(list)
+            .any(|(i, &lists)| lists && !tried.contains(&placed(Some(i))))
+    };
+    other(&encodes.vulkan, Placement::Vulkan) || other(&encodes.nodes, Placement::Vaapi)
 }
 
 /// The encoders to try with `--encoder auto` for a stream decoded on the processor: with
@@ -198,7 +215,8 @@ pub(crate) struct Shader {
 /// The Vulkan device, among `vulkan` in `pieria gpu`'s order, that processes pictures decoded on
 /// the processor for the encoder placed at `encoder`: the same GPU's, found as [`placements`]
 /// finds one GPU in both interfaces, or for NVENC the one NVIDIA device. An encoder left to
-/// choose its own device says nothing of where: then the first GPU. None is status 4.
+/// choose its own device says nothing of where, nor does the processor's: then the first GPU. None
+/// is status 4.
 pub(crate) fn processing(
     encoder: Placement,
     vulkan: &[Shader],
@@ -218,14 +236,24 @@ pub(crate) fn processing(
             .and_then(|s| s.pci_bus.as_ref())
             .and_then(|pci| one(&|s| s.seen.pci_bus.as_ref() == Some(pci))),
         Placement::Nvenc(_) => one(&|s| s.nvidia),
-        Placement::Vulkan(None) | Placement::Vaapi(None) => vulkan.iter().position(|s| s.gpu),
+        Placement::Vulkan(None) | Placement::Vaapi(None) | Placement::Processor => {
+            vulkan.iter().position(|s| s.gpu)
+        }
     };
-    at.ok_or_else(|| Failure::new(4, NO_SHADER))
+    let why = match encoder {
+        Placement::Processor => ONLY_SCALES,
+        _ => NO_SHADER,
+    };
+    at.ok_or_else(|| Failure::new(4, why))
 }
 
 /// Why `transcode` stops before processing pictures decoded on the processor.
 pub(crate) const NO_SHADER: &str =
     "no Vulkan device found on the encoder's GPU to process the pictures on";
+
+/// Why it stops before processing them for the processor's encoder without a GPU.
+pub(crate) const ONLY_SCALES: &str = "without a Vulkan GPU, pictures are only scaled and changed \
+     from 10 bits to 8: tone mapping, another matrix and subtitles burned in need one";
 
 #[cfg(test)]
 mod tests;

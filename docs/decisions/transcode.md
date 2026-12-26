@@ -239,6 +239,65 @@ Pieria already has, with no codec of its own:
   over every picture at a segment's end (`flush`), which it can only without lookahead. Another
   encoder joins by implementing the interface; the command and its outputs don't change. A
   segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
+- **Encoding on the processor** (Decided 2026-12-26): `--encoder cpu` encodes H.264 at 8 bits with
+  `pieria-h264enc` (`h264-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
+  encoder is usable: after decoding on the processor where none opens for the settings, and after a
+  GPU's decoding where that GPU has none that does and no other GPU lists one. It never takes it
+  where `--device` names a GPU, nor for H.265 or 10-bit output, which stay refused (status 4).
+  - `--bitrate` with `cbr` caps the stream at the rate itself and with `vbr` at twice that, as the
+    GPU encoders are asked, over a decoder's buffer of two seconds of the rate, which is what a
+    host asks libx264 for with `-maxrate` and `-bufsize`. A host that caps at the rate itself
+    (`-maxrate` the rate, `-bufsize` twice it) wants `cbr`: `vbr` holds only the average to the
+    rate, and hard parts may take twice that. `--qp` is P pictures' quantiser.
+  - **One encoder runs the whole job.** Ending it with each segment, as the GPU encoders' calls end,
+    would empty it: twelve pictures wait in its look ahead, and its threads work down several
+    pictures at once. A segment's first picture is asked for as a key picture instead, and the
+    stream is cut where that one comes out. No picture is predicted across a key picture, so all of
+    a segment's pictures come out before it, though not in the order shown; a picture out of its
+    place fails the run. The rate and the buffer then hold over the whole run, not only within a
+    segment.
+  - **A later run (`--from`) makes the same cuts,** with the same pictures at the same times and the
+    same parameter sets, so its segments play after another run's. At a bit rate its bytes differ, as
+    it can't know what the pictures before it cost, and so does what is in a decoder's buffer where
+    the two runs meet. As with every encoder's later run, a transport stream's continuity counters
+    start over there: ffmpeg notes a corrupt packet and shows every picture.
+  - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In segments,
+    each picture is decoded at the time shown in its turn, less a delay that holds for the whole
+    run: the two pictures a decoder holds back, at the stream's frame rate, and a millisecond for
+    times rounded to one. So every offset from decoding to showing is zero or more, presentation
+    times stay the source's moved on by `--offset-ms`, as subtitles and playlists count on, and no
+    edit list is needed. Signed offsets, tried first, are played late by ffmpeg, which moves the
+    whole track on by the largest one below zero.
+    - *Uneven pictures:* where the ones held back are shown further apart than the delay, those that
+      must be decoded before a picture is shown share the time there is until then. The times hang
+      on a segment's own pictures and the run's settings, so a run from any segment writes the same
+      ones, and none goes back at a join.
+    - *Without room for the delay* it is as long as there is room for, down to none, and the
+      pictures after the first share the time in the same way; nothing moves when they are shown. In
+      fMP4 the room is `--offset-ms`, as no time before zero can be written; in MPEG-TS it is
+      500 ms, of the 1.4 s its times start at, 0.7 s of which its clock runs ahead.
+    - *Checked* with a clip of flashes and beeps at 24 frames a second, and one that drops from 30
+      to 5, from the first segment and from a later one. ffmpeg shows every flash with its beep in
+      fMP4 and MPEG-TS with `--offset-ms` 1,000 and 10,000, from the init segment and segments
+      joined, and MPEG-TS at 0 too. With 10,000, Chromium's Media Source Extensions, which ignore
+      edit lists, join the segments into one range and show each flash at its time, and so does
+      AVPlayer, which honours edit lists, in HLS; AVPlayer's sound wasn't measured. AVAssetReader,
+      given the segments joined into one file, starts each track at its own first decoding time
+      instead, and so shows the video late by the delay.
+    - *A scene that starts within a segment* starts with a key picture, but `pieria-fmp4` writes no
+      fragment that names one after its first, so in fMP4 it is stored as any other picture.
+    - One MP4 file's offsets are moved on until none is below zero, and its edit list makes up for
+      it, as ffmpeg writes one. Matroska's blocks carry the time shown alone.
+  - **Scaling and 10 to 8 bits** are done on the processor where it decoded
+    (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. Tone mapping, another
+    matrix and burned-in subtitles go to the first Vulkan GPU, and without one are refused (status
+    4). A machine with no GPU interface decodes on the processor under `auto` though pictures are
+    processed, for H.264 output at 8 bits.
+  - **Threads:** the decoder takes its own number, as many as the processors that are free, and the
+    encoder one for each processor, and the system shares the processors among them. On four cores
+    that keeps them 98 % busy, and no other split was faster: a decoder on two to eight threads took
+    the same time and on one a third longer; an encoder on three took no less, and on six or eight 4
+    to 7 % more (`docs/benchmarks/2026-12-26-transcode-on-the-processor.md`).
 - **Containers**: each segment's pictures become samples of 4-byte-length NAL units with the
   parameter sets taken out into the stream's record (`avcC`, `hvcC`), which must stay the same
   for every segment. AV1's become one sample per temporal unit without its temporal delimiter,
@@ -356,7 +415,7 @@ transport streams, program streams and AVI, video other than H.264 and H.265 in 
 and AVI but for MPEG-2 in transport streams, video other than MPEG-2 in program streams (MPEG-1's
 among them), MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2 and 10-bit H.264, where the
+neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder (for MPEG-2 and 10-bit H.264, where the
 encoder's GPU isn't a Vulkan device; another size or bit depth of other H.264 and of H.265 only
 needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
