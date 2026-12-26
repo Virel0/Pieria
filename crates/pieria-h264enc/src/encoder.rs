@@ -556,6 +556,43 @@ mod tests {
     }
 
     #[test]
+    fn a_smooth_side_keeps_more_than_a_busy_one() {
+        let (width, height) = (128, 64);
+        let settings = Settings {
+            width: width as u32,
+            height: height as u32,
+            frame_rate: (25, 1),
+            rate: Rate::Quantiser(34),
+            between: 0,
+            reconstruction: true,
+        };
+        // Noise, eight times as strong on the right.
+        let mut seed = 5u32;
+        let y: Vec<u8> = (0..width * height)
+            .map(|n| {
+                seed = seed.wrapping_mul(0x915f_77f5).wrapping_add(1);
+                let strong = if n % width < width / 2 { 14 } else { 112 };
+                (128 - strong + (seed >> 16) % (2 * strong)) as u8
+            })
+            .collect();
+        let uv = [128; 128 * 32];
+        encode(settings, Threads::new(1), &Limits::default(), |encoder| {
+            encoder.push(&Frame { y: &y, uv: &uv }, false)?;
+            encoder.finish()?;
+            let coded = encoder.take().unwrap();
+            let mut left = [0.0; 2];
+            for (n, (a, b)) in coded.reconstruction.unwrap().iter().zip(&y).enumerate() {
+                left[n % width * 2 / width] += (f64::from(*a) - f64::from(*b)).powi(2);
+            }
+            // At one quantiser both lose the same.
+            let times = left[1] / left[0];
+            assert!((2.0..4.0).contains(&times), "{times:.2}");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn a_comparison_that_stops_its_thread_is_an_error() {
         let settings = Settings {
             width: 64,

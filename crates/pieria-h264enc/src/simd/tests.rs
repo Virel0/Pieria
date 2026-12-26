@@ -105,6 +105,15 @@ fn measures_equal_their_twins() {
     measures::<16, 8>();
     measures::<8, 16>();
     measures::<8, 8>();
+    for y in pairs::<16, 16>()
+        .into_iter()
+        .flatten()
+        .chain([[[255; 16]; 16]])
+    {
+        for at in sets() {
+            assert_eq!(sums(at, &y), pixels::sums_twin(&y), "{at:?}");
+        }
+    }
     for [a, b] in pairs::<4, 4>() {
         for at in sets() {
             assert_eq!(satd_4x4(at, &a, &b), pixels::satd_4x4_twin(&a, &b));

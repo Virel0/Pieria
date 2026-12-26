@@ -6,7 +6,8 @@ use std::arch::x86_64::{
     _mm_cvtsi128_si32, _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16, _mm_sad_epu8,
     _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi32, _mm_slli_epi32,
     _mm_srli_epi32, _mm_sub_epi16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
-    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64,
 };
 
 use super::{load_8, load_16};
@@ -64,6 +65,37 @@ pub(in crate::simd) fn satd_8x8<const W: usize, const H: usize>(
     b: &[[u8; W]; H],
 ) -> u32 {
     checked!(satd_8x8_sse41(a, b))
+}
+
+/// [`crate::pixels::sums`] on x86-64.
+#[inline(always)]
+pub(in crate::simd) fn sums(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    checked!(sums_sse41(y))
+}
+
+/// Eight lines at a time: a 32-bit lane takes two squares a line.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn sums_sse41(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    let zero = _mm_setzero_si128();
+    let mut out = [[0; 2]; 4];
+    for (lines, out) in y.as_chunks::<8>().0.iter().zip(out.as_chunks_mut::<2>().0) {
+        let (mut sum, mut left, mut right) = (zero, zero, zero);
+        for line in lines {
+            let v = load_16(line, 0);
+            sum = _mm_add_epi32(sum, _mm_sad_epu8(v, zero));
+            let (a, b) = (_mm_unpacklo_epi8(v, zero), _mm_unpackhi_epi8(v, zero));
+            left = _mm_add_epi32(left, _mm_madd_epi16(a, a));
+            right = _mm_add_epi32(right, _mm_madd_epi16(b, b));
+        }
+        let all = |v| both_halves(_mm_add_epi32(v, _mm_shuffle_epi32::<0b10_11_00_01>(v)));
+        let first = |v| _mm_cvtsi128_si32(v) as u32;
+        *out = [
+            [first(sum), all(left)],
+            [first(_mm_unpackhi_epi64(sum, sum)), all(right)],
+        ];
+    }
+    out
 }
 
 /// The low 32 bits of the sum of the two halves.

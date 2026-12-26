@@ -101,10 +101,15 @@ pub(crate) struct Samples {
 }
 
 impl Source {
+    /// The luma of macroblock (`column`, `row`), as [`Source::macroblock`] has it.
+    pub(crate) fn luma(&self, column: usize, row: usize) -> [[u8; 16]; 16] {
+        clipped::<16>(&self.y, self.width, 16 * column, 16 * row, 1)
+    }
+
     /// Macroblock (`column`, `row`), its samples past the picture's edges repeating the last
     /// ones inside.
     pub(crate) fn macroblock(&self, column: usize, row: usize) -> Samples {
-        let y = clipped::<16>(&self.y, self.width, 16 * column, 16 * row, 1);
+        let y = self.luma(column, row);
         let pairs = clipped::<16>(&self.c, self.width, 16 * column, 8 * row, 2);
         let mut c = [[[0; 8]; 8]; 2];
         let [u, v] = &mut c;

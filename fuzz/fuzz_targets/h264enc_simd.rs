@@ -1,7 +1,7 @@
 //! Runs pieria-h264enc's vector code and its twins in plain Rust on any samples and checks they
-//! agree, bit for bit: the sums of absolute and of transformed differences of every size of
-//! block, the samples at half places around one, both forward transforms, and the levels of any
-//! coefficients.
+//! agree, bit for bit: the sums of samples and of their squares, those of absolute and of
+//! transformed differences of every size of block, the samples at half places around one, both
+//! forward transforms, and the levels of any coefficients.
 
 #![no_main]
 
@@ -35,7 +35,11 @@ fuzz_target!(|data: &[u8]| {
     let mut bytes = body.iter().copied().cycle();
     let mut sample = || bytes.next().unwrap_or(0);
     match what % 8 {
-        0 => measures::<16, 16>(how, sample),
+        0 => {
+            let y = [(); 16].map(|_| [(); 16].map(|_| sample()));
+            same(|at| twins::sums(at, &y));
+            measures::<16, 16>(how, sample);
+        }
         1 => measures::<16, 8>(how, sample),
         2 => measures::<8, 16>(how, sample),
         3 => {

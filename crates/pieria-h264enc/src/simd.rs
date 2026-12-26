@@ -8,6 +8,7 @@
 //! functions take arrays, slices and integers, never pointers.
 //!
 //! - **Sums of absolute differences** ([`sad`]) of a block, 16 samples at once.
+//! - **Sums of samples and of their squares** ([`sums`]) in 8x8 blocks, two at once.
 //! - **Sums of transformed differences** ([`satd`], [`satd_4x4`], [`satd_8x8`]): the Hadamard
 //!   transforms' sums and differences in 16-bit lanes, two 4x4 blocks or a line of an 8x8 one
 //!   to a register; the last step is taken as the larger magnitude, as the twins take it.
@@ -114,6 +115,16 @@ pub(crate) fn sad_plane<const W: usize, const H: usize>(
         Kind::Scalar => pixels::sad_plane_twin(source, plane, start, stride),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::sad_plane(source, plane, start, stride),
+    }
+}
+
+/// [`pixels::sums`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sums(at: Level, y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    match at.0 {
+        Kind::Scalar => pixels::sums_twin(y),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::sums(y),
     }
 }
 
