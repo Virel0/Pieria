@@ -1,7 +1,7 @@
 //! What a macroblock row needs of the one above, passed on macroblock by macroblock while both
 //! are being coded.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 
 use crate::mb::Vector;
 use crate::mvpred::Motion;
@@ -55,6 +55,8 @@ pub(crate) struct Line {
     slots: Vec<Slot>,
     more: Vec<More>,
     done: AtomicUsize,
+    /// How many of them the row below waits for, if it does.
+    wanted: AtomicUsize,
 }
 
 impl Line {
@@ -70,6 +72,7 @@ impl Line {
                 .take(columns)
                 .collect(),
             done: AtomicUsize::new(0),
+            wanted: AtomicUsize::new(0),
         }
     }
 
@@ -81,6 +84,20 @@ impl Line {
     /// How many macroblocks of the row are done, from the left.
     pub(crate) fn done(&self) -> usize {
         self.done.load(Ordering::Acquire)
+    }
+
+    /// Has [`Line::awaited`] say so when `count` macroblocks are done. If they are by now it may not,
+    /// but [`Line::done`] says so after this.
+    pub(crate) fn want(&self, count: usize) {
+        self.wanted.store(count, Ordering::Relaxed);
+        // Either this thread sees the macroblock the other adds, or the other what is wanted.
+        fence(Ordering::SeqCst);
+    }
+
+    /// Whether the macroblock just added is the last one that the row below waits for.
+    pub(crate) fn awaited(&self) -> bool {
+        fence(Ordering::SeqCst);
+        self.wanted.load(Ordering::Relaxed) == self.done.load(Ordering::Relaxed)
     }
 
     /// Adds the next macroblock's, the bins up to it as [`Bottom::bits`] has the bits, and what

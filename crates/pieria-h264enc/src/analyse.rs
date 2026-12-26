@@ -60,7 +60,7 @@ pub(crate) struct Coded {
 }
 
 /// The coding of a picture's macroblocks at one QP.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Analyst {
     qp: u8,
     thrift: u8,

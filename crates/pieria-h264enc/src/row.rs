@@ -1,8 +1,5 @@
 //! Coding one macroblock row of a picture: a task of [`crate::flow`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
 use crate::analyse::{Analyst, Coded, From, NO_MODE, Near};
 use crate::cost::THRIFT;
 use crate::edge::{Bottom, Line, Measure};
@@ -37,17 +34,51 @@ pub(crate) struct Row {
     pub(crate) levels: Vec<i16>,
 }
 
-/// Codes macroblock row `row` of `picture`, predicting from `references`: none for an intra
-/// picture, the one before for a P picture, and the one after too for a B picture. `None` if
-/// `failed` is set while it waits for the row above. Calls `ahead` when it is far enough along
-/// for the next row to start.
+/// A row being coded, between one macroblock and the next: what the next ones need of those before
+/// them.
+#[derive(Debug)]
+pub(crate) struct Begun {
+    out: Row,
+    analyst: Analyst,
+    hold: Hold,
+    left: Option<Coded>,
+    /// Above left of the next macroblock, and above it.
+    above: [Option<Bottom>; 2],
+    dense: bool,
+    bits: [u32; 2],
+    bins: [u32; 2],
+}
+
+/// Begins a row of `picture`, whose row above is [`AHEAD`] of it if there is one.
+pub(crate) fn begin(picture: &Picture, above: Option<&Line>) -> Begun {
+    let columns = picture.columns;
+    Begun {
+        out: Row {
+            strip: picture.pool.strip(columns),
+            mbs: Vec::with_capacity(columns),
+            levels: Vec::with_capacity(columns * 64),
+        },
+        analyst: Analyst::new(picture.header.qp),
+        hold: Hold::default(),
+        left: None,
+        above: [None, above.and_then(|above| above.get(0))],
+        dense: false,
+        bits: [0; 2],
+        bins: [0; 2],
+    }
+}
+
+/// Codes macroblock row `row` of `picture` from where `begun` is, predicting from `references`: none
+/// for an intra picture, the one before for a P picture, and the one after too for a B picture.
+/// Stops where the row above isn't far enough and says how many macroblocks of it to wait for, or
+/// `None` at the end. Calls `ahead` when the next row can start or go on.
 pub(crate) fn code(
     picture: &Picture,
     references: &References,
     row: usize,
-    failed: &AtomicBool,
+    begun: &mut Begun,
     ahead: impl Fn(),
-) -> Option<Row> {
+) -> Option<usize> {
     let columns = picture.columns;
     let top = 16 * row as isize;
     let reach = (
@@ -61,22 +92,24 @@ pub(crate) fn code(
     let past_picture = references[0].as_deref();
     let vectors = picture.look.vectors(row);
     let still = references[1].as_ref().and_then(|r| r.still(row));
-    let mut analyst = Analyst::new(picture.header.qp);
-    let mut hold = Hold::default();
-    let mut out = Row {
-        strip: picture.pool.strip(columns),
-        mbs: Vec::with_capacity(columns),
-        levels: Vec::with_capacity(columns * 64),
-    };
     let own = picture.lines.get(row)?;
     let above = row.checked_sub(1).and_then(|r| picture.lines.get(r));
-    let mut left: Option<Coded> = None;
-    let mut dense = false;
-    let (mut bits, mut bins) = ([0; 2], [0; 2]);
-    let (mut above_left, mut up) = (None, bottom(above, 0, failed).ok()?);
-    for column in 0..columns {
-        let above_right = bottom(above, column + 1, failed).ok()?;
-        let mut near = near(left.as_ref(), [above_left, up, above_right]);
+    let Begun {
+        out,
+        analyst,
+        hold,
+        left,
+        above: [above_left, up],
+        dense,
+        bits,
+        bins,
+    } = begun;
+    for column in out.mbs.len()..columns {
+        let Ok(above_right) = bottom(above, column + 1) else {
+            // A few more than the next one needs, so that it doesn't stop at every one.
+            return Some((column + 2 + AHEAD).min(columns));
+        };
+        let mut near = near(left.as_ref(), [*above_left, *up, above_right]);
         let still = still.and_then(|s| s.get(column));
         near.still = still.copied().unwrap_or(0);
         near.seen = seen(vectors.get(column), picture.distance);
@@ -88,15 +121,15 @@ pub(crate) fn code(
             y: 16 * row,
             width: 16 * columns,
         });
-        dense |= above_right.or(up).is_some_and(|b| b.dense);
+        *dense |= above_right.or(*up).is_some_and(|b| b.dense);
         if column.is_multiple_of(HOLD.min(columns.div_ceil(8))) {
-            hold = held(picture, past_picture, (row, column), dense);
+            *hold = held(picture, past_picture, (row, column), *dense);
         }
         let (qp, usual) = (picture.header.qp, picture.look.detail);
         let worth = picture.worth.finer(row * columns + column);
         let mut wanted = even::steps(hold.steps, qp, even::detail(&source.y), usual, worth);
         if wanted != analyst.steps() {
-            analyst = Analyst::new(wanted);
+            *analyst = Analyst::new(wanted);
         }
         let start = out.levels.len();
         let (coded, [some, some_bins]) = loop {
@@ -112,7 +145,7 @@ pub(crate) fn code(
             // The macroblocks after it are, too.
             hold.steps = (hold.steps + coarser - wanted).min(MAX_QP + THRIFT);
             wanted = coarser;
-            analyst = Analyst::new(wanted);
+            *analyst = Analyst::new(wanted);
         };
         let [u, v] = &coded.samples.c;
         out.strip.put(column, &coded.samples.y, [u, v]);
@@ -120,26 +153,36 @@ pub(crate) fn code(
         // What holding back adds, not what the macroblock's own detail does.
         let steps = hold.steps.saturating_sub(qp);
         let [saved, saved_bins] = saved(qp);
-        for (sums, some, saved) in [(&mut bits, some, saved), (&mut bins, some_bins, saved_bins)] {
+        for (sums, some, saved) in [
+            (&mut *bits, some, saved),
+            (&mut *bins, some_bins, saved_bins),
+        ] {
             let at_own = (some * finer(steps, saved)) >> 8;
             for (sum, some) in sums.iter_mut().zip([some, at_own]) {
                 *sum = u32::try_from(some).map_or(u32::MAX, |some| sum.saturating_add(some));
             }
         }
-        dense |= 3 * some_bins > 4 * (some + u64::from(SPARE));
-        let all = [(Measure::Bits, bits), (Measure::Bins, bins)].map(|(measure, sums)| {
+        *dense |= 3 * some_bins > 4 * (some + u64::from(SPARE));
+        let all = [(Measure::Bits, *bits), (Measure::Bins, *bins)].map(|(measure, sums)| {
             let count = (column + 2).min(columns);
             let [taken, at_own] = above.map_or([0; 2], |above| above.all(measure, count));
             let [some, some_at_own] = sums.map(u64::from);
             [taken + some, at_own + some_at_own]
         });
-        own.push(&lower(&coded, bits, dense), bins, all);
-        if column + 1 == AHEAD.min(columns) {
+        own.push(&lower(&coded, *bits, *dense), *bins, all);
+        if column + 1 == AHEAD.min(columns) || own.awaited() {
             ahead();
         }
-        (left, above_left, up) = (Some(coded), up, above_right);
+        (*left, *above_left, *up) = (Some(coded), *up, above_right);
     }
-    Some(out)
+    None
+}
+
+impl Begun {
+    /// The row, once [`code`] has come to its end.
+    pub(crate) fn row(self) -> Row {
+        self.out
+    }
 }
 
 /// The vectors to the pictures `distance` before and after that a macroblock has if it goes on
@@ -150,34 +193,26 @@ fn seen(vector: Option<&Vector>, [before, after]: [i16; 2]) -> [Vector; 2] {
     [before, -after].map(|times| vector.map(|v| v.saturating_mul(8).saturating_mul(times)))
 }
 
-/// The job failed, so what a row waits for may never come.
-struct Failed;
+/// The row above isn't far enough.
+struct Behind;
 
-/// The bottom of macroblock `column` of the row above, once it is done; `None` where there is
-/// no such macroblock.
-fn bottom(
-    above: Option<&Line>,
-    column: usize,
-    failed: &AtomicBool,
-) -> Result<Option<Bottom>, Failed> {
+/// Looks at the row above before the row is left for another: some microseconds, about as long as
+/// it takes over a macroblock.
+const LOOKS: u32 = 50;
+
+/// The bottom of macroblock `column` of the row above, if it is done or about to be; `None` where
+/// there is no such macroblock.
+fn bottom(above: Option<&Line>, column: usize) -> Result<Option<Bottom>, Behind> {
     let Some(above) = above.filter(|a| column < a.columns()) else {
         return Ok(None);
     };
-    let mut tries = 0u32;
-    while above.done() <= column {
-        if failed.load(Ordering::Relaxed) {
-            return Err(Failed);
+    for _ in 0..LOOKS {
+        if above.done() > column {
+            return Ok(above.get(column));
         }
-        // The row above is being coded by a running thread, which is a few microseconds from
-        // its next macroblock unless the system has taken its processor.
-        match tries {
-            0..200 => std::hint::spin_loop(),
-            200..1_000 => std::thread::yield_now(),
-            _ => std::thread::sleep(Duration::from_micros(50)),
-        }
-        tries = tries.saturating_add(1);
+        std::hint::spin_loop();
     }
-    Ok(above.get(column))
+    Err(Behind)
 }
 
 /// What the row below needs of a macroblock.

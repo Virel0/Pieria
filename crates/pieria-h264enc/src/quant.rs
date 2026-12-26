@@ -39,6 +39,7 @@ const PRODUCT_4: [u64; 4] = [4, 5, 4, 5];
 const PRODUCT_8: [u64; 8] = [256, 289, 160, 289, 256, 289, 160, 289];
 
 /// A `QP % 6`'s multipliers and `normAdjust` values by raster place.
+#[derive(Debug)]
 struct Factors {
     /// Of 2^15 in a 4x4 block, and 2^16 in an 8x8 one.
     by_4x4: [i16; 16],
@@ -143,7 +144,7 @@ fn narrow<const N: usize, const A: usize>(
 }
 
 /// How blocks are quantised at one QP and scaled back.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Quant {
     factors: &'static Factors,
     /// `QP / 6`.

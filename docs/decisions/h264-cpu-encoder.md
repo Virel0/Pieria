@@ -167,6 +167,20 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
     16 cores and about 330 MB on 4.
   The wave costs no bits, and one more thread costs a row's working memory; a picture more is kept
   in work for every three threads.
+- **A row that comes up with the one above is left,** and its thread takes other work: a row left
+  before that can go on now, or else a new one. It looks some fifty times first, as the row above
+  is mostly a few microseconds from its next macroblock, but not where the system has taken its
+  processor, as it does whenever a decoder shares them. The row left says which macroblock of the
+  one above it goes on after, eight past what it needs, and the thread that codes that one wakes
+  another. So no thread ever waits inside a row, only for work, and a job that fails or is given up
+  ends that one wait. Before, a row gave its processor away up to 800 times and then slept 50
+  microseconds at a time: 10.7 million times in a film's minute, which took the system 3 s of
+  processor time. Blocking until woken, after the same looks, takes 1 % less processor time than
+  leaving rows on four cores that decode too, in the same wall time, but 7 to 9 % more wall time on
+  twelve threads, as threads then stand idle beside rows they could take; sleeping takes 14 % more.
+  Rows left keep their working memory: the peak on twelve threads at 1080 lines is 8 % higher. The
+  rows of the pictures in work, which the memory bound counts whole, are the most there can be.
+  Times are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-waits.md`.
 - **Threads by default:** as many as the processors the process may run on, up to twelve. On 16
   cores the wave gained in full up to eight, 5 to 10 % from ten to twelve, and nothing past that
   but processor time.
