@@ -39,6 +39,23 @@ pub(crate) const CHROMA: [[i32; 8]; 8] = [
     [0, 0, -2, 10, 58, -2, 0, 0],
 ];
 
+/// The taps of the filters for luma's fractions, and those for chroma's; none for a whole place.
+static LUMA_TAPS: [Option<Taps>; 4] = taps(&LUMA);
+static CHROMA_TAPS: [Option<Taps>; 8] = taps(&CHROMA);
+
+const fn taps<const N: usize>(filters: &[[i32; 8]; N]) -> [Option<Taps>; N] {
+    let mut out = [None; N];
+    let mut i = 1;
+    while i < N {
+        #[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+        {
+            out[i] = Some(Taps::of(&filters[i]));
+        }
+        i += 1;
+    }
+    out
+}
+
 /// A slice's explicit prediction weights (7.4.7.3): for each list, entry and component, the
 /// weight and the offset at the samples' bit depth; and luma's and chroma's denominators.
 #[derive(Debug, Clone, Default)]
@@ -93,13 +110,13 @@ impl Weights {
 
 /// A block to interpolate: where its top-left sample falls in the reference plane, in whole
 /// samples, its size, and the filters for its fractional position, if it has one.
-struct Fetch<'a> {
+struct Fetch {
     x: i32,
     y: i32,
     w: usize,
     h: usize,
-    fx: Option<&'a [i32; 8]>,
-    fy: Option<&'a [i32; 8]>,
+    fx: Option<Taps>,
+    fy: Option<Taps>,
 }
 
 /// The most samples across, or lines, a block and what its filters read around it take.
@@ -114,13 +131,13 @@ const SPARE: usize = 32;
 /// samples of a block that reaches outside the plane. Says whether it did.
 fn interpolate(
     src: View<'_>,
-    f: &Fetch<'_>,
+    f: &Fetch,
     bit_depth: u32,
     out: &mut [i16],
     rows: &mut [i16],
     window: &mut Samples,
 ) -> bool {
-    let taps = [f.fx, f.fy].map(|t| t.map(Taps::of));
+    let taps = [f.fx, f.fy];
     let [before, around] =
         [Taps::before, Taps::around].map(|n| taps.map(|t| t.as_ref().map_or(0, n)));
     let (x, y) = (f.x - before[0] as i32, f.y - before[1] as i32);
@@ -260,11 +277,11 @@ impl SliceDecoder<'_> {
         };
         let src = picture.view(c);
         let (bits, mask, filters) = if c == 0 {
-            (2, 3, &LUMA[..])
+            (2, 3, &LUMA_TAPS[..])
         } else {
-            (3, 7, &CHROMA[..])
+            (3, 7, &CHROMA_TAPS[..])
         };
-        let [fx, fy] = mv.map(|v| filters.get((v & mask) as usize).filter(|_| v & mask != 0));
+        let [fx, fy] = mv.map(|v| filters.get((v & mask) as usize).copied().flatten());
         let fetch = Fetch {
             x: x as i32 + (i32::from(mv[0]) >> bits),
             y: y as i32 + (i32::from(mv[1]) >> bits),
@@ -335,7 +352,7 @@ impl SliceDecoder<'_> {
 
 /// Copies the block `f`, at whole places of `src`, to (`x`, `y`) of `plane`; false, with nothing
 /// copied, if it reaches outside `src`.
-fn copy(src: View<'_>, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
+fn copy(src: View<'_>, f: &Fetch, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
     fn copy<S: Sample>(from: Source<'_, S>, to: Target<'_, S>, w: usize, h: usize) {
         let from = lines(from.data, from.at, from.stride, w);
         for (to, from) in lines_mut(to.data, to.at, to.stride, w).zip(from).take(h) {

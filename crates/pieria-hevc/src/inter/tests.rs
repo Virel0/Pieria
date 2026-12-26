@@ -27,8 +27,8 @@ fn run(
         y,
         w: 4,
         h: 4,
-        fx,
-        fy,
+        fx: fx.map(Taps::of),
+        fy: fy.map(Taps::of),
     };
     let mut out = vec![0; 16];
     let mut rows = vec![0; 4 * 11];

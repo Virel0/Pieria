@@ -31,31 +31,21 @@ impl SliceDecoder<'_> {
             }
             bb = self.any_picture(&above, list, ref_idx);
         }
-        let mut candidates = [[0i16; 2]; 3];
-        let mut len = 0;
-        let mut push = |mv: [i16; 2]| {
-            if let Some(c) = candidates.get_mut(len) {
-                *c = mv;
-                len += 1;
-            }
-        };
-        if let Some(mv) = a {
-            push(mv);
+        // The spatial candidates first, one if they are alike.
+        let mut spatial = [a, bb.filter(|_| a != bb)].into_iter().flatten();
+        if let Some(mv) = spatial.nth(usize::from(flag)) {
+            return mv;
         }
-        if let Some(mv) = bb.filter(|&mv| a != Some(mv)) {
-            push(mv);
+        // The temporal one comes after them, so it is only looked for where it is the next; and
+        // after it zeros.
+        if usize::from(flag) != usize::from(a.is_some() || bb.is_some()) {
+            return [0; 2];
         }
-        // The temporal candidate is left out when the two spatial ones are there and differ.
-        if !(a.is_some() && bb.is_some() && a != bb)
-            && let Some(mv) = self.temporal([b.x, b.y, b.w, b.h], list, ref_idx)
-        {
+        let temporal = self.temporal([b.x, b.y, b.w, b.h], list, ref_idx);
+        if temporal.is_some() {
             self.tools.hit(Tool::AmvpTemporal);
-            push(mv);
         }
-        candidates
-            .get(usize::from(flag))
-            .copied()
-            .unwrap_or_default()
+        temporal.unwrap_or_default()
     }
 
     /// The first of `blocks` with a vector to the very picture `ref_idx` of `list` names, in
