@@ -234,7 +234,11 @@ pub(crate) fn macroblock<L: Layout>(
         MbType::INxN => intra_4x4::<L>(s, pic, mb, c),
         MbType::I16x16 { mode, .. } => intra_16x16::<L>(s, pic, mb, mode, qp, c),
         _ => {
-            inter::predict::<L::S>(s, pic, mb);
+            let shape = match ty {
+                MbType::Inter { shape, .. } => Some(shape),
+                _ => None,
+            };
+            inter::predict::<L::S>(s, pic, mb, shape);
             luma_residual::<L>(pic, mb, t8, c);
         }
     }

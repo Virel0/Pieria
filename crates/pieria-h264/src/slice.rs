@@ -175,7 +175,9 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     inter::skipped::<L>(s, pic, mb);
     crate::residual::none(pic, mb);
     crate::layer::set_modes(pic, mb, 2);
-    inter::predict::<L::S>(s, pic, mb);
+    // P_Skip is one partition; B_Skip's blocks move as direct prediction says.
+    let shape = (kind == Kind::PSkip).then_some(crate::mbtype::Shape::Whole);
+    inter::predict::<L::S>(s, pic, mb, shape);
 }
 
 mod pairs;
