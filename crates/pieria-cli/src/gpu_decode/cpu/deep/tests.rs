@@ -171,7 +171,7 @@ fn what_asks_for_a_gpu_still_refuses_ten_bits() {
             Ok(_) => false,
             Err(eight) => failure.message == eight.message,
         };
-        let said = failure.message.contains(&why);
+        let said = failure.message.contains("H.264 profile 110");
         assert!(said || alike, "{asked:?}: {}", failure.message);
     }
 }
