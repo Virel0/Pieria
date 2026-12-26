@@ -96,7 +96,7 @@ impl HevcFragment {
                 }
                 colour::mp4(entry, v.colour)?
             }
-            File::Avi(..) | File::Ts(_) => {
+            File::Avi(..) | File::Ts(_) | File::Ps(_) => {
                 return Err(unsupported(
                     "host fragments from other than Matroska or MP4",
                 ));

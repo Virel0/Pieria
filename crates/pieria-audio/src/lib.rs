@@ -33,6 +33,7 @@
 //! - FLAC in Ogg, through `pieria-flac` too.
 //! - In MPEG program streams (`.mpg`, `.vob`): AC-3, E-AC-3, DTS, MPEG audio of every layer, AAC
 //!   (ADTS) and DVD's LPCM.
+//! - In AVI: PCM, MPEG audio of every layer, AC-3, DTS and AAC (raw or ADTS).
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
 //! tool: other codecs, and DTS with extensions to its core Pieria doesn't decode (LBR beside a
@@ -50,6 +51,7 @@
 
 mod ahead;
 mod alac;
+mod avi;
 mod frames;
 mod latm;
 mod matroska;
@@ -286,7 +288,7 @@ impl Chosen {
                 ogg::decode(source, report, stream.index, limits, threads, seek, each)
             }
             Container::MpegPs => ps::decode(source, id, codec, limits, seek, each),
-            Container::Avi => Err(unsupported("decoding audio from an AVI file")),
+            Container::Avi => avi::decode(source, id, codec, limits, seek, each),
             // Told apart by `Native::sniff` before the report; never reached.
             Container::Flac
             | Container::Wave

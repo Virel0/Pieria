@@ -392,7 +392,7 @@ fn decode_and_encode(
             let lent = Rc::clone(&lent);
             decoder.set_lending(MOST_LENT, move |picture| lent.set(Some(picture)));
         }
-        let clocked = matches!(input.file, pieria_remux::File::Ts(_));
+        let clocked = reading::clocked(input.file);
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
         let source = Cell::new(None);

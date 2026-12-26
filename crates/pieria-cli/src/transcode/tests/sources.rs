@@ -88,26 +88,21 @@ fn the_audio_of_a_transport_stream_starts_at_its_own_first_time() {
 
 #[test]
 fn audio_that_cant_be_taken_is_refused_before_anything_is_written() {
-    for (name, codec, why) in [
-        ("h264-pyramid-176x144.ts", "copy", "transport stream"),
-        ("h264-pyramid-176x144.avi", "aac", "AVI file's audio"),
-        ("h264-pyramid-176x144.avi", "flac", "AVI file's audio"),
-    ] {
-        let folder = format!("pieria-sources-{}-{name}-{codec}", std::process::id());
-        let out = std::env::temp_dir().join(folder);
-        let text = format!(
-            "--video 0 --starts 0 --codec h264 --format fmp4 --offset-ms 10000 --audio 1 \
-             --audio-codec {codec}"
-        );
-        let args: Vec<OsString> = [files().join(name).into(), out.clone().into()]
-            .into_iter()
-            .chain(text.split(' ').map(OsString::from))
-            .collect();
-        let refused = transcode(&options::options(&args).unwrap()).unwrap_err();
-        assert_eq!(refused.code, 4, "{name}, {codec}");
-        assert!(refused.message.contains(why), "{}", refused.message);
-        assert!(!out.exists(), "{name}, {codec}");
-    }
+    let (name, codec, why) = ("h264-pyramid-176x144.ts", "copy", "transport stream");
+    let folder = format!("pieria-sources-{}-{name}-{codec}", std::process::id());
+    let out = std::env::temp_dir().join(folder);
+    let text = format!(
+        "--video 0 --starts 0 --codec h264 --format fmp4 --offset-ms 10000 --audio 1 \
+         --audio-codec {codec}"
+    );
+    let args: Vec<OsString> = [files().join(name).into(), out.clone().into()]
+        .into_iter()
+        .chain(text.split(' ').map(OsString::from))
+        .collect();
+    let refused = transcode(&options::options(&args).unwrap()).unwrap_err();
+    assert_eq!(refused.code, 4, "{name}, {codec}");
+    assert!(refused.message.contains(why), "{}", refused.message);
+    assert!(!out.exists(), "{name}, {codec}");
 }
 
 /// The committed H.264 stream in a transport stream of our own, `per_packet` pictures to a PES

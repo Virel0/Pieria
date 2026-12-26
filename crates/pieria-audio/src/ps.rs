@@ -46,13 +46,15 @@ pub(crate) fn decode<S: Source + ?Sized>(
     };
     let mut sink = Sink::new(each, Trim::default());
     seek.tell(&mut sink);
+    let first = ps.streams.iter().find(|s| s.id == id);
+    let first = first.and_then(|s| s.first_pts);
+    sink.times_from(first.map(stored));
     let mut start = Start::default();
     if seek.from_ns.is_some() {
         if matches!(frames, Frames::Ac3(..) | Frames::Dts(..)) {
             start = Start::before(source, &ps, id, seek)?;
         }
-        let first = ps.streams.iter().find(|s| s.id == id);
-        if let Some(pts) = start.pts.or(first.and_then(|s| s.first_pts)) {
+        if let Some(pts) = start.pts.or(first) {
             sink.place_at_time(pts, CLOCK);
         }
     }
@@ -64,13 +66,16 @@ pub(crate) fn decode<S: Source + ?Sized>(
             {
                 decoder.restart();
             }
+            if let Some(pts) = c.pts {
+                sink.state(stored(pts));
+            }
             frames.packet(c.data, &mut sink, &mut tally)
         })?;
     } else {
         let mut stream = ByteStream::default();
         let mut stopped = false;
         each_chunk_from(source, &ps, id, start.from, |c| {
-            stream.push(start.data(c), limits)?;
+            stream.push_stated(start.data(c), c.pts.map(stored), limits)?;
             let flow = stream.drain(&mut frames, &mut sink, &mut tally, false)?;
             stopped = flow.is_break();
             Ok(flow)
@@ -147,6 +152,12 @@ impl Start {
         let at = c.frame_at.filter(|_| c.offset == self.offset);
         at.and_then(|at| c.data.get(at..)).unwrap_or_default()
     }
+}
+
+/// `pts`, on the file's timeline, as its 33-bit clock has it: what a time's place is worked out from
+/// ([`Timed::by_pts`](crate::sink::Timed::by_pts)).
+fn stored(pts: i64) -> u64 {
+    pts.rem_euclid(1 << 33).unsigned_abs()
 }
 
 /// A program stream's clock, in ticks a second.

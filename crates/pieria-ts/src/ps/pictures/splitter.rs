@@ -73,7 +73,12 @@ impl Splitter {
             }
             let place = self.gone + at as u64;
             let cut = match (&self.header, self.start) {
-                (Some(_), Some(start)) => self.cut(start, at),
+                (Some(own), Some(start)) => {
+                    let own = own.offset;
+                    self.leave_marks(place);
+                    let shared = self.marks.front().is_some_and(|m| m.offset == own);
+                    self.cut(start, at).map(|c| Coded { shared, ..c })
+                }
                 (None, None) => {
                     self.start = Some(at);
                     None
@@ -197,6 +202,8 @@ pub(super) struct Coded {
     pub(super) structure: u8,
     pub(super) repeat: bool,
     pub(super) top_first: bool,
+    /// Whether what follows it starts in the packet its header does.
+    pub(super) shared: bool,
 }
 
 impl Coded {
@@ -214,6 +221,7 @@ impl Coded {
             structure: 3,
             repeat: false,
             top_first: false,
+            shared: false,
         };
         let mut at = 0;
         let mut header = false;
