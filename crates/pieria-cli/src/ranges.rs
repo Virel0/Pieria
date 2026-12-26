@@ -18,10 +18,15 @@ use crate::{Failure, failure};
 
 const MAX_READ: usize = 256 * 1024;
 
+use m2ts::Mode;
+
 /// Which answer to return when the host has served the last read.
 pub(crate) enum Job {
     Probe,
-    M2ts(Option<(Option<i64>, Option<i64>)>, bool),
+    M2ts(Option<(Option<i64>, Option<i64>)>),
+    Schedule(Mode),
+    InitHevc,
+    Window(Option<i64>, Option<i64>, Option<u32>),
     Keyframes(Option<usize>),
     AvcIdrs(usize),
     Subtitles(usize),
@@ -44,17 +49,25 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
                     });
             source.send(answer, |out, text| out.write_all(text.as_bytes()))
         }
-        Job::M2ts(cut, true) => {
+        Job::Schedule(mode) => {
             let source = source()?;
-            match cut {
-                None => source.finish(m2ts::schedule(&source, &limits)),
-                Some((a, b)) => source.send(
-                    m2ts::window(&source, &limits, a, b).map_err(failure),
-                    |out, bytes| out.write_all(&bytes),
-                ),
-            }
+            source.finish(m2ts::schedule(&source, &limits, mode))
         }
-        Job::M2ts(cut, false) => {
+        Job::InitHevc => {
+            let source = source()?;
+            source.send(
+                m2ts::init(&source, &limits).map_err(failure),
+                |out, bytes| out.write_all(&bytes),
+            )
+        }
+        Job::Window(a, b, sequence) => {
+            let source = source()?;
+            source.send(
+                m2ts::window(&source, &limits, a, b, sequence).map_err(failure),
+                |out, bytes| out.write_all(&bytes),
+            )
+        }
+        Job::M2ts(cut) => {
             let source = source()?;
             let clip = m2ts::Clip::read(&source, &limits);
             match cut {
@@ -83,9 +96,15 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
 pub(crate) fn m2ts_job(
     command: &std::ffi::OsStr,
     args: &[std::ffi::OsString],
-    window: bool,
+    option: &std::ffi::OsStr,
 ) -> Result<(), Failure> {
     let invalid = || Failure::new(2, crate::USAGE.trim_end());
+    let mode = match option.to_str() {
+        Some("--m2ts-avc") => None,
+        Some("--m2ts-window") => Some(Mode::Avc),
+        Some("--m2ts-hevc-window") => Some(Mode::Hevc),
+        _ => return Err(invalid()),
+    };
     let boundary = |value: &std::ffi::OsString, sentinel: &str| {
         if value == sentinel {
             Ok(None)
@@ -98,17 +117,46 @@ pub(crate) fn m2ts_job(
         }
     };
     match args {
-        [video] if command == "keyframes-source" && video == "0" => run(Job::M2ts(None, false)),
+        [video] if command == "keyframes-source" && video == "0" && mode.is_none() => {
+            run(Job::M2ts(None))
+        }
         [video, audio] if command == "schedule-source" && video == "0" && audio == "1" => {
-            run(Job::M2ts(None, true))
+            run(Job::Schedule(mode.ok_or_else(invalid)?))
+        }
+        [video, audio]
+            if command == "init-source"
+                && video == "0"
+                && audio == "1"
+                && mode == Some(Mode::Hevc) =>
+        {
+            run(Job::InitHevc)
+        }
+        [video, audio, start, end, sequence]
+            if command == "fragment-source"
+                && video == "0"
+                && audio == "1"
+                && mode == Some(Mode::Hevc) =>
+        {
+            let seq = sequence
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(invalid)?;
+            run(Job::Window(
+                boundary(start, "first")?,
+                boundary(end, "end")?,
+                Some(seq),
+            ))
         }
         [video, audio, start, end]
             if command == "segment-source" && video == "0" && audio == "1" =>
         {
-            run(Job::M2ts(
-                Some((boundary(start, "first")?, boundary(end, "end")?)),
-                window,
-            ))
+            let (a, b) = (boundary(start, "first")?, boundary(end, "end")?);
+            match mode {
+                Some(Mode::Avc) => run(Job::Window(a, b, None)),
+                None => run(Job::M2ts(Some((a, b)))),
+                _ => Err(invalid()),
+            }
         }
         _ => Err(invalid()),
     }

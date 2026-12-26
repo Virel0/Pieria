@@ -19,17 +19,20 @@ pub fn avc_clip(bytes: &[u8], limits: &Limits) -> Result<[Vec<Payload>; 2], Erro
     Ok(avc_window(bytes, limits, true, true)?.1)
 }
 
+/// Original name for the table snapshot returned by [`avc_window`].
+pub type AvcMap = WindowMap;
+
 /// Exact program tables and video PID for comparing two windows of a single source.
 #[derive(PartialEq, Eq)]
-pub struct AvcMap {
+pub struct WindowMap {
     video: u16,
     pat: Vec<u8>,
     pmt: Vec<u8>,
 }
 
-impl AvcMap {
+impl WindowMap {
     /// First available video decode clock in a packet-aligned search block.
-    /// This is only a seek hint. Validate the actual cut with [`avc_window`].
+    /// This is only a seek hint. Validate the actual cut with [`avc_window`] or [`hevc_window`].
     pub fn clock(&self, bytes: &[u8]) -> Result<Option<u64>, Error> {
         if bytes.len() > 256 * 1024 || !bytes.len().is_multiple_of(192) {
             return Err(invalid());
@@ -56,11 +59,32 @@ pub fn avc_window(
     limits: &Limits,
     first: bool,
     last: bool,
-) -> Result<(AvcMap, [Vec<Payload>; 2]), Error> {
+) -> Result<(WindowMap, [Vec<Payload>; 2]), Error> {
+    window(bytes, limits, first, last, 0x1b)
+}
+
+/// Check a window as in [`avc_window`], requiring HEVC instead of AVC.
+/// The caller still has to verify the HEVC access units, including random access.
+pub fn hevc_window(
+    bytes: &[u8],
+    limits: &Limits,
+    first: bool,
+    last: bool,
+) -> Result<(WindowMap, [Vec<Payload>; 2]), Error> {
+    window(bytes, limits, first, last, 0x24)
+}
+
+fn window(
+    bytes: &[u8],
+    limits: &Limits,
+    first: bool,
+    last: bool,
+    kind: u8,
+) -> Result<(WindowMap, [Vec<Payload>; 2]), Error> {
     if bytes.len() > 12 * 1024 * 1024 || !bytes.len().is_multiple_of(192) {
         return Err(invalid());
     }
-    let ids @ [_, _, video, _] = pids(bytes, limits)?;
+    let ids @ [_, _, video, _] = pids(bytes, limits, kind)?;
     let (mut pat, mut pmt) = (None, None);
     let (mut video_track, mut audio_track) = (Track::default(), Track::default());
     let mut next = [None; 4];
@@ -120,7 +144,7 @@ pub fn avc_window(
             track.add(p, at, i == 2)?;
         }
     }
-    let map = AvcMap {
+    let map = WindowMap {
         video,
         pat: pat.ok_or_else(invalid)?.to_vec(),
         pmt: pmt.ok_or_else(invalid)?.to_vec(),
@@ -128,7 +152,7 @@ pub fn avc_window(
     Ok((map, [video_track.finish(last)?, audio_track.finish(last)?]))
 }
 
-fn pids(bytes: &[u8], limits: &Limits) -> Result<[u16; 4], Error> {
+fn pids(bytes: &[u8], limits: &Limits, kind: u8) -> Result<[u16; 4], Error> {
     let ts = super::read(bytes, limits)?;
     let [program] = ts.programs.as_slice() else {
         return Err(invalid());
@@ -139,7 +163,7 @@ fn pids(bytes: &[u8], limits: &Limits) -> Result<[u16; 4], Error> {
     let ids = [0, program.map_pid, video.pid, audio.pid];
     if ts.prefix != 4
         || program.clock_pid != video.pid
-        || video.stream_type != 0x1b
+        || video.stream_type != kind
         || !matches!(audio.stream_type, 0x0f | 0x06)
         || ids.iter().skip(1).any(|pid| {
             !(0x20..0x1fff).contains(pid) || ids.iter().filter(|p| p == &pid).count() != 1

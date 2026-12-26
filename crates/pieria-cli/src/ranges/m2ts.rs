@@ -3,8 +3,37 @@
 
 mod clock;
 use clock::Clock;
+mod hevc;
 mod schedule;
-pub(super) use schedule::{schedule, window};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Avc,
+    Hevc,
+}
+
+enum Config {
+    Avc(Box<Avc>),
+    Hevc(Box<hevc::Config>),
+}
+
+impl Config {
+    fn new(mode: Mode, data: &[u8], limits: &Limits) -> Result<Self, Error> {
+        match mode {
+            Mode::Avc => Ok(Self::Avc(Box::new(Avc::new(data, limits)?))),
+            Mode::Hevc => Ok(Self::Hevc(Box::new(hevc::Config::new(data, limits)?))),
+        }
+    }
+
+    fn picture(&self, data: &[u8], limits: &Limits) -> Result<(bool, Vec<u8>), Error> {
+        match self {
+            Self::Avc(c) => c.picture(data, limits),
+            Self::Hevc(c) => c.picture(data, limits),
+        }
+    }
+}
+
+pub(super) use schedule::{init, schedule, window};
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 use pieria_headers::{aac, h264, nal};
@@ -14,7 +43,7 @@ use pieria_ts::{Frame, Payload, StreamSetup, Writer};
 fn unsupported() -> Error {
     Error::Unsupported {
         at: 0,
-        what: "an unsupported AVC M2TS cut",
+        what: "an unsupported M2TS cut",
     }
 }
 
@@ -47,10 +76,20 @@ impl Clip {
         read_exact_at(source, 0, &mut bytes)?;
         let [video, audio] = pieria_ts::avc_clip(&bytes, limits)?;
         let report = pieria_probe::probe(&bytes, limits)?;
-        let (pic, clock, channels) = format(&report, video.first().ok_or_else(unsupported)?)?;
+        let (pic, clock, channels) =
+            format(&report, video.first().ok_or_else(unsupported)?, Mode::Avc)?;
         let origin = pts(video.first().ok_or_else(unsupported)?)?
             .min(pts(audio.first().ok_or_else(unsupported)?)?);
-        let (mut samples, record, keyframes) = pictures(video, origin, clock, limits)?;
+        let config = Config::new(
+            Mode::Avc,
+            &video.first().ok_or_else(unsupported)?.data,
+            limits,
+        )?;
+        let (mut samples, keyframes) = pictures(video, origin, clock, limits, &config)?;
+        let Config::Avc(avc) = config else {
+            return Err(unsupported());
+        };
+        let record = avc.record;
         let end =
             clock.presentation(i64::try_from(samples.len()).map_err(|_| unsupported())?) - origin;
         if report
@@ -210,20 +249,21 @@ fn soundtrack(
     Ok(())
 }
 
-type Pictures = (Vec<Sample>, Vec<u8>, Vec<Keyframe>);
+type Pictures = (Vec<Sample>, Vec<Keyframe>);
 
 fn pictures(
     video: Vec<Payload>,
     origin: i64,
     clock: Clock,
     limits: &Limits,
+    config: &Config,
 ) -> Result<Pictures, Error> {
     let first = video.first().ok_or_else(unsupported)?;
     let base = clock.slot(pts(first)?)?;
     if !(0..=1920).contains(&(pts(first)? - origin)) {
         return Err(unsupported());
     }
-    let config = Config::new(&first.data, limits)?;
+
     let mut samples = vec![];
     let mut keys = vec![];
     let mut seen = vec![false; video.len()];
@@ -271,10 +311,10 @@ fn pictures(
             data,
         });
     }
-    Ok((samples, config.record, keys))
+    Ok((samples, keys))
 }
 
-struct Config {
+struct Avc {
     sps: h264::Sps,
     pps: h264::Pps,
     sequence: Vec<u8>,
@@ -282,7 +322,7 @@ struct Config {
     record: Vec<u8>,
 }
 
-impl Config {
+impl Avc {
     fn new(data: &[u8], limits: &Limits) -> Result<Self, Error> {
         let units = nal::annex_b(data);
         let [_, sequence, picture, ..] = units.as_slice() else {
@@ -363,6 +403,7 @@ impl Config {
 fn format<'a>(
     report: &'a pieria_probe::Report,
     first: &Payload,
+    mode: Mode,
 ) -> Result<(&'a pieria_probe::Video, Clock, u8), Error> {
     let [v, a] = report.streams.as_slice() else {
         return Err(unsupported());
@@ -370,13 +411,15 @@ fn format<'a>(
     let (Details::Video(pic), Details::Audio(sound)) = (&v.details, &a.details) else {
         return Err(unsupported());
     };
-    if v.codec != Codec::H264
+    let accepted = match mode {
+        Mode::Avc => v.codec == Codec::H264 && pic.hdr.is_none() && pic.bit_depth == Some(8),
+        Mode::Hevc => v.codec == Codec::Hevc && hevc::accepts(pic),
+    };
+    if !accepted
         || a.codec != Codec::Aac
-        || pic.hdr.is_some()
         || pic.dolby_vision.is_some()
         || pic.hdr10_plus
         || pic.chroma != Some(Chroma::Yuv420)
-        || pic.bit_depth != Some(8)
         || pic.interlaced != Some(false)
         || sound.profile != Some(AudioProfile::AacLc)
         || sound.sample_rate != Some(48000)
@@ -385,9 +428,9 @@ fn format<'a>(
     }
     let clock = Clock::new(pic.frame_rate.ok_or_else(unsupported)?, first)?;
     let channels = match sound.channels {
-        Some(1) => 1,
-        Some(2) => 2,
-        Some(6) => 6,
+        // ADTS values 1 through 6 each identify a single layout with
+        // that many channels. Zero and 7 cannot use this mapping.
+        Some(n @ 1..=6) => u8::try_from(n).map_err(|_| unsupported())?,
         _ => return Err(unsupported()),
     };
     Ok((pic, clock, channels))
