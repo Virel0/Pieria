@@ -38,3 +38,13 @@ off that grid. A local counter restarted at an IDR could change the phase
 of subsequent pictures. The schedule counts frames per group, so an odd
 group length can produce two different adjacent intervals in ticks.
 Short clips use the same clock. The host protocol and limits are unchanged.
+
+Update 2026-12-25
+
+Support AAC LC channel configurations 1, 2 and 6 at 48 kHz. Derive
+the writer setup from the opening probe and check each ADTS frame
+against it. Reject changed configurations and program configuration
+elements. Retain a trailing PES in a partial window when its explicit
+payload length is exactly satisfied. Continue dropping packets with
+an unknown length or any remaining bytes. This matters when the last
+complete PES contains several AAC frames and covers the cut boundary.

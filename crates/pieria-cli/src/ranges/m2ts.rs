@@ -34,6 +34,7 @@ pub(super) struct Clip {
     pub(super) index: KeyframeList,
     samples: Vec<Sample>,
     record: Vec<u8>,
+    channels: u8,
 }
 
 impl Clip {
@@ -46,7 +47,7 @@ impl Clip {
         read_exact_at(source, 0, &mut bytes)?;
         let [video, audio] = pieria_ts::avc_clip(&bytes, limits)?;
         let report = pieria_probe::probe(&bytes, limits)?;
-        let (pic, clock) = format(&report, video.first().ok_or_else(unsupported)?)?;
+        let (pic, clock, channels) = format(&report, video.first().ok_or_else(unsupported)?)?;
         let origin = pts(video.first().ok_or_else(unsupported)?)?
             .min(pts(audio.first().ok_or_else(unsupported)?)?);
         let (mut samples, record, keyframes) = pictures(video, origin, clock, limits)?;
@@ -58,7 +59,7 @@ impl Clip {
         {
             return Err(unsupported());
         }
-        soundtrack(&mut samples, audio, origin, 0, end, true)?;
+        soundtrack(&mut samples, audio, origin, 0, end, true, channels)?;
         samples.sort_by_key(|s| s.dts);
         Ok(Self {
             index: KeyframeList {
@@ -71,6 +72,7 @@ impl Clip {
             },
             samples,
             record,
+            channels,
         })
     }
 
@@ -88,13 +90,14 @@ impl Clip {
         {
             return Err(unsupported());
         }
-        emit(self.samples, self.record, start, end)
+        emit(self.samples, self.record, self.channels, start, end)
     }
 }
 
 fn emit(
     samples: Vec<Sample>,
     record: Vec<u8>,
+    channels: u8,
     start: Option<i64>,
     end: Option<i64>,
 ) -> Result<Vec<u8>, Error> {
@@ -107,7 +110,9 @@ fn emit(
         StreamSetup {
             pid: 257,
             codec: pieria_ts::Codec::Aac {
-                config: vec![0x11, 0x90],
+                // AAC LC at 48 kHz. The supported channel counts equal
+                // their ADTS channel configuration.
+                config: vec![0x11, 0x80 | (channels << 3)],
             },
             language: None,
         },
@@ -163,6 +168,7 @@ fn soundtrack(
     start: i64,
     end: i64,
     last: bool,
+    channels: u8,
 ) -> Result<(), Error> {
     let mut time = pts(audio.first().ok_or_else(unsupported)?)? - origin;
     if time < 0 || time > start + 1920 {
@@ -177,7 +183,7 @@ fn soundtrack(
             let header = aac::parse_adts(data)?;
             if header.object_type != 2
                 || header.sample_rate != 48000
-                || header.channel_configuration != 2
+                || header.channel_configuration != channels
                 || header.raw_blocks != 1
                 || header.frame_length <= 7
                 || samples.len() >= 32768
@@ -357,7 +363,7 @@ impl Config {
 fn format<'a>(
     report: &'a pieria_probe::Report,
     first: &Payload,
-) -> Result<(&'a pieria_probe::Video, Clock), Error> {
+) -> Result<(&'a pieria_probe::Video, Clock, u8), Error> {
     let [v, a] = report.streams.as_slice() else {
         return Err(unsupported());
     };
@@ -374,10 +380,15 @@ fn format<'a>(
         || pic.interlaced != Some(false)
         || sound.profile != Some(AudioProfile::AacLc)
         || sound.sample_rate != Some(48000)
-        || sound.channels != Some(2)
     {
         return Err(unsupported());
     }
     let clock = Clock::new(pic.frame_rate.ok_or_else(unsupported)?, first)?;
-    Ok((pic, clock))
+    let channels = match sound.channels {
+        Some(1) => 1,
+        Some(2) => 2,
+        Some(6) => 6,
+        _ => return Err(unsupported()),
+    };
+    Ok((pic, clock, channels))
 }

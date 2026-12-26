@@ -48,8 +48,8 @@ impl AvcMap {
 
 /// Check up to 12 MiB of consecutive, packet-aligned M2TS data. When the
 /// window starts inside the file, skip leading fragments before the first
-/// complete tables and PES starts. When it ends inside, discard the last
-/// PES on each stream because its end may lie outside the window.
+/// complete tables and PES starts. When it ends inside, keep a trailing
+/// PES only if its declared payload ends inside this window.
 /// Compare the returned tables with the opening window before using a cut.
 pub fn avc_window(
     bytes: &[u8],
@@ -206,12 +206,37 @@ impl Track {
     }
 
     fn finish(mut self, last: bool) -> Result<Vec<Payload>, Error> {
-        if !last {
+        // A complete packed AAC PES can cover the requested boundary
+        // even when the next packet starts beyond the read budget.
+        if !last && self.left != Some(0) {
             self.packets.pop();
         }
         if (last && self.left.unwrap_or(0) != 0) || self.packets.is_empty() {
             return Err(invalid());
         }
         Ok(self.packets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_keep_a_trailing_pes_when_every_declared_byte_arrived() {
+        let track = |left| Track {
+            packets: vec![Payload {
+                pid: 257,
+                offset: 0,
+                pts: Some(0),
+                dts: None,
+                data: vec![1],
+            }],
+            left,
+        };
+        assert!(track(Some(0)).finish(false).is_ok());
+        assert!(track(Some(1)).finish(false).is_err());
+        assert!(track(None).finish(false).is_err());
+        assert!(track(Some(1)).finish(true).is_err());
     }
 }

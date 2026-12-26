@@ -25,6 +25,7 @@ struct Opening {
     video: i64,
     audio: i64,
     clock: Clock,
+    channels: u8,
 }
 
 fn read(source: &impl Source, at: u64, count: usize) -> Result<Vec<u8>, Error> {
@@ -56,7 +57,7 @@ impl Opening {
         let video = pts(first)?;
         let audio = pts(audio.first().ok_or_else(unsupported)?)?;
         let origin = audio.min(video);
-        let (_, clock) = format(&pieria_probe::probe(&bytes, limits)?, first)?;
+        let (_, clock, channels) = format(&pieria_probe::probe(&bytes, limits)?, first)?;
         let config = Config::new(&first.data, limits)?;
         if video.abs_diff(audio) > 1920 || !config.picture(&first.data, limits)?.0 {
             return Err(unsupported());
@@ -70,6 +71,7 @@ impl Opening {
                 video,
                 audio,
                 clock,
+                channels,
             },
             frames,
         ))
@@ -273,7 +275,15 @@ pub(in super::super) fn window(
     if (audio_start - head.audio) % 1920 != 0 || audio_start > head.origin + start + 1919 {
         return Err(unsupported());
     }
-    soundtrack(&mut samples, audio, head.origin, start, end, stop.is_none())?;
+    soundtrack(
+        &mut samples,
+        audio,
+        head.origin,
+        start,
+        end,
+        stop.is_none(),
+        head.channels,
+    )?;
     samples.sort_by_key(|s| s.dts);
-    emit(samples, record, from, to)
+    emit(samples, record, head.channels, from, to)
 }

@@ -3,6 +3,10 @@ use super::{exchange, serve};
 use pieria_ts::{Codec, Frame, StreamSetup, Writer};
 
 fn clip() -> Vec<u8> {
+    with_audio(2, &[33, 16, 4, 96, 140, 28])
+}
+
+fn with_audio(channels: u8, silence: &[u8]) -> Vec<u8> {
     let record = vec![
         1, 100, 16, 10, 255, 225, 0, 20, 103, 100, 16, 10, 172, 185, 45, 128, 136, 0, 0, 3, 0, 8,
         0, 0, 3, 1, 144, 32, 1, 0, 5, 104, 238, 15, 44, 139,
@@ -16,7 +20,7 @@ fn clip() -> Vec<u8> {
         StreamSetup {
             pid: 257,
             codec: Codec::Aac {
-                config: vec![0x11, 0x90],
+                config: vec![0x11, 0x80 | channels << 3],
             },
             language: None,
         },
@@ -51,7 +55,7 @@ fn clip() -> Vec<u8> {
                     pts,
                     dts: pts,
                     keyframe: true,
-                    data: &[33, 16, 4, 96, 140, 28],
+                    data: silence,
                 },
                 &mut ts,
             )
@@ -322,4 +326,28 @@ fn fractional_movie_uses_absolute_frame_positions_for_distant_cuts() {
             .unwrap();
     file[pes + 13] ^= 2;
     assert!(read(start(95), &ns(start(103)).to_string(), &file).is_err());
+}
+
+#[test]
+fn preserve_mono_and_surround_aac_and_reject_changes() {
+    for (channels, silence) in [
+        (1, &[1, 24, 32, 7][..]),
+        (
+            6,
+            &[
+                1, 24, 32, 1, 8, 128, 35, 4, 96, 35, 16, 4, 96, 140, 12, 35, 0, 0, 224,
+            ][..],
+        ),
+    ] {
+        let mut source = with_audio(channels, silence);
+        let cut = segment("first", "end", &source).unwrap();
+        let report = pieria_probe::probe(&cut, &Default::default()).unwrap();
+        let pieria_probe::Details::Audio(audio) = &report.streams[1].details else {
+            panic!()
+        };
+        assert_eq!(audio.channels, Some(u32::from(channels)));
+        let at = source.windows(2).rposition(|v| v == [0xff, 0xf1]).unwrap();
+        source[at + 3] ^= 64;
+        assert!(segment("first", "end", &source).is_err());
+    }
 }
