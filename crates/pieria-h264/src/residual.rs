@@ -54,13 +54,17 @@ struct Place {
 impl Place {
     /// The place of macroblock `mb`.
     fn of(pic: &Current, mb: usize) -> Self {
-        Self::among(pic.mbs_x, mb)
+        Self::at(pic.mbs_x, pic.column_row(mb))
     }
 
     /// The place of macroblock `mb` in a picture `mbs_x` macroblocks wide.
+    #[cfg(test)]
     fn among(mbs_x: usize, mb: usize) -> Self {
-        let w = mbs_x.max(1);
-        let (x, y) = (mb % w, mb / w);
+        Self::at(mbs_x, (mb % mbs_x, mb / mbs_x))
+    }
+
+    /// The place of the macroblock at column `x` and row `y` of a picture `w` macroblocks wide.
+    fn at(w: usize, (x, y): (usize, usize)) -> Self {
         let (w4, w2) = (w * 4, w * 2);
         Self {
             luma: 4 * y * w4 + 4 * x,

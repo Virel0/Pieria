@@ -307,7 +307,7 @@ pub(crate) fn macroblock<L: Layout>(
 /// Intra_4x4: each block predicted from the ones before it, then its residual added.
 fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (mx, my) = pic.first_block(mb);
     let around = (!L::PAIRS).then(|| edges::<L>(s, pic, mb, (mx, my, 4), 0));
     for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
         let (bx, by) = (usize::from(bx), usize::from(by));
@@ -330,7 +330,7 @@ fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
 /// Intra_8x8: each 8x8 block predicted, then its residual added.
 fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (mx, my) = pic.first_block(mb);
     let around = (!L::PAIRS).then(|| edges::<L>(s, pic, mb, (mx, my, 4), 0));
     for b8 in 0..4 {
         let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
@@ -360,7 +360,7 @@ fn intra_16x16<L: Layout>(
     c: &mut Coeffs,
 ) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (mx, my) = pic.first_block(mb);
     let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
     let at = luma_at(origin, 0, 0);
     intra::predict_square::<16>(luma_of::<L>(pic), at, mode, edges);
@@ -427,7 +427,7 @@ fn chroma<L: Layout>(
     }
     // Only an intra macroblock's prediction asks what is around it.
     let edges = if intra {
-        let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+        let (mx, my) = pic.first_block(mb);
         edges::<L>(s, pic, mb, (mx, my, 4), 0)
     } else {
         Edges::default()

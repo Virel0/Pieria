@@ -17,11 +17,6 @@ pub(crate) use crate::mc::predict;
 /// vectors are predicted by.
 type Partition = ((usize, usize, usize, usize), Rule);
 
-/// The top-left 4x4 block of macroblock `mb` in the grid.
-fn origin(pic: &Current, mb: usize) -> (usize, usize) {
-    ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4)
-}
-
 /// Writes reference index `r` of list `list` to the 8x8 blocks the 4x4 area (x, y, w, h) of
 /// the grid covers.
 fn write_ref(pic: &mut Current, list: usize, (x, y, w, h): (usize, usize, usize, usize), r: i8) {
@@ -105,7 +100,7 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
     if let Some(f) = pic.motion.fields.get_mut(mb) {
         *f = field;
     }
-    let (x, y) = origin(pic, mb);
+    let (x, y) = pic.first_block(mb);
     let w8 = pic.mbs_x * 2;
     for b8 in 0..4 {
         let i = (y / 2 + b8 / 2) * w8 + x / 2 + b8 % 2;
@@ -212,7 +207,7 @@ fn whole<E: Entropy>(
     shape: Shape,
     pred: [Pred; 2],
 ) -> Result<(), Corrupt> {
-    let (ox, oy) = origin(pic, at.mb);
+    let (ox, oy) = pic.first_block(at.mb);
     let parts = partitions(shape);
     let mut refs = [[-1i8; 2]; 2];
     for list in 0..2 {
@@ -298,7 +293,7 @@ fn eight<E: Entropy>(
     if direct_mask != 0 {
         direct::<E::L>(s, pic, at.mb, direct_mask);
     }
-    let (ox, oy) = origin(pic, at.mb);
+    let (ox, oy) = pic.first_block(at.mb);
     let mut refs = [[-1i8; 2]; 4];
     for list in 0..2 {
         let flag = if list == 0 { L0 } else { L1 };
@@ -364,7 +359,7 @@ fn direct_whole<L: Layout>(
     sp: &Spatial,
 ) -> Option<bool> {
     let stills = direct::stills::<L>(s, pic, sp, mb)?;
-    let (ox, oy) = origin(pic, mb);
+    let (ox, oy) = pic.first_block(mb);
     debug_assert!(
         stills.iter().enumerate().all(|(b8, &still)| {
             let inner = (2 * (b8 % 2), 2 * (b8 / 2));
@@ -396,7 +391,7 @@ fn direct_whole<L: Layout>(
 /// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each). Says
 /// whether the whole macroblock was given one motion.
 fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) -> bool {
-    let (ox, oy) = origin(pic, mb);
+    let (ox, oy) = pic.first_block(mb);
     let spatial: Option<Spatial> = s
         .direct_spatial
         .then(|| direct::spatial::<L>(s, pic, mb, ox, oy));
@@ -470,7 +465,7 @@ pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) ->
     if s.kind == SliceKind::B {
         return direct::<L>(s, pic, mb, 0xF);
     }
-    let (x, y) = origin(pic, mb);
+    let (x, y) = pic.first_block(mb);
     let mv = mvpred::p_skip::<L>(pic, (mb, s.num), x, y);
     one_motion(s, pic, mb, ([0, -1], [mv, [0, 0]]));
     true

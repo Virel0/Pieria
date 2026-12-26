@@ -175,12 +175,11 @@ pub(crate) fn macroblock<E: Entropy>(
     mb: usize,
 ) -> Result<(), Corrupt> {
     pic.cover(mb);
-    let w = pic.mbs_x.max(1);
     let mut at = Here {
         mb,
         slice: s.num,
         intra: false,
-        first: (4 * (mb % w), 4 * (mb / w)),
+        first: pic.first_block(mb),
     };
     let t = e.mb_type(s, pic, at)?;
     let ty = match s.kind {
@@ -280,8 +279,8 @@ fn kind(ty: MbType) -> Kind {
 /// Gives every 4x4 block of macroblock `mb` the intra mode `mode`: its four rows of four in
 /// the grid, found once.
 pub(crate) fn set_modes(pic: &mut Current, mb: usize, mode: u8) {
-    let w = pic.mbs_x.max(1);
-    let (w4, first) = (pic.w4(), 4 * (mb / w) * pic.w4() + 4 * (mb % w));
+    let (w4, (x, y)) = (pic.w4(), pic.first_block(mb));
+    let first = y * w4 + x;
     for row in 0..4 {
         let at = first + row * w4;
         if let Some(modes) = pic.modes.get_mut(at..at + 4) {

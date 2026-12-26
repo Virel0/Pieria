@@ -91,7 +91,7 @@ pub(super) fn strength(
 
 /// Where macroblock `mb`'s first 4x4 block is in the picture's grid: its column and row.
 pub(super) fn origin(pic: &Current, mb: usize) -> (usize, usize) {
-    ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4)
+    pic.first_block(mb)
 }
 
 /// The places of 4x4 block (`x`, `y`) of the grid in the motion's grids: by 4x4 block (vectors)

@@ -15,7 +15,7 @@ impl Current {
         pics: [i32; 2],
     ) {
         let w = self.mbs_x.max(1);
-        let (x, y) = (mb % w, mb / w);
+        let (x, y) = self.column_row(mb);
         let (w4, w8) = (w * 4, w * 2);
         for row in 0..4 {
             let at = (4 * y + row) * w4 + 4 * x;
@@ -49,7 +49,7 @@ impl Current {
     /// every mode 2 (DC), as its neighbours read them.
     pub(crate) fn set_bare(&mut self, mb: usize) {
         let w = self.mbs_x.max(1);
-        let (x, y) = (mb % w, mb / w);
+        let (x, y) = self.column_row(mb);
         let (w4, w2) = (w * 4, w * 2);
         for row in 0..4 {
             let at = (4 * y + row) * w4 + 4 * x;

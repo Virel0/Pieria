@@ -264,6 +264,7 @@ pub(crate) fn cabac<S: Kept>(
             if mb >= total || rows.taken(mb) {
                 return Err(Corrupt);
             }
+            pic.enter(mb);
             if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
                 skipped::<Raster<S>>(s, pic, mb);
                 e.no_qp_delta_skip();

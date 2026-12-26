@@ -220,7 +220,7 @@ fn place(
     let width = pic.planes.width;
     match s.mb_parity {
         Some(_) => {
-            let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+            let (mx, my) = pic.column_row(mb);
             let (rx, ry) = (bx - 4 * mx, by - 4 * my);
             let ((l, ls), (c, cs)) = (pic.place(mb, width, 16), pic.place(mb, width / 2, 8));
             let at = (
@@ -433,7 +433,7 @@ fn macroblock<S: Kept>(
     shape: Option<Shape>,
     p: &mut Preds<S>,
 ) {
-    let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (ox, oy) = pic.first_block(mb);
     match shape {
         Some(Shape::Whole) => {
             if !whole::copied::<S>(s, pic, (ox, oy)) {

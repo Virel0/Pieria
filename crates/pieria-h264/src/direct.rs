@@ -104,7 +104,7 @@ fn col_place<'a, L: Layout>(
 ) -> Option<(&'a Frame, (usize, usize), usize, Scale)> {
     let col = s.refs.get(1)?.first()?;
     let stored = col.frame;
-    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    let (mx, my) = pic.column_row(mb);
     // The field of a pair nearer the current picture in output order.
     let nearer = || {
         let distance = |p: i32| (i64::from(p) - i64::from(s.poc)).abs();
@@ -273,7 +273,7 @@ pub(crate) fn stills<L: Layout>(
     let Samples::Frame(f) = &col.frame.samples else {
         return None;
     };
-    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    let (mx, my) = pic.column_row(mb);
     // The co-located macroblock's row must be finished.
     f.wait(my + 1);
     Some(std::array::from_fn(|b8| {

@@ -119,6 +119,8 @@ pub(crate) struct Current {
     /// Macroblocks across and down.
     pub(crate) mbs_x: usize,
     pub(crate) mbs_y: usize,
+    /// The macroblock being decoded, its column and its row ([`Current::enter`]).
+    here: (usize, usize, usize),
     pub(crate) mbs: Vec<MbInfo>,
     /// Per 4x4 luma block: `TotalCoeff` of CAVLC, or CABAC's `coded_block_flag`.
     pub(crate) counts: Vec<u8>,
@@ -152,6 +154,7 @@ impl Current {
             scratch: Scratch::default(),
             mbs_x,
             mbs_y,
+            here: (0, 0, 0),
             mbs: vec![MbInfo::default(); mbs],
             counts: vec![0; mbs * 16],
             chroma_counts: [vec![0; mbs * 4], vec![0; mbs * 4]],
@@ -184,8 +187,7 @@ impl Current {
     /// `n` samples (16 for luma, 8 for chroma): its first sample, and the distance between its
     /// lines; a field macroblock of an MBAFF frame takes every other line of its pair.
     pub(crate) fn place(&self, g: usize, width: usize, n: usize) -> (usize, usize) {
-        let w = self.mbs_x.max(1);
-        let (x, row) = (g % w, g / w);
+        let (x, row) = self.column_row(g);
         if self.mbaff && self.mb(g).field {
             let line = (row / 2) * 2 * n + row % 2;
             return (line * width + x * n, 2 * width);
@@ -203,12 +205,48 @@ impl Current {
     /// Holds the rows macroblock `mb` writes: its own, and in an MBAFF frame its pair's.
     #[inline]
     pub(crate) fn cover(&mut self, mb: usize) {
+        self.enter(mb);
         if self.planes.holds(mb) {
             return;
         }
-        let row = mb / self.mbs_x.max(1);
+        let (_, row) = self.column_row(mb);
         let end = if self.mbaff { (row | 1) + 1 } else { row + 1 };
         self.planes.cover(end);
+    }
+
+    /// Notes that macroblock `mb` is decoded next: its column and row are worked out here, by a
+    /// division only where it doesn't follow the one before.
+    #[inline]
+    pub(crate) fn enter(&mut self, mb: usize) {
+        let (last, x, y) = self.here;
+        self.here = if mb == last {
+            return;
+        } else if mb == last + 1 && x + 1 < self.mbs_x {
+            (mb, x + 1, y)
+        } else {
+            let (x, y) = self.column_row(mb);
+            (mb, x, y)
+        };
+    }
+
+    /// The column and the row of macroblock `mb` in the grid: known for the one being decoded
+    /// ([`Current::enter`]), whose place is asked for a dozen times, worked out for others.
+    #[inline(always)]
+    pub(crate) fn column_row(&self, mb: usize) -> (usize, usize) {
+        let (here, x, y) = self.here;
+        if mb == here {
+            debug_assert_eq!((x, y), (mb % self.mbs_x.max(1), mb / self.mbs_x.max(1)));
+            return (x, y);
+        }
+        let w = self.mbs_x.max(1);
+        (mb % w, mb / w)
+    }
+
+    /// The top-left 4x4 block of macroblock `mb` in the grid.
+    #[inline(always)]
+    pub(crate) fn first_block(&self, mb: usize) -> (usize, usize) {
+        let (x, y) = self.column_row(mb);
+        (4 * x, 4 * y)
     }
 
     /// The macroblock at `mb`.
@@ -222,8 +260,8 @@ impl Current {
         if L::PAIRS {
             return self.place(g, width, n);
         }
-        let w = self.mbs_x.max(1);
-        ((g / w) * n * width + (g % w) * n, width)
+        let (x, row) = self.column_row(g);
+        (row * n * width + x * n, width)
     }
 
     /// The width of the 4x4 grid.
@@ -418,7 +456,7 @@ impl Current {
         let n = if above {
             mb.checked_sub(self.mbs_x)?
         } else {
-            if mb.is_multiple_of(self.mbs_x) {
+            if self.column_row(mb).0 == 0 {
                 return None;
             }
             mb - 1

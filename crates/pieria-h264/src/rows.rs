@@ -56,7 +56,7 @@ impl<'f> Rows<'f> {
             return;
         }
         *c = true;
-        if let Some(n) = self.per_row.get_mut(mb / pic.mbs_x.max(1)) {
+        if let Some(n) = self.per_row.get_mut(pic.column_row(mb).1) {
             *n += 1;
         }
         let before = self.decoded;
