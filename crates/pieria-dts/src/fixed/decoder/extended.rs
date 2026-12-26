@@ -119,9 +119,7 @@ impl FixedDecoder {
         if !set.header.history {
             *extra.history = [[[0; 4]; BANDS]; CHANNELS];
         }
-        for slot in extra.subbands.iter_mut().flatten() {
-            slot.fill(0);
-        }
+        super::clear(&mut extra.subbands, set.header.blocks);
         let (mut lfe, mut reads) = (Vec::new(), false);
         for (&(at, n), tmode) in slots.iter().zip(extra.transients.iter_mut()) {
             let d = subframe::decode(

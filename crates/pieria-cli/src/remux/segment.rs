@@ -36,6 +36,8 @@ pub(crate) struct Request {
     video: usize,
     audio: Option<usize>,
     pub(crate) aac: Option<HostAac>,
+    // For a stereo fold-down this is the required input bed.
+    mix_from: Option<surround::Bed>,
     start: Option<i64>,
     end: Option<i64>,
 }
@@ -55,7 +57,12 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
     };
     let video = video.to_str()?.parse().ok()?;
     let arg = audio.to_str()?;
+    let mut mix_from = None;
     let (aac, audio) = match arg.split_once(':') {
+        Some((kind, index)) if kind.starts_with("aac-mix") => {
+            mix_from = Some(surround::Bed::parse(kind)?);
+            (Some(HostAac::Stereo), Some(index.parse().ok()?))
+        }
         Some(("aac", index)) => (Some(HostAac::Stereo), Some(index.parse().ok()?)),
         Some(("aac51", index)) => (Some(HostAac::Surround51), Some(index.parse().ok()?)),
         Some(("aac71", index)) if command != "segment-source" => {
@@ -74,6 +81,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
                 video,
                 audio,
                 aac,
+                mix_from,
                 start: None,
                 end: None,
                 format: Format::Init,
@@ -106,6 +114,7 @@ pub(crate) fn parse(command: &std::ffi::OsStr, args: &[OsString]) -> Option<Requ
         video,
         audio,
         aac,
+        mix_from,
         start,
         end,
     })
