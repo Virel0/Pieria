@@ -132,6 +132,69 @@ fn frames(path: &Path, planar: bool) -> Vec<(Vec<u8>, [u32; 2])> {
     got
 }
 
+/// Every frame of the stream at `path` as [`Frame::write_planar`] writes it, left in place.
+fn written(path: &Path) -> Vec<(Vec<u8>, [u32; 2])> {
+    let data = std::fs::read(path).unwrap();
+    let mut d = Decoder::new(&Limits::default());
+    d.set_in_place(true);
+    let mut got = Vec::new();
+    let mut sink = |f: &Frame<'_>| {
+        assert!(f.data.is_empty(), "the samples stay where they are");
+        let mut out = Vec::new();
+        f.write_planar(&mut out)?;
+        got.push((out, f.size));
+        Ok(())
+    };
+    for nal in annex_b(&data) {
+        d.push(nal, &mut sink).unwrap();
+    }
+    d.finish(&mut sink).unwrap();
+    got
+}
+
+#[test]
+fn frames_written_in_place_are_the_planar_frames() {
+    // Cropped frames; frames larger than the writer's piece, field pairs woven among them; and
+    // samples of two bytes.
+    for path in [
+        "pieria-h264/tests/files/crop-122x92.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+        "pieria-vaapi/tests/files/h264-gaps-176x144.h264",
+        "pieria-h264/tests/files/deep/nine-cavlc.264",
+    ] {
+        let path = crates().join(path);
+        assert_eq!(written(&path), frames(&path, true), "{path:?}");
+    }
+}
+
+#[test]
+fn a_writer_that_fails_ends_the_decoding() {
+    struct Full(usize);
+    impl std::io::Write for Full {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.0 < buf.len() {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.0 -= buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let data = std::fs::read(crates().join("pieria-h264/tests/files/crop-122x92.h264")).unwrap();
+    let mut d = Decoder::new(&Limits::default());
+    d.set_in_place(true);
+    // Room for one frame and part of the next.
+    let mut out = Full(122 * 92 * 2);
+    let mut sink = |f: &Frame<'_>| f.write_planar(&mut out);
+    let units = annex_b(&data);
+    let failed = units.iter().find_map(|nal| d.push(nal, &mut sink).err());
+    let e = failed.or_else(|| d.finish(&mut sink).err());
+    assert_eq!(e, Some(DecodeError::Write(std::io::ErrorKind::StorageFull)));
+    assert_eq!(d.stats().frames, 1);
+}
+
 #[test]
 fn planar_frames_are_the_nv12_frames_apart() {
     // Cropped frames, one with chroma of odd size.

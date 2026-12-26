@@ -217,7 +217,8 @@ impl Frame {
         ] {
             // From the first row not yet filled, read under the plane's lock; the planes as
             // held may start below the picture's top (`Planes::base`).
-            plane.fill_from(src, pic.planes.base(line, lines), end * lines * line);
+            let (base, to) = (pic.planes.base(line, lines), end * lines * line);
+            plane.fill_with(src, base, to, S::stream);
         }
     }
 

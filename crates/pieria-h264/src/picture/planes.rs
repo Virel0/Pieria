@@ -4,8 +4,15 @@ use pieria_core::{Error, Limits};
 
 use crate::sample::{Kept, Nine, Ten, Three, at_depth};
 
-/// How many macroblock rows a window lets go of at once, so it moves its rows down rarely.
-const LET_GO: usize = 8;
+/// The bytes of rows a window may hold past those still needed before it lets go of them, as far
+/// as [`LET_GO`] allows. Letting go moves the rows still held down, a copy within the nearest
+/// caches; waiting longer goes round more memory. Eight rows of 1080p at 10 bits, five workers
+/// each holding theirs, came to more than a small processor's caches hold.
+const SLACK: usize = 1 << 16;
+
+/// The fewest and the most macroblock rows a window lets go of at once: at least the pair an
+/// MBAFF frame finishes together.
+const LET_GO: (usize, usize) = (2, 8);
 
 /// A picture's planes, 4:2:0, in whole macroblocks, with no padding: all of them,
 /// or, for a picture whose rows go out to other threads as they are finished, a window of the
@@ -117,11 +124,13 @@ impl Planes {
         cr.resize(rows * 8 * cw, S::default());
     }
 
-    /// Lets go of the macroblock rows above `row`, which are published: once [`LET_GO`] rows
-    /// or more are, the rows still held move down to the start of the vectors.
+    /// Lets go of the macroblock rows above `row`, which are published: once enough are
+    /// ([`SLACK`], [`LET_GO`]), the rows still held move down to the start of the vectors.
     pub(crate) fn let_go(&mut self, row: usize) {
         let n = row.saturating_sub(self.first);
-        if n < LET_GO {
+        let samples = self.width * 16 * 3 / 2;
+        let bytes = samples * at_depth!(self.bits, S => size_of::<S>());
+        if n < (SLACK / bytes.max(1)).clamp(LET_GO.0, LET_GO.1) {
             return;
         }
         let kept = self.held.saturating_sub(n);

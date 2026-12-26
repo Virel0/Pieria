@@ -10,7 +10,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
@@ -18,7 +18,6 @@ use pieria_core::Limits;
 use pieria_h264::{DecodeError, Frame, Stats, decode_threaded};
 use serde::Serialize;
 
-use super::write_failed;
 use crate::gpu_decode::Units;
 use crate::{Failure, failure, open};
 
@@ -90,11 +89,6 @@ fn decode_failure(e: DecodeError) -> Failure {
     }
 }
 
-/// Writes a frame's planes, which the decoder hands on apart (`Decoder::set_planar`).
-fn write_frame(out: &mut impl Write, f: &Frame<'_>) -> std::io::Result<()> {
-    out.write_all(f.data)
-}
-
 /// Decodes the H.264 stream `input` into `output`.
 pub(crate) fn decode(
     input: &OsString,
@@ -113,14 +107,14 @@ pub(crate) fn decode(
     }
     let limits = Limits::default();
     let file = open(input)?;
-    let out = File::create(output)
+    // Not buffered: a frame is written in large pieces, straight from the decoded picture.
+    let mut out = File::create(output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
-    let mut out = BufWriter::with_capacity(1 << 20, out);
     let threads = threads.unwrap_or_else(pieria_h264::default_threads);
     let mut units = Units::new(file, &limits);
     let mut sizes = Vec::<Sizes>::new();
     let decoded = decode_threaded(threads, limits, |d| -> Result<Stats, Failure> {
-        d.set_planar(true);
+        d.set_in_place(true);
         let mut sink = |f: &Frame<'_>| {
             match sizes.last_mut() {
                 Some(run) if [run.width, run.height] == f.size && run.bit_depth == f.bit_depth => {
@@ -133,7 +127,7 @@ pub(crate) fn decode(
                     frames: 1,
                 }),
             }
-            write_frame(&mut out, f)
+            f.write_planar(&mut out)
         };
         while let Some(nal) = units
             .next_unit()
@@ -145,7 +139,6 @@ pub(crate) fn decode(
         Ok(d.stats())
     });
     let stats = decoded.map_err(failure)??;
-    out.flush().map_err(|e| write_failed(&e))?;
     if stats.frames == 0 {
         return Err(Failure::new(5, "no H.264 picture in the input"));
     }

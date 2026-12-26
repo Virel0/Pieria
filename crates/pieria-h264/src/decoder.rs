@@ -109,6 +109,8 @@ pub struct Decoder {
     out: Vec<u8>,
     /// Whether frames are handed on as three planes rather than as NV12 or P010.
     planar: bool,
+    /// Whether they are handed on with `data` empty.
+    in_place: bool,
     stats: Stats,
 }
 
@@ -141,6 +143,7 @@ impl Decoder {
             panic_jobs: false,
             out: Vec::new(),
             planar: false,
+            in_place: false,
             stats: Stats::default(),
         }
     }
@@ -155,6 +158,12 @@ impl Decoder {
     /// wants them apart: each line is then copied as it is, with no interleaving to undo.
     pub fn set_planar(&mut self, planar: bool) {
         self.planar = planar;
+    }
+
+    /// Hands frames on with their `data` empty, for a sink that writes them with
+    /// [`Frame::write_planar`]: the samples are then not copied for it first.
+    pub fn set_in_place(&mut self, in_place: bool) {
+        self.in_place = in_place;
     }
 
     /// What the stream held besides its pictures, so far. With worker threads, the damaged
@@ -354,16 +363,21 @@ impl Decoder {
             r.stored.wait_all();
             let view = r.stored.view(Structure::Frame);
             let bits = view.bits();
-            at_depth!(bits, S => {
-                let to = if self.planar { planar::<S> } else { semi_planar::<S> };
-                to(view, crop, &mut self.out);
-            });
+            if self.in_place {
+                self.out.clear();
+            } else {
+                at_depth!(bits, S => {
+                    let to = if self.planar { planar::<S> } else { semi_planar::<S> };
+                    to(view, crop, &mut self.out);
+                });
+            }
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
                 bit_depth: bits as u8,
                 data: &self.out,
                 order: r.order,
                 tag: r.tag,
+                picture: (view, crop),
             };
             if let Err(e) = sink(&frame) {
                 self.failed_at(r);

@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 
 use pieria_core::{Error, Limits};
 
+use crate::mc::Scratch;
 use crate::sample::Kept;
 use crate::tables::BLOCK_XY;
 
@@ -112,6 +113,8 @@ pub(crate) struct Current {
     /// Bits per sample.
     pub(crate) bits: u32,
     pub(crate) motion: Motion,
+    /// Room for inter prediction.
+    pub(crate) scratch: Scratch,
     /// Macroblocks across and down.
     pub(crate) mbs_x: usize,
     pub(crate) mbs_y: usize,
@@ -145,6 +148,7 @@ impl Current {
             planes: Planes::new(mbs_x, mbs_y, S::default(), limits)?,
             bits: S::BITS,
             motion: Motion::new(mbs, limits)?,
+            scratch: Scratch::default(),
             mbs_x,
             mbs_y,
             mbs: vec![MbInfo::default(); mbs],
