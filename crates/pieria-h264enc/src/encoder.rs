@@ -102,6 +102,10 @@ struct Next {
     between: u32,
 }
 
+/// The coarsest quantiser of a picture that keeps back a sixteenth of the bits its level allows,
+/// for what it may be padded to ([`crate::bits::zero_words`]), which no estimate counts.
+const PADDED: u8 = 14;
+
 /// Runs `job` with an encoder for pictures of `settings`, coding on `threads` threads, the
 /// calling one among them. The stream is the same for every number of them.
 ///
@@ -388,12 +392,14 @@ impl Encoder<'_> {
             let shown = |r: &Arc<Picture>| r.header.since_key.abs_diff(header.since_key);
             reference.as_ref().map_or(0, shown).min(16) as i16
         });
+        let most = self.shape.most;
+        let kept = if quantiser.qp <= PADDED { most / 16 } else { 0 };
         let picture = Picture::new(
             &self.shape,
             header,
             (source, look),
             distance,
-            [quantiser.most.min(self.shape.most), quantiser.expected],
+            [quantiser.most.min(most - kept), quantiser.expected],
             (pool, self.settings.reconstruction),
         );
         let picture = Arc::new(picture);

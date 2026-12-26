@@ -56,7 +56,7 @@ struct Needs {
     buffer: u64,
 }
 
-/// The lowest level that takes `needs` (A.3.1 and A.3.3), with its MaxMBPS and MinCR.
+/// The lowest level that takes `needs` (A.3.2 and A.3.3), with its MaxMBPS and MinCR.
 fn level(needs: &Needs) -> Option<(u8, u64, u64)> {
     let [num, den] = needs.rate.map(u64::from);
     let [width, height] = needs.size;
@@ -86,7 +86,7 @@ pub(crate) struct Shape {
     /// The most B pictures in a row.
     pub(crate) between: usize,
     level: u8,
-    /// The most bits a picture may take at that level (A.3.1).
+    /// The most bits a picture may take at that level (A.3.3).
     pub(crate) most: u64,
 }
 

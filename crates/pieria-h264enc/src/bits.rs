@@ -61,6 +61,23 @@ impl BitWriter {
     }
 }
 
+/// The bytes [`nal`] starts with that aren't the NAL unit's.
+pub(crate) const START_CODE: usize = 4;
+
+/// A `cabac_zero_word` with the emulation prevention byte it needs (7.4.2.10).
+pub(crate) const ZERO_WORD: [u8; 3] = [0, 0, 3];
+
+/// How many [`ZERO_WORD`]s come after a picture's one slice of `bytes` in its NAL unit, `bins`
+/// and `blocks` macroblocks, so that a decoder has no more bins to get through than 32 for each
+/// three bytes and a 32nd of the samples' bits (7.4.2.10, 9.3.4.6). Large levels need them: their
+/// long prefixes take next to no bits.
+pub(crate) fn zero_words(bins: u64, bytes: usize, blocks: usize) -> usize {
+    const RAW_BITS: u64 = 384 * 8;
+    let past = (32 * bins).saturating_sub(RAW_BITS * blocks as u64);
+    let least = (3 * past).div_ceil(1024);
+    least.saturating_sub(bytes as u64).div_ceil(3) as usize
+}
+
 /// Adds to `out` a NAL unit of header byte `header` and payload `rbsp`, after a start code of
 /// four bytes, with an emulation prevention byte wherever the payload would hold two zeros and
 /// a byte of 3 or less (7.4.1.1).
@@ -110,6 +127,24 @@ mod tests {
         }
         // 1, 010, 011, 00100, 00101, then the stop bit.
         assert_eq!(w.trailing(), [0b1010_0110, 0b0100_0010, 0b1100_0000]);
+    }
+
+    #[test]
+    fn padding_brings_the_bins_within_their_bound() {
+        // 7.4.2.10: no more bins than 32 / 3 for each byte and 96 for each macroblock.
+        let within = |bins: u64, bytes: u64, blocks: u64| 3 * bins <= 32 * bytes + 288 * blocks;
+        assert_eq!(zero_words(96, 0, 1), 0);
+        assert_eq!(zero_words(97, 0, 1), 1);
+        assert_eq!(zero_words(128, 3, 1), 0);
+        assert_eq!(zero_words(129, 3, 1), 1);
+        for bins in (0..400_000).step_by(997) {
+            for bytes in [0, 5, 1_000, 20_000] {
+                let words = zero_words(bins, bytes, 99) as u64;
+                let bytes = bytes as u64;
+                assert!(within(bins, bytes + 3 * words, 99), "{bins} in {bytes}");
+                assert!(words == 0 || !within(bins, bytes + 3 * words - 3, 99));
+            }
+        }
     }
 
     #[test]

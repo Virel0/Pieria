@@ -130,7 +130,8 @@ fn bins_come_back_from_the_specifications_decoder() {
         }
         c.terminate(true);
         let bits = c.bits();
-        let data = c.finish();
+        let (data, bins) = c.finish();
+        assert_eq!(bins, coded.len() as u64 + 1);
         assert_eq!(data[0], 0xAB);
         assert!(bits.abs_diff(8 * data.len()) < 16);
         let mut m = Model::new(&data[1..], ctx);

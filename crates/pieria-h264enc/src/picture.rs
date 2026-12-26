@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::bits::nal;
+use crate::bits::{START_CODE, ZERO_WORD, nal, zero_words};
 use crate::cabac::Coder;
 use crate::chain::{Chain, lock};
 use crate::deblock;
@@ -221,7 +221,12 @@ impl Picture {
                         } else {
                             Vec::new()
                         };
-                        nal(&mut unit, self.header.nal_byte(), &coder.finish());
+                        let (slice, bins) = coder.finish();
+                        let start = unit.len();
+                        nal(&mut unit, self.header.nal_byte(), &slice);
+                        let bytes = unit.len() - start - START_CODE;
+                        let zeros = zero_words(bins, bytes, self.rows * self.columns);
+                        unit.extend(std::iter::repeat_n(ZERO_WORD, zeros).flatten());
                         let rows = self.lines.iter().map(|line| line.bits(self.columns));
                         let _ = self.size.set(Size {
                             bits: 8 * unit.len() as u64,

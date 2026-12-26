@@ -180,15 +180,19 @@ pub(crate) fn code_16x16(
         let at = (4 * (i % 4), 4 * (i / 4));
         let w = forward_4x4(&residual::<4, 4>(&part(source, at), &part(picture, at)));
         *dc = w.first().map_or(0, |&v| i32::from(v));
-        *levels = without_dc(quant.levels_4x4(&w));
-        if !all {
-            *levels = [0; 16];
-        } else if !none(levels) {
+        if all {
+            *levels = without_dc(quant.levels_4x4(&w));
+        }
+    }
+    let dc = quant.levels_luma_dc(&hadamard_4x4(&dc));
+    let means = quant.scaled_luma_dc(&hadamard_4x4(&dc.map(i32::from)));
+    for (i, (levels, &mean)) in levels.iter_mut().zip(&means).enumerate() {
+        *levels = quant.narrowed(*levels, Some(mean));
+        if !none(levels) {
             pattern.nonzero |= 1 << i;
             pattern.cbp = 15;
         }
     }
-    let dc = quant.levels_luma_dc(&hadamard_4x4(&dc));
     if dc != [0; 16] {
         pattern.nonzero |= 1 << LUMA_DC_BIT;
         out.extend_from_slice(&scanned(&dc, &ZIGZAG_4X4));
@@ -199,10 +203,9 @@ pub(crate) fn code_16x16(
             out.extend_from_slice(&scanned(levels, &ZIGZAG_4X4));
         }
     }
-    let dc = quant.scaled_luma_dc(&hadamard_4x4(&dc.map(i32::from)));
-    for (i, (levels, dc)) in levels.iter().zip(dc).enumerate() {
+    for (i, (levels, mean)) in levels.iter().zip(means).enumerate() {
         let at = (4 * (i % 4), 4 * (i / 4));
-        add_with_dc(picture, at, (quant, levels), dc);
+        add_with_dc(picture, at, (quant, levels), mean);
     }
     pattern
 }
@@ -390,3 +393,6 @@ pub(crate) fn most_bits(levels: &[i16]) -> usize {
     };
     levels.iter().map(each).sum()
 }
+
+#[cfg(test)]
+mod tests;

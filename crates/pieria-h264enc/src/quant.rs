@@ -8,6 +8,8 @@
 //! 6))`: a multiplier for each `QP % 6` and kind of place, worked out below, and a shift.
 
 use crate::simd;
+use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8};
+use crate::transform::{inverse_4, inverse_8, largest};
 
 /// `normAdjust4x4` (8-315) for `QP % 6`: at places with both coordinates even, both odd, and
 /// the rest.
@@ -102,6 +104,44 @@ static FACTORS: [Factors; 6] = {
     all
 };
 
+/// The most a block's scaled coefficients may add up to, whatever their signs, each as many
+/// times as the inverse transform may take it: every sum on its way to the samples then keeps
+/// to the 16 bits the format gives them (8.5.12 and 8.5.13), its halves' rounding counted.
+const WIDEST: i32 = (1 << 15) - 64;
+
+/// The most [`largest`] may be for the same.
+const LARGEST: i32 = WIDEST / 20 * 17;
+
+/// The first `QP / 6` whose steps can take a block of samples past 16 bits. At finer ones a
+/// search over residuals of 255 either way found no sum above 27,000.
+const WIDE: u32 = 7;
+
+/// Takes from `levels`, of the scaled coefficients `scaled`, the last ones in `scan`'s order
+/// until a decoder can hold all sums of its inverse transform, whose one dimension is `one`.
+fn narrow<const N: usize, const A: usize>(
+    levels: &mut [i16; A],
+    scaled: &[i32; A],
+    scan: &[u8; A],
+    one: fn([i32; N]) -> [i32; N],
+) {
+    // An 8x8 block's odd rows and columns are taken up to one and a half times (8.5.13.2).
+    let times = |p: usize| if N == 8 { 2 + p as i32 % 2 } else { 2 };
+    let most = |p: usize, d: i32| d.abs() * times(p / 8) * times(p % 8) / 4;
+    let mut sum: i32 = scaled.iter().enumerate().map(|(p, &d)| most(p, d)).sum();
+    if sum <= WIDEST || largest(scaled, one) <= LARGEST {
+        return;
+    }
+    for p in scan.iter().rev().map(|&p| usize::from(p)) {
+        if sum <= WIDEST {
+            break;
+        }
+        if let (Some(level), Some(&d)) = (levels.get_mut(p), scaled.get(p)) {
+            *level = 0;
+            sum -= most(p, d);
+        }
+    }
+}
+
 /// How blocks are quantised at one QP and scaled back.
 #[derive(Clone, Copy)]
 pub(crate) struct Quant {
@@ -167,7 +207,20 @@ impl Quant {
     pub(crate) fn levels_4x4(&self, w: &[i16; 16]) -> [i16; 16] {
         let bits = 15 + self.shift;
         let rounding = (self.round(bits), bits);
-        simd::levels(simd::level(), w, &self.factors.by_4x4, rounding)
+        let levels = simd::levels(simd::level(), w, &self.factors.by_4x4, rounding);
+        self.narrowed(levels, None)
+    }
+
+    /// The 4x4 block of `levels`, less those with which a decoder couldn't hold all sums. If its
+    /// DC term is coded elsewhere, `mean` is what that is scaled to.
+    pub(crate) fn narrowed(&self, mut levels: [i16; 16], mean: Option<i32>) -> [i16; 16] {
+        if self.shift >= WIDE {
+            let mut scaled = self.scaled_4x4(&levels);
+            let [dc, ..] = &mut scaled;
+            *dc = mean.unwrap_or(*dc);
+            narrow(&mut levels, &scaled, &ZIGZAG_4X4, inverse_4);
+        }
+        levels
     }
 
     /// The scaled coefficients of the 4x4 block of `levels` (8.5.12.1).
@@ -183,7 +236,12 @@ impl Quant {
     pub(crate) fn levels_8x8(&self, w: &[i16; 64]) -> [i16; 64] {
         let bits = 16 + self.shift;
         let rounding = (self.round(bits), bits);
-        simd::levels(simd::level(), w, &self.factors.by_8x8, rounding)
+        let mut levels = simd::levels(simd::level(), w, &self.factors.by_8x8, rounding);
+        if self.shift >= WIDE {
+            let scaled = self.scaled_8x8(&levels);
+            narrow(&mut levels, &scaled, &ZIGZAG_8X8, inverse_8);
+        }
+        levels
     }
 
     /// The scaled coefficients of the 8x8 block of `levels` (8.5.13.1).
@@ -230,4 +288,4 @@ impl Quant {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -8,10 +8,10 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   and a buffer, key pictures forced at given segment starts, 8-bit 4:2:0 output, often scaled to
   1080p or 720p, at default threads. The goal is no more wall time and no more memory than that at
   the same quality and bit rate (`speed-and-memory.md`), on x86-64 with glibc and on aarch64.
-- **Sources:** the specification, through the tables and clause references `pieria-h264` and
-  `pieria-gpu` already hold from it. The specification's own text was not opened for this crate:
-  the ITU gives it only as a file to download. And papers that describe methods rather than a code
-  base, each named where it is used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing
+- **Sources:** ITU-T H.264 (08/2024): first through the tables and clause references
+  `pieria-h264` and `pieria-gpu` already hold from it, then its own text, against which the whole
+  encoder was checked (below). And papers that describe methods rather than a code base, each
+  named where it is used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing
   modes by distortion plus λ times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and
   Chau 2002 (hexagon search), Meenderinck et al. 2009 (the wave of rows), Kamaci, Altunbasak and
   Mersereau 2005 (a picture's bits as a power of its quantiser's step), and Shannon 1948 (the rate
@@ -69,7 +69,7 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   quantiser itself overspent is past saving, and starved the next scene for tens of seconds
   before. It may read only the sizes of pictures eight before in coding order, or four just after
   a scene cut, and takes those between as modelled, so the bytes don't depend on the threads.
-- **A picture has a most it may take,** from its model, the buffer and the level (A.3.1), and the
+- **A picture has a most it may take,** from its model, the buffer and the level (A.3.3), and the
   macroblocks still to come go coarser when those done say that it would pass it. What a row may
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
   any number of threads. The tests hold streams, noise and cuts among them, to the buffer of
@@ -112,9 +112,9 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   at the first picture shown at or after each.
 - **The level** written is the lowest whose limits take the picture's size, macroblocks a second,
   pictures held, and the cap and buffer of the rate asked for. At a constant quantiser no rate is
-  promised and none is counted. Open until the limits are checked against the specification's own
-  text: whether a level also bounds the pictures a second by themselves. The encoder doesn't, and
-  writes 16x16 at 1,000 a second as level 1.
+  promised and none is counted. Known gap: a level also bounds the pictures a second by
+  themselves, to 172 below level 6 and 300 from it (`fR` in A.3). The encoder doesn't keep to that
+  yet, and writes 16x16 at 1,000 a second as level 1.
 - **Threads: a wave of macroblock rows down each picture and across pictures,** with one slice a
   picture. A row is coded once the row above is ahead of it and the reference picture's rows its
   vectors can reach are deblocked: vectors reach at most 40 samples down, so a row waits for
@@ -187,6 +187,28 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   for byte, with what `pieria-h264` and ffmpeg decode: the tests hold 29 synthetic streams with
   ffmpeg's checksums, the fuzz target `h264_encode` decodes whatever it encodes and codes it
   again on more threads, and `bench/h264_speed.py` compares every stream it times.
+- **Checked against the specification's text,** for what no decoder complains of:
+  - Limits: every row of table A-1 but level 1b, which the encoder doesn't use, and High's factor
+    of table A-2; sizes, pictures held, vector ranges and bits of a macroblock (A.3.2); slices,
+    direct prediction by 8x8, two-way prediction, and the bits of the first and of later pictures
+    (A.3.3). A macroblock has at most 8 vectors, where the strictest level allows 16 to two.
+  - Parameter sets and VUI: constraint flags, cropping, timing, vector lengths, pictures reordered
+    and held (7.4.2.1.1, 7.4.2.2 and E.2.1). HRD parameters are left out, which stands for the
+    level's own largest rate and buffer (E.2.2).
+  - Order: the output of C.4 was run over the headers of 257 streams, up to three B pictures in a
+    row, short and long, with key pictures at scene cuts and at given times. Every picture comes
+    out in order with no more held than written; `frame_num` and `idr_pic_id` follow 7.4.3.
+  - Ranges of levels, vectors and their differences, `mb_qp_delta`, and the transforms' sums
+    (7.4.5, 8.5.10 to 8.5.13).
+- **Two things were wrong and are mended.** A picture may hold no more bins than its bytes and
+  macroblocks allow (7.4.2.10): textures at the finest quantisers held up to 18 % more, and are
+  now padded with `cabac_zero_word`s. For what that adds, which no estimate counts, a picture at
+  a quantiser of 14 or less keeps back a sixteenth of the bits its level allows. And from a
+  quantiser of 46 on, black predicted as white could take the inverse transform's sums past the 16
+  bits a decoder may hold them in (8.5.12 and 8.5.13). Such a block, and no other, now goes
+  without its last levels.
+- **Not guarded:** `pic_order_cnt` passes its 32 bits after 2^30 pictures without a key picture,
+  more than a year at 30 a second.
 - **Quality and speed are measured** by `bench/h264_speed.py` on synthetic clips against
   libx264's veryfast preset: at constant quantisers, which compares the coding tools, and with
   the host app's own command, its rate, cap, buffer, key pictures and scaling, which decides. SSIM

@@ -66,7 +66,7 @@ fn forward_8(v: [i16; 8]) -> [i16; 8] {
 
 /// `rows` with rows and columns changed over.
 #[inline(always)]
-fn turned<T: Copy + Default>(rows: &[[T; 8]; 8]) -> [[T; 8]; 8] {
+fn turned<T: Copy + Default, const N: usize>(rows: &[[T; N]; N]) -> [[T; N]; N] {
     std::array::from_fn(|y| {
         std::array::from_fn(|x| {
             rows.get(x)
@@ -124,7 +124,7 @@ pub(crate) fn hadamard_2x2([a, b, c, d]: [i32; 4]) -> [i32; 4] {
 
 /// One row or column of the 4x4 inverse transform (8.5.12.2).
 #[inline(always)]
-fn inverse_4([d0, d1, d2, d3]: [i32; 4]) -> [i32; 4] {
+pub(crate) fn inverse_4([d0, d1, d2, d3]: [i32; 4]) -> [i32; 4] {
     let (e0, e1) = (d0 + d2, d0 - d2);
     let (e2, e3) = ((d1 >> 1) - d3, d1 + (d3 >> 1));
     [e0 + e3, e1 + e2, e1 - e2, e0 - e3]
@@ -166,7 +166,7 @@ fn added<const N: usize>(sums: &[[i32; N]; N], prediction: &[[u8; N]; N]) -> [[u
 
 /// One row or column of the 8x8 inverse transform (8.5.13.2).
 #[inline(always)]
-fn inverse_8([d0, d1, d2, d3, d4, d5, d6, d7]: [i32; 8]) -> [i32; 8] {
+pub(crate) fn inverse_8([d0, d1, d2, d3, d4, d5, d6, d7]: [i32; 8]) -> [i32; 8] {
     let (a0, a4) = (d0 + d4, d0 - d4);
     let (a2, a6) = ((d2 >> 1) - d6, d2 + (d6 >> 1));
     let (b0, b2, b4, b6) = (a0 + a6, a4 + a2, a4 - a2, a0 - a6);
@@ -186,6 +186,20 @@ fn inverse_8([d0, d1, d2, d3, d4, d5, d6, d7]: [i32; 8]) -> [i32; 8] {
         b2 - b5,
         b0 - b7,
     ]
+}
+
+/// The largest magnitude among the scaled coefficients `d` of a block and what each dimension of
+/// its inverse transform makes of them. What the transforms hold in between is at most 20 / 17
+/// of it: in 8.5.13.2 `a7` is `(16 b7 + 4 b1) / 17`, and the others come out alike or smaller.
+pub(crate) fn largest<const N: usize>(d: &[i32], one: fn([i32; N]) -> [i32; N]) -> i32 {
+    let mut rows = [[0; N]; N];
+    for (row, from) in rows.iter_mut().zip(d.as_chunks::<N>().0) {
+        *row = one(*from);
+    }
+    let sums = turned(&rows).map(one);
+    let all = d.iter().chain(rows.as_flattened());
+    all.chain(sums.as_flattened())
+        .fold(0, |most, v| most.max(v.abs()))
 }
 
 /// `prediction` with the inverse transform of the scaled 8x8 block `d` added, clipped to 8

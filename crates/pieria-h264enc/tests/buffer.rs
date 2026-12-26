@@ -475,3 +475,46 @@ fn no_picture_comes_late_when_every_picture_is_a_new_one_with_a_small_buffer() {
     println!("{least:.3?}");
     assert!(least.iter().all(|&l| l >= 0.0), "{least:.3?}");
 }
+
+#[test]
+fn a_picture_padded_for_its_bins_decodes_and_keeps_to_its_level() {
+    // A fine texture at the finest quantiser has long prefixes that take next to no bits.
+    let (width, height) = (352, 288);
+    let mut raw = Vec::new();
+    for f in 0..6 {
+        let sample =
+            |p: i64, x: i64, y: i64| texture(((x + 3 * f) as f64, y as f64), 2.0, 5 + p) as u8;
+        raw.extend((0..height * width).map(|i| sample(0, i % width, i / width)));
+        raw.extend((0..height * width / 2).map(|i| {
+            let (x, y) = (i % width / 2, i / width);
+            sample(1 + i % 2, 2 * x, 2 * y)
+        }));
+    }
+    let settings = Settings {
+        width: width as u32,
+        height: height as u32,
+        frame_rate: (5, 1),
+        rate: Rate::Quantiser(0),
+        between: 0,
+        reconstruction: true,
+    };
+    let coded = encoded(settings, 0, 3, &raw).unwrap();
+    // The level of this size and rate allows half of the samples' bits.
+    let most = raw.len() / 6 / 2;
+    let sizes: Vec<usize> = coded.iter().map(|c| c.data.len()).collect();
+    assert!(sizes.iter().all(|&size| size <= most), "{sizes:?}, {most}");
+    let padded = |c: &Coded| c.data.ends_with(&[0, 0, 3, 0, 0, 3]);
+    assert!(coded.iter().any(padded), "none was padded");
+    let mut decoder = pieria_h264::Decoder::new(&pieria_core::Limits::default());
+    let mut frames = Vec::new();
+    let mut sink = |f: &pieria_h264::Frame<'_>| {
+        frames.extend_from_slice(f.data);
+        Ok(())
+    };
+    let stream: Vec<u8> = coded.iter().flat_map(|c| c.data.clone()).collect();
+    for unit in pieria_headers::nal::annex_b(&stream) {
+        decoder.push(unit, &mut sink).unwrap();
+    }
+    decoder.finish(&mut sink).unwrap();
+    assert!(frames == common::shown(&coded), "the decoder differs");
+}

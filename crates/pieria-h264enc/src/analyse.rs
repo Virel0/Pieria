@@ -20,7 +20,7 @@ use crate::tables::MAX_QP;
 pub(crate) const NO_MODE: u8 = 0xFF;
 
 /// The bits a macroblock's levels may be estimated at before it is sent as I_PCM: under the
-/// 3200 it may take (A.3.1) by enough for the estimate's error and the rest of its syntax.
+/// 3200 it may take (A.3.2) by enough for the estimate's error and the rest of its syntax.
 const PCM_BITS: usize = 2_600;
 
 /// The bits of a macroblock's raw samples.

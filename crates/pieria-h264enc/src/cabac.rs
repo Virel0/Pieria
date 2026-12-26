@@ -132,6 +132,8 @@ struct State {
     range: u32,
     /// Bits above `codILow`'s ten; −1 before the first, which is never written (9.3.4.1).
     held: i32,
+    /// The bins coded (`BinCountsInNALunits`).
+    bins: u64,
 }
 
 /// Before the first bin (9.3.4.1).
@@ -139,6 +141,7 @@ const START: State = State {
     low: 0,
     range: 510,
     held: -1,
+    bins: 0,
 };
 
 impl State {
@@ -156,6 +159,7 @@ impl State {
             .map_or(2, |&r| u32::from(r));
         let most = self.range - lps;
         let least = bin != (s & 1 == 1);
+        self.bins += 1;
         self.low += u64::from(select_unpredictable(least, most, 0));
         self.range = select_unpredictable(least, lps, most);
         let [zero, one] = NEXT.get(s).copied().unwrap_or([0; 2]);
@@ -170,11 +174,13 @@ impl State {
         // Bin by bin, `low` doubles and takes `codIRange` for a 1.
         self.low = (self.low << n) + u64::from(self.range) * u64::from(bins);
         self.held += n as i32;
+        self.bins += u64::from(n);
         self.settle(out);
     }
 
     /// Codes the bin before termination (9.3.4.5).
     fn terminate(&mut self, out: &mut Vec<u8>, end: bool) {
+        self.bins += 1;
         self.range -= 2;
         if end {
             self.low += u64::from(self.range);
@@ -293,13 +299,16 @@ impl Cabac {
     pub(crate) fn raw(&mut self, samples: impl Iterator<Item = u8>) {
         self.state.flush(&mut self.out);
         self.out.extend(samples);
-        self.state = START;
+        self.state = State {
+            bins: self.state.bins,
+            ..START
+        };
     }
 
-    /// The slice's data, its terminating bin coded.
-    pub(crate) fn finish(mut self) -> Vec<u8> {
+    /// The slice's data, its terminating bin coded, and how many bins it holds.
+    pub(crate) fn finish(mut self) -> (Vec<u8>, u64) {
         self.state.flush(&mut self.out);
-        self.out
+        (self.out, self.state.bins)
     }
 
     /// How many bits have been coded.

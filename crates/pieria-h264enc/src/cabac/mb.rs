@@ -10,7 +10,7 @@ use crate::mb::{AHEAD, CHROMA_BITS, CHROMA_DC_BITS, Kind, LUMA_DC_BIT, Mb, PAST,
 use crate::params::Role;
 use crate::tables::BLOCK_XY;
 
-/// The most bits `macroblock_layer()` may take (A.3.1): 128 more than I_PCM's samples.
+/// The most bits `macroblock_layer()` may take (A.3.2): 128 more than I_PCM's samples.
 #[cfg(any(test, debug_assertions))]
 pub(crate) const MOST_BITS: usize = 128 + 384 * 8;
 
@@ -99,8 +99,8 @@ impl Coder {
         debug_assert!(levels.0.is_empty(), "levels left over");
     }
 
-    /// The slice's bytes, its last row coded.
-    pub(crate) fn finish(self) -> Vec<u8> {
+    /// The slice's bytes, its last row coded, and how many bins they hold.
+    pub(crate) fn finish(self) -> (Vec<u8>, u64) {
         self.cabac.finish()
     }
 
