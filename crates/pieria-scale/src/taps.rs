@@ -80,8 +80,9 @@ pub(crate) struct Taps {
 /// for each pair, the next two of all four.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Four {
-    /// Where the first eight samples start, in a row padded with [`PAD`] samples.
-    pub(crate) first: usize,
+    /// Where the first eight samples start, in a row padded with [`PAD`] samples: in 32 bits, so
+    /// that a sum with it can't wrap, and one comparison tells whether a row holds all of them.
+    pub(crate) first: u32,
     /// Which of their bytes go to the four pairs.
     pub(crate) places: [u8; 16],
     /// What each pair counts for, those after the last for nothing.
@@ -91,6 +92,9 @@ pub(crate) struct Four {
 /// The most pairs of taps [`Four`] has: twice as many source samples as the output's have 8 taps
 /// at most.
 pub(crate) const PAIRS: usize = 4;
+
+/// The source samples a [`Four`] may read.
+pub(crate) const REACH: usize = 8 + 2 * (PAIRS - 1);
 
 /// The filter's weight at distance `x`.
 fn kernel(filter: Filter, x: f64) -> f64 {
@@ -231,7 +235,7 @@ fn four(firsts: &[i32; 4], weights: &[i16]) -> Option<Four> {
     let [start, ..] = *firsts;
     let each = weights.len() / 4;
     let mut four = Four {
-        first: usize::try_from(start + PAD as i32).ok()?,
+        first: u32::try_from(start + PAD as i32).ok()?,
         ..Four::default()
     };
     if each > 2 * PAIRS {

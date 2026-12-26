@@ -243,6 +243,39 @@ fn vector_code_gives_its_twins_pictures() {
     assert_eq!(tried, 28);
 }
 
+#[test]
+fn vector_code_filters_any_rows_down_as_its_twin_does() {
+    // Two bytes a sample above 8 bits, and rows that hold all samples, all but one and none.
+    let rows: Vec<Vec<u8>> = (0..MOST)
+        .map(|n| noise(&settings([40, 2], [40, 2]), n as u32 + 1))
+        .collect();
+    for (depth, bytes) in [(8, 1), (10, 2), (12, 2)] {
+        for count in (1..=9).chain([MOST - 1, MOST]) {
+            let weights: Vec<i16> = (0..count)
+                .map(|n| (16384 / count) as i16 + if n % 2 == 0 { 9 } else { -7 })
+                .collect();
+            for width in [1, 7, 8, 9, 16, 31, 40] {
+                for held in [width, width - 1, 0] {
+                    let cut = |(n, row): (usize, &'_ Vec<u8>)| {
+                        let samples = if n + 1 == count { held } else { width };
+                        row[..samples * bytes].to_vec()
+                    };
+                    let rows: Vec<Vec<u8>> = rows.iter().take(count).enumerate().map(cut).collect();
+                    let rows: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+                    let outs = simd::sets().into_iter().map(|at| {
+                        let mut out = vec![-1; width];
+                        simd::down(at, &rows, &weights, depth, &mut out);
+                        out
+                    });
+                    let outs: Vec<Vec<i16>> = outs.collect();
+                    let same = outs.windows(2).all(|w| w[0] == w[1]);
+                    assert!(same, "{depth} bits, {count} rows, {held} of {width}");
+                }
+            }
+        }
+    }
+}
+
 /// From BT.601's matrix to BT.709's.
 const MATRIX: Colour = Colour::Matrix {
     from: Matrix {
