@@ -232,6 +232,38 @@ fn place(
     }
 }
 
+/// The weights of luma, Cb and Cr for a block predicted from references `refs` of the lists,
+/// the pictures `pics` where the lists have them: None for a plane they change nothing of.
+fn weights_of<S: Kept>(
+    s: &Slice<'_>,
+    refs: [i8; 2],
+    pics: [Option<&RefPic<'_>>; 2],
+) -> [Option<Weight>; 3] {
+    let [r0, r1] = refs;
+    let [p0, p1] = pics;
+    let used = (p0.is_some(), p1.is_some());
+    let work_out = || {
+        // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
+        let wrefs = match s.mb_parity {
+            Some(_) => refs.map(|r| r >> 1),
+            None => refs,
+        };
+        let wt = s.weights.of(0, wrefs, pics, s.mb_poc());
+        let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, pics);
+        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>))
+    };
+    // The slice has most blocks' weights settled, but for field macroblocks of MBAFF frames,
+    // whose references are fields the slice's lists don't name.
+    let settled = match (s.mb_parity, used) {
+        (None, (true, true)) => s.settled.of(refs),
+        (None, (true, false)) => s.settled.of([r0, -1]),
+        (None, (false, true)) => s.settled.of([-1, r1]),
+        _ => None,
+    };
+    debug_assert!(settled.is_none_or(|w| w == work_out()), "weights settled");
+    settled.unwrap_or_else(work_out)
+}
+
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
 /// macroblock `mb`.
 fn block<S: Kept>(
@@ -262,17 +294,8 @@ fn block<S: Kept>(
     if u0.is_none() && u1.is_none() {
         return;
     }
-    // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
-    let wrefs = match s.mb_parity {
-        Some(_) => refs.map(|r| r >> 1),
-        None => refs,
-    };
-    let poc = s.mb_poc();
     let used = (u0.is_some(), u1.is_some());
-    let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
-    let weights =
-        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>));
+    let weights = weights_of::<S>(s, refs, [u0.as_ref(), u1.as_ref()]);
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
