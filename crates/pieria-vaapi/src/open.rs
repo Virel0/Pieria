@@ -13,16 +13,16 @@ use crate::sys::{Display, Session, Setup};
 /// with when the session is made: the driver can't decode the stream.
 const RESOLUTION_NOT_SUPPORTED: i32 = 0x13;
 
-/// The most surfaces a session makes: one per slot of the largest decoded picture buffer.
+/// The most slots a session makes surfaces for: those of the largest decoded picture buffer.
 const MOST_SURFACES: u8 = 32;
 
 /// Opens a session for `format` on the node numbered `device`, or on the first whose driver
-/// decodes it with one of `profiles`, and names it: the node and the driver's description.
+/// decodes it with one of `profiles`, and names it: the node and the driver's description. It has
+/// `spare` surfaces beyond the slots', for pictures lent.
 pub(crate) fn open(
     vaapi: &Vaapi,
     device: Option<usize>,
-    format: &Format,
-    profiles: &[i32],
+    (format, profiles, spare): (&Format, &[i32], usize),
     limits: &Limits,
 ) -> Result<(Session, String), DecodeError> {
     let count = vaapi.nodes.len();
@@ -43,11 +43,11 @@ pub(crate) fn open(
             .ok_or(Refusal::NoDriver(unsupported("there's no render node")))?;
         let display = Display::open(&vaapi.va, &node.path)
             .map_err(|e| Refusal::NoDriver(unsupported(format!("{}: {e}", node.answer.name))))?;
-        let setup = setup(&display, format, profiles).map_err(Refusal::Driver)?;
-        let name = match display.vendor() {
-            Some(vendor) => format!("{}: {vendor}", node.answer.name),
-            None => node.answer.name.clone(),
+        let setup = Setup {
+            spare,
+            ..setup(&display, format, profiles).map_err(Refusal::Driver)?
         };
+        let name = display.description();
         match Session::open(display, setup, limits) {
             Ok(session) => Ok((session, name)),
             Err(DecodeError::Va(_, RESOLUTION_NOT_SUPPORTED)) => {
@@ -153,7 +153,8 @@ fn setup(display: &Display, format: &Format, profiles: &[i32]) -> Result<Setup, 
             rt_format: rt,
             fourcc,
             extent: format.coded_extent,
-            surfaces: usize::from(format.slots),
+            slots: usize::from(format.slots),
+            spare: 0,
             progressive: !format.interlaced,
         });
     }

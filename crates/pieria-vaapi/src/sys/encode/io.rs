@@ -2,12 +2,16 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr::{self, NonNull};
+use std::sync::Arc;
 
-use super::{EncodeSession, va};
+use super::{EncodeSession, Surface, va};
 use crate::encode::error::EncodeError;
 use crate::encode::upload::{Layout, copy_padded};
+use crate::error::DecodeError;
 use crate::ffi::enc::{CODED_BUF_STATUS_BAD_BITSTREAM, CodedBufferSegment};
 use crate::ffi::{INVALID_ID, Id, Image, ImageFormat};
+use crate::lent::Picture;
+use crate::readback;
 
 /// The most segments a coded buffer's list may hold before Pieria stops reading it: drivers
 /// hand back one or a few.
@@ -27,20 +31,78 @@ pub(in crate::sys) enum Upload {
 }
 
 impl EncodeSession {
-    fn sync(&self, surface: Id) -> Result<(), EncodeError> {
-        let d = &self.display;
-        // SAFETY: an initialised display and one of the session's surfaces.
-        va("vaSyncSurface", unsafe {
-            (d.f.sync_surface)(d.handle, surface)
-        })
+    /// The surface `slot`'s picture is encoded from: the one lent, or its source surface.
+    pub(super) fn input(&mut self, slot: usize) -> Result<Arc<Surface>, EncodeError> {
+        match self.lent.get(slot) {
+            Some(Some(picture)) => Ok(Arc::clone(picture.surface())),
+            _ => self.source(slot),
+        }
+    }
+
+    /// Takes a picture lent into `slot`: to be encoded from its own surface where that is on
+    /// this display and holds the picture as the encoder reads it, and otherwise copied through
+    /// host memory as [`EncodeSession::upload`] does. Waits for its decoding first, which says
+    /// whether it failed.
+    pub(crate) fn accept(&mut self, slot: usize, mut picture: Picture) -> Result<(), EncodeError> {
+        if picture.size() != self.setup.size || picture.surface().fourcc() != self.setup.fourcc {
+            return Err(EncodeError::Invalid("a picture of another size"));
+        }
+        if self.encodes(&picture) && self.padded(&mut picture)? {
+            let entry = self
+                .lent
+                .get_mut(slot)
+                .ok_or(EncodeError::Invalid("a slot past the encoder's"))?;
+            *entry = Some(picture);
+            return Ok(());
+        }
+        let mut copied = std::mem::take(&mut self.copied);
+        picture
+            .read(&self.limits, &mut copied)
+            .map_err(lent_failure)?;
+        // Let go of before the upload, as the decoder may need the surface.
+        drop(picture);
+        let uploaded = self.upload(slot, &copied);
+        self.copied = copied;
+        uploaded
+    }
+
+    /// Waits for `picture`, and pads it in its surface where the encoder reads past what was
+    /// written there: not doing so costs the rows beside it several decibels. Whether it is ready;
+    /// a driver that doesn't pad has every such picture copied.
+    fn padded(&mut self, picture: &mut Picture) -> Result<bool, EncodeError> {
+        picture.wait().map_err(lent_failure)?;
+        if !picture.falls_short(self.setup.coded) {
+            return Ok(true);
+        }
+        if !self.unpadded {
+            let sizes = [picture.written(), self.setup.coded];
+            let bytes = self.setup.sample_bytes;
+            let padded = self.derived(picture.surface().id(), |image, data| {
+                readback::pad(image, data, sizes, bytes).map_err(lent_failure)
+            });
+            self.unpadded = padded.is_err();
+        }
+        Ok(!self.unpadded)
+    }
+
+    /// Whether `picture` can be encoded from the surface it's in: one of this display's, holding
+    /// at least the size encoded.
+    fn encodes(&self, picture: &Picture) -> bool {
+        let surface = picture.surface();
+        let [width, height] = surface.extent();
+        let [coded_width, coded_height] = self.setup.coded;
+        Arc::ptr_eq(picture.display(), &self.display)
+            && width >= coded_width
+            && height >= coded_height
     }
 
     /// Copies `picture` into `slot`'s source surface, padded to the coded size.
     pub(crate) fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), EncodeError> {
-        let surface = self.source(slot)?;
-        self.sync(surface)?;
+        let source = self.source(slot)?;
+        synced(&source)?;
+        let surface = source.id();
         if !matches!(self.upload, Upload::Own(_)) {
-            match self.upload_derived(surface, picture) {
+            match self.derived(surface, |image, data| self.copy_in(picture, image, data)) {
                 Ok(()) => {
                     self.upload = Upload::Derive;
                     return Ok(());
@@ -50,7 +112,7 @@ impl EncodeSession {
             }
         }
         let image = self.own_image()?;
-        self.fill(&image, picture)?;
+        self.mapped(&image, |image, data| self.copy_in(picture, image, data))?;
         let [width, height] = self.setup.coded;
         let d = &self.display;
         // SAFETY: an initialised display, its own image of the surfaces' size, filled and
@@ -72,31 +134,53 @@ impl EncodeSession {
         })
     }
 
-    /// Fills `surface` through an image derived from it, destroyed after.
-    fn upload_derived(&self, surface: Id, picture: &[u8]) -> Result<(), EncodeError> {
+    /// Gives `change` the bytes of `surface`, waited for, through an image derived from it,
+    /// destroyed after.
+    fn derived(
+        &self,
+        surface: Id,
+        change: impl FnOnce(&Image, &mut [u8]) -> Result<(), EncodeError>,
+    ) -> Result<(), EncodeError> {
         let mut image = Image {
             image_id: INVALID_ID,
             buf: INVALID_ID,
             ..Image::default()
         };
         let d = &self.display;
-        // SAFETY: an initialised display and one of its surfaces, waited for; the description is
+        // SAFETY: an initialised display and a surface on it, waited for; the description is
         // written to a live local.
         va("vaDeriveImage", unsafe {
             (d.f.derive_image)(d.handle, surface, &mut image)
         })?;
-        let filled = if image.format.fourcc == self.setup.fourcc {
-            self.fill(&image, picture)
+        let changed = if image.format.fourcc == self.setup.fourcc {
+            self.mapped(&image, change)
         } else {
             Err(EncodeError::Driver("a derived image in another format"))
         };
         // SAFETY: the image derived above, destroyed once, after its buffer was unmapped.
         let _ = unsafe { (d.f.destroy_image)(d.handle, image.image_id) };
-        filled
+        changed
     }
 
-    /// Maps `image`'s buffer, copies the picture in and unmaps it.
-    fn fill(&self, image: &Image, picture: &[u8]) -> Result<(), EncodeError> {
+    /// Copies `picture` into a mapped `image`, padded to the coded size.
+    fn copy_in(&self, picture: &[u8], image: &Image, data: &mut [u8]) -> Result<(), EncodeError> {
+        let [o0, o1, ..] = image.offsets;
+        let [p0, p1, ..] = image.pitches;
+        let layout = Layout {
+            offsets: [o0, o1],
+            pitches: [p0, p1],
+        };
+        let sizes = [self.setup.size, self.setup.coded];
+        let sample = self.setup.sample_bytes as usize;
+        copy_padded(picture, sizes, sample, data, &layout)
+    }
+
+    /// Maps `image`'s buffer, gives it to `change` and unmaps it.
+    fn mapped(
+        &self,
+        image: &Image,
+        change: impl FnOnce(&Image, &mut [u8]) -> Result<(), EncodeError>,
+    ) -> Result<(), EncodeError> {
         let [width, height] = self.setup.coded.map(u64::from);
         let most = width * height * 3 / 2 * u64::from(self.setup.sample_bytes) * MOST_IMAGE_SLACK;
         if u64::from(image.data_size) > most.max(1 << 20) || image.num_planes < 2 {
@@ -110,27 +194,19 @@ impl EncodeSession {
         va("vaMapBuffer", unsafe {
             (d.f.map_buffer)(d.handle, image.buf, &mut mapped)
         })?;
-        let filled = if mapped.is_null() {
+        let changed = if mapped.is_null() {
             Err(EncodeError::Driver("a null mapping"))
         } else {
             // SAFETY: libva maps the image's whole buffer, `data_size` bytes, writable until it is
-            // unmapped below; nothing else uses it meanwhile, as its surface was waited for.
+            // unmapped below; nothing else writes it meanwhile, as its surface was waited for.
             let data = unsafe { std::slice::from_raw_parts_mut(mapped.cast::<u8>(), size) };
-            let [o0, o1, ..] = image.offsets;
-            let [p0, p1, ..] = image.pitches;
-            let layout = Layout {
-                offsets: [o0, o1],
-                pitches: [p0, p1],
-            };
-            let sizes = [self.setup.size, self.setup.coded];
-            let sample = self.setup.sample_bytes as usize;
-            copy_padded(picture, sizes, sample, data, &layout)
+            change(image, data)
         };
         // SAFETY: the buffer mapped above, unmapped once; `data` is out of use.
         let unmapped = va("vaUnmapBuffer", unsafe {
             (d.f.unmap_buffer)(d.handle, image.buf)
         });
-        filled.and(unmapped)
+        changed.and(unmapped)
     }
 
     /// Pieria's own image of the surfaces' size, made the first time it's needed.
@@ -188,9 +264,8 @@ impl EncodeSession {
         out: &mut Vec<u8>,
         max: usize,
     ) -> Result<(), EncodeError> {
-        let source = self.source(slot)?;
+        synced(&*self.input(slot)?)?;
         let coded = self.coded(slot);
-        self.sync(source)?;
         let d = &self.display;
         let mut mapped: *mut c_void = ptr::null_mut();
         // SAFETY: an initialised display and a coded buffer it made, whose picture was waited
@@ -205,7 +280,26 @@ impl EncodeSession {
         let unmapped = va("vaUnmapBuffer", unsafe {
             (d.f.unmap_buffer)(d.handle, coded)
         });
+        // Its bitstream is out, so the encoder reads the picture no more.
+        if let Some(lent) = self.lent.get_mut(slot) {
+            *lent = None;
+        }
         read.and(unmapped)
+    }
+}
+
+/// Waits for every job on `surface`.
+fn synced(surface: &Surface) -> Result<(), EncodeError> {
+    (surface.wait()).map_err(|status| EncodeError::Va("vaSyncSurface", status))
+}
+
+/// Why a picture lent couldn't be taken.
+fn lent_failure(e: DecodeError) -> EncodeError {
+    match e {
+        DecodeError::Va(call, status) => EncodeError::Va(call, status),
+        DecodeError::Driver(what) => EncodeError::Driver(what),
+        DecodeError::Limit(e) => EncodeError::Limit(e),
+        _ => EncodeError::Invalid("a picture lent that can't be read"),
     }
 }
 

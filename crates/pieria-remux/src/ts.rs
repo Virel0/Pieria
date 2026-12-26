@@ -21,6 +21,8 @@ pub(crate) const AUDIO_PID: u16 = 0x101;
 #[derive(Debug)]
 pub struct Ts {
     writer: Writer,
+    /// What the writer was made for.
+    setups: Vec<StreamSetup>,
     /// Each track's clock: video, then audio.
     clocks: [Clock; 2],
     /// How far every time moves, in nanoseconds.
@@ -149,10 +151,37 @@ impl Ts {
         }
         Ok(Self {
             writer: Writer::new(&setups)?,
+            setups,
             clocks: [video_clock, audio_clock.unwrap_or(video_clock)],
             offset_ns,
             out: Vec::new(),
         })
+    }
+
+    /// Adds AAC beside the video, for frames made anew from `file`'s stream `source` rather than
+    /// copied: `config` is their AudioSpecificConfig, and their times come in samples of
+    /// `sample_rate`. Before the first chunk.
+    pub fn add_aac(
+        &mut self,
+        (file, source): (&File<'_>, &pieria_probe::Stream),
+        config: &[u8],
+        sample_rate: u32,
+    ) -> Result<(), Error> {
+        if self.setups.len() != 1 {
+            return Err(unsupported("two audio tracks in a copy"));
+        }
+        self.setups.push(StreamSetup {
+            pid: AUDIO_PID,
+            codec: TsCodec::Aac {
+                config: config.to_vec(),
+            },
+            language: language(file, source.id, source),
+        });
+        self.writer = Writer::new(&self.setups)?;
+        self.clocks[1] = Clock {
+            timescale: sample_rate,
+        };
+        Ok(())
     }
 
     /// The transport stream for `chunk`: its frames in decode-time order across the tracks.

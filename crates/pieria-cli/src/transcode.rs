@@ -88,6 +88,8 @@
 
 use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
@@ -98,6 +100,7 @@ use pieria_probe::{Details, Report};
 #[cfg(test)]
 use pieria_remux::File;
 use pieria_remux::Tracks;
+use pieria_vaapi::Picture;
 use serde::Serialize;
 
 use crate::gpu_decode::cpu;
@@ -114,10 +117,10 @@ pub(crate) mod audio;
 mod cutting;
 mod encode;
 mod encoders;
-mod hls;
+pub(crate) mod hls;
 mod matroska;
 mod mp4;
-mod options;
+pub(crate) mod options;
 mod output;
 mod placement;
 mod reading;
@@ -128,13 +131,23 @@ mod vc1;
 mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed};
+use encoders::Choice;
 use options::{Format, Options};
-use output::Output;
+use output::{Noted, Output};
 use reading::{Read, start};
 use setup::*;
 
 /// Pictures decoded ahead of the encoder.
 const PICTURES_AHEAD: usize = 4;
+
+/// The same where the decoder lends them on the GPU: each keeps a surface of its own there, and
+/// more were no faster (`docs/decisions/gpu-vaapi.md`).
+const LENT_AHEAD: usize = 2;
+
+/// The pictures an encoder may hold at once where the decoder lends them: those decoded ahead,
+/// one being handed over at each end, the first of the next segment, and the three VA-API's
+/// encoder keeps ([`pieria_vaapi::encode::Encoder::encode_segment_from`]).
+const MOST_LENT: usize = LENT_AHEAD + 6;
 
 /// The summary printed when the run is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -222,25 +235,29 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         (depth, frame_rate, plan.gop),
     )?;
     let process_on = processed_on(o, &processing, settled)?;
-    let output = output(o, (&source, &read), stream.id, &plan)?;
-    let encoding = Encoding {
-        wanted: o.encoder,
-        frame_rate,
-        gop: plan.gop,
-        aspect,
-        colour: colour(tagged(&input, details).as_ref(), &processing),
-        last: plan.last,
-        output,
-        audio: None,
-        settled: settled.1,
+    let written = AtomicBool::new(false);
+    let encoding = |settled| -> Result<Encoding<'_>, Failure> {
+        Ok(Encoding {
+            wanted: o.encoder,
+            frame_rate,
+            gop: plan.gop,
+            aspect,
+            colour: colour(tagged(&input, details).as_ref(), &processing),
+            last: plan.last,
+            output: Box::new(Noted {
+                output: output(o, (&source, &read), stream.id, &plan)?,
+                written: &written,
+            }),
+            audio: None,
+            settled,
+        })
     };
-    let (decoded, encoded) = run_threads(
-        o,
-        (settled.0, process_on, &plan),
-        (&input, &processed),
-        encoding,
-        sound.as_ref(),
-    )?;
+    let run = |lending: &Cell<bool>| {
+        let to = (settled.0, process_on, &plan, lending);
+        let encoding = encoding(settled.1)?;
+        run_threads(o, to, (&input, &processed), encoding, sound.as_ref())
+    };
+    let (decoded, encoded) = lent_or_copied(&written, run)?;
     Ok(Summary {
         decode_api: decoded.0,
         decoder: decoded.1,
@@ -257,6 +274,26 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         audio_frames: encoded.audio_frames,
         wall_seconds: started.elapsed().as_secs_f64(),
     })
+}
+
+/// Runs `run`, its pictures lent on the GPU where they can be. Where a VA-API driver fails that
+/// before anything was `written`, runs it once more with its pictures copied; where one fails that
+/// too, with nothing written still, it's status 4, as where a driver refuses.
+fn lent_or_copied<T>(
+    written: &AtomicBool,
+    run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let clean = || !written.load(Ordering::Relaxed);
+    let lending = Cell::new(true);
+    match run(&lending) {
+        Err(f) if f.driver && lending.get() && clean() => {
+            run(&Cell::new(false)).map_err(|f| match f.driver && clean() {
+                true => Failure::new(4, f.message),
+                false => f,
+            })
+        }
+        ran => ran,
+    }
 }
 
 /// Where the run writes, as `--format` says: one MP4 or Matroska file (Matroska from Matroska
@@ -291,17 +328,21 @@ fn output<'a>(
 /// Decodes on the calling thread while a thread of its own encodes and writes, and another
 /// converts the audio. The decoder is dropped only after the encoding thread has ended: one
 /// GPU driver was seen to hang when a device was destroyed on one thread while another thread
-/// that used Vulkan ended.
+/// that used Vulkan ended. `lending` says whether the decoder may lend its pictures, and is left
+/// saying whether it does.
 fn run_threads(
     o: &Options,
-    (api, process_on, plan): (Api, Option<usize>, &Plan),
+    (api, process_on, plan, lending): (Api, Option<usize>, &Plan, &Cell<bool>),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: Encoding<'_>,
     sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
     let run = |decoder: &mut Decoder<'_>| {
-        let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, sound));
+        let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
+        lending.set(lending.get() && auto && decoder.api() == "vaapi");
+        let to = (plan, lending.get());
+        let result = decode_and_encode(o, to, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
         Ok(((decoder.api(), name), result))
     };
@@ -318,16 +359,18 @@ fn run_threads(
     Ok((decoded_by, result?))
 }
 
-/// Decodes with `decoder` as [`run_threads`] says, the encoding and audio threads beside it.
+/// Decodes with `decoder` as [`run_threads`] says, its pictures lent where `lends`, the encoding
+/// and audio threads beside it.
 fn decode_and_encode(
     o: &Options,
-    plan: &Plan,
+    (plan, lends): (&Plan, bool),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     decoder: &mut Decoder<'_>,
     (mut encoding, sound): (Encoding<'_>, Option<&Sound>),
 ) -> Result<Encoded, Failure> {
     let run = audio::Run::of(&plan.starts, plan.from);
-    let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
+    let (pictures, receive) =
+        mpsc::sync_channel::<Fed>(if lends { LENT_AHEAD } else { PICTURES_AHEAD });
     let (back, returned) = mpsc::channel::<Vec<u8>>();
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     thread::scope(|scope| {
@@ -343,6 +386,11 @@ fn decode_and_encode(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
+        let lent = Rc::new(Cell::new(None));
+        if lends {
+            let lent = Rc::clone(&lent);
+            decoder.set_lending(MOST_LENT, move |picture| lent.set(Some(picture)));
+        }
         let clocked = matches!(input.file, pieria_remux::File::Ts(_));
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
@@ -353,7 +401,8 @@ fn decode_and_encode(
             ..*processing
         };
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
-            let depth = depth_of(frame);
+            let lent = lent.take();
+            let depth = (lent.as_ref()).map_or_else(|| depth_of(frame), Picture::bit_depth);
             cutting.next_from(source.take());
             let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());
@@ -362,6 +411,7 @@ fn decode_and_encode(
             data.clear();
             data.extend_from_slice(frame.data);
             let picture = Decoded {
+                lent,
                 depth,
                 size: frame.size,
                 data,

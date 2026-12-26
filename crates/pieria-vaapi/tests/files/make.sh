@@ -49,6 +49,12 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=174x142:rate=24" -frames:v 8 -c:v libx2
   -x265-params info=0:log-level=error:bframes=2 -bsf:v 'filter_units=remove_types=39|40' \
   -f hevc hevc-crop-174x142.h265
 
+# Main in coding blocks of 8 samples, 17 of them high: half a row of H.264's macroblocks.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=176x136:rate=24" -frames:v 8 -c:v libx265 \
+  -x265-params info=0:log-level=error:bframes=2 -bsf:v 'filter_units=remove_types=39|40' \
+  -f hevc hevc-rows-176x136.h265
+
 # Wavefronts, with every slice segment header given an extension of four zero bytes by
 # header-extension.py, so each header holds an emulation prevention byte: VA-API counts a
 # header's bytes after those are taken out, and only a stream with one tells the two counts apart.
@@ -64,7 +70,7 @@ for name in h264-cqm-176x144 h264-cavlc-176x144 h264-baseline-174x142 h264-gaps-
   ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
-for name in hevc-crop-174x142 hevc-escape-176x144; do
+for name in hevc-crop-174x142 hevc-escape-176x144 hevc-rows-176x136; do
   ffmpeg -hide_banner -loglevel error -i "$name.h265" -fps_mode passthrough -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
