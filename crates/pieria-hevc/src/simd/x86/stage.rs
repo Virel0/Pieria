@@ -180,22 +180,45 @@ fn odd<const N: usize, const SIZE: usize>(
     at: usize,
     out: &mut [Eight; N],
 ) {
+    let Some(by) = ODD.get(at) else {
+        return;
+    };
+    // How many of the odd lines' fours hold anything: often one. Each count has its own loops,
+    // whose lengths are known when compiled.
+    let fours = used.div_ceil(N / SIZE).saturating_sub(1).div_ceil(4);
+    match fours.min(SIZE / 4) {
+        0 => odd_of::<N, SIZE, 0>(lines, by, out),
+        1 => odd_of::<N, SIZE, 1>(lines, by, out),
+        2 => odd_of::<N, SIZE, 2>(lines, by, out),
+        3 | 4 => odd_of::<N, SIZE, 4>(lines, by, out),
+        _ => odd_of::<N, SIZE, 8>(lines, by, out),
+    }
+}
+
+/// [`odd`] where nothing but the first `F` fours of odd lines holds anything.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn odd_of<const N: usize, const SIZE: usize, const F: usize>(
+    lines: &[__m128i; N],
+    by: &[[Pair; 8]; 16],
+    out: &mut [Eight; N],
+) {
     let zero = _mm_setzero_si128();
-    let step = N / SIZE;
     // The odd lines by twos, in turns.
-    let mut pairs = [[zero; 2]; 8];
-    let count = (used.div_ceil(step).saturating_sub(1).div_ceil(4)).min(SIZE / 4);
-    for (i, to) in pairs.iter_mut().enumerate().take(count) {
-        let line = |j: usize| lines.get(j * step).copied().unwrap_or(zero);
+    let mut pairs = [[zero; 2]; F];
+    for (i, to) in pairs.iter_mut().enumerate() {
+        let line = |j: usize| lines.get(j * (N / SIZE)).copied().unwrap_or(zero);
         let (v, w) = (line(4 * i + 1), line(4 * i + 3));
         *to = [_mm_unpacklo_epi16(v, w), _mm_unpackhi_epi16(v, w)];
     }
     let (low, high) = out.split_at_mut(SIZE / 2);
     let far = high.iter_mut().take(SIZE / 2).rev();
-    let by = ODD.get(at).into_iter().flatten();
     for ((even, far), by) in low.iter_mut().zip(far).zip(by) {
         let mut sums = [zero; 2];
-        for (&[low, high], by) in pairs.iter().zip(by).take(count) {
+        for (&[low, high], by) in pairs
+            .iter()
+            .zip(by.first_chunk::<F>().into_iter().flatten())
+        {
             let by = load(&by.0);
             sums = add(sums, [_mm_madd_epi16(low, by), _mm_madd_epi16(high, by)]);
         }
