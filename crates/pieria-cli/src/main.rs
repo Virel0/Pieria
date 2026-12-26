@@ -196,6 +196,10 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria licences
        pieria --version
 
+For a stereo downmix with Melete's levels, AUDIO can be aac-mix51:INDEX or
+aac-mix71:INDEX for the corresponding TrueHD or DTS-HD MA source bed.
+DTS-HD MA also accepts aac-mix30:INDEX for three front speakers and
+aac-mixquad:INDEX for quad(side), both producing stereo AAC.
 For 7.1 AAC, init-source and fragment-source also accept aac71:INDEX for AUDIO.
 ";
 

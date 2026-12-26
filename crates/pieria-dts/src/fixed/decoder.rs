@@ -238,9 +238,7 @@ impl FixedDecoder {
         if !h.history {
             *self.history = [[[0; 4]; BANDS]; CHANNELS];
         }
-        for slot in self.subbands.iter_mut().flatten() {
-            slot.fill(0);
-        }
+        clear(&mut self.subbands, h.blocks);
         self.decimated.clear();
         let (mut at, mut reads_history) = (0, false);
         let mut slots = [(0, 0); 16];
@@ -276,12 +274,9 @@ impl FixedDecoder {
             }
             other => other?,
         };
-        let sets = self.extra.iter().take(self.sets.len());
-        for subbands in std::iter::once(&self.subbands).chain(sets.map(|e| &e.subbands)) {
-            measured(subbands)?;
-            if wide {
-                measured_wide(subbands)?;
-            }
+        measured(&self.subbands, h.channels, h.blocks, wide)?;
+        for (extra, set) in self.extra.iter().zip(&self.sets) {
+            measured(&extra.subbands, set.header.channels, h.blocks, wide)?;
         }
         self.speakers = self.synthesize(&h, core.amode)?;
         self.channels = self.speakers.count_ones() as usize;
@@ -409,29 +404,43 @@ fn run(
     }
 }
 
-/// Refuses subband samples past what the arithmetic was measured for: a slot whose magnitudes
-/// sum past 2^24, or a sample past 24 bits.
-pub(super) fn measured(subbands: &Subbands<i32>) -> Result<(), Error> {
-    let within = |slot: &[i32; BANDS]| {
-        slot.iter().all(|&x| x.unsigned_abs() < 1 << 23)
-            && slot.iter().map(|&x| i64::from(x).abs()).sum::<i64>() <= LIMIT
-    };
-    if !subbands.iter().flatten().all(within) {
-        return Err(unsupported(
-            "DTS subband samples too large for the measured fixed-point arithmetic",
-        ));
+/// Clear the current frame's slots on all channels. Prediction keeps
+/// history on inactive channels too. A longer next frame clears every
+/// newly active slot before its subframes are read.
+fn clear(subbands: &mut Subbands<i32>, blocks: usize) {
+    for channel in subbands {
+        for slot in channel.iter_mut().take(blocks) {
+            slot.fill(0);
+        }
     }
-    Ok(())
 }
 
-/// Refuses, for the 64-band bank, a slot whose subband sample magnitudes sum to exactly 2^22,
-/// where whether its samples are taken over 4 wasn't seen.
-pub(super) fn measured_wide(subbands: &Subbands<i32>) -> Result<(), Error> {
-    let sum = |slot: &[i32; BANDS]| slot.iter().map(|&x| i64::from(x).abs()).sum::<i64>();
-    if subbands.iter().flatten().any(|s| sum(s) == wide::THRESHOLD) {
-        return Err(unsupported(
-            "a DTS slot at the 64-band bank's unmeasured scaling threshold in fixed point",
-        ));
+/// Refuses subband samples past what the arithmetic was measured for: a slot whose magnitudes
+/// sum past 2^24, or a sample past 24 bits.
+pub(super) fn measured(
+    subbands: &Subbands<i32>,
+    channels: usize,
+    blocks: usize,
+    wide: bool,
+) -> Result<(), Error> {
+    // Inspect the slots each filter bank consumes, including every band
+    // after XBR. The rest of the buffer is padding for longer frames.
+    let invalid = || unsupported("DTS frame dimensions beyond the fixed-point banks");
+    for channel in subbands.get(..channels).ok_or_else(invalid)? {
+        for slot in channel.get(..blocks).ok_or_else(invalid)? {
+            let sum = slot.iter().map(|&x| i64::from(x).abs()).sum::<i64>();
+            if sum > LIMIT || slot.iter().any(|&x| x.unsigned_abs() >= 1 << 23) {
+                return Err(unsupported(
+                    "DTS subband samples too large for the measured fixed-point arithmetic",
+                ));
+            }
+            // The exact scaling at the 64-band bank's threshold is unknown.
+            if wide && sum == wide::THRESHOLD {
+                return Err(unsupported(
+                    "a DTS slot at the 64-band bank's unmeasured scaling threshold in fixed point",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -460,4 +469,39 @@ pub(super) fn refuse(h: &Header) -> Result<(), Error> {
         return Err(unsupported("scale factor adjustments in fixed point"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_frames_clear_history_inputs_and_longer_frames_clear_new_slots() {
+        let mut subbands = Box::new([[[i32::MIN; BANDS]; SLOTS]; CHANNELS]);
+        clear(&mut subbands, 16);
+        // Every channel's prediction history is taken from these slots,
+        // even in a frame that only sends the first two channels.
+        assert!(measured(&subbands, CHANNELS, 16, false).is_ok());
+        assert!(measured(&subbands, 2, 17, false).is_err());
+        clear(&mut subbands, SLOTS);
+        assert!(measured(&subbands, CHANNELS, SLOTS, true).is_ok());
+        assert!(measured(&subbands, CHANNELS + 1, SLOTS, false).is_err());
+        assert!(measured(&subbands, CHANNELS, SLOTS + 1, true).is_err());
+    }
+
+    #[test]
+    fn every_active_slot_is_checked_including_the_last_band() {
+        let mut subbands = Box::new([[[0; BANDS]; SLOTS]; CHANNELS]);
+        if let Some(last) = subbands
+            .last_mut()
+            .and_then(|c| c.last_mut())
+            .and_then(|s| s.last_mut())
+        {
+            *last = i32::MIN;
+        }
+        assert!(measured(&subbands, CHANNELS - 1, SLOTS, false).is_ok());
+        assert!(measured(&subbands, CHANNELS, SLOTS - 1, false).is_ok());
+        assert!(measured(&subbands, CHANNELS, SLOTS, false).is_err());
+        assert!(measured(&subbands, CHANNELS, SLOTS, true).is_err());
+    }
 }

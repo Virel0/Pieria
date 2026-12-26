@@ -4,6 +4,8 @@
 use super::{Error, Part, header, part};
 
 const MAX_BYTES: usize = 64 * 1024;
+// A run of small, early residuals can exceed one frame's limit.
+const MAX_BUFFERED: usize = 96 * 1024;
 const MAX_DELAY: u32 = 32;
 
 /// Lossless audio scheduled for this DTS packet, or indexed seek pre-roll.
@@ -52,6 +54,11 @@ fn alone<'a>(part: &Part<'a>) -> Option<&'a [u8]> {
     (!next && size <= MAX_BYTES).then_some(frame)
 }
 
+fn frame_size(bytes: &[u8]) -> Result<usize, Error> {
+    let size = header::Common::read(bytes)?.frame_size;
+    (size <= MAX_BYTES).then_some(size).ok_or_else(unsupported)
+}
+
 impl LosslessBuffer {
     /// Allow a continuation and decoder lead-in at an indexed seek point.
     #[must_use]
@@ -78,7 +85,8 @@ impl LosslessBuffer {
 
     /// Accept the first DTS packet in `data`. Return `None` for a packet
     /// without XLL. A split frame needs a continuous stream of packets,
-    /// at most 64 KiB of buffered data and at most 32 packets of delay.
+    /// at most 96 KiB of buffered data, 64 KiB per XLL frame or component
+    /// and at most 32 packets of delay.
     pub fn push<'a>(&'a mut self, data: &'a [u8]) -> Result<Option<BufferedXll<'a>>, Error> {
         let part = match part(data) {
             Ok(Some(found)) => found,
@@ -145,10 +153,22 @@ impl LosslessBuffer {
             described = Some((0, delay));
         }
         let queued = self.data.len();
-        if queued.saturating_add(bytes.len()) > MAX_BYTES {
+        let required = queued.saturating_add(bytes.len());
+        if bytes.len() > MAX_BYTES || required > MAX_BUFFERED {
             return Err(unsupported());
         }
+        // Ordinary Vec growth could double 64 KiB to 128 KiB.
+        if required > self.data.capacity() {
+            let capacity = required.next_power_of_two().min(MAX_BUFFERED);
+            self.data.reserve_exact(capacity - queued);
+        }
         self.data.extend_from_slice(bytes);
+        if required > MAX_BYTES {
+            // The extra space is only for successive frames. Require the
+            // next common header at the exact end of the first frame.
+            let size = frame_size(&self.data)?;
+            frame_size(self.data.get(size..).ok_or_else(unsupported)?)?;
+        }
         if let Some((offset, delay)) = described {
             if delay > MAX_DELAY || delay < self.wait {
                 return Err(unsupported());
@@ -166,7 +186,7 @@ impl LosslessBuffer {
             // there. A bad offset or delay would pair unrelated samples.
             let mut before = self.data.get(..queued + offset).ok_or_else(unsupported)?;
             for _ in self.wait..delay {
-                let size = header::Common::read(before)?.frame_size;
+                let size = frame_size(before)?;
                 before = before.get(size..).ok_or_else(unsupported)?;
             }
             if !before.is_empty() {
@@ -177,7 +197,7 @@ impl LosslessBuffer {
             self.wait -= 1;
             return Ok(());
         }
-        let size = header::Common::read(&self.data)?.frame_size;
+        let size = frame_size(&self.data)?;
         let frame = self.data.get(..size).ok_or_else(unsupported)?;
         if (queued > 0 || size < bytes.len()) && header::first_rate(frame) != Some(48_000) {
             return Err(unsupported());
@@ -185,5 +205,52 @@ impl LosslessBuffer {
         self.used = size;
         self.joined = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        reason = "a test stops at the first surprise"
+    )]
+    use super::*;
+    use crate::{LosslessData, lossless_data};
+
+    fn component(xll: &[u8]) -> Part<'_> {
+        Part {
+            start: 0,
+            sync: None,
+            data: LosslessData {
+                xll,
+                one_to_one: Some(true),
+                size: xll.len(),
+            },
+        }
+    }
+
+    #[test]
+    fn only_successive_frames_can_use_the_larger_queue() {
+        let source = include_bytes!("../../tests/files/xll-stereo.dtshd");
+        let frame = lossless_data(source).unwrap().unwrap().xll;
+        let data = frame.repeat((MAX_BUFFERED + frame.len() + 1).div_ceil(frame.len()));
+        let mut buffer = LosslessBuffer::default();
+        assert!(buffer.accept(&component(&data[..MAX_BYTES + 1])).is_err());
+        assert_eq!(buffer.data.capacity(), 0);
+        for extra in [0, 1] {
+            let mut buffer = LosslessBuffer::default();
+            buffer.accept(&component(&data[..MAX_BYTES])).unwrap();
+            let end = MAX_BUFFERED + frame.len() + extra;
+            let accepted = buffer.accept(&component(&data[MAX_BYTES..end]));
+            if extra == 0 {
+                accepted.unwrap();
+                assert_eq!(buffer.data.len(), MAX_BUFFERED);
+                assert!(buffer.data.capacity() <= MAX_BUFFERED);
+            } else {
+                assert!(accepted.is_err());
+                assert!(buffer.data.capacity() <= MAX_BYTES);
+            }
+        }
     }
 }
