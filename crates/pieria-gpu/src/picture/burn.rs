@@ -2,7 +2,8 @@
 //! shader: [`Bitmap`] is one picture to lay over, [`Overlays`] gives a decoder the bitmaps of
 //! each picture it puts out, and [`Atlas`] packs one picture's bitmaps for the composite shader
 //! (`shaders/composite.comp`), uploading only those it doesn't hold yet. Nothing here calls
-//! Vulkan; `vulkan::compute::burn` runs the shader.
+//! Vulkan; `vulkan::compute::burn` runs the shader. [`Burned`] lays them over pictures in the
+//! host's memory on the processor instead.
 //!
 //! A bitmap's colours are display R'G'B' premultiplied by alpha. They are laid "over" the
 //! picture in its own Y'CbCr: turned into Y'CbCr with the matrix and range the caller names
@@ -18,10 +19,12 @@ use super::{Colour, Layout, Matrix};
 use crate::decode::DecodeError;
 
 pub(crate) mod hdr;
+mod host;
 mod pack;
 
 pub use hdr::REFERENCE_WHITE;
 pub(crate) use hdr::Target;
+pub use host::Burned;
 pub use pack::{Atlas, MAX_BITMAPS, Packed, Upload};
 
 /// Luma samples across and down each tile of the composite shader: one workgroup of 8x8
@@ -111,11 +114,7 @@ pub(crate) struct Plan {
 /// shader changes colours: tone mapping or a change of matrix puts out pictures that aren't
 /// the stream's PQ or HLG.
 pub(crate) fn plan(picture: &super::Plan, target: Target) -> Result<Plan, DecodeError> {
-    if target.hdr.is_some() && picture.colour != Colour::Keep {
-        return Err(DecodeError::Unsupported(
-            "subtitles are burned into HDR pictures only where their colours are kept".to_owned(),
-        ));
-    }
+    taken(picture.colour, target)?;
     let output = &picture.output;
     let shader: &'static [u8] = if output.bit_depth > 8 {
         include_bytes!("../../shaders/composite-10.spv")
@@ -133,6 +132,16 @@ pub(crate) fn plan(picture: &super::Plan, target: Target) -> Result<Plan, Decode
             .chain(hdr::constants(output, target))
             .collect(),
     })
+}
+
+/// Refuses HDR output of pictures whose `colour` changes.
+fn taken(colour: Colour, target: Target) -> Result<(), DecodeError> {
+    if target.hdr.is_some() && colour != Colour::Keep {
+        return Err(DecodeError::Unsupported(
+            "subtitles are burned into HDR pictures only where their colours are kept".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// How the composite's colours, once placed for the output, turn into its code values: as

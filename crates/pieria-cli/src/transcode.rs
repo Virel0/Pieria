@@ -61,7 +61,8 @@
 //! even number to the width that keeps the shape); pictures of an odd width or height, which no
 //! encoder here takes, are scaled to the even one below without either. The pictures are encoded at `--depth` bits,
 //! by default 8 for H.264 and for tone-mapped pictures, else the source's. `--subtitles` burns
-//! subtitles in as `gpu-decode` does, timed from the video stream's first picture.
+//! subtitles in as `gpu-decode` does, timed from the video stream's first picture. In builds with
+//! `dolby-vision-5`, `--dolby-vision 5` takes profile 5 as `gpu-decode` does.
 //!
 //! **Encoding.** [`encoders`]: `--encoder auto` takes Vulkan Video, or VA-API where Vulkan
 //! Video can't encode the settings, only on the GPU that decoded ([`placement`]), or after
@@ -70,8 +71,8 @@
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `cpu` is the processor's, for H.264 at 8 bits
 //! ([`encode::processor`]), which `auto` takes where no GPU's is usable. What decodes on the
-//! processor for it is scaled, changed from 10 bits to 8 and given another matrix there too, but
-//! tone-mapped or burned into only on a Vulkan GPU (status 4 without one). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
+//! processor for it is scaled, changed from 10 bits to 8, given another matrix and burned into there
+//! too, and tone-mapped there where no Vulkan GPU is. `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
 //! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index;
 //! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size

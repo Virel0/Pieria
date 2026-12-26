@@ -4,6 +4,9 @@
 //! stays inside its buffers (every record's pixels inside the atlas, every list's entries naming
 //! a record); and an atlas kept up to date by the uploads alone holds, at each record's place,
 //! that bitmap's own pixels, so nothing stale or overwritten is ever drawn.
+//!
+//! The processor lays the same bitmaps over a picture: it refuses the pixels the packing does, leaves
+//! every sample no bitmap reaches alone, and makes the same picture whatever it was given before.
 
 #![no_main]
 
@@ -11,7 +14,8 @@ use std::sync::Arc;
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_gpu::picture::burn::{Atlas, Bitmap, MAX_BITMAPS, Packed, RECORD_WORDS};
+use pieria_gpu::picture::burn::{Atlas, Bitmap, Burned, Coding, MAX_BITMAPS, Packed, RECORD_WORDS};
+use pieria_gpu::picture::{Colour, Layout, Matrix, Siting, Transfer};
 
 const LIMITS: Limits = Limits {
     max_allocation: 1 << 20,
@@ -97,10 +101,51 @@ fn shows(b: &Bitmap, size: [u32; 2]) -> bool {
     b.alpha > 0 && inside(b.x, b.width, size[0]) && inside(b.y, b.height, size[1])
 }
 
+/// What the processor lays bitmaps over pictures of `size` with, HDR or not.
+fn processor(size: [u32; 2], choice: u8) -> Burned {
+    let output = Layout {
+        size,
+        bit_depth: 8,
+        full_range: choice & 1 != 0,
+        siting: Siting::Left,
+    };
+    let coding = Coding {
+        matrix: [Matrix::Bt601, Matrix::Bt709][usize::from(choice >> 1 & 1)],
+        full_range: choice & 4 != 0,
+    };
+    let hdr = [None, None, Some(Transfer::Pq), Some(Transfer::Hlg)][usize::from(choice >> 3 & 3)];
+    Burned::new(&output, Colour::Keep, coding, hdr).unwrap()
+}
+
+/// Lays `bitmaps` over a picture with `kept`, which laid others before, and checks it.
+fn lay(kept: &mut Burned, fresh: &mut Burned, bitmaps: &[Bitmap], size: [u32; 2]) -> bool {
+    let [w, h] = size.map(|s| s as usize);
+    let before: Vec<u8> = (0..w * h + 2 * w.div_ceil(2) * h.div_ceil(2))
+        .map(|i| (i * 7) as u8)
+        .collect();
+    let [mut one, mut other] = [before.clone(), before.clone()];
+    let laid = kept.burn(&mut one, bitmaps.to_vec()).is_ok();
+    assert_eq!(fresh.burn(&mut other, bitmaps.to_vec()).is_ok(), laid);
+    assert!(one == other, "what was laid before shows");
+    let reached = |x: i64, y: i64| {
+        bitmaps.iter().any(|b| {
+            let (left, top) = (i64::from(b.x), i64::from(b.y));
+            let (right, end) = (left + i64::from(b.width), top + i64::from(b.height));
+            b.alpha > 0 && (left..right).contains(&x) && (top..end).contains(&y)
+        })
+    };
+    // Looking at every sample would take most of the time.
+    for at in (0..w * h).step_by(97) {
+        assert!(!laid || one[at] == before[at] || reached((at % w) as i64, (at / w) as i64));
+    }
+    laid
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut input = Input { bytes: data, at: 0 };
     let mut packer = Atlas::new(&LIMITS);
     let mut mirror = Vec::new();
+    let mut kept: Option<(Burned, ([u32; 2], u8))> = None;
     // Pixels kept between pictures, as a renderer keeps an event's picture while it shows.
     let mut pool: Vec<(u32, u32, Arc<[u8]>)> = Vec::new();
     for picture in 0..8u8 {
@@ -139,6 +184,23 @@ fuzz_target!(|data: &[u8]| {
         }
         if input.byte() % 4 == 0 {
             pool.clear();
+        }
+        // Half of the pictures are of the size of the last one, as a video's are.
+        let choice = input.byte();
+        if kept.is_none() || choice & 0x80 != 0 {
+            kept = Some((processor(size, choice), (size, choice)));
+        }
+        if let Some((burned, (last, choice))) = kept.as_mut() {
+            let (size, choice) = (*last, *choice);
+            let laid = lay(burned, &mut processor(size, choice), &bitmaps, size);
+            let whole = |b: &Bitmap| {
+                let pixels = u64::from(b.width).checked_mul(u64::from(b.height));
+                pixels.and_then(|p| p.checked_mul(4)) == Some(b.pixels.len() as u64)
+            };
+            assert_eq!(laid, bitmaps.iter().all(whole));
+            // The same ones once more, and none.
+            assert!(!laid || lay(burned, &mut processor(size, choice), &bitmaps, size));
+            assert!(lay(burned, &mut processor(size, choice), &[], size));
         }
         match packer.pack(&bitmaps, size) {
             Ok(Some(packed)) => check(&packed, &bitmaps, size, &mut mirror),

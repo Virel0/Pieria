@@ -1,9 +1,13 @@
 //! Pictures decoded on the processor, scaled, changed from 10 bits to 8, given another matrix and
-//! tone-mapped there by `pieria-scale`, for an encoder that is there too.
+//! tone-mapped there by `pieria-scale`, and subtitles laid over them, for an encoder that is there
+//! too.
 
 use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::{DecodeError, Frame};
-use pieria_gpu::picture::{ASSUMED_PEAK, Colour, Filter, Matrix, Settings, Siting, Transfer};
+use pieria_gpu::picture::burn::{Bitmap, Burned};
+use pieria_gpu::picture::{
+    ASSUMED_PEAK, Colour, Filter, Matrix, Process, Settings, Siting, Transfer,
+};
 use pieria_scale::Scaler;
 
 use super::super::run::Stopped;
@@ -15,6 +19,8 @@ pub(super) struct Scaling<'g> {
     /// The settings it was made for.
     scaler: Option<(Scaler, Settings)>,
     scaled: Vec<u8>,
+    /// What lays subtitles over it, and what it was made for.
+    burned: Option<(Burned, Settings, Process)>,
     /// What pictures of Dolby Vision profile 5 are taken by, and the last one composed.
     #[cfg(feature = "dolby-vision-5")]
     pub(super) reshaping: Option<Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>>,
@@ -31,6 +37,7 @@ impl Scaling<'_> {
             limits: *limits,
             scaler: None,
             scaled: Vec::new(),
+            burned: None,
             #[cfg(feature = "dolby-vision-5")]
             reshaping: None,
             #[cfg(feature = "dolby-vision-5")]
@@ -40,27 +47,35 @@ impl Scaling<'_> {
         }
     }
 
-    /// Hands `frame` to `sink` as `settings` say, or as it is where they change nothing. What the
+    /// Hands `frame` to `sink` as `settings` say, `bitmaps` laid over it as `process` does, or as it
+    /// is where neither changes anything. What the
     /// scaler doesn't do is refused (status 4): anything but 8 bits put out, or another range unless
     /// tone-mapped.
     pub(super) fn picture(
         &mut self,
         frame: &Frame<'_>,
-        settings: &Settings,
+        (settings, process): (&Settings, &Process),
+        bitmaps: Vec<Bitmap>,
         sink: &mut Sink<'_>,
     ) -> Result<(), Stopped> {
-        #[cfg(feature = "dolby-vision-5")]
-        if self.reshaping.is_some() {
-            return self.reshaped(frame, settings, sink);
-        }
         let written = |e: std::io::Error| Stopped::from(failure(DecodeError::Write(e.kind())));
-        if settings.input == settings.output && settings.colour == Colour::Keep {
-            return sink(frame).map_err(written);
+        if !self.reshaped(frame, settings)? {
+            let kept = settings.input == settings.output && settings.colour == Colour::Keep;
+            if kept && bitmaps.is_empty() {
+                return sink(frame).map_err(written);
+            }
+            if kept {
+                self.scaled.clear();
+                self.scaled.extend_from_slice(frame.data);
+            } else {
+                scaler_for(&mut self.scaler, settings, &self.limits)?
+                    .picture(frame.data, &mut self.scaled)
+                    .map_err(crate::failure)?;
+            }
         }
-        let scaler = scaler_for(&mut self.scaler, settings, &self.limits)?;
-        scaler
-            .picture(frame.data, &mut self.scaled)
-            .map_err(crate::failure)?;
+        if !bitmaps.is_empty() {
+            self.burn((settings, process), bitmaps)?;
+        }
         let scaled = Frame {
             size: settings.output.size,
             data: &self.scaled,
@@ -69,18 +84,43 @@ impl Scaling<'_> {
         sink(&scaled).map_err(written)
     }
 
-    /// The same for a base layer of Dolby Vision profile 5, `settings` being those of the HDR10 its
-    /// pass on a GPU makes of it, which must be tone-mapped. It's composed at its own size, and its
-    /// colours are converted after scaling, straight to light.
-    #[cfg(feature = "dolby-vision-5")]
-    fn reshaped(
+    /// Lays `bitmaps` over the picture made last.
+    fn burn(
         &mut self,
-        frame: &Frame<'_>,
-        settings: &Settings,
-        sink: &mut Sink<'_>,
+        (settings, process): (&Settings, &Process),
+        bitmaps: Vec<Bitmap>,
     ) -> Result<(), Stopped> {
-        let Some(reshaping) = self.reshaping.as_mut() else {
+        let Some(coding) = process.burn_in else {
             return Ok(());
+        };
+        let (mut burned, ..) = match self.burned.take() {
+            Some(made) if (made.1, made.2) == (*settings, *process) => made,
+            _ => {
+                let Settings { output, colour, .. } = settings;
+                let hdr = process.burn_in_hdr;
+                let burned = Burned::new(output, *colour, coding, hdr);
+                (burned.map_err(failure)?, *settings, *process)
+            }
+        };
+        burned.burn(&mut self.scaled, bitmaps).map_err(failure)?;
+        self.burned = Some((burned, *settings, *process));
+        Ok(())
+    }
+
+    /// Without Dolby Vision profile 5, every picture is what it was decoded as.
+    #[cfg(not(feature = "dolby-vision-5"))]
+    fn reshaped(&mut self, _: &Frame<'_>, _: &Settings) -> Result<bool, Stopped> {
+        Ok(false)
+    }
+
+    /// Makes the picture where `frame` is a base layer of Dolby Vision profile 5, and says whether
+    /// it is; `settings` are those of the HDR10 its pass on a GPU makes of it, which must be
+    /// tone-mapped. It's composed at its own size, and its colours are converted after scaling,
+    /// straight to light.
+    #[cfg(feature = "dolby-vision-5")]
+    fn reshaped(&mut self, frame: &Frame<'_>, settings: &Settings) -> Result<bool, Stopped> {
+        let Some(reshaping) = self.reshaping.as_mut() else {
+            return Ok(false);
         };
         let step = reshaping.step(frame.tag).map_err(failure)?;
         let quick = pieria_dolby_vision::Quick::new(&step.composer);
@@ -108,13 +148,7 @@ impl Scaling<'_> {
         scaler
             .picture(&self.composed, &mut self.scaled)
             .map_err(crate::failure)?;
-        let scaled = Frame {
-            size: settings.output.size,
-            data: &self.scaled,
-            ..*frame
-        };
-        let written = |e: std::io::Error| Stopped::from(failure(DecodeError::Write(e.kind())));
-        sink(&scaled).map_err(written)
+        Ok(true)
     }
 }
 

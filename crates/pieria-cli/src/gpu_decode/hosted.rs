@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{DecodeError, Format, Frame, Stats};
-use pieria_gpu::picture::burn::Overlays;
+use pieria_gpu::picture::burn::{Bitmap, Overlays};
 use pieria_gpu::picture::{Process, Processes, Settings};
 use pieria_gpu::{Gpu, PictureProcessor};
 
@@ -222,8 +222,12 @@ impl<'g> Host<'g> {
         };
         let depth = depth.unwrap_or_else(|| depth_of(frame));
         let settings = process.settings(frame.size, depth);
-        if let Some(scaling) = self.scaling.as_mut() {
-            return scaling.picture(frame, &settings, sink);
+        if self.scaling.is_some() {
+            let bitmaps = self.bitmaps(frame, &settings)?;
+            return match self.scaling.as_mut() {
+                Some(scaling) => scaling.picture(frame, (&settings, &process), bitmaps, sink),
+                None => Ok(()),
+            };
         }
         let opened = self.shader.as_ref().map(|(_, s, p)| (*s, *p));
         if opened != Some((settings, process)) {
@@ -232,20 +236,24 @@ impl<'g> Host<'g> {
             self.shader = None;
             self.shader = Some((self.open(name, &process, &settings)?, settings, process));
         }
+        let bitmaps = self.bitmaps(frame, &settings)?;
         let Some((processor, ..)) = self.shader.as_mut() else {
             return Err(failure(DecodeError::Internal("no picture processor")).into());
-        };
-        let index = self.shown;
-        self.shown += 1;
-        let bitmaps = match self.overlays.as_mut() {
-            Some(overlays) => overlays
-                .tagged_bitmaps(index, frame.tag, settings.output.size)
-                .map_err(failure)?,
-            None => Vec::new(),
         };
         processor
             .queue(frame, &bitmaps, sink)
             .map_err(|e| failure(e).into())
+    }
+
+    /// The bitmaps to lay over `frame`, the next picture put out.
+    fn bitmaps(&mut self, frame: &Frame<'_>, settings: &Settings) -> Result<Vec<Bitmap>, Stopped> {
+        let index = self.shown;
+        self.shown += 1;
+        let Some(overlays) = self.overlays.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let bitmaps = overlays.tagged_bitmaps(index, frame.tag, settings.output.size);
+        Ok(bitmaps.map_err(failure)?)
     }
 
     /// Hands on the pictures still in the processor.

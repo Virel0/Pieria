@@ -1,9 +1,19 @@
+use pieria_gpu::picture::burn::Coding;
 use pieria_gpu::picture::{Light, Process, SDR_WHITE, Transfer};
 
 use super::*;
 
 /// What `process` makes of a grey 10-bit picture of 16 by 16: its size and bytes, or the status.
 fn made(scaling: &mut Scaling, process: &Process) -> Result<([u32; 2], Vec<u8>), u8> {
+    burned(scaling, process, Vec::new())
+}
+
+/// As [`made`], with `bitmaps` laid over it.
+fn burned(
+    scaling: &mut Scaling,
+    process: &Process,
+    bitmaps: Vec<Bitmap>,
+) -> Result<([u32; 2], Vec<u8>), u8> {
     let data: Vec<u8> = [0x00, 0x80].repeat(16 * 16 * 3 / 2);
     let frame = Frame {
         size: [16, 16],
@@ -19,7 +29,7 @@ fn made(scaling: &mut Scaling, process: &Process) -> Result<([u32; 2], Vec<u8>),
     };
     let settings = process.settings(frame.size, 10);
     scaling
-        .picture(&frame, &settings, &mut sink)
+        .picture(&frame, (&settings, process), bitmaps, &mut sink)
         .map_err(|s| s.failure.code)?;
     got
 }
@@ -104,5 +114,44 @@ fn what_takes_a_gpu_is_refused() {
         },
     ] {
         assert_eq!(made(&mut scaling, &process), Err(4), "{process:?}");
+    }
+}
+
+#[test]
+fn bitmaps_are_laid_over_what_was_scaled_with_the_pictures_own_coding() {
+    let mut scaling = Scaling::new(&Limits::default());
+    let red = || {
+        vec![Bitmap {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+            pixels: [255, 0, 0, 255].repeat(8).into(),
+            alpha: 255,
+        }]
+    };
+    let to = |matrix| Process {
+        size: Some([8, 8]),
+        bit_depth: Some(8),
+        burn_in: Some(Coding {
+            matrix,
+            full_range: false,
+        }),
+        ..Process::default()
+    };
+    // Red's code values: BT.601's, then BT.709's, though the bitmaps are the same.
+    for (matrix, [y, cb, cr]) in [
+        (Matrix::Bt601, [81, 90, 240]),
+        (Matrix::Bt709, [63, 102, 240]),
+    ] {
+        let (size, bytes) = burned(&mut scaling, &to(matrix), red()).unwrap();
+        assert_eq!((size, bytes.len()), ([8, 8], 96));
+        assert_eq!(bytes[..5], [y, y, y, y, 128]);
+        assert_eq!(bytes[8..13], [y, y, y, y, 128]);
+        assert_eq!(bytes[16], 128);
+        assert_eq!(bytes[64..69], [cb, cr, cb, cr, 128]);
+        // Without them the next picture is as it was.
+        let (_, clear) = made(&mut scaling, &to(matrix)).unwrap();
+        assert_eq!(clear, [128; 96]);
     }
 }

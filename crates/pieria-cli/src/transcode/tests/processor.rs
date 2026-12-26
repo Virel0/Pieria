@@ -267,6 +267,28 @@ fn hdr_is_tone_mapped_on_the_processor_by_the_light_the_stream_says() {
 }
 
 #[test]
+fn subtitles_are_burned_in_on_the_processor() {
+    let script = std::env::temp_dir().join(format!("pieria-burned-{}.srt", std::process::id()));
+    std::fs::write(&script, "1\n00:00:00,200 --> 00:00:00,600\nMMMMM\nMMMMM\n").unwrap();
+    // At the size decoded, and at half of it.
+    for (extra, size) in [("", [176, 144]), ("--height 72", [88, 72])] {
+        let extra = format!("--subtitles {} {extra}", script.display());
+        // The source's pictures without them are only what was coded where none is shown.
+        let errors = errors(PYRAMID, &extra, &scaling([176, 144], size));
+        let times = pictures(Path::new(&file(PYRAMID)));
+        assert_eq!(times.len(), errors.len());
+        for (error, (ns, _)) in errors.iter().zip(times) {
+            let shown = (200_000_000..600_000_000).contains(&ns);
+            assert!(
+                (*error > 50.0) == shown && (shown || *error < 1.0),
+                "{ns}: {error}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(script);
+}
+
+#[test]
 fn pictures_of_an_odd_size_are_scaled_to_the_even_one_below() {
     // H.264 lets a key picture this small take too few bits to come closer; without its last row and
     // column instead, it would be 378 off.

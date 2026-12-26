@@ -1,7 +1,7 @@
 Decision: Pictures decoded on the processor for the processor's H.264 encoder are scaled and
 changed from 10 bits to 8 there too, by a crate of their own, `pieria-scale`, so that a server
-without a GPU can convert video. It changes their matrix and tone-maps them as well. Burned-in
-subtitles stay the picture shader's.
+without a GPU can convert video. It changes their matrix and tone-maps them as well, and subtitles
+are laid over them there.
 
 - **The shader's filter at the shader's places** (`pieria_gpu::picture`): Catmull-Rom's cubic or a
   triangle, stretched by the ratio where a picture shrinks, the taps' weights brought to a sum of
@@ -61,10 +61,16 @@ subtitles stay the picture shader's.
 - **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for the decoder's workers most of the time, and
   scales a picture as each is handed on; a job has the encoder's threads and the decoder's already.
   Times are in `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
-- **What still takes a GPU, or is refused,** with a guess at the code each takes with its vector
-  kernels: burned-in subtitles, whose bitmaps are made on the processor already (300).
-  Deinterlacing is done nowhere yet, on a GPU or off (600). H.265 or 10-bit output would take an
-  encoder of its own.
+- **Burned-in subtitles** (`--subtitles`) are blended as the composite shader does (`gpu-burn-in.md`),
+  by `pieria_gpu::picture::burn::Burned`. Bitmaps stay the same for seconds and cover little, so what
+  all of them add to each sample and let through is worked out in floats once, when they change, and
+  each picture then takes one product and one sum a covered sample, in integers. That needs no vector
+  code. Against the shader's maths in 64-bit floats, over noise at five sizes, odd ones too, with
+  overlapping, faded, clear and cut-off bitmaps, in SDR, PQ and HLG, no sample is further than one
+  from it and 94 of 412,560 are one away.
+- **What still takes a GPU, or is refused:** Dolby Vision profile 5 without tone mapping.
+  Deinterlacing is done nowhere yet, on a GPU or off. H.265 or 10-bit output would take an encoder
+  of its own.
 
 Why: scaling and 10 to 8 bits are what most of a host's conversions ask for, and HDR sources can't be
 shown on SDR screens without tone mapping.
