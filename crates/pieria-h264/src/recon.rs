@@ -52,6 +52,9 @@ impl Coeffs {
     /// The luma blocks with coefficients as the deblocking filter takes them: bit `4 * y + x`.
     pub(crate) fn nonzero(&self) -> u16 {
         let mut out = 0;
+        if self.coded == 0 {
+            return out;
+        }
         for (blk, &(x, y)) in BLOCK_XY.iter().enumerate() {
             if self.coded & (1 << blk) != 0 {
                 out |= 1 << (4 * y + x);
@@ -74,9 +77,19 @@ impl Coeffs {
             && self.coded == 0
     }
 
+    /// Whether a macroblock coded anything: any block, or any DC terms.
+    fn any(&self) -> bool {
+        self.dc_coded || self.chroma_dc_coded != 0 || self.coded != 0 || self.chroma_coded != [0; 2]
+    }
+
     /// Clears what a macroblock left, whose luma blocks were 8x8 if `t8` and 4x4 if not: the
     /// blocks of the other size were never written.
     fn clear(&mut self, t8: bool) {
+        // A macroblock with nothing coded wrote nothing.
+        if !self.any() {
+            debug_assert!(self.is_clear(), "levels with nothing said to be coded");
+            return;
+        }
         if t8 {
             for (b8, b) in self.luma8.iter_mut().enumerate() {
                 if self.coded & (0xF << (4 * b8)) != 0 {
@@ -374,6 +387,9 @@ fn intra_16x16<L: Layout>(
 
 /// An inter macroblock's luma residual: 4x4 or 8x8 blocks, `t8` for 8x8.
 fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coeffs) {
+    if c.coded == 0 {
+        return;
+    }
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     if t8 {
         for b8 in 0..4 {
@@ -406,8 +422,16 @@ fn chroma<L: Layout>(
     qp: u8,
     c: &mut Coeffs,
 ) {
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
-    let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
+    if !intra && c.chroma_dc_coded == 0 && c.chroma_coded == [0; 2] {
+        return;
+    }
+    // Only an intra macroblock's prediction asks what is around it.
+    let edges = if intra {
+        let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+        edges::<L>(s, pic, mb, (mx, my, 4), 0)
+    } else {
+        Edges::default()
+    };
     let (offset, stride) = pic.held_in::<L>(mb, pic.planes.width / 2, 8);
     let at = At { offset, stride };
     let mode = pic.mb(mb).chroma_mode;
