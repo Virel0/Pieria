@@ -278,9 +278,12 @@ impl Bench {
     pub(crate) fn new(p: &Around<16, 16>, above_right: [u8; 8]) -> Self {
         let mut lines = [[0; 32]; 17];
         let [first, rest @ ..] = &mut lines;
-        let above = std::iter::once(p.corner).chain(p.top).chain(above_right);
-        for (s, v) in first.iter_mut().skip(LEFT - 1).zip(above) {
-            *s = v;
+        if let Some((before, after)) = first.split_first_chunk_mut::<LEFT>()
+            && let Some((top, right)) = after.split_first_chunk_mut::<16>()
+        {
+            let [.., corner] = before;
+            (*corner, *top) = (p.corner, p.top);
+            right.copy_from_slice(&above_right);
         }
         for (line, &v) in rest.iter_mut().zip(&p.left) {
             if let Some(s) = line.get_mut(LEFT - 1) {

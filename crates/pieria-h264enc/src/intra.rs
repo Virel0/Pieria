@@ -73,9 +73,11 @@ impl<const T: usize, const N: usize> Modes<T, N> {
             *l = v;
         }
         let last = p.top.last().copied().unwrap_or(0);
-        let along = std::iter::once(p.corner).chain(p.top);
-        for (l, v) in rest.iter_mut().zip(along.chain(std::iter::repeat(last))) {
-            *l = v;
+        if let [corner, rest @ ..] = rest
+            && let Some((top, past)) = rest.split_first_chunk_mut::<T>()
+        {
+            (*corner, *top) = (p.corner, p.top);
+            past.fill(last);
         }
         let (mut means2, mut means3) = ([0; LINE], [0; LINE]);
         for (w, m) in line.windows(2).zip(means2.iter_mut()) {
@@ -104,46 +106,68 @@ impl<const T: usize, const N: usize> Modes<T, N> {
         }
     }
 
-    /// The directional modes (8.3.1.2.4 to 8.3.1.2.9, 8.3.2.2.5 to 8.3.2.2.10): each clause's
-    /// formula is an entry of the means chosen by one sum of x and y.
+    /// The directional modes (8.3.1.2.4 to 8.3.1.2.9, 8.3.2.2.5 to 8.3.2.2.10). Each clause's
+    /// formula is an entry of the means chosen by one sum of x and y, so that every line is a
+    /// part of one that is longer, a place or two on from the line before.
     fn directional(&self, mode: u8) -> [[u8; N]; N] {
-        let two = |k: usize| self.means2.get(k).copied().unwrap_or(0);
         let three = |k: usize| self.means3.get(k).copied().unwrap_or(0);
-        let even = |v: usize| v.is_multiple_of(2);
-        let n = N;
-        let at = |x: usize, y: usize| match mode {
-            // Down-left: along the top by x + y.
-            3 => three(n + 2 + x + y),
-            // Down-right: along the whole line by x − y.
-            4 => three(n + x - y),
-            // Vertical-right, by 2x − y.
-            5 if 2 * x >= y && even(y) => two(n + x - y / 2),
-            5 if 2 * x + 1 >= y && !even(y) => three(n + x - y / 2),
-            5 => three(n + 1 + 2 * x - y),
-            // Horizontal-down, by 2y − x.
-            6 if 2 * y >= x && even(x) => two(n - 1 - (y - x / 2)),
-            6 if 2 * y + 1 >= x && !even(x) => three(n + x / 2 - y),
-            6 => three(n - 1 + x - 2 * y),
-            // Vertical-left, by 2x + y.
-            7 if even(y) => two(n + 1 + x + y / 2),
-            7 => three(n + 2 + x + y / 2),
-            // Horizontal-up: down the left side, then its last sample.
-            _ => {
-                let i = y + x / 2;
-                let last = self.p.left.last().copied().unwrap_or(0);
-                if x + 2 * y > 2 * n - 3 {
-                    last
-                } else if x + 2 * y == 2 * n - 3 {
-                    let before = self.p.left.get(n - 2).copied().unwrap_or(0);
-                    self::three(before, last, last)
-                } else if even(x) {
-                    two(n - 2 - i)
-                } else {
-                    three(n - 2 - i)
-                }
-            }
+        let part = |line: &[u8; LINE], from: usize| {
+            let part = line.get(from..).and_then(<[u8]>::first_chunk::<N>);
+            part.copied().unwrap_or([0; N])
         };
-        std::array::from_fn(|y| std::array::from_fn(|x| at(x, y)))
+        // Where a line of vertical-right turns from the left side to the top.
+        let turn = N / 2 - 1;
+        match mode {
+            // Down-left: along the top.
+            3 => std::array::from_fn(|y| part(&self.means3, N + 2 + y)),
+            // Down-right: along the whole line.
+            4 => std::array::from_fn(|y| part(&self.means3, N - y)),
+            // Vertical-right: by turns two lines, each up every other place of the left side.
+            5 => {
+                let line = |odd: usize, along: &[u8; LINE]| -> [u8; LINE] {
+                    std::array::from_fn(|k| match k.checked_sub(turn) {
+                        Some(x) => along.get(N + x).copied().unwrap_or(0),
+                        None => three(N + 1 - odd + 2 * k - 2 * turn),
+                    })
+                };
+                let lines = [line(0, &self.means2), line(1, &self.means3)];
+                let [even, odd] = &lines;
+                std::array::from_fn(|y| part(if y % 2 == 0 { even } else { odd }, turn - y / 2))
+            }
+            // Horizontal-down: up the left side with both means by turns, then along the top.
+            6 => {
+                let mut line = [0; LINE];
+                let means = self.means2.iter().zip(self.means3.iter().skip(1));
+                for (pair, (&a, &b)) in line.as_chunks_mut().0.iter_mut().zip(means).take(N) {
+                    *pair = [a, b];
+                }
+                let top = self.means3.iter().skip(N + 1);
+                let rest = line.iter_mut().skip(2 * N).zip(top);
+                rest.for_each(|(to, &from)| *to = from);
+                std::array::from_fn(|y| part(&line, 2 * (N - 1 - y)))
+            }
+            // Vertical-left: by turns two lines along the top.
+            7 => std::array::from_fn(|y| match y % 2 {
+                0 => part(&self.means2, N + 1 + y / 2),
+                _ => part(&self.means3, N + 2 + y / 2),
+            }),
+            // Horizontal-up: down the left side with both means by turns, then its last sample.
+            _ => {
+                let [.., before, last] = self.p.left.as_slice() else {
+                    return [[0; N]; N];
+                };
+                let mut line = [*last; LINE];
+                let means = self.means2.iter().zip(&self.means3).take(N - 1).rev();
+                for (pair, (&a, &b)) in line.as_chunks_mut().0.iter_mut().zip(means) {
+                    *pair = [a, b];
+                }
+                // Below the last sample there is none but itself.
+                if let Some(end) = line.get_mut(2 * N - 3) {
+                    *end = self::three(*before, *last, *last);
+                }
+                std::array::from_fn(|y| part(&line, 2 * y))
+            }
+        }
     }
 }
 
@@ -297,4 +321,67 @@ fn plane<const N: usize>(p: &Around<N, N>) -> [[u8; N]; N] {
             (v >> 5).clamp(0, 255) as u8
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sample at (`x`, `y`) of a directional `mode` by the formula of its clause.
+    fn sample<const T: usize, const N: usize>(
+        m: &Modes<T, N>,
+        mode: u8,
+        (x, y): (usize, usize),
+    ) -> u8 {
+        let (two, three) = (|k: usize| m.means2[k], |k: usize| m.means3[k]);
+        let even = |v: usize| v.is_multiple_of(2);
+        let n = N;
+        match mode {
+            3 => three(n + 2 + x + y),
+            4 => three(n + x - y),
+            // By 2x − y.
+            5 if 2 * x >= y && even(y) => two(n + x - y / 2),
+            5 if 2 * x + 1 >= y && !even(y) => three(n + x - y / 2),
+            5 => three(n + 1 + 2 * x - y),
+            // By 2y − x.
+            6 if 2 * y >= x && even(x) => two(n - 1 - (y - x / 2)),
+            6 if 2 * y + 1 >= x && !even(x) => three(n + x / 2 - y),
+            6 => three(n - 1 + x - 2 * y),
+            7 if even(y) => two(n + 1 + x + y / 2),
+            7 => three(n + 2 + x + y / 2),
+            // By x + 2y.
+            _ => match (x + 2 * y).cmp(&(2 * n - 3)) {
+                std::cmp::Ordering::Greater => m.p.left[n - 1],
+                std::cmp::Ordering::Equal => {
+                    self::three(m.p.left[n - 2], m.p.left[n - 1], m.p.left[n - 1])
+                }
+                _ if even(x) => two(n - 2 - (y + x / 2)),
+                _ => three(n - 2 - (y + x / 2)),
+            },
+        }
+    }
+
+    #[test]
+    fn directional_modes_are_as_their_clauses_have_them() {
+        fn all<const T: usize, const N: usize>(seed: usize) {
+            let noise = |n: usize| ((n + 1) * (seed + 3) * 7919 % 251) as u8;
+            let modes = Modes::new(Around::<T, N> {
+                top: std::array::from_fn(noise),
+                left: std::array::from_fn(|n| noise(n + 40)),
+                corner: noise(90),
+                edges: Edges::default(),
+            });
+            for mode in 3..9 {
+                let block = modes.predict(mode);
+                for (x, y) in (0..N).flat_map(|y| (0..N).map(move |x| (x, y))) {
+                    let wanted = sample(&modes, mode, (x, y));
+                    assert_eq!(block[y][x], wanted, "{N}: {mode} at {x}, {y}");
+                }
+            }
+        }
+        for seed in 0..20 {
+            all::<8, 4>(seed);
+            all::<16, 8>(seed);
+        }
+    }
 }

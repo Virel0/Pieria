@@ -12,6 +12,7 @@ use crate::look::Look;
 use crate::mb::Mb;
 use crate::params::{Header, Role, Shape};
 use crate::plane::{LIFT, LIFT_C, PAD, Source, Strip};
+use crate::propagate::Worth;
 use crate::row::Row;
 
 /// Memory of pictures no longer needed, for the next ones.
@@ -56,7 +57,8 @@ pub(crate) fn memory(shape: &Shape, work: bool) -> u64 {
     } else {
         0
     };
-    crate::plan::memory(blocks) + rows * strips + blocks * (lines + 1 + syntax)
+    let worth = Worth::MEMORY as u64;
+    crate::plan::memory(blocks) + rows * strips + blocks * (lines + 1 + worth + syntax)
 }
 
 /// A row's macroblocks and levels, for the entropy coder.
@@ -73,6 +75,7 @@ pub(crate) struct Picture {
     /// after it the ones it is predicted from are.
     pub(crate) look: Arc<Look>,
     pub(crate) distance: [i16; 2],
+    pub(crate) worth: Worth,
     /// The most bits it may take, and what the rate control's model says it takes, or 0.
     pub(crate) most: u64,
     pub(crate) expected: u64,
@@ -141,7 +144,7 @@ impl Picture {
     pub(crate) fn new(
         shape: &Shape,
         header: Header,
-        (source, look): (Source, Arc<Look>),
+        (source, look, worth): (Source, Arc<Look>, Worth),
         distance: [i16; 2],
         [most, expected]: [u64; 2],
         (pool, reconstruct): (Arc<Pool>, bool),
@@ -155,6 +158,7 @@ impl Picture {
             source,
             look,
             distance,
+            worth,
             most,
             expected,
             lines: (0..rows).map(|_| Line::new(columns)).collect(),

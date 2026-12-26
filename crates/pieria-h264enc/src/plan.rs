@@ -28,9 +28,9 @@ pub(crate) struct Waiting {
 }
 
 /// The bytes a picture of `blocks` macroblocks takes as it waits: its samples, and the luma at half
-/// size with a vector for each.
+/// size with a vector for each and what that leaves.
 pub(crate) fn memory(blocks: u64) -> u64 {
-    blocks * (384 + 64 + size_of::<Vector>() as u64)
+    blocks * (384 + 64 + size_of::<(Vector, u32)>() as u64)
 }
 
 impl Waiting {
@@ -47,6 +47,7 @@ impl Waiting {
             cost: of(middle).max(1) as f64,
             coarse: of(coarse) as f64,
             new: self.new,
+            shift: 0.0,
         }
     }
 }
@@ -119,10 +120,10 @@ pub(crate) fn ends(waiting: &VecDeque<Waiting>, between: usize) -> impl Iterator
 
 /// How many of the pictures waiting come next as one run, the last of them a P picture and those
 /// before it B pictures, at most `between`: as many, up to a key picture, as cost the least for
-/// each, or a tenth more than fewer do. The first one waiting isn't a key picture.
+/// each, or a quarter more than fewer do. The first one waiting isn't a key picture.
 ///
-/// B pictures count for three quarters of what P pictures in their places would. They take about
-/// half the bits, but are coarser as well; three quarters did best of what was tried. The P picture
+/// B pictures count for three tenths of what P pictures in their places would, which did best on
+/// films of what was tried, and as well as anything on other clips. The P picture
 /// after them is predicted from `last`, the one before the run: mostly the worse the longer the
 /// run, but not where what moves is a whole number of samples away after some of them only. What
 /// they cost after it is in `far`, for those that [`ends`] gives.
@@ -134,8 +135,8 @@ pub(crate) fn run(waiting: &VecDeque<Waiting>, far: &[Costs], between: usize) ->
     for ((w, far), run) in most.take_while(|(w, _)| !w.key).zip(1..) {
         let (near, far) = (w.costs().inter, far.inter);
         // Of twelve pictures, which every length divides.
-        let cost = (far + 3 * saved / 4) * (12 / run);
-        if 10 * cost <= best.1.saturating_mul(11) {
+        let cost = (far + 3 * saved / 10) * (12 / run);
+        if 4 * cost <= best.1.saturating_mul(5) {
             best = (run, cost);
         }
         saved += near;
@@ -226,6 +227,28 @@ mod tests {
         assert_eq!(run(&pictures, &last, 3), 2);
         pictures[1].key = true;
         assert_eq!(run(&pictures, &last, 3), 1);
+    }
+
+    #[test]
+    fn a_run_is_long_though_its_last_picture_costs_more_the_further_it_is() {
+        let grain = |n: usize, x: usize, y: usize| {
+            scene(0, x as f64, y as f64) + ((x * 7919 + y * 104_729 + n * 611) * 31 % 23) as f64
+        };
+        let mut pictures = waiting(9, grain);
+        pictures.pop_front();
+        let near = pictures[1].costs().inter;
+        // As films have it: twice what a picture's cost is from the one before, then more.
+        let far = |tenths: [u64; 3]| {
+            let of = |tenths| Costs {
+                inter: near * tenths / 10,
+                ..Costs::default()
+            };
+            run(&pictures, &tenths.map(of), 3)
+        };
+        assert_eq!(far([20, 26, 32]), 4);
+        assert_eq!(far([30, 45, 60]), 1);
+        // Few enough bits for the last, but not for it and the B pictures.
+        assert_eq!(far([24, 35, 46]), 1);
     }
 
     #[test]
