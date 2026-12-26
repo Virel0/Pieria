@@ -67,12 +67,7 @@ fn write_mv(
 
 /// Gives macroblock `mb` no motion: an intra macroblock's, as its neighbours see it.
 pub(crate) fn no_motion(pic: &mut Current, mb: usize) {
-    let (x, y) = origin(pic, mb);
-    for list in 0..2 {
-        write_ref(pic, list, (x, y, 4, 4), -1);
-        write_mv(pic, list, (x, y, 4, 4), [0, 0], [0, 0]);
-    }
-    set_pics(None, pic, mb);
+    pic.set_motion(mb, [-1; 2], [[0; 2]; 2], [-1; 2]);
 }
 
 /// Records the pictures the references of macroblock `mb` name, for the deblocking filter and
@@ -98,6 +93,19 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
             *e = ids;
         }
     }
+}
+
+/// Gives all of macroblock `mb` the motion `refs` and `mv`, with the pictures the references
+/// name ([`set_pics`]).
+fn one_motion(s: &Slice<'_>, pic: &mut Current, mb: usize, (refs, mv): BlockMotion) {
+    let mut pics = [-1; 2];
+    for (list, (id, &r)) in pics.iter_mut().zip(&refs).enumerate() {
+        if let Some(p) = s.reference(list, r) {
+            *id = p.key();
+        }
+    }
+    let mv = mv.map(|v| v.map(|c| c.clamp(-32768, 32767) as i16));
+    pic.set_motion(mb, refs, mv, pics);
 }
 
 /// The partitions of an inter macroblock of shape `shape`.
@@ -132,30 +140,39 @@ fn read_ref<E: Entropy>(
 }
 
 /// Reads and works out the motion of inter macroblock `at.mb` of type `ty`. Gives whether a
-/// partition is smaller than 8x8, which rules out the 8x8 transform.
+/// partition is smaller than 8x8, which rules out the 8x8 transform, and how the macroblock
+/// is split where that is known: its type's partitions, or one where direct prediction gave
+/// it one motion.
 pub(crate) fn prediction<E: Entropy>(
     e: &mut E,
     s: &Slice<'_>,
     pic: &mut Current,
     at: Here,
     ty: MbType,
-) -> Result<bool, Corrupt> {
+) -> Result<(bool, Option<Shape>), Corrupt> {
     let mb = at.mb;
+    let mut known = None;
     let small = match ty {
         MbType::Inter { shape, pred } => {
             whole(e, s, pic, at, shape, pred)?;
+            known = Some(shape);
             false
         }
         MbType::Direct => {
-            direct::<E::L>(s, pic, mb, 0xF);
+            if direct::<E::L>(s, pic, mb, 0xF) {
+                known = Some(Shape::Whole);
+            }
             false
         }
         MbType::P8x8 { ref0 } => eight(e, s, pic, at, ref0)?,
         MbType::B8x8 => eight(e, s, pic, at, false)?,
         _ => return Err(Corrupt),
     };
-    set_pics(Some(s), pic, mb);
-    Ok(small)
+    // Direct prediction of the whole macroblock recorded its pictures.
+    if ty != MbType::Direct {
+        set_pics(Some(s), pic, mb);
+    }
+    Ok((small, known))
 }
 
 /// The motion of a macroblock of one or two partitions predicting as `pred` says.
@@ -303,12 +320,60 @@ fn eight<E: Entropy>(
     Ok(small)
 }
 
-/// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each).
-fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
+/// Spatial direct prediction of all of macroblock `mb` with `direct_8x8_inference_flag`, the
+/// co-located blocks asked about once ([`direct::stills`]): one motion written for the whole
+/// macroblock where its four blocks share it, as most do. Says whether they did, or None
+/// where the co-located blocks aren't found so.
+fn direct_whole<L: Layout>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    sp: &Spatial,
+) -> Option<bool> {
+    let stills = direct::stills::<L>(s, pic, sp, mb)?;
+    let (ox, oy) = origin(pic, mb);
+    debug_assert!(
+        stills.iter().enumerate().all(|(b8, &still)| {
+            let inner = (2 * (b8 % 2), 2 * (b8 / 2));
+            sp.motion(still) == direct::spatial_block::<L>(s, pic, sp, mb, inner)
+        }),
+        "each 8x8 block's motion, worked out by itself"
+    );
+    let [first, ..] = stills;
+    let one = stills == [first; 4];
+    if one {
+        one_motion(s, pic, mb, sp.motion(first));
+    } else {
+        for (b8, &still) in stills.iter().enumerate() {
+            let (refs, mv) = sp.motion(still);
+            let area = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2), 2, 2);
+            for (list, (&v, &r)) in mv.iter().zip(&refs).enumerate() {
+                write_mv(pic, list, area, v, [0, 0]);
+                write_ref(pic, list, area, r);
+            }
+        }
+        set_pics(Some(s), pic, mb);
+    }
+    if let Some(m) = pic.mbs.get_mut(mb) {
+        m.direct |= 0xF;
+    }
+    Some(one)
+}
+
+/// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each). Says
+/// whether the whole macroblock was given one motion.
+fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) -> bool {
     let (ox, oy) = origin(pic, mb);
     let spatial: Option<Spatial> = s
         .direct_spatial
         .then(|| direct::spatial::<L>(s, pic, mb, ox, oy));
+    if let Some(sp) = &spatial
+        && mask == 0xF
+        && s.direct_8x8_inference
+        && let Some(one) = direct_whole::<L>(s, pic, mb, sp)
+    {
+        return one;
+    }
     for b8 in 0..4 {
         if mask & (1 << b8) == 0 {
             continue;
@@ -362,20 +427,21 @@ fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
     if let Some(m) = pic.mbs.get_mut(mb) {
         m.direct |= mask;
     }
+    // A macroblock that is direct throughout has all its references now.
+    if mask == 0xF {
+        set_pics(Some(s), pic, mb);
+    }
+    false
 }
 
 /// The motion of a skipped macroblock: P_Skip's predicted vector to the first reference
-/// (8.4.1.1), or B_Skip's direct prediction.
-pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
-    let (x, y) = origin(pic, mb);
+/// (8.4.1.1), or B_Skip's direct prediction. Says whether the macroblock has one motion.
+pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) -> bool {
     if s.kind == SliceKind::B {
-        direct::<L>(s, pic, mb, 0xF);
-    } else {
-        let mv = mvpred::p_skip::<L>(pic, (mb, s.num), x, y);
-        write_ref(pic, 0, (x, y, 4, 4), 0);
-        write_ref(pic, 1, (x, y, 4, 4), -1);
-        write_mv(pic, 0, (x, y, 4, 4), mv, [0, 0]);
-        write_mv(pic, 1, (x, y, 4, 4), [0, 0], [0, 0]);
+        return direct::<L>(s, pic, mb, 0xF);
     }
-    set_pics(Some(s), pic, mb);
+    let (x, y) = origin(pic, mb);
+    let mv = mvpred::p_skip::<L>(pic, (mb, s.num), x, y);
+    one_motion(s, pic, mb, ([0, -1], [mv, [0, 0]]));
+    true
 }

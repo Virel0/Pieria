@@ -54,6 +54,36 @@ pub(super) fn put_of<S: Kernels, const P: usize>(
     used: (bool, bool),
     wt: Option<&Weight>,
 ) {
+    // A block twice as wide as high, or twice as high as wide, is written as two squares,
+    // which have the loops made for them, where all of it lies in the plane.
+    let side = a.w.min(a.h);
+    let fits = a.h > 0 && a.at + (a.h - 1) * a.stride + a.w <= plane.len();
+    if a.w != a.h && a.w.max(a.h) == 2 * side && fits {
+        let (dx, dy) = if a.w > a.h { (side, 0) } else { (0, side) };
+        let second = Area {
+            at: a.at + dy * a.stride + dx,
+            w: side,
+            h: side,
+            ..a
+        };
+        let from = dy * P + dx;
+        let rest = (
+            p.0.get(from..).unwrap_or_default(),
+            p.1.get(from..).unwrap_or_default(),
+        );
+        put_of::<S, P>(
+            plane,
+            Area {
+                w: side,
+                h: side,
+                ..a
+            },
+            p,
+            used,
+            wt,
+        );
+        return put_of::<S, P>(plane, second, rest, used, wt);
+    }
     match a.w {
         16 => put_w::<S, 16, P>(plane, a, p, used, wt),
         8 => put_w::<S, 8, P>(plane, a, p, used, wt),
