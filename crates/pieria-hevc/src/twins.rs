@@ -143,6 +143,15 @@ pub enum Step<'a> {
         /// Each prediction's weight and offset.
         weights: [(i32, i32); 2],
     },
+    /// Writes lines of `w` samples from one prediction, or the mean of two.
+    Plain {
+        /// The predictions, as long as each other.
+        from: [&'a [i16]; 2],
+        /// Whether both are used, or the first only.
+        both: bool,
+        /// Samples a line.
+        w: usize,
+    },
     /// Adds edge offsets to the first of three lines, given its neighbours.
     EdgeOffset {
         /// The line and its neighbours, as long as each other.
@@ -242,25 +251,16 @@ fn step_on<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) 
             _ => angular::<S, 32>(vector, refs, angle, swapped, data),
         },
         Step::Weighted {
-            from: [p, q],
+            from,
             both,
             w,
             log2,
             weights: lists,
         } => {
-            let to = Target {
-                data,
-                at: 0,
-                stride: w,
-            };
-            let e = Explicit { log2, lists };
-            match (both, vector) {
-                (true, true) => simd::put_weighted_mean(to, p, q, w, depth, e),
-                (true, _) => put::weighted_mean(to, p, q, w, depth, e),
-                (_, true) => simd::put_weighted(to, p, w, depth, log2, lists[0]),
-                _ => put::weighted(to, p, w, depth, log2, lists[0]),
-            }
+            let e = Some(Explicit { log2, lists });
+            predicted(vector, depth, from, (both, w), e, data);
         }
+        Step::Plain { from, both, w } => predicted(vector, depth, from, (both, w), None, data),
         Step::EdgeOffset { lines, offsets } => {
             let [s, a, b] = lines.map(narrow::<S>);
             let run = if vector {
@@ -290,6 +290,32 @@ fn step_on<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) 
                 data.iter_mut().zip(line).for_each(|(to, v)| *to = v);
             }
         }
+    }
+}
+
+/// [`Step::Weighted`], or [`Step::Plain`] without weights.
+fn predicted<S: Sample>(
+    vector: bool,
+    depth: u32,
+    [p, q]: [&[i16]; 2],
+    (both, w): (bool, usize),
+    weights: Option<Explicit>,
+    data: &mut [S],
+) {
+    let to = Target {
+        data,
+        at: 0,
+        stride: w,
+    };
+    match (weights, both, vector) {
+        (Some(e), true, true) => simd::put_weighted_mean(to, p, q, w, depth, e),
+        (Some(e), true, _) => put::weighted_mean(to, p, q, w, depth, e),
+        (Some(e), _, true) => simd::put_weighted(to, p, w, depth, e.log2, e.lists[0]),
+        (Some(e), ..) => put::weighted(to, p, w, depth, e.log2, e.lists[0]),
+        (None, true, true) => simd::put_mean(to, p, q, w, depth),
+        (None, true, _) => put::mean(to, p, q, w, depth),
+        (None, _, true) => simd::put_one(to, p, w, depth),
+        (None, ..) => put::one(to, p, w, depth),
     }
 }
 

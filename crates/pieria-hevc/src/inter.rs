@@ -311,9 +311,9 @@ impl SliceDecoder<'_> {
         of_either!(&mut plane.samples, data => {
             let to = Target { data, at, stride };
             match (explicit, m.uses(0), m.uses(1)) {
-                (None, true, true) => put::mean(to, p0, p1, w, depth),
-                (None, true, _) => put::one(to, p0, w, depth),
-                (None, ..) => put::one(to, p1, w, depth),
+                (None, true, true) => simd::put_mean(to, p0, p1, w, depth),
+                (None, true, _) => simd::put_one(to, p0, w, depth),
+                (None, ..) => simd::put_one(to, p1, w, depth),
                 (Some(e), true, true) => simd::put_weighted_mean(to, p0, p1, w, depth, e),
                 (Some(e), true, _) => simd::put_weighted(to, p0, w, depth, e.log2, e.lists[0]),
                 (Some(e), ..) => simd::put_weighted(to, p1, w, depth, e.log2, e.lists[1]),

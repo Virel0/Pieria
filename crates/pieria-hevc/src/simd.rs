@@ -20,8 +20,11 @@
 //!   or a block of 4's four, whose lines two registers hold. At most 32 products of 16 bits and 90
 //!   are added, which 32 bits hold, so their order doesn't matter; the narrowing saturates,
 //!   which is the clip a stage ends with.
-//! - **Weighted predictions** (8.5.3.3.4): the twin's sums in 32-bit lanes; narrowing them
-//!   saturates, which the clip to a sample's range after it hides.
+//! - **Predictions turned into samples** (8.5.3.3.4), one or the mean of two: the twin's sums in
+//!   16-bit lanes, saturating where it does, sixteen samples at a time and then eight, four and
+//!   two. The compiler's own loops take blocks under sixteen across a sample at a time.
+//!   With weights: the twin's sums in 32-bit lanes; narrowing them saturates, which the clip to
+//!   a sample's range after it hides.
 //! - **Angular intra prediction** (8.4.4.2.6): the weighted mean of two samples as the first
 //!   plus a part of their difference, a product of at most 31 times 1023, which 16 bits hold.
 //! - **Deblocking a luma edge** (8.7.2.5.3): its eight lines at once, in 16-bit lanes as the
@@ -125,6 +128,32 @@ pub(crate) fn down_again<const N: usize>(
         return unsafe { x86::down_words(src, wh, taps, 6, out) };
     }
     interp::down_again(src, wh, taps, out);
+}
+
+/// Writes the prediction `p` as [`put::one`] does.
+pub(crate) fn put_one<S: Sample>(to: Target<'_, S>, p: &[i16], w: usize, bit_depth: u32) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::put_plain::<S, false>(to, [p, p], w, bit_depth) };
+    }
+    put::one(to, p, w, bit_depth);
+}
+
+/// Writes the mean of the predictions `p` and `q` as [`put::mean`] does.
+pub(crate) fn put_mean<S: Sample>(
+    to: Target<'_, S>,
+    p: &[i16],
+    q: &[i16],
+    w: usize,
+    bit_depth: u32,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::put_plain::<S, true>(to, [p, q], w, bit_depth) };
+    }
+    put::mean(to, p, q, w, bit_depth);
 }
 
 /// Writes the prediction `p` with its weight and offset as [`put::weighted`] does.

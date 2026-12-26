@@ -309,6 +309,18 @@ fn predictions<S: Sample + std::fmt::Debug>(r: &mut Random, [w, h]: [usize; 2], 
         |o| put_weighted_mean(to(o, at, stride), &p, &q, w, depth, e),
         |o| put::weighted_mean(to(o, at, stride), &p, &q, w, depth, e),
     );
+    same(
+        &room,
+        &what,
+        |o| put_one(to(o, at, stride), &p, w, depth),
+        |o| put::one(to(o, at, stride), &p, w, depth),
+    );
+    same(
+        &room,
+        &what,
+        |o| put_mean(to(o, at, stride), &p, &q, w, depth),
+        |o| put::mean(to(o, at, stride), &p, &q, w, depth),
+    );
 }
 
 #[test]
