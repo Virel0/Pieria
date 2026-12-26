@@ -159,7 +159,7 @@ fn transcodes_transport_streams_and_avi_on_their_own_timelines() {
 }
 
 #[test]
-#[ignore = "needs a GPU that encodes H.264, a Vulkan device too"]
+#[ignore = "needs a GPU that encodes H.264, and a Vulkan device unless VA-API decodes MPEG-2"]
 fn transcodes_mpeg2_as_it_is_and_scaled() {
     let list = "0,300000000,600000000";
     for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-interlaced-176x144.mkv"] {
@@ -167,7 +167,9 @@ fn transcodes_mpeg2_as_it_is_and_scaled() {
             let args = [&["--codec", "h264", "--qp", "30"], extra].concat();
             let (dir, summary) = run("mpeg2", name, list, &args);
             assert_eq!((summary.width, summary.height), size, "{name}");
-            assert_eq!((summary.decode_api, summary.pictures), ("cpu", 24));
+            let api = summary.decode_api;
+            assert!(["cpu", "vaapi"].contains(&api), "{api}");
+            assert_eq!(summary.pictures, 24);
             check_ts(&dir, name, &[0, 300 * MS, 600 * MS], 0, false);
             let from = [&args[..], &["--from", "2"]].concat();
             let (later, _) = run("mpeg2-later", name, list, &from);
