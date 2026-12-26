@@ -221,7 +221,7 @@ fn transcodes_h265_into_fmp4_segments() {
 }
 
 #[test]
-#[ignore = "needs a GPU whose Vulkan driver decodes H.264, and an H.264 encoder"]
+#[ignore = "needs a GPU that decodes H.264 through Vulkan or VA-API, and an H.264 encoder"]
 fn scales_on_the_gpu_before_encoding() {
     let (dir, summary) = run(
         "scaled",
@@ -230,7 +230,8 @@ fn scales_on_the_gpu_before_encoding() {
         &["--codec", "h264", "--qp", "30", "--height", "72"],
     );
     assert_eq!((summary.width, summary.height), (88, 72));
-    assert_eq!(summary.decode_api, "vulkan");
+    let api = summary.decode_api;
+    assert!(["vulkan", "vaapi"].contains(&api), "{api}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
