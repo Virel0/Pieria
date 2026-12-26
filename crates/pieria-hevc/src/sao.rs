@@ -336,9 +336,15 @@ fn edge_offset<S: Sample>(
             may[2] &= if dx > 0 { row[2] && !b.cut[0] } else { row[1] };
         }
         let away = |[dx, dy]: [i32; 2]| dy as isize * stride as isize + dx as isize;
-        // Columns that may be offset, in runs: the first alone, those between, the last alone.
-        let runs = [0..1, 1..b.w - 1, b.w - 1..b.w];
-        for (run, _) in runs.into_iter().zip(may).filter(|(_, may)| *may) {
+        // Columns that may be offset: those between with the first and the last where these may
+        // be too, or else the first alone and the last alone.
+        let [first, between, last] = may;
+        let runs = if between {
+            [usize::from(!first)..b.w - usize::from(!last), 0..0]
+        } else {
+            [0..usize::from(first), b.w - usize::from(last)..b.w]
+        };
+        for run in runs.into_iter().filter(|run| !run.is_empty()) {
             let first = at + line * stride + run.start;
             let get = |away: isize| {
                 let from = first.checked_add_signed(away)?;
