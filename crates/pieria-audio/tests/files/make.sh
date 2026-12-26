@@ -465,3 +465,8 @@ ffmpeg $quiet -itsoffset 0.5 -i pcm-ramp.mp4 -c copy pcm-ramp-late.mp4
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "testsrc2=size=32x32:rate=4:duration=6" -f lavfi -itsoffset 0.5 \
   -i "$glide" -c:v libx264 -g 4 -c:a aac -b:a 32k -cluster_time_limit 1000 window-aac-late.mkv
+# The ramp and the glide in AVI, which stores no times: PCM counted in samples, MP3 a frame a chunk.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$ramp" -c:a pcm_s16le pcm-ramp.avi
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$glide" -c:a libmp3lame -b:a 32k mp3-glide.avi

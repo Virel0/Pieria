@@ -2,8 +2,8 @@
 //! its first audio stream, and `pieria-loudness` measures it. Nothing panics; every block's
 //! speakers match its channels; the samples handed out add up to what the decoder says; and
 //! whatever is measured is a finite number, the true peak never below the sample peak. Decoded
-//! again from a time the first byte gives, as `pieria pcm` does, with Matroska's cues and MP4's
-//! sample tables to seek by, the same holds, and with each block's time told, as `pieria transcode`
+//! again from a time the last byte gives, as `pieria pcm` does, with Matroska's cues, MP4's
+//! sample tables and AVI's index to seek by, the same holds, and with each block's time told, as `pieria transcode`
 //! does, that is a finite number too.
 
 #![no_main]
@@ -56,7 +56,7 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(decoded) = decoded {
         assert_eq!(decoded.samples, counted);
     }
-    let from_ns = data.first().map_or(0, |&b| u64::from(b) * 40_000_000);
+    let from_ns = data.last().map_or(0, |&b| u64::from(b) * 40_000_000);
     let mut counted = 0u64;
     let decoded = pieria_audio::each_block_from(data, None, &limits, from_ns, |_| {}, |audio, speakers, _| {
         let (channels, len) = match audio {

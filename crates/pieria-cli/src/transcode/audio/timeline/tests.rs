@@ -303,3 +303,29 @@ fn a_gap_of_whole_frames_loses_or_adds_no_sample() {
         }
     }
 }
+
+#[test]
+fn a_time_exact_to_the_sample_places_a_block_of_any_length() {
+    // AVI's PCM, cut a picture's worth at a time: 1,601 and 1,602 samples by turns.
+    for at in [48_000, 49_601] {
+        let mut timeline = Timeline::default();
+        let samples = vec![0; 1602];
+        let mut found = Vec::new();
+        for (len, at) in [(1601, at), (1602, at + 1601)] {
+            let block = Block {
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                channels: 1,
+                len,
+                samples: &samples[..len],
+            };
+            let timed = Timed {
+                at: at as f64,
+                within: 0.0,
+                frames_from: Some(0.0),
+            };
+            found.push(timeline.find(&Audio::Int(block), Some(timed)));
+        }
+        assert_eq!(found, [Found::At(at), Found::At(at + 1601)]);
+    }
+}

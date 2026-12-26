@@ -2,7 +2,8 @@
 
 Converting an AVI file's MP3, AC-3 or DTS to PCM, and its MP3 to FLAC, took longer than ffmpeg on
 the low-power x86-64 machine (4 cores, SSE4.2, no AVX). The same streams as raw files and in
-Matroska were as slow, so AVI had no part in it.
+Matroska were slow too, which is what this covers. What AVI adds is in
+`2026-12-25-avi-audio-speed.md`.
 
 ## Method
 
@@ -17,7 +18,7 @@ ffmpeg -stream_loop 19 -i a.wav -c:a dca -strict -2 -b:a 768k r.dts
 
 `pieria pcm FILE --format s16le` and `pieria convert FILE OUT --to flac` against ffmpeg 9.1's
 `-c:a pcm_s16le -f s16le` and `-c:a flac`, at each program's default threads, PCM to `/dev/null`.
-Pieria was built in release against glibc. Each command ran 6 times, the first not counted, the
+Pieria was built in release against glibc. Each command ran 6 times, the
 commands taking turns, starting only at a load under 1.0. The tables give the median wall time, with
 the median processor time in brackets, and the largest peak memory.
 

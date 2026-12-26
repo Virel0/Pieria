@@ -5,8 +5,8 @@
 //!
 //! The stream is decoded from its start, as `pieria-audio` decodes, and the samples before the
 //! first segment's start dropped. Its first sample is shown at its time zero: the timestamp of
-//! a Matroska track's first block, the start of an MP4 file's presentation, or a transport
-//! stream's first presentation time. The later times are followed too ([`timeline`]). Frame k of the
+//! a Matroska track's first block, the start of an MP4 file's presentation, an AVI stream's
+//! `dwStart`, or a transport stream's first presentation time. The later times are followed too ([`timeline`]). Frame k of the
 //! encoder is then shown at that sample's time plus `k × 1,024` samples, less the encoder's
 //! delay, as ffmpeg's AAC frames start 1,024 samples before the audio they carry.
 //!

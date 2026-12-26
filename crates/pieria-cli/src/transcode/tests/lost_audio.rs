@@ -8,7 +8,7 @@ use crate::testing::{crates, saved};
 use crate::transcode::audio::{AudioFrame, Message, Run};
 
 /// The test file's AC-3 frames, of 48 ms each.
-fn ac3() -> Vec<Vec<u8>> {
+pub(super) fn ac3() -> Vec<Vec<u8>> {
     let ac3 = std::fs::read(crates().join("pieria-audio/tests/files/ac3-stereo.ac3")).unwrap();
     let mut frames = Vec::new();
     let mut rest = ac3.as_slice();
@@ -56,7 +56,7 @@ fn stream(count: usize, lost: std::ops::Range<usize>) -> Vec<u8> {
 }
 
 /// The frames of `codec` a run from segment `from` of `starts` makes from the file at `path`.
-fn frames(path: &std::path::Path, codec: &str, run: (&[i64], usize)) -> Vec<AudioFrame> {
+pub(super) fn frames(path: &std::path::Path, codec: &str, run: (&[i64], usize)) -> Vec<AudioFrame> {
     let (frames, ended) = made(path, codec, run);
     ended.unwrap();
     frames
@@ -70,14 +70,14 @@ fn made(
 ) -> (Vec<AudioFrame>, Result<(), Failure>) {
     let source = std::fs::File::open(path).unwrap();
     let report = pieria_probe::probe(&source, &Limits::default()).unwrap();
-    let ts = pieria_ts::read(&source, &Limits::default()).unwrap();
+    let read = Read::open(&source, &report.container, &Limits::default()).unwrap();
     let args = format!(
         "in out --video 0 --starts 0 --codec h264 --format fmp4 --offset-ms 10000 --audio 0 \
          --audio-codec {codec}"
     );
     let args: Vec<OsString> = args.split_whitespace().map(OsString::from).collect();
     let o = options::options(&args).unwrap();
-    let zero_ns = audio_zero(&source, &File::Ts(&ts), &report, &o).unwrap();
+    let zero_ns = audio_zero(&source, &read.file(), &report, &o).unwrap();
     let name = path.as_os_str().to_owned();
     let (send, receive) = std::sync::mpsc::sync_channel(10_000);
     let run = Run::of(starts, from);

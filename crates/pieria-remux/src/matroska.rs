@@ -62,5 +62,10 @@ pub fn to_matroska<S: Source + ?Sized, W: Write + Seek>(
             what: "copying from a transport stream into Matroska",
         }
         .into()),
+        File::Ps(_) => Err(Error::Unsupported {
+            at: 0,
+            what: "copying from a program stream into Matroska",
+        }
+        .into()),
     }
 }

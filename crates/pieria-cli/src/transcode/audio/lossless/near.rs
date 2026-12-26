@@ -47,7 +47,11 @@ impl Near {
         let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
         let indexed = matches!(
             report.container,
-            Container::Matroska | Container::WebM | Container::Mp4 | Container::QuickTime
+            Container::Matroska
+                | Container::WebM
+                | Container::Mp4
+                | Container::QuickTime
+                | Container::Avi
         );
         let settles = report.streams.get(wanted.stream).is_some_and(|s| {
             matches!(
