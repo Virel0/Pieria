@@ -246,7 +246,9 @@ Pieria already has, with no codec of its own:
   where `--device` names a GPU, nor for H.265 or 10-bit output, which stay refused (status 4).
   - `--bitrate` with `cbr` caps the stream at the rate itself and with `vbr` at twice that, as the
     GPU encoders are asked, over a decoder's buffer of two seconds of the rate, which is what a
-    host asks libx264 for with `-maxrate` and `-bufsize`. `--qp` is P pictures' quantiser.
+    host asks libx264 for with `-maxrate` and `-bufsize`. A host that caps at the rate itself
+    (`-maxrate` the rate, `-bufsize` twice it) wants `cbr`: `vbr` holds only the average to the
+    rate, and hard parts may take twice that. `--qp` is P pictures' quantiser.
   - **One encoder runs the whole job.** Ending it with each segment, as the GPU encoders' calls end,
     would empty it: twelve pictures wait in its look ahead, and its threads work down several
     pictures at once. A segment's first picture is asked for as a key picture instead, and the
