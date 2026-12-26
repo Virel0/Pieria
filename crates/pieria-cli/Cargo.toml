@@ -27,6 +27,7 @@ pieria-flac = { path = "../pieria-flac" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
 pieria-h264 = { path = "../pieria-h264" }
+pieria-h264enc = { path = "../pieria-h264enc" }
 # Dolby Vision profile 5's reference, with the dolby-vision-5 feature alone.
 pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
@@ -42,6 +43,7 @@ pieria-opus = { path = "../pieria-opus" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
 pieria-quality = { path = "../pieria-quality" }
 pieria-remux = { path = "../pieria-remux" }
+pieria-scale = { path = "../pieria-scale" }
 pieria-silence = { path = "../pieria-silence" }
 pieria-resample = { path = "../pieria-resample" }
 pieria-subs = { path = "../pieria-subs" }

@@ -1,0 +1,324 @@
+//! `transcode` with everything on the processor: `--api cpu --encoder cpu`.
+
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+use super::super::gpu_tests::{file, source_times};
+use super::*;
+
+const PYRAMID: &str = "h264-pyramid-176x144.mkv";
+const STARTS: &str = "--starts 0,400000000,700000000";
+
+/// What `transcode FILE OUT --video 0 --codec h264 --api cpu --encoder cpu EXTRA` came to, and
+/// OUT, not there before.
+fn run(name: &str, input: &str, extra: &str) -> (PathBuf, Result<Summary, Failure>) {
+    let folder = format!("pieria-processor-{name}-{}", std::process::id());
+    let out = std::env::temp_dir().join(folder);
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = std::fs::remove_file(&out);
+    let flags = format!("--video 0 --codec h264 --api cpu --encoder cpu {extra}");
+    let mut args = vec![file(input), out.clone().into_os_string()];
+    args.extend(flags.split_whitespace().map(OsString::from));
+    let done = transcode(&options::options(&args).unwrap());
+    (out, done)
+}
+
+/// One picture of a segment: when it's shown and decoded, in 90 kHz ticks, and its units.
+#[derive(Debug, PartialEq)]
+struct Coded {
+    shown: i64,
+    decoded: i64,
+    units: Vec<Vec<u8>>,
+}
+
+impl Coded {
+    fn has(&self, kind: u8) -> bool {
+        self.units.iter().any(|u| u[0] & 0x1F == kind)
+    }
+}
+
+/// The pictures of `seg{n}.ts` in `dir`, as stored.
+fn segment(dir: &Path, n: usize) -> Vec<Coded> {
+    let limits = Limits::default();
+    let data = std::fs::read(dir.join(format!("seg{n}.ts"))).unwrap();
+    let ts = pieria_ts::read(&data, &limits).unwrap();
+    let mut out = Vec::new();
+    pieria_ts::each_payload(&data, &ts, 0x100, &limits, |p| {
+        let units = pieria_headers::nal::annex_b(&p.data);
+        let shown = p.pts.unwrap() as i64 - 126_000;
+        out.push(Coded {
+            shown,
+            decoded: p.dts.map_or(shown, |d| d as i64 - 126_000),
+            units: units.iter().map(|u| u.to_vec()).collect(),
+        });
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    out
+}
+
+/// How many pictures `segment` decodes to on its own, with nothing missing.
+fn decodes_alone(segment: &[Coded]) -> usize {
+    let mut decoder = pieria_h264::Decoder::new(&Limits::default());
+    let mut pictures = 0;
+    let mut sink = |_: &pieria_h264::Frame<'_>| {
+        pictures += 1;
+        Ok(())
+    };
+    for unit in segment.iter().flat_map(|p| &p.units) {
+        decoder.push(unit, &mut sink).unwrap();
+    }
+    decoder.finish(&mut sink).unwrap();
+    let stats = decoder.stats();
+    let lost = stats.missing_references + stats.skipped_slices + stats.dropped_pictures;
+    assert_eq!(lost, 0);
+    pictures
+}
+
+/// The times of `pictures`, in the order shown.
+fn in_order(pictures: &[Coded]) -> Vec<i64> {
+    let mut shown: Vec<i64> = pictures.iter().map(|p| p.shown).collect();
+    shown.sort_unstable();
+    shown
+}
+
+#[test]
+fn segments_start_at_key_pictures_no_other_picture_reaches_across() {
+    let times = source_times(PYRAMID);
+    for rate in [
+        "--qp 30",
+        "--bitrate 300k --rate-control cbr",
+        "--bitrate 300k",
+    ] {
+        let (dir, done) = run("ts", PYRAMID, &format!("{STARTS} {rate}"));
+        let summary = done.unwrap();
+        let apis = (summary.decode_api, summary.encode_api, &*summary.encoder);
+        assert_eq!(apis, ("cpu", "cpu", "processor"));
+        assert_eq!((summary.segments, summary.pictures), (3, 24));
+        let segments = [0, 1, 2].map(|n| segment(&dir, n));
+        for (n, s) in segments.iter().enumerate() {
+            assert!(s[0].has(5) && s[0].has(7) && s[0].has(8), "segment {n}");
+            assert_eq!(decodes_alone(s), s.len(), "segment {n}");
+        }
+        // Each holds what is shown from its start up to the next one's, though coded in another
+        // order.
+        let shown: Vec<Vec<i64>> = segments.iter().map(|s| in_order(s)).collect();
+        let at = |ms: i64| times.iter().position(|&t| t >= ms * 90).unwrap();
+        let want = [
+            times[..at(400)].to_vec(),
+            times[at(400)..at(700)].to_vec(),
+            times[at(700)..].to_vec(),
+        ];
+        assert_eq!(shown, want);
+        let coded: Vec<&Coded> = segments.iter().flatten().collect();
+        assert!(coded.windows(2).any(|w| w[1].shown < w[0].shown));
+        assert!(coded.windows(2).all(|w| w[0].decoded < w[1].decoded));
+        assert!(coded.iter().all(|p| p.decoded <= p.shown));
+
+        // A later run makes the same cuts at the same times, with the same parameter sets, so
+        // that its segments play after the first run's; its bits may differ.
+        let from = format!("{STARTS} {rate} --from 1");
+        let (later, done) = run("later", PYRAMID, &from);
+        assert_eq!(done.unwrap().segments, 2);
+        for (n, was) in segments.iter().enumerate().skip(1) {
+            let now = segment(&later, n);
+            let placed = |s: &[Coded]| -> Vec<(i64, i64)> {
+                s.iter().map(|p| (p.shown, p.decoded)).collect()
+            };
+            assert_eq!(placed(&now), placed(was), "segment {n}");
+            let sets = |s: &[Coded]| {
+                let mut units = s[0].units.clone();
+                units.retain(|u| matches!(u[0] & 0x1F, 7 | 8));
+                units
+            };
+            assert_eq!(sets(&now), sets(was));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(later);
+    }
+}
+
+/// The pictures of the file at `path`, H.264, as `transcode` decodes them: their times in
+/// nanoseconds, and their bytes.
+fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
+    let mut got = Vec::new();
+    let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| got.push((ns, f.data.to_vec()));
+    let (_, ended) = decoded_through(Api::Cpu, (path, None), None, &mut out);
+    assert_eq!(ended, Ok(got.len() as u64));
+    got
+}
+
+/// The mean square of the differences between two pictures' samples.
+fn error(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let squares = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2));
+    squares.sum::<f64>() / a.len() as f64
+}
+
+#[test]
+fn pictures_are_scaled_and_made_8_bits_on_the_processor() {
+    for (input, depth, extra, size) in [
+        ("hevc-main10-176x144.mkv", 10, "", [176, 144]),
+        ("hevc-main10-176x144.mkv", 10, "--height 72", [88, 72]),
+        (PYRAMID, 8, "--scale 120x90 --filter bilinear", [120, 90]),
+        (PYRAMID, 8, "--height 216", [264, 216]),
+    ] {
+        let extra = format!("--format mp4 --qp 4 {extra}");
+        let (out, done) = run("scaled.mp4", input, &extra);
+        let summary = done.unwrap();
+        assert_eq!([summary.width, summary.height], size);
+        assert_eq!((summary.bit_depth, summary.encode_api), (8, "cpu"));
+        let settings = pieria_scale::Settings {
+            input: [176, 144],
+            output: size,
+            depth,
+            full_range: false,
+            siting: [[0.0, 0.5]; 2],
+            filter: match extra.contains("bilinear") {
+                true => pieria_scale::Filter::Bilinear,
+                false => pieria_scale::Filter::Bicubic,
+            },
+        };
+        let mut scaler = pieria_scale::Scaler::new(&settings, &Limits::default()).unwrap();
+        let source = pictures(Path::new(&file(input)));
+        let coded = pictures(&out);
+        assert_eq!(coded.len(), source.len());
+        for ((_, coded), (_, source)) in coded.iter().zip(&source) {
+            let mut scaled = Vec::new();
+            scaler.picture(source, &mut scaled).unwrap();
+            assert!(error(coded, &scaled) < 1.0, "{input}: {extra}");
+        }
+        let _ = std::fs::remove_file(out);
+    }
+}
+
+#[test]
+fn every_kind_of_file_shows_each_picture_at_its_time() {
+    let times = source_times(PYRAMID);
+    let near = |got: &[(i64, Vec<u8>)], from: i64| {
+        let got: Vec<i64> = got.iter().map(|p| hls::ticks(p.0, 90_000)).collect();
+        assert_eq!(got.len(), times.len());
+        for (got, want) in got.iter().zip(&times) {
+            // A millisecond is Matroska's own step.
+            assert!((got - want - from).abs() <= 90, "{got} for {want}");
+        }
+    };
+    // Whole files, their edit list or blocks as they stand.
+    for format in ["mp4", "mkv"] {
+        let (out, done) = run(format, PYRAMID, &format!("--qp 30 --format {format}"));
+        assert_eq!(done.unwrap().pictures, 24);
+        near(&pictures(&out), 0);
+        let _ = std::fs::remove_file(out);
+    }
+    // MPEG-TS segments one after another, 1.4 s on.
+    let (dir, done) = run("joined", PYRAMID, &format!("{STARTS} --qp 30"));
+    done.unwrap();
+    let joined = |names: [&str; 4]| -> Vec<u8> {
+        let read = |name: &&str| std::fs::read(dir.join(name)).unwrap_or_default();
+        names.iter().flat_map(read).collect()
+    };
+    let ts = joined(["", "seg0.ts", "seg1.ts", "seg2.ts"]);
+    let ts = crate::testing::saved("processor-joined.ts", &ts);
+    near(&pictures(Path::new(&*ts)), 126_000);
+    // fMP4's, each decoded at the times shown in order.
+    let (dir, done) = run("fmp4", PYRAMID, &format!("{STARTS} --qp 30 --format fmp4"));
+    done.unwrap();
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let names = ["init.mp4", "seg0.m4s", "seg1.m4s", "seg2.m4s"];
+    let whole = names.map(read).concat();
+    let limits = Limits::default();
+    let movie = pieria_mp4::read(&whole, &limits).unwrap();
+    let (mut decoded, mut shown) = (Vec::new(), Vec::new());
+    pieria_mp4::each_sample(&whole, &movie, &[1], None, &limits, |s| {
+        decoded.push(s.sample.decode_time as i64);
+        shown.push(s.sample.presentation_time);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(decoded, times);
+    assert_ne!(shown, times, "coded in the order shown");
+    shown.sort_unstable();
+    assert_eq!(shown, times);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn audio_goes_with_the_processors_pictures() {
+    let starts = "--starts 0,500000000 --audio 1 --qp 30";
+    for (format, offset) in [("ts", 0), ("fmp4", 10_000)] {
+        let extra = format!("{starts} --format {format} --offset-ms {offset}");
+        let (dir, done) = run("audio", "av-late-audio-176x144.mkv", &extra);
+        let summary = done.unwrap();
+        assert_eq!(summary.segments, 2);
+        assert!(summary.audio_frames > 40, "{}", summary.audio_frames);
+        if format == "ts" {
+            let coded = [0, 1].map(|n| segment(&dir, n));
+            let shown: Vec<i64> = coded.iter().flat_map(|s| in_order(s)).collect();
+            assert_eq!(shown, source_times("av-late-audio-176x144.mkv"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn mpeg2_and_other_sizes_need_no_gpu() {
+    let (dir, done) = run(
+        "mpeg2",
+        "mpeg2-open-gop-176x144.mkv",
+        "--starts 0 --height 72",
+    );
+    let summary = done.unwrap();
+    assert_eq!((summary.width, summary.pictures), (88, 24));
+    let coded = segment(&dir, 0);
+    assert_eq!(in_order(&coded), source_times("mpeg2-open-gop-176x144.mkv"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_the_processor_doesnt_encode_is_refused_before_anything_is_written() {
+    for (extra, why) in [
+        ("--codec h265", "8 bits"),
+        ("--codec h265 --depth 10", "8 bits"),
+        ("--height 71", "odd"),
+        ("--qp 52", "settings"),
+        ("--bitrate 2000M", "level"),
+    ] {
+        let (out, done) = run("refused", PYRAMID, &format!("--starts 0 {extra}"));
+        let refused = done.unwrap_err();
+        assert_eq!(refused.code, 4, "{extra}: {}", refused.message);
+        assert!(
+            refused.message.contains(why),
+            "{extra}: {}",
+            refused.message
+        );
+        assert!(!out.exists(), "{extra}");
+    }
+}
+
+#[test]
+fn auto_takes_the_processor_only_without_a_gpus_encoder() {
+    let run = |codec: &str| {
+        let out = std::env::temp_dir().join(format!("pieria-auto-{}", std::process::id()));
+        let flags = format!("--video 0 --starts 0 --codec {codec} --height 72");
+        let mut args = vec![file(PYRAMID), out.clone().into_os_string()];
+        args.extend(flags.split_whitespace().map(OsString::from));
+        let done = transcode(&options::options(&args).unwrap());
+        let _ = std::fs::remove_dir_all(out);
+        done
+    };
+    let devices = pieria_gpu::capabilities(&Limits::default()).devices;
+    let gpu = !pieria_vaapi::render_nodes().is_empty()
+        || pieria_nvenc::nvdec::present()
+        || devices.iter().any(|d| !d.video.is_empty());
+    // With one, whether it encodes is for the tests that ask for a GPU.
+    if gpu {
+        return;
+    }
+    let summary = run("h264").unwrap();
+    let apis = (summary.decode_api, summary.encode_api);
+    assert_eq!((apis, summary.height), (("cpu", "cpu"), 72));
+    assert_eq!(run("h265").unwrap_err().code, 4);
+}

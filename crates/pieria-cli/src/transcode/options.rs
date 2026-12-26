@@ -249,9 +249,8 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         return None;
     }
     o.processing.burn = o.subtitles.is_some();
-    // VA-API's pictures and the processor's aren't processed.
-    let unprocessed = matches!(o.api, Api::Vaapi | Api::Cpu);
-    if unprocessed && (o.processing.any() || o.height.is_some()) {
+    // VA-API's pictures aren't processed, nor the processor's but for its own encoder.
+    if unprocessed(&o).is_some() && (o.processing.any() || o.height.is_some()) {
         return None;
     }
     o.audio = audio(&g)?;
@@ -350,15 +349,22 @@ pub(crate) fn check_starts(o: &Options) -> Result<(), crate::Failure> {
     ))
 }
 
-/// Refuses `--api vaapi` or `cpu` (status 2) where the run processes pictures, which only
-/// Vulkan Video's decoders and NVDEC's pictures are: a depth the source doesn't have needs them as scaling does. Known
+/// The interface `--api` names whose pictures aren't processed: VA-API, and the processor unless
+/// it encodes them too.
+fn unprocessed(o: &Options) -> Option<&'static str> {
+    match o.api {
+        Api::Vaapi => Some("vaapi"),
+        Api::Cpu if o.encoder.choice != Choice::Cpu => Some("cpu"),
+        Api::Cpu | Api::Auto | Api::Vulkan | Api::Nvdec => None,
+    }
+}
+
+/// Refuses `--api vaapi` or `cpu` ([`unprocessed`], status 2) where the run processes pictures: a depth the source doesn't have needs them as scaling does. Known
 /// only once the source's depth is, so checked before anything starts rather than with the
 /// other flags.
 pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {
-    let name = match o.api {
-        Api::Vaapi => "vaapi",
-        Api::Cpu => "cpu",
-        Api::Auto | Api::Vulkan | Api::Nvdec => return Ok(()),
+    let Some(name) = unprocessed(o) else {
+        return Ok(());
     };
     if processing.any() {
         return Err(crate::Failure::new(

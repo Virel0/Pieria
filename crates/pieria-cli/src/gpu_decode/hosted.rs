@@ -3,7 +3,7 @@
 //! `pieria-gpu`'s processor for pictures from the host ([`PictureProcessor`]) on a Vulkan device,
 //! NVDEC's on the same GPU's and the processor's on the one its caller names, a few at once while the next ones decode, and comes back in host memory, as the pictures of Vulkan
 //! Video's decoders do (docs/decisions/transcode.md). Without processing the pictures pass as
-//! the decoder gave them.
+//! the decoder gave them. The processor's may also be scaled where they are ([`scaling`]).
 
 use std::cell::OnceCell;
 use std::io;
@@ -15,9 +15,13 @@ use pieria_gpu::picture::burn::Overlays;
 use pieria_gpu::picture::{Process, Processes, Settings};
 use pieria_gpu::{Gpu, PictureProcessor};
 
+use super::cpu::Place;
 use super::decoder::Decoder;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, no_gpu};
+use scaling::Scaling;
+
+mod scaling;
 
 /// NVIDIA's PCI vendor ID.
 pub(crate) const NVIDIA: u32 = 0x10DE;
@@ -36,6 +40,8 @@ struct Host<'g> {
     vulkan: &'g OnceCell<Gpu>,
     /// The Vulkan device that processes, or none for that of the GPU the decoder names.
     device: Option<usize>,
+    /// What scales the pictures on the processor instead of either.
+    scaling: Option<Scaling>,
     limits: Limits,
     /// What each picture is processed with, by its tag; without processing, none.
     processes: Processes,
@@ -56,6 +62,7 @@ impl<'g> Hosted<'g> {
             host: Host {
                 vulkan,
                 device: None,
+                scaling: None,
                 limits: *limits,
                 processes: Processes::default(),
                 overlays: None,
@@ -65,16 +72,18 @@ impl<'g> Hosted<'g> {
         }
     }
 
-    /// `inner`, a decoder on the processor, its pictures processed on the Vulkan device numbered
-    /// `device`.
-    pub(crate) fn on_device(
+    /// `inner`, a decoder on the processor, its pictures processed at `place`.
+    pub(crate) fn placed(
         inner: Decoder<'g>,
         vulkan: &'g OnceCell<Gpu>,
-        device: usize,
+        place: Place,
         limits: &Limits,
     ) -> Self {
         let mut hosted = Self::new(inner, vulkan, limits);
-        hosted.host.device = Some(device);
+        match place {
+            Place::Here => hosted.host.scaling = Some(Scaling::new(limits)),
+            Place::Device(device) => hosted.host.device = Some(device),
+        }
         hosted
     }
 
@@ -199,6 +208,9 @@ impl<'g> Host<'g> {
         };
         let depth = depth.unwrap_or_else(|| depth_of(frame));
         let settings = process.settings(frame.size, depth);
+        if let Some(scaling) = self.scaling.as_mut() {
+            return scaling.picture(frame, &settings, sink);
+        }
         let opened = self.shader.as_ref().map(|(_, s, p)| (*s, *p));
         if opened != Some((settings, process)) {
             // The old processor goes, its pictures handed on, before a new one is made.

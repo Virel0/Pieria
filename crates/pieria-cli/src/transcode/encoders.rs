@@ -4,7 +4,9 @@
 //!
 //! [`open`] opens the first of the encoders [`super::placement`] chose that takes the settings:
 //! the one `--encoder` names, or with `auto` Vulkan Video then VA-API on the GPU that decoded.
-//! NVENC is used only when asked for (stored copies use it, live segments Vulkan Video). Another
+//! NVENC is used only when asked for (stored copies use it, live segments Vulkan Video). The
+//! processor's encoder isn't one of these: it runs on across the segments
+//! ([`super::encode::processor`]). Another
 //! encoder joins by implementing [`VideoEncoder`], a [`Placement`] of its own and an arm in
 //! [`open`]; the command and its outputs don't change.
 
@@ -51,6 +53,8 @@ pub(crate) enum Choice {
     Vulkan,
     Vaapi,
     Nvenc,
+    /// The processor, for H.264 at 8 bits.
+    Cpu,
 }
 
 impl Choice {
@@ -60,6 +64,7 @@ impl Choice {
             "vulkan" => Self::Vulkan,
             "vaapi" => Self::Vaapi,
             "nvenc" => Self::Nvenc,
+            "cpu" => Self::Cpu,
             _ => return None,
         })
     }
@@ -140,6 +145,8 @@ pub(crate) fn open<'g>(
             },
             Placement::Vaapi(device) => open_vaapi(wanted, (shape, lent), device),
             Placement::Nvenc(device) => open_nvenc(wanted, shape, device),
+            // Not opened here: `super::encode` runs it.
+            Placement::Processor => continue,
         };
         match opened {
             Ok(encoder) => return Ok(encoder),
