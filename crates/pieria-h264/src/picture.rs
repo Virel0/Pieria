@@ -12,6 +12,7 @@ use crate::tables::BLOCK_XY;
 
 mod beside;
 mod planes;
+mod whole;
 
 pub(crate) use beside::within;
 pub(crate) use planes::{Planes, held};
