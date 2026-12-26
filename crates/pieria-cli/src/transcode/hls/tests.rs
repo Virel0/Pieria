@@ -227,3 +227,32 @@ fn no_clock_starts_before_zero_where_pictures_last_a_second() {
     hls.write(&segment, &sets).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_key_picture_within_a_segment_is_written_to_a_fragment() {
+    let dir = std::env::temp_dir().join(format!("pieria-hls-scene-{}", std::process::id()));
+    let mut pictures = at(&[0, 1, 2]);
+    // A scene starts at the last.
+    pictures[2].sample.data[4] = 0x65;
+    pictures[2].sample.keyframe = true;
+    let segment = Segment {
+        number: 0,
+        pictures: &pictures,
+        end_ns: 3_000_000_000,
+        audio: &[],
+        ends: true,
+    };
+    let (mut hls, sets) = small(&dir, true, 0);
+    hls.write(&segment, &sets).unwrap();
+    let whole = ["init.mp4", "seg0.m4s"].map(|n| std::fs::read(dir.join(n)).unwrap());
+    let (whole, limits) = (whole.concat(), Limits::default());
+    let movie = pieria_mp4::read(&whole, &limits).unwrap();
+    let mut syncs = Vec::new();
+    pieria_mp4::each_sample(&whole, &movie, &[1], None, &limits, |s| {
+        syncs.push(s.sample.sync);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(syncs, [true, false, false]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

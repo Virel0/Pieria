@@ -282,6 +282,8 @@ Pieria already has, with no codec of its own:
       AVPlayer, which honours edit lists, in HLS; AVPlayer's sound wasn't measured. AVAssetReader,
       given the segments joined into one file, starts each track at its own first decoding time
       instead, and so shows the video late by the delay.
+    - *A scene that starts within a segment* starts with a key picture, but `pieria-fmp4` writes no
+      fragment that names one after its first, so in fMP4 it is stored as any other picture.
     - One MP4 file's offsets are moved on until none is below zero, and its edit list makes up for
       it, as ffmpeg writes one. Matroska's blocks carry the time shown alone.
   - **Scaling and 10 to 8 bits** are done on the processor where it decoded

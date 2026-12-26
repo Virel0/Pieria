@@ -377,13 +377,15 @@ fn fragment(
     let at = |ns: i64| ticks(ns.saturating_add(offset_ns), CLOCK);
     let mut video = Vec::with_capacity(segment.pictures.len());
     let next = decoded.iter().skip(1).chain([&end]);
-    for ((p, &now), &next) in segment.pictures.iter().zip(decoded).zip(next) {
+    for (i, ((p, &now), &next)) in segment.pictures.iter().zip(decoded).zip(next).enumerate() {
         let offset = at(p.ns).saturating_sub(at(now));
         video.push(pieria_fmp4::Sample {
             data: &p.sample.data,
             duration: duration(at(next).saturating_sub(at(now)))?,
             composition_offset: i32::try_from(offset).map_err(|_| out_of_range())?,
-            sync: p.sample.keyframe,
+            // A fragment names no key picture after its first, as the processor's encoder codes
+            // where a scene starts: a player starts at a segment.
+            sync: p.sample.keyframe && i == 0,
         });
     }
     let mut runs = Vec::with_capacity(2);
