@@ -6,8 +6,8 @@
 
 use std::arch::x86_64::{
     __m128i, _mm_cvtsi32_si128, _mm_cvtsi64_si128, _mm_cvtsi128_si64, _mm_unpackhi_epi8,
-    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
-    _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
 use super::deblock::{chroma_filter, luma_filter};
@@ -54,6 +54,28 @@ fn luma_across_sse2(w: &mut Window<'_, 8, 16>, e: &Edge) -> bool {
     let Some([n2, n1, n0, m0, m1, m2]) = luma_filter(lanes, e) else {
         return false;
     };
+    if !e.strong {
+        // bS below 4 leaves p3, p2, q2 and q3 as they are: each line's p1 to q1 side by side.
+        let (pl, ph) = (_mm_unpacklo_epi8(n1, n0), _mm_unpackhi_epi8(n1, n0));
+        let (ql, qh) = (_mm_unpacklo_epi8(m0, m1), _mm_unpackhi_epi8(m0, m1));
+        let fours = [
+            _mm_unpacklo_epi16(pl, ql),
+            _mm_unpackhi_epi16(pl, ql),
+            _mm_unpacklo_epi16(ph, qh),
+            _mm_unpackhi_epi16(ph, qh),
+        ];
+        for (j, four) in fours.into_iter().enumerate() {
+            let [
+                [a0, a1, a2, a3, b0, b1, b2, b3],
+                [c0, c1, c2, c3, d0, d1, d2, d3],
+            ] = halves(four);
+            w.put(4 * j, 2, [a0, a1, a2, a3]);
+            w.put(4 * j + 1, 2, [b0, b1, b2, b3]);
+            w.put(4 * j + 2, 2, [c0, c1, c2, c3]);
+            w.put(4 * j + 3, 2, [d0, d1, d2, d3]);
+        }
+        return true;
+    }
     let [p3, .., q3] = lanes;
     for (j, pair) in rows_of([p3, n2, n1, n0, m0, m1, m2, q3])
         .into_iter()

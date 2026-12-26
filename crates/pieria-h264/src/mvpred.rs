@@ -68,6 +68,19 @@ fn corner<L: Layout>(
 /// What an intra neighbour gives, or one that doesn't use the list.
 const NONE: Neighbour = (-1, [0, 0]);
 
+/// The motion an intra neighbour gives: in one list, or in both.
+trait Intra {
+    const INTRA: Self;
+}
+
+impl Intra for Neighbour {
+    const INTRA: Self = NONE;
+}
+
+impl Intra for ([i8; 2], [[i16; 2]; 2]) {
+    const INTRA: Self = ([-1; 2], [[0; 2]; 2]);
+}
+
 /// The motion in list `list` of 4x4 block (`x`, `y`) of the grid, of an inter macroblock, as the
 /// grids hold it.
 #[inline(always)]
@@ -115,7 +128,7 @@ pub(crate) fn abc<L: Layout>(
     let found = if L::PAIRS {
         abc_in_pairs::<L>(pic, (mb, slice), list, p)
     } else {
-        abc_in_raster(pic, (mb, slice), list, p)
+        in_raster(pic, (mb, slice), p, |block| held(pic, list, block))
     };
     debug_assert_eq!(
         found,
@@ -134,26 +147,56 @@ pub(crate) fn abc<L: Layout>(
     found
 }
 
+/// [`abc`] in both lists.
+pub(crate) fn abc_of_both<L: Layout>(
+    pic: &Current,
+    at: (usize, u32),
+    p: Part,
+) -> [[Option<Neighbour>; 3]; 2] {
+    let each = || [0, 1].map(|list| abc::<L>(pic, at, list, p));
+    if L::PAIRS {
+        return each();
+    }
+    let found = in_raster(pic, at, p, |(x, y)| {
+        let refs = pic.motion.refs.get((y / 2) * pic.mbs_x * 2 + x / 2);
+        let mv = pic.motion.mv.get(y * pic.w4() + x);
+        (
+            refs.copied().unwrap_or([-1; 2]),
+            mv.copied().unwrap_or_default(),
+        )
+    });
+    let [first, second] = [0, 1].map(|list: usize| {
+        found.map(|n| {
+            n.map(|(refs, mv)| match refs.get(list) {
+                Some(&r) if r >= 0 => (r, mv.get(list).map_or([0; 2], |v| v.map(i32::from))),
+                _ => NONE,
+            })
+        })
+    });
+    debug_assert_eq!([first, second], each(), "each list by itself");
+    [first, second]
+}
+
 /// [`abc`] in raster order. The partition's place in its macroblock says which macroblock each
 /// neighbour is in: its own, where A, B and D come before it and C does by its index, or the one
 /// to the left, above, above and right, or above and left, which is there if it was decoded in
-/// the same slice.
+/// the same slice. `held` gives an inter block's motion.
 #[inline(always)]
-fn abc_in_raster(
+fn in_raster<N: Copy + Intra>(
     pic: &Current,
     (mb, slice): (usize, u32),
-    list: usize,
     p: Part,
-) -> [Option<Neighbour>; 3] {
+    held: impl Fn((usize, usize)) -> N,
+) -> [Option<N>; 3] {
     let (x, y, w) = (p.x, p.y, p.w);
     let (left, top, right) = (x % 4 == 0, y % 4 == 0, x % 4 + w == 4);
-    let own = |x: usize, y: usize| Some(held(pic, list, (x, y)));
+    let own = |x: usize, y: usize| Some(held((x, y)));
     let of = |n: Option<usize>, x: usize, y: usize| {
         let m = pic.mbs.get(n?).filter(|m| m.slice == slice)?;
         Some(if m.kind.intra() {
-            NONE
+            N::INTRA
         } else {
-            held(pic, list, (x, y))
+            held((x, y))
         })
     };
     let above = mb.checked_sub(pic.mbs_x);
@@ -174,7 +217,7 @@ fn abc_in_raster(
             let index = BLOCK_INDEX.get((py % 4) * 4 + x % 4 + w);
             index
                 .is_some_and(|&index| index < p.before)
-                .then(|| held(pic, list, (x + w, py)))
+                .then(|| held((x + w, py)))
         }
     };
     let c = c.or_else(|| match (left, top) {
