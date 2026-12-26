@@ -162,6 +162,22 @@ pub enum Step<'a> {
         /// The offsets of a valley, the two corners and a peak.
         offsets: [i16; 4],
     },
+    /// Adds edge or band offsets to whole lines of samples, written from a cache line on if
+    /// `aligned`.
+    LineOffsets {
+        /// The samples, and as many again are written.
+        from: &'a [u16],
+        /// How far apart the lines are, and how long.
+        stride: usize,
+        /// `SaoEoClass`, 0 to 3, for edge offsets.
+        class: usize,
+        /// The first band with an offset, for band offsets.
+        band: Option<u8>,
+        /// The offsets of a valley, the two corners and a peak, or of the four bands.
+        offsets: [i16; 4],
+        /// Whether the first line written starts with a line of the processor's caches.
+        aligned: bool,
+    },
     /// Adds band offsets to a line.
     BandOffset {
         /// The line.
@@ -265,26 +281,8 @@ fn step_on<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) 
         }
         Step::Residual(residual) => added(vector, depth, residual, data),
         Step::Plain { from, both, w } => predicted(vector, depth, from, (both, w), None, data),
-        Step::EdgeOffset { lines, offsets } => {
-            let [s, a, b] = lines.map(narrow::<S>);
-            let run = if vector {
-                simd::edge_line
-            } else {
-                sao::edge_line
-            };
-            run([&s, &a, &b], data, offsets, most);
-        }
-        Step::BandOffset {
-            line,
-            position,
-            offsets,
-        } => {
-            let run = if vector {
-                simd::band_line
-            } else {
-                sao::band_line
-            };
-            run(&narrow::<S>(line), data, position, offsets, depth);
+        Step::EdgeOffset { .. } | Step::LineOffsets { .. } | Step::BandOffset { .. } => {
+            offset(vector, depth, step, data);
         }
         Step::Copy(line) => {
             let line = narrow::<S>(line);
@@ -372,5 +370,73 @@ pub fn finish(vector: bool, bytes: bool, u: &[u16], v: Option<&[u16]>, up: u32, 
             let run = if vector { simd::raised } else { output::raised };
             run(u, up, to);
         }
+    }
+}
+
+/// The steps of [`step_on`] that add sample offsets.
+fn offset<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) {
+    let most = (1i16 << depth) - 1;
+    match step {
+        Step::EdgeOffset { lines, offsets } => {
+            let [s, a, b] = lines.map(narrow::<S>);
+            let run = if vector {
+                simd::edge_line
+            } else {
+                sao::edge_line
+            };
+            run([&s, &a, &b], data, offsets, most);
+        }
+        Step::LineOffsets {
+            from,
+            stride,
+            class,
+            band,
+            offsets,
+            aligned,
+        } => {
+            let from = narrow::<S>(from);
+            let mut out = vec![S::default(); from.len() + 64];
+            let to = if aligned {
+                out.as_ptr().align_offset(64).min(64)
+            } else {
+                1
+            };
+            // The first line and the last may have no neighbours to compare with.
+            let area = sao::Area {
+                at: 0,
+                to,
+                stride,
+                w: stride,
+                lines: from.len() / stride.max(1),
+            };
+            let sides = sao::NEIGHBOURS.get(class).copied().unwrap_or_default();
+            let away = sides.map(|[dx, dy]| dy as isize * stride as isize + dx as isize);
+            match (band, vector) {
+                (None, true) => simd::edge_lines(&from, &mut out, area, away, offsets, most),
+                (None, false) => sao::edge_lines(&from, &mut out, area, away, offsets, most),
+                (Some(band), true) => {
+                    simd::band_lines(&from, &mut out, area, band, offsets, depth);
+                }
+                (Some(band), false) => {
+                    sao::band_lines(&from, &mut out, area, band, offsets, depth);
+                }
+            }
+            data.iter_mut()
+                .zip(out.iter().skip(to))
+                .for_each(|(d, &o)| *d = o);
+        }
+        Step::BandOffset {
+            line,
+            position,
+            offsets,
+        } => {
+            let run = if vector {
+                simd::band_line
+            } else {
+                sao::band_line
+            };
+            run(&narrow::<S>(line), data, position, offsets, depth);
+        }
+        _ => {}
     }
 }

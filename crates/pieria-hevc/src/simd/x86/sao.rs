@@ -11,7 +11,7 @@ use std::arch::x86_64::{
 
 use super::stream::{CACHE_LINE, fence, store, stream};
 use super::{load, narrow, wide};
-use crate::plane::{Part, PartMut, Sample};
+use crate::plane::{Part, PartMut, Sample, lines, lines_mut};
 use crate::sao::Area;
 
 /// Bytes in a register.
@@ -149,11 +149,7 @@ pub(in crate::simd) fn edge_lines<S: Sample>(
         return false;
     }
     let by = Edge::new::<S>(offsets, most);
-    // Lines that fill cache lines whole, as those inside a picture mostly do, go past the caches
-    // like the samples copied beside them ([`super::stream`]).
-    let place = out.get(area.to..).map_or(1, |o| o.as_ptr().addr());
-    let bytes = (area.w | area.stride) * size_of::<S>();
-    let past = (place | bytes).is_multiple_of(CACHE_LINE);
+    let past = goes_past(out, area);
     for line in 0..area.lines {
         if let Some((near, out)) = area.line(line, src, out, away) {
             if past {
@@ -167,6 +163,14 @@ pub(in crate::simd) fn edge_lines<S: Sample>(
         fence();
     }
     true
+}
+
+/// Whether the lines of `area` in `out` go past the caches, as the samples copied beside them do
+/// ([`super::stream`]): those that fill cache lines whole, which most inside a picture do.
+fn goes_past<S: Sample>(out: &[S], area: Area) -> bool {
+    let place = out.get(area.to..).map_or(1, |o| o.as_ptr().addr());
+    let bytes = (area.w | area.stride) * size_of::<S>();
+    (place | bytes).is_multiple_of(CACHE_LINE)
 }
 
 /// Stores `v` at `to`, past the caches if `PAST`.
@@ -231,74 +235,119 @@ fn edge<S: Sample, const PAST: bool>([s, n0, n1]: [&[S]; 3], out: &mut [S], by: 
     true
 }
 
-/// [`crate::simd::band_line`] with SSE4.1; false, with nothing done, for a line shorter than a
-/// register or lines of two lengths. It goes as [`edge_line`] does.
+/// What the samples of a band offset are worked out with, in 8-bit lanes or, for 16-bit samples,
+/// lanes of 16.
+#[derive(Clone, Copy)]
+struct Band {
+    /// The offsets, for bytes or for 16-bit samples, the fifth 0.
+    table: __m128i,
+    /// The first band that has one.
+    first: __m128i,
+    /// By how much a 16-bit sample is shifted down to its band.
+    shift: __m128i,
+    /// 128 in every byte, or the most a 16-bit sample may be.
+    bound: __m128i,
+}
+
+impl Band {
+    /// Sixteen bytes offset.
+    #[inline]
+    #[target_feature(enable = "sse4.1")]
+    fn bytes(&self, s: &[u8; BYTES]) -> __m128i {
+        let last = _mm_set1_epi8(31);
+        let v = load_bytes(s);
+        let band = _mm_and_si128(_mm_srli_epi16::<3>(v), last);
+        let band = _mm_and_si128(_mm_sub_epi8(band, self.first), last);
+        // Past 15 the top bit is set, for which a shuffle gives 0.
+        let offset = _mm_shuffle_epi8(self.table, _mm_adds_epu8(band, _mm_set1_epi8(0x70)));
+        let v = _mm_adds_epi8(_mm_xor_si128(v, self.bound), offset);
+        _mm_xor_si128(v, self.bound)
+    }
+
+    /// Eight 16-bit samples offset.
+    #[inline]
+    #[target_feature(enable = "sse4.1")]
+    fn words(&self, s: &[u16; WORDS]) -> __m128i {
+        let v = wide(s);
+        let band = _mm_sub_epi16(_mm_srl_epi16(v, self.shift), self.first);
+        // The table's fifth offset is 0, for every other band.
+        let band = _mm_and_si128(band, _mm_set1_epi16(31));
+        let band = _mm_min_epi16(band, _mm_set1_epi16(4));
+        moved(v, look_up(self.table, band), self.bound)
+    }
+}
+
+/// [`crate::simd::band_lines`] with SSE4.1; false, with nothing done, for lines shorter than a
+/// register. It goes as [`edge_lines`] does.
 #[target_feature(enable = "sse4.1")]
-pub(in crate::simd) fn band_line<S: Sample>(
-    s: &[S],
+pub(in crate::simd) fn band_lines<S: Sample>(
+    src: &[S],
     out: &mut [S],
+    area: Area,
     position: u8,
-    offsets: [i16; 4],
+    [o0, o1, o2, o3]: [i16; 4],
     bit_depth: u32,
 ) -> bool {
-    let len = s.len();
-    if out.len() != len {
+    if area.w * size_of::<S>() < BYTES {
         return false;
     }
-    let [o0, o1, o2, o3] = offsets;
-    let offsets = [o0, o1, o2, o3, 0];
+    let words = size_of::<S>() == 2;
+    let by = Band {
+        table: table([o0, o1, o2, o3, 0], words),
+        first: if words {
+            _mm_set1_epi16(i16::from(position))
+        } else {
+            _mm_set1_epi8(position as i8)
+        },
+        shift: _mm_cvtsi32_si128(bit_depth as i32 - 5),
+        bound: if words {
+            _mm_set1_epi16((1 << bit_depth) - 1)
+        } else {
+            _mm_set1_epi8(-128)
+        },
+    };
+    let past = goes_past(out, area);
+    let to = lines_mut(out, area.to, area.stride, area.w);
+    let from = lines(src, area.at, area.stride, area.w);
+    for (out, s) in to.zip(from).take(area.lines) {
+        if past {
+            band::<S, true>(s, out, by);
+        } else {
+            band::<S, false>(s, out, by);
+        }
+    }
+    if past {
+        fence();
+    }
+    true
+}
+
+/// A line of [`band_lines`], as [`edge`] is one of [`edge_lines`].
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn band<S: Sample, const PAST: bool>(s: &[S], out: &mut [S], by: Band) {
+    let len = s.len();
     match (S::part(s), S::part_mut(out)) {
         (Part::Bytes(s), PartMut::Bytes(out)) => {
-            let Some(end) = s.last_chunk() else {
-                return false;
-            };
-            let (table, first) = (table(offsets, false), _mm_set1_epi8(position as i8));
-            let last = _mm_set1_epi8(31);
-            let (half, past) = (_mm_set1_epi8(-128), _mm_set1_epi8(0x70));
-            let offset = |s: &[u8; BYTES]| {
-                let v = load_bytes(s);
-                let band = _mm_and_si128(_mm_srli_epi16::<3>(v), last);
-                let band = _mm_and_si128(_mm_sub_epi8(band, first), last);
-                // Past 15 the top bit is set, for which a shuffle gives 0.
-                let offset = _mm_shuffle_epi8(table, _mm_adds_epu8(band, past));
-                let v = _mm_adds_epi8(_mm_xor_si128(v, half), offset);
-                _mm_xor_si128(v, half)
-            };
             for (s, to) in s.as_chunks().0.iter().zip(out.as_chunks_mut().0) {
-                put_bytes(to, offset(s));
+                put::<u8, BYTES, PAST>(to, by.bytes(s));
             }
             if !len.is_multiple_of(BYTES)
-                && let Some(to) = out.last_chunk_mut()
+                && let (Some(s), Some(to)) = (s.last_chunk(), out.last_chunk_mut())
             {
-                put_bytes(to, offset(end));
+                put_bytes(to, by.bytes(s));
             }
         }
         (Part::Words(s), PartMut::Words(out)) => {
-            let Some(end) = s.last_chunk() else {
-                return false;
-            };
-            let (table, first) = (table(offsets, true), _mm_set1_epi16(i16::from(position)));
-            let last = _mm_set1_epi16(31);
-            let shift = _mm_cvtsi32_si128(bit_depth as i32 - 5);
-            let most = _mm_set1_epi16((1 << bit_depth) - 1);
-            let four = _mm_set1_epi16(4);
-            let offset = |s: &[u16; WORDS]| {
-                let v = wide(s);
-                let band = _mm_sub_epi16(_mm_srl_epi16(v, shift), first);
-                // The table's fifth offset is 0, for every other band.
-                let band = _mm_min_epi16(_mm_and_si128(band, last), four);
-                moved(v, look_up(table, band), most)
-            };
             for (s, to) in s.as_chunks().0.iter().zip(out.as_chunks_mut().0) {
-                narrow(offset(s), to);
+                put::<u16, WORDS, PAST>(to, by.words(s));
             }
             if !len.is_multiple_of(WORDS)
-                && let Some(to) = out.last_chunk_mut()
+                && let (Some(s), Some(to)) = (s.last_chunk(), out.last_chunk_mut())
             {
-                narrow(offset(end), to);
+                narrow(by.words(s), to);
             }
         }
-        _ => return false,
+        _ => {}
     }
-    true
 }

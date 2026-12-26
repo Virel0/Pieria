@@ -16,7 +16,7 @@ use crate::simd;
 
 /// `hPos` and `vPos` by `SaoEoClass` (table 8-13): the two neighbours an edge offset compares
 /// a sample with.
-const NEIGHBOURS: [[[i32; 2]; 2]; 4] = [
+pub(crate) const NEIGHBOURS: [[[i32; 2]; 2]; 4] = [
     [[-1, 0], [1, 0]],
     [[0, -1], [0, 1]],
     [[-1, -1], [1, 1]],
@@ -305,13 +305,33 @@ fn band_offset<S: Sample>(
     (position, offsets): (u8, [i16; 4]),
     bit_depth: u32,
 ) {
-    let rows = lines_mut(out, to, stride, b.w).zip(lines(src, at, stride, b.w));
-    for (out, src) in rows.take(b.to - b.from) {
-        simd::band_line(src, out, position, offsets, bit_depth);
+    let area = Area {
+        at,
+        to,
+        stride,
+        w: b.w,
+        lines: b.to - b.from,
+    };
+    simd::band_lines(src, out, area, position, offsets, bit_depth);
+}
+
+/// [`band_line`] for the samples of `area`. The twin of [`simd::band_lines`].
+pub(crate) fn band_lines<S: Sample>(
+    src: &[S],
+    out: &mut [S],
+    area: Area,
+    position: u8,
+    offsets: [i16; 4],
+    bit_depth: u32,
+) {
+    let to = lines_mut(out, area.to, area.stride, area.w);
+    let from = lines(src, area.at, area.stride, area.w);
+    for (out, src) in to.zip(from).take(area.lines) {
+        band_line(src, out, position, offsets, bit_depth);
     }
 }
 
-/// [`band_offset`] for a line. The twin of [`simd::band_line`].
+/// [`band_offset`] for a line.
 pub(crate) fn band_line<S: Sample>(
     s: &[S],
     out: &mut [S],
@@ -376,13 +396,17 @@ fn edge_offset<S: Sample>(
         may
     };
     let away = sides.map(|[dx, dy]| dy as isize * stride as isize + dx as isize);
-    // The lines between the first and the last all reach the same.
+    // The lines between the first and the last all reach the same, and mostly those two as well.
     let last = count - 1;
-    let groups = [0..1, 1..last, last.max(1)..count];
-    for lines in groups.into_iter().filter(|lines| !lines.is_empty()) {
+    let [above, inner, below] = [0, last.min(1), last].map(reach);
+    let groups = if above == inner && inner == below {
+        [(0..count, inner), (0..0, inner), (0..0, inner)]
+    } else {
+        [(0..1, above), (1..last, inner), (last.max(1)..count, below)]
+    };
+    for (lines, may) in groups.into_iter().filter(|(lines, _)| !lines.is_empty()) {
         // Columns that may be offset: those between with the first and the last where these may
         // be too, or else the first alone and the last alone.
-        let may = reach(lines.start);
         let [first, between, last] = may;
         let runs = if between {
             [usize::from(!first)..b.w - usize::from(!last), 0..0]
@@ -439,6 +463,23 @@ impl Area {
         let near = [get(0)?, get(away[0])?, get(away[1])?];
         let to = self.to + line * self.stride;
         Some((near, out.get_mut(to..to + self.w)?))
+    }
+}
+
+/// [`edge_line`] for the samples of `area`, whose neighbours lie `away` from them. The twin of
+/// [`simd::edge_lines`].
+pub(crate) fn edge_lines<S: Sample>(
+    src: &[S],
+    out: &mut [S],
+    area: Area,
+    away: [isize; 2],
+    offsets: [i16; 4],
+    most: i16,
+) {
+    for line in 0..area.lines {
+        if let Some((near, out)) = area.line(line, src, out, away) {
+            edge_line(near, out, offsets, most);
+        }
     }
 }
 

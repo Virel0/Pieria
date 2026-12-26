@@ -477,3 +477,33 @@ fn sample_offsets_match_their_twins() {
         offsets::<u16>(&mut r, 10);
     }
 }
+
+#[test]
+fn offsets_of_whole_lines_match_their_twins() {
+    use crate::twins::{Step, step};
+    let mut r = Random(0x5EED_000B);
+    for _ in 0..times(100) {
+        // Lines that fill cache lines whole, which go past the caches, and others.
+        let stride = if r.one_in(2) {
+            64
+        } else {
+            1 + r.below(70) as usize
+        };
+        for bytes in [true, false] {
+            let most = if bytes { 255 } else { 1023 };
+            let from: Vec<u16> = picture(&mut r, stride, 5, most);
+            let by = numbers(&mut r, 4, -7, 7);
+            let offsets = Step::LineOffsets {
+                from: &from,
+                stride,
+                class: r.below(4) as usize,
+                band: r.one_in(2).then(|| r.below(32) as u8),
+                offsets: [by[0], by[1], by[2], by[3]].map(|v| v as i16),
+                aligned: r.one_in(2),
+            };
+            let room = vec![0; from.len()];
+            let [vector, twin] = [true, false].map(|v| step(v, bytes, offsets, &room));
+            assert_eq!(vector, twin, "{offsets:?}");
+        }
+    }
+}

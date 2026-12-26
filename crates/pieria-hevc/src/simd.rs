@@ -312,15 +312,10 @@ pub(crate) fn edge_lines<S: Sample>(
             return;
         }
     }
-    for line in 0..area.lines {
-        if let Some((near, out)) = area.line(line, src, out, away) {
-            sao::edge_line(near, out, offsets, most);
-        }
-    }
+    sao::edge_lines(src, out, area, away, offsets, most);
 }
 
 /// Offsets a line of samples as [`sao::band_line`] does.
-#[inline]
 pub(crate) fn band_line<S: Sample>(
     s: &[S],
     out: &mut [S],
@@ -328,14 +323,33 @@ pub(crate) fn band_line<S: Sample>(
     offsets: [i16; 4],
     bit_depth: u32,
 ) {
+    let area = Area {
+        at: 0,
+        to: 0,
+        stride: s.len(),
+        w: s.len(),
+        lines: 1,
+    };
+    band_lines(s, out, area, position, offsets, bit_depth);
+}
+
+/// Offsets the samples of `area` as [`sao::band_lines`] does.
+pub(crate) fn band_lines<S: Sample>(
+    src: &[S],
+    out: &mut [S],
+    area: Area,
+    position: u8,
+    offsets: [i16; 4],
+    bit_depth: u32,
+) {
     #[cfg(target_arch = "x86_64")]
     if x86::has_sse41() {
         // SAFETY: as in `across_words`.
-        if unsafe { x86::band_line(s, out, position, offsets, bit_depth) } {
+        if unsafe { x86::band_lines(src, out, area, position, offsets, bit_depth) } {
             return;
         }
     }
-    sao::band_line(s, out, position, offsets, bit_depth);
+    sao::band_lines(src, out, area, position, offsets, bit_depth);
 }
 
 /// Copies `from` to `to`, of as many samples, which nothing reads or writes again soon.
