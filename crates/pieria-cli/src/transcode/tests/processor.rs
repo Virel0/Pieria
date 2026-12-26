@@ -158,6 +158,42 @@ fn error(a: &[u8], b: &[u8]) -> f64 {
     squares.sum::<f64>() / a.len() as f64
 }
 
+/// What `pieria-scale` makes of 8-bit narrow-range pictures of `input` with chroma at H.273's
+/// type 0, scaled to `output`.
+fn scaling(input: [u32; 2], output: [u32; 2]) -> pieria_scale::Settings {
+    pieria_scale::Settings {
+        input,
+        output,
+        depth: 8,
+        full_range: false,
+        siting: [[0.0, 0.5]; 2],
+        filter: pieria_scale::Filter::Bicubic,
+        colour: pieria_scale::Colour::Keep,
+    }
+}
+
+/// Checks that `transcode` of `input` with `extra` puts out the pictures `pieria-scale` makes of
+/// the source's as `settings` say, to a mean square of `most`.
+fn comes_out_as(input: &str, extra: &str, settings: &pieria_scale::Settings, most: f64) {
+    let extra = format!("--format mp4 --qp 4 {extra}");
+    let [w, h] = settings.output;
+    let (out, done) = run(&format!("{w}x{h}.mp4"), input, &extra);
+    let summary = done.unwrap();
+    assert_eq!([summary.width, summary.height], [w, h]);
+    assert_eq!((summary.bit_depth, summary.encode_api), (8, "cpu"));
+    let mut scaler = pieria_scale::Scaler::new(settings, &Limits::default()).unwrap();
+    let source = pictures(Path::new(&file(input)));
+    let coded = pictures(&out);
+    assert_eq!(coded.len(), source.len());
+    for ((_, coded), (_, source)) in coded.iter().zip(&source) {
+        let mut scaled = Vec::new();
+        scaler.picture(source, &mut scaled).unwrap();
+        let error = error(coded, &scaled);
+        assert!(error < most, "{input}: {extra}: {error}");
+    }
+    let _ = std::fs::remove_file(out);
+}
+
 #[test]
 fn pictures_are_scaled_and_made_8_bits_on_the_processor() {
     for (input, depth, extra, size) in [
@@ -166,33 +202,38 @@ fn pictures_are_scaled_and_made_8_bits_on_the_processor() {
         (PYRAMID, 8, "--scale 120x90 --filter bilinear", [120, 90]),
         (PYRAMID, 8, "--height 216", [264, 216]),
     ] {
-        let extra = format!("--format mp4 --qp 4 {extra}");
-        let (out, done) = run("scaled.mp4", input, &extra);
-        let summary = done.unwrap();
-        assert_eq!([summary.width, summary.height], size);
-        assert_eq!((summary.bit_depth, summary.encode_api), (8, "cpu"));
         let settings = pieria_scale::Settings {
-            input: [176, 144],
-            output: size,
             depth,
-            full_range: false,
-            siting: [[0.0, 0.5]; 2],
             filter: match extra.contains("bilinear") {
                 true => pieria_scale::Filter::Bilinear,
                 false => pieria_scale::Filter::Bicubic,
             },
+            ..scaling([176, 144], size)
         };
-        let mut scaler = pieria_scale::Scaler::new(&settings, &Limits::default()).unwrap();
-        let source = pictures(Path::new(&file(input)));
-        let coded = pictures(&out);
-        assert_eq!(coded.len(), source.len());
-        for ((_, coded), (_, source)) in coded.iter().zip(&source) {
-            let mut scaled = Vec::new();
-            scaler.picture(source, &mut scaled).unwrap();
-            assert!(error(coded, &scaled) < 1.0, "{input}: {extra}");
-        }
-        let _ = std::fs::remove_file(out);
+        comes_out_as(input, extra, &settings, 1.0);
     }
+}
+
+#[test]
+fn the_matrix_is_changed_on_the_processor() {
+    // The source names none, so its height says BT.601.
+    let matrix = |kr, kb| pieria_scale::Matrix { kr, kb };
+    let settings = pieria_scale::Settings {
+        colour: pieria_scale::Colour::Matrix {
+            from: matrix(0.299, 0.114),
+            to: matrix(0.2126, 0.0722),
+        },
+        ..scaling([176, 144], [88, 72])
+    };
+    comes_out_as(PYRAMID, "--height 72 --matrix bt709", &settings, 1.0);
+}
+
+#[test]
+fn pictures_of_an_odd_size_are_scaled_to_the_even_one_below() {
+    // H.264 lets a key picture this small take too few bits to come closer; without its last row and
+    // column instead, it would be 378 off.
+    let settings = scaling([49, 37], [48, 36]);
+    comes_out_as("mpeg2-odd-49x37.mkv", "", &settings, 20.0);
 }
 
 #[test]

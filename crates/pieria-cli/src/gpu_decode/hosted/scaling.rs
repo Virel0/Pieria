@@ -1,9 +1,9 @@
-//! Pictures decoded on the processor, scaled and changed from 10 bits to 8 there by
-//! `pieria-scale`, for an encoder that is there too.
+//! Pictures decoded on the processor, scaled, changed from 10 bits to 8 and given another matrix
+//! there by `pieria-scale`, for an encoder that is there too.
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{DecodeError, Frame};
-use pieria_gpu::picture::{Colour, Filter, Settings, Siting};
+use pieria_gpu::picture::{Colour, Filter, Matrix, Settings, Siting};
 use pieria_scale::Scaler;
 
 use super::super::run::Stopped;
@@ -27,7 +27,7 @@ impl Scaling {
     }
 
     /// Hands `frame` to `sink` as `settings` say, or as it is where they change nothing. What the
-    /// scaler doesn't do is refused (status 4): anything but a change of size, and 8 bits put out.
+    /// scaler doesn't do is refused (status 4): tone mapping, and anything but 8 bits put out.
     pub(super) fn picture(
         &mut self,
         frame: &Frame<'_>,
@@ -65,10 +65,17 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         filter,
         colour,
     } = *settings;
-    if colour != Colour::Keep || output.bit_depth != 8 || input.full_range != output.full_range {
-        let why = "the processor only scales pictures and changes 10 bits to 8";
-        return Err(failure(DecodeError::Unsupported(why.to_owned())).into());
+    let refused = || {
+        let why = "the processor only scales pictures, changes 10 bits to 8 and their matrix";
+        Stopped::from(failure(DecodeError::Unsupported(why.to_owned())))
+    };
+    if output.bit_depth != 8 || input.full_range != output.full_range {
+        return Err(refused());
     }
+    let coefficients = |matrix: Matrix| {
+        let [kr, kb] = matrix.coefficients();
+        pieria_scale::Matrix { kr, kb }
+    };
     let settings = pieria_scale::Settings {
         input: input.size,
         output: output.size,
@@ -78,6 +85,14 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         filter: match filter {
             Filter::Bilinear => pieria_scale::Filter::Bilinear,
             Filter::Bicubic => pieria_scale::Filter::Bicubic,
+        },
+        colour: match colour {
+            Colour::Keep => pieria_scale::Colour::Keep,
+            Colour::Matrix { from, to } => pieria_scale::Colour::Matrix {
+                from: coefficients(from),
+                to: coefficients(to),
+            },
+            Colour::ToneMap { .. } => return Err(refused()),
         },
     };
     Ok(Scaler::new(&settings, limits).map_err(crate::failure)?)

@@ -14,7 +14,30 @@ fn asked(s: &Settings) -> pieria_scale::Settings {
             Filter::Bilinear => pieria_scale::Filter::Bilinear,
             Filter::Bicubic => pieria_scale::Filter::Bicubic,
         },
+        colour: match s.colour {
+            Colour::Keep => pieria_scale::Colour::Keep,
+            Colour::Matrix { from, to } => {
+                let [from, to] = [from, to].map(|m| {
+                    let [kr, kb] = m.coefficients();
+                    pieria_scale::Matrix { kr, kb }
+                });
+                pieria_scale::Colour::Matrix { from, to }
+            }
+            Colour::ToneMap { .. } => panic!("not tried"),
+        },
     }
+}
+
+/// The luma and chroma samples of an 8-bit picture made as `s` says that are further apart than
+/// the shader's maths has them: the largest difference, and the samples that differ and all.
+fn apart(s: &Settings, picture: &[u8]) -> (u16, [usize; 2]) {
+    let mut scaler = pieria_scale::Scaler::new(&asked(s), &Limits::default()).unwrap();
+    let mut made = Vec::new();
+    scaler.picture(picture, &mut made).unwrap();
+    let exact = run(s, picture);
+    let most = largest_difference(&s.output, &exact, &made);
+    let differ = exact.iter().zip(&made).filter(|(a, b)| a != b).count();
+    (most.into_iter().max().unwrap(), [differ, exact.len()])
 }
 
 #[test]
@@ -66,4 +89,43 @@ fn the_processors_scaler_agrees_with_the_shaders_maths() {
     assert_eq!(tried, 56);
     // On noise, one sample in several hundred lies so near the middle of two values.
     assert!(apart * 200 < samples, "{apart} of {samples}");
+}
+
+#[test]
+fn the_processors_change_of_matrix_agrees_with_the_shaders_maths() {
+    let (mut tried, mut samples, mut differ) = (0, 0, 0);
+    for (n, (input, output)) in [
+        ([96, 54], [64, 36]),
+        ([96, 54], [96, 54]),
+        ([64, 48], [8, 6]),
+        ([63, 47], [42, 30]),
+        ([33, 21], [40, 24]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (from, to) in [
+            (Matrix::Bt2020, Matrix::Bt709),
+            (Matrix::Bt601, Matrix::Bt709),
+            (Matrix::Bt709, Matrix::Bt601),
+        ] {
+            for (depth, full) in [(8, false), (8, true), (10, false), (10, true)] {
+                let siting = Siting::from_type(n as u8 % 6).unwrap();
+                let laid = |size, depth| Layout {
+                    siting,
+                    ..layout(size, depth, full)
+                };
+                let s = Settings {
+                    colour: Colour::Matrix { from, to },
+                    ..settings(laid(input, depth), laid(output, 8))
+                };
+                let picture = noise(&s.input, 1 + n as u32);
+                let (most, [d, all]) = apart(&s, &picture);
+                assert!(most <= 1, "{s:?}: {most}");
+                (samples, differ, tried) = (samples + all, differ + d, tried + 1);
+            }
+        }
+    }
+    assert_eq!(tried, 60);
+    assert!(differ * 100 < samples, "{differ} of {samples}");
 }

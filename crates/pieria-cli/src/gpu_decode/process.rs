@@ -41,18 +41,21 @@ impl Wanted {
         *self != Self::default()
     }
 
-    /// Whether no more was asked for than another size or bit depth.
-    pub(crate) fn only_scales(&self) -> bool {
+    /// Whether no more was asked for than the processor does too (`super::hosted`): another size,
+    /// bit depth or matrix.
+    pub(crate) fn on_processor(&self) -> bool {
         let Self {
             scale,
             depth,
             filter,
+            matrix,
             ..
         } = *self;
         let only = Self {
             scale,
             depth,
             filter,
+            matrix,
             ..Self::default()
         };
         *self == only

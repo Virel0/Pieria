@@ -2,20 +2,29 @@
 //!
 //!     cargo run --release --features twins --example speed -- 1920x1080 1280x720 8 200
 //!
-//! prints the milliseconds a picture takes, the twins' first.
+//! prints the milliseconds a picture takes, the twins' first; with `matrix` as a fifth word, for
+//! pictures taken from BT.601's matrix to BT.709's.
 
 #![allow(clippy::print_stdout, clippy::unwrap_used, reason = "a benchmark")]
 
 use std::time::Instant;
 
 use pieria_core::Limits;
-use pieria_scale::{Filter, Settings, twins};
+use pieria_scale::{Colour, Filter, Matrix, Settings, twins};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [input, output, depth, count] = args.as_slice() else {
-        println!("speed INPUT OUTPUT 8|10 PICTURES");
+    let [input, output, depth, count, rest @ ..] = args.as_slice() else {
+        println!("speed INPUT OUTPUT 8|10 PICTURES [matrix]");
         return;
+    };
+    let matrix = |kr, kb| Matrix { kr, kb };
+    let colour = match rest {
+        [] => Colour::Keep,
+        _ => Colour::Matrix {
+            from: matrix(0.299, 0.114),
+            to: matrix(0.2126, 0.0722),
+        },
     };
     let size = |text: &str| {
         let (w, h) = text.split_once('x').unwrap();
@@ -28,6 +37,7 @@ fn main() {
         full_range: false,
         siting: [[0.0, 0.5]; 2],
         filter: Filter::Bicubic,
+        colour,
     };
     let [w, h] = settings.input;
     let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);

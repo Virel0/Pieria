@@ -3,11 +3,11 @@
 use std::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_hadd_epi32, _mm_loadl_epi64,
     _mm_loadu_si128, _mm_madd_epi16, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi32,
-    _mm_setzero_si128, _mm_shuffle_epi8, _mm_sra_epi32, _mm_srli_epi16, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_sra_epi32, _mm_srai_epi32, _mm_srli_epi16,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
-use crate::plain;
+use crate::plain::{self, Mix};
 use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
 
 /// Calls a function compiled for SSE4.1.
@@ -30,7 +30,17 @@ pub(super) fn down(rows: &[&[u8]], weights: &[i16], deep: bool, out: &mut [i16])
 
 /// [`plain::across`].
 pub(super) fn across(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
-    checked!(across_with(row, taps, bias, out));
+    checked!(across_eight(row, taps, bias, out));
+}
+
+/// [`plain::across_deep`].
+pub(super) fn across_deep(row: &[i16], taps: &Taps, out: &mut [i16]) {
+    checked!(across_fourteen(row, taps, out));
+}
+
+/// [`plain::mix`].
+pub(super) fn mix(rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
+    checked!(mix_with(rows, by, out));
 }
 
 /// Eight samples of `row` from the one at `x` on, in 16 bits each: zeros where it doesn't hold
@@ -115,9 +125,39 @@ fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], ou
 }
 
 #[target_feature(enable = "sse4.1")]
-fn across_with(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
+fn across_eight(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
     let (blocks, rest) = out.as_chunks_mut::<8>();
     let done = 8 * blocks.len();
+    across_with(row, taps, bias, blocks, |block, sums| store(block, sums));
+    if !rest.is_empty() {
+        plain::across(done, row, taps, bias, out);
+    }
+}
+
+#[target_feature(enable = "sse4.1")]
+fn across_fourteen(row: &[i16], taps: &Taps, out: &mut [i16]) {
+    let (blocks, rest) = out.as_chunks_mut::<8>();
+    let done = 8 * blocks.len();
+    across_with(row, taps, plain::ONE / 2, blocks, |block, [low, high]| {
+        let [low, high] = [low, high].map(|s| _mm_srai_epi32::<{ plain::SAMPLE }>(s));
+        // SAFETY: the array has the 16 bytes written.
+        unsafe { _mm_storeu_si128(block.as_mut_ptr().cast(), _mm_packs_epi32(low, high)) };
+    });
+    if !rest.is_empty() {
+        plain::across_deep(done, row, taps, out);
+    }
+}
+
+/// Puts the sums of each eight output samples, `bias` added, in `blocks` with `put`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn across_with<T>(
+    row: &[i16],
+    taps: &Taps,
+    bias: i32,
+    blocks: &mut [[T; 8]],
+    put: impl Fn(&mut [T; 8], [__m128i; 2]),
+) {
     let bias_4 = _mm_set1_epi32(bias);
     if taps.each() == 1 {
         let by = _mm_set1_epi32(both([taps.at(0).1.first().copied().unwrap_or(0), 0]));
@@ -126,7 +166,7 @@ fn across_with(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
             let v = eight(row, PAD + 8 * n);
             let low = _mm_madd_epi16(_mm_unpacklo_epi16(v, zero), by);
             let high = _mm_madd_epi16(_mm_unpackhi_epi16(v, zero), by);
-            store(block, [low, high].map(|s| _mm_add_epi32(s, bias_4)));
+            put(block, [low, high].map(|s| _mm_add_epi32(s, bias_4)));
         }
     } else if !taps.fours().is_empty() {
         let (pairs, _) = taps.fours().as_chunks::<2>();
@@ -137,17 +177,36 @@ fn across_with(row: &[i16], taps: &Taps, bias: i32, out: &mut [u8]) {
                 6 => fours.each_ref().map(|f| close::<3>(row, f)),
                 _ => fours.each_ref().map(|f| close::<PAIRS>(row, f)),
             };
-            store(block, sums.map(|s| _mm_add_epi32(s, bias_4)));
+            put(block, sums.map(|s| _mm_add_epi32(s, bias_4)));
         }
     } else {
         let mut each = taps.padded();
         for block in blocks {
             let low = _mm_add_epi32(four(row, &mut each), bias_4);
-            store(block, [low, _mm_add_epi32(four(row, &mut each), bias_4)]);
+            put(block, [low, _mm_add_epi32(four(row, &mut each), bias_4)]);
         }
     }
+}
+
+#[target_feature(enable = "sse4.1")]
+fn mix_with(rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
+    let (blocks, rest) = out.as_chunks_mut::<8>();
+    let done = 8 * blocks.len();
+    let [a, b, c] = by.by;
+    let (first, last) = (_mm_set1_epi32(both([a, b])), _mm_set1_epi32(both([c, 0])));
+    let bias = _mm_set1_epi32(by.bias);
+    for (n, block) in blocks.iter_mut().enumerate() {
+        let [a, b, c] = rows.map(|row| eight(row, 8 * n));
+        let low = [_mm_unpacklo_epi16(a, b), _mm_unpacklo_epi16(c, c)];
+        let high = [_mm_unpackhi_epi16(a, b), _mm_unpackhi_epi16(c, c)];
+        let sums = [low, high].map(|[ab, c]| {
+            let sum = _mm_add_epi32(_mm_madd_epi16(ab, first), _mm_madd_epi16(c, last));
+            _mm_add_epi32(sum, bias)
+        });
+        store(block, sums);
+    }
     if !rest.is_empty() {
-        plain::across(done, row, taps, bias, out);
+        plain::mix(done, rows, by, out);
     }
 }
 

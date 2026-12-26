@@ -1,4 +1,4 @@
-use pieria_gpu::picture::{Matrix, Process};
+use pieria_gpu::picture::{Light, Process, SDR_WHITE, Transfer};
 
 use super::*;
 
@@ -58,9 +58,10 @@ fn what_takes_a_gpu_is_refused() {
             ..eight
         },
         Process {
-            colour: Colour::Matrix {
-                from: Matrix::Bt601,
-                to: Matrix::Bt709,
+            colour: Colour::ToneMap {
+                transfer: Transfer::Pq,
+                light: Light::default(),
+                target: SDR_WHITE,
             },
             ..eight
         },
