@@ -25,6 +25,15 @@ pub(crate) fn powers() -> &'static [f32] {
     })
 }
 
+/// q's sign and |q|^(4/3), at q + `MOST`, for every value.
+fn signed_powers() -> &'static [f32] {
+    static POWERS: OnceLock<Vec<f32>> = OnceLock::new();
+    POWERS.get_or_init(|| {
+        let below = powers().iter().skip(1).rev().map(|p| -p);
+        below.chain(powers().iter().copied()).collect()
+    })
+}
+
 /// A sample rate's band layout.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bands {
@@ -55,7 +64,7 @@ impl Bands {
 }
 
 /// Reads the Huffman data from `reader` up to bit `end` into `values`, and gives the line after
-/// the last value that can be nonzero.
+/// the last value that can be nonzero, from which on `values` stays as it was.
 pub(crate) fn huffman(
     reader: &mut Bits<'_>,
     end: usize,
@@ -63,7 +72,6 @@ pub(crate) fn huffman(
     bands: &Bands,
     values: &mut [i32; 576],
 ) -> Result<usize, Error> {
-    values.fill(0);
     let big = (usize::from(g.big_values) * 2).min(576);
     let (r1, r2) = if g.block_type == 0 {
         let r0 = usize::from(g.region0_count);
@@ -102,8 +110,9 @@ pub(crate) fn huffman(
             let Some(slot) = values.get_mut(line..line + 2) else {
                 break;
             };
-            if let Some((b, linbits)) = chosen {
-                pair(bits, b, *linbits, slot);
+            match chosen {
+                Some((b, linbits)) => pair(bits, b, *linbits, slot),
+                None => slot.fill(0),
             }
             line += 2;
         }
@@ -158,11 +167,14 @@ pub(crate) fn dequantize(
     bands: &Bands,
     lines: &mut [f32; 576],
 ) {
-    lines.fill(0.0);
+    // The bands reach every line below `top`.
+    if let Some(rest) = lines.get_mut(top..) {
+        rest.fill(0.0);
+    }
     let gain = i32::from(g.global_gain) - 210;
     let step = if g.scalefac_scale { 4 } else { 2 };
     let preflag = g.preflag || sf.preflag;
-    let powers = powers();
+    let powers = signed_powers();
     let mut apply = |from: usize, to: usize, e: i32| {
         let to = to.min(top);
         let (Some(out), Some(qs)) = (lines.get_mut(from..to), values.get(from..to)) else {
@@ -170,13 +182,8 @@ pub(crate) fn dequantize(
         };
         let scale = quarter_power(e);
         for (out, &q) in out.iter_mut().zip(qs) {
-            // powers(0) is 0, and a sign carried by copysign multiplies out as negating would,
-            // so zeros and signs need no branch.
-            let p = powers
-                .get(q.unsigned_abs() as usize)
-                .copied()
-                .unwrap_or(0.0);
-            *out = p.copysign(q as f32) * scale;
+            let p = powers.get((q + MOST as i32) as usize);
+            *out = p.copied().unwrap_or(0.0) * scale;
         }
     };
     let long_bands = match (g.block_type, g.mixed) {
@@ -233,3 +240,6 @@ pub(crate) fn reorder(lines: &mut [f32; 576], bands: &Bands, first: usize) {
     }
     *lines = out;
 }
+
+#[cfg(test)]
+mod tests;

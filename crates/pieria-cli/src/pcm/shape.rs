@@ -110,15 +110,9 @@ impl Shape {
             };
             s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
         };
-        let channels = usize::from(self.channels);
-        let len = b.len;
-        out.reserve(len * channels * 2);
-        for i in 0..len {
-            for c in 0..channels {
-                let s = planar.get(c * len + i).copied().unwrap_or(0);
-                out.extend_from_slice(&to_16(s).to_le_bytes());
-            }
-        }
+        interleave(planar, usize::from(self.channels), out, |s| {
+            to_16(s).to_le_bytes()
+        });
         Some(())
     }
 }
@@ -128,24 +122,53 @@ impl Shape {
 /// within 16 bits.
 pub(super) fn write_floats(planar: &[f32], channels: u8, sixteen: bool, out: &mut Vec<u8>) {
     let channels = usize::from(channels.max(1));
-    let len = planar.len() / channels;
-    out.reserve(len * channels * if sixteen { 2 } else { 4 });
-    for i in 0..len {
-        for c in 0..channels {
-            let x = planar.get(c * len + i).copied().unwrap_or(0.0);
-            if sixteen {
-                out.extend_from_slice(&to_16(x).to_le_bytes());
-            } else {
-                out.extend_from_slice(&x.to_le_bytes());
+    if sixteen {
+        interleave(planar, channels, out, |x| to_16(x).to_le_bytes());
+    } else {
+        interleave(planar, channels, out, f32::to_le_bytes);
+    }
+}
+
+/// Planar samples of `channels` channels, each as the `N` bytes `bytes` makes of it, interleaved
+/// and appended to `out`. A run of one channel at a time, so that vector units make the bytes.
+fn interleave<T: Copy, const N: usize>(
+    planar: &[T],
+    channels: usize,
+    out: &mut Vec<u8>,
+    bytes: impl Fn(T) -> [u8; N],
+) {
+    let len = planar.len() / channels.max(1);
+    if len == 0 {
+        return;
+    }
+    let start = out.len();
+    out.resize(start + len * channels * N, 0);
+    let frames = out.get_mut(start..).unwrap_or_default();
+    let mut made = [[0; N]; RUN];
+    for (run, frames) in frames.chunks_mut(RUN * channels * N).enumerate() {
+        for (c, samples) in planar.chunks_exact(len).enumerate() {
+            let samples = samples.get(run * RUN..).unwrap_or_default();
+            for (to, &s) in made.iter_mut().zip(samples) {
+                *to = bytes(s);
+            }
+            let places = frames.as_chunks_mut::<N>().0.iter_mut().skip(c);
+            for (to, from) in places.step_by(channels).zip(&made) {
+                *to = *from;
             }
         }
     }
 }
 
+/// How many samples of a channel [`interleave`] takes at a time.
+const RUN: usize = 64;
+
 /// A float sample as a 16-bit one, as ffmpeg converts it.
 fn to_16(x: f32) -> i16 {
-    let s = (f64::from(x) * 32768.0 + 0.5).floor();
-    s.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+    // Held within 16 bits first: the whole part then fits, and what's left is exact.
+    let x = (x * 32768.0).clamp(-32768.0, 32767.0);
+    let whole = x as i32;
+    let rest = x - whole as f32;
+    (whole + i32::from(rest >= 0.5) - i32::from(rest < -0.5)) as i16
 }
 
 /// Speakers' places in WAVE's channel mask, which ffmpeg's layouts follow; the wides, height
@@ -232,6 +255,42 @@ mod tests {
         assert_eq!(to_16(1.0), 32767);
         assert_eq!(to_16(-1.0), -32768);
         assert_eq!(to_16(1.5), 32767);
+        // Worked out in 64 bits, for floats of every size and the ones about each half step.
+        let wide = |x: f32| {
+            let s = (f64::from(x) * 32768.0 + 0.5).floor();
+            s.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+        };
+        let every = (0..=u32::MAX).step_by(9973).map(f32::from_bits);
+        let halves = (-65_540..=65_540).flat_map(|half: i32| {
+            let x = half as f32 / 65_536.0;
+            [x.next_down(), x, x.next_up()]
+        });
+        for x in every.chain(halves) {
+            assert_eq!(to_16(x), wide(x), "{x:e}");
+        }
+    }
+
+    #[test]
+    fn samples_interleave_across_runs() {
+        for (channels, len) in [(1, 5), (2, 64), (2, 200), (3, 65), (6, 129), (4, 0)] {
+            let at = |c: usize, i: usize| (c * 1000 + i) as f32;
+            let planar: Vec<f32> = (0..channels)
+                .flat_map(|c| (0..len).map(move |i| at(c, i)))
+                .collect();
+            let mut out = vec![7];
+            write_floats(&planar, channels as u8, false, &mut out);
+            assert_eq!(out[0], 7);
+            let got: Vec<f32> = out[1..]
+                .as_chunks()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            let want: Vec<f32> = (0..len)
+                .flat_map(|i| (0..channels).map(move |c| at(c, i)))
+                .collect();
+            assert_eq!(got, want, "{channels} channels of {len}");
+        }
     }
 
     #[test]

@@ -1,14 +1,14 @@
-//! Encodes any bytes as PCM with `pieria-flac`'s encoder, at settings the first bytes choose,
-//! and decodes the stream with its decoder: nothing panics, every sample comes back as it went
-//! in, and STREAMINFO's MD5 matches the audio.
+//! Encodes any bytes as PCM with `pieria-flac`'s encoder, at settings the first bytes choose, on
+//! one to three threads, and decodes the stream with its decoder: nothing panics, every sample
+//! comes back as it went in, and STREAMINFO's MD5 matches the audio.
 
 #![no_main]
 
 use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
 use pieria_core::audio::Block;
+use pieria_core::{Limits, Threads};
 use pieria_flac::{
     Encoder, Md5Check, STREAMINFO_AT, Settings, each_block, file_header, read, stream_info_block,
 };
@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let channels = 1 + a % 8;
+    let threads = Threads::new(1 + usize::from(a / 8 % 3));
     let bits = 4 + b % 29;
     let mut settings = Settings::new(RATES[usize::from(c % 6)], channels, bits);
     settings.block_size = BLOCK_SIZES[usize::from(c / 6 % 8)];
@@ -46,7 +47,7 @@ fuzz_target!(|data: &[u8]| {
     let planar: Vec<i32> = (0..count)
         .flat_map(|ch| samples.iter().skip(ch).step_by(count).take(len).copied())
         .collect();
-    let mut encoder = Encoder::new(settings, &Limits::default()).unwrap();
+    let mut encoder = Encoder::with_threads(settings, &Limits::default(), threads).unwrap();
     let mut out = file_header(&encoder.stream_info(), &[("T", "x")], 3).unwrap();
     let mut keep = |f: pieria_flac::Frame<'_>| {
         assert!(f.samples > 0 && f.samples <= u32::from(settings.block_size));

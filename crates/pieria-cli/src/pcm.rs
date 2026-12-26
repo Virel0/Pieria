@@ -134,7 +134,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let dts = Cell::new(false);
     let measured = if o.loudness {
         pieria_loudness::measure_with(&limits, |found, meter| {
-            pieria_audio::each_block_from(
+            pieria_audio::each_block_from_ahead(
                 &source,
                 o.stream,
                 &limits,
@@ -151,7 +151,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
             .map(|_| ())
         })
     } else {
-        pieria_audio::each_block_from(
+        pieria_audio::each_block_from_ahead(
             &source,
             o.stream,
             &limits,

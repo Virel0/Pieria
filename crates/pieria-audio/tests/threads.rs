@@ -11,7 +11,10 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pieria_audio::{Audio, Decoded, each_block, each_block_threaded, each_block_with_codec};
+use pieria_audio::{
+    Audio, Decoded, each_block, each_block_from, each_block_from_ahead, each_block_threaded,
+    each_block_with_codec,
+};
 use pieria_core::{Error, Limits, Threads};
 
 /// A block as the caller saw it: its rate, depth (none for floats), samples as bits, speakers.
@@ -116,4 +119,55 @@ fn the_codec_comes_once_before_the_first_block_on_any_number_of_threads() {
         assert!(calls[1..].iter().all(|c| *c == Ok(vec![0; 4])), "{threads}");
         assert!(calls.len() >= 2, "{threads}");
     }
+}
+
+/// Every block of `name` from `from_ns` with its position, and the result, decoded ahead or on
+/// the calling thread, the caller stopping after `stop` blocks.
+fn placed(
+    name: &str,
+    ahead: bool,
+    from_ns: u64,
+    stop: usize,
+) -> (Vec<(Seen, i64)>, Result<Decoded, Error>) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let file = std::fs::File::open(path).unwrap();
+    let mut blocks = Vec::new();
+    let each = |audio: &Audio<'_>, speakers: &[u32], at: i64| {
+        blocks.push((seen(audio, speakers), at));
+        Ok(if blocks.len() < stop {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    };
+    let limits = Limits::default();
+    let result = if ahead {
+        each_block_from_ahead(&file, None, &limits, from_ns, |_| {}, each)
+    } else {
+        each_block_from(&file, None, &limits, from_ns, |_| {}, each)
+    };
+    (blocks, result)
+}
+
+#[test]
+fn every_file_decodes_ahead_from_a_time_with_the_same_positions() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let mut moved = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        for (from_ns, stop) in [(0, usize::MAX), (3_500_000_000, usize::MAX), (0, 3)] {
+            let here = placed(&name, false, from_ns, stop);
+            let ahead = placed(&name, true, from_ns, stop);
+            assert_eq!(here.1, ahead.1, "{name} from {from_ns}, {stop}");
+            assert!(
+                here.0 == ahead.0,
+                "{name} from {from_ns}, {stop}: blocks differ"
+            );
+            moved += usize::from(here.0.first().is_some_and(|(_, at)| *at > 0));
+        }
+    }
+    // Some files start midway, so positions other than a count from 0 were compared.
+    assert!(moved >= 3, "{moved}");
 }
