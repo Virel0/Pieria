@@ -255,9 +255,10 @@ Pieria already has, with no codec of its own:
     place fails the run. The rate and the buffer then hold over the whole run, not only within a
     segment.
   - **A later run (`--from`) makes the same cuts,** with the same pictures at the same times and the
-    same parameter sets, so its segments play after another run's. Its bytes differ at a bit rate,
-    as it can't know what the pictures before it cost; so does what is in a decoder's buffer where
-    the two runs meet.
+    same parameter sets, so its segments play after another run's. At a bit rate its bytes differ, as
+    it can't know what the pictures before it cost, and so does what is in a decoder's buffer where
+    the two runs meet. As with every encoder's later run, a transport stream's continuity counters
+    start over there: ffmpeg notes a corrupt packet and shows every picture.
   - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In MPEG-TS,
     where none may be shown before it is decoded, each is decoded at the time shown two pictures
     sooner, which is as many as a decoder holds back; a segment's first two at its own first
@@ -270,6 +271,11 @@ Pieria already has, with no codec of its own:
     matrix and burned-in subtitles go to the first Vulkan GPU, and without one are refused (status
     4). A machine with no GPU interface decodes on the processor under `auto` though pictures are
     processed, for H.264 output at 8 bits.
+  - **Threads:** the decoder takes its own number, as many as the processors that are free, and the
+    encoder one for each processor, and the system shares the processors among them. On four cores
+    that keeps them 98 % busy, and no other split was faster: a decoder on two to eight threads took
+    the same time and on one a third longer; an encoder on three took no less, and on six or eight 4
+    to 7 % more (`docs/benchmarks/2026-12-26-transcode-on-the-processor.md`).
 - **Containers**: each segment's pictures become samples of 4-byte-length NAL units with the
   parameter sets taken out into the stream's record (`avcC`, `hvcC`), which must stay the same
   for every segment. AV1's become one sample per temporal unit without its temporal delimiter,
@@ -387,7 +393,7 @@ transport streams, program streams and AVI, video other than H.264 and H.265 in 
 and AVI but for MPEG-2 in transport streams, video other than MPEG-2 in program streams (MPEG-1's
 among them), MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2 and 10-bit H.264, where the
+neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder (for MPEG-2 and 10-bit H.264, where the
 encoder's GPU isn't a Vulkan device; another size or bit depth of other H.264 and of H.265 only
 needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,

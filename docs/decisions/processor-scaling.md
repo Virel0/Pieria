@@ -25,6 +25,11 @@ picture shader's.
 - **On the thread that decodes.** That thread waits for the decoder's workers most of the time, and
   scales a picture as each is handed on; a job has the encoder's threads and the decoder's already.
   Times are in `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
+- **What still takes a GPU, or is refused,** with a guess at the code each takes with its vector
+  kernels, beside this crate's 1,000 lines: another matrix (300) and burned-in subtitles, whose
+  bitmaps are made on the processor already (300), tone mapping (1,000, most of it kept exact
+  beside the shader's), and odd sizes, which the encoder would have to crop (50). Deinterlacing is
+  done nowhere yet, on a GPU or off (600). H.265 or 10-bit output would take an encoder of its own.
 
 Why: scaling and 10 to 8 bits are what most of a host's conversions ask for. The other work of the
 picture shader is more code (tone mapping needs PQ's and HLG's curves, BT.2390's and a mapping to
