@@ -14,12 +14,23 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+/// Bytes in a line of the processor's caches.
+const CACHE_LINE: usize = 64;
+
+/// How many numbers of a buffer [`Filled::aligned`] leaves out, to start with a cache line.
+pub(crate) const fn spare_for_line<T>() -> usize {
+    CACHE_LINE / size_of::<T>()
+}
+
 /// Numbers filled in from the first.
 #[derive(Debug)]
 pub(crate) struct Filled<T: Copy> {
-    /// The start of the buffer, a `Box<[T]>` of `len` numbers this owns.
+    /// The first of `len` numbers in a buffer this owns.
     data: NonNull<T>,
     len: usize,
+    /// How many numbers of the buffer, a `Box<[T]>`, lie before those, and how many it has.
+    before: usize,
+    whole: usize,
     /// How many numbers from the first are filled in, and final.
     filled: AtomicUsize,
     /// Held while filling, so only one thread fills at a time.
@@ -38,12 +49,33 @@ impl<T: Copy> Filled<T> {
     /// Room for the numbers of `buffer`, none filled in: what the buffer held is never read
     /// but by [`Filled::fill`]'s caller.
     pub(crate) fn new(buffer: Vec<T>) -> Self {
+        let len = buffer.len();
+        Self::within(buffer, 0, len)
+    }
+
+    /// As [`Filled::new`], for as many numbers as `buffer` has but [`spare_for_line`], the first
+    /// at the start of a line of the processor's caches.
+    pub(crate) fn aligned(buffer: Vec<T>) -> Self {
+        let spare = spare_for_line::<T>().min(buffer.len());
+        let before = buffer.as_ptr().align_offset(CACHE_LINE);
+        let len = buffer.len() - spare;
+        // Where the place can't be told, the buffer's own start does.
+        Self::within(buffer, if before <= spare { before } else { 0 }, len)
+    }
+
+    /// Room for `len` numbers of `buffer` from `before` on, or as many of them as it has.
+    fn within(buffer: Vec<T>, before: usize, len: usize) -> Self {
         let boxed = buffer.into_boxed_slice();
-        let len = boxed.len();
+        let whole = boxed.len();
+        let before = before.min(whole);
         let data = NonNull::from(Box::leak(boxed)).cast::<T>();
         Self {
-            data,
-            len,
+            // SAFETY: `before` is at most the buffer's length, so the place is in the buffer or
+            // just past its end.
+            data: unsafe { data.add(before) },
+            len: len.min(whole - before),
+            before,
+            whole,
             filled: AtomicUsize::new(0),
             filling: Mutex::new(()),
         }
@@ -91,15 +123,17 @@ impl<T: Copy> Filled<T> {
 
     /// Takes the buffer out, leaving none.
     fn take(&mut self) -> Box<[T]> {
-        let (data, len) = (self.data, self.len);
+        // SAFETY: `data` is `before` numbers into its buffer, or dangling with none before it.
+        let data = unsafe { self.data.sub(self.before) };
+        let whole = self.whole;
         self.data = NonNull::dangling();
-        self.len = 0;
+        (self.len, self.before, self.whole) = (0, 0, 0);
         self.filled.store(0, Ordering::Relaxed);
-        // SAFETY: `data` and `len` are the `Box<[T]>` leaked in `new`, or an empty slice at a
+        // SAFETY: `data` and `whole` are the `Box<[T]>` leaked in `within`, or an empty slice at a
         // dangling pointer after an earlier `take`, which a box of nothing may be; either way
         // taken back once, as this now holds the empty one. `&mut self` means no slice of the
         // buffer is borrowed.
-        unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data.as_ptr(), len)) }
+        unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data.as_ptr(), whole)) }
     }
 }
 

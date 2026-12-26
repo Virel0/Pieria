@@ -10,6 +10,7 @@
 
 use pieria_headers::hevc::ScalingLists;
 
+use crate::inter::put::Target;
 use crate::plane::{Plane, Sample, lines_mut, of_either};
 use crate::scan::{diagonal_8, positions};
 use crate::simd;
@@ -163,13 +164,6 @@ pub(crate) fn inverse(
                 *r = clip16(((i32::from(c) << ts) + (1 << (shift - 1))) >> shift);
             }
         }
-        Kind::Dct if extent == [0, 0] => {
-            // The first coefficient alone gives a flat residual.
-            let c = coeffs.first().map_or(0, |&c| i32::from(c));
-            let first = i32::from(clip16((64 * c + 64) >> 7));
-            let flat = clip16((64 * first + (1 << (shift - 1))) >> shift);
-            residual.iter_mut().take(n * n).for_each(|r| *r = flat);
-        }
         Kind::Dct | Kind::Dst => {
             let [last_x, last_y] = extent.map(|v| v.min(n - 1));
             // Columns first, only those that hold a coefficient; each stage leaves its output
@@ -178,6 +172,40 @@ pub(crate) fn inverse(
             simd::stage(kind, middle, n, [last_x + 1, n], shift, residual);
         }
     }
+}
+
+/// The number an inverse DCT gives everywhere if `first`, its first coefficient, is all there is.
+pub(crate) fn flat(first: i16, bit_depth: u32) -> i16 {
+    let shift = 20 - bit_depth;
+    let first = i32::from(clip16((64 * i32::from(first) + 64) >> 7));
+    clip16((64 * first + (1 << (shift - 1))) >> shift)
+}
+
+/// Adds `flat` to each of the `n` by `n` samples at (`x`, `y`) of `plane`, as [`add`] does with a
+/// residual that is `flat` everywhere.
+pub(crate) fn add_flat(plane: &mut Plane, x: usize, y: usize, n: usize, flat: i16, bit_depth: u32) {
+    /// The size is known as each is compiled, so that every line becomes vectors.
+    fn sized<S: Sample, const N: usize>(to: Target<'_, S>, flat: i16, most: i16) {
+        // Neither changes the clipped sum, and with them no sum passes 16 bits.
+        let flat = flat.clamp(-most, most);
+        for line in lines_mut(to.data, to.at, to.stride, N).take(N) {
+            let Some(line) = line.first_chunk_mut::<N>() else {
+                return;
+            };
+            *line = line.map(|s| S::from_short((s.short() + flat).clamp(0, most)));
+        }
+    }
+    let most = (1i16 << bit_depth) - 1;
+    let (at, stride) = (plane.at(x, y), plane.width);
+    of_either!(&mut plane.samples, data => {
+        let to = Target { data, at, stride };
+        match n {
+            4 => sized::<_, 4>(to, flat, most),
+            8 => sized::<_, 8>(to, flat, most),
+            16 => sized::<_, 16>(to, flat, most),
+            _ => sized::<_, 32>(to, flat, most),
+        }
+    });
 }
 
 /// Adds an `n` by `n` residual to the prediction at (`x`, `y`) of `plane`, each sample clipped
@@ -190,24 +218,37 @@ pub(crate) fn add(
     residual: &[i16],
     bit_depth: u32,
 ) {
-    fn add<S: Sample>(
-        data: &mut [S],
-        at: usize,
-        stride: usize,
-        n: usize,
-        r: &[i16],
-        bit_depth: u32,
-    ) {
-        let most = (1i16 << bit_depth) - 1;
-        for (line, r) in lines_mut(data, at, stride, n).zip(r.chunks_exact(n)) {
-            for (s, &r) in line.iter_mut().zip(r) {
+    let (at, stride) = (plane.at(x, y), plane.width);
+    of_either!(&mut plane.samples, data => {
+        simd::add_block(Target { data, at, stride }, residual, n, bit_depth);
+    });
+}
+
+/// Adds the lines of `n` numbers in `residual`, `n` a transform block's size, to those of `to`.
+/// The twin of [`simd::add_block`].
+pub(crate) fn add_block<S: Sample>(to: Target<'_, S>, residual: &[i16], n: usize, bit_depth: u32) {
+    /// The size is known as each is compiled, so that every line becomes vectors.
+    fn sized<S: Sample, const N: usize>(to: Target<'_, S>, residual: &[i16], most: i16) {
+        let lines = lines_mut(to.data, to.at, to.stride, N);
+        for (line, r) in lines.zip(residual.as_chunks::<N>().0) {
+            let Some(line) = line.first_chunk_mut::<N>() else {
+                return;
+            };
+            let mut sums = [S::default(); N];
+            for (sum, (s, &r)) in sums.iter_mut().zip(line.iter().zip(r)) {
                 // A sum past 16 bits saturates, and is clipped all the same.
-                *s = S::from_short(s.short().saturating_add(r).clamp(0, most));
+                *sum = S::from_short(s.short().saturating_add(r).clamp(0, most));
             }
+            *line = sums;
         }
     }
-    let (at, stride) = (plane.at(x, y), plane.width);
-    of_either!(&mut plane.samples, d => add(d, at, stride, n, residual, bit_depth));
+    let most = (1i16 << bit_depth) - 1;
+    match n {
+        4 => sized::<S, 4>(to, residual, most),
+        8 => sized::<S, 8>(to, residual, most),
+        16 => sized::<S, 16>(to, residual, most),
+        _ => sized::<S, 32>(to, residual, most),
+    }
 }
 
 #[cfg(test)]

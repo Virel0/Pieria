@@ -95,11 +95,10 @@ pub(crate) struct Deblock<'a> {
     pub(crate) tools: &'a mut Tools,
 }
 
-/// A 4x4 block beside an edge.
+/// A 4x4 block beside an edge, its place in 4x4 blocks.
 #[derive(Clone, Copy)]
 struct Beside {
     cell: Cell,
-    /// Its place, in 4x4 blocks.
     x4: usize,
     y4: usize,
 }
@@ -110,12 +109,17 @@ struct Blocks<'a> {
     motion: &'a Grid<Motion>,
     ctb_slice: &'a [u32],
     slices: &'a [SliceInfo],
+    /// The slice of every block beside the edges, where they are all of one.
+    only: Option<&'a SliceInfo>,
 }
 
-impl Blocks<'_> {
+impl<'a> Blocks<'a> {
     /// The slice that decoded the coding tree block block `b` is in, if one did.
     #[inline(always)]
-    fn slice(&self, b: Beside) -> Option<&SliceInfo> {
+    fn slice(&self, b: Beside) -> Option<&'a SliceInfo> {
+        if self.only.is_some() {
+            return self.only;
+        }
         let ctb = self.lay.ctb_at(b.x4 * 4, b.y4 * 4);
         let i = self.ctb_slice.get(ctb).copied().unwrap_or(NO_SLICE);
         self.slices.get(i as usize)
@@ -135,15 +139,20 @@ impl Blocks<'_> {
     }
 
     /// Whether the motion of blocks `p` and `q` differs enough to filter between them.
+    #[inline(always)]
     fn moved(&self, p: Beside, q: Beside) -> bool {
         let [mp, mq] = [p, q].map(|b| self.motion.get(b.x4, b.y4));
+        // Most blocks move as those beside them.
+        let same = mp == mq;
+        if same && self.only.is_some() {
+            return false;
+        }
         let [sp, sq] = [p, q].map(|b| self.slice(b));
         let same_slice = match (sp, sq) {
             (Some(a), Some(b)) => std::ptr::eq(a, b),
             _ => false,
         };
-        // Most blocks move as those beside them.
-        if mp == mq && same_slice {
+        if same && same_slice {
             return false;
         }
         let side = |m: Motion, slice: Option<&SliceInfo>| match slice {
@@ -168,19 +177,28 @@ impl Deblock<'_> {
     pub(crate) fn row(&mut self, pic: &mut Current, row: usize) {
         let blocks = 1usize << (self.lay.ctb_log2 - 2);
         let lines = row * blocks..((row + 1) * blocks).min(pic.cells.height);
+        // Whether one slice holds this row of coding tree blocks and the one above.
+        let wide = self.lay.ctbs_wide;
+        let slices = pic
+            .ctb_slice
+            .get(row.saturating_sub(1) * wide..(row + 1) * wide);
+        let only = slices
+            .and_then(|s| s.split_first())
+            .and_then(|(first, rest)| rest.iter().all(|s| s == first).then_some(*first));
         // The size of a picture is a whole number of 8x8 blocks, on whose grid edges lie. Eight
         // lines at a time, so that they are still in the processor's nearest cache for the
         // second edges: those change nothing below their third line, which the vertical edges of
         // the lines after read.
         for y4 in lines.step_by(2) {
-            self.line(pic, y4, Edge::Vertical);
-            self.line(pic, y4, Edge::Horizontal);
+            self.line::<true>(pic, y4, only);
+            self.line::<false>(pic, y4, only);
         }
     }
 
-    /// Filters the edges that run as `edge` says of the 8x8 blocks from line `y4` of 4x4 blocks
-    /// on: their left ones, or their top ones.
-    fn line(&mut self, pic: &mut Current, y4: usize, edge: Edge) {
+    /// Filters the left edges of the 8x8 blocks from line `y4` of 4x4 blocks on if `VERTICAL`, or
+    /// their top ones; `only` is the slice they and the blocks beside them are all of, if they
+    /// are of one.
+    fn line<const VERTICAL: bool>(&mut self, pic: &mut Current, y4: usize, only: Option<u32>) {
         let Current {
             cells,
             motion,
@@ -195,56 +213,54 @@ impl Deblock<'_> {
             motion,
             ctb_slice,
             slices,
+            only: only.and_then(|i| slices.get(i as usize)),
         };
         let (first, second) = (cells.row(y4), cells.row(y4 + 1));
-        let (flag, transform) = match edge {
-            Edge::Vertical => (Cell::LEFT, Cell::LEFT_TRANSFORM),
-            Edge::Horizontal => (Cell::TOP, Cell::TOP_TRANSFORM),
+        let (flag, transform, edge) = if VERTICAL {
+            (Cell::LEFT, Cell::LEFT_TRANSFORM, Edge::Vertical)
+        } else {
+            (Cell::TOP, Cell::TOP_TRANSFORM, Edge::Horizontal)
         };
-        let above = match edge {
-            Edge::Horizontal if y4 > 0 => cells.row(y4 - 1),
+        let above = match y4.checked_sub(1) {
+            Some(y4) if !VERTICAL => cells.row(y4),
             _ => &[],
         };
+        let mut left = [Cell::default(); 2];
         let pairs = first.as_chunks::<2>().0.iter().zip(second.as_chunks().0);
-        for (x4, (&[q0, right], &[below, _])) in (0usize..).step_by(2).zip(pairs) {
+        for (x4, (&[q0, right], &[below, last])) in (0usize..).step_by(2).zip(pairs) {
             // The blocks on the Q side of the edge's two segments, and those on the P side.
-            let (q1, step) = match edge {
-                Edge::Vertical => (below, [0, 1]),
-                Edge::Horizontal => (right, [1, 0]),
-            };
+            let before = std::mem::replace(&mut left, [right, last]);
+            let q1 = if VERTICAL { below } else { right };
             if (q0.edges | q1.edges) & flag == 0 {
                 continue;
             }
-            let ps = match edge {
-                Edge::Vertical => [first, second].map(|r| r.get(x4.wrapping_sub(1))),
-                Edge::Horizontal => [above.get(x4), above.get(x4 + 1)],
+            let ps = if VERTICAL {
+                before
+            } else {
+                let above = above.get(x4..).and_then(|a| a.first_chunk::<2>());
+                above.copied().unwrap_or_default()
             };
-            let ps = ps.map(|p| p.copied().unwrap_or_default());
-            let mut strengths = [0; 2];
-            let mut sides = [[Beside { cell: q0, x4, y4 }; 2]; 2];
-            for (k, (((side, strength), p), q)) in sides
-                .iter_mut()
-                .zip(&mut strengths)
-                .zip(ps)
-                .zip([q0, q1])
-                .enumerate()
-            {
-                let (x4, y4) = (x4 + k * step[0], y4 + k * step[1]);
-                let (px, py) = match edge {
-                    Edge::Vertical => (x4.wrapping_sub(1), y4),
-                    Edge::Horizontal => (x4, y4.wrapping_sub(1)),
+            let side = |p: Cell, q: Cell, x4: usize, y4: usize| {
+                let (px, py) = if VERTICAL {
+                    (x4.wrapping_sub(1), y4)
+                } else {
+                    (x4, y4.wrapping_sub(1))
                 };
                 let p = Beside {
                     cell: p,
                     x4: px,
                     y4: py,
                 };
-                let q = Beside { cell: q, x4, y4 };
-                *side = [p, q];
-                if q.cell.edges & flag != 0 {
-                    *strength = blocks.strength(p, q, q.cell.edges & transform != 0);
+                [p, Beside { cell: q, x4, y4 }]
+            };
+            let (x1, y1) = if VERTICAL { (x4, y4 + 1) } else { (x4 + 1, y4) };
+            let sides = [side(ps[0], q0, x4, y4), side(ps[1], q1, x1, y1)];
+            let strengths = sides.map(|[p, q]| {
+                if q.cell.edges & flag == 0 {
+                    return 0;
                 }
-            }
+                blocks.strength(p, q, q.cell.edges & transform != 0)
+            });
             if strengths != [0; 2]
                 && let Some(slice) = blocks.slice(sides[0][1])
             {
@@ -261,6 +277,7 @@ impl Deblock<'_> {
     /// Filters the edge between the blocks `sides`, P's and Q's for each segment, of the
     /// strengths given: luma and, where the edge is on chroma's grid and between intra blocks,
     /// chroma.
+    #[inline(always)]
     fn edge(
         &mut self,
         planes: &mut [Plane; 3],
@@ -277,24 +294,23 @@ impl Deblock<'_> {
             let tc = TC.get(q.clamp(0, 53) as usize).copied().unwrap_or(0);
             i16::from(tc) * scale
         };
-        let mut rules = Rules {
-            most: ((1 << on.bit_depth) - 1) as i16,
-            ..Rules::default()
-        };
-        let mut qps = [0; 2];
-        let each = rules.beta.iter_mut().zip(&mut rules.tc);
-        for ((((b, tc), keep), qp), ([p, q], strength)) in each
-            .zip(&mut rules.keep)
-            .zip(&mut qps)
-            .zip(sides.into_iter().zip(strengths))
-        {
-            *qp = (i32::from(p.cell.qp) + i32::from(q.cell.qp) + 1) >> 1;
-            if strength > 0 {
-                *b = beta((*qp + (beta_offset << 1)).clamp(0, 51)) as i16 * scale;
-                *tc = tc_of(*qp + 2 * (strength - 1) + (tc_offset << 1));
+        let qps = sides.map(|[p, q]| (i32::from(p.cell.qp) + i32::from(q.cell.qp) + 1) >> 1);
+        // The β and tC of a segment.
+        let limits = |qp: i32, strength: i32| {
+            if strength == 0 {
+                return (0, 0);
             }
-            *keep = [p, q].map(|b| b.cell.has(Cell::UNFILTERED));
-        }
+            let b = beta((qp + (beta_offset << 1)).clamp(0, 51)) as i16 * scale;
+            (b, tc_of(qp + 2 * (strength - 1) + (tc_offset << 1)))
+        };
+        let (b0, t0) = limits(qps[0], strengths[0]);
+        let (b1, t1) = limits(qps[1], strengths[1]);
+        let rules = Rules {
+            beta: [b0, b1],
+            tc: [t0, t1],
+            keep: sides.map(|side| side.map(|b| b.cell.has(Cell::UNFILTERED))),
+            most: ((1 << on.bit_depth) - 1) as i16,
+        };
         let [_, Beside { x4, y4, .. }] = sides[0];
         let [luma, cb, cr] = planes;
         let place = |plane: &Plane, unit: usize| Place {

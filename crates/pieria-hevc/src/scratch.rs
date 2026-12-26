@@ -1,5 +1,6 @@
 //! Buffers a slice's blocks work in, kept from block to block so none is allocated per block.
 
+use crate::intra::Around;
 use crate::plane::Samples;
 
 /// The most samples a transform block holds.
@@ -23,6 +24,8 @@ pub(crate) struct Scratch {
     pub(crate) rows: Vec<i16>,
     /// The samples an interpolation reads, where some lie outside the reference picture.
     pub(crate) window: Samples,
+    /// The samples around an intra block, or nothing while one is predicted.
+    pub(crate) around: Option<Box<Around>>,
 }
 
 impl Default for Scratch {
@@ -34,6 +37,7 @@ impl Default for Scratch {
             predicted: [vec![0; 64 * 64], vec![0; 64 * 64]],
             rows: vec![0; PREDICTION],
             window: Samples::default(),
+            around: None,
         }
     }
 }

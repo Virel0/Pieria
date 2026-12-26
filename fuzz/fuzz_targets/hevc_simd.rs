@@ -3,8 +3,8 @@
 //! bits, and down from what a filter across left, with every filter of luma and chroma, at
 //! every even size up to 64, from samples that end with the last the filter reads; a stage of
 //! the inverse transforms at every size, with any lines and columns used; and on samples of
-//! either kind the deblocking of an edge, the angular predictions, weighted predictions, sample
-//! offsets, and the writing of finished samples from any place on.
+//! either kind the deblocking of an edge, the angular predictions, weighted predictions and
+//! plain ones, residuals, sample offsets, and the writing of finished samples from any place on.
 
 #![no_main]
 
@@ -78,6 +78,10 @@ fn steps(head: &[usize; 8], number: &mut impl FnMut() -> i16) {
             .iter()
             .map(|v| (level + v % rough).min(mask))
             .collect();
+        let field: Vec<u16> = some(256)
+            .iter()
+            .map(|v| (level + v % rough).min(mask))
+            .collect();
         let line = 1 + head[0] % 100;
         let lines = [some(line), some(line), some(line)];
         let mut refs = [0; 97];
@@ -88,6 +92,10 @@ fn steps(head: &[usize; 8], number: &mut impl FnMut() -> i16) {
 
         // A sixth past what predictions reach either way, less than 16 bits hold.
         let from = [0; 2].map(|_| -> Vec<i16> { (0..w * h).map(|_| number()).collect() });
+        // Any numbers or small ones, on samples of any level.
+        let few = if head[6] >> 7 & 1 == 1 { i16::MAX } else { 511 };
+        let residual: Vec<i16> = (0..side * side).map(|_| number() % few).collect();
+        let block: Vec<u16> = (0..side * side).map(|_| number() as u16 & mask).collect();
         let mut small =
             |least: i32, most: i32| least + i32::from(number() as u16) % (most - least + 1);
         let most = if bytes { 7 } else { 31 };
@@ -138,7 +146,27 @@ fn steps(head: &[usize; 8], number: &mut impl FnMut() -> i16) {
                 },
                 &vec![0; w * h],
             ),
+            (Step::Residual(&residual), &block),
+            (
+                Step::Plain {
+                    from: from.each_ref().map(Vec::as_slice),
+                    both: bit(6),
+                    w,
+                },
+                &vec![0; w * h],
+            ),
             (Step::EdgeOffset { lines, offsets }, &room),
+            (
+                Step::LineOffsets {
+                    from: &field,
+                    stride: if bit(6) { 64 } else { line },
+                    class: usize::from(head[2] as u8 % 4),
+                    band: bit(4).then_some(head[2] as u8 % 32),
+                    offsets,
+                    aligned: bit(5),
+                },
+                &field,
+            ),
             (
                 Step::BandOffset {
                     line: lines[0],
