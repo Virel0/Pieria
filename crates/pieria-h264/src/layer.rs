@@ -199,6 +199,8 @@ pub(crate) fn macroblock<E: Entropy>(
     }
     let mut t8 = false;
     let mut chroma_mode = 0;
+    // How an inter macroblock is split, where its motion's making told.
+    let mut shape = None;
     let mut cbp = match ty {
         MbType::I16x16 { cbp, .. } => cbp,
         _ => 0,
@@ -217,7 +219,8 @@ pub(crate) fn macroblock<E: Entropy>(
         inter::no_motion(pic, mb);
     } else {
         set_modes(pic, mb, 2);
-        let small = inter::prediction(e, s, pic, at, ty)?;
+        let (small, known) = inter::prediction(e, s, pic, at, ty)?;
+        shape = known;
         cbp = e.cbp(pic, at, false)?;
         t8 = cbp & 15 != 0
             && s.transform_8x8_mode
@@ -248,7 +251,7 @@ pub(crate) fn macroblock<E: Entropy>(
         m.nonzero = coeffs.nonzero();
         m.dc_coded = u8::from(coeffs.dc_coded) | coeffs.chroma_dc_coded << 1;
     }
-    recon::macroblock::<E::L>(s, pic, mb, ty, coeffs);
+    recon::macroblock::<E::L>(s, pic, mb, (ty, shape), coeffs);
     Ok(())
 }
 
