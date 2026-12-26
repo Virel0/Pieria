@@ -353,9 +353,9 @@ fn edge_offset<S: Sample>(
         .copied()
         .unwrap_or_default();
     let count = b.to - b.from;
-    for line in 0..count {
-        // Whether each neighbour of the first column, of those between, and of the last may be
-        // read: a neighbour above or below the block, or beside it, is another block's.
+    // Whether each neighbour of the first column of a line, of those between, and of the last may
+    // be read: a neighbour above or below the block, or beside it, is another block's.
+    let reach = |line: usize| {
         let mut may = [true; 3];
         for [dx, dy] in sides {
             let row = match dy {
@@ -372,6 +372,17 @@ fn edge_offset<S: Sample>(
             may[1] &= row[1];
             may[2] &= if dx > 0 { row[2] && !b.cut[0] } else { row[1] };
         }
+        may
+    };
+    // The lines between the first and the last all reach the same.
+    let ends = [reach(0), reach(count - 1)];
+    let between = if count > 2 { reach(1) } else { ends[1] };
+    for line in 0..count {
+        let may = match line {
+            0 => ends[0],
+            _ if line == count - 1 => ends[1],
+            _ => between,
+        };
         let away = |[dx, dy]: [i32; 2]| dy as isize * stride as isize + dx as isize;
         // Columns that may be offset: those between with the first and the last where these may
         // be too, or else the first alone and the last alone.

@@ -9,11 +9,14 @@ use std::arch::x86_64::{
     _mm_sub_epi8, _mm_sub_epi16, _mm_xor_si128,
 };
 
-use super::{load, unload};
+use super::{load, narrow, wide};
 use crate::plane::{Part, PartMut, Sample};
 
 /// Bytes in a register.
 const BYTES: usize = 16;
+
+/// 16-bit samples in one.
+const WORDS: usize = 8;
 
 /// Sixteen bytes from an array.
 #[inline]
@@ -29,14 +32,6 @@ fn load_bytes(v: &[u8; BYTES]) -> __m128i {
 fn put_bytes(to: &mut [u8; BYTES], v: __m128i) {
     // SAFETY: the store writes the 16 bytes of the array.
     unsafe { _mm_storeu_si128(to.as_mut_ptr().cast::<__m128i>(), v) };
-}
-
-/// Where registers of `each` samples start in a line of `len`: one after another, and a last one
-/// that ends with the line, some of whose samples are the one before's too.
-#[inline(always)]
-fn starts(len: usize, each: usize) -> impl Iterator<Item = usize> {
-    let last = len.saturating_sub(each);
-    (0..last).step_by(each).chain(std::iter::once(last))
 }
 
 /// A table of offsets to look up: as bytes, or if `wide` as 16-bit numbers. An offset is at most
@@ -73,8 +68,36 @@ fn moved(v: __m128i, offset: __m128i, most: __m128i) -> __m128i {
     _mm_min_epi16(v, most)
 }
 
+/// Sixteen bytes `s` whose neighbours are `a` and `b`, offset by `table` and less 128, as `half`
+/// takes off.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn edge_bytes([s, a, b]: [&[u8; BYTES]; 3], table: __m128i, half: __m128i) -> __m128i {
+    // Bytes less 128, which signed comparisons and saturation take in their order.
+    let v = _mm_xor_si128(load_bytes(s), half);
+    let a = _mm_xor_si128(load_bytes(a), half);
+    let b = _mm_xor_si128(load_bytes(b), half);
+    // A comparison that holds is -1.
+    let above = _mm_add_epi8(_mm_cmpgt_epi8(v, a), _mm_cmpgt_epi8(v, b));
+    let below = _mm_add_epi8(_mm_cmpgt_epi8(a, v), _mm_cmpgt_epi8(b, v));
+    let kind = _mm_add_epi8(_mm_sub_epi8(below, above), _mm_set1_epi8(2));
+    _mm_adds_epi8(v, _mm_shuffle_epi8(table, kind))
+}
+
+/// Eight 16-bit samples `s` whose neighbours are `a` and `b`, offset by `table`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn edge_words(near: [&[u16; WORDS]; 3], table: __m128i, most: __m128i) -> __m128i {
+    let [v, a, b] = near.map(|l| wide(l));
+    let above = _mm_add_epi16(_mm_cmpgt_epi16(v, a), _mm_cmpgt_epi16(v, b));
+    let below = _mm_add_epi16(_mm_cmpgt_epi16(a, v), _mm_cmpgt_epi16(b, v));
+    let kind = _mm_add_epi16(_mm_sub_epi16(below, above), _mm_set1_epi16(2));
+    moved(v, look_up(table, kind), most)
+}
+
 /// [`crate::simd::edge_line`] with SSE4.1; false, with nothing done, for a line shorter than a
-/// register or lines of other lengths.
+/// register or lines of other lengths. Whole registers go first, and then the line's last one,
+/// some of whose samples may have gone already.
 #[target_feature(enable = "sse4.1")]
 pub(in crate::simd) fn edge_line<S: Sample>(
     [s, n0, n1]: [&[S]; 3],
@@ -83,44 +106,45 @@ pub(in crate::simd) fn edge_line<S: Sample>(
     most: i16,
 ) -> bool {
     let len = s.len();
-    if size_of_val(s) < BYTES || [n0.len(), n1.len(), out.len()] != [len; 3] {
+    if n0.len() != len || n1.len() != len || out.len() != len {
         return false;
     }
     let offsets = [valley, up, 0, down, peak];
     match (S::part(s), S::part(n0), S::part(n1), S::part_mut(out)) {
-        (Part::Bytes(s), Part::Bytes(n0), Part::Bytes(n1), PartMut::Bytes(out)) => {
-            let (table, two) = (table(offsets, false), _mm_set1_epi8(2));
-            // Bytes less 128, which signed comparisons and saturation take in their order.
-            let half = _mm_set1_epi8(-128);
-            for at in starts(len, BYTES) {
-                let eight = [s, n0, n1].map(|l| l.get(at..).and_then(|l| l.first_chunk()));
-                let to = out.get_mut(at..).and_then(|l| l.first_chunk_mut());
-                if let ([Some(s), Some(a), Some(b)], Some(to)) = (eight, to) {
-                    let v = _mm_xor_si128(load_bytes(s), half);
-                    let a = _mm_xor_si128(load_bytes(a), half);
-                    let b = _mm_xor_si128(load_bytes(b), half);
-                    // A comparison that holds is -1.
-                    let above = _mm_add_epi8(_mm_cmpgt_epi8(v, a), _mm_cmpgt_epi8(v, b));
-                    let below = _mm_add_epi8(_mm_cmpgt_epi8(a, v), _mm_cmpgt_epi8(b, v));
-                    let kind = _mm_add_epi8(_mm_sub_epi8(below, above), two);
-                    let v = _mm_adds_epi8(v, _mm_shuffle_epi8(table, kind));
-                    put_bytes(to, _mm_xor_si128(v, half));
-                }
+        (Part::Bytes(s), Part::Bytes(a), Part::Bytes(b), PartMut::Bytes(out)) => {
+            let (table, half) = (table(offsets, false), _mm_set1_epi8(-128));
+            let ends = [s.last_chunk(), a.last_chunk(), b.last_chunk()];
+            let [Some(s_end), Some(a_end), Some(b_end)] = ends else {
+                return false;
+            };
+            let near = s.as_chunks().0.iter().zip(a.as_chunks().0);
+            let near = near.zip(b.as_chunks().0);
+            for (((s, a), b), to) in near.zip(out.as_chunks_mut().0) {
+                let v = edge_bytes([s, a, b], table, half);
+                put_bytes(to, _mm_xor_si128(v, half));
+            }
+            if !len.is_multiple_of(BYTES)
+                && let Some(to) = out.last_chunk_mut()
+            {
+                let v = edge_bytes([s_end, a_end, b_end], table, half);
+                put_bytes(to, _mm_xor_si128(v, half));
             }
         }
-        (Part::Words(s), Part::Words(n0), Part::Words(n1), PartMut::Words(out)) => {
-            let (table, two) = (table(offsets, true), _mm_set1_epi16(2));
-            let most = _mm_set1_epi16(most);
-            for at in starts(len, BYTES / 2) {
-                let eight = [s, n0, n1].map(|l| l.get(at..).and_then(|l| l.first_chunk::<8>()));
-                let to = out.get_mut(at..).and_then(|l| l.first_chunk_mut());
-                if let ([Some(s), Some(a), Some(b)], Some(to)) = (eight, to) {
-                    let [v, a, b] = [s, a, b].map(|l| load(&l.map(|v| v as i16)));
-                    let above = _mm_add_epi16(_mm_cmpgt_epi16(v, a), _mm_cmpgt_epi16(v, b));
-                    let below = _mm_add_epi16(_mm_cmpgt_epi16(a, v), _mm_cmpgt_epi16(b, v));
-                    let kind = _mm_add_epi16(_mm_sub_epi16(below, above), two);
-                    *to = unload(moved(v, look_up(table, kind), most)).map(|v| v as u16);
-                }
+        (Part::Words(s), Part::Words(a), Part::Words(b), PartMut::Words(out)) => {
+            let (table, most) = (table(offsets, true), _mm_set1_epi16(most));
+            let ends = [s.last_chunk(), a.last_chunk(), b.last_chunk()];
+            let [Some(s_end), Some(a_end), Some(b_end)] = ends else {
+                return false;
+            };
+            let near = s.as_chunks().0.iter().zip(a.as_chunks().0);
+            let near = near.zip(b.as_chunks().0);
+            for (((s, a), b), to) in near.zip(out.as_chunks_mut().0) {
+                narrow(edge_words([s, a, b], table, most), to);
+            }
+            if !len.is_multiple_of(WORDS)
+                && let Some(to) = out.last_chunk_mut()
+            {
+                narrow(edge_words([s_end, a_end, b_end], table, most), to);
             }
         }
         _ => return false,
@@ -129,7 +153,7 @@ pub(in crate::simd) fn edge_line<S: Sample>(
 }
 
 /// [`crate::simd::band_line`] with SSE4.1; false, with nothing done, for a line shorter than a
-/// register or lines of two lengths.
+/// register or lines of two lengths. It goes as [`edge_line`] does.
 #[target_feature(enable = "sse4.1")]
 pub(in crate::simd) fn band_line<S: Sample>(
     s: &[S],
@@ -139,50 +163,60 @@ pub(in crate::simd) fn band_line<S: Sample>(
     bit_depth: u32,
 ) -> bool {
     let len = s.len();
-    if size_of_val(s) < BYTES || out.len() != len {
+    if out.len() != len {
         return false;
     }
     let [o0, o1, o2, o3] = offsets;
     let offsets = [o0, o1, o2, o3, 0];
-    let last = _mm_set1_epi8(31);
     match (S::part(s), S::part_mut(out)) {
         (Part::Bytes(s), PartMut::Bytes(out)) => {
+            let Some(end) = s.last_chunk() else {
+                return false;
+            };
             let (table, first) = (table(offsets, false), _mm_set1_epi8(position as i8));
+            let last = _mm_set1_epi8(31);
             let (half, past) = (_mm_set1_epi8(-128), _mm_set1_epi8(0x70));
-            for at in starts(len, BYTES) {
-                let (from, to) = (s.get(at..), out.get_mut(at..));
-                if let (Some(s), Some(to)) = (
-                    from.and_then(|l| l.first_chunk()),
-                    to.and_then(|l| l.first_chunk_mut()),
-                ) {
-                    let v = load_bytes(s);
-                    let band = _mm_and_si128(_mm_srli_epi16::<3>(v), last);
-                    let band = _mm_and_si128(_mm_sub_epi8(band, first), last);
-                    // Past 15 the top bit is set, for which a shuffle gives 0.
-                    let offset = _mm_shuffle_epi8(table, _mm_adds_epu8(band, past));
-                    let v = _mm_adds_epi8(_mm_xor_si128(v, half), offset);
-                    put_bytes(to, _mm_xor_si128(v, half));
-                }
+            let offset = |s: &[u8; BYTES]| {
+                let v = load_bytes(s);
+                let band = _mm_and_si128(_mm_srli_epi16::<3>(v), last);
+                let band = _mm_and_si128(_mm_sub_epi8(band, first), last);
+                // Past 15 the top bit is set, for which a shuffle gives 0.
+                let offset = _mm_shuffle_epi8(table, _mm_adds_epu8(band, past));
+                let v = _mm_adds_epi8(_mm_xor_si128(v, half), offset);
+                _mm_xor_si128(v, half)
+            };
+            for (s, to) in s.as_chunks().0.iter().zip(out.as_chunks_mut().0) {
+                put_bytes(to, offset(s));
+            }
+            if !len.is_multiple_of(BYTES)
+                && let Some(to) = out.last_chunk_mut()
+            {
+                put_bytes(to, offset(end));
             }
         }
         (Part::Words(s), PartMut::Words(out)) => {
+            let Some(end) = s.last_chunk() else {
+                return false;
+            };
             let (table, first) = (table(offsets, true), _mm_set1_epi16(i16::from(position)));
             let last = _mm_set1_epi16(31);
             let shift = _mm_cvtsi32_si128(bit_depth as i32 - 5);
             let most = _mm_set1_epi16((1 << bit_depth) - 1);
             let four = _mm_set1_epi16(4);
-            for at in starts(len, BYTES / 2) {
-                let (from, to) = (s.get(at..), out.get_mut(at..));
-                if let (Some(s), Some(to)) = (
-                    from.and_then(|l| l.first_chunk::<8>()),
-                    to.and_then(|l| l.first_chunk_mut()),
-                ) {
-                    let v = load(&s.map(|v| v as i16));
-                    let band = _mm_sub_epi16(_mm_srl_epi16(v, shift), first);
-                    // The table's fifth offset is 0, for every other band.
-                    let band = _mm_min_epi16(_mm_and_si128(band, last), four);
-                    *to = unload(moved(v, look_up(table, band), most)).map(|v| v as u16);
-                }
+            let offset = |s: &[u16; WORDS]| {
+                let v = wide(s);
+                let band = _mm_sub_epi16(_mm_srl_epi16(v, shift), first);
+                // The table's fifth offset is 0, for every other band.
+                let band = _mm_min_epi16(_mm_and_si128(band, last), four);
+                moved(v, look_up(table, band), most)
+            };
+            for (s, to) in s.as_chunks().0.iter().zip(out.as_chunks_mut().0) {
+                narrow(offset(s), to);
+            }
+            if !len.is_multiple_of(WORDS)
+                && let Some(to) = out.last_chunk_mut()
+            {
+                narrow(offset(end), to);
             }
         }
         _ => return false,
