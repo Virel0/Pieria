@@ -43,6 +43,73 @@ fn scaled(settings: &Settings, picture: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A picture given a row at a time, which notes the rows asked for.
+struct ByRow<'a> {
+    picture: &'a [u8],
+    settings: Settings,
+    asked: std::sync::Mutex<Vec<(bool, usize)>>,
+}
+
+impl Rows for ByRow<'_> {
+    fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        let [w, h] = self.settings.input.map(|s| s as usize);
+        let bytes = if self.settings.depth > 8 { 2 } else { 1 };
+        let (start, wide) = match chroma {
+            true => (w * h, 2 * w.div_ceil(2)),
+            false => (0, w),
+        };
+        let at = (start + y * wide) * bytes;
+        out.copy_from_slice(&self.picture[at..at + wide * bytes]);
+        self.asked.lock().unwrap().push((chroma, y));
+    }
+}
+
+/// Rows asked for one at a time make the picture that all of them at once do, on one thread each
+/// once and in order, and a picture after another has rows of its own.
+#[test]
+fn a_picture_read_by_rows_comes_out_the_same() {
+    let tone_mapped = tone_mapped(Transfer::Pq, [0.0, 1000.0]);
+    let sizes = [
+        ([64, 48], [64, 48]),
+        ([65, 47], [33, 24]),
+        ([64, 48], [8, 6]),
+        ([16, 16], [50, 40]),
+        ([3, 1], [5, 7]),
+    ];
+    for (depth, colour) in [(8, Colour::Keep), (10, Colour::Keep), (10, tone_mapped)] {
+        for (input, output) in sizes {
+            let settings = Settings {
+                depth,
+                colour,
+                ..settings(input, output)
+            };
+            for threads in [1, 3] {
+                let threads = Threads::new(threads);
+                let mut scaler = Scaler::threaded(&settings, threads, &Limits::default()).unwrap();
+                for seed in [3, 4] {
+                    let picture = noise(&settings, seed);
+                    let given = ByRow {
+                        picture: &picture,
+                        settings,
+                        asked: std::sync::Mutex::default(),
+                    };
+                    let mut out = vec![7; 3];
+                    scaler.rows(&given, &mut out).unwrap();
+                    assert!(out == scaled(&settings, &picture), "{settings:?}, {seed}");
+                    let asked = given.asked.into_inner().unwrap();
+                    for (chroma, high) in [(false, input[1]), (true, input[1].div_ceil(2))] {
+                        let rows = asked.iter().filter(|a| a.0 == chroma).map(|a| a.1);
+                        let rows: Vec<usize> = rows.collect();
+                        if colour == Colour::Keep {
+                            assert_eq!(rows, (0..high as usize).collect::<Vec<_>>());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_picture_of_its_own_size_stays_as_it_is() {
     for size in [[1, 1], [16, 16], [37, 21]] {

@@ -8,7 +8,7 @@ use pieria_core::Error;
 
 use crate::Settings;
 use crate::plain::{ACROSS, Mix};
-use crate::plane::{Plane, Scratch};
+use crate::plane::{Plane, Scratch, Source};
 use crate::simd::{self, Level};
 use crate::tone::{Coding, NOT_CODED, Tone};
 
@@ -264,11 +264,11 @@ impl Coloured {
         }
     }
 
-    /// Makes `picture`, samples of `depth` bits, into `out`, in as many equal shares as there are
+    /// Makes the picture whose luma and chroma are given, samples of `depth` bits, into `out`, in as many equal shares as there are
     /// threads: the calling thread takes what those started leave.
     pub(crate) fn picture(
         &mut self,
-        picture: (&[u8], u8),
+        picture: ([Source<'_>; 2], u8),
         out: &mut [u8],
         level: Level,
     ) -> Result<(), Error> {
@@ -293,6 +293,7 @@ impl Coloured {
         let work = || {
             let next = || left.lock().ok().and_then(|mut left| left.pop());
             while let Some((hand, bands)) = next() {
+                hand.scratch.begin();
                 self.bands(hand, picture, bands, level);
             }
         };
@@ -310,14 +311,11 @@ impl Coloured {
     fn bands(
         &self,
         hand: &mut Hand,
-        (picture, depth): (&[u8], u8),
+        ([luma, chroma], depth): ([Source<'_>; 2], u8),
         [(luma_from, luma_out), (chroma_from, chroma_out)]: [Band<'_>; 2],
         level: Level,
     ) {
         let [at_luma, at_chroma] = &self.luma;
-        let [wide, high] = at_luma.size;
-        let bytes = if depth > 8 { 2 } else { 1 };
-        let (luma, chroma) = picture.split_at(wide * high * bytes);
         let [wide, _] = at_luma.output();
         let Hand {
             scratch,

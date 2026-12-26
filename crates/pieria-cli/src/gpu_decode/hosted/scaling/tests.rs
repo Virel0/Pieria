@@ -29,7 +29,12 @@ fn burned(
     };
     let settings = process.settings(frame.size, 10);
     scaling
-        .picture(&frame, (&settings, process), bitmaps, &mut sink)
+        .picture(
+            (&frame, None),
+            (&settings, process),
+            bitmaps,
+            (None, &mut sink),
+        )
         .map_err(|s| s.failure.code)?;
     got
 }

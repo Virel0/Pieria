@@ -1,14 +1,14 @@
 //! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places,
 //! a filter and a change of colours the first bytes choose, some of them refused: nothing panics,
 //! a picture comes out whole, the vector code gives its twins' bytes, as does every count of
-//! threads, and where colours are kept samples here and there are as near as integers allow to the
-//! filters' sums in 64-bit floats.
+//! threads and the picture read a row at a time, and where colours are kept samples here and there
+//! are as near as integers allow to the filters' sums in 64-bit floats.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::{Limits, Threads};
-use pieria_scale::{Colour, Filter, Matrix, Scaler, Settings, Transfer, twins};
+use pieria_scale::{Colour, Filter, Matrix, Rows, Scaler, Settings, Transfer, twins};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[w, h, to_w, to_h, form, sited], bytes)) = data.split_first_chunk::<6>() else {
@@ -47,11 +47,16 @@ fuzz_target!(|data: &[u8]| {
             }
         })
         .collect();
+    let by_row = ByRow(&settings, &picture);
     let mut first: Option<Vec<u8>> = None;
     for mut scaler in scalers {
+        // Read a row at a time it's the same picture.
+        let mut rows = Vec::new();
+        assert!(scaler.rows(&by_row, &mut rows).is_ok());
         let mut out = Vec::new();
         assert!(scaler.picture(&picture, &mut out).is_ok());
         assert_eq!(out.len(), samples(output));
+        assert!(rows == out, "{settings:?}");
         match &first {
             Some(first) => assert!(*first == out, "{settings:?}"),
             None => first = Some(out),
@@ -63,6 +68,8 @@ fuzz_target!(|data: &[u8]| {
         let mut scaler = Scaler::threaded(&settings, threads, &Limits::default()).unwrap();
         let mut out = Vec::new();
         assert!(scaler.picture(&picture, &mut out).is_ok());
+        assert_eq!(first.as_ref(), Some(&out));
+        assert!(scaler.rows(&by_row, &mut out).is_ok());
         assert_eq!(first.as_ref(), Some(&out));
     }
     let Some(out) = first.filter(|_| settings.colour == Colour::Keep) else {
@@ -79,6 +86,22 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 });
+
+/// A picture given a row at a time.
+struct ByRow<'a>(&'a Settings, &'a [u8]);
+
+impl Rows for ByRow<'_> {
+    fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        let [w, h] = self.0.input.map(|side| side as usize);
+        let start = if chroma {
+            w * h + y * w.next_multiple_of(2)
+        } else {
+            y * w
+        };
+        let at = start * if self.0.depth > 8 { 2 } else { 1 };
+        out.copy_from_slice(&self.1[at..at + out.len()]);
+    }
+}
 
 /// What the first bytes make of colours: numbers no matrix and no display has are among them.
 fn colour(kind: u8, bytes: &[u8]) -> Colour {

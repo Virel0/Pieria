@@ -143,3 +143,27 @@ after `scale`. It draws text with `subtitles` and lays picture subtitles over wi
   work one can ask for.
   It takes 39 ms of processor time more for a picture than PQ does, and is still faster than it
   plays.
+
+## Without the copies around the scaler
+
+The scaler reads its rows from the decoder's own pictures, and hands what it makes to the encoder in
+the same buffer ([processor-scaling.md](../decisions/processor-scaling.md)). Each build, without and
+with this, was made three times, with the compiler's default alignment, with functions aligned to 64
+bytes and with blocks aligned to 32, and each binary ran once, in turn. The means of the three:
+
+| Job | Wall before (s) | after | Processor before (s) | after | Peak memory before (MiB) | after |
+|---|---:|---:|---:|---:|---:|---:|
+| H.264 1920x1080, to 720 rows | 24.45 | 23.94 | 95.3 | 93.8 | 130 | 126 |
+| H.265 1920x1080, 10 bits, to 720 rows | 26.78 | 26.26 | 103.9 | 102.6 | 129 | 122 |
+| H.264 with many cuts, to 720 rows | 25.97 | 25.92 | 99.5 | 98.5 | 152 | 147 |
+| H.264 1920x1080, at its own size | 37.44 | 37.56 | 145.7 | 145.7 | 191 | 192 |
+| PQ 3840x2160, to 1080 rows | 40.16 | 40.15 | 153.4 | 152.5 | 364 | 363 |
+
+- **Scaled jobs** take 1 to 2 % less processor time, and 4K with tone mapping 0.5 %, which one run a
+  binary can't tell from noise. Two of the five are shorter by the clock.
+- **At its own size** the runs of one build lay up to 2.2 s apart. Three more rounds, alternating
+  between the two builds of default alignment, gave 36.96 s before and 36.57 after, the later build
+  ahead in each round.
+- **The copy looked dearer than it was**: for 4K it took 11.5 s of the 152 s of processor time in a
+  build that timed it. The scaler now reads the picture from memory itself, which is probably where
+  most of that time went.

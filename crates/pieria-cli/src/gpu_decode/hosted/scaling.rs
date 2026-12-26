@@ -10,8 +10,10 @@ use pieria_gpu::picture::{
 };
 use pieria_scale::Scaler;
 
+use super::super::cpu::held::Held;
 use super::super::run::Stopped;
 use super::super::{Sink, failure as decoding};
+use super::{Buffers, hand_on};
 use crate::Failure;
 
 /// The exit status and message for `e`, which is no GPU's where the processor says it.
@@ -22,6 +24,9 @@ fn failure(e: DecodeError) -> Failure {
     }
 }
 
+/// A frame, and where the decoder has it if it stays there.
+type Given<'f> = (&'f Frame<'f>, Option<&'f Held<'f>>);
+
 /// The scaler, and the picture it made last.
 pub(super) struct Scaling<'g> {
     limits: Limits,
@@ -30,9 +35,12 @@ pub(super) struct Scaling<'g> {
     scaled: Vec<u8>,
     /// What lays subtitles over it, and what it was made for.
     burned: Option<(Burned, Settings, Process)>,
-    /// What pictures of Dolby Vision profile 5 are taken by, and the last one composed.
+    /// What pictures of Dolby Vision profile 5 are taken by, and the last one's base layer
+    /// and itself composed.
     #[cfg(feature = "dolby-vision-5")]
     pub(super) reshaping: Option<Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>>,
+    #[cfg(feature = "dolby-vision-5")]
+    base: Vec<u8>,
     #[cfg(feature = "dolby-vision-5")]
     composed: Vec<u8>,
     /// Without them, nothing lives as long as this.
@@ -50,6 +58,8 @@ impl Scaling<'_> {
             #[cfg(feature = "dolby-vision-5")]
             reshaping: None,
             #[cfg(feature = "dolby-vision-5")]
+            base: Vec::new(),
+            #[cfg(feature = "dolby-vision-5")]
             composed: Vec::new(),
             #[cfg(not(feature = "dolby-vision-5"))]
             of: std::marker::PhantomData,
@@ -59,27 +69,33 @@ impl Scaling<'_> {
     /// Hands `frame` to `sink` as `settings` say, `bitmaps` laid over it as `process` does, or as it
     /// is where neither changes anything. What the
     /// scaler doesn't do is refused (status 4): anything but 8 bits put out, or another range unless
-    /// tone-mapped.
+    /// tone-mapped. A frame `held` where the decoder has it is read there, a row at a time.
     pub(super) fn picture(
         &mut self,
-        frame: &Frame<'_>,
+        (frame, held): Given<'_>,
         (settings, process): (&Settings, &Process),
         bitmaps: Vec<Bitmap>,
-        sink: &mut Sink<'_>,
+        (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),
     ) -> Result<(), Stopped> {
         let written = |e: std::io::Error| Stopped::from(failure(DecodeError::Write(e.kind())));
-        if !self.reshaped(frame, settings)? {
+        if !self.reshaped((frame, held), settings)? {
             let kept = settings.input == settings.output && settings.colour == Colour::Keep;
-            if kept && bitmaps.is_empty() {
-                return sink(frame).map_err(written);
-            }
             if kept {
-                self.scaled.clear();
-                self.scaled.extend_from_slice(frame.data);
+                match held {
+                    Some(held) => held.pack(&mut self.scaled),
+                    None if bitmaps.is_empty() => return sink(frame).map_err(written),
+                    None => {
+                        self.scaled.clear();
+                        self.scaled.extend_from_slice(frame.data);
+                    }
+                }
             } else {
-                scaler_for(&mut self.scaler, settings, &self.limits)?
-                    .picture(frame.data, &mut self.scaled)
-                    .map_err(crate::failure)?;
+                let scaler = scaler_for(&mut self.scaler, settings, &self.limits)?;
+                match held {
+                    Some(held) => scaler.rows(held, &mut self.scaled),
+                    None => scaler.picture(frame.data, &mut self.scaled),
+                }
+                .map_err(crate::failure)?;
             }
         }
         if !bitmaps.is_empty() {
@@ -87,10 +103,9 @@ impl Scaling<'_> {
         }
         let scaled = Frame {
             size: settings.output.size,
-            data: &self.scaled,
             ..*frame
         };
-        sink(&scaled).map_err(written)
+        hand_on(&scaled, &mut self.scaled, (buffers, sink)).map_err(written)
     }
 
     /// Lays `bitmaps` over the picture made last.
@@ -118,7 +133,7 @@ impl Scaling<'_> {
 
     /// Without Dolby Vision profile 5, every picture is what it was decoded as.
     #[cfg(not(feature = "dolby-vision-5"))]
-    fn reshaped(&mut self, _: &Frame<'_>, _: &Settings) -> Result<bool, Stopped> {
+    fn reshaped(&mut self, _: Given<'_>, _: &Settings) -> Result<bool, Stopped> {
         Ok(false)
     }
 
@@ -127,7 +142,7 @@ impl Scaling<'_> {
     /// tone-mapped. It's composed at its own size, and its colours are converted after scaling,
     /// straight to light.
     #[cfg(feature = "dolby-vision-5")]
-    fn reshaped(&mut self, frame: &Frame<'_>, settings: &Settings) -> Result<bool, Stopped> {
+    fn reshaped(&mut self, (frame, held): Given<'_>, settings: &Settings) -> Result<bool, Stopped> {
         let Some(reshaping) = self.reshaping.as_mut() else {
             return Ok(false);
         };
@@ -141,8 +156,15 @@ impl Scaling<'_> {
         }
         let threads = Threads::default();
         let size = frame.size;
+        let base = match held {
+            Some(held) => {
+                held.pack(&mut self.base);
+                &self.base
+            }
+            None => frame.data,
+        };
         quick
-            .picture(frame.data, size, threads, &mut self.composed)
+            .picture(base, size, threads, &mut self.composed)
             .map_err(crate::failure)?;
         let mut settings = *settings;
         settings.input.bit_depth = composed;

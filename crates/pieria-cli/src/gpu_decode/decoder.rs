@@ -294,6 +294,14 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Has pictures on the processor handed over through `buffers` rather than copied, where they
+    /// can be.
+    pub(crate) fn set_buffers(&mut self, buffers: std::rc::Rc<super::hosted::Buffers>) {
+        if let Self::Hosted(d) = self {
+            d.set_buffers(buffers);
+        }
+    }
+
     /// Has VA-API's H.264, H.265 and MPEG-2 decoders lend their pictures to `to` on the GPU rather than
     /// read them out, where it may hold `spare` at once; each then reaches the sink without
     /// samples, right after. Whether it does: the other decoders' pictures come in host memory.

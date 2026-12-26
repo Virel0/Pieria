@@ -65,9 +65,18 @@ are laid over them there.
   status 4, as for H.264, whose decoder refuses it.
 - **`--tonemap` with another `--matrix` than BT.709's** is refused (status 4), here and on a GPU, as
   tone mapping puts out BT.709. It was ignored before.
-- **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for the decoder's workers most of the time, and
-  scales a picture as each is handed on; a job has the encoder's threads and the decoder's already.
-  Times are in `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
+- **Read a row at a time from the decoder's own picture** (H.264 and H.265): the decoder used to copy
+  each picture whole, and the scaler read it back from memory. It now asks for the rows around the
+  one it makes (`Rows`), laid out as NV12 or P010, and holds only those, so they stay in the
+  processor's caches. Dolby Vision's curves and pictures of their own size still take a whole copy,
+  as do AV1's and MPEG-2's pictures.
+- **Handed to the encoder in the buffer it was made in**, and the buffer comes back for a later
+  picture, so nothing is copied in between.
+- **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for
+  the decoder's workers most of the time, and scales a picture as each is handed on; a job has the
+  encoder's threads and the decoder's already. They keep four cores 97 to 98 % busy, so a thread for
+  scaling would have nothing to win. Times are in
+  `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
 - **Burned-in subtitles** (`--subtitles`) are blended as the composite shader does (`gpu-burn-in.md`),
   by `pieria_gpu::picture::burn::Burned`. Bitmaps stay the same for seconds and cover little, so what
   all of them add to each sample and let through is worked out in floats once, when they change, and
