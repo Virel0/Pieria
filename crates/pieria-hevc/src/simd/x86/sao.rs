@@ -9,6 +9,7 @@ use std::arch::x86_64::{
     _mm_sub_epi8, _mm_sub_epi16, _mm_xor_si128,
 };
 
+use super::stream::{CACHE_LINE, fence, store, stream};
 use super::{load, narrow, wide};
 use crate::plane::{Part, PartMut, Sample};
 use crate::sao::Area;
@@ -130,7 +131,7 @@ pub(in crate::simd) fn edge_line<S: Sample>(
     offsets: [i16; 4],
     most: i16,
 ) -> bool {
-    edge(near, out, Edge::new::<S>(offsets, most))
+    edge::<S, false>(near, out, Edge::new::<S>(offsets, most))
 }
 
 /// [`crate::simd::edge_lines`] with SSE4.1; false, with nothing done, for lines shorter than a
@@ -148,19 +149,43 @@ pub(in crate::simd) fn edge_lines<S: Sample>(
         return false;
     }
     let by = Edge::new::<S>(offsets, most);
+    // Lines that fill cache lines whole, as those inside a picture mostly do, go past the caches
+    // like the samples copied beside them ([`super::stream`]).
+    let place = out.get(area.to..).map_or(1, |o| o.as_ptr().addr());
+    let bytes = (area.w | area.stride) * size_of::<S>();
+    let past = (place | bytes).is_multiple_of(CACHE_LINE);
     for line in 0..area.lines {
         if let Some((near, out)) = area.line(line, src, out, away) {
-            edge(near, out, by);
+            if past {
+                edge::<S, true>(near, out, by);
+            } else {
+                edge::<S, false>(near, out, by);
+            }
         }
+    }
+    if past {
+        fence();
     }
     true
 }
 
-/// A line of [`edge_line`]. Whole registers go first, and then the line's last one, some of whose
-/// samples may have gone already.
+/// Stores `v` at `to`, past the caches if `PAST`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn edge<S: Sample>([s, n0, n1]: [&[S]; 3], out: &mut [S], by: Edge) -> bool {
+fn put<S: Sample, const N: usize, const PAST: bool>(to: &mut [S; N], v: __m128i) {
+    if PAST {
+        stream(to, v);
+    } else {
+        store(to, v);
+    }
+}
+
+/// A line of [`edge_line`]. Whole registers go first, and then the line's last one, some of whose
+/// samples may have gone already. If `PAST`, the whole ones go past the caches, for which the
+/// caller fences before it returns.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn edge<S: Sample, const PAST: bool>([s, n0, n1]: [&[S]; 3], out: &mut [S], by: Edge) -> bool {
     let Edge { table, bound } = by;
     let len = s.len();
     if n0.len() != len || n1.len() != len || out.len() != len {
@@ -176,7 +201,7 @@ fn edge<S: Sample>([s, n0, n1]: [&[S]; 3], out: &mut [S], by: Edge) -> bool {
             let near = near.zip(b.as_chunks().0);
             for (((s, a), b), to) in near.zip(out.as_chunks_mut().0) {
                 let v = edge_bytes([s, a, b], table, bound);
-                put_bytes(to, _mm_xor_si128(v, bound));
+                put::<u8, BYTES, PAST>(to, _mm_xor_si128(v, bound));
             }
             if !len.is_multiple_of(BYTES)
                 && let Some(to) = out.last_chunk_mut()
@@ -193,7 +218,7 @@ fn edge<S: Sample>([s, n0, n1]: [&[S]; 3], out: &mut [S], by: Edge) -> bool {
             let near = s.as_chunks().0.iter().zip(a.as_chunks().0);
             let near = near.zip(b.as_chunks().0);
             for (((s, a), b), to) in near.zip(out.as_chunks_mut().0) {
-                narrow(edge_words([s, a, b], table, bound), to);
+                put::<u16, WORDS, PAST>(to, edge_words([s, a, b], table, bound));
             }
             if !len.is_multiple_of(WORDS)
                 && let Some(to) = out.last_chunk_mut()

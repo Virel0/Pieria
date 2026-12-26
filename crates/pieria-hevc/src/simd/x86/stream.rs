@@ -11,11 +11,14 @@ use super::{half, wide};
 use crate::plane::{Part, PartMut, Sample, lines, lines_mut};
 use crate::sao::Area;
 
+/// Bytes in a line of the processor's caches.
+pub(super) const CACHE_LINE: usize = 64;
+
 /// Stores `v` at `to`, past the caches where `to` lies on a register's place. The caller fences
 /// before it returns.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn stream<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
+pub(super) fn stream<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
     const { assert!(size_of::<[S; N]>() == 16) };
     let past = to.as_mut_ptr().cast::<__m128i>();
     // Miri doesn't know the instruction.
@@ -31,7 +34,7 @@ fn stream<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
 /// Stores `v` at `to`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn store<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
+pub(super) fn store<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
     const { assert!(size_of::<[S; N]>() == 16) };
     // SAFETY: the store writes the 16 bytes of the array. Samples are plain numbers, of which
     // any bits make one.
@@ -41,7 +44,7 @@ fn store<S: Sample, const N: usize>(to: &mut [S; N], v: __m128i) {
 /// Orders the stores [`stream`] made before whatever this thread does next.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn fence() {
+pub(super) fn fence() {
     // Nor does Miri know this one, and there the stores were ordinary ones.
     if !cfg!(miri) {
         _mm_sfence();
@@ -73,10 +76,10 @@ pub(in crate::simd) fn copy_lines<S: Sample>(src: &[S], out: &mut [S], area: Are
 #[target_feature(enable = "sse4.1")]
 fn line<S: Sample>(from: &[S], to: &mut [S]) {
     let shorter = to.len().min(from.len());
-    let before = to.as_ptr().addr().wrapping_neg() % 64;
+    let before = to.as_ptr().addr().wrapping_neg() % CACHE_LINE;
     let bytes = (shorter * size_of::<S>()).saturating_sub(before);
     // The registers that go past the caches, where the line starts on a register's place.
-    let past = before / 16..(before + bytes / 64 * 64) / 16;
+    let past = before / 16..(before + bytes / CACHE_LINE * CACHE_LINE) / 16;
     let done = match (S::part(from), S::part_mut(to)) {
         (Part::Bytes(from), PartMut::Bytes(to)) => {
             let eights = from.as_chunks::<8>().0.as_chunks::<2>().0;

@@ -28,6 +28,25 @@ fn fills_from_the_first_and_gives_back_its_buffer() {
 }
 
 #[test]
+fn an_aligned_one_leaves_out_what_it_needs_to() {
+    let spare = spare_for_line::<u16>();
+    let f = Filled::aligned(vec![9u16; 6 + spare]);
+    count_up(&f, 100);
+    assert_eq!(f.filled(), [1, 2, 3, 4, 5, 6]);
+    if !cfg!(miri) {
+        assert_eq!(f.filled().as_ptr().align_offset(CACHE_LINE), 0);
+    }
+    // The buffer comes back whole, the numbers somewhere in it.
+    let buffer = f.into_vec();
+    assert_eq!(buffer.len(), 6 + spare);
+    assert!(buffer.windows(6).any(|w| w == [1, 2, 3, 4, 5, 6]));
+    let short = Filled::aligned(vec![0u16; 3]);
+    count_up(&short, 1);
+    assert!(short.filled().is_empty());
+    assert_eq!(short.into_vec(), [0; 3]);
+}
+
+#[test]
 fn a_writer_may_read_what_is_filled() {
     let f = Filled::new(vec![0u16; 4]);
     count_up(&f, 2);
