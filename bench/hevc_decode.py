@@ -78,7 +78,7 @@ def run(cmd, processors):
     wall = time.perf_counter() - start
     if status != 0:
         sys.exit("failed: " + " ".join(cmd))
-    # The peak is in bytes on Darwin and in KiB elsewhere.
+    # Systems give the peak in bytes or in KiB.
     peak = usage.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
     return wall, usage.ru_utime + usage.ru_stime, peak
 
