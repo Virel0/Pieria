@@ -441,7 +441,10 @@ impl SliceDecoder<'_> {
         // The DC mode, and those between straight across and straight down, read no further than
         // the block's own columns and lines, but for smoothing, which reads one sample more.
         let far = smooth || !matches!(mode, 1 | 10..=26);
-        let mut around = Around { line: [0; 129], n };
+        // The room is lent, as filling it with zeros for each block takes longer than most fill it.
+        let empty = || Box::new(Around { line: [0; 129], n });
+        let mut around = self.scratch.around.take().unwrap_or_else(empty);
+        around.n = n;
         self.gather(&mut around, c, x, y, far);
         if smooth {
             let strong = self.sps.strong_intra_smoothing_enabled && n == 32;
@@ -459,6 +462,7 @@ impl SliceDecoder<'_> {
                 around.predict(mode, c == 0 && n < 32, depth, to);
             });
         }
+        self.scratch.around = Some(around);
         self.count_intra(mode, n);
     }
 
