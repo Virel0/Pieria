@@ -149,7 +149,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--copy-tags] [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
-                    [--audio-codec copy|flac|alac] [--channels 1|2|6]
+                    [--audio-codec copy|aac|flac|alac] [--channels 1|2|6]
+                    [--audio-bitrate KBPS]
                     [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]

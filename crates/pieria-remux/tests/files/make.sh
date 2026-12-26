@@ -387,6 +387,38 @@ for chunk in hls/c*.m4s; do
 done
 rm -r hls
 
+# The same with AAC, in fMP4 and in MPEG-TS.
+for kind in fmp4 mpegts; do
+  mkdir hls
+  if [ $kind = fmp4 ]; then
+    ext=m4s
+    segments="-tag:v hvc1 -hls_segment_options $options -hls_fmp4_init_filename init.mp4"
+  else
+    ext=ts
+    segments='-hls_segment_options avoid_negative_ts=disabled'
+    segments="$segments -bsf:v hevc_mp4toannexb,dump_extra=freq=keyframe"
+  fi
+  # shellcheck disable=SC2086
+  ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:hevc-flac.mkv -map 0:0 -map 0:1 \
+    -sn -dn -max_muxing_queue_size 2048 -c:v copy -c:a aac -ac 2 -b:a 192k \
+    -avoid_negative_ts disabled $segments -f hls -hls_time 0.001 -hls_list_size 0 \
+    -hls_segment_type $kind -start_number 0 -output_ts_offset 10.000 \
+    -hls_segment_filename "hls/c%d.$ext" hls/ffmpeg.m3u8
+  if [ $kind = fmp4 ]; then mv hls/init.mp4 hevc-aac-made.init.mp4; fi
+  for chunk in hls/c*; do
+    mv "$chunk" "hevc-aac-made.${chunk#hls/c}"
+  done
+  rm -r hls
+done
+
+# 14 s of bursts of tone in FLAC beside HEVC, longer than the 512 to 528 frames of 1,024 samples
+# that a copy from a later segment encodes before its first.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc=s=64x64:r=2 \
+  -f lavfi -i 'aevalsrc=0.02*sin(3000*t)*gt(sin(5*t)\,0.6):s=48000' -t 14 \
+  -c:v libx265 -preset fast -crf 45 -x265-params log-level=error:bframes=0:keyint=4:info=0 \
+  -c:a flac -sample_fmt s16 hevc-flac-long.mkv
+
 # AAC in LATM at 48 kHz, from ffmpeg's encoder through a transport stream into Matroska, which
 # ffmpeg writes as an A_MS/ACM track of LOAS frames. Then the segments ffmpeg's HLS muxer makes
 # of it with Melete's copy options and no video, as for the audio alone above. ffmpeg's MP4
