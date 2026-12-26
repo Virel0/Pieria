@@ -16,8 +16,8 @@
 //!   what the twin keeps. From samples of 8 bits: in 16-bit lanes, which hold every sum, as
 //!   the positive taps come to 88 at most and the negative ones to -24, and no pair of
 //!   products passes 16 bits either.
-//! - **A stage of the inverse DCT** of 8 samples and more (8.6.4.2): the twin's sums, eight
-//!   columns at a time. Blocks of 4 were no faster so. At most 32 products of 16 bits and 90
+//! - **A stage of the inverse transforms** (8.6.4.2): the twin's sums, eight columns at a time,
+//!   or a block of 4's four, whose lines two registers hold. At most 32 products of 16 bits and 90
 //!   are added, which 32 bits hold, so their order doesn't matter; the narrowing saturates,
 //!   which is the clip a stage ends with.
 //! - **Weighted predictions** (8.5.3.3.4): the twin's sums in 32-bit lanes; narrowing them
@@ -175,10 +175,11 @@ pub(crate) fn stage(
     out: &mut [i16],
 ) {
     #[cfg(target_arch = "x86_64")]
-    if kind == Kind::Dct && n >= 8 && x86::has_sse41() {
+    if x86::has_sse41() {
         // SAFETY: as in `across_words`.
         return unsafe {
             match n {
+                4 => x86::stage_4(input, kind == Kind::Dst, shift, out),
                 8 => x86::stage::<8>(input, area, shift, out),
                 16 => x86::stage::<16>(input, area, shift, out),
                 _ => x86::stage::<32>(input, area, shift, out),

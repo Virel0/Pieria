@@ -10,7 +10,7 @@
 
 use pieria_headers::hevc::ScalingLists;
 
-use crate::plane::{Plane, Sample, lines_mut, of_either};
+use crate::plane::{Plane, Sample, of_either};
 use crate::scan::{diagonal_8, positions};
 use crate::simd;
 
@@ -190,24 +190,36 @@ pub(crate) fn add(
     residual: &[i16],
     bit_depth: u32,
 ) {
-    fn add<S: Sample>(
+    /// The size is known as each is compiled, so that every line becomes vectors.
+    fn sized<S: Sample, const N: usize>(
         data: &mut [S],
-        at: usize,
-        stride: usize,
-        n: usize,
-        r: &[i16],
-        bit_depth: u32,
+        [at, stride]: [usize; 2],
+        residual: &[i16],
+        most: i16,
     ) {
-        let most = (1i16 << bit_depth) - 1;
-        for (line, r) in lines_mut(data, at, stride, n).zip(r.chunks_exact(n)) {
-            for (s, &r) in line.iter_mut().zip(r) {
-                // A sum past 16 bits saturates, and is clipped all the same.
-                *s = S::from_short(s.short().saturating_add(r).clamp(0, most));
-            }
+        let mut rows = data.get_mut(at..).unwrap_or_default();
+        for r in residual.as_chunks::<N>().0.iter().take(N) {
+            let Some(line) = rows.first_chunk_mut::<N>() else {
+                return;
+            };
+            // A sum past 16 bits saturates, and is clipped all the same.
+            let sums: [i16; N] = std::array::from_fn(|i| {
+                let (s, r) = (line.get(i).copied().unwrap_or_default(), r.get(i));
+                let sum = s.short().saturating_add(r.copied().unwrap_or(0));
+                sum.clamp(0, most)
+            });
+            *line = sums.map(S::from_short);
+            rows = rows.get_mut(stride..).unwrap_or_default();
         }
     }
+    let most = (1i16 << bit_depth) - 1;
     let (at, stride) = (plane.at(x, y), plane.width);
-    of_either!(&mut plane.samples, d => add(d, at, stride, n, residual, bit_depth));
+    of_either!(&mut plane.samples, d => match n {
+        4 => sized::<_, 4>(d, [at, stride], residual, most),
+        8 => sized::<_, 8>(d, [at, stride], residual, most),
+        16 => sized::<_, 16>(d, [at, stride], residual, most),
+        _ => sized::<_, 32>(d, [at, stride], residual, most),
+    });
 }
 
 #[cfg(test)]

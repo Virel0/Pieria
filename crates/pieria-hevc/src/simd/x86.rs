@@ -22,7 +22,7 @@ pub(super) use interp::{across_bytes, across_words, down_bytes, down_words};
 pub(super) use intra::angular;
 pub(super) use put::put_weighted;
 pub(super) use sao::{band_line, edge_line};
-pub(super) use stage::stage;
+pub(super) use stage::{stage, stage_4};
 pub(super) use stream::{copy, pairs, raised};
 
 /// Whether the processor has SSE4.1.

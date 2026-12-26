@@ -193,9 +193,8 @@ impl SliceDecoder<'_> {
             coded.extent,
         );
         // Zeros again, for the next block.
-        for line in coeffs.chunks_exact_mut(n).take(coded.extent[1] + 1) {
-            line.fill(0);
-        }
+        let held = coeffs.get_mut(..n * (coded.extent[1] + 1));
+        held.unwrap_or_default().fill(0);
         if let Some(plane) = self.pic.planes.get_mut(c) {
             add(plane, x, y, n, residual, depth);
         }

@@ -8,6 +8,7 @@ use std::arch::x86_64::{
 
 use super::{first, load, pair, turned, unload};
 use crate::transform::matrix::DCT;
+use crate::transform::stage::DST;
 
 /// The sums of eight columns: of the first four, and of the others.
 type Eight = [__m128i; 2];
@@ -45,6 +46,52 @@ pub(in crate::simd) fn stage<const N: usize>(
                 }
             }
         }
+    }
+}
+
+/// [`crate::simd::stage`] with SSE4.1 for a block of 4, by the inverse DST if `sine`, every
+/// column of it.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn stage_4(input: &[i16], sine: bool, shift: u32, out: &mut [i16]) {
+    let round = _mm_set1_epi32(1 << (shift - 1));
+    let shift = _mm_cvtsi32_si128(shift as i32);
+    let (top, bottom) = (load(&first(input, 0)), load(&first(input, 8)));
+    // The first line beside the third, and the second beside the fourth.
+    let even = _mm_unpacklo_epi16(top, bottom);
+    let odd = _mm_unpackhi_epi16(top, bottom);
+    let sums = if sine {
+        let [r0, r1, r2, r3] = DST.map(|row| row.map(|v| v as i16));
+        let sum = |k: usize| {
+            let [a, b, c, d] = [r0, r1, r2, r3].map(|row| row.get(k).copied().unwrap_or(0));
+            _mm_add_epi32(
+                _mm_madd_epi16(even, pair(a, c)),
+                _mm_madd_epi16(odd, pair(b, d)),
+            )
+        };
+        [sum(0), sum(1), sum(2), sum(3)]
+    } else {
+        let (e0, e1) = (
+            _mm_madd_epi16(even, pair(64, 64)),
+            _mm_madd_epi16(even, pair(64, -64)),
+        );
+        let (o0, o1) = (
+            _mm_madd_epi16(odd, pair(83, 36)),
+            _mm_madd_epi16(odd, pair(36, -83)),
+        );
+        [
+            _mm_add_epi32(e0, o0),
+            _mm_add_epi32(e1, o1),
+            _mm_sub_epi32(e1, o1),
+            _mm_sub_epi32(e0, o0),
+        ]
+    };
+    let [a, b, c, d] = sums.map(|sum| _mm_sra_epi32(_mm_add_epi32(sum, round), shift));
+    // Saturating to 16 bits is the clip each stage ends with.
+    let (ab, cd) = (_mm_packs_epi32(a, b), _mm_packs_epi32(c, d));
+    let (ac, bd) = (_mm_unpacklo_epi16(ab, cd), _mm_unpackhi_epi16(ab, cd));
+    let lines = [_mm_unpacklo_epi16(ac, bd), _mm_unpackhi_epi16(ac, bd)];
+    for (to, v) in out.as_chunks_mut::<8>().0.iter_mut().zip(lines) {
+        *to = unload(v);
     }
 }
 
