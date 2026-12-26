@@ -1,14 +1,18 @@
 //! x86-64: SSE4.1, checked for at run time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi32, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_hadd_epi32, _mm_loadl_epi64,
-    _mm_loadu_si128, _mm_madd_epi16, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi32,
-    _mm_setzero_si128, _mm_shuffle_epi8, _mm_sra_epi32, _mm_srai_epi32, _mm_srli_epi16,
-    _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    __m128, __m128i, _mm_add_epi32, _mm_add_ps, _mm_castps_si128, _mm_cvtepu8_epi16,
+    _mm_cvtsi32_si128, _mm_div_ps, _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_ps, _mm_loadu_si128,
+    _mm_madd_epi16, _mm_max_ps, _mm_min_epi32, _mm_min_epu16, _mm_min_ps, _mm_mul_ps,
+    _mm_packs_epi32, _mm_packus_epi16, _mm_packus_epi32, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_set1_ps, _mm_setzero_ps, _mm_setzero_si128, _mm_shuffle_epi8, _mm_sra_epi32,
+    _mm_srai_epi32, _mm_srli_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi32, _mm_sub_ps,
+    _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
-use crate::plain::{self, Mix};
+use crate::plain::{self, LEAST, Mix};
 use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
+use crate::tone::{Lanes, Light, PLACE, Sdr, TOP};
 
 /// Calls a function compiled for SSE4.1.
 macro_rules! checked {
@@ -41,6 +45,21 @@ pub(super) fn across_deep(row: &[i16], taps: &Taps, out: &mut [i16]) {
 /// [`plain::mix`].
 pub(super) fn mix(rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
     checked!(mix_with(rows, by, out));
+}
+
+/// [`plain::places`].
+pub(super) fn places(samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) {
+    checked!(places_with(samples, by, out));
+}
+
+/// [`plain::sdr`].
+pub(super) fn sdr(
+    rgb: &[Lanes<f32>; 3],
+    grey: (&Lanes<f32>, &[Lanes<f32>; 2]),
+    light: &Light,
+    out: &mut [Lanes<u16>; 3],
+) {
+    checked!(sdr_with(rgb, grey, light, out));
 }
 
 /// Eight samples of `row` from the one at `x` on, in 16 bits each: zeros where it doesn't hold
@@ -256,4 +275,82 @@ fn four<'t>(row: &[i16], each: &mut impl Iterator<Item = (usize, &'t [i16])>) ->
     };
     let [a, b, c, d] = [one(), one(), one(), one()];
     _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d))
+}
+
+#[target_feature(enable = "sse4.1")]
+fn places_with(samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) {
+    let [a, b, c] = by.by;
+    let (first, last) = (_mm_set1_epi32(both([a, b])), _mm_set1_epi32(both([c, 0])));
+    let (bias, top) = (_mm_set1_epi32(by.bias), _mm_set1_epi16(TOP as i16));
+    let (blocks, _) = out.as_chunks_mut::<8>();
+    for (n, block) in blocks.iter_mut().enumerate() {
+        let [a, b, c] = samples.each_ref().map(|row| eight(row, 8 * n));
+        let low = [_mm_unpacklo_epi16(a, b), _mm_unpacklo_epi16(c, c)];
+        let high = [_mm_unpackhi_epi16(a, b), _mm_unpackhi_epi16(c, c)];
+        let [low, high] = [low, high].map(|[ab, c]| {
+            let sum = _mm_add_epi32(_mm_madd_epi16(ab, first), _mm_madd_epi16(c, last));
+            _mm_srai_epi32::<PLACE>(_mm_add_epi32(sum, bias))
+        });
+        let places = _mm_min_epu16(_mm_packus_epi32(low, high), top);
+        // SAFETY: the array has the 16 bytes written.
+        unsafe { _mm_storeu_si128(block.as_mut_ptr().cast(), places) };
+    }
+}
+
+/// Four values of `row`, the `n`th four.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn floats(row: &Lanes<f32>, n: usize) -> __m128 {
+    match row.as_chunks::<4>().0.get(n) {
+        // SAFETY: the array holds the 16 bytes read.
+        Some(four) => unsafe { _mm_loadu_ps(four.as_ptr()) },
+        None => _mm_setzero_ps(),
+    }
+}
+
+/// Puts the places of `values` in `out`, by `DROP`, the bits dropped, and the first place and the
+/// last.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn placed<const DROP: i32>(values: __m128, [first, last]: [i32; 2], out: &mut [u16; 4]) {
+    let places = _mm_srai_epi32::<DROP>(_mm_castps_si128(values));
+    let places = _mm_sub_epi32(places, _mm_set1_epi32(first));
+    let places = _mm_min_epi32(places, _mm_set1_epi32(last));
+    // SAFETY: the array has the 8 bytes written.
+    unsafe { _mm_storel_epi64(out.as_mut_ptr().cast(), _mm_packus_epi32(places, places)) };
+}
+
+#[target_feature(enable = "sse4.1")]
+fn sdr_with(
+    rgb: &[Lanes<f32>; 3],
+    (luminance, lines): (&Lanes<f32>, &[Lanes<f32>; 2]),
+    light: &Light,
+    out: &mut [Lanes<u16>; 3],
+) {
+    let (one, least) = (_mm_set1_ps(1.0), _mm_set1_ps(LEAST));
+    let apart = light.apart.map(|by| by.map(|k| _mm_set1_ps(k)));
+    let [to_r, to_g, to_b] = out.each_mut().map(|c| c.as_chunks_mut::<4>().0);
+    for (n, ((to_r, to_g), to_b)) in to_r.iter_mut().zip(to_g).zip(to_b).enumerate() {
+        let [r, g, b] = rgb.each_ref().map(|c| floats(c, n));
+        let [start, rise] = lines.each_ref().map(|c| floats(c, n));
+        let grey = floats(luminance, n);
+        let factor = _mm_add_ps(start, _mm_mul_ps(rise, grey));
+        let y = _mm_min_ps(_mm_mul_ps(grey, factor), one);
+        let (red, blue) = (_mm_sub_ps(r, g), _mm_sub_ps(b, g));
+        let [r, g, b] = apart.map(|[by_red, by_blue]| {
+            let apart = _mm_add_ps(_mm_mul_ps(by_red, red), _mm_mul_ps(by_blue, blue));
+            _mm_mul_ps(apart, factor)
+        });
+        let above = _mm_max_ps(_mm_max_ps(r, g), b);
+        let below = _mm_sub_ps(_mm_setzero_ps(), _mm_min_ps(_mm_min_ps(r, g), b));
+        let room = _mm_sub_ps(one, y);
+        let keep = _mm_min_ps(
+            _mm_div_ps(room, _mm_max_ps(_mm_max_ps(above, room), least)),
+            _mm_div_ps(y, _mm_max_ps(_mm_max_ps(below, y), least)),
+        );
+        for (to, c) in [to_r, to_g, to_b].into_iter().zip([r, g, b]) {
+            let light = _mm_add_ps(y, _mm_mul_ps(keep, c));
+            placed::<{ Sdr::DROP }>(light, [Sdr::FIRST, Sdr::LAST], to);
+        }
+    }
 }

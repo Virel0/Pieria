@@ -1,10 +1,16 @@
 //! Pictures whose colours change on the way: every output sample is made of all three of the
 //! source's channels at its place, as the picture shader makes it.
 
+use std::sync::Mutex;
+use std::thread;
+
+use pieria_core::Error;
+
 use crate::Settings;
 use crate::plain::{ACROSS, Mix};
 use crate::plane::{Plane, Scratch};
 use crate::simd::{self, Level};
+use crate::tone::Tone;
 
 /// A Y'CbCr matrix, by its coefficients KR and KB.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +34,45 @@ pub enum Colour {
         /// Those put out in this one.
         to: Matrix,
     },
+    /// HDR pictures with BT.2020's primaries and matrix become narrow-range SDR ones with
+    /// BT.709's, shown with BT.1886's gamma of 2.4.
+    ToneMap {
+        /// The transfer of the pictures given.
+        transfer: Transfer,
+        /// The black and the white of the light to make room for, in cd/m2, as
+        /// `pieria_gpu::picture::Light::range` gives them for PQ; 0 and 1,000 for HLG.
+        range: [f64; 2],
+        /// The SDR display's white, in cd/m2.
+        target: f64,
+    },
+}
+
+impl Colour {
+    /// Whether its numbers can be worked with.
+    pub(crate) fn usable(&self) -> bool {
+        match self {
+            Self::Keep => true,
+            Self::Matrix { from, to } => from.usable() && to.usable(),
+            Self::ToneMap {
+                range: [black, white],
+                target,
+                ..
+            } => {
+                let shown = 1.0..=10_000.0;
+                let light = shown.contains(white) && shown.contains(target);
+                light && *black >= 0.0 && black < white && black < target
+            }
+        }
+    }
+}
+
+/// An HDR transfer function, BT.2100's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transfer {
+    /// Perceptual quantization.
+    Pq,
+    /// Hybrid log-gamma.
+    Hlg,
 }
 
 /// Three rows of a matrix over Y', Cb and Cr or R', G' and B'.
@@ -114,7 +159,12 @@ pub(crate) fn source_codes(settings: &Settings) -> [Codes; 2] {
 impl Mix {
     /// The code of `to` for what `row` makes of the values three samples of `from` stand for.
     pub(crate) fn new(row: [f64; 3], from: [Codes; 3], to: Codes) -> Self {
-        let one = f64::from(1 << ACROSS);
+        Self::to(ACROSS, row, from, to)
+    }
+
+    /// The same where the last shift drops `bits`.
+    pub(crate) fn to(bits: i32, row: [f64; 3], from: [Codes; 3], to: Codes) -> Self {
+        let one = f64::from(1 << bits);
         let mut bias = (to.zero + 0.5) * one;
         let mut by = [0; 3];
         for ((by, k), from) in by.iter_mut().zip(row).zip(from) {
@@ -128,78 +178,173 @@ impl Mix {
     }
 }
 
-/// The way of pictures whose matrix changes. A change of matrix leaves greys as they are, so
-/// luma's place in chroma's sums is empty.
+/// What the samples of three channels at one place become.
 #[derive(Debug, Clone)]
-pub(crate) struct Coloured {
-    luma: Plane,
-    /// Chroma where the output's luma samples are, and where its chroma samples are.
-    chroma: [Plane; 2],
-    mixes: [Mix; 3],
-    /// A row of each channel.
-    rows: [Vec<i16>; 3],
-    /// A row of Cb or Cr put out.
-    out: Vec<u8>,
+enum Change {
+    /// Luma, Cb and Cr of another matrix, which leaves greys as they are: chroma is made of chroma
+    /// alone.
+    Matrix([Mix; 3]),
+    ToneMap(Tone),
 }
 
+/// The way of pictures whose colours change.
+#[derive(Debug, Clone)]
+pub(crate) struct Coloured {
+    /// Luma where the output's luma samples are, and where its chroma samples are.
+    luma: [Plane; 2],
+    /// Chroma there.
+    chroma: [Plane; 2],
+    change: Change,
+    /// What each thread writes to on the way.
+    hands: Vec<Hand>,
+}
+
+/// One thread's rows.
+#[derive(Debug, Clone)]
+struct Hand {
+    scratch: Scratch,
+    /// A row of each channel.
+    rows: [Vec<i16>; 3],
+    /// A row of Cb and one of Cr put out.
+    out: [Vec<u8>; 2],
+}
+
+/// Some rows of the output one after another: the first one's number, and their samples.
+type Band<'a> = (usize, &'a mut [u8]);
+
 impl Coloured {
-    pub(crate) fn new(settings: &Settings, from: Matrix, to: Matrix) -> Self {
-        let [y, cb, cr] = product(&to.of_rgb(), &from.to_rgb());
+    /// What `settings` ask for, if they change colours, on `threads` threads.
+    pub(crate) fn new(settings: &Settings, threads: usize) -> Option<Self> {
         let [luma, chroma] = source_codes(settings);
-        let given = [luma, chroma, chroma];
-        let [to_luma, to_chroma] = codes(settings.full_range, 1.0);
+        let change = match settings.colour {
+            Colour::Keep => return None,
+            Colour::Matrix { from, to } => {
+                let [y, cb, cr] = product(&to.of_rgb(), &from.to_rgb());
+                let [to_luma, to_chroma] = codes(settings.full_range, 1.0);
+                Change::Matrix(
+                    [(y, to_luma), (cb, to_chroma), (cr, to_chroma)]
+                        .map(|(row, to)| Mix::new(row, [luma, chroma, chroma], to)),
+                )
+            }
+            Colour::ToneMap {
+                transfer,
+                range: [black, white],
+                target,
+            } => {
+                let range = [black, white, target];
+                Change::ToneMap(Tone::new([luma, chroma], transfer, range))
+            }
+        };
         let wide = settings.output[0] as usize;
-        Self {
-            luma: Plane::placed(settings, false, false),
-            chroma: [false, true].map(|at_chroma| Plane::placed(settings, true, at_chroma)),
-            mixes: [
-                Mix::new(y, given, to_luma),
-                Mix::new(cb, given, to_chroma),
-                Mix::new(cr, given, to_chroma),
-            ],
-            rows: [(); 3].map(|()| vec![0; wide]),
-            out: vec![0; wide.div_ceil(2)],
-        }
+        let hand = Hand {
+            scratch: Scratch::new(settings),
+            rows: [(); 3].map(|()| vec![0; wide.next_multiple_of(2)]),
+            out: [(); 2].map(|()| vec![0; wide.div_ceil(2)]),
+        };
+        let planes = |chroma| [false, true].map(|at| Plane::placed(settings, chroma, at));
+        Some(Self {
+            luma: planes(false),
+            chroma: planes(true),
+            change,
+            hands: vec![hand; threads.clamp(1, settings.output[1].div_ceil(2) as usize)],
+        })
     }
 
-    /// Makes `picture`, samples of `bytes` each, into `out`.
+    /// Makes `picture`, samples of `bytes` each, into `out`, in as many equal shares as there are
+    /// threads: the calling thread takes what those started leave.
     pub(crate) fn picture(
         &mut self,
-        (picture, bytes): (&[u8], usize),
+        picture: (&[u8], usize),
         out: &mut [u8],
-        scratch: &mut Scratch,
+        level: Level,
+    ) -> Result<(), Error> {
+        let [wide, high] = self.luma[0].output();
+        let [wide_chroma, high_chroma] = self.chroma[1].output();
+        let (luma, chroma) = out.split_at_mut(wide * high);
+        let mut hands = std::mem::take(&mut self.hands);
+        let share = high_chroma.div_ceil(hands.len());
+        let mut lumas = luma.chunks_mut(2 * share * wide);
+        let mut chromas = chroma.chunks_mut(share * wide_chroma);
+        let shares: Vec<(&mut Hand, [Band<'_>; 2])> = hands
+            .iter_mut()
+            .enumerate()
+            .map(|(n, hand)| {
+                let luma = lumas.next().unwrap_or_default();
+                let chroma = chromas.next().unwrap_or_default();
+                (hand, [(2 * n * share, luma), (n * share, chroma)])
+            })
+            .collect();
+        let others = shares.len() - 1;
+        let left = Mutex::new(shares);
+        let work = || {
+            let next = || left.lock().ok().and_then(|mut left| left.pop());
+            while let Some((hand, bands)) = next() {
+                self.bands(hand, picture, bands, level);
+            }
+        };
+        let done = thread::scope(|scope| {
+            let start = |_| thread::Builder::new().spawn_scoped(scope, work).ok();
+            let started: Vec<_> = (0..others).filter_map(start).collect();
+            work();
+            started.into_iter().all(|handle| handle.join().is_ok())
+        });
+        self.hands = hands;
+        done.then_some(()).ok_or(Error::Thread)
+    }
+
+    /// Makes one band of luma and one of chroma of `picture`, samples of `bytes` each.
+    fn bands(
+        &self,
+        hand: &mut Hand,
+        (picture, bytes): (&[u8], usize),
+        [(luma_from, luma_out), (chroma_from, chroma_out)]: [Band<'_>; 2],
         level: Level,
     ) {
-        let [wide, high] = self.luma.size;
+        let [at_luma, at_chroma] = &self.luma;
+        let [wide, high] = at_luma.size;
         let (luma, chroma) = picture.split_at(wide * high * bytes);
-        let [wide, high] = self.luma.output();
-        let (luma_out, chroma_out) = out.split_at_mut(wide * high);
-        let [at_luma, at_chroma] = &self.chroma;
-        let [to_y, to_cb, to_cr] = &self.mixes;
-        for (y, out) in luma_out.chunks_exact_mut(wide).enumerate() {
-            let [first, others @ ..] = &mut self.rows;
-            self.luma.row(
-                y,
-                (luma, bytes),
-                std::slice::from_mut(first),
-                (scratch, level),
-            );
-            at_luma.row(y, (chroma, bytes), others, (scratch, level));
-            simd::mix(level, self.rows.each_ref().map(Vec::as_slice), to_y, out);
+        let [wide, _] = at_luma.output();
+        let Hand {
+            scratch,
+            rows,
+            out: [cb, cr],
+        } = hand;
+        let mut fill = |rows: &mut [Vec<i16>; 3], y, [of_luma, of_chroma]: [Option<&Plane>; 2]| {
+            let [first, others @ ..] = rows;
+            if let Some(plane) = of_luma {
+                let first = std::slice::from_mut(first);
+                plane.row(y, (luma, bytes), first, (scratch, level));
+            }
+            if let Some(plane) = of_chroma {
+                plane.row(y, (chroma, bytes), others, (scratch, level));
+            }
+        };
+        let [of_luma, of_chroma] = &self.chroma;
+        for (y, out) in (luma_from..).zip(luma_out.chunks_exact_mut(wide)) {
+            fill(rows, y, [Some(at_luma), Some(of_luma)]);
+            let rows = rows.each_ref().map(Vec::as_slice);
+            match &self.change {
+                Change::Matrix([to_y, _, _]) => simd::mix(level, rows, to_y, out),
+                Change::ToneMap(tone) => tone.row(level, rows, false, [out, &mut []]),
+            }
         }
-        for (y, out) in chroma_out.chunks_exact_mut(2 * self.out.len()).enumerate() {
-            let [_, others @ ..] = &mut self.rows;
-            at_chroma.row(y, (chroma, bytes), others, (scratch, level));
-            for (channel, by) in [to_cb, to_cr].into_iter().enumerate() {
-                simd::mix(
-                    level,
-                    self.rows.each_ref().map(Vec::as_slice),
-                    by,
-                    &mut self.out,
-                );
-                for (at, s) in out.iter_mut().skip(channel).step_by(2).zip(&self.out) {
-                    *at = *s;
+        for (y, out) in (chroma_from..).zip(chroma_out.chunks_exact_mut(2 * cb.len())) {
+            match &self.change {
+                Change::Matrix([_, to_cb, to_cr]) => {
+                    fill(rows, y, [None, Some(of_chroma)]);
+                    let rows = rows.each_ref().map(Vec::as_slice);
+                    simd::mix(level, rows, to_cb, cb);
+                    simd::mix(level, rows, to_cr, cr);
                 }
+                Change::ToneMap(tone) => {
+                    fill(rows, y, [Some(at_chroma), Some(of_chroma)]);
+                    let rows = rows.each_ref().map(Vec::as_slice);
+                    tone.row(level, rows, true, [cb, cr]);
+                }
+            }
+            let (pairs, _) = out.as_chunks_mut::<2>();
+            for (pair, (cb, cr)) in pairs.iter_mut().zip(cb.iter().zip(&*cr)) {
+                *pair = [*cb, *cr];
             }
         }
     }

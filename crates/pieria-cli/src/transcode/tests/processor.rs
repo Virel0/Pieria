@@ -172,12 +172,13 @@ fn scaling(input: [u32; 2], output: [u32; 2]) -> pieria_scale::Settings {
     }
 }
 
-/// Checks that `transcode` of `input` with `extra` puts out the pictures `pieria-scale` makes of
-/// the source's as `settings` say, to a mean square of `most`.
-fn comes_out_as(input: &str, extra: &str, settings: &pieria_scale::Settings, most: f64) {
+/// How far the pictures `transcode` of `input` with `extra` puts out are from those `pieria-scale`
+/// makes of the source's as `settings` say: each one's mean square error.
+fn errors(input: &str, extra: &str, settings: &pieria_scale::Settings) -> Vec<f64> {
     let extra = format!("--format mp4 --qp 4 {extra}");
     let [w, h] = settings.output;
-    let (out, done) = run(&format!("{w}x{h}.mp4"), input, &extra);
+    let name = format!("{input}{extra}.mp4").replace([' ', '/'], "");
+    let (out, done) = run(&name, input, &extra);
     let summary = done.unwrap();
     assert_eq!([summary.width, summary.height], [w, h]);
     assert_eq!((summary.bit_depth, summary.encode_api), (8, "cpu"));
@@ -185,13 +186,23 @@ fn comes_out_as(input: &str, extra: &str, settings: &pieria_scale::Settings, mos
     let source = pictures(Path::new(&file(input)));
     let coded = pictures(&out);
     assert_eq!(coded.len(), source.len());
-    for ((_, coded), (_, source)) in coded.iter().zip(&source) {
+    let each = coded.iter().zip(&source).map(|((_, coded), (_, source))| {
         let mut scaled = Vec::new();
         scaler.picture(source, &mut scaled).unwrap();
-        let error = error(coded, &scaled);
-        assert!(error < most, "{input}: {extra}: {error}");
-    }
+        error(coded, &scaled)
+    });
+    let each = each.collect();
     let _ = std::fs::remove_file(out);
+    each
+}
+
+/// Checks that none of [`errors`] reaches `most`.
+fn comes_out_as(input: &str, extra: &str, settings: &pieria_scale::Settings, most: f64) {
+    let errors = errors(input, extra, settings);
+    assert!(
+        errors.iter().all(|&e| e < most),
+        "{input}: {extra}: {errors:?}"
+    );
 }
 
 #[test]
@@ -226,6 +237,33 @@ fn the_matrix_is_changed_on_the_processor() {
         ..scaling([176, 144], [88, 72])
     };
     comes_out_as(PYRAMID, "--height 72 --matrix bt709", &settings, 1.0);
+}
+
+#[test]
+fn hdr_is_tone_mapped_on_the_processor_by_the_light_the_stream_says() {
+    use pieria_scale::Transfer::{Hlg, Pq};
+    let hdr = |transfer, range, target, output| pieria_scale::Settings {
+        depth: 10,
+        colour: pieria_scale::Colour::ToneMap {
+            transfer,
+            range,
+            target,
+        },
+        ..scaling([128, 96], output)
+    };
+    // Its MaxCLL is 600 cd/m2, and its mastering display's black 0.005.
+    let pq = hdr(Pq, [0.005, 600.0], 203.0, [96, 72]);
+    let hlg = hdr(Hlg, [0.0, 1000.0], 100.0, [128, 96]);
+    for (input, extra, settings) in [
+        ("hevc-pq-128x96.mkv", "--height 72 --tonemap sdr", pq),
+        ("hevc-hlg-128x96.mkv", "--tonemap 100", hlg),
+    ] {
+        // The first picture can't take the bits to come this close; made for 1,000 cd/m2 instead of
+        // 600, the others would be 2 to 4 off.
+        let mut errors = errors(input, extra, &settings);
+        errors.sort_by(f64::total_cmp);
+        assert!(errors[errors.len() / 2] < 0.6, "{input}: {errors:?}");
+    }
 }
 
 #[test]

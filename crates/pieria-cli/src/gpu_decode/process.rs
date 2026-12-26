@@ -42,8 +42,15 @@ impl Wanted {
     }
 
     /// Whether no more was asked for than the processor does too (`super::hosted`): another size,
-    /// bit depth or matrix.
+    /// bit depth or matrix, and tone mapping.
     pub(crate) fn on_processor(&self) -> bool {
+        let tonemap = None;
+        Self { tonemap, ..*self }.little()
+    }
+
+    /// Whether what was asked for takes the processor less than handing pictures to a GPU and back
+    /// would: another size, bit depth or matrix.
+    pub(crate) fn little(&self) -> bool {
         let Self {
             scale,
             depth,

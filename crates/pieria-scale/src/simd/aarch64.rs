@@ -1,15 +1,19 @@
 //! aarch64: NEON, checked for at run time.
 
 use std::arch::aarch64::{
-    int16x8_t, int32x4_t, vaddq_s32, vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_u8,
-    vld1q_s16, vld1q_u8, vmlal_high_n_s16, vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmovl_u8,
-    vpaddq_s32, vqmovn_s32, vqmovun_s16, vqshrn_high_n_s32, vqshrn_n_s32, vqtbl1q_u8,
-    vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_u8_s16, vreinterpretq_u16_u8,
-    vshlq_s32, vshrq_n_u16, vst1_u8, vst1q_s16,
+    float32x4_t, int16x8_t, int32x4_t, uint16x4_t, vaddq_f32, vaddq_s32, vcombine_s16, vdivq_f32,
+    vdupq_n_f32, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vget_low_s16, vld1_u8, vld1q_f32,
+    vld1q_s16, vld1q_u8, vmaxq_f32, vminq_f32, vminq_s32, vminq_u16, vmlal_high_n_s16,
+    vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmovl_u8, vmulq_f32, vmulq_n_f32, vnegq_f32,
+    vpaddq_s32, vqmovn_s32, vqmovun_s16, vqmovun_s32, vqshrn_high_n_s32, vqshrn_n_s32,
+    vqshrun_high_n_s32, vqshrun_n_s32, vqtbl1q_u8, vreinterpretq_s16_u8, vreinterpretq_s16_u16,
+    vreinterpretq_s32_f32, vreinterpretq_u8_s16, vreinterpretq_u16_u8, vshlq_s32, vshrq_n_s32,
+    vshrq_n_u16, vst1_u8, vst1_u16, vst1q_s16, vst1q_u16, vsubq_f32, vsubq_s32,
 };
 
-use crate::plain::{self, Mix};
+use crate::plain::{self, LEAST, Mix};
 use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
+use crate::tone::{Lanes, Light, PLACE, Sdr, TOP};
 
 /// Calls a function compiled for NEON.
 macro_rules! checked {
@@ -42,6 +46,21 @@ pub(super) fn across_deep(row: &[i16], taps: &Taps, out: &mut [i16]) {
 /// [`plain::mix`].
 pub(super) fn mix(rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
     checked!(mix_with(rows, by, out));
+}
+
+/// [`plain::places`].
+pub(super) fn places(samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) {
+    checked!(places_with(samples, by, out));
+}
+
+/// [`plain::sdr`].
+pub(super) fn sdr(
+    rgb: &[Lanes<f32>; 3],
+    grey: (&Lanes<f32>, &[Lanes<f32>; 2]),
+    light: &Light,
+    out: &mut [Lanes<u16>; 3],
+) {
+    checked!(sdr_with(rgb, grey, light, out));
 }
 
 /// Eight samples of `row` from the one at `x` on, in 16 bits each: zeros where it doesn't hold
@@ -245,4 +264,78 @@ fn four<'t>(row: &[i16], each: &mut impl Iterator<Item = (usize, &'t [i16])>) ->
     };
     let [a, b, c, d] = [one(), one(), one(), one()];
     vpaddq_s32(vpaddq_s32(a, b), vpaddq_s32(c, d))
+}
+
+#[target_feature(enable = "neon")]
+fn places_with(samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) {
+    let (bias, top) = (vdupq_n_s32(by.bias), vdupq_n_u16(TOP as u16));
+    let (blocks, _) = out.as_chunks_mut::<8>();
+    for (n, block) in blocks.iter_mut().enumerate() {
+        let (mut low, mut high) = (bias, bias);
+        for (row, by) in samples.iter().zip(by.by) {
+            let row = eight(row, 8 * n);
+            low = vmlal_n_s16(low, vget_low_s16(row), by);
+            high = vmlal_high_n_s16(high, row, by);
+        }
+        let places = vqshrun_high_n_s32::<PLACE>(vqshrun_n_s32::<PLACE>(low), high);
+        // SAFETY: the array has the 16 bytes written.
+        unsafe { vst1q_u16(block.as_mut_ptr(), vminq_u16(places, top)) };
+    }
+}
+
+/// Four values of `row`, the `n`th four.
+#[inline]
+#[target_feature(enable = "neon")]
+fn floats(row: &Lanes<f32>, n: usize) -> float32x4_t {
+    match row.as_chunks::<4>().0.get(n) {
+        // SAFETY: the array holds the 16 bytes read.
+        Some(four) => unsafe { vld1q_f32(four.as_ptr()) },
+        None => vdupq_n_f32(0.0),
+    }
+}
+
+/// The places of `values`, by `DROP`, the bits dropped, and the first place and the last.
+#[inline]
+#[target_feature(enable = "neon")]
+fn placed<const DROP: i32>(values: float32x4_t, [first, last]: [i32; 2]) -> uint16x4_t {
+    let places = vshrq_n_s32::<DROP>(vreinterpretq_s32_f32(values));
+    let places = vsubq_s32(places, vdupq_n_s32(first));
+    vqmovun_s32(vminq_s32(places, vdupq_n_s32(last)))
+}
+
+#[target_feature(enable = "neon")]
+fn sdr_with(
+    rgb: &[Lanes<f32>; 3],
+    (luminance, lines): (&Lanes<f32>, &[Lanes<f32>; 2]),
+    light: &Light,
+    out: &mut [Lanes<u16>; 3],
+) {
+    let (one, least) = (vdupq_n_f32(1.0), vdupq_n_f32(LEAST));
+    let [to_r, to_g, to_b] = out.each_mut().map(|c| c.as_chunks_mut::<4>().0);
+    for (n, ((to_r, to_g), to_b)) in to_r.iter_mut().zip(to_g).zip(to_b).enumerate() {
+        let [r, g, b] = rgb.each_ref().map(|c| floats(c, n));
+        let [start, rise] = lines.each_ref().map(|c| floats(c, n));
+        let grey = floats(luminance, n);
+        let factor = vaddq_f32(start, vmulq_f32(rise, grey));
+        let y = vminq_f32(vmulq_f32(grey, factor), one);
+        let (red, blue) = (vsubq_f32(r, g), vsubq_f32(b, g));
+        let [mut r, mut g, mut b] = [y; 3];
+        for (c, [by_red, by_blue]) in [&mut r, &mut g, &mut b].into_iter().zip(light.apart) {
+            let apart = vaddq_f32(vmulq_n_f32(red, by_red), vmulq_n_f32(blue, by_blue));
+            *c = vmulq_f32(apart, factor);
+        }
+        let above = vmaxq_f32(vmaxq_f32(r, g), b);
+        let below = vnegq_f32(vminq_f32(vminq_f32(r, g), b));
+        let room = vsubq_f32(one, y);
+        let keep = vminq_f32(
+            vdivq_f32(room, vmaxq_f32(vmaxq_f32(above, room), least)),
+            vdivq_f32(y, vmaxq_f32(vmaxq_f32(below, y), least)),
+        );
+        for (to, c) in [to_r, to_g, to_b].into_iter().zip([r, g, b]) {
+            let light = vaddq_f32(y, vmulq_f32(keep, c));
+            let at = placed::<{ Sdr::DROP }>(light, [Sdr::FIRST, Sdr::LAST]);
+            // SAFETY: the array has the 8 bytes written.
+            unsafe { vst1_u16(to.as_mut_ptr(), at) };
+        }
+    }
 }

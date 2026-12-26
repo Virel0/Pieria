@@ -1,6 +1,6 @@
 Decision: Pictures decoded on the processor for the processor's H.264 encoder are scaled and
 changed from 10 bits to 8 there too, by a crate of their own, `pieria-scale`, so that a server
-without a GPU can convert video. It changes their matrix as well. Tone mapping and burned-in
+without a GPU can convert video. It changes their matrix and tone-maps them as well. Burned-in
 subtitles stay the picture shader's.
 
 - **The shader's filter at the shader's places** (`pieria_gpu::picture`): Catmull-Rom's cubic or a
@@ -17,6 +17,29 @@ subtitles stay the picture shader's.
   left each. A change of matrix keeps greys, so chroma is made of chroma alone. Against the shader's
   maths on noise, with three pairs of matrices, five pairs of sizes, both depths and both ranges, no
   sample is further than one from it, and 587 of 175,608 (0.3 %) are one away.
+- **Tone mapping** (`--tonemap`) of PQ and HLG to SDR does the shader's steps for every sample put
+  out, after scaling, with its powers in three tables:
+  - *R', G' and B'* are whole places of a table of light, four to a step of 10 bits, by a sum of
+    16-bit products as a change of matrix is. PQ's gives the display's light, HLG's the scene's.
+  - *BT.2390's curve*, and HLG's system gamma before it, multiply all three by a factor that depends
+    on their luminance alone. The factor is a table of straight lines, 32 to each halving of
+    luminance, found by the bits of the 32-bit float. That takes 6 KiB, and without the lines
+    four times the table left twice the mean difference.
+  - *BT.709's primaries* are reached by how far red and blue lie from green, which leaves greys
+    alone by itself, and colours outside are brought towards their grey with two divisions instead
+    of one for each channel.
+  - *BT.1886's inverse* is the third table, found by the float's bits too.
+  - *The light* is what the shader takes: `Light::range`'s choice among MaxCLL, the mastering
+    display's peak and black, and 1,000 cd/m2.
+  - *Against the shader's maths* in 64-bit floats, over the whole cube of 10-bit codes and noise, with
+    seven kinds of light, targets and ranges, the mean difference is 0.017 to 0.033 of a step and
+    97 to 98 % of samples are the same. At most one in 2,800 is more than one apart, the furthest by
+    10; over a finer grid of codes the furthest was 17. Those are saturated colours that BT.709
+    doesn't have: a channel that ends near 0 moves by several steps for a thousandth of light.
+  - *On up to four threads*, each an equal share of the rows: a picture made on one takes longer than
+    the decoder and encoder leave for it on four cores. Every count gives the same bytes. A change of
+    matrix is shared too; scaling alone takes too little.
+  - *Where there is a Vulkan GPU* it stays the shader's, which takes less of the machine.
 - **Odd sizes.** H.264 and H.265 show 4:2:0 pictures by whole pairs of rows and columns, so no
   encoder here puts out an odd size. `transcode` scales a source of one to the even size below, on a
   GPU too, and the pixels' shape makes up for the row or column; one asked for is still refused.
@@ -26,19 +49,22 @@ subtitles stay the picture shader's.
 - **Vector code** for both steps under `simd.md`'s rules, for SSE4.1 and NEON. Across, four output
   samples whose taps lie within eight source samples of each other are read with one shuffle a
   pair of taps; that holds down to about half the size, and smaller pictures go a sample at a
-  time. No AVX2: there was no such machine to time it on, and a kernel stays only with a gain
+  time. A change of matrix, tone mapping's
+  places and its step to SDR light have vector code; on x86-64 the last two take 23 % off its time,
+  on aarch64 5 %. Luminance has none, as the compiler's was as fast.
+  No AVX2: there was no such machine to time it on, and a kernel stays only with a gain
   measured. The fuzz target `scale` compares the instruction sets.
 - **Limits as the shader's:** sides up to 16,384, and no more than eight times smaller. Larger
   pictures come out too, with the same code.
-- **On the thread that decodes.** That thread waits for the decoder's workers most of the time, and
+- **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for the decoder's workers most of the time, and
   scales a picture as each is handed on; a job has the encoder's threads and the decoder's already.
   Times are in `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
 - **What still takes a GPU, or is refused,** with a guess at the code each takes with its vector
-  kernels: burned-in subtitles, whose bitmaps are made on the processor already (300), and tone
-  mapping (1,000, most of it kept exact beside the shader's). Deinterlacing is done nowhere yet, on a GPU or off (600). H.265 or 10-bit output would take an encoder of its own.
+  kernels: burned-in subtitles, whose bitmaps are made on the processor already (300).
+  Deinterlacing is done nowhere yet, on a GPU or off (600). H.265 or 10-bit output would take an
+  encoder of its own.
 
-Why: scaling and 10 to 8 bits are what most of a host's conversions ask for. The other work of the
-picture shader is more code (tone mapping needs PQ's and HLG's curves, BT.2390's and a mapping to
-BT.709's colours), and each part can follow on its own.
+Why: scaling and 10 to 8 bits are what most of a host's conversions ask for, and HDR sources can't be
+shown on SDR screens without tone mapping.
 
 Date: 2026-12-26

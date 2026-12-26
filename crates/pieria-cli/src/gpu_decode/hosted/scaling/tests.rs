@@ -41,6 +41,43 @@ fn each_picture_is_scaled_as_its_own_settings_say() {
     assert_eq!(whole, Ok(([16, 16], vec![128; 384])));
 }
 
+/// Tone mapping of `transfer` as `--tonemap sdr` asks for it.
+fn tone_mapped(transfer: Transfer) -> Process {
+    Process {
+        bit_depth: Some(8),
+        colour: Colour::ToneMap {
+            transfer,
+            light: Light::default(),
+            target: SDR_WHITE,
+        },
+        ..Process::default()
+    }
+}
+
+#[test]
+fn hdr_becomes_narrow_sdr_from_either_range() {
+    let mut scaling = Scaling::new(&Limits::default());
+    // What code 512 shows in cd/m2 in the narrow range and the full one, in HLG after its system
+    // gamma. None reaches the knee, so the signals are those lights' over 203, to the power of
+    // 1/2.4.
+    for (transfer, shown) in [(Transfer::Pq, [103.4, 92.7]), (Transfer::Hlg, [53.6, 50.8])] {
+        for (input_full_range, light) in [false, true].into_iter().zip(shown) {
+            let process = Process {
+                input_full_range,
+                ..tone_mapped(transfer)
+            };
+            let (_, bytes) = made(&mut scaling, &process).unwrap();
+            let luma = 16.0 + 219.0 * (light / SDR_WHITE).powf(1.0 / 2.4);
+            assert!(
+                (f64::from(bytes[0]) - luma).abs() < 2.0,
+                "{} for {luma}",
+                bytes[0]
+            );
+            assert_eq!(bytes[256..], [128; 128]);
+        }
+    }
+}
+
 #[test]
 fn what_takes_a_gpu_is_refused() {
     let mut scaling = Scaling::new(&Limits::default());
@@ -58,12 +95,8 @@ fn what_takes_a_gpu_is_refused() {
             ..eight
         },
         Process {
-            colour: Colour::ToneMap {
-                transfer: Transfer::Pq,
-                light: Light::default(),
-                target: SDR_WHITE,
-            },
-            ..eight
+            output_full_range: true,
+            ..tone_mapped(Transfer::Pq)
         },
         Process {
             size: Some([1, 1]),

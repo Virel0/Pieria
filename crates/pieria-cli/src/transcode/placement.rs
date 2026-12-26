@@ -253,7 +253,7 @@ pub(crate) const NO_SHADER: &str =
 
 /// Why it stops before processing them for the processor's encoder without a GPU.
 pub(crate) const ONLY_SCALES: &str = "without a Vulkan GPU, pictures are only scaled, changed \
-     from 10 bits to 8 and given another matrix: tone mapping and subtitles burned in need one";
+     from 10 bits to 8, given another matrix and tone-mapped: subtitles burned in need one";
 
 #[cfg(test)]
 mod tests;

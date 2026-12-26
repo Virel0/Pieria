@@ -3,8 +3,10 @@
 //!
 //! A [`Scaler`] makes the pictures `pieria-gpu`'s picture shader makes of the same settings: the
 //! same filters, stretched by the ratio when a picture shrinks, at the same places, with edges that
-//! repeat their last sample, and the same change of matrix. The shader works in floats, and this in
-//! integers, so a sample that falls near the middle between two values may come out one apart.
+//! repeat their last sample, and the same change of matrix or tone mapping. The shader works in
+//! floats, and this in integers, so a sample that falls near the middle between two values may come
+//! out one apart. Tone mapping has tables for the shader's powers, and saturated colours that BT.709
+//! doesn't have may come out a few apart.
 //!
 //! A row of the output is made in two steps: the source's rows around it are filtered down into
 //! one row, which is then filtered across. In between, samples have 14 bits, a sign and the room
@@ -18,14 +20,15 @@ mod plane;
 #[allow(unsafe_code)]
 mod simd;
 mod taps;
+mod tone;
 #[cfg(feature = "twins")]
 #[doc(hidden)]
 pub mod twins;
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 
 use colour::Coloured;
-pub use colour::{Colour, Matrix};
+pub use colour::{Colour, Matrix, Transfer};
 use plane::{Plane, Scratch};
 use simd::Level;
 
@@ -54,7 +57,8 @@ pub struct Settings {
     pub output: [u32; 2],
     /// The bits a sample has in the pictures given: 8 (NV12) or 10 (P010).
     pub depth: u8,
-    /// Whether samples use the full range of their values, in both.
+    /// Whether samples use the full range of their values, in both; but tone-mapped pictures come
+    /// out in the narrow range.
     pub full_range: bool,
     /// How far right of and below the first luma sample of a block its chroma sample sits, in
     /// luma samples, in the pictures given and in those to put out.
@@ -82,7 +86,7 @@ pub struct Scaler {
 enum Way {
     /// Each plane alone.
     Kept(Box<[Plane; 2]>),
-    /// All three channels together, with another matrix.
+    /// All three channels together, their colours changed.
     Coloured(Box<Coloured>),
 }
 
@@ -96,7 +100,22 @@ impl Scaler {
         Self::at(simd::level(), settings, limits)
     }
 
+    /// The same, sharing pictures whose colours change among `threads`: scaling alone takes too
+    /// little to be worth it. Every count gives the same pictures.
+    pub fn threaded(settings: &Settings, threads: Threads, limits: &Limits) -> Result<Self, Error> {
+        Self::on(simd::level(), settings, threads, limits)
+    }
+
     fn at(level: Level, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
+        Self::on(level, settings, Threads::ONE, limits)
+    }
+
+    fn on(
+        level: Level,
+        settings: &Settings,
+        threads: Threads,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
         let [input, output] = [settings.input, settings.output];
         let mut sides = input.into_iter().chain(output);
         if !matches!(settings.depth, 8 | 10) || sides.any(|s| s == 0 || s > MAX_SIDE) {
@@ -106,10 +125,8 @@ impl Scaler {
         if !sited.all(|s| (0.0..=1.0).contains(&s)) {
             return Err(invalid("a place for chroma samples"));
         }
-        if let Colour::Matrix { from, to } = settings.colour
-            && !(from.usable() && to.usable())
-        {
-            return Err(invalid("a matrix"));
+        if !settings.colour.usable() {
+            return Err(invalid("a matrix or a display"));
         }
         if (input.iter().zip(output)).any(|(&i, o)| i > o * MAX_SHRINK) {
             return Err(Error::Unsupported {
@@ -126,20 +143,15 @@ impl Scaler {
             limits.allocation(samples(input) * bytes as u64, 0)?,
             limits.allocation(samples(output), 0)?,
         ];
-        let [from, to] = [input, output].map(|[w, _]| w.next_multiple_of(2) as usize);
         Ok(Self {
-            way: match settings.colour {
-                Colour::Keep => {
-                    Way::Kept(Box::new([false, true].map(|c| Plane::kept(settings, c))))
-                }
-                Colour::Matrix { from, to } => {
-                    Way::Coloured(Box::new(Coloured::new(settings, from, to)))
-                }
+            way: match Coloured::new(settings, threads.get()) {
+                Some(coloured) => Way::Coloured(Box::new(coloured)),
+                None => Way::Kept(Box::new([false, true].map(|c| Plane::kept(settings, c)))),
             },
             bytes,
             sizes,
             level,
-            scratch: Scratch::new([from, to]),
+            scratch: Scratch::new(settings),
         })
     }
 
@@ -153,9 +165,7 @@ impl Scaler {
         let planes = match &mut self.way {
             Way::Kept(planes) => planes,
             Way::Coloured(coloured) => {
-                let picture = (picture, self.bytes);
-                coloured.picture(picture, out, &mut self.scratch, self.level);
-                return Ok(());
+                return coloured.picture((picture, self.bytes), out, self.level);
             }
         };
         let (mut source, mut target) = (picture, out.as_mut_slice());

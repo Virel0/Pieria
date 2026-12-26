@@ -23,7 +23,21 @@ fn asked(s: &Settings) -> pieria_scale::Settings {
                 });
                 pieria_scale::Colour::Matrix { from, to }
             }
-            Colour::ToneMap { .. } => panic!("not tried"),
+            Colour::ToneMap {
+                transfer,
+                light,
+                target,
+            } => pieria_scale::Colour::ToneMap {
+                transfer: match transfer {
+                    Transfer::Pq => pieria_scale::Transfer::Pq,
+                    Transfer::Hlg => pieria_scale::Transfer::Hlg,
+                },
+                range: match transfer {
+                    Transfer::Pq => light.range(target),
+                    Transfer::Hlg => [0.0, ASSUMED_PEAK],
+                },
+                target,
+            },
         },
     }
 }
@@ -128,4 +142,98 @@ fn the_processors_change_of_matrix_agrees_with_the_shaders_maths() {
     }
     assert_eq!(tried, 60);
     assert!(differ * 100 < samples, "{differ} of {samples}");
+}
+
+/// How far apart the samples of `pictures`, each made as `s` says, are from the shader's maths: how
+/// many by each difference.
+fn differences(s: &Settings, pictures: &[Vec<u8>]) -> [usize; 256] {
+    let mut scaler = pieria_scale::Scaler::new(&asked(s), &Limits::default()).unwrap();
+    let mut count = [0; 256];
+    for picture in pictures {
+        let mut made = Vec::new();
+        scaler.picture(picture, &mut made).unwrap();
+        for (a, b) in run(s, picture).iter().zip(&made) {
+            count[usize::from(a.abs_diff(*b))] += 1;
+        }
+    }
+    count
+}
+
+#[test]
+fn the_processors_tone_mapping_agrees_with_the_shaders_maths() {
+    let light = |peak, black, max_cll| Light {
+        mastering_peak: Some(peak),
+        mastering_black: Some(black),
+        max_cll,
+    };
+    for (transfer, light, target, full, size) in [
+        (Transfer::Pq, Light::default(), 203.0, false, [48, 36]),
+        (
+            Transfer::Pq,
+            light(4000.0, 0.005, Some(1200.0)),
+            203.0,
+            false,
+            [96, 72],
+        ),
+        (
+            Transfer::Pq,
+            light(1000.0, 0.05, None),
+            100.0,
+            true,
+            [96, 72],
+        ),
+        (
+            Transfer::Pq,
+            light(10_000.0, 0.0, None),
+            203.0,
+            false,
+            [120, 90],
+        ),
+        (
+            Transfer::Pq,
+            light(150.0, 0.0, None),
+            203.0,
+            false,
+            [96, 72],
+        ),
+        (Transfer::Hlg, Light::default(), 203.0, false, [96, 72]),
+        (Transfer::Hlg, Light::default(), 100.0, true, [96, 72]),
+    ] {
+        let input = layout([96, 72], 10, full);
+        let s = Settings {
+            colour: Colour::ToneMap {
+                transfer,
+                light,
+                target,
+            },
+            ..settings(input, layout(size, 8, false))
+        };
+        // Colours all over the cube, each a block of its own that filters leave as it is in the
+        // middle, and noise, most of it colours no screen has.
+        let codes = |n: usize| 64 + (n * 7919 % 897) as u16;
+        let blocks = (0..12usize).map(|seed| {
+            let mut planes: reference::Planes = [Vec::new(), Vec::new(), Vec::new()];
+            let block = |x: usize, y: usize| seed * 432 + y / 4 * 24 + x / 4;
+            for at in 0..96 * 72 {
+                planes[0].push(codes(block(at % 96, at / 96)));
+            }
+            for at in 0..48 * 36 {
+                let block = block(2 * (at % 48), 2 * (at / 48));
+                planes[1].push(codes(31 * block + 5));
+                planes[2].push(codes(57 * block + 11));
+            }
+            reference::pack(&input, &planes)
+        });
+        let pictures: Vec<Vec<u8>> = blocks.chain([noise(&input, 5)]).collect();
+        let count = differences(&s, &pictures);
+        let all: usize = count.iter().sum();
+        let sum: usize = count.iter().enumerate().map(|(by, n)| by * n).sum();
+        let most = count.iter().rposition(|&n| n > 0).unwrap();
+        let over: usize = count[2..].iter().sum();
+        // Most samples are the same or one apart. One in some thousands is further
+        // off: a channel a saturated colour is brought back into BT.709 by comes out near 0, where the
+        // display's gamma makes several codes of a thousandth.
+        let what = format!("{s:?}: {sum} and {over} of {all}, at most {most}");
+        assert!(sum * 25 < all && over * 2000 < all && most <= 12, "{what}");
+    }
 }

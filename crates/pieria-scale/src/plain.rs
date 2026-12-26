@@ -2,6 +2,7 @@
 //! checked against.
 
 use crate::taps::Taps;
+use crate::tone::{Lanes, Light, Luminance, PLACE, Sdr, TOP};
 
 /// What the weights of a filter down add up to.
 pub(crate) const ONE: i32 = 1 << 14;
@@ -73,5 +74,67 @@ pub(crate) fn mix(start: usize, rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
         let of = [a, b, c].into_iter().zip(by.by);
         let sum: i32 = of.map(|(s, w)| i32::from(s) * i32::from(w)).sum();
         *out = ((sum + by.bias) >> ACROSS).clamp(0, 255) as u8;
+    }
+}
+
+/// Puts the places `by` makes of samples in `out`.
+pub(crate) fn places(samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) {
+    let [a, b, c] = samples;
+    let [by_a, by_b, by_c] = by.by.map(i32::from);
+    for (((out, &a), &b), &c) in out.iter_mut().zip(a).zip(b).zip(c) {
+        let sum = i32::from(a) * by_a + i32::from(b) * by_b + i32::from(c) * by_c;
+        *out = ((sum + by.bias) >> PLACE).clamp(0, TOP) as u16;
+    }
+}
+
+/// Puts the luminance of light, and its places among the factors, in `out`.
+pub(crate) fn luminance(
+    [r, g, b]: &[Lanes<f32>; 3],
+    light: &Light,
+    (out, places): (&mut Lanes<f32>, &mut Lanes<u16>),
+) {
+    let [of_r, of_g, of_b] = light.luminance;
+    let rgb = r.iter().zip(g).zip(b);
+    for ((out, place), ((&r, &g), &b)) in out.iter_mut().zip(places).zip(rgb) {
+        *out = of_r * r + of_g * g + of_b * b;
+        *place = Luminance::place(*out);
+    }
+}
+
+/// The least a colour's room is divided by.
+pub(crate) const LEAST: f32 = 1.0 / (1u64 << 40) as f32;
+
+/// Puts the places among the signals of light of `luminance`, times what the line beside it says, as
+/// BT.709's red, green and blue in `out`: those outside of 0 to 1 brought towards the grey of their luminance as
+/// far as it takes.
+pub(crate) fn sdr(
+    [r, g, b]: &[Lanes<f32>; 3],
+    (luminance, [starts, rises]): (&Lanes<f32>, &[Lanes<f32>; 2]),
+    light: &Light,
+    [out_r, out_g, out_b]: &mut [Lanes<u16>; 3],
+) {
+    let larger = |a: f32, b: f32| if a > b { a } else { b };
+    let smaller = |a: f32, b: f32| if a < b { a } else { b };
+    let lines = starts.iter().zip(rises);
+    let given = r.iter().zip(g).zip(b).zip(luminance.iter().zip(lines));
+    let out = out_r.iter_mut().zip(out_g).zip(out_b);
+    for (((out_r, out_g), out_b), (((&r, &g), &b), (&luminance, (&start, &rise)))) in out.zip(given)
+    {
+        let factor = start + rise * luminance;
+        let y = smaller(luminance * factor, 1.0);
+        let (red, blue) = (r - g, b - g);
+        let [r, g, b] = light
+            .apart
+            .map(|[by_red, by_blue]| (by_red * red + by_blue * blue) * factor);
+        let above = larger(larger(r, g), b);
+        let below = 0.0 - smaller(smaller(r, g), b);
+        let room = 1.0 - y;
+        let keep = smaller(
+            room / larger(larger(above, room), LEAST),
+            y / larger(larger(below, y), LEAST),
+        );
+        *out_r = Sdr::place(y + keep * r);
+        *out_g = Sdr::place(y + keep * g);
+        *out_b = Sdr::place(y + keep * b);
     }
 }

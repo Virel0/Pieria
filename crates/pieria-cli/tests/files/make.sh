@@ -62,6 +62,17 @@ ffmpeg $quiet -i hevc-main10-176x144.mkv -c copy -bsf:v hevc_mp4toannexb -f hevc
   hevc-main10-176x144.h265
 crc hevc-main10-176x144.h265 p010le
 
+# The same at 10 bits as HDR10 with its light, and as HLG.
+for hdr in \
+  'pq smpte2084:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=600,200' \
+  'hlg arib-std-b67'; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i testsrc2=size=128x96:rate=24 -frames:v 8 -pix_fmt yuv420p10le \
+    -c:v libx265 -x265-params \
+    "$x265:keyint=4:scenecut=0:colorprim=bt2020:colormatrix=bt2020nc:transfer=${hdr#* }" \
+    "hevc-${hdr%% *}-128x96.mkv"
+done
+
 # H.265 of one small picture in each format neither the GPU path nor the processor's decoder
 # takes: 4:2:2, 4:4:4, monochrome and 12 bits.
 for format in yuv422p yuv444p gray yuv420p12le; do

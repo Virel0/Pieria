@@ -2,25 +2,30 @@
 //!
 //!     cargo run --release --features twins --example speed -- 1920x1080 1280x720 8 200
 //!
-//! prints the milliseconds a picture takes, the twins' first; with `matrix` as a fifth word, for
-//! pictures taken from BT.601's matrix to BT.709's.
+//! prints the milliseconds a picture takes, the twins' first; with `matrix` or `pq` as a fifth
+//! word, for pictures taken from BT.601's matrix to BT.709's or tone-mapped from PQ.
 
 #![allow(clippy::print_stdout, clippy::unwrap_used, reason = "a benchmark")]
 
 use std::time::Instant;
 
 use pieria_core::Limits;
-use pieria_scale::{Colour, Filter, Matrix, Settings, twins};
+use pieria_scale::{Colour, Filter, Matrix, Settings, Transfer, twins};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, output, depth, count, rest @ ..] = args.as_slice() else {
-        println!("speed INPUT OUTPUT 8|10 PICTURES [matrix]");
+        println!("speed INPUT OUTPUT 8|10 PICTURES [matrix|pq]");
         return;
     };
     let matrix = |kr, kb| Matrix { kr, kb };
     let colour = match rest {
         [] => Colour::Keep,
+        [pq] if pq == "pq" => Colour::ToneMap {
+            transfer: Transfer::Pq,
+            range: [0.005, 1000.0],
+            target: 203.0,
+        },
         _ => Colour::Matrix {
             from: matrix(0.299, 0.114),
             to: matrix(0.2126, 0.0722),

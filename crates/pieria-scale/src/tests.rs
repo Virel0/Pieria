@@ -188,9 +188,69 @@ const MATRIX: Colour = Colour::Matrix {
     },
 };
 
+/// Tone mapping to 203 cd/m2.
+const fn tone_mapped(transfer: Transfer, range: [f64; 2]) -> Colour {
+    Colour::ToneMap {
+        transfer,
+        range,
+        target: 203.0,
+    }
+}
+
+#[test]
+fn every_count_of_threads_gives_the_same_pictures() {
+    for colour in [MATRIX, tone_mapped(Transfer::Pq, [0.0, 1000.0])] {
+        for output in [[64, 36], [41, 29], [30, 7]] {
+            let settings = Settings {
+                depth: 10,
+                colour,
+                ..settings([66, 50], output)
+            };
+            let picture = noise(&settings, 9);
+            let made = [1, 2, 3, 7, 64].map(|count| {
+                let mut out = Vec::new();
+                let threads = Threads::new(count);
+                let mut scaler = Scaler::threaded(&settings, threads, &Limits::default()).unwrap();
+                scaler.picture(&picture, &mut out).unwrap();
+                out
+            });
+            assert!(made.windows(2).all(|w| w[0] == w[1]), "{settings:?}");
+            assert_eq!(made[0], scaled(&settings, &picture));
+        }
+    }
+}
+
+#[test]
+fn numbers_no_display_has_are_refused() {
+    let limits = Limits::default();
+    let new = |colour| {
+        let settings = Settings {
+            colour,
+            ..settings([16, 16], [16, 16])
+        };
+        Scaler::new(&settings, &limits).map(|_| ())
+    };
+    assert!(new(tone_mapped(Transfer::Pq, [5.0, 300.0])).is_ok());
+    for range in [
+        [-1.0, 1000.0],
+        [203.0, 1000.0],
+        [10.0, 5.0],
+        [0.0, 10_001.0],
+        [f64::NAN, 1000.0],
+        [0.0, f64::NAN],
+    ] {
+        assert!(new(tone_mapped(Transfer::Pq, range)).is_err(), "{range:?}");
+    }
+}
+
 #[test]
 fn vector_code_changes_colours_as_its_twins_do() {
-    for colour in [MATRIX] {
+    for colour in [
+        MATRIX,
+        tone_mapped(Transfer::Pq, [0.005, 1000.0]),
+        tone_mapped(Transfer::Pq, [0.0, 150.0]),
+        tone_mapped(Transfer::Hlg, [0.0, 1000.0]),
+    ] {
         for (n, (input, output)) in [
             ([96, 54], [64, 36]),
             ([64, 48], [8, 6]),
