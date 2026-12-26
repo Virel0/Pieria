@@ -362,15 +362,11 @@ fn by_formula(
 /// multiple of 16 puts the bytes off a register's place.
 pub fn stream(from: &[u8], skip: usize) -> [Vec<u8>; 2] {
     let skip = skip % 16;
-    let mut both = [
-        vec![0xA5; skip + from.len() + 1],
-        vec![0xA5; skip + from.len() + 1],
-    ];
-    let [a, b] = &mut both;
-    let room = skip..skip + from.len();
-    if let (Some(a), Some(b)) = (a.get_mut(room.clone()), b.get_mut(room)) {
-        simd::stream(from, a);
-        simd::stream_twin(from, b);
-    }
-    both
+    [simd::stream, simd::stream_twin].map(|copy: fn(&[u8], &mut [u8])| {
+        let mut to = vec![0xA5; skip + from.len() + 1];
+        if let Some(room) = to.get_mut(skip..skip + from.len()) {
+            copy(from, room);
+        }
+        to
+    })
 }

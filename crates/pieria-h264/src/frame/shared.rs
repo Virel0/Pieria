@@ -90,11 +90,12 @@ impl<S: Copy> Plane<S> {
             return 0;
         }
         // SAFETY: `at + n <= len`, so the `n` samples from `at` lie inside the buffer, which the
-        // plane owns and which held samples when it was given. No reader holds a slice reaching them: `filled` hands out at most the
-        // samples before `filled`, which is `at` until the store below, and so ends before `at`.
-        // No other thread writes them: writing takes the lock. `samples` can't overlap them
-        // either: they lie in `source`, which, were it a slice `filled` handed out, would end
-        // at or before `at`, where they start. So this slice is the only one of them.
+        // plane owns and which held samples when it was given. No reader holds a slice reaching
+        // them: `filled` hands out at most the samples before `filled`, which is `at` until the
+        // store below, and so ends before `at`. No other thread writes them: writing takes the
+        // lock. `samples` can't overlap them either: they lie in `source`, which, were it a slice
+        // `filled` handed out, would end at or before `at`, where they start. So this slice is
+        // the only one of them, and it is gone before the store below.
         let room = unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr().add(at), n) };
         copy(samples, room);
         self.filled.store(at + n, Ordering::Release);

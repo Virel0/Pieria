@@ -3,7 +3,8 @@
 //! deblocked in place in planes of any length, from any start and with any stride, whether
 //! their lines fit or not; inter prediction's interpolation from samples cut short anywhere,
 //! as at a reference plane's end; the inverse transforms added to a prediction, for
-//! coefficients as wide as scaled ones are; and blocks weighted with any weights.
+//! coefficients as wide as scaled ones are; blocks weighted with any weights; and samples copied
+//! by the stores that go past the caches, from any place and of any length.
 
 #![no_main]
 
@@ -83,4 +84,6 @@ fuzz_target!(|data: &[u8]| {
     if let Some([vector, scalar]) = mixed {
         assert_eq!(vector, scalar);
     }
+    let [vector, scalar] = deep::stream(bits, cb, usize::from(byte()));
+    assert_eq!(vector, scalar);
 });

@@ -206,3 +206,19 @@ fn weighted_of<const B: u32>(
     }
     Some([numbers(&a), numbers(&b)])
 }
+
+/// [`super::stream`] for samples above 8 bits, `skip` in samples.
+pub fn stream(bits: u32, from: &[u16], skip: usize) -> [Vec<u16>; 2] {
+    at!(bits, stream_of(from, skip))
+}
+
+fn stream_of<const B: u32>(from: &[u16], skip: usize) -> [Vec<u16>; 2] {
+    let (from, skip) = (samples::<B>(from), skip % 8);
+    [Deep::stream, simd::stream_twin].map(|copy: fn(&[Deep<B>], &mut [Deep<B>])| {
+        let mut to = vec![Deep(1); skip + from.len() + 1];
+        if let Some(room) = to.get_mut(skip..skip + from.len()) {
+            copy(&from, room);
+        }
+        numbers(&to)
+    })
+}
