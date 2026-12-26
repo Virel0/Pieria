@@ -44,6 +44,32 @@ impl At {
             rest = from.get_mut(self.stride..).unwrap_or_default();
         }
     }
+
+    /// Writes the NxN block whose even rows are copied off `lines[0]` and odd ones off
+    /// `lines[1]`, the first of each from place `first` and each after `step` places on: as
+    /// [`At::write`] does.
+    #[inline(always)]
+    fn write_off<S: Sample, const N: usize>(
+        self,
+        plane: &mut [S],
+        lines: [&[S; LINE]; 2],
+        first: [usize; 2],
+        step: isize,
+    ) {
+        let mut rest = plane.get_mut(self.offset..).unwrap_or_default();
+        let ([even, odd], [mut k, mut next]) = (lines, first);
+        for y in 0..N {
+            let from = std::mem::take(&mut rest);
+            let line = if y % 2 == 0 { even } else { odd };
+            let row = line.get(k..).and_then(|l| l.first_chunk::<N>());
+            let (Some(to), Some(row)) = (from.first_chunk_mut::<N>(), row) else {
+                return;
+            };
+            *to = *row;
+            (k, next) = (next, k.wrapping_add_signed(step));
+            rest = from.get_mut(self.stride..).unwrap_or_default();
+        }
+    }
 }
 
 /// An NxN block's samples from `f(x, y)`, each clipped to its bits.
@@ -94,9 +120,11 @@ impl<const T: usize, const L: usize> Around<T, L> {
         }
         let mut left = [S::GREY; L];
         if edges.left {
-            for (y, l) in left.iter_mut().enumerate() {
-                let i = (at.offset + y * at.stride).checked_sub(1);
-                *l = i.and_then(|i| plane.get(i)).map_or(S::GREY, |&v| v.int());
+            let from = at.offset.checked_sub(1).and_then(|i| plane.get(i..));
+            let mut rest = from.unwrap_or_default();
+            for l in &mut left {
+                *l = rest.first().map_or(S::GREY, |&v| v.int());
+                rest = rest.get(at.stride..).unwrap_or_default();
             }
         }
         let corner = if edges.top_left {
@@ -216,14 +244,15 @@ const LINE: usize = 26;
 /// is the rounded mean of `e[k]` and `e[k + 1]`, `f3[k]` that of `e[k − 1]`, twice `e[k]` and
 /// `e[k + 1]`: every sample the directional modes 3 to 7 predict is one of them.
 fn filters<S: Sample, const T: usize, const N: usize>(p: &Around<T, N>) -> ([S; LINE], [S; LINE]) {
-    let n = N as isize;
     let mut e = [0i32; LINE];
-    for (k, v) in (0isize..).zip(e.iter_mut()).take(3 * N + 2) {
-        *v = match k {
-            k if k < n => p.l(n - 1 - k),
-            k if k <= 3 * n => p.t(k - n - 1),
-            _ => p.t(2 * n - 1),
-        };
+    let (side, rest) = e.split_at_mut(N);
+    for (v, &l) in side.iter_mut().zip(p.left.iter().rev()) {
+        *v = l;
+    }
+    let last = p.top.last().copied().unwrap_or(0);
+    let along = [p.corner].into_iter().chain(p.top).chain([last]);
+    for (v, t) in rest.iter_mut().zip(along) {
+        *v = t;
     }
     let (mut f2, mut f3) = ([S::default(); LINE], [S::default(); LINE]);
     for ((w, two), three) in e.windows(3).zip(f2.iter_mut()).zip(f3.iter_mut().skip(1)) {
@@ -235,90 +264,93 @@ fn filters<S: Sample, const T: usize, const N: usize>(p: &Around<T, N>) -> ([S; 
     (f2, f3)
 }
 
-/// The line a directional mode's block is read off, and how: the sample at (x, y) is entry
-/// `x * step.0 + y * step.1 + first` of it. Each of the clauses' formulas (8.3.1.2.4 to
-/// 8.3.1.2.9, 8.3.2.2.5 to 8.3.2.2.10) is a sample of [`filters`] chosen by one sum of x and
-/// y: `x + y` going down and left, `x − y` down and right, `2x − y` for vertical-right,
-/// `2y − x` for horizontal-down, `2x + y` for vertical-left and `x + 2y` for horizontal-up,
-/// whose samples come from the left side going down and repeat its last one.
-fn line<S: Sample, const T: usize, const N: usize>(
+/// Fills `to` with samples of `a` and `b` by turns, as far as they go.
+#[inline(always)]
+fn turns<S: Copy>(to: &mut [S], a: &[S], b: &[S]) {
+    for (pair, (&a, &b)) in to.as_chunks_mut::<2>().0.iter_mut().zip(a.iter().zip(b)) {
+        *pair = [a, b];
+    }
+}
+
+/// Predicts the NxN block at `at` with directional mode `mode`, 3 to 8, from the samples `p`
+/// around it, each row copied whole off a line of samples: along one of these the clauses'
+/// formulas (8.3.1.2.4 to 8.3.1.2.9, 8.3.2.2.5 to 8.3.2.2.10) go by one sum of x and y, `x + y`
+/// going down and left, `x − y` down and right, `2x − y` for vertical-right, `2y − x` for
+/// horizontal-down, `2x + y` for vertical-left and `x + 2y` for horizontal-up. The even rows
+/// and the odd ones each have their line and their first row's place in it, and each row after
+/// starts the same number of samples on from the last of its kind.
+fn directional_rows<S: Sample, const T: usize, const N: usize>(
+    plane: &mut [S],
+    at: At,
     p: &Around<T, N>,
     mode: u8,
-) -> ([S; LINE], (isize, isize, isize)) {
-    let n = N as isize;
-    let (f2, f3) = filters::<S, T, N>(p);
-    let two = |k: isize| usize::try_from(k).ok().and_then(|k| f2.get(k)).copied();
-    let three = |k: isize| usize::try_from(k).ok().and_then(|k| f3.get(k)).copied();
-    // Down the left side for horizontal-up: p[−1, y], its last sample again past the block.
-    let left = |y: isize| p.l(y.min(n - 1));
-    // Entry `k` of the mode's line; for a sum z that may be negative, k is z + N − 1.
-    let entry = |k: isize| {
-        let z = k - (n - 1);
-        match mode {
-            3 => three(n + 2 + k),
-            4 => three(1 + k),
-            5 if z < 0 => three(n + 1 + z),
-            5 if z % 2 == 0 => two(n + z / 2),
-            5 => three(n + (z + 1) / 2),
-            6 if z < 0 => three(n - 1 - z),
-            6 if z % 2 == 0 => two(n - 1 - z / 2),
-            6 => three(n - (z + 1) / 2),
-            7 if k % 2 == 0 => two(n + 1 + k / 2),
-            7 => three(n + 2 + k / 2),
-            _ if k % 2 == 0 => Some(S::of((left(k / 2) + left(k / 2 + 1) + 1) >> 1)),
-            _ => {
-                let i = k / 2;
-                Some(S::of((left(i) + 2 * left(i + 1) + left(i + 2) + 2) >> 2))
-            }
+) {
+    if mode > 7 {
+        // Down the left side: p[−1, y], its last sample again past the block.
+        let left = |y: usize| p.left.get(y.min(N - 1)).copied().unwrap_or(0);
+        let mut line = [S::default(); LINE];
+        for (i, pair) in line.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let [a, b, c] = [left(i), left(i + 1), left(i + 2)];
+            *pair = [S::of((a + b + 1) >> 1), S::of((a + 2 * b + c + 2) >> 2)];
         }
-    };
-    let step = match mode {
-        3 => (1, 1, 0),
-        4 => (1, -1, n - 1),
-        5 => (2, -1, n - 1),
-        6 => (-1, 2, n - 1),
-        7 => (2, 1, 0),
-        _ => (1, 2, 0),
-    };
-    let mut out = [S::default(); LINE];
-    for (k, v) in (0isize..).zip(out.iter_mut()).take(3 * N) {
-        *v = entry(k).unwrap_or_default();
+        return at.write_off::<S, N>(plane, [&line; 2], [0, 2], 4);
     }
-    (out, step)
+    let (f2, f3) = filters::<S, T, N>(p);
+    let (two, three) = (f2.split_at(N).1, f3.split_at(N).1);
+    match mode {
+        3 => at.write_off::<S, N>(plane, [&f3; 2], [N + 2, N + 3], 2),
+        4 => at.write_off::<S, N>(plane, [&f3; 2], [N, N - 1], -2),
+        5 => {
+            // Where 2x − y is below −1 the samples are those down the left side, every other.
+            let first = N / 2 - 1;
+            let mut lines = [[S::default(); LINE]; 2];
+            let [even, odd] = &mut lines;
+            for (i, pair) in f3.as_chunks::<2>().0.iter().skip(1).take(first).enumerate() {
+                if let (Some(a), Some(b)) = (odd.get_mut(i), even.get_mut(i)) {
+                    [*a, *b] = *pair;
+                }
+            }
+            for (line, from) in [(even, two), (odd, three)] {
+                for (v, &f) in line.iter_mut().skip(first).zip(from).take(N) {
+                    *v = f;
+                }
+            }
+            let [even, odd] = &lines;
+            at.write_off::<S, N>(plane, [even, odd], [first; 2], -1);
+        }
+        6 => {
+            // From the lowest row's first sample up the left side and on along the top.
+            let mut line = [S::default(); LINE];
+            let (side, top) = line.split_at_mut(2 * N);
+            turns(side, &f2, f3.split_at(1).1);
+            for (v, &f) in top.iter_mut().zip(three.iter().skip(1)) {
+                *v = f;
+            }
+            at.write_off::<S, N>(plane, [&line; 2], [2 * N - 2, 2 * N - 4], -4);
+        }
+        _ => at.write_off::<S, N>(plane, [&f2, &f3], [N + 1, N + 2], 1),
+    }
 }
 
 /// Predicts the NxN block at `at` from the samples `p` around it with 4x4 or 8x8 prediction's
-/// `mode`, `dc` being their DC: the vertical, horizontal and DC modes each formed in a loop of
-/// their own and written a row at a time, the directional ones read off their line ([`line`])
-/// a sample at a time into each of the plane's lines.
+/// `mode`, `edges` saying which of them are there: the vertical, horizontal and DC modes each
+/// formed in a loop of their own and written a row at a time, the directional ones' rows copied
+/// off their lines ([`directional_rows`]).
 #[inline(always)]
 fn predict<S: Sample, const T: usize, const N: usize>(
     plane: &mut [S],
     at: At,
     p: &Around<T, N>,
-    (mode, dc): (u8, i32),
+    (mode, edges): (u8, Edges),
 ) {
     match mode {
         0 => at.write(plane, &block::<S, N>(|x, _| p.t(x as isize))),
         1 => at.write(plane, &block::<S, N>(|_, y| p.l(y as isize))),
-        2 => at.write(plane, &block::<S, N>(|_, _| dc)),
-        _ => {
-            let (line, (dx, dy, first)) = line::<S, T, N>(p, mode);
-            let mut rest = plane.get_mut(at.offset..).unwrap_or_default();
-            for y in 0..N as isize {
-                let from = std::mem::take(&mut rest);
-                let Some(row) = from.first_chunk_mut::<N>() else {
-                    return;
-                };
-                // Bytes stored one by one, as they are read: a row put together on the stack
-                // and copied out whole would wait for its bytes' stores to finish.
-                for (x, sample) in (0isize..).zip(row.iter_mut()) {
-                    let k = usize::try_from(x * dx + y * dy + first).unwrap_or(0);
-                    *sample = line.get(k).copied().unwrap_or_default();
-                }
-                rest = from.get_mut(at.stride..).unwrap_or_default();
-            }
+        2 => {
+            let dc = dc_of::<S>(p.top.get(..N).unwrap_or_default(), &p.left, edges);
+            at.write(plane, &block::<S, N>(|_, _| dc));
         }
+        _ => directional_rows(plane, at, p, mode),
     }
 }
 
@@ -326,8 +358,7 @@ fn predict<S: Sample, const T: usize, const N: usize>(
 #[inline(always)]
 pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
     let p = Around::<8, 4>::read(plane, at, edges);
-    let dc = dc_of::<S>(p.top.get(..4).unwrap_or_default(), &p.left, edges);
-    predict(plane, at, &p, (mode, dc));
+    predict(plane, at, &p, (mode, edges));
 }
 
 /// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
@@ -336,8 +367,7 @@ pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: E
 pub(crate) fn predict_8x8<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
-    let dc = dc_of::<S>(p.top.get(..8).unwrap_or_default(), &p.left, edges);
-    predict(plane, at, &p, (mode, dc));
+    predict(plane, at, &p, (mode, edges));
 }
 
 /// The reference sample filtering of 8x8 prediction (8.3.2.2.1).
@@ -348,16 +378,19 @@ fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
         corner: p.corner,
     };
     let three = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
-    if edges.top {
-        for (x, t) in out.top.iter_mut().enumerate() {
-            let x = x as isize;
-            *t = match x {
-                0 if edges.top_left => three(p.corner, p.t(0), p.t(1)),
-                0 => (3 * p.t(0) + p.t(1) + 2) >> 2,
-                15 => (p.t(14) + 3 * p.t(15) + 2) >> 2,
-                _ => three(p.t(x - 1), p.t(x), p.t(x + 1)),
-            };
+    // Every sample between two others with both, then the first and the last.
+    let between = |to: &mut [i32], from: &[i32]| {
+        for (v, w) in to.iter_mut().skip(1).zip(from.windows(3)) {
+            if let [a, b, c] = *w {
+                *v = three(a, b, c);
+            }
         }
+    };
+    let first = |a: i32, b: i32| three(if edges.top_left { p.corner } else { a }, a, b);
+    if edges.top {
+        between(&mut out.top, &p.top);
+        out.top[0] = first(p.top[0], p.top[1]);
+        out.top[15] = (p.top[14] + 3 * p.top[15] + 2) >> 2;
     }
     if edges.top_left {
         out.corner = match (edges.top, edges.left) {
@@ -368,15 +401,9 @@ fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
         };
     }
     if edges.left {
-        for (y, l) in out.left.iter_mut().enumerate() {
-            let y = y as isize;
-            *l = match y {
-                0 if edges.top_left => three(p.corner, p.l(0), p.l(1)),
-                0 => (3 * p.l(0) + p.l(1) + 2) >> 2,
-                7 => (p.l(6) + 3 * p.l(7) + 2) >> 2,
-                _ => three(p.l(y - 1), p.l(y), p.l(y + 1)),
-            };
-        }
+        between(&mut out.left, &p.left);
+        out.left[0] = first(p.left[0], p.left[1]);
+        out.left[7] = (p.left[6] + 3 * p.left[7] + 2) >> 2;
     }
     out
 }
@@ -449,28 +476,36 @@ fn chroma_dc<S: Sample>(
     edges: Edges,
     rows: [bool; 2],
 ) {
-    for (bx, by) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+    let of = |by: usize| {
         let edges = Edges {
             left: rows.get(by).copied().unwrap_or(false),
             ..edges
         };
-        let t = top.get(4 * bx..4 * bx + 4).unwrap_or_default();
         let l = left.get(4 * by..4 * by + 4).unwrap_or_default();
-        let sum = |s: &[i32]| s.iter().sum::<i32>();
-        let v = match (bx, by) {
-            (1, 0) if edges.top => (sum(t) + 2) >> 2,
-            (1, 0) if edges.left => (sum(l) + 2) >> 2,
-            (0, 1) if edges.left => (sum(l) + 2) >> 2,
-            (0, 1) if edges.top => (sum(t) + 2) >> 2,
-            (1, 0) | (0, 1) => S::GREY,
-            _ => dc_of::<S>(t, l, edges),
-        };
-        let block = At {
-            offset: at.offset + 4 * bx + 4 * by * at.stride,
-            ..at
-        };
-        fill::<S, 4>(plane, block, |_, _| v);
-    }
+        [0, 1].map(|bx: usize| {
+            let t = top.get(4 * bx..4 * bx + 4).unwrap_or_default();
+            // The blocks off the diagonal take one side alone where they can.
+            let edges = match (bx, by) {
+                (1, 0) if edges.top => Edges {
+                    left: false,
+                    ..edges
+                },
+                (0, 1) if edges.left => Edges {
+                    top: false,
+                    ..edges
+                },
+                _ => edges,
+            };
+            dc_of::<S>(t, l, edges)
+        })
+    };
+    let lines = [0, 1].map(|by| {
+        let [a, b] = of(by).map(S::clip);
+        [a, a, a, a, b, b, b, b]
+    });
+    let [upper, lower] = lines;
+    let rows = [upper, upper, upper, upper, lower, lower, lower, lower];
+    at.write(plane, &rows);
 }
 
 /// Plane prediction of a 16x16 luma block (8.3.3.4) or 8x8 4:2:0 chroma block (8.3.4.4).
