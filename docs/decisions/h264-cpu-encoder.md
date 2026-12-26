@@ -68,8 +68,8 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   flashes do.
 - **Rate control:** a picture's bits are modelled as its cost times a factor learnt for its role,
   falling with the quantiser as measured on the benchmark's clips. The quantiser is the one at
-  which the pictures seen, and as many more like them and the ones before as six seconds hold,
-  bring the stream back to its target; coarser if the model says the buffer wouldn't last through
+  which the next six seconds bring the stream back to its target: the pictures seen, more like
+  them and the ones before for four seconds in all, and then the stream's usual ones; coarser if the model says the buffer wouldn't last through
   the pictures seen. At most a second and a half of overspending is made up for: what the coarsest
   quantiser itself overspent is past saving, and starved the next scene for tens of seconds
   before. It may read only the sizes of pictures eight before in coding order, or four just after
@@ -98,6 +98,16 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   at most 2 steps and less so as it lasts: the last bits then mend about as much in each (Shoham and
   Gersho 1988). Pictures too dear for any quantiser don't count, as one of
   the buffer's tests failed with them.
+- **What follows a scene is taken to be like the stream,** not like the scene. A stream spends its
+  bits best at about one quantiser (Shoham and Gersho 1988), so a hard scene may take more than its
+  time's share and an easy one leaves some. The usual picture is an average over the stream, half
+  forgotten after a minute, that starts from what films take. From first principles:
+  - A scene that would go on for four seconds may at most bring what was overspent to a second and
+    a half of the rate, which has the last word, also after scenes share bits.
+  - What is in the buffer past where it would soon be full is spent, as far as less than the rate
+    was: what comes in while it is full is lost.
+  - It costs where a clip gets harder all along, as one of the three synthetic clips does, and spends
+    less than the target on some films (`docs/benchmarks/2026-12-26-h264-cpu-encoder-sharing.md`).
 - **A picture has a most it may take,** from its model, the buffer and the level (A.3.3), and the
   macroblocks still to come go coarser when those done say that it would pass it. What a row may
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
@@ -236,10 +246,11 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   in P and B pictures, longer runs of B pictures, small levels and shared bits together took films
   from about 21 % more bits than libx264 by SSIM to about 3 % fewer. Each constant was set on two
   films and three synthetic clips together. Scenes kept aside, coded once at the end, gained as
-  much, but had been further behind and still take 5 to 17 % more. About half of
-  that is how bits are shared among scenes: against libx264 at a constant quality, our constant
+  much, but had been further behind and still took 5 to 17 % more. About half of
+  that was how bits are shared among scenes: against libx264 at a constant quality, our constant
   quantisers take 6 and 12 % more on two of them
-  (`docs/benchmarks/2026-12-26-h264-cpu-encoder-quality.md`).
+  (`docs/benchmarks/2026-12-26-h264-cpu-encoder-quality.md`). With what follows a scene taken to be
+  like the stream, those scenes take 2 to 13 % more.
 - **Timings are the mean of four layouts of the code,** as where the compiler puts functions moves
   them by 3 to 6 %, more than most changes do.
 - **The look ahead samples large pictures:** from 900 macroblocks on it goes by every other one,
