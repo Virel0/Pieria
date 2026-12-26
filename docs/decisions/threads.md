@@ -4,7 +4,8 @@ afterwards. Threads are used in two ways:
 
 - **Pipelined stages,** as ffmpeg runs its demuxer, decoder and output apart: one thread reads
   (frames from a container, or a file's bytes) while the calling thread does the rest of the
-  job, such as a remux's muxing and writing.
+  job, such as a remux's muxing and writing. `pieria pcm` reads and decodes on one thread, and
+  mixes, converts and writes on the calling thread.
 - **Frame-parallel decoding,** where a codec's frames decode on their own: worker threads
   decode a share of frames each while the calling thread takes their results in order. FLAC's
   frames are independent outright, as are ALAC's and WavPack's. AC-3's and E-AC-3's frames parse independently (every block
@@ -50,7 +51,9 @@ afterwards. Threads are used in two ways:
   for the row above and for the lines its vectors reach (`av1-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
-  run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).
+  run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`). FLAC's
+  does the same, but its workers take the next frame as each is ready, as frames differ in what
+  they cost, and the calling thread works out the audio's MD5 first (`flac-encoder.md`).
 
 - **Wavefront encoding,** where a picture's parts are searched from finished neighbours: the
   AV1 encoder searches a frame's superblock rows at once, each superblock waiting only for the

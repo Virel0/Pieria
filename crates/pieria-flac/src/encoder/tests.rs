@@ -20,8 +20,16 @@ fn block(samples: &[i32], len: usize) -> Block<'_> {
 }
 
 /// Every frame `encoder` hands out for `blocks`, and the final STREAMINFO.
-fn encode(settings: Settings, blocks: &[Vec<i32>]) -> (Vec<(Vec<u8>, u64, u32)>, StreamInfo) {
-    let mut encoder = Encoder::new(settings, &Limits::default()).unwrap();
+fn encode(settings: Settings, blocks: &[Vec<i32>]) -> Encoded {
+    encode_on(settings, blocks, Threads::ONE)
+}
+
+/// Frames, each with its first sample and its length, and the final STREAMINFO.
+type Encoded = (Vec<(Vec<u8>, u64, u32)>, StreamInfo);
+
+/// [`encode`] on `threads` threads.
+fn encode_on(settings: Settings, blocks: &[Vec<i32>], threads: Threads) -> Encoded {
+    let mut encoder = Encoder::with_threads(settings, &Limits::default(), threads).unwrap();
     let mut frames = Vec::new();
     let mut keep = |f: Frame<'_>| {
         frames.push((f.data.to_vec(), f.first_sample, f.samples));
@@ -155,4 +163,27 @@ fn an_encoder_numbered_from_a_later_frame_makes_the_whole_streams_frames() {
     let whole: Vec<Vec<u8>> = whole.into_iter().map(|(data, ..)| data).collect();
     assert!(frames == whole[from..]);
     assert!(frames[0] != whole[0]);
+}
+
+#[test]
+fn threads_give_the_same_frames_and_streaminfo() {
+    let settings = Settings::new(44_100, 2, 16);
+    for len in [0, 1, 4096, 4097, 3 * 4096 * 8 + 5, 70 * 4096] {
+        let blocks = cut(&stereo(len), 10_000);
+        let one = encode(settings, &blocks);
+        for threads in [2, 3, 4, 40] {
+            let many = encode_on(settings, &blocks, Threads::new(threads));
+            assert!(many == one, "{threads} threads, {len} samples");
+        }
+    }
+}
+
+#[test]
+fn eight_threads_of_stereo_ask_for_under_8_mib() {
+    let limits = Limits {
+        max_allocation: 8 << 20,
+        ..Limits::default()
+    };
+    let settings = Settings::new(44_100, 2, 24);
+    assert!(Encoder::with_threads(settings, &limits, Threads::new(8)).is_ok());
 }

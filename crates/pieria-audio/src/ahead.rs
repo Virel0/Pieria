@@ -1,6 +1,7 @@
 //! Decoding on a thread of its own while the caller works on what was decoded, as ffmpeg runs
 //! its decoder and its filters apart (`docs/decisions/threads.md`).
 
+use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -34,6 +35,41 @@ pub fn each_block_threaded<S: Source + Sync + ?Sized>(
     each: impl FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
     each_block_with_codec(source, stream, limits, threads, |_| {}, each)
+}
+
+/// Decodes as [`each_block_from`](crate::each_block_from) does, calling `each` with the same
+/// blocks, speakers and positions in the same order and giving the same result, with the
+/// decoding on a thread of its own while `each` runs on the calling thread. If the thread can't
+/// be started, it is `each_block_from`.
+pub fn each_block_from_ahead<S: Source + Sync + ?Sized>(
+    source: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+    from_ns: u64,
+    mut found: impl FnMut(&Codec),
+    mut each: impl FnMut(&Audio<'_>, &[u32], i64) -> Result<ControlFlow<()>, Error>,
+) -> Result<Decoded, Error> {
+    let (chosen, codec) = choose(source, stream, limits)?;
+    found(&codec);
+    let damaged = AtomicU64::new(0);
+    // The decoder tells each block's position just before it hands the block out. One thread
+    // decodes: decoders that share out their frames don't all follow the positions.
+    let decode = |each: &mut Placed<'_>| {
+        let told = Cell::new(0);
+        let seek = Seek::telling(from_ns, &told).counting(&damaged);
+        let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, told.get());
+        chosen.decode(source, &codec, limits, Threads::ONE, &seek, &mut each)
+    };
+    let samples = match hand_over(decode, &mut each) {
+        Ok(samples) => samples?,
+        // The thread couldn't start, so nothing was decoded yet.
+        Err(_) => decode(&mut each)?,
+    };
+    Ok(Decoded {
+        codec,
+        samples,
+        damaged: damaged.into_inner(),
+    })
 }
 
 /// [`each_block_threaded`], calling `found` with the stream's codec before the first block. An
@@ -75,54 +111,16 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
             damaged: damaged.into_inner(),
         });
     }
-    let spare = Spare::default();
-    let batch = Batch {
-        items: BATCH_BLOCKS,
-        bytes: BATCH_BYTES,
-        weigh: Owned::bytes,
+    let decode = |threads: Threads, each: &mut Placed<'_>| {
+        let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, 0);
+        chosen.decode(source, &codec, limits, threads, &counted(), &mut each)
     };
-    let mut samples = 0u64;
-    let taken = pipeline::read_ahead(
-        batch,
-        |feed| {
-            let mut send = |audio: &Audio<'_>, speakers: &[u32]| {
-                let owned = Owned::of(audio, speakers, &spare);
-                Ok(if feed.send(owned) {
-                    ControlFlow::Continue(())
-                } else {
-                    ControlFlow::Break(())
-                })
-            };
-            chosen
-                .decode(source, &codec, limits, threads, &counted(), &mut send)
-                .map(|_| ())
-        },
-        |blocks| -> Result<(), Error> {
-            for owned in blocks {
-                let owned = owned?;
-                let flow = each(&owned.audio(), &owned.speakers)?;
-                samples += owned.len as u64;
-                spare.give(owned);
-                if flow.is_break() {
-                    break;
-                }
-            }
-            Ok(())
-        },
-    );
-    match taken {
-        Ok(result) => result?,
+    let mut each = |audio: &Audio<'_>, speakers: &[u32], _| each(audio, speakers);
+    let samples = match hand_over(|send| decode(threads, send), &mut each) {
+        Ok(samples) => samples?,
         // The thread couldn't start, so nothing was decoded yet.
-        Err(_) => {
-            let samples =
-                chosen.decode(source, &codec, limits, Threads::ONE, &counted(), &mut each)?;
-            return Ok(Decoded {
-                codec,
-                samples,
-                damaged: damaged.into_inner(),
-            });
-        }
-    }
+        Err(_) => decode(Threads::ONE, &mut each)?,
+    };
     Ok(Decoded {
         codec,
         samples,
@@ -130,11 +128,56 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
     })
 }
 
+/// What takes a block, its channels' speakers and its position, 0 where nobody asks for it.
+type Placed<'a> = dyn FnMut(&Audio<'_>, &[u32], i64) -> Result<ControlFlow<()>, Error> + 'a;
+
+/// Runs `decode` on a thread of its own, handing the blocks it sends to `each` on the calling
+/// thread, and says how many samples per channel `each` took. The outer error says that the
+/// thread couldn't start and neither was called.
+fn hand_over(
+    decode: impl FnOnce(&mut Placed<'_>) -> Result<u64, Error> + Send,
+    each: &mut Placed<'_>,
+) -> Result<Result<u64, Error>, Error> {
+    let spare = Spare::default();
+    let batch = Batch {
+        items: BATCH_BLOCKS,
+        bytes: BATCH_BYTES,
+        weigh: Owned::bytes,
+    };
+    pipeline::read_ahead(
+        batch,
+        |feed| {
+            decode(&mut |audio, speakers, at| {
+                let owned = Owned::of((audio, speakers, at), &spare);
+                Ok(if feed.send(owned) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
+            })
+            .map(|_| ())
+        },
+        |blocks| {
+            let mut samples = 0u64;
+            for owned in blocks {
+                let owned = owned?;
+                let flow = each(&owned.audio(), &owned.speakers, owned.at)?;
+                samples += owned.len as u64;
+                spare.give(owned);
+                if flow.is_break() {
+                    break;
+                }
+            }
+            Ok(samples)
+        },
+    )
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A decoded block, copied, and its channels' speakers.
+/// A decoded block, copied, its channels' speakers and its position.
 struct Owned {
     ints: Vec<i32>,
     floats: Vec<f32>,
@@ -144,10 +187,11 @@ struct Owned {
     channels: u8,
     len: usize,
     speakers: Vec<u32>,
+    at: i64,
 }
 
 impl Owned {
-    fn of(audio: &Audio<'_>, speakers: &[u32], spare: &Spare) -> Self {
+    fn of((audio, speakers, at): (&Audio<'_>, &[u32], i64), spare: &Spare) -> Self {
         let (mut ints, mut floats) = (Vec::new(), Vec::new());
         let (sample_rate, bits_per_sample, channels, len) = match audio {
             Audio::Int(b) => {
@@ -169,6 +213,7 @@ impl Owned {
             channels,
             len,
             speakers: speakers.to_vec(),
+            at,
         }
     }
 

@@ -20,6 +20,8 @@ one thread by 6 % on aarch64 and 4 % on x86-64, with the same output, bit for bi
 AAC and MP3 encoding and FLAC loudness within 1 % of where they were. A full release build takes
 longer (12 s to 54 s on the aarch64 machine), which only release builds pay; CI builds no release
 profile.
+MP3 decoding wasn't timed then and lost 12 % on x86-64, mended since in the decoder
+(`docs/benchmarks/2026-12-25-audio-decode-speed.md`).
 
 Most of the gap that remains isn't decoding work. ffmpeg's `-threads 1` reads and writes on
 other threads beside its decoder, so its processor time runs past its wall time: 15 % on aarch64
