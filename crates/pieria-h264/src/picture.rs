@@ -16,6 +16,7 @@ mod whole;
 
 pub(crate) use beside::within;
 pub(crate) use planes::{Planes, held};
+pub(crate) use whole::{DC_MODES, NO_COUNTS};
 
 /// How a macroblock was coded, as its neighbours' contexts and the deblocking filter ask.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -145,6 +146,10 @@ pub(crate) struct Current {
     pub(crate) modes: Vec<u8>,
     /// Per 4x4 luma block and list, the magnitudes of `mvd`'s two parts, capped at 255.
     pub(crate) mvd: Vec<[[u8; 2]; 2]>,
+    /// Per macroblock, which of its places in the grids are as [`Current::set_bare`] leaves them,
+    /// from this picture or one before: its counts ([`whole::NO_COUNTS`]) and its modes
+    /// ([`whole::DC_MODES`]), which most macroblocks of a film leave alone.
+    bare: Vec<u8>,
     /// Whether the picture is an MBAFF frame, whose macroblocks come in pairs: the grids then
     /// hold each pair's top macroblock above its bottom one ([`crate::neighbours`]).
     pub(crate) mbaff: bool,
@@ -175,6 +180,7 @@ impl Current {
             chroma_counts: [vec![0; mbs * 4], vec![0; mbs * 4]],
             modes: vec![2; mbs * 16],
             mvd: vec![[[0; 2]; 2]; mbs * 16],
+            bare: vec![0; mbs],
             mbaff: false,
             seen: crate::neighbours::Seen::default(),
         })

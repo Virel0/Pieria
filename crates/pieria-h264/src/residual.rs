@@ -5,7 +5,7 @@
 
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
-use crate::picture::{Current, Layout};
+use crate::picture::{Current, Layout, NO_COUNTS};
 use crate::recon::Coeffs;
 use crate::sample::Sample;
 use crate::slice::Slice;
@@ -94,12 +94,13 @@ fn set_chroma_count(pic: &mut Current, at: Place, comp: usize, blk: usize, n: u8
 
 /// A macroblock with no residual: every count 0.
 pub(crate) fn none(pic: &mut Current, mb: usize) {
-    pic.set_counts(mb, 0);
+    pic.no_counts(mb);
 }
 
 /// An I_PCM macroblock: every block counts as holding 16 coefficients (9.2.1) and coded
 /// (9.3.3.1.1.9).
 pub(crate) fn all_coded(pic: &mut Current, mb: usize) {
+    pic.not_bare(mb, NO_COUNTS);
     pic.set_counts(mb, 16);
 }
 
@@ -153,6 +154,7 @@ pub(crate) fn read<E: Entropy>(
     let place = Place::of(pic, mb);
     // Every count is 0 but those of the blocks found coded below.
     none(pic, mb);
+    pic.not_bare(mb, NO_COUNTS);
     let scan = scans(pic.mb(mb).field);
     let scales = scales::<<E::L as Layout>::S>(s, at.intra);
     if i16 {

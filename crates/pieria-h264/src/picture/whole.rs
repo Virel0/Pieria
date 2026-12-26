@@ -4,6 +4,12 @@
 
 use super::{Current, Split};
 
+/// A macroblock's counts, luma and chroma, all 0.
+pub(crate) const NO_COUNTS: u8 = 1;
+
+/// A macroblock's intra modes all 2 (DC).
+pub(crate) const DC_MODES: u8 = 2;
+
 /// Writes `value` to the `N` rows of `N` blocks of the macroblock in column `x` and row `y` of
 /// `grid`, whose rows are `w` macroblocks wide.
 #[inline(always)]
@@ -42,11 +48,45 @@ impl Current {
         }
     }
 
+    /// Whether macroblock `mb`'s places in the grid of `kind` are bare already; they are from
+    /// now on, for the caller to see to.
+    #[inline(always)]
+    fn was_bare(&mut self, mb: usize, kind: u8) -> bool {
+        self.bare.get_mut(mb).is_some_and(|b| {
+            let was = *b & kind != 0;
+            *b |= kind;
+            was
+        })
+    }
+
+    /// Notes that macroblock `mb` writes its own values to its places in the grid of `kind`.
+    #[inline(always)]
+    pub(crate) fn not_bare(&mut self, mb: usize, kind: u8) {
+        if let Some(b) = self.bare.get_mut(mb) {
+            *b &= !kind;
+        }
+    }
+
     /// Gives macroblock `mb` no coefficients and no intra modes of its own: every count 0,
     /// every mode 2 (DC), as its neighbours read them.
     pub(crate) fn set_bare(&mut self, mb: usize) {
-        self.set_counts(mb, 0);
-        self.set_modes(mb, 2);
+        self.no_counts(mb);
+        self.dc_modes(mb);
+    }
+
+    /// Gives every block of macroblock `mb`, luma and chroma, the count 0.
+    pub(crate) fn no_counts(&mut self, mb: usize) {
+        if !self.was_bare(mb, NO_COUNTS) {
+            self.set_counts(mb, 0);
+        }
+    }
+
+    /// Gives every 4x4 block of macroblock `mb` the intra mode 2 (DC).
+    pub(crate) fn dc_modes(&mut self, mb: usize) {
+        if !self.was_bare(mb, DC_MODES) {
+            let (x, y) = self.column_row(mb);
+            fill::<_, 4>(&mut self.modes, (x, y, self.mbs_x), 2);
+        }
     }
 
     /// Gives every block of macroblock `mb`, luma and chroma, the count `n`.
@@ -56,11 +96,5 @@ impl Current {
         for grid in &mut self.chroma_counts {
             fill::<_, 2>(grid, (x, y, self.mbs_x), n);
         }
-    }
-
-    /// Gives every 4x4 block of macroblock `mb` the intra mode `mode`.
-    pub(crate) fn set_modes(&mut self, mb: usize, mode: u8) {
-        let (x, y) = self.column_row(mb);
-        fill::<_, 4>(&mut self.modes, (x, y, self.mbs_x), mode);
     }
 }
