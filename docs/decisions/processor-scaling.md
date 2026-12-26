@@ -57,7 +57,14 @@ are laid over them there.
   No AVX2: there was no such machine to time it on, and a kernel stays only with a gain
   measured. The fuzz target `scale` compares the instruction sets.
 - **Limits as the shader's:** sides up to 16,384, and no more than eight times smaller. Larger
-  pictures come out too, with the same code.
+  pictures come out too, with the same code. The picture given may be as large as the decoder was
+  allowed, whatever the job's limit for one allocation; the one put out is held to that limit or
+  the given one's size.
+- **A bit depth that changes midway** goes on: each picture is taken at its own depth, and all come
+  out at the first one's target. Where nothing processes the pictures the run still stops, with
+  status 4, as for H.264, whose decoder refuses it.
+- **`--tonemap` with another `--matrix` than BT.709's** is refused (status 4), here and on a GPU, as
+  tone mapping puts out BT.709. It was ignored before.
 - **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for the decoder's workers most of the time, and
   scales a picture as each is handed on; a job has the encoder's threads and the decoder's already.
   Times are in `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.

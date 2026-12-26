@@ -79,7 +79,7 @@ fn profile_5_is_tone_mapped_on_the_processor_each_picture_by_its_own_rpu() {
         let mut composed = Vec::new();
         let threads = Threads::ONE;
         Quick::new(&step.composer)
-            .picture(base, [128, 96], threads, &limits, &mut composed)
+            .picture(base, [128, 96], threads, &mut composed)
             .unwrap();
         let settings = pieria_scale::Settings {
             input: [128, 96],
@@ -135,6 +135,37 @@ fn profile_5s_record_doesnt_stop_it_and_what_isnt_tone_mapped_is_refused() {
     );
     let (_, done) = run(&p5, "record", HERE);
     assert_eq!(done.unwrap_err().code, 4);
+}
+
+#[test]
+fn pictures_without_an_rpu_say_so() {
+    let (_, done) = run(
+        &file("hevc-main10-176x144.mkv"),
+        "without",
+        &format!("{HERE} --tonemap sdr"),
+    );
+    let refused = done.unwrap_err();
+    assert_eq!(refused.code, 4);
+    assert_eq!(refused.message, "a picture without a Dolby Vision RPU");
+}
+
+/// The processor's decoder doesn't say which pictures it never puts out, whose RPUs must go all the
+/// same: here those that come before the first key picture.
+#[test]
+fn rpus_of_more_pictures_than_may_wait_that_never_come_out_dont_stop_it() {
+    let (private, stored) = frames(&file("hevc-main10-176x144.mkv"));
+    let skipped = stored.iter().filter(|s| !s.2).cycle().take(80);
+    let mut units = Vec::new();
+    for (n, (_, data, _)) in skipped.chain(&stored).enumerate() {
+        let rpu = rpu_unit(0, 3079);
+        let length = (rpu.len() as u32).to_be_bytes();
+        units.push((n as i64 * 40, [data, &length[..], &rpu].concat()));
+    }
+    let input = with_video("V_MPEGH/ISO/HEVC", private, units);
+    let (out, done) = run(&input, "skipped", &format!("{HERE} --tonemap sdr"));
+    done.unwrap();
+    assert_eq!(pictures(&out).len(), stored.len());
+    let _ = std::fs::remove_file(out);
 }
 
 #[test]

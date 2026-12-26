@@ -53,9 +53,7 @@ fn whole_pictures_come_out_as_the_composers() {
             let exact = packed(&compose(&composer, &base, &limits).unwrap(), depth);
             let made = [1, 3, 8].map(|threads| {
                 let (threads, mut out) = (Threads::new(threads), vec![1; 3]);
-                quick
-                    .picture(&given, size, threads, &limits, &mut out)
-                    .unwrap();
+                quick.picture(&given, size, threads, &mut out).unwrap();
                 out
             });
             assert!(made.iter().all(|m| *m == made[0]), "{size:?}");
@@ -99,15 +97,13 @@ fn numbers_out_of_all_proportion_stay_within_the_codes() {
     let quick = Quick::new(&composer);
     let threads = Threads::ONE;
     let given = packed(&base, 10);
-    quick
-        .picture(&given, [40, 6], threads, &limits, &mut out)
-        .unwrap();
+    quick.picture(&given, [40, 6], threads, &mut out).unwrap();
     assert_eq!(
         out,
         packed(&compose(&composer, &base, &limits).unwrap(), 12)
     );
     // A picture of another size is refused.
-    let mut refuse = |size| quick.picture(&given, size, threads, &limits, &mut out);
+    let mut refuse = |size| quick.picture(&given, size, threads, &mut out);
     assert!(refuse([40, 8]).is_err());
     assert!(refuse([0, 6]).is_err());
 }

@@ -17,7 +17,7 @@ fn made(s: &Settings, step: &Step, base: &Picture) -> Vec<u8> {
     let (mut composed, mut out) = (Vec::new(), Vec::new());
     let given = reference::pack(&s.input, &base.planes);
     quick
-        .picture(&given, base.size, Threads::ONE, &limits, &mut composed)
+        .picture(&given, base.size, Threads::ONE, &mut composed)
         .unwrap();
     let mut asked = asked(s);
     asked.depth = quick.depths()[1];

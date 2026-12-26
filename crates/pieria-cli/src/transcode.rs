@@ -217,13 +217,14 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((&source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
-    if bits != Some(depth) {
-        processing.depth = Some(depth);
-    }
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
     }
     processing.scale = processing.scale.or(shown_even(details));
+    // Pictures processed anyway keep that depth where the source's changes midway.
+    if bits != Some(depth) || processing.any() {
+        processing.depth = Some(depth);
+    }
     let size = processing.scale.unwrap_or([details.width, details.height]);
     let aspect = aspect::written((&file, stream.id), details, size);
     options::check_api(o, &processing)?;

@@ -11,7 +11,16 @@ use pieria_gpu::picture::{
 use pieria_scale::Scaler;
 
 use super::super::run::Stopped;
-use super::super::{Sink, failure};
+use super::super::{Sink, failure as decoding};
+use crate::Failure;
+
+/// The exit status and message for `e`, which is no GPU's where the processor says it.
+fn failure(e: DecodeError) -> Failure {
+    match e {
+        DecodeError::Unsupported(why) => Failure::new(4, why),
+        e => decoding(e),
+    }
+}
 
 /// The scaler, and the picture it made last.
 pub(super) struct Scaling<'g> {
@@ -133,7 +142,7 @@ impl Scaling<'_> {
         let threads = Threads::default();
         let size = frame.size;
         quick
-            .picture(frame.data, size, threads, &self.limits, &mut self.composed)
+            .picture(frame.data, size, threads, &mut self.composed)
             .map_err(crate::failure)?;
         let mut settings = *settings;
         settings.input.bit_depth = composed;
@@ -220,6 +229,13 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
                 }
             }
         },
+    };
+    // The decoder was allowed the picture given, so the scaler is.
+    let [w, h] = input.size.map(u64::from);
+    let given = 2 * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2));
+    let limits = &Limits {
+        max_allocation: limits.max_allocation.max(given),
+        ..*limits
     };
     let threads = Threads::default();
     Ok(Scaler::threaded(&settings, threads, limits).map_err(crate::failure)?)

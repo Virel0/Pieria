@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 use std::thread;
 
-use pieria_core::{Error, Limits, Threads};
+use pieria_core::{Error, Threads};
 
 use crate::{ChromaPiece, Composer};
 
@@ -122,16 +122,16 @@ impl Quick {
         base: &[u8],
         size: [u32; 2],
         threads: Threads,
-        limits: &Limits,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let [wide, high] = size.map(u64::from);
         let [pairs, rows] = size.map(|s| u64::from(s.div_ceil(2)));
-        let bytes = limits.allocation(2 * (wide * high + 2 * pairs * rows), 0)?;
-        if size.contains(&0) || base.len() != bytes {
+        let bytes = 2 * (wide * high + 2 * pairs * rows);
+        if size.contains(&0) || base.len() as u64 != bytes {
             return Err(invalid("a picture whose samples don't match its size"));
         }
-        out.resize(bytes, 0);
+        // No more than the caller holds of it already.
+        out.resize(base.len(), 0);
         let [wide, high, pairs, rows] = [wide, high, pairs, rows].map(|n| n as usize);
         let (luma, chroma) = out.split_at_mut(2 * wide * high);
         let share = rows.div_ceil(threads.get().max(1));

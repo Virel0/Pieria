@@ -169,8 +169,10 @@ impl<'g> Hosted<'g> {
             return step(inner, sink);
         }
         let name = inner.device_name().map(str::to_owned);
-        // 9 bits lie in P010's top bits, so its pictures are of 10 whose last is 0.
-        let depth = inner.format().map(|f| f.bit_depth.next_multiple_of(2));
+        // 9 bits lie in P010's top bits, so its pictures are of 10 whose last is 0. The processor's
+        // decoders name their first picture's alone, and a later sequence's may be another.
+        let format = inner.format().filter(|_| inner.api() != "cpu");
+        let depth = format.map(|f| f.bit_depth.next_multiple_of(2));
         let mut stopped = None;
         let mut processed = |frame: &Frame<'_>| {
             let name = name.as_deref().unwrap_or_default();

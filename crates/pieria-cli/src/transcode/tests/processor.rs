@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use super::super::gpu_tests::{file, source_times};
 use super::*;
 
+mod streams;
+
 const PYRAMID: &str = "h264-pyramid-176x144.mkv";
 const STARTS: &str = "--starts 0,400000000,700000000";
 
@@ -240,33 +242,6 @@ fn the_matrix_is_changed_on_the_processor() {
 }
 
 #[test]
-fn hdr_is_tone_mapped_on_the_processor_by_the_light_the_stream_says() {
-    use pieria_scale::Transfer::{Hlg, Pq};
-    let hdr = |transfer, range, target, output| pieria_scale::Settings {
-        depth: 10,
-        colour: pieria_scale::Colour::ToneMap {
-            transfer,
-            range,
-            target,
-        },
-        ..scaling([128, 96], output)
-    };
-    // Its MaxCLL is 600 cd/m2, and its mastering display's black 0.005.
-    let pq = hdr(Pq, [0.005, 600.0], 203.0, [96, 72]);
-    let hlg = hdr(Hlg, [0.0, 1000.0], 100.0, [128, 96]);
-    for (input, extra, settings) in [
-        ("hevc-pq-128x96.mkv", "--height 72 --tonemap sdr", pq),
-        ("hevc-hlg-128x96.mkv", "--tonemap 100", hlg),
-    ] {
-        // The first picture can't take the bits to come this close; made for 1,000 cd/m2 instead of
-        // 600, the others would be 2 to 4 off.
-        let mut errors = errors(input, extra, &settings);
-        errors.sort_by(f64::total_cmp);
-        assert!(errors[errors.len() / 2] < 0.6, "{input}: {errors:?}");
-    }
-}
-
-#[test]
 fn subtitles_are_burned_in_on_the_processor() {
     let script = std::env::temp_dir().join(format!("pieria-burned-{}.srt", std::process::id()));
     std::fs::write(&script, "1\n00:00:00,200 --> 00:00:00,600\nMMMMM\nMMMMM\n").unwrap();
@@ -451,6 +426,8 @@ fn what_the_processor_doesnt_encode_is_refused_before_anything_is_written() {
         ("--height 71", "odd"),
         ("--height 16", "shrink"),
         ("--qp 52", "settings"),
+        // Tone-mapped pictures are BT.709's.
+        ("--tonemap sdr --matrix bt601", "--matrix"),
         ("--bitrate 2000M", "level"),
     ] {
         let (out, done) = run("refused", PYRAMID, &format!("--starts 0 {extra}"));
