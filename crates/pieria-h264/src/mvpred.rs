@@ -4,6 +4,7 @@
 
 use crate::layer::Here;
 use crate::picture::{Current, Layout, within};
+use crate::tables::BLOCK_INDEX;
 
 /// A neighbouring partition's reference index and vector in one list: −1 and a zero vector
 /// where it is intra or doesn't use the list.
@@ -64,6 +65,23 @@ fn corner<L: Layout>(
     )
 }
 
+/// What an intra neighbour gives, or one that doesn't use the list.
+const NONE: Neighbour = (-1, [0, 0]);
+
+/// The motion in list `list` of 4x4 block (`x`, `y`) of the grid, of an inter macroblock, as the
+/// grids hold it.
+#[inline(always)]
+fn held(pic: &Current, list: usize, (x, y): (usize, usize)) -> Neighbour {
+    let refs = pic.motion.refs.get((y / 2) * pic.mbs_x * 2 + x / 2);
+    let r = refs.and_then(|r| r.get(list)).copied().unwrap_or(-1);
+    if r < 0 {
+        return NONE;
+    }
+    let mv = pic.motion.mv.get(y * pic.w4() + x);
+    let mv = mv.and_then(|m| m.get(list)).copied().unwrap_or_default();
+    (r, mv.map(i32::from))
+}
+
 /// The motion in list `list` of 4x4 block (`x`, `y`) of the grid, in macroblock `n`, as
 /// macroblock `mb` sees it.
 fn motion_of<L: Layout>(
@@ -73,25 +91,10 @@ fn motion_of<L: Layout>(
     (n, x, y): (usize, usize, usize),
 ) -> Option<Neighbour> {
     if n != mb && pic.mb(n).kind.intra() {
-        return Some((-1, [0, 0]));
+        return Some(NONE);
     }
-    let r = pic
-        .motion
-        .refs
-        .get((y / 2) * pic.mbs_x * 2 + x / 2)
-        .and_then(|r| r.get(list))
-        .copied()
-        .unwrap_or(-1);
-    if r < 0 {
-        return Some((-1, [0, 0]));
-    }
-    let mv = pic
-        .motion
-        .mv
-        .get(y * pic.w4() + x)
-        .and_then(|m| m.get(list))
-        .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
-    if !L::PAIRS || n == mb {
+    let (r, mv) = held(pic, list, (x, y));
+    if !L::PAIRS || n == mb || r < 0 {
         return Some((r, mv));
     }
     Some(match (pic.mb(mb).field, pic.mb(n).field) {
@@ -109,14 +112,94 @@ pub(crate) fn abc<L: Layout>(
     list: usize,
     p: Part,
 ) -> [Option<Neighbour>; 3] {
+    let found = if L::PAIRS {
+        abc_in_pairs::<L>(pic, (mb, slice), list, p)
+    } else {
+        abc_in_raster(pic, (mb, slice), list, p)
+    };
+    debug_assert_eq!(
+        found,
+        {
+            let (x, y, w) = (p.x as isize, p.y as isize, p.w as isize);
+            let at = (mb, slice, p.before);
+            [
+                neighbour::<L>(pic, at, list, x - 1, y),
+                neighbour::<L>(pic, at, list, x, y - 1),
+                neighbour::<L>(pic, at, list, x + w, y - 1)
+                    .or_else(|| corner::<L>(pic, at, list, x, y)),
+            ]
+        },
+        "the neighbours of the partition at {p:?}"
+    );
+    found
+}
+
+/// [`abc`] in raster order. The partition's place in its macroblock says which macroblock each
+/// neighbour is in: its own, where A, B and D come before it and C does by its index, or the one
+/// to the left, above, above and right, or above and left, which is there if it was decoded in
+/// the same slice.
+#[inline(always)]
+fn abc_in_raster(
+    pic: &Current,
+    (mb, slice): (usize, u32),
+    list: usize,
+    p: Part,
+) -> [Option<Neighbour>; 3] {
+    let (x, y, w) = (p.x, p.y, p.w);
+    let (left, top, right) = (x % 4 == 0, y % 4 == 0, x % 4 + w == 4);
+    let own = |x: usize, y: usize| Some(held(pic, list, (x, y)));
+    let of = |n: Option<usize>, x: usize, y: usize| {
+        let m = pic.mbs.get(n?).filter(|m| m.slice == slice)?;
+        Some(if m.kind.intra() {
+            NONE
+        } else {
+            held(pic, list, (x, y))
+        })
+    };
+    let above = mb.checked_sub(pic.mbs_x);
+    let (px, py) = (x.wrapping_sub(1), y.wrapping_sub(1));
+    let a = if !left {
+        own(px, y)
+    } else {
+        of((x != 0).then(|| mb.wrapping_sub(1)), px, y)
+    };
+    let b = if !top { own(x, py) } else { of(above, x, py) };
+    let c = match (top, right) {
+        (true, false) => of(above, x + w, py),
+        (true, true) if x + w == pic.w4() => None,
+        (true, true) => of(above.map(|n| n + 1), x + w, py),
+        // Right of the macroblock nothing is decoded yet.
+        (false, true) => None,
+        (false, false) => {
+            let index = BLOCK_INDEX.get((py % 4) * 4 + x % 4 + w);
+            index
+                .is_some_and(|&index| index < p.before)
+                .then(|| held(pic, list, (x + w, py)))
+        }
+    };
+    let c = c.or_else(|| match (left, top) {
+        (false, false) => own(px, py),
+        (false, true) => of(above, px, py),
+        (true, false) => of((x != 0).then(|| mb.wrapping_sub(1)), px, py),
+        (true, true) => of(above.filter(|_| x != 0).map(|n| n.wrapping_sub(1)), px, py),
+    });
+    [a, b, c]
+}
+
+/// [`abc`] in an MBAFF frame.
+fn abc_in_pairs<L: Layout>(
+    pic: &Current,
+    (mb, slice): (usize, u32),
+    list: usize,
+    p: Part,
+) -> [Option<Neighbour>; 3] {
     let (x, y, w) = (p.x as isize, p.y as isize, p.w as isize);
     let at = (mb, slice, p.before);
     // A neighbour in the partition's own macroblock is there if it comes before the
-    // partition; only one in another macroblock is searched for. (In an MBAFF frame, where a
-    // search is a call; in raster order the search is as short.)
+    // partition; only one in another macroblock is searched for.
     let first = (p.x & !3, p.y & !3);
     let inside = |nx: isize, ny: isize| {
-        let own = within(first, nx, ny, p.before).filter(|_| L::PAIRS);
+        let own = within(first, nx, ny, p.before);
         own.map(|decoded| {
             decoded
                 .then(|| motion_of::<L>(pic, mb, list, (mb, nx as usize, ny as usize)))
@@ -135,28 +218,18 @@ pub(crate) fn abc<L: Layout>(
     let outside = |found: Option<(usize, usize, usize)>| {
         found.and_then(|block| motion_of::<L>(pic, mb, list, block))
     };
-    let a = if L::PAIRS && p.x.is_multiple_of(4) {
+    let a = if p.x.is_multiple_of(4) {
         outside(pic.left_block::<L>(here, p.y % 4))
     } else {
         beside(x - 1, y)
     };
-    let b = if L::PAIRS && p.y.is_multiple_of(4) {
+    let b = if p.y.is_multiple_of(4) {
         outside(pic.above_block::<L>(here, p.x % 4))
     } else {
         beside(x, y - 1)
     };
     let d = || inside(x - 1, y - 1).unwrap_or_else(|| corner::<L>(pic, at, list, x, y));
     let c = beside(x + w, y - 1).or_else(d);
-    debug_assert_eq!(
-        [a, b, c],
-        [
-            neighbour::<L>(pic, at, list, x - 1, y),
-            neighbour::<L>(pic, at, list, x, y - 1),
-            neighbour::<L>(pic, at, list, x + w, y - 1)
-                .or_else(|| corner::<L>(pic, at, list, x, y)),
-        ],
-        "the neighbours of the partition at ({x}, {y})"
-    );
     [a, b, c]
 }
 
@@ -168,7 +241,6 @@ fn median(a: i32, b: i32, c: i32) -> i32 {
 /// `mvpLX` (8.4.1.3) of a partition referring to `ref_idx`, from its neighbours `n`.
 pub(crate) fn predict(n: [Option<Neighbour>; 3], ref_idx: i8, rule: Rule) -> [i32; 2] {
     let [a, b, c] = n;
-    let unavailable = (-1, [0, 0]);
     let directional = match rule {
         Rule::Top => b,
         Rule::Bottom | Rule::Left => a,
@@ -182,11 +254,7 @@ pub(crate) fn predict(n: [Option<Neighbour>; 3], ref_idx: i8, rule: Rule) -> [i3
     }
     let (a, b, c) = match (a, b, c) {
         (Some(a), None, None) => (a, a, a),
-        _ => (
-            a.unwrap_or(unavailable),
-            b.unwrap_or(unavailable),
-            c.unwrap_or(unavailable),
-        ),
+        _ => (a.unwrap_or(NONE), b.unwrap_or(NONE), c.unwrap_or(NONE)),
     };
     let matches = [a, b, c].iter().filter(|n| n.0 == ref_idx).count();
     if matches == 1 {
