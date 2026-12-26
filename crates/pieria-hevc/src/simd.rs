@@ -44,7 +44,7 @@ use crate::inter::put::{self, Explicit, Target};
 use crate::intra;
 use crate::output;
 use crate::plane::Sample;
-use crate::sao;
+use crate::sao::{self, Area};
 use crate::transform::Kind;
 use crate::transform::stage as twin;
 
@@ -274,6 +274,30 @@ pub(crate) fn edge_line<S: Sample>(lines: [&[S]; 3], out: &mut [S], offsets: [i1
         }
     }
     sao::edge_line(lines, out, offsets, most);
+}
+
+/// Offsets the samples of `area`, whose neighbours lie `away` from them, a line at a time as
+/// [`edge_line`] does.
+pub(crate) fn edge_lines<S: Sample>(
+    src: &[S],
+    out: &mut [S],
+    area: Area,
+    away: [isize; 2],
+    offsets: [i16; 4],
+    most: i16,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        if unsafe { x86::edge_lines(src, out, area, away, offsets, most) } {
+            return;
+        }
+    }
+    for line in 0..area.lines {
+        if let Some((near, out)) = area.line(line, src, out, away) {
+            sao::edge_line(near, out, offsets, most);
+        }
+    }
 }
 
 /// Offsets a line of samples as [`sao::band_line`] does.

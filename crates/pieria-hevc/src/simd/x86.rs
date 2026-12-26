@@ -21,7 +21,7 @@ pub(super) use edge::{chroma_edge, luma_edge};
 pub(super) use interp::{across_bytes, across_words, down};
 pub(super) use intra::angular;
 pub(super) use put::{put_plain, put_weighted};
-pub(super) use sao::{band_line, edge_line};
+pub(super) use sao::{band_line, edge_line, edge_lines};
 pub(super) use stage::{stage, stage_4};
 pub(super) use stream::{copy, pairs, raised};
 

@@ -374,18 +374,14 @@ fn edge_offset<S: Sample>(
         }
         may
     };
+    let away = sides.map(|[dx, dy]| dy as isize * stride as isize + dx as isize);
     // The lines between the first and the last all reach the same.
-    let ends = [reach(0), reach(count - 1)];
-    let between = if count > 2 { reach(1) } else { ends[1] };
-    for line in 0..count {
-        let may = match line {
-            0 => ends[0],
-            _ if line == count - 1 => ends[1],
-            _ => between,
-        };
-        let away = |[dx, dy]: [i32; 2]| dy as isize * stride as isize + dx as isize;
+    let last = count - 1;
+    let groups = [0..1, 1..last, last.max(1)..count];
+    for lines in groups.into_iter().filter(|lines| !lines.is_empty()) {
         // Columns that may be offset: those between with the first and the last where these may
         // be too, or else the first alone and the last alone.
+        let may = reach(lines.start);
         let [first, between, last] = may;
         let runs = if between {
             [usize::from(!first)..b.w - usize::from(!last), 0..0]
@@ -393,28 +389,55 @@ fn edge_offset<S: Sample>(
             [0..usize::from(first), b.w - usize::from(last)..b.w]
         };
         if may != [true; 3] {
-            let (from, to) = (at + line * stride, to + line * stride);
-            if let (Some(from), Some(to)) = (src.get(from..from + b.w), out.get_mut(to..to + b.w)) {
-                to.copy_from_slice(from);
+            let rows = lines_mut(out, to, stride, b.w).zip(self::lines(src, at, stride, b.w));
+            for (out, src) in rows.take(lines.end).skip(lines.start) {
+                out.copy_from_slice(src);
             }
         }
         for run in runs.into_iter().filter(|run| !run.is_empty()) {
-            let first = at + line * stride + run.start;
-            let get = |away: isize| {
-                let from = first.checked_add_signed(away)?;
-                src.get(from..from + run.len())
+            let start = lines.start * stride + run.start;
+            let area = Area {
+                at: at + start,
+                to: to + start,
+                stride,
+                w: run.len(),
+                lines: lines.len(),
             };
-            let o = to + line * stride;
-            let (Some(s), Some(n0), Some(n1), Some(o)) = (
-                get(0),
-                get(away(sides[0])),
-                get(away(sides[1])),
-                out.get_mut(o + run.start..o + run.end),
-            ) else {
-                continue;
-            };
-            simd::edge_line([s, n0, n1], o, offsets, most);
+            simd::edge_lines(src, out, area, away, offsets, most);
         }
+    }
+}
+
+/// Lines of samples to offset: where the first begins in what is read and in what is written,
+/// how far apart they are, how long and how many.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Area {
+    pub(crate) at: usize,
+    pub(crate) to: usize,
+    pub(crate) stride: usize,
+    pub(crate) w: usize,
+    pub(crate) lines: usize,
+}
+
+impl Area {
+    /// Line `line` of `src`, its two neighbours, which lie `away` from it, and its place in
+    /// `out`; None where one isn't whole.
+    #[inline(always)]
+    pub(crate) fn line<'a, 'b, S>(
+        &self,
+        line: usize,
+        src: &'a [S],
+        out: &'b mut [S],
+        away: [isize; 2],
+    ) -> Option<([&'a [S]; 3], &'b mut [S])> {
+        let first = self.at + line * self.stride;
+        let get = |away: isize| {
+            let from = first.checked_add_signed(away)?;
+            src.get(from..from + self.w)
+        };
+        let near = [get(0)?, get(away[0])?, get(away[1])?];
+        let to = self.to + line * self.stride;
+        Some((near, out.get_mut(to..to + self.w)?))
     }
 }
 

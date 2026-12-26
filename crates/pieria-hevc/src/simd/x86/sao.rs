@@ -11,6 +11,7 @@ use std::arch::x86_64::{
 
 use super::{load, narrow, wide};
 use crate::plane::{Part, PartMut, Sample};
+use crate::sao::Area;
 
 /// Bytes in a register.
 const BYTES: usize = 16;
@@ -95,24 +96,78 @@ fn edge_words(near: [&[u16; WORDS]; 3], table: __m128i, most: __m128i) -> __m128
     moved(v, look_up(table, kind), most)
 }
 
+/// What the samples of an edge offset are worked out with.
+#[derive(Clone, Copy)]
+struct Edge {
+    /// The offsets, for bytes or for 16-bit samples.
+    table: __m128i,
+    /// 128 in every byte, or the most a 16-bit sample may be.
+    bound: __m128i,
+}
+
+impl Edge {
+    #[inline]
+    #[target_feature(enable = "sse4.1")]
+    fn new<S: Sample>([valley, up, down, peak]: [i16; 4], most: i16) -> Self {
+        let words = size_of::<S>() == 2;
+        Self {
+            table: table([valley, up, 0, down, peak], words),
+            bound: if words {
+                _mm_set1_epi16(most)
+            } else {
+                _mm_set1_epi8(-128)
+            },
+        }
+    }
+}
+
 /// [`crate::simd::edge_line`] with SSE4.1; false, with nothing done, for a line shorter than a
-/// register or lines of other lengths. Whole registers go first, and then the line's last one,
-/// some of whose samples may have gone already.
+/// register or lines of other lengths.
 #[target_feature(enable = "sse4.1")]
 pub(in crate::simd) fn edge_line<S: Sample>(
-    [s, n0, n1]: [&[S]; 3],
+    near: [&[S]; 3],
     out: &mut [S],
-    [valley, up, down, peak]: [i16; 4],
+    offsets: [i16; 4],
     most: i16,
 ) -> bool {
+    edge(near, out, Edge::new::<S>(offsets, most))
+}
+
+/// [`crate::simd::edge_lines`] with SSE4.1; false, with nothing done, for lines shorter than a
+/// register.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn edge_lines<S: Sample>(
+    src: &[S],
+    out: &mut [S],
+    area: Area,
+    away: [isize; 2],
+    offsets: [i16; 4],
+    most: i16,
+) -> bool {
+    if area.w * size_of::<S>() < BYTES {
+        return false;
+    }
+    let by = Edge::new::<S>(offsets, most);
+    for line in 0..area.lines {
+        if let Some((near, out)) = area.line(line, src, out, away) {
+            edge(near, out, by);
+        }
+    }
+    true
+}
+
+/// A line of [`edge_line`]. Whole registers go first, and then the line's last one, some of whose
+/// samples may have gone already.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn edge<S: Sample>([s, n0, n1]: [&[S]; 3], out: &mut [S], by: Edge) -> bool {
+    let Edge { table, bound } = by;
     let len = s.len();
     if n0.len() != len || n1.len() != len || out.len() != len {
         return false;
     }
-    let offsets = [valley, up, 0, down, peak];
     match (S::part(s), S::part(n0), S::part(n1), S::part_mut(out)) {
         (Part::Bytes(s), Part::Bytes(a), Part::Bytes(b), PartMut::Bytes(out)) => {
-            let (table, half) = (table(offsets, false), _mm_set1_epi8(-128));
             let ends = [s.last_chunk(), a.last_chunk(), b.last_chunk()];
             let [Some(s_end), Some(a_end), Some(b_end)] = ends else {
                 return false;
@@ -120,18 +175,17 @@ pub(in crate::simd) fn edge_line<S: Sample>(
             let near = s.as_chunks().0.iter().zip(a.as_chunks().0);
             let near = near.zip(b.as_chunks().0);
             for (((s, a), b), to) in near.zip(out.as_chunks_mut().0) {
-                let v = edge_bytes([s, a, b], table, half);
-                put_bytes(to, _mm_xor_si128(v, half));
+                let v = edge_bytes([s, a, b], table, bound);
+                put_bytes(to, _mm_xor_si128(v, bound));
             }
             if !len.is_multiple_of(BYTES)
                 && let Some(to) = out.last_chunk_mut()
             {
-                let v = edge_bytes([s_end, a_end, b_end], table, half);
-                put_bytes(to, _mm_xor_si128(v, half));
+                let v = edge_bytes([s_end, a_end, b_end], table, bound);
+                put_bytes(to, _mm_xor_si128(v, bound));
             }
         }
         (Part::Words(s), Part::Words(a), Part::Words(b), PartMut::Words(out)) => {
-            let (table, most) = (table(offsets, true), _mm_set1_epi16(most));
             let ends = [s.last_chunk(), a.last_chunk(), b.last_chunk()];
             let [Some(s_end), Some(a_end), Some(b_end)] = ends else {
                 return false;
@@ -139,12 +193,12 @@ pub(in crate::simd) fn edge_line<S: Sample>(
             let near = s.as_chunks().0.iter().zip(a.as_chunks().0);
             let near = near.zip(b.as_chunks().0);
             for (((s, a), b), to) in near.zip(out.as_chunks_mut().0) {
-                narrow(edge_words([s, a, b], table, most), to);
+                narrow(edge_words([s, a, b], table, bound), to);
             }
             if !len.is_multiple_of(WORDS)
                 && let Some(to) = out.last_chunk_mut()
             {
-                narrow(edge_words([s_end, a_end, b_end], table, most), to);
+                narrow(edge_words([s_end, a_end, b_end], table, bound), to);
             }
         }
         _ => return false,
