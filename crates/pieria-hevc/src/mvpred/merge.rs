@@ -38,6 +38,11 @@ impl Candidates {
             self.len += 1;
         }
     }
+
+    /// Candidate `i`, if the list goes so far.
+    fn at(&self, i: usize) -> Option<Motion> {
+        self.list.get(..self.len)?.get(i).copied()
+    }
 }
 
 impl SliceDecoder<'_> {
@@ -62,30 +67,7 @@ impl SliceDecoder<'_> {
         } else {
             b
         };
-        let mut c = Candidates::default();
-        self.spatial(b, &mut c);
-        let original = self.merge_temporal(b, &mut c);
-        if self.p.b_slice && original > 1 && original < self.p.max_merge {
-            self.combined(&mut c, original);
-        }
-        let mut zero = 0;
-        let references = if self.p.b_slice {
-            self.refs.lists[0].len().min(self.refs.lists[1].len())
-        } else {
-            self.refs.lists[0].len()
-        };
-        while c.len < self.p.max_merge.min(5) {
-            let idx = if zero < references { zero as i8 } else { 0 };
-            c.push(Motion {
-                mv: [[0; 2]; 2],
-                ref_idx: [idx, if self.p.b_slice { idx } else { -1 }],
-            });
-            zero += 1;
-            if c.len == merge_idx + 1 {
-                self.tools.hit(Tool::MergeZero);
-            }
-        }
-        let mut m = c.list.get(merge_idx).copied().unwrap_or_default();
+        let mut m = self.candidate(b, merge_idx);
         if small && m.uses(0) && m.uses(1) {
             m.ref_idx[1] = -1;
             m.mv[1] = [0; 2];
@@ -93,42 +75,90 @@ impl SliceDecoder<'_> {
         m
     }
 
-    /// The candidates from neighbouring blocks (8.5.3.2.3), in the order A1, B1, B0, A0, B2.
-    fn spatial(&mut self, b: &Block, c: &mut Candidates) {
+    /// Candidate `merge_idx` of block `b`'s list. Each candidate hangs only on those before it, so
+    /// the list is made no further than to the one asked for.
+    fn candidate(&mut self, b: &Block, merge_idx: usize) -> Motion {
+        let mut c = Candidates::default();
+        self.spatial(b, &mut c, merge_idx);
+        if let Some(m) = c.at(merge_idx) {
+            return m;
+        }
+        let original = self.merge_temporal(b, &mut c);
+        if let Some(m) = c.at(merge_idx) {
+            return m;
+        }
+        if self.p.b_slice && original > 1 && original < self.p.max_merge {
+            self.combined(&mut c, original);
+            if let Some(m) = c.at(merge_idx) {
+                return m;
+            }
+        }
+        if merge_idx >= self.p.max_merge.min(5) {
+            return Motion::default();
+        }
+        self.tools.hit(Tool::MergeZero);
+        let references = if self.p.b_slice {
+            self.refs.lists[0].len().min(self.refs.lists[1].len())
+        } else {
+            self.refs.lists[0].len()
+        };
+        let zero = merge_idx - c.len;
+        let idx = if zero < references { zero as i8 } else { 0 };
+        Motion {
+            mv: [[0; 2]; 2],
+            ref_idx: [idx, if self.p.b_slice { idx } else { -1 }],
+        }
+    }
+
+    /// The candidates from neighbouring blocks (8.5.3.2.3), in the order A1, B1, B0, A0, B2, as
+    /// far as to candidate `merge_idx`.
+    fn spatial(&self, b: &Block, c: &mut Candidates, merge_idx: usize) {
         let level = self.p.merge_level;
         let (x, y, w, h) = (b.x as i32, b.y as i32, b.w as i32, b.h as i32);
-        let get = |d: &Self, xn: i32, yn: i32| {
+        let get = |xn: i32, yn: i32| {
             let together = x >> level == xn >> level && y >> level == yn >> level;
             if together {
                 None
             } else {
-                d.neighbour(b, xn, yn)
+                self.neighbour(b, xn, yn)
             }
         };
+        let differs = |n: Motion, from: Option<Motion>| from != Some(n);
         let second = b.part_idx == 1;
-        let a1 = get(self, x - 1, y + h - 1)
-            .filter(|_| !(second && matches!(b.part, Part::Columns | Part::Left | Part::Right)));
-        let b1 = get(self, x + w - 1, y - 1)
-            .filter(|_| !(second && matches!(b.part, Part::Rows | Part::Top | Part::Bottom)));
-        let b0 = get(self, x + w, y - 1);
-        let a0 = get(self, x - 1, y + h);
-        let b2 = get(self, x - 1, y - 1);
-        let differs = |n: Option<Motion>, from: Option<Motion>| from.is_none() || n != from;
-        let mut take = |m: Option<Motion>, keep: bool| {
-            if let Some(m) = m.filter(|_| keep) {
-                c.push(m);
-            }
+        let a1 = if second && matches!(b.part, Part::Columns | Part::Left | Part::Right) {
+            None
+        } else {
+            get(x - 1, y + h - 1)
         };
-        take(a1, true);
-        take(b1, differs(b1, a1));
-        take(b0, differs(b0, b1));
-        take(a0, differs(a0, a1));
+        if let Some(m) = a1 {
+            c.push(m);
+            if merge_idx == 0 {
+                return;
+            }
+        }
+        let b1 = if second && matches!(b.part, Part::Rows | Part::Top | Part::Bottom) {
+            None
+        } else {
+            get(x + w - 1, y - 1)
+        };
+        if let Some(m) = b1.filter(|&m| differs(m, a1)) {
+            c.push(m);
+            if c.len > merge_idx {
+                return;
+            }
+        }
+        if let Some(m) = get(x + w, y - 1).filter(|&m| differs(m, b1)) {
+            c.push(m);
+            if c.len > merge_idx {
+                return;
+            }
+        }
+        if let Some(m) = get(x - 1, y + h).filter(|&m| differs(m, a1)) {
+            c.push(m);
+        }
         // B2 only makes a fifth candidate when one of the four before it was left out.
-        let four = c.len == 4;
-        if !four
-            && differs(b2, a1)
-            && differs(b2, b1)
-            && let Some(m) = b2
+        if c.len <= merge_idx.min(3)
+            && let Some(m) = get(x - 1, y - 1).filter(|&m| differs(m, a1) && differs(m, b1))
         {
             c.push(m);
         }
