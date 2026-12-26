@@ -97,7 +97,10 @@ impl Analyst {
         from: &From<'_>,
         out: &mut Vec<i16>,
     ) -> Coded {
-        let search = |window| Search::new(window, (from.x, from.y), from.width, self.lambda);
+        let search = |window| Search {
+            brief: from.lists == BOTH,
+            ..Search::new(window, (from.x, from.y), from.width, self.lambda)
+        };
         let mut bench = Bench {
             source,
             near,

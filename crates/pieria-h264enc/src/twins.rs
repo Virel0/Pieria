@@ -35,6 +35,11 @@ pub fn sad_within<const W: usize, const H: usize>(
     simd::sad_within(at.0, a, &lines, x, limit)
 }
 
+/// Of each 8x8 block of a macroblock, the sum of its samples and that of their squares.
+pub fn sums(at: Set, y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    simd::sums(at.0, y)
+}
+
 /// The sum of their 4x4 transforms' differences.
 pub fn satd<const W: usize, const H: usize>(at: Set, a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
     simd::satd(at.0, a, b)

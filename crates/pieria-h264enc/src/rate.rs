@@ -28,7 +28,7 @@ const SOON: usize = 4;
 /// How much finer the quantiser of key pictures is than P pictures', as every picture until the
 /// next one is predicted from them, and how much coarser that of B pictures: of those others are
 /// predicted from, and the rest. Set by BD-rate over the benchmark's clips.
-const OFFSETS: [f64; 4] = [-4.0, 0.0, 2.0, 3.0];
+const OFFSETS: [f64; 4] = [-4.0, 0.0, 3.0, 5.0];
 
 /// By role, the factor of a picture's bits to its cost at the quantiser 30 to begin with,
 /// and the binary logarithm of its bits at each sixth quantiser from 18 to 48 over those at that
@@ -95,7 +95,7 @@ const CHANGE_SOON: f64 = 4.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rate {
     /// Every picture's quantiser follows from this one, P pictures' own, 0, the finest, to 51: key
-    /// pictures' is 4 finer, and B pictures' 2 or 3 coarser. Nothing is promised of the bits.
+    /// pictures' is 4 finer, and B pictures' 3 or 5 coarser. Nothing is promised of the bits.
     /// Pictures are held to the stream's level by a coarser one if need be, but one more than twice
     /// as wide as high, easy on one side alone, may pass it, by a fifth at most as measured.
     Quantiser(u8),
@@ -607,9 +607,9 @@ mod tests {
         let all = |qp| run(Rate::Quantiser(qp), 4, role, |_| 1.0);
         assert_eq!(
             all(26).iter().map(|q| q.0).collect::<Vec<_>>(),
-            [22, 26, 28, 29]
+            [22, 26, 29, 31]
         );
-        assert_eq!(all(2).iter().map(|q| q.0).collect::<Vec<_>>(), [0, 2, 4, 5]);
+        assert_eq!(all(2).iter().map(|q| q.0).collect::<Vec<_>>(), [0, 2, 5, 7]);
         assert_eq!(
             all(51).iter().map(|q| q.0).collect::<Vec<_>>(),
             [47, 51, 51, 51]

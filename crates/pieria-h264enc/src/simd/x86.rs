@@ -15,7 +15,7 @@ mod measures;
 mod transform;
 
 pub(super) use halves::half;
-pub(super) use measures::{sad, sad_plane, sad_within, satd, satd_4x4, satd_8x8};
+pub(super) use measures::{sad, sad_plane, sad_within, satd, satd_4x4, satd_8x8, sums};
 pub(super) use transform::{forward_4x4, forward_8x8, levels};
 
 use std::arch::x86_64::{__m128i, _mm_loadl_epi64, _mm_loadu_si128, _mm_setzero_si128};
