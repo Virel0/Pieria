@@ -51,16 +51,10 @@ impl Default for Coeffs {
 impl Coeffs {
     /// The luma blocks with coefficients as the deblocking filter takes them: bit `4 * y + x`.
     pub(crate) fn nonzero(&self) -> u16 {
-        let mut out = 0;
-        if self.coded == 0 {
-            return out;
-        }
-        for (blk, &(x, y)) in BLOCK_XY.iter().enumerate() {
-            if self.coded & (1 << blk) != 0 {
-                out |= 1 << (4 * y + x);
-            }
-        }
-        out
+        // In each half of the macroblock, blocks 2 and 3 lie a row below 0 and 1, and blocks 4
+        // and 5 right of them; the others are where their number says.
+        let c = self.coded;
+        c & 0xC3C3 | (c & 0x0C0C) << 2 | (c & 0x3030) >> 2
     }
 
     /// Whether every level and flag is zero, as between macroblocks.
@@ -97,8 +91,8 @@ impl Coeffs {
                 }
             }
         } else {
-            for (blk, b) in self.luma.iter_mut().enumerate() {
-                if self.coded & (1 << blk) != 0 {
+            for blk in ones(self.coded) {
+                if let Some(b) = self.luma.get_mut(blk) {
                     b.fill(0);
                 }
             }
@@ -107,8 +101,8 @@ impl Coeffs {
         self.chroma_dc = [[0; 4]; 2];
         for (comp, blocks) in self.chroma.iter_mut().enumerate() {
             let coded = self.chroma_coded.get(comp).copied().unwrap_or(0);
-            for (blk, b) in blocks.iter_mut().enumerate() {
-                if coded & (1 << blk) != 0 {
+            for blk in ones(u16::from(coded)) {
+                if let Some(b) = blocks.get_mut(blk) {
                     b.fill(0);
                 }
             }
@@ -118,6 +112,16 @@ impl Coeffs {
         self.chroma_coded = [0; 2];
         self.coded = 0;
     }
+}
+
+/// The places of the ones of `bits`, from the lowest up.
+#[inline(always)]
+fn ones(mut bits: u16) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let place = bits.trailing_zeros() as usize;
+        bits &= bits.checked_sub(1)?;
+        Some(place)
+    })
 }
 
 /// The luma plane of a picture of layout `L`.
@@ -403,11 +407,9 @@ fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coef
         }
         return;
     }
-    for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
-        let at = luma_at(origin, usize::from(bx), usize::from(by));
-        if c.coded & (1 << blk) != 0
-            && let Some(block) = c.luma.get(blk)
-        {
+    for blk in ones(c.coded) {
+        if let (Some(block), Some(&(bx, by))) = (c.luma.get(blk), BLOCK_XY.get(blk)) {
+            let at = luma_at(origin, usize::from(bx), usize::from(by));
             add_4x4(block, luma_of::<L>(pic), at.offset, at.stride);
         }
     }
