@@ -99,7 +99,8 @@ fn runs_ten_bit_h264_or_stops_before_decoding() {
         let out = std::env::temp_dir().join(folder);
         let _ = std::fs::remove_dir_all(&out);
         let mut args: Vec<OsString> = vec![path.to_os_string(), out.clone().into()];
-        let line = format!("--video 0 --starts 0 --codec {codec} --qp 30");
+        // Larger than the streams, as an H.265 encoder may take no picture of 128x96.
+        let line = format!("--video 0 --starts 0 --codec {codec} --qp 30 --height 192");
         args.extend(line.split(' ').map(OsString::from));
         match transcode(&options::options(&args).unwrap()) {
             Ok(s) => {

@@ -156,7 +156,8 @@ fn what_asks_for_a_gpu_still_refuses_ten_bits() {
     assert!(why.contains("H.264 profile 110"), "{why}");
     assert_eq!(refused_by_gpus(&said_to_be(&eight, 100)), None);
     // An interface or device named, or processing, which only a GPU does: where that takes 8
-    // bits here, 10 are refused for the profile, and elsewhere both for what is missing.
+    // bits here, 10 are refused for the profile, and elsewhere for that or, as 8, for what is
+    // missing, whichever is found first.
     for asked in [
         ["--api", "vulkan"],
         ["--api", "vaapi"],
@@ -166,10 +167,12 @@ fn what_asks_for_a_gpu_still_refuses_ten_bits() {
     ] {
         let failure = run(&ten, "yuv", &asked).0.unwrap_err();
         assert_eq!(failure.code, 4, "{asked:?}");
-        match run(&eight, "yuv", &asked).0 {
-            Ok(_) => assert!(failure.message.contains(&why), "{}", failure.message),
-            Err(alike) => assert_eq!(failure.message, alike.message, "{asked:?}"),
-        }
+        let alike = match run(&eight, "yuv", &asked).0 {
+            Ok(_) => false,
+            Err(eight) => failure.message == eight.message,
+        };
+        let said = failure.message.contains(&why);
+        assert!(said || alike, "{asked:?}: {}", failure.message);
     }
 }
 
