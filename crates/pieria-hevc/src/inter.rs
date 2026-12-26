@@ -4,7 +4,7 @@
 
 use pieria_headers::hevc::{PredWeight, PredWeightTable};
 
-use crate::finished::View;
+use crate::finished::{Picture, View};
 use crate::mvpred::Block;
 use crate::picture::Motion;
 use crate::plane::{Part, Plane, Sample, Samples, lines, lines_mut, of_either};
@@ -202,13 +202,23 @@ impl SliceDecoder<'_> {
         let bi = m.uses(0) && m.uses(1);
         self.wait_for(b, m);
         self.tools.hit(if bi { Tool::Bi } else { Tool::Uni });
+        // Each list's picture and vector, the same for all three components.
+        let refs = self.refs;
+        let from = [0, 1].map(|list| {
+            let (mv, idx) = m.of(list);
+            let picture = refs.lists.get(list)?.get(idx).filter(|_| m.uses(list))?;
+            Some((&**picture, mv, refs.entry(list, idx).long_term))
+        });
         for c in 0..3 {
             let sub = usize::from(c > 0);
             let area = [b.x >> sub, b.y >> sub, b.w >> sub, b.h >> sub];
             let mut copied = false;
-            for list in 0..2 {
-                if m.uses(list) {
-                    copied = self.predict_from(m, list, c, area, !bi);
+            for (list, from) in from.iter().enumerate() {
+                if let Some((picture, mv, long_term)) = *from {
+                    if long_term {
+                        self.tools.hit(Tool::LongTerm);
+                    }
+                    copied = self.predict_from(picture, mv, list, c, area, !bi);
                 }
             }
             if !copied {
@@ -233,21 +243,18 @@ impl SliceDecoder<'_> {
         }
     }
 
-    /// Predicts component `c` of the block at `area` from `list`'s picture into the scratch
-    /// predictions; or, where the block is the picture's samples as they are, with whole
+    /// Predicts component `c` of the block at `area` with vector `mv` of `list` from `picture`,
+    /// into the scratch predictions; or, where the block is the picture's samples as they are, with whole
     /// vectors, no weights and as the `only` prediction, copies them to their place and says so.
     fn predict_from(
         &mut self,
-        m: &Motion,
+        picture: &Picture,
+        mv: [i16; 2],
         list: usize,
         c: usize,
         [x, y, w, h]: [usize; 4],
         only: bool,
     ) -> bool {
-        let (mv, idx) = m.of(list);
-        let Some(picture) = self.refs.lists.get(list).and_then(|l| l.get(idx)) else {
-            return false;
-        };
         let Some(out) = self.scratch.predicted.get_mut(list) else {
             return false;
         };
@@ -272,9 +279,6 @@ impl SliceDecoder<'_> {
             } else {
                 Tool::ChromaFraction
             });
-        }
-        if self.refs.entry(list, idx).long_term {
-            self.tools.hit(Tool::LongTerm);
         }
         if only
             && fx.is_none()

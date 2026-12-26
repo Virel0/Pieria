@@ -13,8 +13,10 @@ pub(crate) enum Taps {
 
 impl Taps {
     /// The taps of `filter`, which has four in the middle of eight if the others are 0.
-    pub(crate) fn of(filter: &[i32; 8]) -> Self {
-        let taps = filter.map(|c| c as i16);
+    pub(crate) const fn of(&[a, b, c, d, e, f, g, h]: &[i32; 8]) -> Self {
+        let taps = [
+            a as i16, b as i16, c as i16, d as i16, e as i16, f as i16, g as i16, h as i16,
+        ];
         match taps {
             [0, 0, a, b, c, d, 0, 0] => Self::Four([a, b, c, d]),
             _ => Self::Eight(taps),
@@ -95,16 +97,6 @@ pub(crate) fn block<S: Sample>(
     }
 }
 
-/// Samples at whole places: shifted up to 14 bits.
-fn whole<S: Sample>(src: Source<'_, S>, w: usize, h: usize, up: u32, out: &mut [i16]) {
-    let from = lines(src.data, src.at, src.stride, w);
-    for (out, line) in out.chunks_exact_mut(w).zip(from).take(h) {
-        for (o, s) in out.iter_mut().zip(line) {
-            *o = s.short() << up;
-        }
-    }
-}
-
 /// Filters across. The twin of [`simd::across_words`] and [`simd::across_bytes`].
 pub(crate) fn across<S: Sample, const N: usize>(
     src: Source<'_, S>,
@@ -151,6 +143,17 @@ macro_rules! strips {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use strips;
+
+/// Samples at whole places: shifted up to 14 bits.
+fn whole<S: Sample>(src: Source<'_, S>, w: usize, h: usize, up: u32, out: &mut [i16]) {
+    strips!(w, x, L => for (y, out) in out.chunks_exact_mut(w).take(h).enumerate() {
+        let from = src.from(y, x).first_chunk::<L>();
+        let out = out.get_mut(x..).and_then(|o| o.first_chunk_mut::<L>());
+        if let (Some(from), Some(out)) = (from, out) {
+            *out = from.map(|s| s.short() << up);
+        }
+    });
+}
 
 /// Filters down. The twin of [`simd::down_words`] and [`simd::down_bytes`].
 pub(crate) fn down<S: Sample, const N: usize>(
