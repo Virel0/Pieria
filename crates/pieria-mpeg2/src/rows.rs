@@ -19,11 +19,7 @@ fn by_row(p: &Params, slices: &[SliceRef], data: &[u8]) -> Vec<(usize, usize, us
     let mut rows: Vec<(usize, usize, usize)> = slices
         .iter()
         .filter_map(|s| {
-            let mut row = usize::from(s.code) - 1;
-            if p.extended_rows {
-                // slice_vertical_position_extension: the slice's first three bits (6.3.16).
-                row += usize::from(data.get(s.start).copied().unwrap_or(0) >> 5) << 7;
-            }
+            let row = s.row(data, p.extended_rows);
             (row < p.mb_rows && s.start <= s.end).then_some((row, s.start, s.end))
         })
         .collect();

@@ -32,6 +32,7 @@ pub(crate) enum Decoder<'a> {
     VaH265(Box<pieria_vaapi::HevcDecoder<'a>>),
     VaVc1(Box<pieria_vaapi::Vc1Decoder<'a>>),
     VaVp9(Box<pieria_vaapi::Vp9Decoder<'a>>),
+    VaMpeg2(Box<pieria_vaapi::Mpeg2Decoder<'a>>),
     Nvdec(Box<NvdecAv1Decoder>),
     NvVc1(Box<NvdecVc1Decoder>),
     NvVp9(Box<NvdecVp9Decoder>),
@@ -53,6 +54,7 @@ macro_rules! either {
             Decoder::VaH265($d) => $call,
             Decoder::VaVc1($d) => $call,
             Decoder::VaVp9($d) => $call,
+            Decoder::VaMpeg2($d) => $call,
             Decoder::Nvdec($d) => $call,
             Decoder::NvVc1($d) => $call,
             Decoder::NvVp9($d) => $call,
@@ -77,6 +79,7 @@ impl Backend for Decoder<'_> {
             Self::VaH265(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaVc1(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaVp9(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
+            Self::VaMpeg2(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::Cpu(d) => d.push(nal, sink),
         }
     }
@@ -94,6 +97,7 @@ impl Backend for Decoder<'_> {
             Self::VaH265(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaVc1(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaVp9(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
+            Self::VaMpeg2(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::Cpu(d) => d.finish(sink),
         }
     }
@@ -104,7 +108,11 @@ impl<'a> Decoder<'a> {
     pub(crate) fn api(&self) -> &'static str {
         match self {
             Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Vp9(_) => "vulkan",
-            Self::VaH264(_) | Self::VaH265(_) | Self::VaVc1(_) | Self::VaVp9(_) => "vaapi",
+            Self::VaH264(_)
+            | Self::VaH265(_)
+            | Self::VaVc1(_)
+            | Self::VaVp9(_)
+            | Self::VaMpeg2(_) => "vaapi",
             Self::Nvdec(_) | Self::NvVc1(_) | Self::NvVp9(_) => "nvdec",
             Self::Hosted(d) => d.api(),
             Self::Cpu(_) => "cpu",
@@ -134,6 +142,7 @@ impl<'a> Decoder<'a> {
             | Self::VaH265(_)
             | Self::VaVc1(_)
             | Self::VaVp9(_)
+            | Self::VaMpeg2(_)
             | Self::Nvdec(_)
             | Self::NvVc1(_)
             | Self::NvVp9(_)
@@ -142,8 +151,8 @@ impl<'a> Decoder<'a> {
         }
     }
     /// Has Vulkan Video's decoders process each picture as `p` says, and the pictures of a decoder
-    /// that hands them on in host memory processed on their way out ([`Hosted`]); VA-API's H.264
-    /// and H.265 decoders change size and bit depth ([`vaapi::process`]); the others refuse.
+    /// that hands them on in host memory processed on their way out ([`Hosted`]); VA-API's H.264,
+    /// H.265 and MPEG-2 decoders change size and bit depth ([`vaapi::process`]); the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         let more = || {
             let why = "VA-API changes only pictures' size and bit depth";
@@ -162,6 +171,9 @@ impl<'a> Decoder<'a> {
                 .map(|p| d.set_process(p))
                 .ok_or_else(more),
             Self::VaH265(d) => vaapi::process(&p)
+                .map(|p| d.set_process(p))
+                .ok_or_else(more),
+            Self::VaMpeg2(d) => vaapi::process(&p)
                 .map(|p| d.set_process(p))
                 .ok_or_else(more),
             Self::VaVc1(_)
@@ -187,6 +199,7 @@ impl<'a> Decoder<'a> {
             | Self::VaH265(_)
             | Self::VaVc1(_)
             | Self::VaVp9(_)
+            | Self::VaMpeg2(_)
             | Self::Nvdec(_)
             | Self::NvVc1(_)
             | Self::NvVp9(_)
@@ -232,6 +245,7 @@ impl<'a> Decoder<'a> {
             Self::Cpu(d) => d.set_tag(tag),
             Self::NvVc1(d) => d.set_tag(tag),
             Self::VaVp9(d) => d.set_tag(tag),
+            Self::VaMpeg2(d) => d.set_tag(tag),
             Self::NvVp9(d) => d.set_tag(tag),
             Self::Nvdec(d) => d.set_tag(tag),
             Self::Hosted(d) => d.inner_mut().set_tag(tag),
@@ -261,6 +275,7 @@ impl<'a> Decoder<'a> {
             Self::VaH265(d) => d.set_wanted(Some(Box::new(wanted))),
             Self::VaVc1(d) => d.set_wanted(Some(Box::new(wanted))),
             Self::VaVp9(d) => d.set_wanted(Some(Box::new(wanted))),
+            Self::VaMpeg2(d) => d.set_wanted(Some(Box::new(wanted))),
             Self::H264(_)
             | Self::H265(_)
             | Self::Av1(_)
@@ -273,7 +288,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// Has VA-API's H.264 and H.265 decoders lend their pictures to `to` on the GPU rather than
+    /// Has VA-API's H.264, H.265 and MPEG-2 decoders lend their pictures to `to` on the GPU rather than
     /// read them out, where it may hold `spare` at once; each then reaches the sink without
     /// samples, right after. Whether it does: the other decoders' pictures come in host memory.
     pub(crate) fn set_lending(
@@ -284,6 +299,7 @@ impl<'a> Decoder<'a> {
         match self {
             Self::VaH264(d) => d.set_lending(spare, Box::new(to)),
             Self::VaH265(d) => d.set_lending(spare, Box::new(to)),
+            Self::VaMpeg2(d) => d.set_lending(spare, Box::new(to)),
             _ => return false,
         }
         true
@@ -301,6 +317,7 @@ impl<'a> Decoder<'a> {
             | Self::VaH265(_)
             | Self::VaVc1(_)
             | Self::VaVp9(_)
+            | Self::VaMpeg2(_)
             | Self::Nvdec(_)
             | Self::NvVc1(_)
             | Self::NvVp9(_)

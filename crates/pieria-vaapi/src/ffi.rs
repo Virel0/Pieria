@@ -40,6 +40,7 @@ pub(crate) mod enc_h264;
 pub(crate) mod enc_hevc;
 pub(crate) mod h264;
 pub(crate) mod hevc;
+pub(crate) mod mpeg2;
 pub(crate) mod vc1;
 pub(crate) mod vp9;
 pub(crate) mod vpp;
@@ -61,6 +62,8 @@ pub(crate) const STATUS_DECODING_ERROR: Status = 0x17;
 
 /// `VAProfile` values, as the header numbers them.
 pub(crate) mod profile {
+    pub(crate) const MPEG2_SIMPLE: i32 = 0;
+    pub(crate) const MPEG2_MAIN: i32 = 1;
     pub(crate) const VC1_SIMPLE: i32 = 8;
     pub(crate) const VC1_MAIN: i32 = 9;
     pub(crate) const VC1_ADVANCED: i32 = 10;

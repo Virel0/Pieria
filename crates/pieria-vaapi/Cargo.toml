@@ -16,6 +16,8 @@ pieria-core = { path = "../pieria-core" }
 # the encoders' settings and checks shared with the Vulkan encoder, and the headers they read.
 pieria-gpu = { path = "../pieria-gpu" }
 pieria-headers = { path = "../pieria-headers" }
+# MPEG-2's front end: its headers, field pairs and reference frames.
+pieria-mpeg2 = { path = "../pieria-mpeg2" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]

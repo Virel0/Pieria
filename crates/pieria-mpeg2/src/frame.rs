@@ -12,6 +12,9 @@ pub(crate) struct Planes {
     pub(crate) data: [Vec<u8>; 3],
     pub(crate) width: [usize; 3],
     pub(crate) height: [usize; 3],
+    /// For pictures handed on rather than decoded ([`crate::jobs`]), the slot the frame is in; it
+    /// has no samples then.
+    pub(crate) slot: u8,
 }
 
 impl Planes {

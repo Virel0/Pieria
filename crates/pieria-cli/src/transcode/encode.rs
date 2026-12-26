@@ -4,23 +4,24 @@
 //!
 //! A segment is one call of the encoder (more where it holds more pictures than one call
 //! takes), so it starts with an IDR picture. The encoder opens on the first picture, whose
-//! size and bit depth it takes.
+//! size and bit depth it takes. The segments are written on a thread of their own
+//! ([`writing`]), so that the encoder doesn't stand still meanwhile.
 
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread;
 
-use pieria_core::Limits;
+use pieria_core::{Error, Limits};
 use pieria_gpu::Gpu;
 use pieria_vaapi::Picture;
 
 use super::audio::Queue;
 use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
-use super::hls::{Picture as Shown, Segment, VideoSetup};
 use super::output::Output;
 use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
-use super::units::{self, ParameterSets};
 use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
 use give::give;
+use writing::{Part, Writing};
 
 /// A decoded picture on its way to the encoder.
 #[derive(Debug)]
@@ -251,9 +252,41 @@ fn encode_all(
     if let Some(queue) = &mut writing.audio {
         queue.start(first.ns)?;
     }
+    let last = writing.last;
+    thread::scope(|scope| {
+        // Nothing waits between the two: one part is written while the next is encoded, so what's
+        // held in memory is two parts at most.
+        let (parts, written) = mpsc::sync_channel::<Part>(0);
+        let writer = thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                for part in written {
+                    writing.write(part)?;
+                }
+                Ok(writing)
+            })
+            .map_err(|_| failure(Error::Thread))?;
+        let encoded = encode_parts(encoder, (first, shape), last, (receive, back), &parts);
+        drop(parts);
+        // What was encoded last is written now. A part that couldn't be comes before whatever
+        // the encoder met after it.
+        let writing = writer.join().map_err(|_| failure(Error::Thread))??;
+        encoded?;
+        writing.finish()
+    })
+}
+
+/// Encodes `first` and the pictures after it, handing each part to the thread that writes it, up
+/// to segment `last`; ends early where that thread has stopped.
+fn encode_parts(
+    encoder: &mut dyn VideoEncoder,
+    (first, shape): (Decoded, &Shape),
+    last: Option<usize>,
+    (receive, back): (&Receiver<Fed>, &Sender<Vec<u8>>),
+    parts: &SyncSender<Part>,
+) -> Result<(), Failure> {
     let mut held = Some(first);
     let mut number = None;
-    // Whether the last part written ended its segment.
+    // Whether the last part encoded ended its segment.
     let mut ended = true;
     while let Some(first) = held.take() {
         if ended && number.is_some_and(|n: usize| first.segment != n + 1) {
@@ -264,119 +297,21 @@ fn encode_all(
         let done = part(encoder, first, receive, back, shape)?;
         held = done.next;
         ended = done.ends;
-        let next_ns = held.as_ref().map(|p| p.ns);
-        writing.write(n, done.bytes, done.times, (next_ns, ended))?;
+        let part = Part {
+            segment: n,
+            bytes: done.bytes,
+            times: done.times,
+            next_ns: held.as_ref().map(|p| p.ns),
+            ends: ended,
+        };
+        if parts.send(part).is_err() {
+            return Ok(());
+        }
     }
-    if writing.last.is_some_and(|last| number != Some(last)) {
+    if last.is_some_and(|last| number != Some(last)) {
         return Err(missing());
     }
-    writing.finish()
-}
-
-/// The segments being written, and what's been written so far.
-struct Writing<'a> {
-    output: Box<dyn Output + 'a>,
-    audio: Option<Queue>,
-    codec: encoders::VideoCodec,
-    last: Option<usize>,
-    frame_ns: i64,
-    sets: ParameterSets,
-    done: Encoded,
-}
-
-impl<'a> Writing<'a> {
-    /// Sets the segments up for `encoder`'s pictures of `shape`, waiting for the audio's setup.
-    fn start(
-        encoding: Encoding<'a>,
-        encoder: &dyn VideoEncoder,
-        shape: &Shape,
-    ) -> Result<Self, Failure> {
-        let Encoding {
-            wanted,
-            frame_rate,
-            colour,
-            last,
-            mut output,
-            mut audio,
-            ..
-        } = encoding;
-        let audio_setup = audio.as_mut().map(Queue::setup).transpose()?;
-        let video = VideoSetup {
-            codec: wanted.codec,
-            size: shape.size,
-            colour,
-            aspect: shape.aspect,
-        };
-        output.set_streams(video, audio_setup);
-        Ok(Self {
-            output,
-            audio,
-            codec: wanted.codec,
-            last,
-            frame_ns: frame_ns(frame_rate),
-            sets: ParameterSets::default(),
-            done: Encoded {
-                api: encoder.api(),
-                device: encoder.device(),
-                size: shape.size,
-                depth: shape.depth,
-                ..Encoded::default()
-            },
-        })
-    }
-
-    /// Writes a part of segment `n`: the encoder's output `bytes`, its pictures shown at
-    /// `times`, with the audio shown before `next_ns`, the next picture's time (or all that's
-    /// left, without one); `ends` when the segment ends with it.
-    fn write(
-        &mut self,
-        n: usize,
-        bytes: Vec<u8>,
-        times: Vec<i64>,
-        (next_ns, ends): (Option<i64>, bool),
-    ) -> Result<(), Failure> {
-        let samples = units::samples(self.codec, &bytes, &mut self.sets).map_err(failure)?;
-        // The samples are copies: a segment isn't held in memory twice while it's written.
-        drop(bytes);
-        if samples.len() != times.len() {
-            return Err(Failure::new(
-                5,
-                "the encoder put out other pictures than it took",
-            ));
-        }
-        let frames = match &mut self.audio {
-            Some(queue) => queue.until(next_ns)?,
-            None => Vec::new(),
-        };
-        let pictures: Vec<Shown> = times
-            .into_iter()
-            .zip(samples)
-            .map(|(ns, sample)| Shown { ns, sample })
-            .collect();
-        let last_ns = pictures.last().map_or(0, |p| p.ns);
-        let segment = Segment {
-            number: n,
-            pictures: &pictures,
-            end_ns: next_ns.unwrap_or(last_ns.saturating_add(self.frame_ns)),
-            audio: &frames,
-            ends,
-        };
-        self.output.write(&segment, &self.sets)?;
-        let done = &mut self.done;
-        done.segments += u64::from(ends);
-        done.pictures += pictures.len() as u64;
-        done.video_bytes += pictures
-            .iter()
-            .map(|p| p.sample.data.len() as u64)
-            .sum::<u64>();
-        done.audio_frames += frames.len() as u64;
-        Ok(())
-    }
-
-    fn finish(self) -> Result<Encoded, Failure> {
-        self.output.finish()?;
-        Ok(self.done)
-    }
+    Ok(())
 }
 
 /// One encoder call's part of a segment.
@@ -477,3 +412,4 @@ fn missing() -> Failure {
 mod give;
 #[cfg(test)]
 mod tests;
+mod writing;
