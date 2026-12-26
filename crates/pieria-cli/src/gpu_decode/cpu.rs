@@ -2,7 +2,7 @@
 //! `pieria-av1dec`, and MPEG-2 by `pieria-mpeg2` ([`mpeg2`]), behind the interface the GPU
 //! decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
 //! `auto` where the machine has no GPU interface at all ([`chosen`]), and on every machine
-//! MPEG-2 and H.264 of the kinds no GPU takes ([`deep`])
+//! H.264 of the kinds no GPU takes ([`deep`]), and MPEG-2 wherever VA-API doesn't take it
 //! (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
 //! docs/decisions/av1-cpu-path.md).
 
@@ -49,8 +49,8 @@ pub(crate) enum Interface {
 /// H.265 and AV1 with `--api cpu`, which refuses other codecs (status 4); with `auto`, those
 /// three with no `--device` where `present` finds none of the GPU interfaces, asked the cheapest
 /// first and only until one is found. A choice made before decoding starts: a GPU that fails part
-/// way never hands a stream to the processor. MPEG-2 has no other decoder: naming a GPU's
-/// interface for it is refused.
+/// way never hands a stream to the processor. MPEG-2 goes to it too, but where
+/// `transcode` settled on VA-API before asking: naming a GPU's interface for it is refused.
 pub(crate) fn chosen(
     api: Api,
     codec: Codec,
@@ -60,7 +60,11 @@ pub(crate) fn chosen(
     match (api, codec) {
         (Api::Cpu, Codec::H264 | Codec::H265 | Codec::Av1) => Ok(true),
         (Api::Auto | Api::Cpu, Codec::Mpeg2) => Ok(true),
-        (_, Codec::Mpeg2) => Err(Failure::new(4, "MPEG-2 is decoded only on the processor")),
+        (Api::Vaapi, Codec::Mpeg2) => Err(Failure::new(4, super::vaapi::NO_MPEG2)),
+        (_, Codec::Mpeg2) => Err(Failure::new(
+            4,
+            "MPEG-2 isn't decoded through this interface",
+        )),
         (Api::Cpu, Codec::Vp9) => Err(undecoded()),
         (Api::Auto, Codec::H264 | Codec::H265 | Codec::Av1) if device.is_none() => {
             let interfaces = [

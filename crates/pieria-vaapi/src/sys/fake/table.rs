@@ -8,7 +8,7 @@ use super::{Context, FAILED, Fake, Job};
 use crate::ffi::vpp::{self, PipelineParameter};
 use crate::ffi::{
     self, ConfigAttrib, Id, Image, ImageFormat, STATUS_DECODING_ERROR, STATUS_SUCCESS, Status,
-    entrypoint,
+    attrib, entrypoint, rt_format,
 };
 use crate::sys::load::Functions;
 
@@ -50,15 +50,24 @@ unsafe extern "C" fn entrypoints(
 unsafe extern "C" fn create_config(
     d: ffi::Display,
     _: i32,
-    _: i32,
-    _: *mut ConfigAttrib,
-    _: c_int,
+    entrypoint: i32,
+    attribs: *mut ConfigAttrib,
+    count: c_int,
     out: *mut Id,
 ) -> Status {
     let mut s = fake(d).state();
     let id = s.id();
     if s.call("create config", id) {
         return FAILED;
+    }
+    for n in 0..count as usize {
+        // SAFETY: the caller gives `count` attributes.
+        let a = unsafe { attribs.add(n).read() };
+        // As a driver was seen to, which writes 10 bits all the same.
+        let ten = a.type_ == attrib::RT_FORMAT && a.value == rt_format::YUV420_10;
+        if entrypoint == entrypoint::VIDEO_PROC && ten {
+            return FAILED;
+        }
     }
     s.configs.insert(id);
     // SAFETY: the caller gives a live ID to write.

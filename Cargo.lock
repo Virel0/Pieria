@@ -693,6 +693,7 @@ dependencies = [
  "pieria-core",
  "pieria-gpu",
  "pieria-headers",
+ "pieria-mpeg2",
  "serde",
 ]
 

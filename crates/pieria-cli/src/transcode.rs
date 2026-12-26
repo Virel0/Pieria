@@ -23,8 +23,9 @@
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
 //! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
-//! where the machine has no GPU interface at all, MPEG-2 and H.264 of the kinds no GPU takes
-//! ([`cpu::deep`]) always on it, their pictures processed on the encoder's GPU's Vulkan device;
+//! where the machine has no GPU interface at all; H.264 of the kinds no GPU takes
+//! ([`cpu::deep`]) always on it, and MPEG-2 but through VA-API where its driver encodes it and
+//! takes the stream, their pictures processed on the encoder's GPU's Vulkan device;
 //! VP9 only through a driver it was seen to decode exactly through, as `gpu-decode` chooses one;
 //! VC-1's Advanced profile through NVDEC where NVIDIA's
 //! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
@@ -107,6 +108,7 @@ use serde::Serialize;
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
+use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
 use crate::input::open_audio;
 #[cfg(test)]
@@ -339,6 +341,7 @@ fn run_threads(
     sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
+    let encoding_on = encoding.settled;
     let run = |decoder: &mut Decoder<'_>| {
         let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
         lending.set(lending.get() && auto && decoder.api() == "vaapi");
@@ -350,6 +353,9 @@ fn run_threads(
     let vulkan = OnceCell::new();
     let ran = if let Some(on) = process_on {
         cpu::with_decoder(input.codec, (None, &limits), Some((&vulkan, on)), run)
+    } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
+        let node = setup::node_beside(o, encoding_on).flatten();
+        vaapi::with_decoder((input.codec, node), &limits, run)
     } else {
         let exact = || vp9_choice::exact_vulkan(&limits);
         let apis = (o.api, api);

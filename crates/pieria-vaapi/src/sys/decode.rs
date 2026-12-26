@@ -19,6 +19,9 @@ impl Param for ffi::h264::SliceParameterBuffer {}
 impl Param for ffi::hevc::PictureParameterBuffer {}
 impl Param for ffi::hevc::IqMatrixBuffer {}
 impl Param for ffi::hevc::SliceParameterBuffer {}
+impl Param for ffi::mpeg2::PictureParameterBuffer {}
+impl Param for ffi::mpeg2::IqMatrixBuffer {}
+impl Param for ffi::mpeg2::SliceParameterBuffer {}
 impl Param for ffi::vc1::PictureParameterBuffer {}
 impl Param for ffi::vc1::SliceParameterBuffer {}
 impl Param for ffi::vp9::PictureParameterBuffer {}

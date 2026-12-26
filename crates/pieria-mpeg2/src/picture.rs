@@ -21,6 +21,18 @@ pub(crate) struct SliceRef {
     pub(crate) end: usize,
 }
 
+impl SliceRef {
+    /// The macroblock row it is in, its bytes in `data`; `extended_rows` where slices carry
+    /// `slice_vertical_position_extension`, their first three bits (6.3.16).
+    pub(crate) fn row(&self, data: &[u8], extended_rows: bool) -> usize {
+        let row = usize::from(self.code).saturating_sub(1);
+        if !extended_rows {
+            return row;
+        }
+        row + (usize::from(data.get(self.start).copied().unwrap_or(0) >> 5) << 7)
+    }
+}
+
 /// A picture whose slices are being gathered.
 #[derive(Debug, Clone)]
 pub(crate) struct Pending {
@@ -98,8 +110,25 @@ impl Frames {
         Ok(())
     }
 
-    /// Planes for a new frame.
-    fn take(&mut self, limits: &Limits) -> Result<Planes, Error> {
+    /// Takes on `count` slots, in place of planes, for the frames of a sequence.
+    pub(crate) fn slots(&mut self, count: u8) {
+        self.spare = (0..count)
+            .rev()
+            .map(|slot| Planes {
+                slot,
+                ..Planes::default()
+            })
+            .collect();
+    }
+
+    /// Planes for a new frame, or with `slots` a slot.
+    fn take(&mut self, limits: &Limits, slots: bool) -> Result<Planes, Error> {
+        if slots {
+            return self.spare.pop().ok_or(Error::Invalid {
+                at: 0,
+                what: "an MPEG-2 picture before its sequence, or a fourth frame at once",
+            });
+        }
         let (w, h, chroma) = self.shape.ok_or(Error::Invalid {
             at: 0,
             what: "an MPEG-2 picture before its sequence",
@@ -175,7 +204,7 @@ impl Decoder {
             };
             let (decodable, broken_link) = self.decodable(pending.kind);
             let planes = if decodable {
-                Some(self.frames.take(&self.limits)?)
+                Some(self.frames.take(&self.limits, self.jobs.is_some())?)
             } else {
                 None
             };
@@ -238,12 +267,10 @@ impl Decoder {
         let Some(s) = self.sequence else {
             return Ok(0);
         };
-        let frame = coding.structure == Structure::Frame;
-        let mb_rows = if frame {
-            s.coded_height() as usize / 16
-        } else {
-            s.coded_height() as usize / 32
-        };
+        if self.jobs.is_some() {
+            return Ok(self.job(pending, coding, (second, planes.slot), data));
+        }
+        let mb_rows = s.mb_rows(coding.structure);
         let params = Params {
             kind: pending.kind,
             coding,
@@ -296,19 +323,26 @@ impl Decoder {
             return;
         };
         if b.meta.kind == PictureType::B {
-            out(&Picture::new(&s, &frame));
-            self.stats.frames += 1;
+            self.give(&s, &frame, out);
             self.frames.recycle(frame.planes);
             return;
         }
         if let Some(last) = self.frames.last.take() {
-            out(&Picture::new(&s, &last));
-            self.stats.frames += 1;
+            self.give(&s, &last, out);
             if let Some(old) = self.frames.previous.replace(last) {
                 self.frames.recycle(old.planes);
             }
         }
         self.frames.last = Some(frame);
+    }
+
+    /// Gives out `frame` of sequence `s`, or says to where pictures are handed on.
+    pub(crate) fn give(&mut self, s: &Sequence, frame: &Frame, out: &mut dyn FnMut(&Picture<'_>)) {
+        match &mut self.jobs {
+            Some(jobs) => jobs.output(frame),
+            None => out(&Picture::new(s, frame)),
+        }
+        self.stats.frames += 1;
     }
 
     /// Completes a frame whose second field never came, its lines concealed.
@@ -325,30 +359,22 @@ impl Decoder {
             } else {
                 Structure::Top
             };
-            let mut coding = Coding {
-                f_code: [[15; 2]; 2],
-                intra_dc_precision: 0,
-                structure,
-                top_field_first: false,
-                frame_pred_frame_dct: false,
-                concealment_motion_vectors: false,
-                q_scale_type: false,
-                intra_vlc_format: false,
-                alternate_scan: false,
-                repeat_first_field: false,
-                progressive_frame: false,
-            };
-            coding.structure = structure;
+            let coding = Coding::concealing(structure);
             let params = Params {
                 kind: b.meta.kind,
                 coding,
                 chroma: s.chroma,
                 matrices: self.matrices,
                 mb_width: s.coded_width() as usize / 16,
-                mb_rows: s.coded_height() as usize / 32,
+                mb_rows: s.mb_rows(structure),
                 second_field: false,
                 extended_rows: false,
             };
+            if self.jobs.is_some() {
+                b.meta.concealed += self.conceal_field(b.meta.kind, coding, planes.slot);
+                self.complete(b, out);
+                return Ok(());
+            }
             let from = match b.meta.kind {
                 PictureType::B => self.frames.previous.as_ref().or(self.frames.last.as_ref()),
                 _ => self.frames.last.as_ref(),
