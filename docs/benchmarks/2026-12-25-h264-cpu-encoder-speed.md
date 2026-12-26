@@ -126,6 +126,22 @@ Peak memory is 87 to 93 MiB at 1080 lines and 139 to 145 at 720 on x86-64, scali
 against libx264's 385 to 387 and 234 to 246; on aarch64 122 to 132 and 157 to 165 against 566 to
 651 and 326 to 327.
 
+## With the picture before asked what the rest takes
+
+The table above is of the encoder before its limit on a picture's bits asked the picture before
+(`docs/decisions/h264-cpu-encoder.md`). That changes ordinary streams too, as a costly patch no
+longer has the rest of a picture coded coarser. BD-rate against libx264's veryfast preset, and
+wall time against its on x86-64 with input already scaled, the two versions timed in turn:
+
+| Job | SSIM, luma: before, now | SSIM, all planes | VMAF | Wall: before, now |
+|---|---|---|---|---|
+| B, 1080 | −1.6, −1.5 % | +10.9, +11.0 % | −6.3, −6.2 % | 0.86, 0.88 x |
+| C, 1080 | −9.4, −12.4 % | −6.0, −9.0 % | −3.4, −7.3 % | 0.79, 0.80 x |
+| D, 1080 | −24.1, −20.4 % | −9.1, −6.4 % | −13.7, −11.2 % | 0.97, 0.99 x |
+| B, 720 | +7.1, +7.0 % | +12.0, +11.9 % | −0.8, −0.9 % | 0.89, 0.90 x |
+| C, 720 | −4.9, −6.9 % | −4.8, −6.3 % | −11.6, −12.5 % | 0.81, 0.83 x |
+| D, 720 | −2.4, −2.5 % | +3.3, +2.9 % | −11.2, −11.8 % | 0.97, 0.98 x |
+
 So on scaled input the encoder is within libx264's time and memory on all six jobs. What the speed
 rule still lacks is B at 720 lines by SSIM, and the 720 jobs with Pieria's own scaling in place of
 the pipe, which isn't measured yet.

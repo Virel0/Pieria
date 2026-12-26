@@ -393,7 +393,7 @@ impl Encoder<'_> {
             header,
             (source, look),
             distance,
-            quantiser.most.min(self.shape.most),
+            [quantiser.most.min(self.shape.most), quantiser.expected],
             (pool, self.settings.reconstruction),
         );
         let picture = Arc::new(picture);

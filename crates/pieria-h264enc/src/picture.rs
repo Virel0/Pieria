@@ -73,8 +73,9 @@ pub(crate) struct Picture {
     /// after it the ones it is predicted from are.
     pub(crate) look: Arc<Look>,
     pub(crate) distance: [i16; 2],
-    /// The most bits it may take.
+    /// The most bits it may take, and what the rate control's model says it takes, or 0.
     pub(crate) most: u64,
+    pub(crate) expected: u64,
     /// What each row passes to the one below.
     pub(crate) lines: Vec<Line>,
     pub(crate) pool: Arc<Pool>,
@@ -142,7 +143,7 @@ impl Picture {
         header: Header,
         (source, look): (Source, Arc<Look>),
         distance: [i16; 2],
-        most: u64,
+        [most, expected]: [u64; 2],
         (pool, reconstruct): (Arc<Pool>, bool),
     ) -> Self {
         let (columns, rows) = (shape.columns(), shape.rows());
@@ -155,6 +156,7 @@ impl Picture {
             look,
             distance,
             most,
+            expected,
             lines: (0..rows).map(|_| Line::new(columns)).collect(),
             pool,
             strips: (0..rows).map(|_| OnceLock::new()).collect(),

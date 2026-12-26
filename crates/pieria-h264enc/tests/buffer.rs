@@ -390,3 +390,88 @@ fn no_picture_takes_more_than_its_level_allows() {
         }
     }
 }
+
+/// The least a buffer of `buffer` bits, of which `target` come in a second, holds as a stream of
+/// `count` pictures leaves it, `rate` a second and with `between` B pictures in a row, as a share
+/// of it. Their samples are given by picture, plane and place, those of chroma where they lie in
+/// luma.
+fn left_by(
+    (width, height): (u32, u32),
+    (rate, between, count): (u32, u8, i64),
+    (target, buffer): (u64, u64),
+    sample: impl Fn(i64, i64, (i64, i64)) -> f64,
+) -> f64 {
+    let mut raw = Vec::new();
+    let (w, h) = (i64::from(width), i64::from(height));
+    for f in 0..count {
+        let luma = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+        raw.extend(luma.map(|at| sample(f, 0, at) as u8));
+        let chroma = (0..h / 2).flat_map(|y| (0..w / 2).map(move |x| (2 * x, 2 * y)));
+        raw.extend(chroma.flat_map(|at| [1, 2].map(|p| sample(f, p, at) as u8)));
+    }
+    let settings = Settings {
+        width,
+        height,
+        frame_rate: (rate, 1),
+        rate: Rate::Bits {
+            target,
+            most: target,
+            buffer,
+        },
+        between,
+        reconstruction: false,
+    };
+    let coded = encoded(settings, 0, 4, &raw).unwrap();
+    least(&coded, (target as f64, buffer as f64), f64::from(rate)) / buffer as f64
+}
+
+#[test]
+fn no_picture_comes_late_where_the_one_before_ran_out_of_bits() {
+    let place = |(x, y): (i64, i64)| (x as f64, y as f64);
+    // A still picture that fades in is mended from the top down, by as much as each picture may
+    // take. Its rows start on the left, before those above are where the bits go.
+    let fade = |f: i64, p, at| texture(place(at), 5.0, 3 + p) * (f as f64 / 50.0).min(1.0);
+    let still = |f, p, at| match f {
+        0 => texture(place(at), 16.0, p),
+        _ => fade(f, p, at),
+    };
+    // Another blur in every picture, then a slow pan under noise.
+    let noisy = |f, p, (x, y): (i64, i64)| {
+        let (at, t) = (place((x, y)), f as f64);
+        if f < 10 {
+            return texture(at, 60.0, f + p);
+        }
+        let side = if p == 0 { 1 } else { 2 };
+        let noise = (random(x / side, y / side, 991 * f + p) - 128) * 10 / 128;
+        let tone = texture((at.0 + 1.5 * t, at.1 + 0.7 * t), 24.0, 5 + p);
+        (tone + noise as f64).clamp(0.0, 255.0)
+    };
+    let least = [
+        left_by((320, 180), (25, 0, 70), (288_000, 115_200), noisy),
+        left_by((320, 180), (5, 3, 122), (57_600, 57_600), still),
+        left_by((480, 270), (1, 0, 90), (25_920, 103_680), fade),
+    ];
+    println!("{least:.3?}");
+    assert!(least.iter().all(|&l| l >= 0.0), "{least:.3?}");
+}
+
+#[test]
+fn no_picture_comes_late_when_every_picture_is_a_new_one_with_a_small_buffer() {
+    let new = |f, p, (x, y): (i64, i64), cell| texture((x as f64, y as f64), cell, f + p);
+    // After a slow pan, which the pictures before the change leave the buffer low for.
+    let after_a_pan = |f, p, (x, y): (i64, i64)| {
+        if f >= 40 {
+            return new(f, p, (x, y), 24.0);
+        }
+        let t = f as f64;
+        let at = (x as f64 + 1.5 * t, y as f64 + 0.7 * t);
+        texture(at, 12.0, 5 + p) * 0.5 + texture(at, 60.0, 9 + p) * 0.5
+    };
+    let from_the_start = |f, p, at| new(f, p, at, 60.0);
+    let least = [
+        left_by((320, 180), (25, 0, 60), (60_000, 6_000), after_a_pan),
+        left_by((176, 144), (25, 0, 20), (24_750, 2_970), from_the_start),
+    ];
+    println!("{least:.3?}");
+    assert!(least.iter().all(|&l| l >= 0.0), "{least:.3?}");
+}

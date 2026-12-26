@@ -74,6 +74,15 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
   any number of threads. The tests hold streams, noise and cuts among them, to the buffer of
   annex C; the bound isn't a proof, as a picture's last macroblocks are estimated.
+- **What the rest of a picture takes** is guessed from its macroblocks that are done, and taken for
+  no less than the picture it is predicted from took in the same places, down to the last row that
+  has to be there. A row starts on the left and sees only macroblocks above and before it, so in a
+  still scene that is mended from the top down several rows at once took the rest for as cheap as
+  those, and pictures passed their limit by up to 40 %. What counts is the bits the picture before
+  would have taken at its own quantiser: one that ran out left much for the next to mend. The same
+  numbers say when the macroblocks done were the dear ones and the rest is cheaper, which saves a
+  picture from going coarser for one costly patch. That is believed only of pictures allowed more
+  than three times their modelled bits, as believing it of all let some come late.
 - **Past the coarsest quantiser** a picture still has a way to take fewer bits: λ goes on growing
   as if there were quantisers up to 75, so that blocks and at last whole macroblocks go without
   levels that mend little for their bits, and intra macroblocks keep their means alone or nothing.
@@ -84,11 +93,11 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   what its picture has left is coded again coarser: at most 67 of 490,000 on the benchmark's clips.
 - **What the buffer was tried on:** 960 pairs of synthetic scenes at 320x180, 75 pictures each. It
   never ran empty; the version before failed 230 of them, 16 of which the coarsest quantiser from
-  the start would have met. Of 1,930 random clips five failed: four at one picture a second, where
-  the coarsest quantiser from the start failed too, and one at five, where it had room to spare. Of
-  3,000 clips from 160x96 to 320x180 with 10 to 64 bits a macroblock two failed, one of them with
-  room to spare by the coarsest quantiser. Open: the two that needn't have failed, by 3 and 7 % of
-  the buffer. The version before this one's trade of quality for speed fails on both too.
+  the start would have met. Of 1,930 random clips one failed, and one of 3,000 from 160x96 to
+  320x180 with 10 to 64 bits a macroblock: both at 5 and 10 bits a macroblock, where the coarsest
+  quantiser from the start overspends by 18 and 425 times the buffer. Before the picture before
+  was asked, five and two failed, two of those with room to spare by the coarsest quantiser. Of
+  4,400 more, made after the rule was settled, one failed, with 5 bits a macroblock and noise.
 - **What the buffer isn't promised for:** pictures under 128x96, where one macroblock is much of
   the picture. Clips failed at 28x36 with 35 and 48 bits a macroblock, and at 16x16 with 256. Nor
   streams of key pictures alone, one of which failed at 386x288 with 256 bits a macroblock and a

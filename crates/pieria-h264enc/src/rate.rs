@@ -111,10 +111,10 @@ pub enum Rate {
         ///
         /// That is measured, not proven. Of thousands of random clips of 128 × 96 samples and
         /// more, at rates with two dozen bits or more for each macroblock, key pictures at least
-        /// two seconds apart and room in the buffer for three pictures of the mean size, all but
-        /// three came in time: in those a picture was late by 3 to 22 % of the buffer. Short of
-        /// any of these more may come late: in smaller pictures, of which a single macroblock is a
-        /// large part, even at 256 bits for each, and in streams of key pictures alone at any rate.
+        /// two seconds apart and room in the buffer for three pictures of the mean size, all came
+        /// in time. Short of any of these some may come late: in smaller pictures, of which a
+        /// single macroblock is a large part, even at 256 bits for each, and in streams of key
+        /// pictures alone at any rate.
         buffer: u64,
     },
 }
@@ -137,6 +137,8 @@ pub(crate) struct Quantiser {
     pub(crate) qp: u8,
     /// The bits the picture may take at most, whatever the model says.
     pub(crate) most: u64,
+    /// What the model says it takes, 0 at a constant quantiser.
+    pub(crate) expected: u64,
 }
 
 /// What the model has learnt of a role: weighted sums of bits, and of costs at the quantisers
@@ -341,6 +343,7 @@ impl Control {
                 return Quantiser {
                     qp: qp as u8,
                     most: u64::MAX,
+                    expected: 0,
                 };
             }
             Rate::Bits {
@@ -382,8 +385,7 @@ impl Control {
         }
         self.base = Some(base);
         self.since += 1;
-        let qp = (base + of(&OFFSETS, load.role) + 0.5).clamp(0.0, f64::from(MAX_QP));
-        let qp = qp as u8;
+        let qp = (base + of(&OFFSETS, load.role) + 0.5).clamp(0.0, f64::from(MAX_QP)) as u8;
         let own = self.bits(&load, f64::from(qp));
         // With no room if all goes wrong, it is held near the model. A key picture may have more of
         // what is left, as others are predicted from it and the next one is far.
@@ -400,6 +402,7 @@ impl Control {
         Quantiser {
             qp,
             most: (allowed / self.short) as u64,
+            expected: own as u64,
         }
     }
 
