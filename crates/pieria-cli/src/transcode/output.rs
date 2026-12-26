@@ -13,9 +13,10 @@ use crate::Failure;
 pub(crate) trait Output: Send {
     /// Says what the streams are, before the first segment.
     fn set_streams(&mut self, video: VideoSetup, audio: Option<AudioSetup>);
-    /// Says how many pictures a decoder holds back at most to show the video's in order, before
-    /// the first segment: none unless said, as where pictures are coded in the order shown.
-    fn set_reordered(&mut self, _pictures: usize) {}
+    /// Says how much sooner than they're shown in turn the video's pictures are to be decoded, so
+    /// that a decoder may show them in order ([`super::order::delay`]), before the first segment:
+    /// not at all unless said, as where pictures are coded in the order shown.
+    fn set_delay(&mut self, _ns: i64) {}
     /// Writes `segment`, its pictures coded with `sets`.
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure>;
     /// Finishes what's been written.
@@ -34,8 +35,8 @@ impl Output for Noted<'_> {
         self.output.set_streams(video, audio);
     }
 
-    fn set_reordered(&mut self, pictures: usize) {
-        self.output.set_reordered(pictures);
+    fn set_delay(&mut self, ns: i64) {
+        self.output.set_delay(ns);
     }
 
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {

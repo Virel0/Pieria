@@ -1,4 +1,5 @@
 use super::*;
+use pieria_core::Limits;
 
 #[test]
 fn nanoseconds_become_ticks_rounded_to_the_nearest() {
@@ -162,5 +163,67 @@ fn a_large_segment_is_written_in_pieces_and_leaves_nothing_where_one_fails() {
     assert!(dir.join("seg0.ts.part").exists());
     drop(hls);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Segments in a new folder for small H.264 pictures, and the parameter sets they're coded with.
+fn small<'a>(dir: &'a Path, fmp4: bool, offset_ns: i64) -> (Hls<'a>, ParameterSets) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/h264-pyramid-176x144.h264");
+    let mut sets = ParameterSets::default();
+    let stream = std::fs::read(path).unwrap();
+    crate::transcode::units::samples(VideoCodec::H264, &stream, &mut sets).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let mut hls = Hls::new(dir, (0, &[0]), fmp4, offset_ns).unwrap();
+    let video = VideoSetup {
+        aspect: None,
+        codec: VideoCodec::H264,
+        size: [176, 144],
+        colour: None,
+    };
+    hls.set_streams(video, None);
+    (hls, sets)
+}
+
+/// Pictures of a few bytes shown at `seconds`, in the order coded.
+fn at(seconds: &[i64]) -> Vec<Picture> {
+    let one = |(i, &s): (usize, &i64)| Picture {
+        ns: s * 1_000_000_000,
+        sample: crate::transcode::units::Sample {
+            data: vec![0, 0, 0, 2, if i == 0 { 0x65 } else { 0x41 }, 0x80],
+            keyframe: i == 0,
+        },
+    };
+    seconds.iter().enumerate().map(one).collect()
+}
+
+#[test]
+fn no_clock_starts_before_zero_where_pictures_last_a_second() {
+    let dir = std::env::temp_dir().join(format!("pieria-hls-slow-{}", std::process::id()));
+    let pictures = at(&[0, 4, 2, 1, 3]);
+    let segment = Segment {
+        number: 0,
+        pictures: &pictures,
+        end_ns: 5_000_000_000,
+        audio: &[],
+        ends: true,
+    };
+    let (mut hls, sets) = small(&dir, false, 0);
+    hls.set_delay(order::delay(2, 1_000_000_000));
+    hls.write(&segment, &sets).unwrap();
+    let bytes = std::fs::read(dir.join("seg0.ts")).unwrap();
+    // A packet's adaptation field, where it has one, its flags, and the clock's upper 33 bits.
+    let clocks: Vec<u64> = bytes
+        .chunks(188)
+        .filter(|p| p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x10 != 0)
+        .map(|p| {
+            u64::from(u32::from_be_bytes([p[6], p[7], p[8], p[9]])) << 1 | u64::from(p[10] >> 7)
+        })
+        .collect();
+    assert_eq!(clocks[0], 90 * (1_400 - 700 - 500));
+    assert!(clocks.windows(2).all(|w| w[0] < w[1]), "{clocks:?}");
+
+    let (mut hls, sets) = small(&dir, true, 700_000_000);
+    hls.set_delay(order::delay(2, 1_000_000_000));
+    hls.write(&segment, &sets).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
