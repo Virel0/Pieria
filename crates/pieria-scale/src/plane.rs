@@ -1,0 +1,208 @@
+//! One plane of a picture, or a pair of chroma's, on its way to another grid of samples.
+
+use crate::Settings;
+use crate::plain;
+use crate::simd::{self, Level};
+use crate::taps::{Along, Grid, MOST, PAD, Taps};
+
+/// A plane's way from the source's samples to the output's.
+#[derive(Debug, Clone)]
+pub(crate) struct Plane {
+    /// The samples in a row of the source, counting Cb and Cr each, and its rows.
+    pub(crate) size: [usize; 2],
+    rows: Taps,
+    columns: Taps,
+    /// Added before the last shift to 8 bits: half a step, and where the range's middle moves.
+    bias: i32,
+    /// 1 for luma, 2 for Cb and Cr in turn.
+    channels: usize,
+}
+
+/// The rows between the steps.
+#[derive(Debug, Clone)]
+pub(crate) struct Scratch {
+    /// A row filtered down.
+    down: Vec<i16>,
+    /// The same as filters across read it: a channel at a time, its edges repeated.
+    padded: Vec<i16>,
+    /// A channel of an output row.
+    across: Vec<u8>,
+}
+
+impl Scratch {
+    /// Room for the rows of pictures as `settings` say.
+    pub(crate) fn new(settings: &Settings) -> Self {
+        let wide = |[wide, _]: [u32; 2]| wide.next_multiple_of(2) as usize;
+        let [from, to] = [settings.input, settings.output].map(wide);
+        Self {
+            down: vec![0; from],
+            padded: vec![0; from + 2 * PAD],
+            across: vec![0; to],
+        }
+    }
+}
+
+/// How many samples a side of `luma` samples has: half as many of chroma's.
+fn sized(luma: u32, chroma: bool) -> usize {
+    (if chroma { luma.div_ceil(2) } else { luma }) as usize
+}
+
+impl Plane {
+    /// The way of the source's luma, or its `chroma`, to 8 bits at the output's own samples.
+    pub(crate) fn kept(settings: &Settings, chroma: bool) -> Self {
+        // What a source value counts for in the output's, and how far the range's middle moves.
+        let steps = f64::from(1u32 << (settings.depth - 8));
+        let (gain, moved) = match settings.full_range {
+            false => (1.0 / steps, 0.0),
+            true => {
+                let gain = 255.0 / (256.0 * steps - 1.0);
+                let middle = if chroma { 128.0 } else { 0.0 };
+                (gain, middle - middle * steps * gain)
+            }
+        };
+        let bias = ((0.5 + moved) * f64::from(1 << plain::ACROSS)).round() as i32;
+        Self::new(settings, [chroma; 2], gain * steps, bias)
+    }
+
+    /// The way of the source's luma, or its `chroma`, to where the output's luma samples are, or
+    /// its chroma samples (`at_chroma`), for [`Plane::row`].
+    pub(crate) fn placed(settings: &Settings, chroma: bool, at_chroma: bool) -> Self {
+        Self::new(settings, [chroma, at_chroma], 1.0, 0)
+    }
+
+    fn new(settings: &Settings, [chroma, at_chroma]: [bool; 2], gain: f64, bias: i32) -> Self {
+        let Settings { input, output, .. } = *settings;
+        let [[from_x, from_y], [to_x, to_y]] = settings.siting;
+        let grid = |chroma: bool, siting: f32| match chroma {
+            false => Grid::LUMA,
+            true => Grid::chroma(siting),
+        };
+        let along = |input: u32, output: u32, [from, to]: [f32; 2]| Along {
+            source: sized(input, chroma),
+            count: sized(output, at_chroma),
+            ratio: f64::from(input) / f64::from(output),
+            from: grid(chroma, from),
+            to: grid(at_chroma, to),
+        };
+        let channels = if chroma { 2 } else { 1 };
+        let columns = along(input[0], output[0], [from_x, to_x]);
+        let rows = along(input[1], output[1], [from_y, to_y]);
+        let one = f64::from(plain::ONE);
+        Self {
+            size: [columns.source * channels, rows.source],
+            rows: Taps::new(&rows, settings.filter, one, 2),
+            columns: Taps::across(&columns, settings.filter, one * gain),
+            bias,
+            channels,
+        }
+    }
+
+    /// The samples in a row put out, counting Cb and Cr each, and the rows.
+    pub(crate) fn output(&self) -> [usize; 2] {
+        [self.columns.len() * self.channels, self.rows.len()]
+    }
+
+    /// Filters the rows of `source`, samples of `depth` bits, around output row `y` into one.
+    fn down<'s>(
+        &self,
+        y: usize,
+        (source, depth): (&[u8], u8),
+        down: &'s mut [i16],
+        level: Level,
+    ) -> &'s [i16] {
+        let [width, height] = self.size;
+        let bytes = if depth > 8 { 2 } else { 1 };
+        let row = |y: i32| {
+            let y = usize::try_from(y).unwrap_or(0).min(height - 1);
+            let at = y * width * bytes;
+            source.get(at..at + width * bytes).unwrap_or_default()
+        };
+        let down = down.get_mut(..width).unwrap_or_default();
+        let (first, weights) = self.rows.at(y);
+        let mut rows = [&[][..]; MOST];
+        for (at, y) in rows.iter_mut().zip(first..).take(weights.len()) {
+            *at = row(y);
+        }
+        let rows = rows.get(..weights.len()).unwrap_or_default();
+        simd::down(level, rows, weights, depth, down);
+        down
+    }
+
+    /// Scales `source`, samples of `depth` bits, into `out`.
+    pub(crate) fn scale(
+        &self,
+        source: (&[u8], u8),
+        out: &mut [u8],
+        scratch: &mut Scratch,
+        level: Level,
+    ) {
+        let wide = self.columns.len();
+        let Scratch {
+            down,
+            padded,
+            across,
+        } = scratch;
+        for (y, out) in out.chunks_exact_mut(wide * self.channels).enumerate() {
+            let down = self.down(y, source, down, level);
+            if self.channels == 1 {
+                pad(down, None, padded);
+                simd::across(level, padded, &self.columns, self.bias, out);
+                continue;
+            }
+            for channel in 0..2 {
+                pad(down, Some(channel), padded);
+                let across = across.get_mut(..wide).unwrap_or_default();
+                simd::across(level, padded, &self.columns, self.bias, across);
+                for (at, s) in out.iter_mut().skip(channel).step_by(2).zip(across) {
+                    *at = *s;
+                }
+            }
+        }
+    }
+
+    /// Output row `y` of `source`, samples of `depth` bits, with 14 bits a sample, 64 to a step of
+    /// 8 bits: a channel in each of `out`.
+    pub(crate) fn row(
+        &self,
+        y: usize,
+        source: (&[u8], u8),
+        out: &mut [Vec<i16>],
+        (scratch, level): (&mut Scratch, Level),
+    ) {
+        let count = self.columns.len();
+        let Scratch { down, padded, .. } = scratch;
+        let down = self.down(y, source, down, level);
+        for (channel, out) in out.iter_mut().enumerate().take(self.channels) {
+            pad(down, (self.channels > 1).then_some(channel), padded);
+            let out = out.get_mut(..count).unwrap_or_default();
+            simd::across_deep(level, padded, &self.columns, out);
+        }
+    }
+}
+
+/// Puts a row's samples, or those of one `channel` of two in turn, in `out` from [`PAD`] on, with
+/// [`PAD`] of the edge's on both sides.
+fn pad(row: &[i16], channel: Option<usize>, out: &mut [i16]) {
+    let (pairs, _) = row.as_chunks::<2>();
+    let count = channel.map_or(row.len(), |_| pairs.len());
+    let Some((left, rest)) = out.split_at_mut_checked(PAD) else {
+        return;
+    };
+    let Some((within, right)) = rest.split_at_mut_checked(count) else {
+        return;
+    };
+    match channel {
+        None => within.copy_from_slice(row),
+        Some(0) => within
+            .iter_mut()
+            .zip(pairs)
+            .for_each(|(at, [s, _])| *at = *s),
+        Some(_) => within
+            .iter_mut()
+            .zip(pairs)
+            .for_each(|(at, [_, s])| *at = *s),
+    }
+    left.fill(within.first().copied().unwrap_or(0));
+    let last = within.last().copied().unwrap_or(0);
+    right.iter_mut().take(PAD).for_each(|at| *at = last);
+}

@@ -251,9 +251,10 @@ pub(crate) fn processing(
 pub(crate) const NO_SHADER: &str =
     "no Vulkan device found on the encoder's GPU to process the pictures on";
 
-/// Why it stops before processing them for the processor's encoder without a GPU.
-pub(crate) const ONLY_SCALES: &str = "without a Vulkan GPU, pictures are only scaled and changed \
-     from 10 bits to 8: tone mapping, another matrix and subtitles burned in need one";
+/// Why it stops before processing on a GPU for the processor's encoder, which only pictures that the
+/// processor can't process itself need.
+pub(crate) const ONLY_SCALES: &str = "no Vulkan device found for processing that is done on a GPU \
+     alone: Dolby Vision profile 5 without tone mapping";
 
 #[cfg(test)]
 mod tests;

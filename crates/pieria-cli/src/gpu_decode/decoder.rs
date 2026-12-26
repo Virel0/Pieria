@@ -212,7 +212,8 @@ impl<'a> Decoder<'a> {
     }
 
     /// Has Vulkan Video's H.265 decoder turn each picture from Dolby Vision profile 5 into
-    /// HDR10 with the RPU `reshaping` gives; the others refuse.
+    /// HDR10 with the RPU `reshaping` gives, or the processor take it as that says where it
+    /// processes its pictures itself; the others refuse.
     #[cfg(feature = "dolby-vision-5")]
     pub(crate) fn set_reshaping(
         &mut self,
@@ -223,10 +224,16 @@ impl<'a> Decoder<'a> {
                 d.set_reshaping(Some(reshaping));
                 Ok(())
             }
-            _ => Err(DecodeError::Unsupported(
-                "Dolby Vision profile 5 needs H.265 through Vulkan Video".to_owned(),
-            )),
+            Self::Hosted(d) => d.set_reshaping(reshaping),
+            _ => Err(DecodeError::Unsupported(super::dovi::NO_PASS.to_owned())),
         }
+    }
+
+    /// Whether the decoder tells what it was given for Dolby Vision profile 5 of the pictures that
+    /// won't be put out: the processor's doesn't.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(super) fn tells_unshown(&self) -> bool {
+        !matches!(self, Self::Hosted(_))
     }
 
     /// Tells the decoder the number of the frame whose units come next, which the pictures they

@@ -4,7 +4,8 @@
 //! hold, an RPU that reads writes back to bytes that read as the same RPU, and a rewritten RPU
 //! reads, with its residual off. Each RPU that reads also goes through profile 5's composer and
 //! conversion on a small picture made of the same bytes: whatever it refuses, nothing panics,
-//! and what it makes are 10-bit codes of the picture's size.
+//! and what it makes are 10-bit codes of the picture's size. The quick composer gives the same luma,
+//! and what the processor's tone mapping makes of its picture is whole.
 //!
 //! Bytes that start with [`STRUCTURED`] instead fill an RPU that is valid by construction (any
 //! depths, denominator, pivots, piece kinds, orders and coefficients within CCM's ranges, any
@@ -14,8 +15,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
-use pieria_dolby_vision::{Composer, Conversion, Mastering, Picture, Rpus, Step, compose, to_hdr10};
+use pieria_core::{Limits, Threads};
+use pieria_dolby_vision::{
+    Composer, Conversion, Mastering, Picture, Quick, Rpus, Step, compose, to_hdr10,
+};
 use pieria_headers::dolby_vision::rpu::{Coef, Dm, Frame, Piece, Prediction, Rpu, Sequence, To81};
 use pieria_headers::nal;
 
@@ -64,6 +67,58 @@ fn run(step: &Step, bl: &Picture) {
     assert_eq!(hdr.planes.each_ref().map(Vec::len), bl.planes.each_ref().map(Vec::len));
     assert!(hdr.planes.iter().flatten().all(|&v| v <= 1023));
     assert!(step.mastering.peak.is_finite() && step.mastering.black.is_finite());
+    quick(step, bl);
+}
+
+/// `bl`, as a decoder would give it, through the quick composer and the processor's tone mapping.
+fn quick(step: &Step, bl: &Picture) {
+    let limits = Limits::default();
+    let quick = Quick::new(&step.composer);
+    let [given, depth] = quick.depths();
+    let mut bl = bl.clone();
+    bl.planes.iter_mut().flatten().for_each(|s| *s >>= 16 - given);
+    let packed = |picture: &Picture, depth: u8| -> Vec<u8> {
+        let [y, cb, cr] = &picture.planes;
+        let samples = y.iter().chain(cb.iter().zip(cr).flat_map(|(b, r)| [b, r]));
+        samples.flat_map(|s| (s << (16 - depth)).to_le_bytes()).collect()
+    };
+    let (mut one, mut shared) = (Vec::new(), Vec::new());
+    for (threads, out) in [(1, &mut one), (3, &mut shared)] {
+        let threads = Threads::new(threads);
+        quick.picture(&packed(&bl, given), bl.size, threads, out).unwrap();
+    }
+    assert_eq!(one, shared);
+    let exact = packed(&compose(&step.composer, &bl, &limits).unwrap(), depth);
+    let luma = 2 * bl.planes[0].len();
+    assert_eq!((one.len(), &one[..luma]), (exact.len(), &exact[..luma]));
+
+    let parts = step.conversion.parts();
+    let settings = pieria_scale::Settings {
+        input: bl.size,
+        output: [4, 4],
+        depth,
+        full_range: false,
+        siting: [[0.0, 0.5]; 2],
+        filter: pieria_scale::Filter::Bicubic,
+        colour: pieria_scale::Colour::ToneMap {
+            transfer: pieria_scale::Transfer::Pq,
+            range: [0.0, 1000.0],
+            target: 203.0,
+        },
+    };
+    let mut made = Vec::new();
+    for mut scaler in pieria_scale::twins::scalers(&settings, &limits).unwrap() {
+        let coding = pieria_scale::Coding {
+            zeros: parts.offset.map(|o| o * parts.scale),
+            signals: parts.ycc,
+            light: parts.lms_to_rgb,
+        };
+        scaler.code(&coding).unwrap();
+        let mut out = Vec::new();
+        scaler.picture(&one, &mut out).unwrap();
+        made.push(out);
+    }
+    assert!(made.iter().all(|m| m.len() == 24 && *m == made[0]));
 }
 
 /// The first byte of an input for the structured mode.

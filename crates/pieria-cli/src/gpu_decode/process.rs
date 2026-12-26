@@ -41,21 +41,36 @@ impl Wanted {
         *self != Self::default()
     }
 
-    /// Whether no more was asked for than another size or bit depth.
-    pub(crate) fn only_scales(&self) -> bool {
-        let Self {
-            scale,
-            depth,
-            filter,
-            ..
-        } = *self;
-        let only = Self {
-            scale,
-            depth,
-            filter,
-            ..Self::default()
-        };
-        *self == only
+    /// Whether the processor does all that was asked for too (`super::hosted`): another size, bit
+    /// depth or matrix, tone mapping, and subtitles; of Dolby Vision profile 5 only with tone mapping.
+    pub(crate) fn on_processor(&self) -> bool {
+        #[cfg(feature = "dolby-vision-5")]
+        if self.dolby_vision {
+            return self.tonemap.is_some();
+        }
+        true
+    }
+
+    /// Whether pictures decoded on the processor are processed there though a GPU could too:
+    /// without tone mapping, as the rest takes it less than handing them to a GPU and back, and for
+    /// Dolby Vision profile 5, whose pass takes a GPU's own decoder.
+    pub(crate) fn stays(&self) -> bool {
+        #[cfg(feature = "dolby-vision-5")]
+        if self.dolby_vision {
+            return self.on_processor();
+        }
+        self.tonemap.is_none()
+    }
+
+    /// Refuses (exit status 4) what doesn't go together, whatever the stream.
+    pub(crate) fn check(&self) -> Result<(), Failure> {
+        if self.tonemap.is_some() && self.matrix.is_some_and(|m| m != Matrix::Bt709) {
+            return Err(Failure::new(
+                4,
+                "--tonemap puts out BT.709, matrix included: no other --matrix goes with it",
+            ));
+        }
+        Ok(())
     }
 
     /// Takes `flag` and its `value` if it is one of these: `Some(true)` when taken,
@@ -303,7 +318,8 @@ impl Stream {
     }
 
     /// The processing `wanted` comes to for this stream, once its sequence has come; refused
-    /// with exit status 4 where tone mapping is asked of a stream that isn't PQ or HLG.
+    /// with exit status 4 where tone mapping is asked of a stream that isn't PQ or HLG, or beside a
+    /// matrix other than BT.709's.
     pub(crate) fn process(&self, wanted: &Wanted) -> Result<Option<Process>, Failure> {
         if !wanted.any() || !self.sequence {
             return Ok(None);
@@ -319,6 +335,7 @@ impl Stream {
             };
             return out.process(wanted);
         }
+        wanted.check()?;
         let full_range = self.colour.is_some_and(|c| c.full_range);
         let siting = Siting::from_type(self.siting).unwrap_or_default();
         let mut process = Process {

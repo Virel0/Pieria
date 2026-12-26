@@ -13,7 +13,9 @@
 //! - gives HDR10's mastering display luminance from `source_min_PQ` and `source_max_PQ`
 //!   ([`Mastering`]);
 //! - does both to whole 4:2:0 pictures ([`compose`], [`to_hdr10`]), with the RPUs of a stream
-//!   followed in order ([`Rpus`]).
+//!   followed in order ([`Rpus`]);
+//! - rebuilds decoded pictures at a speed a server without a GPU can use, in 32-bit floats
+//!   ([`Quick`]).
 //!
 //! The RPU syntax is `pieria_headers::dolby_vision::rpu`'s. What the published texts leave open
 //! is recorded in `docs/observations/dolby-vision-profile-5.md`.
@@ -31,6 +33,8 @@ mod convert;
 #[cfg(feature = "dolby-vision-5")]
 mod picture;
 #[cfg(feature = "dolby-vision-5")]
+mod quick;
+#[cfg(feature = "dolby-vision-5")]
 mod rpus;
 #[cfg(all(test, feature = "dolby-vision-5"))]
 mod testing;
@@ -41,5 +45,7 @@ pub use composer::{ChromaPiece, Composer, Regression};
 pub use convert::{Conversion, ConversionParts, Mastering, Matrix3, pq_eotf, pq_inverse};
 #[cfg(feature = "dolby-vision-5")]
 pub use picture::{Picture, compose, luma_at_chroma, to_hdr10};
+#[cfg(feature = "dolby-vision-5")]
+pub use quick::Quick;
 #[cfg(feature = "dolby-vision-5")]
 pub use rpus::{Rpus, Step};

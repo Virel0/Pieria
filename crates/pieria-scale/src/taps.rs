@@ -3,12 +3,38 @@
 
 use crate::Filter;
 
-/// The most taps a filter has along an axis: Catmull-Rom's radius of 2 stretched eight times
-/// reaches 16 samples each way, the two at its ends left out as they count for nothing.
-pub(crate) const MOST: usize = 32;
+/// The most taps a filter has along an axis: Catmull-Rom's radius of 2 stretched sixteen times,
+/// for luma at the places of chroma samples, reaches 32 samples each way, the two at its ends left
+/// out as they count for nothing.
+pub(crate) const MOST: usize = 64;
 
 /// How far past a row's ends taps may reach.
-pub(crate) const PAD: usize = 40;
+pub(crate) const PAD: usize = 72;
+
+/// Where a plane's samples lie among luma's, along an axis.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Grid {
+    /// How many luma samples lie from one to the next: 1 for luma's own, 2 for 4:2:0's chroma.
+    pub(crate) every: f64,
+    /// How far the first sits from the first of luma's.
+    pub(crate) first: f64,
+}
+
+impl Grid {
+    /// Luma's own samples.
+    pub(crate) const LUMA: Self = Self {
+        every: 1.0,
+        first: 0.0,
+    };
+
+    /// Chroma samples that sit `first` from the first of their block's luma samples.
+    pub(crate) fn chroma(first: f32) -> Self {
+        Self {
+            every: 2.0,
+            first: f64::from(first),
+        }
+    }
+}
 
 /// An axis: how the output's samples lie among the source's.
 #[derive(Debug, Clone, Copy)]
@@ -19,19 +45,22 @@ pub(crate) struct Along {
     pub(crate) count: usize,
     /// Luma samples of the source to one of the output.
     pub(crate) ratio: f64,
-    /// For chroma, how far its samples sit from the first of their block's luma samples, in the
-    /// source and in the output.
-    pub(crate) siting: Option<[f64; 2]>,
+    /// Where the source's samples lie.
+    pub(crate) from: Grid,
+    /// Where the output's do.
+    pub(crate) to: Grid,
 }
 
 impl Along {
     /// Where the output's sample `at` is among the source's.
     fn place(&self, at: usize) -> f64 {
-        let at = at as f64;
-        match self.siting {
-            None => (at + 0.5) * self.ratio - 0.5,
-            Some([from, to]) => ((2.0 * at + to + 0.5) * self.ratio - 0.5 - from) / 2.0,
-        }
+        let luma = (self.to.every * at as f64 + self.to.first + 0.5) * self.ratio - 0.5;
+        (luma - self.from.first) / self.from.every
+    }
+
+    /// How many times wider than on the source's samples the filter is.
+    fn stretch(&self) -> f64 {
+        (self.ratio * self.to.every / self.from.every).max(1.0)
     }
 }
 
@@ -101,7 +130,7 @@ impl Taps {
     /// The taps along `axis`, whose weights add up to `total`: as many as the most any sample has,
     /// up to a multiple of `block`; but one alone where every sample falls on one of the source's.
     pub(crate) fn new(axis: &Along, filter: Filter, total: f64, block: usize) -> Self {
-        let stretch = axis.ratio.max(1.0);
+        let stretch = axis.stretch();
         let reach = stretch
             * match filter {
                 Filter::Bilinear => 1.0,

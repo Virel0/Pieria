@@ -1,13 +1,14 @@
-//! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places
-//! and a filter the first bytes choose, some of them refused: nothing panics, a picture comes out
-//! whole, the vector code gives its twins' bytes, and samples here and there are as near as integers
-//! allow to the filters' sums in 64-bit floats.
+//! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places,
+//! a filter and a change of colours the first bytes choose, some of them refused: nothing panics,
+//! a picture comes out whole, the vector code gives its twins' bytes, as does every count of
+//! threads, and where colours are kept samples here and there are as near as integers allow to the
+//! filters' sums in 64-bit floats.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
-use pieria_scale::{Filter, Settings, twins};
+use pieria_core::{Limits, Threads};
+use pieria_scale::{Colour, Filter, Matrix, Scaler, Settings, Transfer, twins};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[w, h, to_w, to_h, form, sited], bytes)) = data.split_first_chunk::<6>() else {
@@ -28,6 +29,7 @@ fuzz_target!(|data: &[u8]| {
         } else {
             Filter::Bilinear
         },
+        colour: colour(form >> 6, bytes),
     };
     let Ok(scalers) = twins::scalers(&settings, &Limits::default()) else {
         return;
@@ -55,7 +57,17 @@ fuzz_target!(|data: &[u8]| {
             None => first = Some(out),
         }
     }
-    let Some(out) = first else { return };
+    if settings.colour != Colour::Keep {
+        // Shared among threads it's the same picture.
+        let threads = Threads::new(1 + usize::from(sited % 5));
+        let mut scaler = Scaler::threaded(&settings, threads, &Limits::default()).unwrap();
+        let mut out = Vec::new();
+        assert!(scaler.picture(&picture, &mut out).is_ok());
+        assert_eq!(first.as_ref(), Some(&out));
+    }
+    let Some(out) = first.filter(|_| settings.colour == Colour::Keep) else {
+        return;
+    };
     // The corners, the middle, and places the bytes choose.
     let some = bytes.iter().take(4).map(|&b| usize::from(b) * 997);
     for at in [0, out.len() / 2, out.len() - 1].into_iter().chain(some) {
@@ -67,6 +79,28 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 });
+
+/// What the first bytes make of colours: numbers no matrix and no display has are among them.
+fn colour(kind: u8, bytes: &[u8]) -> Colour {
+    let part = |at: usize| bytes.get(at).map_or(0.2, |&b| f64::from(b) / 256.0);
+    let [from, to] = [0, 2].map(|at| Matrix {
+        kr: part(at),
+        kb: part(at + 1),
+    });
+    let transfer = match kind {
+        0 => return Colour::Keep,
+        1 => return Colour::Matrix { from, to },
+        2 => Transfer::Pq,
+        _ => Transfer::Hlg,
+    };
+    // Up to 10,000 cd/m2 and a little further, with as many steps for dark light as for bright.
+    let light = |at| 10.0f64.powf(4.1 * part(at));
+    Colour::ToneMap {
+        transfer,
+        range: [light(0) / 100.0 - 0.01, light(1)],
+        target: light(2),
+    }
+}
 
 /// What the sample at `at` of the picture put out comes to.
 fn sum(s: &Settings, picture: &[u8], at: usize) -> f64 {

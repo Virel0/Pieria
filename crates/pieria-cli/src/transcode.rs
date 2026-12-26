@@ -58,9 +58,11 @@
 //!
 //! **Pictures.** `--scale WxH`, `--filter`, `--matrix` and `--tonemap` are `gpu-decode`'s;
 //! `--height H` scales to that height and the width ffmpeg's `scale=-2:H` gives (the nearest
-//! even number to the width that keeps the shape). The pictures are encoded at `--depth` bits,
+//! even number to the width that keeps the shape); pictures of an odd width or height, which no
+//! encoder here takes, are scaled to the even one below without either. The pictures are encoded at `--depth` bits,
 //! by default 8 for H.264 and for tone-mapped pictures, else the source's. `--subtitles` burns
-//! subtitles in as `gpu-decode` does, timed from the video stream's first picture.
+//! subtitles in as `gpu-decode` does, timed from the video stream's first picture. In builds with
+//! `dolby-vision-5`, `--dolby-vision 5` takes profile 5 as `gpu-decode` does.
 //!
 //! **Encoding.** [`encoders`]: `--encoder auto` takes Vulkan Video, or VA-API where Vulkan
 //! Video can't encode the settings, only on the GPU that decoded ([`placement`]), or after
@@ -69,8 +71,8 @@
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `cpu` is the processor's, for H.264 at 8 bits
 //! ([`encode::processor`]), which `auto` takes where no GPU's is usable. What decodes on the
-//! processor for it is scaled and changed from 10 bits to 8 there too, but tone-mapped, given
-//! another matrix or burned into only on a Vulkan GPU (status 4 without one). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
+//! processor for it is scaled, changed from 10 bits to 8, given another matrix and burned into there
+//! too, and tone-mapped there where no Vulkan GPU is. `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
 //! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index;
 //! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size
@@ -110,6 +112,7 @@ use serde::Serialize;
 
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
+use crate::gpu_decode::hosted::depth_of;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
@@ -194,6 +197,11 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let read = Read::open(&source, &report.container, &limits)?;
     let file = read.file();
     let (stream, codec) = video_stream(&report, o.video)?;
+    // With `--dolby-vision 5`, a profile 5 track's base layer is decoded, as `gpu-decode` does.
+    #[cfg(feature = "dolby-vision-5")]
+    let base = crate::gpu_decode::dovi::base_layer(stream).filter(|_| o.processing.dolby_vision);
+    #[cfg(feature = "dolby-vision-5")]
+    let stream = base.as_ref().unwrap_or(stream);
     let Details::Video(details) = &stream.details else {
         return Err(Failure::new(2, "--video names a stream that isn't video"));
     };
@@ -209,11 +217,13 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((&source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
-    if bits != Some(depth) {
-        processing.depth = Some(depth);
-    }
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
+    }
+    processing.scale = processing.scale.or(shown_even(details));
+    // Pictures processed anyway keep that depth where the source's changes midway.
+    if bits != Some(depth) || processing.any() {
+        processing.depth = Some(depth);
     }
     let size = processing.scale.unwrap_or([details.width, details.height]);
     let aspect = aspect::written((&file, stream.id), details, size);
@@ -456,17 +466,6 @@ fn decode_and_encode(
             (Ok(_), encoded) => encoded,
         }
     })
-}
-
-/// The bit depth of a decoded picture, from its size: two bytes a sample are P010's.
-fn depth_of(frame: &pieria_gpu::decode::Frame<'_>) -> u8 {
-    let [w, h] = frame.size.map(|v| v as usize);
-    let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
-    if frame.data.len() >= 2 * samples {
-        10
-    } else {
-        8
-    }
 }
 
 /// The video stream `--video` names and its decoder's codec.

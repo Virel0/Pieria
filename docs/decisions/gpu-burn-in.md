@@ -184,4 +184,7 @@ blend in SDR at 203 cd/m2 and 102 in linear light. Taking each colour out of its
 placing it is what keeps edges right: placing the premultiplied colour (a darker grey at the
 same alpha) would darken every edge twice.
 
+Pictures processed on the processor have bitmaps laid over them there with the same maths
+(`processor-scaling.md`, 2026-12-26).
+
 Date: 2026-12-11

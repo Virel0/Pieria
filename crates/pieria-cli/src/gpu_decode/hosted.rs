@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{DecodeError, Format, Frame, Stats};
-use pieria_gpu::picture::burn::Overlays;
+use pieria_gpu::picture::burn::{Bitmap, Overlays};
 use pieria_gpu::picture::{Process, Processes, Settings};
 use pieria_gpu::{Gpu, PictureProcessor};
 
@@ -41,7 +41,7 @@ struct Host<'g> {
     /// The Vulkan device that processes, or none for that of the GPU the decoder names.
     device: Option<usize>,
     /// What scales the pictures on the processor instead of either.
-    scaling: Option<Scaling>,
+    scaling: Option<Scaling<'g>>,
     limits: Limits,
     /// What each picture is processed with, by its tag; without processing, none.
     processes: Processes,
@@ -131,6 +131,20 @@ impl<'g> Hosted<'g> {
         self.host.processes.of(tag)
     }
 
+    /// Has the processor take each picture as Dolby Vision profile 5 by what `reshaping` gives for it;
+    /// refused where a GPU processes them, whose pass takes its own decoder's pictures.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(crate) fn set_reshaping(
+        &mut self,
+        reshaping: Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>,
+    ) -> Result<(), DecodeError> {
+        let Some(scaling) = self.host.scaling.as_mut() else {
+            return Err(DecodeError::Unsupported(super::dovi::NO_PASS.to_owned()));
+        };
+        scaling.reshaping = Some(reshaping);
+        Ok(())
+    }
+
     /// Has `overlays`' bitmaps burned into each picture processed.
     pub(crate) fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'g>) {
         self.host.overlays = Some(overlays);
@@ -155,8 +169,10 @@ impl<'g> Hosted<'g> {
             return step(inner, sink);
         }
         let name = inner.device_name().map(str::to_owned);
-        // 9 bits lie in P010's top bits, so its pictures are of 10 whose last is 0.
-        let depth = inner.format().map(|f| f.bit_depth.next_multiple_of(2));
+        // 9 bits lie in P010's top bits, so its pictures are of 10 whose last is 0. The processor's
+        // decoders name their first picture's alone, and a later sequence's may be another.
+        let format = inner.format().filter(|_| inner.api() != "cpu");
+        let depth = format.map(|f| f.bit_depth.next_multiple_of(2));
         let mut stopped = None;
         let mut processed = |frame: &Frame<'_>| {
             let name = name.as_deref().unwrap_or_default();
@@ -208,8 +224,12 @@ impl<'g> Host<'g> {
         };
         let depth = depth.unwrap_or_else(|| depth_of(frame));
         let settings = process.settings(frame.size, depth);
-        if let Some(scaling) = self.scaling.as_mut() {
-            return scaling.picture(frame, &settings, sink);
+        if self.scaling.is_some() {
+            let bitmaps = self.bitmaps(frame, &settings)?;
+            return match self.scaling.as_mut() {
+                Some(scaling) => scaling.picture(frame, (&settings, &process), bitmaps, sink),
+                None => Ok(()),
+            };
         }
         let opened = self.shader.as_ref().map(|(_, s, p)| (*s, *p));
         if opened != Some((settings, process)) {
@@ -218,20 +238,24 @@ impl<'g> Host<'g> {
             self.shader = None;
             self.shader = Some((self.open(name, &process, &settings)?, settings, process));
         }
+        let bitmaps = self.bitmaps(frame, &settings)?;
         let Some((processor, ..)) = self.shader.as_mut() else {
             return Err(failure(DecodeError::Internal("no picture processor")).into());
-        };
-        let index = self.shown;
-        self.shown += 1;
-        let bitmaps = match self.overlays.as_mut() {
-            Some(overlays) => overlays
-                .tagged_bitmaps(index, frame.tag, settings.output.size)
-                .map_err(failure)?,
-            None => Vec::new(),
         };
         processor
             .queue(frame, &bitmaps, sink)
             .map_err(|e| failure(e).into())
+    }
+
+    /// The bitmaps to lay over `frame`, the next picture put out.
+    fn bitmaps(&mut self, frame: &Frame<'_>, settings: &Settings) -> Result<Vec<Bitmap>, Stopped> {
+        let index = self.shown;
+        self.shown += 1;
+        let Some(overlays) = self.overlays.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let bitmaps = overlays.tagged_bitmaps(index, frame.tag, settings.output.size);
+        Ok(bitmaps.map_err(failure)?)
     }
 
     /// Hands on the pictures still in the processor.
@@ -293,7 +317,7 @@ pub(crate) fn vulkan_device(name: &str, listed: &[(String, u32)]) -> Option<usiz
 }
 
 /// The bit depth of a picture, from its bytes: two a sample are P010's.
-fn depth_of(frame: &Frame<'_>) -> u8 {
+pub(crate) fn depth_of(frame: &Frame<'_>) -> u8 {
     let [w, h] = frame.size.map(|v| v as usize);
     let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
     if frame.data.len() >= 2 * samples {

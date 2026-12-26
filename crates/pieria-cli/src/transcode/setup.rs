@@ -112,6 +112,14 @@ pub(crate) fn even_width(width: u32, height: u32, to: u32) -> u32 {
     u32::try_from(pairs * 2).unwrap_or(u32::MAX).max(2)
 }
 
+/// The size to scale `video`'s pictures to where theirs is odd: the even one below. 4:2:0 H.264 and
+/// H.265 show only whole pairs of rows and columns (H.264 7.4.2.1.1, H.265 7.4.3.2.1).
+pub(crate) fn shown_even(video: &pieria_probe::Video) -> Option<[u32; 2]> {
+    let size = [video.width, video.height];
+    let even = size.map(|side| (side & !1).max(2));
+    (even != size).then_some(even)
+}
+
 /// The subtitles to burn in, timed from the video's first picture: `offset_ns` is how far the
 /// keyframe reading starts at comes after the stream's first.
 pub(crate) fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Script>, Failure> {

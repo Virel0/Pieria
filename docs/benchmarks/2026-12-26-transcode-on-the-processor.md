@@ -4,6 +4,7 @@
 libx264 command, both without a GPU. On films it takes 8 to 28 % longer than ffmpeg, on a synthetic
 clip full of cuts 30 to 39 %, with at most about half the memory, so it misses the speed rule. The
 larger part of what is missing on the H.264 film to 720 rows is its decoding, not the encoder.
+Where HDR is tone-mapped it is 6 to 29 % faster than ffmpeg (the last section).
 
 ## Method
 
@@ -102,3 +103,43 @@ pictures. SSIM is of all planes:
 | ffmpeg | 4596 | 0.9788 | 91.5 |
 | Cuts, at its size: Pieria | 10051 | 0.9830 | 91.5 |
 | ffmpeg | 8945 | 0.9812 | 89.2 |
+
+## Tone mapping and subtitles
+
+A later build, on the same machine and by the same method. Runs alternated between the two tools, and
+the fastest of two or three counts. The HDR clips are the 10-bit ones with their headers changed
+to say BT.2020 and PQ: 60 s at 1920x1080 and 30 s at 3840x2160, both at 24 pictures a second.
+ffmpeg tone-maps with the host's filters for a server without a GPU,
+`zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv`
+after `scale`. It draws text with `subtitles` and lays picture subtitles over with `overlay`.
+
+| Job | | Wall (s) | Processor (s) | Peak memory (MiB) |
+|---|---|---:|---:|---:|
+| PQ 1920x1080, to 720 rows | Pieria | 28.69 | 111.7 | 137 |
+|  | ffmpeg | 40.39 | 157.1 | 375 |
+| the same without tone mapping | Pieria | 26.21 | 102.9 | 129 |
+|  | ffmpeg | 24.56 | 96.1 | 327 |
+| PQ 3840x2160, to 1080 rows | Pieria | 39.17 | 151.8 | 365 |
+|  | ffmpeg | 51.95 | 203.7 | 782 |
+| PQ 3840x2160, to 720 rows | Pieria | 30.12 | 116.3 | 299 |
+|  | ffmpeg | 32.05 | 125.2 | 577 |
+| Dolby Vision profile 5, 1920x1080, to 720 rows | Pieria | 45.56 | 168.3 | 127 |
+| H.264 1920x1080, to 720 rows, two lines of text | Pieria | 24.12 | 94.5 | 135 |
+|  | ffmpeg | 19.33 | 75.4 | 311 |
+| the same without text | Pieria | 24.02 | 94.5 | 128 |
+|  | ffmpeg | 19.16 | 74.2 | 304 |
+| H.264 1920x1080, picture subtitles (PGS) | Pieria | 36.64 | 144.6 | 198 |
+|  | ffmpeg | 33.38 | 129.1 | 521 |
+| the same without | Pieria | 36.25 | 143.1 | 194 |
+|  | ffmpeg | 31.66 | 122.7 | 468 |
+
+- **Tone mapping** makes the 1080p job 2.5 s longer, where ffmpeg's filters add 15.8 s, so these jobs
+  are faster than ffmpeg's though decoding and encoding aren't yet. 4K to 1080 rows runs slower than
+  it plays, in both.
+- **Subtitles** add 0.1 s to the 720-row job and 0.4 s to the other; ffmpeg's add 0.2 and 1.7. The text stays for 3 s a line and the bitmaps for 1 to 1.5.
+- **Dolby Vision profile 5** has nothing beside it: this ffmpeg lacks the filter the host uses for
+  it, and its other chain refuses the stream. The clip is synthetic, an ordinary one with an RPU
+  of third-order regression for both chroma channels in every picture, about the most
+  work one can ask for.
+  It takes 39 ms of processor time more for a picture than PQ does, and is still faster than it
+  plays.
