@@ -573,6 +573,7 @@ mod tests {
             rate: Rate::Quantiser(34),
             between: 0,
             reconstruction: true,
+            sample_aspect_ratio: None,
         };
         // Noise, eight times as strong on the right.
         let mut seed = 5u32;
