@@ -10,7 +10,7 @@ mod hevc;
 mod hosted;
 mod lost_audio;
 mod mpeg2;
-mod program_streams;
+pub(super) mod program_streams;
 mod recordings;
 mod sources;
 mod ten_bits;
@@ -350,6 +350,23 @@ fn decoded_seeing(
     seen: Option<&dyn Fn(Option<shapes::Shape>)>,
 ) -> OnProcessor {
     use crate::gpu_decode::container::tests::crc32;
+    let mut got = Vec::new();
+    let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| got.push((ns, crc32(f.data)));
+    let (told, ended) = decoded_through(Api::Cpu, (path, at), seen, &mut out);
+    (got, told, ended)
+}
+
+/// What decoded, and the pictures put out or the exit status and message.
+type Ended = (Vec<placement::DecodedOn>, Result<u64, (u8, String)>);
+
+/// Decodes `path` as `transcode` does through `api`, reading from where a run from a segment that
+/// starts at `at` reads, and hands each picture to `out` with its time.
+pub(super) fn decoded_through(
+    api: Api,
+    (path, at): (&std::path::Path, Option<i64>),
+    seen: Option<&dyn Fn(Option<shapes::Shape>)>,
+    out: &mut dyn FnMut(&pieria_gpu::decode::Frame<'_>, i64),
+) -> Ended {
     use crate::gpu_decode::run::Stopped;
     let limits = Limits::default();
     let source = std::fs::File::open(path).unwrap();
@@ -391,18 +408,22 @@ fn decoded_seeing(
         script: None,
         seen,
     };
-    let (mut got, mut told) = (Vec::new(), Vec::new());
+    let mut told = Vec::new();
     let threads = Some(pieria_core::Threads::new(2));
-    let decoded = with_decoder((Api::Cpu, codec, None), (threads, &limits), |d| {
+    let run = |d: &mut Decoder<'_>| {
         let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| {
-            got.push((ns, crc32(f.data)));
+            out(f, ns);
             Ok(())
         };
         let mut on_device = |on| told.push(on);
         video::decode(&input, d, &processing, (&mut out, &mut on_device)).map_err(Stopped::from)
-    });
+    };
+    let decoded = match (codec, api) {
+        (Codec::Mpeg2, Api::Vaapi) => vaapi::with_decoder((codec, None), &limits, run),
+        _ => with_decoder((api, codec, None), (threads, &limits), run),
+    };
     let ended = decoded.map_err(|s| (s.failure.code, s.failure.message));
-    (got, told, ended)
+    (told, ended)
 }
 
 #[test]

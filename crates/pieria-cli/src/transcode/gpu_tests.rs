@@ -10,6 +10,7 @@ use pieria_core::Limits;
 use super::*;
 
 mod mpeg2;
+mod program_streams;
 mod ten_bits;
 
 const MS: i64 = 1_000_000;
