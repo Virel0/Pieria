@@ -17,6 +17,7 @@ use pieria_headers::nal;
 use pieria_probe::Details;
 
 use super::container::Chosen;
+use super::process::Stream;
 use crate::Failure;
 
 /// The most RPUs that may wait for their pictures: a bound on what a hostile stream can make
@@ -44,8 +45,12 @@ pub(crate) struct Rpu {
     tag: Option<u64>,
     /// The access unit of the last RPU read.
     last_rpu: Option<Option<u64>>,
-    /// The mastering display of the first RPU, for tone mapping.
+    /// The mastering display of the sequence's first RPU, for tone mapping.
     pub(crate) mastering: Option<Mastering>,
+    /// Whether a sequence parameter set came since that RPU.
+    fresh: bool,
+    /// Whether the last unit was the first slice of an access unit, whose tag is new.
+    pub(crate) begins: bool,
 }
 
 impl Rpu {
@@ -57,12 +62,25 @@ impl Rpu {
             tag: None,
             last_rpu: None,
             mastering: None,
+            fresh: true,
+            begins: false,
         }
     }
 
     /// What the decoder asks for each picture's RPU.
     pub(crate) fn reshaping(&self) -> Box<dyn Reshaping> {
         Box::new(Given(self.waiting.clone()))
+    }
+
+    /// `stream` with the RPUs' mastering display as its light where it gives none.
+    pub(crate) fn lit(&self, mut stream: Stream) -> Stream {
+        if let Some(m) = self.mastering
+            && stream.light.mastering_peak.is_none()
+        {
+            stream.light.mastering_peak = Some(m.peak);
+            stream.light.mastering_black = Some(m.black);
+        }
+        stream
     }
 
     /// Takes in H.265 NAL unit `unit`, whose access unit the file tags `file_tag` if it is a
@@ -76,7 +94,9 @@ impl Rpu {
     ) -> Result<(Option<u64>, bool), Failure> {
         let kind = unit.first().map(|h| (h >> 1) & 0x3F);
         let first_slice = unit.get(2).is_some_and(|b| b & 0x80 != 0);
-        if kind.is_some_and(|k| k < 32) && first_slice {
+        self.fresh |= kind == Some(33);
+        self.begins = kind.is_some_and(|k| k < 32) && first_slice;
+        if self.begins {
             self.units += 1;
             self.tag = file_tag.or(Some(self.units));
         }
@@ -86,7 +106,9 @@ impl Rpu {
                     .rpus
                     .next(&nal::rbsp(unit.get(2..).unwrap_or(&[])))
                     .map_err(|e| Failure::new(5, format!("a Dolby Vision RPU: {e}")))?;
-                self.mastering = self.mastering.or(Some(step.mastering));
+                if std::mem::take(&mut self.fresh) {
+                    self.mastering = Some(step.mastering);
+                }
                 if self.last_rpu.replace(self.tag) == Some(self.tag) {
                     return Err(Failure::new(5, "two Dolby Vision RPUs in one access unit"));
                 }

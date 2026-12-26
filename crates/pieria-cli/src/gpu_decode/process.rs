@@ -152,7 +152,8 @@ impl Stream {
                         let vui = sps.vui.clone().unwrap_or_default();
                         let siting = vui.chroma_sample_loc.map_or(0, |(top, _)| top);
                         let (_, height) = sps.cropped_size();
-                        self.sequence(vui.colour, u8::try_from(siting).unwrap_or(0), height);
+                        let siting = u8::try_from(siting).unwrap_or(0);
+                        self.sequence_with_light(vui.colour, siting, height);
                         // A frame is two ticks of H.264's clock (E.2.1), one for each field.
                         self.frame = vui
                             .timing
@@ -176,7 +177,7 @@ impl Stream {
                         let vui = sps.vui.clone().unwrap_or_default();
                         let siting = vui.chroma_sample_loc.map_or(0, |(top, _)| top);
                         let (_, height) = sps.cropped_size();
-                        self.sequence(vui.colour(), siting, height);
+                        self.sequence_with_light(vui.colour(), siting, height);
                         self.frame = vui
                             .timing
                             .as_ref()
@@ -238,7 +239,7 @@ impl Stream {
                 if let Ok(s) = av1::parse_sequence_header(obu.payload) {
                     // AV1's chroma sample position: 1 vertical is type 0, 2 colocated type 2.
                     let siting = if s.chroma_sample_position == 2 { 2 } else { 0 };
-                    self.sequence(Some(s.colour), siting, s.height);
+                    self.sequence_with_light(Some(s.colour), siting, s.height);
                     // Only an equal interval between pictures gives each its time.
                     let timing = av1::parse_sequence(obu.payload)
                         .ok()
@@ -255,6 +256,15 @@ impl Stream {
                 self.light(hdr::av1_light(obu.obu_type, obu.payload));
             }
         }
+    }
+
+    /// Takes in a sequence whose HDR light comes in units of its own: where it differs from the
+    /// one before, that one's light isn't its.
+    fn sequence_with_light(&mut self, colour: Option<Described>, siting: u8, height: u32) {
+        if (self.colour, self.siting, self.height) != (colour, siting, height) {
+            self.light = Light::default();
+        }
+        self.sequence(colour, siting, height);
     }
 
     fn sequence(&mut self, colour: Option<Described>, siting: u8, height: u32) {

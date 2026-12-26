@@ -1,7 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pieria_gpu::picture::burn::Bitmap;
+use pieria_gpu::picture::Matrix;
+use pieria_gpu::picture::burn::{Bitmap, Coding};
 
 use super::*;
 
@@ -40,7 +41,7 @@ fn host(vulkan: &OnceCell<Gpu>) -> Host<'_> {
         vulkan,
         device: None,
         limits: Limits::default(),
-        process: None,
+        processes: Processes::default(),
         overlays: None,
         shader: None,
         shown: 0,
@@ -116,10 +117,11 @@ fn processed_pictures_keep_their_tags_and_ask_for_bitmaps_by_them() {
         .expect("an NVIDIA device");
     let vulkan = OnceCell::new();
     let mut host = host(&vulkan);
-    host.process = Some(Process {
+    let half = Process {
         size: Some([32, 16]),
         ..Process::default()
-    });
+    };
+    host.processes.set(None, half);
     let asked = Rc::new(RefCell::new(Vec::new()));
     host.overlays = Some(Box::new(Asked(asked.clone())));
     // A grey 64x32 NV12 picture, twice, out of order by tag as B pictures come.
@@ -202,4 +204,70 @@ fn ten_bit_pictures_of_the_processor_come_out_at_eight_bits() {
             assert!((ten - 4 * i32::from(eight)).abs() <= 4, "{ten} as {eight}");
         }
     }
+}
+
+/// Overlays that cover each picture's top left corner in red.
+struct Red;
+
+impl Overlays for Red {
+    fn bitmaps(&mut self, _: u64, _: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError> {
+        Ok(vec![Bitmap {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: 16,
+            pixels: [255, 0, 0, 255].repeat(16 * 16).into(),
+            alpha: 255,
+        }])
+    }
+}
+
+/// Pictures whose sequences differ in the matrix alone, which only what's burned in takes: each
+/// comes out as where every picture is of its sequence.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn bitmaps_are_burned_in_with_the_pictures_own_matrix() {
+    let limits = Limits::default();
+    let devices = pieria_gpu::capabilities(&limits).devices;
+    let device = devices.iter().position(|d| d.kind != "cpu").expect("a GPU");
+    let burned = |matrices: [Matrix; 2]| {
+        let vulkan = OnceCell::new();
+        let mut host = host(&vulkan);
+        host.device = Some(device);
+        host.overlays = Some(Box::new(Red));
+        for (tag, matrix) in (0..).zip(matrices) {
+            let process = Process {
+                burn_in: Some(Coding {
+                    matrix,
+                    full_range: false,
+                }),
+                ..Process::default()
+            };
+            host.processes.set(Some(tag), process);
+        }
+        let data = vec![128_u8; 64 * 32 * 3 / 2];
+        let mut got = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            got.push(f.data.to_vec());
+            Ok(())
+        };
+        for tag in 0..2 {
+            let frame = Frame {
+                size: [64, 32],
+                data: &data,
+                order: 0,
+                tag: Some(tag),
+            };
+            host.picture(&frame, ("", Some(8)), &mut sink)
+                .map_err(|s| s.failure.message)
+                .unwrap();
+        }
+        host.drain(&mut sink)
+            .map_err(|s| s.failure.message)
+            .unwrap();
+        got
+    };
+    let [sd, hd] = [Matrix::Bt601, Matrix::Bt709].map(|m| burned([m; 2]).remove(0));
+    assert_ne!(sd, hd);
+    assert_eq!(burned([Matrix::Bt601, Matrix::Bt709]), [sd, hd]);
 }

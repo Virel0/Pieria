@@ -327,7 +327,10 @@ macro_rules! decoder_methods {
             /// `None`. Give it before the first picture, as the session is opened for it; it may
             /// change later (as the stream's HDR metadata arrives, say), but not be turned on or
             /// off, nor grow its pictures past what the session's buffers, sized for the first
-            /// processing given, hold.
+            /// processing given, hold. A change is for the pictures of the units pushed with the
+            /// tag set now ([`Self::set_tag`]) and after: those before keep theirs, also when they come
+            /// out later, as reordered pictures do ([`picture::Processes`]). Without tags it is for
+            /// every picture still to come out.
             pub fn set_process(
                 &mut self,
                 process: Option<picture::Process>,
@@ -359,7 +362,8 @@ macro_rules! decoder_methods {
 
             /// Tags the units pushed from now on with `tag`, such as the place of the frame of
             /// a file they came from: the bitmaps burned into the pictures they bring are asked
-            /// for with it ([`picture::burn::Overlays::tagged_bitmaps`]).
+            /// for with it ([`picture::burn::Overlays::tagged_bitmaps`]), and so is their
+            /// processing ([`Self::set_process`]), for which tags must not fall.
             pub fn set_tag(&mut self, tag: Option<u64>) {
                 self.0.set_tag(tag)
             }

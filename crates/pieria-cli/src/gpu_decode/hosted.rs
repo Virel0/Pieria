@@ -12,7 +12,7 @@ use std::time::Duration;
 use pieria_core::Limits;
 use pieria_gpu::decode::{DecodeError, Format, Frame, Stats};
 use pieria_gpu::picture::burn::Overlays;
-use pieria_gpu::picture::{Process, Settings};
+use pieria_gpu::picture::{Process, Processes, Settings};
 use pieria_gpu::{Gpu, PictureProcessor};
 
 use super::decoder::Decoder;
@@ -25,6 +25,8 @@ pub(crate) const NVIDIA: u32 = 0x10DE;
 /// A decoder into host memory whose pictures are processed on a Vulkan device where asked.
 pub(crate) struct Hosted<'g> {
     inner: Decoder<'g>,
+    /// The tag of the units pushed now.
+    tag: Option<u64>,
     host: Host<'g>,
 }
 
@@ -35,10 +37,11 @@ struct Host<'g> {
     /// The Vulkan device that processes, or none for that of the GPU the decoder names.
     device: Option<usize>,
     limits: Limits,
-    process: Option<Process>,
+    /// What each picture is processed with, by its tag; without processing, none.
+    processes: Processes,
     overlays: Option<Box<dyn Overlays + 'g>>,
-    /// The processor and the settings it was opened for.
-    shader: Option<(PictureProcessor<'g>, Settings)>,
+    /// The processor, and the settings and processing it was opened for.
+    shader: Option<(PictureProcessor<'g>, Settings, Process)>,
     /// The pictures put out so far.
     shown: u64,
 }
@@ -49,11 +52,12 @@ impl<'g> Hosted<'g> {
     pub(crate) fn new(inner: Decoder<'g>, vulkan: &'g OnceCell<Gpu>, limits: &Limits) -> Self {
         Self {
             inner,
+            tag: None,
             host: Host {
                 vulkan,
                 device: None,
                 limits: *limits,
-                process: None,
+                processes: Processes::default(),
                 overlays: None,
                 shader: None,
                 shown: 0,
@@ -100,9 +104,22 @@ impl<'g> Hosted<'g> {
         self.inner.device_name()
     }
 
-    /// Has each picture processed as `process` says before it's handed on.
+    /// Tags the units pushed from now on.
+    pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
+        self.inner.set_tag(tag);
+    }
+
+    /// Has each picture processed as `process` says before it's handed on: those of the units
+    /// tagged as now and after, while those before keep what was given for them ([`Processes`]).
     pub(crate) fn set_process(&mut self, process: Process) {
-        self.host.process = Some(process);
+        self.host.processes.set(self.tag, process);
+    }
+
+    /// What a picture of the units tagged `tag` is processed with.
+    #[cfg(test)]
+    pub(crate) fn process_of(&self, tag: Option<u64>) -> Option<Process> {
+        self.host.processes.of(tag)
     }
 
     /// Has `overlays`' bitmaps burned into each picture processed.
@@ -112,7 +129,10 @@ impl<'g> Hosted<'g> {
 
     /// The GPU's time in the picture shader so far, where pictures are processed.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
-        self.host.shader.as_ref().and_then(|(p, _)| p.shader_time())
+        self.host
+            .shader
+            .as_ref()
+            .and_then(|(p, ..)| p.shader_time())
     }
 
     /// Runs `step` of the decoder, its pictures processed on their way to `sink`.
@@ -121,8 +141,8 @@ impl<'g> Hosted<'g> {
         sink: &mut Sink<'_>,
         step: impl FnOnce(&mut Decoder<'g>, &mut Sink<'_>) -> Result<(), Stopped>,
     ) -> Result<(), Stopped> {
-        let Self { inner, host } = self;
-        if host.process.is_none() {
+        let Self { inner, host, .. } = self;
+        if host.processes.of(None).is_none() {
             return step(inner, sink);
         }
         let name = inner.device_name().map(str::to_owned);
@@ -174,18 +194,19 @@ impl<'g> Host<'g> {
         (name, depth): (&str, Option<u8>),
         sink: &mut Sink<'_>,
     ) -> Result<(), Stopped> {
-        let Some(process) = self.process else {
+        let Some(process) = self.processes.of(frame.tag) else {
             return sink(frame).map_err(|e| failure(DecodeError::Write(e.kind())).into());
         };
         let depth = depth.unwrap_or_else(|| depth_of(frame));
         let settings = process.settings(frame.size, depth);
-        if self.shader.as_ref().is_none_or(|(_, s)| *s != settings) {
+        let opened = self.shader.as_ref().map(|(_, s, p)| (*s, *p));
+        if opened != Some((settings, process)) {
             // The old processor goes, its pictures handed on, before a new one is made.
             self.drain(sink)?;
             self.shader = None;
-            self.shader = Some((self.open(name, &process, &settings)?, settings));
+            self.shader = Some((self.open(name, &process, &settings)?, settings, process));
         }
-        let Some((processor, _)) = self.shader.as_mut() else {
+        let Some((processor, ..)) = self.shader.as_mut() else {
             return Err(failure(DecodeError::Internal("no picture processor")).into());
         };
         let index = self.shown;
@@ -204,7 +225,7 @@ impl<'g> Host<'g> {
     /// Hands on the pictures still in the processor.
     fn drain(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match self.shader.as_mut() {
-            Some((processor, _)) => processor.finish(sink).map_err(|e| failure(e).into()),
+            Some((processor, ..)) => processor.finish(sink).map_err(|e| failure(e).into()),
             None => Ok(()),
         }
     }

@@ -3,8 +3,7 @@
 
 use std::time::Duration;
 
-use pieria_core::Limits;
-use pieria_gpu::decode::{Codec, DecodeError, Format, Stats};
+use pieria_gpu::decode::{DecodeError, Format, Stats};
 use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder, Vp9Decoder};
 use pieria_nvenc::nvdec::{
@@ -13,14 +12,14 @@ use pieria_nvenc::nvdec::{
 
 use pieria_gpu::picture::burn::Overlays;
 
-use pieria_subs::styles::YcbcrMatrix;
-
-use super::burn::{Burner, Script, Times, Timing, coding};
 use super::cpu::CpuDecoder;
 use super::hosted::Hosted;
 use super::run::{Backend, Stopped};
-use super::{Sink, failure, nvdec, process, vaapi};
-use crate::Failure;
+use super::{Sink, failure, nvdec, vaapi};
+
+mod following;
+
+pub(crate) use following::Following;
 
 /// A decoder of any codec, each a few kilobytes of state.
 pub(crate) enum Decoder<'a> {
@@ -233,7 +232,7 @@ impl<'a> Decoder<'a> {
     /// Tells the decoder the number of the frame whose units come next, which the pictures they
     /// bring report: every decoder takes it, as `pieria transcode` times each one's pictures
     /// by it.
-    fn set_tag(&mut self, tag: Option<u64>) {
+    pub(super) fn set_tag(&mut self, tag: Option<u64>) {
         match self {
             Self::H264(d) => d.set_tag(tag),
             Self::H265(d) => d.set_tag(tag),
@@ -248,7 +247,7 @@ impl<'a> Decoder<'a> {
             Self::VaMpeg2(d) => d.set_tag(tag),
             Self::NvVp9(d) => d.set_tag(tag),
             Self::Nvdec(d) => d.set_tag(tag),
-            Self::Hosted(d) => d.inner_mut().set_tag(tag),
+            Self::Hosted(d) => d.set_tag(tag),
         }
     }
 
@@ -323,168 +322,5 @@ impl<'a> Decoder<'a> {
             | Self::NvVp9(_)
             | Self::Cpu(_) => None,
         }
-    }
-}
-
-/// A decoder that takes in what each unit says of the stream before decoding it and, with
-/// processing wanted, has its pictures processed as that comes to.
-pub(crate) struct Following<'d, 'g> {
-    decoder: &'d mut Decoder<'g>,
-    wanted: &'d process::Wanted,
-    codec: Codec,
-    stream: process::Stream,
-    /// For VP9, what reads its colour from its frames for `stream`.
-    vp9: Option<process::Vp9Colour>,
-    /// The subtitles to burn in, until the decoder has them.
-    script: Option<&'d Script>,
-    /// What their script's `YCbCr Matrix` says, for every processing given.
-    ycbcr: Option<YcbcrMatrix>,
-    /// The input's own times: IVF's, or a Matroska or MP4 file's.
-    times: Option<Times>,
-    /// Dolby Vision profile 5's RPUs, and whether the decoder has been given them.
-    #[cfg(feature = "dolby-vision-5")]
-    rpu: Option<(super::dovi::Rpu, bool)>,
-}
-
-impl<'d, 'g> Following<'d, 'g> {
-    /// Feeds `decoder`; `container` is what it is told beside the stream
-    /// ([`process::Container`]): VC-1's colour, which the probe reads from its sequence header,
-    /// and VP9's container's own colour description and the light tone mapping takes, which VP9
-    /// has nowhere else.
-    pub(crate) fn new(
-        decoder: &'d mut Decoder<'g>,
-        wanted: &'d process::Wanted,
-        codec: Codec,
-        script: Option<&'d Script>,
-        times: Option<Times>,
-        container: &process::Container,
-    ) -> Self {
-        Self {
-            decoder,
-            wanted,
-            codec,
-            stream: container.stream(codec),
-            vp9: (codec == Codec::Vp9).then(|| process::Vp9Colour::new(container.colour.as_ref())),
-            script,
-            ycbcr: script.map(|s| s.ycbcr),
-            times,
-            #[cfg(feature = "dolby-vision-5")]
-            rpu: wanted
-                .dolby_vision
-                .then(|| (super::dovi::Rpu::new(), false)),
-        }
-    }
-}
-
-impl<'g> Following<'_, 'g> {
-    /// The decoder it feeds.
-    pub(crate) fn decoder(&self) -> &Decoder<'g> {
-        self.decoder
-    }
-}
-
-impl Following<'_, '_> {
-    /// Where the pictures' times come from: a Matroska or MP4 file's timestamps, else the
-    /// stream's frame rate, else IVF's timestamps; refused with exit status 4 where there's
-    /// none.
-    fn timing(&self) -> Result<Timing, Failure> {
-        if let Some(Times::Container(presented)) = &self.times {
-            return Ok(Timing::Presented(presented.clone()));
-        }
-        if let Some(frame) = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0) {
-            return Ok(Timing::Rate(frame));
-        }
-        match &self.times {
-            Some(Times::Ivf(stamps))
-                if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 =>
-            {
-                Ok(Timing::Stamps(stamps.clone()))
-            }
-            _ => Err(Failure::new(
-                4,
-                "--subtitles needs a stream whose headers give its frame rate, or IVF's timestamps",
-            )),
-        }
-    }
-}
-
-impl Backend for Following<'_, '_> {
-    fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        #[cfg(feature = "dolby-vision-5")]
-        if let Some(seen) = self.see_rpu(unit)? {
-            if !seen {
-                return Ok(());
-            }
-            return self.push_unit(unit, sink);
-        }
-        self.push_unit(unit, sink)
-    }
-    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        self.decoder.finish(sink)
-    }
-}
-
-impl Following<'_, '_> {
-    /// Takes in `unit` as [`Backend::push`] does, once Dolby Vision's RPUs have had their look.
-    fn push_unit(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        if self.wanted.any() {
-            match self.vp9.as_mut() {
-                Some(vp9) => vp9.see(unit, &mut self.stream),
-                None => self.stream.see(self.codec, unit, &Limits::default()),
-            }
-            if let Some(mut p) = self.stream.process(self.wanted)? {
-                if let (Some(ycbcr), Some(own)) = (self.ycbcr, p.burn_in) {
-                    p.burn_in = Some(coding(ycbcr, own));
-                }
-                self.decoder.set_process(p).map_err(failure)?;
-                if let Some(script) = self.script.take() {
-                    let burner = Burner::new(script.clone(), self.timing()?);
-                    self.decoder
-                        .set_overlays(Box::new(burner))
-                        .map_err(failure)?;
-                }
-            }
-        }
-        #[cfg(feature = "dolby-vision-5")]
-        let tagged = self.rpu.is_some();
-        #[cfg(not(feature = "dolby-vision-5"))]
-        let tagged = false;
-        if let (false, Some(Times::Container(presented))) = (tagged, &self.times) {
-            self.decoder.set_tag(presented.borrow().current());
-        }
-        self.decoder.push(unit, sink)
-    }
-
-    /// With `--dolby-vision 5`: reads `unit` if it is an RPU, tags the decoder's units with
-    /// their access unit, takes the first RPU's mastering display as the stream's light where
-    /// it gives none, and gives the decoder its RPUs from the first unit on, so it hears of the
-    /// pictures skipped before the first sequence (no picture comes out before processing is
-    /// set, in the push that brings the sequence). Whether the decoder should see `unit`; `None`
-    /// without `--dolby-vision 5`.
-    #[cfg(feature = "dolby-vision-5")]
-    fn see_rpu(&mut self, unit: &[u8]) -> Result<Option<bool>, Stopped> {
-        let file_tag = match &self.times {
-            Some(Times::Container(presented)) => presented.borrow().current(),
-            _ => None,
-        };
-        let Some((rpu, given)) = self.rpu.as_mut() else {
-            return Ok(None);
-        };
-        let (tag, seen) = rpu.see(unit, file_tag)?;
-        self.decoder.set_tag(tag);
-        if let Some(m) = rpu
-            .mastering
-            .filter(|_| self.stream.light.mastering_peak.is_none())
-        {
-            self.stream.light.mastering_peak = Some(m.peak);
-            self.stream.light.mastering_black = Some(m.black);
-        }
-        if !*given {
-            self.decoder
-                .set_reshaping(rpu.reshaping())
-                .map_err(failure)?;
-            *given = true;
-        }
-        Ok(Some(seen))
     }
 }
