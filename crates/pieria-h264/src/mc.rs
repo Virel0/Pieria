@@ -340,8 +340,8 @@ fn block<S: Kept>(
     // reference's own samples too, they are copied with no prediction between.
     let alone = used.0 != used.1;
     let mut done = [false; 3];
-    for (list, rp) in [u0, u1].into_iter().enumerate() {
-        let Some(rp) = rp else {
+    for list in 0..2 {
+        let Some(rp) = (if list == 0 { u0 } else { u1 }) else {
             continue;
         };
         let mv = mvs

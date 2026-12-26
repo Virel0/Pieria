@@ -14,6 +14,23 @@ pub(crate) struct Edges {
     pub(crate) top_left: bool,
 }
 
+impl Edges {
+    /// Those of them that 4x4 or 8x8 prediction's mode `mode` predicts from: vertical, diagonal
+    /// down-left and vertical-left take nothing from the left, and horizontal and horizontal-up
+    /// nothing from above.
+    #[inline(always)]
+    fn of_mode(self, mode: u8) -> Self {
+        match mode {
+            0 | 3 | 7 => Self {
+                left: false,
+                ..self
+            },
+            1 | 8 => Self { top: false, ..self },
+            _ => self,
+        }
+    }
+}
+
 /// A block of a plane: where its top-left sample is and how far apart rows are.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct At {
@@ -357,7 +374,7 @@ fn predict<S: Sample, const T: usize, const N: usize>(
 /// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
 #[inline(always)]
 pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
-    let p = Around::<8, 4>::read(plane, at, edges);
+    let p = Around::<8, 4>::read(plane, at, edges.of_mode(mode));
     predict(plane, at, &p, (mode, edges));
 }
 
@@ -365,6 +382,7 @@ pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: E
 /// filtering the samples it predicts from (8.3.2.2.1).
 #[inline(always)]
 pub(crate) fn predict_8x8<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
+    let edges = edges.of_mode(mode);
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
     predict(plane, at, &p, (mode, edges));
