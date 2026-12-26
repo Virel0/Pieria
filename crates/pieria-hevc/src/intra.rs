@@ -199,15 +199,17 @@ impl Around {
         bit_depth: u32,
         to: Target<'_, S>,
     ) {
-        let mut block = [[S::default(); N]; N];
+        let lines = lines_mut(to.data, to.at, to.stride, N).take(N);
+        let lines = lines.filter_map(|l| l.first_chunk_mut::<N>());
         match mode {
-            0 => self.planar(&mut block),
-            1 => self.dc(edge, &mut block),
-            _ => self.angular(mode, edge, (1 << bit_depth) - 1, &mut block),
-        }
-        for (to, line) in lines_mut(to.data, to.at, to.stride, N).zip(&block) {
-            if let Some(to) = to.first_chunk_mut::<N>() {
-                *to = *line;
+            0 => self.planar(lines),
+            1 => self.dc(edge, lines),
+            _ => {
+                let mut block = [[S::default(); N]; N];
+                self.angular(mode, edge, (1 << bit_depth) - 1, &mut block);
+                for (to, line) in lines.zip(&block) {
+                    *to = *line;
+                }
             }
         }
     }
@@ -223,7 +225,11 @@ impl Around {
     }
 
     /// The planar mode, 0 (8.4.4.2.4).
-    fn planar<S: Sample, const N: usize>(&self, out: &mut [[S; N]; N]) {
+    #[inline(always)]
+    fn planar<'a, S: Sample + 'a, const N: usize>(
+        &self,
+        out: impl Iterator<Item = &'a mut [S; N]>,
+    ) {
         let shift = N.trailing_zeros() + 1;
         let (left, _, top) = self.sides();
         let bottom = left.get(N - 1).copied().unwrap_or(0);
@@ -231,37 +237,46 @@ impl Around {
         let [top, left] = self.nearest::<N>();
         // Every sum is of weights that add to 2N, 64 at most, times samples of 10 bits at most,
         // and N: 65504, which 16 bits hold.
-        for (y, (line, &left)) in (0..N as u16).zip(out.iter_mut().zip(&left)) {
+        for (y, (line, &left)) in (0..N as u16).zip(out.zip(&left)) {
             let down = N as u16 - 1 - y;
             // What doesn't change along the line, and the rounding.
             let level = (y + 1) * bottom + N as u16;
-            for (x, (s, &top)) in (0..N as u16).zip(line.iter_mut().zip(&top)) {
+            let mut samples = [S::default(); N];
+            for (x, (s, &top)) in (0..N as u16).zip(samples.iter_mut().zip(&top)) {
                 let across = (N as u16 - 1 - x) * left + (x + 1) * right;
                 *s = S::from_short(((across + down * top + level) >> shift) as i16);
             }
+            *line = samples;
         }
     }
 
     /// The DC mode, 1 (8.4.4.2.5).
-    fn dc<S: Sample, const N: usize>(&self, edge: bool, out: &mut [[S; N]; N]) {
+    #[inline(always)]
+    fn dc<'a, S: Sample + 'a, const N: usize>(
+        &self,
+        edge: bool,
+        mut out: impl Iterator<Item = &'a mut [S; N]>,
+    ) {
         let [top, left] = self.nearest::<N>();
         // 64 samples of 10 bits at most, and N.
         let sum = top.iter().chain(&left).sum::<u16>() + N as u16;
         let dc = i32::from(sum >> (N.trailing_zeros() + 1));
-        *out = [[S::new(dc); N]; N];
+        let level = [S::new(dc); N];
         if !edge {
+            out.for_each(|line| *line = level);
             return;
         }
         let beside = |s: u16| S::new((i32::from(s) + 3 * dc + 2) >> 2);
-        for (line, &l) in out.iter_mut().zip(&left) {
-            if let Some(s) = line.first_mut() {
-                *s = beside(l);
-            }
-        }
-        if let Some(line) = out.first_mut() {
+        if let Some(line) = out.next() {
             *line = top.map(beside);
             if let (Some(s), Some(&l), Some(&t)) = (line.first_mut(), left.first(), top.first()) {
                 *s = S::new((i32::from(l) + 2 * dc + i32::from(t) + 2) >> 2);
+            }
+        }
+        for (line, &l) in out.zip(left.iter().skip(1)) {
+            *line = level;
+            if let Some(s) = line.first_mut() {
+                *s = beside(l);
             }
         }
     }
@@ -404,7 +419,8 @@ impl SliceDecoder<'_> {
     pub(crate) fn predict_intra(&mut self, c: usize, x: usize, y: usize, log2: u32, mode: u8) {
         let n = 1usize << log2;
         let depth = self.p.bit_depth;
-        let mut around = self.around(c, x, y, n);
+        let mut around = Around { line: [0; 129], n };
+        self.gather(&mut around, c, x, y);
         let distance = (i32::from(mode) - 26)
             .abs()
             .min((i32::from(mode) - 10).abs());
@@ -432,13 +448,12 @@ impl SliceDecoder<'_> {
         self.count_intra(mode, n);
     }
 
-    /// The samples around the block of `n` samples at (`x`, `y`) of component `c`, those that
-    /// may not be used filled in (8.4.4.2.2).
-    fn around(&mut self, c: usize, x: usize, y: usize, n: usize) -> Around {
-        let sub = usize::from(c > 0);
-        let mut around = Around { line: [0; 129], n };
+    /// Takes the samples `around` the block at (`x`, `y`) of component `c`, those that may not be
+    /// used filled in (8.4.4.2.2).
+    fn gather(&mut self, around: &mut Around, c: usize, x: usize, y: usize) {
+        let (sub, n) = (usize::from(c > 0), around.n);
         let Some(plane) = self.pic.planes.get(c) else {
-            return around;
+            return;
         };
         // Whether the sample at (`sx`, `sy`) of the component is decoded and in the slice and
         // tile.
@@ -476,7 +491,7 @@ impl SliceDecoder<'_> {
         }
         if left && top && corner && !self.pps.constrained_intra_pred {
             around.extend(n + below, n + right);
-            return around;
+            return;
         }
         let none = |there: bool| if there { 0 } else { n };
         let gaps = [
@@ -496,7 +511,6 @@ impl SliceDecoder<'_> {
         } else if gaps.iter().any(|g| !g.is_empty()) {
             around.bridge(gaps, self.p.bit_depth);
         }
-        around
     }
 
     /// Takes out of the `available` samples around a block those that aren't intra predicted,
