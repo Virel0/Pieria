@@ -67,10 +67,10 @@ impl SampleOffset<'_> {
             Part::new(plane_cb, cb, to_cb, halves.clone()),
             Part::new(plane_cr, cr, to_cr, halves),
         ];
-        for p in &mut parts {
-            p.copy_all();
-        }
         if !self.sps.sample_adaptive_offset_enabled {
+            for p in &mut parts {
+                p.copy_all();
+            }
             return;
         }
         let (log2, wide) = (self.lay.ctb_log2, self.lay.ctbs_wide);
@@ -80,17 +80,27 @@ impl SampleOffset<'_> {
         for row in ys.start >> log2..ys.end.div_ceil(1 << log2) {
             for rs in row * wide..(row + 1) * wide {
                 let sao = pic.sao.get(rs).copied().unwrap_or_default();
-                if sao.kind == [0; 3] {
-                    continue;
-                }
-                let crossing = self.crossing(pic, rs);
+                let crossing = if sao.kind == [0; 3] {
+                    [[false; 3]; 3]
+                } else {
+                    self.crossing(pic, rs)
+                };
                 for (c, part) in parts.iter_mut().enumerate() {
                     let Some(b) = self.block(rs, c, part.ys.clone()) else {
                         continue;
                     };
-                    offset(part, &b, &sao, crossing, pic.bit_depth);
-                    if exempt {
-                        restore(pic, part, &b);
+                    let plain = sao.kind.get(c).is_none_or(|&kind| kind == 0);
+                    if !plain {
+                        part.copy_waiting(b.x, &b);
+                        offset(part, &b, &sao, crossing, pic.bit_depth);
+                        if exempt {
+                            restore(pic, part, &b);
+                        }
+                        part.waiting = b.x + b.w;
+                    }
+                    if b.x + b.w == part.plane.width {
+                        part.copy_waiting(b.x + b.w, &b);
+                        part.waiting = 0;
                     }
                 }
             }
@@ -173,6 +183,9 @@ struct Part<'a, S> {
     /// Where they go, starting at the first of them.
     out: &'a mut [S],
     ys: Range<usize>,
+    /// The first column of the coding tree blocks before this one that are still to be copied
+    /// as they are.
+    waiting: usize,
 }
 
 impl<'a, S: Sample> Part<'a, S> {
@@ -183,6 +196,7 @@ impl<'a, S: Sample> Part<'a, S> {
             src,
             out,
             ys,
+            waiting: 0,
         }
     }
 
@@ -201,6 +215,29 @@ impl<'a, S: Sample> Part<'a, S> {
         }
     }
 
+    /// Copies the columns waiting, those before column `x`, in the lines of `b`.
+    fn copy_waiting(&mut self, x: usize, b: &Block) {
+        let (from, to) = self.at(self.waiting, b.from);
+        let (n, stride) = (x - self.waiting, self.plane.width);
+        if n == 0 {
+            return;
+        }
+        // Whole lines are one run of samples.
+        let (n, count) = if n == stride {
+            (n * (b.to - b.from), 1)
+        } else {
+            (n, b.to - b.from)
+        };
+        for line in 0..count {
+            let (from, to) = (from + line * stride, to + line * stride);
+            if let (Some(from), Some(to)) =
+                (self.src.get(from..from + n), self.out.get_mut(to..to + n))
+            {
+                simd::copy(from, to);
+            }
+        }
+    }
+
     /// Copies every line as it is.
     fn copy_all(&mut self) {
         let (from, _) = self.at(0, self.ys.start);
@@ -210,7 +247,7 @@ impl<'a, S: Sample> Part<'a, S> {
     }
 }
 
-/// Offsets `b`'s samples, copied before, as `sao` says; `crossing` tells which coding tree
+/// Writes `b`'s samples, offset as `sao` says; `crossing` tells which coding tree
 /// blocks around its own edge offsets may read.
 fn offset<S: Sample>(
     part: &mut Part<'_, S>,
@@ -344,6 +381,12 @@ fn edge_offset<S: Sample>(
         } else {
             [0..usize::from(first), b.w - usize::from(last)..b.w]
         };
+        if may != [true; 3] {
+            let (from, to) = (at + line * stride, to + line * stride);
+            if let (Some(from), Some(to)) = (src.get(from..from + b.w), out.get_mut(to..to + b.w)) {
+                to.copy_from_slice(from);
+            }
+        }
         for run in runs.into_iter().filter(|run| !run.is_empty()) {
             let first = at + line * stride + run.start;
             let get = |away: isize| {
