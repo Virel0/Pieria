@@ -47,6 +47,12 @@ in the file's order, each stream's in its own order. MPEG-4 Part 2 chunks holdin
 frame (DivX's packed bitstream) are counted, not unpacked. At most 100 streams are read, as
 data chunk codes number them with two digits.
 
+Decided 2026-12-25: empty audio chunks go on taking no time, though ffmpeg also writes them where
+sound starts late, and that sound then comes early by as much. ffmpeg writes a few in ordinary files with
+B-frames too, about as long as the pictures' reordering delay, which the times here leave out: counting
+those would put sound that is in step 0.07 to 0.10 s late. Nothing in the header tells the two apart, and
+the delay isn't known for MPEG-4 Part 2, nor for H.264 that doesn't state it.
+
 Why: AVI holds older films that Melete libraries still have, and its specifications are free
 and short. A crate of its own follows the repo's pattern of one crate per container (Matroska,
 MP4, transport streams, Ogg); WAV's reader lives in `pieria-pcm`, which decodes samples and is

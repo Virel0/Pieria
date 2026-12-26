@@ -27,6 +27,19 @@ ones.
 | OpenDML | a super index in each stream list, its standard indexes (`ix00`, `ix01`) at the end of each part's `movi` list, `idx1` for the first part only, `dmlh` counting every stream's chunks together | the 1.8 GB file: all 8,001 packets the same as ffprobe's, from OpenDML, from `idx1` with the second part walked, and from a walk alone |
 | `vprp`'s frame aspect ratio | across in the high word, down in the low: `0x00040003` for 4:3, `0x00100009` for 16:9 | ffprobe's sample aspect ratio follows a changed value |
 
+ffmpeg 9.0's empty audio chunks follow the stream's first chunk, in files with pictures at 25 a second:
+
+| File | Empty chunks | First picture, by ffprobe |
+|---|---|---|
+| Sound and pictures start together, no B-frames | none | 0 s |
+| The same, H.264 with `-bf 2` | 3, in MP3 (72 ms) and in AC-3 (96 ms) | 0.080 s |
+| The same, MPEG-4 Part 2 with `-bf 2` | 2, in AC-3 (64 ms) | 0.040 s |
+| Sound 0.5 s late, no B-frames | 20 in MP3, 15 in AC-3 (0.48 s) | 0 s |
+
+`dwLength` counts them all. It is 0 in a file whose writer was stopped, and 2³⁰ in one written to a
+pipe. That those of the second and third rows make up for the pictures' reordering delay is
+inferred from the counts.
+
 ## Audio in chunks cut anywhere
 
 20 s streams from ffmpeg 9.0's encoders (MP3 at a constant and a variable rate, MP2, AC-3, DTS, AAC
