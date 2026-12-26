@@ -55,6 +55,11 @@ shows a gain, and only under these rules:
   isn't gets an ordinary store. Miri runs neither instruction, so under Miri the function
   makes ordinary stores to the same places and no fence. The gain comes from memory bandwidth, and a
   processor with a large last cache may see none.
+  Decided 2026-12-26: rows copied to a picture that other threads take references from are such
+  samples too, though they are read soon after, where the benchmark still shows the gain
+  (`docs/benchmarks/2026-12-26-h264-cpu-ten-bits-speed.md`): most of a picture is not read
+  before a small processor's caches would have dropped it. There the fence also comes before
+  the store that says the rows are there, so a thread that sees them counted sees them whole.
 - **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
   registers, the function for the instructions may be the twin itself, inlined into a
   `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor

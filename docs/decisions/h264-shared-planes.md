@@ -11,7 +11,8 @@ below are in samples.
 
 The planes are the crate's one use of `unsafe` outside its `simd` module, in a module of their
 own: a filling thread copies a finished row in past the filled part, under a lock so one thread
-fills at a time, then raises the filled count with release ordering; a reader takes a slice of
+fills at a time, then raises the filled count with release ordering (on x86-64 the copy goes past
+the caches and ends with a fence, `simd.md`); a reader takes a slice of
 the filled part after an acquire load of the count. Bytes below the count are never written
 again while a slice of them exists, and the buffer is freed or returned to the pool only when
 the frame is dropped. The safe twin is the single-thread path, which holds each picture whole
