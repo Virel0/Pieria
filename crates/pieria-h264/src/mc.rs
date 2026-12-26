@@ -5,6 +5,7 @@
 //! The vectors and references come from the picture's grids, so a macroblock is predicted in
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
+use crate::mbtype::Shape;
 use crate::picture::{Current, held};
 use crate::sample::{Kept, Nine, Ten};
 use crate::simd;
@@ -61,8 +62,21 @@ fn straight<S: Kept>(
     size: (usize, usize),
     at: (isize, isize),
 ) -> bool {
+    // A block twice as wide as high, or twice as high as wide, is two squares.
     if a.w != a.h {
-        return false;
+        let side = a.w.min(a.h);
+        let (dx, dy) = if a.w > a.h { (side, 0) } else { (0, side) };
+        let half = |plane: &mut [S], k: usize| {
+            let part = Area {
+                at: a.at + k * (dy * a.stride + dx),
+                w: side,
+                h: side,
+                ..a
+            };
+            let from = (at.0 + (k * dx) as isize, at.1 + (k * dy) as isize);
+            straight(plane, part, held, size, from)
+        };
+        return a.w.max(a.h) == 2 * side && half(plane, 0) && half(plane, 1);
     }
     let Some(src) = held.inside(size, at, (a.w, a.h)) else {
         return false;
@@ -375,15 +389,35 @@ fn one_motion(pic: &Current, (x, y): (usize, usize), n: usize) -> Option<bool> {
 }
 
 /// Forms the inter prediction of macroblock `mb` in the picture, from the motion in its grids.
-pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+/// `shape` is how the macroblock is split where its syntax said so: its partitions are then
+/// predicted as they are, with no search of the grids for blocks that move as one.
+pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize, shape: Option<Shape>) {
     let mut p = S::scratch(&mut pic.scratch).take().unwrap_or_default();
-    macroblock(s, pic, mb, &mut p);
+    macroblock(s, pic, mb, shape, &mut p);
     *S::scratch(&mut pic.scratch) = Some(p);
 }
 
 /// [`predict`] with room `p` for a block's predictions.
-fn macroblock<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize, p: &mut Preds<S>) {
+fn macroblock<S: Kept>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    shape: Option<Shape>,
+    p: &mut Preds<S>,
+) {
     let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    match shape {
+        Some(Shape::Whole) => return block(s, pic, (mb, ox, oy), (16, 16), p),
+        Some(Shape::Rows) => {
+            block(s, pic, (mb, ox, oy), (16, 8), p);
+            return block(s, pic, (mb, ox, oy + 2), (16, 8), p);
+        }
+        Some(Shape::Columns) => {
+            block(s, pic, (mb, ox, oy), (8, 16), p);
+            return block(s, pic, (mb, ox + 2, oy), (8, 16), p);
+        }
+        None => {}
+    }
     let same = |pic: &Current, a: (usize, usize), b: (usize, usize)| {
         let w4 = pic.w4();
         let w8 = pic.mbs_x * 2;
