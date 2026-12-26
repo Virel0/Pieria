@@ -10,7 +10,7 @@ use crate::Settings;
 use crate::plain::{ACROSS, Mix};
 use crate::plane::{Plane, Scratch};
 use crate::simd::{self, Level};
-use crate::tone::Tone;
+use crate::tone::{Coding, NOT_CODED, Tone};
 
 /// A Y'CbCr matrix, by its coefficients KR and KB.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,12 +145,18 @@ pub(crate) fn codes(full_range: bool, one: f64) -> [Codes; 2] {
 /// Steps of [`Plane::row`]'s samples to one of 8 bits.
 pub(crate) const FINE: f64 = 64.0;
 
-/// The codes of the source's luma and chroma in [`Plane::row`]'s samples. At 10 bits the full
-/// range ends at 1023, a little further than 8 bits' 255.
+/// The largest value of `depth` bits in those samples.
+pub(crate) fn largest(depth: u8) -> f64 {
+    let steps = f64::from(1u32 << (depth - 8));
+    (256.0 * steps - 1.0) * FINE / steps
+}
+
+/// The codes of the source's luma and chroma in [`Plane::row`]'s samples. The full range ends at 1023
+/// at 10 bits and at 4095 at 12, a little further than 8 bits' 255.
 pub(crate) fn source_codes(settings: &Settings) -> [Codes; 2] {
     let [mut luma, mut chroma] = codes(settings.full_range, FINE);
-    if settings.full_range && settings.depth > 8 {
-        let full = 1023.0 * FINE / 4.0;
+    if settings.full_range {
+        let full = largest(settings.depth);
         (luma.one, chroma.one) = (full, full);
     }
     [luma, chroma]
@@ -250,11 +256,19 @@ impl Coloured {
         })
     }
 
-    /// Makes `picture`, samples of `bytes` each, into `out`, in as many equal shares as there are
+    /// Has pictures of `depth` bits taken as `coding` says.
+    pub(crate) fn code(&mut self, coding: &Coding, depth: u8) -> Result<(), Error> {
+        match &mut self.change {
+            Change::ToneMap(tone) => tone.code(coding, largest(depth)),
+            Change::Matrix(_) => Err(NOT_CODED),
+        }
+    }
+
+    /// Makes `picture`, samples of `depth` bits, into `out`, in as many equal shares as there are
     /// threads: the calling thread takes what those started leave.
     pub(crate) fn picture(
         &mut self,
-        picture: (&[u8], usize),
+        picture: (&[u8], u8),
         out: &mut [u8],
         level: Level,
     ) -> Result<(), Error> {
@@ -292,16 +306,17 @@ impl Coloured {
         done.then_some(()).ok_or(Error::Thread)
     }
 
-    /// Makes one band of luma and one of chroma of `picture`, samples of `bytes` each.
+    /// Makes one band of luma and one of chroma of `picture`, samples of `depth` bits.
     fn bands(
         &self,
         hand: &mut Hand,
-        (picture, bytes): (&[u8], usize),
+        (picture, depth): (&[u8], u8),
         [(luma_from, luma_out), (chroma_from, chroma_out)]: [Band<'_>; 2],
         level: Level,
     ) {
         let [at_luma, at_chroma] = &self.luma;
         let [wide, high] = at_luma.size;
+        let bytes = if depth > 8 { 2 } else { 1 };
         let (luma, chroma) = picture.split_at(wide * high * bytes);
         let [wide, _] = at_luma.output();
         let Hand {
@@ -313,10 +328,10 @@ impl Coloured {
             let [first, others @ ..] = rows;
             if let Some(plane) = of_luma {
                 let first = std::slice::from_mut(first);
-                plane.row(y, (luma, bytes), first, (scratch, level));
+                plane.row(y, (luma, depth), first, (scratch, level));
             }
             if let Some(plane) = of_chroma {
-                plane.row(y, (chroma, bytes), others, (scratch, level));
+                plane.row(y, (chroma, depth), others, (scratch, level));
             }
         };
         let [of_luma, of_chroma] = &self.chroma;

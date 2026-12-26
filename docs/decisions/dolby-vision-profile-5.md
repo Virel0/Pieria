@@ -56,7 +56,8 @@ access unit's tag (the file's frame, or a count of pictures in an elementary str
 decoder asks for each picture's RPU by that tag as it puts pictures out in display order. RPUs
 and enhancement layer units are kept from the decoder, and a profile 5 track's record is set
 aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decoder takes it, and
-only with its pictures processed. A picture without an RPU, an RPU that doesn't read, or a second
+only with its pictures processed. `pieria transcode --dolby-vision 5` takes the same streams the
+same way, and without a GPU does it all on the processor (below). A picture without an RPU, an RPU that doesn't read, or a second
 RPU for one access unit stops the decode. An RPU leaves when its picture is put out, or when the
 decoder says the picture never will be: H.265's front end reports the tag of each picture it
 skips, drops or passes over, and of each whose slot is reused, or whose stream ends, before it
@@ -67,6 +68,26 @@ order decides it, as a picture may wait while any number of later ones come out 
 stream limits its latency. More than 64 RPUs waiting, beyond any decoded picture buffer, is
 taken as a hostile stream and stops the decode. The front end keeps those tags only when asked,
 so a decoder that never asks, such as VA-API's, holds none.
+
+**On the processor**, for `transcode --api cpu --encoder cpu --tonemap` alone, the picture never
+becomes HDR10: its colours go from the scaled samples straight to the display's light, as every
+step at the source's size counts for 2.25 or 9 times what it does at 720 rows.
+
+- *Composing* stays at the source's size, as the RPU's curves aren't straight (`Quick`): luma and
+  polynomials from tables of the 1,024 codes, regression in 32-bit floats on 32 samples at once,
+  on up to four threads. It gives the reference's 12-bit codes, but one in 200 at most is one off.
+- *Scaling* then takes I, P and T with their 12 bits.
+- *Converting* is part of `pieria-scale`'s tone mapping (`Coding`): `YCCtoRGB` on the scaled
+  samples, ST 2084's light from a table of straight lines (its nearest places aren't fine enough
+  before a matrix whose terms cancel), and the matrix to BT.2020, clipped to 0 and 1.
+- *Against the maths* without HDR10's 10 bits in between, on 1,920 colours most of which BT.709
+  doesn't have, no sample is more than one apart and the mean difference is 0.009. Against the pass
+  and the picture shader one after the other it's 0.10 to 0.13 on smooth pictures of three sizes,
+  with 1 to 1.5 % of samples more than one apart and the furthest by 99, where the pass's 10 bits
+  are coarse beside a channel near 0. On noise the order of scaling and converting shows, and the
+  mean is 1.5 to 4.
+- *RPUs of pictures never put out* go when 64 wait, the oldest first, as this decoder doesn't tell
+  which those are.
 
 The pass agrees with the CPU reference within one code value on random narrow-range Y'CbCr
 through a strong mapping, on every GPU tried, and its tests hold it to the tolerance the

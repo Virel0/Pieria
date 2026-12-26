@@ -31,6 +31,7 @@ use colour::Coloured;
 pub use colour::{Colour, Matrix, Transfer};
 use plane::{Plane, Scratch};
 use simd::Level;
+pub use tone::Coding;
 
 /// The largest width or height a picture may have, in samples, as the picture shader's.
 pub const MAX_SIDE: u32 = 16_384;
@@ -55,7 +56,8 @@ pub struct Settings {
     pub input: [u32; 2],
     /// Those of the pictures to put out, at 8 bits a sample.
     pub output: [u32; 2],
-    /// The bits a sample has in the pictures given: 8 (NV12) or 10 (P010).
+    /// The bits a sample has in the pictures given: 8 (NV12), or 10 or 12 in the high
+    /// bits of 16 (P010, P012).
     pub depth: u8,
     /// Whether samples use the full range of their values, in both; but tone-mapped pictures come
     /// out in the narrow range.
@@ -73,8 +75,8 @@ pub struct Settings {
 #[derive(Debug, Clone)]
 pub struct Scaler {
     way: Way,
-    /// The bytes a sample takes in the source.
-    bytes: usize,
+    /// The bits of a sample in the source.
+    depth: u8,
     /// The bytes of a picture given, and of one put out.
     sizes: [usize; 2],
     level: Level,
@@ -118,7 +120,7 @@ impl Scaler {
     ) -> Result<Self, Error> {
         let [input, output] = [settings.input, settings.output];
         let mut sides = input.into_iter().chain(output);
-        if !matches!(settings.depth, 8 | 10) || sides.any(|s| s == 0 || s > MAX_SIDE) {
+        if !matches!(settings.depth, 8 | 10 | 12) || sides.any(|s| s == 0 || s > MAX_SIDE) {
             return Err(invalid("a picture's size or depth"));
         }
         let mut sited = settings.siting.into_iter().flatten();
@@ -148,11 +150,20 @@ impl Scaler {
                 Some(coloured) => Way::Coloured(Box::new(coloured)),
                 None => Way::Kept(Box::new([false, true].map(|c| Plane::kept(settings, c)))),
             },
-            bytes,
+            depth: settings.depth,
             sizes,
             level,
             scratch: Scratch::new(settings),
         })
+    }
+
+    /// Has the pictures from here on taken as `coding` says and not as Y'CbCr: PQ ones that are
+    /// tone-mapped.
+    pub fn code(&mut self, coding: &Coding) -> Result<(), Error> {
+        match &mut self.way {
+            Way::Coloured(coloured) => coloured.code(coding, self.depth),
+            Way::Kept(_) => Err(tone::NOT_CODED),
+        }
     }
 
     /// Puts `picture`, scaled, in `out`, whatever that held.
@@ -165,18 +176,19 @@ impl Scaler {
         let planes = match &mut self.way {
             Way::Kept(planes) => planes,
             Way::Coloured(coloured) => {
-                return coloured.picture((picture, self.bytes), out, self.level);
+                return coloured.picture((picture, self.depth), out, self.level);
             }
         };
         let (mut source, mut target) = (picture, out.as_mut_slice());
+        let bytes = if self.depth > 8 { 2 } else { 1 };
         for plane in planes.iter() {
             let [width, height] = plane.size;
-            let (samples, rest) = source.split_at(width * height * self.bytes);
+            let (samples, rest) = source.split_at(width * height * bytes);
             source = rest;
             let [wide, high] = plane.output();
             let (rows, rest) = target.split_at_mut(wide * high);
             target = rest;
-            plane.scale((samples, self.bytes), rows, &mut self.scratch, self.level);
+            plane.scale((samples, self.depth), rows, &mut self.scratch, self.level);
         }
         Ok(())
     }

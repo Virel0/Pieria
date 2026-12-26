@@ -2,26 +2,42 @@
 //!
 //!     cargo run --release --features twins --example speed -- 1920x1080 1280x720 8 200
 //!
-//! prints the milliseconds a picture takes, the twins' first; with `matrix` or `pq` as a fifth
-//! word, for pictures taken from BT.601's matrix to BT.709's or tone-mapped from PQ.
+//! prints the milliseconds a picture takes, the twins' first; with `matrix`, `pq` or `coded` as a
+//! fifth word, for pictures taken from BT.601's matrix to BT.709's, or tone-mapped from PQ, as Y'CbCr
+//! or as Dolby Vision's profile 5 codes them.
 
 #![allow(clippy::print_stdout, clippy::unwrap_used, reason = "a benchmark")]
 
 use std::time::Instant;
 
 use pieria_core::Limits;
-use pieria_scale::{Colour, Filter, Matrix, Settings, Transfer, twins};
+use pieria_scale::{Coding, Colour, Filter, Matrix, Settings, Transfer, twins};
+
+/// A public stream's numbers, as `docs/observations/dolby-vision-profile-5.md` has them.
+const CODING: Coding = Coding {
+    zeros: [0.0, 0.5, 0.5],
+    signals: [
+        [1.0, 0.0975, 0.2052],
+        [1.0, -0.1139, 0.1332],
+        [1.0, 0.0326, -0.6769],
+    ],
+    light: [
+        [3.44, -2.51, 0.07],
+        [-0.79, 1.98, -0.19],
+        [-0.03, -0.1, 1.13],
+    ],
+};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, output, depth, count, rest @ ..] = args.as_slice() else {
-        println!("speed INPUT OUTPUT 8|10 PICTURES [matrix|pq]");
+        println!("speed INPUT OUTPUT 8|10|12 PICTURES [matrix|pq|coded]");
         return;
     };
     let matrix = |kr, kb| Matrix { kr, kb };
     let colour = match rest {
         [] => Colour::Keep,
-        [pq] if pq == "pq" => Colour::ToneMap {
+        [pq] if pq == "pq" || pq == "coded" => Colour::ToneMap {
             transfer: Transfer::Pq,
             range: [0.005, 1000.0],
             target: 203.0,
@@ -52,6 +68,9 @@ fn main() {
         .collect();
     let count: u32 = count.parse().unwrap();
     for mut scaler in twins::scalers(&settings, &Limits::default()).unwrap() {
+        if rest.iter().any(|word| word == "coded") {
+            scaler.code(&CODING).unwrap();
+        }
         let mut out = Vec::new();
         let start = Instant::now();
         for _ in 0..count {

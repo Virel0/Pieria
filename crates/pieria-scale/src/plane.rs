@@ -51,13 +51,15 @@ impl Plane {
     /// The way of the source's luma, or its `chroma`, to 8 bits at the output's own samples.
     pub(crate) fn kept(settings: &Settings, chroma: bool) -> Self {
         // What a source value counts for in the output's, and how far the range's middle moves.
-        let (gain, moved) = match (settings.depth > 8, settings.full_range) {
-            (false, _) => (1.0, 0.0),
-            (true, false) => (0.25, 0.0),
-            (true, true) if chroma => (255.0 / 1023.0, 128.0 - 512.0 * 255.0 / 1023.0),
-            (true, true) => (255.0 / 1023.0, 0.0),
-        };
         let steps = f64::from(1u32 << (settings.depth - 8));
+        let (gain, moved) = match settings.full_range {
+            false => (1.0 / steps, 0.0),
+            true => {
+                let gain = 255.0 / (256.0 * steps - 1.0);
+                let middle = if chroma { 128.0 } else { 0.0 };
+                (gain, middle - middle * steps * gain)
+            }
+        };
         let bias = ((0.5 + moved) * f64::from(1 << plain::ACROSS)).round() as i32;
         Self::new(settings, [chroma; 2], gain * steps, bias)
     }
@@ -100,15 +102,16 @@ impl Plane {
         [self.columns.len() * self.channels, self.rows.len()]
     }
 
-    /// Filters the rows of `source`, samples of `bytes` each, around output row `y` into one.
+    /// Filters the rows of `source`, samples of `depth` bits, around output row `y` into one.
     fn down<'s>(
         &self,
         y: usize,
-        (source, bytes): (&[u8], usize),
+        (source, depth): (&[u8], u8),
         down: &'s mut [i16],
         level: Level,
     ) -> &'s [i16] {
         let [width, height] = self.size;
+        let bytes = if depth > 8 { 2 } else { 1 };
         let row = |y: i32| {
             let y = usize::try_from(y).unwrap_or(0).min(height - 1);
             let at = y * width * bytes;
@@ -121,14 +124,14 @@ impl Plane {
             *at = row(y);
         }
         let rows = rows.get(..weights.len()).unwrap_or_default();
-        simd::down(level, rows, weights, bytes == 2, down);
+        simd::down(level, rows, weights, depth, down);
         down
     }
 
-    /// Scales `source`, samples of `bytes` each, into `out`.
+    /// Scales `source`, samples of `depth` bits, into `out`.
     pub(crate) fn scale(
         &self,
-        source: (&[u8], usize),
+        source: (&[u8], u8),
         out: &mut [u8],
         scratch: &mut Scratch,
         level: Level,
@@ -157,12 +160,12 @@ impl Plane {
         }
     }
 
-    /// Output row `y` of `source`, samples of `bytes` each, with 14 bits a sample, 64 to a step of
+    /// Output row `y` of `source`, samples of `depth` bits, with 14 bits a sample, 64 to a step of
     /// 8 bits: a channel in each of `out`.
     pub(crate) fn row(
         &self,
         y: usize,
-        source: (&[u8], usize),
+        source: (&[u8], u8),
         out: &mut [Vec<i16>],
         (scratch, level): (&mut Scratch, Level),
     ) {

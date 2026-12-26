@@ -30,8 +30,8 @@ fn noise(settings: &Settings, seed: u32) -> Vec<u8> {
     let count = samples(settings.input);
     match settings.depth {
         8 => (0..count).map(|_| next() as u8).collect(),
-        _ => (0..count)
-            .flat_map(|_| ((next() % 1024) as u16 * 64).to_le_bytes())
+        depth => (0..count)
+            .flat_map(|_| (next() as u16 >> (16 - depth) << (16 - depth)).to_le_bytes())
             .collect(),
     }
 }
@@ -261,7 +261,7 @@ fn vector_code_changes_colours_as_its_twins_do() {
         .into_iter()
         .enumerate()
         {
-            for (depth, full_range) in [(8, false), (10, false), (10, true)] {
+            for (depth, full_range) in [(8, false), (10, false), (10, true), (12, true)] {
                 let settings = Settings {
                     depth,
                     full_range,
@@ -390,4 +390,63 @@ fn what_no_scaler_takes_is_refused() {
     let short = vec![0; samples([64, 48]) - 1];
     assert!(scaler.picture(&short, &mut out).is_err());
     assert!(out.is_empty());
+}
+
+#[test]
+fn a_coding_that_says_what_bt2020_does_gives_its_pictures() {
+    let settings = Settings {
+        depth: 10,
+        colour: tone_mapped(Transfer::Pq, [0.0, 1000.0]),
+        ..settings([64, 48], [64, 48])
+    };
+    let picture = noise(&settings, 3);
+    let limits = Limits::default();
+    let mut scaler = Scaler::new(&settings, &limits).unwrap();
+    let mut exact = Vec::new();
+    scaler.picture(&picture, &mut exact).unwrap();
+    // Narrow-range luma and chroma as shares of 1023.
+    let bt2020 = Matrix {
+        kr: 0.2627,
+        kb: 0.0593,
+    };
+    let coding = Coding {
+        zeros: [64.0, 512.0, 512.0].map(|zero| zero / 1023.0),
+        signals: bt2020
+            .to_rgb()
+            .map(|[y, b, r]| [y / 876.0, b / 896.0, r / 896.0].map(|k| k * 1023.0)),
+        light: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    scaler.code(&coding).unwrap();
+    let mut made = Vec::new();
+    scaler.picture(&picture, &mut made).unwrap();
+    // Light between two places of the table is read off a line, where Y'CbCr's takes the nearest's.
+    let same = exact.iter().zip(&made).filter(|(a, b)| a == b).count();
+    assert!(same * 50 > 49 * exact.len(), "{same} of {}", exact.len());
+
+    // Samples as far off as numbers go stay within the codes, and numbers that aren't any don't come
+    // this far.
+    for far in [65_536.0, -65_536.0] {
+        let wild = Coding {
+            zeros: [far; 3],
+            signals: [[far; 3], [-far; 3], [far; 3]],
+            light: [[far; 3]; 3],
+        };
+        scaler.code(&wild).unwrap();
+        scaler.picture(&picture, &mut made).unwrap();
+    }
+    let none = Coding {
+        zeros: [f64::NAN; 3],
+        ..coding
+    };
+    assert!(scaler.code(&none).is_err());
+    // Only PQ pictures that are tone-mapped have one.
+    for colour in [
+        Colour::Keep,
+        MATRIX,
+        tone_mapped(Transfer::Hlg, [0.0, 1000.0]),
+    ] {
+        let settings = Settings { colour, ..settings };
+        let mut scaler = Scaler::new(&settings, &limits).unwrap();
+        assert!(scaler.code(&coding).is_err(), "{colour:?}");
+    }
 }

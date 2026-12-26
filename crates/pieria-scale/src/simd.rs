@@ -73,11 +73,11 @@ pub(crate) fn sets() -> Vec<Level> {
 }
 
 /// [`plain::down`] with the instructions of `at`.
-pub(crate) fn down(at: Level, rows: &[&[u8]], weights: &[i16], deep: bool, out: &mut [i16]) {
+pub(crate) fn down(at: Level, rows: &[&[u8]], weights: &[i16], depth: u8, out: &mut [i16]) {
     match at.0 {
-        Kind::Scalar => plain::down(0, rows, weights, deep, out),
+        Kind::Scalar => plain::down(0, rows, weights, depth, out),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-        Kind::Vector => vector::down(rows, weights, deep, out),
+        Kind::Vector => vector::down(rows, weights, depth, out),
     }
 }
 

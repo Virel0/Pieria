@@ -42,15 +42,30 @@ impl Wanted {
     }
 
     /// Whether no more was asked for than the processor does too (`super::hosted`): another size,
-    /// bit depth or matrix, and tone mapping.
+    /// bit depth or matrix, and tone mapping, of Dolby Vision profile 5 too.
     pub(crate) fn on_processor(&self) -> bool {
-        let tonemap = None;
-        Self { tonemap, ..*self }.little()
+        let mut rest = *self;
+        #[cfg(feature = "dolby-vision-5")]
+        {
+            rest.dolby_vision &= rest.tonemap.is_none();
+        }
+        rest.tonemap = None;
+        rest.little()
     }
 
-    /// Whether what was asked for takes the processor less than handing pictures to a GPU and back
-    /// would: another size, bit depth or matrix.
-    pub(crate) fn little(&self) -> bool {
+    /// Whether pictures decoded on the processor are processed there though a GPU could too: for
+    /// another size, bit depth or matrix, which take it less than handing them to a GPU and back,
+    /// and for Dolby Vision profile 5, whose pass takes a GPU's own decoder.
+    pub(crate) fn stays(&self) -> bool {
+        #[cfg(feature = "dolby-vision-5")]
+        if self.dolby_vision {
+            return self.on_processor();
+        }
+        self.little()
+    }
+
+    /// Whether no more than another size, bit depth or matrix was asked for.
+    fn little(&self) -> bool {
         let Self {
             scale,
             depth,

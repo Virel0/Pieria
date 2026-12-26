@@ -3,7 +3,7 @@
 use super::*;
 
 /// How `s` is asked of `pieria-scale`.
-fn asked(s: &Settings) -> pieria_scale::Settings {
+pub(super) fn asked(s: &Settings) -> pieria_scale::Settings {
     pieria_scale::Settings {
         input: s.input.size,
         output: s.output.size,

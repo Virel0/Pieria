@@ -25,12 +25,20 @@ use crate::Failure;
 /// picture is put out, or when the decoder says its picture never will be.
 const MAX_WAITING: usize = 64;
 
+/// Why a decoder doesn't take profile 5.
+pub(crate) const NO_PASS: &str = "Dolby Vision profile 5 needs H.265 through Vulkan Video, or \
+     decoding, tone mapping and encoding on the processor";
+
 /// The RPUs read and not yet asked for, by tag, and the tags of pictures the decoder let go
 /// before their RPUs came (an access unit's RPU is its last unit, and the decoder may know at
 /// its first slice that the picture won't come out): those RPUs are dropped as they come. At
 /// most [`MAX_WAITING`] such tags are kept, the oldest let go, for RPUs that never come.
 #[derive(Default)]
 struct Pending {
+    /// Whether the decoder doesn't tell of the pictures it won't put out. The oldest RPU then goes
+    /// once too many wait, its picture among those: a later one's comes out before that many more
+    /// are decoded.
+    untold: bool,
     rpus: HashMap<Option<u64>, Step>,
     released: VecDeque<Option<u64>>,
 }
@@ -65,6 +73,12 @@ impl Rpu {
             fresh: true,
             begins: false,
         }
+    }
+
+    /// Has the oldest RPUs go once too many wait, for a decoder that doesn't tell which pictures
+    /// it won't put out.
+    pub(crate) fn untold(&self) {
+        self.waiting.borrow_mut().untold = true;
     }
 
     /// What the decoder asks for each picture's RPU.
@@ -117,6 +131,10 @@ impl Rpu {
                     waiting.released.remove(at);
                     return Ok((self.tag, false));
                 }
+                if waiting.untold && waiting.rpus.len() >= MAX_WAITING {
+                    let oldest = waiting.rpus.keys().min().copied();
+                    oldest.map(|tag| waiting.rpus.remove(&tag));
+                }
                 if waiting.rpus.len() >= MAX_WAITING {
                     return Err(Failure::new(
                         5,
@@ -132,17 +150,24 @@ impl Rpu {
     }
 }
 
-/// `chosen` without its Dolby Vision record where that says profile 5, so its base layer is
-/// read as plain H.265 for the pass to turn into HDR10; `None` for any other stream.
+/// `chosen` as [`base_layer`] has its stream.
 pub(crate) fn as_base_layer(chosen: &Chosen) -> Option<Chosen> {
-    let Details::Video(video) = &chosen.stream.details else {
+    let mut base = chosen.clone();
+    base.stream = base_layer(&chosen.stream)?;
+    Some(base)
+}
+
+/// `stream` without its Dolby Vision record where that says profile 5, so its base layer is
+/// read as plain H.265 for the pass to turn into HDR10; `None` for any other stream.
+pub(crate) fn base_layer(stream: &pieria_probe::Stream) -> Option<pieria_probe::Stream> {
+    let Details::Video(video) = &stream.details else {
         return None;
     };
     if video.dolby_vision.as_ref().map(|d| d.profile) != Some(5) {
         return None;
     }
-    let mut base = chosen.clone();
-    if let Details::Video(video) = &mut base.stream.details {
+    let mut base = stream.clone();
+    if let Details::Video(video) = &mut base.details {
         video.dolby_vision = None;
     }
     Some(base)
@@ -170,4 +195,4 @@ impl Reshaping for Given {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

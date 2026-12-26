@@ -39,6 +39,8 @@ subtitles stay the picture shader's.
   - *On up to four threads*, each an equal share of the rows: a picture made on one takes longer than
     the decoder and encoder leave for it on four cores. Every count gives the same bytes. A change of
     matrix is shared too; scaling alone takes too little.
+  - *Dolby Vision profile 5* in builds with it takes the same way, but for how samples become light
+    (`dolby-vision-profile-5.md`).
   - *Where there is a Vulkan GPU* it stays the shader's, which takes less of the machine.
 - **Odd sizes.** H.264 and H.265 show 4:2:0 pictures by whole pairs of rows and columns, so no
   encoder here puts out an odd size. `transcode` scales a source of one to the even size below, on a

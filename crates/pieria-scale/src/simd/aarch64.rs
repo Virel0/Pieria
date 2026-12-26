@@ -7,8 +7,8 @@ use std::arch::aarch64::{
     vmlal_high_s16, vmlal_n_s16, vmlal_s16, vmovl_u8, vmulq_f32, vmulq_n_f32, vnegq_f32,
     vpaddq_s32, vqmovn_s32, vqmovun_s16, vqmovun_s32, vqshrn_high_n_s32, vqshrn_n_s32,
     vqshrun_high_n_s32, vqshrun_n_s32, vqtbl1q_u8, vreinterpretq_s16_u8, vreinterpretq_s16_u16,
-    vreinterpretq_s32_f32, vreinterpretq_u8_s16, vreinterpretq_u16_u8, vshlq_s32, vshrq_n_s32,
-    vshrq_n_u16, vst1_u8, vst1_u16, vst1q_s16, vst1q_u16, vsubq_f32, vsubq_s32,
+    vreinterpretq_s32_f32, vreinterpretq_u8_s16, vreinterpretq_u16_u8, vshlq_s32, vshlq_u16,
+    vshrq_n_s32, vst1_u8, vst1_u16, vst1q_s16, vst1q_u16, vsubq_f32, vsubq_s32,
 };
 
 use crate::plain::{self, LEAST, Mix};
@@ -26,10 +26,12 @@ macro_rules! checked {
 }
 
 /// [`plain::down`].
-pub(super) fn down(rows: &[&[u8]], weights: &[i16], deep: bool, out: &mut [i16]) {
-    match deep {
-        false => checked!(down_with::<false>(rows, weights, out)),
-        true => checked!(down_with::<true>(rows, weights, out)),
+pub(super) fn down(rows: &[&[u8]], weights: &[i16], depth: u8, out: &mut [i16]) {
+    match depth {
+        8 => checked!(down_with::<8>(rows, weights, out)),
+        10 => checked!(down_with::<10>(rows, weights, out)),
+        12 => checked!(down_with::<12>(rows, weights, out)),
+        _ => plain::down(0, rows, weights, depth, out),
     }
 }
 
@@ -67,13 +69,13 @@ pub(super) fn sdr(
 /// them.
 #[inline]
 #[target_feature(enable = "neon")]
-fn samples<const DEEP: bool>(row: &[u8], x: usize) -> int16x8_t {
-    if DEEP {
+fn samples<const DEPTH: u8>(row: &[u8], x: usize) -> int16x8_t {
+    if DEPTH > 8 {
         return match row.get(2 * x..).and_then(<[u8]>::first_chunk::<16>) {
             Some(s) => {
                 // SAFETY: the array holds the 16 bytes read.
                 let s = vreinterpretq_u16_u8(unsafe { vld1q_u8(s.as_ptr()) });
-                vreinterpretq_s16_u16(vshrq_n_u16::<6>(s))
+                vreinterpretq_s16_u16(vshlq_u16(s, vdupq_n_s16(i16::from(DEPTH) - 16)))
             }
             None => vdupq_n_s16(0),
         };
@@ -97,21 +99,21 @@ fn eight(row: &[i16], x: usize) -> int16x8_t {
 }
 
 #[target_feature(enable = "neon")]
-fn down_with<const DEEP: bool>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+fn down_with<const DEPTH: u8>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
     // The usual numbers of rows each in a loop of its own.
     match rows.len() {
-        2 => down_of::<DEEP, 2>(rows, weights, out),
-        4 => down_of::<DEEP, 4>(rows, weights, out),
-        6 => down_of::<DEEP, 6>(rows, weights, out),
-        8 => down_of::<DEEP, 8>(rows, weights, out),
-        _ => down_of::<DEEP, MOST>(rows, weights, out),
+        2 => down_of::<DEPTH, 2>(rows, weights, out),
+        4 => down_of::<DEPTH, 4>(rows, weights, out),
+        6 => down_of::<DEPTH, 6>(rows, weights, out),
+        8 => down_of::<DEPTH, 8>(rows, weights, out),
+        _ => down_of::<DEPTH, MOST>(rows, weights, out),
     }
 }
 
 /// [`plain::down`] of at most `N` rows.
 #[target_feature(enable = "neon")]
-fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
-    let shift = if DEEP { plain::DOWN[1] } else { plain::DOWN[0] };
+fn down_of<const DEPTH: u8, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+    let shift = i32::from(DEPTH);
     let (half, drop) = (vdupq_n_s32(1 << (shift - 1)), vdupq_n_s32(-shift));
     let mut taps = [(&[][..], 0); N];
     for (tap, (row, by)) in taps.iter_mut().zip(rows.iter().zip(weights)) {
@@ -123,7 +125,7 @@ fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], ou
     for (n, block) in blocks.iter_mut().enumerate() {
         let (mut low, mut high) = (half, half);
         for (row, by) in taps {
-            let row = samples::<DEEP>(row, 8 * n);
+            let row = samples::<DEPTH>(row, 8 * n);
             low = vmlal_n_s16(low, vget_low_s16(row), *by);
             high = vmlal_high_n_s16(high, row, *by);
         }
@@ -132,7 +134,7 @@ fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], ou
         unsafe { vst1q_s16(block.as_mut_ptr(), vcombine_s16(low, high)) };
     }
     if !rest.is_empty() {
-        plain::down(done, rows, weights, DEEP, out);
+        plain::down(done, rows, weights, DEPTH, out);
     }
 }
 
