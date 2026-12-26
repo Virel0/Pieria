@@ -475,6 +475,7 @@ dependencies = [
  "pieria-quality",
  "pieria-remux",
  "pieria-resample",
+ "pieria-scale",
  "pieria-silence",
  "pieria-subs",
  "pieria-truehd",
@@ -660,6 +661,13 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "rubato",
+]
+
+[[package]]
+name = "pieria-scale"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]

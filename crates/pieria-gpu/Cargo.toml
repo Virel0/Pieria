@@ -23,6 +23,7 @@ pieria-ass = { path = "../pieria-ass" }
 pieria-bits = { path = "../pieria-bits" }
 pieria-inflate = { path = "../pieria-inflate" }
 pieria-quality = { path = "../pieria-quality" }
+pieria-scale = { path = "../pieria-scale" }
 pieria-subs = { path = "../pieria-subs" }
 
 [features]
