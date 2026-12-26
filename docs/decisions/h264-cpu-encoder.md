@@ -205,15 +205,25 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
     (7.4.5, 8.5.10 to 8.5.13).
 - **Two things were wrong and are mended.** A picture may hold no more bins than its bytes and
   macroblocks allow (7.4.2.10), and large levels have many bins for their bits: black and white by
-  turns, sample by sample, needs about 40 % of the picture as `cabac_zero_word`s at every
-  quantiser from 0 to 30. Such pictures are now padded. The padding counts against the level and
-  the buffer, so what holds a picture to its bits counts bins too. They are estimated only where
-  a macroblock has a level past 8, as smaller ones can't have too many, and hold a picture back
-  only once it has more than its bits allow. And from a quantiser of 45 on,
-  black predicted as white could take the inverse transform's sums past the 16 bits a decoder may
-  hold them in (8.5.12 and 8.5.13). Such a block, and no other, now goes without its last levels.
+  turns, sample by sample, needs about 40 % of the picture as `cabac_zero_word`s at every quantiser
+  from 0 to 30. Such pictures are now padded. The padding counts against the level and the buffer,
+  so what holds a picture to its bits counts bins too. The levels' are counted exactly as the coder
+  makes them, in the pass that estimates their bits: no size is small enough to leave out, as one
+  small level in the last place of an 8x8 block has 66. They hold a picture back only once it has
+  more than its bits allow, as a step of the quantiser saves fewer bins than bits and would be
+  asked for twice as many. And from a quantiser of 45 on, black predicted as white could take the
+  inverse transform's sums past the 16 bits a decoder may hold them in (8.5.12 and 8.5.13). Such a
+  block, and no other, now goes without its last levels.
 - **Not guarded:** `pic_order_cnt` passes its 32 bits after 2^30 pictures without a key picture,
   more than a year at 30 a second.
+- **Pictures more than twice as wide as high may pass their level** at a constant quantiser, where
+  one side is easy and the other hard. All rows are coded side by side and come to the hard part
+  before any has told the others of it. Grey beside black and white by turns or noise, split at one
+  to five eighths of the width, took at most 1.21 of the level at 960x96, 1.14 at 1920x128, 1.08 at
+  1920x368, 1.04 at 1920x544 and 1.004 at 640x272, but 0.95 at 16:9 and narrower. Of the bins a
+  fifth is held in reserve, where of the bits it is a tenth: with a tenth 1280x720 took 1.015, and
+  only padded pictures pay for it. A cure for the others would have to hold every picture back
+  sooner or code some again, so it stays.
 - **Quality and speed are measured** by `bench/h264_speed.py` on synthetic clips against
   libx264's veryfast preset: at constant quantisers, which compares the coding tools, and with
   the host app's own command, its rate, cap, buffer, key pictures and scaling, which decides. SSIM

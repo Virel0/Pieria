@@ -440,6 +440,7 @@ impl Encoder<'_> {
 mod tests {
     use super::*;
     use crate::chain::lock;
+    use crate::hold::held;
 
     #[test]
     fn pictures_done_give_their_samples_back_before_they_are_taken() {
@@ -505,6 +506,50 @@ mod tests {
                 (0.9..1.1).contains(&times),
                 "{bits}, estimated at {estimate}"
             );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bins_hold_a_picture_back_only_where_it_is_padded() {
+        let settings = Settings {
+            width: 64,
+            height: 48,
+            frame_rate: (25, 1),
+            rate: Rate::Quantiser(30),
+            between: 0,
+            reconstruction: false,
+        };
+        let (y, uv) = ([90; 64 * 48], [128; 64 * 24]);
+        encode(settings, Threads::new(1), &Limits::default(), |encoder| {
+            encoder.push(&Frame { y: &y, uv: &uv }, false)?;
+            encoder.finish()?;
+            let last = encoder.last.clone().unwrap();
+            // Two macroblocks of 900 bits and `bins` bins in a picture of twelve that may take
+            // 9,000: the ten others have 7,200 for the 9,000 they want.
+            let steps = |bins: u32| {
+                let pool = Arc::clone(&encoder.pool);
+                let picture = Picture::new(
+                    &encoder.shape,
+                    last.header,
+                    (pool.source(&y, &uv, 64), Arc::clone(&last.look)),
+                    [0; 2],
+                    [10_000, 0],
+                    (pool, false),
+                );
+                let mut bottom = last.lines[0].get(0).unwrap();
+                for n in [1, 2] {
+                    bottom.bits = [n * 900; 2];
+                    let all = [900, bins].map(|each| [u64::from(n * each); 2]);
+                    picture.lines[0].push(&bottom, [n * bins; 2], all);
+                }
+                held(&picture, None, (0, 2), true).steps - last.header.qp
+            };
+            // Bits go down by an eighth a step. Up to 1,296 bins nothing is padded. Past that they
+            // count: 9,225 are left of what 8,000 bits allow, for 12,970, which go down by a
+            // sixteenth.
+            assert_eq!([1, 1_296, 1_297].map(steps), [2, 2, 6]);
             Ok(())
         })
         .unwrap();

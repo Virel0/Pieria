@@ -565,8 +565,6 @@ fn no_picture_of_few_rows_takes_more_than_its_level_allows() {
     // Six rows: the last is begun before much is known of the others. At quantisers as fine as
     // these a step coarser saves little.
     let (width, height) = (1280, 96);
-    // Its level allows a quarter of the samples' bits.
-    let most = f64::from(width * height * 3 / 8);
     let mut raw = Vec::new();
     for f in 0..8 {
         for (plane, step) in [(0, 1), (1, 2)] {
@@ -577,19 +575,76 @@ fn no_picture_of_few_rows_takes_more_than_its_level_allows() {
             }));
         }
     }
+    // A step saves little of the bins of black and white by turns too, at any quantiser.
+    for (qp, width, raw) in [(0, width, raw), (18, 960, checkerboard((960, height), 3))] {
+        // Its level allows a quarter of the samples' bits.
+        let most = f64::from(width * height * 3 / 8);
+        let settings = Settings {
+            width,
+            height,
+            frame_rate: (170, 1),
+            rate: Rate::Quantiser(qp),
+            between: 3,
+            reconstruction: false,
+        };
+        let coded = encoded(settings, 0, 4, &raw).unwrap();
+        let share = coded.iter().map(|c| c.data.len() as f64 / most);
+        let share = share.fold(0.0, f64::max);
+        println!("{share:.3}");
+        assert!(share <= 1.0, "{share:.3} at {qp}");
+    }
+}
+
+#[test]
+fn black_and_white_beside_grey_takes_no_more_than_its_level_allows() {
+    // The left quarter is grey: every row takes little until all are at the dear part.
+    let (width, height) = (1280, 720);
+    let mut raw = checkerboard((width, height), 1);
+    for row in raw.chunks_mut(width as usize) {
+        row[..width as usize / 4].fill(128);
+    }
     let settings = Settings {
         width,
         height,
-        frame_rate: (170, 1),
+        frame_rate: (60, 1),
         rate: Rate::Quantiser(0),
-        between: 3,
+        between: 0,
         reconstruction: false,
     };
     let coded = encoded(settings, 0, 4, &raw).unwrap();
-    let share = coded.iter().map(|c| c.data.len() as f64 / most);
-    let share = share.fold(0.0, f64::max);
+    // Its level allows a quarter of the samples' bits.
+    let most = f64::from(width * height * 3 / 8);
+    let share = coded[0].data.len() as f64 / most;
     println!("{share:.3}");
     assert!(share <= 1.0, "{share:.3}");
+}
+
+#[test]
+fn no_picture_comes_late_for_the_padding_of_small_levels() {
+    // Of an 8x8 block a small level in the last place says 63 times that there is none before it.
+    for tone in [8, 16, 24] {
+        let raw: Vec<u8> = checkerboard((640, 360), 12)
+            .iter()
+            .map(|&s| if s > 0 { 128 + tone } else { 128 - tone })
+            .collect();
+        let (most, buffer) = (1_725_000, 207_000);
+        let settings = Settings {
+            width: 640,
+            height: 360,
+            frame_rate: (25, 1),
+            rate: Rate::Bits {
+                target: most,
+                most,
+                buffer,
+            },
+            between: 0,
+            reconstruction: false,
+        };
+        let coded = encoded(settings, 0, 4, &raw).unwrap();
+        let left = least(&coded, (most as f64, buffer as f64), 25.0) / buffer as f64;
+        println!("{left:.4}");
+        assert!(left >= 0.0, "{left:.4} at {tone}");
+    }
 }
 
 #[test]

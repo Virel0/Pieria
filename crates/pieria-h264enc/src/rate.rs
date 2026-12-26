@@ -94,10 +94,10 @@ const CHANGE_SOON: f64 = 4.0;
 /// What a caller asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rate {
-    /// Every picture's quantiser follows from this one, P pictures' own, 0, the finest, to 51:
-    /// key pictures' is 4 finer, and B pictures' 2 or 3 coarser. Nothing is promised of the bits
-    /// but that no picture takes more than the stream's level allows, for which its quantiser
-    /// may be coarser.
+    /// Every picture's quantiser follows from this one, P pictures' own, 0, the finest, to 51: key
+    /// pictures' is 4 finer, and B pictures' 2 or 3 coarser. Nothing is promised of the bits.
+    /// Pictures are held to the stream's level by a coarser one if need be, but one more than twice
+    /// as wide as high, easy on one side alone, may pass it, by a fifth at most as measured.
     Quantiser(u8),
     /// A bit rate.
     Bits {

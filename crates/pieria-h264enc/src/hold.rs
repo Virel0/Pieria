@@ -4,7 +4,7 @@
 
 use crate::analyse::RAW_BITS;
 use crate::bits::most_bins;
-use crate::blocks::{level_bins, level_bits_and_sizes};
+use crate::blocks::level_bits_and_bins;
 use crate::cost::THRIFT;
 use crate::edge::Measure;
 use crate::mb::{Kind, Mb};
@@ -32,17 +32,9 @@ pub(crate) fn estimate(mb: &Mb, levels: &[i16]) -> [u64; 2] {
         Kind::Skip => [1; 2],
         Kind::IPcm => [RAW_BITS, SYNTAX_BINS].map(u64::from),
         _ => {
-            let (bits, sizes) = level_bits_and_sizes(levels, 16);
-            let bits = 8 + bits;
-            // Levels of size 8 or less have no more bins than their bits allow: they needn't be
-            // counted, and are taken to have as many as are no matter.
-            let bins = if sizes <= 8 {
-                4 * (bits + SPARE) / 3
-            } else {
-                let eights = if mb.transform_8x8 { mb.cbp & 15 } else { 0 };
-                SYNTAX_BINS + level_bins(levels, 64 * eights.count_ones() as usize)
-            };
-            [bits, bins].map(u64::from)
+            let eights = if mb.transform_8x8 { mb.cbp & 15 } else { 0 };
+            let (bits, bins) = level_bits_and_bins(levels, 64 * eights.count_ones() as usize);
+            [8 + bits, SYNTAX_BINS + bins].map(u64::from)
         }
     }
 }
@@ -74,8 +66,8 @@ pub(crate) struct Hold {
     pub(crate) steps: u8,
     /// Whether there are bits to spare for raw macroblocks.
     pub(crate) raw: bool,
-    /// The bits, and the bins, past which one is coded again coarser.
-    pub(crate) each: [u64; 2],
+    /// The bits past which one is coded again coarser.
+    pub(crate) each: u64,
 }
 
 /// How the macroblocks from `column` of `row` on are coded: at the picture's own quantiser, or
@@ -87,20 +79,29 @@ pub(crate) struct Hold {
 ///
 /// A picture of more bins than its bits allow is padded, so it may take no more of those either:
 /// both are counted, and the one there is less room for says how coarse. But bins count only where
-/// the macroblocks before have more than their bits allow, which takes a `dense` one.
+/// the macroblocks before have more than their bits allow, which takes a `dense` one: elsewhere
+/// they are too many only if the bits are, and as a step saves fewer of them would ask for more.
 pub(crate) fn held(
     picture: &Picture,
     past: Option<&Picture>,
     (row, column): (usize, usize),
     dense: bool,
 ) -> Hold {
-    // A tenth is left for what the estimates are out by.
-    let most = picture.most - picture.most / 10;
+    // A tenth is left for what the estimates are out by, and of the bins a fifth: a step saves few
+    // of them, so that rows which come to many side by side are slow to make up for it.
+    let [most, most_padded] = [10, 5].map(|part| picture.most - picture.most / part);
     let blocks = (picture.rows * picture.columns) as u64;
     let at = (row, column);
     let bits = Room::new(picture, past, at, Measure::Bits, most);
-    let counted =
-        dense.then(|| Room::new(picture, past, at, Measure::Bins, most_bins(most, blocks)));
+    let counted = dense.then(|| {
+        Room::new(
+            picture,
+            past,
+            at,
+            Measure::Bins,
+            most_bins(most_padded, blocks),
+        )
+    });
     let padded = |bins: &Room| {
         let mut parts = bits.taken.iter().zip(bins.taken).zip(bits.count);
         parts.any(|((&bits, bins), count)| bins > most_bins(bits, count))
@@ -114,7 +115,7 @@ pub(crate) fn held(
         raw,
         // Some take many times what the ones before did, and a small picture has few after them to
         // make up for one.
-        each: [bits, bins].map(|room| (room.left / 8).max(ONE)),
+        each: (bits.left / 8).max(ONE),
     }
 }
 

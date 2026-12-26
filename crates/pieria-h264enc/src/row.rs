@@ -100,8 +100,8 @@ pub(crate) fn code(
             let took = estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
             let raw = coded.mb.kind == Kind::IPcm && !hold.raw;
             let steps = analyst.steps();
-            let much = took.iter().zip(hold.each).any(|(&some, each)| some > each);
-            if !(raw || much) || steps == MAX_QP + THRIFT {
+            let [some, _] = took;
+            if !(raw || some > hold.each) || steps == MAX_QP + THRIFT {
                 break (coded, took);
             }
             out.levels.truncate(start);
