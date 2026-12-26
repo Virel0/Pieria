@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::gpu_decode::container::tests::crcs;
+use crate::gpu_decode::process::Wanted;
+use crate::transcode::placement::Placement;
 
 fn files() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files")
@@ -44,6 +46,49 @@ fn decodes_mpeg2_as_ffmpeg_does_at_the_files_times() {
         }
         assert_eq!((told[0].api, told[0].name.as_str()), ("cpu", "processor"));
     }
+}
+
+#[test]
+fn frames_coded_as_two_fields_come_once_each_at_their_times() {
+    // Both fields in one packet, or each in its own, the second timed or not.
+    for (name, first) in [
+        ("mpeg2-fields-96x64.mkv", 40),
+        ("mpeg2-fields-96x64.ts", 1440),
+        ("mpeg2-field-packets-96x64.ts", 1440),
+        ("mpeg2-untimed-fields-96x64.ts", 1440),
+    ] {
+        let (got, _, ended) = decoded_on_the_processor(&files().join(name));
+        assert_eq!(ended, Ok(10), "{name}");
+        let (times, frames): (Vec<i64>, Vec<u32>) = got.into_iter().unzip();
+        let want: Vec<i64> = (0..10).map(|n| (first + 40 * n) * 1_000_000).collect();
+        assert_eq!(
+            frames,
+            crcs(&files().join("mpeg2-fields-96x64.crc")),
+            "{name}"
+        );
+        assert_eq!(times, want, "{name}");
+    }
+}
+
+#[test]
+fn a_gpu_decodes_mpeg2_only_beside_a_vaapi_encoder() {
+    let node = |extra: &str, settled| {
+        setup::node_beside(&options_for("mpeg2-open-gop-176x144.mkv", extra), settled)
+    };
+    let auto = "--codec h264 --qp 30";
+    assert_eq!(node(auto, Some(Placement::Vaapi(Some(1)))), Some(Some(1)));
+    assert_eq!(node(auto, Some(Placement::Vaapi(None))), Some(None));
+    assert_eq!(node(auto, Some(Placement::Vulkan(Some(0)))), None);
+    assert_eq!(node(auto, Some(Placement::Nvenc(None))), None);
+    let vaapi = "--codec h264 --qp 30 --encoder vaapi";
+    assert_eq!(node(vaapi, None), Some(None));
+    assert_eq!(node("--codec h264 --qp 30 --encoder nvenc", None), None);
+}
+
+#[test]
+fn a_render_node_that_is_not_there_leaves_mpeg2_to_the_processor() {
+    let (limits, wanted) = (Limits::default(), Wanted::default());
+    assert!(!vaapi::takes_mpeg2(Some(63), [176, 144], &wanted, &limits));
 }
 
 #[test]

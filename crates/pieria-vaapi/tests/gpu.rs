@@ -162,6 +162,9 @@ fn refuses_what_the_path_does_not_decode() {
     assert!(matches!(refused, Some(DecodeError::Unsupported(_))));
 }
 
+#[path = "gpu/mpeg2.rs"]
+mod mpeg2;
+
 mod encode {
     use pieria_core::Limits;
     use pieria_gpu::encode::{RateControl, Settings};

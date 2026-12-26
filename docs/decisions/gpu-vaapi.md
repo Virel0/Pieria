@@ -64,6 +64,31 @@ inside the mapped buffer, whose size `Limits` bounds.
 
 VC-1 is decoded through VA-API as `gpu-vc1-decode.md` says, and only when `--api vaapi` asks.
 
+MPEG-2 (Decided 2026-12-25) is decoded through VA-API in 4:2:0, Simple and Main profile, at any size
+the driver takes: progressive and interlaced frame pictures, and field pictures. The buffers are
+those of `va/va.h`, filled from H.262 (02/2000).
+
+- **One reader.** `pieria_mpeg2::jobs` reads the stream with `pieria-mpeg2`'s own decoder up to its
+  slices: headers, the pairing of fields, the choice of reference frames, the pictures passed over
+  and the order out are the same code. In place of decoding a picture it hands on a job: the slot to
+  decode into, the slots of its references, and its slices with their headers read.
+- **A driver never sees a hole.** Every picture covers each of its macroblock rows and names a
+  surface that holds a frame for each reference its coding type has. A row no slice starts is
+  given one that Pieria writes: it copies the frame before, or in an I-picture is grey. A second
+  field that never comes is made up the same way. A slice out of order, or whose header doesn't read,
+  is dropped. A P-picture with no earlier frame, which only a second field can be, names its
+  own frame, and a B-picture whose earlier frame is missing names its later one.
+- **What is left to the driver** is damage inside a slice's macroblocks, which only decoding them
+  would find. `pieria-mpeg2` conceals the macroblocks after it from the frame before; what a driver
+  shows there is its own choice, and Pieria doesn't count it. In an I-picture `pieria-mpeg2` copies
+  a missing row from the frame before, where through VA-API it is grey, as a slice of an I-picture
+  can't refer to another frame.
+- **Field pairs** decode into one surface. The second field is another picture to the driver, but the
+  surface isn't exchanged for a spare between the two.
+- **Another size.** A sequence the open session can't hold opens another one, on a display of its own.
+- **Who asks.** Only `pieria transcode` under `--api auto`, beside a VA-API encoder whose driver MPEG-2
+  was tried on (`transcode.md`). `--api vaapi` still refuses MPEG-2 (exit status 4), in `gpu-decode` too.
+
 Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it was decoded into
 (`pieria_vaapi::Picture`) instead of reading it out, for an encoder on the same display.
 
@@ -127,6 +152,9 @@ of 16, which an encoder reads, further jobs stretch the source's last two column
 rest of the surface, so nobody has to pad the picture later. Each has a transparent background,
 which leaves what the others wrote. They aren't put in the picture's own job, since a picture kept at its size then came
 out softer, by 4 dB of luma. Where a driver refuses these jobs, the encoder pads as before.
+The configuration names no format (`VAConfigAttribRTFormat`): the surfaces say it, 8 bits or 10. A
+driver was seen to refuse 10 bits named there, and to write them exactly from 8 all the same
+(`docs/observations/vaapi-surfaces.md`).
 A driver that refuses to process at all is found out by the first picture, as an unsupported
 stream (exit status 4): it is waited for at once, as a driver may take a job and fail it. Colour
 siting and range go with each picture, so a stream that changes them alone keeps its surfaces. They

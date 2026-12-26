@@ -9,7 +9,7 @@ use super::surface::finish;
 use super::{Display, Surface};
 use crate::error::DecodeError;
 use crate::ffi::vpp::{self, ColorProperties, PipelineParameter, Rectangle};
-use crate::ffi::{self, ConfigAttrib, attrib, entrypoint};
+use crate::ffi::{self, entrypoint};
 use crate::readback::Crop;
 
 /// What a session is opened for.
@@ -49,12 +49,10 @@ impl ProcessSession {
         if !offered.is_ok_and(|e| e.contains(&entrypoint::VIDEO_PROC)) {
             return Err(crate::error::unsupported("the driver processes no video"));
         }
-        let mut attribs = [ConfigAttrib {
-            type_: attrib::RT_FORMAT,
-            value: setup.rt_format,
-        }];
+        // With no format named: the surfaces say it. A driver was seen to refuse 10 bits named here,
+        // and to write them all the same (docs/observations/vaapi-surfaces.md).
         let does = (vpp::PROFILE_NONE, entrypoint::VIDEO_PROC);
-        let config = Config::new(display, does, &mut attribs).map_err(failed)?;
+        let config = Config::new(display, does, &mut []).map_err(failed)?;
         let formats = (setup.rt_format, setup.fourcc);
         // Whole macroblocks, as an encoder reads them.
         let extent = whole(setup.size);

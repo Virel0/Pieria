@@ -199,3 +199,15 @@ So the larger files of the driver's one step hold more of the source than the sm
 
 Every run of one job gave the same bytes. 10 bits to 8 comes out at 51.7 dB and an SSIM of 0.9947
 against the source.
+
+**8 bits to 10.** For video processing this driver lists the formats 4:2:0, 4:2:2, 4:4:4, 4:1:1, 4:0:0,
+RGB16 and RGB32 (`VAConfigAttribRTFormat`), none of them in 10 bits. `vaCreateConfig` with 4:2:0 in
+10 bits failed with `VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT`. With no format given, as libva's trace shows
+ffmpeg asking, a P010 surface was written. Each 8-bit value became four times itself in every sample of
+two streams, luma and chroma. That is the same level in the limited range, and what the picture shader
+makes of it. In the full range the driver multiplied by four too, so white came out as 1020, where the
+shader makes it 1023.
+
+Encoded in H.265 at QP 24 with `--depth 10`, 24 s of 1920x1080 MPEG-2 came to 44.80 dB against its source
+both by this way and by the processor and the shader, in 66.80 and 66.82 MB. 8-bit H.264 of the same size
+came to 50.31 and 50.83 dB on two clips; it was refused before.

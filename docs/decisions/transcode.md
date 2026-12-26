@@ -9,8 +9,9 @@ Pieria already has, with no codec of its own:
   decodes an H.264 or H.265 stream and a VA-API driver does, which then also scales and changes the
   bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there, and H.264 of the kinds no GPU
-  takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`). Decided
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 there unless VA-API encodes and decodes it, and
+  H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
+  always there. Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
@@ -74,14 +75,35 @@ Pieria already has, with no codec of its own:
   exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
-- **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is decoded by
-  `pieria-mpeg2` on the processor whatever GPU the machine has, as no GPU decoder of Pieria's
-  takes it; `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is settled before
-  decoding starts, as for the other codecs decoded on the processor. Each frame is encoded once,
-  at its own time in the file: `repeat_first_field`, which `pieria decode` follows, adds none.
+- **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is
+  decoded by `pieria-mpeg2` on the processor, or under `--api auto` through VA-API beside a VA-API encoder
+  (Decided 2026-12-25, below); `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is
+  settled before decoding starts, as for the other codecs decoded on the processor. Each frame is
+  encoded once, at its own time in the file: `repeat_first_field`, which `pieria decode` follows,
+  adds none. A frame coded as two fields is one picture at its first field's time, whether the file
+  holds both in one packet or each in its own.
   Interlaced frames go out with their two fields woven, as they are stored; nothing here
   deinterlaces.
-- **MPEG-2's pictures are processed on the encoder's GPU.** The picture shader runs on Vulkan
+- **MPEG-2 stays on a VA-API encoder's GPU** (Decided 2026-12-25). Where the encoder is VA-API's, its
+  render node's driver is one MPEG-2 was tried on, and it decodes a Simple or Main profile stream of
+  that size and does the scaling and change of depth asked for, then it decodes, and the pictures stay
+  on the GPU. That is settled before anything is written, by opening the decoder and the video
+  processing for the size and depth wanted; the processor decodes wherever the answer is no. Another
+  encoder takes its pictures from host memory, so the processor goes on decoding for it. `--api vaapi`
+  stays refused: nothing needs to force it.
+- **Drivers MPEG-2 was tried on** (Decided 2026-12-25), as for VP9 (`gpu-vp9-decode.md`): Intel's iHD
+  alone. A driver may round the inverse DCT differently from `pieria-mpeg2`, as H.262's Annex A allows
+  (`docs/observations/vaapi-mpeg2.md`), so what another makes of a stream is known only once it was
+  compared. Until then the processor decodes there. To add one: run the MPEG-2 tests of
+  `pieria-vaapi` and `pieria-cli` that need a GPU, compare its frames as that document does, and add
+  the start of its description (`vaQueryVendorString`) to `MPEG2_DRIVERS` in
+  `gpu_decode/vaapi.rs`. Where an encoder names no render node, every driver there that decodes MPEG-2
+  must be one of them.
+- **Scaled MPEG-2 changes size at a QP.** The driver scales it now, not the picture shader. At the
+  same QP two films came out 2 to 10 % smaller at 720 rows and up to 32 % larger at 360, and a noisy
+  test pattern 14 % larger and three times as large (`docs/observations/vaapi-mpeg2.md`): the driver
+  aliases fine detail, which takes more bits.
+- **MPEG-2's pictures decoded on the processor are processed on the encoder's GPU.** The picture shader runs on Vulkan
   devices, and takes pictures from host memory, as it does NVDEC's. So under `--api auto` an
   MPEG-2 picture goes from the processor to the shader, comes back to host memory, and goes to
   the encoder. The Vulkan device is settled before anything is written: the encoder's own under
@@ -292,7 +314,10 @@ Pieria already has, with no codec of its own:
   first picture. `--channels`, `--levels`, `--compress` and `--audio-bitrate` don't go with a copy,
   nor a bit rate with FLAC or ALAC (status 2).
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
-  thread encodes and writes, a third converts the audio. For FLAC and ALAC the third sends the
+  thread encodes, a third writes what it put out, and a fourth converts the audio. Every picture of a
+  segment is out of the encoder before the segment is written, so on one thread the GPU's encoder
+  stood still meanwhile. One segment (or call's part of one) at most waits to be written or is being
+  written while the next is encoded. For FLAC and ALAC the audio's thread sends the
   frames on in order, a thread of its own decodes and two encode a frame each: decoding six
   channels of TrueHD and encoding them on one thread took longer than ffmpeg does. Pictures cross
   as host memory, up to four ahead of the encoder, or as surfaces where both sides are VA-API's on

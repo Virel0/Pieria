@@ -212,3 +212,15 @@ ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f mpegts mpeg2-open-gop-176
 # And in a program stream.
 # shellcheck disable=SC2086
 ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f vob mpeg2-open-gop-176x144.vob
+
+# MPEG-2 coded as field pictures, which ffmpeg's encoder can't make: pieria-mpeg2's test stream,
+# whose DC-only blocks give every inverse DCT the same samples. A Matroska block and a transport
+# stream's PES packet hold both fields of a frame; split_fields.py gives each field its own packet.
+for kind in mkv ts; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -fflags +genpts -r 25 -i ../../../pieria-mpeg2/tests/files/fields.m2v -c copy \
+    "mpeg2-fields-96x64.$kind"
+done
+python3 split_fields.py mpeg2-fields-96x64.ts mpeg2-field-packets-96x64.ts timed
+python3 split_fields.py mpeg2-fields-96x64.ts mpeg2-untimed-fields-96x64.ts untimed
+crc mpeg2-fields-96x64.mkv

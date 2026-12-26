@@ -2,6 +2,8 @@
 //! opening a session on the first node whose driver decodes the stream's format once its first
 //! picture comes, and handing on each decoded picture as NV12 or P010 in output order.
 
+mod front;
+
 use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
@@ -16,6 +18,8 @@ use crate::readback::Crop;
 use crate::slots::spares;
 use crate::sys::Session;
 
+pub(crate) use front::{FrontEnd, Picture, Submitted};
+
 /// How many surfaces a decoder has beyond its slots' where its pictures are processed: each keeps
 /// the surface it was made from until it is waited for. Without a spare one the decoder waits for
 /// that picture's job, never for the encoder. More were no faster
@@ -24,67 +28,6 @@ const SOURCES: usize = 2;
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
-
-/// A stream's front end, which turns its NAL units (AV1's temporal units) into the steps a
-/// decoder takes: the same front ends the Vulkan decoders use.
-pub(crate) trait FrontEnd {
-    /// The codec's picture to decode.
-    type Job: Picture;
-    /// A front end at a stream's start.
-    fn new(limits: &Limits) -> Self;
-    /// Takes the next NAL unit or temporal unit, adding the steps it allows.
-    fn push(&mut self, unit: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
-    /// Ends the stream, adding the steps left.
-    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
-    /// What the stream held besides its pictures.
-    fn stats(&self) -> Stats;
-    /// Tags the units that follow, as the pictures they bring report it.
-    fn set_tag(&mut self, tag: Option<u64>);
-}
-
-/// A picture to decode as a session takes it, whatever its codec.
-pub(crate) trait Picture {
-    /// Its sequence's sizes.
-    fn format(&self) -> &Format;
-    /// The slot it decodes into.
-    fn slot(&self) -> u8;
-    /// The VA-API profiles that decode `format`, best first.
-    fn profiles(format: &Format) -> Result<&'static [i32], DecodeError>;
-    /// Builds its buffers, checking every slot and offset they name, and decodes it; slot `s`
-    /// holds a frame filled from another where `filled[s]` is set.
-    fn submit(&self, session: &mut Session, filled: &[bool]) -> Result<Submitted, DecodeError>;
-    /// Whether a session for another format may be opened in place of the current one at this
-    /// picture: it needs no picture decoded before it, nor will any picture after it (a VP9 key
-    /// frame, which refreshes every reference slot).
-    fn restarts(&self) -> bool {
-        false
-    }
-    /// Where its chroma samples sit, as its sequence says, and whether its samples use the full
-    /// range; none where the codec's sequences don't say both.
-    fn colour(&self) -> Option<(u8, bool)> {
-        None
-    }
-    /// Whether a session decodes only pictures of the profile it was opened for (VP9's profiles
-    /// are separate VA-API profiles).
-    fn fixed_profile() -> bool {
-        false
-    }
-    /// The scaling of luma and of colour difference the picture is put out with, if any:
-    /// VC-1's range mapping (SMPTE ST 421:2013, clauses 6.2.15 and 6.2.16).
-    fn range_map(&self) -> Option<[Option<u8>; 2]> {
-        None
-    }
-}
-
-/// What became of a picture handed to [`Picture::submit`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Submitted {
-    /// It was handed to the driver.
-    Decoded,
-    /// It wasn't: none of its slices has slice data, or a list entry has no stored picture to
-    /// name. Its slot holds nothing of it, so it isn't put out.
-    Dropped,
-}
 
 /// Whether a session opened for `session` decodes pictures of format `f`: the same codec, bit
 /// depth and layout, a coded size within its pictures', no more slots, and with
@@ -349,7 +292,9 @@ impl Opened {
             ));
         }
         let slot = usize::from(job.slot());
-        self.session.renew(slot)?;
+        if !job.continues() {
+            self.session.renew(slot)?;
+        }
         if let Some(entry) = self.slot_formats.get_mut(slot) {
             *entry = *f;
         }

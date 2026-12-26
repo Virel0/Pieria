@@ -5,6 +5,7 @@ use pieria_core::{Error, Limits};
 
 use crate::bits::Bits;
 use crate::headers::{self, Matrices, Sequence};
+use crate::jobs::{Jobs, SLOTS};
 use crate::output::{Picture, Stats};
 use crate::picture::{Frames, Pending, SliceRef};
 use crate::threaded::Workers;
@@ -55,6 +56,8 @@ pub struct Decoder {
     pub(crate) stats: Stats,
     tags: Tags,
     pub(crate) workers: Option<Workers>,
+    /// Where pictures are handed on rather than decoded ([`crate::jobs::Stream`]).
+    pub(crate) jobs: Option<Jobs>,
 }
 
 /// The tags of the bytes pushed last ([`Decoder::set_tag`]).
@@ -87,6 +90,7 @@ impl Decoder {
             stats: Stats::default(),
             tags: Tags::default(),
             workers: None,
+            jobs: None,
         }
     }
 
@@ -333,7 +337,13 @@ impl Decoder {
             // The old sequence's frames go out while it is still the one they belong to.
             self.flush(out)?;
             self.frames.reset();
-            self.frames.size(&s, &self.limits, at)?;
+            match &mut self.jobs {
+                Some(jobs) => {
+                    jobs.start(&s, &self.limits, at)?;
+                    self.frames.slots(SLOTS);
+                }
+                None => self.frames.size(&s, &self.limits, at)?,
+            }
         }
         // A repeated sequence header keeps any display extension of the first until its own.
         self.sequence = Some(s);
@@ -357,8 +367,8 @@ impl Decoder {
         self.end_picture(out)?;
         self.finish_building(out)?;
         if let (Some(last), Some(s)) = (self.frames.last.take(), &self.sequence) {
-            out(&Picture::new(s, &last));
-            self.stats.frames += 1;
+            let s = *s;
+            self.give(&s, &last, out);
             self.frames.recycle(last.planes);
         }
         if let Some(previous) = self.frames.previous.take() {
