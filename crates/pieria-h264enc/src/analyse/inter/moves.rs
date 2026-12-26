@@ -9,6 +9,28 @@ use crate::motion::Search;
 use crate::mvpred::Motion;
 use crate::pixels::mean;
 
+/// Bits of an inter type, but for those of its parts, about: in a B picture with what it costs the
+/// macroblocks after it that their vectors are no longer the one direct prediction goes by.
+pub(super) fn split_bits(b: bool, split: Split) -> u32 {
+    match (b, split) {
+        (false, Split::Whole) => 1,
+        (false, Split::Quarters) => 7,
+        (false, _) => 3,
+        (true, Split::Whole) => 4,
+        (true, _) => 6,
+    }
+}
+
+/// Bits a B partition takes to say that it predicts from `lists`, about.
+pub(super) fn list_bits(split: Split, lists: Lists) -> u32 {
+    match (split, lists) {
+        (Split::Whole, BOTH) => 6,
+        (Split::Quarters, BOTH) => 5,
+        (Split::Whole | Split::Quarters, _) => 3,
+        _ => 0,
+    }
+}
+
 /// An inter prediction chosen.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Moves {

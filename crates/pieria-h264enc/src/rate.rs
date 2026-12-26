@@ -2,18 +2,25 @@
 //! within a decoder's buffer (ITU-T H.264, annex C).
 //!
 //! A picture's bits are modelled as its [`crate::look`]'s cost, times a factor learnt for each
-//! role from the pictures before, falling with the quantiser as [`FALLS`] has it. That starts from
-//! the power law in Kamaci, Altunbasak and Mersereau, "Frame bit allocation for the H.264/AVC
-//! video coder via Cauchy-density-based entropy and distortion models" (IEEE Transactions on
-//! Circuits and Systems for Video Technology, 2005), a straight line for the logarithm as the
-//! quantiser's step doubles every six, with other slopes where coarse quantisers leave little.
+//! role from the pictures before, falling with the quantiser as [`model::FALLS`] has it. That
+//! starts from the power law in Kamaci, Altunbasak and Mersereau, "Frame bit allocation for the
+//! H.264/AVC video coder via Cauchy-density-based entropy and distortion models" (IEEE
+//! Transactions on Circuits and Systems for Video Technology, 2005), a straight line for the
+//! logarithm as the quantiser's step doubles every six, with other slopes where coarse quantisers
+//! leave little.
 //!
 //! Only the sizes of pictures [`LAG`] or more before are looked at, those in between being taken
 //! at their modelled sizes, whatever is known of them by then: so the stream doesn't depend on
 //! how many threads code it. For the same reason the numbers are made with nothing but
 //! additions, multiplications and divisions, which every machine rounds alike.
 
+mod model;
+mod scenes;
+
 use std::collections::VecDeque;
+
+use model::{FACTORS, OFFSETS, of, place, power, times};
+use scenes::Scenes;
 
 use crate::params::Role;
 use crate::picture::Size;
@@ -24,22 +31,6 @@ use crate::tables::MAX_QP;
 /// something new, which nothing is known of yet, go by the pictures [`SOON`] before.
 pub(crate) const LAG: usize = 8;
 const SOON: usize = 4;
-
-/// How much finer the quantiser of key pictures is than P pictures', as every picture until the
-/// next one is predicted from them, and how much coarser that of B pictures: of those others are
-/// predicted from, and the rest. Set by BD-rate over the benchmark's clips.
-const OFFSETS: [f64; 4] = [-4.0, 0.0, 3.0, 5.0];
-
-/// By role, the factor of a picture's bits to its cost at the quantiser 30 to begin with,
-/// and the binary logarithm of its bits at each sixth quantiser from 18 to 48 over those at that
-/// one: both the middle of what was measured on the benchmark's clips.
-const FACTORS: [f64; 4] = [3.1, 5.0, 3.2, 3.0];
-const FALLS: [[f64; 6]; 4] = [
-    [1.35, 0.65, 0.0, -0.56, -1.27, -2.0],
-    [1.5, 0.7, 0.0, -1.2, -2.9, -3.9],
-    [1.7, 1.0, 0.0, -1.9, -4.0, -5.5],
-    [1.9, 1.1, 0.0, -1.95, -4.2, -5.8],
-];
 
 /// How much a picture's factor counts for less in the next one's of its role, and what the ones
 /// to begin with count for, in pictures.
@@ -129,6 +120,15 @@ pub(crate) struct Load {
     pub(crate) coarse: f64,
     /// Whether it shows something new, so that the pictures before say nothing of what follows.
     pub(crate) new: bool,
+    /// How many steps coarser it is to be than its role is.
+    pub(crate) shift: f64,
+}
+
+impl Load {
+    /// How many steps coarser it is than a P picture is.
+    fn offset(&self) -> f64 {
+        of(&OFFSETS, self.role) + self.shift
+    }
 }
 
 /// A picture's quantiser, and what the row coding it is held to.
@@ -181,48 +181,9 @@ pub(crate) struct Control {
     short: f64,
     /// Pictures given a quantiser since something new came.
     since: usize,
+    scenes: Scenes,
     /// The quantiser P pictures have now, if any picture has been given one.
     base: Option<f64>,
-}
-
-/// A role's place in the tables.
-fn place(role: Role) -> usize {
-    match role {
-        Role::Key => 0,
-        Role::P => 1,
-        Role::B { reference: true } => 2,
-        Role::B { reference: false } => 3,
-    }
-}
-
-fn of(table: &[f64; 4], role: Role) -> f64 {
-    table.get(place(role)).copied().unwrap_or(1.0)
-}
-
-/// How many times the bits it takes at the quantiser 30 a picture of `role` takes at `qp`, straight
-/// lines between the logarithms of [`FALLS`] and past them.
-fn times(role: Role, qp: f64) -> f64 {
-    let falls = FALLS.get(place(role)).copied().unwrap_or_default();
-    let at = (qp - 18.0) / 6.0;
-    let from = at.clamp(0.0, 4.0).floor();
-    let two = falls
-        .get(from as usize..)
-        .and_then(|f| f.first_chunk::<2>());
-    let [a, b] = two.copied().unwrap_or_default();
-    power(a + (b - a) * (at - from))
-}
-
-/// 2 to the power `x`, near enough, `x` being held to −1000 to 1000.
-fn power(x: f64) -> f64 {
-    let x = x.clamp(-1000.0, 1000.0);
-    let whole = x.floor();
-    let y = (x - whole) * std::f64::consts::LN_2;
-    // The exponential's series, which seven terms end to one part in a million below 1.
-    let series = (1..8)
-        .rev()
-        .fold(1.0, |sum, n| 1.0 + sum * y / f64::from(n));
-    // The power of two whose exponent this is.
-    series * f64::from_bits(((whole as i64 + 1023) as u64) << 52)
 }
 
 impl Control {
@@ -244,8 +205,20 @@ impl Control {
             weights: 0.0,
             short: 1.0,
             since: 0,
+            scenes: Scenes::default(),
             base: None,
         }
+    }
+
+    /// About the mean square of what the P pictures coded now lose: a twelfth of the square of the
+    /// quantiser's step, which is 0.625 at 0 and doubles every six.
+    pub(crate) fn distortion(&self) -> f32 {
+        let qp = match self.rate {
+            Rate::Quantiser(qp) => f64::from(qp),
+            // Before the first picture there is no better to go by.
+            Rate::Bits { .. } => self.base.unwrap_or(26.0),
+        };
+        (0.625 * 0.625 / 12.0 * power(qp / 3.0)) as f32
     }
 
     /// How many sizes may be missing when the next picture is given its quantiser.
@@ -307,19 +280,19 @@ impl Control {
             _ => self.weights += 1.0,
         }
         if let Some([sum, costs]) = self.usual.get_mut(place(load.role)) {
-            let middle = 30.0 + of(&OFFSETS, load.role);
+            let middle = 30.0 + load.offset();
             *sum += bits * times(load.role, middle) / times(load.role, qp);
-            *costs += load.cost;
+            *costs += load.cost * times(load.role, middle) / times(load.role, middle - load.shift);
         }
     }
 
-    /// The bits the model gives a picture at the quantiser `qp`.
+    /// The bits the model gives a picture at the quantiser `qp`, or at the coarsest past it.
     fn bits(&self, load: &Load, qp: f64) -> f64 {
         let factor = match self.learnt.get(place(load.role)).copied().flatten() {
             Some(learnt) if learnt.cost > 0.0 => learnt.bits / learnt.cost,
             _ => self.unlearnt(load.role),
         };
-        factor * load.cost * times(load.role, qp)
+        factor * load.cost * times(load.role, qp.min(f64::from(MAX_QP)))
     }
 
     /// The factor of a role no picture has had: P pictures' in proportion, if they are known.
@@ -370,6 +343,7 @@ impl Control {
             guesses.for_each(|(f, guess)| f.past = Some(guess));
         }
         let mut base = self.wanted(&load, after, target * AHEAD - debt);
+        base = self.scenes.towards(base, load.new, self.time);
         if let Some(before) = self.base.filter(|_| load.role != Role::Key) {
             let soon = self.since < LAG + SOON;
             let change = if soon { CHANGE_SOON } else { CHANGE };
@@ -385,7 +359,14 @@ impl Control {
         }
         self.base = Some(base);
         self.since += 1;
-        let qp = (base + of(&OFFSETS, load.role) + 0.5).clamp(0.0, f64::from(MAX_QP)) as u8;
+        // At the coarsest quantiser all are held to their bits, and a coarser key picture would
+        // only leave more for the next ones to mend.
+        let offset = if base < f64::from(MAX_QP) {
+            load.offset()
+        } else {
+            of(&OFFSETS, load.role)
+        };
+        let qp = (base + offset + 0.5).clamp(0.0, f64::from(MAX_QP)) as u8;
         let own = self.bits(&load, f64::from(qp));
         // With no room if all goes wrong, it is held near the model. A key picture may have more of
         // what is left, as others are predicted from it and the next one is far.
@@ -433,7 +414,7 @@ impl Control {
         let rest = (AHEAD / self.time - known).max(0.0);
         for _ in 0..8 {
             let middle = (least + most) / 2.0;
-            let at = |load: &Load| self.bits(load, middle + of(&OFFSETS, load.role));
+            let at = |load: &Load| self.bits(load, middle + load.offset());
             let all = std::iter::once(load).chain(after);
             let sum: f64 = all.clone().map(at).sum();
             let others = all.filter(|l| l.role != Role::Key);
@@ -475,6 +456,7 @@ impl Control {
                 cost: costs / count,
                 coarse: 0.0,
                 new: false,
+                shift: 0.0,
             };
             let then = sum / count * times(role, base + offset) / times(role, 30.0 + offset);
             then.min(self.bits(&load, base + offset))
@@ -490,7 +472,7 @@ impl Control {
         let least = f64::min(LEAST * size, before / 2.0);
         let mut held = before;
         let all = std::iter::once(load).chain(after).all(|load| {
-            let left = held - self.bits(load, base + of(&OFFSETS, load.role));
+            let left = held - self.bits(load, base + load.offset());
             held = (left + most * self.time).min(size);
             left >= least
         });
@@ -562,6 +544,7 @@ mod tests {
             cost: 13_000.0,
             coarse: 0.0,
             new: false,
+            shift: 0.0,
         }
     }
 
@@ -591,6 +574,47 @@ mod tests {
         let all = run(RATE, 140, load, |n| if n < 100 { 10.0 } else { 0.1 });
         assert!(all[99].0 > 40, "{all:?}");
         assert!(all[112].0 < 30, "{all:?}");
+    }
+
+    #[test]
+    fn a_picture_is_as_much_finer_as_it_is_to_be_and_the_rate_is_met() {
+        let load = |n| Load {
+            shift: if n % 5 == 0 { -3.0 } else { 0.0 },
+            ..p(n)
+        };
+        let mut control = Control::new(RATE, 0.04);
+        let mut all = Vec::new();
+        for n in 0..500usize {
+            if let Some(&(_, bits)) = n.checked_sub(control.lag() + 1).and_then(|n| all.get(n)) {
+                control.done(Size {
+                    bits,
+                    estimate: bits,
+                });
+            }
+            let after: Vec<Load> = (n + 1..n + 11).map(load).collect();
+            let quantiser = control.next(load(n), &after);
+            all.push((quantiser.qp, quantiser.expected));
+        }
+        let bits: u64 = all[250..].iter().map(|(_, bits)| bits).sum();
+        assert!((bits as f64 / 10_000_000.0 - 1.0).abs() < 0.1, "{bits}");
+        for five in all[250..].chunks(5) {
+            assert!((2..=4).contains(&(five[1].0 - five[0].0)), "{five:?}");
+        }
+        // Where even the coarsest quantiser takes too much, a key picture isn't coarser as well.
+        let load = |n| Load {
+            role: if n % 50 == 0 { Role::Key } else { Role::P },
+            shift: 3.0,
+            ..p(n)
+        };
+        let all = run(RATE, 101, load, |_| 100.0);
+        assert_eq!([99, 100].map(|n| all[n].0), [51, 47]);
+    }
+
+    #[test]
+    fn past_the_coarsest_quantiser_a_picture_takes_no_fewer_bits() {
+        let control = Control::new(RATE, 0.04);
+        let bits = [50.0, 51.0, 54.0].map(|qp| control.bits(&p(1), qp));
+        assert!(bits[0] > bits[1] && bits[1] == bits[2], "{bits:?}");
     }
 
     #[test]

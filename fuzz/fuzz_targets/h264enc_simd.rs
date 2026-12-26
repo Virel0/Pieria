@@ -1,7 +1,8 @@
 //! Runs pieria-h264enc's vector code and its twins in plain Rust on any samples and checks they
 //! agree, bit for bit: the sums of samples and of their squares, those of absolute and of
 //! transformed differences of every size of block, the samples at half places around one, both
-//! forward transforms, the levels of any coefficients, and the deblocking filter on an edge.
+//! forward transforms, the 8x8 inverse one, the levels of any coefficients, and the deblocking
+//! filter on an edge.
 
 #![no_main]
 
@@ -34,7 +35,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut sample = || bytes.next().unwrap_or(0);
-    match what % 9 {
+    match what % 10 {
         0 => {
             let y = [(); 16].map(|_| [(); 16].map(|_| sample()));
             same(|at| twins::sums(at, &y));
@@ -86,6 +87,19 @@ fuzz_target!(|data: &[u8]| {
             let by = [sample(), sample() % 19];
             same(|at| twins::deblock_luma(at, &y, (by, tc0, strong)));
             same(|at| twins::deblock_chroma(at, &y.as_chunks().0[0], (by, tc0, strong)));
+        }
+        8 => {
+            // Coefficients whose sums keep to 16 bits, however they add up.
+            let mut left = 4 * 32_704;
+            let d = std::array::from_fn(|p| {
+                let quarters = ((2 + p / 8 % 2) * (2 + p % 2)) as i32;
+                let v = i32::from(i16::from_le_bytes([sample(), sample()])) >> (how % 14);
+                let v = v.clamp(-left / quarters, left / quarters);
+                left -= v.abs() * quarters;
+                v
+            });
+            let prediction = [(); 8].map(|_| [(); 8].map(|_| sample()));
+            same(|at| twins::add_8x8(at, &d, &prediction));
         }
         _ => {
             let mut number = || i16::from_le_bytes([sample(), sample()]);

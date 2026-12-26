@@ -6,7 +6,7 @@ use crate::intra::{self, Edges, Modes, filtered, luma_16x16, square_allowed};
 use crate::mb::{Kind, Mb};
 use crate::pixels::{satd, satd_4x4, satd_8x8, squares};
 use crate::plane::Bench;
-use crate::tables::BLOCK_XY;
+use crate::tables::{BLOCK_XY, MAX_QP};
 
 /// Bits of a coded 4x4 or 8x8 mode: one for the predicted mode, else three more.
 const SAME: u32 = 1;
@@ -16,31 +16,36 @@ const OTHER: u32 = 4;
 const NXN_BITS: u32 = 2;
 const I16_BITS: u32 = 4;
 
+/// The transformed differences, in λs, that something else has to leave in a P or B picture for
+/// 8x8 blocks to be tried: under it they gain little for their time.
+const TRY_EIGHTS: u32 = 128;
+
 /// An Intra_16x16 mode with its prediction and cost.
 pub(super) struct Square {
     mode: u8,
     y: [[u8; 16]; 16],
-    pub(super) cost: u32,
-}
-
-/// A macroblock coded as I_NxN, until a choice takes it.
-struct Trial {
-    luma: Luma,
-    levels: Vec<i16>,
+    cost: u32,
 }
 
 impl Analyst {
-    /// The best Intra_16x16 mode.
-    pub(super) fn best_16x16(&self, source: &[[u8; 16]; 16], near: &Near) -> Square {
+    /// The best Intra_16x16 mode, or one said to cost `limit` if none costs less.
+    fn best_16x16(&self, source: &[[u8; 16]; 16], near: &Near, limit: u32) -> Square {
         let mut best = Square {
             mode: intra::DC,
             y: [[0; 16]; 16],
-            cost: u32::MAX,
+            cost: limit,
         };
         for mode in [2, 0, 1, 3] {
             if square_allowed(mode, near.luma.edges) {
                 let y = luma_16x16(&near.luma, mode);
-                let cost = satd(source, &y) + self.lambda.of(I16_BITS);
+                let mut cost = self.lambda.of(I16_BITS);
+                let halves = source.as_chunks::<8>().0.iter().zip(y.as_chunks().0);
+                for (source, y) in halves {
+                    // The lower half can't mend what the upper one costs.
+                    if cost < best.cost {
+                        cost += satd(source, y);
+                    }
+                }
                 if cost < best.cost {
                     best = Square { mode, y, cost };
                 }
@@ -56,21 +61,45 @@ impl Analyst {
         near: &Near,
         out: &mut Vec<i16>,
     ) -> Luma {
-        let whole = self.best_16x16(source, near);
+        let whole = self.best_16x16(source, near, u32::MAX);
         if self.thrift == 0 {
-            let four = self.nxn(source, near, whole.cost, false);
-            let limit = four.as_ref().map_or(whole.cost, |t| t.luma.cost);
-            let eight = self.nxn(source, near, limit, true);
-            if let Some(trial) = eight.or(four) {
-                out.extend_from_slice(&trial.levels);
-                return trial.luma;
+            let start = out.len();
+            let four = self.nxn(source, near, whole.cost, false, out);
+            let limit = four.as_ref().map_or(whole.cost, |four| four.cost);
+            let end = out.len();
+            let eight = self.nxn(source, near, limit, true, out);
+            if eight.is_some() {
+                out.drain(start..end);
+            }
+            if let Some(luma) = eight.or(four) {
+                return luma;
             }
         }
         self.whole_intra(source, whole, out)
     }
 
+    /// The best intra coding of a macroblock's luma in a P or B picture, if it costs less than
+    /// `limit`. Of the smaller blocks only 8x8 ones are tried, as 4x4 ones gain nothing there, and
+    /// not at the coarsest quantiser, as their levels take more bits than those of inter blocks.
+    pub(super) fn intra_under(
+        &self,
+        limit: u32,
+        source: &[[u8; 16]; 16],
+        near: &Near,
+        out: &mut Vec<i16>,
+    ) -> Option<Luma> {
+        let whole = self.best_16x16(source, near, limit);
+        if self.qp < MAX_QP
+            && limit > self.lambda.of(TRY_EIGHTS)
+            && let Some(luma) = self.nxn(source, near, whole.cost, true, out)
+        {
+            return Some(luma);
+        }
+        (whole.cost < limit).then(|| self.whole_intra(source, whole, out))
+    }
+
     /// Codes a macroblock's luma as Intra_16x16.
-    pub(super) fn whole_intra(
+    fn whole_intra(
         &self,
         source: &[[u8; 16]; 16],
         Square { mode, mut y, cost }: Square,
@@ -123,27 +152,39 @@ impl Analyst {
     }
 
     /// The macroblock coded block by block with 4x4 or 8x8 prediction, each block from the
-    /// ones before it as they are reconstructed; `None` where that costs `limit` or more.
-    fn nxn(&self, source: &[[u8; 16]; 16], near: &Near, limit: u32, eight: bool) -> Option<Trial> {
+    /// ones before it as they are reconstructed; `None`, and nothing in `out`, where that costs
+    /// `limit` or more.
+    fn nxn(
+        &self,
+        source: &[[u8; 16]; 16],
+        near: &Near,
+        limit: u32,
+        eight: bool,
+        out: &mut Vec<i16>,
+    ) -> Option<Luma> {
         let mut bench = Bench::new(&near.luma, near.above_right);
         let mut modes = [0u8; 16];
         let mut rem = [0u8; 16];
-        let mut levels = Vec::with_capacity(256);
+        let start = out.len();
         let mut pattern = Pattern::default();
-        let mut cost = self.lambda.of(NXN_BITS);
-        let step = if eight { 4 } else { 1 };
+        let (step, count) = if eight { (4, 4) } else { (1, 16) };
+        // Each block has the bits of its mode at least.
+        let least = self.lambda.of(SAME);
+        let mut cost = self.lambda.of(NXN_BITS) + count * least;
         for (n, (b, &(x, y))) in BLOCK_XY.iter().enumerate().step_by(step).enumerate() {
             let expected = expected(&modes, near, (x, y));
             let edges = edges(near.luma.edges, (x, y), eight);
-            let (mode, block_cost, coded) = if eight {
-                self.block_8x8(source, &mut bench, (x, y, edges), expected, &mut levels)
+            let left = limit.saturating_sub(cost - least);
+            let block = if eight {
+                self.block_8x8(source, &mut bench, (x, y, edges), (expected, left), out)
             } else {
-                self.block_4x4(source, &mut bench, (x, y, edges), expected, &mut levels)
+                self.block_4x4(source, &mut bench, (x, y, edges), (expected, left), out)
             };
-            cost += block_cost;
-            if cost >= limit {
+            let Some((mode, block_cost, coded)) = block else {
+                out.truncate(start);
                 return None;
-            }
+            };
+            cost += block_cost - least;
             if coded {
                 pattern.cbp |= 1 << (b / 4);
                 pattern.nonzero |= if eight {
@@ -174,30 +215,30 @@ impl Analyst {
             ..Mb::default()
         };
         let y = bench.block(0, 0);
-        Some(Trial {
-            luma: Luma { mb, y, modes, cost },
-            levels,
-        })
+        Some(Luma { mb, y, modes, cost })
     }
 
     /// Codes the 4x4 block at (`x`, `y`), in blocks, with its best mode: that mode, its cost,
-    /// and whether it has levels.
+    /// and whether it has levels; `None` where it costs `limit` or more.
     fn block_4x4(
         &self,
         source: &[[u8; 16]; 16],
         bench: &mut Bench,
         (x, y, edges): (usize, usize, Edges),
-        expected: u8,
+        (expected, limit): (u8, u32),
         levels: &mut Vec<i16>,
-    ) -> (u8, u32, bool) {
+    ) -> Option<(u8, u32, bool)> {
         let (x, y) = (4 * x, 4 * y);
         let source = part(source, (x, y));
         let around = Modes::new(bench.around::<8, 4>((x, y), edges));
         let measure = |p: &[[u8; 4]; 4]| satd_4x4(&source, p);
         let (mode, predicted, cost) = self.best_mode(&around, edges, expected, measure);
+        if cost >= limit {
+            return None;
+        }
         let coded = code_4x4(&source, &predicted, &self.intra, levels);
         bench.put(x, y, coded.as_ref().unwrap_or(&predicted));
-        (mode, cost, coded.is_some())
+        Some((mode, cost, coded.is_some()))
     }
 
     /// The same for the 8x8 block there.
@@ -206,17 +247,20 @@ impl Analyst {
         source: &[[u8; 16]; 16],
         bench: &mut Bench,
         (x, y, edges): (usize, usize, Edges),
-        expected: u8,
+        (expected, limit): (u8, u32),
         levels: &mut Vec<i16>,
-    ) -> (u8, u32, bool) {
+    ) -> Option<(u8, u32, bool)> {
         let (x, y) = (4 * x, 4 * y);
         let source = part(source, (x, y));
         let around = Modes::new(filtered(&bench.around::<16, 8>((x, y), edges)));
         let measure = |p: &[[u8; 8]; 8]| satd_8x8(&source, p);
         let (mode, predicted, cost) = self.best_mode(&around, edges, expected, measure);
+        if cost >= limit {
+            return None;
+        }
         let coded = code_8x8(&source, &predicted, &self.intra, levels);
         bench.put(x, y, coded.as_ref().unwrap_or(&predicted));
-        (mode, cost, coded.is_some())
+        Some((mode, cost, coded.is_some()))
     }
 
     /// The mode whose prediction costs least by `measure` and its bits.

@@ -183,6 +183,40 @@ fn forward_transforms_equal_their_twins() {
 }
 
 #[test]
+fn the_inverse_transform_equals_its_twin() {
+    let mut noise = Noise(9);
+    let check = |d: &[i32; 64], prediction: &[[u8; 8]; 8]| {
+        let twin = transform::add_8x8(d, prediction);
+        for at in sets() {
+            assert_eq!(add_8x8(at, d, prediction), twin, "{at:?} {d:?}");
+        }
+    };
+    // How many quarters of a coefficient a sum may have: nine where both its places are odd.
+    let quarters = |p: usize| ((2 + p / 8 % 2) * (2 + p % 2)) as i32;
+    // One alone as large as may be, either way.
+    for p in 0..64 {
+        for sign in [-1, 1] {
+            let mut d = [0; 64];
+            d[p] = sign * (4 * 32_704 / quarters(p));
+            check(&d, &noise.samples());
+        }
+    }
+    // And as many as have room together, from few large ones to many small ones.
+    for n in 0..if cfg!(miri) { 20 } else { 2000 } {
+        let (mut d, mut left) = ([0; 64], 4 * 32_704);
+        for _ in 0..64 {
+            let p = noise.next() as usize % 64;
+            let most = (left / quarters(p)).min(32_704 >> (n % 12));
+            if d[p] == 0 && most > 0 {
+                d[p] = noise.next() as i32 % (2 * most + 1) - most;
+                left -= d[p].abs() * quarters(p);
+            }
+        }
+        check(&d, &noise.samples());
+    }
+}
+
+#[test]
 fn levels_equal_their_twins() {
     // Every value a coefficient can have, at each shift, by the ends of the multipliers' range.
     for at in sets() {

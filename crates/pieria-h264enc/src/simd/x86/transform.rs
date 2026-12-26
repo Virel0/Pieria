@@ -1,12 +1,14 @@
-//! The forward transforms and quantisation, with SSE4.1 (and the SSE2 and SSSE3 it implies).
+//! The transforms and quantisation, with SSE4.1 (and the SSE2 and SSSE3 it implies).
 
 use std::arch::x86_64::{
-    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_cvtsi32_si128, _mm_loadu_si128,
-    _mm_mulhi_epu16, _mm_mullo_epi16, _mm_packs_epi32, _mm_set1_epi32, _mm_setzero_si128,
-    _mm_shuffle_epi32, _mm_sign_epi16, _mm_slli_epi16, _mm_srai_epi16, _mm_srl_epi32,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si64,
+    _mm_loadu_si128, _mm_mulhi_epu16, _mm_mullo_epi16, _mm_packs_epi32, _mm_packus_epi16,
+    _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_sign_epi16,
+    _mm_slli_epi16, _mm_srai_epi16, _mm_srl_epi32, _mm_storeu_si128, _mm_sub_epi16,
+    _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
+use super::load_8;
 use super::measures::{mix_1, mix_2, mix_4};
 
 /// [`crate::transform::forward_4x4`] on x86-64.
@@ -19,6 +21,12 @@ pub(in crate::simd) fn forward_4x4(r: &[[i16; 4]; 4]) -> [i16; 16] {
 #[inline(always)]
 pub(in crate::simd) fn forward_8x8(r: &[[i16; 8]; 8]) -> [i16; 64] {
     checked!(forward_8x8_sse41(r))
+}
+
+/// [`crate::transform::add_8x8`] on x86-64.
+#[inline(always)]
+pub(in crate::simd) fn add_8x8(d: &[i32; 64], prediction: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    checked!(add_8x8_sse41(d, prediction))
 }
 
 /// [`crate::quant::levels_twin`] on x86-64.
@@ -144,6 +152,54 @@ fn forward_8x8_sse41(r: &[[i16; 8]; 8]) -> [i16; 64] {
         .zip(forward_8(turned(once)))
     {
         store(into, v);
+    }
+    out
+}
+
+/// One pass of the 8x8 inverse transform, eight columns at once, as [`crate::transform`]'s
+/// `inverse_8`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn inverse_8([d0, d1, d2, d3, d4, d5, d6, d7]: [__m128i; 8]) -> [__m128i; 8] {
+    let add = |a, b| _mm_add_epi16(a, b);
+    let sub = |a, b| _mm_sub_epi16(a, b);
+    let one = |v| _mm_srai_epi16::<1>(v);
+    let two = |v| _mm_srai_epi16::<2>(v);
+    let (a0, a4) = (add(d0, d4), sub(d0, d4));
+    let (a2, a6) = (sub(one(d2), d6), add(d2, one(d6)));
+    let (b0, b2, b4, b6) = (add(a0, a6), add(a4, a2), sub(a4, a2), sub(a0, a6));
+    let a1 = sub(sub(d5, d3), add(d7, one(d7)));
+    let a3 = sub(add(d1, d7), add(d3, one(d3)));
+    let a5 = add(sub(d7, d1), add(d5, one(d5)));
+    let a7 = add(add(d3, d5), add(d1, one(d1)));
+    let (b1, b7) = (add(a1, two(a7)), sub(a7, two(a1)));
+    let (b3, b5) = (add(a3, two(a5)), sub(two(a3), a5));
+    [
+        add(b0, b7),
+        add(b2, b5),
+        add(b4, b3),
+        add(b6, b1),
+        sub(b6, b1),
+        sub(b4, b3),
+        sub(b2, b5),
+        sub(b0, b7),
+    ]
+}
+
+#[target_feature(enable = "sse4.1")]
+fn add_8x8_sse41(d: &[i32; 64], prediction: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    let mut rows = [_mm_setzero_si128(); 8];
+    for (row, d) in rows.iter_mut().zip(d.as_chunks::<8>().0) {
+        *row = load(&d.map(|d| d as i16));
+    }
+    let sums = inverse_8(turned(inverse_8(turned(rows))));
+    let (half, zero) = (_mm_set1_epi16(32), _mm_setzero_si128());
+    let mut out = [[0; 8]; 8];
+    for ((out, sum), line) in out.iter_mut().zip(sums).zip(prediction) {
+        let sum = _mm_srai_epi16::<6>(_mm_add_epi16(sum, half));
+        let line = _mm_unpacklo_epi8(load_8(line, 0), zero);
+        let line = _mm_add_epi16(line, sum);
+        *out = _mm_cvtsi128_si64(_mm_packus_epi16(line, line)).to_le_bytes();
     }
     out
 }

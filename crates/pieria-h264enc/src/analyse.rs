@@ -102,7 +102,9 @@ impl Analyst {
             thrift: steps - qp,
             lambda: Lambda::new(steps),
             intra: Quant::new(qp, true),
-            inter: Quant::new(qp, false),
+            // What small levels of inter blocks keep of a film's grain and soft texture is worth
+            // their bits, but at the coarsest quantiser there are none to spare.
+            inter: Quant::new(qp, qp < MAX_QP),
         }
     }
 
