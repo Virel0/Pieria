@@ -13,6 +13,7 @@ mod along;
 mod chroma;
 mod deblock;
 mod mc;
+mod rows;
 pub(super) mod stream;
 mod weighted;
 
