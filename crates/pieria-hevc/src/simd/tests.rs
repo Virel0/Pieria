@@ -281,8 +281,15 @@ fn angles<S: Sample + std::fmt::Debug, const N: usize>(r: &mut Random, most: i32
         for swapped in [false, true] {
             let mut a = [[S::default(); N]; N];
             let mut b = a;
-            angular(&refs, angle, swapped, &mut a);
-            intra::angular(&refs, angle, swapped, &mut b);
+            fn whole<S, const N: usize>(block: &mut [[S; N]; N]) -> Target<'_, S> {
+                Target {
+                    data: block.as_flattened_mut(),
+                    at: 0,
+                    stride: N,
+                }
+            }
+            angular::<S, N>(&refs, angle, swapped, whole(&mut a));
+            intra::angular::<S, N>(&refs, angle, swapped, whole(&mut b));
             assert_eq!(a, b, "{N}, angle {angle}, {swapped}");
         }
     }

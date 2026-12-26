@@ -345,13 +345,16 @@ fn angular<S: Sample, const N: usize>(
     data: &mut [S],
 ) {
     let run = if vector {
-        simd::angular
+        simd::angular::<S, N>
     } else {
-        intra::angular
+        intra::angular::<S, N>
     };
-    if let Some(out) = data.as_chunks_mut::<N>().0.first_chunk_mut::<N>() {
-        run(refs, angle, swapped, out);
-    }
+    let to = Target {
+        data,
+        at: 0,
+        stride: N,
+    };
+    run(refs, angle, swapped, to);
 }
 
 /// Writes finished samples as a frame has them: `u` shifted up by `up`, or with `v` as well the

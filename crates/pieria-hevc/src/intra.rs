@@ -199,18 +199,10 @@ impl Around {
         bit_depth: u32,
         to: Target<'_, S>,
     ) {
-        let lines = lines_mut(to.data, to.at, to.stride, N).take(N);
-        let lines = lines.filter_map(|l| l.first_chunk_mut::<N>());
         match mode {
-            0 => self.planar(lines),
-            1 => self.dc(edge, lines),
-            _ => {
-                let mut block = [[S::default(); N]; N];
-                self.angular(mode, edge, (1 << bit_depth) - 1, &mut block);
-                for (to, line) in lines.zip(&block) {
-                    *to = *line;
-                }
-            }
+            0 => self.planar(block::<S, N>(to)),
+            1 => self.dc(edge, block::<S, N>(to)),
+            _ => self.angular::<S, N>(mode, edge, (1 << bit_depth) - 1, to),
         }
     }
 
@@ -288,7 +280,7 @@ impl Around {
         mode: u8,
         edge: bool,
         most: i32,
-        out: &mut [[S; N]; N],
+        to: Target<'_, S>,
     ) {
         let angle = ANGLE
             .get(usize::from(mode).wrapping_sub(2))
@@ -329,7 +321,13 @@ impl Around {
                 *s = other.get(at.wrapping_sub(1)).copied().unwrap_or(corner);
             }
         }
-        simd::angular(&main, angle, !vertical, out);
+        let Target { data, at, stride } = to;
+        let to = Target {
+            data: &mut *data,
+            at,
+            stride,
+        };
+        simd::angular::<S, N>(&main, angle, !vertical, to);
         if edge && angle == 0 {
             // The first column of mode 26, or line of mode 10, follows the other side's slope.
             let first = main.get(N + 1).map_or(0, |&s| i32::from(s));
@@ -337,13 +335,14 @@ impl Around {
                 let v = first + ((i32::from(s) - i32::from(corner)) >> 1);
                 S::new(v.clamp(0, most))
             };
+            let mut lines = block::<S, N>(Target { data, at, stride });
             if vertical {
-                for (line, &o) in out.iter_mut().zip(&other) {
+                for (line, &o) in lines.zip(&other) {
                     if let Some(s) = line.first_mut() {
                         *s = slope(o);
                     }
                 }
-            } else if let Some(line) = out.first_mut() {
+            } else if let Some(line) = lines.next() {
                 *line = other.map(slope);
             }
         }
@@ -358,20 +357,31 @@ fn fours(to: &mut [u16], value: u16) {
     }
 }
 
-/// An angular mode's block, its lines and columns `swapped` for a horizontal one, from `refs`,
-/// `ref` from ref[ −N ] on. The twin of [`simd::angular`].
+/// The `N` lines of the block at `to`.
+#[inline(always)]
+fn block<S: Sample, const N: usize>(to: Target<'_, S>) -> impl Iterator<Item = &mut [S; N]> {
+    let lines = lines_mut(to.data, to.at, to.stride, N).take(N);
+    lines.filter_map(|l| l.first_chunk_mut::<N>())
+}
+
+/// Writes an angular mode's block, its lines and columns `swapped` for a horizontal one, from
+/// `refs`, `ref` from ref[ −N ] on. The twin of [`simd::angular`].
 pub(crate) fn angular<S: Sample, const N: usize>(
     refs: &[u16; 97],
     angle: i32,
     swapped: bool,
-    out: &mut [[S; N]; N],
+    to: Target<'_, S>,
 ) {
+    let mut out = [[S::default(); N]; N];
     if swapped {
-        let mut block = [[S::default(); N]; N];
-        along(refs, angle, &mut block);
-        transpose(&block, out);
+        let mut turned = out;
+        along(refs, angle, &mut turned);
+        transpose(&turned, &mut out);
     } else {
-        along(refs, angle, out);
+        along(refs, angle, &mut out);
+    }
+    for (to, line) in block::<S, N>(to).zip(&out) {
+        *to = *line;
     }
 }
 

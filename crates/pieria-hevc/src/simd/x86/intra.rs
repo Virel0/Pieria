@@ -6,16 +6,17 @@ use std::arch::x86_64::{
 };
 
 use super::{first, load, narrow, narrow_four, put_columns, turned_four};
-use crate::plane::Sample;
+use crate::inter::put::Target;
+use crate::plane::{Sample, lines_mut};
 
 /// [`crate::simd::angular`] with SSE4.1: tiles of eight lines and columns, turned where the
-/// block's are swapped, or one of four.
+/// block's are swapped, or one of four, each written where it goes.
 #[target_feature(enable = "sse4.1")]
 pub(in crate::simd) fn angular<S: Sample, const N: usize>(
     refs: &[u16; 97],
     angle: i32,
     swapped: bool,
-    out: &mut [[S; N]; N],
+    to: Target<'_, S>,
 ) {
     let row = |y: usize, x: usize| {
         let along = (y as i32 + 1) * angle;
@@ -40,7 +41,7 @@ pub(in crate::simd) fn angular<S: Sample, const N: usize>(
         if swapped {
             tile = turned_four(tile);
         }
-        for (line, v) in out.iter_mut().zip(tile) {
+        for (line, v) in lines_mut(to.data, to.at, to.stride, 4).zip(tile) {
             if let Some(line) = line.first_chunk_mut() {
                 narrow_four(v, line);
             }
@@ -54,12 +55,13 @@ pub(in crate::simd) fn angular<S: Sample, const N: usize>(
                 *v = row(y + i, x);
             }
             let [down, across] = if swapped { [x, y] } else { [y, x] };
-            let to = out.iter_mut().skip(down);
-            let to = to.filter_map(|l| l.get_mut(across..)?.first_chunk_mut::<8>());
+            let at = to.at + down * to.stride + across;
+            let lines = lines_mut(to.data, at, to.stride, 8);
+            let lines = lines.filter_map(|l| l.first_chunk_mut::<8>());
             if swapped {
-                put_columns(&tile, to);
+                put_columns(&tile, lines);
             } else {
-                for (to, v) in to.zip(tile) {
+                for (to, v) in lines.zip(tile) {
                     narrow(v, to);
                 }
             }

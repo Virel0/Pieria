@@ -272,14 +272,14 @@ pub(crate) fn angular<S: Sample, const N: usize>(
     refs: &[u16; 97],
     angle: i32,
     swapped: bool,
-    out: &mut [[S; N]; N],
+    to: Target<'_, S>,
 ) {
     #[cfg(target_arch = "x86_64")]
     if x86::has_sse41() {
         // SAFETY: as in `across_words`.
-        return unsafe { x86::angular(refs, angle, swapped, out) };
+        return unsafe { x86::angular::<S, N>(refs, angle, swapped, to) };
     }
-    intra::angular(refs, angle, swapped, out);
+    intra::angular::<S, N>(refs, angle, swapped, to);
 }
 
 /// Offsets a line of samples, `lines` its own and its neighbours', as [`sao::edge_line`] does.
