@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rate: rate(quality)?,
         between: rest.get(2).map_or(Ok(3), |b| b.parse())?,
         reconstruction: recon.is_some(),
+        sample_aspect_ratio: None,
     };
     let threads = match rest.first().map(String::as_str) {
         None | Some("default") => default_threads(),
