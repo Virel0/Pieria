@@ -11,6 +11,7 @@ use crate::look::{Costs, Look};
 use crate::params::{Header, PYRAMID, Role, Shape};
 use crate::picture::{self, Output, Picture, Pool, References, Size};
 use crate::plan::{self, Waiting};
+use crate::propagate::{self, Worth};
 use crate::rate::{Control, LAG, Load, Rate};
 use crate::tables::MAX_QP;
 
@@ -75,6 +76,8 @@ pub struct Encoder<'f> {
     last: Option<Arc<Picture>>,
     /// That one at half size.
     anchor: Option<Arc<Look>>,
+    /// How many steps coarser than usual the last P picture was to be.
+    coarser: f64,
     /// What the next picture's header follows on from.
     next: Next,
     control: Control,
@@ -156,6 +159,7 @@ pub fn encode<T>(
         coding: VecDeque::new(),
         last: None,
         anchor: None,
+        coarser: 0.0,
         next: Next::default(),
         control: Control::new(settings.rate, f64::from(den) / f64::from(num)),
         sizes: VecDeque::new(),
@@ -315,7 +319,11 @@ impl Encoder<'_> {
             }
             for _ in 1..run {
                 let references = [before.clone(), after.clone()];
-                self.start(0, Role::B { reference: false }, references)?;
+                self.start(
+                    0,
+                    (Role::B { reference: false }, Worth::default()),
+                    references,
+                )?;
             }
         }
         Ok(())
@@ -326,14 +334,22 @@ impl Encoder<'_> {
     fn between(&mut self, count: usize, [before, after]: References) -> Result<(), Error> {
         let middle = count / 2;
         let around = [before.clone(), after.clone()];
-        let middle_one = self.start(middle, Role::B { reference: true }, around)?;
+        let middle_one = self.start(
+            middle,
+            (Role::B { reference: true }, Worth::default()),
+            around,
+        )?;
         for n in 0..count - 1 {
             let references = if n < middle {
                 [before.clone(), middle_one.clone()]
             } else {
                 [middle_one.clone(), after.clone()]
             };
-            self.start(0, Role::B { reference: false }, references)?;
+            self.start(
+                0,
+                (Role::B { reference: false }, Worth::default()),
+                references,
+            )?;
         }
         Ok(())
     }
@@ -342,7 +358,17 @@ impl Encoder<'_> {
     fn code(&mut self, at: usize, role: Role) -> Result<(), Error> {
         let before = self.last.take().filter(|_| role == Role::P);
         self.anchor = self.waiting.get(at).map(|w| Arc::clone(&w.look));
-        self.last = self.start(at, role, [before, None])?;
+        // The runs after it are taken to be as long as this one.
+        let run = if role == Role::P {
+            at
+        } else {
+            self.shape.between
+        } + 1;
+        let after = self.waiting.iter().skip(at + 1).take_while(|w| !w.key);
+        let looks = self.waiting.get(at).into_iter().chain(after);
+        let looks: Vec<&Look> = looks.map(|w| &*w.look).collect();
+        let worth = propagate::worth(&looks, run, self.control.distortion());
+        self.last = self.start(at, (role, worth), [before, None])?;
         Ok(())
     }
 
@@ -350,7 +376,7 @@ impl Encoder<'_> {
     fn start(
         &mut self,
         at: usize,
-        role: Role,
+        (role, worth): (Role, Worth),
         references: References,
     ) -> Result<Option<Arc<Picture>>, Error> {
         self.wait(self.most - 1)?;
@@ -364,7 +390,9 @@ impl Encoder<'_> {
             self.work_until(|| size.get().is_some())?;
             self.control.done(size.get().copied().unwrap_or_default());
         }
-        let quantiser = self.control.next(waiting.load(role), &self.after());
+        let mut load = waiting.load(role);
+        load.shift = self.shift(role, &worth);
+        let quantiser = self.control.next(load, &self.after());
         let Waiting {
             source,
             look,
@@ -396,7 +424,7 @@ impl Encoder<'_> {
         let picture = Picture::new(
             &self.shape,
             header,
-            (source, look),
+            (source, look, worth),
             distance,
             [quantiser.most.min(self.shape.most), quantiser.expected],
             (pool, self.settings.reconstruction),
@@ -412,8 +440,20 @@ impl Encoder<'_> {
         Ok(Some(picture))
     }
 
+    /// How many steps coarser than usual a picture of `role` and `worth` is to be.
+    fn shift(&mut self, role: Role, worth: &Worth) -> f64 {
+        match role {
+            Role::Key => worth.coarser(true),
+            Role::P => {
+                self.coarser = worth.coarser(false);
+                self.coarser
+            }
+            Role::B { .. } => 0.0,
+        }
+    }
+
     /// What the control may count on to follow the picture just taken from those waiting: P and B
-    /// pictures in turn, but for the key ones.
+    /// pictures in turn, but for the key ones, and P pictures worth as much as the last.
     fn after(&self) -> Vec<Load> {
         let turn = self.shape.between + 1;
         let role = |(at, w): (usize, &Waiting)| match (w.key, at % turn == 0) {
@@ -422,7 +462,15 @@ impl Encoder<'_> {
             _ => Role::B { reference: false },
         };
         let waiting = self.waiting.iter().enumerate();
-        waiting.map(|(at, w)| w.load(role((at, w)))).collect()
+        let load = |(at, w): (usize, &Waiting)| {
+            let role = role((at, w));
+            let shift = if role == Role::P { self.coarser } else { 0.0 };
+            Load {
+                shift,
+                ..w.load(role)
+            }
+        };
+        waiting.map(load).collect()
     }
 
     /// Codes until at most `left` of the pictures started aren't done.
@@ -541,7 +589,11 @@ mod tests {
                 let picture = Picture::new(
                     &encoder.shape,
                     last.header,
-                    (pool.source(&y, &uv, 64), Arc::clone(&last.look)),
+                    (
+                        pool.source(&y, &uv, 64),
+                        Arc::clone(&last.look),
+                        Worth::default(),
+                    ),
                     [0; 2],
                     [10_000, 0],
                     (pool, false),
@@ -597,6 +649,52 @@ mod tests {
             let times = left[1] / left[0];
             assert!((2.0..4.0).contains(&times), "{times:.2}");
             Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn what_stands_still_is_coded_finer_for_the_pictures_after() {
+        let (width, height) = (128, 64);
+        let settings = Settings {
+            width: width as u32,
+            height: height as u32,
+            frame_rate: (25, 1),
+            sample_aspect_ratio: None,
+            rate: Rate::Bits {
+                target: 400_000,
+                most: 400_000,
+                buffer: 800_000,
+            },
+            between: 3,
+            reconstruction: false,
+        };
+        let uv = [128; 128 * 32];
+        encode(settings, Threads::new(1), &Limits::default(), |encoder| {
+            for n in 0..=plan::AHEAD {
+                // Noise that is another in every picture on the right alone.
+                let sample = |at: usize| {
+                    let n = if at % width < width / 2 { 0 } else { n };
+                    ((at + 1) * (n + 3) * 7919 % 251) as u8
+                };
+                let y: Vec<u8> = (0..width * height).map(sample).collect();
+                encoder.push(&Frame { y: &y, uv: &uv }, false)?;
+            }
+            // The key picture is on its way, and so is the first P picture.
+            let worth = &encoder.last.as_ref().unwrap().worth;
+            let [left, right] = [8, 14].map(|at| worth.finer(at));
+            assert!(left > 1024 && right < -1024, "{left} {right}");
+            let worth = Arc::clone(encoder.last.as_ref().unwrap());
+            let shift = encoder.shift(Role::Key, &worth.worth);
+            assert!(shift < 0.0 && shift == worth.worth.coarser(true));
+            let worth = &worth.worth;
+            assert_eq!(encoder.coarser, worth.coarser(false));
+            let after = encoder.after();
+            let shifts = after.iter().filter(|l| l.role == Role::P).map(|l| l.shift);
+            assert!(
+                encoder.coarser < 0.0 && shifts.eq(vec![encoder.coarser; after.len().div_ceil(4)])
+            );
+            encoder.finish()
         })
         .unwrap();
     }

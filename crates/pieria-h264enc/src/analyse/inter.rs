@@ -6,7 +6,7 @@ mod moves;
 
 use bounds::{uneven, usual};
 pub(super) use moves::motion;
-use moves::{Moves, chroma_by};
+use moves::{Moves, chroma_by, list_bits, split_bits};
 
 use super::{Analyst, Coded, From, Near};
 use crate::blocks::{Pattern, code_inter, code_inter_chroma, part, place};
@@ -33,27 +33,8 @@ const TRY_B_INTRA: u32 = 256;
 const P_INTRA: u32 = 3;
 const B_INTRA: u32 = 16;
 
-/// Bits of an inter type, but for those of its parts, about: in a B picture with what it costs the
-/// macroblocks after it that their vectors are no longer the one direct prediction goes by.
-fn split_bits(b: bool, split: Split) -> u32 {
-    match (b, split) {
-        (false, Split::Whole) => 1,
-        (false, Split::Quarters) => 7,
-        (false, _) => 3,
-        (true, Split::Whole) => 4,
-        (true, _) => 6,
-    }
-}
-
-/// Bits a B partition takes to say that it predicts from `lists`, about.
-fn list_bits(split: Split, lists: Lists) -> u32 {
-    match (split, lists) {
-        (Split::Whole, BOTH) => 6,
-        (Split::Quarters, BOTH) => 5,
-        (Split::Whole | Split::Quarters, _) => 3,
-        _ => 0,
-    }
-}
+/// The lists and vectors of a whole macroblock.
+type Whole = (Lists, [Vector; 2]);
 
 /// The bits of direct prediction, of a macroblock or an 8x8 block, about.
 const DIRECT_BITS: u32 = 1;
@@ -124,20 +105,25 @@ impl Analyst {
                 ..self.moved(&bench, &direct, true, out)
             };
         }
-        let moves = self.chosen(&bench, skip);
+        let (mut moves, whole) = self.whole(&bench, skip);
         let (least, more) = match bench.b() {
             true => (TRY_B_INTRA, B_INTRA),
             false => (TRY_P_INTRA, P_INTRA),
         };
-        let limit = moves.cost.saturating_sub(self.lambda.of(more));
-        if limit > self.lambda.of(least) {
-            // Smaller intra blocks gain nothing here for their time.
-            let whole = self.best_16x16(&source.y, near);
-            if whole.cost < limit {
-                let luma = self.whole_intra(&source.y, whole, out);
-                return self.with_intra_chroma(source, near, luma, out);
-            }
+        let limit = |moves: &Moves| moves.cost.saturating_sub(self.lambda.of(more));
+        let (start, most) = (out.len(), limit(&moves));
+        let intra = (most > self.lambda.of(least))
+            .then(|| self.intra_under(most, &source.y, near, out))
+            .flatten();
+        // Where intra does much better, partitions seldom do better still, and take long to try.
+        let settled = intra.as_ref().is_some_and(|i| 8 * i.cost <= 7 * most);
+        if let Some(whole) = whole.filter(|_| !settled) {
+            self.partitions(&bench, whole, &mut moves);
         }
+        if let Some(luma) = intra.filter(|i| i.cost < limit(&moves)) {
+            return self.with_intra_chroma(source, near, luma, out);
+        }
+        out.truncate(start);
         // Without levels, what may go unsaid does.
         let skips = match moves.kind {
             Kind::Inter(split) => {
@@ -230,8 +216,9 @@ impl Analyst {
         Some(inter(mb, Samples { y, c }, moves.cost))
     }
 
-    /// The best inter prediction, the vectors `skip` being ones to start from.
-    fn chosen(&self, bench: &Bench<'_>, skip: [Vector; 2]) -> Moves {
+    /// The best inter prediction of the macroblock as one, the vectors `skip` being ones to start
+    /// from, and what smaller partitions start from if they are worth a try.
+    fn whole(&self, bench: &Bench<'_>, skip: [Vector; 2]) -> (Moves, Option<Whole>) {
         let starts = bench.near.motion.each_ref().map(|around| {
             let ([left, _], [above, _]) = (around.left, around.above);
             [left, above, around.above_right]
@@ -269,15 +256,13 @@ impl Analyst {
             best = direct;
         }
         let whole_does = if bench.b() { TRY_B_PARTS } else { TRY_P_PARTS };
-        if best.cost > self.lambda.of(whole_does) && uneven(&bench.source.y, &best.y) {
-            self.partitions(bench, (whole.lists, whole.mv), &mut best);
-        }
-        best
+        let parts = best.cost > self.lambda.of(whole_does) && uneven(&bench.source.y, &best.y);
+        (best, parts.then_some((whole.lists, whole.mv)))
     }
 
     /// Tries vectors for each quarter from the lists of the `whole` macroblock's best, and for the
     /// halves where the quarters' suggest it, and puts what costs less than `best` in its place.
-    fn partitions(&self, bench: &Bench<'_>, whole: (Lists, [Vector; 2]), best: &mut Moves) {
+    fn partitions(&self, bench: &Bench<'_>, whole: Whole, best: &mut Moves) {
         let quarters = self.split(bench, Split::Quarters, &[whole; 4]);
         let quarter = |b: usize| {
             let lists = quarters.lists.get(b).copied().unwrap_or(0);

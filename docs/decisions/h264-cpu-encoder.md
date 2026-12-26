@@ -15,8 +15,10 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and Chau 2002 (hexagon search),
   Meenderinck et al. 2009 (the wave of rows), Kamaci, Altunbasak and Mersereau 2005 (a picture's
   bits as a power of its quantiser's step), and Shannon 1948 (the rate of Gaussian noise at a
-  distortion, which the look ahead's cost is), and Wang, Bovik, Sheikh and Simoncelli 2004 and Yeo,
-  Tan and Tan 2013 (SSIM, and quantisers that follow it). No source of x264, OpenH264, the JM
+  distortion, which the look ahead's cost is), Wang, Bovik, Sheikh and Simoncelli 2004 and Yeo,
+  Tan and Tan 2013 (SSIM, and quantisers that follow it), Yang, Zhu, Fan and Peng 2013 (how far a
+  loss goes on into the pictures predicted from it), and Shoham and Gersho 1988 (bits shared so that
+  the last ones mend as much everywhere). No source of x264, OpenH264, the JM
   reference software, FFmpeg or any other encoder or decoder is read, nor descriptions of their
   code. ffmpeg and libx264 are run as black boxes, to check streams and to compare with.
 - **Tools used:** High profile; I, P and B pictures; all of Intra 4x4, 8x8, 16x16 and chroma
@@ -31,11 +33,13 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   scaling matrices and other formats than 8-bit 4:2:0: each costs time at this speed, or no job
   asks for it. Odd sizes are refused, as 4:2:0 cropping goes by two samples.
 - **B pictures: up to three in a row, the middle one a reference for the others.** Without that
-  reference, BD-rate by SSIM of all planes against libx264 was 2 points better on one clip, 4
-  worse on another and the same on a third, so it pays a little; it holds four pictures in a
-  decoder instead of two, which the level written counts. A run is as long as costs the least for
-  each picture by the look ahead. Always taking three lost 38 % by SSIM on a pattern scrolling two
-  thirds of a sample a picture, where every third picture is whole samples away.
+  reference, BD-rate by SSIM of all planes against libx264 was 2 points better on one clip, 4 worse
+  on another and the same on a third, so it pays a little; it holds four pictures in a decoder
+  instead of two, which the level written counts. A run is as long as costs the least for each
+  picture by the look ahead, or up to a quarter more than a shorter one: B pictures are coded
+  coarser, and leave more to the others than the look ahead's costs say. Always taking three lost
+  38 % by SSIM on a pattern scrolling two thirds of a sample a picture, where every third picture is
+  whole samples away.
 - **A look ahead** at half the width and height: each picture's cost to predict from itself and
   from the one before, by a small search, as tasks for the same threads. Twelve pictures wait for
   it. It chooses the runs, tells scene cuts, gives the rate control its costs, and gives the
@@ -79,6 +83,21 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   and what its rest takes is told from the steps that holding back added, not from those of the
   macroblocks' own: with these a clip came late that a test holds, or pictures were held back
   needlessly. The numbers are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-even.md`.
+- **Quality goes to what others are predicted from.** What a macroblock loses is lost again where
+  later ones are predicted from it. The look ahead has each macroblock's vector to the picture
+  before and what that leaves, so with no search of its own it is followed back, from the twelve
+  pictures waiting to the one about to be coded, how much each macroblock is predicted from. By the
+  rate of Gaussian noise the share `D / (D + E)` of a loss is handed on, where `D` is what coding
+  loses and `E` what the prediction leaves (Yang et al. 2013; Shannon 1948). A key or P picture is
+  coded 2 steps finer for each doubling of what its loss counts for, up to 4 finer or coarser than
+  usual, and a macroblock 1 step for each doubling against its picture's mean. That step and the
+  one for its detail are one sum, held to its range once. Taken at 3, as the model has it, both did
+  worse. It is computed on one thread from costs that don't depend on the threads, and the rate
+  control counts it for the pictures ahead too, so the buffer and the target hold as before.
+- **Scenes share bits.** A scene's quantiser goes four fifths of the way to that of the scenes before,
+  at most 2 steps and less so as it lasts: the last bits then mend about as much in each (Shoham and
+  Gersho 1988). Pictures too dear for any quantiser don't count, as one of
+  the buffer's tests failed with them.
 - **A picture has a most it may take,** from its model, the buffer and the level (A.3.3), and the
   macroblocks still to come go coarser when those done say that it would pass it. What a row may
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
@@ -159,15 +178,15 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   the picture's edges repeated beside them and are read where they lie. The first version copied
   the lines a row's vectors can reach into a window for each row, some 20 MB a picture and
   reference at 1080p, which B pictures would have doubled.
-- **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops
-  a profile put first: sums of absolute and transformed differences, the samples at half places,
-  the forward transforms and quantisation, and the edge filters, which were left out at first and
-  then took 7 to 10 % of the time on films, where libx264's take 1 to 2. Each gives its twin's
-  bits, so the streams stay as they were. The arrays it is given have fixed sizes, so no window
-  over a plane is needed; one more reads a block and a place in a plane as slices, for the look
-  ahead. Left in plain Rust, as each takes under 3 % of the time, or the compiler already uses
-  vector instructions for it: the intra predictors, the inverse transforms and the sums of squares.
-  AVX2 waits for a machine that has it to be measured on. The numbers are in
+- **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops a
+  profile put first: sums of absolute and transformed differences, the samples at half places, the
+  forward transforms, the 8x8 inverse one and quantisation, and the edge filters, which were left
+  out at first and then took 7 to 10 % of the time on films, where libx264's take 1 to 2. Each gives
+  its twin's bits, so the streams stay as they were. The arrays it is given have fixed sizes, so no
+  window over a plane is needed; one more reads a block and a place in a plane as slices, for the
+  look ahead. Left in plain Rust, as each takes under 3 % of the time, or the compiler already uses
+  vector instructions for it: the intra predictors, the 4x4 inverse transform and the sums of
+  squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
   `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`.
 - **Trials are left out where they seldom win,** each choice measured by bits and time, slow-moving
   video first (`docs/benchmarks/2026-12-25-h264-cpu-encoder-trials.md`):
@@ -187,25 +206,40 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   - *Smaller partitions* cost the most, 14 to 24 % of the time, for 0 to 7 % of bits. They are
     tried where the whole macroblock leaves 576 λ of transformed differences in P pictures and
     1152 in B pictures, not 72, which keeps them where they gain most.
-  - *Smaller intra blocks* are tried in key pictures alone, where they are needed. In the others
-    they gained at most half a point.
+  - *Smaller intra blocks* were tried in key pictures alone, as they gained at most half a point in
+    the others on the synthetic clips. On films 8x8 ones gain 6 %, so they are tried there again,
+    where inter prediction leaves 128 λ or more. That comes before smaller partitions: where those
+    were tried in P pictures of films, intra won in 66 to 88 % of the cases all the same, and most
+    of the search for them is now left out.
   - *Quarter samples* are looked at only where a half sample beat the whole one: 2 to 4 % of the
-    time for about a point. Without any, bits rose by 4 to 16 points on four of six jobs.
+    time for about a point. Without any, bits rose by 4 to 16 points on four of six jobs. Of two
+    halves or quarters on opposite sides, the second is left out where the first is better than what
+    there was, which costs next to nothing.
   - *Both transforms, the mean of both pictures, and early skipping no earlier* stay: each costs
     more bits than its time is worth.
   - *A shorter search and four neighbours instead of eight* stay out: they saved up to 5 %, but
     a test shows moves they miss. In B pictures, which few or none are predicted from, the last
     whole-sample step looks at only those diagonal neighbours that lie next to a better one of the
     four others. That pays for part of the quantisers above.
+- **Small levels of inter blocks are kept** from two thirds of a step on, as those of intra blocks
+  are, and not only from five sixths: 1 to 3 % fewer bits by SSIM and 6 to 11 % by VMAF. Not at the
+  coarsest quantiser, where every bit is needed elsewhere, nor in chroma, which gained nothing.
 - **Speed is judged on films too,** at the rates the host app uses for them, since synthetic clips
   at higher rates hid that films took more time than libx264. What was done about it writes the
   same bytes: the edge filters above; no transform for a block whose error costs less than the
   cheapest level, which could only be thrown away again; and no transformed difference summed
   twice. Everything tried that changes the bytes lost bits on some film and stayed out. So Sintel
   takes 0.79 to 0.85 of libx264's processor time, and Big Buck Bunny 0.91 at 1080 lines but 1.08 to
-  1.12 at 720. By SSIM both films take 10 to 23 % more bits than libx264's, though by VMAF at most
-  6 % more. Next is quality at no time: with `mbtree` and its look ahead off, libx264 loses 12 to
-  22 % by SSIM on films. The numbers are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-films.md`.
+  1.12 at 720. By SSIM both films took 10 to 23 % more bits than libx264's, though by VMAF at most
+  6 % more. The numbers are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-films.md`.
+- **Quality is judged on films too.** Quality for what others are predicted from, 8x8 intra blocks
+  in P and B pictures, longer runs of B pictures, small levels and shared bits together took films
+  from about 21 % more bits than libx264 by SSIM to about 3 % fewer. Each constant was set on two
+  films and three synthetic clips together. Scenes kept aside, coded once at the end, gained as
+  much, but had been further behind and still take 5 to 17 % more. About half of
+  that is how bits are shared among scenes: against libx264 at a constant quality, our constant
+  quantisers take 6 and 12 % more on two of them
+  (`docs/benchmarks/2026-12-26-h264-cpu-encoder-quality.md`).
 - **Timings are the mean of four layouts of the code,** as where the compiler puts functions moves
   them by 3 to 6 %, more than most changes do.
 - **The look ahead samples large pictures:** from 900 macroblocks on it goes by every other one,

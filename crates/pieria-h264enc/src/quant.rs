@@ -42,9 +42,9 @@ const PRODUCT_8: [u64; 8] = [256, 289, 160, 289, 256, 289, 160, 289];
 struct Factors {
     /// Of 2^15 in a 4x4 block, and 2^16 in an 8x8 one.
     by_4x4: [i16; 16],
-    norm_4x4: [i32; 16],
+    norm_4x4: [i16; 16],
     by_8x8: [i16; 64],
-    norm_8x8: [i32; 64],
+    norm_8x8: [i16; 64],
 }
 
 /// The column of [`NORM_8X8`] of the place at row `i`, column `j` (8-317).
@@ -81,7 +81,7 @@ static FACTORS: [Factors; 6] = {
             // 2^16 · 256 / (p q V), the products in thirty-seconds, to the nearest.
             let under = PRODUCT_8[i] * PRODUCT_8[j] * v;
             all[m].by_8x8[p] = (((1 << 34) + under / 2) / under) as i16;
-            all[m].norm_8x8[p] = v as i32;
+            all[m].norm_8x8[p] = v as i16;
             if p < 16 {
                 let (i, j) = (p / 4, p % 4);
                 let class = if i % 2 == 0 && j % 2 == 0 {
@@ -95,7 +95,7 @@ static FACTORS: [Factors; 6] = {
                 // 2^15 · 64 / (p q V), to the nearest.
                 let under = PRODUCT_4[i] * PRODUCT_4[j] * v;
                 all[m].by_4x4[p] = (((1 << 21) + under / 2) / under) as i16;
-                all[m].norm_4x4[p] = v as i32;
+                all[m].norm_4x4[p] = v as i16;
             }
             p += 1;
         }
@@ -148,10 +148,10 @@ pub(crate) struct Quant {
     factors: &'static Factors,
     /// `QP / 6`.
     shift: u32,
-    /// What is added before the shift, in sixths of what one more level takes: two for intra
-    /// blocks and one for inter ones, so that values under two thirds and five sixths of it
-    /// give no level. The rounding offsets follow Sullivan and Sun, "On dead-zone plus uniform
-    /// threshold scalar quantization" (VCIP 2005).
+    /// What is added before the shift, in sixths of what one more level takes: two or one, so
+    /// that values under two thirds or five sixths of it give no level. The rounding offsets
+    /// follow Sullivan and Sun, "On dead-zone plus uniform threshold scalar quantization" (VCIP
+    /// 2005).
     sixths: i32,
 }
 
@@ -179,8 +179,9 @@ pub(crate) fn levels_twin<const N: usize>(
 }
 
 impl Quant {
-    /// The quantiser at `qp`, 0 to 51, of intra or inter blocks.
-    pub(crate) fn new(qp: u8, intra: bool) -> Self {
+    /// The quantiser at `qp`, 0 to 51, which gives levels from two thirds of one on if `low`, or
+    /// else from five sixths on.
+    pub(crate) fn new(qp: u8, low: bool) -> Self {
         let [f0, f1, f2, f3, f4, f5] = &FACTORS;
         let factors = match qp % 6 {
             0 => f0,
@@ -193,7 +194,7 @@ impl Quant {
         Self {
             factors,
             shift: u32::from(qp / 6),
-            sixths: if intra { 2 } else { 1 },
+            sixths: if low { 2 } else { 1 },
         }
     }
 
@@ -241,7 +242,7 @@ impl Quant {
     pub(crate) fn scaled_4x4(&self, levels: &[i16; 16]) -> [i32; 16] {
         let mut out = [0; 16];
         for ((out, &l), &v) in out.iter_mut().zip(levels).zip(&self.factors.norm_4x4) {
-            *out = (i32::from(l) * v) << self.shift;
+            *out = (i32::from(l) * i32::from(v)) << self.shift;
         }
         out
     }
@@ -257,7 +258,7 @@ impl Quant {
     pub(crate) fn scaled_8x8(&self, levels: &[i16; 64]) -> [i32; 64] {
         let mut out = [0; 64];
         for ((out, &l), &v) in out.iter_mut().zip(levels).zip(&self.factors.norm_8x8) {
-            *out = (((i32::from(l) * v) << self.shift) + 2) >> 2;
+            *out = (((i32::from(l) * i32::from(v)) << self.shift) + 2) >> 2;
         }
         out
     }
@@ -266,7 +267,7 @@ impl Quant {
     #[inline(always)]
     fn dc(&self) -> (i32, i32) {
         let ([by, ..], [norm, ..]) = (&self.factors.by_4x4, &self.factors.norm_4x4);
-        (i32::from(*by), *norm)
+        (i32::from(*by), i32::from(*norm))
     }
 
     /// The levels of Intra_16x16's luma DC terms `w`, transformed ([`crate::transform`]).

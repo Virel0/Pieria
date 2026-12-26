@@ -75,6 +75,19 @@ impl Costs {
     }
 }
 
+/// What is found of a picture against another.
+#[derive(Debug)]
+struct Found {
+    costs: Costs,
+    /// By macroblock.
+    vectors: Vec<Vector>,
+    /// The squares the vector of each leaves, or [`NOTHING`].
+    left: Vec<u32>,
+}
+
+/// Stands for what is left of a macroblock that the samples beside it predict better.
+pub(crate) const NOTHING: u32 = u32::MAX;
+
 /// What is told of a picture by all its samples.
 #[derive(Debug)]
 struct Whole {
@@ -94,8 +107,8 @@ pub(crate) struct Look {
     pub(crate) detail: i32,
     /// What it is in all, worked out by the first thread to ask.
     whole: OnceLock<Whole>,
-    /// Against the picture before it: the costs, and the vector of each macroblock.
-    found: OnceLock<(Costs, Vec<Vector>)>,
+    /// Against the picture before it.
+    found: OnceLock<Found>,
 }
 
 impl Look {
@@ -163,14 +176,28 @@ impl Look {
 
     /// Its costs against the picture before it, once [`Look::measure`] has run.
     pub(crate) fn costs(&self) -> Option<Costs> {
-        self.found.get().map(|(costs, _)| *costs)
+        self.found.get().map(|found| found.costs)
     }
 
     /// The vectors of macroblock row `row` against the picture before it, in whole samples at
     /// half size, once [`Look::measure`] has run.
     pub(crate) fn vectors(&self, row: usize) -> &[Vector] {
-        let all = self.found.get().map_or(&[][..], |(_, vectors)| vectors);
+        let all = self.found.get().map_or(&[][..], |found| &found.vectors);
         all.chunks(self.columns.max(1)).nth(row).unwrap_or_default()
+    }
+
+    /// The same for the macroblock at (`column`, `row`), and the sum of the squares it leaves:
+    /// [`NOTHING`] where the samples beside it do better.
+    pub(crate) fn moved(&self, (column, row): (usize, usize)) -> (Vector, u32) {
+        let at = row * self.columns + column;
+        let found = self.found.get();
+        let of = found.and_then(|f| f.vectors.get(at).copied().zip(f.left.get(at).copied()));
+        of.unwrap_or(([0; 2], NOTHING))
+    }
+
+    /// Its columns and rows of macroblocks.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.columns, self.rows)
     }
 
     /// How many macroblocks it has.
@@ -197,7 +224,7 @@ impl Look {
 
     /// Works out what there is to find, from nothing but itself if there is no picture `before` it.
     pub(crate) fn measure(&self, before: Option<&Look>) {
-        self.found.get_or_init(|| self.against(before));
+        self.found.get_or_init(|| self.find(before, self.every()));
     }
 
     /// Where the block of `N` samples a side at (`x`, `y`) starts in `y`, if it is all in the
@@ -248,17 +275,25 @@ impl Look {
         }
     }
 
-    /// The same by one macroblock in `every`, spread over all rows and columns as new things come
-    /// in at the edges: the others have the vector of the one before.
+    /// The same by one macroblock in `every`.
     fn by_some(&self, other: Option<&Look>, every: usize) -> (Costs, Vec<Vector>) {
+        let found = self.find(other, every);
+        (found.costs, found.vectors)
+    }
+
+    /// What is found of it against `other` by one macroblock in `every`, spread over all rows and
+    /// columns as new things come in at the edges: the others have what the one before has.
+    fn find(&self, other: Option<&Look>, every: usize) -> Found {
         let (mut costs, mut looked) = (Costs::default(), 0);
         let mut vectors: Vec<Vector> = Vec::with_capacity(self.rows * self.columns);
+        let mut all_left = Vec::with_capacity(self.rows * self.columns);
         let drift = other.map_or([0; 2], |other| self.drift(other));
         for row in 0..self.rows {
-            let mut left = [0; 2];
+            let (mut left, mut leaves) = ([0; 2], NOTHING);
             for column in 0..self.columns {
                 if !(3 * row + column).is_multiple_of(every) {
                     vectors.push(left);
+                    all_left.push(leaves);
                     continue;
                 }
                 looked += 1;
@@ -278,6 +313,7 @@ impl Look {
                     };
                     let (mv, cost) = other.search(&block, at, [left, near(0), near(1), drift]);
                     left = mv;
+                    leaves = if cost <= intra { cost } else { NOTHING };
                     inter = inter.min(cost);
                 }
                 costs.intra += u64::from(rate(intra, EVEN) + LEAST);
@@ -289,9 +325,14 @@ impl Look {
                     *sum += u64::from(rate(left, COARSE));
                 }
                 vectors.push(left);
+                all_left.push(leaves);
             }
         }
-        (costs.of_all(looked, self.blocks()), vectors)
+        Found {
+            costs: costs.of_all(looked, self.blocks()),
+            vectors,
+            left: all_left,
+        }
     }
 
     /// What the best of a flat, a vertical and a horizontal prediction leaves of the block at

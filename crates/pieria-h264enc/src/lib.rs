@@ -37,6 +37,7 @@ mod picture;
 mod pixels;
 mod plan;
 mod plane;
+mod propagate;
 mod quant;
 mod rate;
 mod row;

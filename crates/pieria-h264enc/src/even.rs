@@ -49,16 +49,17 @@ pub(crate) fn usual(source: &Source, (columns, rows): (usize, usize)) -> i32 {
 }
 
 /// The steps for a macroblock of [`detail`] `own` in a picture where `usual` is usual, whose
-/// others are coded at `steps`. Past the coarsest quantiser every one is as thrifty, and past the
+/// others are coded at `steps`, and which is to be `finer` by as many 4096ths of one for what is
+/// predicted from it. Past the coarsest quantiser every one is as thrifty, and past the
 /// picture's own, `qp`, where it is held back to fewer bits, none is finer.
-pub(crate) fn steps(steps: u8, qp: u8, own: i32, usual: i32) -> u8 {
+pub(crate) fn steps(steps: u8, qp: u8, own: i32, usual: i32, finer: i32) -> u8 {
     if steps >= MAX_QP {
         return steps;
     }
     // To the nearest, the products being in 4096ths.
-    let off = ((own - usual) * STEPS + 2048) >> 12;
-    let finer = if steps > qp { 0 } else { MOST };
-    let steps = i32::from(steps) + off.clamp(-finer, MOST);
+    let off = ((own - usual) * STEPS - finer + 2048) >> 12;
+    let least = if steps > qp { 0 } else { -MOST };
+    let steps = i32::from(steps) + off.clamp(least, MOST);
     steps.clamp(0, i32::from(MAX_QP)) as u8
 }
 
@@ -74,14 +75,32 @@ mod tests {
         assert!(all.is_sorted() && all[0] == 0, "{all:?}");
         // The logarithms of 1 + 2, 1 + 8 and 1 + 32 are 1.6 and 1.9 apart, at nine tenths of a step
         // each.
-        let own = [of(8), of(16), of(32), of(1), of(100)].map(|own| steps(30, 30, own, of(16)));
+        let own = [of(8), of(16), of(32), of(1), of(100)].map(|own| steps(30, 30, own, of(16), 0));
         assert_eq!(own, [29, 30, 32, 27, 33]);
         // The range ends at both sides, and past the coarsest there is nothing to share out.
-        let at = |s, qp, tall| steps(s, qp, of(tall), of(16));
+        let at = |s, qp, tall| steps(s, qp, of(tall), of(16), 0);
         assert_eq!([1, 50].map(|qp| at(qp, qp, 1)), [0, 47]);
         assert_eq!([1, 50, 51, 60].map(|s| at(s, s, 100)), [4, 51, 51, 60]);
         // A picture that is held back has no finer ones.
         assert_eq!([at(30, 29, 1), at(30, 29, 100)], [30, 33]);
+    }
+
+    #[test]
+    fn detail_and_worth_make_one_sum_that_is_held_to_the_range_once() {
+        let whole = |finer: i32| 4096 * finer;
+        let of = |own, usual, finer| steps(30, 30, own, usual, whole(finer));
+        assert_eq!(
+            [2, 0, -2, 5, -5].map(|finer| of(64, 64, finer)),
+            [28, 30, 32, 27, 33]
+        );
+        // Seven steps finer for its detail and five coarser for its worth are two finer.
+        let detail = 7 * 4096 / STEPS;
+        assert_eq!(of(0, detail, -5), 28);
+        // Held back, it is no finer for its worth either.
+        assert_eq!(
+            [2, -2].map(|finer| steps(30, 29, 64, 64, whole(finer))),
+            [30, 32]
+        );
     }
 
     #[test]
