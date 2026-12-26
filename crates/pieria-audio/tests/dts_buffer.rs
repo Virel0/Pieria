@@ -119,6 +119,38 @@ fn damage_or_a_bad_schedule_cannot_reuse_a_pending_prefix() {
 }
 
 #[test]
+fn early_residuals_keep_their_order_across_a_large_backlog() {
+    let a = lossless_data(SOURCE).unwrap().unwrap();
+    let b = lossless_data(&SOURCE[a.size..]).unwrap().unwrap();
+    let expected: Vec<_> = [a.xll, b.xll].into_iter().cycle().take(32).collect();
+    let stream = expected.concat();
+    // Two large packets send nearly all 32 frames. Each remaining packet
+    // contributes one byte while the decoder drains one frame at a time.
+    let split = 48 * 1024;
+    let tail = stream.len() - 30;
+    let first = packet(&stream[..split], Some((0, 0)));
+    let second = packet(&stream[split..tail], None);
+    let backlog = tail - a.xll.len();
+    assert!(backlog > 64 * 1024 && backlog <= 96 * 1024);
+    let mut buffer = LosslessBuffer::default();
+    let rest = stream[tail..]
+        .iter()
+        .map(|byte| packet(std::slice::from_ref(byte), None));
+    let packets = [first.clone(), second.clone()].into_iter().chain(rest);
+    for (data, frame) in packets.zip(expected) {
+        assert_eq!(buffer.push(&data).unwrap().unwrap().xll, Some(frame));
+    }
+
+    // A packet of individually valid frames can still exceed the queue.
+    let mut buffer = LosslessBuffer::default();
+    buffer.push(&first).unwrap();
+    buffer.push(&second).unwrap();
+    assert!(buffer.push(&packet(&stream[..split], None)).is_err());
+    // A new sync after refusal must start with an empty queue.
+    assert_eq!(buffer.push(SOURCE).unwrap().unwrap().xll, Some(a.xll));
+}
+
+#[test]
 fn seeking_cannot_skip_unlimited_continuations() {
     let [_, _, c] = split();
     let mut buffer = LosslessBuffer::after_seek();
