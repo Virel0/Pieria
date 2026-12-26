@@ -133,8 +133,7 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
         if refs != last {
             last = refs;
             for (list, (id, &r)) in ids.iter_mut().zip(&refs).enumerate() {
-                let named = s.and_then(|s| s.reference(list, r));
-                *id = named.map_or(-1, |p| p.key());
+                *id = s.map_or(-1, |s| s.key(list, r));
             }
         }
         if let Some(e) = pic.motion.pics.get_mut(i) {
@@ -152,12 +151,7 @@ fn one_motion(
     (refs, mv): BlockMotion,
     mvd: [[u8; 2]; 2],
 ) {
-    let mut pics = [-1; 2];
-    for (list, (id, &r)) in pics.iter_mut().zip(&refs).enumerate() {
-        if let Some(p) = s.reference(list, r) {
-            *id = p.key();
-        }
-    }
+    let pics = [s.key(0, refs[0]), s.key(1, refs[1])];
     let mv = mv.map(|v| v.map(|c| c.clamp(-32768, 32767) as i16));
     pic.set_motion(mb, refs, (mv, mvd), pics);
 }

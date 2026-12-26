@@ -227,9 +227,14 @@ impl Current {
     #[inline]
     pub(crate) fn cover(&mut self, mb: usize) {
         self.enter(mb);
-        if self.planes.holds(mb) {
-            return;
+        if !self.planes.holds(mb) {
+            self.cover_more(mb);
         }
+    }
+
+    /// What [`Current::cover`] does where the rows aren't held yet.
+    #[inline(never)]
+    fn cover_more(&mut self, mb: usize) {
         let (_, row) = self.column_row(mb);
         let end = if self.mbaff { (row | 1) + 1 } else { row + 1 };
         self.planes.cover(end);
