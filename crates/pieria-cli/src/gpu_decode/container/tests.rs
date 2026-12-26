@@ -177,7 +177,7 @@ fn chooses_the_video_stream_named_or_the_first() {
 
 /// A Matroska file holding one video track of `codec_id`, its CodecPrivate `private` and
 /// `frames` (time in milliseconds, data) in that order.
-pub(super) fn with_video(
+pub(crate) fn with_video(
     codec_id: &'static str,
     private: Vec<u8>,
     frames: Vec<(i64, Vec<u8>)>,

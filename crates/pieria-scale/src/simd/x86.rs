@@ -6,7 +6,7 @@ use std::arch::x86_64::{
     _mm_madd_epi16, _mm_max_ps, _mm_min_epi32, _mm_min_epu16, _mm_min_ps, _mm_mul_ps,
     _mm_packs_epi32, _mm_packus_epi16, _mm_packus_epi32, _mm_set1_epi16, _mm_set1_epi32,
     _mm_set1_ps, _mm_setzero_ps, _mm_setzero_si128, _mm_shuffle_epi8, _mm_sra_epi32,
-    _mm_srai_epi32, _mm_srli_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi32, _mm_sub_ps,
+    _mm_srai_epi32, _mm_srl_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi32, _mm_sub_ps,
     _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
@@ -25,10 +25,12 @@ macro_rules! checked {
 }
 
 /// [`plain::down`].
-pub(super) fn down(rows: &[&[u8]], weights: &[i16], deep: bool, out: &mut [i16]) {
-    match deep {
-        false => checked!(down_with::<false>(rows, weights, out)),
-        true => checked!(down_with::<true>(rows, weights, out)),
+pub(super) fn down(rows: &[&[u8]], weights: &[i16], depth: u8, out: &mut [i16]) {
+    match depth {
+        8 => checked!(down_with::<8>(rows, weights, out)),
+        10 => checked!(down_with::<10>(rows, weights, out)),
+        12 => checked!(down_with::<12>(rows, weights, out)),
+        _ => plain::down(0, rows, weights, depth, out),
     }
 }
 
@@ -66,11 +68,14 @@ pub(super) fn sdr(
 /// them.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn samples<const DEEP: bool>(row: &[u8], x: usize) -> __m128i {
-    if DEEP {
+fn samples<const DEPTH: u8>(row: &[u8], x: usize) -> __m128i {
+    if DEPTH > 8 {
         return match row.get(2 * x..).and_then(<[u8]>::first_chunk::<16>) {
-            // SAFETY: the array holds the 16 bytes read.
-            Some(s) => _mm_srli_epi16::<6>(unsafe { _mm_loadu_si128(s.as_ptr().cast()) }),
+            Some(s) => {
+                // SAFETY: the array holds the 16 bytes read.
+                let s = unsafe { _mm_loadu_si128(s.as_ptr().cast()) };
+                _mm_srl_epi16(s, _mm_cvtsi32_si128(16 - i32::from(DEPTH)))
+            }
             None => _mm_setzero_si128(),
         };
     }
@@ -98,21 +103,21 @@ fn both([a, b]: [i16; 2]) -> i32 {
 }
 
 #[target_feature(enable = "sse4.1")]
-fn down_with<const DEEP: bool>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+fn down_with<const DEPTH: u8>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
     // The usual numbers of rows each in a loop of its own.
     match rows.len() {
-        2 => down_of::<DEEP, 2>(rows, weights, out),
-        4 => down_of::<DEEP, 4>(rows, weights, out),
-        6 => down_of::<DEEP, 6>(rows, weights, out),
-        8 => down_of::<DEEP, 8>(rows, weights, out),
-        _ => down_of::<DEEP, MOST>(rows, weights, out),
+        2 => down_of::<DEPTH, 2>(rows, weights, out),
+        4 => down_of::<DEPTH, 4>(rows, weights, out),
+        6 => down_of::<DEPTH, 6>(rows, weights, out),
+        8 => down_of::<DEPTH, 8>(rows, weights, out),
+        _ => down_of::<DEPTH, MOST>(rows, weights, out),
     }
 }
 
 /// [`plain::down`] of at most `N` rows.
 #[target_feature(enable = "sse4.1")]
-fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
-    let shift = if DEEP { plain::DOWN[1] } else { plain::DOWN[0] };
+fn down_of<const DEPTH: u8, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+    let shift = i32::from(DEPTH);
     let (half, drop) = (_mm_set1_epi32(1 << (shift - 1)), _mm_cvtsi32_si128(shift));
     let mut pairs = [([&[][..]; 2], _mm_setzero_si128()); MOST / 2];
     let count = N.min(rows.len()).div_ceil(2);
@@ -130,7 +135,7 @@ fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], ou
     for (n, block) in blocks.iter_mut().enumerate() {
         let (mut low, mut high) = (half, half);
         for ([a, b], by) in pairs {
-            let (a, b) = (samples::<DEEP>(a, 8 * n), samples::<DEEP>(b, 8 * n));
+            let (a, b) = (samples::<DEPTH>(a, 8 * n), samples::<DEPTH>(b, 8 * n));
             low = _mm_add_epi32(low, _mm_madd_epi16(_mm_unpacklo_epi16(a, b), *by));
             high = _mm_add_epi32(high, _mm_madd_epi16(_mm_unpackhi_epi16(a, b), *by));
         }
@@ -139,7 +144,7 @@ fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], ou
         unsafe { _mm_storeu_si128(block.as_mut_ptr().cast(), row) };
     }
     if !rest.is_empty() {
-        plain::down(done, rows, weights, DEEP, out);
+        plain::down(done, rows, weights, DEPTH, out);
     }
 }
 

@@ -6,3 +6,5 @@
   either (`pieria-scale`); burned-in subtitles still do.
 - `pieria transcode` takes sources of an odd width or height, whose pictures it scales to the even
   size below.
+- `pieria transcode --dolby-vision 5` turns Dolby Vision profile 5 into SDR with `--tonemap`, in
+  builds with `dolby-vision-5`: without a GPU all of it on the processor.

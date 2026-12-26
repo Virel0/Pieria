@@ -41,7 +41,7 @@ struct Host<'g> {
     /// The Vulkan device that processes, or none for that of the GPU the decoder names.
     device: Option<usize>,
     /// What scales the pictures on the processor instead of either.
-    scaling: Option<Scaling>,
+    scaling: Option<Scaling<'g>>,
     limits: Limits,
     /// What each picture is processed with, by its tag; without processing, none.
     processes: Processes,
@@ -129,6 +129,20 @@ impl<'g> Hosted<'g> {
     #[cfg(test)]
     pub(crate) fn process_of(&self, tag: Option<u64>) -> Option<Process> {
         self.host.processes.of(tag)
+    }
+
+    /// Has the processor take each picture as Dolby Vision profile 5 by what `reshaping` gives for it;
+    /// refused where a GPU processes them, whose pass takes its own decoder's pictures.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(crate) fn set_reshaping(
+        &mut self,
+        reshaping: Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>,
+    ) -> Result<(), DecodeError> {
+        let Some(scaling) = self.host.scaling.as_mut() else {
+            return Err(DecodeError::Unsupported(super::dovi::NO_PASS.to_owned()));
+        };
+        scaling.reshaping = Some(reshaping);
+        Ok(())
     }
 
     /// Has `overlays`' bitmaps burned into each picture processed.
@@ -293,7 +307,7 @@ pub(crate) fn vulkan_device(name: &str, listed: &[(String, u32)]) -> Option<usiz
 }
 
 /// The bit depth of a picture, from its bytes: two a sample are P010's.
-fn depth_of(frame: &Frame<'_>) -> u8 {
+pub(crate) fn depth_of(frame: &Frame<'_>) -> u8 {
     let [w, h] = frame.size.map(|v| v as usize);
     let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
     if frame.data.len() >= 2 * samples {

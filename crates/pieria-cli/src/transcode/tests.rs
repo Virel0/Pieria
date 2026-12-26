@@ -13,6 +13,8 @@ mod mpeg2;
 mod processor;
 pub(super) mod program_streams;
 mod recordings;
+#[cfg(feature = "dolby-vision-5")]
+mod reshaped;
 mod sources;
 mod ten_bits;
 

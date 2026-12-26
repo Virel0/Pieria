@@ -141,7 +141,7 @@ fn processed_by_vaapi(o: &Options, processing: &Wanted, codec: Codec) -> bool {
 }
 
 /// Where the processor's pictures are processed, where `processing` asks for any: on the processor
-/// where it encodes them too and that's little work ([`Wanted::little`]), and elsewhere on a Vulkan
+/// where it encodes them too and that's best ([`Wanted::stays`]), and elsewhere on a Vulkan
 /// device ([`processed_on`]), or without one there too if it does all that's asked for
 /// ([`Wanted::on_processor`]). Both refuse (status 4) pictures of `size` made more than
 /// [`MAX_SHRINK`] times smaller, here before anything is written.
@@ -151,7 +151,7 @@ pub(crate) fn place(
     (settled, size): ((Api, Option<Placement>), [u32; 2]),
 ) -> Result<Option<cpu::Place>, Failure> {
     let here = settled == (Api::Cpu, Some(Placement::Processor));
-    let place = match here && processing.any() && processing.little() {
+    let place = match here && processing.any() && processing.stays() {
         true => Some(cpu::Place::Here),
         false => match processed_on(o, processing, settled) {
             Err(f) if f.code == 4 && here && processing.on_processor() => Some(cpu::Place::Here),

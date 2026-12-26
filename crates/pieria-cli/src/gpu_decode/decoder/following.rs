@@ -192,6 +192,9 @@ impl Following<'_, '_> {
             self.decoder
                 .set_reshaping(rpu.reshaping())
                 .map_err(failure)?;
+            if !self.decoder.tells_unshown() {
+                rpu.untold();
+            }
             *given = true;
         }
         if !seen {

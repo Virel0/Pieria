@@ -140,7 +140,7 @@ fn segments_start_at_key_pictures_no_other_picture_reaches_across() {
 
 /// The pictures of the file at `path`, H.264, as `transcode` decodes them: their times in
 /// nanoseconds, and their bytes.
-fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
+pub(super) fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
     let mut got = Vec::new();
     let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| got.push((ns, f.data.to_vec()));
     let (_, ended) = decoded_through(Api::Cpu, (path, None), None, &mut out);
@@ -149,7 +149,7 @@ fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
 }
 
 /// The mean square of the differences between two pictures' samples.
-fn error(a: &[u8], b: &[u8]) -> f64 {
+pub(super) fn error(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     let squares = a
         .iter()

@@ -108,7 +108,7 @@ pub(crate) mod container;
 pub(crate) mod cpu;
 pub(crate) mod decoder;
 #[cfg(feature = "dolby-vision-5")]
-mod dovi;
+pub(crate) mod dovi;
 pub(crate) mod hosted;
 pub(crate) mod nvdec;
 mod options;

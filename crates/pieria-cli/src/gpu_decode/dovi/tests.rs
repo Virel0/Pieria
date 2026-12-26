@@ -12,7 +12,7 @@ use pieria_gpu::picture::{Colour, Matrix, Siting, Transfer};
 use pieria_headers::Colour as Described;
 
 /// A profile 5 RPU NAL unit whose luma piece is the identity plus `offset` sixteenths.
-fn rpu_unit(offset: u64, max_pq: u16) -> Vec<u8> {
+pub(crate) fn rpu_unit(offset: u64, max_pq: u16) -> Vec<u8> {
     let one = |frac| {
         vec![Piece::Polynomial {
             order_minus1: 0,
@@ -137,6 +137,21 @@ fn bad_or_unclaimed_rpus_stop_the_decode() {
         rpu.see(&rpu_unit(0, 3079), None).err().map(|f| f.code),
         Some(5)
     );
+}
+
+#[test]
+fn rpus_of_pictures_a_decoder_is_silent_about_make_room_for_later_ones() {
+    let mut rpu = Rpu::new();
+    rpu.untold();
+    let mut given = rpu.reshaping();
+    for offset in 0..80 {
+        rpu.see(&slice(true), None).unwrap();
+        rpu.see(&rpu_unit(offset % 8, 3079), None).unwrap();
+    }
+    // The first 16 have gone, and the others wait as they do elsewhere.
+    assert!(given.step(Some(16)).is_err());
+    assert_eq!(given.step(Some(17)).unwrap().composer.luma(0), 0);
+    assert_eq!(given.step(Some(80)).unwrap().composer.luma(0), 7 * 256);
 }
 
 fn args(text: &str) -> Vec<OsString> {

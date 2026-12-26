@@ -111,6 +111,7 @@ use serde::Serialize;
 
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
+use crate::gpu_decode::hosted::depth_of;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
@@ -195,6 +196,11 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let read = Read::open(&source, &report.container, &limits)?;
     let file = read.file();
     let (stream, codec) = video_stream(&report, o.video)?;
+    // With `--dolby-vision 5`, a profile 5 track's base layer is decoded, as `gpu-decode` does.
+    #[cfg(feature = "dolby-vision-5")]
+    let base = crate::gpu_decode::dovi::base_layer(stream).filter(|_| o.processing.dolby_vision);
+    #[cfg(feature = "dolby-vision-5")]
+    let stream = base.as_ref().unwrap_or(stream);
     let Details::Video(details) = &stream.details else {
         return Err(Failure::new(2, "--video names a stream that isn't video"));
     };
@@ -458,17 +464,6 @@ fn decode_and_encode(
             (Ok(_), encoded) => encoded,
         }
     })
-}
-
-/// The bit depth of a decoded picture, from its size: two bytes a sample are P010's.
-fn depth_of(frame: &pieria_gpu::decode::Frame<'_>) -> u8 {
-    let [w, h] = frame.size.map(|v| v as usize);
-    let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
-    if frame.data.len() >= 2 * samples {
-        10
-    } else {
-        8
-    }
 }
 
 /// The video stream `--video` names and its decoder's codec.

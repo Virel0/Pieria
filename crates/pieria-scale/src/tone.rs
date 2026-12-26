@@ -12,6 +12,7 @@ use crate::colour::{Codes, Rows, codes};
 use crate::plain::{self, Mix};
 use crate::simd::{self, Level};
 use crate::{Matrix, Transfer};
+use pieria_core::Error;
 
 /// The samples taken through at once.
 pub(crate) const LANES: usize = 64;
@@ -223,12 +224,104 @@ pub(crate) struct Light {
     pub(crate) apart: [[f32; 2]; 3],
 }
 
+/// How the three channels of a picture that isn't Y'CbCr give light, as those of Dolby Vision's
+/// profile 5 do. A channel's samples are from 0 to 1, the largest its depth has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coding {
+    /// What each channel counts from.
+    pub zeros: [f64; 3],
+    /// Three PQ signals, row by row, of the channels.
+    pub signals: Rows,
+    /// Linear BT.2020 RGB, row by row, of those signals' light, kept between 0 and 1.
+    pub light: Rows,
+}
+
+/// Why pictures aren't taken as a [`Coding`] says.
+pub(crate) const NOT_CODED: Error = Error::Unsupported {
+    at: 0,
+    what: "another coding of pictures than PQ ones that are tone-mapped",
+};
+
+/// [`Coding`] over samples and places.
+#[derive(Debug, Clone)]
+pub(crate) struct Coded {
+    /// The places of the three signals by the samples, and where they are for samples of 0.
+    pub(crate) places: [([f32; 3], f32); 3],
+    pub(crate) light: [[f32; 3]; 3],
+    /// Light at each place between the half before it and the half after, as a line.
+    lines: Table<[f32; 2], 4096>,
+}
+
+impl Coded {
+    /// `coding` of samples of which `one` is 1, over the `lines` of one before it if there was one.
+    fn new(coding: &Coding, one: f64, before: Option<Self>) -> Result<Self, Error> {
+        let numbers = coding.signals.iter().chain(&coding.light).flatten();
+        if !numbers.chain(&coding.zeros).all(|n| n.abs() <= 65_536.0) {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a coding of colours",
+            });
+        }
+        let top = f64::from(TOP);
+        let [a, b, c] = coding.zeros;
+        let lines = before.map_or_else(
+            || {
+                let places = (0..=TOP).map(|place| {
+                    let light = |place: f64| pq_eotf(place / top);
+                    let place = f64::from(place);
+                    let [low, high] = [place - 0.5, place + 0.5].map(light);
+                    // The curve bends one way within a place, by two thirds of what it does in
+                    // the middle on average.
+                    let bent = (light(place) - f64::midpoint(low, high)) * 2.0 / 3.0;
+                    let middle = f64::midpoint(low, high) + bent;
+                    [(middle - (high - low) * place) as f32, (high - low) as f32]
+                });
+                table(places)
+            },
+            |before| before.lines,
+        );
+        Ok(Self {
+            places: coding.signals.map(|[x, y, z]| {
+                let of = |k: f64| (k * top / one) as f32;
+                (
+                    [of(x), of(y), of(z)],
+                    (-(x * a + y * b + z * c) * top) as f32,
+                )
+            }),
+            light: coding.light.map(|row| row.map(|k| k as f32)),
+            lines,
+        })
+    }
+
+    /// The light of `samples`, as [`Tone::signal`] takes it.
+    fn rgb(&self, samples: &[Lanes<i16>; 3]) -> [Lanes<f32>; 3] {
+        let light = self.places.map(|by| {
+            let (mut at, mut places) = ([0.0; LANES], [0; LANES]);
+            plain::coded(samples, by, (&mut at, &mut places));
+            let mut light = [0.0; LANES];
+            let lines = read(&self.lines, &places);
+            for ((light, at), [start, rise]) in light.iter_mut().zip(&at).zip(lines) {
+                *light = start + rise * at;
+            }
+            light
+        });
+        self.light.map(|by| {
+            let mut out = [0.0; LANES];
+            plain::blend(&light, by, &mut out);
+            out
+        })
+    }
+}
+
 /// Tone mapping from pictures of one kind.
 #[derive(Debug, Clone)]
 pub(crate) struct Tone {
     /// The places of R', G' and B'.
     places: [Mix; 3],
     curves: Curves,
+    /// What pictures are instead of Y'CbCr.
+    coded: Option<Coded>,
+    transfer: Transfer,
     light: Light,
     /// Luma, Cb and Cr of the SDR signal.
     out: [Mix; 3],
@@ -266,6 +359,8 @@ impl Tone {
                 .to_rgb()
                 .map(|row| Mix::to(PLACE, row, [luma, chroma, chroma], place)),
             curves: Curves::new(transfer, range),
+            coded: None,
+            transfer,
             light: Light {
                 luminance: LUMINANCE.map(|k| k as f32),
                 apart,
@@ -274,18 +369,31 @@ impl Tone {
         }
     }
 
-    /// The SDR signal's R', G' and B' of samples of the source.
-    fn signal(&self, level: Level, samples: &[Lanes<i16>; 3]) -> [Lanes<i16>; 3] {
-        let Curves {
-            light,
-            factor,
-            signal,
-        } = &self.curves;
-        let rgb = self.places.map(|by| {
+    /// Has samples, `one` of them 1, taken as `coding` says.
+    pub(crate) fn code(&mut self, coding: &Coding, one: f64) -> Result<(), Error> {
+        if self.transfer != Transfer::Pq {
+            return Err(NOT_CODED);
+        }
+        self.coded = Some(Coded::new(coding, one, self.coded.take())?);
+        Ok(())
+    }
+
+    /// The light of samples of the source that are Y'CbCr.
+    fn rgb(&self, level: Level, samples: &[Lanes<i16>; 3]) -> [Lanes<f32>; 3] {
+        self.places.map(|by| {
             let mut places = [0; LANES];
             simd::places(level, samples, &by, &mut places);
-            read(light, &places)
-        });
+            read(&self.curves.light, &places)
+        })
+    }
+
+    /// The SDR signal's R', G' and B' of samples of the source.
+    fn signal(&self, level: Level, samples: &[Lanes<i16>; 3]) -> [Lanes<i16>; 3] {
+        let Curves { factor, signal, .. } = &self.curves;
+        let rgb = match &self.coded {
+            Some(coded) => coded.rgb(samples),
+            None => self.rgb(level, samples),
+        };
         let (mut luminance, mut places) = ([0.0; LANES], [0; LANES]);
         plain::luminance(&rgb, &self.light, (&mut luminance, &mut places));
         let mut sdr = [[0; LANES]; 3];

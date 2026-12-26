@@ -7,9 +7,6 @@ use crate::tone::{Lanes, Light, Luminance, PLACE, Sdr, TOP};
 /// What the weights of a filter down add up to.
 pub(crate) const ONE: i32 = 1 << 14;
 
-/// The bits a row filtered down drops, from 8 bits a sample and from 10: 14 are left.
-pub(crate) const DOWN: [i32; 2] = [8, 10];
-
 /// The bits a filter across drops, and a [`Mix`], for samples of 8 bits.
 pub(crate) const ACROSS: i32 = 20;
 
@@ -24,22 +21,22 @@ pub(crate) struct Mix {
     pub(crate) bias: i32,
 }
 
-/// The sample at `x` of a row at 8 bits, or `deep`, at 10 in the high bits of 16.
-fn sample(row: &[u8], x: usize, deep: bool) -> i32 {
+/// The sample at `x` of a row of `depth` bits: 8, or more in the high bits of 16.
+fn sample(row: &[u8], x: usize, depth: u8) -> i32 {
     let byte = |at: usize| row.get(at).copied().map_or(0, i32::from);
-    match deep {
-        false => byte(x),
-        true => (byte(2 * x) | byte(2 * x + 1) << 8) >> 6,
+    match depth {
+        8 => byte(x),
+        _ => (byte(2 * x) | byte(2 * x + 1) << 8) >> (16 - depth),
     }
 }
 
 /// Filters `rows` down into `out`, from its sample at `start` on, each row counting for its
-/// weight.
-pub(crate) fn down(start: usize, rows: &[&[u8]], weights: &[i16], deep: bool, out: &mut [i16]) {
-    let shift = if deep { DOWN[1] } else { DOWN[0] };
+/// weight. As many bits are dropped as a sample has, `depth`, so 14 are left.
+pub(crate) fn down(start: usize, rows: &[&[u8]], weights: &[i16], depth: u8, out: &mut [i16]) {
+    let shift = depth;
     for (x, out) in out.iter_mut().enumerate().skip(start) {
         let taps = rows.iter().zip(weights);
-        let sum: i32 = taps.map(|(r, &w)| sample(r, x, deep) * i32::from(w)).sum();
+        let sum: i32 = taps.map(|(r, &w)| sample(r, x, depth) * i32::from(w)).sum();
         *out = ((sum + (1 << (shift - 1))) >> shift) as i16;
     }
 }
@@ -87,6 +84,46 @@ pub(crate) fn places(samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) 
     }
 }
 
+/// The larger of two numbers, as one instruction does it.
+fn larger(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// The smaller one.
+fn smaller(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+/// Puts where the signal `by` makes of samples lies among the places of light, and the place nearest
+/// to it, in `out`.
+pub(crate) fn coded(
+    [a, b, c]: &[Lanes<i16>; 3],
+    ([by_a, by_b, by_c], zero): ([f32; 3], f32),
+    (out, places): (&mut Lanes<f32>, &mut Lanes<u16>),
+) {
+    // Added to a number below it, the bits of the sum's fraction are that number rounded.
+    const ROUND: f32 = 8_388_608.0;
+    let samples = a.iter().zip(b).zip(c);
+    for ((out, place), ((&a, &b), &c)) in out.iter_mut().zip(places).zip(samples) {
+        let [a, b, c] = [a, b, c].map(f32::from);
+        let at = by_a * a + by_b * b + by_c * c + zero;
+        let at = smaller(larger(at, 0.0), TOP as f32);
+        *out = at;
+        *place = (at + ROUND).to_bits() as u16;
+    }
+}
+
+/// Puts what `by` makes of three kinds of light in `out`, from 0 to 1.
+pub(crate) fn blend(
+    [a, b, c]: &[Lanes<f32>; 3],
+    [by_a, by_b, by_c]: [f32; 3],
+    out: &mut Lanes<f32>,
+) {
+    for (((out, &a), &b), &c) in out.iter_mut().zip(a).zip(b).zip(c) {
+        *out = smaller(larger(by_a * a + by_b * b + by_c * c, 0.0), 1.0);
+    }
+}
+
 /// Puts the luminance of light, and its places among the factors, in `out`.
 pub(crate) fn luminance(
     [r, g, b]: &[Lanes<f32>; 3],
@@ -113,8 +150,6 @@ pub(crate) fn sdr(
     light: &Light,
     [out_r, out_g, out_b]: &mut [Lanes<u16>; 3],
 ) {
-    let larger = |a: f32, b: f32| if a > b { a } else { b };
-    let smaller = |a: f32, b: f32| if a < b { a } else { b };
     let lines = starts.iter().zip(rises);
     let given = r.iter().zip(g).zip(b).zip(luminance.iter().zip(lines));
     let out = out_r.iter_mut().zip(out_g).zip(out_b);
