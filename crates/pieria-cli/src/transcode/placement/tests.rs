@@ -280,3 +280,34 @@ fn processing_never_moves_to_another_gpu() {
     // Only the processor's own device.
     refused(Placement::Vulkan(None), &shaders()[..1]);
 }
+
+#[test]
+fn the_processors_encoder_takes_the_first_gpu_to_process_on_or_says_what_needs_one() {
+    let (_, nodes) = machine();
+    let on = |vulkan: &[Shader]| processing(Placement::Processor, vulkan, &nodes);
+    assert_eq!(on(&shaders()).unwrap(), 1);
+    let refused = on(&[]).unwrap_err();
+    assert_eq!((refused.code, refused.message.as_str()), (4, ONLY_SCALES));
+}
+
+#[test]
+fn the_processor_encodes_where_it_is_named_whatever_decoded() {
+    let (vulkan, nodes) = machine();
+    let on = on("vulkan", "Discrete GPU");
+    let got = placements(&wanted(Choice::Cpu, None), &on, &vulkan, &nodes).unwrap();
+    assert_eq!(got, [Placement::Processor]);
+}
+
+#[test]
+fn another_gpu_that_lists_encoding_is_told_from_those_tried() {
+    let lists = |vulkan: [bool; 2], nodes: [bool; 1]| Encodes {
+        vulkan: vulkan.to_vec(),
+        nodes: nodes.to_vec(),
+    };
+    let tried = [Placement::Vulkan(Some(1)), Placement::Vaapi(Some(0))];
+    assert!(!elsewhere(&tried, &lists([false, true], [true])));
+    assert!(!elsewhere(&tried, &lists([false, false], [false])));
+    assert!(elsewhere(&tried, &lists([true, true], [true])));
+    // Nothing of the GPU that decoded was tried: whatever lists it is another.
+    assert!(elsewhere(&[], &lists([false, false], [true])));
+}

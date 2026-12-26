@@ -196,6 +196,18 @@ fn pictures_are_scaled_and_made_8_bits_on_the_processor() {
 }
 
 #[test]
+fn the_pixels_shape_makes_up_for_another_shape_of_picture() {
+    let (dir, done) = run("shape", PYRAMID, "--starts 0 --scale 120x90");
+    done.unwrap();
+    let first = &segment(&dir, 0)[0];
+    let sps = first.units.iter().find(|u| u[0] & 0x1F == 7).unwrap();
+    let sps = pieria_headers::h264::parse_sps(sps).unwrap();
+    // 176 by 144 is 11:9, 120 by 90 4:3.
+    assert_eq!(sps.sample_aspect_ratio, Some((11, 12)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn every_kind_of_file_shows_each_picture_at_its_time() {
     let times = source_times(PYRAMID);
     let near = |got: &[(i64, Vec<u8>)], from: i64| {

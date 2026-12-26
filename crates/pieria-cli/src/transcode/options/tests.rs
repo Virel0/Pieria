@@ -266,3 +266,20 @@ fn takes_an_audio_codec_and_refuses_flags_that_dont_go_with_it() {
     let without = "in.mkv out --video 0 --starts 0 --codec h264 --audio-codec copy";
     assert!(options(&args(without)).is_none());
 }
+
+#[test]
+fn the_processors_pictures_are_processed_for_its_own_encoder() {
+    let line = format!("{BASE} --api cpu --encoder cpu --height 720");
+    let o = options(&args(&line)).unwrap();
+    assert_eq!((o.api, o.encoder.choice), (Api::Cpu, Choice::Cpu));
+    let scaled = Processing {
+        scale: Some([1280, 720]),
+        ..Processing::default()
+    };
+    assert!(check_api(&o, &scaled).is_ok());
+    // Not for another's, nor VA-API's for it.
+    for other in ["--api cpu --encoder vaapi", "--api vaapi --encoder cpu"] {
+        let line = format!("{BASE} {other} --height 720");
+        assert!(options(&args(&line)).is_none(), "{other}");
+    }
+}
