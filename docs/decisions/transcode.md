@@ -288,10 +288,10 @@ Pieria already has, with no codec of its own:
       fragment that names one after its first, so in fMP4 it is stored as any other picture.
     - One MP4 file's offsets are moved on until none is below zero, and its edit list makes up for
       it, as ffmpeg writes one. Matroska's blocks carry the time shown alone.
-  - **Scaling, 10 to 8 bits and another matrix** are done on the processor where it decoded
+  - **Scaling, 10 to 8 bits, another matrix and burned-in subtitles** are done on the processor where it decoded
     (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. Tone mapping goes to
-    the first Vulkan GPU, and without one is done on the processor too. Burned-in subtitles also go
-    to that GPU, and without one are refused (status 4). A machine with no GPU interface decodes on the processor under `auto` though pictures are
+    the first Vulkan GPU, with everything else asked for, and without one is done on the processor
+    too. A machine with no GPU interface decodes on the processor under `auto` though pictures are
     processed, for H.264 output at 8 bits.
   - **Threads:** the decoder takes its own number, as many as the processors that are free, and the
     encoder one for each processor, and the system shares the processors among them. On four cores

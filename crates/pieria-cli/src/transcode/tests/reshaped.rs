@@ -11,8 +11,10 @@ use crate::gpu_decode::container::tests::{frames, with_video};
 use crate::gpu_decode::dovi::tests::rpu_unit;
 use crate::testing::{crates, saved};
 
-/// What `transcode IN OUT --video 0 --codec h264 --format mp4 --qp 4 --api cpu --encoder cpu
-/// --dolby-vision 5 EXTRA` came to, and OUT.
+const HERE: &str = "--api cpu --encoder cpu";
+
+/// What `transcode IN OUT --video 0 --codec h264 --format mp4 --qp 4 --dolby-vision 5 EXTRA` came
+/// to, and OUT.
 fn run(
     input: &OsString,
     name: &str,
@@ -21,8 +23,7 @@ fn run(
     let out = format!("pieria-reshaped-{name}-{}.mp4", std::process::id());
     let out = std::env::temp_dir().join(out);
     let _ = std::fs::remove_file(&out);
-    let flags = "--video 0 --codec h264 --format mp4 --qp 4 --api cpu --encoder cpu \
-                 --dolby-vision 5";
+    let flags = "--video 0 --codec h264 --format mp4 --qp 4 --dolby-vision 5";
     let mut args = vec![input.clone(), out.clone().into_os_string()];
     args.extend(
         flags
@@ -34,10 +35,10 @@ fn run(
     (out, done)
 }
 
-#[test]
-fn profile_5_is_tone_mapped_on_the_processor_each_picture_by_its_own_rpu() {
-    let source = file("hevc-pq-128x96.mkv");
-    let (private, stored) = frames(&source);
+/// The H.265 file `name` as profile 5, the RPU units its pictures have in the order stored, and their
+/// times.
+fn with_rpus(name: &str) -> (crate::testing::Saved, Vec<Vec<u8>>, Vec<i64>) {
+    let (private, stored) = frames(&file(name));
     // Every picture's luma is raised by more than the one's before, in decoding order.
     let units: Vec<Vec<u8>> = (0..stored.len() as u64)
         .map(|n| rpu_unit(n / 2, 3079))
@@ -52,7 +53,14 @@ fn profile_5_is_tone_mapped_on_the_processor_each_picture_by_its_own_rpu() {
             (time, data)
         });
     let input = with_video("V_MPEGH/ISO/HEVC", private, with_rpus.collect());
-    let (out, done) = run(&input, "each", "--height 72 --tonemap sdr");
+    (input, units, times)
+}
+
+#[test]
+fn profile_5_is_tone_mapped_on_the_processor_each_picture_by_its_own_rpu() {
+    let source = file("hevc-pq-128x96.mkv");
+    let (input, units, times) = with_rpus("hevc-pq-128x96.mkv");
+    let (out, done) = run(&input, "each", &format!("{HERE} --height 72 --tonemap sdr"));
     let summary = done.unwrap();
     assert_eq!(
         [summary.width, summary.height, summary.bit_depth.into()],
@@ -117,7 +125,7 @@ fn profile_5s_record_doesnt_stop_it_and_what_isnt_tone_mapped_is_refused() {
     data[at + 4] &= 0x0F;
     let p5 = saved("p5-transcode.mp4", &data);
     // Its RPUs stay profile 8.1's, which are read and refused.
-    let (_, done) = run(&p5, "record", "--tonemap sdr");
+    let (_, done) = run(&p5, "record", &format!("{HERE} --tonemap sdr"));
     let failure = done.unwrap_err();
     assert_eq!(failure.code, 5);
     assert!(
@@ -125,6 +133,27 @@ fn profile_5s_record_doesnt_stop_it_and_what_isnt_tone_mapped_is_refused() {
         "{}",
         failure.message
     );
-    let (_, done) = run(&p5, "record", "");
+    let (_, done) = run(&p5, "record", HERE);
     assert_eq!(done.unwrap_err().code, 4);
+}
+
+#[test]
+#[ignore = "needs a GPU that decodes H.265 Main 10 through Vulkan Video and encodes H.264"]
+fn a_gpu_makes_the_processors_pictures_of_profile_5() {
+    let (input, ..) = with_rpus("hevc-main10-176x144.mkv");
+    let (here, done) = run(&input, "here", &format!("{HERE} --tonemap sdr"));
+    done.unwrap();
+    let (there, done) = run(&input, "there", "--api vulkan --tonemap sdr");
+    assert_eq!(done.unwrap().decode_api, "vulkan");
+    let [here, there] = [here, there].map(|out| {
+        let made = pictures(&out);
+        let _ = std::fs::remove_file(out);
+        made
+    });
+    assert_eq!(here.len(), there.len());
+    for ((ns, here), (at, there)) in here.iter().zip(&there) {
+        assert_eq!(ns, at);
+        let error = error(here, there);
+        assert!(error < 4.0, "{ns}: {error}");
+    }
 }
