@@ -308,6 +308,35 @@ fn an_easy_scene_after_a_hard_one_soon_has_the_rate_again() {
 }
 
 #[test]
+fn what_opens_a_stream_is_taken_to_be_one_scene_of_many() {
+    // Texture that moves by other than whole samples: fine under a little noise, and coarse.
+    let first = |target: u64, cell: f64, noise: i64| {
+        let raw = clip(50, |f, p, (x, y)| {
+            let at = (x as f64 + 1.3 * f as f64, y as f64 + 0.7 * f as f64);
+            let noise = (random(x, y, 991 * f + p) - 128) * noise / 128;
+            (texture(at, cell, 3 + p) + noise as f64).clamp(0.0, 255.0) as u8
+        });
+        let settings = Settings {
+            width: 320,
+            height: 180,
+            rate: Rate::Bits {
+                target,
+                most: target,
+                buffer: 2 * target,
+            },
+            ..SCENE
+        };
+        let coded = encoded(settings, 0, 4, &raw).unwrap();
+        let bits: usize = coded.iter().map(|c| 8 * c.data.len()).sum();
+        bits as f64 / target as f64
+    };
+    // A hard one borrows from those to come in its two seconds, and an easy one leaves them some.
+    let (hard, easy) = (first(800_000, 6.0, 16), first(200_000, 40.0, 0));
+    assert!(hard > 2.25, "{hard:.3}");
+    assert!(easy < 1.85, "{easy:.3}");
+}
+
+#[test]
 fn a_long_hard_scene_leaves_no_debt_for_the_next_to_pay() {
     // Twelve seconds of noise, for which the buffer may fill at three times the rate, go far past
     // what the rate allows. Ten seconds of a pan after it can't make up for that, and shouldn't.
