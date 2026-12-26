@@ -167,6 +167,56 @@ fn frames_written_in_place_are_the_planar_frames() {
     }
 }
 
+/// Every frame of the stream at `path`, left in place: its rows one after another, and all of it
+/// as [`Frame::pack`] puts it.
+fn by_rows(path: &Path) -> Vec<[Vec<u8>; 2]> {
+    let data = std::fs::read(path).unwrap();
+    let mut d = Decoder::new(&Limits::default());
+    d.set_in_place(true);
+    let mut got = Vec::new();
+    let mut sink = |f: &Frame<'_>| {
+        let [w, h] = f.size.map(|s| s as usize);
+        let bytes = if f.bit_depth > 8 { 2 } else { 1 };
+        let mut rows = Vec::new();
+        for (chroma, wide, high) in [(false, w, h), (true, 2 * w.div_ceil(2), h.div_ceil(2))] {
+            let mut row = vec![0; wide * bytes];
+            for y in 0..high {
+                f.row(chroma, y, &mut row);
+                rows.extend_from_slice(&row);
+            }
+            row.fill(77);
+            f.row(chroma, high, &mut row);
+            assert!(row.iter().all(|&s| s == 77), "no row past the last");
+        }
+        let mut whole = vec![7; 3];
+        f.pack(&mut whole);
+        got.push([rows, whole]);
+        Ok(())
+    };
+    for nal in annex_b(&data) {
+        d.push(nal, &mut sink).unwrap();
+    }
+    d.finish(&mut sink).unwrap();
+    got
+}
+
+#[test]
+fn frames_read_by_rows_are_the_nv12_frames() {
+    for path in [
+        "pieria-h264/tests/files/crop-122x92.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+        "pieria-vaapi/tests/files/h264-gaps-176x144.h264",
+        "pieria-h264/tests/files/deep/nine-cavlc.264",
+        "pieria-h264/tests/files/deep/ten-cavlc.264",
+    ] {
+        let path = crates().join(path);
+        let whole = frames(&path, false)
+            .into_iter()
+            .map(|(f, _)| [f.clone(), f]);
+        assert!(by_rows(&path) == whole.collect::<Vec<_>>(), "{path:?}");
+    }
+}
+
 #[test]
 fn a_writer_that_fails_ends_the_decoding() {
     struct Full(usize);

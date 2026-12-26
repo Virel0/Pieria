@@ -112,7 +112,7 @@ use serde::Serialize;
 
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
-use crate::gpu_decode::hosted::depth_of;
+use crate::gpu_decode::hosted::{Buffers, depth_of};
 use crate::gpu_decode::nvdec::{Api, with_decoder};
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
@@ -412,6 +412,8 @@ fn decode_and_encode(
             let lent = Rc::clone(&lent);
             decoder.set_lending(MOST_LENT, move |picture| lent.set(Some(picture)));
         }
+        let buffers = Rc::new(Buffers::default());
+        decoder.set_buffers(Rc::clone(&buffers));
         let clocked = reading::clocked(input.file);
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
         let mut stopped = false;
@@ -423,14 +425,16 @@ fn decode_and_encode(
         };
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
             let lent = lent.take();
+            let data = buffers.take(frame, returned.try_recv().unwrap_or_default());
+            let frame = &pieria_gpu::decode::Frame {
+                data: &data,
+                ..*frame
+            };
             let depth = (lent.as_ref()).map_or_else(|| depth_of(frame), Picture::bit_depth);
             cutting.next_from(source.take());
             let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());
             };
-            let mut data = returned.try_recv().unwrap_or_default();
-            data.clear();
-            data.extend_from_slice(frame.data);
             let picture = Decoded {
                 lent,
                 depth,

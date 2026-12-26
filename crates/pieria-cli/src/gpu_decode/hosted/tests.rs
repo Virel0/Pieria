@@ -42,6 +42,8 @@ fn host(vulkan: &OnceCell<Gpu>) -> Host<'_> {
         device: None,
         scaling: None,
         limits: Limits::default(),
+        whole: Vec::new(),
+        buffers: None,
         processes: Processes::default(),
         overlays: None,
         shader: None,
@@ -77,7 +79,7 @@ fn unprocessed_pictures_pass_as_decoded_with_their_tags() {
         got.push((f.size, f.data.to_vec(), f.order, f.tag));
         Ok(())
     };
-    host.picture(&frame, ("Card", Some(8)), &mut sink)
+    host.picture((&frame, None), ("Card", Some(8)), &mut sink)
         .map_err(|s| s.failure.message)
         .unwrap();
     assert_eq!(got, [([2, 2], data.to_vec(), 5, Some(9))]);
@@ -140,7 +142,7 @@ fn processed_pictures_keep_their_tags_and_ask_for_bitmaps_by_them() {
             assert!(f.data.iter().all(|&v| v == 128), "grey stays grey");
             Ok(())
         };
-        host.picture(&frame, (&name, None), &mut sink)
+        host.picture((&frame, None), (&name, None), &mut sink)
             .map_err(|s| s.failure.message)
             .unwrap();
     }
@@ -259,7 +261,7 @@ fn bitmaps_are_burned_in_with_the_pictures_own_matrix() {
                 order: 0,
                 tag: Some(tag),
             };
-            host.picture(&frame, ("", Some(8)), &mut sink)
+            host.picture((&frame, None), ("", Some(8)), &mut sink)
                 .map_err(|s| s.failure.message)
                 .unwrap();
         }
@@ -271,4 +273,43 @@ fn bitmaps_are_burned_in_with_the_pictures_own_matrix() {
     let [sd, hd] = [Matrix::Bt601, Matrix::Bt709].map(|m| burned([m; 2]).remove(0));
     assert_ne!(sd, hd);
     assert_eq!(burned([Matrix::Bt601, Matrix::Bt709]), [sd, hd]);
+}
+
+/// A picture made on the processor goes on in the buffer it was made in, and the buffer given back
+/// is the next one's; a picture handed on otherwise is copied into that.
+#[test]
+fn pictures_made_here_are_handed_over_and_not_copied() {
+    let vulkan = OnceCell::new();
+    let buffers = Rc::new(Buffers::default());
+    let mut host = host(&vulkan);
+    host.scaling = Some(Scaling::new(&Limits::default()));
+    host.buffers = Some(Rc::clone(&buffers));
+    host.processes.set(
+        None,
+        Process {
+            size: Some([2, 2]),
+            ..Process::default()
+        },
+    );
+    let frame = Frame {
+        size: [4, 4],
+        data: &[90; 24],
+        order: 0,
+        tag: None,
+    };
+    let mut room = Vec::with_capacity(64);
+    let given = room.as_ptr();
+    let mut made = Vec::new();
+    for _ in 0..2 {
+        let mut sink = |f: &Frame<'_>| {
+            assert_eq!((f.size, f.data), ([2, 2], &[][..]));
+            made = buffers.take(f, std::mem::take(&mut room));
+            Ok(())
+        };
+        assert!(host.picture((&frame, None), ("", None), &mut sink).is_ok());
+        assert_eq!(made, [90; 6]);
+    }
+    assert_eq!(made.as_ptr(), given);
+    let copied = buffers.take(&frame, vec![1; 3]);
+    assert_eq!(copied, [90; 24]);
 }

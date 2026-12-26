@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use pieria_headers::nal::annex_b;
 
+use pieria_gpu::decode::Frame;
+
 use super::*;
 use crate::gpu_decode::container::tests::{crc32, crcs};
 use crate::gpu_decode::{Summary, decode, options};

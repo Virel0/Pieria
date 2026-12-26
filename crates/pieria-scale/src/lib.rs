@@ -29,7 +29,7 @@ use pieria_core::{Error, Limits, Threads};
 
 use colour::Coloured;
 pub use colour::{Colour, Matrix, Transfer};
-use plane::{Plane, Scratch};
+use plane::{Plane, Scratch, Source};
 use simd::Level;
 pub use tone::Coding;
 
@@ -71,6 +71,14 @@ pub struct Settings {
     pub colour: Colour,
 }
 
+/// A picture whose rows are read where they lie, such as a decoder's own, and not out of a copy of
+/// all of it ([`Scaler::rows`]).
+pub trait Rows: Sync {
+    /// Writes row `y` of the picture's luma, or of its Cb and Cr in turns (`chroma`), to `out`, as
+    /// long as the row: its samples as [`Settings::depth`] says they lie in a picture.
+    fn row(&self, chroma: bool, y: usize, out: &mut [u8]);
+}
+
 /// Scales pictures of one shape into those of another, one at a time.
 #[derive(Debug, Clone)]
 pub struct Scaler {
@@ -79,6 +87,8 @@ pub struct Scaler {
     depth: u8,
     /// The bytes of a picture given, and of one put out.
     sizes: [usize; 2],
+    /// The bytes of luma in one given.
+    luma: usize,
     level: Level,
     scratch: Scratch,
 }
@@ -151,6 +161,7 @@ impl Scaler {
                 None => Way::Kept(Box::new([false, true].map(|c| Plane::kept(settings, c)))),
             },
             depth: settings.depth,
+            luma: input[0] as usize * input[1] as usize * bytes,
             sizes,
             level,
             scratch: Scratch::new(settings),
@@ -168,27 +179,37 @@ impl Scaler {
 
     /// Puts `picture`, scaled, in `out`, whatever that held.
     pub fn picture(&mut self, picture: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
-        let [given, put_out] = self.sizes;
+        let [given, _] = self.sizes;
         if picture.len() != given {
             return Err(invalid("a picture of another size than the scaler's"));
         }
+        let (luma, chroma) = picture.split_at_checked(self.luma).unwrap_or_default();
+        self.planes([luma, chroma].map(Source::Packed), out)
+    }
+
+    /// As [`Scaler::picture`] of `picture`, which has the size and depth given to the scaler; its
+    /// rows are asked for by several threads where its colours change.
+    pub fn rows(&mut self, picture: &dyn Rows, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.planes([Source::Rows(picture); 2], out)
+    }
+
+    /// Puts the picture whose luma and chroma are given, scaled, in `out`.
+    fn planes(&mut self, sources: [Source<'_>; 2], out: &mut Vec<u8>) -> Result<(), Error> {
+        let [_, put_out] = self.sizes;
         out.resize(put_out, 0);
         let planes = match &mut self.way {
             Way::Kept(planes) => planes,
             Way::Coloured(coloured) => {
-                return coloured.picture((picture, self.depth), out, self.level);
+                return coloured.picture((sources, self.depth), out, self.level);
             }
         };
-        let (mut source, mut target) = (picture, out.as_mut_slice());
-        let bytes = if self.depth > 8 { 2 } else { 1 };
-        for plane in planes.iter() {
-            let [width, height] = plane.size;
-            let (samples, rest) = source.split_at(width * height * bytes);
-            source = rest;
+        self.scratch.begin();
+        let mut target = out.as_mut_slice();
+        for (plane, source) in planes.iter().zip(sources) {
             let [wide, high] = plane.output();
             let (rows, rest) = target.split_at_mut(wide * high);
             target = rest;
-            plane.scale((samples, self.depth), rows, &mut self.scratch, self.level);
+            plane.scale((source, self.depth), rows, &mut self.scratch, self.level);
         }
         Ok(())
     }
