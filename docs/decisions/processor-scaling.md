@@ -56,6 +56,15 @@ are laid over them there.
   on aarch64 5 %. Luminance has none, as the compiler's was as fast.
   No AVX2: there was no such machine to time it on, and a kernel stays only with a gain
   measured. The fuzz target `scale` compares the instruction sets.
+- **One comparison a block in the loop that filters down.** Its rows are cut to the samples put out
+  before it begins, in blocks of eight, so the compiler sees that none can end early and drops the
+  comparison at each load. It had kept two for each row and block, and two thirds of the loop's
+  time was outside vector instructions. On x86-64 two rows' bytes are also put beside each other
+  before they are widened, one shuffle less for each pair of rows. Six rows, as from 1080 to 720
+  lines, take 34 instructions a block of eight samples where they took 84. Across, a row is
+  compared once for each four samples, as their place comes from a table. There are no unchecked
+  reads for it: a row too short goes to the twin. Times are in
+  `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
 - **Limits as the shader's:** sides up to 16,384, and no more than eight times smaller. Larger
   pictures come out too, with the same code. The picture given may be as large as the decoder was
   allowed, whatever the job's limit for one allocation; the one put out is held to that limit or

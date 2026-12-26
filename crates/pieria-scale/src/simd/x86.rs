@@ -7,11 +7,11 @@ use std::arch::x86_64::{
     _mm_packs_epi32, _mm_packus_epi16, _mm_packus_epi32, _mm_set1_epi16, _mm_set1_epi32,
     _mm_set1_ps, _mm_setzero_ps, _mm_setzero_si128, _mm_shuffle_epi8, _mm_sra_epi32,
     _mm_srai_epi32, _mm_srl_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi32, _mm_sub_ps,
-    _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
 use crate::plain::{self, LEAST, Mix};
-use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
+use crate::taps::{Four, MOST, PAD, PAIRS, REACH, Taps};
 use crate::tone::{Lanes, Light, PLACE, Sdr, TOP};
 
 /// Calls a function compiled for SSE4.1.
@@ -27,9 +27,9 @@ macro_rules! checked {
 /// [`plain::down`].
 pub(super) fn down(rows: &[&[u8]], weights: &[i16], depth: u8, out: &mut [i16]) {
     match depth {
-        8 => checked!(down_with::<8>(rows, weights, out)),
-        10 => checked!(down_with::<10>(rows, weights, out)),
-        12 => checked!(down_with::<12>(rows, weights, out)),
+        8 => checked!(down_with::<8, 8>(rows, weights, out)),
+        10 => checked!(down_with::<10, 16>(rows, weights, out)),
+        12 => checked!(down_with::<12, 16>(rows, weights, out)),
         _ => plain::down(0, rows, weights, depth, out),
     }
 }
@@ -64,24 +64,40 @@ pub(super) fn sdr(
     checked!(sdr_with(rgb, grey, light, out));
 }
 
-/// Eight samples of `row` from the one at `x` on, in 16 bits each: zeros where it doesn't hold
-/// them.
+/// The eight samples of `DEPTH` bits in block `n` of `a`, each with that of `b` after it, in 16
+/// bits each: zeros where a row doesn't hold them.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn samples<const DEPTH: u8>(row: &[u8], x: usize) -> __m128i {
-    if DEPTH > 8 {
-        return match row.get(2 * x..).and_then(<[u8]>::first_chunk::<16>) {
-            Some(s) => {
-                // SAFETY: the array holds the 16 bytes read.
-                let s = unsafe { _mm_loadu_si128(s.as_ptr().cast()) };
-                _mm_srl_epi16(s, _mm_cvtsi32_si128(16 - i32::from(DEPTH)))
-            }
-            None => _mm_setzero_si128(),
-        };
+fn beside<const DEPTH: u8, const BYTES: usize>(
+    a: &[[u8; BYTES]],
+    b: &[[u8; BYTES]],
+    n: usize,
+) -> [__m128i; 2] {
+    let (a, b) = (samples::<BYTES>(a, n), samples::<BYTES>(b, n));
+    if BYTES == 8 {
+        let both = _mm_unpacklo_epi8(a, b);
+        let zeros = _mm_setzero_si128();
+        return [_mm_cvtepu8_epi16(both), _mm_unpackhi_epi8(both, zeros)];
     }
-    match row.get(x..).and_then(<[u8]>::first_chunk::<8>) {
+    let drop = _mm_cvtsi32_si128(16 - i32::from(DEPTH));
+    let (a, b) = (_mm_srl_epi16(a, drop), _mm_srl_epi16(b, drop));
+    [_mm_unpacklo_epi16(a, b), _mm_unpackhi_epi16(a, b)]
+}
+
+/// The 8 or 16 bytes of block `n` of `row`: zeros where it doesn't hold them.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn samples<const BYTES: usize>(row: &[[u8; BYTES]], n: usize) -> __m128i {
+    let Some(block) = row.get(n) else {
+        return _mm_setzero_si128();
+    };
+    if let Some(s) = block.first_chunk::<16>() {
+        // SAFETY: the array holds the 16 bytes read.
+        return unsafe { _mm_loadu_si128(s.as_ptr().cast()) };
+    }
+    match block.first_chunk::<8>() {
         // SAFETY: the array holds the 8 bytes read.
-        Some(s) => _mm_cvtepu8_epi16(unsafe { _mm_loadl_epi64(s.as_ptr().cast()) }),
+        Some(s) => unsafe { _mm_loadl_epi64(s.as_ptr().cast()) },
         None => _mm_setzero_si128(),
     }
 }
@@ -103,41 +119,64 @@ fn both([a, b]: [i16; 2]) -> i32 {
 }
 
 #[target_feature(enable = "sse4.1")]
-fn down_with<const DEPTH: u8>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+fn down_with<const DEPTH: u8, const BYTES: usize>(
+    rows: &[&[u8]],
+    weights: &[i16],
+    out: &mut [i16],
+) {
     // The usual numbers of rows each in a loop of its own.
     match rows.len() {
-        2 => down_of::<DEPTH, 2>(rows, weights, out),
-        4 => down_of::<DEPTH, 4>(rows, weights, out),
-        6 => down_of::<DEPTH, 6>(rows, weights, out),
-        8 => down_of::<DEPTH, 8>(rows, weights, out),
-        _ => down_of::<DEPTH, MOST>(rows, weights, out),
+        1 | 2 => down_of::<DEPTH, BYTES, 1>(rows, weights, out),
+        4 => down_of::<DEPTH, BYTES, 2>(rows, weights, out),
+        6 => down_of::<DEPTH, BYTES, 3>(rows, weights, out),
+        8 => down_of::<DEPTH, BYTES, 4>(rows, weights, out),
+        _ => down_of::<DEPTH, BYTES, MOST_PAIRS>(rows, weights, out),
     }
 }
 
-/// [`plain::down`] of at most `N` rows.
+/// The most pairs of rows a filter has.
+const MOST_PAIRS: usize = MOST / 2;
+
+/// [`plain::down`] of `N` pairs of rows, or at most as many for [`MOST_PAIRS`].
 #[target_feature(enable = "sse4.1")]
-fn down_of<const DEPTH: u8, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+fn down_of<'r, const DEPTH: u8, const BYTES: usize, const N: usize>(
+    rows: &[&'r [u8]],
+    weights: &[i16],
+    out: &mut [i16],
+) {
     let shift = i32::from(DEPTH);
     let (half, drop) = (_mm_set1_epi32(1 << (shift - 1)), _mm_cvtsi32_si128(shift));
-    let mut pairs = [([&[][..]; 2], _mm_setzero_si128()); MOST / 2];
-    let count = N.min(rows.len()).div_ceil(2);
-    for (pair, (rows, by)) in pairs.iter_mut().zip(rows.chunks(2).zip(weights.chunks(2))) {
-        let (a, b) = (rows.first(), rows.get(1).or(rows.first()));
-        let by = [by.first(), by.get(1)].map(|w| w.copied().unwrap_or(0));
-        *pair = (
-            [a, b].map(|r| r.copied().unwrap_or_default()),
-            _mm_set1_epi32(both(by)),
-        );
-    }
-    let pairs = pairs.get(..count).unwrap_or_default();
     let (blocks, rest) = out.as_chunks_mut::<8>();
-    let done = 8 * blocks.len();
-    for (n, block) in blocks.iter_mut().enumerate() {
+    let count = blocks.len();
+    let done = 8 * count;
+    // Each row cut to the blocks put out, so that one count is enough for all in the loop.
+    let pairs: [([&[[u8; BYTES]]; 2], __m128i); N] = std::array::from_fn(|pair| {
+        let [a, b] = [2 * pair, 2 * pair + 1];
+        let cut = |row: Option<&&'r [u8]>| {
+            let row = row.map_or(&[][..], |row| row.as_chunks().0);
+            row.get(..count).unwrap_or_default()
+        };
+        let by = [a, b].map(|at| weights.get(at).copied().unwrap_or(0));
+        // A row without another counts for nothing beside itself.
+        let rows = [rows.get(a), rows.get(b).or(rows.get(a))];
+        (rows.map(cut), _mm_set1_epi32(both(by)))
+    });
+    let pairs = match N {
+        MOST_PAIRS => pairs.get(..rows.len().div_ceil(2)).unwrap_or(&pairs),
+        _ => &pairs,
+    };
+    if pairs
+        .iter()
+        .any(|([a, b], _)| a.len() != count || b.len() != count)
+    {
+        return plain::down(0, rows, weights, DEPTH, out);
+    }
+    for (n, block) in (0..count).zip(blocks) {
         let (mut low, mut high) = (half, half);
         for ([a, b], by) in pairs {
-            let (a, b) = (samples::<DEPTH>(a, 8 * n), samples::<DEPTH>(b, 8 * n));
-            low = _mm_add_epi32(low, _mm_madd_epi16(_mm_unpacklo_epi16(a, b), *by));
-            high = _mm_add_epi32(high, _mm_madd_epi16(_mm_unpackhi_epi16(a, b), *by));
+            let [l, h] = beside::<DEPTH, BYTES>(a, b, n);
+            low = _mm_add_epi32(low, _mm_madd_epi16(l, *by));
+            high = _mm_add_epi32(high, _mm_madd_epi16(h, *by));
         }
         let row = _mm_packs_epi32(_mm_sra_epi32(low, drop), _mm_sra_epi32(high, drop));
         // SAFETY: the array has the 16 bytes written.
@@ -193,15 +232,11 @@ fn across_with<T>(
             put(block, [low, high].map(|s| _mm_add_epi32(s, bias_4)));
         }
     } else if !taps.fours().is_empty() {
-        let (pairs, _) = taps.fours().as_chunks::<2>();
-        for (block, fours) in blocks.iter_mut().zip(pairs) {
-            let sums = match taps.each() {
-                2 => fours.each_ref().map(|f| close::<1>(row, f)),
-                4 => fours.each_ref().map(|f| close::<2>(row, f)),
-                6 => fours.each_ref().map(|f| close::<3>(row, f)),
-                _ => fours.each_ref().map(|f| close::<PAIRS>(row, f)),
-            };
-            put(block, sums.map(|s| _mm_add_epi32(s, bias_4)));
+        match taps.each() {
+            2 => across_fours::<1, T>(row, taps.fours(), bias, blocks, put),
+            4 => across_fours::<2, T>(row, taps.fours(), bias, blocks, put),
+            6 => across_fours::<3, T>(row, taps.fours(), bias, blocks, put),
+            _ => across_fours::<PAIRS, T>(row, taps.fours(), bias, blocks, put),
         }
     } else {
         let mut each = taps.padded();
@@ -209,6 +244,24 @@ fn across_with<T>(
             let low = _mm_add_epi32(four(row, &mut each), bias_4);
             put(block, [low, _mm_add_epi32(four(row, &mut each), bias_4)]);
         }
+    }
+}
+
+/// [`across_with`] for samples of `N` pairs of taps each, which lie in `fours`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn across_fours<const N: usize, T>(
+    row: &[i16],
+    fours: &[Four],
+    bias: i32,
+    blocks: &mut [[T; 8]],
+    put: impl Fn(&mut [T; 8], [__m128i; 2]),
+) {
+    let bias = _mm_set1_epi32(bias);
+    let (pairs, _) = fours.as_chunks::<2>();
+    for (block, fours) in blocks.iter_mut().zip(pairs) {
+        let sums = fours.each_ref().map(|four| close::<N>(row, four));
+        put(block, sums.map(|s| _mm_add_epi32(s, bias)));
     }
 }
 
@@ -252,8 +305,9 @@ fn close<const N: usize>(row: &[i16], four: &Four) -> __m128i {
     // SAFETY: the array holds the 16 bytes read.
     let places = unsafe { _mm_loadu_si128(four.places.as_ptr().cast()) };
     let mut sum = _mm_setzero_si128();
-    let row = row.get(four.first..).unwrap_or_default();
-    let Some(row) = row.get(..8 + 2 * (PAIRS - 1)) else {
+    let first = four.first as usize;
+    let row = row.get(first..first + REACH);
+    let Some(row) = row.and_then(<[i16]>::first_chunk::<REACH>) else {
         return sum;
     };
     for (n, by) in four.weights.iter().enumerate().take(N) {

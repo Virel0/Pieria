@@ -167,3 +167,43 @@ bytes and with blocks aligned to 32, and each binary ran once, in turn. The mean
 - **The copy looked dearer than it was**: for 4K it took 11.5 s of the 152 s of processor time in a
   build that timed it. The scaler now reads the picture from memory itself, which is probably where
   most of that time went.
+
+## With fewer comparisons in the scaler's loops
+
+The compiler kept two comparisons for each row and block in the loop that filters down, as it
+couldn't tell that no row ends early. The rows are now cut to one length first
+([processor-scaling.md](../decisions/processor-scaling.md)). The bytes are the same.
+
+Where the first job's processor time went, in seconds, from a sample every millisecond, the means of
+three runs before and three after:
+
+| | Before | After |
+|---|---:|---:|
+| Filtering down | 3.45 | 2.09 |
+| Filtering across | 2.23 | 2.11 |
+| The scaler's other work | 0.94 | 0.95 |
+
+The scaler alone, bicubic, milliseconds a picture, the means of three runs on x86-64 and on aarch64,
+which was shared with other work:
+
+| Pictures | x86-64 before | after | aarch64 before | after |
+|---|---:|---:|---:|---:|
+| 1920x1080 to 1280x720, 8 bits | 4.19 | 3.27 | 1.18 | 1.15 |
+| 1920x1080 to 1280x720, 10 bits | 4.58 | 3.67 | 1.20 | 1.18 |
+| 3840x2160 to 1920x1080, 10 bits | 15.68 | 12.16 | 4.66 | 4.44 |
+| 1280x720 to 1920x1080, 8 bits | 5.03 | 4.27 | 1.37 | 1.33 |
+
+Whole jobs on x86-64, in seconds:
+
+| Job | Wall before | after | Processor before | after |
+|---|---:|---:|---:|---:|
+| H.264 1920x1080, to 720 rows, default layout | 22.65 | 21.64 | 89.3 | 85.3 |
+| the same, functions aligned to 64 bytes | 22.25 | 21.89 | 87.8 | 86.5 |
+| H.265 1920x1080, 10 bits, to 720 rows | 25.18 | 24.59 | 99.3 | 97.0 |
+| PQ 3840x2160, to 1080 rows | 38.25 | 38.10 | 148.3 | 148.1 |
+
+- **The first job's gain in the scaler is 1.5 s.** With the default layout the decoder and the
+  encoder, which didn't change, took 2 s less as well, and with the other layout nothing of the
+  kind, so that is only where their code lies.
+- **4K with tone mapping gains nothing** that these runs show: scaling is a small part of it.
+- The jobs write the same segments as before, byte for byte.
