@@ -41,6 +41,10 @@ fn serve(args: &[&str], file: &[u8]) -> Vec<u8> {
 // When a read or cut fails, command output must end after the last range
 // request, before the J marker or any segment data.
 fn exchange(args: &[&str], file: &[u8]) -> Result<Vec<u8>, i32> {
+    counted_exchange(args, file).map(|(answer, _)| answer)
+}
+
+fn counted_exchange(args: &[&str], file: &[u8]) -> Result<(Vec<u8>, usize), i32> {
     let mut child = command().args(args).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
@@ -75,7 +79,7 @@ fn exchange(args: &[&str], file: &[u8]) -> Result<Vec<u8>, i32> {
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
-    Ok(answer)
+    Ok((answer, requests))
 }
 
 #[test]

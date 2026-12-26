@@ -25,6 +25,7 @@ use pieria_ts::{
 fuzz_target!(|data: &[u8]| {
     write(data);
     let limits = Limits::default();
+    let _ = pieria_ts::hevc_window(data, &limits, false, false);
     if let Ok((map, _)) = pieria_ts::avc_window(data, &limits, false, false) {
         let _ = map.clock(data);
     }
