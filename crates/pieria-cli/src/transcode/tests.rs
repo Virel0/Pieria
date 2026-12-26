@@ -10,6 +10,7 @@ mod lost_audio;
 mod mpeg2;
 mod recordings;
 mod sources;
+mod ten_bits;
 
 #[test]
 fn widths_follow_ffmpegs_scale_to_a_height() {

@@ -8,7 +8,8 @@ Pieria already has, with no codec of its own:
   codec and pictures are processed; otherwise through VA-API where no Vulkan device
   decodes an H.264 or H.265 stream and a VA-API driver does; H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there. Decided
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 always there, and H.264 of the kinds no GPU
+  takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
@@ -86,8 +87,10 @@ Pieria already has, with no codec of its own:
   Vulkan Video, the one at the render node's place on the PCI bus under VA-API, the one NVIDIA
   device under NVENC, and the first GPU where the encoder is left to choose its device. None is
   status 4, rather than another GPU or the processor's own Vulkan device. The step is not tied to
-  the codec: it takes NV12 or P010 from any decoder on the processor. H.264, H.265 and AV1 don't
-  use it yet, and `--api cpu` with processing stays refused (status 2) for every codec.
+  the codec: it takes NV12 or P010 from any decoder on the processor. H.264 of 9 and 10 bits uses
+  it too (decided 2026-12-25), as an H.264 output is of 8 bits; 9-bit pictures go in as the
+  10-bit ones P010 makes them. Other H.264, H.265 and AV1 don't use it yet, and `--api cpu` with
+  processing stays refused (status 2) for every codec.
 - **Transport streams** (`.ts`, and `.m2ts` with its arrival times): H.264, H.265 and MPEG-2, read with
   `pieria-ts` a PES packet at a time, a packet without a time belonging to the picture before it.
   The timeline is the file's own clock, unwrapped from its earliest time, as `pieria probe`
@@ -290,7 +293,7 @@ transport streams and AVI, video other than H.264 and H.265 in the last two but 
 MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, AVI's audio unless
 copied, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2, where the encoder's GPU isn't a
+neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2 and 10-bit H.264, where the encoder's GPU isn't a
 Vulkan device),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport stream, Matroska output from

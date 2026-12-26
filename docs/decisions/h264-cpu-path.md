@@ -24,9 +24,9 @@ and handles them as it does a GPU's.
   (`trickplay`, `black-frames`), the probe says it; `gpu-decode` reads the stream's units ahead to its first
   sequence parameter set, at most 16 MiB of them, and then decodes those first. Only an H.264
   stream under `auto` is read ahead. A named GPU interface or `--device` still ends with status 4,
-  and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not. `transcode`
-  isn't connected yet: `auto` gives such a file to the processor only on a machine with no GPU
-  interface, as before.
+  and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not.
+  `transcode` sends them to the processor too, by the probe, and as with MPEG-2 (`transcode.md`)
+  whatever `--device` says, which then numbers the encoder's GPU (decided 2026-12-25).
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
   profiles other than Baseline, Main, High, High 10 and High 4:2:2 at 4:2:0, formats other than
   4:2:0 at 8, 9 or 10 bits, slice groups, data partitioning, SP and SI slices. A later sequence
@@ -56,7 +56,8 @@ and handles them as it does a GPU's.
 - **Processing** (`--scale`, `--depth`, `--matrix`, `--tonemap`, subtitles; `transcode`'s
   `--height` and a depth change) happens only in Vulkan Video's decoders, so `--api cpu` with it
   is refused with status 2, as `--api vaapi` is, and `auto` with it chooses Vulkan Video as
-  before.
+  before, but in `transcode` for the streams only the processor decodes: their pictures are
+  processed on the encoder's GPU's Vulkan device, as MPEG-2's are (`transcode.md`).
 - **Encoding after it** (`transcode --encoder auto`): no GPU decoded the stream, so the encoder
   is settled before decoding starts. With `--device`, it numbers the GPU as it does after a
   GPU's decoding: Vulkan Video on that Vulkan device, then VA-API on the render node of the same
