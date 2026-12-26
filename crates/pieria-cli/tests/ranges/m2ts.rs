@@ -400,3 +400,40 @@ fn m2ts_seeks_across_a_long_gap_between_video_timestamps() {
     let (_, requests) = super::counted_exchange(&first, &file).unwrap();
     assert!(requests <= 6, "{requests} reads including the opening");
 }
+
+#[test]
+fn m2ts_seeks_to_the_first_group_after_a_burst() {
+    let (mut file, middle) = movie(false);
+    let request = [
+        "segment-source",
+        "0",
+        "1",
+        "62080000000",
+        "62720000000",
+        "--m2ts-window",
+    ];
+    let expected = serve(&request, &file);
+    // Separate the previous group's sixteen video packets by just
+    // under 1 MiB each. The usual one-second lead would consume the
+    // entire read window before reaching the requested IDR.
+    let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
+    null.extend_from_slice(&[255; 184]);
+    let mut padded = Vec::new();
+    for packet in file[middle..middle + 16 * 192].as_chunks::<192>().0 {
+        padded.extend_from_slice(packet);
+        padded.extend(null.repeat(5100));
+    }
+    file.splice(middle..middle + 16 * 192, padded);
+    let (cut, reads) = super::counted_exchange(&request, &file).unwrap();
+    assert_eq!(cut, expected);
+    assert!(reads <= 100, "{reads} reads to cross a burst");
+    // The hint is not enough. Require the requested IDR even when
+    // a closer packet window was available.
+    let at = middle + 16 * 5101 * 192;
+    let slice = file[at..]
+        .windows(4)
+        .position(|b| b == [0, 0, 1, 101])
+        .unwrap();
+    file[at + slice + 3] ^= 4;
+    assert!(exchange(&request, &file).is_err());
+}
