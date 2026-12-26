@@ -17,9 +17,15 @@ pub(in crate::simd) fn luma_horizontal(
     wh: (usize, usize),
     out: &mut [u8; 256],
 ) {
-    // SAFETY: the function needs SSE2, which `has_sse2` said the processor has before the
+    // SAFETY: the functions need SSE2, which `has_sse2` said the processor has before the
     // caller came here.
-    unsafe { luma_horizontal_sse2(src, r0, wh, out) }
+    unsafe {
+        match wh.0 {
+            16 => luma_horizontal_sse2::<16>(src, r0, wh.1, out),
+            8 => luma_horizontal_sse2::<8>(src, r0, wh.1, out),
+            _ => luma_horizontal_sse2::<4>(src, r0, wh.1, out),
+        }
+    }
 }
 
 /// [`crate::simd::luma_vertical`] on x86-64.
@@ -30,19 +36,37 @@ pub(in crate::simd) fn luma_vertical(
     out: &mut [u8; 256],
 ) {
     // SAFETY: as for `luma_horizontal`.
-    unsafe { luma_vertical_sse2(src, c0, wh, out) }
+    unsafe {
+        match wh.0 {
+            16 => luma_vertical_sse2::<16>(src, c0, wh.1, out),
+            8 => luma_vertical_sse2::<8>(src, c0, wh.1, out),
+            _ => luma_vertical_sse2::<4>(src, c0, wh.1, out),
+        }
+    }
 }
 
 /// [`crate::simd::luma_centre`] on x86-64.
 pub(in crate::simd) fn luma_centre(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
     // SAFETY: as for `luma_horizontal`.
-    unsafe { luma_centre_sse2(src, wh, out) }
+    unsafe {
+        match wh.0 {
+            16 => luma_centre_sse2::<16>(src, wh.1, out),
+            8 => luma_centre_sse2::<8>(src, wh.1, out),
+            _ => luma_centre_sse2::<4>(src, wh.1, out),
+        }
+    }
 }
 
 /// [`crate::simd::average`] on x86-64.
 pub(in crate::simd) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)) {
     // SAFETY: as for `luma_horizontal`.
-    unsafe { average_sse2(out, other, wh) }
+    unsafe {
+        match wh.0 {
+            16 => average_sse2::<16>(out, other, wh.1),
+            8 => average_sse2::<8>(out, other, wh.1),
+            _ => average_sse2::<4>(out, other, wh.1),
+        }
+    }
 }
 
 /// [`crate::simd::chroma_bilinear`] on x86-64.
@@ -53,7 +77,13 @@ pub(in crate::simd) fn chroma_bilinear(
     out: &mut [u8; 64],
 ) {
     // SAFETY: as for `luma_horizontal`.
-    unsafe { chroma_bilinear_sse2(src, weights, wh, out) }
+    unsafe {
+        match wh.0 {
+            8 => chroma_bilinear_sse2::<8>(src, weights, wh.1, out),
+            4 => chroma_bilinear_sse2::<4>(src, weights, wh.1, out),
+            _ => chroma_bilinear_sse2::<2>(src, weights, wh.1, out),
+        }
+    }
 }
 
 /// The first 16 bytes of `bytes`, zeros past its end: a filter's last row in a reference
@@ -75,25 +105,24 @@ fn load16(bytes: &[u8]) -> __m128i {
     unsafe { _mm_loadu_si128(b.as_ptr().cast::<__m128i>()) }
 }
 
-/// Stores the first `w` bytes of `v` (16, 8, 4 or 2) at the start of `row`.
+/// Stores the first `W` bytes of `v` (16, 8, 4 or 2) at the start of `row`.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn store(row: &mut [u8], v: __m128i, w: usize) {
-    if w >= 16 {
+fn store<const W: usize>(row: &mut [u8], v: __m128i) {
+    if W >= 16 {
         if let Some(d) = row.first_chunk_mut::<16>() {
             // SAFETY: the store writes the 16 bytes of an array of 16.
             unsafe { _mm_storeu_si128(d.as_mut_ptr().cast::<__m128i>(), v) };
         }
-    } else if w == 8 {
+    } else if W == 8 {
         if let Some(d) = row.first_chunk_mut::<8>() {
             // SAFETY: the store writes the 8 bytes of an array of 8.
             unsafe { _mm_storel_epi64(d.as_mut_ptr().cast::<__m128i>(), v) };
         }
     } else {
         let bytes = _mm_cvtsi128_si32(v).to_le_bytes();
-        let n = w.min(4);
-        if let (Some(d), Some(s)) = (row.get_mut(..n), bytes.get(..n)) {
-            d.copy_from_slice(s);
+        if let (Some(d), Some(s)) = (row.first_chunk_mut::<W>(), bytes.first_chunk::<W>()) {
+            *d = *s;
         }
     }
 }
@@ -138,17 +167,17 @@ fn round5(sum: __m128i) -> __m128i {
 /// [`luma_horizontal`] with SSE2: 8 samples of a row from 16 bytes, twice for 16.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_horizontal_sse2(src: Src<'_>, r0: usize, (w, h): (usize, usize), out: &mut [u8; 256]) {
+fn luma_horizontal_sse2<const W: usize>(src: Src<'_>, r0: usize, h: usize, out: &mut [u8; 256]) {
     let mut lines = src.lines(r0, 0);
     for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
         let row = lines.row();
         let low = round5(row_sums(load16(row)));
-        let high = if w >= 16 {
+        let high = if W >= 16 {
             round5(row_sums(load16(row.get(8..).unwrap_or_default())))
         } else {
             low
         };
-        store(o, _mm_packus_epi16(low, high), w);
+        store::<W>(o, _mm_packus_epi16(low, high));
     }
 }
 
@@ -164,7 +193,7 @@ fn widen(v: __m128i) -> [__m128i; 2] {
 /// of the six rows are the row above's, kept widened from one row to the next.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_vertical_sse2(src: Src<'_>, c0: usize, (w, h): (usize, usize), out: &mut [u8; 256]) {
+fn luma_vertical_sse2<const W: usize>(src: Src<'_>, c0: usize, h: usize, out: &mut [u8; 256]) {
     let mut lines = src.lines(0, c0);
     let z = [_mm_setzero_si128(); 2];
     let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
@@ -177,12 +206,12 @@ fn luma_vertical_sse2(src: Src<'_>, c0: usize, (w, h): (usize, usize), out: &mut
         f = widen(load16(lines.row()));
         let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
         let low = round5(sum6([al, bl, cl, dl, el, fl]));
-        let high = if w >= 16 {
+        let high = if W >= 16 {
             round5(sum6([ah, bh, ch, dh, eh, fh]))
         } else {
             low
         };
-        store(o, _mm_packus_epi16(low, high), w);
+        store::<W>(o, _mm_packus_epi16(low, high));
     }
 }
 
@@ -221,12 +250,12 @@ fn centre8(s: [__m128i; 6]) -> __m128i {
     _mm_packs_epi32(low, high)
 }
 
-/// The 6-tap sums along a row of its first 8 samples and, where `wide`, of the 8 after.
+/// The 6-tap sums along a row of its first 8 samples and, for a block 16 wide, of the 8 after.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn row_sums_of(row: &[u8], wide: bool) -> [__m128i; 2] {
+fn row_sums_of<const W: usize>(row: &[u8]) -> [__m128i; 2] {
     let low = row_sums(load16(row));
-    if wide {
+    if W >= 16 {
         [low, row_sums(load16(row.get(8..).unwrap_or_default()))]
     } else {
         [low, low]
@@ -237,33 +266,32 @@ fn row_sums_of(row: &[u8], wide: bool) -> [__m128i; 2] {
 /// them, five of which are the row above's, kept from one row to the next.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_centre_sse2(src: Src<'_>, (w, h): (usize, usize), out: &mut [u8; 256]) {
+fn luma_centre_sse2<const W: usize>(src: Src<'_>, h: usize, out: &mut [u8; 256]) {
     let mut lines = src.lines(0, 0);
-    let wide = w >= 16;
     let z = [_mm_setzero_si128(); 2];
     let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
     for held in [&mut b, &mut c, &mut d, &mut e, &mut f] {
-        *held = row_sums_of(lines.row(), wide);
+        *held = row_sums_of::<W>(lines.row());
     }
     for o in out.as_chunks_mut::<16>().0.iter_mut().take(h) {
         let a = b;
         [b, c, d, e] = [c, d, e, f];
-        f = row_sums_of(lines.row(), wide);
+        f = row_sums_of::<W>(lines.row());
         let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
         let l = centre8([al, bl, cl, dl, el, fl]);
-        let hi = if wide {
+        let hi = if W >= 16 {
             centre8([ah, bh, ch, dh, eh, fh])
         } else {
             l
         };
-        store(o, _mm_packus_epi16(l, hi), w);
+        store::<W>(o, _mm_packus_epi16(l, hi));
     }
 }
 
 /// [`average`] with SSE2: rounding means of bytes.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn average_sse2(out: &mut [u8; 256], other: &[u8; 256], (w, h): (usize, usize)) {
+fn average_sse2<const W: usize>(out: &mut [u8; 256], other: &[u8; 256], h: usize) {
     for (o, p) in out
         .as_chunks_mut::<16>()
         .0
@@ -272,7 +300,7 @@ fn average_sse2(out: &mut [u8; 256], other: &[u8; 256], (w, h): (usize, usize)) 
         .take(h)
     {
         let v = _mm_avg_epu8(load16(o), load16(p));
-        store(o, v, w);
+        store::<W>(o, v);
     }
 }
 
@@ -295,10 +323,10 @@ fn corners(row: &[u8]) -> [__m128i; 2] {
 /// fraction, their products are left out, being 0.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn chroma_bilinear_sse2(
+fn chroma_bilinear_sse2<const W: usize>(
     src: Src<'_>,
     weights: [u16; 4],
-    (w, h): (usize, usize),
+    h: usize,
     out: &mut [u8; 64],
 ) {
     let [wa, wb, wc, wd] = weights.map(|x| _mm_set1_epi16(x as i16));
@@ -313,7 +341,7 @@ fn chroma_bilinear_sse2(
         for o in rows {
             let [a, b] = corners(lines.row());
             let top = _mm_add_epi16(_mm_mullo_epi16(a, wa), _mm_mullo_epi16(b, wb));
-            store(o, narrow(top), w);
+            store::<W>(o, narrow(top));
         }
         return;
     }
@@ -325,6 +353,6 @@ fn chroma_bilinear_sse2(
             _mm_add_epi16(_mm_mullo_epi16(a, wa), _mm_mullo_epi16(b, wb)),
             _mm_add_epi16(_mm_mullo_epi16(c, wc), _mm_mullo_epi16(d, wd)),
         );
-        store(o, narrow(sum), w);
+        store::<W>(o, narrow(sum));
     }
 }

@@ -22,18 +22,6 @@ use interp::Whole;
 use put::put;
 use put::{Area, plain, put_of};
 
-/// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
-fn lines_of<'a, S>(
-    plane: &'a [S],
-    width: usize,
-    (first, step): (usize, usize),
-) -> impl Fn(usize) -> &'a [S] {
-    move |y| {
-        let at = (first + y * step) * width;
-        plane.get(at..at + width).unwrap_or_default()
-    }
-}
-
 /// Where a block is predicted from and to: its luma place in the picture, its luma vector and
 /// chroma vector, and its luma size.
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +79,27 @@ fn straight<S: Kept>(
     }
 }
 
+/// The luma prediction of block `f` from `view` a line at a time: of a block that reaches past
+/// the picture's edge, or of a picture woven from two fields.
+#[cold]
+#[inline(never)]
+fn luma_apart<S: Kept>(view: View<'_>, f: Fetch, out: &mut [S; 256]) {
+    let lines = (|y| view.luma(y), None);
+    interp::luma_lines(lines, view.size(), f.at, f.mv, f.size, out);
+}
+
+/// [`luma_apart`] for both chroma components.
+#[cold]
+#[inline(never)]
+fn chroma_apart<S: Kept>(view: View<'_>, f: Fetch, out: [&mut [S; 64]; 2]) {
+    let (width, height) = view.size();
+    let (at, size) = ((f.at.0 / 2, f.at.1 / 2), (f.size.0 / 2, f.size.1 / 2));
+    for (comp, out) in out.into_iter().enumerate() {
+        let lines = (|y| view.chroma(comp, y), None);
+        interp::chroma_lines(lines, (width / 2, height / 2), at, f.mvc, size, out);
+    }
+}
+
 /// The luma and chroma predictions of a block from `view`, into `l`, `cb` and `cr`; or, for a
 /// plane `to` allows it for, at a whole-sample vector and with the reference's plane held
 /// whole and the block inside it, straight into the picture. Says which planes were written
@@ -115,13 +124,13 @@ fn fetch<S: Kept>(
         _ => None,
     };
     let mut done = [false; 3];
+    let mut made = [false; 2];
     if let Some(([py, pcb, pcr], lines)) = whole {
         let held = |data, width: usize| Whole {
             data,
             first: lines.0 * width,
             stride: lines.1 * width,
         };
-        let plane = |data, width: usize| (lines_of(data, width, lines), Some(held(data, width)));
         if let Some(to) = to {
             let [dy, dcb, dcr] = to.planes;
             let [la, ca] = to.areas;
@@ -141,22 +150,17 @@ fn fetch<S: Kept>(
                 done[2] = to.chroma[1] && straight(dcr, ca, held(pcr, cw), (cw, ch), from);
             }
         }
-        if !done[0] {
-            interp::luma_lines(plane(py, size.0), size, (x, y), f.mv, (w, h), l);
-        }
-        if !done[1] {
-            interp::chroma_lines(plane(pcb, cw), (cw, ch), at, f.mvc, csize, cb);
-        }
-        if !done[2] {
-            interp::chroma_lines(plane(pcr, cw), (cw, ch), at, f.mvc, csize, cr);
-        }
-    } else {
-        let luma = (|y| view.luma(y), None);
-        interp::luma_lines(luma, size, (x, y), f.mv, (w, h), l);
-        let cb_lines = (|y| view.chroma(0, y), None);
-        interp::chroma_lines(cb_lines, (cw, ch), at, f.mvc, csize, cb);
-        let cr_lines = (|y| view.chroma(1, y), None);
-        interp::chroma_lines(cr_lines, (cw, ch), at, f.mvc, csize, cr);
+        made[0] = done[0] || interp::luma_held(held(py, size.0), size, (x, y), f.mv, (w, h), l);
+        made[1] = (done[1] && done[2]) || {
+            let planes = [held(pcb, cw), held(pcr, cw)];
+            interp::chroma_held(planes, (cw, ch), at, f.mvc, csize, [cb, cr])
+        };
+    }
+    if !made[0] {
+        luma_apart(view, f, l);
+    }
+    if !made[1] {
+        chroma_apart(view, f, [cb, cr]);
     }
     done
 }
