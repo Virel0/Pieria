@@ -110,7 +110,10 @@ static NEXT: [[u8; 2]; 128] = {
 const CONTEXTS: usize = 460;
 
 /// How many bits past `codILow`'s ten are held before four bytes go out.
-const FULL: i32 = 32;
+const FULL: u32 = 32;
+
+/// What a bin adds to [`State::count`], besides the bits it takes.
+const BIN: u64 = 1 << 8;
 
 /// The arithmetic encoder (9.3.4.1 to 9.3.4.5) and its contexts.
 #[derive(Debug)]
@@ -130,21 +133,26 @@ pub(crate) struct Cabac {
 struct State {
     low: u64,
     range: u32,
-    /// Bits above `codILow`'s ten; −1 before the first, which is never written (9.3.4.1).
-    held: i32,
-    /// The bins coded (`BinCountsInNALunits`).
-    bins: u64,
+    /// In the lowest eight bits, one more than the bits above `codILow`'s ten: 0 before the first
+    /// of them, which is never written (9.3.4.1). Above them the bins coded
+    /// (`BinCountsInNALunits`): with both in one register, counting the bins costs no time.
+    count: u64,
 }
 
 /// Before the first bin (9.3.4.1).
 const START: State = State {
     low: 0,
     range: 510,
-    held: -1,
-    bins: 0,
+    count: 0,
 };
 
 impl State {
+    /// The bits above `codILow`'s ten.
+    #[inline(always)]
+    fn held(&self) -> u32 {
+        u32::from(self.count as u8).saturating_sub(1)
+    }
+
     /// Codes `bin` with context `ctx` of `all` (9.3.4.2).
     #[inline(always)]
     fn decision(&mut self, all: &mut [u8; CONTEXTS], out: &mut Vec<u8>, ctx: usize, bin: bool) {
@@ -159,7 +167,6 @@ impl State {
             .map_or(2, |&r| u32::from(r));
         let most = self.range - lps;
         let least = bin != (s & 1 == 1);
-        self.bins += 1;
         self.low += u64::from(select_unpredictable(least, most, 0));
         self.range = select_unpredictable(least, lps, most);
         let [zero, one] = NEXT.get(s).copied().unwrap_or([0; 2]);
@@ -173,14 +180,12 @@ impl State {
     fn bypass(&mut self, out: &mut Vec<u8>, n: u32, bins: u32) {
         // Bin by bin, `low` doubles and takes `codIRange` for a 1.
         self.low = (self.low << n) + u64::from(self.range) * u64::from(bins);
-        self.held += n as i32;
-        self.bins += u64::from(n);
+        self.count += u64::from(n) * (BIN + 1);
         self.settle(out);
     }
 
     /// Codes the bin before termination (9.3.4.5).
     fn terminate(&mut self, out: &mut Vec<u8>, end: bool) {
-        self.bins += 1;
         self.range -= 2;
         if end {
             self.low += u64::from(self.range);
@@ -195,19 +200,19 @@ impl State {
         let shift = self.range.leading_zeros().wrapping_sub(23) & 7;
         self.range <<= shift;
         self.low <<= shift;
-        self.held += shift as i32;
+        self.count += BIN + u64::from(shift);
         self.settle(out);
     }
 
-    /// Gives out four bytes if there are enough bits: `held` is at most 47 before, as no call
+    /// Gives out four bytes if there are enough bits: at most 47 are held before, as no call
     /// adds more than 16.
     #[inline(always)]
     fn settle(&mut self, out: &mut Vec<u8>) {
-        if self.held < FULL {
+        if u32::from(self.count as u8) <= FULL {
             return;
         }
-        self.held -= FULL;
-        let below = 10 + self.held;
+        self.count -= u64::from(FULL);
+        let below = 10 + self.held();
         let word = self.low >> below;
         self.low &= (1 << below) - 1;
         give(out, word);
@@ -220,12 +225,12 @@ impl State {
         // The bits that go out end at bit 7 of `codILow`.
         self.low = (self.low >> 7 | 1) << 7;
         self.low <<= 3;
-        self.held += 3;
+        self.count += 3;
         self.settle(out);
-        let rest = self.held.clamp(0, FULL) as u32;
+        let rest = self.held().min(FULL);
         let bytes = rest.div_ceil(8);
         // The bits held, less `codILow`'s ten, moved up to the start of a word.
-        let word = (self.low >> 10) << (FULL as u32 - rest);
+        let word = (self.low >> 10) << (FULL - rest);
         if word >> 32 != 0 {
             carry(out);
         }
@@ -300,7 +305,7 @@ impl Cabac {
         self.state.flush(&mut self.out);
         self.out.extend(samples);
         self.state = State {
-            bins: self.state.bins,
+            count: self.state.count & !(BIN - 1),
             ..START
         };
     }
@@ -308,13 +313,13 @@ impl Cabac {
     /// The slice's data, its terminating bin coded, and how many bins it holds.
     pub(crate) fn finish(mut self) -> (Vec<u8>, u64) {
         self.state.flush(&mut self.out);
-        (self.out, self.state.bins)
+        (self.out, self.state.count / BIN)
     }
 
     /// How many bits have been coded.
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn bits(&self) -> usize {
-        (self.out.len() * 8).saturating_add_signed(self.state.held as isize)
+        (self.out.len() * 8 + usize::from(self.state.count as u8)).saturating_sub(1)
     }
 }
 

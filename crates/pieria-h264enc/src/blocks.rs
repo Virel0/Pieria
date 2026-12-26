@@ -36,9 +36,15 @@ pub(crate) fn code_4x4(
     quant: &Quant,
     out: &mut Vec<i16>,
 ) -> Option<[[u8; 4]; 4]> {
-    let levels = quant.levels_4x4(&forward_4x4(&residual(source, prediction)));
+    let mut levels = quant.levels_4x4(&forward_4x4(&residual(source, prediction)));
     if none(&levels) {
         return None;
+    }
+    if quant.wide() {
+        levels = quant.narrowed_4x4(levels, None);
+        if none(&levels) {
+            return None;
+        }
     }
     out.extend_from_slice(&scanned(&levels, &ZIGZAG_4X4));
     Some(add_4x4(&quant.scaled_4x4(&levels), prediction))
@@ -51,9 +57,15 @@ pub(crate) fn code_8x8(
     quant: &Quant,
     out: &mut Vec<i16>,
 ) -> Option<[[u8; 8]; 8]> {
-    let levels = quant.levels_8x8(&forward_8x8(&residual(source, prediction)));
+    let mut levels = quant.levels_8x8(&forward_8x8(&residual(source, prediction)));
     if none(&levels) {
         return None;
+    }
+    if quant.wide() {
+        levels = quant.narrowed_8x8(levels);
+        if none(&levels) {
+            return None;
+        }
     }
     out.extend_from_slice(&scanned(&levels, &ZIGZAG_8X8));
     Some(add_8x8(&quant.scaled_8x8(&levels), prediction))
@@ -187,7 +199,9 @@ pub(crate) fn code_16x16(
     let dc = quant.levels_luma_dc(&hadamard_4x4(&dc));
     let means = quant.scaled_luma_dc(&hadamard_4x4(&dc.map(i32::from)));
     for (i, (levels, &mean)) in levels.iter_mut().zip(&means).enumerate() {
-        *levels = quant.narrowed(*levels, Some(mean));
+        if quant.wide() {
+            *levels = quant.narrowed_4x4(*levels, Some(mean));
+        }
         if !none(levels) {
             pattern.nonzero |= 1 << i;
             pattern.cbp = 15;

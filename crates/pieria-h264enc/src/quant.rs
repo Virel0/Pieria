@@ -113,7 +113,7 @@ const WIDEST: i32 = (1 << 15) - 64;
 const LARGEST: i32 = WIDEST / 20 * 17;
 
 /// The first `QP / 6` whose steps can take a block of samples past 16 bits. At finer ones a
-/// search over residuals of 255 either way found no sum above 27,000.
+/// search over residuals of 255 either way found no sum above 28,000.
 const WIDE: u32 = 7;
 
 /// Takes from `levels`, of the scaled coefficients `scaled`, the last ones in `scan`'s order
@@ -207,19 +207,33 @@ impl Quant {
     pub(crate) fn levels_4x4(&self, w: &[i16; 16]) -> [i16; 16] {
         let bits = 15 + self.shift;
         let rounding = (self.round(bits), bits);
-        let levels = simd::levels(simd::level(), w, &self.factors.by_4x4, rounding);
-        self.narrowed(levels, None)
+        simd::levels(simd::level(), w, &self.factors.by_4x4, rounding)
+    }
+
+    /// Whether blocks may need [`Quant::narrowed_4x4`] or [`Quant::narrowed_8x8`]: luma's alone,
+    /// as chroma's quantiser goes to 39.
+    pub(crate) fn wide(&self) -> bool {
+        self.shift >= WIDE
     }
 
     /// The 4x4 block of `levels`, less those with which a decoder couldn't hold all sums. If its
     /// DC term is coded elsewhere, `mean` is what that is scaled to.
-    pub(crate) fn narrowed(&self, mut levels: [i16; 16], mean: Option<i32>) -> [i16; 16] {
-        if self.shift >= WIDE {
-            let mut scaled = self.scaled_4x4(&levels);
-            let [dc, ..] = &mut scaled;
-            *dc = mean.unwrap_or(*dc);
-            narrow(&mut levels, &scaled, &ZIGZAG_4X4, inverse_4);
-        }
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn narrowed_4x4(&self, mut levels: [i16; 16], mean: Option<i32>) -> [i16; 16] {
+        let mut scaled = self.scaled_4x4(&levels);
+        let [dc, ..] = &mut scaled;
+        *dc = mean.unwrap_or(*dc);
+        narrow(&mut levels, &scaled, &ZIGZAG_4X4, inverse_4);
+        levels
+    }
+
+    /// The same for an 8x8 block.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn narrowed_8x8(&self, mut levels: [i16; 64]) -> [i16; 64] {
+        let scaled = self.scaled_8x8(&levels);
+        narrow(&mut levels, &scaled, &ZIGZAG_8X8, inverse_8);
         levels
     }
 
@@ -236,12 +250,7 @@ impl Quant {
     pub(crate) fn levels_8x8(&self, w: &[i16; 64]) -> [i16; 64] {
         let bits = 16 + self.shift;
         let rounding = (self.round(bits), bits);
-        let mut levels = simd::levels(simd::level(), w, &self.factors.by_8x8, rounding);
-        if self.shift >= WIDE {
-            let scaled = self.scaled_8x8(&levels);
-            narrow(&mut levels, &scaled, &ZIGZAG_8X8, inverse_8);
-        }
-        levels
+        simd::levels(simd::level(), w, &self.factors.by_8x8, rounding)
     }
 
     /// The scaled coefficients of the 8x8 block of `levels` (8.5.13.1).

@@ -204,7 +204,7 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   macroblocks allow (7.4.2.10): textures at the finest quantisers held up to 18 % more, and are
   now padded with `cabac_zero_word`s. For what that adds, which no estimate counts, a picture at
   a quantiser of 14 or less keeps back a sixteenth of the bits its level allows. And from a
-  quantiser of 46 on, black predicted as white could take the inverse transform's sums past the 16
+  quantiser of 45 on, black predicted as white could take the inverse transform's sums past the 16
   bits a decoder may hold them in (8.5.12 and 8.5.13). Such a block, and no other, now goes
   without its last levels.
 - **Not guarded:** `pic_order_cnt` passes its 32 bits after 2^30 pictures without a key picture,
