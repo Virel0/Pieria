@@ -336,3 +336,48 @@ fn mp4_avc_rejects_broken_sync_tables_without_an_answer() {
         assert!(exchange(&args, &file).is_err());
     }
 }
+
+#[test]
+fn explicit_stereo_mix_requires_the_requested_bed_on_both_muxers() {
+    let hevc = include_bytes!("../../../pieria-remux/tests/files/hevc-aac.mkv");
+    let avc = include_bytes!("../../../pieria-mkv/tests/files/h264-aac-srt.mkv");
+    for (edit, mix, wrong) in [
+        (None, "aac-mix51:1", "aac-mix71:1"),
+        (
+            Some((|_: &mut Vec<u8>| {}) as fn(&mut Vec<u8>)),
+            "aac-mix71:1",
+            "aac-mix51:1",
+        ),
+    ] {
+        let source = fixture(hevc, true, edit);
+        assert!(exchange(&["init-source", "0", wrong], &source).is_err());
+        let init = serve(&["init-source", "0", mix], &source);
+        let args = &["fragment-source", "0", mix, "first", "end", "1"];
+        let fragment = serve(args, &source);
+        assert_eq!(fragment, serve(args, &source));
+        assert_eq!(fragment.windows(4).filter(|w| *w == b"traf").count(), 2);
+        let source = fixture(avc, true, edit);
+        let args = &["segment-source", "0", mix, "first", "end"];
+        let segment = serve(args, &source);
+        assert!(exchange(args, &fixture(avc, false, edit)).is_err());
+        if edit.is_none() {
+            // The old request keeps its original centre gain and omits LFE.
+            assert_ne!(
+                segment,
+                serve(&["segment-source", "0", "aac:1", "first", "end"], &source)
+            );
+        } else {
+            assert!(exchange(&["segment-source", "0", "aac:1", "first", "end"], &source).is_err());
+        }
+        for file in [init, segment] {
+            let report = pieria_probe::probe(&file, &Limits::default()).unwrap();
+            assert_eq!(report.streams.len(), 2);
+            assert_eq!(report.streams[1].codec, pieria_probe::Codec::Aac);
+            let pieria_probe::Details::Audio(a) = &report.streams[1].details else {
+                unreachable!()
+            };
+            assert_eq!((a.sample_rate, a.channels), (Some(48_000), Some(2)));
+            assert_eq!(a.speakers, pieria_probe::speakers::from_aac(2));
+        }
+    }
+}
