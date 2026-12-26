@@ -9,6 +9,8 @@ use pieria_core::{Error, Limits};
 pub(crate) struct Grid<T> {
     /// The lines held.
     data: Vec<T>,
+    /// A line of default values: new lines are copies of it, quicker than writing each value.
+    blank: Vec<T>,
     pub(crate) width: usize,
     pub(crate) height: usize,
     /// The first line held, and the first still needed.
@@ -29,6 +31,7 @@ impl<T: Copy + Default> Grid<T> {
         limits.elements(count, 0)?;
         limits.allocation(count.saturating_mul(size_of::<T>() as u64), 0)?;
         self.data.clear();
+        self.blank.resize(width, T::default());
         (self.width, self.height) = (width, height);
         (self.base, self.done) = (0, 0);
         Ok(())
@@ -50,8 +53,11 @@ impl<T: Copy + Default> Grid<T> {
             self.data.truncate(self.data.len() - at);
             self.base = from;
         }
-        self.data
-            .resize((end - self.base) * self.width, T::default());
+        let from = self.base + self.data.len() / self.width.max(1);
+        self.data.reserve((end - from) * self.width);
+        for _ in from..end {
+            self.data.extend_from_slice(&self.blank);
+        }
     }
 
     /// Says the lines above `line` are no longer needed.
