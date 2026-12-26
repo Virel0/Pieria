@@ -56,7 +56,21 @@ impl<S: Copy> Plane<S> {
     /// goes where it belongs whoever fills, and samples filled already are never written again.
     /// A source starting past the filled part, which would leave a gap, gives nothing. Gives how
     /// many samples it copied.
+    #[cfg(test)]
     pub(crate) fn fill_from(&self, source: &[S], from: usize, to: usize) -> usize {
+        self.fill_with(source, from, to, crate::simd::stream_twin)
+    }
+
+    /// [`Plane::fill_from`], the samples copied by `copy`: from its first slice over its second,
+    /// which is as long. What it writes must be ordered before what this thread does after it,
+    /// as all but the stores past the caches are and [`crate::simd::stream`] sees to.
+    pub(crate) fn fill_with(
+        &self,
+        source: &[S],
+        from: usize,
+        to: usize,
+        copy: impl FnOnce(&[S], &mut [S]),
+    ) -> usize {
         let _only = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
         // Only changed under the lock, which this thread holds.
         let at = self.filled.load(Ordering::Relaxed);
@@ -76,14 +90,13 @@ impl<S: Copy> Plane<S> {
             return 0;
         }
         // SAFETY: `at + n <= len`, so the `n` samples from `at` lie inside the buffer, which the
-        // plane owns. No reader holds a slice reaching them: `filled` hands out at most the
+        // plane owns and which held samples when it was given. No reader holds a slice reaching them: `filled` hands out at most the
         // samples before `filled`, which is `at` until the store below, and so ends before `at`.
         // No other thread writes them: writing takes the lock. `samples` can't overlap them
         // either: they lie in `source`, which, were it a slice `filled` handed out, would end
-        // at or before `at`, where they start.
-        unsafe {
-            std::ptr::copy_nonoverlapping(samples.as_ptr(), self.data.as_ptr().add(at), n);
-        }
+        // at or before `at`, where they start. So this slice is the only one of them.
+        let room = unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr().add(at), n) };
+        copy(samples, room);
         self.filled.store(at + n, Ordering::Release);
         n
     }

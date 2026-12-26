@@ -50,6 +50,9 @@
 //!   rounding, the shift and the offset as the formulas have them, and two saturating
 //!   narrowings, which clip as `Clip1` does.
 //!
+//! - **Finished rows copied to the picture other threads read** ([`stream`]): on x86-64 with
+//!   stores that go past the caches.
+//!
 //! These are for samples of 8 bits. [`deep`] has the ones for samples of 9 and 10.
 
 use crate::deblock::filter::{self, Thresholds};
@@ -61,6 +64,7 @@ mod aarch64;
 mod along;
 mod block;
 mod deep;
+mod stream;
 mod weighted;
 mod window;
 #[cfg(target_arch = "x86_64")]
@@ -69,6 +73,7 @@ mod x86;
 pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_twin};
 pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
 pub(crate) use block::{copy_of, lift_of, mean, put_mean_of, put_of};
+pub(crate) use stream::{stream, stream_twin};
 pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin, put_mixed_twin_of};
 
 /// What the deblocking filter filters an edge's 16 lanes with: α and β (table 8-16) for lanes 0
