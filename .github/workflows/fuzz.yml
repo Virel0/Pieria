@@ -71,10 +71,11 @@ jobs:
         # targets from the headers crate's H.264 streams, the HEVC targets from the headers and
         # GPU crates' HEVC streams, the AV1 targets (NVDEC's included) from the headers and GPU
         # crates' AV1 streams, the AV1 threads target from its decoder's streams, the MPEG-2
-        # target from its crate's video streams, the program stream target from the transport
-        # stream crate's program streams, and the transport stream video target from the
-        # command's transport and program streams and the transport stream crate's program streams.
-        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "h264_deep", "headers", "hevc", "hevc_cpu", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vorbis", "wavpack"]'), matrix.target)
+        # and VA-API decoding targets from the MPEG-2 crate's video streams, the program stream
+        # target from the transport stream crate's program streams, and the transport stream video
+        # target from the command's transport and program streams and the transport stream crate's
+        # program streams.
+        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "h264_deep", "headers", "hevc", "hevc_cpu", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vaapi_decode", "vorbis", "wavpack"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -119,6 +120,8 @@ jobs:
             cp crates/pieria-av1dec/tests/files/*.obu fuzz/corpus/av1dec_threads/
           elif [ "$TARGET" = mpeg2 ]; then
             cp crates/pieria-mpeg2/tests/files/*.m2v fuzz/corpus/mpeg2/
+          elif [ "$TARGET" = vaapi_decode ]; then
+            cp crates/pieria-mpeg2/tests/files/*.m2v fuzz/corpus/vaapi_decode/
           elif [ "$TARGET" = program_stream ]; then
             cp crates/pieria-ts/tests/files/*.vob crates/pieria-ts/tests/files/*.mpg fuzz/corpus/program_stream/
           elif [ "$TARGET" = transport_video ]; then

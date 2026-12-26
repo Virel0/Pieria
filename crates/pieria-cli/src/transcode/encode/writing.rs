@@ -1,0 +1,130 @@
+//! Writing what the encoder put out: each part of a segment split into its pictures, with the
+//! audio shown beside them.
+
+use super::{Encoded, Encoding, frame_ns};
+use crate::transcode::audio::Queue;
+use crate::transcode::encoders::{self, Shape, VideoEncoder};
+use crate::transcode::hls::{Picture as Shown, Segment, VideoSetup};
+use crate::transcode::output::Output;
+use crate::transcode::units::{self, ParameterSets};
+use crate::{Failure, failure};
+
+/// A part of a segment, as one call of the encoder put it out.
+pub(super) struct Part {
+    /// The segment's number.
+    pub(super) segment: usize,
+    /// The encoder's output.
+    pub(super) bytes: Vec<u8>,
+    /// Each picture's time.
+    pub(super) times: Vec<i64>,
+    /// The time of the picture after it, if one came.
+    pub(super) next_ns: Option<i64>,
+    /// Whether the segment ends with it.
+    pub(super) ends: bool,
+}
+
+/// The segments being written, and what's been written so far.
+pub(super) struct Writing<'a> {
+    output: Box<dyn Output + 'a>,
+    pub(super) audio: Option<Queue>,
+    codec: encoders::VideoCodec,
+    pub(super) last: Option<usize>,
+    frame_ns: i64,
+    sets: ParameterSets,
+    done: Encoded,
+}
+
+impl<'a> Writing<'a> {
+    /// Sets the segments up for `encoder`'s pictures of `shape`, waiting for the audio's setup.
+    pub(super) fn start(
+        encoding: Encoding<'a>,
+        encoder: &dyn VideoEncoder,
+        shape: &Shape,
+    ) -> Result<Self, Failure> {
+        let Encoding {
+            wanted,
+            frame_rate,
+            colour,
+            last,
+            mut output,
+            mut audio,
+            ..
+        } = encoding;
+        let audio_setup = audio.as_mut().map(Queue::setup).transpose()?;
+        let video = VideoSetup {
+            codec: wanted.codec,
+            size: shape.size,
+            colour,
+            aspect: shape.aspect,
+        };
+        output.set_streams(video, audio_setup);
+        Ok(Self {
+            output,
+            audio,
+            codec: wanted.codec,
+            last,
+            frame_ns: frame_ns(frame_rate),
+            sets: ParameterSets::default(),
+            done: Encoded {
+                api: encoder.api(),
+                device: encoder.device(),
+                size: shape.size,
+                depth: shape.depth,
+                ..Encoded::default()
+            },
+        })
+    }
+
+    /// Writes `part`, with the audio shown before the next picture's time (or all that's left,
+    /// without one).
+    pub(super) fn write(&mut self, part: Part) -> Result<(), Failure> {
+        let Part {
+            segment,
+            bytes,
+            times,
+            next_ns,
+            ends,
+        } = part;
+        let samples = units::samples(self.codec, &bytes, &mut self.sets).map_err(failure)?;
+        // The samples are copies: a segment isn't held in memory twice while it's written.
+        drop(bytes);
+        if samples.len() != times.len() {
+            return Err(Failure::new(
+                5,
+                "the encoder put out other pictures than it took",
+            ));
+        }
+        let frames = match &mut self.audio {
+            Some(queue) => queue.until(next_ns)?,
+            None => Vec::new(),
+        };
+        let pictures: Vec<Shown> = times
+            .into_iter()
+            .zip(samples)
+            .map(|(ns, sample)| Shown { ns, sample })
+            .collect();
+        let last_ns = pictures.last().map_or(0, |p| p.ns);
+        let segment = Segment {
+            number: segment,
+            pictures: &pictures,
+            end_ns: next_ns.unwrap_or(last_ns.saturating_add(self.frame_ns)),
+            audio: &frames,
+            ends,
+        };
+        self.output.write(&segment, &self.sets)?;
+        let done = &mut self.done;
+        done.segments += u64::from(ends);
+        done.pictures += pictures.len() as u64;
+        done.video_bytes += pictures
+            .iter()
+            .map(|p| p.sample.data.len() as u64)
+            .sum::<u64>();
+        done.audio_frames += frames.len() as u64;
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<Encoded, Failure> {
+        self.output.finish()?;
+        Ok(self.done)
+    }
+}

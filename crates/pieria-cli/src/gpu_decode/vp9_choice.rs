@@ -16,7 +16,7 @@ use crate::Failure;
 const NVIDIA_DRIVER: &str = "nvidia-proprietary";
 
 /// How Intel's VA-API media driver describes itself (`vaQueryVendorString`), version after.
-const INTEL_IHD: &str = "Intel iHD driver";
+pub(crate) const INTEL_IHD: &str = "Intel iHD driver";
 
 /// Why `auto` doesn't decode a VP9 stream here.
 pub(crate) const UNCHOSEN: &str = "auto decodes VP9 only through NVIDIA's Vulkan Video driver or \

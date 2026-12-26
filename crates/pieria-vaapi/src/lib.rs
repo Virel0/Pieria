@@ -30,6 +30,7 @@ pub mod fuzzing;
 mod h264;
 mod hevc;
 mod lent;
+mod mpeg2;
 mod names;
 mod nodes;
 mod open;
@@ -95,6 +96,25 @@ impl Vaapi {
         Vc1Decoder(decoder::Decoder::new(self, device, limits))
     }
 
+    /// An MPEG-2 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: the Simple and Main
+    /// profiles, 4:2:0, handed on as NV12, each frame once whatever its `repeat_first_field` says.
+    pub fn mpeg2_decoder(&self, device: Option<usize>, limits: &Limits) -> Mpeg2Decoder<'_> {
+        Mpeg2Decoder(decoder::Decoder::new(self, device, limits))
+    }
+
+    /// Whether [`Vaapi::mpeg2_decoder`] on `device` decodes a Main profile stream of pictures of
+    /// `size`, interlaced or not, and processes them as `process` says, if it does: seen by opening
+    /// a session for each. The error is what the first picture would fail with.
+    pub fn takes_mpeg2(
+        &self,
+        device: Option<usize>,
+        size: [u32; 2],
+        process: Option<&Process>,
+        limits: &Limits,
+    ) -> Result<(), DecodeError> {
+        mpeg2::opens(self, device, (size, process), limits)
+    }
+
     /// A VP9 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: profile 0, and profile 2
     /// at 10 bits, handed on as NV12 or P010, each frame at its own size.
     pub fn vp9_decoder(&self, device: Option<usize>, limits: &Limits) -> Vp9Decoder<'_> {
@@ -114,6 +134,11 @@ pub struct HevcDecoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::hevc::Stream
 /// A VC-1 decoder on one render node: give it the stream's units in order, and it hands on each
 /// decoded picture as NV12, in output order. After a failure it refuses further work.
 pub struct Vc1Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::vc1::Stream>);
+
+/// An MPEG-2 decoder on one render node: give it the stream's bytes in order, in pieces of any
+/// size, and it hands on each decoded frame as NV12, in output order. After a failure it refuses
+/// further work.
+pub struct Mpeg2Decoder<'a>(decoder::Decoder<'a, mpeg2::Stream>);
 
 /// A VP9 decoder on one render node: give it the stream's chunks in order, each a frame or a
 /// superframe, and it hands on each frame shown as NV12 (8-bit) or P010 (10-bit). After a
@@ -208,6 +233,12 @@ decoder_methods!(
     "Takes the next unit: an Advanced profile stream's units, each without its start code; a \
      Simple or Main profile stream's annex L sequence layer, then each frame as stored. Hands \
      decoded pictures to `sink` as they're ready, in output order."
+);
+decoder_methods!(
+    Mpeg2Decoder,
+    "Takes the stream's next bytes, a picture of a file's or a piece of any size, and hands \
+     decoded frames to `sink` as they're ready, in output order: a picture is decoded once the \
+     bytes after it come."
 );
 decoder_methods!(
     Vp9Decoder,

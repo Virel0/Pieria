@@ -55,6 +55,13 @@ standard name in that format.
 (`Decoder::set_tag`), and each frame comes out with the tag of the bytes its picture started in
 (`Picture::tag`), so it is timed by the file and not by the frame rate (`transcode.md`).
 
+`pieria_mpeg2::jobs` runs the same decoder without decoding (Decided 2026-12-25): each picture comes
+out as a job for a GPU, with the slot its frame goes into, the slots of its references, its matrices
+in the order the stream sends them, and its slices with the length of their headers. It keeps three
+slots: two references and the picture being decoded. What the stream lacks is made up, so that a GPU
+always has a whole picture and a frame for each reference (`gpu-vaapi.md`). The tests decode whole
+streams from these jobs alone and get the decoder's own frames.
+
 Why: MPEG-2 is the video of DVDs and of television recordings, and decoding it on the processor
 lets Pieria take those files where no GPU decodes them. H.262's patents have expired and its
 2000 edition is free, so Pieria can write the decoder from the specification as the plan says.

@@ -60,12 +60,6 @@ impl Processor {
         let (mut setup, out) = setup(&self.wanted, crop, held)?;
         let sample_bytes = if setup.fourcc == FOURCC_P010 { 2 } else { 1 };
         setup.held = spares(limits, (setup.size, sample_bytes), held);
-        let refused = |e| match e {
-            DecodeError::Va(..) | DecodeError::Driver(_) => {
-                unsupported(format!("processing pictures: {e}"))
-            }
-            e => e,
-        };
         let colour = colour(&match said {
             Some((chroma_location, full_range)) => Process {
                 chroma_location,
@@ -96,6 +90,24 @@ impl Processor {
     /// Whether the picture just put out may be held rather than read out at once.
     pub(crate) fn spares(&mut self) -> bool {
         self.session.as_mut().is_some_and(ProcessSession::spares)
+    }
+}
+
+/// Opens a session for `wanted` of pictures cropped to `crop` beside `session`, and closes it: the
+/// error is what the first picture would fail with, if the driver refuses the session.
+pub(crate) fn opens(session: &Session, wanted: &Process, crop: &Crop) -> Result<(), DecodeError> {
+    let (setup, _) = setup(wanted, crop, 0)?;
+    let opened = ProcessSession::open(session.display(), setup);
+    opened.map(drop).map_err(refused)
+}
+
+/// What a driver that didn't process the first picture says: it doesn't here.
+fn refused(e: DecodeError) -> DecodeError {
+    match e {
+        DecodeError::Va(..) | DecodeError::Driver(_) => {
+            unsupported(format!("processing pictures: {e}"))
+        }
+        e => e,
     }
 }
 
