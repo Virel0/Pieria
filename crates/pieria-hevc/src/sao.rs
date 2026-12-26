@@ -223,19 +223,20 @@ impl<'a, S: Sample> Part<'a, S> {
             return;
         }
         // Whole lines are one run of samples.
-        let (n, count) = if n == stride {
-            (n * (b.to - b.from), 1)
+        let (w, stride, lines) = if n == stride {
+            let all = n * (b.to - b.from);
+            (all, all, 1)
         } else {
-            (n, b.to - b.from)
+            (n, stride, b.to - b.from)
         };
-        for line in 0..count {
-            let (from, to) = (from + line * stride, to + line * stride);
-            if let (Some(from), Some(to)) =
-                (self.src.get(from..from + n), self.out.get_mut(to..to + n))
-            {
-                simd::copy(from, to);
-            }
-        }
+        let area = Area {
+            at: from,
+            to,
+            stride,
+            w,
+            lines,
+        };
+        simd::copy_lines(self.src, self.out, area);
     }
 
     /// Copies every line as it is.
@@ -408,8 +409,8 @@ fn edge_offset<S: Sample>(
     }
 }
 
-/// Lines of samples to offset: where the first begins in what is read and in what is written,
-/// how far apart they are, how long and how many.
+/// Lines of samples to offset or copy: where the first begins in what is read and in what is
+/// written, how far apart they are, how long and how many.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Area {
     pub(crate) at: usize,

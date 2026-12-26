@@ -44,7 +44,7 @@ use crate::inter::interp::{self, Source};
 use crate::inter::put::{self, Explicit, Target};
 use crate::intra;
 use crate::output;
-use crate::plane::Sample;
+use crate::plane::{Sample, lines, lines_mut};
 use crate::sao::{self, Area};
 use crate::transform::stage as twin;
 use crate::transform::{self, Kind};
@@ -347,6 +347,20 @@ pub(crate) fn copy<S: Sample>(from: &[S], to: &mut [S]) {
     }
     for (to, &from) in to.iter_mut().zip(from) {
         *to = from;
+    }
+}
+
+/// Copies the samples of `area` from `src` to `out`, which nothing reads or writes again soon.
+pub(crate) fn copy_lines<S: Sample>(src: &[S], out: &mut [S], area: Area) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe { x86::copy_lines(src, out, area) };
+    }
+    let from = lines(src, area.at, area.stride, area.w);
+    let to = lines_mut(out, area.to, area.stride, area.w);
+    for (from, to) in from.zip(to).take(area.lines) {
+        to.copy_from_slice(from);
     }
 }
 

@@ -368,6 +368,38 @@ fn weighted_predictions_match_their_twins() {
     }
 }
 
+fn copies<S: Sample + std::fmt::Debug>(r: &mut Random, most: i32) {
+    let (w, lines) = (1 + r.below(40) as usize, 1 + r.below(5) as usize);
+    let stride = w + r.below(20) as usize;
+    let area = Area {
+        at: r.below(17) as usize,
+        to: r.below(17) as usize,
+        stride,
+        w,
+        lines,
+    };
+    let n = stride * lines + 17;
+    let src: Vec<S> = numbers(r, n, 0, most).into_iter().map(S::new).collect();
+    let mut out = vec![S::new(1); n];
+    let mut expected = out.clone();
+    for line in 0..lines {
+        for x in 0..w {
+            expected[area.to + line * stride + x] = src[area.at + line * stride + x];
+        }
+    }
+    copy_lines(&src, &mut out, area);
+    assert_eq!(out, expected, "{area:?}");
+}
+
+#[test]
+fn copied_lines_are_the_ones_asked_for() {
+    let mut r = Random(0x5EED_000A);
+    for _ in 0..TIMES * 40 {
+        copies::<u8>(&mut r, 255);
+        copies::<u16>(&mut r, 1023);
+    }
+}
+
 fn outputs<S: Sample + std::fmt::Debug>(r: &mut Random, most: i32, up: u32) {
     let n = r.below(100) as usize;
     let mut some =

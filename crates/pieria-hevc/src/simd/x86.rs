@@ -23,7 +23,7 @@ pub(super) use intra::angular;
 pub(super) use put::{add_block, put_plain, put_weighted};
 pub(super) use sao::{band_line, edge_line, edge_lines};
 pub(super) use stage::{stage, stage_4};
-pub(super) use stream::{copy, pairs, raised};
+pub(super) use stream::{copy, copy_lines, pairs, raised};
 
 /// Whether the processor has SSE4.1.
 #[inline(always)]

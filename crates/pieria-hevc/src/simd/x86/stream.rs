@@ -8,7 +8,8 @@ use std::arch::x86_64::{
 };
 
 use super::{half, wide};
-use crate::plane::{Part, PartMut, Sample};
+use crate::plane::{Part, PartMut, Sample, lines, lines_mut};
+use crate::sao::Area;
 
 /// Stores `v` at `to`, past the caches where `to` lies on a register's place. The caller fences
 /// before it returns.
@@ -41,6 +42,25 @@ fn fence() {
 /// [`crate::simd::copy`] with SSE4.1.
 #[target_feature(enable = "sse4.1")]
 pub(in crate::simd) fn copy<S: Sample>(from: &[S], to: &mut [S]) {
+    line(from, to);
+    fence();
+}
+
+/// [`crate::simd::copy_lines`] with SSE4.1, which fences once for all the lines.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn copy_lines<S: Sample>(src: &[S], out: &mut [S], area: Area) {
+    let from = lines(src, area.at, area.stride, area.w);
+    let to = lines_mut(out, area.to, area.stride, area.w);
+    for (from, to) in from.zip(to).take(area.lines) {
+        line(from, to);
+    }
+    fence();
+}
+
+/// Copies a line. The caller fences before it returns.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn line<S: Sample>(from: &[S], to: &mut [S]) {
     let shorter = to.len().min(from.len());
     let done = match (S::part(from), S::part_mut(to)) {
         (Part::Bytes(from), PartMut::Bytes(to)) => {
@@ -59,7 +79,6 @@ pub(in crate::simd) fn copy<S: Sample>(from: &[S], to: &mut [S]) {
         }
         _ => 0,
     };
-    fence();
     let rest = to.iter_mut().zip(from).skip(done);
     rest.for_each(|(to, &from)| *to = from);
 }
