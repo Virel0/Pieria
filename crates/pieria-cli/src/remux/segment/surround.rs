@@ -1,6 +1,8 @@
 //! Decode only the requested audio window, select the bed and encode raw
 //! AAC LC. Absolute AAC boundaries make adjacent requests agree even after seeks.
 
+mod high_rate;
+
 use super::sound::Sound;
 use super::*;
 use crate::convert::mixing::Mixing;
@@ -131,7 +133,7 @@ pub(super) fn selection(request: &Request, report: &Report) -> Result<Option<usi
         }
         _ => false,
     };
-    if a.sample_rate != Some(RATE) || !compatible {
+    if !compatible || !high_rate::accepts(a, &stream.codec, bed) {
         return Err(failure(unsupported_audio()));
     }
     Ok(request.audio)
@@ -184,12 +186,15 @@ fn samples(ns: i64) -> i64 {
 pub(super) fn render(
     source: &(impl Source + Sync),
     stream: usize,
-    codec: &Codec,
+    selected: &pieria_probe::Stream,
     limits: &Limits,
     request: &Request,
     end_ns: Option<u64>,
     around: impl FnOnce(i64) -> Result<Sound, Error>,
 ) -> Result<Vec<Frame>, Error> {
+    let codec = &selected.codec;
+    let input = high_rate::rate(selected)?;
+    let mut high = high_rate::Convert::default();
     let from = request.start.unwrap_or(0).max(0);
     let to = request
         .end
@@ -214,7 +219,8 @@ pub(super) fn render(
     };
     let mut mixer = Mixing::new(Layout::Stereo, levels);
     let mut layout = None;
-    let mut left = 30 * RATE as usize;
+    let factor = i64::from(input / RATE);
+    let mut left = 30 * input as usize;
     let decoded = pieria_audio::each_block_from(
         source,
         Some(stream),
@@ -229,19 +235,20 @@ pub(super) fn render(
                 return Err(unsupported_audio());
             };
             let (rate, channels) = (block.sample_rate, block.channels);
-            if *codec == Codec::Dts && !bed.decoded(speakers) {
+            if (*codec == Codec::Dts || input != RATE) && !bed.decoded(speakers) {
                 return Err(unsupported_audio());
             }
-            if rate != RATE
+            if rate != input
                 || !(1..=8).contains(&channels)
                 || speakers.len() != usize::from(channels)
                 || layout.get_or_insert_with(|| speakers.to_vec()) != speakers
             {
                 return Err(unsupported_audio());
             }
+
             // Past the track's last packet the decoder would read on to the end of the file.
             let more = |flow| match last {
-                Some(last) if at >= last - ROUNDING => ControlFlow::Break(()),
+                Some(last) if at / factor >= last - ROUNDING => ControlFlow::Break(()),
                 _ => flow,
             };
             // Validate the decoded positions even for stereo output. Mixing uses
@@ -249,14 +256,17 @@ pub(super) fn render(
             if bed == Bed::Matching(HostAac::Surround71) {
                 let order = seven_order(speakers)?;
                 if request.mix_from.is_none() {
-                    return window.add(audio, at, &order).map(more);
+                    return high.push(&mut window, audio, at, &order, limits).map(more);
                 }
             }
             if bed == Bed::Matching(HostAac::Surround51) {
                 let order = surround_order(speakers)?;
                 if request.mix_from.is_none() {
-                    return window.add(audio, at, &order).map(more);
+                    return high.push(&mut window, audio, at, &order, limits).map(more);
                 }
+            }
+            if high_rate::preroll(&window, at, audio.len(), factor) {
+                return Ok(ControlFlow::Continue(()));
             }
             let mixed = if channels > 2 {
                 Some(
@@ -269,18 +279,20 @@ pub(super) fn render(
             } else {
                 None
             };
-            window
-                .add(
-                    mixed.as_ref().unwrap_or(audio),
-                    at,
-                    &[0, usize::from(channels > 1)],
-                )
-                .map(more)
+            high.push(
+                &mut window,
+                mixed.as_ref().unwrap_or(audio),
+                at,
+                &[0, usize::from(channels > 1)],
+                limits,
+            )
+            .map(more)
         },
     )?;
     if decoded.damaged > 0 || decoded.codec != *codec {
         return Err(unsupported_audio());
     }
+    high.finish(&mut window)?;
     // The sound is over, not missing: what's left of the cut stays silent.
     if last.is_some_and(|at| window.next >= at - ROUNDING) {
         window.next = needed;
@@ -567,7 +579,7 @@ mod tests {
         let frames = render(
             &source.to_vec(),
             0,
-            &Codec::Dts,
+            &report.streams[0],
             &Limits::default(),
             &request,
             Some(40_000_000),
@@ -602,7 +614,7 @@ mod tests {
         reject(|a| a.channels = Some(8));
         reject(|a| a.speakers = None);
         reject(|a| a.speakers = Some(1959));
-        reject(|a| a.sample_rate = Some(96_000));
+        reject(|a| a.sample_rate = Some(88_200));
         reject(|a| a.bit_depth = None);
 
         let source =
@@ -673,7 +685,7 @@ mod tests {
             let frames = render(
                 &source.to_vec(),
                 0,
-                &Codec::Dts,
+                &pieria_probe::probe(source, &limits).unwrap().streams[0],
                 &limits,
                 &request,
                 Some(20_000_000),
@@ -730,7 +742,7 @@ mod tests {
             };
             reject(|a| a.speakers = None);
             reject(|a| a.bit_depth = None);
-            reject(|a| a.sample_rate = Some(96_000));
+            reject(|a| a.sample_rate = Some(88_200));
             reject(|a| {
                 a.dts_x = Some(true);
                 a.atmos = Some(true);
@@ -783,7 +795,7 @@ mod tests {
         let frames = render(
             &source,
             0,
-            &Codec::TrueHd,
+            &report.streams[0],
             &limits,
             &request,
             report.duration_ns,

@@ -46,7 +46,7 @@ pub(super) fn convert(
         let cut = (request.start, to);
         around(source, file, tracks, selected, cut, limits)
     };
-    surround::render(source, index, &selected.codec, limits, request, end, around)
+    surround::render(source, index, selected, limits, request, end, around)
 }
 
 // Where the video track ends on the file's timeline. MP4 gives how long a track plays, which
