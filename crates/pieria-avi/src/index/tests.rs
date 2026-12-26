@@ -285,3 +285,72 @@ fn walks_past_damaged_data_to_the_next_data_chunk() {
         .collect();
     assert_eq!(found, [&b"before"[..], &b"after"[..]]);
 }
+
+/// Twelve frames of 20 bytes, and their `idx1` once `edit` changed its entries.
+fn twelve(edit: impl Fn(usize, &mut (&[u8; 4], u32, u32, u32)) -> bool) -> Vec<u8> {
+    let frames: Vec<Vec<u8>> = (0..12).map(|n| chunk(b"00dc", &[n; 20])).collect();
+    let mut entries = Vec::new();
+    for n in 0..12 {
+        let mut entry = (b"00dc", 0x10, 4 + 28 * n as u32, 20);
+        if edit(n, &mut entry) {
+            entries.push(entry);
+        }
+    }
+    file(&[video(b"MJPG", 12, &[])], &frames, &[idx1(&entries)])
+}
+
+#[test]
+fn an_index_wrong_from_part_way_on_gives_way_to_a_walk_of_the_data() {
+    let right = index_of(&twelve(|_, _| true));
+    assert_eq!(right.kind, IndexKind::Idx1);
+    let places = |index: &Index| -> Vec<(u64, u32)> {
+        let entries = index.streams[0].iter();
+        entries.map(|e| (e.offset, e.size)).collect()
+    };
+    type Edit = fn(usize, &mut (&[u8; 4], u32, u32, u32)) -> bool;
+    let edits: [(&str, Edit); 4] = [
+        ("moved", |n, e| {
+            e.2 += if n > 6 { 2 } else { 0 };
+            true
+        }),
+        ("cut", |n, e| {
+            e.3 -= if n > 6 { 4 } else { 0 };
+            true
+        }),
+        ("another stream's", |n, e| {
+            e.2 = if n > 6 { 0 } else { e.2 };
+            true
+        }),
+        ("ended early", |n, _| n < 7),
+    ];
+    for (how, edit) in edits {
+        let index = index_of(&twelve(edit));
+        assert_eq!(index.kind, IndexKind::Scanned, "{how}");
+        // The walk shifts nothing: a shorter index comes after the data.
+        assert_eq!(places(&index), places(&right), "{how}");
+    }
+}
+
+#[test]
+fn an_index_that_lists_more_than_a_walk_finds_is_kept() {
+    // The third chunk's size runs past the file, where a walk ends.
+    let mut data = twelve(|_, _| true);
+    let at = find(&data, b"movi") + 4 + 2 * 28 + 4;
+    data[at..at + 4].copy_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
+    let index = index_of(&data);
+    assert_eq!((index.kind, index.streams[0].len()), (IndexKind::Idx1, 12));
+}
+
+#[test]
+fn an_index_that_leaves_a_stream_out_gives_way_to_a_walk_of_the_data() {
+    let streams = [video(b"MJPG", 2, &[]), pcm(4)];
+    let data = [
+        chunk(b"00dc", b"one!"),
+        chunk(b"01wb", b"sound..."),
+        chunk(b"00dc", b"two!"),
+    ];
+    let entries = [(b"00dc", 0x10, 4, 4), (b"00dc", 0x10, 32, 4)];
+    let index = index_of(&file(&streams, &data, &[idx1(&entries)]));
+    assert_eq!(index.kind, IndexKind::Scanned);
+    assert_eq!((index.streams[0].len(), index.streams[1].len()), (2, 1));
+}

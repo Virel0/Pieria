@@ -209,3 +209,6 @@ mpeg2 mpeg2-422 -pix_fmt yuv422p
 rm mpeg2-422-176x144.crc
 # shellcheck disable=SC2086
 ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f mpegts mpeg2-open-gop-176x144.ts
+# And in a program stream.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f vob mpeg2-open-gop-176x144.vob

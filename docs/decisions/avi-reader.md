@@ -26,7 +26,11 @@ indexes, or a standard index in the header), else from `idx1`, whose offsets cou
 first `movi` list's type or, where its first entry says so, from the file's start, with any
 later parts walked; else from a walk of the `movi` lists, `rec ` lists included. An index that
 points at nothing in the file, or lists no chunk at all, is passed over for the next, and so are
-super indexes that point at one standard index twice or at two that overlap. The entries of all
+super indexes that point at one standard index twice or at two that overlap. Decided 2026-12-25: so
+is one that is wrong in part. Nine entries of each stream, spread from its first to its last, must
+give the place and size of a chunk of that stream, no chunk may follow the last one listed, and a
+stream whose header gives it a length must have some.
+Such an index is kept after all where the walk finds fewer chunks than it lists. The entries of all
 streams together stay within the limits' element count. The walk steps past damaged data, a
 code no `movi` list holds, to the next video or audio chunk of one of the file's streams within
 the next MiB. Chunks whose data the file no longer
@@ -43,6 +47,12 @@ in the file's order, each stream's in its own order. MPEG-4 Part 2 chunks holdin
 frame (DivX's packed bitstream) are counted, not unpacked. At most 100 streams are read, as
 data chunk codes number them with two digits.
 
+Decided 2026-12-25: empty audio chunks go on taking no time, though ffmpeg also writes them where
+sound starts late, and that sound then comes early by as much. ffmpeg writes a few in ordinary files with
+B-frames too, about as long as the pictures' reordering delay, which the times here leave out: counting
+those would put sound that is in step 0.07 to 0.10 s late. Nothing in the header tells the two apart, and
+the delay isn't known for MPEG-4 Part 2, nor for H.264 that doesn't state it.
+
 Why: AVI holds older films that Melete libraries still have, and its specifications are free
 and short. A crate of its own follows the repo's pattern of one crate per container (Matroska,
 MP4, transport streams, Ogg); WAV's reader lives in `pieria-pcm`, which decodes samples and is
@@ -50,7 +60,10 @@ the wrong place for a container of many codecs, and the few fields of `WAVEFORMA
 don't warrant a dependency on it. OpenDML's indexes are preferred because they reach past 4 GB
 and `idx1` covers the first part only. Reading in the file's order keeps reads sequential; the
 streams interleave differently from ffmpeg's, which takes the earliest time first, but each
-stream's chunks and times are the same. Leaving out a chunk cut short, where ffprobe hands it
+stream's chunks and times are the same. An index was once
+trusted by its first entry alone: where the rest was wrong, sound was decoded from the wrong bytes
+or ended early, and ffmpeg played such files whole. Looking at every entry would read all over a
+large file. Leaving out a chunk cut short, where ffprobe hands it
 out marked corrupt, keeps broken data from a decoder, as Pieria's other readers do.
 
 Date: 2026-12-10

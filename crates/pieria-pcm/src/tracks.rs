@@ -9,6 +9,10 @@ use pieria_headers::{lpcm_bluray, lpcm_dvd};
 use crate::format::Encoding;
 use crate::samples::{Audio, Decoder};
 
+/// `WAVEFORMATEX`'s format tags of integer PCM and IEEE floats.
+pub(crate) const WAVE_PCM: u16 = 1;
+pub(crate) const WAVE_FLOAT: u16 = 3;
+
 /// The encoding of a Matroska PCM track, from its codec ID and bit depth (the Matroska codec
 /// specifications): `A_PCM/INT/LIT` little-endian integers, 8-bit ones unsigned as in WAV
 /// (observed, `docs/observations/pcm-in-containers.md`); `A_PCM/INT/BIG` big-endian integers,
@@ -27,6 +31,25 @@ pub fn matroska(codec_id: &str, bit_depth: u64) -> Option<Encoding> {
             big_endian: true,
         }),
         ("A_PCM/FLOAT/IEEE", 32 | 64) => Some(Encoding::Float {
+            bytes,
+            big_endian: false,
+        }),
+        _ => None,
+    }
+}
+
+/// The encoding of the PCM a `WAVEFORMATEX` describes, by its format tag (the sub-format's for
+/// `WAVEFORMATEXTENSIBLE`) and bits a sample: little-endian integers of 8 bits (unsigned) to 32,
+/// each in whole bytes, or floats of 32 or 64 bits. `None` for other tags and depths.
+pub fn wave_format(tag: u16, bits: u16) -> Option<Encoding> {
+    let bytes = u8::try_from(bits.div_ceil(8)).ok()?;
+    match (tag, bits) {
+        (WAVE_PCM, 8) => Some(Encoding::Unsigned8),
+        (WAVE_PCM, 9..=32) => Some(Encoding::Signed {
+            bytes,
+            big_endian: false,
+        }),
+        (WAVE_FLOAT, 32 | 64) => Some(Encoding::Float {
             bytes,
             big_endian: false,
         }),

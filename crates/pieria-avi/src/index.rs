@@ -1,7 +1,8 @@
 //! Where every data chunk of every stream is, and which are keyframes: from OpenDML's indexes
 //! where every stream has one, else from the `idx1` chunk after the first `movi` list (with a
-//! walk of any later RIFF parts it doesn't cover), else from a walk of the `movi` lists. A file
-//! cut short keeps the chunks whose data it still holds whole.
+//! walk of any later RIFF parts it doesn't cover), else from a walk of the `movi` lists. An index
+//! some of whose entries miss their chunks, or that leaves chunks out, isn't used ([`sound`]). A
+//! file cut short keeps the chunks whose data it still holds whole.
 
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
@@ -47,34 +48,41 @@ pub struct Index {
 }
 
 /// Reads the index of the file `avi` describes, within `limits`: OpenDML's, else `idx1`, else
-/// a walk of the data. An index that points at nothing in the file is passed over for the next.
+/// a walk of the data. An index that points at nothing in the file, at other places than its
+/// chunks', or at a part of them only is passed over for the next, unless the walk finds fewer.
 pub fn read_index<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
     limits: &Limits,
 ) -> Result<Index, Error> {
     let source = Buffered::new(source);
-    let mut found = None;
+    let (mut found, mut doubted) = (None, None);
     if !avi.streams.is_empty() && avi.streams.iter().all(|s| s.indx.is_some()) {
-        found = usable(opendml(&source, avi, limits))?
-            .filter(|s| holds_any(s))
-            .map(|s| (IndexKind::OpenDml, s));
+        let listed = usable(opendml(&source, avi, limits))?;
+        let listed = listed.map(|s| (sound(&source, avi, &avi.movi, &s), IndexKind::OpenDml, s));
+        sort_out(listed, &mut found, &mut doubted);
     }
     if found.is_none()
         && let Some(h) = avi.idx1
-        && let Some(mut s) = usable(idx1(&source, avi, &h, limits))?.filter(|s| holds_any(s))
+        && let Some(mut s) = usable(idx1(&source, avi, &h, limits))?
     {
         // idx1 covers the first RIFF part only.
-        let rest = avi.movi.get(1..).unwrap_or_default();
-        scan_into(&source, avi, rest, &mut s, limits)?;
-        found = Some((IndexKind::Idx1, s));
+        let (first, rest) = avi.movi.split_at(avi.movi.len().min(1));
+        let sound = sound(&source, avi, first, &s);
+        if count(&s) > 0 {
+            scan_into(&source, avi, rest, &mut s, limits)?;
+        }
+        sort_out(Some((sound, IndexKind::Idx1, s)), &mut found, &mut doubted);
     }
     let (kind, mut streams) = match found {
         Some(f) => f,
         None => {
             let mut s = vec![Vec::new(); avi.streams.len()];
             scan_into(&source, avi, &avi.movi, &mut s, limits)?;
-            (IndexKind::Scanned, s)
+            // Where the walk finds fewer chunks, more than the index is damaged.
+            doubted
+                .filter(|(_, listed)| count(listed) > count(&s))
+                .unwrap_or((IndexKind::Scanned, s))
         }
     };
     if let Some(end) = source.size() {
@@ -85,10 +93,100 @@ pub fn read_index<S: Source + ?Sized>(
     Ok(Index { kind, streams })
 }
 
-/// Whether an index lists any chunk: one listing none is passed over, as the data may still
-/// hold some.
-fn holds_any(streams: &[Vec<Entry>]) -> bool {
-    streams.iter().any(|s| !s.is_empty())
+/// How many chunks an index lists.
+fn count(streams: &[Vec<Entry>]) -> usize {
+    streams.iter().map(Vec::len).sum()
+}
+
+/// An index and where it came from.
+type Listed = Option<(IndexKind, Vec<Vec<Entry>>)>;
+
+/// Keeps an index that's sound as the one `found`, and the first other that lists chunks as
+/// `doubted`.
+fn sort_out(
+    listed: Option<(bool, IndexKind, Vec<Vec<Entry>>)>,
+    found: &mut Listed,
+    doubted: &mut Listed,
+) {
+    match listed {
+        Some((true, kind, streams)) => *found = Some((kind, streams)),
+        Some((false, kind, streams)) if count(&streams) > 0 && doubted.is_none() => {
+            *doubted = Some((kind, streams));
+        }
+        _ => {}
+    }
+}
+
+/// How many of a stream's entries [`sound`] looks at, spread evenly from its first to its last.
+const LOOKED_AT: usize = 9;
+
+/// How many chunks after the last one listed [`sound`] looks at.
+const LOOKED_PAST: usize = 200;
+
+/// Whether an index of the `movi` lists `lists` can be used: it lists chunks of every stream whose
+/// header gives it a length, those of its entries looked at give the place and size of a chunk of
+/// their stream, and no chunk follows the last one listed. Entries of empty chunks and of what a file cut short has lost aren't looked at.
+fn sound<S: Source + ?Sized>(
+    source: &Buffered<'_, S>,
+    avi: &Avi,
+    lists: &[Movi],
+    streams: &[Vec<Entry>],
+) -> bool {
+    let size = source.size().unwrap_or(u64::MAX);
+    let end = |e: &Entry| e.offset.saturating_add(u64::from(e.size));
+    let points = |n: usize, e: &Entry| {
+        e.size == 0
+            || end(e) > size
+            || e.offset.checked_sub(8).is_some_and(|at| {
+                header(source, at)
+                    .is_ok_and(|h| h.size == e.size && stream_of(&h.id, streams.len()) == Some(n))
+            })
+    };
+    let mut both = avi.streams.iter().zip(streams);
+    let all_listed = both.all(|(s, entries)| s.length == 0 || !entries.is_empty());
+    let all_point = streams.iter().enumerate().all(|(n, entries)| {
+        let last = entries.len().saturating_sub(1);
+        (0..LOOKED_AT)
+            .filter_map(|i| entries.get(last * i / (LOOKED_AT - 1)))
+            .all(|e| points(n, e))
+    });
+    let Some(last) = streams.iter().flatten().map(end).max() else {
+        return false;
+    };
+    // The lists hold their chunks whole, padded to an even size.
+    let last = last.saturating_add(last & 1);
+    all_listed
+        && all_point
+        && !lists
+            .iter()
+            .filter(|m| m.end > last)
+            .any(|m| holds_data(source, avi, m.data_at.max(last), m.end.min(size)))
+}
+
+/// Whether one of the next [`LOOKED_PAST`] chunks from `at` on is a whole one of the file's
+/// streams with data, before `end`.
+fn holds_data<S: Source + ?Sized>(
+    source: &Buffered<'_, S>,
+    avi: &Avi,
+    mut at: u64,
+    end: u64,
+) -> bool {
+    for _ in 0..LOOKED_PAST {
+        let Some(h) = header(source, at).ok().filter(|h| h.end() <= end) else {
+            return false;
+        };
+        if h.size > 0 && stream_of(&h.id, avi.streams.len()).is_some() {
+            return true;
+        }
+        // A `rec ` list's own chunks come next.
+        let inside = &h.id == b"LIST" && list_type(source, &h).is_ok_and(|t| &t == b"rec ");
+        at = if inside {
+            h.data_at().saturating_add(4)
+        } else {
+            h.next()
+        };
+    }
+    false
 }
 
 /// An index, or none where it turned out unusable; a failure to read the source, or a file

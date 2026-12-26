@@ -38,9 +38,9 @@ const STRETCH: u64 = 4 << 20;
 const NEAR: u64 = 1 << 20;
 
 /// What's said of a stream whose times fall: its pictures can't be placed by them.
-const JUMPS_BACK: &str = "a transport stream whose clock jumps back";
+pub(super) const JUMPS_BACK: &str = "a file whose clock jumps back";
 
-fn unsupported(what: &'static str) -> Error {
+pub(super) fn unsupported(what: &'static str) -> Error {
     Error::Unsupported { at: 0, what }
 }
 

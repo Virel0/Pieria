@@ -89,6 +89,8 @@ pub struct Decoder {
     framed: bool,
     /// Whether frames come in ADTS, whose headers lay each frame out again.
     adts: bool,
+    /// The bytes the last frame read took.
+    taken: usize,
 }
 
 /// What a decoder does with the SBR data of a frame's fill elements
@@ -241,6 +243,7 @@ impl Decoder {
     fn decode_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
         let mut bits = Bits::new(frame);
         let read = self.read_frame(&mut bits);
+        self.taken = frame.len() - bits.left() / 8;
         match self.signal {
             Signal::Unsupported(what) => return Err(Error::Unsupported { at: 0, what }),
             // A frame carrying SBR is HE-AAC, refused whatever else it holds.

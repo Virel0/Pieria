@@ -56,7 +56,7 @@ impl Cutting {
         }
         let last = self.last.replace(segment);
         if self.clocked && last.is_some_and(|last| segment > last + 1) {
-            return Err(self.refuse("a transport stream whose clock jumps past a segment"));
+            return Err(self.refuse("a file whose clock jumps past a segment"));
         }
         Ok(Some(segment))
     }

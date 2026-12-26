@@ -4,11 +4,13 @@ use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 mod av1;
+mod avi_audio;
 mod fallback;
 mod hevc;
 mod hosted;
 mod lost_audio;
 mod mpeg2;
+mod program_streams;
 mod recordings;
 mod sources;
 mod ten_bits;

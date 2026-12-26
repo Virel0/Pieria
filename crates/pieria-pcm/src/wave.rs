@@ -6,12 +6,10 @@ use pieria_core::{Error, Limits, Source};
 
 use crate::chunks::{Chunk, Chunks, contents};
 use crate::format::{Container, Encoding, PcmFile, default_order, mask_of, wave_order};
+use crate::tracks::{WAVE_FLOAT as FLOAT, WAVE_PCM as PCM, wave_format};
 use crate::{data_frames, invalid, unsupported};
 
-/// The format tags taken: integer PCM, IEEE float, and the extensible format, whose sub-format
-/// GUID carries one of the first two.
-const PCM: u16 = 1;
-const FLOAT: u16 = 3;
+/// The tag of the extensible format, whose sub-format GUID carries one of those taken.
 const EXTENSIBLE: u16 = 0xFFFE;
 
 /// The sub-format GUID after its first two bytes, the format tag, as written in the file
@@ -116,19 +114,10 @@ fn parse_fmt<S: Source + ?Sized>(source: &S, chunk: Chunk) -> Result<Format, Err
         ));
     }
     let bytes = bits.div_ceil(8);
-    let encoding = match (tag, bits) {
-        (PCM, 8) => Encoding::Unsigned8,
-        (PCM, 9..=32) => Encoding::Signed {
-            bytes: u8::try_from(bytes).unwrap_or(4),
-            big_endian: false,
-        },
-        (FLOAT, 32 | 64) => Encoding::Float {
-            bytes: u8::try_from(bytes).unwrap_or(8),
-            big_endian: false,
-        },
-        (PCM | FLOAT, _) => return Err(unsupported(at + 14, "a WAV sample size not taken")),
-        _ => return Err(unsupported(at, "a WAV format other than PCM or float")),
-    };
+    let encoding = wave_format(tag, bits).ok_or(match tag {
+        PCM | FLOAT => unsupported(at + 14, "a WAV sample size not taken"),
+        _ => unsupported(at, "a WAV format other than PCM or float"),
+    })?;
     if valid > bits || valid == 0 {
         return Err(invalid(at + 18, "more valid bits than a sample holds"));
     }

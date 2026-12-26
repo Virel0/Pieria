@@ -31,7 +31,9 @@ the one frame start those bounds hold, counted from the track's first block (whe
 start puts it, though the track may start after the picture), so a window
 cut after a seek holds the same samples in the same places as one cut from the start. A block whose
 time can't follow on starts the narrowing again. Read from the start, a stream's blocks are
-counted from its first, placed the same way. Other containers (MPEG-TS, Ogg, AVI) and files that
+counted from its first, placed the same way. In AVI, PCM and streams of a frame a chunk are read
+from the last chunk a second before too, by the index and the count of samples before it. Other
+containers (MPEG-TS, Ogg), AVI's other streams and files that
 are one stream are decoded from the start, a transport stream's first block placed by its first
 presentation time.
 

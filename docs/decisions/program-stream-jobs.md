@@ -7,7 +7,9 @@ both fields of a frame coded as two pictures together. A packet's time belongs t
 picture whose start code begins in it (ITU-T H.222.0, 2.4.3.7). The others' times are counted
 from it in the order the frames are shown: B-pictures before the I- or P-picture they follow, each
 for as many fields as its flags say (ITU-T H.262, 6.3.10), at the rate of the sequence header it
-came after. A time that comes with a frame's second field is one field after the frame's. A
+came after. A time that comes with a frame's second field is one field after the frame's, or else,
+where another frame starts in the same packet, that one's: ffmpeg's muxer counts both fields as
+one picture. Without a time for the first field to tell by, it's taken as the other frame's. A
 keyframe is an I-picture. Only a
 packet's own decode time is given. H.264 and HEVC in a program stream are refused by these
 jobs until a host needs them, and MPEG-1 video has no decoder here.
