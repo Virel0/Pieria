@@ -66,20 +66,37 @@ impl<const T: usize, const L: usize> Around<T, L> {
     fn read<S: Sample>(plane: &[S], at: At, edges: Edges) -> Self {
         let n = L as isize;
         let mut top = [S::GREY; T];
-        if edges.top {
-            for (x, t) in top.iter_mut().enumerate() {
-                let x = x as isize;
-                *t = if x < n || edges.top_right {
-                    at.get(plane, x, -1)
-                } else {
-                    at.get(plane, n - 1, -1)
-                };
+        // The line above as one slice where the plane holds all that is read of it, which is
+        // every block's but at a plane's very end; else sample by sample.
+        let above = at
+            .offset
+            .checked_sub(at.stride)
+            .and_then(|i| plane.get(i..));
+        let whole = above.and_then(|row| row.get(..if edges.top_right { T } else { L.min(T) }));
+        match whole {
+            Some(row) if edges.top && !row.is_empty() => {
+                let last = row.last().map_or(S::GREY, |&v| v.int());
+                for (x, t) in top.iter_mut().enumerate() {
+                    *t = row.get(x).map_or(last, |&v| v.int());
+                }
             }
+            _ if edges.top => {
+                for (x, t) in top.iter_mut().enumerate() {
+                    let x = x as isize;
+                    *t = if x < n || edges.top_right {
+                        at.get(plane, x, -1)
+                    } else {
+                        at.get(plane, n - 1, -1)
+                    };
+                }
+            }
+            _ => {}
         }
         let mut left = [S::GREY; L];
         if edges.left {
             for (y, l) in left.iter_mut().enumerate() {
-                *l = at.get(plane, -1, y as isize);
+                let i = (at.offset + y * at.stride).checked_sub(1);
+                *l = i.and_then(|i| plane.get(i)).map_or(S::GREY, |&v| v.int());
             }
         }
         let corner = if edges.top_left {

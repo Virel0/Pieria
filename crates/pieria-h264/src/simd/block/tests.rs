@@ -223,3 +223,51 @@ fn a_mean_rounds_up_in_every_sample_of_a_row() {
         }
     }
 }
+
+/// [`mean_of`] against the two blocks lifted by the twin and averaged a sample at a time.
+fn means_of_two<const W: usize>(next: &mut impl FnMut() -> u32) {
+    let len = (next() % 700) as usize;
+    let plane: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+    let from: Vec<u8> = (0..next() % 700).map(|_| next() as u8).collect();
+    let (first, stride) = place(next, len, W);
+    let [a, b] = [(); 2].map(|()| {
+        let (origin, stride) = place(next, from.len(), W);
+        Src {
+            data: &from[..],
+            origin,
+            stride,
+        }
+    });
+    let mut got = plane.clone();
+    let did = mean_of::<u8, W>(&mut got, first, stride, (a, b));
+    // What it should have written: both blocks there, and room for the block in the plane.
+    let (mut p0, mut p1) = ([0u8; 256], [0u8; 256]);
+    let there = lift_twin::<W, 16>(&mut p0, a) && lift_twin::<W, 16>(&mut p1, b);
+    let mut want = plane.clone();
+    let fits = copy_twin::<W>(&mut want.clone(), first, stride, a);
+    assert_eq!(
+        did,
+        there && fits,
+        "mean {W} to {first} every {stride} in {len}"
+    );
+    if did {
+        for r in 0..W {
+            for c in 0..W {
+                let (x, z) = (u16::from(p0[r * 16 + c]), u16::from(p1[r * 16 + c]));
+                want[first + r * stride + c] = ((x + z + 1) >> 1) as u8;
+            }
+        }
+    }
+    assert_eq!(got, want, "mean {W} to {first} every {stride} in {len}");
+}
+
+#[test]
+fn means_of_two_references_are_each_sample_s_rounded_mean() {
+    let mut next = noise(0x1F83_D9AB);
+    for _ in 0..if cfg!(miri) { 60 } else { 4000 } {
+        means_of_two::<16>(&mut next);
+        means_of_two::<8>(&mut next);
+        means_of_two::<4>(&mut next);
+        means_of_two::<2>(&mut next);
+    }
+}

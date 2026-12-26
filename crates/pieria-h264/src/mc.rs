@@ -5,6 +5,7 @@
 //! The vectors and references come from the picture's grids, so a macroblock is predicted in
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
+use crate::mbtype::Shape;
 use crate::picture::{Current, held};
 use crate::sample::{Kept, Nine, Ten};
 use crate::simd;
@@ -14,6 +15,7 @@ use crate::weights::{Weight, Weights};
 
 pub(crate) mod interp;
 mod put;
+mod whole;
 
 use interp::Whole;
 #[cfg(test)]
@@ -61,8 +63,21 @@ fn straight<S: Kept>(
     size: (usize, usize),
     at: (isize, isize),
 ) -> bool {
+    // A block twice as wide as high, or twice as high as wide, is two squares.
     if a.w != a.h {
-        return false;
+        let side = a.w.min(a.h);
+        let (dx, dy) = if a.w > a.h { (side, 0) } else { (0, side) };
+        let half = |plane: &mut [S], k: usize| {
+            let part = Area {
+                at: a.at + k * (dy * a.stride + dx),
+                w: side,
+                h: side,
+                ..a
+            };
+            let from = (at.0 + (k * dx) as isize, at.1 + (k * dy) as isize);
+            straight(plane, part, held, size, from)
+        };
+        return a.w.max(a.h) == 2 * side && half(plane, 0) && half(plane, 1);
     }
     let Some(src) = held.inside(size, at, (a.w, a.h)) else {
         return false;
@@ -218,6 +233,38 @@ fn place(
     }
 }
 
+/// The weights of luma, Cb and Cr for a block predicted from references `refs` of the lists,
+/// the pictures `pics` where the lists have them: None for a plane they change nothing of.
+fn weights_of<S: Kept>(
+    s: &Slice<'_>,
+    refs: [i8; 2],
+    pics: [Option<&RefPic<'_>>; 2],
+) -> [Option<Weight>; 3] {
+    let [r0, r1] = refs;
+    let [p0, p1] = pics;
+    let used = (p0.is_some(), p1.is_some());
+    let work_out = || {
+        // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
+        let wrefs = match s.mb_parity {
+            Some(_) => refs.map(|r| r >> 1),
+            None => refs,
+        };
+        let wt = s.weights.of(0, wrefs, pics, s.mb_poc());
+        let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, pics);
+        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>))
+    };
+    // The slice has most blocks' weights settled, but for field macroblocks of MBAFF frames,
+    // whose references are fields the slice's lists don't name.
+    let settled = match (s.mb_parity, used) {
+        (None, (true, true)) => s.settled.of(refs),
+        (None, (true, false)) => s.settled.of([r0, -1]),
+        (None, (false, true)) => s.settled.of([-1, r1]),
+        _ => None,
+    };
+    debug_assert!(settled.is_none_or(|w| w == work_out()), "weights settled");
+    settled.unwrap_or_else(work_out)
+}
+
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
 /// macroblock `mb`.
 fn block<S: Kept>(
@@ -248,17 +295,8 @@ fn block<S: Kept>(
     if u0.is_none() && u1.is_none() {
         return;
     }
-    // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
-    let wrefs = match s.mb_parity {
-        Some(_) => refs.map(|r| r >> 1),
-        None => refs,
-    };
-    let poc = s.mb_poc();
     let used = (u0.is_some(), u1.is_some());
-    let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
-    let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, [u0.as_ref(), u1.as_ref()]);
-    let weights =
-        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>));
+    let weights = weights_of::<S>(s, refs, [u0.as_ref(), u1.as_ref()]);
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
@@ -375,15 +413,40 @@ fn one_motion(pic: &Current, (x, y): (usize, usize), n: usize) -> Option<bool> {
 }
 
 /// Forms the inter prediction of macroblock `mb` in the picture, from the motion in its grids.
-pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+/// `shape` is how the macroblock is split where its syntax said so: its partitions are then
+/// predicted as they are, with no search of the grids for blocks that move as one.
+pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize, shape: Option<Shape>) {
     let mut p = S::scratch(&mut pic.scratch).take().unwrap_or_default();
-    macroblock(s, pic, mb, &mut p);
+    macroblock(s, pic, mb, shape, &mut p);
     *S::scratch(&mut pic.scratch) = Some(p);
 }
 
 /// [`predict`] with room `p` for a block's predictions.
-fn macroblock<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize, p: &mut Preds<S>) {
+fn macroblock<S: Kept>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    shape: Option<Shape>,
+    p: &mut Preds<S>,
+) {
     let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    match shape {
+        Some(Shape::Whole) => {
+            if !whole::copied::<S>(s, pic, (ox, oy)) {
+                block(s, pic, (mb, ox, oy), (16, 16), p);
+            }
+            return;
+        }
+        Some(Shape::Rows) => {
+            block(s, pic, (mb, ox, oy), (16, 8), p);
+            return block(s, pic, (mb, ox, oy + 2), (16, 8), p);
+        }
+        Some(Shape::Columns) => {
+            block(s, pic, (mb, ox, oy), (8, 16), p);
+            return block(s, pic, (mb, ox + 2, oy), (8, 16), p);
+        }
+        None => {}
+    }
     let same = |pic: &Current, a: (usize, usize), b: (usize, usize)| {
         let w4 = pic.w4();
         let w8 = pic.mbs_x * 2;

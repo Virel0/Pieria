@@ -3,7 +3,7 @@
 
 use crate::inter;
 use crate::intra::{self, At, Edges};
-use crate::mbtype::MbType;
+use crate::mbtype::{MbType, Shape};
 use crate::picture::{Current, Layout, within};
 use crate::sample::{Kept, Sample};
 use crate::slice::Slice;
@@ -224,7 +224,7 @@ pub(crate) fn macroblock<L: Layout>(
     s: &Slice<'_>,
     pic: &mut Current,
     mb: usize,
-    ty: MbType,
+    (ty, shape): (MbType, Option<Shape>),
     c: &mut Coeffs,
 ) {
     let t8 = pic.mb(mb).transform_8x8;
@@ -234,7 +234,7 @@ pub(crate) fn macroblock<L: Layout>(
         MbType::INxN => intra_4x4::<L>(s, pic, mb, c),
         MbType::I16x16 { mode, .. } => intra_16x16::<L>(s, pic, mb, mode, qp, c),
         _ => {
-            inter::predict::<L::S>(s, pic, mb);
+            inter::predict::<L::S>(s, pic, mb, shape);
             luma_residual::<L>(pic, mb, t8, c);
         }
     }

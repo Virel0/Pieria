@@ -16,7 +16,7 @@ use crate::rows::Rows;
 use crate::sample::Kept;
 use crate::store::{Stored, View, key};
 use crate::transform::LevelScales;
-use crate::weights::Weights;
+use crate::weights::{Settled, Weights};
 
 /// What a slice is coded as, of the types decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,8 @@ pub(crate) struct Slice<'a> {
     /// `RefPicList0` and `RefPicList1`, as long as the slice's active references.
     pub(crate) refs: [Vec<RefPic<'a>>; 2],
     pub(crate) weights: Weights,
+    /// What the weights come to, by reference ([`Settled`]).
+    pub(crate) settled: Settled,
     /// The picture's `PicOrderCnt()`.
     pub(crate) poc: i32,
     /// The picture's `TopFieldOrderCnt` and `BottomFieldOrderCnt`, the same in a field.
@@ -172,10 +174,11 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
         *m = s.info(kind);
     }
     pic.cover(mb);
-    inter::skipped::<L>(s, pic, mb);
-    crate::residual::none(pic, mb);
-    crate::layer::set_modes(pic, mb, 2);
-    inter::predict::<L::S>(s, pic, mb);
+    let one = inter::skipped::<L>(s, pic, mb);
+    pic.set_bare(mb);
+    // P_Skip is one partition, and B_Skip where direct prediction gave it one motion.
+    let shape = one.then_some(crate::mbtype::Shape::Whole);
+    inter::predict::<L::S>(s, pic, mb, shape);
 }
 
 mod pairs;

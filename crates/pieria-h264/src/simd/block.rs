@@ -116,6 +116,32 @@ pub(crate) fn copy_of<S: Sample, const W: usize>(
     true
 }
 
+/// Writes the means, rounded up, of the `W` by `W` blocks of `a` and `b` over the rows of
+/// `plane` from `first`, `stride` apart: two predictions at whole-sample vectors averaged
+/// (8-273 with the default weights) with no copy between, as [`copy_of`] writes one. Says
+/// whether it did; it writes nothing where a row would pass the end of `plane` or of either
+/// block's samples, or the rows of any would overlap.
+#[inline(always)]
+pub(crate) fn mean_of<S: Kernels, const W: usize>(
+    plane: &mut [S],
+    first: usize,
+    stride: usize,
+    (a, b): (Src<'_, S>, Src<'_, S>),
+) -> bool {
+    let windows = (
+        Window::<W, W, &[S]>::over(a.data, a.origin, a.stride),
+        Window::<W, W, &[S]>::over(b.data, b.origin, b.stride),
+        Window::<W, W, &mut [S]>::new(plane, first, stride),
+    );
+    let (Some(a), Some(b), Some(mut to)) = windows else {
+        return false;
+    };
+    for i in 0..W {
+        to.put(i, 0, S::means(&a.row(i), &b.row(i)));
+    }
+    true
+}
+
 /// Copies the `W` by `W` block of `src` into the prediction `p`, whose rows are `P` apart:
 /// [`copy`] to a prediction, for a block another will be averaged or weighted with. Says
 /// whether it did; it writes nothing where a row would pass the end of `src`'s samples, its
