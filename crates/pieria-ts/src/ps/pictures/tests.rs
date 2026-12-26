@@ -26,9 +26,14 @@ const REPEATED: (u8, u8) = (3, 0x82);
 /// A program stream of video cut into packets, each with the time given and its pack's clock
 /// there too.
 fn stream(packets: &[(Option<u64>, &[u8])]) -> Vec<u8> {
+    let clocked = packets.iter().map(|&(pts, d)| (pts.unwrap_or(0), pts, d));
+    packs(&clocked.collect::<Vec<_>>())
+}
+
+/// [`stream`], with each pack's clock before its packet's time.
+fn packs(packets: &[(u64, Option<u64>, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
-    for &(pts, data) in packets {
-        let scr = pts.unwrap_or(0);
+    for &(scr, pts, data) in packets {
         let bits = 1 << 46
             | (scr >> 30) << 43
             | 1 << 42
@@ -344,4 +349,99 @@ fn a_second_fields_time_is_a_field_after_its_frames() {
         times(&stream(&packets)),
         [(Some(30_600), true), (Some(34_200), false)]
     );
+}
+
+#[test]
+fn a_time_with_a_second_field_is_the_next_frames_that_starts_in_its_packet() {
+    // Frames of two fields, the packets cut before each second field: each time is that of the
+    // first frame to start in its packet, as ffmpeg's muxer counts them.
+    let fields = |n: u16| [picture(1, n, (1, 0), 9), picture(2, n, (2, 0), 9)];
+    let [a, b, c] = [0, 1, 2].map(fields);
+    let first = [&SEQUENCE_25[..], &a[0]].concat();
+    let second = [&a[1][..], &b[0]].concat();
+    let third = [&b[1][..], &c[0]].concat();
+    for stated in [Some(9000), None] {
+        let packets = [
+            (stated, &first[..]),
+            (Some(12_600), &second),
+            (Some(16_200), &third),
+            (None, &c[1]),
+        ];
+        let found: Vec<_> = times(&stream(&packets)).iter().map(|t| t.0).collect();
+        let want = [stated.map(|t| t as i64), Some(12_600), Some(16_200)];
+        assert_eq!(found, want);
+    }
+    // A field after the first field's time, it's the second field's own.
+    let packets = [
+        (Some(9000), &first[..]),
+        (Some(10_800), &second),
+        (None, &b[1]),
+    ];
+    let found: Vec<_> = times(&stream(&packets)).iter().map(|t| t.0).collect();
+    assert_eq!(found, [Some(9000), Some(12_600)]);
+}
+
+/// Every frame's time and data that reading from [`keyframe_before`] `time` gives from that
+/// keyframe on, and the place in the file it reads from.
+fn later(data: &[u8], time: i64) -> Option<(Vec<Picture>, u64)> {
+    let limits = Limits::default();
+    let ps = super::super::read(data, &limits).unwrap();
+    let (at, key) = keyframe_before(data, &ps, 0x1E0, time, &limits).unwrap()?;
+    let mut out = Vec::new();
+    each_picture_at(data, &ps, 0x1E0, at, &limits, |p| {
+        if !out.is_empty() || p.pts == Some(key) {
+            out.push(p);
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    Some((out, at))
+}
+
+#[test]
+fn finds_the_last_keyframe_decoding_can_start_at() {
+    let data = long(true);
+    let all = pictures(&data);
+    let shown = |n: usize| all[n].pts.unwrap();
+    for n in [0, 24, 25, 1499, 1500, 2999] {
+        let (found, at) = later(&data, shown(n)).unwrap();
+        assert_eq!(found, all[n / 25 * 25..], "at frame {n}");
+        // Not everything before it is read: some seconds of the two minutes.
+        let skipped = all[n / 25 * 25].offset - at;
+        assert!(skipped < data.len() as u64 / 12, "at frame {n}: {skipped}");
+    }
+    assert_eq!(later(&data, shown(25) - 1).unwrap().0, all);
+    assert_eq!(later(&data, i64::MAX).unwrap().0, all[2975..]);
+    assert_eq!(later(&data, shown(0) - 1), None);
+    // A keyframe without a sequence header isn't one.
+    let data = long(false);
+    assert_eq!(later(&data, shown(2999)).unwrap(), (pictures(&data), 0));
+}
+
+#[test]
+fn a_keyframe_midway_has_the_time_a_reading_from_the_start_gives_it() {
+    // A picture a second in two packets, the keyframe every 20 s without a time: counted on from
+    // the picture before it, or back from the one after it, it's two seconds apart.
+    let coded = |n: u64| match n % 20 {
+        0 => [&SEQUENCE_25[..], &picture(1, 0, FRAME, 70_000)].concat(),
+        n => picture(2, n as u16, FRAME, 70_000),
+    };
+    let coded: Vec<_> = (0..60).map(coded).collect();
+    let mut packets = Vec::new();
+    for (n, data) in (1..).zip(&coded) {
+        for (part, data) in (0..).zip(data.chunks(40_000)) {
+            let stated = part == 0 && (n == 1 || n % 20 != 1);
+            let time = n * 90_000;
+            packets.push((time + part * 9000, stated.then_some(time + 45_000), data));
+        }
+    }
+    let data = packs(&packets);
+    let all = pictures(&data);
+    assert_eq!(all[20].pts, all[19].pts.map(|t| t + 3600));
+    for quarter in (80..240).step_by(9) {
+        let time = quarter * 22_500;
+        let key = all.iter().rposition(|p| p.keyframe && p.pts <= Some(time));
+        let (found, _) = later(&data, time).unwrap();
+        assert!(found == all[key.unwrap()..], "at {time}");
+    }
 }

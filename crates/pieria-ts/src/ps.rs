@@ -25,7 +25,9 @@ mod pictures;
 mod units;
 
 use clock::{Clock, Piece};
-pub use pictures::{Picture, each_picture, each_picture_from, each_picture_header};
+pub use pictures::{
+    Picture, each_picture, each_picture_at, each_picture_from, each_picture_header, keyframe_before,
+};
 use units::{Mark, Packet, Unit, walk};
 
 /// How far into the file [`read`] looks for streams.
@@ -98,6 +100,11 @@ impl ProgramStream {
     /// starts below zero, as ffprobe counts it.
     pub fn time(&self, offset: u64, ticks: u64) -> i64 {
         clock::time(&self.pieces, offset, ticks)
+    }
+
+    /// Whether the clock was seen to start again, as where program streams are joined.
+    pub fn restarts(&self) -> bool {
+        self.pieces.iter().any(|p| p.restarts > 0)
     }
 }
 

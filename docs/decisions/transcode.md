@@ -1,5 +1,5 @@
 Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: the video of a
-Matroska or MP4 file, a transport stream or an AVI file decoded on the GPU (or, as below, on the
+Matroska or MP4 file, a transport or program stream or an AVI file decoded on the GPU (or, as below, on the
 processor), its pictures processed there (scaling, tone mapping, burned-in subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
 copied, written as HLS segments that start where the host's `--starts` say. It joins pieces
 Pieria already has, with no codec of its own:
@@ -72,7 +72,7 @@ Pieria already has, with no codec of its own:
   exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
-- **MPEG-2** (Decided 2026-12-24: from Matroska and transport streams, in 4:2:0) is decoded by
+- **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is decoded by
   `pieria-mpeg2` on the processor whatever GPU the machine has, as no GPU decoder of Pieria's
   takes it; `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is settled before
   decoding starts, as for the other codecs decoded on the processor. Each frame is encoded once,
@@ -100,13 +100,30 @@ Pieria already has, with no codec of its own:
   the second picture of a packet stops the run with status 4. That is seen only once it is
   decoded, so files may have been written by then. Copying the audio is refused: its frames don't
   start with the packets, and nothing here cuts them out yet.
+- **Program streams** (Decided 2026-12-25: `.mpg`, `.vob`): MPEG-2 alone, its frames cut out and
+  timed as `program-stream-jobs.md` says, so several in one packet are no trouble here. The
+  timeline is `pieria probe`'s and `pieria keyframes`'. A later run finds its keyframe by halving
+  the file on its packs' clock references and reading from 5 seconds before the segment, further
+  back until a keyframe with a sequence header comes. Such a keyframe is only taken once its time is
+  known to be the one the full run gives it: stated, or counted from a stated one at a known rate.
+  A clock that starts again is refused as a transport stream's is, though the reader carries its
+  timeline on across the join: the sound and the pictures of a part needn't end together. That is
+  seen where the reader sees it (`program-stream.md`), before anything is written, or else once
+  pictures stay behind the ones before them, as below. Lost audio is filled in as below, by the
+  times of the packets. Copying the audio is refused. A program stream's packets have no fixed place,
+  so in a damaged file a later run may take for a pack what the full run reads as a packet's data;
+  only in an undamaged one are its pictures sure to be the full run's.
 - **A transport stream's clock** (Decided 2026-12-25) must rise from the file's start to its end.
   Where recordings are joined it can start again, and the run stops with status 4. `pieria
   keyframes` and `pieria probe`, where the host's `--starts` come from, give such times as they're
   stored, so a timeline carried on across the jump would match no start. Sixteen places of the
   file and its end are looked at before anything is written, whichever segment the run starts at;
-  a jump that they don't show stops the run at the first picture shown no later than the one before
-  it, or a later run where it's looking for its keyframe. A later run that reads only what comes
+  a jump that they don't show stops the run at the first picture shown over 2 seconds before the
+  latest one, or the fourth in a row shown before it, or a later run where it's looking for its
+  keyframe. Fewer aren't a jump: where a packet with a picture's header is lost, the I- or
+  P-picture the decoder held back for it comes out after B-pictures shown later. Such a picture is
+  placed half a picture after the one before it, so times never fall and those after it keep
+  theirs. A later run that reads only what comes
   after a jump none of these show isn't stopped. A clock that jumps forward past a whole
   segment is status 4 too.
 - **Lost audio** (Decided 2026-12-25): the audio starts at its first time in the file, a transport
@@ -140,7 +157,10 @@ Pieria already has, with no codec of its own:
   MPEG-2; VC-1's headers aren't followed.
 - **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
   AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
-  Audio is only copied, as from Matroska: `pieria-audio` doesn't decode it from AVI.
+  Its audio becomes AAC, FLAC or ALAC, or is copied, as from Matroska. Decided 2026-12-25: it
+  starts at its stream's `dwStart`, and later sound is placed by the count of samples or frames
+  (`audio-decoding.md`), as AVI gives no times: frames that don't decode leave silence for as
+  long as they're found to have lasted.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments (with the audio's
@@ -228,14 +248,14 @@ Pieria already has, with no codec of its own:
   (`pieria_flac::Encoder::numbered_from`): a later run needs no run-in, and its frames are the
   full run's byte for byte. Only `--compress` needs one, for the compressor's gain; it's as long
   as AAC's in samples. Decided 2026-12-25: such a run starts reading a second before what it needs,
-  found through Matroska's cues or MP4's sample tables, for FLAC, ALAC, PCM, WavPack, TrueHD and
+  found through Matroska's cues, MP4's sample tables or AVI's index, for FLAC, ALAC, PCM, WavPack, TrueHD and
   DTS. From the stream's start, a seek 27 minutes into six channels of TrueHD waited 13.9 s for
   its first segment, and now waits 0.13 s. The sample a block starts with is worked
   out from its times alone, so that a later run is told what the full run is, across gaps too: at
   once where frames last longer than the times may be off, and otherwise once two quarters of a
   second of them agree. Where they don't by the run's first sample, as after a gap of part of a
-  frame, it's decoded from the stream's start. Other codecs and
-  transport streams are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
+  frame, it's decoded from the stream's start. Other codecs,
+  transport and program streams and AVI's audio counted in bytes other than PCM are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
   the sizes and the MD5 they can carry are left unknown.
 - **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and
   described by the code `pieria remux` copies audio with (`pieria_remux::AudioCopy`), so a segment
@@ -286,14 +306,14 @@ Pieria already has, with no codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
-transport streams and AVI, video other than H.264 and H.265 in the last two but for
-MPEG-2 in transport streams, MPEG-2 in MP4 or AVI or in other than 4:2:0, AVI's audio unless
-copied, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+transport streams, program streams and AVI, video other than H.264 and H.265 in transport streams
+and AVI but for MPEG-2 in transport streams, video other than MPEG-2 in program streams (MPEG-1's
+among them), MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream (for MPEG-2, where the encoder's GPU isn't a
 Vulkan device),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
-copied audio the output's container can't carry or from a transport stream, Matroska output from
+copied audio the output's container can't carry or from a transport or program stream, Matroska output from
 other than Matroska, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within audio that becomes AAC (a run from a later segment decodes it from the

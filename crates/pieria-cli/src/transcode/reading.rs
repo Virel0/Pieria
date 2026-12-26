@@ -1,5 +1,6 @@
 //! The files `pieria transcode` reads: Matroska, WebM, MP4, QuickTime, MPEG transport streams
-//! (M2TS among them) and AVI, and where in one a run from a later segment starts reading.
+//! (M2TS among them), program streams and AVI, and where in one a run from a later segment starts
+//! reading.
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
@@ -16,6 +17,7 @@ pub(crate) enum Read {
     Mp4(pieria_mp4::Movie),
     Avi(pieria_avi::Avi, pieria_avi::Index),
     Ts(pieria_ts::TransportStream),
+    Ps(pieria_ts::ps::ProgramStream),
 }
 
 impl Read {
@@ -33,6 +35,7 @@ impl Read {
                 Self::Mp4(pieria_mp4::read(source, limits).map_err(failure)?)
             }
             Container::MpegTs => Self::Ts(pieria_ts::read(source, limits).map_err(failure)?),
+            Container::MpegPs => Self::Ps(pieria_ts::ps::read(source, limits).map_err(failure)?),
             Container::Avi => {
                 let avi = pieria_avi::read(source, limits).map_err(failure)?;
                 let index = pieria_avi::read_index(source, &avi, limits).map_err(failure)?;
@@ -40,7 +43,7 @@ impl Read {
             }
             _ => {
                 return Err(unsupported(
-                    "transcoding from other than Matroska, MP4, a transport stream or AVI",
+                    "transcoding from other than Matroska, MP4, a transport or program stream or AVI",
                 ));
             }
         })
@@ -52,32 +55,46 @@ impl Read {
             Self::Mp4(movie) => File::Mp4(movie),
             Self::Avi(avi, index) => File::Avi(avi, index),
             Self::Ts(ts) => File::Ts(ts),
+            Self::Ps(ps) => File::Ps(ps),
         }
     }
+}
+
+/// Whether `file`'s times come from a clock that can start again or jump, with no index.
+pub(crate) fn clocked(file: &File<'_>) -> bool {
+    matches!(file, File::Ts(_) | File::Ps(_))
 }
 
 /// Where reading starts for a run from a later segment: the last keyframe shown at or before
 /// its start, and that keyframe's time in nanoseconds. None from the first segment, or where no
 /// keyframe comes before it. For VC-1 whose timestamps are decoding times, the keyframe before
-/// that one ([`vc1::start_keyframe`]). A transport stream has no index: its keyframe is found
-/// by halving the file ([`pieria_remux::transport_start`]), and one seen to jump back is refused
-/// whichever segment the run starts at.
+/// that one ([`vc1::start_keyframe`]). A transport or program stream has no index: its keyframe is
+/// found by halving the file ([`pieria_remux::transport_start`], [`pieria_remux::program_start`]),
+/// and one whose clock is seen to jump back is refused whichever segment the run starts at.
 pub(crate) fn start(
     source: &std::fs::File,
     file: &File<'_>,
     (stream, codec, tracks): (&pieria_probe::Stream, Codec, &Tracks),
     o: &Options,
 ) -> Result<Option<(Start, i64)>, Failure> {
-    if let File::Ts(ts) = file {
-        pieria_remux::transport_rises(source, ts, tracks.video).map_err(failure)?;
+    match file {
+        File::Ts(ts) => pieria_remux::transport_rises(source, ts, tracks.video),
+        File::Ps(_) if codec != Codec::Mpeg2 => {
+            return Err(unsupported(
+                "transcoding video other than MPEG-2 from a program stream",
+            ));
+        }
+        File::Ps(ps) => pieria_remux::program_rises(ps),
+        _ => Ok(()),
     }
+    .map_err(failure)?;
     if o.from == 0 {
         return Ok(None);
     }
     let limits = Limits::default();
     let at = o.starts.get(o.from).copied().unwrap_or(0);
-    if let File::Ts(ts) = file {
-        return in_transport(source, (file, ts), tracks, at);
+    if clocked(file) {
+        return by_clock(source, file, tracks, at);
     }
     let list = pieria_probe::keyframes(source, &limits, Some(o.video)).map_err(failure)?;
     let (clock, _) = pieria_remux::clocks(file, tracks).map_err(failure)?;
@@ -109,17 +126,21 @@ pub(crate) fn start(
     Ok(Some((start, keyframe.pts_ns.saturating_sub(first))))
 }
 
-/// [`start`] in the transport stream `ts` for a segment that starts at `at`.
-fn in_transport(
+/// [`start`] in a transport or program stream for a segment that starts at `at`.
+fn by_clock(
     source: &std::fs::File,
-    (file, ts): (&File<'_>, &pieria_ts::TransportStream),
+    file: &File<'_>,
     tracks: &Tracks,
     at: i64,
 ) -> Result<Option<(Start, i64)>, Failure> {
     let limits = Limits::default();
     let (clock, _) = pieria_remux::clocks(file, tracks).map_err(failure)?;
     let ticks = hls::ticks(at, clock.timescale);
-    let found = pieria_remux::transport_start(source, ts, tracks.video, ticks, &limits);
+    let found = match file {
+        File::Ts(ts) => pieria_remux::transport_start(source, ts, tracks.video, ticks, &limits),
+        File::Ps(ps) => pieria_remux::program_start(source, ps, tracks.video, ticks, &limits),
+        _ => Ok(None),
+    };
     let Some(start) = found.map_err(failure)? else {
         return Ok(None);
     };

@@ -36,6 +36,22 @@ pub struct Picture {
     pub data: Vec<u8>,
 }
 
+impl Picture {
+    /// Whether decoding can start at it: a keyframe with a sequence header before it.
+    fn starts_decoding(&self) -> bool {
+        self.keyframe && matches!(next_code(&self.data, 0), Some((_, SEQUENCE)))
+    }
+
+    /// Says to stop at a frame shown over a second after `from`, as no frame stored after it is
+    /// shown before that.
+    fn shown_long_after(&self, from: i64) -> ControlFlow<()> {
+        match self.pts {
+            Some(pts) if pts > from.saturating_add(90_000) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        }
+    }
+}
+
 /// Calls `each` with every frame of the MPEG-2 video stream `id`, in decoding order, until the
 /// file ends or `each` says to stop. What comes before the first header is left out. A frame can
 /// take up to `limits`' allocation.
@@ -46,7 +62,9 @@ pub fn each_picture<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(Picture) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    pictures((source, ps, id), (0, Kept::Whole), limits, &mut each)
+    pictures((source, ps, id), (0, Kept::Whole), limits, &mut |p, _| {
+        each(p)
+    })
 }
 
 /// [`each_picture`], each frame's data cut short after its picture headers: for its time and
@@ -58,7 +76,9 @@ pub fn each_picture_header<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(Picture) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    pictures((source, ps, id), (0, Kept::Headers), limits, &mut each)
+    pictures((source, ps, id), (0, Kept::Headers), limits, &mut |p, _| {
+        each(p)
+    })
 }
 
 /// [`each_picture`] from near `from`, in ticks of the timeline: far enough before it that a
@@ -80,7 +100,66 @@ pub fn each_picture_from<S: Source + ?Sized>(
         }
         before = before.saturating_mul(4);
     };
-    pictures((source, ps, id), (start, Kept::Whole), limits, &mut each)
+    pictures(
+        (source, ps, id),
+        (start, Kept::Whole),
+        limits,
+        &mut |p, _| each(p),
+    )
+}
+
+/// [`each_picture`] from the first pack at or after byte `start` of the file, as
+/// [`keyframe_before`] gives one.
+pub fn each_picture_at<S: Source + ?Sized>(
+    source: &S,
+    ps: &ProgramStream,
+    id: u16,
+    start: u64,
+    limits: &Limits,
+    mut each: impl FnMut(Picture) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    pictures(
+        (source, ps, id),
+        (start, Kept::Whole),
+        limits,
+        &mut |p, _| each(p),
+    )
+}
+
+/// The time of the last keyframe with a sequence header shown at or before `from`, in ticks of the
+/// timeline, and a byte of the file at most some seconds before it from which [`each_picture_at`]
+/// gives it, and all after it, the times [`each_picture`] does. None where there is no such
+/// keyframe.
+pub fn keyframe_before<S: Source + ?Sized>(
+    source: &S,
+    ps: &ProgramStream,
+    id: u16,
+    from: i64,
+    limits: &Limits,
+) -> Result<Option<(u64, i64)>, Error> {
+    let mut before = BEFORE;
+    loop {
+        let start = clock::before(source, &ps.pieces, from.saturating_sub(before))?;
+        let mut found = None;
+        pictures(
+            (source, ps, id),
+            (start, Kept::Headers),
+            limits,
+            &mut |p, sure| {
+                let Some(pts) = p.pts else {
+                    return Ok(ControlFlow::Continue(()));
+                };
+                if (sure || start == 0) && pts <= from && p.starts_decoding() {
+                    found = Some((start, pts));
+                }
+                Ok(p.shown_long_after(from))
+            },
+        )?;
+        if found.is_some() || start == 0 {
+            return Ok(found);
+        }
+        before = before.saturating_mul(4);
+    }
 }
 
 /// How long before the time asked for a seek starts reading: 5 seconds, several times what
@@ -96,16 +175,15 @@ fn decodes_by<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<bool, Error> {
     let mut found = false;
-    pictures(video, (start, Kept::Headers), limits, &mut |p| {
+    pictures(video, (start, Kept::Headers), limits, &mut |p, _| {
         let Some(pts) = p.pts else {
             return Ok(ControlFlow::Continue(()));
         };
-        let sequence = matches!(next_code(&p.data, 0), Some((_, SEQUENCE)));
-        found = p.keyframe && sequence && pts <= from;
-        Ok(if found || pts > from.saturating_add(90_000) {
+        found = pts <= from && p.starts_decoding();
+        Ok(if found {
             ControlFlow::Break(())
         } else {
-            ControlFlow::Continue(())
+            p.shown_long_after(from)
         })
     })?;
     Ok(found)
@@ -164,7 +242,10 @@ fn pictures<S: Source + ?Sized>(
 struct Run {
     /// A field whose frame's other field may come next.
     field: Option<Coded>,
-    held: Vec<(Coded, i64)>,
+    /// The next frame's time and decoding time, which came with a field before it.
+    passed: Option<(i64, Option<i64>)>,
+    /// Each with the fields it's shown for, and whether its time is sure.
+    held: Vec<(Coded, i64, bool)>,
     /// How many bytes those are.
     bytes: usize,
     /// Frames per second, and whether every frame is progressive, as the last sequence says.
@@ -172,22 +253,27 @@ struct Run {
     progressive: bool,
     /// When the next frame is shown: a stated time, and the fields shown since.
     next: Option<(i64, i64)>,
+    /// Whether that was counted on from a stated time at a known rate. Read from midway, the first
+    /// frames may have theirs counted back from a later one's, or not at all before the first
+    /// sequence header.
+    sure: bool,
 }
 
-type Each<'a> = dyn FnMut(Picture) -> Result<ControlFlow<()>, Error> + 'a;
+/// Takes a frame, and whether its time is the one a reading from the file's start gives it.
+type Each<'a> = dyn FnMut(Picture, bool) -> Result<ControlFlow<()>, Error> + 'a;
 
 impl Run {
     /// Takes the next picture, giving `each` those whose times it settles.
-    fn take(&mut self, coded: Coded, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
+    fn take(&mut self, mut coded: Coded, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
+        if let Some((pts, dts)) = self.passed.take()
+            && coded.picture.pts.is_none()
+        {
+            (coded.picture.pts, coded.picture.dts) = (Some(pts), dts);
+        }
         if let Some(mut first) = self.field.take() {
             if first.pairs_with(&coded) {
                 first.picture.data.extend_from_slice(&coded.picture.data);
-                // A time that came with the second field is a field after the frame's.
-                let own = coded
-                    .picture
-                    .pts
-                    .map(|t| t.saturating_sub(ticks(1, self.rate)));
-                first.picture.pts = first.picture.pts.or(own);
+                self.second_field(&mut first.picture, &coded);
                 return self.frame(first, 2, each);
             }
             if self.frame(first, 1, each)?.is_break() {
@@ -222,6 +308,25 @@ impl Run {
         self.frame(coded, fields, each)
     }
 
+    /// Takes the time that came with `second`, the other field of the frame `first`: a field after
+    /// the frame's, or, as ffmpeg's muxer counts both fields as one, that of the frame after them
+    /// that starts in the same packet.
+    fn second_field(&mut self, first: &mut Picture, second: &Coded) {
+        let Some(time) = second.picture.pts else {
+            return;
+        };
+        let field = ticks(1, self.rate);
+        let own = match first.pts {
+            Some(pts) => time.abs_diff(pts.saturating_add(field)) <= field.unsigned_abs() / 2,
+            None => !second.shared,
+        };
+        if own {
+            first.pts = first.pts.or(Some(time.saturating_sub(field)));
+        } else if second.shared {
+            self.passed = Some((time, second.picture.dts));
+        }
+    }
+
     /// Settles the frames before a new rate at theirs, and counts on from after them.
     fn new_rate(&mut self, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
         let flow = self.settle(each)?;
@@ -244,20 +349,20 @@ impl Run {
             return Ok(ControlFlow::Break(()));
         }
         self.bytes = self.bytes.saturating_add(own);
-        self.held.push((coded, fields));
+        self.held.push((coded, fields, false));
         Ok(ControlFlow::Continue(()))
     }
 
     /// Works out the held frames' times and gives them to `each`.
     fn settle(&mut self, each: &mut Each<'_>) -> Result<ControlFlow<()>, Error> {
         // The order they're shown in: the B-pictures, then the frame before them.
-        let first_is_b = self.held.first().is_some_and(|(c, _)| c.kind == 3);
+        let first_is_b = self.held.first().is_some_and(|(c, ..)| c.kind == 3);
         let count = self.held.len();
         let shown = |i: usize| if first_is_b { i } else { (i + 1) % count };
         if self.next.is_none() {
             // The first time there is, less the fields shown before it.
             let mut before = 0;
-            for (coded, fields) in (0..count).filter_map(|i| self.held.get(shown(i))) {
+            for (coded, fields, _) in (0..count).filter_map(|i| self.held.get(shown(i))) {
                 if let Some(pts) = coded.picture.pts {
                     self.next = Some((pts, -before));
                     break;
@@ -266,11 +371,13 @@ impl Run {
             }
         }
         for i in 0..count {
-            let Some((coded, fields)) = self.held.get_mut(shown(i)) else {
+            let Some((coded, fields, sure)) = self.held.get_mut(shown(i)) else {
                 continue;
             };
+            *sure = self.sure || coded.picture.pts.is_some();
             if let Some(pts) = coded.picture.pts {
                 self.next = Some((pts, 0));
+                self.sure = self.rate.is_some();
             }
             if let Some((from, since)) = &mut self.next {
                 coded.picture.pts = Some(from.saturating_add(ticks(*since, self.rate)));
@@ -278,8 +385,8 @@ impl Run {
             }
         }
         self.bytes = 0;
-        for (coded, _) in self.held.drain(..) {
-            if each(coded.picture)?.is_break() {
+        for (coded, _, sure) in self.held.drain(..) {
+            if each(coded.picture, sure)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
         }

@@ -24,6 +24,11 @@ fn decodes_as_lc(object_type: u8) -> bool {
 }
 
 impl Decoder {
+    /// The bytes the last frame decoded took of those given: data may follow it.
+    pub fn taken(&self) -> usize {
+        self.taken
+    }
+
     /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`: 0 to
     /// 7, 11 (6.1) or 12 (7.1, which ffmpeg's encoder writes). With 0 a program configuration gives the channels, from the first frame that carries
     /// one (frames before it are refused, as ffmpeg refuses them) or from
@@ -64,6 +69,7 @@ impl Decoder {
             given: false,
             framed: false,
             adts: false,
+            taken: 0,
         };
         out.use_configuration();
         Ok(out)

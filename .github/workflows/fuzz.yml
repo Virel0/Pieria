@@ -64,7 +64,8 @@ jobs:
 
       - name: Seed the corpus with the test files
         # Targets with test files start from them, so they reach deep into real data at once.
-        # The probe has none of its own, so it starts from the files of the crates it reads with;
+        # The probe has none of its own, so it starts from the files of the crates it reads with, and
+        # the audio target from the AVI crate's files too;
         # the FLAC and ALAC encoders start from their crates' files, read as PCM, for long
         # inputs at once; the Opus containers target from the audio tests' Opus files, the H.264
         # targets from the headers crate's H.264 streams, the HEVC targets from the headers and
@@ -72,7 +73,7 @@ jobs:
         # crates' AV1 streams, the AV1 threads target from its decoder's streams, the MPEG-2
         # target from its crate's video streams, the program stream target from the transport
         # stream crate's program streams, and the transport stream video target from the
-        # command's transport streams.
+        # command's transport and program streams and the transport stream crate's program streams.
         if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "headers", "hevc", "hevc_cpu", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vorbis", "wavpack"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
@@ -87,6 +88,9 @@ jobs:
               -o -name '*.mp3' -o -name '*.mp2' -o -name '*.flac' -o -name '*.wav' -o -name '*.aiff' \
               -o -name '*.aifc' -o -name '*.wv' -o -name '*.vob' -o -name '*.mpg' \) \
               -exec cp {} fuzz/corpus/probe/ \;
+          elif [ "$TARGET" = audio ]; then
+            find crates/pieria-audio/tests/files crates/pieria-avi/tests/files -type f \
+              ! -name '*.sh' ! -name '*.swift' ! -name '*.py' -exec cp {} fuzz/corpus/audio/ \;
           elif [ "$TARGET" = flac_encode ]; then
             cp crates/pieria-flac/tests/files/*.flac fuzz/corpus/flac_encode/
           elif [ "$TARGET" = alac_encode ]; then
@@ -116,7 +120,8 @@ jobs:
           elif [ "$TARGET" = program_stream ]; then
             cp crates/pieria-ts/tests/files/*.vob crates/pieria-ts/tests/files/*.mpg fuzz/corpus/program_stream/
           elif [ "$TARGET" = transport_video ]; then
-            cp crates/pieria-cli/tests/files/*.ts crates/pieria-cli/tests/files/*.m2ts fuzz/corpus/transport_video/
+            cp crates/pieria-cli/tests/files/*.ts crates/pieria-cli/tests/files/*.m2ts crates/pieria-cli/tests/files/*.vob \
+              crates/pieria-ts/tests/files/*.vob crates/pieria-ts/tests/files/*.mpg fuzz/corpus/transport_video/
           elif [ "$TARGET" = opus_containers ]; then
             cp crates/pieria-audio/tests/files/*.opus crates/pieria-audio/tests/files/opus-5.1.ts fuzz/corpus/opus_containers/
           else

@@ -266,9 +266,8 @@ pub(crate) fn audio_zero(
 
 /// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
 /// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
-/// first edit that shows media and the video's times include the empty edits; in a transport
-/// stream, its first presentation time. An AVI file's audio, which `pieria-audio` doesn't decode, is
-/// refused (status 4).
+/// first edit that shows media and the video's times include the empty edits; in an AVI file, its
+/// `dwStart`; in a transport or program stream, its first presentation time.
 pub(crate) fn first_sample_ns(
     source: &std::fs::File,
     file: &File<'_>,
@@ -280,14 +279,20 @@ pub(crate) fn first_sample_ns(
             let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
             return Ok(track.map_or(0, |t| empty_edits_ns(&t.edits, movie.timescale)));
         }
-        File::Avi(..) => {
-            return Err(Failure::new(
-                4,
-                "an AVI file's audio isn't decoded yet (--audio-codec copy copies it)",
-            ));
+        File::Avi(avi, _) => {
+            let place = usize::try_from(stream.id).ok();
+            let stream = place.and_then(|place| avi.streams.get(place));
+            return Ok(stream.map_or(0, |s| {
+                let tick = (u64::from(s.scale), u64::from(s.rate));
+                super::video::nanoseconds(i64::from(s.start), tick)
+            }));
         }
         File::Ts(ts) => {
             let first = pieria_remux::transport_time(ts, stream.id).unwrap_or(0);
+            return Ok(super::video::nanoseconds(first, (1, 90_000)));
+        }
+        File::Ps(ps) => {
+            let first = pieria_remux::program_time(ps, stream.id).unwrap_or(0);
             return Ok(super::video::nanoseconds(first, (1, 90_000)));
         }
     };

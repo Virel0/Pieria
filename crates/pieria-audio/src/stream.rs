@@ -6,8 +6,8 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
 
-use crate::frames::{AHEAD, Frames, Place, Tally};
-use crate::sink::Sink;
+use crate::frames::{AHEAD, Frames, Place, Skipped, Tally};
+use crate::sink::{Lost, Sink};
 
 /// The presentation times of a transport stream's packets, by where in the stream's run of bytes
 /// each packet starts. A packet's time is that of the first frame to start in it (H.222.0,
@@ -17,6 +17,8 @@ pub(crate) struct Stamps {
     /// The stream's bytes already let go of.
     gone: u64,
     held: VecDeque<(u64, u64)>,
+    /// The last one given.
+    last: (u64, u64),
 }
 
 impl Stamps {
@@ -32,9 +34,17 @@ impl Stamps {
         let at = self.gone + at as u64;
         let mut stated = None;
         while self.held.front().is_some_and(|&(from, _)| from <= at) {
-            stated = self.held.pop_front().map(|(_, pts)| pts);
+            self.last = self.held.pop_front().unwrap_or(self.last);
+            stated = Some(self.last.1);
         }
         stated
+    }
+
+    /// The place in its file of the frame [`Stamps::at`] was asked for last, `at` bytes into
+    /// those kept, where a packet's time is the place of its bytes.
+    fn place(&self, at: usize) -> u64 {
+        let within = (self.gone + at as u64).saturating_sub(self.last.0);
+        self.last.1.saturating_add(within)
     }
 
     /// Says that the first `bytes` of those kept were let go of.
@@ -53,6 +63,21 @@ pub(crate) struct ByteStream {
     data: Vec<u8>,
     at: usize,
     stamps: Stamps,
+    /// What was stepped over since the last frame decoded.
+    skipped: Skipped,
+    last: Last,
+}
+
+/// The last frame decoded.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Last {
+    /// The bytes it took, and what was stepped over right before it.
+    pub(crate) bytes: usize,
+    pub(crate) skipped: Skipped,
+    /// Its place in the file, where the packets' [stated](ByteStream::push_stated) times are theirs.
+    pub(crate) place: u64,
+    /// The bytes such a frame takes: the mean of those lately decoded.
+    mean: f64,
 }
 
 impl ByteStream {
@@ -65,6 +90,11 @@ impl ByteStream {
     ) -> Result<(), Error> {
         self.stamps.note(self.data.len(), pts);
         self.push(bytes, limits)
+    }
+
+    /// The last frame decoded.
+    pub(crate) fn last(&self) -> Last {
+        self.last
     }
 
     /// Takes `bytes` in, within `limits`.
@@ -98,11 +128,31 @@ impl ByteStream {
             if let Some(pts) = self.stamps.at(self.at) {
                 sink.state(pts);
             }
+            if self.skipped.bytes > 0 && self.last.bytes > 0 {
+                sink.stepped_over(Lost {
+                    frames: self.skipped.frames,
+                    loose: self.skipped.loose,
+                    mean: self.last.mean,
+                    after: (self.last.place, self.last.bytes),
+                    place: self.stamps.place(self.at),
+                });
+            }
             match frames.decode(rest, sink) {
                 Ok(sent) => {
                     let (flow, used) = sent?;
                     tally.decoded += 1;
-                    self.at += used.clamp(1, rest.len());
+                    let used = used.clamp(1, rest.len());
+                    let mean = match self.last.bytes {
+                        0 => used as f64,
+                        _ => self.last.mean + (used as f64 - self.last.mean) / 16.0,
+                    };
+                    self.last = Last {
+                        bytes: used,
+                        skipped: std::mem::take(&mut self.skipped),
+                        place: self.stamps.place(self.at),
+                        mean,
+                    };
+                    self.at += used;
                     if flow.is_break() {
                         return Ok(flow);
                     }
@@ -120,7 +170,9 @@ impl ByteStream {
                     // A TrueHD unit whose framing passes its checks but that didn't decode (its
                     // lossless check failed, or it came before a restart header) is stepped
                     // over whole, so that the next unit is the one decoded next.
-                    self.at += frames.truehd_unit(rest).unwrap_or(1);
+                    let over = frames.truehd_unit(rest).unwrap_or(1);
+                    self.skipped.step(frames.framing(), rest, over);
+                    self.at += over;
                 }
             }
         }

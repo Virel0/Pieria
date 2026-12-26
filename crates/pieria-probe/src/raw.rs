@@ -64,6 +64,8 @@ impl RawFile {
     pub fn of(head: &[u8]) -> Option<Self> {
         match head {
             [b'f', b'L', b'a', b'C', ..] => Some(Self::Flac),
+            // An AVI file, which is RIFF too.
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'A', b'V', ..] => None,
             [b'R', b'I', b'F', b'F', ..]
             | [b'R', b'F', b'6', b'4', ..]
             | [b'B', b'W', b'6', b'4', ..]

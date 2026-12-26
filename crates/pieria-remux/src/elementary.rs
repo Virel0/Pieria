@@ -118,8 +118,11 @@ impl Elementary {
             Some(_) => &DOLBY_VISION_UNITS,
             None => &[],
         };
-        if let File::Ts(_) = file {
-            let split = in_transport(&stream.codec, dropped)?;
+        if let File::Ts(_) | File::Ps(_) = file {
+            let split = match file {
+                File::Ps(_) => in_program(&stream.codec)?,
+                _ => in_transport(&stream.codec, dropped)?,
+            };
             return Ok(Self {
                 split,
                 config: Vec::new(),
@@ -204,7 +207,15 @@ impl Elementary {
             }
         };
         let sets = crate::input::avi::parameter_sets(source, avi, index, stream.id, limits)?;
-        let units = nal::annex_b(&sets).into_iter();
+        // Sets read from the first keyframe come with the start of its first slice, which is its
+        // frame's to give.
+        let is_set = |unit: &&[u8]| {
+            unit.first().is_some_and(|&header| match hevc {
+                true => matches!(header >> 1 & 0x3F, 32..=34),
+                false => matches!(header & 0x1F, 7 | 8 | 13 | 15),
+            })
+        };
+        let units = nal::annex_b(&sets).into_iter().filter(is_set);
         Ok(Self {
             split: Split::Nal {
                 length_size: 4,
@@ -268,6 +279,16 @@ fn in_transport(codec: &Codec, dropped: &'static [u8]) -> Result<Split, Error> {
     }
 }
 
+/// How a program stream's frames of `codec` are split.
+fn in_program(codec: &Codec) -> Result<Split, Error> {
+    match codec {
+        Codec::Mpeg2Video => Ok(Split::Av1),
+        _ => Err(unsupported(
+            "decoding video other than MPEG-2 from a program stream",
+        )),
+    }
+}
+
 /// How MPEG-2 track `id` of a Matroska file is split, and its sequence header.
 fn mpeg2(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
     let File::Matroska(mkv) = file else {
@@ -302,7 +323,7 @@ fn tick(file: &File<'_>, id: u64) -> Result<(u64, u64), Error> {
         }
         // Shown at multiples of `dwScale` on a clock of `dwRate` ticks.
         File::Avi(avi, _) => (1, u64::from(crate::input::avi::clock(avi, id)?.timescale)),
-        File::Ts(_) => (1, u64::from(crate::input::transport::CLOCK)),
+        File::Ts(_) | File::Ps(_) => (1, u64::from(crate::input::transport::CLOCK)),
     };
     if tick.0 == 0 || tick.1 == 0 {
         return Err(Error::Invalid {
@@ -348,7 +369,7 @@ pub fn each_video_frame<S: Source + ?Sized>(
                 })
             })
         }
-        File::Avi(..) | File::Ts(_) => Err(unsupported(
+        File::Avi(..) | File::Ts(_) | File::Ps(_) => Err(unsupported(
             "a video track's frames as stored from other than Matroska or MP4",
         )),
     }

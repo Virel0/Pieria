@@ -52,6 +52,10 @@ impl Grid {
             self.uneven |= count == 0;
             None
         })?;
+        // A container that counts samples, as AVI does PCM's, names the very one.
+        if timed.within == 0.0 {
+            return Some(timed.at.round() as i64);
+        }
         let Some(from) = timed.frames_from.filter(|_| !self.uneven) else {
             self.uneven = true;
             return None;
