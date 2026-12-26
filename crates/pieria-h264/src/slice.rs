@@ -175,8 +175,7 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     }
     pic.cover(mb);
     let one = inter::skipped::<L>(s, pic, mb);
-    crate::residual::none(pic, mb);
-    crate::layer::set_modes(pic, mb, 2);
+    pic.set_bare(mb);
     // P_Skip is one partition, and B_Skip where direct prediction gave it one motion.
     let shape = one.then_some(crate::mbtype::Shape::Whole);
     inter::predict::<L::S>(s, pic, mb, shape);
