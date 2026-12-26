@@ -10,11 +10,11 @@ use crate::tables::TABLES;
 use pieria_core::Limits;
 
 /// Planes 16 macroblocks by 4, each sample its place's.
-fn textured(salt: usize) -> Planes {
+fn textured(start: usize) -> Planes {
     let mut p = Planes::new(256, 64, ChromaFormat::Yuv420, &Limits::default()).unwrap();
     for plane in &mut p.data {
         for (i, s) in plane.iter_mut().enumerate() {
-            *s = (i * 31 / 7 + salt) as u8;
+            *s = (i * 31 / 7 + start) as u8;
         }
     }
     p
