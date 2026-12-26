@@ -161,12 +161,13 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   reference at 1080p, which B pictures would have doubled.
 - **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops
   a profile put first: sums of absolute and transformed differences, the samples at half places,
-  the forward transforms and quantisation. Each gives its twin's bits, so the streams stay as
-  they were. The arrays it is given have fixed sizes, so no window over a plane is needed; one
-  more reads a block and a place in a plane as slices, for the look ahead. Left
-  in plain Rust, as each takes under 3 % of the time, or the compiler already uses vector
-  instructions for it: the edge filters, the intra predictors, the inverse transforms and the sums
-  of squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
+  the forward transforms and quantisation, and the edge filters, which were left out at first and
+  then took 7 to 10 % of the time on films, where libx264's take 1 to 2. Each gives its twin's
+  bits, so the streams stay as they were. The arrays it is given have fixed sizes, so no window
+  over a plane is needed; one more reads a block and a place in a plane as slices, for the look
+  ahead. Left in plain Rust, as each takes under 3 % of the time, or the compiler already uses
+  vector instructions for it: the intra predictors, the inverse transforms and the sums of squares.
+  AVX2 waits for a machine that has it to be measured on. The numbers are in
   `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`.
 - **Trials are left out where they seldom win,** each choice measured by bits and time, slow-moving
   video first (`docs/benchmarks/2026-12-25-h264-cpu-encoder-trials.md`):
@@ -196,6 +197,17 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
     a test shows moves they miss. In B pictures, which few or none are predicted from, the last
     whole-sample step looks at only those diagonal neighbours that lie next to a better one of the
     four others. That pays for part of the quantisers above.
+- **Speed is judged on films too,** at the rates the host app uses for them, since synthetic clips
+  at higher rates hid that films took more time than libx264. What was done about it writes the
+  same bytes: the edge filters above; no transform for a block whose error costs less than the
+  cheapest level, which could only be thrown away again; and no transformed difference summed
+  twice. Everything tried that changes the bytes lost bits on some film and stayed out. So Sintel
+  takes 0.79 to 0.85 of libx264's processor time, and Big Buck Bunny 0.91 at 1080 lines but 1.08 to
+  1.12 at 720. By SSIM both films take 10 to 23 % more bits than libx264's, though by VMAF at most
+  6 % more. Next is quality at no time: with `mbtree` and its look ahead off, libx264 loses 12 to
+  22 % by SSIM on films. The numbers are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-films.md`.
+- **Timings are the mean of four layouts of the code,** as where the compiler puts functions moves
+  them by 3 to 6 %, more than most changes do.
 - **The look ahead samples large pictures:** from 900 macroblocks on it goes by every other one,
   checkered, and by one in eight where it only compares lengths of runs. Its costs stay within a
   few percent of the whole picture's, bits within a point.

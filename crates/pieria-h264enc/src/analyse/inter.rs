@@ -65,6 +65,8 @@ struct Part<const W: usize, const H: usize> {
     /// By list, as far as the search went.
     mv: [Vector; 2],
     y: [[u8; W]; H],
+    /// The transformed differences' sum, and the same with all it takes to say.
+    apart: u32,
     cost: u32,
 }
 
@@ -181,6 +183,7 @@ impl Analyst {
             PAST => one(0)?,
             _ => one(1)?,
         };
+        let apart = satd(&bench.source.y, &y);
         Some(Moves {
             kind: Kind::Direct,
             lists: [lists; 4],
@@ -188,7 +191,8 @@ impl Analyst {
             mv,
             mvd: [[[0; 2]; 4]; 2],
             y,
-            cost: satd(&bench.source.y, &y) + self.lambda.of(DIRECT_BITS),
+            apart,
+            cost: apart + self.lambda.of(DIRECT_BITS),
         })
     }
 
@@ -257,6 +261,7 @@ impl Analyst {
             mv: [[[0; 2]; 4]; 2],
             mvd: [[[0; 2]; 4]; 2],
             y: whole.y,
+            apart: whole.apart,
             cost: whole.cost + self.lambda.of(split_bits(bench.b(), Split::Whole)),
         };
         best.take(0, Split::Whole, whole.lists, whole.mv, expected);
@@ -310,6 +315,7 @@ impl Analyst {
             mv: [[[0; 2]; 4]; 2],
             mvd: [[[0; 2]; 4]; 2],
             y: [[0; 16]; 16],
+            apart: 0,
             cost: self.lambda.of(split_bits(bench.b(), split)),
         };
         for &first in split.partitions() {
@@ -350,10 +356,11 @@ impl Analyst {
         if let Some(direct) = bench.direct.as_ref().filter(|_| split == Split::Quarters) {
             let y: [[u8; W]; H] = part(&direct.y, to.at);
             let source: [[u8; W]; H] = part(&bench.source.y, to.at);
-            let cost = satd(&source, &y) + self.lambda.of(DIRECT_BITS);
+            let apart = satd(&source, &y);
+            let cost = apart + self.lambda.of(DIRECT_BITS);
             if cost <= found.cost {
                 place(&mut moves.y, to.at, &y);
-                moves.cost += cost;
+                moves.add(apart, cost);
                 moves.direct |= 1 << to.first;
                 let mv = direct
                     .mv
@@ -363,7 +370,7 @@ impl Analyst {
             }
         }
         place(&mut moves.y, to.at, &found.y);
-        moves.cost += found.cost;
+        moves.add(found.apart, found.cost);
         moves.take(to.first, split, found.lists, found.mv, to.expected);
     }
 
@@ -403,6 +410,7 @@ impl Analyst {
                 lists,
                 mv: [0, 1].map(|l| if l == list { found.mv } else { [0; 2] }),
                 y: found.prediction,
+                apart: found.apart,
                 cost: found.cost + bits(lists),
             })
         };
@@ -414,6 +422,7 @@ impl Analyst {
                     lists: PAST,
                     mv: [[0; 2]; 2],
                     y: [[0; W]; H],
+                    apart: 0,
                     cost: u32::MAX / 8,
                 };
             }
@@ -422,11 +431,13 @@ impl Analyst {
         let y = mean(past.y, &ahead.y);
         let vectors =
             self.lambda.vector(mv[0], expected[0]) + self.lambda.vector(mv[1], expected[1]);
+        let apart = satd(&block, &y);
         let both = Part {
             lists: BOTH,
             mv,
             y,
-            cost: satd(&block, &y) + vectors + bits(BOTH),
+            apart,
+            cost: apart + vectors + bits(BOTH),
         };
         let one = if past.cost <= ahead.cost { past } else { ahead };
         // Every vector found goes along, to start the partitions' searches from.
@@ -441,7 +452,7 @@ impl Analyst {
     /// has no levels.
     fn moved(&self, bench: &Bench<'_>, moves: &Moves, skips: bool, out: &mut Vec<i16>) -> Coded {
         let (source, mut y) = (bench.source, moves.y);
-        let eight = satd_8x8(&source.y, &y) <= satd(&source.y, &y);
+        let eight = satd_8x8(&source.y, &y) <= moves.apart;
         let luma = code_inter(&source.y, &mut y, eight, (&self.inter, self.lambda), out);
         let mut c = chroma_by(&bench.searches, &moves.lists, &moves.mv);
         let chroma = code_inter_chroma(&source.c, &mut c, (self.qp, self.lambda), out);

@@ -10,10 +10,12 @@ macro_rules! checked {
     };
 }
 
+mod deblock;
 mod halves;
 mod measures;
 mod transform;
 
+pub(super) use deblock::{chroma_across, chroma_down, luma_across, luma_down};
 pub(super) use halves::half;
 pub(super) use measures::{sad, sad_plane, sad_within, satd, satd_4x4, satd_8x8, sums};
 pub(super) use transform::{forward_4x4, forward_8x8, levels};
