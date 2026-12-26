@@ -259,13 +259,31 @@ Pieria already has, with no codec of its own:
     it can't know what the pictures before it cost, and so does what is in a decoder's buffer where
     the two runs meet. As with every encoder's later run, a transport stream's continuity counters
     start over there: ffmpeg notes a corrupt packet and shows every picture.
-  - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In MPEG-TS,
-    where none may be shown before it is decoded, each is decoded at the time shown two pictures
-    sooner, which is as many as a decoder holds back; a segment's first two at its own first
-    interval before it starts, so that a later run gives the same times. In fMP4 each is decoded at
-    the segment's times in order and has its signed offset from that; one MP4 file's offsets are
-    moved on until none is below zero, and its edit list makes up for it. Matroska's blocks carry
-    the time shown alone.
+  - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In segments,
+    each picture is decoded at the time shown in its turn, less a delay that holds for the whole
+    run: the two pictures a decoder holds back, at the stream's frame rate, and a millisecond for
+    times rounded to one. So every offset from decoding to showing is zero or more, presentation
+    times stay the source's moved on by `--offset-ms`, as subtitles and playlists count on, and no
+    edit list is needed. Signed offsets, tried first, are played late by ffmpeg, which moves the
+    whole track on by the largest one below zero.
+    - *Uneven pictures:* where the ones held back are shown further apart than the delay, those that
+      must be decoded before a picture is shown share the time there is until then. The times hang
+      on a segment's own pictures and the run's settings, so a run from any segment writes the same
+      ones, and none goes back at a join.
+    - *Without room for the delay* it is as long as there is room for, down to none, and the
+      pictures after the first share the time in the same way; nothing moves when they are shown. In
+      fMP4 the room is `--offset-ms`, as no time before zero can be written; in MPEG-TS it is
+      500 ms, of the 1.4 s its times start at, 0.7 s of which its clock runs ahead.
+    - *Checked* with a clip of flashes and beeps at 24 frames a second, and one that drops from 30
+      to 5, from the first segment and from a later one. ffmpeg shows every flash with its beep in
+      fMP4 and MPEG-TS with `--offset-ms` 1,000 and 10,000, from the init segment and segments
+      joined, and MPEG-TS at 0 too. With 10,000, Chromium's Media Source Extensions, which ignore
+      edit lists, join the segments into one range and show each flash at its time, and so does
+      AVPlayer, which honours edit lists, in HLS; AVPlayer's sound wasn't measured. AVAssetReader,
+      given the segments joined into one file, starts each track at its own first decoding time
+      instead, and so shows the video late by the delay.
+    - One MP4 file's offsets are moved on until none is below zero, and its edit list makes up for
+      it, as ffmpeg writes one. Matroska's blocks carry the time shown alone.
   - **Scaling and 10 to 8 bits** are done on the processor where it decoded
     (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. Tone mapping, another
     matrix and burned-in subtitles go to the first Vulkan GPU, and without one are refused (status

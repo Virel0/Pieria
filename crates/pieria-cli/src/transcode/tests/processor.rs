@@ -235,26 +235,79 @@ fn every_kind_of_file_shows_each_picture_at_its_time() {
     let ts = joined(["", "seg0.ts", "seg1.ts", "seg2.ts"]);
     let ts = crate::testing::saved("processor-joined.ts", &ts);
     near(&pictures(Path::new(&*ts)), 126_000);
-    // fMP4's, each decoded at the times shown in order.
-    let (dir, done) = run("fmp4", PYRAMID, &format!("{STARTS} --qp 30 --format fmp4"));
+    // fMP4's, each decoded at the times shown in order, two pictures and a millisecond sooner.
+    let extra = format!("{STARTS} --qp 30 --format fmp4 --offset-ms 1000");
+    let (dir, done) = run("fmp4", PYRAMID, &extra);
     done.unwrap();
-    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
-    let names = ["init.mp4", "seg0.m4s", "seg1.m4s", "seg2.m4s"];
-    let whole = names.map(read).concat();
+    let (decoded, mut shown): (Vec<i64>, Vec<i64>) = fragments(&dir, 0..3).into_iter().unzip();
+    let times = times.iter().map(|t| t + 90_000);
+    let sooner = times.clone().map(|t| t - 2 * 3_750 - 90);
+    assert!(
+        decoded
+            .iter()
+            .zip(sooner)
+            .all(|(at, t)| at.abs_diff(t) <= 1)
+    );
+    assert!(shown.windows(2).any(|w| w[1] < w[0]));
+    shown.sort_unstable();
+    assert!(shown.into_iter().eq(times));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// When the pictures of `segments` in `dir`, fMP4, are decoded and shown, in 90 kHz ticks, as they
+/// are stored: joined after their init segment, as a player takes them.
+fn fragments(dir: &Path, segments: std::ops::Range<usize>) -> Vec<(i64, i64)> {
+    let mut whole = std::fs::read(dir.join("init.mp4")).unwrap();
+    for n in segments {
+        whole.extend(std::fs::read(dir.join(format!("seg{n}.m4s"))).unwrap());
+    }
     let limits = Limits::default();
     let movie = pieria_mp4::read(&whole, &limits).unwrap();
-    let (mut decoded, mut shown) = (Vec::new(), Vec::new());
+    // No edit list moves them.
+    assert!(movie.tracks.iter().all(|t| t.edits.is_empty()));
+    let mut out = Vec::new();
     pieria_mp4::each_sample(&whole, &movie, &[1], None, &limits, |s| {
-        decoded.push(s.sample.decode_time as i64);
-        shown.push(s.sample.presentation_time);
+        out.push((s.sample.decode_time as i64, s.sample.presentation_time));
         Ok(ControlFlow::Continue(()))
     })
     .unwrap();
-    assert_eq!(decoded, times);
-    assert_ne!(shown, times, "coded in the order shown");
-    shown.sort_unstable();
-    assert_eq!(shown, times);
-    let _ = std::fs::remove_dir_all(dir);
+    out
+}
+
+#[test]
+fn uneven_pictures_keep_their_times_and_are_decoded_in_turn_whatever_a_run_starts_with() {
+    const UNEVEN: &str = "h264-uneven-64x48.mkv";
+    let times = source_times(UNEVEN);
+    for (format, offset) in [("ts", 0), ("fmp4", 0), ("fmp4", 30), ("fmp4", 10_000)] {
+        let extra = format!("--starts 0,1000000000 --qp 30 --format {format} --offset-ms {offset}");
+        let placed = |from: usize| {
+            let (dir, done) = run("uneven", UNEVEN, &format!("{extra} --from {from}"));
+            assert_eq!(done.unwrap().segments, 2 - from as u64);
+            let placed: Vec<(i64, i64)> = match format {
+                "ts" => (from..2)
+                    .flat_map(|n| segment(&dir, n))
+                    .map(|p| (p.decoded, p.shown))
+                    .collect(),
+                _ => fragments(&dir, from..2),
+            };
+            let _ = std::fs::remove_dir_all(dir);
+            placed
+        };
+        let full = placed(0);
+        assert!(
+            full.windows(2).all(|w| w[0].0 < w[1].0),
+            "{extra}: {full:?}"
+        );
+        assert!(
+            full.iter().all(|(decoded, shown)| decoded <= shown),
+            "{extra}: {full:?}"
+        );
+        let mut shown: Vec<i64> = full.iter().map(|p| p.1 - offset * 90).collect();
+        assert!(shown.windows(2).any(|w| w[1] < w[0]));
+        shown.sort_unstable();
+        assert_eq!(shown, times);
+        assert_eq!(placed(1), full[30..], "{extra}");
+    }
 }
 
 #[test]

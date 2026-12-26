@@ -9,8 +9,8 @@
 //! audio's; the video counts 90 kHz ticks, the audio its samples. Each picture lasts until the
 //! next, the last of a segment until the next segment's first; each audio frame its samples, or
 //! where it's copied until the next. Pictures coded in another order than they're shown in are
-//! decoded at the segment's times in order ([`order`]): in fMP4 each has its offset from that, and
-//! in MPEG-TS they're decoded as many pictures sooner as a decoder holds back.
+//! decoded at the segment's times in order, less a delay that is the same for the whole run, so
+//! that none is shown before it's decoded ([`order`]).
 
 use std::path::Path;
 
@@ -36,6 +36,10 @@ pub(crate) const AUDIO_ID: u32 = 2;
 /// The packet IDs ffmpeg gives a program's video and audio.
 const VIDEO_PID: u16 = 0x100;
 const AUDIO_PID: u16 = 0x101;
+
+/// The longest decoding is put before showing in MPEG-TS: its times start 1.4 s after zero, and its
+/// clock runs 0.7 s ahead of decoding.
+const TS_ROOM_NS: i64 = 500_000_000;
 
 /// The most MPEG-TS bytes gathered before they're written, but for the last frame's.
 const PIECE: usize = 1 << 20;
@@ -82,9 +86,10 @@ pub(crate) struct Hls<'a> {
     /// Made from the first segment's parameter sets.
     muxer: Option<Muxer>,
     fmp4: bool,
-    /// How many pictures a decoder holds back at most, and when the last one written is decoded.
-    reordered: usize,
-    decoded_ns: Option<i64>,
+    /// How much sooner than they're shown in turn pictures are decoded, and the most there's room
+    /// for.
+    delay_ns: i64,
+    room_ns: i64,
     /// The segment written in parts so far, if one is under way, and its first picture's time.
     open: Option<(usize, i64)>,
     /// Its temporary file, removed if the run stops before the segment is whole.
@@ -113,8 +118,12 @@ impl<'a> Hls<'a> {
             audio: None,
             muxer: None,
             fmp4,
-            reordered: 0,
-            decoded_ns: None,
+            delay_ns: 0,
+            room_ns: match fmp4 {
+                // No time before zero can be written.
+                true => offset_ns.saturating_add(starts_ns.first().map_or(0, |&s| s.min(0))),
+                false => TS_ROOM_NS,
+            },
             open: None,
             leftovers: Leftovers::default(),
         })
@@ -161,8 +170,8 @@ impl Output for Hls<'_> {
         self.audio = audio;
     }
 
-    fn set_reordered(&mut self, pictures: usize) {
-        self.reordered = pictures;
+    fn set_delay(&mut self, ns: i64) {
+        self.delay_ns = ns.min(self.room_ns).max(0);
     }
 
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {
@@ -176,18 +185,19 @@ impl Output for Hls<'_> {
         ));
         // Written on to the segment's temporary file; it's put in place once whole.
         self.leftovers.add(part.clone());
+        let decoded = order::decoded(segment.pictures, self.delay_ns);
         let bytes = match &mut self.muxer {
             Some(Muxer::Ts(writer)) => {
                 let out = &mut self.out;
                 let mut piece = |bytes: &[u8]| out.append(segment.number, bytes);
                 let audio = self.audio.as_ref();
-                let decoded = order::ahead(segment.pictures, self.reordered, self.decoded_ns);
-                self.decoded_ns = decoded.last().copied().or(self.decoded_ns);
                 let with = (self.offset_ns, audio);
                 Ok(ts(writer, (segment, &decoded), with, &mut piece)?)
             }
             Some(Muxer::Fmp4 { sequence }) => {
-                let fragment = fragment(*sequence, segment, self.offset_ns, self.audio.as_ref());
+                let end = segment.end_ns.saturating_sub(self.delay_ns);
+                let with = (self.offset_ns, self.audio.as_ref());
+                let fragment = fragment(*sequence, segment, (&decoded, end), with);
                 *sequence = sequence.saturating_add(1);
                 fragment
             }
@@ -200,8 +210,8 @@ impl Output for Hls<'_> {
             return self.out.append(segment.number, &bytes);
         }
         self.open = None;
-        self.leftovers.forget(&part);
         let length = seconds(segment.end_ns.saturating_sub(start));
+        self.leftovers.forget(&part);
         self.out.end(segment.number, &bytes, length)
     }
 
@@ -356,28 +366,28 @@ fn ts(
     Ok(out)
 }
 
-/// A segment as one fMP4 fragment.
+/// A segment as one fMP4 fragment, its pictures decoded at the times beside it, and the first after
+/// them at `end`.
 fn fragment(
     sequence: u32,
     segment: &Segment<'_>,
-    offset_ns: i64,
-    audio: Option<&AudioSetup>,
+    (decoded, end): (&[i64], i64),
+    (offset_ns, audio): (i64, Option<&AudioSetup>),
 ) -> Result<Vec<u8>, Error> {
     let at = |ns: i64| ticks(ns.saturating_add(offset_ns), CLOCK);
-    let shown = order::shown(segment.pictures);
     let mut video = Vec::with_capacity(segment.pictures.len());
-    for (i, (p, &decoded)) in segment.pictures.iter().zip(&shown).enumerate() {
-        let end = shown.get(i + 1).copied().unwrap_or(segment.end_ns);
-        let offset = at(p.ns).saturating_sub(at(decoded));
+    let next = decoded.iter().skip(1).chain([&end]);
+    for ((p, &now), &next) in segment.pictures.iter().zip(decoded).zip(next) {
+        let offset = at(p.ns).saturating_sub(at(now));
         video.push(pieria_fmp4::Sample {
             data: &p.sample.data,
-            duration: duration(at(end).saturating_sub(at(decoded)))?,
+            duration: duration(at(next).saturating_sub(at(now)))?,
             composition_offset: i32::try_from(offset).map_err(|_| out_of_range())?,
             sync: p.sample.keyframe,
         });
     }
     let mut runs = Vec::with_capacity(2);
-    if let Some(&first) = shown.first() {
+    if let Some(&first) = decoded.first() {
         runs.push(TrackRun {
             track_id: VIDEO_ID,
             base_decode_time: base(at(first))?,

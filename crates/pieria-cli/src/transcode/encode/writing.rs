@@ -5,6 +5,7 @@ use super::{Encoded, Encoding, frame_ns};
 use crate::transcode::audio::Queue;
 use crate::transcode::encoders::{self, Shape};
 use crate::transcode::hls::{Picture as Shown, Segment, VideoSetup};
+use crate::transcode::order;
 use crate::transcode::output::Output;
 use crate::transcode::units::{self, ParameterSets};
 use crate::{Failure, failure};
@@ -60,7 +61,7 @@ impl<'a> Writing<'a> {
             aspect: shape.aspect,
         };
         output.set_streams(video, audio_setup);
-        output.set_reordered(reordered);
+        output.set_delay(order::delay(reordered, frame_ns(frame_rate)));
         Ok(Self {
             output,
             audio,
