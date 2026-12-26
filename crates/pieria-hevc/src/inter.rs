@@ -7,7 +7,7 @@ use pieria_headers::hevc::{PredWeight, PredWeightTable};
 use crate::finished::{Picture, View};
 use crate::mvpred::Block;
 use crate::picture::Motion;
-use crate::plane::{Part, Plane, Sample, Samples, lines, lines_mut, of_either};
+use crate::plane::{Part, Plane, Sample, Samples, of_either};
 use crate::simd;
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
@@ -15,7 +15,7 @@ use crate::tools::Tool;
 pub(crate) mod interp;
 pub(crate) mod put;
 
-use interp::{Source, Taps};
+use interp::{Source, Taps, strips};
 use put::{Explicit, Target};
 
 /// The luma interpolation filter by quarter-sample position (table 8-11).
@@ -417,12 +417,20 @@ fn source<S>((data, at, stride): (&[S], usize, usize)) -> Source<'_, S> {
 /// copied, if it reaches outside `src`.
 fn copy(src: View<'_>, f: &Fetch, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
     fn copy<S: Sample>(from: Source<'_, S>, to: Target<'_, S>, w: usize, h: usize) {
-        let from = lines(from.data, from.at, from.stride, w);
-        for (to, from) in lines_mut(to.data, to.at, to.stride, w).zip(from).take(h) {
-            for (t, &s) in to.iter_mut().zip(from) {
-                *t = s;
+        // Widths known when compiled, so that no line takes a call.
+        strips!(w, x, L => {
+            let mut out = to.data.get_mut(to.at + x..).unwrap_or_default();
+            let mut rest = from.from(0, x);
+            for _ in 0..h {
+                let (Some(line), Some(near)) = (out.first_chunk_mut::<L>(), rest.first_chunk())
+                else {
+                    break;
+                };
+                *line = *near;
+                out = out.get_mut(to.stride..).unwrap_or_default();
+                rest = rest.get(from.stride..).unwrap_or_default();
             }
-        }
+        });
     }
     let (Ok(fx), Ok(fy)) = (usize::try_from(f.x), usize::try_from(f.y)) else {
         return false;
