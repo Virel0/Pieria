@@ -99,13 +99,16 @@ impl ByteStream {
 
     /// Takes `bytes` in, within `limits`.
     pub(crate) fn push(&mut self, bytes: &[u8], limits: &Limits) -> Result<(), Error> {
-        if self.at > 0 {
+        // Letting go of the bytes done with moves all the others. A container's chunks may be a
+        // hundredth of those, so it's put off until as many are done with, or room is needed.
+        let after = |held: usize| limits.allocation(held.saturating_add(bytes.len()) as u64, 0);
+        let kept = self.data.len().saturating_sub(self.at);
+        if self.at >= kept || after(self.data.len()).is_err() {
             self.data.drain(..self.at);
             self.stamps.drop(self.at);
             self.at = 0;
         }
-        let held = self.data.len().saturating_add(bytes.len());
-        limits.allocation(held as u64, 0)?;
+        after(self.data.len())?;
         self.data.extend_from_slice(bytes);
         Ok(())
     }
@@ -178,3 +181,6 @@ impl ByteStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
