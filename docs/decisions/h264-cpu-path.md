@@ -77,7 +77,7 @@ yet is better than wrong pictures: Melete falls back to ffmpeg for those files, 
 where no GPU decodes them. For 10 bits there is no GPU path to keep, so nothing is lost by the
 processor taking it everywhere (decided 2026-12-24).
 
-Checked: a stream whose third IDR picture begins a High 10 sequence, after 12 frames (a field
+Checked: a stream whose third IDR picture begins a High 4:4:4 sequence, after 12 frames (a field
 picture until fields were decoded): `gpu-decode` leaves no OUT, raw or YUV4MPEG2; `trickplay`
 leaves its first sheet; `transcode`'s decoding hands on the pictures before it and stops with
 status 4. The encoder choice after the processor is

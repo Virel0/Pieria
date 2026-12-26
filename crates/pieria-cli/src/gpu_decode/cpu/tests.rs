@@ -276,7 +276,11 @@ fn removes_what_it_wrote_when_a_refused_picture_comes_part_way() {
         command.extend(args("--api cpu"));
         let refused = decode(&options(&command).unwrap()).unwrap_err();
         assert_eq!(refused.code, 4);
-        assert!(refused.message.contains("High 10"), "{}", refused.message);
+        assert!(
+            refused.message.contains("High 4:4:4"),
+            "{}",
+            refused.message
+        );
         assert!(!out.exists(), "{} left behind", out.display());
     }
     std::fs::remove_file(&input).unwrap();

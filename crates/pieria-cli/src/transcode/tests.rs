@@ -456,7 +456,7 @@ fn decodes_h264_on_the_processor_as_ffmpeg_does_at_the_files_times() {
 fn stops_with_status_4_after_the_pictures_before_a_refused_picture() {
     use crate::testing::h264::{h264_matroska, refused_part_way};
     use crate::testing::saved;
-    // The pictures before the High 10 picture are handed on, then decoding stops with status 4
+    // The pictures before the High 4:4:4 picture are handed on, then decoding stops with status 4
     // without saying the stream ended: as for a GPU's refusal part way, the encoder writes only
     // the segments already whole, and the list isn't ended.
     let mkv = saved(
@@ -466,7 +466,7 @@ fn stops_with_status_4_after_the_pictures_before_a_refused_picture() {
     let (got, _, ended) = decoded_on_the_processor(std::path::Path::new(&*mkv));
     let (code, message) = ended.unwrap_err();
     assert_eq!(code, 4);
-    assert!(message.contains("High 10"), "{message}");
+    assert!(message.contains("High 4:4:4"), "{message}");
     assert!(!got.is_empty() && got.len() < 18, "{} pictures", got.len());
 }
 
