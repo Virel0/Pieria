@@ -63,14 +63,14 @@ fn stored(name: &str) -> Vec<(i64, Vec<u8>)> {
 }
 
 /// A program stream of `packs` in the order of their clocks.
-fn file(mut packs: Vec<(i64, Vec<u8>)>) -> Vec<u8> {
+pub(in crate::transcode) fn file(mut packs: Vec<(i64, Vec<u8>)>) -> Vec<u8> {
     packs.sort_by_key(|p| p.0);
     packs.into_iter().flat_map(|p| p.1).collect()
 }
 
 /// `seconds` of the committed MPEG-2 stream over and over from `first` ticks on, cut into packets of
 /// 900 bytes, a pack each, every third frame without a time.
-fn long(seconds: i64, first: i64) -> Vec<(i64, Vec<u8>)> {
+pub(in crate::transcode) fn long(seconds: i64, first: i64) -> Vec<(i64, Vec<u8>)> {
     let one = stored("mpeg2-open-gop-176x144.mkv");
     let mut out = Vec::new();
     for second in 0..seconds {
@@ -89,7 +89,11 @@ fn long(seconds: i64, first: i64) -> Vec<(i64, Vec<u8>)> {
 
 /// AC-3 frames of 48 ms, `count` of them from `from_ticks` on, cut into DVD's packets of 700 bytes, each
 /// saying where the first frame that starts in it does, and its time; without those `lost`.
-fn sound(count: usize, lost: std::ops::Range<usize>, from_ticks: i64) -> Vec<(i64, Vec<u8>)> {
+pub(in crate::transcode) fn sound(
+    count: usize,
+    lost: std::ops::Range<usize>,
+    from_ticks: i64,
+) -> Vec<(i64, Vec<u8>)> {
     let frames = ac3();
     let mut bytes = Vec::new();
     let mut starts = Vec::new();
