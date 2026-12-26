@@ -4,10 +4,12 @@
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
-use pieria_vaapi::{DecodeError, DeviceStatus, Vaapi};
+use pieria_gpu::picture::{Colour, Process};
+use pieria_vaapi::{DecodeError, DeviceStatus, Profile, Vaapi};
 
 use super::Decoder;
 use super::nvdec::Api;
+use super::process::Wanted;
 use crate::Failure;
 
 /// Why VA-API doesn't take MPEG-2.
@@ -56,6 +58,51 @@ pub(crate) fn vulkan_offers(codec: Codec, limits: &Limits) -> bool {
 
 /// Whether a render node whose VA-API driver started lists decoding for a profile of `codec`.
 pub(crate) fn vaapi_offers(codec: Codec) -> bool {
+    offers(codec, false)
+}
+
+/// Whether a render node's VA-API driver decodes a profile of `codec` and processes video.
+pub(crate) fn vaapi_processes(codec: Codec) -> bool {
+    offers(codec, true)
+}
+
+/// Whether pictures of `codec` are decoded and processed through VA-API with `auto`: where they
+/// would be decoded through it unprocessed ([`chosen`]), the driver processes video, and `wanted`
+/// asks for no more than another size or bit depth, which leaves colours as they are. The shader
+/// does everything else, and takes a filter by name.
+pub(crate) fn processes(
+    codec: Codec,
+    device: Option<usize>,
+    wanted: &Wanted,
+    vulkan_offers: &dyn Fn(Codec) -> bool,
+    vaapi_processes: &dyn Fn(Codec) -> bool,
+) -> bool {
+    let plain = Wanted {
+        scale: wanted.scale,
+        depth: wanted.depth,
+        ..Wanted::default()
+    };
+    let even = wanted.scale.is_none_or(|s| s.iter().all(|v| v % 2 == 0));
+    *wanted == plain
+        && even
+        && chosen(Api::Auto, codec, device, vulkan_offers, vaapi_processes).unwrap_or(false)
+}
+
+/// What VA-API's decoders take of `p`: another size or bit depth; none where it asks for more.
+pub(crate) fn process(p: &Process) -> Option<pieria_vaapi::Process> {
+    let same = p.colour == Colour::Keep
+        && p.input_siting == p.output_siting
+        && p.input_full_range == p.output_full_range
+        && p.burn_in.is_none();
+    same.then_some(pieria_vaapi::Process {
+        size: p.size,
+        bit_depth: p.bit_depth,
+        chroma_location: p.input_siting as u8,
+        full_range: p.input_full_range,
+    })
+}
+
+fn offers(codec: Codec, processing: bool) -> bool {
     let prefix = match codec {
         Codec::H264 => "h264-",
         Codec::H265 => "hevc-",
@@ -68,8 +115,11 @@ pub(crate) fn vaapi_offers(codec: Codec) -> bool {
         .devices
         .iter()
         .filter(|d| d.status == DeviceStatus::Available)
-        .flat_map(|d| &d.profiles)
-        .any(|p| p.profile.starts_with(prefix) && p.decode.is_some())
+        .any(|d| {
+            let decodes = |p: &Profile| p.profile.starts_with(prefix) && p.decode.is_some();
+            let processes = |p: &Profile| p.entrypoints.iter().any(|e| e == "video-processing");
+            d.profiles.iter().any(decodes) && (!processing || d.profiles.iter().any(processes))
+        })
 }
 
 /// A VA-API decoder of `codec` on the render node numbered `device`, or the first that decodes
@@ -103,5 +153,7 @@ pub(crate) fn failure(e: DecodeError) -> Failure {
         DecodeError::Write(_) => 1,
         _ => 5,
     };
-    Failure::new(code, e.to_string())
+    use DecodeError as E;
+    let driver = matches!(e, E::Va(..) | E::Driver(_) | E::Unsupported(_));
+    Failure::new(code, e.to_string()).by_driver(driver)
 }

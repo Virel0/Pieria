@@ -367,6 +367,18 @@ impl crate::decoder::Picture for Job {
         self.slot
     }
 
+    fn colour(&self) -> Option<(u8, bool)> {
+        let vui = self.sps.vui.as_ref();
+        let siting = vui
+            .and_then(|v| v.chroma_sample_loc)
+            .map_or(0, |(top, _)| top);
+        let colour = vui.and_then(|v| v.colour);
+        Some((
+            u8::try_from(siting).unwrap_or(0),
+            colour.is_some_and(|c| c.full_range),
+        ))
+    }
+
     /// Baseline streams (without slice groups, which the front end refuses) decode as
     /// Constrained Baseline, Main or High, and Main streams as Main or High, whichever the
     /// driver lists first in that order.

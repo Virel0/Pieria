@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Step;
 use pieria_gpu::decode::hevc::Stream;
 use pieria_headers::hevc::PredWeight;
+use pieria_headers::hevc::{SignalType, Vui};
 use pieria_headers::nal::annex_b;
 
 use super::*;
@@ -194,4 +196,22 @@ fn counts_the_escape_bytes_in_a_slice_header() {
         // The offset without them, as the header defines it.
         assert_eq!(u64::from(s.slice_data_byte_offset), h.header_bits / 8);
     }
+}
+
+#[test]
+fn a_picture_says_its_own_sequence_s_colour() {
+    let mut job = jobs("../pieria-gpu/tests/files/hevc-pyramid-176x144.h265").remove(0);
+    Arc::make_mut(&mut job.sps).vui = None;
+    assert_eq!(crate::decoder::Picture::colour(&job), Some((0, false)));
+    let vui = Vui {
+        chroma_sample_loc: Some((2, 1)),
+        signal: Some(SignalType {
+            video_format: 5,
+            video_full_range: true,
+            colour_description: None,
+        }),
+        ..Vui::default()
+    };
+    Arc::make_mut(&mut job.sps).vui = Some(vui);
+    assert_eq!(crate::decoder::Picture::colour(&job), Some((2, true)));
 }

@@ -215,6 +215,8 @@ fn main() -> ExitCode {
 pub(crate) struct Failure {
     code: u8,
     message: String,
+    /// Whether a VA-API driver stopped it, or refused.
+    driver: bool,
 }
 
 impl Failure {
@@ -222,7 +224,13 @@ impl Failure {
         Self {
             code,
             message: message.into(),
+            driver: false,
         }
+    }
+
+    /// One a VA-API driver gave cause for, where `driver` says so.
+    pub(crate) fn by_driver(self, driver: bool) -> Self {
+        Self { driver, ..self }
     }
 }
 

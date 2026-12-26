@@ -42,6 +42,7 @@ pub(crate) mod h264;
 pub(crate) mod hevc;
 pub(crate) mod vc1;
 pub(crate) mod vp9;
+pub(crate) mod vpp;
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("libva's structures are laid out here for 64-bit targets only");
@@ -53,6 +54,10 @@ pub(crate) type Status = c_int;
 
 /// `VA_STATUS_SUCCESS`.
 pub(crate) const STATUS_SUCCESS: Status = 0;
+/// `VA_STATUS_ERROR_ALLOCATION_FAILED`.
+pub(crate) const STATUS_ALLOCATION_FAILED: Status = 0x02;
+/// `VA_STATUS_ERROR_DECODING_ERROR`.
+pub(crate) const STATUS_DECODING_ERROR: Status = 0x17;
 
 /// `VAProfile` values, as the header numbers them.
 pub(crate) mod profile {

@@ -1,6 +1,6 @@
 Decision: Pieria reaches AMD and Intel GPUs through VA-API with bindings of its own, in the
 `pieria-vaapi` crate. They are translated by hand from libva's public headers, `va/va.h` and
-`va/drm/va_drm.h`, and for decoding `va/va_dec_hevc.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
+`va/drm/va_drm.h`, for decoding `va/va_dec_hevc.h`, and for processing `va/va_vpp.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
 MIT-licensed with Intel's notice kept in the Rust file. Only what Pieria uses is declared, and the
 structures' sizes and field offsets are checked at build time against the values the headers give
 on x86-64 Linux. No bindings crate and no bindgen: Pieria loads `libva.so.2` and `libva-drm.so.2`
@@ -63,6 +63,91 @@ Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are 
 inside the mapped buffer, whose size `Limits` bounds.
 
 VC-1 is decoded through VA-API as `gpu-vc1-decode.md` says, and only when `--api vaapi` asks.
+
+Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it was decoded into
+(`pieria_vaapi::Picture`) instead of reading it out, for an encoder on the same display.
+
+- **Who owns a surface.** Whoever holds it, counted; the last to let go destroys it, so a picture
+  may outlive its decoder. The decoder writes only into surfaces nobody else holds. It has spare
+  ones, and a slot whose surface is still held when it is to be decoded into again takes a spare.
+  A lent picture may go on being a reference, as reading it changes nothing.
+- **Running dry.** A picture is lent only while the spares would still give every slot lent a
+  surface to move to. Past that it is read out as before, so a slow encoder never stops the
+  decoder. Where a driver refuses the spare surfaces, the session opens without them and nothing
+  is lent.
+- **When things are destroyed.** A driver goes on with a job after `vaEndPicture` returned, and one
+  measured failed or crashed when a context went while a picture made through it was still lent
+  (`docs/observations/vaapi-surfaces.md`). So a job is submitted in one place
+  (`Buffers::submit`), and the surface it writes then holds everything it uses: its buffers, the
+  context and config, and the surfaces it reads. They are let go of only after a wait for that
+  surface said that the job is over, and the last holder destroys them. A session that ends, whether
+  the size changed, something failed or its owner stopped early, first waits for all its surfaces,
+  lent ones too. A job that another session submits meanwhile on a surface both hold is left to that
+  session. A surface whose jobs are over isn't waited for again: the same driver crashed in
+  `vaSyncSurface` on one whose context was gone. If a driver's wait fails without saying that the
+  job is over, what the job uses is never destroyed. libva's header doesn't say when a buffer may
+  go, so buffers are held too.
+- **In which order.** `va.h` has surfaces destroyed only after every context that used them. So a
+  context holds the surfaces it was made for and those its jobs wrote or read, and whoever lets go
+  last, the driver's calls come in one order: buffers, context, config and surfaces, display. It
+  holds at most 256, so that sessions opened over and over can't fill the GPU's memory through an
+  encoder that goes on: a job with a surface past that is refused. `pieria transcode` doesn't come
+  to that (it uses about 45), as it refuses a stream whose size changes.
+- **Damaged pictures.** A driver says that decoding a picture failed when that picture is waited for.
+  A picture made from it is reported the same way, so a scaled job fails as an unscaled one does.
+- **How many spares.** As many as the pictures an encoder may hold: two waiting for it, one being
+  handed over at each end, the first of the next segment and the three it keeps. Together they take
+  at most four times `Limits::max_allocation`, and there are none where one surface is larger than
+  that limit. With fewer, pictures are copied. Where pictures are processed, two spare ones are
+  enough for the decoder: without one it waits for the job on the picture just made, on its own
+  thread, and never for the encoder. An encoder slowed to 25 ms a picture got the same bytes with
+  two, one and none.
+- **Not lent:** pictures cropped on the left or the top, since VA-API's encoders read from the
+  surface's corner, and range-mapped VC-1. These are read out.
+- **Waiting.** A surface is claimed for the length of a wait, and from `vaBeginPicture` to
+  `vaEndPicture`, so a wait never falls between those two on another thread. An early build in which
+  it could had waits fail, and an experimental one with the claim switched off hung the GPU
+  (`docs/observations/vaapi-surfaces.md`). The first also destroyed contexts too soon, and what
+  caused either was not established. The claim costs a lock, and nothing runs without it.
+- **One wait at a time for a context.** libva's threading guide warns of one context used from
+  several threads and leaves the order to the program. The decoder and the encoder may each wait for
+  a picture processed through one context, or decoded through one. On a driver measured, the second
+  of two such waits was rarely told that a good picture had failed
+  (`docs/observations/vaapi-surfaces.md`). So a context's jobs are waited for by one thread at a
+  time, and a decoder short of surfaces waits for the pictures it processed oldest first, so the
+  encoder isn't kept from one that is done. Submitting to a context while another of its
+  surfaces is waited for goes on, as that was never seen to fail.
+
+Processing (Decided 2026-12-25): a decoder can also change its pictures' size and bit depth with the
+driver's video processing (`VAEntrypointVideoProc`), from surface to surface, before they are lent
+or read out. The source surface is held until the picture made from it was waited for. Both sides
+name the same colour standard, range and chroma siting, so colours stay as they are coded. It asks
+for the driver's high-quality scaling where the size changes. Where the size isn't whole macroblocks
+of 16, which an encoder reads, further jobs stretch the source's last two columns and rows over the
+rest of the surface, so nobody has to pad the picture later. Each has a transparent background,
+which leaves what the others wrote. They aren't put in the picture's own job, since a picture kept at its size then came
+out softer, by 4 dB of luma. Where a driver refuses these jobs, the encoder pads as before.
+A driver that refuses to process at all is found out by the first picture, as an unsupported
+stream (exit status 4): it is waited for at once, as a driver may take a job and fail it. Colour
+siting and range go with each picture, so a stream that changes them alone keeps its surfaces. They
+are those of the picture's own sequence, also for pictures put out, reordered, after the next
+sequence has begun. That is so through VA-API only: the Vulkan shader, which NVDEC's and the
+processor's pictures go through as well, takes a new sequence's colour at once, for the last pictures
+of the one before too. Tone mapping, subtitles and Dolby Vision aren't done here: they stay with the
+Vulkan shader (`gpu-shaders.md`).
+A decoder that starts over for a stream's larger pictures opens another display. Its pictures are
+then processed by a session opened again there, as a driver knows only its own display's surfaces.
+
+Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within
+0.0003 of each other at 720, 480 and 360 rows. Encoded almost without loss, the driver's is up to
+0.0006 lower at 720 and 480 rows and up to 0.0018 lower at 360. At such reductions it lets fine
+detail alias, and at 360 rows and one QP the encodes are 10 to 21 % larger than the shader's.
+ffmpeg's `scale_vaapi` gives the same pictures. The output was the same from run to run.
+Halving a picture before the last step was tried, as that takes fewer bits at the same QP. It isn't
+done: at equal VMAF or SSIM against the source, over four QPs, its files were larger on both films
+(`docs/observations/vaapi-surfaces.md`).
+So the driver's scaling is used, and sharing surfaces with Vulkan as dma-bufs, which would keep the shader's
+quality at large reductions, isn't built.
 
 `pieria gpu-decode --api auto|vulkan|vaapi|nvdec|cpu` chooses the interface, and `--device` counts
 the chosen interface's devices (render nodes for VA-API). `vulkan`, `vaapi` and `nvdec` use that

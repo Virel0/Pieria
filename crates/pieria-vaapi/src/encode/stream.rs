@@ -18,8 +18,11 @@ use crate::ffi::Id;
 
 /// What the encoding loop asks of a VA-API encoder. Pictures go into numbered slots, from 0 to
 /// [`Hardware::slots`] less one, each with its own source surface and coded buffer; a slot is
-/// busy from [`Hardware::upload`] until [`Hardware::read`] has read its bitstream.
+/// busy from [`Hardware::upload`] or [`Hardware::accept`] until [`Hardware::read`] has read its
+/// bitstream.
 pub(crate) trait Hardware {
+    /// A picture lent on the GPU.
+    type Lent;
     /// How many pictures may be in flight.
     fn slots(&self) -> usize;
     /// The surface reconstructed picture `index` goes to, from 0 to [`Hardware::slots`]: one for
@@ -30,12 +33,36 @@ pub(crate) trait Hardware {
     /// Copies a picture of the planned size, NV12 or P010, into `slot`'s source surface, padded
     /// to the coded size.
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), EncodeError>;
+    /// Takes a picture lent into `slot`, to encode from the surface it's in, and keeps hold of it
+    /// until [`Hardware::read`] has read its bitstream.
+    fn accept(&mut self, slot: usize, picture: Self::Lent) -> Result<(), EncodeError>;
     /// Encodes the picture in `slot` with `params`.
     fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError>;
     /// Waits for `slot`'s picture and appends its bitstream to `out`, refusing one past `max`
     /// bytes.
     fn read(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), EncodeError>;
 }
+
+/// What a caller gives for the next picture.
+#[derive(Debug)]
+pub enum Given<P> {
+    /// None: the segment ends.
+    Nothing,
+    /// One in host memory, in the buffer lent.
+    Buffer,
+    /// One lent on the GPU.
+    Picture(P),
+}
+
+impl<P> From<bool> for Given<P> {
+    /// Whether the buffer lent was filled.
+    fn from(filled: bool) -> Self {
+        if filled { Self::Buffer } else { Self::Nothing }
+    }
+}
+
+/// What gives the next picture: read into the buffer it's lent, or lent itself.
+pub(crate) type Next<'a, L> = dyn FnMut(&mut Vec<u8>) -> std::io::Result<Given<L>> + 'a;
 
 /// Encodes on `H`, a segment at a time.
 pub(crate) struct Encoding<H> {
@@ -96,6 +123,16 @@ impl<H: Hardware> Encoding<H> {
         next: &mut dyn FnMut(&mut Vec<u8>) -> std::io::Result<bool>,
         out: &mut dyn Write,
     ) -> Result<SegmentStats, EncodeError> {
+        self.encode_segment_from(&mut |picture| next(picture).map(Given::from), out)
+    }
+
+    /// As [`Encoding::encode_segment_from_buffers`], but `next` may give a picture lent on the
+    /// GPU instead.
+    pub(crate) fn encode_segment_from(
+        &mut self,
+        next: &mut Next<'_, H::Lent>,
+        out: &mut dyn Write,
+    ) -> Result<SegmentStats, EncodeError> {
         if self.failed {
             return Err(EncodeError::Invalid(
                 "the encoder stopped at an earlier failure",
@@ -108,7 +145,7 @@ impl<H: Hardware> Encoding<H> {
 
     fn segment(
         &mut self,
-        next: &mut dyn FnMut(&mut Vec<u8>) -> std::io::Result<bool>,
+        next: &mut Next<'_, H::Lent>,
         out: &mut dyn Write,
     ) -> Result<SegmentStats, EncodeError> {
         let bytes = self.frame.len();
@@ -119,9 +156,11 @@ impl<H: Hardware> Encoding<H> {
             if pending.len() == slots {
                 self.take(&mut pending, out, &mut stats)?;
             }
-            if !next(&mut self.frame).map_err(|e| EncodeError::Input(e.kind()))? {
-                break;
-            }
+            let lent = match next(&mut self.frame).map_err(|e| EncodeError::Input(e.kind()))? {
+                Given::Nothing => break,
+                Given::Buffer => None,
+                Given::Picture(picture) => Some(picture),
+            };
             if self.frame.len() != bytes {
                 return Err(EncodeError::Invalid("a picture of another size"));
             }
@@ -138,7 +177,10 @@ impl<H: Hardware> Encoding<H> {
                     .map(|p| h.reconstructed(p % (slots + 1))),
                 coded: h.coded(slot),
             };
-            self.hardware.upload(slot, &self.frame)?;
+            match lent {
+                Some(picture) => self.hardware.accept(slot, picture)?,
+                None => self.hardware.upload(slot, &self.frame)?,
+            }
             let params = picture_params(&self.plan, &pic, &targets);
             self.hardware.encode(slot, &params)?;
             pending.push_back((slot, pic.idr));

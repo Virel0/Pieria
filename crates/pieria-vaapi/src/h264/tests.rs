@@ -1,7 +1,10 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{Step, Stream};
+use pieria_headers::Colour;
+use pieria_headers::h264::Vui;
 use pieria_headers::nal::annex_b;
 
 use super::*;
@@ -199,4 +202,23 @@ fn keeps_slice_parameters_within_the_largest_allocation() {
     };
     let refused = buffers(&job, &surfaces(&job), &[], &limits).unwrap_err();
     assert!(matches!(refused, DecodeError::Limit(_)), "{refused:?}");
+}
+
+#[test]
+fn a_picture_says_its_own_sequence_s_colour() {
+    let mut job = jobs("../pieria-gpu/tests/files/pyramid-176x144.h264").remove(0);
+    Arc::make_mut(&mut job.sps).vui = None;
+    assert_eq!(crate::decoder::Picture::colour(&job), Some((0, false)));
+    let vui = Vui {
+        chroma_sample_loc: Some((2, 1)),
+        colour: Some(Colour {
+            primaries: 1,
+            transfer: 1,
+            matrix: 1,
+            full_range: true,
+        }),
+        ..Vui::default()
+    };
+    Arc::make_mut(&mut job.sps).vui = Some(vui);
+    assert_eq!(crate::decoder::Picture::colour(&job), Some((2, true)));
 }

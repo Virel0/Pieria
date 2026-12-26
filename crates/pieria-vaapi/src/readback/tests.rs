@@ -82,3 +82,47 @@ fn refuses_planes_past_the_mapped_bytes() {
     assert!(copy(&image, &data, &odd, &mut out).is_err());
     copy(&image, &data, &crop, &mut out).unwrap();
 }
+
+/// The last column and row of a picture of 4x2 go on over the 6x4 of its image, and nothing else
+/// changes: of chroma, the last pair and the only row.
+#[test]
+fn pads_a_picture_in_its_surface() {
+    let (image, original) = image();
+    let mut data = original.clone();
+    pad(&image, &mut data, [[4, 2], [6, 4]], 1).unwrap();
+    let luma = |r: usize| [original[r * 8 + 3]; 2];
+    for (r, from) in [(0, 0), (1, 1), (2, 1), (3, 1)] {
+        assert_eq!(data[r * 8..][..4], original[from * 8..][..4], "row {r}");
+        assert_eq!(data[r * 8 + 4..][..2], luma(from), "row {r}");
+        assert_eq!(data[r * 8 + 6..][..2], original[r * 8 + 6..][..2]);
+    }
+    for r in 0..2 {
+        assert_eq!(data[32 + r * 8..][..4], original[32..36], "chroma row {r}");
+        assert_eq!(data[36 + r * 8..][..2], original[34..36], "chroma row {r}");
+    }
+    // Two bytes a sample: whole samples are repeated.
+    let mut wide = original.clone();
+    pad(&image, &mut wide, [[2, 4], [4, 4]], 2).unwrap();
+    assert_eq!(wide[..8], [0, 1, 2, 3, 2, 3, 2, 3]);
+    let mut whole = original.clone();
+    pad(&image, &mut whole, [[6, 4], [6, 4]], 1).unwrap();
+    assert_eq!(whole, original);
+}
+
+#[test]
+fn pads_nothing_past_the_mapped_bytes() {
+    let (mut image, original) = image();
+    let refused = |image: &Image, sizes| {
+        let mut data = original.clone();
+        assert!(pad(image, &mut data, sizes, 1).is_err(), "{sizes:?}");
+    };
+    refused(&image, [[4, 2], [6, 8]]);
+    refused(&image, [[4, 2], [10, 4]]);
+    refused(&image, [[0, 2], [6, 4]]);
+    refused(&image, [[6, 4], [4, 4]]);
+    image.offsets[1] = u32::MAX;
+    refused(&image, [[4, 2], [6, 4]]);
+    image.offsets[1] = 32;
+    image.pitches[1] = 0;
+    refused(&image, [[4, 2], [6, 4]]);
+}

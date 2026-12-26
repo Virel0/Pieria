@@ -22,10 +22,12 @@ use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::nvdec::Api;
 use crate::gpu_decode::process::{Container, Wanted};
+use crate::gpu_decode::vaapi;
 use crate::{Failure, failure};
 
-/// The interface the video is decoded through, as `gpu-decode` chooses it: Vulkan Video for
-/// `auto` where pictures are processed; NVDEC for VC-1 where [`super::vc1::auto`] takes it,
+/// The interface the video is decoded through, as `gpu-decode` chooses it: for `auto` where
+/// pictures are processed, VA-API where its driver does it ([`processed_by_vaapi`]) and else
+/// Vulkan Video; NVDEC for VC-1 where [`super::vc1::auto`] takes it,
 /// as Vulkan Video has no VC-1; the processor
 /// (`cpu`) where `--api cpu` asks or `auto` finds no GPU interface ([`cpu::chosen`]). With the
 /// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
@@ -47,6 +49,7 @@ pub(crate) fn decoding(
             let present = pieria_nvenc::nvdec::present;
             super::vc1::auto(o.encoder.device, details.profile, &present)?
         }
+        (Api::Auto, _) if processed_by_vaapi(o, processing, codec) => Api::Vaapi,
         (Api::Auto, _) if processing.any() => Api::Vulkan,
         (api, _) => api,
     };
@@ -69,6 +72,18 @@ pub(crate) fn decoding(
         Choice::Vulkan | Choice::Vaapi | Choice::Nvenc => None,
     };
     Ok((Api::Cpu, settled))
+}
+
+/// Whether pictures are processed by the VA-API driver that decodes them
+/// ([`vaapi::processes`]), for an encoder that may take them there.
+fn processed_by_vaapi(o: &Options, processing: &Wanted, codec: Codec) -> bool {
+    let limits = Limits::default();
+    let vulkan = |codec| vaapi::vulkan_offers(codec, &limits);
+    let encoder = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
+    let device = o.encoder.device;
+    processing.any()
+        && encoder
+        && vaapi::processes(codec, device, processing, &vulkan, &vaapi::vaapi_processes)
 }
 
 /// For video decoded through `api` as [`decoding`] settled, the Vulkan device that processes the
