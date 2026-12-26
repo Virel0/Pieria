@@ -122,3 +122,34 @@ fn tells_a_sequence_layer_by_its_shape() {
     assert_eq!(vc1_layer_height(&sized), None);
     assert_eq!(vc1_layer_height(&[]), None);
 }
+
+/// A sequence that differs from the one before has none of that one's HDR light, which stays with
+/// the parameter sets repeated within its own.
+#[test]
+fn hdr_light_ends_with_its_sequence() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/joined/hevc-colour-change-96x64.h265");
+    let data = std::fs::read(path).unwrap();
+    let units = nal::annex_b(&data);
+    let limits = Limits::default();
+    let mut stream = Stream::default();
+    let mut lights = Vec::new();
+    let sets: Vec<usize> = (0..units.len())
+        .filter(|&i| (units[i][0] >> 1) & 0x3F == 33)
+        .collect();
+    assert_eq!(sets.len(), 2);
+    for unit in &units[..sets[1]] {
+        stream.see(Codec::H265, unit, &limits);
+    }
+    lights.push(stream.light);
+    stream.see(Codec::H265, units[sets[0]], &limits);
+    lights.push(stream.light);
+    stream.see(Codec::H265, units[sets[1]], &limits);
+    let own = Light {
+        mastering_peak: Some(4000.0),
+        mastering_black: Some(0.005),
+        max_cll: Some(3000.0),
+    };
+    assert_eq!(lights, [own, own]);
+    assert_eq!(stream.light, Light::default());
+}

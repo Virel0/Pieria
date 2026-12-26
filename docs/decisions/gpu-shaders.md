@@ -182,6 +182,20 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   were, and everything the rest uses lives on the copy queue alone, so nothing changes queue
   family. A device whose decode and compute share their one queue, and decoding without
   processing, keep every submission in one line.
+- **Each picture's own processing** (Decided 2026-12-25): where a stream's matrix, transfer, range,
+  chroma siting or HDR light changes with a new sequence, the old one's last pictures are still in
+  the decoder, waiting for their place in output order, when the new parameter sets are read. Every
+  picture is processed as its own sequence asks, whichever decoder it comes from, and so are the
+  bitmaps burned into it. The processing given is kept with the tag of the units it starts at, and
+  looked up by a picture's tag as it comes out (`picture::Processes`), as subtitles' times and Dolby
+  Vision's RPUs are. That needs nothing more of the decoders, where a processing kept in each
+  picture's slot would have to pass through every one of them. Tags must not fall from unit to unit;
+  a stream whose frames nothing numbers is tagged by how often its processing changed. The last 64
+  changes are kept, far more than a decoder holds pictures back. Two sequences in one frame of a
+  file share a tag, and so the second one's processing. A sequence that differs from the one before
+  has none of its light, which only lasts to a sequence's end; the same parameter sets sent again
+  keep it, as some encoders send the light once. Parameter sets are taken in where they stand in
+  the stream, so one sent ahead of pictures that still use another counts for those already.
 - **What the stream says, for the command line:** `pieria gpu-decode` reads the stream's
   transfer, matrix, range and chroma siting from its sequence parameter sets (VUI) or AV1
   sequence header, and its light from SEI messages (mastering display colour volume, payload

@@ -37,7 +37,7 @@ pub(crate) use self::vp9::{Front as Vp9Front, named as vp9_named};
 use super::Vulkan;
 use crate::decode::{DecodeError, Format, Frame, Stats, Step};
 use crate::picture::burn::Overlays;
-use crate::picture::{Process, Tiling};
+use crate::picture::{Process, Processes, Tiling};
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
@@ -196,6 +196,9 @@ pub(crate) struct Decoder<'v, F: FrontEnd> {
     broken: bool,
     /// What the picture shader does to pictures on their way out, if anything.
     process: Option<Process>,
+    /// That of each picture, by its tag, and the tag of the units pushed now.
+    processes: Processes,
+    tag: Option<u64>,
     /// Where the bitmaps burned into each picture come from.
     overlays: Option<Box<dyn Overlays + 'v>>,
     /// Where each picture's Dolby Vision RPU comes from.
@@ -217,6 +220,8 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             setup: Duration::ZERO,
             broken: false,
             process: None,
+            processes: Processes::default(),
+            tag: None,
             overlays: None,
             #[cfg(feature = "dolby-vision-5")]
             reshaping: None,
@@ -252,7 +257,9 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// Has pictures go through the picture shader as `process` says on their way out, or not
     /// with `None`. A session opened without one can't take one later: it must be given before
     /// the first picture. It may change afterwards, but not to one whose pictures are larger
-    /// than the session's readback buffers, sized for the first, hold.
+    /// than the session's readback buffers, sized for the first, hold. A change is for the
+    /// pictures of the units tagged as now and after ([`Decoder::set_tag`]): those of the units
+    /// before keep what was given for them, also when they come out later ([`Processes`]).
     pub(crate) fn set_process(&mut self, process: Option<Process>) -> Result<(), DecodeError> {
         if let Some(session) = self.session.as_mut() {
             match (session.processing.is_some(), process) {
@@ -263,12 +270,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                             .to_owned(),
                     ));
                 }
-                (true, Some(p)) => {
-                    if let Some(processing) = session.processing.as_mut() {
-                        processing.process = p;
-                    }
-                }
-                (false, None) => {}
+                (true, Some(_)) | (false, None) => {}
                 _ => {
                     return Err(DecodeError::Unsupported(
                         "processing can't be turned on or off once pictures are decoded".to_owned(),
@@ -277,6 +279,10 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             }
         }
         self.process = process;
+        match process {
+            Some(p) => self.processes.set(self.tag, p),
+            None => self.processes = Processes::default(),
+        }
         Ok(())
     }
 
@@ -289,6 +295,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// Tags the units pushed from now on with `tag`, which the bitmaps of the pictures they
     /// bring are asked for with ([`Overlays::tagged_bitmaps`]).
     pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
         self.stream.set_tag(tag);
     }
 
@@ -365,6 +372,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                     #[cfg(feature = "dolby-vision-5")]
                     self.reshape(tag)?;
                     if let Some(session) = self.session.as_mut() {
+                        session.process_as(self.processes.of(tag));
                         let overlays = self.overlays.as_deref_mut().map(|o| o as _);
                         session.output(slot, (order, tag), sink, overlays)?;
                     }
