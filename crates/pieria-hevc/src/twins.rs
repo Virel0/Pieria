@@ -8,7 +8,7 @@ use crate::inter::interp::{self, Source, Taps};
 use crate::inter::put::{self, Explicit, Target};
 use crate::inter::{CHROMA, LUMA};
 use crate::plane::Sample;
-use crate::transform::{Kind, stage as twin};
+use crate::transform::{self, Kind, stage as twin};
 use crate::{intra, output, sao, simd};
 
 /// What an interpolation filter reads.
@@ -143,6 +143,9 @@ pub enum Step<'a> {
         /// Each prediction's weight and offset.
         weights: [(i32, i32); 2],
     },
+    /// Adds a residual to a block of 4, 8, 16 or 32 samples a side, as many as it has numbers
+    /// for.
+    Residual(&'a [i16]),
     /// Writes lines of `w` samples from one prediction, or the mean of two.
     Plain {
         /// The predictions, as long as each other.
@@ -260,6 +263,7 @@ fn step_on<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) 
             let e = Some(Explicit { log2, lists });
             predicted(vector, depth, from, (both, w), e, data);
         }
+        Step::Residual(residual) => added(vector, depth, residual, data),
         Step::Plain { from, both, w } => predicted(vector, depth, from, (both, w), None, data),
         Step::EdgeOffset { lines, offsets } => {
             let [s, a, b] = lines.map(narrow::<S>);
@@ -291,6 +295,22 @@ fn step_on<S: Sample>(vector: bool, depth: u32, step: Step<'_>, data: &mut [S]) 
             }
         }
     }
+}
+
+/// [`Step::Residual`].
+fn added<S: Sample>(vector: bool, depth: u32, residual: &[i16], data: &mut [S]) {
+    let n = residual.len().isqrt();
+    let to = Target {
+        data,
+        at: 0,
+        stride: n,
+    };
+    let run = if vector {
+        simd::add_block
+    } else {
+        transform::add_block
+    };
+    run(to, residual, n, depth);
 }
 
 /// [`Step::Weighted`], or [`Step::Plain`] without weights.

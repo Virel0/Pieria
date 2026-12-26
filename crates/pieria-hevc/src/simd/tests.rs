@@ -178,6 +178,35 @@ fn a_transform_stage_matches_its_twin() {
     }
 }
 
+fn residuals<S: Sample + std::fmt::Debug>(r: &mut Random, depth: u32) {
+    for n in [4, 8, 16, 32] {
+        if cfg!(miri) && n > 16 {
+            continue;
+        }
+        let (at, stride) = (r.below(4) as usize, n + r.below(9) as usize);
+        // The last line ends with the block's last sample.
+        let samples = numbers(r, at + stride * (n - 1) + n, 0, (1 << depth) - 1);
+        let samples: Vec<S> = samples.into_iter().map(S::new).collect();
+        let reach = [300, 32767][r.below(2) as usize];
+        let residual = numbers(r, n * n, -reach - 1, reach);
+        let residual: Vec<i16> = residual.iter().map(|&v| v as i16).collect();
+        let [mut a, mut b] = [samples.clone(), samples];
+        let [to_a, to_b] = [&mut a, &mut b].map(|data| Target { data, at, stride });
+        add_block(to_a, &residual, n, depth);
+        transform::add_block(to_b, &residual, n, depth);
+        assert_eq!(a, b, "{n}, {depth} bits");
+    }
+}
+
+#[test]
+fn adding_a_residual_matches_its_twin() {
+    let mut r = Random(0x5EED_0009);
+    for _ in 0..TIMES * 4 {
+        residuals::<u8>(&mut r, 8);
+        residuals::<u16>(&mut r, 10);
+    }
+}
+
 /// Samples of a picture `w` across, from `least` up to `most`: flat, with a step or a little
 /// noise, or any at all, so that every way to filter an edge is taken.
 fn picture<S: Sample>(r: &mut Random, w: usize, h: usize, most: i32) -> Vec<S> {

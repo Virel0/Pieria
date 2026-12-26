@@ -20,6 +20,7 @@
 //!   or a block of 4's four, whose lines two registers hold. At most 32 products of 16 bits and 90
 //!   are added, which 32 bits hold, so their order doesn't matter; the narrowing saturates,
 //!   which is the clip a stage ends with.
+//! - **Adding a residual** (8.6.7): the twin's saturating sums, in 16-bit lanes.
 //! - **Predictions turned into samples** (8.5.3.3.4), one or the mean of two: the twin's sums in
 //!   16-bit lanes, saturating where it does, sixteen samples at a time and then eight, four and
 //!   two. The compiler's own loops take blocks under sixteen across a sample at a time.
@@ -45,8 +46,8 @@ use crate::intra;
 use crate::output;
 use crate::plane::Sample;
 use crate::sao::{self, Area};
-use crate::transform::Kind;
 use crate::transform::stage as twin;
+use crate::transform::{self, Kind};
 
 #[cfg(target_arch = "x86_64")]
 mod x86;
@@ -216,6 +217,24 @@ pub(crate) fn stage(
         };
     }
     twin::run(kind, input, n, area, shift, out);
+}
+
+/// Adds the lines of `n` numbers in `residual`, `n` a transform block's size, to those of `to` as
+/// [`transform::add_block`] does.
+pub(crate) fn add_block<S: Sample>(to: Target<'_, S>, residual: &[i16], n: usize, bit_depth: u32) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: as in `across_words`.
+        return unsafe {
+            match n {
+                4 => x86::add_block::<S, 4>(to, residual, bit_depth),
+                8 => x86::add_block::<S, 8>(to, residual, bit_depth),
+                16 => x86::add_block::<S, 16>(to, residual, bit_depth),
+                _ => x86::add_block::<S, 32>(to, residual, bit_depth),
+            }
+        };
+    }
+    transform::add_block(to, residual, n, bit_depth);
 }
 
 /// Filters the luma edge at `to` of `data` as [`edge::luma`] does, and says the same of it.

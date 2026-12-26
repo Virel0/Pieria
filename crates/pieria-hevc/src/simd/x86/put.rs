@@ -1,5 +1,6 @@
-//! Weighted predictions turned into samples with SSE4.1 ([`crate::simd`] says how it is exact): every line
-//! in steps of eight, then of four and two, which make up any block's width.
+//! Predictions turned into samples, and residuals added to them, with SSE4.1 ([`crate::simd`] says
+//! how it is exact): every line in steps of eight or sixteen, then of four and two, which make up
+//! any block's width.
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_adds_epi16, _mm_cvtsi32_si128, _mm_madd_epi16, _mm_max_epi16,
@@ -8,7 +9,7 @@ use std::arch::x86_64::{
     _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
-use super::{four, load, narrow, narrow_four, pair, unload};
+use super::{four, load, narrow, narrow_four, pair, unload, wide};
 use crate::inter::put::{Explicit, MIDDLE, Target};
 use crate::plane::{PartMut, Sample, lines_mut};
 
@@ -79,6 +80,49 @@ pub(in crate::simd) fn put_plain<S: Sample, const BOTH: bool>(
         (p, q) = (p1, q1);
         if p.is_empty() {
             return;
+        }
+        rows = rows.get_mut(to.stride..).unwrap_or_default();
+    }
+}
+
+/// [`crate::simd::add_block`] with SSE4.1, for a block of `N`.
+#[target_feature(enable = "sse4.1")]
+pub(in crate::simd) fn add_block<S: Sample, const N: usize>(
+    to: Target<'_, S>,
+    residual: &[i16],
+    bit_depth: u32,
+) {
+    let (zero, most) = (_mm_setzero_si128(), _mm_set1_epi16((1 << bit_depth) - 1));
+    // Bytes are clipped as they are narrowed.
+    let sum = |s: __m128i, r: __m128i| {
+        let v = _mm_adds_epi16(s, r);
+        if size_of::<S>() == 1 {
+            v
+        } else {
+            _mm_min_epi16(_mm_max_epi16(v, zero), most)
+        }
+    };
+    let mut rows = to.data.get_mut(to.at..).unwrap_or_default();
+    for r in residual.as_chunks::<N>().0.iter().take(N) {
+        let Some(line) = rows.first_chunk_mut::<N>() else {
+            return;
+        };
+        if let (Some(to), Some(r)) = (line.first_chunk_mut::<4>(), r.first_chunk())
+            && N == 4
+        {
+            narrow_four(sum(four(to), load_four(r)), to);
+        }
+        if let (Some(to), Some(r)) = (line.first_chunk_mut::<8>(), r.first_chunk())
+            && N == 8
+        {
+            narrow(sum(wide(to), load(r)), to);
+        }
+        for (to, r) in line.as_chunks_mut::<16>().0.iter_mut().zip(r.as_chunks().0) {
+            let mut sums = halves(r);
+            for (r, s) in sums.iter_mut().zip(to.as_chunks::<8>().0) {
+                *r = sum(wide(s), *r);
+            }
+            narrow_both(sums, to);
         }
         rows = rows.get_mut(to.stride..).unwrap_or_default();
     }
