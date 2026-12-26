@@ -58,6 +58,7 @@ fuzz_target!(|data: &[u8]| {
         rate,
         between: form >> 5 & 3,
         reconstruction: true,
+        sample_aspect_ratio: None,
     };
     // Bits 0-1 of `form`: 1 to 4 frames, or if bit 7 is set 4 to 16; bits 2-3: threads less 2;
     // bit 4: frames that move on from the one before, by `step` bytes; bits 5-6: B pictures in a
