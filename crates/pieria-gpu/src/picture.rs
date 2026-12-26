@@ -15,12 +15,14 @@ mod colour;
 #[cfg(feature = "dolby-vision-5")]
 pub mod dovi;
 mod passes;
+mod sequences;
 mod tiling;
 
 pub use colour::{ASSUMED_PEAK, Colour, Light, Matrix, SDR_WHITE, Transfer};
 #[cfg(test)]
 pub(crate) use passes::MID_TARGET;
 pub(crate) use passes::{ACROSS_GROUP, ACROSS_ROWS, Band};
+pub use sequences::Processes;
 pub(crate) use tiling::{SIZE_IDS, Tiling};
 
 /// The largest width or height a picture may have, in samples: H.265's and AV1's largest

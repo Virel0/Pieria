@@ -148,6 +148,13 @@ impl Session {
         Ok(())
     }
 
+    /// Has the next picture put out processed as its own sequence asks, `process`.
+    pub(super) fn process_as(&mut self, process: Option<Process>) {
+        if let (Some(processing), Some(process)) = (self.processing.as_mut(), process) {
+            processing.process = process;
+        }
+    }
+
     /// Makes the pipeline for pictures of `format`, cropped, unless the one made last is for
     /// the same settings, and the composite for it where bitmaps are burned in; a new one
     /// waits for the GPU to finish with the old.

@@ -159,9 +159,7 @@ A driver that refuses to process at all is found out by the first picture, as an
 stream (exit status 4): it is waited for at once, as a driver may take a job and fail it. Colour
 siting and range go with each picture, so a stream that changes them alone keeps its surfaces. They
 are those of the picture's own sequence, also for pictures put out, reordered, after the next
-sequence has begun. That is so through VA-API only: the Vulkan shader, which NVDEC's and the
-processor's pictures go through as well, takes a new sequence's colour at once, for the last pictures
-of the one before too. Tone mapping, subtitles and Dolby Vision aren't done here: they stay with the
+sequence has begun, as with the Vulkan shader (`gpu-shaders.md`). Tone mapping, subtitles and Dolby Vision aren't done here: they stay with the
 Vulkan shader (`gpu-shaders.md`).
 A decoder that starts over for a stream's larger pictures opens another display. Its pictures are
 then processed by a session opened again there, as a driver knows only its own display's surfaces.
