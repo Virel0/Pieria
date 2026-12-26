@@ -428,9 +428,9 @@ fn format<'a>(
     }
     let clock = Clock::new(pic.frame_rate.ok_or_else(unsupported)?, first)?;
     let channels = match sound.channels {
-        Some(1) => 1,
-        Some(2) => 2,
-        Some(6) => 6,
+        // ADTS values 1 through 6 each identify a single layout with
+        // that many channels. Zero and 7 cannot use this mapping.
+        Some(n @ 1..=6) => u8::try_from(n).map_err(|_| unsupported())?,
         _ => return Err(unsupported()),
     };
     Ok((pic, clock, channels))

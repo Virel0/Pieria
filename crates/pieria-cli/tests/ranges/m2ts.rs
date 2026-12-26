@@ -329,9 +329,16 @@ fn fractional_movie_uses_absolute_frame_positions_for_distant_cuts() {
 }
 
 #[test]
-fn preserve_mono_and_surround_aac_and_reject_changes() {
+fn preserve_fixed_aac_layouts_and_reject_changes() {
     for (channels, silence) in [
         (1, &[1, 24, 32, 7][..]),
+        (2, &[33, 16, 4, 96, 140, 28][..]),
+        (3, &[1, 24, 32, 1, 8, 128, 35, 4, 96, 224][..]),
+        (4, &[1, 24, 32, 1, 8, 128, 35, 4, 96, 3, 24, 32, 7][..]),
+        (
+            5,
+            &[1, 24, 32, 1, 8, 128, 35, 4, 96, 35, 16, 4, 96, 140, 28][..],
+        ),
         (
             6,
             &[
@@ -346,6 +353,7 @@ fn preserve_mono_and_surround_aac_and_reject_changes() {
             panic!()
         };
         assert_eq!(audio.channels, Some(u32::from(channels)));
+        assert_eq!(audio.speakers, pieria_probe::speakers::from_aac(channels));
         let at = source.windows(2).rposition(|v| v == [0xff, 0xf1]).unwrap();
         source[at + 3] ^= 64;
         assert!(segment("first", "end", &source).is_err());

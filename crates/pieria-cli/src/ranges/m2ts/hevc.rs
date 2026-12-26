@@ -277,6 +277,38 @@ mod tests {
     ];
 
     #[test]
+    fn initialization_map_keeps_each_fixed_adts_layout() {
+        let limits = Limits::default();
+        for channels in 1..=6 {
+            let map = Config::new(IDR, &limits).unwrap().init(channels).unwrap();
+            let report = pieria_probe::probe(&map, &limits).unwrap();
+            let [_, sound] = report.streams.as_slice() else {
+                panic!()
+            };
+            let pieria_probe::Details::Audio(audio) = &sound.details else {
+                panic!()
+            };
+            assert_eq!(sound.codec, pieria_probe::Codec::Aac);
+            assert_eq!(audio.sample_rate, Some(48_000));
+            // The map alone cannot rule out implicit stereo expansion
+            // of a mono core. Inspect the encoded layout itself.
+            let movie = pieria_mp4::read(&map, &limits).unwrap();
+            let [_, sound] = movie.tracks.as_slice() else {
+                panic!()
+            };
+            let [entry] = sound.entries.as_slice() else {
+                panic!()
+            };
+            let config = pieria_headers::esds::parse_esds(entry.atom(b"esds").unwrap()).unwrap();
+            assert_eq!(
+                config.decoder_specific_info.unwrap(),
+                [0x11, 0x80 | (channels << 3)]
+            );
+            assert_eq!(audio.speakers, pieria_probe::speakers::from_aac(channels));
+        }
+    }
+
+    #[test]
     fn hdr10_map_and_samples_keep_the_signalling() {
         let limits = Limits::default();
         let c = Config::new(IDR, &limits).unwrap();
