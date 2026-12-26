@@ -69,6 +69,31 @@ by exactly as much as Pieria's VA-API path does from its software. The driver is
 | 720x576, interlaced frame pictures | 48 | 2, 0.0107 | 2, 0.0111 |
 | 192x128, field and frame pictures | 200 | 0, 0 | 0, 0 |
 
+## Files of scaled pictures
+
+MPEG-2 decoded on the processor is scaled by the picture shader, and here by the driver. The bytes of
+24 s in H.264 at a QP of 23 (2 s for the last row), both encoded by this driver:
+
+| Source | Rows | Shader | Driver | |
+|---|---:|---:|---:|---:|
+| Test pattern with noise, 1920x1080, interlaced | 720 | 17,968,780 | 20,491,364 | +14 % |
+| | 480 | 5,295,700 | 9,315,704 | +76 % |
+| | 360 | 2,534,544 | 7,895,176 | +212 % |
+| | 288 | 1,439,632 | 3,685,104 | +156 % |
+| Big Buck Bunny, progressive | 720 | 5,334,616 | 4,786,784 | -10 % |
+| | 480 | 3,192,168 | 2,950,024 | -8 % |
+| | 360 | 2,226,976 | 2,227,540 | 0 % |
+| | 288 | 1,610,524 | 1,559,388 | -3 % |
+| Sintel, progressive | 720 | 4,392,548 | 4,286,516 | -2 % |
+| | 480 | 2,314,396 | 2,630,800 | +14 % |
+| | 360 | 1,538,896 | 2,026,568 | +32 % |
+| | 288 | 1,054,420 | 1,565,028 | +48 % |
+| 720x576, interlaced | 288 | 77,570 | 81,142 | +5 % |
+
+The driver's pictures alias fine detail, which takes more bits (`vaapi-surfaces.md`, which also
+compares the quality of the two films); noise is the worst case of that. With `--bitrate` the size is held and the
+quality changes instead; that wasn't measured.
+
 ## Not tried
 
 Damaged streams weren't given to the GPU. What Pieria makes up for them, and that a driver is always

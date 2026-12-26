@@ -83,12 +83,24 @@ Pieria already has, with no codec of its own:
   Interlaced frames go out with their two fields woven, as they are stored; nothing here
   deinterlaces.
 - **MPEG-2 stays on a VA-API encoder's GPU** (Decided 2026-12-25). Where the encoder is VA-API's, its
-  render node's driver decodes a Simple or Main profile stream of that size, and it does the scaling
-  asked for, then it decodes, and the pictures stay on the GPU. That is settled before anything is
-  written, by opening a decoder for the stream's size; the processor decodes wherever the answer is
-  no. Another encoder takes its pictures from host memory, so the processor goes on decoding for it.
-  A driver may round the inverse DCT differently from `pieria-mpeg2`, as H.262's Annex A allows
-  (`docs/observations/vaapi-mpeg2.md`). `--api vaapi` stays refused: nothing needs to force it.
+  render node's driver is one MPEG-2 was tried on, and it decodes a Simple or Main profile stream of
+  that size and does the scaling and change of depth asked for, then it decodes, and the pictures stay
+  on the GPU. That is settled before anything is written, by opening the decoder and the video
+  processing for the size and depth wanted; the processor decodes wherever the answer is no. Another
+  encoder takes its pictures from host memory, so the processor goes on decoding for it. `--api vaapi`
+  stays refused: nothing needs to force it.
+- **Drivers MPEG-2 was tried on** (Decided 2026-12-25), as for VP9 (`gpu-vp9-decode.md`): Intel's iHD
+  alone. A driver may round the inverse DCT differently from `pieria-mpeg2`, as H.262's Annex A allows
+  (`docs/observations/vaapi-mpeg2.md`), so what another makes of a stream is known only once it was
+  compared. Until then the processor decodes there. To add one: run the MPEG-2 tests of
+  `pieria-vaapi` and `pieria-cli` that need a GPU, compare its frames as that document does, and add
+  the start of its description (`vaQueryVendorString`) to `MPEG2_DRIVERS` in
+  `gpu_decode/vaapi.rs`. Where an encoder names no render node, every driver there that decodes MPEG-2
+  must be one of them.
+- **Scaled MPEG-2 changes size at a QP.** The driver scales it now, not the picture shader. At the
+  same QP two films came out 2 to 10 % smaller at 720 rows and up to 32 % larger at 360, and a noisy
+  test pattern 14 % larger and three times as large (`docs/observations/vaapi-mpeg2.md`): the driver
+  aliases fine detail, which takes more bits.
 - **MPEG-2's pictures decoded on the processor are processed on the encoder's GPU.** The picture shader runs on Vulkan
   devices, and takes pictures from host memory, as it does NVDEC's. So under `--api auto` an
   MPEG-2 picture goes from the processor to the shader, comes back to host memory, and goes to

@@ -15,6 +15,8 @@ use crate::error::{DecodeError, unsupported};
 use crate::ffi::mpeg2::{IqMatrixBuffer, PictureParameterBuffer, SliceParameterBuffer};
 use crate::ffi::{INVALID_ID, SLICE_DATA_FLAG_ALL, profile};
 use crate::open::open;
+use crate::process::{self, Process};
+use crate::readback::Crop;
 use crate::sys::Session;
 
 /// The buffers that decode one MPEG-2 picture.
@@ -136,11 +138,12 @@ fn slice_parameters(s: &Slice, length: usize) -> Result<SliceParameterBuffer, De
     })
 }
 
-/// Opens a session as for a Main profile stream of `size`, interlaced or not, and closes it.
+/// Opens a session as for a Main profile stream of `size`, interlaced or not, with one that
+/// processes its pictures as `process` says, if it does, and closes both.
 pub(crate) fn opens(
     vaapi: &Vaapi,
     device: Option<usize>,
-    size: [u32; 2],
+    (size, process): ([u32; 2], Option<&Process>),
     limits: &Limits,
 ) -> Result<(), DecodeError> {
     let [width, height] = size;
@@ -157,7 +160,13 @@ pub(crate) fn opens(
         references: 2,
     };
     let profiles = Job::profiles(&format)?;
-    open(vaapi, device, (&format, profiles, 0), limits).map(drop)
+    let (session, _) = open(vaapi, device, (&format, profiles, 0), limits)?;
+    let crop = Crop {
+        origin: [0, 0],
+        size,
+        bytes: 1,
+    };
+    process.map_or(Ok(()), |wanted| process::opens(&session, wanted, &crop))
 }
 
 /// The profile identifiers of Table 8-2.

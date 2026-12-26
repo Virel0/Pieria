@@ -5,12 +5,13 @@
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::{Colour, Process};
-use pieria_vaapi::{DecodeError, DeviceStatus, Profile, Vaapi};
+use pieria_vaapi::{DecodeError, Device, DeviceStatus, Profile, Vaapi};
 
 use super::Decoder;
 use super::nvdec::Api;
 use super::process::Wanted;
 use super::run::Stopped;
+use super::vp9_choice::INTEL_IHD;
 use crate::Failure;
 
 /// Why `--api vaapi` doesn't take MPEG-2.
@@ -96,36 +97,44 @@ fn plain(wanted: &Wanted) -> bool {
     *wanted == plain && even
 }
 
-/// Whether the VA-API driver of the render node numbered `node`, or of the first that decodes
-/// MPEG-2, takes such a stream of pictures of `size` and changes them as `wanted` asks: seen by
-/// opening a decoder for it, so that the stream goes to the processor where it doesn't before
-/// anything is decoded or written.
+/// Whether MPEG-2 of pictures of `size` is decoded, and changed as `wanted` asks, by the VA-API
+/// driver of the render node numbered `node`, or of the first that decodes it: one the codec was
+/// tried on ([`tried_on_mpeg2`]), and that opens for it. Where it doesn't, the stream goes to the
+/// processor before anything is decoded or written.
 pub(crate) fn takes_mpeg2(
     node: Option<usize>,
     size: [u32; 2],
     wanted: &Wanted,
     limits: &Limits,
 ) -> bool {
+    let process = wanted.any().then(|| pieria_vaapi::Process {
+        size: wanted.scale,
+        bit_depth: wanted.depth,
+        ..pieria_vaapi::Process::default()
+    });
+    let takes = |va: Vaapi| va.takes_mpeg2(node, size, process.as_ref(), limits).is_ok();
     plain(wanted)
-        && (!wanted.any() || processes_at(node))
-        && Vaapi::open().is_ok_and(|va| va.takes_mpeg2(node, size, limits).is_ok())
+        && tried_on_mpeg2(node, &pieria_vaapi::capabilities().devices)
+        && Vaapi::open().is_ok_and(takes)
 }
 
-/// Whether the VA-API driver of the render node numbered `node`, or without a number of any,
-/// processes video.
-fn processes_at(node: Option<usize>) -> bool {
-    let name = node.map(|n| {
-        pieria_vaapi::render_nodes()
-            .into_iter()
-            .nth(n)
-            .map(|n| n.name)
-    });
-    pieria_vaapi::capabilities()
-        .devices
-        .iter()
-        .filter(|d| d.status == DeviceStatus::Available)
-        .filter(|d| name.as_ref().is_none_or(|n| n.as_ref() == Some(&d.node)))
-        .any(|d| d.profiles.iter().any(processes_video))
+/// The VA-API drivers MPEG-2 was tried on, as they describe themselves (`vaQueryVendorString`):
+/// their pictures were compared with ffmpeg's and `pieria-mpeg2`'s
+/// (docs/observations/vaapi-mpeg2.md). H.262 lets samples differ between decoders, so another
+/// driver joins once its were.
+const MPEG2_DRIVERS: [&str; 1] = [INTEL_IHD];
+
+/// Whether MPEG-2 was tried on the driver of the render node numbered `node` of `devices`; without
+/// a number, on each that decodes it, as any of them may be the one that opens.
+pub(crate) fn tried_on_mpeg2(node: Option<usize>, devices: &[Device]) -> bool {
+    let tried = |d: &Device| {
+        let vendor = d.vendor.as_deref().unwrap_or_default();
+        MPEG2_DRIVERS.iter().any(|name| vendor.starts_with(name))
+    };
+    match node {
+        Some(node) => devices.get(node).is_some_and(tried),
+        None => devices.iter().filter(|d| lists(d, Codec::Mpeg2)).all(tried),
+    }
 }
 
 fn processes_video(p: &Profile) -> bool {
@@ -147,6 +156,14 @@ pub(crate) fn process(p: &Process) -> Option<pieria_vaapi::Process> {
 }
 
 fn offers(codec: Codec, processing: bool) -> bool {
+    pieria_vaapi::capabilities()
+        .devices
+        .iter()
+        .any(|d| lists(d, codec) && (!processing || d.profiles.iter().any(processes_video)))
+}
+
+/// Whether the VA-API driver of `d` started and lists decoding for a profile of `codec`.
+fn lists(d: &Device, codec: Codec) -> bool {
     let prefix = match codec {
         Codec::H264 => "h264-",
         Codec::H265 => "hevc-",
@@ -155,15 +172,8 @@ fn offers(codec: Codec, processing: bool) -> bool {
         Codec::Vp9 => "vp9-",
         Codec::Mpeg2 => "mpeg2-",
     };
-    pieria_vaapi::capabilities()
-        .devices
-        .iter()
-        .filter(|d| d.status == DeviceStatus::Available)
-        .any(|d| {
-            let decodes = |p: &Profile| p.profile.starts_with(prefix) && p.decode.is_some();
-            d.profiles.iter().any(decodes)
-                && (!processing || d.profiles.iter().any(processes_video))
-        })
+    let decodes = |p: &Profile| p.profile.starts_with(prefix) && p.decode.is_some();
+    d.status == DeviceStatus::Available && d.profiles.iter().any(decodes)
 }
 
 /// A VA-API decoder of `codec` on the render node numbered `device`, or the first that decodes

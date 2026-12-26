@@ -6,8 +6,8 @@ use std::time::Duration;
 use super::*;
 use crate::transcode::units::ParameterSets;
 
-/// The fake encoder, saying when each call starts.
-struct Telling(Fake, Sender<()>);
+/// The fake encoder, saying when each call starts, and failing at the call numbered so.
+struct Telling(Fake, Sender<()>, usize);
 
 impl VideoEncoder for Telling {
     fn api(&self) -> &'static str {
@@ -18,6 +18,9 @@ impl VideoEncoder for Telling {
     }
     fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
         let _ = self.1.send(());
+        if self.0.calls.len() == self.2 {
+            return Err(Failure::new(5, "the encoder failed"));
+        }
         self.0.segment(next, out)
     }
 }
@@ -50,9 +53,9 @@ impl Output for Waiting {
     }
 }
 
-/// Encodes three segments of five pictures into [`Waiting`]: what it came to, and how many calls
-/// the encoder had.
-fn encode_beside(fails: usize) -> (Result<Encoded, Failure>, usize) {
+/// Encodes three segments of five pictures into [`Waiting`], the encoder failing at the call
+/// `encoder_fails`: what it came to, and how many calls the encoder finished.
+fn encode_beside(fails: usize, encoder_fails: usize) -> (Result<Encoded, Failure>, usize) {
     let starts = [0, 200 * MS, 400 * MS];
     let (tell, started) = mpsc::channel();
     let shape = Shape {
@@ -89,7 +92,7 @@ fn encode_beside(fails: usize) -> (Result<Encoded, Failure>, usize) {
     }
     send.send(Fed::End).unwrap();
     let (back, _returned) = mpsc::channel();
-    let mut encoder = Telling(fake, tell);
+    let mut encoder = Telling(fake, tell, encoder_fails);
     let done = encode_all(&mut encoder, (first, &shape), encoding, &receive, &back);
     (done, encoder.0.calls.len())
 }
@@ -98,7 +101,7 @@ fn encode_beside(fails: usize) -> (Result<Encoded, Failure>, usize) {
 /// otherwise.
 #[test]
 fn the_next_segment_is_encoded_while_one_is_written() {
-    let (done, calls) = encode_beside(usize::MAX);
+    let (done, calls) = encode_beside(usize::MAX, usize::MAX);
     let done = done.unwrap();
     assert_eq!((done.segments, done.pictures, calls), (3, 15, 3));
 }
@@ -107,7 +110,18 @@ fn the_next_segment_is_encoded_while_one_is_written() {
 /// the failure given.
 #[test]
 fn a_segment_that_cannot_be_written_stops_the_encoder() {
-    let (done, calls) = encode_beside(0);
+    let (done, calls) = encode_beside(0, usize::MAX);
     assert_eq!(done.unwrap_err().message, "no room");
     assert_eq!(calls, 2);
+}
+
+/// Where writing a segment and encoding the one after it both fail, the failure given is the
+/// writer's, which came first in the file.
+#[test]
+fn a_failed_write_comes_before_what_the_encoder_met_after_it() {
+    let (done, calls) = encode_beside(0, 1);
+    assert_eq!(done.unwrap_err().message, "no room");
+    assert_eq!(calls, 1);
+    let (done, _) = encode_beside(usize::MAX, 1);
+    assert_eq!(done.unwrap_err().message, "the encoder failed");
 }

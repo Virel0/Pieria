@@ -50,3 +50,25 @@ fn transcodes_field_pictures_through_vaapi_alone() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// Eight bits are widened into H.265's ten by the driver that decodes, scaled there too or not.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2 and H.264, encodes H.265 Main 10 and \
+            processes video, and no Vulkan driver that decodes H.264"]
+fn widens_eight_bits_through_vaapi_alone() {
+    for name in [
+        "mpeg2-open-gop-176x144.mkv",
+        "mpeg2-interlaced-176x144.mkv",
+        "h264-pyramid-176x144.mkv",
+    ] {
+        // An H.265 encoder may take nothing much smaller.
+        for (extra, size) in [(&[][..], (176, 144)), (&["--height", "216"], (264, 216))] {
+            let ten = ["--codec", "h265", "--qp", "30", "--depth", "10"];
+            let (dir, summary) = run("va-ten", name, "0", &[&ten[..], extra].concat());
+            assert_eq!((summary.width, summary.height), size, "{name}");
+            assert_eq!((summary.decode_api, summary.bit_depth), ("vaapi", 10));
+            assert_eq!(summary.pictures, 24, "{name}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}

@@ -103,15 +103,16 @@ impl Vaapi {
     }
 
     /// Whether [`Vaapi::mpeg2_decoder`] on `device` decodes a Main profile stream of pictures of
-    /// `size`, interlaced or not, seen by opening a session for one: the error is what the first
-    /// picture would fail with.
+    /// `size`, interlaced or not, and processes them as `process` says, if it does: seen by opening
+    /// a session for each. The error is what the first picture would fail with.
     pub fn takes_mpeg2(
         &self,
         device: Option<usize>,
         size: [u32; 2],
+        process: Option<&Process>,
         limits: &Limits,
     ) -> Result<(), DecodeError> {
-        mpeg2::opens(self, device, size, limits)
+        mpeg2::opens(self, device, (size, process), limits)
     }
 
     /// A VP9 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: profile 0, and profile 2

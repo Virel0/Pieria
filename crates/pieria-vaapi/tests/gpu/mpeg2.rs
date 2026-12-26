@@ -138,3 +138,47 @@ fn scales_a_stream_that_changes_size() {
     let alone: Vec<_> = streams.iter().flat_map(|s| samples(s)).collect();
     assert_eq!(samples(&streams.concat()), alone);
 }
+
+/// Eight bits become ten as four times as much: the same level, in the limited range (Rec. ITU-T
+/// H.265, E.3.1), and what the picture shader makes of it.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2 and processes video into 10 bits"]
+fn widens_to_ten_bits_as_four_times_the_eight() {
+    let vaapi = Vaapi::open().unwrap();
+    let to = Process {
+        bit_depth: Some(10),
+        ..Process::default()
+    };
+    for name in ["progressive", "interlaced", "odd"] {
+        let data = file(&format!("{name}.m2v"));
+        let (eight, ten) = (
+            on_the_gpu(&vaapi, &data),
+            processed(&vaapi, &data, Some(to)),
+        );
+        assert_eq!(eight.len(), ten.len(), "{name}");
+        for (eight, ten) in eight.iter().zip(&ten) {
+            assert_eq!((eight.0, eight.1), (ten.0, ten.1), "{name}");
+            // P010 has its ten bits at the top of sixteen.
+            let want: Vec<u8> = eight.2.iter().flat_map(|&v| [0, v]).collect();
+            assert!(ten.2 == want, "{name}: other samples");
+        }
+    }
+}
+
+/// Whether the driver takes a stream is asked with what its pictures are processed to.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes MPEG-2 and processes video into 10 bits"]
+fn takes_a_stream_only_with_the_processing_it_does() {
+    let (vaapi, limits) = (Vaapi::open().unwrap(), Limits::default());
+    let takes = |bit_depth| {
+        let to = Process {
+            size: Some([88, 72]),
+            bit_depth: Some(bit_depth),
+            ..Process::default()
+        };
+        vaapi.takes_mpeg2(None, [176, 144], Some(&to), &limits)
+    };
+    assert_eq!(vaapi.takes_mpeg2(None, [176, 144], None, &limits), Ok(()));
+    assert_eq!((takes(8), takes(10)), (Ok(()), Ok(())));
+    assert!(takes(12).is_err(), "Pieria has no pictures of 12 bits");
+}

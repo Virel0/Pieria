@@ -122,6 +122,7 @@ fn mpeg2(data: &[u8], limits: &Limits) {
             end = offset + size;
             assert_eq!(&job.data[offset as usize..offset as usize + 3], &[0, 0, 1]);
             assert!(first < size * 8);
+            assert!(s.column < job.sequence.coded_width() / 16);
             if row != Some(s.row) {
                 assert_eq!((s.row, s.column), (row.map_or(0, |r| r + 1), 0));
             }

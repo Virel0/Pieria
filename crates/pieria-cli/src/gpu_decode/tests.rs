@@ -364,6 +364,51 @@ fn processes_through_vaapi_only_sizes_and_depths() {
     assert!(!at(Codec::Vc1, None, &no, &yes));
 }
 
+/// MPEG-2 goes only to a VA-API driver it was tried on: the node's that encodes, or where none is
+/// named, whichever opens, so each that decodes it.
+#[test]
+fn takes_mpeg2_only_to_drivers_it_was_tried_on() {
+    let node = |vendor: Option<&str>, profile: &str| pieria_vaapi::Device {
+        node: "renderD128".to_owned(),
+        pci_bus: None,
+        status: pieria_vaapi::DeviceStatus::Available,
+        detail: None,
+        api_version: None,
+        vendor: vendor.map(str::to_owned),
+        profiles: vec![pieria_vaapi::Profile {
+            profile: profile.to_owned(),
+            entrypoints: vec!["decode".to_owned()],
+            decode: Some(pieria_vaapi::Decode {
+                formats: vec!["4:2:0".to_owned()],
+                max_width: None,
+                max_height: None,
+            }),
+        }],
+        problems: Vec::new(),
+    };
+    let ihd = || {
+        node(
+            Some("Intel iHD driver for Intel(R) Gen Graphics"),
+            "mpeg2-main",
+        )
+    };
+    let mesa = |profile| node(Some("Mesa Gallium driver for AMD Radeon Graphics"), profile);
+    let tried = vaapi::tried_on_mpeg2;
+    assert!(tried(Some(0), &[ihd()]) && tried(None, &[ihd()]));
+    for vendor in [Some("Intel i965 driver for Intel(R)"), None] {
+        let other = [node(vendor, "mpeg2-main")];
+        assert!(
+            !tried(Some(0), &other) && !tried(None, &other),
+            "{vendor:?}"
+        );
+    }
+    let both = [mesa("mpeg2-main"), ihd()];
+    assert!(!tried(Some(0), &both) && tried(Some(1), &both));
+    assert!(!tried(None, &both), "either may open");
+    assert!(tried(None, &[mesa("h264-high"), ihd()]));
+    assert!(!tried(Some(2), &both));
+}
+
 /// VA-API's decoders take a change of size or depth with colours as they are, and nothing more.
 #[test]
 fn gives_vaapi_only_what_it_changes() {

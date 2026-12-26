@@ -361,6 +361,37 @@ fn slices_out_of_order_and_unreadable_are_left_out() {
     assert_eq!(stats.concealed, u64::from(row));
 }
 
+/// `progressive.m2v` with the bytes of its first picture's second slice, in 64 by 48, put in place of
+/// its own: the steps' statistics, and that picture's job.
+fn with_second_slice(bytes: &[u8]) -> (Stats, Job) {
+    let data = file("progressive.m2v");
+    let at = data.windows(4).position(|w| w == [0, 0, 1, 2]).unwrap() + 4;
+    let end = at + data[at..].windows(3).position(|w| w == [0, 0, 1]).unwrap();
+    let (steps, stats) = steps(&[&data[..at], bytes, &data[end..]].concat());
+    (stats, jobs(&steps)[0].clone())
+}
+
+/// The row is made up whole in place of a slice left out.
+fn left_out((stats, job): (Stats, Job)) {
+    assert_eq!((stats.damaged_slices, stats.concealed), (1, 4));
+    let rows: Vec<_> = job.slices.iter().map(|s| (s.row, s.column)).collect();
+    assert_eq!(rows, [(0, 0), (1, 0), (2, 0)]);
+}
+
+#[test]
+fn a_slice_that_starts_past_the_right_edge_is_left_out() {
+    // quantiser_scale_code 1, no extra bits, macroblock_address_increment 5 (Table B.1: 0010), in a
+    // row of four macroblocks, and bytes enough after it.
+    left_out(with_second_slice(&[0b0000_1000, 0b1011_1111, 0xFF, 0xFF]));
+}
+
+#[test]
+fn a_slice_that_ends_in_its_first_address_is_left_out() {
+    // quantiser_scale_code 1, no extra bits, and the first two bits of 010, an increment of 3,
+    // which the zeros read past the end would complete.
+    left_out(with_second_slice(&[0b0000_1001]));
+}
+
 #[test]
 fn a_picture_of_reserved_f_codes_is_made_up_whole() {
     let mut data = file("progressive.m2v");

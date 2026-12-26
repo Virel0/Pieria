@@ -86,8 +86,8 @@ those of `va/va.h`, filled from H.262 (02/2000).
 - **Field pairs** decode into one surface. The second field is another picture to the driver, but the
   surface isn't exchanged for a spare between the two.
 - **Another size.** A sequence the open session can't hold opens another one, on a display of its own.
-- **Who asks.** Only `pieria transcode` under `--api auto`, beside a VA-API encoder
-  (`transcode.md`). `--api vaapi` still refuses MPEG-2 (exit status 4), in `gpu-decode` too.
+- **Who asks.** Only `pieria transcode` under `--api auto`, beside a VA-API encoder whose driver MPEG-2
+  was tried on (`transcode.md`). `--api vaapi` still refuses MPEG-2 (exit status 4), in `gpu-decode` too.
 
 Lending (Decided 2026-12-25): a decoder can hand on a picture as the surface it was decoded into
 (`pieria_vaapi::Picture`) instead of reading it out, for an encoder on the same display.
@@ -152,6 +152,9 @@ of 16, which an encoder reads, further jobs stretch the source's last two column
 rest of the surface, so nobody has to pad the picture later. Each has a transparent background,
 which leaves what the others wrote. They aren't put in the picture's own job, since a picture kept at its size then came
 out softer, by 4 dB of luma. Where a driver refuses these jobs, the encoder pads as before.
+The configuration names no format (`VAConfigAttribRTFormat`): the surfaces say it, 8 bits or 10. A
+driver was seen to refuse 10 bits named there, and to write them exactly from 8 all the same
+(`docs/observations/vaapi-surfaces.md`).
 A driver that refuses to process at all is found out by the first picture, as an unsupported
 stream (exit status 4): it is waited for at once, as a driver may take a job and fail it. Colour
 siting and range go with each picture, so a stream that changes them alone keeps its surfaces. They
