@@ -57,7 +57,9 @@ decoder asks for each picture's RPU by that tag as it puts pictures out in displ
 and enhancement layer units are kept from the decoder, and a profile 5 track's record is set
 aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decoder takes it, and
 only with its pictures processed. `pieria transcode --dolby-vision 5` takes the same streams the
-same way, and without a GPU does it all on the processor (below). A picture without an RPU, an RPU that doesn't read, or a second
+same way, and without a GPU does it all on the processor (below). On a GPU `transcode` hasn't been
+run with it yet: an ignored test compares the two and needs a Vulkan driver that decodes H.265. A
+picture without an RPU, an RPU that doesn't read, or a second
 RPU for one access unit stops the decode. An RPU leaves when its picture is put out, or when the
 decoder says the picture never will be: H.265's front end reports the tag of each picture it
 skips, drops or passes over, and of each whose slot is reused, or whose stream ends, before it
