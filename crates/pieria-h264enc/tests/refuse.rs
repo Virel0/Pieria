@@ -177,6 +177,27 @@ fn an_encoder_left_with_pictures_in_work_ends() {
 }
 
 #[test]
+fn an_encoder_left_with_rows_waiting_for_each_other_ends() {
+    // Wide enough for a row to come up with the one above.
+    let raw = moving("noise", 640, 96, 1);
+    let (y, uv) = raw.split_at(640 * 96);
+    let settings = Settings {
+        width: 640,
+        height: 96,
+        ..SETTINGS
+    };
+    for threads in [1, 2, 4, 16] {
+        for count in [5, 9, 14] {
+            let left = encode(settings, Threads::new(threads), &Limits::default(), |e| {
+                (0..count).try_for_each(|_| e.push(&Frame { y, uv }, false))?;
+                Err::<(), _>(Error::Truncated { at: 7 })
+            });
+            assert_eq!(left, Err(Error::Truncated { at: 7 }));
+        }
+    }
+}
+
+#[test]
 fn a_stream_says_its_pixels_shape_where_it_is_told_one() {
     let raw = moving("pan", 64, 48, 1);
     for shape in [None, Some([1280, 1281]), Some([64, 45])] {
