@@ -457,6 +457,7 @@ dependencies = [
  "pieria-fmp4",
  "pieria-gpu",
  "pieria-h264",
+ "pieria-h264enc",
  "pieria-headers",
  "pieria-hevc",
  "pieria-inflate",
@@ -499,6 +500,13 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
+]
+
+[[package]]
+name = "pieria-h264enc"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]
