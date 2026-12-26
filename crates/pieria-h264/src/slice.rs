@@ -16,7 +16,7 @@ use crate::rows::Rows;
 use crate::sample::Kept;
 use crate::store::{Stored, View, key};
 use crate::transform::LevelScales;
-use crate::weights::Weights;
+use crate::weights::{Settled, Weights};
 
 /// What a slice is coded as, of the types decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,8 @@ pub(crate) struct Slice<'a> {
     /// `RefPicList0` and `RefPicList1`, as long as the slice's active references.
     pub(crate) refs: [Vec<RefPic<'a>>; 2],
     pub(crate) weights: Weights,
+    /// What the weights come to, by reference ([`Settled`]).
+    pub(crate) settled: Settled,
     /// The picture's `PicOrderCnt()`.
     pub(crate) poc: i32,
     /// The picture's `TopFieldOrderCnt` and `BottomFieldOrderCnt`, the same in a field.

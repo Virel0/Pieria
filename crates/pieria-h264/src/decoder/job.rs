@@ -18,7 +18,7 @@ use crate::sample::{Kept, at_depth};
 use crate::slice::{self, RefPic, Slice, SliceKind};
 use crate::store::Stored;
 use crate::transform::LevelScales;
-use crate::weights::Weights;
+use crate::weights::{Settled, Weights};
 
 /// A slice of the picture: its NAL unit, header, and the pictures its lists name, each the
 /// frame or field of a frame store, with whether it is a long-term reference.
@@ -237,6 +237,7 @@ fn slice_context<'a>(
         _ => Weights::Default,
     };
     let qp = 26 + i32::from(job.pps.pic_init_qp_minus26) + i32::from(h.slice_qp_delta);
+    let settled = Settled::new(&weights, &refs, job.poc);
     Slice {
         kind,
         num,
@@ -259,6 +260,7 @@ fn slice_context<'a>(
         scales: &job.scales,
         refs,
         weights,
+        settled,
         poc: job.poc,
         pocs: job.pocs,
         structure: job.structure,
