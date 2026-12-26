@@ -3,6 +3,10 @@ use super::{exchange, serve};
 use pieria_ts::{Codec, Frame, StreamSetup, Writer};
 
 fn clip() -> Vec<u8> {
+    with_audio(2, &[33, 16, 4, 96, 140, 28])
+}
+
+fn with_audio(channels: u8, silence: &[u8]) -> Vec<u8> {
     let record = vec![
         1, 100, 16, 10, 255, 225, 0, 20, 103, 100, 16, 10, 172, 185, 45, 128, 136, 0, 0, 3, 0, 8,
         0, 0, 3, 1, 144, 32, 1, 0, 5, 104, 238, 15, 44, 139,
@@ -16,7 +20,7 @@ fn clip() -> Vec<u8> {
         StreamSetup {
             pid: 257,
             codec: Codec::Aac {
-                config: vec![0x11, 0x90],
+                config: vec![0x11, 0x80 | channels << 3],
             },
             language: None,
         },
@@ -51,7 +55,7 @@ fn clip() -> Vec<u8> {
                     pts,
                     dts: pts,
                     keyframe: true,
-                    data: &[33, 16, 4, 96, 140, 28],
+                    data: silence,
                 },
                 &mut ts,
             )
@@ -127,11 +131,18 @@ fn m2ts_transport_or_clock_damage_refuses_both_jobs() {
 
 // Sixteen encoded black pictures (IDR and fifteen predicted pictures)
 // repeated with silence. Pad with null packets to require a distant seek.
-fn movie() -> (Vec<u8>, usize) {
-    let record = vec![
-        1, 66, 192, 10, 255, 225, 0, 22, 103, 66, 192, 10, 218, 37, 176, 17, 0, 0, 3, 0, 1, 0, 0,
-        3, 0, 50, 15, 18, 38, 160, 1, 0, 4, 104, 206, 15, 200,
-    ];
+fn movie(film: bool) -> (Vec<u8>, usize) {
+    let record = if film {
+        vec![
+            1, 66, 192, 10, 255, 225, 0, 21, 103, 66, 192, 10, 218, 37, 176, 17, 0, 0, 3, 3, 233,
+            0, 0, 187, 128, 15, 18, 38, 160, 1, 0, 4, 104, 206, 15, 200,
+        ]
+    } else {
+        vec![
+            1, 66, 192, 10, 255, 225, 0, 22, 103, 66, 192, 10, 218, 37, 176, 17, 0, 0, 3, 0, 1, 0,
+            0, 3, 0, 50, 15, 18, 38, 160, 1, 0, 4, 104, 206, 15, 200,
+        ]
+    };
     let pictures: &[&[u8]] = &[
         &[
             0, 0, 0, 12, 101, 136, 132, 58, 38, 40, 0, 9, 2, 201, 215, 94,
@@ -169,12 +180,15 @@ fn movie() -> (Vec<u8>, usize) {
     .unwrap();
     let mut out = vec![];
     let mut middle = 0;
+    let count = if film { 15 } else { 16 };
+    let ticks = |i: i64| if film { (i * 15015 + 2) / 4 } else { i * 3600 };
+    let mut sound = 0;
     for group in 0..192 {
-        let start = group * 57600;
+        let start = group * count;
         let mut ts = vec![];
         writer.start_chunk(&mut ts);
-        for (i, &data) in pictures.iter().enumerate() {
-            let pts = start + i as i64 * 3600;
+        for (i, &data) in pictures.iter().take(count as usize).enumerate() {
+            let pts = ticks(start + i as i64);
             writer
                 .write_frame(
                     &Frame {
@@ -188,8 +202,9 @@ fn movie() -> (Vec<u8>, usize) {
                 )
                 .unwrap();
         }
-        for i in 0..30 {
-            let pts = start + i * 1920;
+        while sound < ticks(start + count) {
+            let pts = sound;
+            sound += 1920;
             writer
                 .write_frame(
                     &Frame {
@@ -221,7 +236,7 @@ fn movie() -> (Vec<u8>, usize) {
 
 #[test]
 fn distant_m2ts_requests_validate_their_own_idrs_and_transport() {
-    let (mut file, at) = movie();
+    let (mut file, at) = movie(false);
     let list = ["schedule-source", "0", "1", "--m2ts-window"];
     let read = |a: &str, b: &str, file: &[u8]| {
         exchange(&["segment-source", "0", "1", a, b, "--m2ts-window"], file)
@@ -264,5 +279,75 @@ fn distant_m2ts_requests_validate_their_own_idrs_and_transport() {
         // local packet or a predicted picture must fail without an answer.
         assert!(read("61440000000", "66560000000", &file).is_err());
         file[i] ^= mask;
+    }
+}
+
+#[test]
+fn fractional_movie_uses_absolute_frame_positions_for_distant_cuts() {
+    let (mut file, at) = movie(true);
+    let schedule: serde_json::Value = serde_json::from_slice(&serve(
+        &["schedule-source", "0", "1", "--m2ts-window"],
+        &file,
+    ))
+    .unwrap();
+    // A 15-frame group does not land on the same quarter tick each time.
+    let start = |group: i64| (group * 15 * 15015 + 2) / 4;
+    let ns = |tick: i64| tick * 100000 / 9;
+    for i in 0..192 {
+        assert_eq!(schedule["starts_ns"][i], ns(start(i as i64)));
+    }
+    assert_eq!(schedule["end_ns"], ns(start(192)));
+    let read = |a: i64, b: &str, file: &[u8]| {
+        exchange(
+            &[
+                "segment-source",
+                "0",
+                "1",
+                &ns(a).to_string(),
+                b,
+                "--m2ts-window",
+            ],
+            file,
+        )
+    };
+    for (i, end) in [(185, "end".to_owned()), (95, ns(start(103)).to_string())] {
+        let cut = read(start(i), &end, &file).unwrap();
+        let info = pieria_ts::read(&cut, &Default::default()).unwrap();
+        assert_eq!(
+            info.programs[0].streams[0].first_pts,
+            Some(126000 + start(i) as u64)
+        );
+        assert!(read(start(i) + 1, &end, &file).is_err());
+    }
+    let pes = at
+        + file[at..at + 192]
+            .windows(4)
+            .position(|v| v == [0, 0, 1, 224])
+            .unwrap();
+    file[pes + 13] ^= 2;
+    assert!(read(start(95), &ns(start(103)).to_string(), &file).is_err());
+}
+
+#[test]
+fn preserve_mono_and_surround_aac_and_reject_changes() {
+    for (channels, silence) in [
+        (1, &[1, 24, 32, 7][..]),
+        (
+            6,
+            &[
+                1, 24, 32, 1, 8, 128, 35, 4, 96, 35, 16, 4, 96, 140, 12, 35, 0, 0, 224,
+            ][..],
+        ),
+    ] {
+        let mut source = with_audio(channels, silence);
+        let cut = segment("first", "end", &source).unwrap();
+        let report = pieria_probe::probe(&cut, &Default::default()).unwrap();
+        let pieria_probe::Details::Audio(audio) = &report.streams[1].details else {
+            panic!()
+        };
+        assert_eq!(audio.channels, Some(u32::from(channels)));
+        let at = source.windows(2).rposition(|v| v == [0xff, 0xf1]).unwrap();
+        source[at + 3] ^= 64;
+        assert!(segment("first", "end", &source).is_err());
     }
 }

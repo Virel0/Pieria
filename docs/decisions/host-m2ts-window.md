@@ -27,3 +27,24 @@ Allow at most 22 bounded seek steps, 12 MiB of contiguous transport,
 source paths, background reads or additional network access.
 
 Date: 2026-12-24
+
+Update 2026-12-25
+
+For 24000/1001 fps, use 15015 quarter ticks per picture. Anchor both
+orders to the original first video PTS. Recover the whole-picture decode
+preroll from the first DTS. Round each absolute offset to the nearest
+tick, with ties away from zero. Reject any packet or proposed boundary
+off that grid. A local counter restarted at an IDR could change the phase
+of subsequent pictures. The schedule counts frames per group, so an odd
+group length can produce two different adjacent intervals in ticks.
+Short clips use the same clock. The host protocol and limits are unchanged.
+
+Update 2026-12-25
+
+Support AAC LC channel configurations 1, 2 and 6 at 48 kHz. Derive
+the writer setup from the opening probe and check each ADTS frame
+against it. Reject changed configurations and program configuration
+elements. Retain a trailing PES in a partial window when its explicit
+payload length is exactly satisfied. Continue dropping packets with
+an unknown length or any remaining bytes. This matters when the last
+complete PES contains several AAC frames and covers the cut boundary.
