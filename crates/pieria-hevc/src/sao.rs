@@ -14,9 +14,13 @@ use crate::plane::{Plane, Sample, Samples, lines, lines_mut};
 use crate::shared::Filled;
 use crate::simd;
 
+mod blocks;
+
+pub(crate) use blocks::{Area, band_line, band_lines, edge_line, edge_lines};
+
 /// `hPos` and `vPos` by `SaoEoClass` (table 8-13): the two neighbours an edge offset compares
 /// a sample with.
-const NEIGHBOURS: [[[i32; 2]; 2]; 4] = [
+pub(crate) const NEIGHBOURS: [[[i32; 2]; 2]; 4] = [
     [[-1, 0], [1, 0]],
     [[0, -1], [0, 1]],
     [[-1, -1], [1, 1]],
@@ -67,10 +71,10 @@ impl SampleOffset<'_> {
             Part::new(plane_cb, cb, to_cb, halves.clone()),
             Part::new(plane_cr, cr, to_cr, halves),
         ];
-        for p in &mut parts {
-            p.copy_all();
-        }
         if !self.sps.sample_adaptive_offset_enabled {
+            for p in &mut parts {
+                p.copy_all();
+            }
             return;
         }
         let (log2, wide) = (self.lay.ctb_log2, self.lay.ctbs_wide);
@@ -80,17 +84,27 @@ impl SampleOffset<'_> {
         for row in ys.start >> log2..ys.end.div_ceil(1 << log2) {
             for rs in row * wide..(row + 1) * wide {
                 let sao = pic.sao.get(rs).copied().unwrap_or_default();
-                if sao.kind == [0; 3] {
-                    continue;
-                }
-                let crossing = self.crossing(pic, rs);
+                let crossing = if sao.kind == [0; 3] {
+                    [[false; 3]; 3]
+                } else {
+                    self.crossing(pic, rs)
+                };
                 for (c, part) in parts.iter_mut().enumerate() {
                     let Some(b) = self.block(rs, c, part.ys.clone()) else {
                         continue;
                     };
-                    offset(part, &b, &sao, crossing, pic.bit_depth);
-                    if exempt {
-                        restore(pic, part, &b);
+                    let plain = sao.kind.get(c).is_none_or(|&kind| kind == 0);
+                    if !plain {
+                        part.copy_waiting(b.x, &b);
+                        offset(part, &b, &sao, crossing, pic.bit_depth);
+                        if exempt {
+                            restore(pic, part, &b);
+                        }
+                        part.waiting = b.x + b.w;
+                    }
+                    if b.x + b.w == part.plane.width {
+                        part.copy_waiting(b.x + b.w, &b);
+                        part.waiting = 0;
                     }
                 }
             }
@@ -173,6 +187,9 @@ struct Part<'a, S> {
     /// Where they go, starting at the first of them.
     out: &'a mut [S],
     ys: Range<usize>,
+    /// The first column of the coding tree blocks before this one that are still to be copied
+    /// as they are.
+    waiting: usize,
 }
 
 impl<'a, S: Sample> Part<'a, S> {
@@ -183,6 +200,7 @@ impl<'a, S: Sample> Part<'a, S> {
             src,
             out,
             ys,
+            waiting: 0,
         }
     }
 
@@ -201,6 +219,30 @@ impl<'a, S: Sample> Part<'a, S> {
         }
     }
 
+    /// Copies the columns waiting, those before column `x`, in the lines of `b`.
+    fn copy_waiting(&mut self, x: usize, b: &Block) {
+        let (from, to) = self.at(self.waiting, b.from);
+        let (n, stride) = (x - self.waiting, self.plane.width);
+        if n == 0 {
+            return;
+        }
+        // Whole lines are one run of samples.
+        let (w, stride, lines) = if n == stride {
+            let all = n * (b.to - b.from);
+            (all, all, 1)
+        } else {
+            (n, stride, b.to - b.from)
+        };
+        let area = Area {
+            at: from,
+            to,
+            stride,
+            w,
+            lines,
+        };
+        simd::copy_lines(self.src, self.out, area);
+    }
+
     /// Copies every line as it is.
     fn copy_all(&mut self) {
         let (from, _) = self.at(0, self.ys.start);
@@ -210,7 +252,7 @@ impl<'a, S: Sample> Part<'a, S> {
     }
 }
 
-/// Offsets `b`'s samples, copied before, as `sao` says; `crossing` tells which coding tree
+/// Writes `b`'s samples, offset as `sao` says; `crossing` tells which coding tree
 /// blocks around its own edge offsets may read.
 fn offset<S: Sample>(
     part: &mut Part<'_, S>,
@@ -267,31 +309,14 @@ fn band_offset<S: Sample>(
     (position, offsets): (u8, [i16; 4]),
     bit_depth: u32,
 ) {
-    let rows = lines_mut(out, to, stride, b.w).zip(lines(src, at, stride, b.w));
-    for (out, src) in rows.take(b.to - b.from) {
-        simd::band_line(src, out, position, offsets, bit_depth);
-    }
-}
-
-/// [`band_offset`] for a line. The twin of [`simd::band_line`].
-pub(crate) fn band_line<S: Sample>(
-    s: &[S],
-    out: &mut [S],
-    position: u8,
-    [o0, o1, o2, o3]: [i16; 4],
-    bit_depth: u32,
-) {
-    let shift = bit_depth - 5;
-    let most = (1i16 << bit_depth) - 1;
-    for (o, &s) in out.iter_mut().zip(s) {
-        let v = s.short();
-        // How many bands past the first offset's, the last band followed by the first.
-        let band = ((v >> shift) - i16::from(position)) & 31;
-        // A pick of each offset by a mask, which the compiler turns into vectors.
-        let pick = |of: i16, offset: i16| offset & -i16::from(band == of);
-        let offset = pick(0, o0) | pick(1, o1) | pick(2, o2) | pick(3, o3);
-        *o = S::from_short((v + offset).clamp(0, most));
-    }
+    let area = Area {
+        at,
+        to,
+        stride,
+        w: b.w,
+        lines: b.to - b.from,
+    };
+    simd::band_lines(src, out, area, position, offsets, bit_depth);
 }
 
 /// An edge offset (8-411 to 8-413): each sample compared with two neighbours along `class`'s
@@ -316,9 +341,9 @@ fn edge_offset<S: Sample>(
         .copied()
         .unwrap_or_default();
     let count = b.to - b.from;
-    for line in 0..count {
-        // Whether each neighbour of the first column, of those between, and of the last may be
-        // read: a neighbour above or below the block, or beside it, is another block's.
+    // Whether each neighbour of the first column of a line, of those between, and of the last may
+    // be read: a neighbour above or below the block, or beside it, is another block's.
+    let reach = |line: usize| {
         let mut may = [true; 3];
         for [dx, dy] in sides {
             let row = match dy {
@@ -335,44 +360,43 @@ fn edge_offset<S: Sample>(
             may[1] &= row[1];
             may[2] &= if dx > 0 { row[2] && !b.cut[0] } else { row[1] };
         }
-        let away = |[dx, dy]: [i32; 2]| dy as isize * stride as isize + dx as isize;
-        // Columns that may be offset, in runs: the first alone, those between, the last alone.
-        let runs = [0..1, 1..b.w - 1, b.w - 1..b.w];
-        for (run, _) in runs.into_iter().zip(may).filter(|(_, may)| *may) {
-            let first = at + line * stride + run.start;
-            let get = |away: isize| {
-                let from = first.checked_add_signed(away)?;
-                src.get(from..from + run.len())
-            };
-            let o = to + line * stride;
-            let (Some(s), Some(n0), Some(n1), Some(o)) = (
-                get(0),
-                get(away(sides[0])),
-                get(away(sides[1])),
-                out.get_mut(o + run.start..o + run.end),
-            ) else {
-                continue;
-            };
-            simd::edge_line([s, n0, n1], o, offsets, most);
+        may
+    };
+    let away = sides.map(|[dx, dy]| dy as isize * stride as isize + dx as isize);
+    // The lines between the first and the last all reach the same, and mostly those two as well.
+    let last = count - 1;
+    let [above, inner, below] = [0, last.min(1), last].map(reach);
+    let groups = if above == inner && inner == below {
+        [(0..count, inner), (0..0, inner), (0..0, inner)]
+    } else {
+        [(0..1, above), (1..last, inner), (last.max(1)..count, below)]
+    };
+    for (lines, may) in groups.into_iter().filter(|(lines, _)| !lines.is_empty()) {
+        // Columns that may be offset: those between with the first and the last where these may
+        // be too, or else the first alone and the last alone.
+        let [first, between, last] = may;
+        let runs = if between {
+            [usize::from(!first)..b.w - usize::from(!last), 0..0]
+        } else {
+            [0..usize::from(first), b.w - usize::from(last)..b.w]
+        };
+        if may != [true; 3] {
+            let rows = lines_mut(out, to, stride, b.w).zip(self::lines(src, at, stride, b.w));
+            for (out, src) in rows.take(lines.end).skip(lines.start) {
+                out.copy_from_slice(src);
+            }
         }
-    }
-}
-
-/// [`edge_offset`] for samples `s` whose neighbours are `n0` and `n1`. The twin of
-/// [`simd::edge_line`].
-pub(crate) fn edge_line<S: Sample>(
-    [s, n0, n1]: [&[S]; 3],
-    out: &mut [S],
-    [valley, up, down, peak]: [i16; 4],
-    most: i16,
-) {
-    let sign = |a: S, b: S| i16::from(a > b) - i16::from(a < b);
-    for (((o, &v), &a), &b) in out.iter_mut().zip(s).zip(n0).zip(n1) {
-        let e = sign(v, a) + sign(v, b);
-        // A pick of each offset by a mask, which the compiler turns into vectors.
-        let pick = |of: i16, offset: i16| offset & -i16::from(e == of);
-        let offset = pick(-2, valley) | pick(-1, up) | pick(1, down) | pick(2, peak);
-        *o = S::from_short((v.short() + offset).clamp(0, most));
+        for run in runs.into_iter().filter(|run| !run.is_empty()) {
+            let start = lines.start * stride + run.start;
+            let area = Area {
+                at: at + start,
+                to: to + start,
+                stride,
+                w: run.len(),
+                lines: lines.len(),
+            };
+            simd::edge_lines(src, out, area, away, offsets, most);
+        }
     }
 }
 

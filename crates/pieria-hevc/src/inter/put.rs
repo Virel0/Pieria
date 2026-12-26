@@ -6,6 +6,7 @@
 //! wraps there. None is below -16,880, so taking [`MIDDLE`] off, wrapping again, gives each
 //! exactly, as far from the middle of its range; what is worked out here adds it back.
 
+use super::interp::{Source, strips};
 use crate::plane::{Sample, lines_mut};
 
 /// The middle of what 14-bit predictions reach.
@@ -57,6 +58,34 @@ pub(crate) fn mean<S: Sample>(to: Target<'_, S>, p: &[i16], q: &[i16], w: usize,
             *s = S::from_short((sum >> shift).clamp(0, most));
         }
     }
+}
+
+/// Writes the mean of the `w` by `h` samples of `p` and `q`: what [`mean`] makes of them as
+/// predictions of 14 bits.
+pub(crate) fn of_samples<S: Sample>(
+    to: Target<'_, S>,
+    [p, q]: [Source<'_, S>; 2],
+    [w, h]: [usize; 2],
+) {
+    let strides = [p.stride, q.stride];
+    strips!(w, x, L => {
+        let mut out = to.data.get_mut(to.at + x..).unwrap_or_default();
+        let (mut a, mut b) = (p.from(0, x), q.from(0, x));
+        for _ in 0..h {
+            let (Some(line), Some(p), Some(q)) =
+                (out.first_chunk_mut::<L>(), a.first_chunk::<L>(), b.first_chunk::<L>())
+            else {
+                break;
+            };
+            *line = std::array::from_fn(|i| {
+                let [p, q] = [p, q].map(|v| v.get(i).map_or(0, |s| s.short()));
+                S::from_short((p + q + 1) >> 1)
+            });
+            out = out.get_mut(to.stride..).unwrap_or_default();
+            a = a.get(strides[0]..).unwrap_or_default();
+            b = b.get(strides[1]..).unwrap_or_default();
+        }
+    });
 }
 
 /// Writes the prediction `p` with its weight and offset (8-265). The twin of

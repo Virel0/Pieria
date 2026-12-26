@@ -27,8 +27,8 @@ fn run(
         y,
         w: 4,
         h: 4,
-        fx,
-        fy,
+        fx: fx.map(Taps::of),
+        fy: fy.map(Taps::of),
     };
     let mut out = vec![0; 16];
     let mut rows = vec![0; 4 * 11];
@@ -223,4 +223,42 @@ fn half_a_sample_both_ways_reaches_white() {
         put::one(to, &out[..1], 1, depth);
         assert_eq!(samples[0], most, "{depth} bits");
     }
+}
+
+#[test]
+fn the_mean_of_whole_samples_is_that_of_their_predictions() {
+    fn check<S: Sample>(bit_depth: u32) {
+        let most = (1i32 << bit_depth) - 1;
+        let samples = |by: i32| -> Vec<S> {
+            (0..80 * 70)
+                .map(|i| S::new([0, most, (i * by) & most][(i % 5).min(2) as usize]))
+                .collect()
+        };
+        let (p, q) = (samples(37), samples(91));
+        for [w, h] in [[2, 4], [4, 8], [6, 8], [12, 16], [24, 32], [64, 64]] {
+            let from = [&p, &q].map(|data| Source {
+                data,
+                at: 83,
+                stride: 80,
+            });
+            let mut predicted = [vec![0; w * h], vec![0; w * h]];
+            for (from, out) in from.iter().zip(&mut predicted) {
+                interp::block(*from, [w, h], [None, None], bit_depth, out, &mut []);
+            }
+            let (mut want, mut got) = (samples(3), samples(3));
+            let to = |data| Target {
+                data,
+                at: 5,
+                stride: 80,
+            };
+            put::mean(to(&mut want), &predicted[0], &predicted[1], w, bit_depth);
+            put::of_samples(to(&mut got), from, [w, h]);
+            for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                let at = format!("{w} by {h} at {bit_depth} bits, sample {i}");
+                assert_eq!(got.int(), want.int(), "{at}");
+            }
+        }
+    }
+    check::<u8>(8);
+    check::<u16>(10);
 }

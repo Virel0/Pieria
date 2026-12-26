@@ -60,6 +60,11 @@ shows a gain, and only under these rules:
   (`docs/benchmarks/2026-12-26-h264-cpu-ten-bits-speed.md`): most of a picture is not read
   before a small processor's caches would have dropped it. There the fence also comes before
   the store that says the rows are there, so a thread that sees them counted sees them whole.
+  Decided 2026-12-26, for HEVC's finished pictures (`docs/benchmarks/2026-12-26-hevc-cpu-films.md`):
+  one fence for a block of lines, not one a line, as a fence waits for every store before it;
+  only whole 64-byte cache lines are stored this way, since one stored in part goes to memory
+  in parts; and a picture's samples begin at a multiple of 64 bytes, so that the blocks it is
+  written in are whole cache lines.
 - **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
   registers, the function for the instructions may be the twin itself, inlined into a
   `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor

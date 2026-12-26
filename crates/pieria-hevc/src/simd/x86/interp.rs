@@ -9,7 +9,7 @@ use std::arch::x86_64::{
     _mm_sra_epi32, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
-use super::{Word, first, load, pair, put};
+use super::{first, load, pair, put};
 use crate::inter::interp::{Source, strips};
 
 /// The 16 bytes of an array.
@@ -43,10 +43,16 @@ fn word_pairs<const N: usize>(taps: &[i16; N]) -> [__m128i; 4] {
     out
 }
 
-/// The lines of `src` from column `x` on, as long as they last.
+/// The samples of `src` from column `x` of each line on, to the end of what there is: a register
+/// may take the start of the next line with a narrow block's.
 #[inline(always)]
 fn rows<'a, T>(src: Source<'a, T>, x: usize) -> impl Iterator<Item = &'a [T]> {
-    src.from(0, x).chunks(src.stride.max(1))
+    let mut rest = src.from(0, x);
+    std::iter::from_fn(move || {
+        let line = rest;
+        rest = rest.get(src.stride..).unwrap_or_default();
+        Some(line)
+    })
 }
 
 /// The lines of `out`, `w` across, from column `x` on.
@@ -56,8 +62,12 @@ fn places<const L: usize>(
     w: usize,
     x: usize,
 ) -> impl Iterator<Item = &mut [i16; L]> {
-    out.chunks_exact_mut(w)
-        .filter_map(move |l| l.get_mut(x..)?.first_chunk_mut::<L>())
+    let mut rest = out;
+    std::iter::from_fn(move || {
+        let (line, after) = std::mem::take(&mut rest).split_at_mut_checked(w)?;
+        rest = after;
+        line.get_mut(x..)?.first_chunk_mut::<L>()
+    })
 }
 
 /// The first numbers of `$line` where they lie, as a copy would have each load wait for two
@@ -196,131 +206,187 @@ fn across_eight_words<const N: usize>(
     _mm_blend_epi16::<0b1010_1010>(sums(0), _mm_slli_epi32::<16>(sums(1)))
 }
 
-/// The last eight lines read, the newest last; of four taps only the last four are used.
-type Near = [__m128i; 8];
+/// Numbers a filter down reads, a register of them at a time.
+pub(in crate::simd) trait Line: Copy + Default {
+    /// Whether they are bytes, whose sums 16 bits hold; the others' take 32.
+    const BYTES: bool;
 
-/// `near` with the oldest line gone and `new` read.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn next([_, b, c, d, e, f, g, h]: Near, new: __m128i) -> Near {
-    [b, c, d, e, f, g, h, new]
+    /// The 16 bytes `line` begins with, zeros past its end.
+    fn register(line: &[Self]) -> [i16; 8];
 }
 
-/// [`crate::simd::down_bytes`] with SSE4.1.
-#[target_feature(enable = "sse4.1")]
-pub(in crate::simd) fn down_bytes<const N: usize>(
-    src: Source<'_, u8>,
-    [w, h]: [usize; 2],
-    taps: &[i16; N],
-    out: &mut [i16],
-) {
-    let pairs = byte_pairs(taps);
-    strips!(w, x, L => {
-        let mut lines = rows(src, x);
-        let mut near = [_mm_setzero_si128(); 8];
-        for line in lines.by_ref().take(N - 1) {
-            near = next(near, load_bytes(&first(line, 0)));
-        }
-        for (out, line) in places::<L>(out, w, x).zip(lines).take(h) {
-            near = next(near, load_bytes(&first(line, 0)));
-            let low = byte_sums::<N, false>(&near, &pairs);
-            let high = if L > 8 {
-                byte_sums::<N, true>(&near, &pairs)
-            } else {
-                low
-            };
-            put(out, low, high);
-        }
-    });
-}
+impl Line for u8 {
+    const BYTES: bool = true;
 
-/// The sums of the first eight bytes of the lines `near`, or if `HIGH` the last, times the taps
-/// in `pairs`.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn byte_sums<const N: usize, const HIGH: bool>(near: &Near, pairs: &[__m128i; 4]) -> __m128i {
-    let products = |a: __m128i, b: __m128i, pair: __m128i| {
-        let beside = if HIGH {
-            _mm_unpackhi_epi8(a, b)
-        } else {
-            _mm_unpacklo_epi8(a, b)
-        };
-        _mm_maddubs_epi16(beside, pair)
-    };
-    let ([a, b, c, d, e, f, g, h], [ab, cd, ef, gh]) = (*near, *pairs);
-    let sum = _mm_add_epi16(products(e, f, ef), products(g, h, gh));
-    if N == 4 {
-        return sum;
+    #[inline(always)]
+    fn register(line: &[Self]) -> [i16; 8] {
+        let mut out = [0; 8];
+        let bytes: [Self; 16] = first(line, 0);
+        for (to, &pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            *to = i16::from_le_bytes(pair);
+        }
+        out
     }
-    _mm_add_epi16(sum, _mm_add_epi16(products(a, b, ab), products(c, d, cd)))
 }
 
-/// [`crate::simd::down_words`] with SSE4.1.
+impl Line for u16 {
+    const BYTES: bool = false;
+
+    #[inline(always)]
+    fn register(line: &[Self]) -> [i16; 8] {
+        // Samples of 10 bits are signed numbers too.
+        first(line, 0).map(|v: Self| v as i16)
+    }
+}
+
+impl Line for i16 {
+    const BYTES: bool = false;
+
+    #[inline(always)]
+    fn register(line: &[Self]) -> [i16; 8] {
+        first(line, 0)
+    }
+}
+
+/// Two lines' numbers in turns: the first half of a register of each, and the second.
+type Pair = [__m128i; 2];
+
+/// [`crate::simd::down_bytes`] and [`crate::simd::down_words`] with SSE4.1.
 #[target_feature(enable = "sse4.1")]
-pub(in crate::simd) fn down_words<T: Word, const N: usize>(
+pub(in crate::simd) fn down<T: Line, const N: usize>(
     src: Source<'_, T>,
     [w, h]: [usize; 2],
     taps: &[i16; N],
     shift: u32,
     out: &mut [i16],
 ) {
-    let (pairs, shift) = (word_pairs(taps), _mm_cvtsi32_si128(shift as i32));
+    let by = if T::BYTES {
+        byte_pairs(taps)
+    } else {
+        word_pairs(taps)
+    };
+    let shift = _mm_cvtsi32_si128(shift as i32);
     strips!(w, x, L => {
-        // Sixteen columns take twice the registers there are, so they go as twice eight.
-        for x in (x..x + L).step_by(8) {
-            let mut lines = rows(src, x);
-            let mut near = [_mm_setzero_si128(); 8];
-            for line in lines.by_ref().take(N - 1) {
-                near = next(near, load(&T::signed(first(line, 0))));
+        if L == 16 && !T::BYTES {
+            // Sixteen columns take twice the registers there are, so they go as twice eight.
+            for x in [x, x + 8] {
+                down_strip::<T, N, 8>(rows(src, x), places(out, w, x).take(h), &by, shift);
             }
-            for (out, line) in out.chunks_exact_mut(w).zip(lines).take(h) {
-                near = next(near, load(&T::signed(first(line, 0))));
-                let low = word_sums::<N, false>(&near, &pairs, shift);
-                let high = if L > 4 {
-                    word_sums::<N, true>(&near, &pairs, shift)
-                } else {
-                    low
-                };
-                // The low halves, not saturated: as the twin cuts them.
-                let kept = _mm_set1_epi32(0xFFFF);
-                let sums = _mm_packus_epi32(_mm_and_si128(low, kept), _mm_and_si128(high, kept));
-                let out = out.get_mut(x..).unwrap_or_default();
-                if L >= 8 {
-                    if let Some(out) = out.first_chunk_mut::<8>() {
-                        put(out, sums, sums);
-                    }
-                } else if let Some(out) = out.first_chunk_mut::<L>() {
-                    put(out, sums, sums);
-                }
-            }
+        } else {
+            down_strip::<T, N, L>(rows(src, x), places(out, w, x).take(h), &by, shift);
         }
     });
 }
 
-/// The sums in 32 bits, shifted down by `shift`, of the first four numbers of the lines
-/// `near`, or if `HIGH` the last, times the taps in `pairs`.
+/// `L` columns of [`down`], each line laid beside the next once: the pairs of lines a filter
+/// takes for one place are, but for the newest, those it took two places above.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn word_sums<const N: usize, const HIGH: bool>(
-    near: &Near,
-    pairs: &[__m128i; 4],
+fn down_strip<'a, 'b, T: Line + 'a, const N: usize, const L: usize>(
+    mut lines: impl Iterator<Item = &'a [T]>,
+    mut out: impl Iterator<Item = &'b mut [i16; L]>,
+    by: &[__m128i; 4],
     shift: __m128i,
-) -> __m128i {
-    let products = |a: __m128i, b: __m128i, pair: __m128i| {
-        let beside = if HIGH {
-            _mm_unpackhi_epi16(a, b)
-        } else {
-            _mm_unpacklo_epi16(a, b)
+) {
+    let zero = _mm_setzero_si128();
+    let mut last = zero;
+    // The pairs for the next line and for the one after it, the newest last.
+    let (mut these, mut others) = ([[zero; 2]; 3], [[zero; 2]; 3]);
+    for line in lines.by_ref().take(N - 1) {
+        let new = load(&T::register(line));
+        let [_, a, b] = these;
+        (these, others) = (others, [a, b, beside::<T, L>(last, new)]);
+        last = new;
+    }
+    // Two lines at a time, so that no pair moves from one register to another in between.
+    while let (Some(first), Some(line)) = (out.next(), lines.next()) {
+        let new = load(&T::register(line));
+        let pair = beside::<T, L>(last, new);
+        settle::<T, L>(sums::<T, N, L>(&these, pair, by), shift, first);
+        let [_, a, b] = these;
+        these = [a, b, pair];
+        let (Some(second), Some(line)) = (out.next(), lines.next()) else {
+            return;
         };
-        _mm_madd_epi16(beside, pair)
-    };
-    let ([a, b, c, d, e, f, g, h], [ab, cd, ef, gh]) = (*near, *pairs);
-    let sum = _mm_add_epi32(products(e, f, ef), products(g, h, gh));
-    let sum = if N == 4 {
-        sum
+        last = load(&T::register(line));
+        let pair = beside::<T, L>(new, last);
+        settle::<T, L>(sums::<T, N, L>(&others, pair, by), shift, second);
+        let [_, a, b] = others;
+        others = [a, b, pair];
+    }
+}
+
+/// Whether `L` columns of `T` take the second half of a register.
+#[inline(always)]
+const fn whole_register<T: Line, const L: usize>() -> bool {
+    L > if T::BYTES { 8 } else { 4 }
+}
+
+/// The lines `a` and `b` in turns; only as much of them as `L` columns take.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn beside<T: Line, const L: usize>(a: __m128i, b: __m128i) -> Pair {
+    let (low, high) = if T::BYTES {
+        (_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b))
     } else {
-        let more = _mm_add_epi32(products(a, b, ab), products(c, d, cd));
-        _mm_add_epi32(sum, more)
+        (_mm_unpacklo_epi16(a, b), _mm_unpackhi_epi16(a, b))
     };
-    _mm_sra_epi32(sum, shift)
+    [low, if whole_register::<T, L>() { high } else { low }]
+}
+
+/// The sums of the lines in `before` and `newest` times the taps in `by`: of four taps, only the
+/// last two pairs.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn sums<T: Line, const N: usize, const L: usize>(
+    before: &[Pair; 3],
+    newest: Pair,
+    by: &[__m128i; 4],
+) -> Pair {
+    let product = |v: __m128i, by: __m128i| {
+        if T::BYTES {
+            _mm_maddubs_epi16(v, by)
+        } else {
+            _mm_madd_epi16(v, by)
+        }
+    };
+    let add = |a: __m128i, b: __m128i| {
+        if T::BYTES {
+            _mm_add_epi16(a, b)
+        } else {
+            _mm_add_epi32(a, b)
+        }
+    };
+    let ([[a0, a1], [b0, b1], [c0, c1]], [d0, d1], [ab, cd, ef, gh]) = (*before, newest, *by);
+    let sum = |a: __m128i, b: __m128i, c: __m128i, d: __m128i| {
+        let sum = add(product(c, ef), product(d, gh));
+        if N == 4 {
+            return sum;
+        }
+        add(sum, add(product(a, ab), product(b, cd)))
+    };
+    let low = sum(a0, b0, c0, d0);
+    if whole_register::<T, L>() {
+        [low, sum(a1, b1, c1, d1)]
+    } else {
+        [low, low]
+    }
+}
+
+/// Writes sums: of bytes as they are, of others shifted down by `shift`.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn settle<T: Line, const L: usize>([low, high]: Pair, shift: __m128i, out: &mut [i16; L]) {
+    if T::BYTES {
+        return put(out, low, high);
+    }
+    // The low halves, not saturated: as the twin cuts them.
+    let kept = _mm_set1_epi32(0xFFFF);
+    let low = _mm_and_si128(_mm_sra_epi32(low, shift), kept);
+    let v = if whole_register::<T, L>() {
+        _mm_packus_epi32(low, _mm_and_si128(_mm_sra_epi32(high, shift), kept))
+    } else {
+        _mm_packus_epi32(low, low)
+    };
+    put(out, v, v);
 }

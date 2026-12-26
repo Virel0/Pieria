@@ -17,7 +17,7 @@ use pieria_core::{Error, Limits};
 use crate::layout::Layout;
 use crate::picture::{Motion, NO_SLICE, SliceInfo};
 use crate::plane::{Part, Samples};
-use crate::shared::Filled;
+use crate::shared::{Filled, spare_for_line};
 
 /// The buffers of a picture no longer needed.
 #[derive(Debug)]
@@ -105,10 +105,11 @@ impl Picture {
             None => (
                 // Fresh from the system, whose pages come zeroed as they are first written.
                 sizes.map(|n| {
+                    // With room to start each plane at a cache line.
                     if bit_depth > 8 {
-                        Samples::Words(vec![0; n])
+                        Samples::Words(vec![0; n + spare_for_line::<u16>()])
                     } else {
-                        Samples::Bytes(vec![0; n])
+                        Samples::Bytes(vec![0; n + spare_for_line::<u8>()])
                     }
                 }),
                 vec![Motion::default(); blocks],
@@ -117,9 +118,9 @@ impl Picture {
         };
         let planes = match planes {
             [Samples::Bytes(y), Samples::Bytes(cb), Samples::Bytes(cr)] => {
-                Planes::Bytes([y, cb, cr].map(Filled::new))
+                Planes::Bytes([y, cb, cr].map(Filled::aligned))
             }
-            [y, cb, cr] => Planes::Words([y, cb, cr].map(|s| Filled::new(s.into_words()))),
+            [y, cb, cr] => Planes::Words([y, cb, cr].map(|s| Filled::aligned(s.into_words()))),
         };
         Ok(Self {
             planes,
@@ -256,7 +257,12 @@ fn spare(pool: &Pool, sizes: [usize; 3], layout: &Layout, bit_depth: u32) -> Opt
     let mut pool = pool.lock().unwrap_or_else(PoisonError::into_inner);
     while let Some(spare) = pool.pop() {
         let mut planes = spare.planes.iter().zip(sizes);
-        if planes.all(|(p, n)| p.len() == n && p.suits(bit_depth))
+        let more = if bit_depth > 8 {
+            spare_for_line::<u16>()
+        } else {
+            spare_for_line::<u8>()
+        };
+        if planes.all(|(p, n)| p.len() == n + more && p.suits(bit_depth))
             && spare.motion.len() == blocks
             && spare.ctb_slice.len() == layout.ctbs()
         {

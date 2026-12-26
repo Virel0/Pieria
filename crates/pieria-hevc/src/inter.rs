@@ -4,10 +4,10 @@
 
 use pieria_headers::hevc::{PredWeight, PredWeightTable};
 
-use crate::finished::View;
+use crate::finished::{Picture, View};
 use crate::mvpred::Block;
 use crate::picture::Motion;
-use crate::plane::{Part, Plane, Sample, Samples, lines, lines_mut, of_either};
+use crate::plane::{Part, Plane, Sample, Samples, of_either};
 use crate::simd;
 use crate::slice::SliceDecoder;
 use crate::tools::Tool;
@@ -15,7 +15,7 @@ use crate::tools::Tool;
 pub(crate) mod interp;
 pub(crate) mod put;
 
-use interp::{Source, Taps};
+use interp::{Source, Taps, strips};
 use put::{Explicit, Target};
 
 /// The luma interpolation filter by quarter-sample position (table 8-11).
@@ -38,6 +38,23 @@ pub(crate) const CHROMA: [[i32; 8]; 8] = [
     [0, 0, -2, 16, 54, -4, 0, 0],
     [0, 0, -2, 10, 58, -2, 0, 0],
 ];
+
+/// The taps of the filters for luma's fractions, and those for chroma's; none for a whole place.
+static LUMA_TAPS: [Option<Taps>; 4] = taps(&LUMA);
+static CHROMA_TAPS: [Option<Taps>; 8] = taps(&CHROMA);
+
+const fn taps<const N: usize>(filters: &[[i32; 8]; N]) -> [Option<Taps>; N] {
+    let mut out = [None; N];
+    let mut i = 1;
+    while i < N {
+        #[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+        {
+            out[i] = Some(Taps::of(&filters[i]));
+        }
+        i += 1;
+    }
+    out
+}
 
 /// A slice's explicit prediction weights (7.4.7.3): for each list, entry and component, the
 /// weight and the offset at the samples' bit depth; and luma's and chroma's denominators.
@@ -93,20 +110,20 @@ impl Weights {
 
 /// A block to interpolate: where its top-left sample falls in the reference plane, in whole
 /// samples, its size, and the filters for its fractional position, if it has one.
-struct Fetch<'a> {
+struct Fetch {
     x: i32,
     y: i32,
     w: usize,
     h: usize,
-    fx: Option<&'a [i32; 8]>,
-    fy: Option<&'a [i32; 8]>,
+    fx: Option<Taps>,
+    fy: Option<Taps>,
 }
 
 /// The most samples across, or lines, a block and what its filters read around it take.
 const WINDOW: usize = 64 + 7;
 
 /// Samples after each line of a window that nothing is worked out from, so that vectors, which
-/// take whole registers, find samples there.
+/// take whole registers, find samples there, and whole registers can be written.
 const SPARE: usize = 32;
 
 /// Interpolates `f` from `src` into `out`, a line of `f.w` after another, at 14 bits
@@ -114,13 +131,13 @@ const SPARE: usize = 32;
 /// samples of a block that reaches outside the plane. Says whether it did.
 fn interpolate(
     src: View<'_>,
-    f: &Fetch<'_>,
+    f: &Fetch,
     bit_depth: u32,
     out: &mut [i16],
     rows: &mut [i16],
     window: &mut Samples,
 ) -> bool {
-    let taps = [f.fx, f.fy].map(|t| t.map(Taps::of));
+    let taps = [f.fx, f.fy];
     let [before, around] =
         [Taps::before, Taps::around].map(|n| taps.map(|t| t.as_ref().map_or(0, n)));
     let (x, y) = (f.x - before[0] as i32, f.y - before[1] as i32);
@@ -179,20 +196,34 @@ fn surround<S: Sample>(
     // The columns left of the plane, and those before the ones right of it.
     let left = (-x).clamp(0, w as i32) as usize;
     let right = (last_x + 1 - x).clamp(0, w as i32) as usize;
-    for (line, to) in lines_mut(window, 0, stride, w).take(h).enumerate() {
+    let start = x.clamp(0, last_x) as usize;
+    for (line, to) in window.chunks_exact_mut(stride).take(h).enumerate() {
         let line = (y + line as i32).clamp(0, last_y) as usize;
         let from = src.at(0, line);
         let Some(from) = data.get(from..from + src.width) else {
             return;
         };
-        let start = x.clamp(0, last_x) as usize;
-        let (before, rest) = to.split_at_mut(left.min(to.len()));
-        let (inside, after) = rest.split_at_mut(right.saturating_sub(left));
-        before.fill(from.first().copied().unwrap_or_default());
+        if left > 0 {
+            pad(to, left, from.first());
+        }
+        let inside = to.get_mut(left..right.max(left)).unwrap_or_default();
         if let Some(from) = from.get(start..start + inside.len()) {
             inside.copy_from_slice(from);
         }
-        after.fill(from.last().copied().unwrap_or_default());
+        if right < w {
+            let to = to.get_mut(right..).unwrap_or_default();
+            pad(to, w - right, from.last());
+        }
+    }
+}
+
+/// Fills the first `n` of `to` with `value`, and as many after them as make the count a multiple of
+/// sixteen.
+#[inline(always)]
+fn pad<S: Sample>(to: &mut [S], n: usize, value: Option<&S>) {
+    let sixteen = [value.copied().unwrap_or_default(); 16];
+    for to in to.as_chunks_mut::<16>().0.iter_mut().take(n.div_ceil(16)) {
+        *to = sixteen;
     }
 }
 
@@ -202,13 +233,28 @@ impl SliceDecoder<'_> {
         let bi = m.uses(0) && m.uses(1);
         self.wait_for(b, m);
         self.tools.hit(if bi { Tool::Bi } else { Tool::Uni });
+        // Each list's picture and vector, the same for all three components.
+        let refs = self.refs;
+        let from = [0, 1].map(|list| {
+            let (mv, idx) = m.of(list);
+            let picture = refs.lists.get(list)?.get(idx).filter(|_| m.uses(list))?;
+            Some((&**picture, mv, refs.entry(list, idx).long_term))
+        });
         for c in 0..3 {
             let sub = usize::from(c > 0);
             let area = [b.x >> sub, b.y >> sub, b.w >> sub, b.h >> sub];
+            if let [Some((p, mv, false)), Some((q, other, false))] = from
+                && self.mean_of(&[(p, mv), (q, other)], c, area)
+            {
+                continue;
+            }
             let mut copied = false;
-            for list in 0..2 {
-                if m.uses(list) {
-                    copied = self.predict_from(m, list, c, area, !bi);
+            for (list, from) in from.iter().enumerate() {
+                if let Some((picture, mv, long_term)) = *from {
+                    if long_term {
+                        self.tools.hit(Tool::LongTerm);
+                    }
+                    copied = self.predict_from(picture, mv, list, c, area, !bi);
                 }
             }
             if !copied {
@@ -233,31 +279,28 @@ impl SliceDecoder<'_> {
         }
     }
 
-    /// Predicts component `c` of the block at `area` from `list`'s picture into the scratch
-    /// predictions; or, where the block is the picture's samples as they are, with whole
+    /// Predicts component `c` of the block at `area` with vector `mv` of `list` from `picture`,
+    /// into the scratch predictions; or, where the block is the picture's samples as they are, with whole
     /// vectors, no weights and as the `only` prediction, copies them to their place and says so.
     fn predict_from(
         &mut self,
-        m: &Motion,
+        picture: &Picture,
+        mv: [i16; 2],
         list: usize,
         c: usize,
         [x, y, w, h]: [usize; 4],
         only: bool,
     ) -> bool {
-        let (mv, idx) = m.of(list);
-        let Some(picture) = self.refs.lists.get(list).and_then(|l| l.get(idx)) else {
-            return false;
-        };
         let Some(out) = self.scratch.predicted.get_mut(list) else {
             return false;
         };
         let src = picture.view(c);
         let (bits, mask, filters) = if c == 0 {
-            (2, 3, &LUMA[..])
+            (2, 3, &LUMA_TAPS[..])
         } else {
-            (3, 7, &CHROMA[..])
+            (3, 7, &CHROMA_TAPS[..])
         };
-        let [fx, fy] = mv.map(|v| filters.get((v & mask) as usize).filter(|_| v & mask != 0));
+        let [fx, fy] = mv.map(|v| filters.get((v & mask) as usize).copied().flatten());
         let fetch = Fetch {
             x: x as i32 + (i32::from(mv[0]) >> bits),
             y: y as i32 + (i32::from(mv[1]) >> bits),
@@ -273,9 +316,6 @@ impl SliceDecoder<'_> {
                 Tool::ChromaFraction
             });
         }
-        if self.refs.entry(list, idx).long_term {
-            self.tools.hit(Tool::LongTerm);
-        }
         if only
             && fx.is_none()
             && fy.is_none()
@@ -290,6 +330,45 @@ impl SliceDecoder<'_> {
             self.tools.hit(Tool::OutsideReference);
         }
         false
+    }
+
+    /// Writes component `c` of the block at `area` where both its predictions are the samples of
+    /// a picture as they are, with whole vectors and no weights, whose mean of 14 bits (8-263) is
+    /// that of the samples; or says it can't, with nothing written.
+    fn mean_of(
+        &mut self,
+        from: &[(&Picture, [i16; 2]); 2],
+        c: usize,
+        [x, y, w, h]: [usize; 4],
+    ) -> bool {
+        let (bits, mask) = if c == 0 { (2, 3) } else { (3, 7) };
+        let fraction = from.iter().any(|(_, [a, b])| (a | b) & mask != 0);
+        if fraction || self.refs.weights.is_some() {
+            return false;
+        }
+        let [p, q] = from.map(|(picture, mv)| {
+            let src = picture.view(c);
+            let x = usize::try_from(x as i32 + (i32::from(mv[0]) >> bits)).ok()?;
+            let y = usize::try_from(y as i32 + (i32::from(mv[1]) >> bits)).ok()?;
+            let inside = x + w <= src.width && y + h <= src.height;
+            inside.then(|| (src.samples, src.at(x, y), src.width))
+        });
+        let (Some(p), Some(q), Some(plane)) = (p, q, self.pic.planes.get_mut(c)) else {
+            return false;
+        };
+        let (at, stride) = (plane.at(x, y), plane.width);
+        match (p.0, q.0, &mut plane.samples) {
+            (Part::Bytes(a), Part::Bytes(b), Samples::Bytes(data)) => {
+                let from = [(a, p.1, p.2), (b, q.1, q.2)];
+                put::of_samples(Target { data, at, stride }, from.map(source), [w, h]);
+            }
+            (Part::Words(a), Part::Words(b), Samples::Words(data)) => {
+                let from = [(a, p.1, p.2), (b, q.1, q.2)];
+                put::of_samples(Target { data, at, stride }, from.map(source), [w, h]);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Writes the block at (`x`, `y`) of component `c` from the predictions of the lists `m`
@@ -311,9 +390,9 @@ impl SliceDecoder<'_> {
         of_either!(&mut plane.samples, data => {
             let to = Target { data, at, stride };
             match (explicit, m.uses(0), m.uses(1)) {
-                (None, true, true) => put::mean(to, p0, p1, w, depth),
-                (None, true, _) => put::one(to, p0, w, depth),
-                (None, ..) => put::one(to, p1, w, depth),
+                (None, true, true) => simd::put_mean(to, p0, p1, w, depth),
+                (None, true, _) => simd::put_one(to, p0, w, depth),
+                (None, ..) => simd::put_one(to, p1, w, depth),
                 (Some(e), true, true) => simd::put_weighted_mean(to, p0, p1, w, depth, e),
                 (Some(e), true, _) => simd::put_weighted(to, p0, w, depth, e.log2, e.lists[0]),
                 (Some(e), ..) => simd::put_weighted(to, p1, w, depth, e.log2, e.lists[1]),
@@ -329,16 +408,29 @@ impl SliceDecoder<'_> {
     }
 }
 
+/// The samples of `data` from `at` on, lines `stride` apart.
+fn source<S>((data, at, stride): (&[S], usize, usize)) -> Source<'_, S> {
+    Source { data, at, stride }
+}
+
 /// Copies the block `f`, at whole places of `src`, to (`x`, `y`) of `plane`; false, with nothing
 /// copied, if it reaches outside `src`.
-fn copy(src: View<'_>, f: &Fetch<'_>, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
+fn copy(src: View<'_>, f: &Fetch, plane: &mut Plane, [x, y]: [usize; 2]) -> bool {
     fn copy<S: Sample>(from: Source<'_, S>, to: Target<'_, S>, w: usize, h: usize) {
-        let from = lines(from.data, from.at, from.stride, w);
-        for (to, from) in lines_mut(to.data, to.at, to.stride, w).zip(from).take(h) {
-            for (t, &s) in to.iter_mut().zip(from) {
-                *t = s;
+        // Widths known when compiled, so that no line takes a call.
+        strips!(w, x, L => {
+            let mut out = to.data.get_mut(to.at + x..).unwrap_or_default();
+            let mut rest = from.from(0, x);
+            for _ in 0..h {
+                let (Some(line), Some(near)) = (out.first_chunk_mut::<L>(), rest.first_chunk())
+                else {
+                    break;
+                };
+                *line = *near;
+                out = out.get_mut(to.stride..).unwrap_or_default();
+                rest = rest.get(from.stride..).unwrap_or_default();
             }
-        }
+        });
     }
     let (Ok(fx), Ok(fy)) = (usize::try_from(f.x), usize::try_from(f.y)) else {
         return false;
