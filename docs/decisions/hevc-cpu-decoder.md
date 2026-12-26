@@ -106,13 +106,19 @@ came after it, and the video jobs of the command line take it (`hevc-cpu-path.md
   included, need not know. ffmpeg's C code wraps in some of these cases and hardware doesn't
   (`docs/observations/hevc-ffmpeg-interpolation.md`).
 - **Vector code by hand only on x86-64,** in `src/simd.rs` (`simd.md`): SSE4.1 for the
-  interpolation filters and for the inverse DCT's stages of 8 samples and more, whose sums of
-  products the compiler doesn't turn into the instructions for them; for angular intra
-  prediction, weighted prediction, deblocking and sample adaptive offset; and for storing
-  finished samples past the caches, which at the default threads is what memory bandwidth
-  limits. Everywhere else, and for all of it on aarch64, what the compiler makes of the plain
-  Rust was as fast (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`,
+  interpolation filters and for the inverse transforms' stages, whose sums of products the
+  compiler doesn't turn into the instructions for them; for angular intra prediction, plain
+  and weighted prediction, adding a residual, deblocking and sample adaptive offset; and for
+  storing finished samples past the caches, which at the default threads is what memory
+  bandwidth limits. Everywhere else, and for all of it on aarch64, what the compiler makes of
+  the plain Rust was as fast (`docs/benchmarks/2026-12-23-hevc-cpu-sse41.md`,
   `docs/benchmarks/2026-12-23-hevc-cpu-x86-64.md`).
+- **What a film needs was settled by kind** (Decided 2026-12-26,
+  `docs/benchmarks/2026-12-26-hevc-cpu-films.md`): a film's pictures were coded again with the
+  encoder's tools switched off one at a time, and each stream decoded by Pieria and ffmpeg. No
+  part stood out, so many small ones changed: a decision is taken once for a block and not
+  once for each plane, line or sample, samples are written once where they go and not in a
+  block that is copied, and which neighbours an intra block has comes from a table.
 - **Deblocking takes eight lines at a time,** their vertical edges and then their horizontal
   ones, so the lines are still in the nearest cache for the second. A horizontal edge changes
   nothing below its third line, and the vertical edges after it are of lines further down, so
@@ -139,12 +145,14 @@ came after it, and the video jobs of the command line take it (`hevc-cpu-path.md
   - Wavefronts and tiles aren't decoded in parallel within a picture: at the default count
     pictures alone keep the processors busy, and most streams have neither.
 - **Speed is not yet what the speed rule asks everywhere** (`speed-and-memory.md`). At the
-  default threads the decoder takes less time and memory than ffmpeg's on aarch64. On x86-64
-  it takes less memory, and less time on two of the four streams timed, as much on a third
-  within 1 %, and 2 % more on the noisy one
-  (`docs/benchmarks/2026-12-23-hevc-cpu-x86-64.md`, after `2026-12-23-hevc-cpu-first.md`,
-  `2026-12-23-hevc-cpu-one-thread.md`, `2026-12-23-hevc-cpu-sse41.md` and
-  `2026-12-23-hevc-cpu-threads.md`). Until that gap is closed, no job is taken over from ffmpeg.
+  default threads the decoder takes less time and memory than ffmpeg's on aarch64. On x86-64 it
+  takes less memory, and on one film 2 to 13 % less processor time at 1080p and 2160p and 1 % more
+  at 2048x872 in 8 bits; on another, at 640x360, it takes 20 % more
+  (`docs/benchmarks/2026-12-26-hevc-cpu-films.md`, after
+  `2026-12-23-hevc-cpu-first.md`, `2026-12-23-hevc-cpu-one-thread.md`,
+  `2026-12-23-hevc-cpu-sse41.md`, `2026-12-23-hevc-cpu-threads.md` and
+  `2026-12-23-hevc-cpu-x86-64.md`). Until that gap is closed, no job is taken over from ffmpeg.
+  Changes to its speed are timed on films too (`bench/hevc_decode.py`).
 
 Why: Many of the files a video library holds are HEVC, and a server without a usable GPU has
 only the processor to decode them with. Writing the decoder from the specification keeps

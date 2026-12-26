@@ -14,13 +14,16 @@
 //! how many threads code it. For the same reason the numbers are made with nothing but
 //! additions, multiplications and divisions, which every machine rounds alike.
 
+mod ahead;
 mod model;
 mod scenes;
+mod stream;
 
 use std::collections::VecDeque;
 
 use model::{FACTORS, OFFSETS, of, place, power, times};
 use scenes::Scenes;
+use stream::Stream;
 
 use crate::params::Role;
 use crate::picture::Size;
@@ -39,6 +42,10 @@ const BEGIN: f64 = 0.4;
 
 /// The seconds the rate is to come right in, the pictures seen going on for as long.
 const AHEAD: f64 = 6.0;
+
+/// How many times what is in the buffer past [`FULL`], as far as less than the rate was spent, goes
+/// on top over [`AHEAD`]: what comes in while it is full is lost.
+const LOST: f64 = 4.0;
 
 /// The seconds over which a picture before still counts half for what the next ones may cost.
 const MEMORY: f64 = 3.0;
@@ -182,6 +189,7 @@ pub(crate) struct Control {
     /// Pictures given a quantiser since something new came.
     since: usize,
     scenes: Scenes,
+    stream: Option<Stream>,
     /// The quantiser P pictures have now, if any picture has been given one.
     base: Option<f64>,
 }
@@ -206,7 +214,16 @@ impl Control {
             short: 1.0,
             since: 0,
             scenes: Scenes::default(),
+            stream: None,
             base: None,
+        }
+    }
+
+    /// The same for pictures of `blocks` macroblocks, which are taken to be a film's.
+    pub(crate) fn of_film(self, blocks: usize) -> Self {
+        Self {
+            stream: Some(Stream::new(blocks, self.time)),
+            ..self
         }
     }
 
@@ -247,6 +264,9 @@ impl Control {
         let bits = size.bits as f64;
         let short = bits / size.estimate.max(1) as f64;
         self.short = short.clamp(1.0 + SHORT * (self.short - 1.0), MOST_SHORT);
+        if let Some(stream) = &mut self.stream {
+            stream.learn(load.role, qp, bits, self.time);
+        }
         if past.is_none() {
             self.learn(&load, qp, bits);
         }
@@ -342,8 +362,11 @@ impl Control {
             let guesses = self.flying.iter_mut().zip(guesses);
             guesses.for_each(|(f, guess)| f.past = Some(guess));
         }
-        let mut base = self.wanted(&load, after, target * AHEAD - debt);
+        let full = (held - FULL * buffer).min(-debt).max(0.0);
+        let mut base = self.wanted(&load, after, target * AHEAD - debt + LOST * full);
         base = self.scenes.towards(base, load.new, self.time);
+        let owed = (OWED * target - debt).max(0.0);
+        base = base.max(self.sustained(&load, after, owed, target * self.time));
         if let Some(before) = self.base.filter(|_| load.role != Role::Key) {
             let soon = self.since < LAG + SOON;
             let change = if soon { CHANGE_SOON } else { CHANGE };
@@ -404,32 +427,6 @@ impl Control {
         let known = 1.0 + after.len() as f64;
         let all = sum + bits(load) - each;
         (all * (AHEAD / self.time / known).max(1.0), most)
-    }
-
-    /// The quantiser at which this picture, the known ones and as many more like them and like
-    /// the ones before as there are in [`AHEAD`] seconds take `bits`.
-    fn wanted(&self, load: &Load, after: &[Load], bits: f64) -> f64 {
-        let (mut least, mut most) = (0.0, f64::from(MAX_QP));
-        let known = 1.0 + after.len() as f64;
-        let rest = (AHEAD / self.time - known).max(0.0);
-        for _ in 0..8 {
-            let middle = (least + most) / 2.0;
-            let at = |load: &Load| self.bits(load, middle + load.offset());
-            let all = std::iter::once(load).chain(after);
-            let sum: f64 = all.clone().map(at).sum();
-            let others = all.filter(|l| l.role != Role::Key);
-            let (some, count) = others.fold((0.0, 0.0), |(s, n), l| (s + at(l), n + 1.0));
-            // These and the ones before, half and half once enough are known.
-            let share = (self.weights / known).min(1.0);
-            let each = (some / f64::max(count, 1.0)) * (2.0 - share) / 2.0
-                + self.usually(middle) * share / 2.0;
-            if sum + rest * each > bits {
-                least = middle;
-            } else {
-                most = middle;
-            }
-        }
-        most
     }
 
     /// The bits a picture before takes on average with P pictures' quantiser at `base`: the less of
@@ -509,7 +506,16 @@ mod tests {
         load: impl Fn(usize) -> Load,
         scale: impl Fn(usize) -> f64,
     ) -> Vec<(u8, f64)> {
-        let mut control = Control::new(rate, 0.04);
+        drive(&mut Control::new(rate, 0.04), count, load, scale)
+    }
+
+    /// The same of a control as it is.
+    fn drive(
+        control: &mut Control,
+        count: usize,
+        load: impl Fn(usize) -> Load,
+        scale: impl Fn(usize) -> f64,
+    ) -> Vec<(u8, f64)> {
         let mut waiting = VecDeque::new();
         let mut out = Vec::new();
         for n in 0..count {
@@ -531,13 +537,13 @@ mod tests {
         out
     }
 
-    const RATE: Rate = Rate::Bits {
+    pub(super) const RATE: Rate = Rate::Bits {
         target: 1_000_000,
         most: 1_000_000,
         buffer: 2_000_000,
     };
 
-    fn p(n: usize) -> Load {
+    pub(super) fn p(n: usize) -> Load {
         let role = if n == 0 { Role::Key } else { Role::P };
         Load {
             role,
@@ -558,6 +564,63 @@ mod tests {
             let spread = settled.iter().max().unwrap() - settled.iter().min().unwrap();
             assert!(spread <= 2, "{scale}: {settled:?}");
         }
+    }
+
+    #[test]
+    fn a_hard_scene_has_what_the_stream_can_spare_and_no_more() {
+        // The stream is taken to be so easy that the scene might have all of it.
+        let easy = |rate| Control::new(rate, 0.04).of_film(1);
+        let first = |all: &[(u8, f64)]| all[..100].iter().map(|(_, bits)| bits).sum::<f64>();
+        let alone = run(RATE, 500, p, |_| 1.0);
+        let film = drive(&mut easy(RATE), 500, p, |_| 1.0);
+        let more = first(&film) / first(&alone);
+        assert!((1.05..1.3).contains(&more), "{more}");
+        // Where the buffer fills faster, no more is owed than is paid back.
+        let rate = Rate::Bits {
+            target: 1_000_000,
+            most: 4_000_000,
+            buffer: 2_000_000,
+        };
+        let film = drive(&mut easy(rate), 500, p, |_| 1.0);
+        let bits: f64 = film.iter().map(|(_, bits)| bits).sum();
+        assert!((21e6..21.7e6).contains(&bits), "{bits}");
+    }
+
+    #[test]
+    fn a_hard_scene_after_easy_ones_owes_no_more_either() {
+        // Coded about as finely as they were, it would take twice the rate, which the buffer has.
+        let rate = Rate::Bits {
+            target: 1_000_000,
+            most: 4_000_000,
+            buffer: 2_000_000,
+        };
+        let load = |n| Load {
+            cost: if n < 500 { 13_000.0 } else { 26_000.0 },
+            new: n == 500,
+            ..p(n)
+        };
+        let mut film = Control::new(rate, 0.04).of_film(1_000);
+        let all = drive(&mut film, 600, load, |_| 1.0);
+        let bits: f64 = all[500..].iter().map(|(_, bits)| bits).sum();
+        assert!((3.8e6..4.6e6).contains(&bits), "{bits}");
+    }
+
+    #[test]
+    fn what_a_full_buffer_would_lose_is_spent() {
+        // The stream is taken to be so hard that the scene is to save for it.
+        let mut hard = Control::new(RATE, 0.04).of_film(12_000);
+        let all = drive(&mut hard, 200, p, |_| 1.0);
+        let bits: f64 = all[100..].iter().map(|(_, bits)| bits).sum();
+        assert!((3.45e6..4e6).contains(&bits), "{bits}");
+        // Not where the rate has been spent and more comes in than that.
+        let rate = Rate::Bits {
+            target: 1_000_000,
+            most: 4_000_000,
+            buffer: 2_000_000,
+        };
+        let all = run(rate, 500, p, |_| 1.0);
+        let bits: f64 = all.iter().map(|(_, bits)| bits).sum();
+        assert!((19.5e6..20.3e6).contains(&bits), "{bits}");
     }
 
     #[test]

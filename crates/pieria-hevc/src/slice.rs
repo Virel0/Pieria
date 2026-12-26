@@ -89,6 +89,9 @@ pub(crate) struct Carried {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Params {
     pub(crate) bit_depth: u32,
+    /// For each of the nine coding tree blocks around the one being decoded, whether its blocks
+    /// are available to those of this one.
+    pub(crate) near: [[bool; 3]; 3],
     /// `QpBdOffsetY`, which chroma's equals at the bit depths decoded.
     pub(crate) qp_bd_offset: i32,
     pub(crate) ctb_log2: u32,
@@ -115,6 +118,7 @@ impl Params {
         let bit_depth = u32::from(sps.bit_depth_luma_minus8) + 8;
         Self {
             bit_depth,
+            near: [[false; 3]; 3],
             qp_bd_offset: 6 * i32::from(sps.bit_depth_luma_minus8),
             ctb_log2: sps.ctb_log2_size(),
             min_cb_log2: sps.min_cb_log2_size(),
@@ -271,6 +275,7 @@ impl SliceDecoder<'_> {
                 return Err(Corrupt); // a block another segment decoded
             }
             *slot = self.slice_index;
+            self.p.near = self.near(rs);
             if lay.starts_tile.get(rs) == Some(&true) || self.starts_wavefront_row(rs) {
                 self.carried.last_qp = self.p.slice_qp;
             }
@@ -325,23 +330,42 @@ impl SliceDecoder<'_> {
         }
     }
 
-    /// Whether the block at luma sample (`xn`, `yn`) is available to the one at (`xc`, `yc`)
-    /// (6.4.1): in the picture, decoded before it, and in its slice and tile.
+    /// Whether the block at luma sample (`xn`, `yn`) is available to the one at (`xc`, `yc`),
+    /// in the coding tree block being decoded (6.4.1): in the picture, decoded before it, and in
+    /// its slice and tile.
     #[inline]
     pub(crate) fn available(&self, xc: usize, yc: usize, xn: i32, yn: i32) -> bool {
-        if xn < 0 || yn < 0 {
+        // The picture may end inside any of them.
+        if xn >= self.lay.width as i32 || yn >= self.lay.height as i32 {
             return false;
         }
-        let (xn, yn) = (xn as usize, yn as usize);
-        if xn >= self.lay.width || yn >= self.lay.height {
-            return false;
-        }
-        let (c, n) = (self.lay.ctb_at(xc, yc), self.lay.ctb_at(xn, yn));
-        if c == n {
+        let log2 = self.p.ctb_log2;
+        // Which of the nine coding tree blocks around it is in, itself the fifth.
+        let across = (xn >> log2) - (xc >> log2) as i32 + 1;
+        let down = (yn >> log2) - (yc >> log2) as i32 + 1;
+        if [across, down] == [1; 2] {
+            let (xn, yn) = (xn as usize, yn as usize);
             return self.lay.within(xn, yn) <= self.lay.within(xc, yc);
         }
-        self.pic.ctb_slice.get(n) == Some(&self.slice_index)
-            && self.lay.tile_of(n) == self.lay.tile_of(c)
-            && self.lay.tile_scan(n) <= self.lay.tile_scan(c)
+        let row = self.p.near.get(down as usize);
+        row.and_then(|r| r.get(across as usize)) == Some(&true)
+    }
+
+    /// For each of the nine coding tree blocks around block `rs`, whether its blocks are
+    /// available to those of `rs`.
+    fn near(&self, rs: usize) -> [[bool; 3]; 3] {
+        let (lay, wide) = (self.lay, self.lay.ctbs_wide);
+        let (x, y) = (rs % wide, rs / wide);
+        let available = |n: usize| {
+            self.pic.ctb_slice.get(n) == Some(&self.slice_index)
+                && lay.tile_of(n) == lay.tile_of(rs)
+                && lay.tile_scan(n) <= lay.tile_scan(rs)
+        };
+        [0, 1, 2].map(|down| {
+            [0, 1, 2].map(|across| {
+                let (x, y) = (x + across, y + down);
+                (1..=wide).contains(&x) && y > 0 && available((y - 1) * wide + x - 1)
+            })
+        })
     }
 }

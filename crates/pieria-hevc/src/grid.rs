@@ -9,6 +9,8 @@ use pieria_core::{Error, Limits};
 pub(crate) struct Grid<T> {
     /// The lines held.
     data: Vec<T>,
+    /// A line of default values: new lines are copies of it, quicker than writing each value.
+    blank: Vec<T>,
     pub(crate) width: usize,
     pub(crate) height: usize,
     /// The first line held, and the first still needed.
@@ -29,6 +31,7 @@ impl<T: Copy + Default> Grid<T> {
         limits.elements(count, 0)?;
         limits.allocation(count.saturating_mul(size_of::<T>() as u64), 0)?;
         self.data.clear();
+        self.blank.resize(width, T::default());
         (self.width, self.height) = (width, height);
         (self.base, self.done) = (0, 0);
         Ok(())
@@ -50,8 +53,11 @@ impl<T: Copy + Default> Grid<T> {
             self.data.truncate(self.data.len() - at);
             self.base = from;
         }
-        self.data
-            .resize((end - self.base) * self.width, T::default());
+        let from = self.base + self.data.len() / self.width.max(1);
+        self.data.reserve((end - from) * self.width);
+        for _ in from..end {
+            self.data.extend_from_slice(&self.blank);
+        }
     }
 
     /// Says the lines above `line` are no longer needed.
@@ -99,15 +105,36 @@ impl<T: Copy + Default> Grid<T> {
     #[inline]
     pub(crate) fn each(&mut self, x: usize, y: usize, w: usize, h: usize, f: impl Fn(&mut T)) {
         let x1 = (x + w).min(self.width);
-        for row in y..y + h {
-            let at = self.start(row);
-            for v in self
-                .data
-                .get_mut(at + x.min(x1)..at + x1)
-                .unwrap_or_default()
-            {
-                f(v);
+        let w = x1 - x.min(x1);
+        let from = self
+            .data
+            .get_mut(y.wrapping_sub(self.base).saturating_mul(self.width)..);
+        let from = from.and_then(|d| d.get_mut(x..)).unwrap_or_default();
+        // Most blocks are of these widths, whose lines need no loop.
+        match w {
+            1 => Self::blocks::<1>(from, self.width, h, f),
+            2 => Self::blocks::<2>(from, self.width, h, f),
+            4 => Self::blocks::<4>(from, self.width, h, f),
+            8 => Self::blocks::<8>(from, self.width, h, f),
+            _ => {
+                for line in from.chunks_mut(self.width.max(1)).take(h) {
+                    line.iter_mut().take(w).for_each(&f);
+                }
             }
+        }
+    }
+
+    /// Changes the first `W` values of each of `h` lines `stride` apart, the first at the start
+    /// of `from`.
+    #[inline(always)]
+    fn blocks<const W: usize>(from: &mut [T], stride: usize, h: usize, f: impl Fn(&mut T)) {
+        let mut from = from;
+        for _ in 0..h {
+            let Some(line) = from.first_chunk_mut::<W>() else {
+                return;
+            };
+            line.iter_mut().for_each(&f);
+            from = from.get_mut(stride..).unwrap_or_default();
         }
     }
 }

@@ -161,7 +161,8 @@ pub fn encode<T>(
         anchor: None,
         coarser: 0.0,
         next: Next::default(),
-        control: Control::new(settings.rate, f64::from(den) / f64::from(num)),
+        control: Control::new(settings.rate, f64::from(den) / f64::from(num))
+            .of_film(shape.columns() * shape.rows()),
         sizes: VecDeque::new(),
         most,
     };

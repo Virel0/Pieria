@@ -3,6 +3,8 @@
 
 use super::stage::DST;
 use super::*;
+use crate::plane::Samples;
+use pieria_core::Limits;
 
 /// [`super::inverse`] on wider numbers, which these tests work in.
 fn inverse(
@@ -214,4 +216,57 @@ fn scaling_factors_repeat_each_list_entry_over_its_block() {
             .any(|(a, b)| a != b)
     );
     assert_eq!(f.of(2, 0, true), &[16; 16]);
+}
+
+#[test]
+fn a_first_coefficient_alone_adds_what_its_whole_transform_gives() {
+    let levels = [
+        i16::MIN,
+        -9000,
+        -700,
+        -64,
+        -1,
+        0,
+        1,
+        33,
+        64,
+        650,
+        9000,
+        i16::MAX,
+    ];
+    for (bit_depth, log2) in [8, 10]
+        .into_iter()
+        .flat_map(|b| (2..=5u32).map(move |l| (b, l)))
+    {
+        let (n, len) = (1usize << log2, 40 * 40);
+        let mut plane = Plane::new(40, 40, 0, &Limits::default()).unwrap();
+        let any = (0..len).map(|i| (i * 37 % (1 << bit_depth)) as u16);
+        plane.samples = if bit_depth == 8 {
+            Samples::Bytes(any.map(|v| v as u8).collect())
+        } else {
+            Samples::Words(any.collect())
+        };
+        for first in levels {
+            let mut coeffs = vec![0; n * n];
+            coeffs[0] = first;
+            let (mut residual, mut middle) = (vec![0; n * n], vec![0; n * n]);
+            let ends = [n - 1, n - 1];
+            super::inverse(
+                Kind::Dct,
+                &coeffs,
+                &mut residual,
+                &mut middle,
+                log2,
+                bit_depth,
+                ends,
+            );
+            let (mut want, mut got) = (plane.clone(), plane.clone());
+            add(&mut want, 4, 2, n, &residual, bit_depth);
+            add_flat(&mut got, 4, 2, n, flat(first, bit_depth), bit_depth);
+            for i in 0..len {
+                let at = format!("{first} at {bit_depth} bits, {n} across, sample {i}");
+                assert_eq!(got.samples.get(i), want.samples.get(i), "{at}");
+            }
+        }
+    }
 }

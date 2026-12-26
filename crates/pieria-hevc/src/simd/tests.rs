@@ -178,6 +178,35 @@ fn a_transform_stage_matches_its_twin() {
     }
 }
 
+fn residuals<S: Sample + std::fmt::Debug>(r: &mut Random, depth: u32) {
+    for n in [4, 8, 16, 32] {
+        if cfg!(miri) && n > 16 {
+            continue;
+        }
+        let (at, stride) = (r.below(4) as usize, n + r.below(9) as usize);
+        // The last line ends with the block's last sample.
+        let samples = numbers(r, at + stride * (n - 1) + n, 0, (1 << depth) - 1);
+        let samples: Vec<S> = samples.into_iter().map(S::new).collect();
+        let reach = [300, 32767][r.below(2) as usize];
+        let residual = numbers(r, n * n, -reach - 1, reach);
+        let residual: Vec<i16> = residual.iter().map(|&v| v as i16).collect();
+        let [mut a, mut b] = [samples.clone(), samples];
+        let [to_a, to_b] = [&mut a, &mut b].map(|data| Target { data, at, stride });
+        add_block(to_a, &residual, n, depth);
+        transform::add_block(to_b, &residual, n, depth);
+        assert_eq!(a, b, "{n}, {depth} bits");
+    }
+}
+
+#[test]
+fn adding_a_residual_matches_its_twin() {
+    let mut r = Random(0x5EED_0009);
+    for _ in 0..TIMES * 4 {
+        residuals::<u8>(&mut r, 8);
+        residuals::<u16>(&mut r, 10);
+    }
+}
+
 /// Samples of a picture `w` across, from `least` up to `most`: flat, with a step or a little
 /// noise, or any at all, so that every way to filter an edge is taken.
 fn picture<S: Sample>(r: &mut Random, w: usize, h: usize, most: i32) -> Vec<S> {
@@ -252,8 +281,15 @@ fn angles<S: Sample + std::fmt::Debug, const N: usize>(r: &mut Random, most: i32
         for swapped in [false, true] {
             let mut a = [[S::default(); N]; N];
             let mut b = a;
-            angular(&refs, angle, swapped, &mut a);
-            intra::angular(&refs, angle, swapped, &mut b);
+            fn whole<S, const N: usize>(block: &mut [[S; N]; N]) -> Target<'_, S> {
+                Target {
+                    data: block.as_flattened_mut(),
+                    at: 0,
+                    stride: N,
+                }
+            }
+            angular::<S, N>(&refs, angle, swapped, whole(&mut a));
+            intra::angular::<S, N>(&refs, angle, swapped, whole(&mut b));
             assert_eq!(a, b, "{N}, angle {angle}, {swapped}");
         }
     }
@@ -309,6 +345,18 @@ fn predictions<S: Sample + std::fmt::Debug>(r: &mut Random, [w, h]: [usize; 2], 
         |o| put_weighted_mean(to(o, at, stride), &p, &q, w, depth, e),
         |o| put::weighted_mean(to(o, at, stride), &p, &q, w, depth, e),
     );
+    same(
+        &room,
+        &what,
+        |o| put_one(to(o, at, stride), &p, w, depth),
+        |o| put::one(to(o, at, stride), &p, w, depth),
+    );
+    same(
+        &room,
+        &what,
+        |o| put_mean(to(o, at, stride), &p, &q, w, depth),
+        |o| put::mean(to(o, at, stride), &p, &q, w, depth),
+    );
 }
 
 #[test]
@@ -324,6 +372,38 @@ fn weighted_predictions_match_their_twins() {
             predictions::<u8>(&mut r, [w, h], 8);
             predictions::<u16>(&mut r, [w, h], 10);
         }
+    }
+}
+
+fn copies<S: Sample + std::fmt::Debug>(r: &mut Random, most: i32) {
+    let (w, lines) = (1 + r.below(40) as usize, 1 + r.below(5) as usize);
+    let stride = w + r.below(20) as usize;
+    let area = Area {
+        at: r.below(17) as usize,
+        to: r.below(17) as usize,
+        stride,
+        w,
+        lines,
+    };
+    let n = stride * lines + 17;
+    let src: Vec<S> = numbers(r, n, 0, most).into_iter().map(S::new).collect();
+    let mut out = vec![S::new(1); n];
+    let mut expected = out.clone();
+    for line in 0..lines {
+        for x in 0..w {
+            expected[area.to + line * stride + x] = src[area.at + line * stride + x];
+        }
+    }
+    copy_lines(&src, &mut out, area);
+    assert_eq!(out, expected, "{area:?}");
+}
+
+#[test]
+fn copied_lines_are_the_ones_asked_for() {
+    let mut r = Random(0x5EED_000A);
+    for _ in 0..TIMES * 40 {
+        copies::<u8>(&mut r, 255);
+        copies::<u16>(&mut r, 1023);
     }
 }
 
@@ -402,5 +482,35 @@ fn sample_offsets_match_their_twins() {
     for _ in 0..times(100) {
         offsets::<u8>(&mut r, 8);
         offsets::<u16>(&mut r, 10);
+    }
+}
+
+#[test]
+fn offsets_of_whole_lines_match_their_twins() {
+    use crate::twins::{Step, step};
+    let mut r = Random(0x5EED_000B);
+    for _ in 0..times(100) {
+        // Lines that fill cache lines whole, which go past the caches, and others.
+        let stride = if r.one_in(2) {
+            64
+        } else {
+            1 + r.below(70) as usize
+        };
+        for bytes in [true, false] {
+            let most = if bytes { 255 } else { 1023 };
+            let from: Vec<u16> = picture(&mut r, stride, 5, most);
+            let by = numbers(&mut r, 4, -7, 7);
+            let offsets = Step::LineOffsets {
+                from: &from,
+                stride,
+                class: r.below(4) as usize,
+                band: r.one_in(2).then(|| r.below(32) as u8),
+                offsets: [by[0], by[1], by[2], by[3]].map(|v| v as i16),
+                aligned: r.one_in(2),
+            };
+            let room = vec![0; from.len()];
+            let [vector, twin] = [true, false].map(|v| step(v, bytes, offsets, &room));
+            assert_eq!(vector, twin, "{offsets:?}");
+        }
     }
 }
