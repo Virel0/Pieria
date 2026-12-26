@@ -158,9 +158,16 @@ pub(crate) fn code_inter(
 /// About how many bits the levels of blocks of `size`, in scan order, take, with what says that
 /// there are any.
 pub(crate) fn level_bits(levels: &[i16], size: usize) -> u32 {
+    let (bits, _) = level_bits_and_sizes(levels, size);
+    bits
+}
+
+/// [`level_bits`], and the bits that any level's size has.
+#[inline(always)]
+pub(crate) fn level_bits_and_sizes(levels: &[i16], size: usize) -> (u32, u16) {
     // In halves of a bit: a zero before the last level takes one, a level its place, size and
     // sign. Set by BD-rate over the benchmark's clips, chroma counted.
-    let mut bits = 8;
+    let (mut bits, mut any) = (8, 0);
     for block in levels.chunks(size) {
         let count = block.iter().map(|&l| u16::from(l != 0)).sum::<u16>();
         let Some(last) = block.iter().rposition(|&l| l != 0) else {
@@ -168,12 +175,43 @@ pub(crate) fn level_bits(levels: &[i16], size: usize) -> u32 {
         };
         bits += last as u32 + 1 + 7 * u32::from(count);
         // Most blocks' levels are all of size 1, which adds nothing.
-        if block.iter().fold(0, |all, l| all | l.unsigned_abs()) > 1 {
+        let all = block.iter().fold(0, |all, l| all | l.unsigned_abs());
+        any |= all;
+        if all > 1 {
             let sizes = block.iter().take(last + 1).map(|l| l.unsigned_abs() | 1);
             bits += 4 * sizes.map(u16::ilog2).sum::<u32>();
         }
     }
-    bits / 2
+    (bits / 2, any)
+}
+
+/// About how many bins the levels of blocks of 16 take, the first `long` being those of 8x8
+/// blocks (9.3.2.3 and 9.3.3.1.3).
+pub(crate) fn level_bins(levels: &[i16], long: usize) -> u32 {
+    // The bins, and the places since the last level of an 8x8 block.
+    let (mut bins, mut empty) = (0, 0);
+    for (at, block) in levels.chunks(16).enumerate() {
+        if 16 * at >= long || at % 4 == 0 {
+            empty = 0;
+        }
+        let Some(last) = block.iter().rposition(|&l| l != 0) else {
+            empty += 16;
+            continue;
+        };
+        // Whether the block has any, whether each place up to the last has one and whether each of
+        // them is the last, which the last place needn't say.
+        bins += empty + if last == 15 { 15 } else { last as u32 + 2 };
+        empty = 15 - last as u32;
+        for size in block.iter().map(|l| u32::from(l.unsigned_abs())) {
+            // One for each step up to 15, then two for each doubling, and the sign.
+            bins += match size {
+                0 => 0,
+                1..15 => size + 2,
+                _ => 17 + 2 * (size - 14).ilog2(),
+            };
+        }
+    }
+    bins
 }
 
 /// Codes an Intra_16x16 macroblock's luma over `picture`, its prediction, which becomes its

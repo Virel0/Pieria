@@ -72,10 +72,21 @@ pub(crate) const ZERO_WORD: [u8; 3] = [0, 0, 3];
 /// three bytes and a 32nd of the samples' bits (7.4.2.10, 9.3.4.6). Large levels need them: their
 /// long prefixes take next to no bits.
 pub(crate) fn zero_words(bins: u64, bytes: usize, blocks: usize) -> usize {
-    const RAW_BITS: u64 = 384 * 8;
-    let past = (32 * bins).saturating_sub(RAW_BITS * blocks as u64);
-    let least = (3 * past).div_ceil(1024);
+    let least = least_bytes(bins, blocks as u64);
     least.saturating_sub(bytes as u64).div_ceil(3) as usize
+}
+
+/// The bytes a slice of `bins` bins and `blocks` macroblocks takes at least, padded or not.
+pub(crate) fn least_bytes(bins: u64, blocks: u64) -> u64 {
+    const RAW_BITS: u64 = 384 * 8;
+    let past = (32 * bins).saturating_sub(RAW_BITS * blocks);
+    (3 * past).div_ceil(1024)
+}
+
+/// The most bins a slice of `blocks` macroblocks and `bits` bits has without being padded past
+/// them: [`least_bytes`] the other way round.
+pub(crate) fn most_bins(bits: u64, blocks: u64) -> u64 {
+    (4 * bits + 288 * blocks) / 3
 }
 
 /// Adds to `out` a NAL unit of header byte `header` and payload `rbsp`, after a start code of
@@ -143,6 +154,8 @@ mod tests {
                 let bytes = bytes as u64;
                 assert!(within(bins, bytes + 3 * words, 99), "{bins} in {bytes}");
                 assert!(words == 0 || !within(bins, bytes + 3 * words - 3, 99));
+                let most = most_bins(8 * bytes, 99);
+                assert!(within(most, bytes, 99) && !within(most + 1, bytes, 99));
             }
         }
     }

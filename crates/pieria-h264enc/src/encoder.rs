@@ -102,10 +102,6 @@ struct Next {
     between: u32,
 }
 
-/// The coarsest quantiser of a picture that keeps back a sixteenth of the bits its level allows,
-/// for what it may be padded to ([`crate::bits::zero_words`]), which no estimate counts.
-const PADDED: u8 = 14;
-
 /// Runs `job` with an encoder for pictures of `settings`, coding on `threads` threads, the
 /// calling one among them. The stream is the same for every number of them.
 ///
@@ -392,14 +388,12 @@ impl Encoder<'_> {
             let shown = |r: &Arc<Picture>| r.header.since_key.abs_diff(header.since_key);
             reference.as_ref().map_or(0, shown).min(16) as i16
         });
-        let most = self.shape.most;
-        let kept = if quantiser.qp <= PADDED { most / 16 } else { 0 };
         let picture = Picture::new(
             &self.shape,
             header,
             (source, look),
             distance,
-            [quantiser.most.min(most - kept), quantiser.expected],
+            [quantiser.most.min(self.shape.most), quantiser.expected],
             (pool, self.settings.reconstruction),
         );
         let picture = Arc::new(picture);
@@ -482,5 +476,66 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_picture_is_estimated_with_its_padding() {
+        let settings = Settings {
+            width: 176,
+            height: 144,
+            frame_rate: (25, 1),
+            rate: Rate::Quantiser(20),
+            between: 0,
+            reconstruction: false,
+        };
+        // Black and white by turns, sample by sample.
+        let y: Vec<u8> = (0..176 * 144)
+            .map(|i| if (i / 176 + i) % 2 == 0 { 0 } else { 255 })
+            .collect();
+        let uv: Vec<u8> = (0..176 * 72)
+            .map(|i| if (i / 176 + i / 2) % 2 == 0 { 0 } else { 255 })
+            .collect();
+        encode(settings, Threads::new(2), &Limits::default(), |encoder| {
+            encoder.push(&Frame { y: &y, uv: &uv }, false)?;
+            encoder.finish()?;
+            let size = encoder.last.as_ref().and_then(|last| last.size.get());
+            let Size { bits, estimate } = *size.unwrap();
+            let times = bits as f64 / estimate as f64;
+            assert!(
+                (0.9..1.1).contains(&times),
+                "{bits}, estimated at {estimate}"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_comparison_that_stops_its_thread_is_an_error() {
+        let settings = Settings {
+            width: 64,
+            height: 48,
+            frame_rate: (25, 1),
+            rate: Rate::Quantiser(30),
+            between: 3,
+            reconstruction: false,
+        };
+        let (y, uv) = ([90; 64 * 48], [128; 64 * 24]);
+        let result = encode(settings, Threads::new(3), &Limits::default(), |encoder| {
+            let look = Arc::new(Look::impossible());
+            let costs = encoder
+                .flow
+                .compare(std::iter::once(Arc::clone(&look)), &look);
+            // One of the other threads takes it: this one would stop the test.
+            while !encoder.flow.failed() {
+                std::thread::yield_now();
+            }
+            assert!(costs.iter().all(|c| c.get().is_none()));
+            // Nothing that waits for lost work waits for ever.
+            let pushed = (0..20).try_for_each(|_| encoder.push(&Frame { y: &y, uv: &uv }, false));
+            assert!(matches!(pushed, Err(Error::Thread)), "{pushed:?}");
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Thread)), "{result:?}");
     }
 }

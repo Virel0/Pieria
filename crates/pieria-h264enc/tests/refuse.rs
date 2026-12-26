@@ -148,3 +148,27 @@ fn a_job_may_end_before_its_pictures_are_done() {
         assert_eq!(left, Err(Error::Truncated { at: 7 }));
     }
 }
+
+#[test]
+fn an_encoder_left_with_pictures_in_work_ends() {
+    let raw = moving("noise", 64, 48, 1);
+    let (y, uv) = raw.split_at(64 * 48);
+    for threads in [1, 2, 8] {
+        for count in [1, 7, 40] {
+            // By a job that returns, that fails and that stops.
+            let run = |end: fn() -> Result<(), Error>| {
+                encode(SETTINGS, Threads::new(threads), &Limits::default(), |e| {
+                    (0..count).try_for_each(|_| e.push(&Frame { y, uv }, false))?;
+                    end()
+                })
+            };
+            run(|| Ok(())).unwrap();
+            assert!(matches!(
+                run(|| Err(Error::Truncated { at: 7 })),
+                Err(Error::Truncated { at: 7 })
+            ));
+            let stopped = std::panic::catch_unwind(|| run(|| panic!("as the test asks")));
+            assert!(stopped.is_err());
+        }
+    }
+}

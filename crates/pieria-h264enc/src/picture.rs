@@ -3,11 +3,11 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::bits::{START_CODE, ZERO_WORD, nal, zero_words};
+use crate::bits::{START_CODE, ZERO_WORD, least_bytes, nal, zero_words};
 use crate::cabac::Coder;
 use crate::chain::{Chain, lock};
 use crate::deblock;
-use crate::edge::Line;
+use crate::edge::{Line, Measure};
 use crate::look::Look;
 use crate::mb::Mb;
 use crate::params::{Header, Role, Shape};
@@ -227,10 +227,9 @@ impl Picture {
                         let bytes = unit.len() - start - START_CODE;
                         let zeros = zero_words(bins, bytes, self.rows * self.columns);
                         unit.extend(std::iter::repeat_n(ZERO_WORD, zeros).flatten());
-                        let rows = self.lines.iter().map(|line| line.bits(self.columns));
                         let _ = self.size.set(Size {
                             bits: 8 * unit.len() as u64,
-                            estimate: rows.map(|[bits, _]| u64::from(bits)).sum(),
+                            estimate: self.estimate(),
                         });
                         let whole = self.reconstruct.then(|| self.reconstruction(shape));
                         let _ = self.output.0.set((unit, whole));
@@ -238,6 +237,17 @@ impl Picture {
                     }
                 });
         });
+    }
+
+    /// The bits it is estimated to take, padding and all, once its rows are coded.
+    fn estimate(&self) -> u64 {
+        let last = self.lines.last();
+        let all = |measure| {
+            let [taken, _] = last.map_or([0; 2], |last| last.all(measure, self.columns));
+            taken
+        };
+        let blocks = (self.rows * self.columns) as u64;
+        all(Measure::Bits).max(8 * least_bytes(all(Measure::Bins), blocks))
     }
 
     /// Deblocks a row, the macroblocks above it being `above`.

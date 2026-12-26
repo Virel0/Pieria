@@ -24,6 +24,7 @@ mod deblock;
 mod edge;
 mod encoder;
 mod flow;
+mod hold;
 mod interp;
 mod intra;
 mod look;

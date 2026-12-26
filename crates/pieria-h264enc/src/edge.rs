@@ -21,6 +21,8 @@ pub(crate) struct Bottom {
     /// About how many bits it and the macroblocks to its left take, and would at the picture's
     /// own quantiser.
     pub(crate) bits: [u32; 2],
+    /// Whether it or any that was known of when it was coded has more bins than its bits allow.
+    pub(crate) dense: bool,
 }
 
 /// A [`Bottom`] in words that any thread may write and read, which order nothing by themselves:
@@ -29,20 +31,42 @@ pub(crate) struct Bottom {
 #[repr(align(64))]
 struct Slot([AtomicU64; 8]);
 
+/// What macroblocks took, in bits or in bins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Measure {
+    Bits,
+    Bins,
+}
+
+/// What a macroblock and others before it took, and would at their picture's own quantiser, in
+/// bits and in bins.
+pub(crate) type Sums = [[u64; 2]; 2];
+
+/// What a slot has no room for: the sums of [`Line::all`], and [`Bottom::bits`] for bins.
+#[derive(Debug, Default)]
+struct More {
+    all: [[AtomicU64; 2]; 2],
+    bins: AtomicU64,
+}
+
 /// The bottoms of a macroblock row, and how many of them are there.
 #[derive(Debug, Default)]
 pub(crate) struct Line {
     slots: Vec<Slot>,
+    more: Vec<More>,
     done: AtomicUsize,
 }
 
 impl Line {
     /// The bytes a macroblock takes.
-    pub(crate) const MEMORY: usize = size_of::<Slot>();
+    pub(crate) const MEMORY: usize = size_of::<Slot>() + size_of::<More>();
 
     pub(crate) fn new(columns: usize) -> Self {
         Self {
             slots: std::iter::repeat_with(Slot::default)
+                .take(columns)
+                .collect(),
+            more: std::iter::repeat_with(More::default)
                 .take(columns)
                 .collect(),
             done: AtomicUsize::new(0),
@@ -59,8 +83,9 @@ impl Line {
         self.done.load(Ordering::Acquire)
     }
 
-    /// Adds the next macroblock's.
-    pub(crate) fn push(&self, bottom: &Bottom) {
+    /// Adds the next macroblock's, the bins up to it as [`Bottom::bits`] has the bits, and what
+    /// [`Line::all`] is to give.
+    pub(crate) fn push(&self, bottom: &Bottom, bins: [u32; 2], all: Sums) {
         let column = self.done.load(Ordering::Relaxed);
         let Some(Slot(words)) = self.slots.get(column) else {
             return;
@@ -76,7 +101,8 @@ impl Line {
         let [[a, b], [c, d]] = bottom.motion.map(|list| list.map(uses));
         // A mode takes four bits, and no cost is 0.
         let [m0, m1, m2, m3] = bottom.modes;
-        let info = [m0 | m1 << 4, m2 | m3 << 4, a | b << 1 | c << 2 | d << 3, 0];
+        let uses = a | b << 1 | c << 2 | d << 3;
+        let info = [m0 | m1 << 4, m2 | m3 << 4, uses, bottom.dense.into()];
         let info = [u32::from_le_bytes(info), bottom.direct.unwrap_or(0)];
         let [past, ahead] = vectors;
         let values = [
@@ -91,6 +117,12 @@ impl Line {
         ];
         for (word, value) in words.iter().zip(values) {
             word.store(value, Ordering::Relaxed);
+        }
+        if let Some(more) = self.more.get(column) {
+            for (place, all) in more.all.as_flattened().iter().zip(all.as_flattened()) {
+                place.store(*all, Ordering::Relaxed);
+            }
+            more.bins.store(together(bins), Ordering::Relaxed);
         }
         self.done.store(column + 1, Ordering::Release);
     }
@@ -108,7 +140,7 @@ impl Line {
             *y = *s;
         }
         let [info, direct] = apart(info);
-        let [m01, m23, uses, _] = info.to_le_bytes();
+        let [m01, m23, uses, dense] = info.to_le_bytes();
         let motion = |vectors: u64, uses: u8| {
             let [x, y] = unpacked(vectors).map(Motion::Moves);
             let [first, second] = [uses & 1 != 0, uses & 2 != 0];
@@ -122,14 +154,38 @@ impl Line {
             modes: [m01 & 15, m01 >> 4, m23 & 15, m23 >> 4],
             direct: (direct != 0).then_some(direct),
             bits: apart(bits),
+            dense: dense != 0,
         })
     }
 
-    /// The [`Bottom::bits`] of the first `count` macroblocks, once they are done.
-    pub(crate) fn bits(&self, count: usize) -> [u32; 2] {
-        let slot = count.checked_sub(1).and_then(|at| self.slots.get(at));
-        let bits = slot.map(|Slot([.., bits])| bits.load(Ordering::Relaxed));
-        apart(bits.unwrap_or(0))
+    /// What the first `count` macroblocks took and would at their picture's own quantiser, once
+    /// they are done.
+    pub(crate) fn row(&self, measure: Measure, count: usize) -> [u64; 2] {
+        let Some(at) = count.checked_sub(1) else {
+            return [0; 2];
+        };
+        let word = match measure {
+            Measure::Bits => self.slots.get(at).map(|Slot([.., bits])| bits),
+            Measure::Bins => self.more.get(at).map(|more| &more.bins),
+        };
+        apart(word.map_or(0, |word| word.load(Ordering::Relaxed))).map(u64::from)
+    }
+
+    /// The same of them and of all rows above, of each one macroblock more than of the one below
+    /// it as far as it goes: those that are known of when the last of them is coded.
+    pub(crate) fn all(&self, measure: Measure, count: usize) -> [u64; 2] {
+        let more = count.checked_sub(1).and_then(|at| self.more.get(at));
+        let Some(More {
+            all: [bits, bins], ..
+        }) = more
+        else {
+            return [0; 2];
+        };
+        let all = match measure {
+            Measure::Bits => bits,
+            Measure::Bins => bins,
+        };
+        all.each_ref().map(|sum| sum.load(Ordering::Relaxed))
     }
 }
 
@@ -177,6 +233,7 @@ mod tests {
                 modes: [0, 8, 2, 3],
                 direct: Some(1 << 24),
                 bits: [70_000, 90_000],
+                dense: true,
             },
             Bottom {
                 y,
@@ -185,15 +242,23 @@ mod tests {
                 modes: [2; 4],
                 direct: None,
                 bits: [1 << 30, u32::MAX],
+                dense: false,
             },
         ];
-        for (i, b) in bottoms.iter().enumerate() {
+        let bins = [[50_000, 1 << 31], [u32::MAX, 1]];
+        for (i, (b, bins)) in bottoms.iter().zip(bins).enumerate() {
             assert_eq!(line.done(), i);
-            line.push(b);
+            line.push(b, bins, [[i as u64, 1 << 40], [7, 8]]);
         }
         assert_eq!([0, 1].map(|i| line.get(i)), bottoms.map(Some));
         assert_eq!(line.get(2), None);
-        let sums = [[0; 2], [70_000, 90_000], [1 << 30, u32::MAX]];
-        assert_eq!([0, 1, 2].map(|n| line.bits(n)), sums);
+        let row = |measure| [0, 1, 2].map(|n| line.row(measure, n));
+        let bits = [[0; 2], [70_000, 90_000], [1 << 30, u32::MAX.into()]];
+        assert_eq!(row(Measure::Bits), bits);
+        let bins = [[0; 2], [50_000, 1 << 31], [u32::MAX.into(), 1]];
+        assert_eq!(row(Measure::Bins), bins);
+        let all = |measure| [0, 1, 2].map(|n| line.all(measure, n));
+        assert_eq!(all(Measure::Bits), [[0; 2], [0, 1 << 40], [1, 1 << 40]]);
+        assert_eq!(all(Measure::Bins), [[0; 2], [7, 8], [7, 8]]);
     }
 }

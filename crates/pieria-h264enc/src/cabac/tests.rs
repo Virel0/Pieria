@@ -160,3 +160,40 @@ fn bins_come_back_from_the_specifications_decoder() {
         assert_eq!(data[data.len() - 1] << (last % 8), 0x80);
     }
 }
+
+#[test]
+fn bins_are_estimated_near_enough() {
+    use super::residual::Category;
+    use crate::blocks::level_bins;
+    let mut s = 5;
+    for (category, size) in [(Category::Luma4x4, 16), (Category::Luma8x8, 64)] {
+        for few in [1, 2, 6, 40] {
+            for most in [1, 3, 14, 40, 2_000] {
+                // Blocks that have a level in one of `few` places, the first of them at the end.
+                let mut cabac = Cabac::new(Vec::new(), true, 26);
+                let mut levels = Vec::new();
+                for _ in 0..200 {
+                    let mut block = vec![0; size];
+                    for (at, level) in block.iter_mut().rev().enumerate() {
+                        if at == 0 || next(&mut s).is_multiple_of(few) {
+                            *level = 1 + (next(&mut s) % most) as i16;
+                        }
+                    }
+                    if size == 16 {
+                        cabac.coded_block_flag(category, 0, true);
+                    }
+                    cabac.residual_block(category, &block);
+                    levels.extend(block);
+                }
+                let (_, bins) = cabac.finish();
+                let long = if size == 64 { levels.len() } else { 0 };
+                let guess = level_bins(&levels, long);
+                let share = f64::from(guess) / bins as f64;
+                assert!(
+                    (0.95..1.05).contains(&share),
+                    "{size} {few} {most}: {share:.3}"
+                );
+            }
+        }
+    }
+}

@@ -83,6 +83,10 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   numbers say when the macroblocks done were the dear ones and the rest is cheaper, which saves a
   picture from going coarser for one costly patch. That is believed only of pictures allowed more
   than three times their modelled bits, as believing it of all let some come late.
+- **A step of the quantiser** is taken to save an eighth of the bits, and at a quantiser of 13 or
+  less a sixteenth: large levels lose only a bit each in six steps. With an eighth there too,
+  pictures a few rows tall passed their level's bits by up to 4 %. Bins are always taken to go
+  down by a sixteenth.
 - **Past the coarsest quantiser** a picture still has a way to take fewer bits: λ goes on growing
   as if there were quantisers up to 75, so that blocks and at last whole macroblocks go without
   levels that mend little for their bits, and intra macroblocks keep their means alone or nothing.
@@ -200,12 +204,14 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   - Ranges of levels, vectors and their differences, `mb_qp_delta`, and the transforms' sums
     (7.4.5, 8.5.10 to 8.5.13).
 - **Two things were wrong and are mended.** A picture may hold no more bins than its bytes and
-  macroblocks allow (7.4.2.10): textures at the finest quantisers held up to 18 % more, and are
-  now padded with `cabac_zero_word`s. For what that adds, which no estimate counts, a picture at
-  a quantiser of 14 or less keeps back a sixteenth of the bits its level allows. And from a
-  quantiser of 45 on, black predicted as white could take the inverse transform's sums past the 16
-  bits a decoder may hold them in (8.5.12 and 8.5.13). Such a block, and no other, now goes
-  without its last levels.
+  macroblocks allow (7.4.2.10), and large levels have many bins for their bits: black and white by
+  turns, sample by sample, needs about 40 % of the picture as `cabac_zero_word`s at every
+  quantiser from 0 to 30. Such pictures are now padded. The padding counts against the level and
+  the buffer, so what holds a picture to its bits counts bins too. They are estimated only where
+  a macroblock has a level past 8, as smaller ones can't have too many, and hold a picture back
+  only once it has more than its bits allow. And from a quantiser of 45 on,
+  black predicted as white could take the inverse transform's sums past the 16 bits a decoder may
+  hold them in (8.5.12 and 8.5.13). Such a block, and no other, now goes without its last levels.
 - **Not guarded:** `pic_order_cnt` passes its 32 bits after 2^30 pictures without a key picture,
   more than a year at 30 a second.
 - **Quality and speed are measured** by `bench/h264_speed.py` on synthetic clips against

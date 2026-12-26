@@ -124,6 +124,16 @@ impl Look {
         }
     }
 
+    /// One that can't be, of more rows than there is memory for: looking at it stops the thread.
+    #[cfg(test)]
+    pub(crate) fn impossible() -> Self {
+        Self {
+            columns: 1,
+            rows: 1 << 62,
+            ..Self::default()
+        }
+    }
+
     fn whole(&self) -> &Whole {
         self.whole.get_or_init(|| {
             let stride = SIDE * self.columns;

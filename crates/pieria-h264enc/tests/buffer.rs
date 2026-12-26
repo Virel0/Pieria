@@ -520,3 +520,106 @@ fn a_picture_padded_for_its_bins_decodes_and_keeps_to_its_level() {
     decoder.finish(&mut sink).unwrap();
     assert!(frames == common::shown(&coded), "the decoder differs");
 }
+
+/// Black and white by turns, sample by sample, in every plane of `count` pictures: levels so large
+/// that a picture is padded by a good part of its size at most quantisers.
+fn checkerboard((width, height): (u32, u32), count: u32) -> Vec<u8> {
+    let plane = |w: u32, h: u32, step: u32| {
+        let at = (0..h).flat_map(move |y| (0..w).map(move |x| (x / step, y)));
+        at.map(|(x, y)| if (x + y) % 2 == 1 { 255 } else { 0 })
+    };
+    let one = plane(width, height, 1).chain(plane(width, height / 2, 2));
+    one.collect::<Vec<u8>>().repeat(count as usize)
+}
+
+#[test]
+fn no_picture_takes_more_than_its_level_allows_with_its_padding() {
+    let mut worst = 0.0;
+    for (width, height) in [(176, 144), (352, 288)] {
+        let raw = checkerboard((width, height), 4);
+        for qp in [0, 8, 12, 16, 20, 22, 26, 30] {
+            let settings = Settings {
+                width,
+                height,
+                frame_rate: (5, 1),
+                rate: Rate::Quantiser(qp),
+                between: 0,
+                reconstruction: false,
+            };
+            let coded = encoded(settings, 0, 3, &raw).unwrap();
+            let padded = |c: &Coded| c.data.ends_with(&[0, 0, 3, 0, 0, 3]);
+            assert!(coded.iter().any(padded), "none was padded at {qp}");
+            // The level of these sizes and this rate allows half of the samples' bits.
+            let most = f64::from(width * height * 3 / 4);
+            let share = coded.iter().map(|c| c.data.len() as f64 / most);
+            let share = share.fold(0.0, f64::max);
+            println!("{width}x{height} at {qp}: {share:.3}");
+            worst = f64::max(worst, share);
+        }
+    }
+    assert!(worst <= 1.0, "{worst:.3}");
+}
+
+#[test]
+fn no_picture_of_few_rows_takes_more_than_its_level_allows() {
+    // Six rows: the last is begun before much is known of the others. At quantisers as fine as
+    // these a step coarser saves little.
+    let (width, height) = (1280, 96);
+    // Its level allows a quarter of the samples' bits.
+    let most = f64::from(width * height * 3 / 8);
+    let mut raw = Vec::new();
+    for f in 0..8 {
+        for (plane, step) in [(0, 1), (1, 2)] {
+            let at = (0..height as i64 / step).flat_map(|y| (0..width as i64).map(move |x| (x, y)));
+            raw.extend(at.map(|(x, y)| {
+                let (x, y, p) = (step * (x / step), step * y, plane * (1 + x % 2));
+                texture(((x + 31 * f) as f64, (y + 17 * f) as f64), 8.0, 5 + p) as u8
+            }));
+        }
+    }
+    let settings = Settings {
+        width,
+        height,
+        frame_rate: (170, 1),
+        rate: Rate::Quantiser(0),
+        between: 3,
+        reconstruction: false,
+    };
+    let coded = encoded(settings, 0, 4, &raw).unwrap();
+    let share = coded.iter().map(|c| c.data.len() as f64 / most);
+    let share = share.fold(0.0, f64::max);
+    println!("{share:.3}");
+    assert!(share <= 1.0, "{share:.3}");
+}
+
+#[test]
+fn no_picture_comes_late_for_its_padding() {
+    // A smooth picture, then black and white by turns, which change places in every picture.
+    let (width, height, rate) = (352, 96, 24);
+    let mut raw = Vec::new();
+    for f in 0..40 {
+        let sample = |x: u32, y: u32| match f {
+            0..18 => ((x + 2 * y) / 4) as u8,
+            _ => 255 * ((x + y + f) % 2) as u8,
+        };
+        raw.extend((0..height).flat_map(|y| (0..width).map(move |x| sample(x, y))));
+        raw.extend((0..height / 2).flat_map(|y| (0..width).map(move |x| sample(x / 2, y))));
+    }
+    let (most, buffer) = (5_544_000, 231_001);
+    let settings = Settings {
+        width,
+        height,
+        frame_rate: (rate, 1),
+        rate: Rate::Bits {
+            target: 1_108_800,
+            most,
+            buffer,
+        },
+        between: 3,
+        reconstruction: false,
+    };
+    let coded = encoded(settings, 0, 4, &raw).unwrap();
+    let left = least(&coded, (most as f64, buffer as f64), rate.into()) / buffer as f64;
+    println!("{left:.4}");
+    assert!(left >= 0.0, "{left:.4}");
+}
