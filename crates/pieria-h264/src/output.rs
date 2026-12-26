@@ -1,7 +1,9 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::sample::Kept;
+use std::io::Write;
+
+use crate::sample::{Kept, at_depth};
 use crate::store::View;
 
 /// A decoded picture, handed on in output order, as the GPU decoders hand theirs on.
@@ -18,12 +20,68 @@ pub struct Frame<'a> {
     /// Planar instead, the luma plane, then the Cb plane, then the Cr plane, where the decoder
     /// was asked for that ([`Decoder::set_planar`](crate::Decoder::set_planar)): above 8 bits
     /// each sample is then two bytes, little endian, as the number it is, in their low bits.
+    ///
+    /// Empty where the decoder was asked to leave the samples where they are
+    /// ([`Decoder::set_in_place`](crate::Decoder::set_in_place)), for [`Frame::write_planar`].
     pub data: &'a [u8],
     /// Its `PicOrderCnt()`.
     pub order: i32,
     /// The tag the caller gave the unit holding the picture's first slice
     /// ([`Decoder::set_tag`](crate::Decoder::set_tag)), if any.
     pub tag: Option<u64>,
+    /// The picture itself, finished, and the part of it handed on.
+    pub(crate) picture: (View<'a>, Crop),
+}
+
+/// The bytes [`Frame::write_planar`] gathers lines in before writing them: few enough to stay
+/// in a processor's nearest caches, where a whole frame would go to memory and back.
+const PIECE: usize = 1 << 16;
+
+impl Frame<'_> {
+    /// Writes the frame's samples to `out` as three planes, Y, Cb then Cr, as `data` holds them
+    /// after [`Decoder::set_planar`](crate::Decoder::set_planar), read from the decoded picture
+    /// a piece at a time rather than from a copy of all of it. Gives the writer's error.
+    pub fn write_planar(&self, out: &mut dyn Write) -> std::io::Result<()> {
+        let (view, crop) = self.picture;
+        at_depth!(view.bits(), S => write_planes::<S>(view, crop, out))
+    }
+}
+
+/// [`Frame::write_planar`] for samples `S`.
+fn write_planes<S: Kept>(view: View<'_>, crop: Crop, out: &mut dyn Write) -> std::io::Result<()> {
+    let mut piece = vec![0; PIECE];
+    let mut at = 0;
+    for line in planar_lines::<S>(view, crop) {
+        let bytes = size_of_val(line);
+        if at + bytes > piece.len() {
+            out.write_all(piece.get(..at).unwrap_or_default())?;
+            at = 0;
+            // A line longer than a piece, of a picture 32,768 samples wide or more.
+            if bytes > piece.len() {
+                piece.resize(bytes, 0);
+            }
+        }
+        at = put_line(&mut piece, at, line, 0);
+    }
+    out.write_all(piece.get(..at).unwrap_or_default())
+}
+
+/// The lines of the `crop` part of `picture`, those of Y, then of Cb, then of Cr; empty where the
+/// picture has none.
+fn planar_lines<'a, S: Kept>(picture: View<'a>, crop: Crop) -> impl Iterator<Item = &'a [S]> {
+    let [left, top, w, h] = crop;
+    let luma = (top..top + h).map(move |y| {
+        let line: &[S] = picture.luma(y);
+        line.get(left..left + w).unwrap_or_default()
+    });
+    let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
+    let chroma = (0..2).flat_map(move |comp| {
+        (ct..ct + ch).map(move |y| {
+            let line: &[S] = picture.chroma(comp, y);
+            line.get(cl..cl + cwid).unwrap_or_default()
+        })
+    });
+    luma.chain(chroma)
 }
 
 /// What a stream held besides the pictures decoded.
@@ -52,19 +110,30 @@ pub struct Stats {
 /// Where a picture's output rectangle lies: left, top, width and height in luma samples.
 pub(crate) type Crop = [usize; 4];
 
-/// Appends the samples of `line` to `out`: bytes at 8 bits, and above two bytes each, little
-/// endian, `up` bits up.
-fn append<S: Kept>(out: &mut Vec<u8>, line: &[S], up: u32) {
+/// Writes the samples of `line` over `out` from `at`: bytes at 8 bits, and above two bytes each,
+/// little endian, `up` bits up. Gives where they end; a line that doesn't fit isn't written.
+fn put_line<S: Kept>(out: &mut [u8], at: usize, line: &[S], up: u32) -> usize {
+    let end = at + size_of_val(line);
+    let Some(row) = out.get_mut(at..end) else {
+        return at;
+    };
     if S::BITS == 8 {
-        out.extend(line.iter().map(|s| s.int() as u8));
-        return;
+        for (d, s) in row.iter_mut().zip(line) {
+            *d = s.int() as u8;
+        }
+    } else {
+        for (d, &s) in row.as_chunks_mut::<2>().0.iter_mut().zip(line) {
+            *d = two_bytes(s, up);
+        }
     }
-    let at = out.len();
-    out.resize(at + 2 * line.len(), 0);
-    let row = out.get_mut(at..).unwrap_or_default();
-    for (d, &s) in row.as_chunks_mut::<2>().0.iter_mut().zip(line) {
-        *d = two_bytes(s, up);
-    }
+    end
+}
+
+/// Makes `out` as long as the samples of the `crop` part of a picture of samples `S`. What it
+/// held stays, to be written over: zeroing it for every frame would write it all twice.
+fn size_for<S>(out: &mut Vec<u8>, [_, _, w, h]: Crop) {
+    let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
+    out.resize(samples * size_of::<S>(), 0);
 }
 
 /// How far up P010 has samples `S`: at the top of 16 bits.
@@ -81,44 +150,37 @@ fn two_bytes<S: Kept>(s: S, up: u32) -> [u8; 2] {
 /// Writes the `crop` part of `picture`, a frame which is finished, to `out` as three planes, Y,
 /// Cb then Cr: each line copied as it is, with nothing to interleave.
 pub(crate) fn planar<S: Kept>(picture: View<'_>, crop: Crop, out: &mut Vec<u8>) {
-    let [left, top, w, h] = crop;
-    out.clear();
-    for y in top..top + h {
-        let line: &[S] = picture.luma(y);
-        append(out, line.get(left..left + w).unwrap_or_default(), 0);
+    size_for::<S>(out, crop);
+    let mut at = 0;
+    for line in planar_lines::<S>(picture, crop) {
+        at = put_line(out, at, line, 0);
     }
-    let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
-    for comp in 0..2 {
-        for y in ct..ct + ch {
-            let line: &[S] = picture.chroma(comp, y);
-            append(out, line.get(cl..cl + cwid).unwrap_or_default(), 0);
-        }
-    }
+    out.truncate(at);
 }
 
 /// Writes the `crop` part of `picture`, a frame which is finished, to `out`: as NV12 at 8 bits,
 /// as P010 above.
 pub(crate) fn semi_planar<S: Kept>(picture: View<'_>, crop: Crop, out: &mut Vec<u8>) {
     let [left, top, w, h] = crop;
-    out.clear();
+    size_for::<S>(out, crop);
+    let mut at = 0;
     for y in top..top + h {
         let line: &[S] = picture.luma(y);
-        append(
-            out,
-            line.get(left..left + w).unwrap_or_default(),
-            to_top::<S>(),
-        );
+        let line = line.get(left..left + w).unwrap_or_default();
+        at = put_line(out, at, line, to_top::<S>());
     }
     let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
-    let (bytes, up) = (if S::BITS > 8 { 2 } else { 1 }, to_top::<S>());
+    let (bytes, up) = (size_of::<S>(), to_top::<S>());
     for y in ct..ct + ch {
         let cb: &[S] = picture.chroma(0, y);
         let cr: &[S] = picture.chroma(1, y);
         let cb = cb.get(cl..cl + cwid).unwrap_or_default();
         let cr = cr.get(cl..cl + cwid).unwrap_or_default();
-        let at = out.len();
-        out.resize(at + 2 * bytes * cb.len().min(cr.len()), 0);
-        let row = out.get_mut(at..).unwrap_or_default();
+        let end = at + 2 * bytes * cb.len().min(cr.len());
+        let Some(row) = out.get_mut(at..end) else {
+            continue;
+        };
+        at = end;
         if S::BITS > 8 {
             for (pair, (&u, &v)) in row.as_chunks_mut::<4>().0.iter_mut().zip(cb.iter().zip(cr)) {
                 let ([a, b], [c, d]) = (two_bytes(u, up), two_bytes(v, up));
@@ -130,4 +192,5 @@ pub(crate) fn semi_planar<S: Kept>(picture: View<'_>, crop: Crop, out: &mut Vec<
             *pair = [u.int() as u8, v.int() as u8];
         }
     }
+    out.truncate(at);
 }
