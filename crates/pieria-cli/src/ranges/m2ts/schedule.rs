@@ -2,7 +2,21 @@
 //! about unseen pictures. Each requested interval must prove its own IDRs,
 //! complete presentation order and soundtrack before anything is written.
 use super::*;
-use pieria_ts::{AvcMap, avc_window};
+use pieria_ts::WindowMap;
+impl Mode {
+    fn tracks(
+        self,
+        bytes: &[u8],
+        limits: &Limits,
+        first: bool,
+        last: bool,
+    ) -> Result<(WindowMap, [Vec<Payload>; 2]), Error> {
+        match self {
+            Mode::Avc => pieria_ts::avc_window(bytes, limits, first, last),
+            Mode::Hevc => pieria_ts::hevc_window(bytes, limits, first, last),
+        }
+    }
+}
 
 const BLOCK: usize = 192 * 1024;
 const LIMIT: usize = 64 * BLOCK;
@@ -19,7 +33,8 @@ pub(in super::super) struct Schedule {
 
 struct Opening {
     size: u64,
-    tables: AvcMap,
+    tables: WindowMap,
+    mode: Mode,
     config: Config,
     origin: i64,
     video: i64,
@@ -46,19 +61,20 @@ impl Opening {
         source: &impl Source,
         limits: &Limits,
         blocks: usize,
+        mode: Mode,
     ) -> Result<(Self, Vec<Payload>), Error> {
         let size = source
             .size()
             .filter(|&n| n > LIMIT as u64 && n <= 64 << 30 && n.is_multiple_of(192))
             .ok_or_else(unsupported)?;
         let bytes = read(source, 0, blocks * BLOCK)?;
-        let (tables, [frames, audio]) = avc_window(&bytes, limits, true, false)?;
+        let (tables, [frames, audio]) = mode.tracks(&bytes, limits, true, false)?;
         let first = frames.first().ok_or_else(unsupported)?;
         let video = pts(first)?;
         let audio = pts(audio.first().ok_or_else(unsupported)?)?;
         let origin = audio.min(video);
-        let (_, clock, channels) = format(&pieria_probe::probe(&bytes, limits)?, first)?;
-        let config = Config::new(&first.data, limits)?;
+        let (_, clock, channels) = format(&pieria_probe::probe(&bytes, limits)?, first, mode)?;
+        let config = Config::new(mode, &first.data, limits)?;
         if video.abs_diff(audio) > 1920 || !config.picture(&first.data, limits)?.0 {
             return Err(unsupported());
         }
@@ -66,6 +82,7 @@ impl Opening {
             Self {
                 size,
                 tables,
+                mode,
                 config,
                 origin,
                 video,
@@ -139,7 +156,7 @@ impl Opening {
         if end.is_none() && !last {
             return Err(unsupported());
         }
-        let (map, tracks) = avc_window(&bytes, limits, at == 0, last)?;
+        let (map, tracks) = self.mode.tracks(&bytes, limits, at == 0, last)?;
         if map != self.tables {
             return Err(unsupported());
         }
@@ -156,8 +173,12 @@ impl Opening {
     }
 }
 
-pub(in super::super) fn schedule(source: &impl Source, limits: &Limits) -> Result<Schedule, Error> {
-    let (head, frames) = Opening::new(source, limits, 32)?;
+pub(in super::super) fn schedule(
+    source: &impl Source,
+    limits: &Limits,
+    mode: Mode,
+) -> Result<Schedule, Error> {
+    let (head, frames) = Opening::new(source, limits, 32, mode)?;
     let (mut last, mut period) = (0, None);
     for (i, p) in frames.iter().enumerate() {
         let frame = i64::try_from(i).map_err(|_| unsupported())?;
@@ -179,7 +200,7 @@ pub(in super::super) fn schedule(source: &impl Source, limits: &Limits) -> Resul
         })
         .ok_or_else(unsupported)?;
     let tail = read(source, head.size - (8 * BLOCK) as u64, 8 * BLOCK)?;
-    let (tables, [tail, _]) = avc_window(&tail, limits, false, true)?;
+    let (tables, [tail, _]) = mode.tracks(&tail, limits, false, true)?;
     let end = head.end(&tail)?;
     if head.tables != tables || end <= head.clock.presentation(last) - head.origin {
         return Err(unsupported());
@@ -208,23 +229,41 @@ fn ticks(time: i64) -> Result<i64, Error> {
     (ns(ticks) == time).then_some(ticks).ok_or_else(unsupported)
 }
 
+fn opening(source: &impl Source, limits: &Limits, mode: Mode) -> Result<Opening, Error> {
+    // Retry slow table repeats, never a host read failure.
+    match Opening::new(source, limits, 1, mode) {
+        Err(Error::Unsupported { .. }) => Opening::new(source, limits, 8, mode),
+        result => result,
+    }
+    .map(|o| o.0)
+}
+
+pub(in super::super) fn init(source: &impl Source, limits: &Limits) -> Result<Vec<u8>, Error> {
+    let head = opening(source, limits, Mode::Hevc)?;
+    let Config::Hevc(config) = head.config else {
+        return Err(unsupported());
+    };
+    config.init(head.channels)
+}
+
 pub(in super::super) fn window(
     source: &impl Source,
     limits: &Limits,
     from: Option<i64>,
     to: Option<i64>,
+    sequence: Option<u32>,
 ) -> Result<Vec<u8>, Error> {
     let start = from.map(ticks).transpose()?.unwrap_or(0);
     let stop = to.map(ticks).transpose()?;
     if stop.is_some_and(|e| !(1..=15 * SECOND).contains(&(e - start))) {
         return Err(unsupported());
     }
-    // Keep a larger opening available for slow table repeats or packed
-    // audio. A host read error cannot be retried on this pipe.
-    let (head, _) = match Opening::new(source, limits, 1) {
-        Err(Error::Unsupported { .. }) => Opening::new(source, limits, 8)?,
-        result => result?,
+    let mode = if sequence.is_some() {
+        Mode::Hevc
+    } else {
+        Mode::Avc
     };
+    let head = opening(source, limits, mode)?;
     if from.is_some() && start <= head.video - head.origin {
         return Err(unsupported());
     }
@@ -262,11 +301,13 @@ pub(in super::super) fn window(
     } else if at + count != frames.len() {
         return Err(unsupported());
     }
-    let group = frames.drain(at..at + count).collect();
-    let (mut samples, record, _) = pictures(group, first, head.clock, limits)?;
-    if record != head.config.record {
+    if let Config::Avc(config) = &head.config
+        && Avc::new(&frames.get(at).ok_or_else(unsupported)?.data, limits)?.record != config.record
+    {
         return Err(unsupported());
     }
+    let group = frames.drain(at..at + count).collect();
+    let (mut samples, _) = pictures(group, first, head.clock, limits, &head.config)?;
     for s in &mut samples {
         s.pts += first - head.origin;
         s.dts += first - head.origin;
@@ -285,5 +326,15 @@ pub(in super::super) fn window(
         head.channels,
     )?;
     samples.sort_by_key(|s| s.dts);
-    emit(samples, record, head.channels, from, to)
+    match (head.config, sequence) {
+        (Config::Avc(avc), None) => emit(samples, avc.record, head.channels, from, to),
+        (Config::Hevc(_), Some(seq)) => hevc::fragment(
+            &samples,
+            seq,
+            start,
+            end,
+            head.clock.decode(after) - head.origin,
+        ),
+        _ => Err(unsupported()),
+    }
 }

@@ -116,6 +116,9 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria probe-source
        pieria keyframes-source [STREAM]
        pieria keyframes-source STREAM --avc-idr
+       pieria schedule-source 0 1 --m2ts-hevc-window
+       pieria init-source 0 1 --m2ts-hevc-window
+       pieria fragment-source 0 1 first|START_NS end|END_NS SEQUENCE --m2ts-hevc-window
        pieria schedule-source 0 1 --m2ts-window
        pieria segment-source 0 1 first|START_NS end|END_NS --m2ts-window
        pieria keyframes-source 0 --m2ts-avc
@@ -239,16 +242,13 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
         [command, rest @ .., option]
-            if option == "--m2ts-avc"
-                && (command == "segment-source" || command == "keyframes-source") =>
+            if command.to_str().is_some_and(|v| v.ends_with("-source"))
+                && matches!(
+                    option.to_str(),
+                    Some("--m2ts-avc" | "--m2ts-window" | "--m2ts-hevc-window")
+                ) =>
         {
-            ranges::m2ts_job(command, rest, false)
-        }
-        [command, rest @ .., option]
-            if option == "--m2ts-window"
-                && (command == "schedule-source" || command == "segment-source") =>
-        {
-            ranges::m2ts_job(command, rest, true)
+            ranges::m2ts_job(command, rest, option)
         }
         [command, rest @ ..]
             if command == "segment-source"
