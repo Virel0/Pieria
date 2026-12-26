@@ -132,6 +132,10 @@ fn m2ts_transport_or_clock_damage_refuses_both_jobs() {
 // Sixteen encoded black pictures (IDR and fifteen predicted pictures)
 // repeated with silence. Pad with null packets to require a distant seek.
 fn movie(film: bool) -> (Vec<u8>, usize) {
+    groups(film, 192)
+}
+
+fn groups(film: bool, count_groups: i64) -> (Vec<u8>, usize) {
     let record = if film {
         vec![
             1, 66, 192, 10, 255, 225, 0, 21, 103, 66, 192, 10, 218, 37, 176, 17, 0, 0, 3, 3, 233,
@@ -183,7 +187,7 @@ fn movie(film: bool) -> (Vec<u8>, usize) {
     let count = if film { 15 } else { 16 };
     let ticks = |i: i64| if film { (i * 15015 + 2) / 4 } else { i * 3600 };
     let mut sound = 0;
-    for group in 0..192 {
+    for group in 0..count_groups {
         let start = group * count;
         let mut ts = vec![];
         writer.start_chunk(&mut ts);
@@ -220,7 +224,7 @@ fn movie(film: bool) -> (Vec<u8>, usize) {
         }
         writer.end_chunk(&mut ts);
         for packet in ts.as_chunks::<188>().0 {
-            if group == 96 && middle == 0 && packet[1] & 31 == 1 && packet[2] == 0 {
+            if group == count_groups / 2 && middle == 0 && packet[1] & 31 == 1 && packet[2] == 0 {
                 middle = out.len();
             }
             out.extend_from_slice(&[0; 4]);
@@ -350,4 +354,41 @@ fn preserve_mono_and_surround_aac_and_reject_changes() {
         source[at + 3] ^= 64;
         assert!(segment("first", "end", &source).is_err());
     }
+}
+
+#[test]
+fn m2ts_seeks_across_a_long_gap_between_video_timestamps() {
+    let (mut file, middle) = groups(false, 256);
+    let last = [
+        "segment-source",
+        "0",
+        "1",
+        "158720000000",
+        "end",
+        "--m2ts-window",
+    ];
+    let expected = serve(&last, &file);
+    // The first bisection probe now falls in the middle of a 1.125 MiB run
+    // with no PES start. Treating the missing clock as a later timestamp
+    // would move the search to the wrong half, beyond the 12 MiB cut budget.
+    let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
+    null.extend_from_slice(&[255; 184]);
+    file.splice(middle..middle, null.repeat(6144));
+    let (cut, requests) = super::counted_exchange(&last, &file).unwrap();
+    assert_eq!(cut, expected);
+    assert!(
+        requests <= 32,
+        "{requests} reads for one distant group range"
+    );
+
+    let first = [
+        "segment-source",
+        "0",
+        "1",
+        "first",
+        "5120000000",
+        "--m2ts-window",
+    ];
+    let (_, requests) = super::counted_exchange(&first, &file).unwrap();
+    assert!(requests <= 6, "{requests} reads including the opening");
 }

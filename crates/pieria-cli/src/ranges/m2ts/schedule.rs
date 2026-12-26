@@ -21,6 +21,9 @@ impl Mode {
 const BLOCK: usize = 192 * 1024;
 const LIMIT: usize = 64 * BLOCK;
 const STEP: usize = BLOCK / 4;
+// A host read carries at most 256 KiB. Check clocks on the original
+// 48 KiB boundaries even when several steps travel together.
+const BATCH: usize = 5 * STEP;
 const SECOND: i64 = 90_000;
 const DAY: i64 = 86_400 * SECOND;
 
@@ -56,24 +59,32 @@ fn dts(p: &Payload) -> Result<i64, Error> {
         .ok_or_else(unsupported)
 }
 
+fn size(source: &impl Source) -> Result<u64, Error> {
+    source
+        .size()
+        .filter(|&n| n > LIMIT as u64 && n <= 64 << 30 && n.is_multiple_of(192))
+        .ok_or_else(unsupported)
+}
+
+fn extend(source: &impl Source, bytes: &mut Vec<u8>, at: u64, count: usize) -> Result<(), Error> {
+    let before = bytes.len();
+    bytes.resize(before + count, 0);
+    read_exact_at(source, at, bytes.get_mut(before..).ok_or_else(unsupported)?)
+}
+
 impl Opening {
-    fn new(
-        source: &impl Source,
+    fn parse(
+        size: u64,
+        bytes: &[u8],
         limits: &Limits,
-        blocks: usize,
         mode: Mode,
     ) -> Result<(Self, Vec<Payload>), Error> {
-        let size = source
-            .size()
-            .filter(|&n| n > LIMIT as u64 && n <= 64 << 30 && n.is_multiple_of(192))
-            .ok_or_else(unsupported)?;
-        let bytes = read(source, 0, blocks * BLOCK)?;
-        let (tables, [frames, audio]) = mode.tracks(&bytes, limits, true, false)?;
+        let (tables, [frames, audio]) = mode.tracks(bytes, limits, true, false)?;
         let first = frames.first().ok_or_else(unsupported)?;
         let video = pts(first)?;
         let audio = pts(audio.first().ok_or_else(unsupported)?)?;
         let origin = audio.min(video);
-        let (_, clock, channels) = format(&pieria_probe::probe(&bytes, limits)?, first, mode)?;
+        let (_, clock, channels) = format(&pieria_probe::probe(bytes, limits)?, first, mode)?;
         let config = Config::new(mode, &first.data, limits)?;
         if video.abs_diff(audio) > 1920 || !config.picture(&first.data, limits)?.0 {
             return Err(unsupported());
@@ -94,6 +105,35 @@ impl Opening {
         ))
     }
 
+    // A large picture can fill an entire probe. Missing a PES start
+    // says nothing about its time. Look ahead under the same total search
+    // budget, without accepting the scanned bytes as a verified cut.
+    fn hint(
+        &self,
+        source: &impl Source,
+        mut at: u64,
+        budget: &mut usize,
+    ) -> Result<Option<u64>, Error> {
+        let mut left = 8 * BLOCK;
+        while left > 0 && at < self.size {
+            let batch = if left == 8 * BLOCK { STEP } else { BATCH };
+            let count = batch.min(left).min(
+                usize::try_from((self.size - at).min(BATCH as u64)).map_err(|_| unsupported())?,
+            );
+            *budget = budget.checked_sub(count).ok_or_else(unsupported)?;
+            let bytes = read(source, at, count)?;
+            if let Some(time) = self.tables.clock(&bytes)? {
+                return Ok(Some(time));
+            }
+            left -= count;
+            at += count as u64;
+        }
+        if at < self.size {
+            return Err(unsupported());
+        }
+        Ok(None)
+    }
+
     // Search by decode time, which remains ordered in streams with B pictures.
     // One second of lead permits a table repeat and a packed audio PES.
     fn offset(&self, source: &impl Source, start: i64) -> Result<u64, Error> {
@@ -102,22 +142,14 @@ impl Opening {
         }
         let target = self.origin + start - (self.video - self.clock.decode(0)) - SECOND;
         let (mut lo, mut hi) = (0, self.size.div_ceil(STEP as u64));
+        let mut budget = 22 * BLOCK;
         for _ in 0..22 {
             if hi - lo <= 1 {
                 return Ok(lo * STEP as u64);
             }
             let mid = (lo + hi) / 2;
             let at = mid * STEP as u64;
-            let count =
-                usize::try_from((self.size - at).min(BLOCK as u64)).map_err(|_| unsupported())?;
-            // A few packets suffice for small pictures. Extend only when
-            // the search lands in the middle of a larger video PES.
-            let prefix = count.min(32 * 192);
-            let mut clock = self.tables.clock(&read(source, at, prefix)?)?;
-            if clock.is_none() && count > prefix {
-                let rest = read(source, at + prefix as u64, count - prefix)?;
-                clock = self.tables.clock(&rest)?;
-            }
+            let clock = self.hint(source, at, &mut budget)?;
             if clock.is_some_and(|t| i64::try_from(t).is_ok_and(|t| t <= target)) {
                 lo = mid;
             } else {
@@ -133,22 +165,32 @@ impl Opening {
         limits: &Limits,
         start: i64,
         end: Option<i64>,
+        mut bytes: Vec<u8>,
     ) -> Result<[Vec<Payload>; 2], Error> {
         let at = self.offset(source, start)?;
-        let mut bytes = Vec::new();
-        while bytes.len() < LIMIT {
-            let pos = at + bytes.len() as u64;
-            if pos == self.size {
-                break;
+        // A cut at offset zero can consume the opening already checked.
+        if at != 0 {
+            bytes.clear()
+        }
+        let mut checked = 0;
+        while checked < LIMIT {
+            if checked == bytes.len() {
+                let pos = at + checked as u64;
+                if pos == self.size {
+                    break;
+                }
+                let count = usize::try_from((self.size - pos).min(BATCH as u64))
+                    .map_err(|_| unsupported())?;
+                extend(source, &mut bytes, pos, count.min(LIMIT - checked))?;
             }
-            let count =
-                usize::try_from((self.size - pos).min(STEP as u64)).map_err(|_| unsupported())?;
-            let next = read(source, pos, count)?;
-            let clock = self.tables.clock(&next)?;
-            bytes.extend_from_slice(&next);
+            let step = bytes.get(checked..).ok_or_else(unsupported)?;
+            let step = step.get(..STEP).unwrap_or(step);
+            let clock = self.tables.clock(step)?;
+            checked += step.len();
             if end.zip(clock).is_some_and(|(to, t)| {
                 i64::try_from(t).is_ok_and(|t| t >= self.origin + to + SECOND / 2)
             }) {
+                bytes.truncate(checked);
                 break;
             }
         }
@@ -178,7 +220,8 @@ pub(in super::super) fn schedule(
     limits: &Limits,
     mode: Mode,
 ) -> Result<Schedule, Error> {
-    let (head, frames) = Opening::new(source, limits, 32, mode)?;
+    let (head, frames) =
+        Opening::parse(size(source)?, &read(source, 0, 32 * BLOCK)?, limits, mode)?;
     let (mut last, mut period) = (0, None);
     for (i, p) in frames.iter().enumerate() {
         let frame = i64::try_from(i).map_err(|_| unsupported())?;
@@ -229,17 +272,23 @@ fn ticks(time: i64) -> Result<i64, Error> {
     (ns(ticks) == time).then_some(ticks).ok_or_else(unsupported)
 }
 
-fn opening(source: &impl Source, limits: &Limits, mode: Mode) -> Result<Opening, Error> {
-    // Retry slow table repeats, never a host read failure.
-    match Opening::new(source, limits, 1, mode) {
-        Err(Error::Unsupported { .. }) => Opening::new(source, limits, 8, mode),
-        result => result,
+fn opening(source: &impl Source, limits: &Limits, mode: Mode) -> Result<(Opening, Vec<u8>), Error> {
+    let size = size(source)?;
+    let mut bytes = Vec::new();
+    for blocks in [1, 3, 8] {
+        let before = bytes.len();
+        extend(source, &mut bytes, before as u64, blocks * BLOCK - before)?;
+        match Opening::parse(size, &bytes, limits, mode) {
+            Ok((head, _)) => return Ok((head, bytes)),
+            Err(Error::Unsupported { .. }) => continue,
+            Err(e) => return Err(e),
+        }
     }
-    .map(|o| o.0)
+    Err(unsupported())
 }
 
 pub(in super::super) fn init(source: &impl Source, limits: &Limits) -> Result<Vec<u8>, Error> {
-    let head = opening(source, limits, Mode::Hevc)?;
+    let (head, _) = opening(source, limits, Mode::Hevc)?;
     let Config::Hevc(config) = head.config else {
         return Err(unsupported());
     };
@@ -263,11 +312,11 @@ pub(in super::super) fn window(
     } else {
         Mode::Avc
     };
-    let head = opening(source, limits, mode)?;
+    let (head, prefix) = opening(source, limits, mode)?;
     if from.is_some() && start <= head.video - head.origin {
         return Err(unsupported());
     }
-    let [mut frames, audio] = head.tracks(source, limits, start, stop)?;
+    let [mut frames, audio] = head.tracks(source, limits, start, stop, prefix)?;
     let first = if start == 0 {
         head.video
     } else {
