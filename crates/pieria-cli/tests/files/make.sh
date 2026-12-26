@@ -224,3 +224,31 @@ done
 python3 split_fields.py mpeg2-fields-96x64.ts mpeg2-field-packets-96x64.ts timed
 python3 split_fields.py mpeg2-fields-96x64.ts mpeg2-untimed-fields-96x64.ts untimed
 crc mpeg2-fields-96x64.mkv
+
+# Two sequences joined, with B pictures and other colour in each (matrix, transfer, range and
+# where chroma sits), so the first one's last pictures wait to be put out when the second one's
+# parameter sets come. The H.265 one is HDR: PQ whose SEI messages give its light, then HLG without.
+mkdir -p joined
+colour_change() {
+  half=0
+  while read -r siting said more; do
+    # shellcheck disable=SC2086
+    ffmpeg $quiet -nostdin -f lavfi -i testsrc2=size=96x64:rate=24 -frames:v 9 \
+      -vf "trim=start_frame=$((half * 9)),setpts=N/24/TB,format=$2,setparams=$said" \
+      -chroma_sample_location "$siting" -f "$1" ${more# } "joined-$half.$1"
+    half=$((half + 1))
+  done
+  cat "joined-0.$1" "joined-1.$1" > "$3"
+  rm "joined-0.$1" "joined-1.$1"
+}
+sdr='-c:v libx264 -profile:v high -bf 3 -x264-params b-pyramid=normal:ref=4 -bsf:v filter_units=remove_types=6'
+colour_change h264 yuv420p joined/h264-colour-change-96x64.h264 <<HALVES
+left colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m:range=tv $sdr
+topleft colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc $sdr
+HALVES
+light='master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(40000000,50)'
+hdr="-c:v libx265 -x265-params $x265:bframes=3:b-pyramid=1"
+colour_change hevc yuv420p10le joined/hevc-colour-change-96x64.h265 <<HALVES
+topleft colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=tv $hdr:$light:max-cll=3000,400
+left colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67:range=tv $hdr
+HALVES

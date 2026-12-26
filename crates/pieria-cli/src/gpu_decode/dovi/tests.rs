@@ -368,3 +368,29 @@ fn decodes_profile_5_cut_mid_gop() {
     let summary = decoded.unwrap_or_else(|f| panic!("{} {}", f.code, f.message));
     assert_eq!(summary.frames, 16);
 }
+
+#[test]
+fn each_sequences_light_is_its_first_rpus() {
+    let mut rpu = Rpu::new();
+    let mut light = |units: &[&[u8]]| {
+        for unit in units {
+            rpu.see(unit, None).unwrap();
+        }
+        let light = rpu.lit(Stream::default()).light;
+        (light.mastering_peak, rpu.begins)
+    };
+    let (sps, slice) = ([33 << 1, 1, 0], [1 << 1, 1, 0x80]);
+    let (dim, bright) = (rpu_unit(0, 2081), rpu_unit(0, 3079));
+    assert_eq!(light(&[&sps]), (None, false));
+    assert_eq!(light(&[&slice]), (None, true));
+    let first = light(&[&dim]);
+    assert!(first.0.is_some() && !first.1);
+    // A later RPU of the same sequence changes nothing; the next sequence's first does.
+    assert_eq!(light(&[&slice, &bright]), first);
+    assert_eq!(light(&[&sps, &slice]).0, first.0);
+    assert!(light(&[&bright]).0 > first.0);
+    // What the stream says itself comes first.
+    let mut stream = Stream::default();
+    stream.light.mastering_peak = Some(1000.0);
+    assert_eq!(rpu.lit(stream), stream);
+}
