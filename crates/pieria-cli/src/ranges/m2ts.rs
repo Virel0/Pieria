@@ -1,6 +1,8 @@
 //! Short M2TS sources can be checked in full within one host budget. Make a lossless
 //! conversion to the existing writer's sample format. Index and cut use the same checks.
 
+mod clock;
+use clock::Clock;
 mod schedule;
 pub(super) use schedule::{schedule, window};
 
@@ -44,12 +46,12 @@ impl Clip {
         read_exact_at(source, 0, &mut bytes)?;
         let [video, audio] = pieria_ts::avc_clip(&bytes, limits)?;
         let report = pieria_probe::probe(&bytes, limits)?;
-        let (pic, step) = format(&report)?;
+        let (pic, clock) = format(&report, video.first().ok_or_else(unsupported)?)?;
         let origin = pts(video.first().ok_or_else(unsupported)?)?
             .min(pts(audio.first().ok_or_else(unsupported)?)?);
-        let (mut samples, record, keyframes) = pictures(video, origin, step, limits)?;
-        let end = samples.first().ok_or_else(unsupported)?.pts
-            + i64::try_from(samples.len()).map_err(|_| unsupported())? * step;
+        let (mut samples, record, keyframes) = pictures(video, origin, clock, limits)?;
+        let end =
+            clock.presentation(i64::try_from(samples.len()).map_err(|_| unsupported())?) - origin;
         if report
             .duration_ns
             .is_none_or(|d| d.abs_diff(ns(end).unsigned_abs()) > 25_000_000)
@@ -207,18 +209,12 @@ type Pictures = (Vec<Sample>, Vec<u8>, Vec<Keyframe>);
 fn pictures(
     video: Vec<Payload>,
     origin: i64,
-    step: i64,
+    clock: Clock,
     limits: &Limits,
 ) -> Result<Pictures, Error> {
     let first = video.first().ok_or_else(unsupported)?;
-    let start = pts(first)? - origin;
-    let decode = first
-        .dts
-        .or(first.pts)
-        .and_then(|v| i64::try_from(v).ok())
-        .ok_or_else(unsupported)?
-        - origin;
-    if start > 1920 || !(0..=16 * step).contains(&(start - decode)) {
+    let base = clock.slot(pts(first)?)?;
+    if !(0..=1920).contains(&(pts(first)? - origin)) {
         return Err(unsupported());
     }
     let config = Config::new(&first.data, limits)?;
@@ -232,15 +228,14 @@ fn pictures(
             .dts
             .and_then(|v| i64::try_from(v).ok())
             .map_or(pts, |v| v - origin);
-        let pos = i64::try_from(n).map_err(|_| unsupported())? * step;
-        if dts != decode + pos
-            || !(0..=16 * step).contains(&(pts - dts))
+        let pos = base + i64::try_from(n).map_err(|_| unsupported())?;
+        if dts != clock.decode(pos) - origin
+            || !(0..=clock.span()).contains(&(pts - dts))
             || pts < group
-            || (pts - start) % step != 0
         {
             return Err(unsupported());
         }
-        let slot = usize::try_from((pts - start) / step).map_err(|_| unsupported())?;
+        let slot = usize::try_from(clock.slot(pts + origin)? - base).map_err(|_| unsupported())?;
         if std::mem::replace(seen.get_mut(slot).ok_or_else(unsupported)?, true) {
             return Err(unsupported());
         }
@@ -359,7 +354,10 @@ impl Config {
     }
 }
 
-fn format(report: &pieria_probe::Report) -> Result<(&pieria_probe::Video, i64), Error> {
+fn format<'a>(
+    report: &'a pieria_probe::Report,
+    first: &Payload,
+) -> Result<(&'a pieria_probe::Video, Clock), Error> {
     let [v, a] = report.streams.as_slice() else {
         return Err(unsupported());
     };
@@ -380,15 +378,6 @@ fn format(report: &pieria_probe::Report) -> Result<(&pieria_probe::Video, i64), 
     {
         return Err(unsupported());
     }
-    let (num, den) = pic.frame_rate.ok_or_else(unsupported)?;
-    if num == 0
-        || den == 0
-        || den > 1001
-        || !(15..=60).contains(&(num / den))
-        || 90000 * den % num != 0
-    {
-        return Err(unsupported());
-    }
-    let step = i64::try_from(90000 * den / num).map_err(|_| unsupported())?;
-    Ok((pic, step))
+    let clock = Clock::new(pic.frame_rate.ok_or_else(unsupported)?, first)?;
+    Ok((pic, clock))
 }

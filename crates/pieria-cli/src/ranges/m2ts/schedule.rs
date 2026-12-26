@@ -24,8 +24,7 @@ struct Opening {
     origin: i64,
     video: i64,
     audio: i64,
-    step: i64,
-    delay: i64,
+    clock: Clock,
 }
 
 fn read(source: &impl Source, at: u64, count: usize) -> Result<Vec<u8>, Error> {
@@ -57,13 +56,9 @@ impl Opening {
         let video = pts(first)?;
         let audio = pts(audio.first().ok_or_else(unsupported)?)?;
         let origin = audio.min(video);
-        let (_, step) = format(&pieria_probe::probe(&bytes, limits)?)?;
-        let delay = video - dts(first)?;
+        let (_, clock) = format(&pieria_probe::probe(&bytes, limits)?, first)?;
         let config = Config::new(&first.data, limits)?;
-        if video.abs_diff(audio) > 1920
-            || !(0..=16 * step).contains(&delay)
-            || !config.picture(&first.data, limits)?.0
-        {
+        if video.abs_diff(audio) > 1920 || !config.picture(&first.data, limits)?.0 {
             return Err(unsupported());
         }
         Ok((
@@ -74,8 +69,7 @@ impl Opening {
                 origin,
                 video,
                 audio,
-                step,
-                delay,
+                clock,
             },
             frames,
         ))
@@ -87,7 +81,7 @@ impl Opening {
         if start <= SECOND {
             return Ok(0);
         }
-        let target = self.origin + start - self.delay - SECOND;
+        let target = self.origin + start - (self.video - self.clock.decode(0)) - SECOND;
         let (mut lo, mut hi) = (0, self.size.div_ceil(STEP as u64));
         for _ in 0..22 {
             if hi - lo <= 1 {
@@ -152,8 +146,8 @@ impl Opening {
 
     fn end(&self, frames: &[Payload]) -> Result<i64, Error> {
         let latest = frames.iter().try_fold(0, |n, p| pts(p).map(|t| n.max(t)))?;
-        let end = latest - self.origin + self.step;
-        if !(1..=DAY).contains(&end) || (latest - self.video) % self.step != 0 {
+        let end = self.clock.presentation(self.clock.slot(latest)? + 1) - self.origin;
+        if !(1..=DAY).contains(&end) {
             return Err(unsupported());
         }
         Ok(end)
@@ -162,36 +156,40 @@ impl Opening {
 
 pub(in super::super) fn schedule(source: &impl Source, limits: &Limits) -> Result<Schedule, Error> {
     let (head, frames) = Opening::new(source, limits, 32)?;
-    let (mut last, mut period) = (head.video, None);
+    let (mut last, mut period) = (0, None);
     for (i, p) in frames.iter().enumerate() {
-        let expected = head.video + i64::try_from(i).map_err(|_| unsupported())? * head.step;
-        if dts(p)? != expected - head.delay {
+        let frame = i64::try_from(i).map_err(|_| unsupported())?;
+        if dts(p)? != head.clock.decode(frame) {
             return Err(unsupported());
         }
         if head.config.picture(&p.data, limits)?.0 && i != 0 {
-            if pts(p)? != expected || *period.get_or_insert(expected - last) != expected - last {
+            if pts(p)? != head.clock.presentation(frame)
+                || *period.get_or_insert(frame - last) != frame - last
+            {
                 return Err(unsupported());
             }
-            last = expected;
+            last = frame;
         }
     }
     let period = period
-        .filter(|p| (SECOND / 4..=12 * SECOND).contains(p))
+        .filter(|p| {
+            (SECOND / 4..=12 * SECOND).contains(&(head.clock.presentation(*p) - head.video))
+        })
         .ok_or_else(unsupported)?;
     let tail = read(source, head.size - (8 * BLOCK) as u64, 8 * BLOCK)?;
     let (tables, [tail, _]) = avc_window(&tail, limits, false, true)?;
     let end = head.end(&tail)?;
-    if head.tables != tables || end <= last - head.origin {
+    if head.tables != tables || end <= head.clock.presentation(last) - head.origin {
         return Err(unsupported());
     }
     let mut starts_ns = Vec::new();
-    let mut time = head.video - head.origin;
-    while time < end {
+    let mut frame = 0;
+    while head.clock.presentation(frame) - head.origin < end {
         if starts_ns.len() >= 32768 {
             return Err(unsupported());
         }
-        starts_ns.push(ns(time));
-        time += period;
+        starts_ns.push(ns(head.clock.presentation(frame) - head.origin));
+        frame += period;
     }
     Ok(Schedule {
         schema: 1,
@@ -239,13 +237,11 @@ pub(in super::super) fn window(
         None => head.end(&frames)?,
     };
     let duration = end + head.origin - first;
-    if !(1..=15 * SECOND).contains(&duration)
-        || duration % head.step != 0
-        || (first - head.video) % head.step != 0
-    {
+    if !(1..=15 * SECOND).contains(&duration) {
         return Err(unsupported());
     }
-    let count = usize::try_from(duration / head.step).map_err(|_| unsupported())?;
+    let after = head.clock.slot(end + head.origin)?;
+    let count = usize::try_from(after - head.clock.slot(first)?).map_err(|_| unsupported())?;
     let at = frames
         .iter()
         .position(|p| pts(p) == Ok(first))
@@ -256,7 +252,7 @@ pub(in super::super) fn window(
     if stop.is_some() {
         let next = frames.get(at + count).ok_or_else(unsupported)?;
         if pts(next)? != first + duration
-            || dts(next)? != first + duration - head.delay
+            || dts(next)? != head.clock.decode(after)
             || !head.config.picture(&next.data, limits)?.0
         {
             return Err(unsupported());
@@ -265,8 +261,8 @@ pub(in super::super) fn window(
         return Err(unsupported());
     }
     let group = frames.drain(at..at + count).collect();
-    let (mut samples, record, _) = pictures(group, first, head.step, limits)?;
-    if record != head.config.record || samples.first().is_none_or(|v| v.dts != -head.delay) {
+    let (mut samples, record, _) = pictures(group, first, head.clock, limits)?;
+    if record != head.config.record {
         return Err(unsupported());
     }
     for s in &mut samples {
