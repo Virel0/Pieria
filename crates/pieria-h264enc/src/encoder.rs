@@ -660,6 +660,7 @@ mod tests {
             width: width as u32,
             height: height as u32,
             frame_rate: (25, 1),
+            sample_aspect_ratio: None,
             rate: Rate::Bits {
                 target: 400_000,
                 most: 400_000,
