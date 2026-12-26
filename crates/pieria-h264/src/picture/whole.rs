@@ -2,7 +2,7 @@
 //! intra macroblock has one motion, or none, and no coefficients, and its rows of the grids
 //! are then whole arrays, where its blocks' entries were written one by one.
 
-use super::Current;
+use super::{Current, Split};
 
 impl Current {
     /// Gives all of macroblock `mb` one motion: reference indices `refs` and vectors `mv` of
@@ -40,7 +40,10 @@ impl Current {
                 *two = [pics; 2];
             }
         }
-        let field = self.mbs.get(mb).is_some_and(|m| m.field);
+        let field = self.mbs.get_mut(mb).is_some_and(|m| {
+            m.split = Split::Whole;
+            m.field
+        });
         if let Some(f) = self.motion.fields.get_mut(mb) {
             *f = field;
         }

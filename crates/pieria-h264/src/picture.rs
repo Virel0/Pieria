@@ -78,6 +78,21 @@ pub(crate) struct MbInfo {
     pub(crate) chroma_offsets: [i8; 2],
     /// Whether it is a field macroblock: every macroblock of a field picture is one.
     pub(crate) field: bool,
+    /// How finely its motion is known to be split.
+    pub(crate) split: Split,
+}
+
+/// How finely a macroblock's motion is split, as far as its decoding told: what the deblocking
+/// filter and inter prediction needn't compare block by block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Split {
+    /// Each 4x4 block may have its own.
+    #[default]
+    Fours,
+    /// Each 8x8 block has one.
+    Eights,
+    /// The macroblock has one, or none ([`Current::set_motion`]).
+    Whole,
 }
 
 /// Motion of a picture, kept with it as a reference for direct prediction: a vector per 4x4

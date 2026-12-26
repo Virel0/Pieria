@@ -7,7 +7,7 @@ use crate::error::Corrupt;
 use crate::layer::{Entropy, Here};
 use crate::mbtype::{self, L0, L1, MbType, Pred, Shape, SubType};
 use crate::mvpred::{self, Part, Rule};
-use crate::picture::{Current, Layout};
+use crate::picture::{Current, Layout, Split};
 use crate::slice::{Slice, SliceKind};
 use crate::tables::BLOCK_INDEX;
 
@@ -226,8 +226,11 @@ pub(crate) fn prediction<E: Entropy>(
         MbType::B8x8 => eight(e, s, pic, at, false)?,
         _ => return Err(Corrupt),
     };
-    // Direct prediction of the whole macroblock recorded its pictures.
+    // Direct prediction of the whole macroblock recorded its pictures and how it is split.
     if ty != MbType::Direct {
+        if !small && let Some(m) = pic.mbs.get_mut(mb) {
+            m.split = Split::Eights;
+        }
         set_pics(Some(s), pic, mb);
     }
     Ok((small, known))
@@ -457,6 +460,9 @@ fn direct_whole<L: Layout>(
     }
     if let Some(m) = pic.mbs.get_mut(mb) {
         m.direct |= 0xF;
+        if !one {
+            m.split = Split::Eights;
+        }
     }
     Some(one)
 }
@@ -524,6 +530,9 @@ fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) -> b
     }
     if let Some(m) = pic.mbs.get_mut(mb) {
         m.direct |= mask;
+        if mask == 0xF && s.direct_8x8_inference {
+            m.split = Split::Eights;
+        }
     }
     // A macroblock that is direct throughout has all its references now.
     if mask == 0xF {

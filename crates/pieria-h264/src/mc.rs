@@ -6,7 +6,7 @@
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
 use crate::mbtype::Shape;
-use crate::picture::{Current, held};
+use crate::picture::{Current, Split, held};
 use crate::sample::{Kept, Nine, Ten};
 use crate::simd;
 use crate::slice::{RefPic, Slice, parity};
@@ -464,13 +464,15 @@ fn macroblock<S: Kept>(
         block(s, pic, (mb, ox, oy), (16, 16), p);
         return;
     }
+    let eights = pic.mb(mb).split == Split::Eights;
     for b8 in 0..4 {
         let (bx, by) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
-        let whole = one_motion(pic, (bx, by), 2).unwrap_or_else(|| {
-            [(1, 0), (0, 1), (1, 1)]
-                .iter()
-                .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)))
-        });
+        let whole = eights
+            || one_motion(pic, (bx, by), 2).unwrap_or_else(|| {
+                [(1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)))
+            });
         if whole {
             block(s, pic, (mb, bx, by), (8, 8), p);
         } else {

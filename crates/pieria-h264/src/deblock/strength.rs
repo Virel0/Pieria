@@ -1,7 +1,7 @@
 //! The boundary filtering strength bS of each edge of a macroblock (ITU-T H.264, 8.7.2.1),
 //! worked out once per edge before any sample is filtered.
 
-use crate::picture::{Current, MbInfo};
+use crate::picture::{Current, MbInfo, Split};
 
 /// The motion of a 4x4 block as the filter compares it: its vector of each list, and the
 /// pictures its 8x8 block refers to.
@@ -288,10 +288,10 @@ fn column(mask: u16, k: usize) -> u16 {
 /// quarter `i`.
 #[inline]
 fn quarters(coded: u16, moved: u16) -> [u8; 4] {
-    std::array::from_fn(|i| {
-        let (coded, moved) = ((coded >> i) & 1, (moved >> i) & 1);
-        ((2 * coded) | (moved & !coded)) as u8
-    })
+    // Bits 0 to 3 to the lowest bit of a byte each: each byte takes its bit from one term of the
+    // product, which has bit `i` at `8 i` by the term `7 i` places up.
+    let spread = |bits: u16| (u32::from(bits & 0xF) * 0x0020_4081) & 0x0101_0101;
+    (spread(coded) << 1 | spread(moved & !coded)).to_le_bytes()
 }
 
 /// Where the inter macroblock `q`, whose first 4x4 block is at `origin` of the grid, filters
@@ -299,7 +299,19 @@ fn quarters(coded: u16, moved: u16) -> [u8; 4] {
 /// differs from that of the block before it, to its left (vertical edges, the first mask) and
 /// above it (horizontal ones, the second). Only blocks in `ask` are looked at; those of the
 /// first column and the first row are compared with the macroblock across that edge.
-fn moved(pic: &Current, q: &MbInfo, (x, y): (usize, usize), ask: [u16; 2]) -> [u16; 2] {
+/// `outer` holds the macroblocks across those edges, where they are asked about.
+fn moved(
+    pic: &Current,
+    q: &MbInfo,
+    (x, y): (usize, usize),
+    outer: [Option<&MbInfo>; 2],
+    ask: [u16; 2],
+) -> [u16; 2] {
+    match q.split {
+        Split::Whole => return moved_whole(pic, q.field, (x, y), outer, ask),
+        Split::Eights => return moved_eights(pic, q.field, (x, y), outer, ask),
+        Split::Fours => {}
+    }
     let held = Held::of(pic, (x, y));
     let mut out = [0u16; 2];
     // The first column and row against the macroblock across that edge, read once.
@@ -336,6 +348,106 @@ fn moved(pic: &Current, q: &MbInfo, (x, y): (usize, usize), ask: [u16; 2]) -> [u
             };
             *out |= u16::from(differ(before, held.block(bx, by), q.field)) << bit;
         }
+    }
+    out
+}
+
+/// 4x4 block (`x`, `y`) of the grid, as the filter compares it.
+#[inline(always)]
+fn block(pic: &Current, (x, y): (usize, usize)) -> Block {
+    let (i, i8) = at(pic, (x, y));
+    let m = &pic.motion;
+    (
+        m.mv.get(i).copied().unwrap_or_default(),
+        m.pics.get(i8).copied().unwrap_or([-1; 2]),
+    )
+}
+
+/// [`moved`] for a macroblock of one motion: nothing differs inside it, and beside another such
+/// macroblock one comparison answers for the whole edge.
+fn moved_whole(
+    pic: &Current,
+    field: bool,
+    (x, y): (usize, usize),
+    outer: [Option<&MbInfo>; 2],
+    ask: [u16; 2],
+) -> [u16; 2] {
+    let own = block(pic, (x, y));
+    let [left, top] = outer.map(|p| p.is_some_and(|p| p.split == Split::Whole));
+    let ask = [ask[0] & 0x1111, ask[1] & 0x000F];
+    // `asked` if the block at the place differs from the macroblock's.
+    let side = |place: (usize, usize), asked: u16| {
+        if asked != 0 && differ(block(pic, place), own, field) {
+            asked
+        } else {
+            0
+        }
+    };
+    let (px, py) = (x.wrapping_sub(1), y.wrapping_sub(1));
+    let mut out = [0u16; 2];
+    if left {
+        out[0] = side((px, y), ask[0]);
+    } else if ask[0] != 0 {
+        out[0] = (0..4).fold(0, |out, r| {
+            out | side((px, y + r), ask[0] & (0x0001 << (4 * r)))
+        });
+    }
+    if top {
+        out[1] = side((x, py), ask[1]);
+    } else if ask[1] != 0 {
+        out[1] = (0..4).fold(0, |out, c| out | side((x + c, py), ask[1] & (1 << c)));
+    }
+    out
+}
+
+/// [`moved`] for a macroblock whose 8x8 blocks have one motion each: the edges between them are
+/// looked at alone, and one comparison answers for the two quarters of a block's side, but
+/// beside a macroblock that may be split finer.
+fn moved_eights(
+    pic: &Current,
+    field: bool,
+    (x, y): (usize, usize),
+    outer: [Option<&MbInfo>; 2],
+    ask: [u16; 2],
+) -> [u16; 2] {
+    let [b0, b1, b2, b3] =
+        [(x, y), (x + 2, y), (x, y + 2), (x + 2, y + 2)].map(|place| block(pic, place));
+    // `asked` if the two blocks differ.
+    let between = |p: Block, q: Block, asked: u16| {
+        if asked != 0 && differ(p, q, field) {
+            asked
+        } else {
+            0
+        }
+    };
+    let [v, h] = ask;
+    let mut out = [
+        between(b0, b1, v & 0x0044) | between(b2, b3, v & 0x4400),
+        between(b0, b2, h & 0x0300) | between(b1, b3, h & 0x0C00),
+    ];
+    let [left, top] = outer.map(|p| p.is_some_and(|p| p.split == Split::Fours));
+    let (px, py) = (x.wrapping_sub(1), y.wrapping_sub(1));
+    if v & 0x1111 != 0 {
+        let across = |r: usize, q: Block, bits: u16| between(block(pic, (px, y + r)), q, v & bits);
+        out[0] |= if left {
+            across(0, b0, 0x0001)
+                | across(1, b0, 0x0010)
+                | across(2, b2, 0x0100)
+                | across(3, b2, 0x1000)
+        } else {
+            across(0, b0, 0x0011) | across(2, b2, 0x1100)
+        };
+    }
+    if h & 0x000F != 0 {
+        let across = |c: usize, q: Block, bits: u16| between(block(pic, (x + c, py)), q, h & bits);
+        out[1] |= if top {
+            across(0, b0, 0x0001)
+                | across(1, b0, 0x0002)
+                | across(2, b1, 0x0004)
+                | across(3, b1, 0x0008)
+        } else {
+            across(0, b0, 0x0003) | across(2, b1, 0x000C)
+        };
     }
     out
 }
@@ -400,7 +512,7 @@ pub(super) fn macroblock(
     let moved = if ask == [0; 2] {
         ask
     } else {
-        moved(pic, q, origin, ask)
+        moved(pic, q, origin, outer, ask)
     };
     // Most macroblocks of quiet pictures have neither: their edges stay 0.
     if coded != [0; 2] || moved != [0; 2] {
