@@ -356,3 +356,17 @@ fn by_formula(
         rest = from.get_mut(stride..).unwrap_or_default();
     }
 }
+
+/// `from` copied over a buffer from its byte `skip` on, by the stores that go past the caches
+/// where the processor has them and by the twin: the buffer each leaves. A `skip` that isn't a
+/// multiple of 16 puts the bytes off a register's place.
+pub fn stream(from: &[u8], skip: usize) -> [Vec<u8>; 2] {
+    let skip = skip % 16;
+    [simd::stream, simd::stream_twin].map(|copy: fn(&[u8], &mut [u8])| {
+        let mut to = vec![0xA5; skip + from.len() + 1];
+        if let Some(room) = to.get_mut(skip..skip + from.len()) {
+            copy(from, room);
+        }
+        to
+    })
+}

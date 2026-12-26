@@ -8,7 +8,8 @@
 //! and horizontal luma and chroma edges filtered in place in planes of any length, from any
 //! start and with any stride, whether their lines fit the plane or not; and a predicted block
 //! written to such a plane, as it is, as the mean of two, weighted with any weights, and
-//! copied from another plane's rows.
+//! copied from another plane's rows; and samples copied by the stores that go past the caches,
+//! from any place and of any length.
 
 #![no_main]
 
@@ -166,5 +167,7 @@ fn blocks(byte: &mut impl FnMut() -> u8, plane: &[u8], from: &[u8]) {
     assert_eq!(vector, scalar);
     let w = [16, 8, 4, 2][usize::from(byte() % 4)];
     let [vector, scalar] = twins::block_copy(plane, at, from, origin, w);
+    assert_eq!(vector, scalar);
+    let [vector, scalar] = twins::stream(plane, usize::from(byte()));
     assert_eq!(vector, scalar);
 }

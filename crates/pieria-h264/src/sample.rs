@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use crate::frame::{Frame, Shared, Spare};
 use crate::mc::interp::Src;
+use crate::mc::{Preds, Scratch};
 use crate::picture::Planes;
 use crate::simd::{self, Edge, Mix};
 
@@ -59,6 +60,8 @@ pub(crate) trait Kept: Kernels {
     fn shared(f: &Frame) -> &OnceLock<Shared<Self>>;
     /// The spare buffers of these samples.
     fn spare(s: &mut Spare) -> &mut Vec<Three<Self>>;
+    /// The room for predictions of these samples.
+    fn scratch(s: &mut Scratch) -> &mut Option<Box<Preds<Self>>>;
 }
 
 /// The kernels of the `simd` module for a kind of sample: [`simd`]'s functions for bytes, and
@@ -88,6 +91,8 @@ pub(crate) trait Kernels: Sample {
         p: (&[Self], &[Self]),
         m: &Mix,
     );
+    /// Copies finished samples to where other threads read them.
+    fn stream(from: &[Self], to: &mut [Self]);
 }
 
 /// A sample of `BITS` bits, 9 or 10, in the low bits of two bytes.
@@ -133,6 +138,11 @@ impl Kept for u8 {
 
     fn spare(s: &mut Spare) -> &mut Vec<Three<Self>> {
         &mut s.planes
+    }
+
+    #[inline(always)]
+    fn scratch(s: &mut Scratch) -> &mut Option<Box<Preds<Self>>> {
+        &mut s.eight
     }
 }
 
@@ -211,6 +221,10 @@ impl Kernels for u8 {
     ) {
         simd::put_mixed::<W, P>(plane, first, stride, p, m);
     }
+
+    fn stream(from: &[Self], to: &mut [Self]) {
+        simd::stream(from, to);
+    }
 }
 
 impl<const B: u32> Sample for Deep<B> {
@@ -247,6 +261,11 @@ macro_rules! deep {
             }
 
             fn spare(s: &mut Spare) -> &mut Vec<Three<Self>> {
+                &mut s.$field
+            }
+
+            #[inline(always)]
+            fn scratch(s: &mut Scratch) -> &mut Option<Box<Preds<Self>>> {
                 &mut s.$field
             }
         }

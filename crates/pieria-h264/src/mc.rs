@@ -6,7 +6,7 @@
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
 use crate::picture::{Current, held};
-use crate::sample::Kept;
+use crate::sample::{Kept, Nine, Ten};
 use crate::simd;
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
@@ -157,10 +157,31 @@ fn chroma_vector(mv: [i32; 2], current: Option<bool>, reference: &RefPic<'_>) ->
 }
 
 /// The predictions of one block from each list it uses, before weighting.
-struct Preds<S> {
+#[derive(Debug)]
+pub(crate) struct Preds<S> {
     luma: [[S; 256]; 2],
     cb: [[S; 64]; 2],
     cr: [[S; 64]; 2],
+}
+
+impl<S: Copy + Default> Default for Preds<S> {
+    fn default() -> Self {
+        Self {
+            luma: [[S::default(); 256]; 2],
+            cb: [[S::default(); 64]; 2],
+            cr: [[S::default(); 64]; 2],
+        }
+    }
+}
+
+/// Room for a block's predictions, for the samples of the picture being decoded: kept from
+/// macroblock to macroblock, each prediction writing the samples it then reads, as zeroing it for
+/// each took longer than some macroblocks' prediction.
+#[derive(Debug, Default)]
+pub(crate) struct Scratch {
+    pub(crate) eight: Option<Box<Preds<u8>>>,
+    pub(crate) nine: Option<Box<Preds<Nine>>>,
+    pub(crate) ten: Option<Box<Preds<Ten>>>,
 }
 
 /// A plane's first sample of a block and the distance between its lines.
@@ -355,12 +376,14 @@ fn one_motion(pic: &Current, (x, y): (usize, usize), n: usize) -> Option<bool> {
 
 /// Forms the inter prediction of macroblock `mb` in the picture, from the motion in its grids.
 pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+    let mut p = S::scratch(&mut pic.scratch).take().unwrap_or_default();
+    macroblock(s, pic, mb, &mut p);
+    *S::scratch(&mut pic.scratch) = Some(p);
+}
+
+/// [`predict`] with room `p` for a block's predictions.
+fn macroblock<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize, p: &mut Preds<S>) {
     let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
-    let mut p = Preds {
-        luma: [[S::default(); 256]; 2],
-        cb: [[S::default(); 64]; 2],
-        cr: [[S::default(); 64]; 2],
-    };
     let same = |pic: &Current, a: (usize, usize), b: (usize, usize)| {
         let w4 = pic.w4();
         let w8 = pic.mbs_x * 2;
@@ -371,7 +394,7 @@ pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     let all = one_motion(pic, (ox, oy), 4)
         .unwrap_or_else(|| (0..16).all(|i| same(pic, (ox, oy), (ox + i % 4, oy + i / 4))));
     if all {
-        block(s, pic, (mb, ox, oy), (16, 16), &mut p);
+        block(s, pic, (mb, ox, oy), (16, 16), p);
         return;
     }
     for b8 in 0..4 {
@@ -382,10 +405,10 @@ pub(crate) fn predict<S: Kept>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
                 .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)))
         });
         if whole {
-            block(s, pic, (mb, bx, by), (8, 8), &mut p);
+            block(s, pic, (mb, bx, by), (8, 8), p);
         } else {
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                block(s, pic, (mb, bx + dx, by + dy), (4, 4), &mut p);
+                block(s, pic, (mb, bx + dx, by + dy), (4, 4), p);
             }
         }
     }

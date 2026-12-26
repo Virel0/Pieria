@@ -59,6 +59,11 @@ fn decode(data: &[u8], threads: usize, planar: bool) -> (Vec<Picture>, Stats, bo
         let mut frames = Vec::new();
         let mut sink = |f: &Frame<'_>| {
             frames.push(picture(f, planar));
+            if planar {
+                let mut written = Vec::new();
+                f.write_planar(&mut written)?;
+                assert_eq!(written, f.data, "written from where it is, a frame is its copy");
+            }
             Ok(())
         };
         let refused = annex_b(data).iter().any(|nal| d.push(nal, &mut sink).is_err());
