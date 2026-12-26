@@ -79,7 +79,7 @@ pub(crate) fn down_words<const N: usize>(
     #[cfg(target_arch = "x86_64")]
     if x86::has_sse41() {
         // SAFETY: as in `across_words`.
-        return unsafe { x86::down_words(src, wh, taps, shift, out) };
+        return unsafe { x86::down(src, wh, taps, shift, out) };
     }
     interp::down(src, wh, taps, shift, out);
 }
@@ -110,7 +110,7 @@ pub(crate) fn down_bytes<const N: usize>(
     #[cfg(target_arch = "x86_64")]
     if x86::has_sse41() {
         // SAFETY: as in `across_words`.
-        return unsafe { x86::down_bytes(src, wh, taps, out) };
+        return unsafe { x86::down(src, wh, taps, 0, out) };
     }
     interp::down(src, wh, taps, 0, out);
 }
@@ -125,7 +125,7 @@ pub(crate) fn down_again<const N: usize>(
     #[cfg(target_arch = "x86_64")]
     if x86::has_sse41() {
         // SAFETY: as in `across_words`.
-        return unsafe { x86::down_words(src, wh, taps, 6, out) };
+        return unsafe { x86::down(src, wh, taps, 6, out) };
     }
     interp::down_again(src, wh, taps, out);
 }

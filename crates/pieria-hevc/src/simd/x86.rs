@@ -18,7 +18,7 @@ mod stage;
 mod stream;
 
 pub(super) use edge::{chroma_edge, luma_edge};
-pub(super) use interp::{across_bytes, across_words, down_bytes, down_words};
+pub(super) use interp::{across_bytes, across_words, down};
 pub(super) use intra::angular;
 pub(super) use put::{put_plain, put_weighted};
 pub(super) use sao::{band_line, edge_line};
@@ -221,7 +221,8 @@ fn put<const L: usize>(out: &mut [i16; L], low: __m128i, high: __m128i) {
     for (out, v) in eights.iter_mut().zip(from.by_ref()) {
         *out = unload(v);
     }
-    let [a, b, c, d, ..] = unload(low);
+    let low = _mm_cvtsi128_si64(low);
+    let [a, b, c, d] = [0, 16, 32, 48].map(|at| (low >> at) as i16);
     match rest {
         [o0, o1, o2, o3] => (*o0, *o1, *o2, *o3) = (a, b, c, d),
         [o0, o1] => (*o0, *o1) = (a, b),
@@ -248,25 +249,4 @@ fn part<T: Copy + Default, const N: usize>(rest: &[T]) -> [T; N] {
         *o = s;
     }
     out
-}
-
-/// A 16-bit number an interpolation filter reads: a sample of 10 bits, or what the first of
-/// two filters left.
-pub(super) trait Word: Copy + Default {
-    /// Eight of them as signed numbers, which samples of 10 bits are too.
-    fn signed(v: [Self; 8]) -> [i16; 8];
-}
-
-impl Word for u16 {
-    #[inline(always)]
-    fn signed(v: [Self; 8]) -> [i16; 8] {
-        v.map(|v| v as i16)
-    }
-}
-
-impl Word for i16 {
-    #[inline(always)]
-    fn signed(v: [Self; 8]) -> [i16; 8] {
-        v
-    }
 }
