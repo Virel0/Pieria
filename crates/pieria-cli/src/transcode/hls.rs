@@ -211,8 +211,9 @@ impl Output for Hls<'_> {
         }
         self.open = None;
         let length = seconds(segment.end_ns.saturating_sub(start));
+        self.out.end(segment.number, &bytes, length)?;
         self.leftovers.forget(&part);
-        self.out.end(segment.number, &bytes, length)
+        Ok(())
     }
 
     fn finish(self: Box<Self>) -> Result<(), Failure> {

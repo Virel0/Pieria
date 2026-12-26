@@ -256,3 +256,22 @@ fn a_key_picture_within_a_segment_is_written_to_a_fragment() {
     assert_eq!(syncs, [true, false, false]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_segment_that_cant_be_put_in_place_leaves_nothing() {
+    let dir = std::env::temp_dir().join(format!("pieria-hls-place-{}", std::process::id()));
+    let (mut hls, sets) = small(&dir, false, 0);
+    // A folder stands where the segment is to go.
+    std::fs::create_dir_all(dir.join("seg0.ts/taken")).unwrap();
+    let segment = Segment {
+        number: 0,
+        pictures: &at(&[0]),
+        end_ns: 40_000_000,
+        audio: &[],
+        ends: true,
+    };
+    assert!(hls.write(&segment, &sets).is_err());
+    drop(hls);
+    assert!(!dir.join("seg0.ts.part").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
