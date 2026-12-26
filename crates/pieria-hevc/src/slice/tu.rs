@@ -8,7 +8,7 @@ use crate::cabac::ctx;
 use crate::error::Corrupt;
 use crate::picture::Cell;
 use crate::tools::Tool;
-use crate::transform::{Kind, Scale, add, inverse};
+use crate::transform::{Kind, Scale, add, add_flat, flat, inverse};
 
 /// A node of a transform tree.
 #[derive(Debug, Clone, Copy)]
@@ -178,6 +178,15 @@ impl SliceDecoder<'_> {
             Kind::Dct
         };
         let s = &mut *self.scratch;
+        if kind == Kind::Dct && coded.extent == [0, 0] {
+            // The first coefficient alone gives a flat residual.
+            let first = s.coeffs.first_mut().map_or(0, std::mem::take);
+            if let Some(plane) = self.pic.planes.get_mut(c) {
+                add_flat(plane, x, y, n, flat(first, depth), depth);
+            }
+            self.count_transform(kind, log2, c);
+            return Ok(());
+        }
         let (Some(coeffs), Some(residual)) =
             (s.coeffs.get_mut(..n * n), s.residual.get_mut(..n * n))
         else {
