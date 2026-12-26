@@ -6,6 +6,7 @@ use super::Cabac;
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
 use crate::picture::{Current, Kind, Layout};
+use crate::sample::Sample;
 use crate::slice::{Slice, SliceKind};
 
 impl<L: Layout> Cabac<'_, L> {
@@ -398,6 +399,8 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
     }
 
     fn qp_delta(&mut self) -> Result<i32, Corrupt> {
+        // The code of the largest change, `-(26 + QpBdOffsetY / 2)` (7.4.5, 9.1.1).
+        let most = 52 + L::S::QP_BD_OFFSET as u32;
         let mut k = 0u32;
         if self.decision(60 + usize::from(self.last_qp_delta)) == 1 {
             k = 1;
@@ -405,7 +408,7 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
             while self.decision(ctx) == 1 {
                 k += 1;
                 ctx = 63;
-                if k > 52 {
+                if k > most {
                     return Err(Corrupt);
                 }
             }
@@ -420,17 +423,17 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
         pic: &Current,
         at: Here,
         block: Block,
-        out: Levels<'_>,
+        out: Levels<'_, L::S>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         self.residual_block(pic, at, block, out, max)
     }
 
-    fn pcm(&mut self, samples: &mut [u8; 384]) -> Result<(), Corrupt> {
+    fn pcm(&mut self, samples: &mut [L::S; 384]) -> Result<(), Corrupt> {
         self.unread();
         self.bits.align();
         for s in samples.iter_mut() {
-            *s = self.bits.read(8) as u8;
+            *s = L::S::of(self.bits.read(L::S::BITS) as i32);
         }
         if self.bits.overrun() {
             return Err(Corrupt);

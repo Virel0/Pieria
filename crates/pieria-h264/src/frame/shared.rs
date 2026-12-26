@@ -2,7 +2,8 @@
 //! part filled so far (`docs/decisions/h264-shared-planes.md`): the one `unsafe` of the crate
 //! outside its `simd` module.
 //!
-//! The bytes below the filled count are written once, before the count is raised past them
+//! The samples, bytes or two bytes each, are plain numbers with no padding and nothing to drop.
+//! Those below the filled count are written once, before the count is raised past them
 //! with release ordering, and never again while the plane lives; a reader takes a slice of them
 //! after an acquire load of the count. Filling reads the count and copies in past it under one
 //! lock, so no two threads fill at once, a second filler can't put bytes at a place the first
@@ -14,32 +15,32 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-/// A plane's bytes, filled from the start.
+/// A plane's samples, filled from the start.
 #[derive(Debug)]
-pub(crate) struct Plane {
-    /// The start of the buffer, a `Box<[u8]>` of `len` bytes this plane owns.
-    data: NonNull<u8>,
+pub(crate) struct Plane<S = u8> {
+    /// The start of the buffer, a `Box<[S]>` of `len` samples this plane owns.
+    data: NonNull<S>,
     len: usize,
-    /// How many bytes from the start are filled, and final.
+    /// How many samples from the start are filled, and final.
     filled: AtomicUsize,
     /// Held while filling, so only one thread fills at a time.
     filling: Mutex<()>,
 }
 
-// SAFETY: the buffer is owned by the plane and reached only through `filled` (bytes that are no
-// longer written) and `fill_from` (bytes no reader can reach yet, under a lock), so sharing a
-// plane between threads, or moving it to another, can't make two threads touch a byte at once
-// with one of them writing.
-unsafe impl Send for Plane {}
+// SAFETY: the buffer is owned by the plane and reached only through `filled` (samples that are no
+// longer written) and `fill_from` (samples no reader can reach yet, under a lock), so sharing a
+// plane between threads, or moving it to another, can't make two threads touch a sample at
+// once with one of them writing. `S` itself may go to another thread, and be read from several.
+unsafe impl<S: Send + Sync> Send for Plane<S> {}
 // SAFETY: as for `Send`.
-unsafe impl Sync for Plane {}
+unsafe impl<S: Send + Sync> Sync for Plane<S> {}
 
-impl Plane {
+impl<S: Copy> Plane<S> {
     /// A plane in `buffer`, nothing filled: what the buffer held is never read.
-    pub(crate) fn new(buffer: Vec<u8>) -> Self {
+    pub(crate) fn new(buffer: Vec<S>) -> Self {
         let boxed = buffer.into_boxed_slice();
         let len = boxed.len();
-        let data = NonNull::from(Box::leak(boxed)).cast::<u8>();
+        let data = NonNull::from(Box::leak(boxed)).cast::<S>();
         Self {
             data,
             len,
@@ -48,14 +49,14 @@ impl Plane {
         }
     }
 
-    /// Fills the plane from `source`, a copy of the plane from its byte `from` on as far as it
-    /// is decoded: the plane's bytes from the end of the part filled up to `to` (and no further
+    /// Fills the plane from `source`, a copy of the plane from its sample `from` on as far as it
+    /// is decoded: the plane's samples from the end of the part filled up to `to` (and no further
     /// than the plane or `source` reach) are copied in from their place in `source` and counted
-    /// as filled. The filled length is read and the bytes copied under one lock, so each byte
-    /// goes where it belongs whoever fills, and bytes filled already are never written again.
+    /// as filled. The filled length is read and the samples copied under one lock, so each
+    /// goes where it belongs whoever fills, and samples filled already are never written again.
     /// A source starting past the filled part, which would leave a gap, gives nothing. Gives how
-    /// many bytes it copied.
-    pub(crate) fn fill_from(&self, source: &[u8], from: usize, to: usize) -> usize {
+    /// many samples it copied.
+    pub(crate) fn fill_from(&self, source: &[S], from: usize, to: usize) -> usize {
         let _only = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
         // Only changed under the lock, which this thread holds.
         let at = self.filled.load(Ordering::Relaxed);
@@ -67,30 +68,30 @@ impl Plane {
         let (Some(start), Some(stop)) = (at.checked_sub(from), end.checked_sub(from)) else {
             return 0;
         };
-        let Some(bytes) = source.get(start..stop) else {
+        let Some(samples) = source.get(start..stop) else {
             return 0;
         };
-        let n = bytes.len();
+        let n = samples.len();
         if n == 0 {
             return 0;
         }
-        // SAFETY: `at + n <= len`, so the `n` bytes from `at` lie inside the buffer, which the
+        // SAFETY: `at + n <= len`, so the `n` samples from `at` lie inside the buffer, which the
         // plane owns. No reader holds a slice reaching them: `filled` hands out at most the
-        // bytes before `filled`, which is `at` until the store below, and so ends before `at`.
-        // No other thread writes them: writing takes the lock. `bytes` can't overlap them
+        // samples before `filled`, which is `at` until the store below, and so ends before `at`.
+        // No other thread writes them: writing takes the lock. `samples` can't overlap them
         // either: they lie in `source`, which, were it a slice `filled` handed out, would end
         // at or before `at`, where they start.
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.as_ptr().add(at), n);
+            std::ptr::copy_nonoverlapping(samples.as_ptr(), self.data.as_ptr().add(at), n);
         }
         self.filled.store(at + n, Ordering::Release);
         n
     }
 
     /// The part filled so far.
-    pub(crate) fn filled(&self) -> &[u8] {
+    pub(crate) fn filled(&self) -> &[S] {
         let n = self.filled.load(Ordering::Acquire).min(self.len);
-        // SAFETY: the first `n` bytes lie inside the buffer, were written before the release
+        // SAFETY: the first `n` samples lie inside the buffer, were written before the release
         // store that made `n` visible (which the acquire load above saw), and are never written
         // again: `fill_from` writes only past `filled`, which goes back only in `take`, and the
         // buffer is freed or handed back only by `take`, which needs the plane exclusively, so
@@ -99,26 +100,28 @@ impl Plane {
     }
 
     /// The buffer back, for another plane.
-    pub(crate) fn into_vec(mut self) -> Vec<u8> {
+    pub(crate) fn into_vec(mut self) -> Vec<S> {
         let taken = self.take();
         taken.into_vec()
     }
+}
 
+impl<S> Plane<S> {
     /// Takes the buffer out, leaving the plane empty.
-    fn take(&mut self) -> Box<[u8]> {
+    fn take(&mut self) -> Box<[S]> {
         let (data, len) = (self.data, self.len);
         self.data = NonNull::dangling();
         self.len = 0;
         self.filled.store(0, Ordering::Relaxed);
-        // SAFETY: `data` and `len` are the `Box<[u8]>` leaked in `new`, or an empty slice at a
-        // dangling pointer after an earlier `take`, which a box of no bytes may be; either way
+        // SAFETY: `data` and `len` are the `Box<[S]>` leaked in `new`, or an empty slice at a
+        // dangling pointer after an earlier `take`, which a box of no samples may be; either way
         // taken back once, as the plane now holds the empty one. `&mut self` means no slice of
         // the buffer is borrowed.
         unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data.as_ptr(), len)) }
     }
 }
 
-impl Drop for Plane {
+impl<S> Drop for Plane<S> {
     fn drop(&mut self) {
         drop(self.take());
     }

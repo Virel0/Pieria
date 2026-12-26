@@ -345,6 +345,8 @@ fn moved(pic: &Current, q: &MbInfo, (x, y): (usize, usize), ask: [u16; 2]) -> [u
 /// by quarter, as [`strengths`] gives them one edge at a time. `outer` holds the macroblocks
 /// across its left and its top edge, where those edges are filtered; the inner edges an 8x8
 /// transform has no samples to filter at stay 0.
+// Always inlined, as `coeff_token` of `cavlc.rs` is and for the same reason.
+#[inline(always)]
 pub(super) fn macroblock(
     pic: &Current,
     (q, origin): (&MbInfo, (usize, usize)),

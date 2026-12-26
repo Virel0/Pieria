@@ -19,9 +19,10 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use pieria_core::{Error, Limits};
 
 use crate::picture::{Current, Motion, Planes};
+use crate::sample::{Kept, Nine, Ten, Three, at_depth};
 use shared::Plane;
 
-mod shared;
+pub(crate) mod shared;
 
 /// The motion of one macroblock row of a picture's blocks (four rows of 4x4 blocks, two of 8x8
 /// blocks).
@@ -49,16 +50,22 @@ pub(crate) enum Keep {
 /// A whole picture's planes and motion.
 pub(crate) type Whole = (Planes, Motion);
 
+/// A picture's shared planes: Y, Cb and Cr.
+pub(crate) type Shared<S> = [Plane<S>; 3];
+
 /// Buffers of pictures no longer needed, to be written over by later pictures: rows, and
 /// whole pictures.
 #[derive(Debug, Default)]
 pub(crate) struct Spare {
-    /// The luma width of the pictures the buffers are from: a picture of another size empties
-    /// the pool, so a stream that turns smaller doesn't keep the larger pictures' buffers.
-    width: usize,
+    /// The luma width and the bits per sample of the pictures the buffers are from: a picture
+    /// of another size or depth empties the pool, so a stream that turns smaller doesn't keep
+    /// the larger pictures' buffers.
+    of: (usize, u32),
     rows: Vec<Row>,
-    /// Buffers of shared planes: Y, Cb and Cr.
-    planes: Vec<[Vec<u8>; 3]>,
+    /// Buffers of shared planes, Y, Cb and Cr, by the samples they hold.
+    pub(crate) planes: Vec<Three<u8>>,
+    pub(crate) nine: Vec<Three<Nine>>,
+    pub(crate) ten: Vec<Three<Ten>>,
     pub(crate) wholes: Vec<Whole>,
 }
 
@@ -70,9 +77,14 @@ pub(crate) type Pool = Arc<Mutex<Spare>>;
 pub(crate) struct Frame {
     pub(crate) mbs_x: usize,
     pub(crate) mbs_y: usize,
+    /// Bits per sample.
+    pub(crate) bits: u32,
     rows: Vec<OnceLock<Row>>,
-    /// Y, Cb and Cr filled from the top as rows are published, once the first is.
-    shared: OnceLock<[Plane; 3]>,
+    /// Y, Cb and Cr filled from the top as rows are published, once the first is: of the
+    /// samples of the picture's depth; the others are never set.
+    pub(crate) shared: OnceLock<Shared<u8>>,
+    pub(crate) nine: OnceLock<Shared<Nine>>,
+    pub(crate) ten: OnceLock<Shared<Ten>>,
     whole: OnceLock<Whole>,
     keep: Keep,
     /// Rows published, from the top: read without the lock when enough are.
@@ -83,25 +95,36 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// A picture of `mbs_x` by `mbs_y` macroblocks with no row published, its buffers taken
-    /// from `pool` where it has them and returned to it when dropped. Its planes are
-    /// allocations within `limits`.
+    /// A picture of 8 bits: [`Frame::of`].
+    #[cfg(test)]
     pub(crate) fn new(
         mbs_x: usize,
         mbs_y: usize,
         limits: &Limits,
         pool: Option<Pool>,
     ) -> Result<Self, Error> {
+        Self::of(8, (mbs_x, mbs_y), limits, pool)
+    }
+
+    /// A picture of `bits` bits per sample and `mbs_x` by `mbs_y` macroblocks with no row
+    /// published, its buffers taken from `pool` where it has them and returned to it when
+    /// dropped. Its planes are allocations within `limits`.
+    pub(crate) fn of(
+        bits: u32,
+        (mbs_x, mbs_y): (usize, usize),
+        limits: &Limits,
+        pool: Option<Pool>,
+    ) -> Result<Self, Error> {
         // What decoding the picture allocates is checked here, on the calling thread, so a
         // picture too large is refused at the same point however many threads decode.
-        limits.allocation((mbs_x * mbs_y * 256) as u64, 0)?;
+        limits.allocation((mbs_x * mbs_y * 256) as u64 * sample_bytes(bits), 0)?;
         limits.elements((mbs_x * mbs_y * 16) as u64, 0)?;
         limits.allocation((mbs_x * mbs_y * 16 * 8) as u64, 0)?;
         if let Some(p) = &pool {
             let mut spare = p.lock().unwrap_or_else(PoisonError::into_inner);
-            if spare.width != mbs_x * 16 {
+            if spare.of != (mbs_x * 16, bits) {
                 *spare = Spare {
-                    width: mbs_x * 16,
+                    of: (mbs_x * 16, bits),
                     ..Spare::default()
                 };
             }
@@ -109,8 +132,11 @@ impl Frame {
         Ok(Self {
             mbs_x,
             mbs_y,
+            bits,
             rows: (0..mbs_y).map(|_| OnceLock::new()).collect(),
             shared: OnceLock::new(),
+            nine: OnceLock::new(),
+            ten: OnceLock::new(),
             whole: OnceLock::new(),
             keep: Keep::All,
             published: AtomicUsize::new(0),
@@ -143,7 +169,7 @@ impl Frame {
         // Only this frame's own thread publishes, so the rows below the count are set.
         let start = range.start.max(self.published.load(Ordering::Acquire));
         if start < end {
-            self.append_samples(pic, end);
+            at_depth!(self.bits, S => self.append_samples::<S>(pic, end));
         }
         for r in start..end {
             if let Some(cell) = self.rows.get(r)
@@ -157,12 +183,12 @@ impl Frame {
 
     /// Copies the samples of `pic`'s rows from the first not yet in the shared planes to `end`
     /// into them, taking the planes' buffers from the pool, or allocating them, first.
-    fn append_samples(&self, pic: &Current, end: usize) {
+    fn append_samples<S: Kept>(&self, pic: &Current, end: usize) {
         let (w, cw) = (self.width(), self.width() / 2);
-        let planes = self.shared.get_or_init(|| {
+        let planes = S::shared(self).get_or_init(|| {
             let spare = self.pool.as_ref().and_then(|p| {
                 let mut spare = p.lock().unwrap_or_else(PoisonError::into_inner);
-                spare.planes.pop()
+                S::spare(&mut spare).pop()
             });
             let sizes = [
                 w * self.height(),
@@ -173,20 +199,21 @@ impl Frame {
             // A new buffer comes zeroed from the system, which maps its pages only as rows are
             // written into them, so a picture holds memory as its rows are published, as rows
             // copied one by one did; written by `resize`, every page would be mapped at once.
-            let fit = |buffer: Vec<u8>, size: usize| {
+            let fit = |buffer: Vec<S>, size: usize| {
                 Plane::new(if buffer.len() == size {
                     buffer
                 } else {
-                    vec![0; size]
+                    vec![S::default(); size]
                 })
             };
             [fit(y, sizes[0]), fit(cb, sizes[1]), fit(cr, sizes[2])]
         });
         let [y, cb, cr] = planes;
+        let [from_y, from_cb, from_cr] = S::planes(&pic.planes);
         for (plane, src, line, lines) in [
-            (y, &pic.planes.y, w, 16),
-            (cb, &pic.planes.cb, cw, 8),
-            (cr, &pic.planes.cr, cw, 8),
+            (y, from_y, w, 16),
+            (cb, from_cb, cw, 8),
+            (cr, from_cr, cw, 8),
         ] {
             // From the first row not yet filled, read under the plane's lock; the planes as
             // held may start below the picture's top (`Planes::base`).
@@ -275,24 +302,25 @@ impl Frame {
     /// The planes, Y, Cb and Cr, as far as they are published: whole if the picture was moved
     /// in whole, else the shared planes' filled parts, the lines past them left out. A reader
     /// taking many lines takes them from these directly.
-    pub(crate) fn whole_planes(&self) -> Option<[&[u8]; 3]> {
+    pub(crate) fn whole_planes<S: Kept>(&self) -> Option<[&[S]; 3]> {
         if let Some((p, _)) = self.whole.get() {
-            return Some([&p.y[..], &p.cb[..], &p.cr[..]]);
+            return Some(S::planes(p).map(|plane| &plane[..]));
         }
-        self.shared
+        S::shared(self)
             .get()
             .map(|[y, cb, cr]| [y.filled(), cb.filled(), cr.filled()])
     }
 
-    /// Luma line `y`, whose row must be published; empty where it isn't.
-    pub(crate) fn luma(&self, y: usize) -> &[u8] {
+    /// Luma line `y`, whose row must be published; empty where it isn't, or where the picture's
+    /// samples aren't `S`.
+    pub(crate) fn luma<S: Kept>(&self, y: usize) -> &[S] {
         let w = self.width();
         let [plane, ..] = self.whole_planes().unwrap_or_default();
         plane.get(y * w..(y + 1) * w).unwrap_or_default()
     }
 
-    /// Line `y` of chroma component `comp` (0 for Cb, 1 for Cr).
-    pub(crate) fn chroma(&self, comp: usize, y: usize) -> &[u8] {
+    /// Line `y` of chroma component `comp` (0 for Cb, 1 for Cr), as [`Frame::luma`].
+    pub(crate) fn chroma<S: Kept>(&self, comp: usize, y: usize) -> &[S] {
         let w = self.width() / 2;
         let [_, cb, cr] = self.whole_planes().unwrap_or_default();
         let plane = if comp == 0 { cb } else { cr };
@@ -367,21 +395,33 @@ impl Frame {
     }
 }
 
+/// The bytes a sample of `bits` bits is kept in.
+pub(crate) fn sample_bytes(bits: u32) -> u64 {
+    if bits > 8 { 2 } else { 1 }
+}
+
 impl Drop for Frame {
     fn drop(&mut self) {
         let Some(pool) = self.pool.take() else {
             return;
         };
         let mut spare = pool.lock().unwrap_or_else(PoisonError::into_inner);
-        if spare.width != self.width() {
+        if spare.of != (self.width(), self.bits) {
             return;
         }
         spare
             .rows
             .extend(self.rows.iter_mut().filter_map(OnceLock::take));
+        let Self {
+            shared, nine, ten, ..
+        } = self;
         spare
             .planes
-            .extend(self.shared.take().map(|p| p.map(Plane::into_vec)));
+            .extend(shared.take().map(|p| p.map(Plane::into_vec)));
+        spare
+            .nine
+            .extend(nine.take().map(|p| p.map(Plane::into_vec)));
+        spare.ten.extend(ten.take().map(|p| p.map(Plane::into_vec)));
         spare.wholes.extend(self.whole.take());
     }
 }

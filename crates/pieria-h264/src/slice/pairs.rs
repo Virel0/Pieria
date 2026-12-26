@@ -12,6 +12,7 @@ use crate::layer::macroblock;
 use crate::picture::{Current, Kind, Pairs};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
+use crate::sample::Kept;
 
 /// `mb_field_decoding_flag` inferred for the pair whose top macroblock is `g` (7.4.4): the
 /// left pair's in the slice, else the one above's, else frame.
@@ -44,7 +45,7 @@ fn set_field(pic: &mut Current, g: usize, field: bool, rows: &Rows<'_>) -> Resul
 
 /// `mb_field_decoding_flag` with CABAC (9.3.3.1.1.2): its context counts the pairs left and
 /// above that are field pairs.
-fn field_flag(e: &mut Cabac<'_, Pairs>, pic: &Current, g: usize, slice: u32) -> bool {
+fn field_flag<S: Kept>(e: &mut Cabac<'_, Pairs<S>>, pic: &Current, g: usize, slice: u32) -> bool {
     let w = pic.mbs_x;
     let field = |t: Option<usize>| {
         t.and_then(|t| pic.mbs.get(t))
@@ -57,7 +58,7 @@ fn field_flag(e: &mut Cabac<'_, Pairs>, pic: &Current, g: usize, slice: u32) -> 
 
 /// Decodes a pair's macroblock at address `addr` (grid index `g`) as `field` says: skipped, or
 /// read with `read`. Takes it back to be concealed if its syntax broke off.
-fn one(
+fn one<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
     (addr, g, field, skip): (usize, usize, bool, bool),
@@ -69,7 +70,7 @@ fn one(
     }
     s.mb_parity = field.then_some(addr % 2 == 1);
     if skip {
-        skipped::<Pairs>(s, pic, g);
+        skipped::<Pairs<S>>(s, pic, g);
     } else if let Err(c) = read(s, pic) {
         forget(pic, g);
         return Err(c);
@@ -80,7 +81,7 @@ fn one(
 /// Decodes the slice data of a CABAC slice of an MBAFF frame from `bits`, starting at the pair
 /// `first` (`first_mb_in_slice`). Gives how many macroblocks it decoded before it ended or
 /// broke off.
-pub(crate) fn cabac(
+pub(crate) fn cabac<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
     coeffs: &mut Coeffs,
@@ -89,7 +90,7 @@ pub(crate) fn cabac(
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     bits.align();
-    let Ok(mut e) = Cabac::<Pairs>::new(bits, s) else {
+    let Ok(mut e) = Cabac::<Pairs<S>>::new(bits, s) else {
         return (0, Err(Corrupt));
     };
     let mut addr = 2 * first;
@@ -125,7 +126,7 @@ pub(crate) fn cabac(
                 (field_flag(&mut e, pic, g, s.num), None)
             };
             set_field(pic, g, field, rows)?;
-            one(s, pic, (addr, g, field, top_skip), rows, |s, pic| {
+            one::<S>(s, pic, (addr, g, field, top_skip), rows, |s, pic| {
                 macroblock(&mut e, s, pic, coeffs, g)
             })?;
             if top_skip {
@@ -142,7 +143,7 @@ pub(crate) fn cabac(
                 Some(skip) => skip,
                 None => p && e.skip_flag(s, pic, g + w)?,
             };
-            one(s, pic, (addr, g + w, field, bottom_skip), rows, |s, pic| {
+            one::<S>(s, pic, (addr, g + w, field, bottom_skip), rows, |s, pic| {
                 macroblock(&mut e, s, pic, coeffs, g + w)
             })?;
             if bottom_skip {
@@ -166,7 +167,7 @@ pub(crate) fn cabac(
 }
 
 /// Decodes the slice data of a CAVLC slice of an MBAFF frame, as [`cabac`] does.
-pub(crate) fn cavlc(
+pub(crate) fn cavlc<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
     coeffs: &mut Coeffs,
@@ -174,7 +175,7 @@ pub(crate) fn cavlc(
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
-    let mut e = Cavlc::<Pairs>::new(bits, s.kind);
+    let mut e = Cavlc::<Pairs<S>>::new(bits, s.kind);
     let mut addr = 2 * first;
     // The flag of the pair being decoded, once known.
     let mut pair: Option<bool> = None;
@@ -201,7 +202,7 @@ pub(crate) fn cavlc(
                     pair = Some(field);
                 }
                 let field = pair.unwrap_or(false);
-                one(s, pic, (addr, g, field, true), rows, |_, _| Ok(()))?;
+                one::<S>(s, pic, (addr, g, field, true), rows, |_, _| Ok(()))?;
                 rows.decoded(pic, g);
                 addr += 1;
             }
@@ -218,7 +219,7 @@ pub(crate) fn cavlc(
                 pair = Some(field);
             }
             let field = pair.unwrap_or(false);
-            one(s, pic, (addr, g, field, false), rows, |s, pic| {
+            one::<S>(s, pic, (addr, g, field, false), rows, |s, pic| {
                 macroblock(&mut e, s, pic, coeffs, g)
             })?;
             addr += 1;

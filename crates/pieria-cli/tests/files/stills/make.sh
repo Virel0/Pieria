@@ -32,6 +32,11 @@ ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
   -c:v libx264 -crf 20 -g 5 -bf 2 -bsf:v filter_units=remove_types=6 h264-share-96x64.mkv
+# And at 10 bits (High 10), which no GPU decodes: on the processor on every machine.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
+  -pix_fmt yuv420p10le -c:v libx264 -crf 20 -g 5 -bf 2 -bsf:v filter_units=remove_types=6 \
+  h264-share-10bit-96x64.mkv
 
 # The same frames as H.265 in Matroska, at 8 bits and at 10: a CRA picture every 5 frames in open
 # GOPs, whose leading pictures predict across it, with two B-frames between references.
@@ -151,11 +156,12 @@ ffmpeg $quiet -f concat -safe 0 -i layers.tmp.txt -c copy hevc-layers-96x64.mkv
 rm one.tmp.mkv two.tmp.mkv layers.tmp.txt
 
 # Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
-# showinfo logs.
+# showinfo logs. 3 for the 10-bit H.264 too, which has keyframes exactly 2 s apart: ffmpeg's
+# times are floating-point numbers, by which 8.6 s is a little less than 2 s after 6.6 s.
 for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4 hevc-cut-96x64.mp4 \
-  av1-cut-96x64.mp4 vp9-share-256x144.webm; do
+  h264-share-10bit-96x64.mkv av1-cut-96x64.mp4 vp9-share-256x144.webm; do
   interval=2
-  case $f in *-cut-*) interval=3 ;; esac
+  case $f in *-cut-* | h264-share-10bit-*) interval=3 ;; esac
   rm -rf sheets && mkdir sheets
   "$reference" -hide_banner -nostdin -v info -skip_frame nokey -i "file:$f" -map 0:v:0 -an -sn -dn \
     -vf "select='isnan(prev_selected_t)+gte(t-prev_selected_t,$interval)',scale=48:32,showinfo,tile=4x2" \
@@ -187,6 +193,7 @@ blackframe_windows() {
 }
 blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
 blackframe_all h264-share-96x64.mkv > h264-share-96x64.blackframe
+blackframe_all h264-share-10bit-96x64.mkv > h264-share-10bit-96x64.blackframe
 blackframe_all hevc-share-96x64.mkv > hevc-share-96x64.blackframe
 blackframe_all hevc-share-10bit-96x64.mkv > hevc-share-10bit-96x64.blackframe
 blackframe_all av1-share-96x64.mkv > av1-share-96x64.blackframe

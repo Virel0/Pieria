@@ -42,6 +42,11 @@ shows a gain, and only under these rules:
   one; it stays the only code that reads or writes plane rows through a pointer; the vector
   kernels that use it have twins that index the slice, and its tests run under Miri wherever
   Miri runs the instructions.
+- **One kernel for several instruction sets:** Decided 2026-12-24: kernels whose arithmetic is
+  the same everywhere may be written once over a short list of instructions that a file per
+  architecture gives the same names (`pieria-h264`'s `simd::deep`, for samples above 8 bits).
+  Each kernel and each named instruction is a `#[target_feature]` function for whichever set
+  the build has, called after the usual check, with a twin as any other.
 - **Stores past the caches:** Decided 2026-12-23: samples written once and not read soon after,
   as a finished picture's, may be stored with x86-64's non-temporal instructions where a
   benchmark at the default threads shows a gain. Rust's memory model doesn't cover such stores

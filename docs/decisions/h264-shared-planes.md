@@ -6,6 +6,9 @@ the top as rows are finished, and that other workers read only above the part fi
 thread: straight from the reference's lines where a block's samples lie inside it, through a
 window only at the picture's edges. The rows keep only the motion that direct prediction reads.
 
+The planes hold samples of one byte, or of two above 8 bits (decided 2026-12-24); the counts
+below are in samples.
+
 The planes are the crate's one use of `unsafe` outside its `simd` module, in a module of their
 own: a filling thread copies a finished row in past the filled part, under a lock so one thread
 fills at a time, then raises the filled count with release ordering; a reader takes a slice of

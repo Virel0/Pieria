@@ -13,6 +13,7 @@ use crate::layer::macroblock;
 use crate::picture::{Current, Kind, Layout, MbInfo, Raster};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
+use crate::sample::Kept;
 use crate::store::{Stored, View, key};
 use crate::transform::LevelScales;
 use crate::weights::Weights;
@@ -102,7 +103,7 @@ impl Slice<'_> {
         MbInfo {
             slice: self.num,
             kind,
-            qp: u8::try_from(self.qp).unwrap_or(0),
+            qp: i8::try_from(self.qp).unwrap_or(0),
             filter: self.filter,
             chroma_offsets: self.chroma_offsets,
             field: self.structure != Structure::Frame || self.mb_parity.is_some(),
@@ -174,7 +175,7 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     inter::skipped::<L>(s, pic, mb);
     crate::residual::none(pic, mb);
     crate::layer::set_modes(pic, mb, 2);
-    inter::predict(s, pic, mb);
+    inter::predict::<L::S>(s, pic, mb);
 }
 
 mod pairs;
@@ -183,7 +184,7 @@ mod pairs;
 /// how many macroblocks it decoded before it ended or broke off. A slice reaching a macroblock
 /// an earlier slice of the picture decoded breaks off there, leaving it as it was: its row may
 /// already be filtered and handed to other pictures.
-pub(crate) fn cavlc(
+pub(crate) fn cavlc<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
     coeffs: &mut Coeffs,
@@ -191,10 +192,10 @@ pub(crate) fn cavlc(
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     if pic.mbaff {
-        return pairs::cavlc(s, pic, coeffs, bits, (first, rows));
+        return pairs::cavlc::<S>(s, pic, coeffs, bits, (first, rows));
     }
     let total = pic.mbs.len();
-    let mut e = Cavlc::<Raster>::new(bits, s.kind);
+    let mut e = Cavlc::<Raster<S>>::new(bits, s.kind);
     let mut mb = first;
     let result = (|| {
         loop {
@@ -207,7 +208,7 @@ pub(crate) fn cavlc(
                     if rows.taken(mb) {
                         return Err(Corrupt);
                     }
-                    skipped::<Raster>(s, pic, mb);
+                    skipped::<Raster<S>>(s, pic, mb);
                     rows.decoded(pic, mb);
                     mb += 1;
                 }
@@ -239,7 +240,7 @@ pub(crate) fn cavlc(
 
 /// Decodes the slice data of a CABAC slice from `bits`, starting at macroblock `first`, as
 /// [`cavlc`] does.
-pub(crate) fn cabac(
+pub(crate) fn cabac<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
     coeffs: &mut Coeffs,
@@ -247,12 +248,12 @@ pub(crate) fn cabac(
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     if pic.mbaff {
-        return pairs::cabac(s, pic, coeffs, bits, (first, rows));
+        return pairs::cabac::<S>(s, pic, coeffs, bits, (first, rows));
     }
     let total = pic.mbs.len();
     bits.align();
     let mut mb = first;
-    let Ok(mut e) = Cabac::<Raster>::new(bits, s) else {
+    let Ok(mut e) = Cabac::<Raster<S>>::new(bits, s) else {
         return (0, Err(Corrupt));
     };
     let result = (|| {
@@ -261,7 +262,7 @@ pub(crate) fn cabac(
                 return Err(Corrupt);
             }
             if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
-                skipped::<Raster>(s, pic, mb);
+                skipped::<Raster<S>>(s, pic, mb);
                 e.no_qp_delta_skip();
             } else if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
                 forget(pic, mb);

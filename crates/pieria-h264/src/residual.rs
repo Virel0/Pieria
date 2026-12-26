@@ -5,12 +5,13 @@
 
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
-use crate::picture::Current;
+use crate::picture::{Current, Layout};
 use crate::recon::Coeffs;
+use crate::sample::Sample;
 use crate::slice::Slice;
 use crate::tables::{
     BLOCK_XY, CODED_ORDER, FIELD_4X4, FIELD_8X8, FIELD_8X8_PARTS, ZIGZAG_4X4, ZIGZAG_8X8,
-    ZIGZAG_8X8_PARTS, chroma_qp,
+    ZIGZAG_8X8_PARTS, chroma_qp_at,
 };
 use crate::transform::{LevelScales, Scale};
 
@@ -114,23 +115,23 @@ pub(crate) fn all_coded(pic: &mut Current, mb: usize) {
 /// How a macroblock's blocks are scaled as their levels are read: luma 4x4 and 8x8 blocks, and
 /// each chroma component's 4x4 blocks, with the lists of an intra or inter macroblock and the
 /// component's QP.
-struct Scales<'a> {
-    luma: Option<Scale<'a>>,
-    luma8: Option<Scale<'a>>,
-    chroma: [Option<Scale<'a>>; 2],
+struct Scales<'a, S> {
+    luma: Option<Scale<'a, S>>,
+    luma8: Option<Scale<'a, S>>,
+    chroma: [Option<Scale<'a, S>>; 2],
 }
 
 /// The scalings of a macroblock of slice `s`, intra or not, at the slice's QP.
-fn scales<'a>(s: &Slice<'a>, intra: bool) -> Scales<'a> {
+fn scales<'a, S: Sample>(s: &Slice<'a>, intra: bool) -> Scales<'a, S> {
     let lists: &'a LevelScales = s.scales;
-    let qp = u8::try_from(s.qp).unwrap_or(0);
+    let qp = u8::try_from(s.qp + S::QP_BD_OFFSET).unwrap_or(0);
     let four = |list: usize, qp: u8| {
         let table = lists.s4.get(list)?.get(usize::from(qp % 6))?;
         Some(Scale::of_4x4(table, qp))
     };
     let chroma = |comp: usize| {
         let offset = s.chroma_offsets.get(comp).copied().unwrap_or(0);
-        let qpc = chroma_qp(i32::from(qp), i32::from(offset));
+        let qpc = chroma_qp_at::<S>(qp, offset);
         four(if intra { 1 + comp } else { 4 + comp }, qpc)
     };
     Scales {
@@ -160,7 +161,7 @@ pub(crate) fn read<E: Entropy>(
     let mb = at.mb;
     let place = Place::of(pic, mb);
     let scan = scans(pic.mb(mb).field);
-    let scales = scales(s, at.intra);
+    let scales = scales::<<E::L as Layout>::S>(s, at.intra);
     if i16 {
         let out = Levels {
             out: &mut c.dc,
@@ -213,7 +214,7 @@ fn luma_8x8<E: Entropy>(
     e: &mut E,
     (pic, place): (&mut Current, Place),
     at: Here,
-    (b8, scan, scales): (u8, &Scans, &Scales<'_>),
+    (b8, scan, scales): (u8, &Scans, &Scales<'_, <E::L as Layout>::S>),
     c: &mut Coeffs,
 ) -> Result<(), Corrupt> {
     let Some(out) = c.luma8.get_mut(usize::from(b8)) else {
@@ -255,7 +256,7 @@ fn chroma<E: Entropy>(
     e: &mut E,
     (pic, place): (&mut Current, Place),
     at: Here,
-    (cbp, s4, scales): (u8, &[u8; 16], &Scales<'_>),
+    (cbp, s4, scales): (u8, &[u8; 16], &Scales<'_, <E::L as Layout>::S>),
     c: &mut Coeffs,
 ) -> Result<(), Corrupt> {
     if cbp == 0 {

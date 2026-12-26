@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use pieria_headers::h264::{Picture, Pps, SliceHeader, SliceKind as HeaderKind, Sps, Structure};
 
-use super::checks::{check_format, check_slice, crop_of, frame_budget, starts_picture};
+use super::checks::{bits_of, check_format, check_slice, crop_of, frame_budget, starts_picture};
 use super::job::{Job, SliceJob};
 use super::{Decoder, Sink};
 use crate::error::{DecodeError, unsupported};
 use crate::frame::{Frame, Keep};
 use crate::output::Crop;
 use crate::picture::{Motion, Planes};
+use crate::sample::{Kept, Sample, at_depth};
 use crate::store::{Samples, Stored, View};
 use crate::transform::LevelScales;
 
@@ -153,8 +154,8 @@ impl Decoder {
     }
 
     /// Readies the grey stand-in for pictures of `sps` and empties `slot` for the picture to
-    /// come, unless it is a `second` field joining the first there; a change of size empties
-    /// every slot.
+    /// come, unless it is a `second` field joining the first there; a change of size or of bit
+    /// depth empties every slot.
     fn prepare(
         &mut self,
         sps: &Sps,
@@ -164,14 +165,15 @@ impl Decoder {
     ) -> Result<(), DecodeError> {
         let mbs_x = sps.width_in_mbs() as usize;
         let mbs_y = sps.frame_height_in_mbs() as usize;
-        let fits = |s: &Stored| matches!(&s.samples, Samples::Frame(f) if f.mbs_x == mbs_x && f.mbs_y == mbs_y);
+        let bits = bits_of(sps);
+        let fits = |s: &Stored| matches!(&s.samples, Samples::Frame(f) if (f.mbs_x, f.mbs_y, f.bits) == (mbs_x, mbs_y, bits));
         if !self.grey.as_ref().is_some_and(fits) {
             self.stores.iter_mut().for_each(|s| *s = None);
-            let frame = Frame::new(mbs_x, mbs_y, &self.limits, None)?;
-            frame.publish_whole((
-                Planes::new(mbs_x, mbs_y, 128, &self.limits)?,
-                Motion::new(mbs_x * mbs_y, &self.limits)?,
-            ));
+            let frame = Frame::of(bits, (mbs_x, mbs_y), &self.limits, None)?;
+            let planes = at_depth!(bits, S => {
+                Planes::new(mbs_x, mbs_y, S::of(S::GREY), &self.limits)?
+            });
+            frame.publish_whole((planes, Motion::new(mbs_x * mbs_y, &self.limits)?));
             self.grey = Some(Stored::frame(Arc::new(frame), -2, [0, 0], crop));
         }
         // The slot's picture goes now, as one decoder would have reused its buffers.
@@ -196,7 +198,8 @@ impl Decoder {
                 .and_then(Option::as_ref)
                 .or(self.grey.as_ref());
             let Some(source) = source else { continue };
-            let frame = copy_of(source.view(Structure::Frame), &self.limits)?;
+            let view = source.view(Structure::Frame);
+            let frame = at_depth!(view.bits(), S => copy_of::<S>(view, &self.limits)?);
             let own = r.order.picture();
             let pocs = [r.order.top.unwrap_or(own), r.order.bottom.unwrap_or(own)];
             let filled = Stored::frame(Arc::new(frame), self.next_id, pocs, crop);
@@ -273,6 +276,7 @@ impl Decoder {
         let field = p.structure != Structure::Frame;
         let mbs_x = p.sps.width_in_mbs() as usize;
         let mbs_y = p.sps.frame_height_in_mbs() as usize >> u8::from(field);
+        let bits = bits_of(&p.sps);
         let shared = self.workers.is_some();
         let pool = Some(self.pool.clone());
         // Direct prediction between frames and fields reads co-located blocks of every row of
@@ -284,7 +288,7 @@ impl Decoder {
         } else {
             Keep::All
         };
-        let frame = Arc::new(Frame::new(mbs_x, mbs_y, &self.limits, pool)?.keeping(keep));
+        let frame = Arc::new(Frame::of(bits, (mbs_x, mbs_y), &self.limits, pool)?.keeping(keep));
         let conceal_from = self
             .last_reference
             .and_then(|s| self.stores.get(s))
@@ -406,25 +410,26 @@ impl Decoder {
 }
 
 /// A finished copy of `source`'s samples, a frame, once it is finished, with no motion.
-fn copy_of(source: View<'_>, limits: &pieria_core::Limits) -> Result<Frame, DecodeError> {
+fn copy_of<S: Kept>(source: View<'_>, limits: &pieria_core::Limits) -> Result<Frame, DecodeError> {
     source.wait_all();
     let (w, h) = source.size();
     let (mbs_x, mbs_y) = (w / 16, h / 16);
-    let mut planes = Planes::new(mbs_x, mbs_y, 0, limits)?;
+    let mut planes = Planes::new(mbs_x, mbs_y, S::default(), limits)?;
     let (w, cw) = (planes.width, planes.width / 2);
-    for (y, line) in planes.y.chunks_exact_mut(w.max(1)).enumerate() {
+    let [luma, cb, cr] = S::planes_mut(&mut planes);
+    for (y, line) in luma.chunks_exact_mut(w.max(1)).enumerate() {
         for (d, &s) in line.iter_mut().zip(source.luma(y)) {
             *d = s;
         }
     }
-    for (comp, plane) in [&mut planes.cb, &mut planes.cr].into_iter().enumerate() {
+    for (comp, plane) in [cb, cr].into_iter().enumerate() {
         for (y, line) in plane.chunks_exact_mut(cw.max(1)).enumerate() {
             for (d, &s) in line.iter_mut().zip(source.chroma(comp, y)) {
                 *d = s;
             }
         }
     }
-    let frame = Frame::new(mbs_x, mbs_y, limits, None)?;
+    let frame = Frame::of(S::BITS, (mbs_x, mbs_y), limits, None)?;
     frame.publish_whole((planes, Motion::new(mbs_x * mbs_y, limits)?));
     Ok(frame)
 }

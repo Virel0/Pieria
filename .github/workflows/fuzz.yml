@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, aac_encode, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, ass, audio, audio_threads, av1, av1_cpu, av1_decode, av1_encode, av1_simd, av1dec_simd, av1dec_threads, avi, bit_reader, burn_in, compress, core, dolby_vision_rpu, downmix, dts, dts_fixed, dts_lossless, dts_lbr, dts_twins, dvb, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_cpu, h264_decode, h264_simd, headers, hevc, hevc_cpu, hevc_decode, hevc_simd, inflate, jpeg_encode, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, mpeg2, mpeg2_twins, nvdec_av1, nvenc, ogg, opus_celt, opus_containers, opus_encode, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, pgs, probe, program_stream, ps, quality, remux, resample, sbr, silence, subs, tags, transport_video, truehd, ts, vaapi, vaapi_decode, vc1, vc1_decode, vobsub, vorbis, vorbis_twins, vp9_decode, wavpack]
+        target: [aac, aac_encode, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, ass, audio, audio_threads, av1, av1_cpu, av1_decode, av1_encode, av1_simd, av1dec_simd, av1dec_threads, avi, bit_reader, burn_in, compress, core, dolby_vision_rpu, downmix, dts, dts_fixed, dts_lossless, dts_lbr, dts_twins, dvb, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_cpu, h264_decode, h264_deep, h264_deep_simd, h264_simd, headers, hevc, hevc_cpu, hevc_decode, hevc_simd, inflate, jpeg_encode, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, mpeg2, mpeg2_twins, nvdec_av1, nvenc, ogg, opus_celt, opus_containers, opus_encode, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, pgs, probe, program_stream, ps, quality, remux, resample, sbr, silence, subs, tags, transport_video, truehd, ts, vaapi, vaapi_decode, vc1, vc1_decode, vobsub, vorbis, vorbis_twins, vp9_decode, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,7 +73,7 @@ jobs:
         # target from its crate's video streams, the program stream target from the transport
         # stream crate's program streams, and the transport stream video target from the
         # command's transport streams.
-        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "headers", "hevc", "hevc_cpu", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vorbis", "wavpack"]'), matrix.target)
+        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "h264_deep", "headers", "hevc", "hevc_cpu", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vorbis", "wavpack"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -98,6 +98,8 @@ jobs:
             find crates/pieria-headers/tests/files -type f -name '*.h264' -exec cp {} "fuzz/corpus/$TARGET/" \;
           elif [ "$TARGET" = h264_cpu ]; then
             find crates/pieria-h264/tests/files -type f -name '*.h264' -exec cp {} fuzz/corpus/h264_cpu/ \;
+          elif [ "$TARGET" = h264_deep ]; then
+            cp crates/pieria-h264/tests/files/*.h264 crates/pieria-h264/tests/files/deep/*.264 fuzz/corpus/h264_deep/
           elif [ "$TARGET" = dts_lossless ] || [ "$TARGET" = dts_fixed ]; then
             find crates/pieria-dts/tests/files crates/pieria-audio/tests/files -type f \( -name '*.dts' -o -name '*.dtshd' \) \
               -exec cp {} "fuzz/corpus/$TARGET/" \;

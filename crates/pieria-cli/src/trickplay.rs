@@ -13,7 +13,8 @@
 //! (`times`), as ffmpeg's `showinfo` gives it: from the file's start, or in a transport stream
 //! from the video stream's first frame. `decoder` names what decoded them: `vulkan`, `vaapi`,
 //! `nvdec`, or `cpu` for MPEG-2 and for H.264, H.265 and AV1 decoded on the processor: with
-//! `--api cpu`, or with `auto` where the machine has no GPU interface at all, as `gpu-decode`
+//! `--api cpu`, or with `auto` where the machine has no GPU interface at all, and H.264 of 9 or
+//! 10 bits, or said to be High 10 or High 4:2:2, with `auto` on every machine, as `gpu-decode`
 //! chooses.
 //! Where decoding stops part way, as at a picture the processor's decoder refuses or a GPU's
 //! failure, the sheets already full stay written and the exit status says why.

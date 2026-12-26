@@ -8,6 +8,7 @@ use crate::bits::Bits;
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
 use crate::picture::{Current, Layout, Raster, block_xy};
+use crate::sample::Sample;
 use crate::slice::{Slice, SliceKind};
 use crate::tables::CBP_CODES;
 
@@ -175,7 +176,7 @@ impl<L: Layout> Entropy for Cavlc<'_, L> {
         pic: &Current,
         at: Here,
         block: Block,
-        out: Levels<'_>,
+        out: Levels<'_, L::S>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         let nc = match block {
@@ -192,10 +193,10 @@ impl<L: Layout> Entropy for Cavlc<'_, L> {
         super::residual_block_into(&mut self.bits, nc, max, out)
     }
 
-    fn pcm(&mut self, samples: &mut [u8; 384]) -> Result<(), Corrupt> {
+    fn pcm(&mut self, samples: &mut [L::S; 384]) -> Result<(), Corrupt> {
         self.bits.align();
         for s in samples.iter_mut() {
-            *s = self.bits.read(8) as u8;
+            *s = L::S::of(self.bits.read(L::S::BITS) as i32);
         }
         if self.bits.overrun() {
             return Err(Corrupt);

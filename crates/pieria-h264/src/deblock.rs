@@ -3,8 +3,8 @@
 //! then its horizontal edges top to bottom, luma and both chroma components.
 
 use crate::picture::{Current, Kind, MbInfo, held};
-use crate::simd;
-use crate::tables::chroma_qp;
+use crate::sample::{Kept, Sample, at_depth};
+use crate::tables::chroma_qpc;
 
 use crate::simd::Edge;
 use filter::Thresholds;
@@ -179,35 +179,40 @@ fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
     lanes(bs, &qp_av.map(|qp| params(qp, offsets)), chroma)
 }
 
-/// Filters a luma edge of a plane whose lines are `stride` apart, `q0` being the first sample
+/// Filters a luma edge of the picture, whose lines are `stride` apart, `q0` being the first sample
 /// past the edge on its first line, with `e`, where they lie: a horizontal edge's lines are
-/// columns of the plane, taken as its rows p3 to q3 ([`simd::luma_along`]), and a vertical
-/// edge's 16 lines rows of 8 samples ([`simd::luma_across`]).
+/// columns of the plane, taken as its rows p3 to q3 ([`Kernels::luma_along`]), and a vertical
+/// edge's 16 lines rows of 8 samples ([`Kernels::luma_across`]).
+///
+/// [`Kernels::luma_along`]: crate::sample::Kernels::luma_along
+/// [`Kernels::luma_across`]: crate::sample::Kernels::luma_across
 #[inline(always)]
-fn luma(plane: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
+fn luma<S: Kept>(pic: &mut Current, q0: usize, stride: usize, vertical: bool, e: &Edge) {
+    let [plane, ..] = S::planes_mut(&mut pic.planes);
     if vertical {
         if let Some(first) = q0.checked_sub(4) {
-            simd::luma_across(plane, first, stride, e);
+            S::luma_across(plane, first, stride, e);
         }
         return;
     }
     if let Some(first) = q0.checked_sub(4 * stride) {
-        simd::luma_along(plane, first, stride, e);
+        S::luma_along(plane, first, stride, e);
     }
 }
 
 /// Filters a chroma edge of both components, Cb's lines as lanes 0 to 7 and Cr's as 8 to 15,
 /// as [`luma`] does: lines `stride` apart, `q0` the first sample past the edge on the first.
 #[inline(always)]
-fn chroma(cb: &mut [u8], cr: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
+fn chroma<S: Kept>(pic: &mut Current, q0: usize, stride: usize, vertical: bool, e: &Edge) {
+    let [_, cb, cr] = S::planes_mut(&mut pic.planes);
     if vertical {
         if let Some(first) = q0.checked_sub(2) {
-            simd::chroma_across(cb, cr, first, stride, e);
+            S::chroma_across([cb, cr], first, stride, e);
         }
         return;
     }
     if let Some(first) = q0.checked_sub(2 * stride) {
-        simd::chroma_along(cb, cr, first, stride, e);
+        S::chroma_along([cb, cr], first, stride, e);
     }
 }
 
@@ -221,10 +226,10 @@ fn qp(m: &MbInfo) -> i32 {
 }
 
 /// The chroma QP average of two macroblocks for component `comp`, each with its own offset.
-fn chroma_qp_av(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
+fn chroma_qp_av<S: Sample>(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
     let qpc = |m: &MbInfo| {
         let offset = i32::from(m.chroma_offsets.get(comp).copied().unwrap_or(0));
-        i32::from(chroma_qp(qp(m), offset))
+        chroma_qpc::<S>(qp(m), offset)
     };
     (qpc(p) + qpc(q) + 1) >> 1
 }
@@ -235,7 +240,7 @@ fn chroma_qp_av(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
 /// edge), luma then each chroma component, with the thresholds `table` holds for `q`'s slice.
 /// Those of the inner edges are looked up once, and serve an outer edge too where the
 /// macroblock across it has `q`'s QPs.
-fn macroblock(
+fn macroblock<S: Kept>(
     pic: &mut Current,
     (origin, q): ((usize, usize), &MbInfo),
     outer: [&MbInfo; 2],
@@ -248,7 +253,7 @@ fn macroblock(
     // Within the planes as held, which may start below the picture's top.
     let (luma_base, chroma_base) = (pic.planes.base(width, 16), pic.planes.base(cw, 8));
     let inner_luma = [table.at(qp(q)); 2];
-    let inner_chroma = [0, 1].map(|comp| table.at(chroma_qp_av(q, q, comp)));
+    let inner_chroma = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(q, q, comp)));
     for (dir, (edges, p)) in bs.iter().zip(outer).enumerate() {
         let vertical = dir == 0;
         for (k, &b) in edges.iter().enumerate() {
@@ -267,18 +272,17 @@ fn macroblock(
                 ((my + 4 * k) * width + mx, (my / 2 + 2 * k) * cw + mx / 2)
             };
             let (q0, c0) = (held(q0, luma_base), held(c0, chroma_base));
-            luma(&mut pic.planes.y, q0, width, vertical, &e);
+            luma::<S>(pic, q0, width, vertical, &e);
             if k % 2 == 1 {
                 continue;
             }
             let e = if alike {
                 lanes(b, &inner_chroma, true)
             } else {
-                let across = [0, 1].map(|comp| table.at(chroma_qp_av(p, q, comp)));
+                let across = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(p, q, comp)));
                 lanes(b, &across, true)
             };
-            let planes = &mut pic.planes;
-            chroma(&mut planes.cb, &mut planes.cr, c0, cw, vertical, &e);
+            chroma::<S>(pic, c0, cw, vertical, &e);
         }
     }
 }
@@ -286,8 +290,13 @@ fn macroblock(
 /// Runs the deblocking filter over macroblock rows `range` of the picture, in order; the rows
 /// above them must have been filtered already.
 pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
+    at_depth!(pic.bits, S => rows_of::<S>(pic, range));
+}
+
+/// [`rows`] of a picture of samples `S`.
+fn rows_of<S: Kept>(pic: &mut Current, range: std::ops::Range<usize>) {
     if pic.mbaff {
-        mbaff::rows(pic, range);
+        mbaff::rows::<S>(pic, range);
         return;
     }
     let mbs_x = pic.mbs_x;
@@ -315,7 +324,7 @@ pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
             Some(t) if t.offsets == offsets => t,
             other => other.insert(Table::new(offsets)),
         };
-        macroblock(
+        macroblock::<S>(
             pic,
             (origin, &m),
             [&left.unwrap_or(m), &top.unwrap_or(m)],
