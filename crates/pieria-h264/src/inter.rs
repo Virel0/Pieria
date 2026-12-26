@@ -132,22 +132,28 @@ fn read_ref<E: Entropy>(
 }
 
 /// Reads and works out the motion of inter macroblock `at.mb` of type `ty`. Gives whether a
-/// partition is smaller than 8x8, which rules out the 8x8 transform.
+/// partition is smaller than 8x8, which rules out the 8x8 transform, and how the macroblock
+/// is split where that is known: its type's partitions, or one where direct prediction gave
+/// it one motion.
 pub(crate) fn prediction<E: Entropy>(
     e: &mut E,
     s: &Slice<'_>,
     pic: &mut Current,
     at: Here,
     ty: MbType,
-) -> Result<bool, Corrupt> {
+) -> Result<(bool, Option<Shape>), Corrupt> {
     let mb = at.mb;
+    let mut known = None;
     let small = match ty {
         MbType::Inter { shape, pred } => {
             whole(e, s, pic, at, shape, pred)?;
+            known = Some(shape);
             false
         }
         MbType::Direct => {
-            direct::<E::L>(s, pic, mb, 0xF);
+            if direct::<E::L>(s, pic, mb, 0xF) {
+                known = Some(Shape::Whole);
+            }
             false
         }
         MbType::P8x8 { ref0 } => eight(e, s, pic, at, ref0)?,
@@ -155,7 +161,7 @@ pub(crate) fn prediction<E: Entropy>(
         _ => return Err(Corrupt),
     };
     set_pics(Some(s), pic, mb);
-    Ok(small)
+    Ok((small, known))
 }
 
 /// The motion of a macroblock of one or two partitions predicting as `pred` says.
@@ -303,12 +309,61 @@ fn eight<E: Entropy>(
     Ok(small)
 }
 
-/// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each).
-fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
+/// Spatial direct prediction of all of macroblock `mb` with `direct_8x8_inference_flag`, the
+/// co-located blocks asked about once ([`direct::stills`]): one motion written for the whole
+/// macroblock where its four blocks share it, as most do. Says whether they did, or None
+/// where the co-located blocks aren't found so.
+fn direct_whole<L: Layout>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    sp: &Spatial,
+) -> Option<bool> {
+    let stills = direct::stills::<L>(s, pic, sp, mb)?;
+    let (ox, oy) = origin(pic, mb);
+    debug_assert!(
+        stills.iter().enumerate().all(|(b8, &still)| {
+            let inner = (2 * (b8 % 2), 2 * (b8 / 2));
+            sp.motion(still) == direct::spatial_block::<L>(s, pic, sp, mb, inner)
+        }),
+        "each 8x8 block's motion, worked out by itself"
+    );
+    let one = stills == [stills[0]; 4];
+    for (b8, &still) in stills.iter().enumerate() {
+        let (refs, mv) = sp.motion(still);
+        let area = if one {
+            (ox, oy, 4, 4)
+        } else {
+            (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2), 2, 2)
+        };
+        for (list, (&v, &r)) in mv.iter().zip(&refs).enumerate() {
+            write_mv(pic, list, area, v, [0, 0]);
+            write_ref(pic, list, area, r);
+        }
+        if one {
+            break;
+        }
+    }
+    if let Some(m) = pic.mbs.get_mut(mb) {
+        m.direct |= 0xF;
+    }
+    Some(one)
+}
+
+/// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each). Says
+/// whether the whole macroblock was given one motion.
+fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) -> bool {
     let (ox, oy) = origin(pic, mb);
     let spatial: Option<Spatial> = s
         .direct_spatial
         .then(|| direct::spatial::<L>(s, pic, mb, ox, oy));
+    if let Some(sp) = &spatial
+        && mask == 0xF
+        && s.direct_8x8_inference
+        && let Some(one) = direct_whole::<L>(s, pic, mb, sp)
+    {
+        return one;
+    }
     for b8 in 0..4 {
         if mask & (1 << b8) == 0 {
             continue;
@@ -362,14 +417,16 @@ fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
     if let Some(m) = pic.mbs.get_mut(mb) {
         m.direct |= mask;
     }
+    false
 }
 
 /// The motion of a skipped macroblock: P_Skip's predicted vector to the first reference
-/// (8.4.1.1), or B_Skip's direct prediction.
-pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+/// (8.4.1.1), or B_Skip's direct prediction. Says whether the macroblock has one motion.
+pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) -> bool {
     let (x, y) = origin(pic, mb);
+    let mut one = true;
     if s.kind == SliceKind::B {
-        direct::<L>(s, pic, mb, 0xF);
+        one = direct::<L>(s, pic, mb, 0xF);
     } else {
         let mv = mvpred::p_skip::<L>(pic, (mb, s.num), x, y);
         write_ref(pic, 0, (x, y, 4, 4), 0);
@@ -378,4 +435,5 @@ pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
         write_mv(pic, 1, (x, y, 4, 4), [0, 0], [0, 0]);
     }
     set_pics(Some(s), pic, mb);
+    one
 }

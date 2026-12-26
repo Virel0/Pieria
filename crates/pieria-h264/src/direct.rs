@@ -232,6 +232,64 @@ fn source(s: &Slice<'_>, bx: usize, by: usize) -> (usize, usize) {
     (corner(bx), corner(by))
 }
 
+impl Spatial {
+    /// The motion of a block whose co-located block stands still if `still` (8.4.1.2.2): the
+    /// macroblock's references, and its predicted vectors but for a list whose reference is 0
+    /// where the co-located block is still.
+    pub(crate) fn motion(&self, still: bool) -> BlockMotion {
+        if self.zero {
+            return ([0, 0], [[0, 0]; 2]);
+        }
+        let mut mv = [[0; 2]; 2];
+        for ((out, &r), mvp) in mv.iter_mut().zip(&self.refs).zip(&self.mvp) {
+            if r > 0 || (r == 0 && !still) {
+                *out = *mvp;
+            }
+        }
+        (self.refs, mv)
+    }
+}
+
+/// Whether the co-located block of each 8x8 block of macroblock `mb` stands still
+/// (`colZeroFlag`, 8.4.1.2.2), for a macroblock predicted whole with
+/// `direct_8x8_inference_flag`: asked once for the macroblock, and not at all where no list's
+/// reference is 0, as only such a list's vector follows it. None where the co-located
+/// macroblock isn't simply the one at this place of a frame decoded as one, read by a
+/// frame's macroblock: [`spatial_block`] finds it then.
+pub(crate) fn stills<L: Layout>(
+    s: &Slice<'_>,
+    pic: &Current,
+    sp: &Spatial,
+    mb: usize,
+) -> Option<[bool; 4]> {
+    let col = s.refs.get(1).and_then(|l| l.first());
+    let asked = !sp.zero && sp.refs.contains(&0);
+    let Some(col) = col.filter(|col| asked && !col.long_term) else {
+        return Some([false; 4]);
+    };
+    if L::PAIRS || s.structure != Structure::Frame {
+        return None;
+    }
+    let Samples::Frame(f) = &col.frame.samples else {
+        return None;
+    };
+    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    // The co-located macroblock's row must be finished.
+    f.wait(my + 1);
+    Some(std::array::from_fn(|b8| {
+        // The macroblock's corner in the 8x8 block decides for it.
+        let (x4, y4) = (mx * 4 + 3 * (b8 % 2), my * 4 + 3 * (b8 / 2));
+        let (refs, _) = f.refs(x4 / 2, y4 / 2);
+        let list = match refs {
+            [r, _] if r >= 0 => 0,
+            [_, r] if r >= 0 => 1,
+            _ => return false,
+        };
+        let mv = f.mv(x4, y4).get(list).copied().unwrap_or_default();
+        refs.get(list) == Some(&0) && mv.iter().all(|&v| (-1..=1).contains(&v))
+    }))
+}
+
 /// Spatial direct prediction's motion for 4x4 block (`bx`, `by`) of macroblock `mb`, given
 /// `sp` of the macroblock.
 pub(crate) fn spatial_block<L: Layout>(
