@@ -52,7 +52,7 @@ impl<'a, S> Src<'a, S> {
 
 /// The rows of a block's reference samples from one of them on, each cut from the one before
 /// a stride on, so a row costs one check of what is left.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Lines<'a, S = u8> {
     rest: &'a [S],
     stride: usize,
@@ -302,10 +302,14 @@ pub(crate) fn chroma_held<S: Kernels>(
         };
         return copy(cb, to_cb) && copy(cr, to_cr);
     }
-    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
-    S::chroma_bilinear(cb, weights, (w, h), to_cb);
-    S::chroma_bilinear(cr, weights, (w, h), to_cr);
+    S::chroma_pair([cb, cr], (fx, fy), (w, h), [to_cb, to_cr]);
     true
+}
+
+/// The weights (8-266) of a chroma sample's four neighbours at eighths (`fx`, `fy`) of a sample.
+#[inline(always)]
+pub(crate) fn weights((fx, fy): (u16, u16)) -> [u16; 4] {
+    [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy]
 }
 
 /// Copies the `W` x `h` samples of `src` to `out`, whose rows are `P` apart, each row straight
@@ -482,8 +486,7 @@ fn chroma_w<'a, S: Kernels, const W: usize>(
             }
         }
     };
-    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
-    S::chroma_bilinear(src, weights, (W, h), out);
+    S::chroma_bilinear(src, weights((fx, fy)), (W, h), out);
 }
 
 #[cfg(test)]

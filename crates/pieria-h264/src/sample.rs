@@ -8,7 +8,7 @@ use std::fmt::Debug;
 use std::sync::OnceLock;
 
 use crate::frame::{Frame, Shared, Spare};
-use crate::mc::interp::Src;
+use crate::mc::interp::{self, Src};
 use crate::mc::{Preds, Scratch};
 use crate::picture::Planes;
 use crate::simd::{self, Edge, Mix};
@@ -83,6 +83,18 @@ pub(crate) trait Kernels: Sample {
         wh: (usize, usize),
         out: &mut [Self; 64],
     );
+    /// Both components' chroma predictions at eighths of a sample ([`simd::chroma_pair`]).
+    #[inline(always)]
+    fn chroma_pair(
+        srcs: [Src<'_, Self>; 2],
+        eighths: (u16, u16),
+        wh: (usize, usize),
+        out: [&mut [Self; 64]; 2],
+    ) {
+        for (src, out) in srcs.into_iter().zip(out) {
+            Self::chroma_bilinear(src, interp::weights(eighths), wh, out);
+        }
+    }
     /// The means of two rows, each rounded up.
     fn means<const W: usize>(a: &[Self; W], b: &[Self; W]) -> [Self; W];
     fn put_mixed<const W: usize, const P: usize>(
@@ -205,6 +217,16 @@ impl Kernels for u8 {
         out: &mut [Self; 64],
     ) {
         simd::chroma_bilinear(src, weights, wh, out);
+    }
+
+    #[inline(always)]
+    fn chroma_pair(
+        srcs: [Src<'_, Self>; 2],
+        eighths: (u16, u16),
+        wh: (usize, usize),
+        out: [&mut [Self; 64]; 2],
+    ) {
+        simd::chroma_pair(srcs, eighths, wh, out);
     }
 
     #[inline(always)]

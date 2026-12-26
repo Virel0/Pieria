@@ -194,6 +194,28 @@ pub fn chroma(
     [a, b]
 }
 
+/// Both chroma components' predictions of a block `w` by `h` as for [`chroma`], each from its
+/// window in `wins` (cut short where `tight`) at `eighths` of a sample across and down (at most
+/// 7), made together by the vector units where the processor has them, and by the twin of one.
+pub fn chroma_pair(
+    (wins, tight): ([&ChromaWindow; 2], bool),
+    eighths: (u16, u16),
+    (w, h): (usize, usize),
+    before: &[u8; 64],
+) -> [[[u8; 64]; 2]; 2] {
+    use crate::mc::interp;
+    let srcs = wins.map(|win| source(win, (h + 1, w + 1), tight));
+    let mut vector = [*before; 2];
+    let [cb, cr] = &mut vector;
+    simd::chroma_pair(srcs, eighths, (w, h), [cb, cr]);
+    let scalar = srcs.map(|src| {
+        let mut out = *before;
+        interp::chroma_twin(src, interp::weights(eighths), (w, h), &mut out);
+        out
+    });
+    [vector, scalar]
+}
+
 /// Runs `$f::<W, P>` for a block `$w` wide (16, 8 or 4 of a luma prediction, whose rows are 16
 /// apart; 8, 4 or 2 of a chroma one, whose rows are 8 apart).
 macro_rules! sized {

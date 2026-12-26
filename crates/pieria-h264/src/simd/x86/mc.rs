@@ -90,7 +90,7 @@ pub(in crate::simd) fn chroma_bilinear(
 /// plane may need fewer than 16 at the plane's end.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn load16(bytes: &[u8]) -> __m128i {
+pub(super) fn load16(bytes: &[u8]) -> __m128i {
     let mut part = [0u8; 16];
     let b = match bytes.first_chunk::<16>() {
         Some(b) => b,
@@ -108,7 +108,7 @@ fn load16(bytes: &[u8]) -> __m128i {
 /// Stores the first `W` bytes of `v` (16, 8, 4 or 2) at the start of `row`.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn store<const W: usize>(row: &mut [u8], v: __m128i) {
+pub(super) fn store<const W: usize>(row: &mut [u8], v: __m128i) {
     if W >= 16 {
         if let Some(d) = row.first_chunk_mut::<16>() {
             // SAFETY: the store writes the 16 bytes of an array of 16.

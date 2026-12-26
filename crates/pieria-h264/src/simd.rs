@@ -493,5 +493,24 @@ pub(crate) fn chroma_bilinear(
     interp::chroma_twin(src, weights, wh, out);
 }
 
+/// The chroma predictions (8-266) of a block `w` (8, 4 or 2) by `h` (at most 8) of both
+/// components, Cb then Cr, each as [`chroma_bilinear`] makes one, at `eighths` of a sample
+/// across and down (each at most 7).
+#[inline(always)]
+pub(crate) fn chroma_pair(
+    srcs: [Src<'_>; 2],
+    eighths: (u16, u16),
+    wh: (usize, usize),
+    out: [&mut [u8; 64]; 2],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::chroma_pair(srcs, eighths, wh, out);
+    }
+    for (src, out) in srcs.into_iter().zip(out) {
+        chroma_bilinear(src, interp::weights(eighths), wh, out);
+    }
+}
+
 #[cfg(test)]
 mod tests;
