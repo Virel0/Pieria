@@ -186,6 +186,55 @@ fn edges<L: Layout>(
     }
 }
 
+/// [`edges`] of the block of `w` 4x4 blocks across at (`bx`, `by`) of a macroblock in raster
+/// order, its `before`-th, from the macroblock's own (`around`, [`edges`] of all of it): the
+/// samples a block inside predicts from are its macroblock's, there once the blocks before it
+/// are decoded, and those of a block at its side are the macroblock's own neighbours', so one
+/// search a macroblock serves its blocks.
+#[inline(always)]
+fn edges_within(around: Edges, (bx, by, w): (usize, usize, usize), before: u8) -> Edges {
+    let top_right = match by.checked_sub(1) {
+        None if bx + w < 4 => around.top,
+        None => around.top_right,
+        // Right of the macroblock nothing is decoded yet.
+        Some(_) if bx + w >= 4 => false,
+        Some(above) => crate::tables::BLOCK_INDEX
+            .get(above * 4 + bx + w)
+            .is_some_and(|&index| index < before),
+    };
+    Edges {
+        left: bx != 0 || around.left,
+        top: by != 0 || around.top,
+        top_right,
+        top_left: match (bx != 0, by != 0) {
+            (true, true) => true,
+            (false, true) => around.left,
+            (true, false) => around.top,
+            (false, false) => around.top_left,
+        },
+    }
+}
+
+/// [`edges`] of a block of macroblock `mb`, whose first 4x4 block is (`mx`, `my`) of the grid:
+/// from the macroblock's own (`around`) in raster order, searched for in an MBAFF frame.
+#[inline(always)]
+fn edges_of<L: Layout>(
+    s: &Slice<'_>,
+    pic: &Current,
+    (mb, mx, my): (usize, usize, usize),
+    around: Option<Edges>,
+    (bx, by, w): (usize, usize, usize),
+    before: u8,
+) -> Edges {
+    let searched = || edges::<L>(s, pic, mb, (mx + bx, my + by, w), before);
+    let Some(around) = around else {
+        return searched();
+    };
+    let found = edges_within(around, (bx, by, w), before);
+    debug_assert_eq!(found, searched(), "block {before} of macroblock {mb}");
+    found
+}
+
 /// Whether the samples left of the block of `w` 4x4 blocks down at grid row `y` of macroblock
 /// `mb`, on the left of an MBAFF frame's macroblock, are there for intra prediction: a frame
 /// macroblock's may come from both macroblocks of a field pair, and a field macroblock's from
@@ -246,9 +295,10 @@ pub(crate) fn macroblock<L: Layout>(
 fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let around = (!L::PAIRS).then(|| edges::<L>(s, pic, mb, (mx, my, 4), 0));
     for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
         let (bx, by) = (usize::from(bx), usize::from(by));
-        let edges = edges::<L>(s, pic, mb, (mx + bx, my + by, 1), blk as u8);
+        let edges = edges_of::<L>(s, pic, (mb, mx, my), around, (bx, by, 1), blk as u8);
         let mode = pic
             .modes
             .get((my + by) * pic.w4() + mx + bx)
@@ -268,9 +318,10 @@ fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
 fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let around = (!L::PAIRS).then(|| edges::<L>(s, pic, mb, (mx, my, 4), 0));
     for b8 in 0..4 {
         let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
-        let edges = edges::<L>(s, pic, mb, (mx + bx, my + by, 2), (4 * b8) as u8);
+        let edges = edges_of::<L>(s, pic, (mb, mx, my), around, (bx, by, 2), (4 * b8) as u8);
         let mode = pic
             .modes
             .get((my + by) * pic.w4() + mx + bx)
