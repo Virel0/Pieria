@@ -40,6 +40,7 @@ fn host(vulkan: &OnceCell<Gpu>) -> Host<'_> {
     Host {
         vulkan,
         device: None,
+        scaling: None,
         limits: Limits::default(),
         processes: Processes::default(),
         overlays: None,

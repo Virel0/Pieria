@@ -133,7 +133,8 @@ fn a_large_segment_is_written_in_pieces_and_leaves_nothing_where_one_fails() {
         pieces.push(bytes.to_vec());
         Ok(())
     };
-    let rest = ts(&mut writer(), &segment, (0, None), &mut keep).unwrap();
+    let times: Vec<i64> = pictures.iter().map(|p| p.ns).collect();
+    let rest = ts(&mut writer(), (&segment, &times), (0, None), &mut keep).unwrap();
     pieces.push(rest);
     assert!(pieces.len() > 3);
     assert!(pieces.iter().all(|p| p.len() < PIECE + 400_000));

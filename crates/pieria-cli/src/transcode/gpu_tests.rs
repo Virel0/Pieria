@@ -15,7 +15,7 @@ mod ten_bits;
 
 const MS: i64 = 1_000_000;
 
-fn file(name: &str) -> OsString {
+pub(super) fn file(name: &str) -> OsString {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/files")
         .join(name)
@@ -63,7 +63,7 @@ fn ts_pictures(path: &std::path::Path, hevc: bool) -> Vec<(i64, bool)> {
 
 /// The source's pictures' times on the file's timeline as `pieria remux` reads them, in 90 kHz
 /// ticks, in presentation order.
-fn source_times(input: &str) -> Vec<i64> {
+pub(super) fn source_times(input: &str) -> Vec<i64> {
     let limits = Limits::default();
     let source = open(&file(input)).unwrap();
     let report = pieria_probe::probe(&source, &limits).unwrap();

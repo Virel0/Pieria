@@ -3,7 +3,7 @@
 
 use super::{Encoded, Encoding, frame_ns};
 use crate::transcode::audio::Queue;
-use crate::transcode::encoders::{self, Shape, VideoEncoder};
+use crate::transcode::encoders::{self, Shape};
 use crate::transcode::hls::{Picture as Shown, Segment, VideoSetup};
 use crate::transcode::output::Output;
 use crate::transcode::units::{self, ParameterSets};
@@ -15,7 +15,7 @@ pub(super) struct Part {
     pub(super) segment: usize,
     /// The encoder's output.
     pub(super) bytes: Vec<u8>,
-    /// Each picture's time.
+    /// Each picture's time, in the order they were coded.
     pub(super) times: Vec<i64>,
     /// The time of the picture after it, if one came.
     pub(super) next_ns: Option<i64>,
@@ -35,11 +35,13 @@ pub(super) struct Writing<'a> {
 }
 
 impl<'a> Writing<'a> {
-    /// Sets the segments up for `encoder`'s pictures of `shape`, waiting for the audio's setup.
+    /// Sets the segments up for the pictures of `shape` that the encoder of interface `api` on
+    /// `device` makes, waiting for the audio's setup; to show them in order, a decoder holds back
+    /// `reordered` at most.
     pub(super) fn start(
         encoding: Encoding<'a>,
-        encoder: &dyn VideoEncoder,
-        shape: &Shape,
+        (api, device): (&'static str, String),
+        (shape, reordered): (&Shape, usize),
     ) -> Result<Self, Failure> {
         let Encoding {
             wanted,
@@ -58,6 +60,7 @@ impl<'a> Writing<'a> {
             aspect: shape.aspect,
         };
         output.set_streams(video, audio_setup);
+        output.set_reordered(reordered);
         Ok(Self {
             output,
             audio,
@@ -66,8 +69,8 @@ impl<'a> Writing<'a> {
             frame_ns: frame_ns(frame_rate),
             sets: ParameterSets::default(),
             done: Encoded {
-                api: encoder.api(),
-                device: encoder.device(),
+                api,
+                device,
                 size: shape.size,
                 depth: shape.depth,
                 ..Encoded::default()
@@ -103,7 +106,7 @@ impl<'a> Writing<'a> {
             .zip(samples)
             .map(|(ns, sample)| Shown { ns, sample })
             .collect();
-        let last_ns = pictures.last().map_or(0, |p| p.ns);
+        let last_ns = pictures.iter().map(|p| p.ns).max().unwrap_or(0);
         let segment = Segment {
             number: segment,
             pictures: &pictures,

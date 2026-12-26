@@ -239,6 +239,37 @@ Pieria already has, with no codec of its own:
   over every picture at a segment's end (`flush`), which it can only without lookahead. Another
   encoder joins by implementing the interface; the command and its outputs don't change. A
   segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
+- **Encoding on the processor** (Decided 2026-12-26): `--encoder cpu` encodes H.264 at 8 bits with
+  `pieria-h264enc` (`h264-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
+  encoder is usable: after decoding on the processor where none opens for the settings, and after a
+  GPU's decoding where that GPU has none that does and no other GPU lists one. It never takes it
+  where `--device` names a GPU, nor for H.265 or 10-bit output, which stay refused (status 4).
+  - `--bitrate` with `cbr` caps the stream at the rate itself and with `vbr` at twice that, as the
+    GPU encoders are asked, over a decoder's buffer of two seconds of the rate, which is what a
+    host asks libx264 for with `-maxrate` and `-bufsize`. `--qp` is P pictures' quantiser.
+  - **One encoder runs the whole job.** Ending it with each segment, as the GPU encoders' calls end,
+    would empty it: twelve pictures wait in its look ahead, and its threads work down several
+    pictures at once. A segment's first picture is asked for as a key picture instead, and the
+    stream is cut where that one comes out. No picture is predicted across a key picture, so all of
+    a segment's pictures come out before it, though not in the order shown; a picture out of its
+    place fails the run. The rate and the buffer then hold over the whole run, not only within a
+    segment.
+  - **A later run (`--from`) makes the same cuts,** with the same pictures at the same times and the
+    same parameter sets, so its segments play after another run's. Its bytes differ at a bit rate,
+    as it can't know what the pictures before it cost; so does what is in a decoder's buffer where
+    the two runs meet.
+  - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In MPEG-TS,
+    where none may be shown before it is decoded, each is decoded at the time shown two pictures
+    sooner, which is as many as a decoder holds back; a segment's first two at its own first
+    interval before it starts, so that a later run gives the same times. In fMP4 each is decoded at
+    the segment's times in order and has its signed offset from that; one MP4 file's offsets are
+    moved on until none is below zero, and its edit list makes up for it. Matroska's blocks carry
+    the time shown alone.
+  - **Scaling and 10 to 8 bits** are done on the processor where it decoded
+    (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. Tone mapping, another
+    matrix and burned-in subtitles go to the first Vulkan GPU, and without one are refused (status
+    4). A machine with no GPU interface decodes on the processor under `auto` though pictures are
+    processed, for H.264 output at 8 bits.
 - **Containers**: each segment's pictures become samples of 4-byte-length NAL units with the
   parameter sets taken out into the stream's record (`avcC`, `hvcC`), which must stay the same
   for every segment. AV1's become one sample per temporal unit without its temporal delimiter,
