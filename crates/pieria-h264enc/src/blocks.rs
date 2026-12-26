@@ -6,8 +6,9 @@ use crate::intra::{Around, chroma_8x8, chroma_number, square_allowed};
 use crate::mb::{CHROMA_BITS, CHROMA_DC_BITS, LUMA_DC_BIT};
 use crate::pixels::{residual, satd, squares};
 use crate::quant::Quant;
+use crate::simd;
 use crate::tables::{BLOCK_XY, ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
-use crate::transform::{add_4x4, add_8x8, forward_4x4, forward_8x8, hadamard_2x2, hadamard_4x4};
+use crate::transform::{add_4x4, forward_4x4, forward_8x8, hadamard_2x2, hadamard_4x4};
 
 /// What coding a macroblock's luma or chroma gave: its part of `coded_block_pattern` and of
 /// [`crate::mb::Mb::nonzero`].
@@ -20,7 +21,8 @@ pub(crate) struct Pattern {
 /// A block's levels in the order of `scan`.
 #[inline(always)]
 fn scanned<const N: usize>(levels: &[i16; N], scan: &[u8; N]) -> [i16; N] {
-    scan.map(|at| levels.get(usize::from(at)).copied().unwrap_or(0))
+    // Every place is under `N`, a power of two: said so, none has to be checked.
+    scan.map(|at| levels.get(usize::from(at) % N).copied().unwrap_or(0))
 }
 
 /// Whether a block has no levels. Without a branch at each, it is done in a few instructions.
@@ -68,7 +70,8 @@ pub(crate) fn code_8x8(
         }
     }
     out.extend_from_slice(&scanned(&levels, &ZIGZAG_8X8));
-    Some(add_8x8(&quant.scaled_8x8(&levels), prediction))
+    let scaled = quant.scaled_8x8(&levels);
+    Some(simd::add_8x8(simd::level(), &scaled, prediction))
 }
 
 /// The `N` × `M` block at (`x`, `y`) of `from`.

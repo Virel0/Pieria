@@ -16,6 +16,7 @@
 //!   eight columns at a time.
 //! - **The forward transforms** ([`forward_4x4`], [`forward_8x8`]) in 16-bit lanes, as the
 //!   twins' numbers are: two lines of four to a register on x86-64, one of eight on both.
+//! - **The 8x8 inverse transform** ([`add_8x8`]) in 16-bit lanes, which its sums keep to.
 //! - **Quantisation** ([`levels`]): magnitudes multiplied into 32 bits, eight at a time.
 //! - **The deblocking filter** ([`luma_across`], [`luma_down`], [`chroma_across`],
 //!   [`chroma_down`]) on the sixteen lines of an edge at once, in bytes, done early where no
@@ -198,6 +199,17 @@ pub(crate) fn forward_8x8(at: Level, r: &[[i16; 8]; 8]) -> [i16; 64] {
         Kind::Scalar => transform::forward_8x8_twin(r),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::forward_8x8(r),
+    }
+}
+
+/// [`transform::add_8x8`] with the instructions of `at`, for a `d` whose sums keep to 16 bits on
+/// the way, as all do that [`crate::quant`] lets through.
+#[inline(always)]
+pub(crate) fn add_8x8(at: Level, d: &[i32; 64], prediction: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    match at.0 {
+        Kind::Scalar => transform::add_8x8(d, prediction),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::add_8x8(d, prediction),
     }
 }
 

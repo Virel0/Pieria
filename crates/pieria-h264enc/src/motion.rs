@@ -214,19 +214,23 @@ impl<'a> Search<'a> {
             }
         };
         let (mut centre, mut best) = ([0; 2], measure([0; 2]));
-        let mut try_at = |d: Vector| {
-            let found = measure(d);
-            // The limits are the whole vector's, so a fraction past them is left out.
-            if found.cost < best.cost && self.reaches(found.mv) {
-                (centre, best) = (d, found);
+        for by in [2, 1] {
+            let [cx, cy] = centre;
+            for [dx, dy] in [[0, by], [by, 0]] {
+                // Where one side is better the other hardly ever is.
+                for side in [-1, 1] {
+                    let d = [cx + side * dx, cy + side * dy];
+                    let found = measure(d);
+                    // The limits are the whole vector's, so a fraction past them is left out.
+                    if found.cost < best.cost && self.reaches(found.mv) {
+                        (centre, best) = (d, found);
+                        break;
+                    }
+                }
             }
-            centre
-        };
-        let [.., [cx, cy]] = [[0, -2], [-2, 0], [2, 0], [0, 2]].map(&mut try_at);
-        // Where no half is better, a quarter gains too little to look for it.
-        if [cx, cy] != [0; 2] {
-            for [dx, dy] in [[0, -1], [-1, 0], [1, 0], [0, 1]] {
-                try_at([cx + dx, cy + dy]);
+            // Where no half is better, a quarter gains too little to look for it.
+            if centre == [0; 2] {
+                break;
             }
         }
         best

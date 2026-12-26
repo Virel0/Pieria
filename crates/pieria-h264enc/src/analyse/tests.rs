@@ -174,3 +174,63 @@ fn a_b_picture_takes_the_past_the_future_or_the_mean_of_both() {
     let whole = Kind::Inter(Split::Whole);
     assert_eq!(kinds, [Kind::Direct, whole, whole]);
 }
+
+#[test]
+fn stripes_that_are_new_in_a_p_picture_go_on_from_the_samples_beside_them_by_eights() {
+    let stripes = |x: isize, y: isize| if (x - y).rem_euclid(8) < 4 { 40 } else { 200 };
+    let strips: Vec<Strip> = (0..3).map(|row| strip_of(6, row, |_, _, _| 100)).collect();
+    let window = Window::new((-32, 76), 3, |row| strips.get(row));
+    let from = From {
+        windows: [&window; 2],
+        lists: PAST,
+        x: 32,
+        y: 16,
+        width: 96,
+    };
+    let new = samples(|p, x, y| {
+        if p > 0 {
+            100
+        } else {
+            stripes(x as isize, y as isize)
+        }
+    });
+    let mut near = near(Some(100));
+    near.luma.top = std::array::from_fn(|x| stripes(x as isize, -1));
+    near.luma.left = std::array::from_fn(|y| stripes(-1, y as isize));
+    near.luma.corner = stripes(-1, -1);
+    near.above_right = std::array::from_fn(|x| stripes(16 + x as isize, -1));
+    let coded = |qp| Analyst::new(qp).code(&new, &near, Some(&from), &mut Vec::new());
+    let mb = coded(30).mb;
+    assert_eq!((mb.kind, mb.transform_8x8), (Kind::INxN, true));
+    // Their levels take too many bits for the coarsest quantiser.
+    assert_ne!(coded(51).mb.kind, Kind::INxN);
+}
+
+#[test]
+fn small_levels_of_inter_blocks_are_kept_but_at_the_coarsest_quantiser() {
+    // The least first coefficient that gives a level.
+    let least = |quant: &Quant| {
+        let some = |&w: &i16| {
+            let mut block = [0; 16];
+            block[0] = w;
+            quant.levels_4x4(&block)[0] > 0
+        };
+        (1..i16::MAX).find(some).unwrap()
+    };
+    let both = |steps| {
+        let analyst = Analyst::new(steps);
+        (least(&analyst.intra), least(&analyst.inter))
+    };
+    for steps in [0, 30, 50] {
+        let (intra, inter) = both(steps);
+        assert_eq!(intra, inter, "{steps}");
+    }
+    for steps in [51, 60] {
+        // Five sixths of a step for two thirds.
+        let (intra, inter) = both(steps);
+        assert!(
+            (4 * inter - 5 * intra).abs() <= 8,
+            "{steps}: {intra} {inter}"
+        );
+    }
+}

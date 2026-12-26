@@ -95,6 +95,11 @@ pub fn forward_8x8(at: Set, r: &[[i16; 8]; 8]) -> [i16; 64] {
     simd::forward_8x8(at.0, r)
 }
 
+/// A prediction with the 8x8 inverse transform of `d` added, whose sums keep to 16 bits.
+pub fn add_8x8(at: Set, d: &[i32; 64], prediction: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    simd::add_8x8(at.0, d, prediction)
+}
+
 /// The levels of a block of 16 or 64: magnitudes times `by`, rounded by `rounding.0` and
 /// shifted by `rounding.1`.
 pub fn levels<const N: usize>(

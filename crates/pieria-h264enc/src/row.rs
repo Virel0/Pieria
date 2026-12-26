@@ -93,7 +93,8 @@ pub(crate) fn code(
             hold = held(picture, past_picture, (row, column), dense);
         }
         let (qp, usual) = (picture.header.qp, picture.look.detail);
-        let mut wanted = even::steps(hold.steps, qp, even::detail(&source.y), usual);
+        let worth = picture.worth.finer(row * columns + column);
+        let mut wanted = even::steps(hold.steps, qp, even::detail(&source.y), usual, worth);
         if wanted != analyst.steps() {
             analyst = Analyst::new(wanted);
         }

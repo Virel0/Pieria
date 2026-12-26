@@ -18,7 +18,7 @@ mod transform;
 pub(super) use deblock::{chroma_across, chroma_down, luma_across, luma_down};
 pub(super) use halves::half;
 pub(super) use measures::{sad, sad_plane, sad_within, satd, satd_4x4, satd_8x8, sums};
-pub(super) use transform::{forward_4x4, forward_8x8, levels};
+pub(super) use transform::{add_8x8, forward_4x4, forward_8x8, levels};
 
 use std::arch::x86_64::{__m128i, _mm_loadl_epi64, _mm_loadu_si128, _mm_setzero_si128};
 
