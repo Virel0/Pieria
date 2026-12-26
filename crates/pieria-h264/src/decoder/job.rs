@@ -14,6 +14,7 @@ use crate::inter;
 use crate::picture::{Current, Kind, Motion, Planes};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
+use crate::sample::{Kept, at_depth};
 use crate::slice::{self, RefPic, Slice, SliceKind};
 use crate::store::Stored;
 use crate::transform::LevelScales;
@@ -104,6 +105,11 @@ impl Drop for Release<'_> {
 impl Worker {
     /// Decodes `job` into its frame; spare buffers come from `pool`.
     pub(crate) fn run(&mut self, job: &Job, pool: &Pool) -> Result<Done, Error> {
+        at_depth!(job.frame.bits, S => self.decode::<S>(job, pool))
+    }
+
+    /// [`Worker::run`] for a picture of samples `S`.
+    fn decode<S: Kept>(&mut self, job: &Job, pool: &Pool) -> Result<Done, Error> {
         let frame = &*job.frame;
         let _release = Release(frame);
         #[cfg(test)]
@@ -111,7 +117,7 @@ impl Worker {
             panic!("a worker stopping unexpectedly, for a test");
         }
         let (mbs_x, mbs_y) = (frame.mbs_x, frame.mbs_y);
-        let fits = |c: &Current| c.mbs_x == mbs_x && c.mbs_y == mbs_y;
+        let fits = |c: &Current| (c.mbs_x, c.mbs_y, c.bits) == (mbs_x, mbs_y, S::BITS);
         let at = match self.currents.iter().position(fits) {
             Some(at) => at,
             None => {
@@ -120,7 +126,8 @@ impl Worker {
                 if self.currents.len() >= 2 {
                     self.currents.remove(0);
                 }
-                self.currents.push(Current::new(mbs_x, mbs_y, &job.limits)?);
+                self.currents
+                    .push(Current::of::<S>(mbs_x, mbs_y, &job.limits)?);
                 self.currents.len() - 1
             }
         };
@@ -131,18 +138,8 @@ impl Worker {
             // Its rows are copied out as they are finished, and nothing reads them here after:
             // only the rows being worked on are held, as the decoding goes down.
             pic.planes.window(mbs_x, mbs_y);
-        } else if pic.planes.y.is_empty() {
-            let mut spare = pool.lock().unwrap_or_else(PoisonError::into_inner);
-            let same =
-                |(planes, _): &Whole| planes.width == mbs_x * 16 && planes.height == mbs_y * 16;
-            match spare.wholes.iter().position(same) {
-                Some(i) => (pic.planes, pic.motion) = spare.wholes.swap_remove(i),
-                None => {
-                    drop(spare);
-                    pic.planes = Planes::new(mbs_x, mbs_y, 0, &job.limits)?;
-                    pic.motion = Motion::new(mbs_x * mbs_y, &job.limits)?;
-                }
-            }
+        } else if S::planes(&pic.planes).iter().any(|p| p.is_empty()) {
+            (pic.planes, pic.motion) = buffers::<S>(frame, pool, &job.limits)?;
         }
         let mbaff = job.sps.mb_adaptive_frame_field && job.structure == Structure::Frame;
         pic.reset(mbaff);
@@ -152,13 +149,13 @@ impl Worker {
         };
         let mut rows = Rows::new(pic, job.shared.then_some(frame));
         for (num, s) in (1..).zip(&job.slices) {
-            if decode_slice(job, s, num, pic, &mut self.coeffs, &mut rows) {
+            if decode_slice::<S>(job, s, num, pic, &mut self.coeffs, &mut rows) {
                 done.damaged_slices += 1;
                 // A block that broke off may have left levels its macroblock never cleared.
                 *self.coeffs = Coeffs::default();
             }
         }
-        done.concealed_macroblocks = conceal(pic, job.conceal_from.as_ref());
+        done.concealed_macroblocks = conceal::<S>(pic, job.conceal_from.as_ref());
         rows.finish(pic);
         if !job.shared {
             let whole = (
@@ -171,8 +168,26 @@ impl Worker {
     }
 }
 
+/// The planes and motion of a picture no longer needed of the size and samples of `frame`, from
+/// `pool`, or new ones.
+fn buffers<S: Kept>(frame: &Frame, pool: &Pool, limits: &Limits) -> Result<Whole, Error> {
+    let mut spare = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    // The pool holds pictures of one depth.
+    let same =
+        |(planes, _): &Whole| planes.width == frame.width() && planes.height == frame.height();
+    if let Some(i) = spare.wholes.iter().position(same) {
+        return Ok(spare.wholes.swap_remove(i));
+    }
+    drop(spare);
+    let (mbs_x, mbs_y) = (frame.mbs_x, frame.mbs_y);
+    Ok((
+        Planes::new(mbs_x, mbs_y, S::default(), limits)?,
+        Motion::new(mbs_x * mbs_y, limits)?,
+    ))
+}
+
 /// Decodes slice `s`, the `num`-th of the picture. Says whether its data broke off.
-fn decode_slice(
+fn decode_slice<S: Kept>(
     job: &Job,
     s: &SliceJob,
     num: u32,
@@ -196,9 +211,9 @@ fn decode_slice(
     let bits = Bits::new(&data, start);
     let first = s.header.first_mb_in_slice as usize;
     let (_, result) = if job.pps.entropy_coding_mode {
-        slice::cabac(&mut ctx, pic, coeffs, bits, (first, rows))
+        slice::cabac::<S>(&mut ctx, pic, coeffs, bits, (first, rows))
     } else {
-        slice::cavlc(&mut ctx, pic, coeffs, bits, (first, rows))
+        slice::cavlc::<S>(&mut ctx, pic, coeffs, bits, (first, rows))
     };
     result.is_err()
 }
@@ -253,7 +268,7 @@ fn slice_context<'a>(
 
 /// Conceals every macroblock of `pic` no slice decoded: its samples from the same place in
 /// `source`, the last reference picture, or mid-grey without one. Gives how many there were.
-fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
+fn conceal<S: Kept>(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
     let mut count = 0;
     let from = source.map(|(s, structure)| s.view(*structure));
     for mb in 0..pic.mbs.len() {
@@ -292,10 +307,11 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
                 _ => (places[1], 8),
             };
             let base = pic.planes.base(if comp == 0 { w } else { w / 2 }, n);
+            let [y, cb, cr] = S::planes_mut(&mut pic.planes);
             let (plane, width) = match comp {
-                0 => (&mut pic.planes.y, w),
-                1 => (&mut pic.planes.cb, w / 2),
-                _ => (&mut pic.planes.cr, w / 2),
+                0 => (y, w),
+                1 => (cb, w / 2),
+                _ => (cr, w / 2),
             };
             let x = first % width;
             for row in 0..n {
@@ -311,7 +327,7 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
                 });
                 match line.and_then(|l| l.get(x..x + n)) {
                     Some(src) => dst.copy_from_slice(src),
-                    None => dst.fill(128),
+                    None => dst.fill(S::of(S::GREY)),
                 }
             }
         }

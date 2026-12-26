@@ -1,6 +1,8 @@
 //! Fixed tables of ITU-T H.264 the decoding stages share: the scans, the quantisation tables,
 //! and the coded block pattern mapping of CAVLC.
 
+use crate::sample::Sample;
+
 /// The zig-zag scan of a 4x4 block for frame macroblocks (table 8-13): the raster position,
 /// `4 * row + column`, of each coefficient in the order the bitstream codes them.
 pub(crate) const ZIGZAG_4X4: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
@@ -123,6 +125,28 @@ pub(crate) fn chroma_qp(qp: i32, offset: i32) -> u8 {
         Some(i) => CHROMA_QP.get(usize::from(i)).copied().unwrap_or(39),
         None => qpi,
     }
+}
+
+/// `QP'C` of a component of samples `S`, for `QP'Y` `qp` and the component's offset `offset`
+/// (8.5.8): [`chroma_qp`] from `-QpBdOffsetC` on, plus `QpBdOffsetC`.
+#[inline]
+pub(crate) fn chroma_qp_at<S: Sample>(qp: u8, offset: i8) -> u8 {
+    let (qp, offset) = (i32::from(qp), i32::from(offset));
+    if S::QP_BD_OFFSET == 0 {
+        return chroma_qp(qp, offset);
+    }
+    (chroma_qpc::<S>(qp - S::QP_BD_OFFSET, offset) + S::QP_BD_OFFSET) as u8
+}
+
+/// `QPC` for `QPY` `qp`, which above 8 bits both go below 0 (8.5.8), and the table's QPs below
+/// 30 are the QP itself.
+#[inline]
+pub(crate) fn chroma_qpc<S: Sample>(qp: i32, offset: i32) -> i32 {
+    let qpi = qp + offset;
+    if qpi < 0 {
+        return qpi.max(-S::QP_BD_OFFSET);
+    }
+    i32::from(chroma_qp(qpi, 0))
 }
 
 /// The coded block pattern of each `codeNum` of `coded_block_pattern` (table 9-4, chroma

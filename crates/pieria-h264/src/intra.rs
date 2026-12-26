@@ -2,6 +2,8 @@
 //! Each predictor reads the neighbouring samples from the picture being decoded, before
 //! deblocking, and writes the prediction in the block's place.
 
+use crate::sample::Sample;
+
 /// Which neighbouring samples a block may predict from (8.3.1.2 and on): those left of it,
 /// above it, above and right of it, and the one above and left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -20,18 +22,18 @@ pub(crate) struct At {
 }
 
 impl At {
-    fn get(self, plane: &[u8], x: isize, y: isize) -> i32 {
+    fn get<S: Sample>(self, plane: &[S], x: isize, y: isize) -> i32 {
         let i = self.offset as isize + y * self.stride as isize + x;
         usize::try_from(i)
             .ok()
             .and_then(|i| plane.get(i))
-            .map_or(128, |&v| i32::from(v))
+            .map_or(S::GREY, |&v| v.int())
     }
 
     /// Writes the NxN block's `rows`: each line taken a stride on from the one before, out
     /// of what is left of the plane, so a line costs one check. A line the plane doesn't hold
     /// whole ends the block, which none of a picture's blocks meets.
-    fn write<const N: usize>(self, plane: &mut [u8], rows: &[[u8; N]; N]) {
+    fn write<S: Sample, const N: usize>(self, plane: &mut [S], rows: &[[S; N]; N]) {
         let mut rest = plane.get_mut(self.offset..).unwrap_or_default();
         for row in rows {
             let from = std::mem::take(&mut rest);
@@ -44,10 +46,10 @@ impl At {
     }
 }
 
-/// An NxN block's samples from `f(x, y)`, each clipped to 8 bits.
+/// An NxN block's samples from `f(x, y)`, each clipped to its bits.
 #[inline(always)]
-fn block<const N: usize>(f: impl Fn(usize, usize) -> i32) -> [[u8; N]; N] {
-    std::array::from_fn(|y| std::array::from_fn(|x| f(x, y).clamp(0, 255) as u8))
+fn block<S: Sample, const N: usize>(f: impl Fn(usize, usize) -> i32) -> [[S; N]; N] {
+    std::array::from_fn(|y| std::array::from_fn(|x| S::clip(f(x, y))))
 }
 
 /// The samples around an NxN block: `top[x]` is p[x, −1] for x from 0 to 2N − 1, `left[y]`
@@ -61,9 +63,9 @@ struct Around<const T: usize, const L: usize> {
 impl<const T: usize, const L: usize> Around<T, L> {
     /// Reads them, with p[x, −1] for x from N on taken from p[N − 1, −1] where the samples
     /// above and right aren't there (8.3.1.2, 8.3.2.2).
-    fn read(plane: &[u8], at: At, edges: Edges) -> Self {
+    fn read<S: Sample>(plane: &[S], at: At, edges: Edges) -> Self {
         let n = L as isize;
-        let mut top = [128; T];
+        let mut top = [S::GREY; T];
         if edges.top {
             for (x, t) in top.iter_mut().enumerate() {
                 let x = x as isize;
@@ -74,7 +76,7 @@ impl<const T: usize, const L: usize> Around<T, L> {
                 };
             }
         }
-        let mut left = [128; L];
+        let mut left = [S::GREY; L];
         if edges.left {
             for (y, l) in left.iter_mut().enumerate() {
                 *l = at.get(plane, -1, y as isize);
@@ -83,7 +85,7 @@ impl<const T: usize, const L: usize> Around<T, L> {
         let corner = if edges.top_left {
             at.get(plane, -1, -1)
         } else {
-            128
+            S::GREY
         };
         Self { top, left, corner }
     }
@@ -169,8 +171,14 @@ fn directional<const T: usize, const L: usize>(
     }
 }
 
-/// The DC of `n` samples above and `n` left as far as they're there (8.3.1.2.3 and on).
+/// [`dc_of`] at 8 bits.
+#[cfg(test)]
 fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
+    dc_of::<u8>(top, left, edges)
+}
+
+/// The DC of `n` samples above and `n` left as far as they're there (8.3.1.2.3 and on).
+fn dc_of<S: Sample>(top: &[i32], left: &[i32], edges: Edges) -> i32 {
     let n = top.len() as i32;
     let shift = n.trailing_zeros();
     let sum = |s: &[i32]| s.iter().sum::<i32>();
@@ -178,7 +186,7 @@ fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
         (true, true) => (sum(top) + sum(left) + n) >> (shift + 1),
         (false, true) => (sum(left) + n / 2) >> shift,
         (true, false) => (sum(top) + n / 2) >> shift,
-        (false, false) => 128,
+        (false, false) => S::GREY,
     }
 }
 
@@ -190,7 +198,7 @@ const LINE: usize = 26;
 /// corner, `e[N + 1 + x]` p[x, −1] for x to 2N − 1, and that last sample once more. `f2[k]`
 /// is the rounded mean of `e[k]` and `e[k + 1]`, `f3[k]` that of `e[k − 1]`, twice `e[k]` and
 /// `e[k + 1]`: every sample the directional modes 3 to 7 predict is one of them.
-fn filters<const T: usize, const N: usize>(p: &Around<T, N>) -> ([u8; LINE], [u8; LINE]) {
+fn filters<S: Sample, const T: usize, const N: usize>(p: &Around<T, N>) -> ([S; LINE], [S; LINE]) {
     let n = N as isize;
     let mut e = [0i32; LINE];
     for (k, v) in (0isize..).zip(e.iter_mut()).take(3 * N + 2) {
@@ -200,11 +208,11 @@ fn filters<const T: usize, const N: usize>(p: &Around<T, N>) -> ([u8; LINE], [u8
             _ => p.t(2 * n - 1),
         };
     }
-    let (mut f2, mut f3) = ([0u8; LINE], [0u8; LINE]);
+    let (mut f2, mut f3) = ([S::default(); LINE], [S::default(); LINE]);
     for ((w, two), three) in e.windows(3).zip(f2.iter_mut()).zip(f3.iter_mut().skip(1)) {
         if let [a, b, c] = *w {
-            *two = ((a + b + 1) >> 1) as u8;
-            *three = ((a + 2 * b + c + 2) >> 2) as u8;
+            *two = S::of((a + b + 1) >> 1);
+            *three = S::of((a + 2 * b + c + 2) >> 2);
         }
     }
     (f2, f3)
@@ -216,12 +224,12 @@ fn filters<const T: usize, const N: usize>(p: &Around<T, N>) -> ([u8; LINE], [u8
 /// y: `x + y` going down and left, `x − y` down and right, `2x − y` for vertical-right,
 /// `2y − x` for horizontal-down, `2x + y` for vertical-left and `x + 2y` for horizontal-up,
 /// whose samples come from the left side going down and repeat its last one.
-fn line<const T: usize, const N: usize>(
+fn line<S: Sample, const T: usize, const N: usize>(
     p: &Around<T, N>,
     mode: u8,
-) -> ([u8; LINE], (isize, isize, isize)) {
+) -> ([S; LINE], (isize, isize, isize)) {
     let n = N as isize;
-    let (f2, f3) = filters(p);
+    let (f2, f3) = filters::<S, T, N>(p);
     let two = |k: isize| usize::try_from(k).ok().and_then(|k| f2.get(k)).copied();
     let three = |k: isize| usize::try_from(k).ok().and_then(|k| f3.get(k)).copied();
     // Down the left side for horizontal-up: p[−1, y], its last sample again past the block.
@@ -240,10 +248,10 @@ fn line<const T: usize, const N: usize>(
             6 => three(n - (z + 1) / 2),
             7 if k % 2 == 0 => two(n + 1 + k / 2),
             7 => three(n + 2 + k / 2),
-            _ if k % 2 == 0 => Some(((left(k / 2) + left(k / 2 + 1) + 1) >> 1) as u8),
+            _ if k % 2 == 0 => Some(S::of((left(k / 2) + left(k / 2 + 1) + 1) >> 1)),
             _ => {
                 let i = k / 2;
-                Some(((left(i) + 2 * left(i + 1) + left(i + 2) + 2) >> 2) as u8)
+                Some(S::of((left(i) + 2 * left(i + 1) + left(i + 2) + 2) >> 2))
             }
         }
     };
@@ -255,9 +263,9 @@ fn line<const T: usize, const N: usize>(
         7 => (2, 1, 0),
         _ => (1, 2, 0),
     };
-    let mut out = [0u8; LINE];
+    let mut out = [S::default(); LINE];
     for (k, v) in (0isize..).zip(out.iter_mut()).take(3 * N) {
-        *v = entry(k).unwrap_or(0);
+        *v = entry(k).unwrap_or_default();
     }
     (out, step)
 }
@@ -267,18 +275,18 @@ fn line<const T: usize, const N: usize>(
 /// their own and written a row at a time, the directional ones read off their line ([`line`])
 /// a sample at a time into each of the plane's lines.
 #[inline(always)]
-fn predict<const T: usize, const N: usize>(
-    plane: &mut [u8],
+fn predict<S: Sample, const T: usize, const N: usize>(
+    plane: &mut [S],
     at: At,
     p: &Around<T, N>,
     (mode, dc): (u8, i32),
 ) {
     match mode {
-        0 => at.write(plane, &block::<N>(|x, _| p.t(x as isize))),
-        1 => at.write(plane, &block::<N>(|_, y| p.l(y as isize))),
-        2 => at.write(plane, &block::<N>(|_, _| dc)),
+        0 => at.write(plane, &block::<S, N>(|x, _| p.t(x as isize))),
+        1 => at.write(plane, &block::<S, N>(|_, y| p.l(y as isize))),
+        2 => at.write(plane, &block::<S, N>(|_, _| dc)),
         _ => {
-            let (line, (dx, dy, first)) = line(p, mode);
+            let (line, (dx, dy, first)) = line::<S, T, N>(p, mode);
             let mut rest = plane.get_mut(at.offset..).unwrap_or_default();
             for y in 0..N as isize {
                 let from = std::mem::take(&mut rest);
@@ -289,7 +297,7 @@ fn predict<const T: usize, const N: usize>(
                 // and copied out whole would wait for its bytes' stores to finish.
                 for (x, sample) in (0isize..).zip(row.iter_mut()) {
                     let k = usize::try_from(x * dx + y * dy + first).unwrap_or(0);
-                    *sample = line.get(k).copied().unwrap_or(0);
+                    *sample = line.get(k).copied().unwrap_or_default();
                 }
                 rest = from.get_mut(at.stride..).unwrap_or_default();
             }
@@ -299,19 +307,19 @@ fn predict<const T: usize, const N: usize>(
 
 /// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
 #[inline(always)]
-pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
+pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
     let p = Around::<8, 4>::read(plane, at, edges);
-    let dc = dc(p.top.get(..4).unwrap_or_default(), &p.left, edges);
+    let dc = dc_of::<S>(p.top.get(..4).unwrap_or_default(), &p.left, edges);
     predict(plane, at, &p, (mode, dc));
 }
 
 /// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
 /// filtering the samples it predicts from (8.3.2.2.1).
 #[inline(always)]
-pub(crate) fn predict_8x8(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
+pub(crate) fn predict_8x8<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
-    let dc = dc(p.top.get(..8).unwrap_or_default(), &p.left, edges);
+    let dc = dc_of::<S>(p.top.get(..8).unwrap_or_default(), &p.left, edges);
     predict(plane, at, &p, (mode, dc));
 }
 
@@ -359,7 +367,18 @@ fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
 /// Predicts a whole 16x16 luma macroblock (8.3.3) or a 4:2:0 chroma component's 8x8 block
 /// (8.3.4), with `Intra16x16PredMode` `mode` for luma or `intra_chroma_pred_mode` for chroma.
 #[inline(always)]
-pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
+pub(crate) fn predict_square<const N: usize>(
+    plane: &mut [impl Sample],
+    at: At,
+    mode: u8,
+    edges: Edges,
+) {
+    square::<_, N>(plane, at, mode, edges);
+}
+
+/// [`predict_square`], its samples named.
+#[inline(always)]
+fn square<S: Sample, const N: usize>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
     let edges = Edges {
         top_right: false,
         ..edges
@@ -373,11 +392,11 @@ pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8,
         _ => mode,
     };
     match mode {
-        0 => fill::<N>(plane, at, |x, _| p.top.get(x).copied().unwrap_or(128)),
-        1 => fill::<N>(plane, at, |_, y| p.left.get(y).copied().unwrap_or(128)),
+        0 => fill::<S, N>(plane, at, |x, _| p.top.get(x).copied().unwrap_or(S::GREY)),
+        1 => fill::<S, N>(plane, at, |_, y| p.left.get(y).copied().unwrap_or(S::GREY)),
         2 if N == 16 => {
-            let v = dc(&p.top, &p.left, edges);
-            fill::<N>(plane, at, |_, _| v);
+            let v = dc_of::<S>(&p.top, &p.left, edges);
+            fill::<S, N>(plane, at, |_, _| v);
         }
         2 => chroma_dc(plane, at, (&p.top, &p.left), edges, [edges.left; 2]),
         _ => plane_mode(plane, at, &p),
@@ -387,7 +406,7 @@ pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8,
 /// Chroma DC prediction of a 4:2:0 component's 8x8 block whose left samples are there for its
 /// top four lines and its bottom four as `left` says (8.3.4): in an MBAFF frame they may lie in
 /// two macroblocks, only one of them usable under constrained intra prediction.
-pub(crate) fn predict_chroma_dc(plane: &mut [u8], at: At, edges: Edges, left: [bool; 2]) {
+pub(crate) fn predict_chroma_dc<S: Sample>(plane: &mut [S], at: At, edges: Edges, left: [bool; 2]) {
     let edges = Edges {
         left: left[0] || left[1],
         top_right: false,
@@ -399,15 +418,15 @@ pub(crate) fn predict_chroma_dc(plane: &mut [u8], at: At, edges: Edges, left: [b
 
 /// Writes `f(x, y)` to every sample of an NxN block.
 #[inline(always)]
-fn fill<const N: usize>(plane: &mut [u8], at: At, f: impl Fn(usize, usize) -> i32) {
-    at.write(plane, &block::<N>(f));
+fn fill<S: Sample, const N: usize>(plane: &mut [S], at: At, f: impl Fn(usize, usize) -> i32) {
+    at.write(plane, &block::<S, N>(f));
 }
 
 /// Chroma DC prediction (8.3.4.1 to 8.3.4.3): each 4x4 block from the samples above or left
 /// of it, which it prefers depending on where it lies; the left samples of the top and bottom
 /// four lines are there as `rows` says.
-fn chroma_dc(
-    plane: &mut [u8],
+fn chroma_dc<S: Sample>(
+    plane: &mut [S],
     at: At,
     (top, left): (&[i32], &[i32]),
     edges: Edges,
@@ -426,19 +445,19 @@ fn chroma_dc(
             (1, 0) if edges.left => (sum(l) + 2) >> 2,
             (0, 1) if edges.left => (sum(l) + 2) >> 2,
             (0, 1) if edges.top => (sum(t) + 2) >> 2,
-            (1, 0) | (0, 1) => 128,
-            _ => dc(t, l, edges),
+            (1, 0) | (0, 1) => S::GREY,
+            _ => dc_of::<S>(t, l, edges),
         };
         let block = At {
             offset: at.offset + 4 * bx + 4 * by * at.stride,
             ..at
         };
-        fill::<4>(plane, block, |_, _| v);
+        fill::<S, 4>(plane, block, |_, _| v);
     }
 }
 
 /// Plane prediction of a 16x16 luma block (8.3.3.4) or 8x8 4:2:0 chroma block (8.3.4.4).
-fn plane_mode<const N: usize>(plane: &mut [u8], at: At, p: &Around<N, N>) {
+fn plane_mode<S: Sample, const N: usize>(plane: &mut [S], at: At, p: &Around<N, N>) {
     let half = N as isize / 2;
     let (mut h, mut v) = (0, 0);
     for i in 0..half {
@@ -453,7 +472,7 @@ fn plane_mode<const N: usize>(plane: &mut [u8], at: At, p: &Around<N, N>) {
         ((34 * h + 32) >> 6, (34 * v + 32) >> 6)
     };
     let centre = half as i32 - 1;
-    fill::<N>(plane, at, |x, y| {
+    fill::<S, N>(plane, at, |x, y| {
         (a + b * (x as i32 - centre) + c * (y as i32 - centre) + 16) >> 5
     });
 }

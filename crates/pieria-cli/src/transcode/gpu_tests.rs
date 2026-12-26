@@ -9,6 +9,8 @@ use pieria_core::Limits;
 
 use super::*;
 
+mod ten_bits;
+
 const MS: i64 = 1_000_000;
 
 fn file(name: &str) -> OsString {

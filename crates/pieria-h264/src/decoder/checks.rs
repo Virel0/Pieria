@@ -5,15 +5,18 @@
 use pieria_headers::h264::{SliceHeader, SliceKind as HeaderKind, Sps, dpb_frames, level_frames};
 
 use crate::error::{DecodeError, unsupported};
+use crate::frame::sample_bytes;
 use crate::output::Crop;
 
-/// Refuses a sequence the decoder doesn't decode: profiles other than Baseline, Main and High,
-/// chroma formats other than 4:2:0, and more than 8 bits.
+/// Refuses a sequence the decoder doesn't decode: profiles other than Baseline, Main, High and
+/// High 10 (with their intra-only forms), chroma formats other than 4:2:0, more than 10 bits,
+/// luma and chroma of different depths, and lossless macroblocks. A High 4:2:2 stream may hold
+/// 4:2:0 pictures (A.2.6), which are High 10's.
 pub(super) fn check_format(sps: &Sps) -> Result<(), DecodeError> {
     match sps.profile_idc {
-        66 | 77 | 100 => {}
+        66 | 77 | 100 | 110 => {}
         88 => return Err(unsupported("H.264 Extended profile")),
-        110 => return Err(unsupported("H.264 High 10 profile")),
+        122 if sps.chroma_format_idc < 2 => {}
         122 => return Err(unsupported("H.264 High 4:2:2 profile")),
         244 | 44 => return Err(unsupported("H.264 High 4:4:4 profiles")),
         _ => {
@@ -28,10 +31,26 @@ pub(super) fn check_format(sps: &Sps) -> Result<(), DecodeError> {
         2 => return Err(unsupported("H.264 4:2:2")),
         _ => return Err(unsupported("H.264 4:4:4")),
     }
-    if sps.bit_depth_luma_minus8 != 0 || sps.bit_depth_chroma_minus8 != 0 {
+    let (luma, chroma) = (sps.bit_depth_luma_minus8, sps.bit_depth_chroma_minus8);
+    if luma > 2 || chroma > 2 {
+        return Err(unsupported("H.264 above 10 bits"));
+    }
+    if luma != chroma {
+        return Err(unsupported("H.264 luma and chroma of different bit depths"));
+    }
+    if sps.profile_idc <= 100 && luma != 0 {
         return Err(unsupported("H.264 above 8 bits"));
     }
+    // High 10 and High 4:2:2 don't allow it (A.2.5, A.2.6).
+    if sps.profile_idc > 100 && sps.qpprime_y_zero_transform_bypass {
+        return Err(unsupported("H.264 lossless macroblocks"));
+    }
     Ok(())
+}
+
+/// The bits per sample of a sequence [`check_format`] lets through.
+pub(super) fn bits_of(sps: &Sps) -> u32 {
+    8 + u32::from(sps.bit_depth_luma_minus8)
 }
 
 /// Refuses slices of what the decoder doesn't decode: SP and SI slices.
@@ -65,31 +84,41 @@ pub(super) fn starts_picture(last: &SliceHeader, slice: &SliceHeader, order_type
         || (last.idr && slice.idr && last.idr_pic_id != slice.idr_pic_id)
 }
 
-/// The bytes a stored picture holds per macroblock: its planes, and its vectors, reference
+/// The samples of a macroblock.
+const SAMPLES_PER_MB: u64 = 384;
+
+/// The bytes a stored picture holds per macroblock beside its samples: its vectors, reference
 /// indices, pictures referred to and whether it is a field macroblock.
-const BYTES_PER_MB: u64 = 384 + 16 * 8 + 4 * (2 + 8) + 1;
+const BYTES_PER_MB: u64 = 16 * 8 + 4 * (2 + 8) + 1;
 
 /// The bytes per macroblock the decoder holds once beside its pictures: the picture being
 /// decoded's grids (each macroblock's record, coefficient counts, intra modes, vector
-/// differences) and the NV12 frame handed on.
-fn once_per_mb() -> u64 {
+/// differences) and the frame handed on, of `bits` bits per sample.
+fn once_per_mb(bits: u32) -> u64 {
     let record = std::mem::size_of::<crate::picture::MbInfo>() as u64;
-    record + 16 + 8 + 16 + 16 * 4 + 384
+    record + 16 + 8 + 16 + 16 * 4 + SAMPLES_PER_MB * sample_bytes(bits)
 }
 
-/// The bytes the decoder holds for pictures of `mbs` macroblocks with `frames` in the decoded
+/// [`bytes_of`] at 8 bits.
+#[cfg(test)]
+pub(super) fn bytes_needed(mbs: u64, frames: usize) -> u64 {
+    bytes_of(8, mbs, frames)
+}
+
+/// The bytes the decoder holds for pictures of `bits` bits and `mbs` macroblocks with `frames` in the decoded
 /// picture buffer: those frames, the picture being decoded and the grey stand-in, each with its
 /// planes and motion, and what it holds once beside them.
-pub(super) fn bytes_needed(mbs: u64, frames: usize) -> u64 {
-    let pictures = (frames as u64 + 2).saturating_mul(mbs.saturating_mul(BYTES_PER_MB));
-    pictures.saturating_add(mbs.saturating_mul(once_per_mb()))
+pub(super) fn bytes_of(bits: u32, mbs: u64, frames: usize) -> u64 {
+    let each = SAMPLES_PER_MB * sample_bytes(bits) + BYTES_PER_MB;
+    let pictures = (frames as u64 + 2).saturating_mul(mbs.saturating_mul(each));
+    pictures.saturating_add(mbs.saturating_mul(once_per_mb(bits)))
 }
 
 /// How many of the limits' largest allocations the decoder's pictures may take together.
 const BUDGET: u64 = 16;
 
 /// The decoded picture buffer's frames under `sps` if they, with everything else the decoder
-/// holds for its pictures ([`bytes_needed`]), fit within [`BUDGET`] allocations of `limits`: None where the sequence's
+/// holds for its pictures ([`bytes_of`]), fit within [`BUDGET`] allocations of `limits`: None where the sequence's
 /// own size fits, else the level's (`level_frames`), the buffer to be held to that. Refused
 /// (`Error::TooLarge`) where neither fits, as a stream can ask for 16 frames of the largest
 /// picture each allocation allows.
@@ -97,15 +126,16 @@ pub(super) fn frame_budget(
     sps: &Sps,
     limits: &pieria_core::Limits,
 ) -> Result<Option<usize>, DecodeError> {
+    let bits = bits_of(sps);
     let mbs = u64::from(sps.width_in_mbs()) * u64::from(sps.frame_height_in_mbs());
     let budget = limits.max_allocation.saturating_mul(BUDGET);
     // A sequence that may code fields can have a field's grids beside a frame's on a thread.
     let fields = if sps.frame_mbs_only {
         0
     } else {
-        mbs.saturating_mul(once_per_mb()) / 2
+        mbs.saturating_mul(once_per_mb(bits)) / 2
     };
-    let fits = |frames: usize| bytes_needed(mbs, frames).saturating_add(fields) <= budget;
+    let fits = |frames: usize| bytes_of(bits, mbs, frames).saturating_add(fields) <= budget;
     if fits(dpb_frames(sps)) {
         return Ok(None);
     }

@@ -1,14 +1,16 @@
 //! H.264, H.265 and AV1 decoded on the processor by `pieria-h264`, `pieria-hevc` and
 //! `pieria-av1dec`, and MPEG-2 by `pieria-mpeg2` ([`mpeg2`]), behind the interface the GPU
-//! decoders share ([`CpuDecoder`]), and when a stream goes to it ([`chosen`]): with `--api cpu`,
-//! or with `auto` where the machine has no GPU interface at all, MPEG-2 always
+//! decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
+//! `auto` where the machine has no GPU interface at all ([`chosen`]), and on every machine
+//! MPEG-2 and H.264 of the kinds no GPU takes ([`deep`])
 //! (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
 //! docs/decisions/av1-cpu-path.md).
 
 use std::cell::OnceCell;
+use std::io;
 use std::time::Duration;
 
-use pieria_core::{Limits, Threads};
+use pieria_core::{Error, Limits, Threads};
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::{
     Codec, Format, Frame, PPS_IDS, SPS_IDS, Stats, h264_format, hevc, hevc_format,
@@ -23,6 +25,7 @@ use super::{Api, Sink};
 use crate::Failure;
 
 mod av1;
+pub(crate) mod deep;
 pub(crate) mod mpeg2;
 
 use av1::Av1;
@@ -206,9 +209,10 @@ impl<'a> CpuDecoder<'a> {
     pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match &mut self.engine {
             Engine::H264(d, sets) => {
-                d.push(nal, &mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
+                of_one_depth(self.format, sink, |out| d.push(nal, out))?;
                 if self.format.is_none() {
-                    self.format = sets.h264(nal, &self.limits);
+                    // A slice passed over begins no picture, and says nothing of the first.
+                    self.format = sets.h264(nal, &self.limits).filter(|_| d.in_picture());
                 }
             }
             Engine::H265(d, sets) => {
@@ -230,9 +234,7 @@ impl<'a> CpuDecoder<'a> {
     /// Ends the stream, handing on the frames left.
     pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match &mut self.engine {
-            Engine::H264(d, _) => {
-                d.finish(&mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
-            }
+            Engine::H264(d, _) => of_one_depth(self.format, sink, |out| d.finish(out))?,
             Engine::H265(d, _) => {
                 d.finish(&mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
             }
@@ -304,6 +306,31 @@ impl<'a> CpuDecoder<'a> {
     }
 }
 
+/// Has the H.264 decoder take `step`, the frames it hands on going to `sink`. A frame of another
+/// bit depth than the first picture's `format` is refused, as AV1's is: the summary and the
+/// frames' layout are the first one's.
+fn of_one_depth(
+    format: Option<Format>,
+    sink: &mut Sink<'_>,
+    step: impl FnOnce(&mut pieria_h264::Sink<'_>) -> Result<(), pieria_h264::DecodeError>,
+) -> Result<(), Stopped> {
+    let mut changed = false;
+    let ran = step(&mut |f| {
+        if format.is_some_and(|first| first.bit_depth != f.bit_depth) {
+            changed = true;
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        sink(&frame(f.size, f.data, f.order, f.tag))
+    });
+    if changed {
+        return Err(stopped(Error::Unsupported {
+            at: 0,
+            what: "an H.264 stream whose bit depth changes",
+        }));
+    }
+    ran.map_err(Stopped::from)
+}
+
 /// The slice segments and pictures an H.265 stream's decoder has passed over.
 fn passed_over(s: pieria_hevc::Stats) -> u64 {
     s.skipped_slices + s.skipped_pictures + s.dropped_pictures
@@ -353,7 +380,7 @@ impl Sets<h264::Sps> {
                 self.keep_sequence(sps.seq_parameter_set_id, sps);
             }
             8 => self.keep_picture(picture_ids(nal).ok()?),
-            1 | 5 => return h264_format(self.sequence(slice_pps_id(nal).ok()?)?).ok(),
+            1 | 5 => return Some(h264_format(self.sequence(slice_pps_id(nal).ok()?)?)),
             _ => {}
         }
         None

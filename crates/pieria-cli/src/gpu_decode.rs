@@ -41,7 +41,10 @@
 //! way OUT is removed, if a regular file). Without it, or with `auto`, an H.264, H.265 or
 //! AV1 stream with no `--device` is decoded on the processor where the machine has no GPU interface
 //! at all:
-//! no render node, no NVIDIA library for NVDEC and no Vulkan device that decodes video. Otherwise
+//! no render node, no NVIDIA library for NVDEC and no Vulkan device that decodes video; H.264 of
+//! 9 or 10 bits, or said to be High 10 or High 4:2:2, which no GPU interface here decodes, is on
+//! every machine ([`cpu::deep`]).
+//! Otherwise
 //! an H.264 or H.265 stream with no `--device` goes through VA-API where no Vulkan device offers
 //! the codec's decoding and a VA-API driver does, chosen before decoding starts; VC-1, which
 //! Vulkan Video doesn't decode, is refused (status 4) unless `--api vaapi` or `nvdec` names an

@@ -341,6 +341,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "h264_deep"
+path = "fuzz_targets/h264_deep.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h264_deep_simd"
+path = "fuzz_targets/h264_deep_simd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "h264_simd"
 path = "fuzz_targets/h264_simd.rs"
 test = false

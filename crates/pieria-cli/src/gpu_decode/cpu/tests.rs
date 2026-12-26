@@ -14,6 +14,7 @@ use crate::testing::h264::refused_part_way;
 
 mod av1;
 mod hevc;
+mod ten_bits;
 
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -275,7 +276,11 @@ fn removes_what_it_wrote_when_a_refused_picture_comes_part_way() {
         command.extend(args("--api cpu"));
         let refused = decode(&options(&command).unwrap()).unwrap_err();
         assert_eq!(refused.code, 4);
-        assert!(refused.message.contains("High 10"), "{}", refused.message);
+        assert!(
+            refused.message.contains("High 4:4:4"),
+            "{}",
+            refused.message
+        );
         assert!(!out.exists(), "{} left behind", out.display());
     }
     std::fs::remove_file(&input).unwrap();

@@ -54,13 +54,38 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   code: with a run-time test in them, progressive 1080p High decoded 2.7 % slower than before
   MBAFF, which the speed rule doesn't allow. Two copies of the reconstruction left intra
   prediction out of line, so it is marked to be inlined.
+- **9 and 10 bits a sample** are decoded too (decided 2026-12-24): the High 10 and High 10 Intra
+  profiles (110), and 4:2:0 pictures of a High 4:2:2 stream (122), which A.2.6 allows and are
+  High 10's, with everything above: both entropy coders, frames, MBAFF frames and field
+  pictures, the 8x8 transform, scaling matrices, weighted prediction, I_PCM. No GPU interface
+  Pieria drives decodes the format. What the depth changes is what the specification says it
+  does: QPs go down to `-QpBdOffset` (7.4.3) and `mb_qp_delta` further each way (7.4.5), the
+  transform scales with `QP'` (8.5.8), the chroma QP table applies above 0 only, explicit
+  weighting's offsets (8.4.2.3) and the deblocking filter's α, β and tC0 (8.7.2) are multiplied
+  by `1 << (BitDepth - 8)`, I_PCM samples have the stream's depth, and clipping is to it.
+  - *The depth is a type.* The decoder is generic over its sample, `u8` or a two-byte number of
+    9 or of 10 bits (`sample.rs`), and compiled once for each, so the depth is a constant
+    everywhere and the code for 8 bits is what it was: no test of the depth, no wider sample.
+    A run-time depth, or 16-bit samples for all, would have cost every 8-bit stream time and
+    memory, which the speed rule doesn't allow. The price is a larger binary.
+  - *Refused:* luma and chroma of different depths, which the syntax allows
+    (`bit_depth_chroma_minus8`): no encoder at hand writes them and no output format Pieria has
+    holds them; more than 10 bits, which only the 4:4:4 profiles allow; and
+    `qpprime_y_zero_transform_bypass_flag` (lossless macroblocks), which High 10 doesn't allow
+    (A.2.5), so a stream saying both is not one.
+  - *Vector code* (`simd/deep`): the transforms, the interpolation filters, weighted prediction
+    and the deblocking filter, in 16-bit lanes, written once over the few instructions that
+    NEON's file and SSE2's name alike, each with a twin: the plain-Rust code of 8 bits compiled
+    for these samples. The means of two predictions have none, as the compiler's
+    own vectors are faster on x86-64 (`docs/benchmarks/2026-12-24-h264-cpu-ten-bits.md`).
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
-  first picture needing them begins: profiles other than
-  66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and
-  4:4:4, more than 8 bits, slice groups, data partitioning, SP and SI slices.
+  first picture needing them begins: 4:2:2, 4:4:4 and monochrome, the 4:4:4 profiles, Extended,
+  more than 10 bits, luma and chroma of different depths, lossless macroblocks, slice groups,
+  data partitioning, SP and SI slices.
 - **Output** matches the GPU decoders' ([`pieria_gpu::decode::Frame`]): each frame cropped, as
-  NV12, in output order through the decoded picture buffer's bumping (C.4), with its picture
-  order count and the tag of the unit its first slice came in (`Decoder::set_tag`), so
+  NV12, or P010 above 8 bits (each sample in the top bits of two bytes, at 9 bits too), in
+  output order through the decoded picture buffer's bumping (C.4), with its picture order
+  count and the tag of the unit its first slice came in (`Decoder::set_tag`), so
   `transcode`, `trickplay` and `black-frames` can take it as their CPU fallback.
 - **Damage:** slice data that breaks a rule stops its slice, as does a slice reaching a
   macroblock an earlier slice of the picture decoded (its row may already be filtered and read
@@ -82,7 +107,9 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   levels past 16 bits and the like are refused or clamped where a conformant stream can't
   reach them, so nothing overflows. A macroblock that reads past its slice's data is concealed
   with the rest. No `unsafe` outside the `simd` module (below). The `h264_cpu` fuzz target
-  checks that nothing panics or hangs and that every frame is a whole NV12 picture.
+  checks that nothing panics or hangs and that every frame is a whole picture, NV12 at 8 bits
+  and P010 above; `h264_deep` does so for any depth, and that one thread and three give the same
+  frames.
 - **Tables:** the CAVLC code tables, CABAC's range and transition tables, context
   initialisation values, scans, quantisation and deblocking tables were written from the
   specification's tables. The tests check what can be checked without the text: each VLC table
@@ -141,6 +168,17 @@ scrolling, and MBAFF frames mixed with field pairs three ways; on 1 and 3 thread
 bit for bit. One made with x264's constrained intra prediction and bottom field first was left
 out: ffmpeg's decoder reports an error in it where a frame macroblock's left samples come from
 a field pair of an intra and an inter macroblock.
+
+9 and 10 bits were checked the same way, on 1, 4 and 16 threads, against ffmpeg's decoder: ten
+committed streams (`tests/files/deep/make.sh`; x264 writes 10 bits, and the `nine` example rewrites
+its parameter sets for 9, whose slice data then says other pictures, the same in both
+decoders), and about 240 made locally by x264 over both entropy coders, QPs from below 0 to 51,
+MBAFF, crafted field pictures, scaling matrices, weights, sizes and slices a picture at random.
+Every frame is the same but in MBAFF streams with constrained intra prediction, as noted above:
+ffmpeg's decoder reports an error in some of them, at 8 bits as at 10, and x264's own
+reconstruction of them is neither decoder's, which is still to be looked into. QPs of
+neighbouring macroblocks more than 26 apart are what found a mistake: CABAC's `mb_qp_delta`
+stopped at the codes 8 bits allow.
 
 Speed, on one thread (`docs/benchmarks/2026-12-13-h264-cpu-decode.md`): 3.0 times ffmpeg's
 single-threaded decode on 1080p High and 4.8 times on 720p Main CAVLC, with about 60 % of its
@@ -245,4 +283,4 @@ and in interpolation. The plan, in steps:
   the twins; the tests and the `h264_simd` fuzz target compare them bit for bit at every block
   size, from whole windows and from windows cut short after the last sample a block needs.
 
-Date: 2026-12-16
+Date: 2026-12-24

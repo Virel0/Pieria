@@ -3,9 +3,13 @@
 //! out each outcome and keeps the one its strength and thresholds pick, with no branch, so the
 //! compiler can do the lanes side by side in vector registers.
 //!
-//! Samples are held as `i16`: no sum the filter forms leaves −2,048..2,048. Clipping to tC uses
+//! Samples are held as `i16`: no sum the filter forms leaves −2,048..2,048 at 8 bits, or
+//! −8,192..8,192 at 10. Thresholds are given in units of 8 bits and shifted up here for samples
+//! of more (8.7.2.2, 8.7.2.3). Clipping to tC uses
 //! `max` and `min` rather than `clamp`, whose check that its bounds are in order would stop the
 //! compiler vectorizing; tC is never negative.
+
+use crate::sample::Sample;
 
 /// The lines across a luma edge of a macroblock.
 pub(crate) const LUMA_LINES: usize = 16;
@@ -29,20 +33,21 @@ fn filters(alpha: i16, beta: i16, bs: i16, (p1, p0, q0, q1): (i16, i16, i16, i16
     (bs != 0) & ((p0 - q0).abs() < alpha) & ((p1 - p0).abs() < beta) & ((q1 - q0).abs() < beta)
 }
 
-/// `Clip1Y` at 8 bits.
+/// `Clip1` (5-8, 5-9).
 #[inline(always)]
-fn clip1(v: i16) -> i16 {
-    v.clamp(0, 255)
+fn clip1<S: Sample>(v: i16) -> i16 {
+    v.clamp(0, S::MAX as i16)
 }
 
 /// One luma line across an edge, p3 to q3, filtered with strength `bs`, tC0 `tc0` and α and β:
 /// whether it is filtered, and p2 to q2 as they come out.
 #[inline(always)]
-fn luma_line(
+fn luma_line<S: Sample>(
     [a3, a2, a1, a0, b0, b1, b2, b3]: [i16; 8],
     (bs, tc0): (i16, i16),
     (alpha, beta): (i16, i16),
 ) -> (bool, [i16; 6]) {
+    let (tc0, alpha, beta) = (tc0 << S::UP, alpha << S::UP, beta << S::UP);
     let on = filters(alpha, beta, bs, (a1, a0, b0, b1));
     let ap = (a2 - a0).abs() < beta;
     let aq = (b2 - b0).abs() < beta;
@@ -50,8 +55,8 @@ fn luma_line(
     let tc = tc0 + i16::from(ap) + i16::from(aq);
     let delta = ((((b0 - a0) << 2) + (a1 - b1) + 4) >> 3).max(-tc).min(tc);
     let avg = (a0 + b0 + 1) >> 1;
-    let n_p0 = clip1(a0 + delta);
-    let n_q0 = clip1(b0 - delta);
+    let n_p0 = clip1::<S>(a0 + delta);
+    let n_q0 = clip1::<S>(b0 - delta);
     let n_p1 = if ap {
         a1 + ((a2 + avg - (a1 << 1)) >> 1).max(-tc0).min(tc0)
     } else {
@@ -113,7 +118,15 @@ fn luma_line(
 /// Filters the `N` lines across a luma edge: `v[0]` to `v[7]` hold p3, p2, p1, p0, q0, q1, q2
 /// and q3, lane `i` being line `i`. Says whether any line was filtered.
 #[inline(always)]
+#[cfg(test)]
 pub(crate) fn luma<const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> bool {
+    luma_of::<u8, N>(v, t)
+}
+
+/// The lines across a luma edge of samples `S`, filtered as `luma` says, with
+/// the thresholds `t` in units of 8 bits.
+#[inline(always)]
+pub(crate) fn luma_of<S: Sample, const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> bool {
     let mut any = false;
     let [p3, p2, p1, p0, q0, q1, q2, q3] = v;
     let lanes = p3
@@ -128,7 +141,7 @@ pub(crate) fn luma<const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> 
         .zip(t.bs.iter().zip(&t.tc0));
     for ((((((((&a3, p2), p1), p0), q0), q1), q2), &b3), (&bs, &tc0)) in lanes {
         let line = [a3, *p2, *p1, *p0, *q0, *q1, *q2, b3];
-        let (on, [n2, n1, n0, m0, m1, m2]) = luma_line(line, (bs, tc0), (t.alpha, t.beta));
+        let (on, [n2, n1, n0, m0, m1, m2]) = luma_line::<S>(line, (bs, tc0), (t.alpha, t.beta));
         any |= on;
         (*p2, *p1, *p0, *q0, *q1, *q2) = (n2, n1, n0, m0, m1, m2);
     }
@@ -141,22 +154,30 @@ pub(crate) fn luma<const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> 
 /// stays for the tests, which check it against the model.
 /// Filters one luma line across an edge in place, p3 to q3 in `line`, with strength `bs`, tC0
 /// `tc0` and α and β.
-pub(crate) fn luma_one(line: &mut [u8; 8], (bs, tc0): (i16, i16), (alpha, beta): (i16, i16)) {
-    let [a3, a2, a1, a0, b0, b1, b2, b3] = line.map(i16::from);
-    let (on, out) = luma_line([a3, a2, a1, a0, b0, b1, b2, b3], (bs, tc0), (alpha, beta));
+pub(crate) fn luma_one<S: Sample>(
+    line: &mut [S; 8],
+    (bs, tc0): (i16, i16),
+    (alpha, beta): (i16, i16),
+) {
+    let [a3, a2, a1, a0, b0, b1, b2, b3] = line.map(|s| s.int() as i16);
+    let (on, out) = luma_line::<S>([a3, a2, a1, a0, b0, b1, b2, b3], (bs, tc0), (alpha, beta));
     if on {
         for (s, v) in line.iter_mut().skip(1).zip(out) {
-            *s = v as u8;
+            *s = S::of(i32::from(v));
         }
     }
 }
 
 /// Filters one chroma line across an edge in place, p1 to q1 in `line`, as [`luma_one`].
-pub(crate) fn chroma_one(line: &mut [u8; 4], (bs, tc0): (i16, i16), (alpha, beta): (i16, i16)) {
-    let (on, [n0, m0]) = chroma_line(line.map(i16::from), (bs, tc0), (alpha, beta));
+pub(crate) fn chroma_one<S: Sample>(
+    line: &mut [S; 4],
+    (bs, tc0): (i16, i16),
+    (alpha, beta): (i16, i16),
+) {
+    let (on, [n0, m0]) = chroma_line::<S>(line.map(|s| s.int() as i16), (bs, tc0), (alpha, beta));
     if on {
-        line[1] = n0 as u8;
-        line[2] = m0 as u8;
+        line[1] = S::of(i32::from(n0));
+        line[2] = S::of(i32::from(m0));
     }
 }
 
@@ -171,7 +192,7 @@ pub(crate) fn luma_row(line: &mut [u8; 8], t: &Thresholds<LUMA_LINES>, i: usize)
     if !filters(t.alpha, t.beta, bs, (a1, a0, b0, b1)) {
         return;
     }
-    let (_, out) = luma_line(
+    let (_, out) = luma_line::<u8>(
         [a3, a2, a1, a0, b0, b1, b2, b3],
         (bs, tc0),
         (t.alpha, t.beta),
@@ -184,11 +205,12 @@ pub(crate) fn luma_row(line: &mut [u8; 8], t: &Thresholds<LUMA_LINES>, i: usize)
 /// One chroma line across an edge, p1 to q1, filtered with strength `bs`, tC0 `tc0` and α and
 /// β: whether it is filtered, and p0 and q0 as they come out.
 #[inline(always)]
-fn chroma_line(
+fn chroma_line<S: Sample>(
     [a1, a0, b0, b1]: [i16; 4],
     (bs, tc0): (i16, i16),
     (alpha, beta): (i16, i16),
 ) -> (bool, [i16; 2]) {
+    let (tc0, alpha, beta) = (tc0 << S::UP, alpha << S::UP, beta << S::UP);
     let on = filters(alpha, beta, bs, (a1, a0, b0, b1));
     let tc = tc0 + 1;
     let delta = ((((b0 - a0) << 2) + (a1 - b1) + 4) >> 3).max(-tc).min(tc);
@@ -196,12 +218,12 @@ fn chroma_line(
     let n_p0 = if four {
         (2 * a1 + a0 + b1 + 2) >> 2
     } else {
-        clip1(a0 + delta)
+        clip1::<S>(a0 + delta)
     };
     let n_q0 = if four {
         (2 * b1 + b0 + a1 + 2) >> 2
     } else {
-        clip1(b0 - delta)
+        clip1::<S>(b0 - delta)
     };
     (on, [if on { n_p0 } else { a0 }, if on { n_q0 } else { b0 }])
 }
@@ -209,7 +231,18 @@ fn chroma_line(
 /// Filters the `N` lines across a chroma edge: `v[0]` to `v[3]` hold p1, p0, q0 and q1, lane
 /// `i` being line `i`. Says whether any line was filtered.
 #[inline(always)]
+#[cfg(test)]
 pub(crate) fn chroma<const N: usize>(v: &mut [[i16; N]; 4], t: &Thresholds<N>) -> bool {
+    chroma_of::<u8, N>(v, t)
+}
+
+/// The lines across a chroma edge of samples `S`, filtered as `chroma` says, with
+/// the thresholds `t` in units of 8 bits.
+#[inline(always)]
+pub(crate) fn chroma_of<S: Sample, const N: usize>(
+    v: &mut [[i16; N]; 4],
+    t: &Thresholds<N>,
+) -> bool {
     let mut any = false;
     let [p1, p0, q0, q1] = v;
     let lanes = p1
@@ -219,7 +252,7 @@ pub(crate) fn chroma<const N: usize>(v: &mut [[i16; N]; 4], t: &Thresholds<N>) -
         .zip(q1.iter())
         .zip(t.bs.iter().zip(&t.tc0));
     for ((((&a1, p0), q0), &b1), (&bs, &tc0)) in lanes {
-        let (on, [n0, m0]) = chroma_line([a1, *p0, *q0, b1], (bs, tc0), (t.alpha, t.beta));
+        let (on, [n0, m0]) = chroma_line::<S>([a1, *p0, *q0, b1], (bs, tc0), (t.alpha, t.beta));
         any |= on;
         (*p0, *q0) = (n0, m0);
     }
@@ -235,7 +268,7 @@ pub(crate) fn chroma_row(line: &mut [u8; 4], t: &Thresholds<CHROMA_LINES>, i: us
         t.bs.get(i).copied().unwrap_or(0),
         t.tc0.get(i).copied().unwrap_or(0),
     );
-    let (on, [n0, m0]) = chroma_line(line.map(i16::from), (bs, tc0), (t.alpha, t.beta));
+    let (on, [n0, m0]) = chroma_line::<u8>(line.map(i16::from), (bs, tc0), (t.alpha, t.beta));
     if on {
         line[1] = n0 as u8;
         line[2] = m0 as u8;

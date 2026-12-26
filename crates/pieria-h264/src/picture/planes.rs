@@ -2,10 +2,12 @@
 
 use pieria_core::{Error, Limits};
 
+use crate::sample::{Kept, Nine, Ten, Three, at_depth};
+
 /// How many macroblock rows a window lets go of at once, so it moves its rows down rarely.
 const LET_GO: usize = 8;
 
-/// A picture's planes at 8 bits, 4:2:0, in whole macroblocks, with no padding: all of them,
+/// A picture's planes, 4:2:0, in whole macroblocks, with no padding: all of them,
 /// or, for a picture whose rows go out to other threads as they are finished, a window of the
 /// rows from `first` on (`docs/decisions/h264-cpu-decoder.md`), which the decoding fills as it
 /// goes down and lets go of above once the rows are published, as nothing reads or writes a
@@ -16,6 +18,11 @@ pub(crate) struct Planes {
     pub(crate) y: Vec<u8>,
     pub(crate) cb: Vec<u8>,
     pub(crate) cr: Vec<u8>,
+    /// Y, Cb and Cr of a picture of 9 bits, or of 10: those of the other depths are empty.
+    pub(crate) nine: Three<Nine>,
+    pub(crate) ten: Three<Ten>,
+    /// Bits per sample.
+    bits: u32,
     /// The luma width and height in samples.
     pub(crate) width: usize,
     pub(crate) height: usize,
@@ -28,24 +35,29 @@ pub(crate) struct Planes {
 
 impl Planes {
     /// Planes of `mbs_x` by `mbs_y` macroblocks, each held within `limits`, all `fill`.
-    pub(crate) fn new(
+    pub(crate) fn new<S: Kept>(
         mbs_x: usize,
         mbs_y: usize,
-        fill: u8,
+        fill: S,
         limits: &Limits,
     ) -> Result<Self, Error> {
         let (width, height) = (mbs_x * 16, mbs_y * 16);
-        let luma = limits.allocation((width * height) as u64, 0)?;
-        let chroma = luma / 4;
-        Ok(Self {
-            y: vec![fill; luma],
-            cb: vec![fill; chroma],
-            cr: vec![fill; chroma],
+        limits.allocation((width * height * size_of::<S>()) as u64, 0)?;
+        let luma = width * height;
+        let mut planes = Self {
             width,
             height,
-            first: 0,
             held: mbs_y,
-        })
+            bits: S::BITS,
+            ..Self::default()
+        };
+        for (plane, size) in S::planes_mut(&mut planes)
+            .into_iter()
+            .zip([luma, luma / 4, luma / 4])
+        {
+            *plane = vec![fill; size];
+        }
+        Ok(planes)
     }
 
     /// Whether the rows held reach past macroblock address `mb`, in raster order: whole
@@ -66,12 +78,14 @@ impl Planes {
     /// yet; the vectors keep their room and lines, which nothing reads before it writes them.
     pub(crate) fn window(&mut self, mbs_x: usize, mbs_y: usize) {
         (self.width, self.height, self.first, self.held) = (mbs_x * 16, mbs_y * 16, 0, 0);
-        let whole = mbs_x * mbs_y * 256;
-        for (plane, size) in [
-            (&mut self.y, whole),
-            (&mut self.cb, whole / 4),
-            (&mut self.cr, whole / 4),
-        ] {
+        at_depth!(self.bits, S => self.empty_whole::<S>());
+    }
+
+    /// Lets go of planes with room for the whole picture.
+    fn empty_whole<S: Kept>(&mut self) {
+        let whole = self.width * self.height;
+        let sizes = [whole, whole / 4, whole / 4];
+        for (plane, size) in S::planes_mut(self).into_iter().zip(sizes) {
             // Room for the whole picture, as a new picture's planes have, is let go: a window
             // grows only as far as its rows reach.
             if plane.len() >= size {
@@ -88,13 +102,19 @@ impl Planes {
             return;
         }
         self.held = rows;
+        at_depth!(self.bits, S => self.grow::<S>(rows));
+    }
+
+    /// Room in the vectors for `rows` macroblock rows.
+    fn grow<S: Kept>(&mut self, rows: usize) {
         let (w, cw) = (self.width, self.width / 2);
-        if self.y.len() >= rows * 16 * w {
+        let [y, cb, cr] = S::planes_mut(self);
+        if y.len() >= rows * 16 * w {
             return;
         }
-        self.y.resize(rows * 16 * w, 0);
-        self.cb.resize(rows * 8 * cw, 0);
-        self.cr.resize(rows * 8 * cw, 0);
+        y.resize(rows * 16 * w, S::default());
+        cb.resize(rows * 8 * cw, S::default());
+        cr.resize(rows * 8 * cw, S::default());
     }
 
     /// Lets go of the macroblock rows above `row`, which are published: once [`LET_GO`] rows
@@ -104,19 +124,21 @@ impl Planes {
         if n < LET_GO {
             return;
         }
-        let (w, cw) = (self.width, self.width / 2);
         let kept = self.held.saturating_sub(n);
-        for (plane, line) in [
-            (&mut self.y, 16 * w),
-            (&mut self.cb, 8 * cw),
-            (&mut self.cr, 8 * cw),
-        ] {
+        at_depth!(self.bits, S => self.move_down::<S>(n, kept));
+        (self.first, self.held) = (row, kept);
+    }
+
+    /// Moves the `kept` macroblock rows after the first `n` to the start of the vectors.
+    fn move_down<S: Kept>(&mut self, n: usize, kept: usize) {
+        let (w, cw) = (self.width, self.width / 2);
+        let lines = [16 * w, 8 * cw, 8 * cw];
+        for (plane, line) in S::planes_mut(self).into_iter().zip(lines) {
             let (from, to) = (n * line, (n + kept) * line);
             if to <= plane.len() {
                 plane.copy_within(from..to, 0);
             }
         }
-        (self.first, self.held) = (row, kept);
     }
 }
 

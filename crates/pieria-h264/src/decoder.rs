@@ -12,7 +12,8 @@ use pieria_headers::h264::{
 
 use crate::error::{DecodeError, unsupported};
 use crate::frame::Pool;
-use crate::output::{Frame, Stats, nv12, planar};
+use crate::output::{Frame, Stats, planar, semi_planar};
+use crate::sample::at_depth;
 use crate::store::Stored;
 
 mod checks;
@@ -55,8 +56,8 @@ struct Kept<T> {
 /// its header byte and without its start code, with [`Decoder::push`], then call
 /// [`Decoder::finish`]; decoded pictures go to the sink given, in output order.
 ///
-/// It decodes the Constrained Baseline, Baseline, Main and High profiles at 8 bits and 4:2:0,
-/// in frames, MBAFF frames and field pictures: the two fields of a frame are handed on woven
+/// It decodes the Constrained Baseline, Baseline, Main, High and High 10 profiles at 4:2:0 and
+/// 8, 9 or 10 bits, in frames, MBAFF frames and field pictures: the two fields of a frame are handed on woven
 /// into one frame, and a field whose other field never comes isn't handed on. Slice groups,
 /// data partitioning, SP and SI slices, and other profiles, chroma formats and bit depths are
 /// refused as unsupported (`Error::Unsupported`) as the first picture needing them begins. A stream may start anywhere: slices before the parameter sets they name are skipped,
@@ -106,7 +107,7 @@ pub struct Decoder {
     #[cfg(test)]
     pub(crate) panic_jobs: bool,
     out: Vec<u8>,
-    /// Whether frames are handed on as three planes rather than as NV12.
+    /// Whether frames are handed on as three planes rather than as NV12 or P010.
     planar: bool,
     stats: Stats,
 }
@@ -150,7 +151,7 @@ impl Decoder {
         self.tag = tag;
     }
 
-    /// Hands frames on as three planes, Y, Cb then Cr, rather than as NV12, for a sink that
+    /// Hands frames on as three planes, Y, Cb then Cr, rather than as NV12 or P010, for a sink that
     /// wants them apart: each line is then copied as it is, with no interleaving to undo.
     pub fn set_planar(&mut self, planar: bool) {
         self.planar = planar;
@@ -161,6 +162,12 @@ impl Decoder {
     /// once the stream is finished the totals are those of one thread.
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Whether a picture has begun and not ended: after a slice, whether the decoder took it, or a
+    /// slice before it, as a picture's rather than passing over them all.
+    pub fn in_picture(&self) -> bool {
+        self.current.is_some()
     }
 
     /// Takes the next NAL unit, whole with its header byte, handing pictures to `sink` as they
@@ -345,10 +352,15 @@ impl Decoder {
             };
             let crop = r.stored.crop;
             r.stored.wait_all();
-            let to = if self.planar { planar } else { nv12 };
-            to(r.stored.view(Structure::Frame), crop, &mut self.out);
+            let view = r.stored.view(Structure::Frame);
+            let bits = view.bits();
+            at_depth!(bits, S => {
+                let to = if self.planar { planar::<S> } else { semi_planar::<S> };
+                to(view, crop, &mut self.out);
+            });
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
+                bit_depth: bits as u8,
                 data: &self.out,
                 order: r.order,
                 tag: r.tag,

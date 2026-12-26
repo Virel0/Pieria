@@ -5,9 +5,10 @@ use crate::inter;
 use crate::intra::{self, At, Edges};
 use crate::mbtype::MbType;
 use crate::picture::{Current, Layout, within};
+use crate::sample::{Kept, Sample};
 use crate::slice::Slice;
-use crate::tables::{BLOCK_XY, chroma_qp};
-use crate::transform::{add_4x4, add_8x8, add_dc_4x4, chroma_dc, luma_dc};
+use crate::tables::{BLOCK_XY, chroma_qp_at};
+use crate::transform::{add_4x4, add_8x8, add_dc_4x4, chroma_dc_of, luma_dc_of};
 
 /// A macroblock's coefficients in raster order, all zero between macroblocks.
 #[derive(Debug, Clone)]
@@ -104,6 +105,13 @@ impl Coeffs {
         self.chroma_coded = [0; 2];
         self.coded = 0;
     }
+}
+
+/// The luma plane of a picture of layout `L`.
+#[inline(always)]
+fn luma_of<L: Layout>(pic: &mut Current) -> &mut [L::S] {
+    let [y, ..] = L::S::planes_mut(&mut pic.planes);
+    y
 }
 
 /// Where a macroblock's luma block at 4x4 position (`bx`, `by`) starts in the luma plane, and
@@ -210,7 +218,8 @@ fn left_in_pairs(
     there
 }
 
-/// Reconstructs macroblock `mb` of type `ty` from its coefficients `c`, then clears them.
+/// Reconstructs macroblock `mb` of type `ty` from its coefficients `c`, then clears them. The
+/// QPs here are `QP'Y` and `QP'C`, with `QpBdOffset` added (7.4.5, 8.5.8), which scaling takes.
 pub(crate) fn macroblock<L: Layout>(
     s: &Slice<'_>,
     pic: &mut Current,
@@ -219,13 +228,13 @@ pub(crate) fn macroblock<L: Layout>(
     c: &mut Coeffs,
 ) {
     let t8 = pic.mb(mb).transform_8x8;
-    let qp = u8::try_from(s.qp).unwrap_or(0);
+    let qp = u8::try_from(s.qp + L::S::QP_BD_OFFSET).unwrap_or(0);
     match ty {
         MbType::INxN if t8 => intra_8x8::<L>(s, pic, mb, c),
         MbType::INxN => intra_4x4::<L>(s, pic, mb, c),
         MbType::I16x16 { mode, .. } => intra_16x16::<L>(s, pic, mb, mode, qp, c),
         _ => {
-            inter::predict(s, pic, mb);
+            inter::predict::<L::S>(s, pic, mb);
             luma_residual::<L>(pic, mb, t8, c);
         }
     }
@@ -246,11 +255,11 @@ fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
             .copied()
             .unwrap_or(2);
         let at = luma_at(origin, bx, by);
-        intra::predict_4x4(&mut pic.planes.y, at, mode, edges);
+        intra::predict_4x4(luma_of::<L>(pic), at, mode, edges);
         if c.coded & (1 << blk) != 0
             && let Some(block) = c.luma.get(blk)
         {
-            add_4x4(block, &mut pic.planes.y, at.offset, at.stride);
+            add_4x4(block, luma_of::<L>(pic), at.offset, at.stride);
         }
     }
 }
@@ -268,11 +277,11 @@ fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
             .copied()
             .unwrap_or(2);
         let at = luma_at(origin, bx, by);
-        intra::predict_8x8(&mut pic.planes.y, at, mode, edges);
+        intra::predict_8x8(luma_of::<L>(pic), at, mode, edges);
         if c.coded & (0xF << (4 * b8)) != 0
             && let Some(block) = c.luma8.get(b8)
         {
-            add_8x8(block, &mut pic.planes.y, at.offset, at.stride);
+            add_8x8(block, luma_of::<L>(pic), at.offset, at.stride);
         }
     }
 }
@@ -290,11 +299,11 @@ fn intra_16x16<L: Layout>(
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
     let at = luma_at(origin, 0, 0);
-    intra::predict_square::<16>(&mut pic.planes.y, at, mode, edges);
+    intra::predict_square::<16>(luma_of::<L>(pic), at, mode, edges);
     let scale = s.scales.s4.first().and_then(|l| l.get(usize::from(qp % 6)));
     let Some(scale) = scale else { return };
     if c.dc_coded {
-        luma_dc(&mut c.dc, scale.first().copied().unwrap_or(0), qp);
+        luma_dc_of::<L::S>(&mut c.dc, scale.first().copied().unwrap_or(0), qp);
     }
     for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
         let (bx, by) = (usize::from(bx), usize::from(by));
@@ -305,9 +314,9 @@ fn intra_16x16<L: Layout>(
         };
         if c.coded & (1 << blk) != 0 {
             block[0] = dc;
-            add_4x4(block, &mut pic.planes.y, at.offset, at.stride);
+            add_4x4(block, luma_of::<L>(pic), at.offset, at.stride);
         } else if dc != 0 {
-            add_dc_4x4(dc, &mut pic.planes.y, at.offset, at.stride);
+            add_dc_4x4(dc, luma_of::<L>(pic), at.offset, at.stride);
         }
     }
 }
@@ -322,7 +331,7 @@ fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coef
             if c.coded & (0xF << (4 * b8)) != 0
                 && let Some(block) = c.luma8.get(b8)
             {
-                add_8x8(block, &mut pic.planes.y, at.offset, at.stride);
+                add_8x8(block, luma_of::<L>(pic), at.offset, at.stride);
             }
         }
         return;
@@ -332,7 +341,7 @@ fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coef
         if c.coded & (1 << blk) != 0
             && let Some(block) = c.luma.get(blk)
         {
-            add_4x4(block, &mut pic.planes.y, at.offset, at.stride);
+            add_4x4(block, luma_of::<L>(pic), at.offset, at.stride);
         }
     }
 }
@@ -359,18 +368,15 @@ fn chroma<L: Layout>(
             .map(|lines| crate::neighbours::left_usable(pic, mb, lines, (8, 8), (s.num, true)))
     });
     for comp in 0..2 {
-        let plane = if comp == 0 {
-            &mut pic.planes.cb
-        } else {
-            &mut pic.planes.cr
-        };
+        let [_, cb, cr] = L::S::planes_mut(&mut pic.planes);
+        let plane = if comp == 0 { cb } else { cr };
         match rows {
             Some(left) if intra => intra::predict_chroma_dc(plane, at, edges, left),
             None if intra => intra::predict_square::<8>(plane, at, mode, edges),
             _ => {}
         }
         let offset = s.chroma_offsets.get(comp).copied().unwrap_or(0);
-        let qpc = chroma_qp(i32::from(qp), i32::from(offset));
+        let qpc = chroma_qp_at::<L::S>(qp, offset);
         let list = if intra { 1 + comp } else { 4 + comp };
         let Some(scale) = s
             .scales
@@ -384,7 +390,7 @@ fn chroma<L: Layout>(
             continue;
         };
         if c.chroma_dc_coded & (1 << comp) != 0 {
-            chroma_dc(dc, scale.first().copied().unwrap_or(0), qpc);
+            chroma_dc_of::<L::S>(dc, scale.first().copied().unwrap_or(0), qpc);
         }
         let coded = c.chroma_coded.get(comp).copied().unwrap_or(0);
         for (blk, (block, &dc)) in blocks.iter_mut().zip(dc.iter()).enumerate() {
@@ -405,19 +411,20 @@ fn offset_of(at: At, blk: usize) -> usize {
 }
 
 /// Writes an I_PCM macroblock's samples: 256 luma, then 64 Cb and 64 Cr, each in raster order.
-pub(crate) fn pcm<L: Layout>(pic: &mut Current, mb: usize, samples: &[u8; 384]) {
+pub(crate) fn pcm<L: Layout>(pic: &mut Current, mb: usize, samples: &[L::S; 384]) {
     let (luma, chroma) = samples.split_at(256);
     let (cb, cr) = chroma.split_at(64);
     let w = pic.planes.width;
     let (first, stride) = pic.held_in::<L>(mb, w, 16);
     for (row, line) in luma.as_chunks::<16>().0.iter().enumerate() {
         let at = first + row * stride;
-        if let Some(dst) = pic.planes.y.get_mut(at..at + 16) {
+        if let Some(dst) = luma_of::<L>(pic).get_mut(at..at + 16) {
             dst.copy_from_slice(line);
         }
     }
     let (first, stride) = pic.held_in::<L>(mb, w / 2, 8);
-    for (plane, data) in [(&mut pic.planes.cb, cb), (&mut pic.planes.cr, cr)] {
+    let [_, to_cb, to_cr] = L::S::planes_mut(&mut pic.planes);
+    for (plane, data) in [(to_cb, cb), (to_cr, cr)] {
         for (row, line) in data.as_chunks::<8>().0.iter().enumerate() {
             let at = first + row * stride;
             if let Some(dst) = plane.get_mut(at..at + 8) {

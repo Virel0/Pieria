@@ -20,6 +20,7 @@ use super::picture::View;
 use super::reading::{Codec, Coded, HEVC_SPS, Opened, hevc_type, sub_layers};
 use crate::Failure;
 use crate::gpu_decode::Api;
+use crate::gpu_decode::cpu::deep;
 
 mod engines;
 mod tail;
@@ -194,7 +195,8 @@ impl Picker {
 
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
 /// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264,
-/// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Without
+/// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]), and H.264 of
+/// more than 8 bits wherever `api` leaves the choice to Pieria ([`deep`]). Without
 /// `threads`, MPEG-2 takes the processors free and the others what their decoders take by default
 /// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`,
 /// `pieria_av1dec::default_threads`). Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
@@ -218,6 +220,7 @@ pub(crate) fn decode(
         Codec::Av1 => GpuCodec::Av1,
         Codec::Vp9 => GpuCodec::Vp9,
     };
+    let api = deep::settled(api, codec, None, opened.deep);
     let mut shown = 0;
     match gpu(
         opened,

@@ -8,6 +8,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, Format, Frame, Stats};
 use pieria_gpu::picture::Light;
 
+use super::cpu::deep::{self, Ahead};
 use super::run::{Output, Stopped};
 use super::{
     Api, Input, Options, burn, container, decoder, nvdec, open_input, process, read_failure, run,
@@ -121,10 +122,10 @@ impl Stream {
 }
 
 /// Decodes `stream`, its units after the first read by `next`, as `target` says, into
-/// `output`.
+/// `output`: H.264 no GPU takes on the processor where the choice is Pieria's ([`deep`]).
 fn decode_stream(
     target: &Target<'_>,
-    stream: Stream,
+    mut stream: Stream,
     next: &mut container::Next<'_>,
     output: &mut Output,
 ) -> Result<Attempt, Stopped> {
@@ -132,9 +133,12 @@ fn decode_stream(
     let apis = (target.options.api, target.api);
     let exact = || vp9_choice::exact_vulkan(&limits);
     let device = vp9_choice::processed_device(apis, stream.codec, target.device, &exact)?;
-    let choice = (target.api, stream.codec, device);
-    nvdec::with_decoder(choice, (None, &limits), |decoder| {
-        decode_with(decoder, target, stream, next, output)
+    let mut units = Ahead::new(stream.first.take(), next);
+    let is_deep = deep::matters(target.api, stream.codec, device) && units.deep(&limits)?;
+    let api = deep::settled(target.api, stream.codec, device, is_deep);
+    stream.first = units.next_unit()?;
+    nvdec::with_decoder((api, stream.codec, device), (None, &limits), |decoder| {
+        decode_with(decoder, target, stream, &mut || units.next_unit(), output)
     })
 }
 

@@ -33,7 +33,8 @@ use crate::{Failure, failure};
 /// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
 /// ([`encode::after_processor`]); none is status 4.
-/// MPEG-2 always goes to the processor, its pictures processed or not ([`processed_on`]).
+/// MPEG-2 always goes to the processor, its pictures processed or not ([`processed_on`]), and
+/// so under `auto` does H.264 of the kinds no GPU takes ([`cpu::deep`]).
 pub(crate) fn decoding(
     o: &Options,
     processing: &Wanted,
@@ -45,6 +46,7 @@ pub(crate) fn decoding(
     }
     let api = match (o.api, codec) {
         (Api::Auto, Codec::Mpeg2) => Api::Cpu,
+        (Api::Auto, Codec::H264) if cpu::deep::probed(details) => Api::Cpu,
         (Api::Auto, Codec::Vc1) => {
             let present = pieria_nvenc::nvdec::present;
             super::vc1::auto(o.encoder.device, details.profile, &present)?

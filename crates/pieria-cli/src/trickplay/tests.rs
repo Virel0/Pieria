@@ -436,10 +436,25 @@ fn takes_the_keyframes_ffmpeg_takes_from_h264_on_the_processor() {
 }
 
 #[test]
+fn takes_the_keyframes_ffmpeg_takes_from_ten_bit_h264_on_any_machine() {
+    // High 10, which no GPU decodes: with no `--api`, on the processor whatever the machine has.
+    let dir = own_folder("ten-bits");
+    let line = "x x --width 48 --height 32 --interval 3 --columns 4 --rows 2";
+    let mut o = options(&args(line)).unwrap();
+    o.input = file("h264-share-10bit-96x64.mkv");
+    o.dir = dir.clone();
+    let made = make(&o);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let made = made.unwrap();
+    assert_eq!(made.times, ffmpeg_times("h264-share-10bit-96x64.mkv"));
+    assert_eq!(made.decoder, "cpu");
+}
+
+#[test]
 fn keeps_the_sheets_written_when_a_refused_picture_stops_the_processor_part_way() {
     use crate::testing::h264::{h264_matroska, refused_part_way};
     use crate::testing::saved;
-    // Three keyframes, the third of a High 10 sequence: the first is put out when the second
+    // Three keyframes, the third of a High 4:4:4 sequence: the first is put out when the second
     // begins and fills a sheet of one, then the third is refused. As on a GPU, the sheet written
     // stays and the status says the previews aren't whole.
     let mkv = saved(
@@ -463,7 +478,7 @@ fn keeps_the_sheets_written_when_a_refused_picture_stops_the_processor_part_way(
     std::fs::remove_dir_all(&dir).unwrap();
     let (code, message) = made.unwrap_err();
     assert_eq!(code, 4);
-    assert!(message.contains("High 10"), "{message}");
+    assert!(message.contains("High 4:4:4"), "{message}");
     assert_eq!(written, ["0.jpg"]);
 }
 
