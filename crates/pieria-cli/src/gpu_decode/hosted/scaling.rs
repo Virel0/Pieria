@@ -1,9 +1,9 @@
-//! Pictures decoded on the processor, scaled, changed from 10 bits to 8 and given another matrix
-//! there by `pieria-scale`, for an encoder that is there too.
+//! Pictures decoded on the processor, scaled, changed from 10 bits to 8, given another matrix and
+//! tone-mapped there by `pieria-scale`, for an encoder that is there too.
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::{DecodeError, Frame};
-use pieria_gpu::picture::{Colour, Filter, Matrix, Settings, Siting};
+use pieria_gpu::picture::{ASSUMED_PEAK, Colour, Filter, Matrix, Settings, Siting, Transfer};
 use pieria_scale::Scaler;
 
 use super::super::run::Stopped;
@@ -27,7 +27,8 @@ impl Scaling {
     }
 
     /// Hands `frame` to `sink` as `settings` say, or as it is where they change nothing. What the
-    /// scaler doesn't do is refused (status 4): tone mapping, and anything but 8 bits put out.
+    /// scaler doesn't do is refused (status 4): anything but 8 bits put out, or another range unless
+    /// tone-mapped.
     pub(super) fn picture(
         &mut self,
         frame: &Frame<'_>,
@@ -66,10 +67,14 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         colour,
     } = *settings;
     let refused = || {
-        let why = "the processor only scales pictures, changes 10 bits to 8 and their matrix";
+        let why = "the processor puts out 8 bits, in the pictures' own range unless tone-mapped";
         Stopped::from(failure(DecodeError::Unsupported(why.to_owned())))
     };
-    if output.bit_depth != 8 || input.full_range != output.full_range {
+    let full_range = match colour {
+        Colour::ToneMap { .. } => false,
+        _ => input.full_range,
+    };
+    if output.bit_depth != 8 || output.full_range != full_range {
         return Err(refused());
     }
     let coefficients = |matrix: Matrix| {
@@ -92,10 +97,25 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
                 from: coefficients(from),
                 to: coefficients(to),
             },
-            Colour::ToneMap { .. } => return Err(refused()),
+            Colour::ToneMap {
+                transfer,
+                light,
+                target,
+            } => {
+                let (transfer, range) = match transfer {
+                    Transfer::Pq => (pieria_scale::Transfer::Pq, light.range(target)),
+                    Transfer::Hlg => (pieria_scale::Transfer::Hlg, [0.0, ASSUMED_PEAK]),
+                };
+                pieria_scale::Colour::ToneMap {
+                    transfer,
+                    range,
+                    target,
+                }
+            }
         },
     };
-    Ok(Scaler::new(&settings, limits).map_err(crate::failure)?)
+    let threads = Threads::default();
+    Ok(Scaler::threaded(&settings, threads, limits).map_err(crate::failure)?)
 }
 
 #[cfg(test)]

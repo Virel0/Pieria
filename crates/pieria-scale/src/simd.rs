@@ -12,6 +12,8 @@
 //!   into 32 bits, and four samples' sums added up together. [`across_deep`] keeps 14 bits.
 //! - **Mix** ([`mix`]): eight samples of three rows at once, multiplied and added in pairs into
 //!   32 bits.
+//! - **Places** ([`places`]) and **SDR** ([`sdr`]), tone mapping's: the same sums as places in the
+//!   table of light, and then light as BT.709's in 32-bit floats, four or eight samples at once.
 //!
 //! No sum leaves its 32 bits: samples have at most 14 bits, and a filter's weights add up to at
 //! most 2^14, those above zero to less than a fifth more, which leaves rows filtered down within
@@ -19,6 +21,7 @@
 
 use crate::plain::{self, Mix};
 use crate::taps::Taps;
+use crate::tone::{Lanes, Light};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -102,5 +105,29 @@ pub(crate) fn mix(at: Level, rows: [&[i16]; 3], by: &Mix, out: &mut [u8]) {
         Kind::Scalar => plain::mix(0, rows, by, out),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::mix(rows, by, out),
+    }
+}
+
+/// [`plain::places`] with the instructions of `at`.
+pub(crate) fn places(at: Level, samples: &[Lanes<i16>; 3], by: &Mix, out: &mut Lanes<u16>) {
+    match at.0 {
+        Kind::Scalar => plain::places(samples, by, out),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::places(samples, by, out),
+    }
+}
+
+/// [`plain::sdr`] with the instructions of `at`.
+pub(crate) fn sdr(
+    at: Level,
+    rgb: &[Lanes<f32>; 3],
+    grey: (&Lanes<f32>, &[Lanes<f32>; 2]),
+    light: &Light,
+    out: &mut [Lanes<u16>; 3],
+) {
+    match at.0 {
+        Kind::Scalar => plain::sdr(rgb, grey, light, out),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::sdr(rgb, grey, light, out),
     }
 }

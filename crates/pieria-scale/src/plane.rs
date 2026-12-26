@@ -30,8 +30,10 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    /// Room for rows of `from` samples made rows of `to`.
-    pub(crate) fn new([from, to]: [usize; 2]) -> Self {
+    /// Room for the rows of pictures as `settings` say.
+    pub(crate) fn new(settings: &Settings) -> Self {
+        let wide = |[wide, _]: [u32; 2]| wide.next_multiple_of(2) as usize;
+        let [from, to] = [settings.input, settings.output].map(wide);
         Self {
             down: vec![0; from],
             padded: vec![0; from + 2 * PAD],
@@ -131,7 +133,6 @@ impl Plane {
         scratch: &mut Scratch,
         level: Level,
     ) {
-        let [width, _] = self.size;
         let wide = self.columns.len();
         let Scratch {
             down,
@@ -141,12 +142,12 @@ impl Plane {
         for (y, out) in out.chunks_exact_mut(wide * self.channels).enumerate() {
             let down = self.down(y, source, down, level);
             if self.channels == 1 {
-                pad(down.iter(), width, padded);
+                pad(down, None, padded);
                 simd::across(level, padded, &self.columns, self.bias, out);
                 continue;
             }
             for channel in 0..2 {
-                pad(down.iter().skip(channel).step_by(2), width / 2, padded);
+                pad(down, Some(channel), padded);
                 let across = across.get_mut(..wide).unwrap_or_default();
                 simd::across(level, padded, &self.columns, self.bias, across);
                 for (at, s) in out.iter_mut().skip(channel).step_by(2).zip(across) {
@@ -169,25 +170,34 @@ impl Plane {
         let Scratch { down, padded, .. } = scratch;
         let down = self.down(y, source, down, level);
         for (channel, out) in out.iter_mut().enumerate().take(self.channels) {
-            let samples = down.iter().skip(channel).step_by(self.channels);
-            pad(samples, down.len() / self.channels, padded);
+            pad(down, (self.channels > 1).then_some(channel), padded);
             let out = out.get_mut(..count).unwrap_or_default();
             simd::across_deep(level, padded, &self.columns, out);
         }
     }
 }
 
-/// Puts a row's `count` samples in `out` from [`PAD`] on, with [`PAD`] of the edge's on both
-/// sides.
-fn pad<'a>(row: impl Iterator<Item = &'a i16>, count: usize, out: &mut [i16]) {
+/// Puts a row's samples, or those of one `channel` of two in turn, in `out` from [`PAD`] on, with
+/// [`PAD`] of the edge's on both sides.
+fn pad(row: &[i16], channel: Option<usize>, out: &mut [i16]) {
+    let (pairs, _) = row.as_chunks::<2>();
+    let count = channel.map_or(row.len(), |_| pairs.len());
     let Some((left, rest)) = out.split_at_mut_checked(PAD) else {
         return;
     };
     let Some((within, right)) = rest.split_at_mut_checked(count) else {
         return;
     };
-    for (at, s) in within.iter_mut().zip(row) {
-        *at = *s;
+    match channel {
+        None => within.copy_from_slice(row),
+        Some(0) => within
+            .iter_mut()
+            .zip(pairs)
+            .for_each(|(at, [s, _])| *at = *s),
+        Some(_) => within
+            .iter_mut()
+            .zip(pairs)
+            .for_each(|(at, [_, s])| *at = *s),
     }
     left.fill(within.first().copied().unwrap_or(0));
     let last = within.last().copied().unwrap_or(0);
