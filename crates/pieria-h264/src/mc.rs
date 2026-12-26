@@ -304,13 +304,23 @@ fn block<S: Kept>(
     let width = pic.planes.width;
     let current = s.mb_parity.or(parity(s.structure));
     let [r0, r1] = refs;
-    let (u0, u1) = (s.reference(0, r0), s.reference(1, r1));
+    // The lists' own entries, but for a field macroblock of an MBAFF frame, whose references are
+    // fields of them.
+    let fields = match s.mb_parity {
+        Some(_) => [s.reference(0, r0), s.reference(1, r1)],
+        None => [None; 2],
+    };
+    let named = |list: usize, r: i8| s.refs.get(list)?.get(usize::try_from(r).ok()?);
+    let [u0, u1] = match s.mb_parity {
+        Some(_) => fields.each_ref().map(Option::as_ref),
+        None => [named(0, r0), named(1, r1)],
+    };
     if u0.is_none() && u1.is_none() {
         return;
     }
     let used = (u0.is_some(), u1.is_some());
     let mut own = [None; 3];
-    let weights = weights_of::<S>(s, refs, [u0.as_ref(), u1.as_ref()], &mut own);
+    let weights = weights_of::<S>(s, refs, [u0, u1], &mut own);
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
@@ -330,7 +340,7 @@ fn block<S: Kept>(
     // reference's own samples too, they are copied with no prediction between.
     let alone = used.0 != used.1;
     let mut done = [false; 3];
-    for (list, rp) in [&u0, &u1].into_iter().enumerate() {
+    for (list, rp) in [u0, u1].into_iter().enumerate() {
         let Some(rp) = rp else {
             continue;
         };
