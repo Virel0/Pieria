@@ -40,6 +40,62 @@ impl Around {
         (left, corner, top.get(..2 * self.n).unwrap_or_default())
     }
 
+    /// Takes the `count` samples up the left side that are there from `column`, which starts
+    /// with p[−1][0], lines `stride` apart.
+    #[inline(always)]
+    fn up<S: Sample>(&mut self, column: &[S], stride: usize, count: usize) {
+        let middle = 2 * self.n;
+        let to = self.line.get_mut(middle - count..middle);
+        let mut rows = column;
+        for s in to.unwrap_or_default().iter_mut().rev() {
+            *s = rows.first().map_or(0, |v| v.int() as u16);
+            rows = rows.get(stride..).unwrap_or_default();
+        }
+    }
+
+    /// Takes the corner and the `count` samples along the top that are there, a multiple of
+    /// four, from `line`, the whole line of the plane above the block, which starts at `x` of it.
+    #[inline(always)]
+    fn along<S: Sample>(&mut self, line: &[S], x: usize, count: usize) {
+        let Some((corner, to)) = self
+            .line
+            .get_mut(2 * self.n..)
+            .and_then(|l| l.split_first_mut())
+        else {
+            return;
+        };
+        if let Some(v) = x.checked_sub(1).and_then(|x| line.get(x)) {
+            *corner = v.int() as u16;
+        }
+        let from = line.get(x..x + count).unwrap_or_default();
+        let ((eights, rest), (to, to_rest)) = (from.as_chunks::<8>(), to.as_chunks_mut::<8>());
+        let four = rest.first_chunk::<4>();
+        let last = to.get_mut(eights.len()).and_then(|t| t.first_chunk_mut());
+        if let (Some(four), Some(to)) = (four, last.or(to_rest.first_chunk_mut::<4>())) {
+            *to = four.map(|v| v.int() as u16);
+        }
+        for (to, eight) in to.iter_mut().zip(eights) {
+            *to = eight.map(|v| v.int() as u16);
+        }
+    }
+
+    /// Fills each side past its first `left` or `top` samples, which are there, as is the
+    /// corner, from the last of them: what [`Around::substitute`] does then.
+    #[inline(always)]
+    fn extend(&mut self, left: usize, top: usize) {
+        let (n, middle) = (self.n, 2 * self.n);
+        if left < middle {
+            let value = self.line.get(middle - left).copied().unwrap_or(0);
+            let to = self.line.get_mut(..middle - left).unwrap_or_default();
+            fours(to, value);
+        }
+        if top < middle {
+            let value = self.line.get(middle + top).copied().unwrap_or(0);
+            let to = self.line.get_mut(middle + 1 + top..4 * n + 1);
+            fours(to.unwrap_or_default(), value);
+        }
+    }
+
     /// Fills the samples not `available` from the nearest available one before them, or the
     /// first available one after (8.4.4.2.2); with none available, every sample is mid-grey.
     pub(crate) fn substitute(&mut self, available: &[bool; 129], bit_depth: u32) {
@@ -110,8 +166,9 @@ impl Around {
             .zip(before.array_windows())
             .take(4 * n - 1)
         {
-            let [a, b, c] = near.map(u32::from);
-            *s = ((a + 2 * b + c + 2) >> 2) as u16;
+            // 16 bits hold the sum of samples of 10 bits.
+            let [a, b, c] = *near;
+            *s = (a + 2 * b + c + 2) >> 2;
         }
         false
     }
@@ -278,6 +335,14 @@ impl Around {
     }
 }
 
+/// Fills `to`, a multiple of four long, with `value`.
+#[inline(always)]
+fn fours(to: &mut [u16], value: u16) {
+    for four in to.as_chunks_mut::<4>().0 {
+        *four = [value; 4];
+    }
+}
+
 /// An angular mode's block, its lines and columns `swapped` for a horizontal one, from `refs`,
 /// `ref` from ref[ −N ] on. The twin of [`simd::angular`].
 pub(crate) fn angular<S: Sample, const N: usize>(
@@ -400,27 +465,18 @@ impl SliceDecoder<'_> {
         if left {
             let at = plane.at(x - 1, y);
             of_either!(&plane.samples, d => {
-                let column = d.get(at..).unwrap_or_default().iter().step_by(plane.width);
-                let to = around.line.iter_mut().take(2 * n).rev();
-                for (s, v) in to.zip(column).take(n + below) {
-                    *s = v.int() as u16;
-                }
+                around.up(d.get(at..).unwrap_or_default(), plane.width, n + below);
             });
         }
         if y > 0 {
             let (above, at) = self.pic.undeblocked(c, y - 1, self.p.ctb_log2 - sub as u32);
-            let (from, len) = (x - usize::from(corner), 2 * n + 1);
-            let to = around
-                .line
-                .iter_mut()
-                .skip(2 * n + 1 - usize::from(corner))
-                .take(len);
             of_either!(above, d => {
-                let line = d.get(at + from..at + plane.width).unwrap_or_default();
-                for (s, v) in to.zip(line) {
-                    *s = v.int() as u16;
-                }
+                around.along(d.get(at..at + plane.width).unwrap_or_default(), x, n + right);
             });
+        }
+        if left && top && corner && !self.pps.constrained_intra_pred {
+            around.extend(n + below, n + right);
+            return around;
         }
         let none = |there: bool| if there { 0 } else { n };
         let gaps = [
