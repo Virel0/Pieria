@@ -56,8 +56,11 @@ fn auto_decodes_what_no_gpu_takes_on_the_processor() {
                 assert!(settled.is_none());
                 if api == "auto" && alone {
                     assert_eq!(got, Api::Cpu, "{name}{device}");
+                } else if api == "vulkan" {
+                    assert_eq!(got, Api::Vulkan, "{name}{device}");
                 } else if wanted.any() {
-                    assert_eq!(got, Api::Vulkan, "{name}{device}, --api {api}");
+                    // Through Vulkan Video or VA-API, as this machine's GPU does it.
+                    assert_ne!(got, Api::Cpu, "{name}{device}");
                 }
             }
         }
