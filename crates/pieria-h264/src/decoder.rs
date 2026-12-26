@@ -160,8 +160,8 @@ impl Decoder {
         self.planar = planar;
     }
 
-    /// Hands frames on with their `data` empty, for a sink that writes them with
-    /// [`Frame::write_planar`]: the samples are then not copied for it first.
+    /// Hands frames on with their `data` empty, for a sink that reads them with
+    /// [`Frame::write_planar`], [`Frame::row`] or [`Frame::pack`]: the samples are then not copied for it first.
     pub fn set_in_place(&mut self, in_place: bool) {
         self.in_place = in_place;
     }

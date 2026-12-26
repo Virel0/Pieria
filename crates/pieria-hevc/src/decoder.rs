@@ -118,6 +118,8 @@ pub struct Decoder {
     #[cfg(test)]
     panic_jobs: bool,
     out: Vec<u8>,
+    /// Whether frames are handed on with `data` empty.
+    in_place: bool,
     stats: Stats,
 }
 
@@ -150,6 +152,7 @@ impl Decoder {
             #[cfg(test)]
             panic_jobs: false,
             out: Vec::new(),
+            in_place: false,
             stats: Stats::default(),
         }
     }
@@ -159,6 +162,12 @@ impl Decoder {
     /// on.
     pub fn set_tag(&mut self, tag: Option<u64>) {
         self.tag = tag;
+    }
+
+    /// Hands frames on with their `data` empty, for a sink that reads them with [`Frame::row`] or
+    /// [`Frame::pack`]: the samples are then not copied for it first.
+    pub fn set_in_place(&mut self, in_place: bool) {
+        self.in_place = in_place;
     }
 
     /// What the stream held besides its pictures, so far. On several threads, the damaged
@@ -386,7 +395,11 @@ impl Decoder {
                 return Ok(());
             };
             r.picture.wait_all();
-            write(&r.picture, r.crop, &mut self.out);
+            if self.in_place {
+                self.out.clear();
+            } else {
+                write(&r.picture, r.crop, &mut self.out);
+            }
             let [_, _, width, height] = r.crop;
             let frame = Frame {
                 size: [width as u32, height as u32],
@@ -394,6 +407,7 @@ impl Decoder {
                 data: &self.out,
                 order: r.order,
                 tag: r.tag,
+                picture: (&r.picture, r.crop),
             };
             if let Err(e) = sink(&frame) {
                 self.failed_at(r);

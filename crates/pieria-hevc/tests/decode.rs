@@ -349,3 +349,45 @@ fn a_stream_decoded_again_gives_the_same_frames() {
     assert_eq!(crcs, want);
     assert_eq!((sizes[0], sizes[2]), ([128, 96], [96, 64]));
 }
+
+/// Frames left in place, read a row at a time and whole, are the frames handed on otherwise.
+#[test]
+fn frames_left_in_place_are_the_frames_handed_on() {
+    for name in [
+        "crop-122x90",
+        "main10-16",
+        "inter-32",
+        "crafted-wavefront-10bit",
+    ] {
+        let data = std::fs::read(own(name)).unwrap();
+        let mut d = Decoder::new(&Limits::default());
+        d.set_in_place(true);
+        let mut crcs = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            assert!(f.data.is_empty(), "the samples stay where they are");
+            let [w, h] = f.size.map(|s| s as usize);
+            let bytes = if f.bit_depth > 8 { 2 } else { 1 };
+            let mut rows = Vec::new();
+            for (chroma, wide, high) in [(false, w, h), (true, 2 * w.div_ceil(2), h.div_ceil(2))] {
+                let mut row = vec![0; wide * bytes];
+                for y in 0..high {
+                    f.row(chroma, y, &mut row);
+                    rows.extend_from_slice(&row);
+                }
+                row.fill(77);
+                f.row(chroma, high, &mut row);
+                assert!(row.iter().all(|&s| s == 77), "no row past the last");
+            }
+            let mut whole = vec![7; 3];
+            f.pack(&mut whole);
+            assert!(rows == whole, "{name}");
+            crcs.push(crc32_ieee(&rows));
+            Ok(())
+        };
+        for nal in annex_b(&data) {
+            d.push(nal, &mut sink).unwrap();
+        }
+        d.finish(&mut sink).unwrap();
+        assert_eq!(crcs, decode(&own(name)).unwrap().0, "{name}");
+    }
+}

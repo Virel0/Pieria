@@ -14,13 +14,63 @@ pub struct Frame<'a> {
     pub bit_depth: u8,
     /// Its samples. At 8 bits, NV12: the luma plane, then Cb and Cr interleaved at half size
     /// (rounded up, for odd sizes), with no padding. At 10 bits, P010: the same layout, each
-    /// sample two bytes, little endian, in the top ten bits.
+    /// sample two bytes, little endian, in the top ten bits. Empty where the decoder was asked to
+    /// leave them where they are ([`Decoder::set_in_place`](crate::Decoder::set_in_place)), for
+    /// [`Frame::row`] and [`Frame::pack`].
     pub data: &'a [u8],
     /// Its `PicOrderCntVal`.
     pub order: i32,
     /// The tag the caller gave the unit holding the picture's first slice segment
     /// ([`Decoder::set_tag`](crate::Decoder::set_tag)), if any.
     pub tag: Option<u64>,
+    /// The picture itself, finished, and the part of it handed on.
+    pub(crate) picture: (&'a Picture, Crop),
+}
+
+impl Frame<'_> {
+    /// Writes row `y` of luma, or of Cb and Cr in turns (`chroma`), to `out` as NV12 or P010 has
+    /// it, read from the decoded picture; nothing where the frame has no such row. Unlike
+    /// [`Frame::pack`] it writes to the processor's caches, for a reader that comes at once.
+    pub fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        let (picture, [left, top, w, h]) = self.picture;
+        let up = 16u32.saturating_sub(picture.bit_depth);
+        let line = |c: usize| {
+            let sub = usize::from(c > 0);
+            let view = picture.view(c);
+            let at = view.at(left >> sub, (top >> sub) + y);
+            (view.samples, at..at + if c > 0 { w.div_ceil(2) } else { w })
+        };
+        if y >= if chroma { h.div_ceil(2) } else { h } {
+            return;
+        }
+        if !chroma {
+            match line(0) {
+                (Part::Bytes(s), at) => {
+                    let from = s.get(at).unwrap_or_default();
+                    out.iter_mut().zip(from).for_each(|(to, &from)| *to = from);
+                }
+                (Part::Words(s), at) => raised(s.get(at).unwrap_or_default(), up, out),
+            }
+            return;
+        }
+        match (line(1), line(2)) {
+            ((Part::Bytes(u), at), (Part::Bytes(v), _)) => {
+                let [u, v] = [u, v].map(|s| s.get(at.clone()).unwrap_or_default());
+                pairs(u, v, 0, out);
+            }
+            ((Part::Words(u), at), (Part::Words(v), _)) => {
+                let [u, v] = [u, v].map(|s| s.get(at.clone()).unwrap_or_default());
+                pairs(u, v, up, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts the whole frame in `out` as NV12 or P010, as `data` holds it otherwise.
+    pub fn pack(&self, out: &mut Vec<u8>) {
+        let (picture, crop) = self.picture;
+        write(picture, crop, out);
+    }
 }
 
 /// What a stream held besides the pictures decoded.
@@ -108,5 +158,42 @@ pub(crate) fn pairs<S: Sample>(u: &[S], v: &[S], up: u32, to: &mut [u8]) {
             let [u, v] = [u, v].map(|s| u32::from((s.short() as u16) << up));
             *to = (u | v << 16).to_le_bytes();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pieria_core::Limits;
+    use pieria_headers::nal::annex_b;
+
+    use super::*;
+    use crate::Decoder;
+
+    /// A part that starts neither at the top nor at the left is read there, row by row as whole.
+    #[test]
+    fn rows_are_those_of_the_part_put_out() {
+        let mut d = Decoder::new(&Limits::default());
+        d.set_in_place(true);
+        let mut frames = 0;
+        let mut sink = |f: &Frame<'_>| {
+            let f = Frame {
+                picture: (f.picture.0, [6, 10, 50, 30]),
+                ..*f
+            };
+            let mut whole = Vec::new();
+            f.pack(&mut whole);
+            let mut rows = vec![0; whole.len()];
+            for (n, row) in rows.chunks_mut(50).enumerate() {
+                f.row(n >= 30, if n < 30 { n } else { n - 30 }, row);
+            }
+            assert!(rows == whole && rows.len() == 50 * 45);
+            frames += 1;
+            Ok(())
+        };
+        for nal in annex_b(include_bytes!("../tests/files/crop-122x90.hevc")) {
+            d.push(nal, &mut sink).unwrap();
+        }
+        d.finish(&mut sink).unwrap();
+        assert!(frames > 0);
     }
 }
