@@ -1,6 +1,6 @@
 //! Vector instructions for the loops where profiling showed the encoder's time goes
 //! (`docs/decisions/simd.md`), each beside its twin in plain Rust, which stays where the loop
-//! belongs ([`crate::pixels`], [`crate::interp`]): the twin is what every other processor runs, and
+//! belongs ([`crate::pixels`], [`crate::interp`], [`crate::deblock`]): the twin is what every other processor runs, and
 //! what the tests and the `h264enc_simd` fuzz target compare these with, bit for bit.
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
@@ -8,6 +8,7 @@
 //! functions take arrays, slices and integers, never pointers.
 //!
 //! - **Sums of absolute differences** ([`sad`]) of a block, 16 samples at once.
+//! - **Sums of samples and of their squares** ([`sums`]) in 8x8 blocks, two at once.
 //! - **Sums of transformed differences** ([`satd`], [`satd_4x4`], [`satd_8x8`]): the Hadamard
 //!   transforms' sums and differences in 16-bit lanes, two 4x4 blocks or a line of an 8x8 one
 //!   to a register; the last step is taken as the larger magnitude, as the twins take it.
@@ -16,7 +17,11 @@
 //! - **The forward transforms** ([`forward_4x4`], [`forward_8x8`]) in 16-bit lanes, as the
 //!   twins' numbers are: two lines of four to a register on x86-64, one of eight on both.
 //! - **Quantisation** ([`levels`]): magnitudes multiplied into 32 bits, eight at a time.
+//! - **The deblocking filter** ([`luma_across`], [`luma_down`], [`chroma_across`],
+//!   [`chroma_down`]) on the sixteen lines of an edge at once, in bytes, done early where no
+//!   line is to be filtered; lines across a vertical edge are turned and turned back.
 
+use crate::deblock::{self, Edge};
 use crate::interp::{self, Half, Line, Plane};
 use crate::{pixels, quant, transform};
 
@@ -117,6 +122,16 @@ pub(crate) fn sad_plane<const W: usize, const H: usize>(
     }
 }
 
+/// [`pixels::sums`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sums(at: Level, y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    match at.0 {
+        Kind::Scalar => pixels::sums_twin(y),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::sums(y),
+    }
+}
+
 /// [`pixels::satd`] with the instructions of `at`.
 #[inline(always)]
 pub(crate) fn satd<const W: usize, const H: usize>(
@@ -198,6 +213,50 @@ pub(crate) fn levels<const N: usize>(
         Kind::Scalar => quant::levels_twin(w, by, rounding),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::levels(w, by, rounding),
+    }
+}
+
+/// Filters sixteen lines across a vertical luma edge, p3 to q3, with the instructions of `at`;
+/// says whether any line is filtered.
+#[inline(always)]
+pub(crate) fn luma_across(at: Level, lines: &mut [[u8; 8]; 16], e: &Edge) -> bool {
+    match at.0 {
+        Kind::Scalar => deblock::luma_across_twin(lines, e),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::luma_across(lines, e),
+    }
+}
+
+/// Filters the lines p3 to q3 along a horizontal luma edge, with the instructions of `at`; says
+/// whether any line is filtered.
+#[inline(always)]
+pub(crate) fn luma_down(at: Level, lines: &mut [[u8; 16]; 8], e: &Edge) -> bool {
+    match at.0 {
+        Kind::Scalar => deblock::luma_down_twin(lines, e),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::luma_down(lines, e),
+    }
+}
+
+/// Filters the lines across a vertical chroma edge, p1 to q1, eight of Cb and then of Cr, with
+/// the instructions of `at`; says whether any line is filtered.
+#[inline(always)]
+pub(crate) fn chroma_across(at: Level, lines: &mut [[u8; 4]; 16], e: &Edge) -> bool {
+    match at.0 {
+        Kind::Scalar => deblock::chroma_across_twin(lines, e),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::chroma_across(lines, e),
+    }
+}
+
+/// Filters the lines p1 to q1 along a horizontal chroma edge, eight samples of Cb and then of
+/// Cr, with the instructions of `at`; says whether any line is filtered.
+#[inline(always)]
+pub(crate) fn chroma_down(at: Level, lines: &mut [[u8; 16]; 4], e: &Edge) -> bool {
+    match at.0 {
+        Kind::Scalar => deblock::chroma_down_twin(lines, e),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::chroma_down(lines, e),
     }
 }
 

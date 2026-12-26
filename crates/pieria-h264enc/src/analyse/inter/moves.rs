@@ -20,10 +20,18 @@ pub(super) struct Moves {
     pub(super) mv: [[Vector; 4]; 2],
     pub(super) mvd: [[Vector; 4]; 2],
     pub(super) y: [[u8; 16]; 16],
+    /// Its transformed differences' sum.
+    pub(super) apart: u32,
     pub(super) cost: u32,
 }
 
 impl Moves {
+    /// Counts a partition's transformed differences and its cost.
+    pub(super) fn add(&mut self, apart: u32, cost: u32) {
+        self.apart += apart;
+        self.cost += cost;
+    }
+
     /// Gives the partition of `split` whose first 8x8 block is `first` its lists and, of those
     /// `lists` uses, its vectors.
     pub(super) fn take(

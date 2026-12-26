@@ -23,6 +23,7 @@ mod cost;
 mod deblock;
 mod edge;
 mod encoder;
+mod even;
 mod flow;
 mod hold;
 mod interp;

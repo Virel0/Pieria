@@ -8,16 +8,17 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   and a buffer, key pictures forced at given segment starts, 8-bit 4:2:0 output, often scaled to
   1080p or 720p, at default threads. The goal is no more wall time and no more memory than that at
   the same quality and bit rate (`speed-and-memory.md`), on x86-64 with glibc and on aarch64.
-- **Sources:** ITU-T H.264 (08/2024): first through the tables and clause references
-  `pieria-h264` and `pieria-gpu` already hold from it, then its own text, against which the whole
-  encoder was checked (below). And papers that describe methods rather than a code base, each
-  named where it is used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing
-  modes by distortion plus λ times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and
-  Chau 2002 (hexagon search), Meenderinck et al. 2009 (the wave of rows), Kamaci, Altunbasak and
-  Mersereau 2005 (a picture's bits as a power of its quantiser's step), and Shannon 1948 (the rate
-  of Gaussian noise at a distortion, which the look ahead's cost is). No source of x264, OpenH264,
-  the JM reference software, FFmpeg or any other encoder or decoder is read, nor descriptions of
-  their code. ffmpeg and libx264 are run as black boxes, to check streams and to compare with.
+- **Sources:** ITU-T H.264 (08/2024): first through the tables and clause references `pieria-h264`
+  and `pieria-gpu` already hold from it, then its own text, against which the whole encoder was
+  checked (below). And papers that describe methods rather than a code base, each named where it is
+  used: Sullivan and Wiegand 1998 and Wiegand et al. 2003 (choosing modes by distortion plus λ
+  times bits), Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and Chau 2002 (hexagon search),
+  Meenderinck et al. 2009 (the wave of rows), Kamaci, Altunbasak and Mersereau 2005 (a picture's
+  bits as a power of its quantiser's step), and Shannon 1948 (the rate of Gaussian noise at a
+  distortion, which the look ahead's cost is), and Wang, Bovik, Sheikh and Simoncelli 2004 and Yeo,
+  Tan and Tan 2013 (SSIM, and quantisers that follow it). No source of x264, OpenH264, the JM
+  reference software, FFmpeg or any other encoder or decoder is read, nor descriptions of their
+  code. ffmpeg and libx264 are run as black boxes, to check streams and to compare with.
 - **Tools used:** High profile; I, P and B pictures; all of Intra 4x4, 8x8, 16x16 and chroma
   prediction; inter partitions down to 8x8 with vectors at quarter samples, from the picture
   before, the one after or the mean of both; spatial direct prediction; the 4x4 and 8x8
@@ -69,6 +70,15 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   quantiser itself overspent is past saving, and starved the next scene for tens of seconds
   before. It may read only the sizes of pictures eight before in coding order, or four just after
   a scene cut, and takes those between as modelled, so the bytes don't depend on the threads.
+- **Quantisers within a picture:** a macroblock is coded up to 3 steps finer than its picture where
+  it is smooth and up to 3 coarser where it is busy, by nine tenths of a step for each doubling of
+  its variance against what is usual in the picture. SSIM divides an error by the variance of its
+  block, so the same bits do more where there is little (Wang et al. 2004; Yeo, Tan and Tan 2013),
+  and VMAF agreed on the benchmark's clips. B pictures are coded 3 or 5 steps coarser than P
+  pictures with it, not 2 or 3. A picture that is held back to fewer bits has no finer macroblocks,
+  and what its rest takes is told from the steps that holding back added, not from those of the
+  macroblocks' own: with these a clip came late that a test holds, or pictures were held back
+  needlessly. The numbers are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-even.md`.
 - **A picture has a most it may take,** from its model, the buffer and the level (A.3.3), and the
   macroblocks still to come go coarser when those done say that it would pass it. What a row may
   know of the rows above is fixed by how far behind them it must stay, so this too is the same on
@@ -99,9 +109,12 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   never ran empty; the version before failed 230 of them, 16 of which the coarsest quantiser from
   the start would have met. Of 1,930 random clips one failed, and one of 3,000 from 160x96 to
   320x180 with 10 to 64 bits a macroblock: both at 5 and 10 bits a macroblock, where the coarsest
-  quantiser from the start overspends by 18 and 425 times the buffer. Before the picture before
-  was asked, five and two failed, two of those with room to spare by the coarsest quantiser. Of
-  4,400 more, made after the rule was settled, one failed, with 5 bits a macroblock and noise.
+  quantiser from the start overspends by 18 and 425 times the buffer. Before the picture before was
+  asked, five and two failed, two of those with room to spare by the coarsest quantiser. Of 4,400
+  more, made after the rule was settled, one failed, with 5 bits a macroblock and noise. With
+  quantisers that follow the detail one more of the 1,930 fails, at 8 bits a macroblock of black
+  and white noise. That is chance: of 96 clips like it 5 fail with them and 4 without, and of 1,400
+  other random ones 3 and 2.
 - **What the buffer isn't promised for:** pictures under 128x96, where one macroblock is much of
   the picture. Clips failed at 28x36 with 35 and 48 bits a macroblock, and at 16x16 with 256. Nor
   streams of key pictures alone, one of which failed at 386x288 with 256 bits a macroblock and a
@@ -148,12 +161,13 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   reference at 1080p, which B pictures would have doubled.
 - **Vector code** by the rules of `simd.md`, NEON on aarch64 and SSE4.1 on x86-64, for the loops
   a profile put first: sums of absolute and transformed differences, the samples at half places,
-  the forward transforms and quantisation. Each gives its twin's bits, so the streams stay as
-  they were. The arrays it is given have fixed sizes, so no window over a plane is needed; one
-  more reads a block and a place in a plane as slices, for the look ahead. Left
-  in plain Rust, as each takes under 3 % of the time, or the compiler already uses vector
-  instructions for it: the edge filters, the intra predictors, the inverse transforms and the sums
-  of squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
+  the forward transforms and quantisation, and the edge filters, which were left out at first and
+  then took 7 to 10 % of the time on films, where libx264's take 1 to 2. Each gives its twin's
+  bits, so the streams stay as they were. The arrays it is given have fixed sizes, so no window
+  over a plane is needed; one more reads a block and a place in a plane as slices, for the look
+  ahead. Left in plain Rust, as each takes under 3 % of the time, or the compiler already uses
+  vector instructions for it: the intra predictors, the inverse transforms and the sums of squares.
+  AVX2 waits for a machine that has it to be measured on. The numbers are in
   `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`.
 - **Trials are left out where they seldom win,** each choice measured by bits and time, slow-moving
   video first (`docs/benchmarks/2026-12-25-h264-cpu-encoder-trials.md`):
@@ -180,7 +194,20 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   - *Both transforms, the mean of both pictures, and early skipping no earlier* stay: each costs
     more bits than its time is worth.
   - *A shorter search and four neighbours instead of eight* stay out: they saved up to 5 %, but
-    a test shows moves they miss.
+    a test shows moves they miss. In B pictures, which few or none are predicted from, the last
+    whole-sample step looks at only those diagonal neighbours that lie next to a better one of the
+    four others. That pays for part of the quantisers above.
+- **Speed is judged on films too,** at the rates the host app uses for them, since synthetic clips
+  at higher rates hid that films took more time than libx264. What was done about it writes the
+  same bytes: the edge filters above; no transform for a block whose error costs less than the
+  cheapest level, which could only be thrown away again; and no transformed difference summed
+  twice. Everything tried that changes the bytes lost bits on some film and stayed out. So Sintel
+  takes 0.79 to 0.85 of libx264's processor time, and Big Buck Bunny 0.91 at 1080 lines but 1.08 to
+  1.12 at 720. By SSIM both films take 10 to 23 % more bits than libx264's, though by VMAF at most
+  6 % more. Next is quality at no time: with `mbtree` and its look ahead off, libx264 loses 12 to
+  22 % by SSIM on films. The numbers are in `docs/benchmarks/2026-12-26-h264-cpu-encoder-films.md`.
+- **Timings are the mean of four layouts of the code,** as where the compiler puts functions moves
+  them by 3 to 6 %, more than most changes do.
 - **The look ahead samples large pictures:** from 900 macroblocks on it goes by every other one,
   checkered, and by one in eight where it only compares lengths of runs. Its costs stay within a
   few percent of the whole picture's, bits within a point.
@@ -220,8 +247,8 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
 - **Pictures more than twice as wide as high may pass their level** at a constant quantiser, where
   one side is easy and the other hard. All rows are coded side by side and come to the hard part
   before any has told the others of it. Grey beside black and white by turns or noise, split at one
-  to five eighths of the width, took at most 1.21 of the level at 960x96, 1.14 at 1920x128, 1.08 at
-  1920x368, 1.04 at 1920x544 and 1.004 at 640x272, but 0.95 at 16:9 and narrower. Of the bins a
+  to five eighths of the width, took at most 1.21 of the level at 960x96, 1.15 at 1920x128, 1.07 at
+  1920x368, 1.04 at 1920x544 and 0.99 at 640x272, but 0.94 at 16:9 and narrower. Of the bins a
   fifth is held in reserve, where of the bits it is a tenth: with a tenth 1280x720 took 1.015, and
   only padded pictures pay for it. A cure for the others would have to hold every picture back
   sooner or code some again, so it stays.

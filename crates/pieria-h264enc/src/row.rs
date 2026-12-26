@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::analyse::{Analyst, Coded, From, NO_MODE, Near};
 use crate::cost::THRIFT;
 use crate::edge::{Bottom, Line, Measure};
+use crate::even;
 use crate::hold::{HOLD, Hold, SPARE, estimate, finer, held, saved};
 use crate::intra::{Around, Edges};
 use crate::mb::{BOTH, Kind, Mb, PAST, Vector};
@@ -90,28 +91,34 @@ pub(crate) fn code(
         dense |= above_right.or(up).is_some_and(|b| b.dense);
         if column.is_multiple_of(HOLD.min(columns.div_ceil(8))) {
             hold = held(picture, past_picture, (row, column), dense);
-            if hold.steps != analyst.steps() {
-                analyst = Analyst::new(hold.steps);
-            }
+        }
+        let (qp, usual) = (picture.header.qp, picture.look.detail);
+        let mut wanted = even::steps(hold.steps, qp, even::detail(&source.y), usual);
+        if wanted != analyst.steps() {
+            analyst = Analyst::new(wanted);
         }
         let start = out.levels.len();
         let (coded, [some, some_bins]) = loop {
             let coded = analyst.code(&source, &near, from.as_ref(), &mut out.levels);
             let took = estimate(&coded.mb, out.levels.get(start..).unwrap_or_default());
             let raw = coded.mb.kind == Kind::IPcm && !hold.raw;
-            let steps = analyst.steps();
             let [some, _] = took;
-            if !(raw || some > hold.each) || steps == MAX_QP + THRIFT {
+            if !(raw || some > hold.each) || wanted == MAX_QP + THRIFT {
                 break (coded, took);
             }
             out.levels.truncate(start);
-            analyst = Analyst::new((steps + 6).min(MAX_QP + THRIFT));
+            let coarser = (wanted + 6).min(MAX_QP + THRIFT);
+            // The macroblocks after it are, too.
+            hold.steps = (hold.steps + coarser - wanted).min(MAX_QP + THRIFT);
+            wanted = coarser;
+            analyst = Analyst::new(wanted);
         };
         let [u, v] = &coded.samples.c;
         out.strip.put(column, &coded.samples.y, [u, v]);
         out.mbs.push(coded.mb);
-        let steps = analyst.steps().saturating_sub(picture.header.qp);
-        let [saved, saved_bins] = saved(picture.header.qp);
+        // What holding back adds, not what the macroblock's own detail does.
+        let steps = hold.steps.saturating_sub(qp);
+        let [saved, saved_bins] = saved(qp);
         for (sums, some, saved) in [(&mut bits, some, saved), (&mut bins, some_bins, saved_bins)] {
             let at_own = (some * finer(steps, saved)) >> 8;
             for (sum, some) in sums.iter_mut().zip([some, at_own]) {

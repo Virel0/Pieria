@@ -1,7 +1,7 @@
 //! Runs pieria-h264enc's vector code and its twins in plain Rust on any samples and checks they
-//! agree, bit for bit: the sums of absolute and of transformed differences of every size of
-//! block, the samples at half places around one, both forward transforms, and the levels of any
-//! coefficients.
+//! agree, bit for bit: the sums of samples and of their squares, those of absolute and of
+//! transformed differences of every size of block, the samples at half places around one, both
+//! forward transforms, the levels of any coefficients, and the deblocking filter on an edge.
 
 #![no_main]
 
@@ -34,8 +34,12 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut sample = || bytes.next().unwrap_or(0);
-    match what % 8 {
-        0 => measures::<16, 16>(how, sample),
+    match what % 9 {
+        0 => {
+            let y = [(); 16].map(|_| [(); 16].map(|_| sample()));
+            same(|at| twins::sums(at, &y));
+            measures::<16, 16>(how, sample);
+        }
         1 => measures::<16, 8>(how, sample),
         2 => measures::<8, 16>(how, sample),
         3 => {
@@ -69,6 +73,19 @@ fuzz_target!(|data: &[u8]| {
             same(|at| twins::forward_8x8(at, &r));
             let r = [(); 4].map(|_| [(); 4].map(|_| apart()));
             same(|at| twins::forward_4x4(at, &r));
+        }
+        7 => {
+            // Neighbours are near each other often enough only if made so.
+            let near = [255, 7, 31][usize::from(how % 3)];
+            let from = sample();
+            let y = [(); 8].map(|_| [(); 16].map(|_| from.wrapping_add(sample() & near)));
+            let strong = how & 128 != 0;
+            // tC0 goes up to 25, and is 0 or more on all lines of a strong edge.
+            let tc0 = [(); 16].map(|_| (sample() % 27) as i8 - 1);
+            let tc0 = tc0.map(|v| if strong { 0 } else { v });
+            let by = [sample(), sample() % 19];
+            same(|at| twins::deblock_luma(at, &y, (by, tc0, strong)));
+            same(|at| twins::deblock_chroma(at, &y.as_chunks().0[0], (by, tc0, strong)));
         }
         _ => {
             let mut number = || i16::from_le_bytes([sample(), sample()]);

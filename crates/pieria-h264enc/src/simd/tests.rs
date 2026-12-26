@@ -105,6 +105,15 @@ fn measures_equal_their_twins() {
     measures::<16, 8>();
     measures::<8, 16>();
     measures::<8, 8>();
+    for y in pairs::<16, 16>()
+        .into_iter()
+        .flatten()
+        .chain([[[255; 16]; 16]])
+    {
+        for at in sets() {
+            assert_eq!(sums(at, &y), pixels::sums_twin(&y), "{at:?}");
+        }
+    }
     for [a, b] in pairs::<4, 4>() {
         for at in sets() {
             assert_eq!(satd_4x4(at, &a, &b), pixels::satd_4x4_twin(&a, &b));
@@ -189,4 +198,65 @@ fn levels_equal_their_twins() {
             }
         }
     }
+}
+
+/// Edges of every strength and mix of strengths, at thresholds from the least to the most.
+fn edges(noise: &mut Noise) -> Edge {
+    let strong = noise.next().is_multiple_of(3);
+    let most = [0, 1, 25][(noise.next() % 3) as usize];
+    let four = [(); 4].map(|()| (noise.next() % (most + 2)) as i8 - 1);
+    Edge {
+        alpha: [4, 15, 80, 255][(noise.next() % 4) as usize],
+        beta: [2, 6, 18][(noise.next() % 3) as usize],
+        tc0: std::array::from_fn(|i| if strong { 0 } else { four[i / 4] }),
+        strong,
+    }
+}
+
+/// Runs a filter of the module's and its twin on the same lines, and gives whether they did any.
+fn filtered<const W: usize, const H: usize>(
+    (lines, e): (&[[u8; W]; H], &Edge),
+    vector: fn(Level, &mut [[u8; W]; H], &Edge) -> bool,
+    twin: fn(&mut [[u8; W]; H], &Edge) -> bool,
+) -> bool {
+    let mut expected = *lines;
+    let any = twin(&mut expected, e);
+    assert!(any || expected == *lines);
+    for at in sets() {
+        let mut out = *lines;
+        assert_eq!(vector(at, &mut out, e), any, "{at:?} {e:?}");
+        assert_eq!(out, expected, "{at:?} {e:?} {lines:?}");
+    }
+    any
+}
+
+#[test]
+fn deblocking_filters_equal_their_twins() {
+    let mut noise = Noise(5);
+    let mut done = [0; 2];
+    for _ in 0..if cfg!(miri) { 12 } else { 3000 } {
+        let e = &edges(&mut noise);
+        let any = [
+            filtered(
+                (&noise.samples(), e),
+                luma_across,
+                deblock::luma_across_twin,
+            ),
+            filtered((&noise.samples(), e), luma_down, deblock::luma_down_twin),
+            filtered(
+                (&noise.samples(), e),
+                chroma_across,
+                deblock::chroma_across_twin,
+            ),
+            filtered(
+                (&noise.samples(), e),
+                chroma_down,
+                deblock::chroma_down_twin,
+            ),
+        ];
+        for any in any {
+            done[usize::from(any)] += 1;
+        }
+    }
+    assert!(done.iter().all(|&n| n > 10), "{done:?}");
 }

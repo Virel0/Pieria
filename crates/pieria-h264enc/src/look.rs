@@ -10,6 +10,7 @@
 
 use std::sync::OnceLock;
 
+use crate::even;
 use crate::mb::Vector;
 use crate::pixels::{mean, sad, sad_plane, squares};
 use crate::plane::Source;
@@ -41,7 +42,7 @@ const COARSE: u32 = 18;
 
 /// What a block costs whose prediction leaves squares adding up to `left`: 64 times
 /// `log2(1 + left / 2^even)`, straight between whole logarithms.
-fn rate(left: u32, even: u32) -> u32 {
+pub(crate) fn rate(left: u32, even: u32) -> u32 {
     let x = left.saturating_add(1 << even);
     let whole = x.ilog2();
     // The part past the power of two, in sixty-fourths of it.
@@ -89,6 +90,8 @@ pub(crate) struct Look {
     y: Vec<u8>,
     columns: usize,
     rows: usize,
+    /// How much detail its macroblocks have on average ([`even::usual`]).
+    pub(crate) detail: i32,
     /// What it is in all, worked out by the first thread to ask.
     whole: OnceLock<Whole>,
     /// Against the picture before it: the costs, and the vector of each macroblock.
@@ -120,6 +123,7 @@ impl Look {
             whole: OnceLock::new(),
             columns,
             rows,
+            detail: even::usual(source, (columns, rows)),
             found: OnceLock::new(),
         }
     }
@@ -419,8 +423,8 @@ fn moved(sums: &[u32], before: &[u32]) -> i16 {
     for by in std::iter::once(0).chain(-reach..=reach) {
         let skip = usize::from(by.unsigned_abs());
         let (a, b) = if by < 0 { (skip, 0) } else { (0, skip) };
-        let pairs = sums.iter().skip(a).zip(before.iter().skip(b));
-        let left: u64 = pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+        let (a, b) = (sums.get(a..), before.get(b..));
+        let left = apart(a.unwrap_or_default(), b.unwrap_or_default());
         let count = (sums.len() - skip) as u64;
         // The least for each of those compared.
         if u128::from(left) * u128::from(best.2) < u128::from(best.1) * u128::from(count) {
@@ -428,6 +432,16 @@ fn moved(sums: &[u32], before: &[u32]) -> i16 {
         }
     }
     best.0
+}
+
+/// The sum of absolute differences of `a` and `b` as far as both go. A picture's sums are below
+/// 2^23, so that those of some of them fit 32 bits, in which the compiler does several at once.
+fn apart(a: &[u32], b: &[u32]) -> u64 {
+    let of = |(a, b): (&[u32], &[u32])| {
+        let pairs = a.iter().zip(b);
+        u64::from(pairs.map(|(&a, &b)| a.abs_diff(b)).sum::<u32>())
+    };
+    a.chunks(64).zip(b.chunks(64)).map(of).sum()
 }
 
 #[cfg(test)]

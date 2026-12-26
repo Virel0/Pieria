@@ -2,9 +2,11 @@
 
 use std::arch::aarch64::{
     int16x8_t, uint16x8_t, vabal_u8, vabdq_u8, vabsq_s16, vaddlvq_u16, vaddq_s16, vaddq_u16,
-    vdupq_n_u16, vmaxq_s16, vpadalq_u8, vreinterpretq_s16_s32, vreinterpretq_s16_s64,
-    vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16, vreinterpretq_u16_s16,
-    vsubl_u8, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+    vaddv_u16, vaddvq_u32, vdupq_n_u16, vdupq_n_u32, vget_high_u16, vget_low_u8, vget_low_u16,
+    vmaxq_s16, vmull_high_u8, vmull_u8, vpadalq_u8, vpadalq_u16, vreinterpretq_s16_s32,
+    vreinterpretq_s16_s64, vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16,
+    vreinterpretq_u16_s16, vsubl_u8, vsubq_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16,
+    vtrn2q_s32, vtrn2q_s64,
 };
 
 use super::{load_8, load_16};
@@ -62,6 +64,34 @@ pub(in crate::simd) fn satd_8x8<const W: usize, const H: usize>(
     b: &[[u8; W]; H],
 ) -> u32 {
     neon!(satd_8x8_neon(a, b))
+}
+
+/// [`crate::pixels::sums`] on aarch64.
+#[inline(always)]
+pub(in crate::simd) fn sums(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    neon!(sums_neon(y))
+}
+
+/// Eight lines at a time: a 16-bit lane takes two samples a line, a 32-bit one two squares.
+#[inline]
+#[target_feature(enable = "neon")]
+fn sums_neon(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    let mut out = [[0; 2]; 4];
+    for (lines, out) in y.as_chunks::<8>().0.iter().zip(out.as_chunks_mut::<2>().0) {
+        let mut sum = vdupq_n_u16(0);
+        let (mut left, mut right) = (vdupq_n_u32(0), vdupq_n_u32(0));
+        for line in lines {
+            let v = load_16(line, 0);
+            sum = vpadalq_u8(sum, v);
+            left = vpadalq_u16(left, vmull_u8(vget_low_u8(v), vget_low_u8(v)));
+            right = vpadalq_u16(right, vmull_high_u8(v, v));
+        }
+        *out = [
+            [vaddv_u16(vget_low_u16(sum)).into(), vaddvq_u32(left)],
+            [vaddv_u16(vget_high_u16(sum)).into(), vaddvq_u32(right)],
+        ];
+    }
+    out
 }
 
 /// Blocks of up to 16 lines: a 16-bit lane takes two differences a line at most.

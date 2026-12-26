@@ -36,13 +36,18 @@ pub(crate) struct Search<'a> {
     /// The whole samples a vector may go to, across and down: least and most.
     pub(crate) across: [i16; 2],
     pub(crate) lambda: Lambda,
+    /// Whether it leaves out the places least likely to be the best, as a picture that few or none
+    /// are predicted from may have.
+    pub(crate) brief: bool,
 }
 
 /// What a search found for a block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Found<const W: usize, const H: usize> {
     pub(crate) mv: Vector,
-    /// The transformed differences' sum and the vector's bits.
+    /// The transformed differences' sum.
+    pub(crate) apart: u32,
+    /// The same and the vector's bits.
     pub(crate) cost: u32,
     pub(crate) prediction: [[u8; W]; H],
 }
@@ -72,6 +77,7 @@ impl<'a> Search<'a> {
             y,
             across: [-side(x), side(width - 16 - x)],
             lambda,
+            brief: false,
         }
     }
 
@@ -150,17 +156,20 @@ impl<'a> Search<'a> {
             side = moved;
         }
         let [cx, cy] = best.0;
-        for [dx, dy] in [
-            [0, -1],
-            [-1, 0],
-            [1, 0],
-            [0, 1],
-            [-1, -1],
-            [1, -1],
-            [-1, 1],
-            [1, 1],
-        ] {
+        for [dx, dy] in [[0, -1], [-1, 0], [1, 0], [0, 1]] {
             try_at(&mut best, [cx + dx, cy + dy]);
+        }
+        let [x, y] = best.0;
+        if !self.brief {
+            for [dx, dy] in [[-1, -1], [1, -1], [-1, 1], [1, 1]] {
+                try_at(&mut best, [cx + dx, cy + dy]);
+            }
+        } else if [x, y] != [cx, cy] {
+            // Of the diagonal neighbours, those next to a better one of the others are the
+            // likely ones.
+            let (dx, dy) = (y - cy, x - cx);
+            try_at(&mut best, [x + dx, y + dy]);
+            try_at(&mut best, [x - dx, y - dy]);
         }
         best
     }
@@ -196,9 +205,11 @@ impl<'a> Search<'a> {
         let measure = |[dx, dy]: Vector| {
             let prediction = halves.at(at, [dx, dy]);
             let mv = [4 * ax + dx, 4 * ay + dy];
+            let apart = satd(block, &prediction);
             Found {
                 mv,
-                cost: satd(block, &prediction) + self.lambda.vector(mv, from),
+                apart,
+                cost: apart + self.lambda.vector(mv, from),
                 prediction,
             }
         };
@@ -280,6 +291,31 @@ mod tests {
         let s = Search::new(&w, (0, 0), 96, Lambda::new(10));
         assert_eq!(s.across, [-20, 100]);
         assert!(!s.reaches([-84, 0]) && !s.reaches([0, 164]) && s.reaches([-80, 160]));
+    }
+
+    #[test]
+    fn a_brief_search_misses_few_shifts() {
+        let wave = |x: i64, y: i64| {
+            let (x, y) = (x as f64, y as f64);
+            (128.0 + 60.0 * (x / 9.0 + y / 23.0).sin() + 50.0 * (y / 7.0 - x / 31.0).cos()) as u8
+        };
+        let strips = [0, 1, 2].map(|row| strip_of(6, row, |_, x, y| wave(x as i64, y as i64)));
+        let w = Window::new((-32, 76), 3, |row| strips.get(row));
+        let missed = |brief| {
+            let shifts = (-8..=8).flat_map(|dx| (-8..=8).map(move |dy| [dx, dy]));
+            let missed = shifts.filter(|&[dx, dy]| {
+                let block: [[u8; 16]; 16] = std::array::from_fn(|y| {
+                    std::array::from_fn(|x| wave(32 + x as i64 + dx, 16 + y as i64 + dy))
+                });
+                let whole = Search::new(&w, (32, 16), 96, Lambda::new(10));
+                let s = Search { brief, ..whole };
+                let [x, y] = s.nearest(&block, (0, 0), [0; 2], &[]).0;
+                [i64::from(x), i64::from(y)] != [dx, dy]
+            });
+            missed.count()
+        };
+        // Of 289 whole ones. Without any diagonal neighbours it is 51.
+        assert_eq!([false, true].map(missed), [7, 31]);
     }
 
     #[test]

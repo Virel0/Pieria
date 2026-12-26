@@ -121,6 +121,29 @@ pub(crate) fn sad_plane_twin<const W: usize, const H: usize>(
     sum
 }
 
+/// Of each 8x8 block of a macroblock, in raster order, the sum of its samples and that of their
+/// squares.
+#[inline(always)]
+pub(crate) fn sums(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    simd::sums(simd::level(), y)
+}
+
+/// [`sums`] in plain Rust.
+pub(crate) fn sums_twin(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
+    let mut out = [[0; 2]; 4];
+    for (n, line) in y.iter().enumerate() {
+        for (half, eight) in line.as_chunks::<8>().0.iter().enumerate() {
+            if let Some([sum, squares]) = out.get_mut(n / 8 * 2 + half) {
+                for s in eight.map(u32::from) {
+                    *sum += s;
+                    *squares += s * s;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The sum of squared differences of two blocks.
 #[inline(always)]
 pub(crate) fn squares<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
