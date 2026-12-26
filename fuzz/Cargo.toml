@@ -34,6 +34,7 @@ pieria-flac = { path = "../crates/pieria-flac" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
 pieria-gpu = { path = "../crates/pieria-gpu" }
 pieria-h264 = { path = "../crates/pieria-h264" }
+pieria-h264enc = { path = "../crates/pieria-h264enc", features = ["twins"] }
 pieria-hevc = { path = "../crates/pieria-hevc" }
 pieria-headers = { path = "../crates/pieria-headers" }
 pieria-inflate = { path = "../crates/pieria-inflate" }
@@ -348,8 +349,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "h264_encode"
+path = "fuzz_targets/h264_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "h264_deep_simd"
 path = "fuzz_targets/h264_deep_simd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h264enc_simd"
+path = "fuzz_targets/h264enc_simd.rs"
 test = false
 doc = false
 bench = false
