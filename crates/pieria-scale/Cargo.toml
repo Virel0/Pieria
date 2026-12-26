@@ -1,0 +1,23 @@
+[package]
+name = "pieria-scale"
+description = "Scaling 4:2:0 pictures and bringing them to 8 bits on the processor, as Pieria's picture shader does on a GPU."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The vector code beside its twins, for the `scale` fuzz target and the `speed` example.
+twins = []
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "speed"
+required-features = ["twins"]
