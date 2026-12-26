@@ -100,6 +100,37 @@ fn a_flat_picture_stays_flat() {
 }
 
 #[test]
+fn a_sample_alone_at_the_first_ones_place_is_still_filtered() {
+    // Chroma's first of two rows is where the output's only one is, but as three rows of luma become
+    // one, the filter reaches over the second too.
+    let settings = Settings {
+        siting: [[0.0, 1.0], [0.0, 0.0]],
+        ..settings([2, 3], [2, 1])
+    };
+    let picture = [&[128; 6][..], &[200, 200, 0, 0]].concat();
+    let out = scaled(&settings, &picture);
+    // At 0 with the cubic three times as wide: the first row and those above it repeated count
+    // for all but the second row and those below it.
+    assert_eq!(out[..2], [128; 2]);
+    let weight = |x: f64| match (x / 3.0).abs() {
+        x if x < 1.0 => (1.5 * x - 2.5) * x * x + 1.0,
+        x if x < 2.0 => ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0,
+        _ => 0.0,
+    };
+    let (mut first, mut all) = (0.0, 0.0);
+    for tap in -6..=6 {
+        all += weight(f64::from(tap));
+        first += if tap <= 0 {
+            weight(f64::from(tap))
+        } else {
+            0.0
+        };
+    }
+    let want = (200.0 * first / all).round() as u8;
+    assert_eq!(out[2..], [want; 2]);
+}
+
+#[test]
 fn vector_code_gives_its_twins_pictures() {
     let mut tried = 0;
     for depth in [8, 10] {

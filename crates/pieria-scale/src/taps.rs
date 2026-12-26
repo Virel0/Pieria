@@ -114,7 +114,9 @@ impl Taps {
             (first, last.max(first))
         };
         let places = || (0..axis.count).map(|at| axis.place(at));
-        let on_samples = places().enumerate().all(|(at, place)| place == at as f64);
+        // Only a filter as narrow as the samples lie counts none of the others then.
+        let on_samples =
+            stretch == 1.0 && places().enumerate().all(|(at, place)| place == at as f64);
         let counts = places().map(|at| {
             let (first, last) = span(at);
             (last - first) as usize + 1
