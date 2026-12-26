@@ -54,8 +54,11 @@ impl<'a> Bits<'a> {
 
     /// Whether reads went past the data's end but for the last `ahead` bits read, which a
     /// reader read ahead of what it took.
+    #[inline]
     pub(crate) fn past_data_behind(&self, ahead: u32) -> bool {
-        self.pos.saturating_sub(ahead as usize) > self.data.len().saturating_mul(8)
+        // The stop bit is within the data.
+        self.pos > self.end
+            && self.pos.saturating_sub(ahead as usize) > self.data.len().saturating_mul(8)
     }
 
     /// The bits read so far.

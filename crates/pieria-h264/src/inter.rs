@@ -41,9 +41,10 @@ fn write_rows<T: Copy, const W: usize>(
     (x, y, h): (usize, usize, usize),
     value: T,
 ) {
+    debug_assert!(x.is_multiple_of(W) && width.is_multiple_of(W));
+    let (places, _) = grid.as_chunks_mut::<W>();
     for row in y..y + h {
-        let places = grid.get_mut(row * width + x..);
-        if let Some(places) = places.and_then(<[T]>::first_chunk_mut::<W>) {
+        if let Some(places) = places.get_mut((row * width + x) / W) {
             *places = [value; W];
         }
     }
@@ -124,14 +125,16 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
     }
     let (x, y) = pic.first_block(mb);
     let w8 = pic.mbs_x * 2;
+    // The quarters mostly name the same references: their pictures are found once.
+    let (mut last, mut ids) = ([-1; 2], [-1; 2]);
     for b8 in 0..4 {
         let i = (y / 2 + b8 / 2) * w8 + x / 2 + b8 % 2;
         let refs = pic.motion.refs.get(i).copied().unwrap_or([-1, -1]);
-        let mut ids = [-1; 2];
-        for (list, id) in ids.iter_mut().enumerate() {
-            let r = refs.get(list).copied().unwrap_or(-1);
-            if let Some(p) = s.and_then(|s| s.reference(list, r)) {
-                *id = p.key();
+        if refs != last {
+            last = refs;
+            for (list, (id, &r)) in ids.iter_mut().zip(&refs).enumerate() {
+                let named = s.and_then(|s| s.reference(list, r));
+                *id = named.map_or(-1, |p| p.key());
             }
         }
         if let Some(e) = pic.motion.pics.get_mut(i) {

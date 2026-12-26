@@ -209,7 +209,7 @@ pub(crate) fn macroblock<E: Entropy>(
             t8 = s.transform_8x8_mode && e.transform_8x8(pic, at)?;
             intra_modes(e, s, pic, at, t8)?;
         } else {
-            set_modes(pic, mb, 2);
+            pic.set_modes(mb, 2);
         }
         chroma_mode = e.chroma_mode(pic, at)?;
         if chroma_mode > 3 {
@@ -217,7 +217,7 @@ pub(crate) fn macroblock<E: Entropy>(
         }
         inter::no_motion(pic, mb);
     } else {
-        set_modes(pic, mb, 2);
+        pic.set_modes(mb, 2);
         let (small, known) = inter::prediction(e, s, pic, at, ty)?;
         shape = known;
         cbp = e.cbp(pic, at, false)?;
@@ -273,20 +273,6 @@ fn kind(ty: MbType) -> Kind {
         MbType::Pcm => Kind::Pcm,
         MbType::Direct => Kind::BDirect,
         _ => Kind::Inter,
-    }
-}
-
-/// Gives every 4x4 block of macroblock `mb` the intra mode `mode`: its four rows of four in
-/// the grid, found once.
-pub(crate) fn set_modes(pic: &mut Current, mb: usize, mode: u8) {
-    let (w4, (x, y)) = (pic.w4(), pic.first_block(mb));
-    let first = y * w4 + x;
-    for row in 0..4 {
-        let at = first + row * w4;
-        let modes = pic.modes.get_mut(at..);
-        if let Some(four) = modes.and_then(<[u8]>::first_chunk_mut::<4>) {
-            *four = [mode; 4];
-        }
     }
 }
 
@@ -392,7 +378,7 @@ fn pcm<E: Entropy>(e: &mut E, s: &Slice<'_>, pic: &mut Current, mb: usize) -> Re
     e.pcm(&mut samples)?;
     e.no_qp_delta();
     recon::pcm::<E::L>(pic, mb, &samples);
-    set_modes(pic, mb, 2);
+    pic.set_modes(mb, 2);
     inter::no_motion(pic, mb);
     residual::all_coded(pic, mb);
     if let Some(m) = pic.mbs.get_mut(mb) {

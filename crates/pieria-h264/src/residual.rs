@@ -92,34 +92,15 @@ fn set_chroma_count(pic: &mut Current, at: Place, comp: usize, blk: usize, n: u8
     }
 }
 
-/// Gives every block of macroblock `mb` the count `n`, a row of the grids at a time.
-fn fill(pic: &mut Current, mb: usize, n: u8) {
-    let at = Place::of(pic, mb);
-    set_rows::<4>(&mut pic.counts, (at.luma, at.w4), n);
-    for counts in &mut pic.chroma_counts {
-        set_rows::<2>(counts, (at.chroma, at.w2), n);
-    }
-}
-
-/// Gives the `N` by `N` blocks from block `first` of a grid `width` wide the count `n`.
-fn set_rows<const N: usize>(counts: &mut [u8], (first, width): (usize, usize), n: u8) {
-    for row in 0..N {
-        let at = first + row * width;
-        if let Some(blocks) = counts.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<N>) {
-            *blocks = [n; N];
-        }
-    }
-}
-
 /// A macroblock with no residual: every count 0.
 pub(crate) fn none(pic: &mut Current, mb: usize) {
-    fill(pic, mb, 0);
+    pic.set_counts(mb, 0);
 }
 
 /// An I_PCM macroblock: every block counts as holding 16 coefficients (9.2.1) and coded
 /// (9.3.3.1.1.9).
 pub(crate) fn all_coded(pic: &mut Current, mb: usize) {
-    fill(pic, mb, 16);
+    pic.set_counts(mb, 16);
 }
 
 /// How a macroblock's blocks are scaled as their levels are read: luma 4x4 and 8x8 blocks, and

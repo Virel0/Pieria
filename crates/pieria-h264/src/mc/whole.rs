@@ -75,7 +75,7 @@ pub(super) fn copied<S: Kept>(s: &Slice<'_>, pic: &mut Current, (ox, oy): (usize
         return false;
     }
     // The default weights, or weights that come to them.
-    if s.settled.of(refs.map(|r| r.max(-1))) != Some([None; 3]) {
+    if s.settled.of(refs.map(|r| r.max(-1))) != Some(None) {
         return false;
     }
     let of = |list: usize, r: i8, mv| {

@@ -4,6 +4,18 @@
 
 use super::{Current, Split};
 
+/// Writes `value` to the `N` rows of `N` blocks of the macroblock in column `x` and row `y` of
+/// `grid`, whose rows are `w` macroblocks wide.
+#[inline(always)]
+fn fill<T: Copy, const N: usize>(grid: &mut [T], (x, y, w): (usize, usize, usize), value: T) {
+    let (rows, _) = grid.as_chunks_mut::<N>();
+    for row in 0..N {
+        if let Some(blocks) = rows.get_mut((N * y + row) * w + x) {
+            *blocks = [value; N];
+        }
+    }
+}
+
 impl Current {
     /// Gives all of macroblock `mb` one motion: reference indices `refs` and vectors `mv` of
     /// the two lists with the magnitudes `mvd` of their differences, and the pictures `pics` the
@@ -15,31 +27,12 @@ impl Current {
         (mv, mvd): ([[i16; 2]; 2], [[u8; 2]; 2]),
         pics: [i32; 2],
     ) {
-        let w = self.mbs_x.max(1);
+        let w = self.mbs_x;
         let (x, y) = self.column_row(mb);
-        let (w4, w8) = (w * 4, w * 2);
-        for row in 0..4 {
-            let at = (4 * y + row) * w4 + 4 * x;
-            let vectors = self.motion.mv.get_mut(at..);
-            if let Some(four) = vectors.and_then(<[_]>::first_chunk_mut::<4>) {
-                *four = [mv; 4];
-            }
-            let differences = self.mvd.get_mut(at..);
-            if let Some(four) = differences.and_then(<[_]>::first_chunk_mut::<4>) {
-                *four = [mvd; 4];
-            }
-        }
-        for row in 0..2 {
-            let at = (2 * y + row) * w8 + 2 * x;
-            let indices = self.motion.refs.get_mut(at..);
-            if let Some(two) = indices.and_then(<[_]>::first_chunk_mut::<2>) {
-                *two = [refs; 2];
-            }
-            let named = self.motion.pics.get_mut(at..);
-            if let Some(two) = named.and_then(<[_]>::first_chunk_mut::<2>) {
-                *two = [pics; 2];
-            }
-        }
+        fill::<_, 4>(&mut self.motion.mv, (x, y, w), mv);
+        fill::<_, 4>(&mut self.mvd, (x, y, w), mvd);
+        fill::<_, 2>(&mut self.motion.refs, (x, y, w), refs);
+        fill::<_, 2>(&mut self.motion.pics, (x, y, w), pics);
         let field = self.mbs.get_mut(mb).is_some_and(|m| {
             m.split = Split::Whole;
             m.field
@@ -52,33 +45,22 @@ impl Current {
     /// Gives macroblock `mb` no coefficients and no intra modes of its own: every count 0,
     /// every mode 2 (DC), as its neighbours read them.
     pub(crate) fn set_bare(&mut self, mb: usize) {
-        let w = self.mbs_x.max(1);
+        self.set_counts(mb, 0);
+        self.set_modes(mb, 2);
+    }
+
+    /// Gives every block of macroblock `mb`, luma and chroma, the count `n`.
+    pub(crate) fn set_counts(&mut self, mb: usize, n: u8) {
         let (x, y) = self.column_row(mb);
-        let (w4, w2) = (w * 4, w * 2);
-        for row in 0..4 {
-            let at = (4 * y + row) * w4 + 4 * x;
-            if let Some(four) = self
-                .counts
-                .get_mut(at..)
-                .and_then(<[_]>::first_chunk_mut::<4>)
-            {
-                *four = [0; 4];
-            }
-            if let Some(four) = self
-                .modes
-                .get_mut(at..)
-                .and_then(<[_]>::first_chunk_mut::<4>)
-            {
-                *four = [2; 4];
-            }
-        }
+        fill::<_, 4>(&mut self.counts, (x, y, self.mbs_x), n);
         for grid in &mut self.chroma_counts {
-            for row in 0..2 {
-                let at = (2 * y + row) * w2 + 2 * x;
-                if let Some(two) = grid.get_mut(at..).and_then(<[_]>::first_chunk_mut::<2>) {
-                    *two = [0; 2];
-                }
-            }
+            fill::<_, 2>(grid, (x, y, self.mbs_x), n);
         }
+    }
+
+    /// Gives every 4x4 block of macroblock `mb` the intra mode `mode`.
+    pub(crate) fn set_modes(&mut self, mb: usize, mode: u8) {
+        let (x, y) = self.column_row(mb);
+        fill::<_, 4>(&mut self.modes, (x, y, self.mbs_x), mode);
     }
 }

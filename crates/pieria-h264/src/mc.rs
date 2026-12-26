@@ -238,12 +238,14 @@ fn place(
 }
 
 /// The weights of luma, Cb and Cr for a block predicted from references `refs` of the lists,
-/// the pictures `pics` where the lists have them: None for a plane they change nothing of.
-fn weights_of<S: Kept>(
-    s: &Slice<'_>,
+/// the pictures `pics` where the lists have them: None for a plane they change nothing of. Those
+/// the slice doesn't have settled are worked out into `own`.
+fn weights_of<'w, S: Kept>(
+    s: &'w Slice<'_>,
     refs: [i8; 2],
     pics: [Option<&RefPic<'_>>; 2],
-) -> [Option<Weight>; 3] {
+    own: &'w mut [Option<Weight>; 3],
+) -> [Option<&'w Weight>; 3] {
     let [r0, r1] = refs;
     let [p0, p1] = pics;
     let used = (p0.is_some(), p1.is_some());
@@ -265,8 +267,15 @@ fn weights_of<S: Kept>(
         (None, (false, true)) => s.settled.of([-1, r1]),
         _ => None,
     };
-    debug_assert!(settled.is_none_or(|w| w == work_out()), "weights settled");
-    settled.unwrap_or_else(work_out)
+    debug_assert!(
+        settled.is_none_or(|w| [w.copied(); 3] == work_out()),
+        "weights settled"
+    );
+    if let Some(w) = settled {
+        return [w; 3];
+    }
+    *own = work_out();
+    own.each_ref().map(Option::as_ref)
 }
 
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
@@ -300,7 +309,8 @@ fn block<S: Kept>(
         return;
     }
     let used = (u0.is_some(), u1.is_some());
-    let weights = weights_of::<S>(s, refs, [u0.as_ref(), u1.as_ref()]);
+    let mut own = [None; 3];
+    let weights = weights_of::<S>(s, refs, [u0.as_ref(), u1.as_ref()], &mut own);
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
@@ -355,17 +365,17 @@ fn block<S: Kept>(
     let [to_y, to_cb, to_cr] = S::planes_mut(&mut pic.planes);
     let [l0, l1] = &p.luma;
     let [luma, chroma] = areas;
-    let [wt, cb_wt, cr_wt] = &weights;
+    let [wt, cb_wt, cr_wt] = weights;
     if !done[0] {
-        put_of::<S, 16>(to_y, luma, (l0, l1), used, wt.as_ref());
+        put_of::<S, 16>(to_y, luma, (l0, l1), used, wt);
     }
     let [c0, c1] = &p.cb;
     if !done[1] {
-        put_of::<S, 8>(to_cb, chroma, (c0, c1), used, cb_wt.as_ref());
+        put_of::<S, 8>(to_cb, chroma, (c0, c1), used, cb_wt);
     }
     let [c0, c1] = &p.cr;
     if !done[2] {
-        put_of::<S, 8>(to_cr, chroma, (c0, c1), used, cr_wt.as_ref());
+        put_of::<S, 8>(to_cr, chroma, (c0, c1), used, cr_wt);
     }
 }
 
