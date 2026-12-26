@@ -46,9 +46,12 @@ No job is worse than before by either measure. At constant quantisers, without r
 720 lines takes 2.3 % more bits than before by SSIM and 2.9 % fewer by VMAF, and the other six jobs
 tried take 2 to 17 % fewer by both.
 
-**Where the scenes kept aside lose.** At constant quantisers H at 720 lines takes as many bits as
-libx264 by SSIM and J 12 % fewer. So their 12 and 17 % at a rate come from how bits are shared among
-pictures, not from how a picture is coded.
+**Where the scenes kept aside lose.** About half of it is how bits are shared among scenes. Against
+libx264 at a constant quality (`-crf`), our constant quantisers take 5.5 % more bits by SSIM for H at
+720 lines and 11.7 % more for J. At a rate our streams take 9.1 and 9.7 % more than at our own
+constant quantisers, and libx264's 3.0 and 4.1 % more than at its constant quality. Against libx264
+at a constant quantiser (`-qp`), which turns off the quantisers it adapts within a picture, H is
+level and J takes 12 % fewer.
 
 ## What was kept
 
