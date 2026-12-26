@@ -587,6 +587,25 @@ mod tests {
     }
 
     #[test]
+    fn a_hard_scene_after_easy_ones_owes_no_more_either() {
+        // Coded about as finely as they were, it would take twice the rate, which the buffer has.
+        let rate = Rate::Bits {
+            target: 1_000_000,
+            most: 4_000_000,
+            buffer: 2_000_000,
+        };
+        let load = |n| Load {
+            cost: if n < 500 { 13_000.0 } else { 26_000.0 },
+            new: n == 500,
+            ..p(n)
+        };
+        let mut film = Control::new(rate, 0.04).of_film(1_000);
+        let all = drive(&mut film, 600, load, |_| 1.0);
+        let bits: f64 = all[500..].iter().map(|(_, bits)| bits).sum();
+        assert!((3.8e6..4.6e6).contains(&bits), "{bits}");
+    }
+
+    #[test]
     fn what_a_full_buffer_would_lose_is_spent() {
         // The stream is taken to be so hard that the scene is to save for it.
         let mut hard = Control::new(RATE, 0.04).of_film(12_000);
