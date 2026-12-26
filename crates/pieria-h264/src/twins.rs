@@ -178,6 +178,24 @@ pub fn luma(
     ]
 }
 
+/// The luma predictions of a block as for [`luma`] at each of the 12 vectors with a quarter of a
+/// sample, by the vector units where the processor has them and by the twin.
+pub fn quarters(
+    (win, tight): (&LumaWindow, bool),
+    before: &[u8; 256],
+    wh: (usize, usize),
+) -> impl Iterator<Item = [[u8; 256]; 2]> {
+    use crate::mc::interp;
+    let src = source(win, (wh.1 + 5, wh.0 + 5), tight);
+    let all = (0..16).map(|i| (i % 4, i / 4));
+    all.filter(|(fx, fy)| (fx | fy) % 2 == 1).map(move |at| {
+        let (mut a, mut b) = (*before, *before);
+        simd::luma_quarter(src, at, wh, &mut a);
+        interp::quarter_twin(src, at, wh, &mut b);
+        [a, b]
+    })
+}
+
 /// The chroma prediction of a block `w` (8, 4 or 2) by `h` (8, 4 or 2) from `win` (cut short
 /// where `tight`) with `weights` (8-266, from the vector's eighths), by the vector units where
 /// the processor has them and by the twin, each from `before`.

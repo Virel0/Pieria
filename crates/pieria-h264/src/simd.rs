@@ -473,6 +473,22 @@ pub(crate) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)
     interp::average_twin(out, other, wh);
 }
 
+/// The luma samples at quarters (`fx`, `fy`) of a sample, one of them odd, of a block `w` by `h`
+/// (table 8-12), into `out`: the means of the two whole or half samples nearest.
+#[inline(always)]
+pub(crate) fn luma_quarter(
+    src: Src<'_>,
+    fractions: (i32, i32),
+    wh: (usize, usize),
+    out: &mut [u8; 256],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::luma_quarter(src, fractions, wh, out);
+    }
+    interp::quarter(src, fractions, wh, out);
+}
+
 /// The chroma prediction (8-266) of a block `w` (8, 4 or 2) by `h` (at most 8) from `src`, which
 /// holds a column and row past it, with the bilinear filter's `weights` (each at most 64,
 /// summing to 64), into `out` with rows 8 apart.

@@ -254,6 +254,39 @@ fn interpolation_matches_its_twins_on_a_few_windows() {
     }
 }
 
+/// The quarter samples against their twin at every vector with one, block size and round, each
+/// window whole and cut after the last sample needed.
+#[test]
+fn quarter_samples_match_their_twin() {
+    let mut seed = 0x85EB_CA6Bu32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let quarters = || {
+        (0..16)
+            .map(|i| (i % 4, i / 4))
+            .filter(|(fx, fy)| (fx | fy) % 2 == 1)
+    };
+    for round in 0..if cfg!(miri) { 1 } else { 300 } {
+        let win: [u8; 504] = window_bytes(round, &mut next);
+        let before: [u8; 256] = window_bytes(round + 1, &mut next);
+        for wh in [(16, 16), (16, 8), (8, 16), (8, 8), (8, 4), (4, 8), (4, 4)] {
+            for (src, at) in sources(&win, wh.1 + 5, wh.0 + 5)
+                .into_iter()
+                .flat_map(|src| quarters().map(move |at| (src, at)))
+            {
+                let (mut a, mut b) = (before, before);
+                luma_quarter(src, at, wh, &mut a);
+                interp::quarter_twin(src, at, wh, &mut b);
+                assert_eq!(a, b, "{wh:?} at {at:?}");
+            }
+        }
+    }
+}
+
 /// Both chroma components' prediction together against the twin of each by itself, at every
 /// eighth of a sample and block size, each from a window of its own, whole and cut after the last
 /// sample needed.

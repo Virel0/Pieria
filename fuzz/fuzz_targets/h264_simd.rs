@@ -71,6 +71,9 @@ fuzz_target!(|data: &[u8]| {
     for [vector, scalar] in twins::luma((&win, tight), (&other, &before), wh, at) {
         assert_eq!(vector, scalar);
     }
+    for [vector, scalar] in twins::quarters((&win, tight), &before, wh) {
+        assert_eq!(vector, scalar);
+    }
     let cwin: twins::ChromaWindow = std::array::from_fn(|_| byte());
     let (fx, fy) = (u16::from(byte() % 8), u16::from(byte() % 8));
     let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];

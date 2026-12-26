@@ -77,6 +77,16 @@ pub(crate) trait Kernels: Sample {
     fn luma_vertical(src: Src<'_, Self>, c0: usize, wh: (usize, usize), out: &mut [Self; 256]);
     fn luma_centre(src: Src<'_, Self>, wh: (usize, usize), out: &mut [Self; 256]);
     fn average(out: &mut [Self; 256], other: &[Self; 256], wh: (usize, usize));
+    /// The samples at a quarter of a sample ([`simd::luma_quarter`]).
+    #[inline(always)]
+    fn luma_quarter(
+        src: Src<'_, Self>,
+        fractions: (i32, i32),
+        wh: (usize, usize),
+        out: &mut [Self; 256],
+    ) {
+        interp::quarter(src, fractions, wh, out);
+    }
     fn chroma_bilinear(
         src: Src<'_, Self>,
         weights: [u16; 4],
@@ -207,6 +217,16 @@ impl Kernels for u8 {
     #[inline(always)]
     fn average(out: &mut [Self; 256], other: &[Self; 256], wh: (usize, usize)) {
         simd::average(out, other, wh);
+    }
+
+    #[inline(always)]
+    fn luma_quarter(
+        src: Src<'_, Self>,
+        fractions: (i32, i32),
+        wh: (usize, usize),
+        out: &mut [Self; 256],
+    ) {
+        simd::luma_quarter(src, fractions, wh, out);
     }
 
     #[inline(always)]

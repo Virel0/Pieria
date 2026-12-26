@@ -13,7 +13,9 @@ use crate::simd;
 mod filters;
 
 use filters::integer;
-pub(crate) use filters::{average_twin, centre_twin, chroma_twin, horizontal_twin, vertical_twin};
+pub(crate) use filters::{
+    average_twin, centre_twin, chroma_twin, horizontal_twin, quarter_twin, vertical_twin,
+};
 
 /// The distance between rows of a window: room for 16 + 5 samples.
 pub(crate) const STRIDE: usize = 24;
@@ -379,42 +381,62 @@ fn luma_filtered<S: Kernels, const W: usize>(
     h: usize,
     out: &mut [S; 256],
 ) {
-    let wh = (W, h);
     match (fx, fy) {
         (0, 0) => integer::<S, W>(src, (2, 2), h, out),
-        (_, 0) => {
-            S::luma_horizontal(src, 2, wh, out);
-            if fx != 2 {
-                nearer::<S, W>(src, (2, 2 + usize::from(fx == 3)), h, out);
-            }
-        }
-        (0, _) => {
-            S::luma_vertical(src, 2, wh, out);
-            if fy != 2 {
-                nearer::<S, W>(src, (2 + usize::from(fy == 3), 2), h, out);
-            }
-        }
-        (2, _) => {
-            S::luma_centre(src, wh, out);
-            if fy != 2 {
-                let mut other = [S::default(); 256];
-                S::luma_horizontal(src, 2 + usize::from(fy == 3), wh, &mut other);
-                S::average(out, &other, wh);
-            }
-        }
-        (_, 2) => {
-            S::luma_centre(src, wh, out);
-            let mut other = [S::default(); 256];
-            S::luma_vertical(src, 2 + usize::from(fx == 3), wh, &mut other);
-            S::average(out, &other, wh);
-        }
-        _ => {
-            S::luma_horizontal(src, 2 + usize::from(fy == 3), wh, out);
-            let mut other = [S::default(); 256];
-            S::luma_vertical(src, 2 + usize::from(fx == 3), wh, &mut other);
-            S::average(out, &other, wh);
-        }
+        (2, 0) => S::luma_horizontal(src, 2, (W, h), out),
+        (0, 2) => S::luma_vertical(src, 2, (W, h), out),
+        (2, 2) => S::luma_centre(src, (W, h), out),
+        _ => S::luma_quarter(src, (fx, fy), (W, h), out),
     }
+}
+
+/// The luma samples at quarter samples (`fx`, `fy`), one of them odd, of a block `w` by `h` from
+/// `src` (table 8-12), into `out`: the means of the two whole or half samples nearest, by the
+/// kernels of each.
+pub(crate) fn quarter<S: Kernels>(
+    src: Src<'_, S>,
+    fractions: (i32, i32),
+    (w, h): (usize, usize),
+    out: &mut [S; 256],
+) {
+    match w {
+        16 => quarter_w::<S, 16>(src, fractions, h, out),
+        8 => quarter_w::<S, 8>(src, fractions, h, out),
+        _ => quarter_w::<S, 4>(src, fractions, h, out),
+    }
+}
+
+/// [`quarter`] for a block `W` samples wide.
+#[inline(always)]
+fn quarter_w<S: Kernels, const W: usize>(
+    src: Src<'_, S>,
+    (fx, fy): (i32, i32),
+    h: usize,
+    out: &mut [S; 256],
+) {
+    let wh = (W, h);
+    // The half samples of the row below, or the column right, where they are the nearer.
+    let (row, column) = (2 + usize::from(fy == 3), 2 + usize::from(fx == 3));
+    if fy == 0 {
+        S::luma_horizontal(src, 2, wh, out);
+        return nearer::<S, W>(src, (2, column), h, out);
+    }
+    if fx == 0 {
+        S::luma_vertical(src, 2, wh, out);
+        return nearer::<S, W>(src, (row, 2), h, out);
+    }
+    let mut other = [S::default(); 256];
+    if fx == 2 {
+        S::luma_centre(src, wh, out);
+        S::luma_horizontal(src, row, wh, &mut other);
+    } else if fy == 2 {
+        S::luma_centre(src, wh, out);
+        S::luma_vertical(src, column, wh, &mut other);
+    } else {
+        S::luma_horizontal(src, row, wh, out);
+        S::luma_vertical(src, column, wh, &mut other);
+    }
+    S::average(out, &other, wh);
 }
 
 /// Replaces each half sample of the `W` x `h` block `out` by its mean, rounded up, with the whole

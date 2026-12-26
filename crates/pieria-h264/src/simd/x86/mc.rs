@@ -12,10 +12,36 @@ use super::deblock::reg;
 use super::rows::{Checked, Cut, Rows};
 use crate::mc::interp::Src;
 
-/// Runs a kernel compiled for the block's size on rows checked once, and returns, where the
-/// plane holds them all.
+/// What a half sample is averaged with before it is stored: nothing.
+const ALONE: u8 = 0;
+/// The first of the two whole samples it lies between.
+const BEFORE: u8 = 1;
+/// The second of them.
+const AFTER: u8 = 2;
+/// The sample already in the block.
+const OVER: u8 = 3;
+
+/// Runs a kernel compiled for the block's size: on rows checked once where there are `$n` for
+/// 16 lines (`$n8` for 8, `$n4` for 4) and the plane holds them all, else on rows cut one by one.
+/// `$wide` says whether a block 16 wide reads 24 samples of a row.
 macro_rules! sized {
-    ($kernel:expr, $rows:ty, $src:ident, $out:ident) => {
+    ($kernel:ident, $m:ident, ($src:ident, $wh:ident, $out:ident), ($n:literal, $n8:literal, $n4:literal, $wide:literal)) => {
+        match $wh {
+            (16, 16) => sized!(@ $kernel::<16, 16, $m>, Checked<$n, $wide>, $src, $out),
+            (16, 8) => sized!(@ $kernel::<16, 8, $m>, Checked<$n8, $wide>, $src, $out),
+            (8, 16) => sized!(@ $kernel::<8, 16, $m>, Checked<$n, false>, $src, $out),
+            (8, 8) => sized!(@ $kernel::<8, 8, $m>, Checked<$n8, false>, $src, $out),
+            (4, 4) => sized!(@ $kernel::<4, 4, $m>, Checked<$n4, false>, $src, $out),
+            _ => {}
+        }
+        let rows = Cut::of($src.lines(0, 0));
+        match $wh.0 {
+            16 => $kernel::<16, 0, $m>(rows, $wh.1, $out),
+            8 => $kernel::<8, 0, $m>(rows, $wh.1, $out),
+            _ => $kernel::<4, 0, $m>(rows, $wh.1, $out),
+        }
+    };
+    (@ $kernel:expr, $rows:ty, $src:ident, $out:ident) => {
         if let Some(rows) = <$rows>::of($src) {
             return $kernel(rows, 0, $out);
         }
@@ -28,6 +54,39 @@ fn height<const H: usize>(h: usize) -> usize {
     if H == 0 { h } else { H }
 }
 
+/// The half samples along the rows of `src` from `r0`, averaged as `M` says.
+fn horizontal<const M: u8>(src: Src<'_>, r0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
+    let src = Src {
+        origin: src.at(r0, 0),
+        ..src
+    };
+    // SAFETY: the kernel needs SSE2, which `has_sse2` said the processor has before the caller
+    // came here.
+    unsafe {
+        sized!(luma_horizontal_sse2, M, (src, wh, out), (16, 8, 4, true));
+    }
+}
+
+/// The half samples down the columns of `src` from `c0`, averaged as `M` says.
+fn vertical<const M: u8>(src: Src<'_>, c0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
+    let src = Src {
+        origin: src.at(0, c0),
+        ..src
+    };
+    // SAFETY: as for `horizontal`.
+    unsafe {
+        sized!(luma_vertical_sse2, M, (src, wh, out), (21, 13, 9, false));
+    }
+}
+
+/// The centre half samples, alone.
+fn centre<const M: u8>(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
+    // SAFETY: as for `horizontal`.
+    unsafe {
+        sized!(luma_centre_sse2, M, (src, wh, out), (21, 13, 9, true));
+    }
+}
+
 /// [`crate::simd::luma_horizontal`] on x86-64.
 pub(in crate::simd) fn luma_horizontal(
     src: Src<'_>,
@@ -35,28 +94,7 @@ pub(in crate::simd) fn luma_horizontal(
     wh: (usize, usize),
     out: &mut [u8; 256],
 ) {
-    let src = Src {
-        origin: src.at(r0, 0),
-        ..src
-    };
-    // SAFETY: the functions need SSE2, which `has_sse2` said the processor has before the
-    // caller came here.
-    unsafe {
-        match wh {
-            (16, 16) => sized!(luma_horizontal_sse2::<16, 16>, Checked<16, true>, src, out),
-            (16, 8) => sized!(luma_horizontal_sse2::<16, 8>, Checked<8, true>, src, out),
-            (8, 16) => sized!(luma_horizontal_sse2::<8, 16>, Checked<16, false>, src, out),
-            (8, 8) => sized!(luma_horizontal_sse2::<8, 8>, Checked<8, false>, src, out),
-            (4, 4) => sized!(luma_horizontal_sse2::<4, 4>, Checked<4, false>, src, out),
-            _ => {}
-        }
-        let rows = Cut::of(src.lines(0, 0));
-        match wh.0 {
-            16 => luma_horizontal_sse2::<16, 0>(rows, wh.1, out),
-            8 => luma_horizontal_sse2::<8, 0>(rows, wh.1, out),
-            _ => luma_horizontal_sse2::<4, 0>(rows, wh.1, out),
-        }
-    }
+    horizontal::<ALONE>(src, r0, wh, out);
 }
 
 /// [`crate::simd::luma_vertical`] on x86-64.
@@ -66,46 +104,39 @@ pub(in crate::simd) fn luma_vertical(
     wh: (usize, usize),
     out: &mut [u8; 256],
 ) {
-    let src = Src {
-        origin: src.at(0, c0),
-        ..src
-    };
-    // SAFETY: as for `luma_horizontal`.
-    unsafe {
-        match wh {
-            (16, 16) => sized!(luma_vertical_sse2::<16, 16>, Checked<21, false>, src, out),
-            (16, 8) => sized!(luma_vertical_sse2::<16, 8>, Checked<13, false>, src, out),
-            (8, 16) => sized!(luma_vertical_sse2::<8, 16>, Checked<21, false>, src, out),
-            (8, 8) => sized!(luma_vertical_sse2::<8, 8>, Checked<13, false>, src, out),
-            (4, 4) => sized!(luma_vertical_sse2::<4, 4>, Checked<9, false>, src, out),
-            _ => {}
-        }
-        let rows = Cut::of(src.lines(0, 0));
-        match wh.0 {
-            16 => luma_vertical_sse2::<16, 0>(rows, wh.1, out),
-            8 => luma_vertical_sse2::<8, 0>(rows, wh.1, out),
-            _ => luma_vertical_sse2::<4, 0>(rows, wh.1, out),
-        }
-    }
+    vertical::<ALONE>(src, c0, wh, out);
 }
 
 /// [`crate::simd::luma_centre`] on x86-64.
 pub(in crate::simd) fn luma_centre(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
-    // SAFETY: as for `luma_horizontal`.
-    unsafe {
-        match wh {
-            (16, 16) => sized!(luma_centre_sse2::<16, 16>, Checked<21, true>, src, out),
-            (16, 8) => sized!(luma_centre_sse2::<16, 8>, Checked<13, true>, src, out),
-            (8, 16) => sized!(luma_centre_sse2::<8, 16>, Checked<21, false>, src, out),
-            (8, 8) => sized!(luma_centre_sse2::<8, 8>, Checked<13, false>, src, out),
-            (4, 4) => sized!(luma_centre_sse2::<4, 4>, Checked<9, false>, src, out),
-            _ => {}
+    centre::<ALONE>(src, wh, out);
+}
+
+/// [`crate::simd::luma_quarter`] on x86-64: a half sample is averaged with a whole one in the
+/// registers it was made from, and with another half sample as it is stored over it.
+pub(in crate::simd) fn luma_quarter(
+    src: Src<'_>,
+    (fx, fy): (i32, i32),
+    wh: (usize, usize),
+    out: &mut [u8; 256],
+) {
+    let (row, column) = (2 + usize::from(fy == 3), 2 + usize::from(fx == 3));
+    match (fx, fy) {
+        (1, 0) => horizontal::<BEFORE>(src, 2, wh, out),
+        (_, 0) => horizontal::<AFTER>(src, 2, wh, out),
+        (0, 1) => vertical::<BEFORE>(src, 2, wh, out),
+        (0, _) => vertical::<AFTER>(src, 2, wh, out),
+        (2, _) => {
+            centre::<ALONE>(src, wh, out);
+            horizontal::<OVER>(src, row, wh, out);
         }
-        let rows = Cut::of(src.lines(0, 0));
-        match wh.0 {
-            16 => luma_centre_sse2::<16, 0>(rows, wh.1, out),
-            8 => luma_centre_sse2::<8, 0>(rows, wh.1, out),
-            _ => luma_centre_sse2::<4, 0>(rows, wh.1, out),
+        (_, 2) => {
+            centre::<ALONE>(src, wh, out);
+            vertical::<OVER>(src, column, wh, out);
+        }
+        _ => {
+            horizontal::<ALONE>(src, row, wh, out);
+            vertical::<OVER>(src, column, wh, out);
         }
     }
 }
@@ -194,19 +225,43 @@ fn sum6(v: [__m128i; 6]) -> __m128i {
     _mm_add_epi16(five_t, _mm_add_epi16(a, f))
 }
 
-/// The 6-tap sums along a row of the 8 samples from the low 13 bytes of `v`, unrounded.
+/// The 6-tap sums along a row of the 8 samples from the low 13 bytes of `v`, unrounded, and the
+/// whole samples before each and after each.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn row_sums(v: __m128i) -> __m128i {
+fn row_sums(v: __m128i) -> [__m128i; 3] {
     let z = _mm_setzero_si128();
-    sum6([
+    let before = _mm_unpacklo_epi8(_mm_srli_si128::<2>(v), z);
+    let after = _mm_unpacklo_epi8(_mm_srli_si128::<3>(v), z);
+    let sums = sum6([
         _mm_unpacklo_epi8(v, z),
         _mm_unpacklo_epi8(_mm_srli_si128::<1>(v), z),
-        _mm_unpacklo_epi8(_mm_srli_si128::<2>(v), z),
-        _mm_unpacklo_epi8(_mm_srli_si128::<3>(v), z),
+        before,
+        after,
         _mm_unpacklo_epi8(_mm_srli_si128::<4>(v), z),
         _mm_unpacklo_epi8(_mm_srli_si128::<5>(v), z),
-    ])
+    ]);
+    [sums, before, after]
+}
+
+/// Stores a row of a block: the half samples of the sums `half` (8 lanes and the 8 after),
+/// averaged as `M` says with the whole samples `before` or `after` them, or with the row's own.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn put<const W: usize, const M: u8>(
+    row: &mut [u8; 16],
+    half: [__m128i; 2],
+    [before, after]: [[__m128i; 2]; 2],
+) {
+    let pack = |[low, high]: [__m128i; 2]| _mm_packus_epi16(low, high);
+    let v = pack([round5(half[0]), round5(half[1])]);
+    let v = match M {
+        BEFORE => _mm_avg_epu8(v, pack(before)),
+        AFTER => _mm_avg_epu8(v, pack(after)),
+        OVER => _mm_avg_epu8(v, reg(row)),
+        _ => v,
+    };
+    store::<W>(row, v);
 }
 
 /// A half sample (8-243) of each 16-bit sum, before narrowing: `(sum + 16) >> 5`, which the
@@ -220,15 +275,15 @@ fn round5(sum: __m128i) -> __m128i {
 /// [`luma_horizontal`] with SSE2: 8 samples of a row from 16 bytes, twice for 16.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_horizontal_sse2<const W: usize, const H: usize>(
+fn luma_horizontal_sse2<const W: usize, const H: usize, const M: u8>(
     mut rows: impl Rows,
     h: usize,
     out: &mut [u8; 256],
 ) {
     let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
     for (i, o) in block.enumerate() {
-        let [low, high] = row_sums_of::<W>(&mut rows, i);
-        store::<W>(o, _mm_packus_epi16(round5(low), round5(high)));
+        let [[low, b0, a0], [high, b1, a1]] = row_sums_of::<W>(&mut rows, i);
+        put::<W, M>(o, [low, high], [[b0, b1], [a0, a1]]);
     }
 }
 
@@ -244,7 +299,7 @@ fn widen(v: __m128i) -> [__m128i; 2] {
 /// of the six rows are the row above's, kept widened from one row to the next.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_vertical_sse2<const W: usize, const H: usize>(
+fn luma_vertical_sse2<const W: usize, const H: usize, const M: u8>(
     mut rows: impl Rows,
     h: usize,
     out: &mut [u8; 256],
@@ -263,13 +318,13 @@ fn luma_vertical_sse2<const W: usize, const H: usize>(
         [b, c, d, e] = [c, d, e, f];
         f = widen(reg(&rows.low(5 + i)));
         let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
-        let low = round5(sum6([al, bl, cl, dl, el, fl]));
+        let low = sum6([al, bl, cl, dl, el, fl]);
         let high = if W >= 16 {
-            round5(sum6([ah, bh, ch, dh, eh, fh]))
+            sum6([ah, bh, ch, dh, eh, fh])
         } else {
             low
         };
-        store::<W>(o, _mm_packus_epi16(low, high));
+        put::<W, M>(o, [low, high], [c, d]);
     }
 }
 
@@ -306,7 +361,7 @@ fn centre8([a, b, c, d, e, f]: [__m128i; 6]) -> __m128i {
 /// The 6-tap sums along row `i` of its first 8 samples and, for a block 16 wide, of the 8 after.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn row_sums_of<const W: usize>(rows: &mut impl Rows, i: usize) -> [__m128i; 2] {
+fn row_sums_of<const W: usize>(rows: &mut impl Rows, i: usize) -> [[__m128i; 3]; 2] {
     let low = row_sums(reg(&rows.low(i)));
     if W >= 16 {
         [low, row_sums(reg(&rows.high()))]
@@ -319,7 +374,7 @@ fn row_sums_of<const W: usize>(rows: &mut impl Rows, i: usize) -> [__m128i; 2] {
 /// them, five of which are the row above's, kept from one row to the next.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_centre_sse2<const W: usize, const H: usize>(
+fn luma_centre_sse2<const W: usize, const H: usize, const M: u8>(
     mut rows: impl Rows,
     h: usize,
     out: &mut [u8; 256],
@@ -330,13 +385,13 @@ fn luma_centre_sse2<const W: usize, const H: usize>(
         .into_iter()
         .enumerate()
     {
-        *held = row_sums_of::<W>(&mut rows, i);
+        *held = row_sums_of::<W>(&mut rows, i).map(|[sums, ..]| sums);
     }
     let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
     for (i, o) in block.enumerate() {
         let a = b;
         [b, c, d, e] = [c, d, e, f];
-        f = row_sums_of::<W>(&mut rows, 5 + i);
+        f = row_sums_of::<W>(&mut rows, 5 + i).map(|[sums, ..]| sums);
         let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
         let l = centre8([al, bl, cl, dl, el, fl]);
         let hi = if W >= 16 {

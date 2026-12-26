@@ -205,6 +205,58 @@ pub(crate) fn average_twin<S: Sample>(
     }
 }
 
+/// The luma samples at quarters (`fx`, `fy`) of a sample, one of them odd, of a block `w` by
+/// `h` (table 8-12), each the mean of two samples made by themselves: the twin of
+/// [`simd::luma_quarter`].
+pub(crate) fn quarter_twin<S: Sample>(
+    src: Src<'_, S>,
+    (fx, fy): (i32, i32),
+    wh: (usize, usize),
+    out: &mut [S; 256],
+) {
+    let (row, column) = (2 + usize::from(fy == 3), 2 + usize::from(fx == 3));
+    let mut other = [S::default(); 256];
+    // The first sample is `G` or `j`, or the horizontal half sample; the second is the half
+    // sample beside it on the vector's side.
+    match (fx % 2, fy % 2) {
+        (1, 0) if fy == 0 => {
+            whole_twin(src, (column, 2), wh, out);
+            horizontal_twin(src, 2, wh, &mut other);
+        }
+        (0, 1) if fx == 0 => {
+            whole_twin(src, (2, row), wh, out);
+            vertical_twin(src, 2, wh, &mut other);
+        }
+        (0, _) => {
+            centre_twin(src, wh, out);
+            horizontal_twin(src, row, wh, &mut other);
+        }
+        (_, 0) => {
+            centre_twin(src, wh, out);
+            vertical_twin(src, column, wh, &mut other);
+        }
+        _ => {
+            horizontal_twin(src, row, wh, out);
+            vertical_twin(src, column, wh, &mut other);
+        }
+    }
+    average_twin(out, &other, wh);
+}
+
+/// [`integer`] for a block `w` wide.
+fn whole_twin<S: Sample>(
+    src: Src<'_, S>,
+    at: (usize, usize),
+    (w, h): (usize, usize),
+    out: &mut [S; 256],
+) {
+    match w {
+        16 => integer::<S, 16>(src, at, h, out),
+        8 => integer::<S, 8>(src, at, h, out),
+        _ => integer::<S, 4>(src, at, h, out),
+    }
+}
+
 /// The chroma prediction of a block `w` (8, 4 or 2) wide and `h` high from `src`, with the
 /// bilinear filter's `weights` (8-266): the twin of [`simd::chroma_bilinear`].
 pub(crate) fn chroma_twin<S: Sample>(

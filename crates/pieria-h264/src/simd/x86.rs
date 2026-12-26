@@ -21,7 +21,9 @@ pub(super) use across::{chroma_across, luma_across};
 pub(super) use along::{chroma_along, luma_along};
 pub(super) use chroma::chroma_pair;
 pub(super) use deblock::{chroma_edge, luma_edge};
-pub(super) use mc::{average, chroma_bilinear, luma_centre, luma_horizontal, luma_vertical};
+pub(super) use mc::{
+    average, chroma_bilinear, luma_centre, luma_horizontal, luma_quarter, luma_vertical,
+};
 pub(super) use weighted::put_mixed;
 
 /// Whether the processor has SSE2.
