@@ -41,46 +41,25 @@ impl Wanted {
         *self != Self::default()
     }
 
-    /// Whether no more was asked for than the processor does too (`super::hosted`): another size,
-    /// bit depth or matrix, and tone mapping, of Dolby Vision profile 5 too.
+    /// Whether the processor does all that was asked for too (`super::hosted`): another size, bit
+    /// depth or matrix, tone mapping, and subtitles; of Dolby Vision profile 5 only with tone mapping.
     pub(crate) fn on_processor(&self) -> bool {
-        let mut rest = *self;
         #[cfg(feature = "dolby-vision-5")]
-        {
-            rest.dolby_vision &= rest.tonemap.is_none();
+        if self.dolby_vision {
+            return self.tonemap.is_some();
         }
-        rest.tonemap = None;
-        rest.little()
+        true
     }
 
-    /// Whether pictures decoded on the processor are processed there though a GPU could too: for
-    /// another size, bit depth or matrix, which take it less than handing them to a GPU and back,
-    /// and for Dolby Vision profile 5, whose pass takes a GPU's own decoder.
+    /// Whether pictures decoded on the processor are processed there though a GPU could too:
+    /// without tone mapping, as the rest takes it less than handing them to a GPU and back, and for
+    /// Dolby Vision profile 5, whose pass takes a GPU's own decoder.
     pub(crate) fn stays(&self) -> bool {
         #[cfg(feature = "dolby-vision-5")]
         if self.dolby_vision {
             return self.on_processor();
         }
-        self.little()
-    }
-
-    /// Whether no more than another size, bit depth or matrix was asked for.
-    fn little(&self) -> bool {
-        let Self {
-            scale,
-            depth,
-            filter,
-            matrix,
-            ..
-        } = *self;
-        let only = Self {
-            scale,
-            depth,
-            filter,
-            matrix,
-            ..Self::default()
-        };
-        *self == only
+        self.tonemap.is_none()
     }
 
     /// Takes `flag` and its `value` if it is one of these: `Some(true)` when taken,
