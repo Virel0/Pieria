@@ -141,7 +141,6 @@ macro_rules! strips {
     }};
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(crate) use strips;
 
 /// Samples at whole places: shifted up to 14 bits.

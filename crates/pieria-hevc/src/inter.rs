@@ -243,6 +243,11 @@ impl SliceDecoder<'_> {
         for c in 0..3 {
             let sub = usize::from(c > 0);
             let area = [b.x >> sub, b.y >> sub, b.w >> sub, b.h >> sub];
+            if let [Some((p, mv, false)), Some((q, other, false))] = from
+                && self.mean_of(&[(p, mv), (q, other)], c, area)
+            {
+                continue;
+            }
             let mut copied = false;
             for (list, from) in from.iter().enumerate() {
                 if let Some((picture, mv, long_term)) = *from {
@@ -327,6 +332,45 @@ impl SliceDecoder<'_> {
         false
     }
 
+    /// Writes component `c` of the block at `area` where both its predictions are the samples of
+    /// a picture as they are, with whole vectors and no weights, whose mean of 14 bits (8-263) is
+    /// that of the samples; or says it can't, with nothing written.
+    fn mean_of(
+        &mut self,
+        from: &[(&Picture, [i16; 2]); 2],
+        c: usize,
+        [x, y, w, h]: [usize; 4],
+    ) -> bool {
+        let (bits, mask) = if c == 0 { (2, 3) } else { (3, 7) };
+        let fraction = from.iter().any(|(_, [a, b])| (a | b) & mask != 0);
+        if fraction || self.refs.weights.is_some() {
+            return false;
+        }
+        let [p, q] = from.map(|(picture, mv)| {
+            let src = picture.view(c);
+            let x = usize::try_from(x as i32 + (i32::from(mv[0]) >> bits)).ok()?;
+            let y = usize::try_from(y as i32 + (i32::from(mv[1]) >> bits)).ok()?;
+            let inside = x + w <= src.width && y + h <= src.height;
+            inside.then(|| (src.samples, src.at(x, y), src.width))
+        });
+        let (Some(p), Some(q), Some(plane)) = (p, q, self.pic.planes.get_mut(c)) else {
+            return false;
+        };
+        let (at, stride) = (plane.at(x, y), plane.width);
+        match (p.0, q.0, &mut plane.samples) {
+            (Part::Bytes(a), Part::Bytes(b), Samples::Bytes(data)) => {
+                let from = [(a, p.1, p.2), (b, q.1, q.2)];
+                put::of_samples(Target { data, at, stride }, from.map(source), [w, h]);
+            }
+            (Part::Words(a), Part::Words(b), Samples::Words(data)) => {
+                let from = [(a, p.1, p.2), (b, q.1, q.2)];
+                put::of_samples(Target { data, at, stride }, from.map(source), [w, h]);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Writes the block at (`x`, `y`) of component `c` from the predictions of the lists `m`
     /// uses, weighted by default or as the slice says (8.5.3.3.4).
     fn weight(&mut self, m: &Motion, c: usize, [x, y, w, h]: [usize; 4]) {
@@ -362,6 +406,11 @@ impl SliceDecoder<'_> {
             });
         }
     }
+}
+
+/// The samples of `data` from `at` on, lines `stride` apart.
+fn source<S>((data, at, stride): (&[S], usize, usize)) -> Source<'_, S> {
+    Source { data, at, stride }
 }
 
 /// Copies the block `f`, at whole places of `src`, to (`x`, `y`) of `plane`; false, with nothing
