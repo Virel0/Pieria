@@ -8,7 +8,7 @@ use std::arch::aarch64::{
 };
 
 use crate::plain;
-use crate::taps::{Four, PAD, PAIRS, Taps};
+use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
 
 /// Calls a function compiled for NEON.
 macro_rules! checked {
@@ -68,16 +68,34 @@ fn eight(row: &[i16], x: usize) -> int16x8_t {
 
 #[target_feature(enable = "neon")]
 fn down_with<const DEEP: bool>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+    // The usual numbers of rows each in a loop of its own.
+    match rows.len() {
+        2 => down_of::<DEEP, 2>(rows, weights, out),
+        4 => down_of::<DEEP, 4>(rows, weights, out),
+        6 => down_of::<DEEP, 6>(rows, weights, out),
+        8 => down_of::<DEEP, 8>(rows, weights, out),
+        _ => down_of::<DEEP, MOST>(rows, weights, out),
+    }
+}
+
+/// [`plain::down`] of at most `N` rows.
+#[target_feature(enable = "neon")]
+fn down_of<const DEEP: bool, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
     let shift = if DEEP { plain::DOWN[1] } else { plain::DOWN[0] };
     let (half, drop) = (vdupq_n_s32(1 << (shift - 1)), vdupq_n_s32(-shift));
+    let mut taps = [(&[][..], 0); N];
+    for (tap, (row, by)) in taps.iter_mut().zip(rows.iter().zip(weights)) {
+        *tap = (*row, *by);
+    }
+    let taps = taps.get(..rows.len()).unwrap_or(&taps);
     let (blocks, rest) = out.as_chunks_mut::<8>();
     let done = 8 * blocks.len();
     for (n, block) in blocks.iter_mut().enumerate() {
         let (mut low, mut high) = (half, half);
-        for (row, &by) in rows.iter().zip(weights) {
+        for (row, by) in taps {
             let row = samples::<DEEP>(row, 8 * n);
-            low = vmlal_n_s16(low, vget_low_s16(row), by);
-            high = vmlal_high_n_s16(high, row, by);
+            low = vmlal_n_s16(low, vget_low_s16(row), *by);
+            high = vmlal_high_n_s16(high, row, *by);
         }
         let [low, high] = [low, high].map(|s| vqmovn_s32(vshlq_s32(s, drop)));
         // SAFETY: the array has the 16 bytes written.
