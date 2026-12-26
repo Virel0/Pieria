@@ -30,15 +30,12 @@ pub(in crate::simd) fn stage<const N: usize>(
             *line = load(&first(input, y * N + x));
         }
         let mut sums = [[zero; 2]; N];
-        dct(&lines, used, &mut sums);
+        dct(&lines, used, round, &mut sums);
         for (l, eight) in (0..N).step_by(8).zip(sums.as_chunks::<8>().0) {
             let mut done = [zero; 8];
             for (to, &[low, high]) in done.iter_mut().zip(eight) {
                 // Saturating to 16 bits is the clip each stage ends with.
-                *to = _mm_packs_epi32(
-                    _mm_sra_epi32(_mm_add_epi32(low, round), shift),
-                    _mm_sra_epi32(_mm_add_epi32(high, round), shift),
-                );
+                *to = _mm_packs_epi32(_mm_sra_epi32(low, shift), _mm_sra_epi32(high, shift));
             }
             for (line, v) in out.as_chunks_mut::<N>().0.iter_mut().zip(turned(done)) {
                 if let Some(to) = line.get_mut(l..).and_then(|l| l.first_chunk_mut()) {
@@ -118,34 +115,90 @@ fn sub([a, b]: Eight, [c, d]: Eight) -> Eight {
     [_mm_sub_epi32(a, c), _mm_sub_epi32(b, d)]
 }
 
+/// Two rows' numbers for a sample, in turns: what a register of two lines in turns is multiplied
+/// by. Aligned, so that the multiplication reads them itself.
+#[derive(Clone, Copy)]
+#[repr(align(16))]
+struct Pair([i16; 8]);
+
+/// For the DCTs of 4, 8, 16 and 32, and each sample of their first half: the numbers of their
+/// odd rows by twos, 1 and 3, 5 and 7, and on.
+static ODD: [[[Pair; 8]; 16]; 4] = {
+    let mut out = [[[Pair([0; 8]); 8]; 16]; 4];
+    let mut s = 0;
+    while s < 4 {
+        let size = 4 << s;
+        let mut k = 0;
+        while k < size / 2 {
+            let mut i = 0;
+            while i < size / 4 {
+                #[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+                {
+                    let every = 32 / size;
+                    let (p, q) = (DCT[(4 * i + 1) * every][k], DCT[(4 * i + 3) * every][k]);
+                    let (p, q) = (p as i16, q as i16);
+                    out[s][k][i] = Pair([p, q, p, q, p, q, p, q]);
+                }
+                i += 1;
+            }
+            k += 1;
+        }
+        s += 1;
+    }
+    out
+};
+
+/// The inverse DCT of eight columns, whose lines past the first `used` are zero, each sum with
+/// `round` added.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn dct<const N: usize>(lines: &[__m128i; N], used: usize, out: &mut [Eight; N]) {
-    let zero = _mm_setzero_si128();
-    let line = |at: usize| lines.get(at).copied().unwrap_or(zero);
-    if let [a, b, ..] = &mut out[..] {
-        *a = products(line(0), line(N / 2), 64, 64);
-        *b = products(line(0), line(N / 2), 64, -64);
+fn dct<const N: usize>(lines: &[__m128i; N], used: usize, round: __m128i, out: &mut [Eight; N]) {
+    let (first, middle) = (lines.first().copied(), lines.get(N / 2).copied());
+    if let ([a, b, ..], Some(first), Some(middle)) = (&mut out[..], first, middle) {
+        let [low, high] = products(first, middle, 64, 64);
+        *a = [_mm_add_epi32(low, round), _mm_add_epi32(high, round)];
+        let [low, high] = products(first, middle, 64, -64);
+        *b = [_mm_add_epi32(low, round), _mm_add_epi32(high, round)];
     }
-    let mut size = 4;
-    while size <= N {
-        let (step, every) = (N / size, 32 / size);
-        let mut odd = [[zero; 2]; N];
-        // The odd lines by twos: 1 and 3, 5 and 7, and on.
-        for j in (1..size).step_by(4).take_while(|j| j * step < used) {
-            let (Some(p), Some(q)) = (DCT.get(j * every), DCT.get((j + 2) * every)) else {
-                break;
-            };
-            let (v, w) = (line(j * step), line((j + 2) * step));
-            for ((sum, &p), &q) in odd.iter_mut().zip(p).zip(q).take(size / 2) {
-                *sum = add(*sum, products(v, w, p.into(), q.into()));
-            }
+    odd::<N, 4>(lines, used, 0, out);
+    odd::<N, 8>(lines, used, 1, out);
+    if N >= 16 {
+        odd::<N, 16>(lines, used, 2, out);
+    }
+    if N >= 32 {
+        odd::<N, 32>(lines, used, 3, out);
+    }
+}
+
+/// Makes the sums of the DCT of `SIZE` from those of half of it, the first of `out`, and from
+/// the lines that are its odd ones. `at` is its place in [`ODD`].
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn odd<const N: usize, const SIZE: usize>(
+    lines: &[__m128i; N],
+    used: usize,
+    at: usize,
+    out: &mut [Eight; N],
+) {
+    let zero = _mm_setzero_si128();
+    let step = N / SIZE;
+    // The odd lines by twos, in turns.
+    let mut pairs = [[zero; 2]; 8];
+    let count = (used.div_ceil(step).saturating_sub(1).div_ceil(4)).min(SIZE / 4);
+    for (i, to) in pairs.iter_mut().enumerate().take(count) {
+        let line = |j: usize| lines.get(j * step).copied().unwrap_or(zero);
+        let (v, w) = (line(4 * i + 1), line(4 * i + 3));
+        *to = [_mm_unpacklo_epi16(v, w), _mm_unpackhi_epi16(v, w)];
+    }
+    let (low, high) = out.split_at_mut(SIZE / 2);
+    let far = high.iter_mut().take(SIZE / 2).rev();
+    let by = ODD.get(at).into_iter().flatten();
+    for ((even, far), by) in low.iter_mut().zip(far).zip(by) {
+        let mut sums = [zero; 2];
+        for (&[low, high], by) in pairs.iter().zip(by).take(count) {
+            let by = load(&by.0);
+            sums = add(sums, [_mm_madd_epi16(low, by), _mm_madd_epi16(high, by)]);
         }
-        let (low, high) = out.split_at_mut(size / 2);
-        let far = high.iter_mut().take(size / 2).rev();
-        for ((even, &odd), far) in low.iter_mut().zip(&odd).zip(far) {
-            (*even, *far) = (add(*even, odd), sub(*even, odd));
-        }
-        size *= 2;
+        (*even, *far) = (add(*even, sums), sub(*even, sums));
     }
 }
