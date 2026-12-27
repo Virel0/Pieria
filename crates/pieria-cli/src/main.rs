@@ -5,9 +5,10 @@
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
-//! report's streams, or the first video stream. `probe-source`, `book-source`, `keyframes-source`,
+//! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
 //! `segment-source`, `init-source`, `fragment-source` and `subtitles-source` ask the host
 //! for the bytes they need over standard input and output (see [`ranges`]).
+//! `book-source` also checks the tag area before returning a report through these pipes.
 //! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
 //! time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
 //! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
