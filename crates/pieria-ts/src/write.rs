@@ -63,6 +63,13 @@ pub enum Codec {
         /// The configuration record.
         record: Vec<u8>,
     },
+    /// H.264 or HEVC, from frames that are Annex B access units already, as a transport stream
+    /// carries them: written as they are, after an access unit delimiter where they start with
+    /// none (H.222.0, 2.14.1 and 2.17.1).
+    AnnexB {
+        /// HEVC, rather than H.264.
+        hevc: bool,
+    },
     /// AAC, from raw frames; `config` is the AudioSpecificConfig, from which each frame's ADTS
     /// header is made. Its object type must be 1 to 4 and its channel configuration 1 to 7, as
     /// an ADTS header has room for no others.
@@ -70,6 +77,8 @@ pub enum Codec {
         /// The AudioSpecificConfig.
         config: Vec<u8>,
     },
+    /// AAC whose frames each follow their ADTS header already, written as they are.
+    Adts,
     /// AAC in LATM, whose LOAS frames are written as they are (stream type 0x11), as ffmpeg
     /// copies them (`docs/observations/aac-latm.md`).
     AacLatm,
@@ -134,6 +143,8 @@ enum Kind {
 enum Video {
     H264(h264::AnnexB),
     Hevc(hevc::AnnexB),
+    /// Frames that are access units already; whether they're HEVC's.
+    Whole(bool),
 }
 
 impl Video {
@@ -141,6 +152,15 @@ impl Video {
         match self {
             Self::H264(v) => v.convert(frame, keyframe, out),
             Self::Hevc(v) => v.convert(frame, keyframe, out),
+            Self::Whole(hevc) => {
+                let delimiter = match hevc {
+                    true => hevc::delimiter_before(frame),
+                    false => h264::delimiter_before(frame),
+                };
+                out.extend_from_slice(delimiter);
+                out.extend_from_slice(frame);
+                Ok(())
+            }
         }
     }
 }
@@ -163,9 +183,12 @@ impl Writer {
     /// whose PES packets each start with a clock reference, as ffmpeg writes audio alone.
     /// Several audio streams without video weren't observed, and are refused.
     pub fn new(streams: &[StreamSetup]) -> Result<Self, Error> {
-        let video = streams
-            .iter()
-            .position(|s| matches!(s.codec, Codec::H264 { .. } | Codec::Hevc { .. }));
+        let video = streams.iter().position(|s| {
+            matches!(
+                s.codec,
+                Codec::H264 { .. } | Codec::Hevc { .. } | Codec::AnnexB { .. }
+            )
+        });
         let clock = match (video, streams.len()) {
             (Some(i), _) => i,
             (None, 1) => 0,
@@ -329,6 +352,9 @@ impl Audio {
     }
 }
 
+/// The registration descriptor that names HEVC.
+const HEVC_REGISTRATION: [u8; 6] = [0x05, 4, b'H', b'E', b'V', b'C'];
+
 /// A stream's type and descriptors in the program map, and how its frames are written.
 fn describe(setup: &StreamSetup) -> Result<(u8, Kind, Vec<u8>), Error> {
     let mut descriptors = Vec::new();
@@ -339,14 +365,22 @@ fn describe(setup: &StreamSetup) -> Result<(u8, Kind, Vec<u8>), Error> {
         }
         // H.222.0's HEVC type, with a registration descriptor naming it, as ffmpeg writes it.
         Codec::Hevc { record } => {
-            descriptors.extend_from_slice(&[0x05, 4, b'H', b'E', b'V', b'C']);
+            descriptors.extend_from_slice(&HEVC_REGISTRATION);
             let video = Video::Hevc(hevc::AnnexB::new(record)?);
             return Ok((0x24, Kind::Video(video), descriptors));
+        }
+        Codec::AnnexB { hevc } => {
+            if *hevc {
+                descriptors.extend_from_slice(&HEVC_REGISTRATION);
+            }
+            let stream_type = if *hevc { 0x24 } else { 0x1B };
+            return Ok((stream_type, Kind::Video(Video::Whole(*hevc)), descriptors));
         }
         Codec::Aac { config } => (
             0x0F,
             Kind::audio(packets::AUDIO_ID, Some(adts::Header::new(config)?)),
         ),
+        Codec::Adts => (0x0F, Kind::audio(packets::AUDIO_ID, None)),
         // In private stream 1's PES packets, as ffmpeg writes them.
         Codec::AacLatm => (0x11, Kind::audio(packets::PRIVATE_ID, None)),
         Codec::Ac3 => {

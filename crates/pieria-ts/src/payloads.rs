@@ -7,6 +7,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
 
+use crate::packet::Packet;
 use crate::scan::{Framing, walk};
 use crate::{TransportStream, pes};
 
@@ -151,14 +152,41 @@ pub fn each_payload_between<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(&Payload, bool) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    let size = ts.packet_size.max(1);
-    let from = bytes.start / size * size;
-    let mut open: Option<Open> = None;
-    let mut spare = Vec::new();
-    let mut stopped = false;
-    // Hands the open packet to `each`, keeping its buffer for the next.
-    let mut finish = |open: &mut Option<Open>, spare: &mut Vec<u8>| {
-        let Some(mut o) = open.take() else {
+    each_payload_of(source, ts, &[pid], bytes, limits, |p, how| {
+        each(p, how.marked)
+    })
+}
+
+/// How a PES packet came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    /// Whether its first transport packet marks it a random access point.
+    pub marked: bool,
+    /// Whether transport packets are missing from it, or between it and the next, as their
+    /// continuity counters say: data may be lost, or belong to a packet whose start was.
+    pub broken: bool,
+}
+
+/// One stream's PES packet being put together, and what its next is put together with.
+struct Lane {
+    pid: u16,
+    open: Option<Open>,
+    /// The last transport packet's continuity counter.
+    counter: Option<u8>,
+    broken: bool,
+    /// The last packet's buffer, for the next.
+    spare: Vec<u8>,
+    /// Whether nothing more of the stream is wanted.
+    done: bool,
+}
+
+impl Lane {
+    /// Hands the open packet to `each`.
+    fn finish(
+        &mut self,
+        each: &mut impl FnMut(&Payload, Arrival) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<ControlFlow<()>, Error> {
+        let Some(mut o) = self.open.take() else {
             return Ok(ControlFlow::Continue(()));
         };
         if o.declared > 0 {
@@ -167,33 +195,40 @@ pub fn each_payload_between<S: Source + ?Sized>(
             let keep = o.payload.data.len().saturating_sub(extra);
             o.payload.data.truncate(keep);
         }
-        let flow = each(&o.payload, o.marked);
-        *spare = std::mem::take(&mut o.payload.data);
+        let how = Arrival {
+            marked: o.marked,
+            broken: std::mem::take(&mut self.broken),
+        };
+        let flow = each(&o.payload, how);
+        self.spare = std::mem::take(&mut o.payload.data);
         flow
-    };
-    walk(source, Framing::of(ts), from, u64::MAX, |p, at| {
-        if p.pid != pid || p.scrambled {
-            return Ok(ControlFlow::Continue(()));
-        }
-        if p.unit_start && at >= bytes.end {
-            // Past the stretch: the open packet is complete, and nothing more starts.
-            stopped = true;
-            let _ = finish(&mut open, &mut spare)?;
-            return Ok(ControlFlow::Break(()));
+    }
+
+    /// Takes in a transport packet of the stream, at byte `at` of the file.
+    fn packet(
+        &mut self,
+        p: &Packet<'_>,
+        at: u64,
+        limits: &Limits,
+        each: &mut impl FnMut(&Payload, Arrival) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<ControlFlow<()>, Error> {
+        if !p.payload.is_empty() {
+            let follows = |last: u8| p.counter == last || p.counter == (last + 1) & 0x0F;
+            self.broken |= !self.counter.is_none_or(follows);
+            self.counter = Some(p.counter);
         }
         if p.unit_start {
-            if finish(&mut open, &mut spare)?.is_break() {
-                stopped = true;
+            if self.finish(each)?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
             if let Some((start, declared)) = pes::data_start(p.payload) {
                 let (pts, dts) = pes::timestamps(p.payload);
-                let mut data = std::mem::take(&mut spare);
+                let mut data = std::mem::take(&mut self.spare);
                 data.clear();
                 data.extend_from_slice(p.payload.get(start..).unwrap_or_default());
-                open = Some(Open {
+                self.open = Some(Open {
                     payload: Payload {
-                        pid,
+                        pid: self.pid,
                         offset: at,
                         pts,
                         dts,
@@ -204,21 +239,70 @@ pub fn each_payload_between<S: Source + ?Sized>(
                     marked: p.random_access,
                 });
             }
-        } else if let Some(o) = open.as_mut() {
+        } else if let Some(o) = self.open.as_mut() {
             o.payload.data.extend_from_slice(p.payload);
             o.received = o.received.saturating_add(p.payload.len());
             let held = u64::try_from(o.payload.data.len()).unwrap_or(u64::MAX);
             limits.allocation(held, at)?;
         }
-        if open.as_ref().is_some_and(Open::complete) && finish(&mut open, &mut spare)?.is_break() {
-            stopped = true;
-            return Ok(ControlFlow::Break(()));
+        if self.open.as_ref().is_some_and(Open::complete) {
+            return self.finish(each);
         }
         Ok(ControlFlow::Continue(()))
+    }
+}
+
+/// [`each_payload_between`] for several streams at once, `pids`, each PES packet handed over once
+/// it's complete, with how it came.
+pub fn each_payload_of<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    pids: &[u16],
+    bytes: std::ops::Range<u64>,
+    limits: &Limits,
+    mut each: impl FnMut(&Payload, Arrival) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let size = ts.packet_size.max(1);
+    let from = bytes.start / size * size;
+    let lane = |&pid: &u16| Lane {
+        pid,
+        open: None,
+        counter: None,
+        broken: false,
+        spare: Vec::new(),
+        done: false,
+    };
+    let mut lanes: Vec<Lane> = pids.iter().map(lane).collect();
+    let mut stopped = false;
+    walk(source, Framing::of(ts), from, u64::MAX, |p, at| {
+        let Some(lane) = lanes.iter_mut().find(|l| l.pid == p.pid) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        if p.scrambled || lane.done {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let flow = if p.unit_start && at >= bytes.end {
+            // Past the stretch: the open packet is complete, and nothing more starts.
+            lane.done = true;
+            lane.finish(&mut each)?
+        } else {
+            lane.packet(&p, at, limits, &mut each)?
+        };
+        stopped = flow.is_break() || lanes.iter().all(|l| l.done);
+        Ok(if stopped {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
     })?;
-    if !stopped {
-        // The last packet: what `each` says of it changes nothing, as nothing follows.
-        let _ = finish(&mut open, &mut spare)?;
+    if stopped {
+        return Ok(());
+    }
+    // The last packets.
+    for lane in &mut lanes {
+        if lane.finish(&mut each)?.is_break() {
+            break;
+        }
     }
     Ok(())
 }

@@ -273,3 +273,57 @@ fn tells_which_packets_are_marked_as_random_access_points() {
         ]
     );
 }
+
+#[test]
+fn reads_several_streams_at_once_and_says_where_packets_are_missing() {
+    let counted = |pid: u16, start: bool, counter: u8, payload: &[u8]| {
+        let mut p = packet(pid, start, false, payload);
+        p[3] |= counter;
+        p
+    };
+    let first = |fill: u8| [&pes_start(0xE0, 0)[..], &[fill; 170]].concat();
+    let data = [
+        counted(256, true, 0, &first(1)),
+        counted(257, true, 5, &first(2)),
+        counted(256, false, 1, &[1; 184]),
+        // One of the first stream's is missing before its next PES packet, one of the other's
+        // within it.
+        counted(256, true, 3, &first(3)),
+        counted(257, false, 7, &[2; 184]),
+        counted(257, true, 8, &first(4)),
+        counted(256, false, 4, &[3; 184]),
+    ]
+    .concat();
+    let mut got = Vec::new();
+    let of = |pids: &[u16], stop: usize, got: &mut Vec<(u16, u8, usize, bool)>| {
+        let all = 0..data.len() as u64;
+        let limits = Limits::default();
+        each_payload_of(
+            data.as_slice(),
+            &ts(&[256, 257]),
+            pids,
+            all,
+            &limits,
+            |p, how| {
+                got.push((p.pid, p.data[0], p.data.len(), how.broken));
+                Ok(if got.len() == stop {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            },
+        )
+        .unwrap();
+    };
+    of(&[256, 257], 0, &mut got);
+    let all = [
+        (256, 1, 354, true),
+        (257, 2, 354, true),
+        (256, 3, 354, false),
+        (257, 4, 170, false),
+    ];
+    assert_eq!(got, all);
+    got.clear();
+    of(&[256, 257], 3, &mut got);
+    assert_eq!(got, all[..3]);
+}

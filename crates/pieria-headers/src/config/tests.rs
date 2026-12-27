@@ -112,3 +112,18 @@ fn writes_the_record_ffmpeg_wrote_for_the_same_parameter_sets() {
     assert!(write_avc_config(&[0x67, 66], &[0x68]).is_err());
     assert!(write_avc_config(&[0x67, 66, 0, 30], &vec![0; 70_000]).is_err());
 }
+
+#[test]
+fn a_record_holds_every_set_given() {
+    let sps = [0x67, 66, 0xC0, 30, 0xD9];
+    let (a, b) = ([0x68, 0xCE], [0x68, 0x4F, 0x20]);
+    let record = write_avc_config_of(&[&sps], &[&a, &b]).unwrap();
+    let read = parse_avc_config(&record).unwrap();
+    assert_eq!(read.sps, [sps.to_vec()]);
+    assert_eq!(read.pps, [a.to_vec(), b.to_vec()]);
+    assert!(write_avc_config_of(&[&sps], &[]).is_err());
+    assert!(write_avc_config_of(&[], &[&a]).is_err());
+    assert!(write_avc_config_of(&[&sps[..]; 32], &[&a]).is_err());
+    let none: [&[&[u8]]; 3] = [&[], &[], &[]];
+    assert!(write_hevc_config_of(none, &Limits::default()).is_err());
+}

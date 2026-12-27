@@ -97,30 +97,40 @@ pub fn parse_avc_config(data: &[u8]) -> Result<AvcConfig, Error> {
     })
 }
 
-/// Writes an H.264 configuration record around one sequence and one picture parameter set
-/// (whole NAL units with their headers), for samples whose NAL units each follow a 4-byte
-/// length, laid out as `docs/observations/avc-hevc-configuration-records.md` records the
-/// records observed, the High profiles' four further bytes included. A set longer than its
-/// 16-bit length can say, or a sequence parameter set too short for its profile and level, is
-/// refused.
+/// [`write_avc_config_of`] around one sequence and one picture parameter set.
 pub fn write_avc_config(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
-    let [_, profile, constraints, level, ..] = *sps else {
+    write_avc_config_of(&[sps], &[pps])
+}
+
+/// Writes an H.264 configuration record around the sequence and picture parameter sets of a
+/// stream (whole NAL units with their headers), for samples whose NAL units each follow a 4-byte
+/// length, laid out as `docs/observations/avc-hevc-configuration-records.md` records the
+/// records observed, the High profiles' four further bytes included. The profile, level and
+/// further bytes are the first sequence parameter set's. Refused: no sets of a kind, more than
+/// their count can say (31 and 255), a set longer than its 16-bit length can say, or a first
+/// sequence parameter set too short for its profile and level.
+pub fn write_avc_config_of(sps: &[&[u8]], pps: &[&[u8]]) -> Result<Vec<u8>, Error> {
+    let first = *sps
+        .first()
+        .ok_or(invalid("H.264 without a sequence parameter set"))?;
+    let [_, profile, constraints, level, ..] = *first else {
         return Err(invalid(
             "a sequence parameter set too short for its profile",
         ));
     };
-    let mut out = vec![1, profile, constraints, level, 0xFF, 0xE1];
-    for (i, unit) in [sps, pps].into_iter().enumerate() {
-        if i == 1 {
-            out.push(1);
-        }
-        let len = u16::try_from(unit.len())
-            .map_err(|_| invalid("a parameter set too long for its record"))?;
-        out.extend_from_slice(&len.to_be_bytes());
-        out.extend_from_slice(unit);
+    let many = || invalid("more parameter sets than a record can count");
+    let sequences = u8::try_from(sps.len()).ok().filter(|&n| n < 32);
+    let pictures = u8::try_from(pps.len()).map_err(|_| many())?;
+    if pictures == 0 {
+        return Err(invalid("H.264 without a picture parameter set"));
     }
+    let sequences = 0xE0 | sequences.ok_or_else(many)?;
+    let mut out = vec![1, profile, constraints, level, 0xFF, sequences];
+    units(&mut out, sps)?;
+    out.push(pictures);
+    units(&mut out, pps)?;
     if matches!(profile, 100 | 110 | 122 | 244) {
-        let s = crate::h264::parse_sps(sps)?;
+        let s = crate::h264::parse_sps(first)?;
         let depth = |bits: u32| u8::try_from(bits.saturating_sub(8)).unwrap_or(0) & 0x07;
         out.extend_from_slice(&[
             0xFC | (u8::try_from(s.chroma_format_idc).unwrap_or(1) & 0x03),
@@ -132,20 +142,40 @@ pub fn write_avc_config(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// Writes an HEVC configuration record around one video, one sequence and one picture parameter
-/// set (whole NAL units with their headers), for samples whose NAL units each follow a 4-byte
-/// length, laid out as `docs/observations/avc-hevc-configuration-records.md` records ffmpeg's
-/// MP4 records for an `hvc1` sample entry: the general profile, tier and level, chroma format,
-/// bit depths, sub-layers and nesting flag from the sequence parameter set, its VUI's minimum
-/// spatial segmentation, and the parallelism the picture parameter set allows, each set in an
-/// array marked complete. A set that doesn't read, or that is longer than its 16-bit length can
-/// say, is refused.
+/// Appends parameter sets to a record, each after its 16-bit length.
+fn units(out: &mut Vec<u8>, sets: &[&[u8]]) -> Result<(), Error> {
+    for unit in sets {
+        let len = u16::try_from(unit.len())
+            .map_err(|_| invalid("a parameter set too long for its record"))?;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(unit);
+    }
+    Ok(())
+}
+
+/// [`write_hevc_config_of`] around one video, one sequence and one picture parameter set.
 pub fn write_hevc_config(
     vps: &[u8],
     sps: &[u8],
     pps: &[u8],
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
+    write_hevc_config_of([&[vps], &[sps], &[pps]], limits)
+}
+
+/// Writes an HEVC configuration record around a stream's video, sequence and picture parameter
+/// sets (whole NAL units with their headers), for samples whose NAL units each follow a 4-byte
+/// length, laid out as `docs/observations/avc-hevc-configuration-records.md` records ffmpeg's
+/// MP4 records for an `hvc1` sample entry: the general profile, tier and level, chroma format,
+/// bit depths, sub-layers and nesting flag from the sequence parameter set, its VUI's minimum
+/// spatial segmentation, and the parallelism the picture parameter set allows, each set in an
+/// array marked complete. All but the arrays come from the first set of each kind. A kind without
+/// a set, a first set that doesn't read, or a set longer than its 16-bit length can say, is
+/// refused.
+pub fn write_hevc_config_of(sets: [&[&[u8]]; 3], limits: &Limits) -> Result<Vec<u8>, Error> {
+    let [Some(vps), Some(sps), Some(pps)] = sets.map(|s| s.first().copied()) else {
+        return Err(invalid("HEVC without a parameter set of each kind"));
+    };
     crate::hevc::video_id(vps)?;
     let s = crate::hevc::parse_sequence(sps, limits)?;
     let p = crate::hevc::parse_picture(pps, &s)?;
@@ -183,12 +213,12 @@ pub fn write_hevc_config(
             | 0x03,
         3,
     ]);
-    for (nal_type, unit) in [(32u8, vps), (33, sps), (34, pps)] {
-        let len = u16::try_from(unit.len())
-            .map_err(|_| invalid("a parameter set too long for its record"))?;
-        out.extend_from_slice(&[0x80 | nal_type, 0, 1]);
-        out.extend_from_slice(&len.to_be_bytes());
-        out.extend_from_slice(unit);
+    for (nal_type, sets) in (32u8..).zip(sets) {
+        let count = u16::try_from(sets.len())
+            .map_err(|_| invalid("more parameter sets than a record can count"))?;
+        out.push(0x80 | nal_type);
+        out.extend_from_slice(&count.to_be_bytes());
+        units(&mut out, sets)?;
     }
     Ok(out)
 }

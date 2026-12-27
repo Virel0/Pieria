@@ -407,3 +407,43 @@ fn refuses_several_audio_streams_without_video() {
     assert!(Writer::new(&audio[..1]).is_ok());
     assert!(Writer::new(&[]).is_err());
 }
+
+#[test]
+fn whole_access_units_are_written_as_they_are_after_a_delimiter() {
+    for (hevc, delimiter, stream_type) in [
+        (false, &[0, 0, 0, 1, 9, 0xF0][..], 0x1B),
+        (true, &[0, 0, 0, 1, 0x46, 1, 0x50], 0x24),
+    ] {
+        let setup = |pid, codec| StreamSetup {
+            pid,
+            codec,
+            language: None,
+        };
+        let setups = [setup(256, Codec::AnnexB { hevc }), setup(257, Codec::Adts)];
+        let mut writer = Writer::new(&setups).unwrap();
+        let bare = [0, 0, 1, 0x26, 1, 0x80];
+        let with = [delimiter, &bare].concat();
+        let mut out = Vec::new();
+        writer.start_chunk(&mut out);
+        for (pts, data) in [(0, &bare[..]), (3600, &with)] {
+            writer
+                .write_frame(&frame(0, pts, pts, true, data), &mut out)
+                .unwrap();
+        }
+        let adts = [0xFF, 0xF1, 0x4C, 0x80, 1, 0x1F, 0xFC, 5];
+        writer
+            .write_frame(&frame(1, 0, 0, true, &adts), &mut out)
+            .unwrap();
+        writer.end_chunk(&mut out);
+        let video = payloads(&out, 256);
+        assert!(video.iter().all(|p| p.data == with), "{video:?}");
+        assert_eq!(payloads(&out, 257)[0].data, adts);
+        let ts = crate::read(out.as_slice(), &pieria_core::Limits::default()).unwrap();
+        let types: Vec<u8> = ts.programs[0]
+            .streams
+            .iter()
+            .map(|s| s.stream_type)
+            .collect();
+        assert_eq!(types, [stream_type, 0x0F]);
+    }
+}

@@ -1,57 +1,13 @@
 //! A stream whose frames run together, as a raw file or a transport stream's packets give
 //! them, decoded as its bytes come in.
 
-use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
+pub(crate) use pieria_ts::Stamps;
 
 use crate::frames::{AHEAD, Frames, Place, Skipped, Tally};
 use crate::sink::{Lost, Sink};
-
-/// The presentation times of a transport stream's packets, by where in the stream's run of bytes
-/// each packet starts. A packet's time is that of the first frame to start in it (H.222.0,
-/// 2.4.3.7).
-#[derive(Debug, Default)]
-pub(crate) struct Stamps {
-    /// The stream's bytes already let go of.
-    gone: u64,
-    held: VecDeque<(u64, u64)>,
-    /// The last one given.
-    last: (u64, u64),
-}
-
-impl Stamps {
-    /// Notes the time of a packet whose bytes come after `held` bytes still kept.
-    pub(crate) fn note(&mut self, held: usize, pts: Option<u64>) {
-        if let Some(pts) = pts {
-            self.held.push_back((self.gone + held as u64, pts));
-        }
-    }
-
-    /// The time of a frame that starts `at` bytes into those kept, if it's the first in its packet.
-    pub(crate) fn at(&mut self, at: usize) -> Option<u64> {
-        let at = self.gone + at as u64;
-        let mut stated = None;
-        while self.held.front().is_some_and(|&(from, _)| from <= at) {
-            self.last = self.held.pop_front().unwrap_or(self.last);
-            stated = Some(self.last.1);
-        }
-        stated
-    }
-
-    /// The place in its file of the frame [`Stamps::at`] was asked for last, `at` bytes into
-    /// those kept, where a packet's time is the place of its bytes.
-    fn place(&self, at: usize) -> u64 {
-        let within = (self.gone + at as u64).saturating_sub(self.last.0);
-        self.last.1.saturating_add(within)
-    }
-
-    /// Says that the first `bytes` of those kept were let go of.
-    pub(crate) fn drop(&mut self, bytes: usize) {
-        self.gone += bytes as u64;
-    }
-}
 
 /// A raw AC-3, E-AC-3 or DTS stream, as a file or a transport stream's packets run its frames
 /// together: bytes come in, and frames are decoded as soon as enough follow them. Where no frame
@@ -127,7 +83,7 @@ impl ByteStream {
             if rest.is_empty() || (!end && rest.len() < AHEAD) {
                 return Ok(ControlFlow::Continue(()));
             }
-            frames.place(Place::Byte(self.stamps.gone + self.at as u64));
+            frames.place(Place::Byte(self.stamps.byte(self.at)));
             if let Some(pts) = self.stamps.at(self.at) {
                 sink.state(pts);
             }

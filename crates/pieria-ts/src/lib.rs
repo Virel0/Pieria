@@ -6,7 +6,8 @@
 //! time, and from the end for each stream's latest. [`random_access_points`] walks the whole file
 //! for one stream's random access points, [`first_payloads`] puts each stream's first PES
 //! packets together from the start, and [`each_payload`] every PES packet of one stream
-//! ([`each_payload_between`] those of a stretch of the file).
+//! ([`each_payload_between`] those of a stretch of the file, [`each_payload_of`] several streams'
+//! at once).
 //! Scrambled (encrypted) streams are refused.
 //!
 //! [`Writer`] writes them: the chunks of an HLS stream of copied H.264 video and its audio, or
@@ -22,10 +23,14 @@ mod pes;
 pub mod ps;
 mod psi;
 mod scan;
+mod stamps;
 mod write;
 
-pub use payloads::{Payload, each_payload, each_payload_between, first_payloads};
+pub use payloads::{
+    Arrival, Payload, each_payload, each_payload_between, each_payload_of, first_payloads,
+};
 pub use scan::{access_points_where, first_pts_between, random_access_points, read};
+pub use stamps::Stamps;
 pub use write::{Codec, Frame, MUX_DELAY, StreamSetup, Writer};
 
 #[cfg(test)]
