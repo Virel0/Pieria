@@ -152,8 +152,22 @@ fn cap_the_report_and_keep_a_count() {
     let samples: Vec<_> = [1., 1., 1., 1., 0.9].repeat(140);
     let _ = scan.block(&mono(&samples), 0).unwrap();
     let report = scan.finish(0).unwrap();
-    assert_eq!(report.evidence.findings.len(), MAX_FINDINGS);
-    assert_eq!(report.evidence.omitted, 12);
+    assert_eq!(report.evidence.findings.len(), 128);
+    assert_eq!(
+        report.evidence.omitted,
+        BTreeMap::from([(Kind::NearFullScale, 12)])
+    );
+}
+
+#[test]
+fn many_peaks_do_not_hide_a_later_mute() {
+    let mut samples = [1., 1., 1., 1., 0.9].repeat(140);
+    samples.extend([0.1; 48]);
+    samples.extend([0.; 480]);
+    samples.extend([0.1; 48]);
+    let findings = events(&samples, 512);
+    assert_eq!(findings.len(), 129);
+    assert_eq!(findings.last().unwrap().kind, Kind::Dropout);
 }
 
 #[test]
@@ -277,6 +291,28 @@ fn imperfect_short_loops_need_longer_evidence_than_exact_replays() {
     assert!(hits[0].start_ms <= 2);
     assert_eq!(events(&audio, 1024), hits);
     assert_eq!(events(&audio, 1), hits);
+}
+
+#[test]
+fn a_loop_that_starts_roughly_is_found_once_it_settles() {
+    let mut state = 29_u32;
+    let mut noise = |level: f32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state as i32 as f32 / i32::MAX as f32 * level
+    };
+    // Twice this length isn't a distance that is looked at.
+    let pattern: Vec<f32> = (0..1152).map(|_| noise(0.12)).collect();
+    // Independent noise in both of two cycles counts twice: about 6 %, then 0.02 %.
+    let mut cycles = |count: usize, level: f32| -> Vec<f32> {
+        (0..count)
+            .flat_map(|_| pattern.iter().map(|x| x + noise(level)).collect::<Vec<_>>())
+            .collect()
+    };
+    let rough = cycles(4, 0.021);
+    assert!(events(&rough, 700).is_empty());
+    let hits = events(&[rough, cycles(20, 0.001)].concat(), 700);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind, Kind::RepeatedAudio);
 }
 
 #[test]

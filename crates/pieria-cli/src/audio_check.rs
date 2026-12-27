@@ -4,6 +4,7 @@
 mod channel;
 mod repeats;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::ops::ControlFlow;
 
@@ -14,10 +15,11 @@ use serde::Serialize;
 use crate::{Failure, USAGE, input::regular_file, print_json};
 use channel::Channel;
 
-const MAX_FINDINGS: usize = 128;
+// For each kind, so that a loud master's peaks can't crowd out a single mute.
+const MAX_FINDINGS: u64 = 128;
 const SIX_HOURS_MS: u64 = 6 * 3600 * 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     NearFullScale,
@@ -39,15 +41,19 @@ struct Finding {
 #[derive(Default, Serialize)]
 struct Evidence {
     findings: Vec<Finding>,
-    omitted: u64,
+    omitted: BTreeMap<Kind, u64>,
+    #[serde(skip)]
+    kept: BTreeMap<Kind, u64>,
 }
 
 impl Evidence {
     fn flag(&mut self, rate: u32, channel: Option<usize>, kind: Kind, start: u64, end: u64) {
-        if self.findings.len() >= MAX_FINDINGS {
-            self.omitted = self.omitted.saturating_add(1);
+        let kept = self.kept.entry(kind).or_default();
+        if *kept >= MAX_FINDINGS {
+            *self.omitted.entry(kind).or_default() += 1;
             return;
         }
+        *kept += 1;
         self.findings.push(Finding {
             kind,
             channel,

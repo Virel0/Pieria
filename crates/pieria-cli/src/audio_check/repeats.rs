@@ -113,7 +113,15 @@ impl Repeats {
             }
             let span = if count.exact == exact {
                 exact
-            } else if count.close == close && count.error <= 0.03 * count.energy {
+            } else if count.close == close {
+                if count.error > 0.03 * count.energy {
+                    // A loop can start roughly and settle. Measure the next three lags afresh.
+                    *count = Run {
+                        exact: count.exact,
+                        ..Run::default()
+                    };
+                    continue;
+                }
                 close
             } else {
                 continue;

@@ -37,8 +37,9 @@ the decoder and can include pre-roll. It excludes frames skipped completely.
 
 In `evidence.findings`, `start_ms` and exclusive `end_ms` are rounded outwards on the original
 timeline. `channel` is zero-based in decoder order, or null for clock findings. The first
-128 findings detected are sorted by start time and `evidence.omitted` counts further ones.
-For a busy track, narrow the time range to review later passages.
+128 findings of each kind are listed, sorted by start time, and `evidence.omitted` counts the
+further ones by kind. The limit is for each kind so that a loud master's peaks can't hide a
+single mute. For a busy track, narrow the time range to review later passages.
 
 - `near_full_scale` flags at least four adjacent samples on the same side at magnitude
   0.99996 or above. Check for clipping. Mastering and floating-point headroom matter.
@@ -52,13 +53,15 @@ For a busy track, narrow the time range to review later passages.
   in groups of 64 allows an unaligned start. It takes about three exact repetitions
   or four close repetitions after lossy encoding. For close matches, squared error
   must stay within 15% of the average energy of each compared pair of groups,
-  and within 3% across the run. The detector filters quiet material, constant levels
+  and within 3% across three periods in a row, so a loop that starts roughly is reported
+  once it settles. The detector filters quiet material, constant levels
   and simple tones, including pairs of steady tones. Musical loops can still match.
   Resampling can shift the period outside the supported distances.
 - `timeline_gap` and `timeline_overlap` flag changes over 3 ms in the decoder's sample
   positions and reset channel histories. Small differences may come from rounding.
   Some decoders count samples continuously. Matroska decoding from the beginning does
   this even across a missing packet interval. A later indexed seek can reveal the gap.
+  Packets missing from a transport stream aren't reported as a gap, even after a seek.
   Treat timestamps after a hidden gap as approximate.
 
 The analysis requires a stable layout of 1 to 8 channels at 8 to 192 kHz and finite samples.
