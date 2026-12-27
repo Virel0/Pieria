@@ -158,3 +158,9 @@ fn markup_that_never_closes_takes_time_in_proportion() {
     let took = started.elapsed();
     assert!(took.as_secs() < 30, "{took:?}");
 }
+
+#[test]
+fn raw_line_ends_in_a_cues_text_dont_end_the_cue() {
+    assert_eq!(cue("one\r\rtwo"), "onetwo");
+    assert_eq!(cue("one\n\ntwo\r\n\r\nthree\n"), "one\ntwo\nthree");
+}
