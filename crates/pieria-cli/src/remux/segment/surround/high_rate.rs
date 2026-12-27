@@ -7,7 +7,7 @@ pub(super) fn rate(selected: &pieria_probe::Stream) -> Result<u32, Error> {
     let Details::Audio(description) = &selected.details else {
         return Err(unsupported_audio());
     };
-    let Some(input @ (RATE | 96_000)) = description.sample_rate else {
+    let Some(input @ (RATE | 96_000 | 192_000)) = description.sample_rate else {
         return Err(unsupported_audio());
     };
     Ok(input)
@@ -17,7 +17,8 @@ pub(super) fn rate(selected: &pieria_probe::Stream) -> Result<u32, Error> {
 // both sides of the decoder. The output clock stays at 48 kHz.
 pub(super) fn accepts(a: &pieria_probe::Audio, codec: &Codec, bed: Bed) -> bool {
     a.sample_rate == Some(RATE)
-        || (a.sample_rate == Some(96_000)
+        || ((a.sample_rate == Some(96_000)
+            || (*codec == Codec::TrueHd && a.sample_rate == Some(192_000)))
             && matches!(bed, Bed::Matching(HostAac::Stereo | HostAac::Surround51))
             && matches!(a.bit_depth, Some(16 | 24))
             && bed.accepts(a)
@@ -53,10 +54,14 @@ impl Convert {
         if block.sample_rate == RATE {
             return window.add(audio, at, order);
         }
-        if preroll(window, at, block.len, 2) {
+        let factor = match block.sample_rate {
+            96_000 | 192_000 => i64::from(block.sample_rate / RATE),
+            _ => return Err(unsupported_audio()),
+        };
+        if preroll(window, at, block.len, factor) {
             return Ok(ControlFlow::Continue(()));
         }
-        if block.sample_rate != 96_000 || !matches!(block.channels, 2 | 6) {
+        if !matches!(block.channels, 2 | 6) {
             return Err(unsupported_audio());
         }
         if let Some(next) = self.next_in {
@@ -66,11 +71,16 @@ impl Convert {
                 return Err(unsupported_audio());
             }
         } else {
-            if at % 2 != 0 {
+            if at % factor != 0 {
                 return Err(unsupported_audio());
             }
-            self.filter = Some(Resampler::new(96_000, RATE, block.channels, limits)?);
-            self.next_out = at / 2;
+            self.filter = Some(Resampler::new(
+                block.sample_rate,
+                RATE,
+                block.channels,
+                limits,
+            )?);
+            self.next_out = at / factor;
             self.order.extend_from_slice(order);
         }
         self.next_in = Some(at.checked_add(block.len as i64).ok_or_else(large)?);
@@ -133,6 +143,46 @@ mod tests {
             .unwrap();
         assert_eq!(peak.0, 600);
         assert!(peak.1.abs() > 0.2);
+        assert!(window.samples[window.len..].iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn truehd_at_four_times_the_output_rate_keeps_the_first_tick_and_short_tail() {
+        let limits = Limits::default();
+        let mut window = Window::new(0, SECOND, HostAac::Surround51, &limits).unwrap();
+        let mut convert = Convert::default();
+        let len = 4609;
+        let mut samples = vec![0; 6 * len];
+        samples[2 * len + 2400] = 32_000;
+        let audio = Audio::Int(Block {
+            sample_rate: 192_000,
+            bits_per_sample: 16,
+            channels: 6,
+            len,
+            samples: &samples,
+        });
+        let order = [2, 0, 1, 4, 5, 3];
+        assert!(
+            convert
+                .push(&mut window, &audio, 2, &order, &limits)
+                .is_err()
+        );
+        assert!(
+            convert
+                .push(&mut window, &audio, 0, &order, &limits)
+                .unwrap()
+                .is_continue()
+        );
+        convert.finish(&mut window).unwrap();
+        assert_eq!(window.next, 1153);
+        let peak = window
+            .samples
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+            .unwrap();
+        assert_eq!(peak.0, 600);
+        assert!(peak.1.abs() > 0.18);
         assert!(window.samples[window.len..].iter().all(|s| *s == 0.0));
     }
 
@@ -204,6 +254,12 @@ mod tests {
         let Details::Audio(a) = &mut report.streams[0].details else {
             unreachable!()
         };
+        a.sample_rate = Some(192_000);
+        assert!(selection(&request, &report).is_err());
+        let Details::Audio(a) = &mut report.streams[0].details else {
+            unreachable!()
+        };
+        a.sample_rate = Some(96_000);
         a.speakers = None;
         assert!(selection(&request, &report).is_err());
     }
