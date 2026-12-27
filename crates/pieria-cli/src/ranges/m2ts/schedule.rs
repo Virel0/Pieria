@@ -3,6 +3,9 @@
 //! complete presentation order and soundtrack before anything is written.
 use super::*;
 use pieria_ts::WindowMap;
+
+mod search;
+
 impl Mode {
     fn tracks(
         self,
@@ -32,12 +35,6 @@ pub(in super::super) struct Schedule {
     schema: u32,
     starts_ns: Vec<i64>,
     end_ns: i64,
-}
-
-enum Hint {
-    Clock(i64, u64),
-    End,
-    Budget,
 }
 
 struct Opening {
@@ -109,121 +106,6 @@ impl Opening {
             },
             frames,
         ))
-    }
-
-    // A large picture can fill an entire probe. Missing a PES start
-    // says nothing about its time. Look ahead under the same total search
-    // budget, without accepting the scanned bytes as a verified cut.
-    fn hint(&self, source: &impl Source, mut at: u64, budget: &mut usize) -> Result<Hint, Error> {
-        let mut left = 8 * BLOCK;
-        while left > 0 && at < self.size {
-            let batch = if left == 8 * BLOCK { STEP } else { BATCH };
-            let count = batch.min(left).min(
-                usize::try_from((self.size - at).min(BATCH as u64)).map_err(|_| unsupported())?,
-            );
-            let Some(remaining) = budget.checked_sub(count) else {
-                return Ok(Hint::Budget);
-            };
-            *budget = remaining;
-            let bytes = read(source, at, count)?;
-            // Remember the step containing the clock. The probe
-            // itself may start deep inside the preceding picture.
-            for step in bytes.chunks(STEP) {
-                if let Some(time) = self.tables.clock(step)? {
-                    return Ok(Hint::Clock(
-                        time.try_into().map_err(|_| unsupported())?,
-                        at / STEP as u64,
-                    ));
-                }
-                at += step.len() as u64;
-            }
-            left -= count;
-        }
-        if at < self.size {
-            return Err(unsupported());
-        }
-        Ok(Hint::End)
-    }
-
-    // Search by decode time, which remains ordered in streams with B pictures.
-    // One second of lead permits a table repeat and a packed audio PES.
-    fn offset(&self, source: &impl Source, start: i64) -> Result<u64, Error> {
-        if start <= SECOND {
-            return Ok(0);
-        }
-        let target = self.origin + start - (self.video - self.clock.decode(0)) - SECOND;
-        let (mut lo, mut hi) = (0, self.size.div_ceil(STEP as u64));
-        // A dense burst can fill the whole window before the next IDR
-        // or the last audio packet. Keep an observed clock with at least
-        // 1/12 s of lead and the upper bound at which we first found it.
-        // The lead is only a hint. The cut must still prove both tables,
-        // both boundaries and the full soundtrack in one packet window.
-        let mut shorter: Option<(u64, u64)> = None;
-        let mut budget = 22 * BLOCK;
-        let latest = target + SECOND - SECOND / 12;
-        let slot = self.clock.slot(self.origin + start)?;
-        let requested = self.clock.decode(slot);
-        for step in 0..22 {
-            if hi - lo <= 1 {
-                let Some((mut best, mut upper)) = shorter else {
-                    return Ok(lo * STEP as u64);
-                };
-                // Prefer the full second of history unless we can save at
-                // least one MiB. Test that threshold first if necessary.
-                let minimum = lo + (1024 * 1024_u64).div_ceil(STEP as u64);
-                for _ in step..22 {
-                    if upper <= minimum {
-                        break;
-                    }
-                    let pos = if best < minimum {
-                        minimum
-                    } else {
-                        // Bisect the remaining bracket. Limit each jump to
-                        // one probe span and stop within one step of the bound.
-                        let gap = upper - best;
-                        if gap <= 1 {
-                            break;
-                        }
-                        best + (gap / 2).min((8 * BLOCK / STEP) as u64)
-                    };
-                    match self.hint(source, pos * STEP as u64, &mut budget)? {
-                        // At the requested decode clock, keep a preceding
-                        // step for repeated tables. At the clock immediately
-                        // before it, use the step containing that picture.
-                        Hint::Clock(t, found) if t == requested => {
-                            best = best.max(found.saturating_sub(1));
-                            break;
-                        }
-                        Hint::Clock(t, found) if t == self.clock.decode(slot - 1) => {
-                            best = found;
-                            break;
-                        }
-                        Hint::Clock(t, _) if t > target && t < requested => best = pos,
-                        Hint::Clock(..) | Hint::End => upper = pos,
-                        Hint::Budget => break,
-                    }
-                }
-                return Ok(if best >= minimum { best } else { lo } * STEP as u64);
-            }
-            let mid = (lo + hi) / 2;
-            let at = mid * STEP as u64;
-            match self.hint(source, at, &mut budget)? {
-                Hint::Budget => {
-                    return shorter
-                        .map(|(pos, _)| pos * STEP as u64)
-                        .ok_or_else(unsupported);
-                }
-                Hint::End => hi = mid,
-                Hint::Clock(t, _) if t <= target => lo = mid,
-                Hint::Clock(t, _) => {
-                    if t <= latest && shorter.is_none() {
-                        shorter = Some((mid, hi));
-                    }
-                    hi = mid;
-                }
-            }
-        }
-        Err(unsupported())
     }
 
     fn tracks(
