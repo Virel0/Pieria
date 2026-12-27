@@ -87,7 +87,7 @@ pub(crate) fn processes(
 
 /// Whether `wanted` asks for no more than what a VA-API driver does with a picture: another size, of
 /// even sides, or bit depth.
-fn plain(wanted: &Wanted) -> bool {
+pub(crate) fn plain(wanted: &Wanted) -> bool {
     let plain = Wanted {
         scale: wanted.scale,
         depth: wanted.depth,
