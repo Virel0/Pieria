@@ -5,7 +5,7 @@
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
-//! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
+//! report's streams, or the first video stream. `probe-source`, `book-source`, `keyframes-source`,
 //! `segment-source`, `init-source`, `fragment-source` and `subtitles-source` ask the host
 //! for the bytes they need over standard input and output (see [`ranges`]).
 //! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
@@ -114,6 +114,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
        pieria packets FILE [STREAM] [--intervals START%END,...]
        pieria probe-source
+       pieria book-source
        pieria keyframes-source [STREAM]
        pieria keyframes-source STREAM --avc-idr
        pieria schedule-source 0 1 --m2ts-hevc-window
@@ -263,6 +264,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                 remux::segment::parse(command, rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             ranges::run(ranges::Job::Segment(request))
         }
+        [command] if command == "book-source" => ranges::run(ranges::Job::Book),
         [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
         [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
         [command, stream, option] if command == "keyframes-source" && option == "--avc-idr" => {
