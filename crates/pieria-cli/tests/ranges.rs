@@ -471,3 +471,39 @@ fn book_source_refuses_ambiguous_or_partial_tags_without_reporting_values() {
         assert!(exchange(&["book-source"], &bad).is_err());
     }
 }
+
+#[test]
+fn book_source_accepts_a_long_books_movie_atom() {
+    let atom = |kind: &[u8], body: &[u8]| {
+        let size = u32::try_from(body.len() + 8).unwrap();
+        [&size.to_be_bytes(), kind, body].concat()
+    };
+    let original = include_bytes!("../../pieria-alac/tests/files/ff-mono16.m4a");
+    let last = |tag: &[u8]| original.windows(4).rposition(|w| w == tag).unwrap() - 4;
+    // The movie ends the file, and its user data ends the movie.
+    let (moov, udta) = (last(b"moov"), last(b"udta"));
+    let make = |tags: &[u8]| {
+        let title = atom(
+            b"\xa9nam",
+            &atom(b"data", &[&[0, 0, 0, 1, 0, 0, 0, 0], tags].concat()),
+        );
+        let handler = atom(b"hdlr", &[&[0; 8], b"mdir".as_slice(), &[0; 13]].concat());
+        let meta = [&[0; 4], handler.as_slice(), &atom(b"ilst", &title)].concat();
+        let movie = [
+            &original[moov + 8..udta],
+            // More bytes than the sample sizes of an hour and a half take.
+            &atom(b"free", &vec![0; 1 << 20]),
+            &atom(b"udta", &atom(b"meta", &meta)),
+        ]
+        .concat();
+        [&original[..moov], &atom(b"moov", &movie)].concat()
+    };
+    let long = make(b"PrivateBook");
+    let report = serve(&["book-source"], &long);
+    assert!(String::from_utf8_lossy(&report).contains("PrivateBook"));
+    assert_eq!(report, serve(&["probe-source"], &long));
+    assert_eq!(
+        exchange(&["book-source"], &make(b"PrivateBook\0more")),
+        Err(4)
+    );
+}

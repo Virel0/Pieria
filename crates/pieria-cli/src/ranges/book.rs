@@ -119,45 +119,46 @@ fn comments(mut input: &[u8]) -> Option<Tags> {
     input.is_empty().then_some(tags)
 }
 
-// Only ordinary 32-bit atoms. Skip the media payload by its declared size.
-fn mp4(source: &impl Source, report: &Report) -> Option<Tags> {
-    let end = source.size()?;
-    let mut at = 0u64;
-    let mut movie = None;
+// The one `wanted` atom between `at` and `end`, by the atoms' headers alone. Decline a second
+// one, a kind neither wanted nor `known`, and anything but ordinary 32-bit atoms.
+fn find(
+    source: &impl Source,
+    mut at: u64,
+    end: u64,
+    wanted: [u8; 4],
+    known: &[[u8; 4]],
+) -> Option<(u64, u64)> {
+    let mut found = None;
     for _ in 0..64 {
         if at == end {
             break;
         }
         let mut head = [0; 8];
         read_exact_at(source, at, &mut head).ok()?;
-        let (len, kind) = head.split_first_chunk::<4>()?;
-        let size = u64::from(u32::from_be_bytes(*len));
-        if size < 8 || size > end - at {
+        let [a, b, c, d, kind @ ..] = head;
+        let size = u64::from(u32::from_be_bytes([a, b, c, d]));
+        if size < 8 || size > end.checked_sub(at)? {
             return None;
         }
-        match kind {
-            b"ftyp" | b"mdat" | b"free" | b"wide" => {}
-            b"moov" if movie.is_none() => movie = Some((at + 8, size - 8)),
-            _ => return None,
+        if kind == wanted && found.is_none() {
+            found = Some((at + 8, size - 8));
+        } else if !known.contains(&kind) {
+            return None;
         }
         at += size;
     }
-    if at != end {
-        return None;
-    }
-    let (at, size) = movie?;
+    found.filter(|_| at == end)
+}
+
+// Skip the media payload and the tracks by their declared sizes: a long book's sample
+// tables alone take megabytes.
+fn mp4(source: &impl Source, report: &Report) -> Option<Tags> {
+    let top = [*b"ftyp", *b"mdat", *b"free", *b"wide"];
+    let (at, size) = find(source, 0, source.size()?, *b"moov", &top)?;
+    let movie = [*b"mvhd", *b"trak", *b"free"];
+    let (at, size) = find(source, at, at + size, *b"udta", &movie)?;
     let bytes = block(source, at, size)?;
-    let mut udta = None;
     let mut rest = bytes.as_slice();
-    while !rest.is_empty() {
-        let (kind, data) = atom(&mut rest)?;
-        match kind {
-            b"mvhd" | b"trak" | b"free" => {}
-            b"udta" if udta.is_none() => udta = Some(data),
-            _ => return None,
-        }
-    }
-    let mut rest = udta?;
     let mut meta = None;
     let mut chapters = false;
     while !rest.is_empty() {
