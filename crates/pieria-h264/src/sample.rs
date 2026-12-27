@@ -7,6 +7,7 @@
 use std::fmt::Debug;
 use std::sync::OnceLock;
 
+use crate::frame::shared::Rest;
 use crate::frame::{Frame, Shared, Spare};
 use crate::mc::interp::{self, Src};
 use crate::mc::{Preds, Scratch};
@@ -14,7 +15,7 @@ use crate::picture::Planes;
 use crate::simd::{self, Edge, Mix};
 
 /// The three planes of a picture, Y, Cb and Cr.
-pub(crate) type Three<S> = [Vec<S>; 3];
+pub(crate) type Three<S> = [Rest<S>; 3];
 
 /// A sample of a picture, and with it the picture's bit depth.
 pub(crate) trait Sample:
@@ -53,13 +54,13 @@ pub(crate) trait Sample:
 /// Where a picture and the decoder's buffers keep samples of one kind.
 pub(crate) trait Kept: Kernels {
     /// The planes of `p` that hold these samples: empty where it holds others.
-    fn planes(p: &Planes) -> [&Vec<Self>; 3];
+    fn planes(p: &Planes) -> [&Rest<Self>; 3];
     /// [`Kept::planes`], to write.
-    fn planes_mut(p: &mut Planes) -> [&mut Vec<Self>; 3];
+    fn planes_mut(p: &mut Planes) -> [&mut Rest<Self>; 3];
     /// The shared planes of `f` for these samples.
     fn shared(f: &Frame) -> &OnceLock<Shared<Self>>;
     /// The spare buffers of these samples.
-    fn spare(s: &mut Spare) -> &mut Vec<Three<Self>>;
+    fn spare(s: &mut Spare) -> &mut Vec<[Vec<Self>; 3]>;
     /// The room for predictions of these samples.
     fn scratch(s: &mut Scratch) -> &mut Option<Box<Preds<Self>>>;
 }
@@ -113,8 +114,6 @@ pub(crate) trait Kernels: Sample {
         p: (&[Self], &[Self]),
         m: &Mix,
     );
-    /// Copies finished samples to where other threads read them.
-    fn stream(from: &[Self], to: &mut [Self]);
 }
 
 /// A sample of `BITS` bits, 9 or 10, in the low bits of two bytes.
@@ -144,12 +143,12 @@ impl Sample for u8 {
 
 impl Kept for u8 {
     #[inline(always)]
-    fn planes(p: &Planes) -> [&Vec<Self>; 3] {
+    fn planes(p: &Planes) -> [&Rest<Self>; 3] {
         [&p.y, &p.cb, &p.cr]
     }
 
     #[inline(always)]
-    fn planes_mut(p: &mut Planes) -> [&mut Vec<Self>; 3] {
+    fn planes_mut(p: &mut Planes) -> [&mut Rest<Self>; 3] {
         [&mut p.y, &mut p.cb, &mut p.cr]
     }
 
@@ -158,7 +157,7 @@ impl Kept for u8 {
         &f.shared
     }
 
-    fn spare(s: &mut Spare) -> &mut Vec<Three<Self>> {
+    fn spare(s: &mut Spare) -> &mut Vec<[Vec<Self>; 3]> {
         &mut s.planes
     }
 
@@ -263,10 +262,6 @@ impl Kernels for u8 {
     ) {
         simd::put_mixed::<W, P>(plane, first, stride, p, m);
     }
-
-    fn stream(from: &[Self], to: &mut [Self]) {
-        simd::stream(from, to);
-    }
 }
 
 impl<const B: u32> Sample for Deep<B> {
@@ -288,12 +283,12 @@ macro_rules! deep {
     ($bits:literal, $field:ident) => {
         impl Kept for Deep<$bits> {
             #[inline(always)]
-            fn planes(p: &Planes) -> [&Vec<Self>; 3] {
+            fn planes(p: &Planes) -> [&Rest<Self>; 3] {
                 p.$field.each_ref()
             }
 
             #[inline(always)]
-            fn planes_mut(p: &mut Planes) -> [&mut Vec<Self>; 3] {
+            fn planes_mut(p: &mut Planes) -> [&mut Rest<Self>; 3] {
                 p.$field.each_mut()
             }
 
@@ -302,7 +297,7 @@ macro_rules! deep {
                 &f.$field
             }
 
-            fn spare(s: &mut Spare) -> &mut Vec<Three<Self>> {
+            fn spare(s: &mut Spare) -> &mut Vec<[Vec<Self>; 3]> {
                 &mut s.$field
             }
 

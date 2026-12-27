@@ -25,28 +25,11 @@ impl Current {
         (row * n * width + x * n, width)
     }
 
-    /// [`Current::place_in`] within the planes as held: taken from the window's first row.
+    /// [`Current::place_in`] within the planes as held: taken from their first row.
     #[inline]
     pub(crate) fn held_in<L: Layout>(&self, g: usize, width: usize, n: usize) -> (usize, usize) {
         let (at, stride) = self.place_in::<L>(g, width, n);
         (held(at, self.planes.base(width, n)), stride)
-    }
-
-    /// Holds the rows macroblock `mb` writes: its own, and in an MBAFF frame its pair's.
-    #[inline]
-    pub(crate) fn cover(&mut self, mb: usize) {
-        self.enter(mb);
-        if !self.planes.holds(mb) {
-            self.cover_more(mb);
-        }
-    }
-
-    /// What [`Current::cover`] does where the rows aren't held yet.
-    #[inline(never)]
-    fn cover_more(&mut self, mb: usize) {
-        let (_, row) = self.column_row(mb);
-        let end = if self.mbaff { (row | 1) + 1 } else { row + 1 };
-        self.planes.cover(end);
     }
 
     /// Notes that macroblock `mb` is decoded next: its column and row are worked out here, by a

@@ -1,4 +1,5 @@
 use super::*;
+use crate::frame::shared::split;
 
 /// A picture of 3 by 2 macroblocks whose first `decoded` were decoded in slice 1.
 fn picture(decoded: usize) -> Current {
@@ -51,52 +52,38 @@ fn grids_are_held_within_the_limits() {
 }
 
 #[test]
-fn a_window_holds_the_rows_between_those_let_go_and_those_covered() {
+fn planes_lent_hold_the_rows_not_handed_on() {
     // 1 macroblock wide, 20 rows: a luma row is 256 samples, a chroma row 64.
-    let mut planes = Planes::new(1, 20, 7, &Limits::default()).unwrap();
-    planes.window(1, 20);
-    assert!(
-        planes.y.is_empty() && planes.y.capacity() == 0,
-        "no room kept for all"
-    );
-    planes.cover(3);
-    assert_eq!((planes.y.len(), planes.cb.len()), (3 * 256, 3 * 64));
-    // Each row marked with its number.
-    planes.cover(12);
-    for (r, row) in planes.y.chunks_mut(256).enumerate() {
-        row.fill(r as u8);
-    }
-    for (r, row) in planes.cb.chunks_mut(64).enumerate() {
-        row.fill(r as u8);
-    }
-    // Fewer than 8 rows let go stay held.
-    planes.let_go(7);
+    let ends = [5120, 1280, 1280].map(|n| split((0..n).map(|i| (i * 20 / n) as u8).collect()));
+    let [(y, to_y), (cb, to_cb), (_, to_cr)] = ends;
+    let mut planes = Planes::new(1, 1, 7u8, &Limits::default()).unwrap();
+    planes.lend(1, 20, [to_y, to_cb, to_cr]);
+    assert_eq!((planes.width, planes.height), (16, 320));
     assert_eq!((planes.first, planes.base(16, 16)), (0, 0));
-    planes.let_go(9);
+    assert_eq!((planes.y.len(), planes.cb.len()), (20 * 256, 20 * 64));
+    planes.hand_on(9);
     assert_eq!(planes.first, 9);
     assert_eq!(planes.base(16, 16), 9 * 256);
     assert_eq!(planes.base(8, 8), 9 * 64);
-    // Rows 9 to 11 moved to the start, the room kept.
+    assert_eq!((y.done().len(), cb.done().len()), (9 * 256, 9 * 64));
+    // What is held starts at row 9, and none of it moved.
     assert!(planes.y[..256].iter().all(|&s| s == 9));
-    assert!(planes.y[2 * 256..3 * 256].iter().all(|&s| s == 11));
     assert!(planes.cb[64..128].iter().all(|&s| s == 10));
-    assert_eq!(planes.y.len(), 12 * 256);
-    // Covering goes on from there, growing only past the room, and never past the picture.
-    planes.cover(21);
-    assert_eq!(planes.y.len(), 12 * 256);
-    planes.cover(30);
-    assert_eq!(planes.y.len(), 12 * 256, "11 rows from row 9 fit");
     assert_eq!(held(9 * 256 + 5, planes.base(16, 16)), 5);
+    // Rows handed on already stay so.
+    planes.hand_on(4);
+    assert_eq!((planes.first, y.done().len()), (9, 9 * 256));
+    planes.hand_on(20);
+    assert!(planes.y.is_empty() && planes.cr.is_empty());
+    assert!(y.done()[19 * 256..].iter().all(|&s| s == 19));
 }
 
 #[test]
 #[cfg(debug_assertions)]
-#[should_panic(expected = "let go of before it was finished")]
-fn reaching_above_the_window_stops_a_debug_build() {
-    // A row let go of too early would otherwise be skipped quietly, its pixels wrong.
-    let mut planes = Planes::new(1, 20, 7, &Limits::default()).unwrap();
-    planes.window(1, 20);
-    planes.cover(12);
-    planes.let_go(9);
+#[should_panic(expected = "handed on before it was finished")]
+fn reaching_above_the_rows_held_stops_a_debug_build() {
+    // A row handed on too early would otherwise be skipped quietly, its pixels wrong.
+    let mut planes = Planes::new(1, 20, 7u8, &Limits::default()).unwrap();
+    planes.hand_on(9);
     let _ = held(5, planes.base(16, 16));
 }

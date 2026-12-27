@@ -215,11 +215,10 @@ and in interpolation. The plan, in steps:
   prediction reads unfiltered samples), and a picture is published row by row on threads or
   moved in whole on one thread. A reference picture keeps, for later pictures' direct
   prediction, only its macroblocks' corner vectors where `direct_8x8_inference_flag` is set,
-  and a picture no other refers to keeps none. Each worker holds one picture's grids, and of
-  its planes only a window of the rows it is working on: a row is copied out when it is
-  published and nothing reads or writes it there again, so the worker lets go of it, moving
-  the rows below to the start of its planes once eight or more are let go (decided 2026-12-16,
-  `docs/benchmarks/2026-12-16-h264-cpu-memory.md`). Each picture decoding or waiting to be
+  and a picture no other refers to keeps none. Each worker holds one picture's grids, and no
+  planes of its own: it decodes into the picture's, where other workers read each row once it
+  is published (decided 2026-12-26, `h264-shared-planes.md`; before, in a window of rows that
+  were then copied out). Each picture decoding or waiting to be
   handed on holds its own planes, so threads add about two pictures each to the memory the
   budget above counts. A picture's slices are not
   decoded in parallel: the pictures around it already keep every thread busy, and a slice apart

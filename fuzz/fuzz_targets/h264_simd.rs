@@ -176,6 +176,4 @@ fn blocks(byte: &mut impl FnMut() -> u8, plane: &[u8], from: &[u8]) {
     let w = [16, 8, 4, 2][usize::from(byte() % 4)];
     let [vector, scalar] = twins::block_copy(plane, at, from, origin, w);
     assert_eq!(vector, scalar);
-    let [vector, scalar] = twins::stream(plane, usize::from(byte()));
-    assert_eq!(vector, scalar);
 }

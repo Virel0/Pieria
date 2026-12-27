@@ -84,8 +84,8 @@ impl<'f> Rows<'f> {
             self.filtered = ready;
             if let Some(f) = self.frame {
                 let published = self.filtered.saturating_sub(unit);
+                pic.planes.hand_on(published);
                 f.publish(pic, 0..published);
-                pic.planes.let_go(published);
             }
         }
     }
@@ -96,6 +96,7 @@ impl<'f> Rows<'f> {
         deblock::rows(pic, self.filtered..pic.mbs_y);
         self.filtered = pic.mbs_y;
         if let Some(f) = self.frame {
+            pic.planes.hand_on(pic.mbs_y);
             f.publish(pic, 0..pic.mbs_y);
         }
     }

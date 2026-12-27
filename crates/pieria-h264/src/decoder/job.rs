@@ -135,9 +135,8 @@ impl Worker {
             return Ok(Done::default());
         };
         if job.shared {
-            // Its rows are copied out as they are finished, and nothing reads them here after:
-            // only the rows being worked on are held, as the decoding goes down.
-            pic.planes.window(mbs_x, mbs_y);
+            // It is decoded where other threads read it, each row handed on as it is finished.
+            pic.planes.lend(mbs_x, mbs_y, frame.lend::<S>());
         } else if S::planes(&pic.planes).iter().any(|p| p.is_empty()) {
             (pic.planes, pic.motion) = buffers::<S>(frame, pool, &job.limits)?;
         }
@@ -157,7 +156,10 @@ impl Worker {
         }
         done.concealed_macroblocks = conceal::<S>(pic, job.conceal_from.as_ref());
         rows.finish(pic);
-        if !job.shared {
+        if job.shared {
+            // Only the frame holds them now, and gives their buffers back when it goes.
+            pic.planes = Planes::default();
+        } else {
             let whole = (
                 std::mem::take(&mut pic.planes),
                 std::mem::take(&mut pic.motion),
@@ -299,7 +301,7 @@ fn conceal<S: Kept>(pic: &mut Current, source: Option<&(Stored, Structure)>) -> 
             }
         }
         inter::no_motion(pic, mb);
-        pic.cover(mb);
+        pic.enter(mb);
         let w = pic.planes.width;
         // Where the macroblock's lines are: a field macroblock's are its field's.
         let places = [pic.place(mb, w, 16), pic.place(mb, w / 2, 8)];

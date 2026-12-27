@@ -141,10 +141,6 @@ impl<const B: u32> Kernels for Deep<B> {
         out
     }
 
-    fn stream(from: &[Self], to: &mut [Self]) {
-        super::stream::deep(from, to);
-    }
-
     #[inline(always)]
     fn put_mixed<const W: usize, const P: usize>(
         plane: &mut [Self],

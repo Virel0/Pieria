@@ -14,7 +14,6 @@ mod chroma;
 mod deblock;
 mod mc;
 mod rows;
-pub(super) mod stream;
 mod weighted;
 
 pub(super) use across::{chroma_across, luma_across};

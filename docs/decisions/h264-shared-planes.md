@@ -1,8 +1,8 @@
 Decision: On worker threads, a reference picture of `pieria-h264` is read from whole planes
 shared with the thread decoding it, not from copies of its macroblock rows. Each frame read by
-other pictures while it decodes gets three planes (Y, Cb, Cr) that its own worker fills from
-the top as rows are finished, and that other workers read only above the part filled so far
-(`frame/shared.rs`). Inter prediction then reads every reference as it reads one on a single
+other pictures while it decodes gets three planes (Y, Cb, Cr) that its own worker decodes into,
+handing rows on from the top as they are finished, and that other workers read only as far as
+rows are handed on (`frame/shared.rs`). Inter prediction then reads every reference as it reads one on a single
 thread: straight from the reference's lines where a block's samples lie inside it, through a
 window only at the picture's edges. The rows keep only the motion that direct prediction reads.
 
@@ -10,12 +10,12 @@ The planes hold samples of one byte, or of two above 8 bits (decided 2026-12-24)
 below are in samples.
 
 The planes are the crate's one use of `unsafe` outside its `simd` module, in a module of their
-own: a filling thread copies a finished row in past the filled part, under a lock so one thread
-fills at a time, then raises the filled count with release ordering (on x86-64 the copy goes past
-the caches and ends with a fence, `simd.md`); a reader takes a slice of
-the filled part after an acquire load of the count. Bytes below the count are never written
-again while a slice of them exists, and the buffer is freed or returned to the pool only when
-the frame is dropped. The safe twin is the single-thread path, which holds each picture whole
+own. A plane's buffer is split once into two ends. The worker's (`Rest`), which can't be copied,
+reads and writes the samples not handed on; handing some on moves its start past them, then
+raises the count with release ordering. The readers' (`Plane`) gives a slice of the samples below
+the count after an acquire load of it. So no sample is reached from both ends, none is written
+once a reader may see it, and the buffer is freed, or returned to the pool, only when both ends
+are gone. The safe twin is the single-thread path, which holds each picture whole
 and reads it with no `unsafe`; the tests and the `h264_cpu` fuzz target decode the same bytes
 on one thread and on several and compare every frame, bit for bit.
 
@@ -28,6 +28,13 @@ a line at a time through their rows (`View::luma` and `View::chroma`, 10 % of th
 building a window for every block, as rows are never held whole (4 % more), and copying memory
 (4 % in `memmove`). Every one of those is the cost of holding a picture as separate rows, and goes away
 when the rows are contiguous.
+
+Decided 2026-12-26: a worker decodes in the shared planes themselves. Until then it decoded in a
+window of a few rows of its own, moved the rows down in it as finished ones were let go of, and
+copied each finished row to the shared planes. Those two copies were the largest single part of
+what threads added (`docs/benchmarks/2026-12-26-h264-cpu-thread-cost.md`), and a window's memory
+is no longer held. The copies past the caches (`simd.md`) went with them: they made the second
+copy cheaper, and there is none now.
 
 Other structural changes were weighed against the same numbers and left for now:
 
@@ -43,4 +50,4 @@ Other structural changes were weighed against the same numbers and left for now:
   the next macroblock's) fixes which samples each edge sees, so its stages can't be batched
   across macroblocks without changing the output, and the rest moves the same work around.
 
-Date: 2026-12-16
+Date: 2026-12-26

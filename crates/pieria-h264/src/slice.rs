@@ -184,7 +184,7 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     if let Some(m) = pic.mbs.get_mut(mb) {
         *m = s.info(kind);
     }
-    pic.cover(mb);
+    pic.enter(mb);
     let one = inter::skipped::<L>(s, pic, mb);
     pic.set_bare(mb);
     // P_Skip is one partition, and B_Skip where direct prediction gave it one motion.
