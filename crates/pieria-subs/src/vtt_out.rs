@@ -108,6 +108,10 @@ fn cue_text(text: &str, flags: Flags, out: &mut String, max_bytes: usize) -> Opt
                     None => cue.newline = cue.has_text,
                 }
             }
+            // Left as they are, two in a row would end the cue and lose the rest of its text.
+            // ffmpeg drops carriage returns too.
+            '\r' => {}
+            '\n' => cue.newline = cue.has_text,
             other => cue.text(other),
         }
     }

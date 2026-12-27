@@ -619,6 +619,7 @@ name = "pieria-probe"
 version = "0.0.0"
 dependencies = [
  "pieria-aac",
+ "pieria-alac",
  "pieria-avi",
  "pieria-core",
  "pieria-headers",

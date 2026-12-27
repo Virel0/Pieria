@@ -209,6 +209,11 @@ fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
                     let config = latm::wave_format_config(private).unwrap_or_default();
                     (audio::Setup::AacConfig(config), elements.as_slice())
                 }
+                Codec::Alac => (
+                    pieria_alac::Config::parse(private)
+                        .map_or(audio::Setup::None, audio::Setup::Alac),
+                    frames,
+                ),
                 Codec::Opus => (audio::Setup::OpusHead(private), frames),
                 Codec::Flac => (audio::Setup::FlacStream(private), frames),
                 _ => (audio::Setup::None, frames),

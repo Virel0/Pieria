@@ -9,6 +9,15 @@ use pieria_subs::Subtitles;
 
 use crate::{Failure, failure};
 
+mod timed_text;
+
+/// For the host, optionally require MP4 text mapped onto the movie's timeline.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Timeline {
+    Media,
+    Movie,
+}
+
 /// The subtitle stream at `stream` in the file's report, or its first subtitle stream, and
 /// whether it's ASS or SSA.
 pub(crate) fn read<S: Source + ?Sized>(
@@ -16,7 +25,7 @@ pub(crate) fn read<S: Source + ?Sized>(
     stream: Option<usize>,
     limits: &Limits,
 ) -> Result<(Subtitles, bool), Failure> {
-    read_limited(file, stream, limits, usize::MAX)
+    read_limited(file, stream, limits, usize::MAX, Timeline::Media)
 }
 
 /// Read the selected track with a separate budget for holding all its samples.
@@ -26,6 +35,7 @@ pub(crate) fn read_limited<S: Source + ?Sized>(
     stream: Option<usize>,
     limits: &Limits,
     budget: usize,
+    timeline: Timeline,
 ) -> Result<(Subtitles, bool), Failure> {
     let report = pieria_probe::probe(file, limits).map_err(failure)?;
     let chosen = match stream {
@@ -39,11 +49,18 @@ pub(crate) fn read_limited<S: Source + ?Sized>(
     if !matches!(chosen.details, Details::Subtitle(Subtitle { text: true })) {
         return Err(Failure::new(4, "the stream isn't text subtitles"));
     }
+    if timeline == Timeline::Movie
+        && (report.container != Container::Mp4 || report.start_ns != Some(0))
+    {
+        return Err(Failure::new(4, "expected an MP4 movie starting at zero"));
+    }
     // Times count from the file's start, as ffmpeg gives them and as Melete plays the file.
     let start = report.start_ns.unwrap_or(0);
     match report.container {
         Container::Matroska | Container::WebM => matroska(file, chosen.id, start, limits, budget),
-        Container::Mp4 | Container::QuickTime => mp4(file, chosen.id, start, limits, budget),
+        Container::Mp4 | Container::QuickTime => {
+            mp4(file, chosen.id, start, limits, budget, timeline)
+        }
         Container::MpegTs => Err(Error::Unsupported {
             at: 0,
             what: "text subtitles in a transport stream",
@@ -153,6 +170,7 @@ fn mp4<S: Source + ?Sized>(
     start: i64,
     limits: &Limits,
     mut budget: usize,
+    timeline: Timeline,
 ) -> Result<(Subtitles, bool), Error> {
     let movie = pieria_mp4::read(file, limits)?;
     let track = movie
@@ -177,11 +195,19 @@ fn mp4<S: Source + ?Sized>(
             what: "MP4 text subtitles other than 3GPP timed text",
         });
     };
+    let delay = match timeline {
+        Timeline::Media => None,
+        Timeline::Movie => Some(timed_text::delay(&movie, track)?),
+    };
     let timescale = i128::from(track.timescale.max(1));
     let ns = |ticks: i128| i64::try_from(ticks * 1_000_000_000 / timescale).unwrap_or(i64::MAX);
     let mut samples = Vec::new();
     pieria_mp4::each_sample(file, &movie, &[track.id], None, limits, |s| {
         let at = ns(i128::from(s.sample.presentation_time)).saturating_sub(start);
+        let at = match delay {
+            Some(offset) => timed_text::shift(&s, track, description, at, offset)?,
+            None => at,
+        };
         charge(&mut budget, &samples, s.data.len())?;
         samples.push((at, ns(i128::from(s.duration)), s.data));
         Ok(ControlFlow::Continue(()))

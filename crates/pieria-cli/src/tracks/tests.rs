@@ -65,7 +65,15 @@ fn a_limited_read_charges_every_sample_and_its_table_entry() {
     };
     let path = saved("tracks-limited.mkv", &matroska(None, &track, &[]));
     let file = std::fs::File::open(&*path).unwrap();
-    let read = |budget| super::read_limited(&file, None, &Limits::default(), budget);
+    let read = |budget| {
+        super::read_limited(
+            &file,
+            None,
+            &Limits::default(),
+            budget,
+            super::Timeline::Media,
+        )
+    };
     assert!(read(512).is_err());
     assert_eq!(read(1024).unwrap().0.events.len(), 2);
 }

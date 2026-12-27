@@ -341,3 +341,21 @@ fn dvd_subtitles() {
         pieria_probe::Details::Subtitle(pieria_probe::Subtitle { text: false })
     );
 }
+
+#[test]
+fn alac_uses_the_cookie_even_when_the_entry_cannot_hold_the_rate() {
+    for (name, rate, bits, speakers) in [
+        ("ff-stereo24.m4a", 96_000, 24, L | R),
+        ("af-stereo32.m4a", 192_000, 32, L | R),
+        ("ff-surround.m4a", 8_000, 16, L | R | C | LS | RS | LFE1),
+        ("ff.mka", 22_050, 16, L | R),
+    ] {
+        let r = report("pieria-alac", name);
+        assert_eq!(r.streams[0].codec, Codec::Alac);
+        let a = audio(&r, 0);
+        assert_eq!(a.sample_rate, Some(rate), "{name}");
+        assert_eq!(a.bit_depth, Some(bits), "{name}");
+        assert_eq!(a.speakers, Some(speakers), "{name}");
+        assert_eq!(a.channels, Some(speakers.count_ones()), "{name}");
+    }
+}

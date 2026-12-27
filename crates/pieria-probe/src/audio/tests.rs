@@ -195,3 +195,27 @@ fn channels_an_xxch_extension_adds_arent_left_out_of_the_count() {
     let a = audio(&Codec::Dts, Setup::None, &[frame], container);
     assert_eq!(a.channels, Some(8));
 }
+
+#[test]
+fn a_different_alac_layout_does_not_inherit_default_speakers() {
+    let mut config = pieria_alac::Config::parse(&[
+        0, 0, 16, 0, 0, 16, 40, 10, 14, 2, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 172, 68,
+    ])
+    .unwrap();
+    config.layout = Some((100 << 16) | 1);
+    let details = audio(&Codec::Alac, Setup::Alac(config), &[], Container::default());
+    assert_eq!(details.speakers, None);
+    assert_eq!(details.channels, Some(2));
+    assert_eq!(details.sample_rate, Some(44_100));
+    let fallback = audio(
+        &Codec::Alac,
+        Setup::None,
+        &[],
+        Container {
+            sample_rate: Some(48_000),
+            ..Container::default()
+        },
+    );
+    assert_eq!(fallback.sample_rate, Some(48_000));
+    assert_eq!(fallback.speakers, None);
+}
