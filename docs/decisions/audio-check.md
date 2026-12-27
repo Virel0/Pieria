@@ -47,10 +47,14 @@ For a busy track, narrow the time range to review later passages.
   Abrupt edits can produce these cuts.
 - `jump` flags an isolated step of at least 0.4 with four small differences on each side
   (at most 0.02, allowing an immediate return). Percussion may produce ticks.
-- `repeated_audio` flags about three exact repetitions at distances of 256, 512, 960, 1024,
-  1152, 1536 or 2048 samples. The interval marks the initial evidence for a loop. Matching
-  in groups of 64 allows an unaligned start. Quiet material, constant levels and simple
-  tones are filtered. A musical loop may still match. Re-encoding can obscure repetition.
+- `repeated_audio` looks for a loop at distances of 256, 512, 960, 1024, 1152, 1536
+  or 2048 decoded samples. The interval marks the initial evidence for a loop. Matching
+  in groups of 64 allows an unaligned start. It takes about three exact repetitions
+  or four close repetitions after lossy encoding. For close matches, squared error
+  must stay within 15% of the average energy of each compared pair of groups,
+  and within 3% across the run. The detector filters quiet material, constant levels
+  and simple tones, including pairs of steady tones. Musical loops can still match.
+  Resampling can shift the period outside the supported distances.
 - `timeline_gap` and `timeline_overlap` flag changes over 3 ms in the decoder's sample
   positions and reset channel histories. Small differences may come from rounding.
   Some decoders count samples continuously. Matroska decoding from the beginning does

@@ -251,3 +251,51 @@ fn packet_rounding_does_not_stretch_short_peaks_or_mutes() {
     assert!(scan.block(&mono(&[0.2]), 160).unwrap().is_continue());
     assert!(scan.finish(0).unwrap().evidence.findings.is_empty());
 }
+
+#[test]
+fn imperfect_short_loops_need_longer_evidence_than_exact_replays() {
+    let mut state = 23_u32;
+    let pattern: Vec<f32> = (0..960)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            state as i32 as f32 / i32::MAX as f32 * 0.12
+        })
+        .collect();
+    let mut audio = vec![0.; 17];
+    for cycle in 0..7 {
+        audio.extend(
+            pattern
+                .iter()
+                .enumerate()
+                .map(|(n, x)| x + 0.009 * ((n + cycle * 17) as f32 * 0.11).sin()),
+        );
+    }
+    assert!(events(&audio[..960 * 3], 51).is_empty());
+    let hits = events(&audio, 51);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind, Kind::RepeatedAudio);
+    assert!(hits[0].start_ms <= 2);
+    assert_eq!(events(&audio, 1024), hits);
+    assert_eq!(events(&audio, 1), hits);
+}
+
+#[test]
+fn sustained_tone_pairs_and_unrelated_blocks_are_not_frozen_audio() {
+    for (low, high) in [(750., 1500.), (300., 2600.)] {
+        let samples: Vec<f32> = (0..24_000)
+            .map(|n| {
+                let t = n as f64 * std::f64::consts::TAU / f64::from(RATE);
+                ((4000. * (t * low).sin() + 3000. * (t * high).sin()).round() / 32768.) as f32
+            })
+            .collect();
+        assert!(events(&samples, 80).is_empty());
+    }
+    let mut state = 13_u32;
+    let samples: Vec<f32> = (0..24_000)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            state as i32 as f32 / i32::MAX as f32 * 0.16
+        })
+        .collect();
+    assert!(events(&samples, 64).is_empty());
+}
