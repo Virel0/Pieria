@@ -244,6 +244,14 @@ impl Failure {
     }
 }
 
+/// A stream's index as given on the command line.
+fn index(stream: &OsString) -> Result<usize, Failure> {
+    stream
+        .to_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or(Failure::new(2, USAGE.trim_end()))
+}
+
 fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
@@ -268,41 +276,23 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
         [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
         [command, stream, option] if command == "keyframes-source" && option == "--avc-idr" => {
-            let stream = stream
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or(Failure::new(2, USAGE.trim_end()))?;
-            ranges::run(ranges::Job::AvcIdrs(stream))
+            ranges::run(ranges::Job::AvcIdrs(index(stream)?))
         }
         [command, stream] if command == "keyframes-source" => {
-            let stream = stream
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or(Failure::new(2, USAGE.trim_end()))?;
-            ranges::run(ranges::Job::Keyframes(Some(stream)))
+            ranges::run(ranges::Job::Keyframes(Some(index(stream)?)))
         }
         [command, stream, option, format, rest @ ..]
             if command == "subtitles-source" && option == "--to" && format == "webvtt" =>
         {
-            let stream = stream
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or(Failure::new(2, USAGE.trim_end()))?;
             let timeline = match rest {
                 [] => tracks::Timeline::Media,
                 [flag] if flag == "--mp4-timeline" => tracks::Timeline::Movie,
                 _ => return Err(Failure::new(2, USAGE.trim_end())),
             };
-            ranges::run(ranges::Job::Subtitles(stream, timeline))
+            ranges::run(ranges::Job::Subtitles(index(stream)?, timeline))
         }
         [command, file] if command == "keyframes" => keyframes(file, None),
-        [command, file, stream] if command == "keyframes" => {
-            let stream = stream
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or(Failure::new(2, USAGE.trim_end()))?;
-            keyframes(file, Some(stream))
-        }
+        [command, file, stream] if command == "keyframes" => keyframes(file, Some(index(stream)?)),
         [command, rest @ ..] if command == "packets" => packets::run(rest),
         [command, rest @ ..] if command == "subtitles" => subtitles::run(rest),
         [command, file] if command == "fonts" => fonts::run(file, None),
