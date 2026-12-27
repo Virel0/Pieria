@@ -73,6 +73,7 @@
 #![forbid(unsafe_code)]
 
 mod aac;
+mod audio_check;
 mod black_frames;
 mod convert;
 mod decode;
@@ -136,6 +137,7 @@ const USAGE: &str = "usage: pieria probe FILE
                   [--channels 1|2] [--rate HZ] [--loudness]
        pieria level FILE OUT --gain DB --true-peak DBTP [--bitrate KBPS] [--rate HZ]
                     [--threads N]
+       pieria audio-check [--start-ms N] [--duration-ms N] FILE [STREAM]
        pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]
        pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
                       [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--copy-tags]
@@ -301,6 +303,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, file] if command == "fonts" => fonts::run(file, None),
         [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
         [command, rest @ ..] if command == "loudness" => loudness::run(rest),
+        [command, rest @ ..] if command == "audio-check" => audio_check::run(rest),
         [command, rest @ ..] if command == "silence" => silence::run(rest),
         [command, rest @ ..] if command == "pcm" => pcm::run(rest),
         [command, rest @ ..] if command == "level" => level::run(rest),
