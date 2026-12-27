@@ -87,7 +87,7 @@ Percentages are of x86-64's instructions on the two films, each step's against t
   (1.7 %).
 - **Deblocking** (3 to 4 %). Thresholds come by reference from a table for every QP (1.9 and
   2.4 %); the macroblocks beside are not copied; a macroblock whose QPs filter nothing is passed
-  over, 7.9 % at the high rate.
+  over, which gave 7.9 % on one stream with low QPs and cost another 0.7 % until later steps.
 - **Intra prediction** (about 3 %). Directional modes copy whole rows off a line of filtered
   neighbours (1.4 and 2.3 %), and read only the sides they predict from.
 - **What isn't there** (about 3 %). A macroblock with no coefficients clears, transforms and
