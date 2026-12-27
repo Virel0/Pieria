@@ -54,7 +54,7 @@ pub(crate) fn open_audio(path: &OsString) -> Result<Input, Failure> {
 /// checked on the open handle, so a FIFO swapped in after any check can't hold the open up; on
 /// a Unix-like system whose `O_NONBLOCK` isn't known here, nothing is opened. As
 /// `pieria-ass`'s font walk opens fonts.
-fn regular_file(path: &OsString) -> Option<File> {
+pub(crate) fn regular_file(path: &OsString) -> Option<File> {
     let file = open_without_waiting(path)?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return None;
