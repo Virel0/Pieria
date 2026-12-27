@@ -50,7 +50,7 @@ macro_rules! sized {
 
 /// The rows of a block: `H`, or `h` where `H` is 0.
 #[inline(always)]
-fn height<const H: usize>(h: usize) -> usize {
+pub(super) fn height<const H: usize>(h: usize) -> usize {
     if H == 0 { h } else { H }
 }
 
