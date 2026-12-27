@@ -35,7 +35,7 @@ pub(in super::super) struct Schedule {
 }
 
 enum Hint {
-    Clock(i64),
+    Clock(i64, u64),
     End,
     Budget,
 }
@@ -126,11 +126,18 @@ impl Opening {
             };
             *budget = remaining;
             let bytes = read(source, at, count)?;
-            if let Some(time) = self.tables.clock(&bytes)? {
-                return Ok(Hint::Clock(time.try_into().map_err(|_| unsupported())?));
+            // Remember the step containing the clock. The probe
+            // itself may start deep inside the preceding picture.
+            for step in bytes.chunks(STEP) {
+                if let Some(time) = self.tables.clock(step)? {
+                    return Ok(Hint::Clock(
+                        time.try_into().map_err(|_| unsupported())?,
+                        at / STEP as u64,
+                    ));
+                }
+                at += step.len() as u64;
             }
             left -= count;
-            at += count as u64;
         }
         if at < self.size {
             return Err(unsupported());
@@ -154,6 +161,8 @@ impl Opening {
         let mut shorter: Option<(u64, u64)> = None;
         let mut budget = 22 * BLOCK;
         let latest = target + SECOND - SECOND / 12;
+        let slot = self.clock.slot(self.origin + start)?;
+        let requested = self.clock.decode(slot);
         for step in 0..22 {
             if hi - lo <= 1 {
                 let Some((mut best, mut upper)) = shorter else {
@@ -170,16 +179,27 @@ impl Opening {
                         minimum
                     } else {
                         // Bisect the remaining bracket. Limit each jump to
-                        // one probe span and stop within a block of the bound.
+                        // one probe span and stop within one step of the bound.
                         let gap = upper - best;
-                        if gap < (BLOCK / STEP) as u64 {
+                        if gap <= 1 {
                             break;
                         }
                         best + (gap / 2).min((8 * BLOCK / STEP) as u64)
                     };
                     match self.hint(source, pos * STEP as u64, &mut budget)? {
-                        Hint::Clock(t) if t > target && t <= latest => best = pos,
-                        Hint::Clock(_) | Hint::End => upper = pos,
+                        // At the requested decode clock, keep a preceding
+                        // step for repeated tables. At the clock immediately
+                        // before it, use the step containing that picture.
+                        Hint::Clock(t, found) if t == requested => {
+                            best = best.max(found.saturating_sub(1));
+                            break;
+                        }
+                        Hint::Clock(t, found) if t == self.clock.decode(slot - 1) => {
+                            best = found;
+                            break;
+                        }
+                        Hint::Clock(t, _) if t > target && t < requested => best = pos,
+                        Hint::Clock(..) | Hint::End => upper = pos,
                         Hint::Budget => break,
                     }
                 }
@@ -194,8 +214,8 @@ impl Opening {
                         .ok_or_else(unsupported);
                 }
                 Hint::End => hi = mid,
-                Hint::Clock(t) if t <= target => lo = mid,
-                Hint::Clock(t) => {
+                Hint::Clock(t, _) if t <= target => lo = mid,
+                Hint::Clock(t, _) => {
                     if t <= latest && shorter.is_none() {
                         shorter = Some((mid, hi));
                     }
