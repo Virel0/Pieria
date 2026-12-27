@@ -155,17 +155,35 @@ fn walk<S: Source + ?Sized>(source: &S, segment: &Header, limits: &Limits) -> Re
         .map(|(_, at)| *at)
         .collect();
     for at in second {
-        let header = sought(source, ids::SEEK_HEAD, at)?;
-        seeks.extend(seek_head(source, &header, segment, limits)?);
+        match sought(source, ids::SEEK_HEAD, at) {
+            Ok(header) if cut(source, &header) => {}
+            Err(Error::Truncated { .. }) => {}
+            header => seeks.extend(seek_head(source, &header?, segment, limits)?),
+        }
     }
     for (id, position) in seeks {
         if let Some(slot) = found.slot(id)
             && slot.is_none()
         {
-            *slot = Some(sought(source, id, position)?);
+            *slot = match sought(source, id, position) {
+                Ok(header) if needed(id) || !cut(source, &header) => Some(header),
+                Err(e) if needed(id) || !matches!(e, Error::Truncated { .. }) => return Err(e),
+                _ => None,
+            };
         }
     }
     Ok(found)
+}
+
+/// Whether nothing can be read without the element. A file cut short, as a download that
+/// stopped, has lost what its seek head says comes last; it reads without the others.
+fn needed(id: u32) -> bool {
+    matches!(id, ids::INFO | ids::TRACKS)
+}
+
+/// Whether the file ends before the element does.
+fn cut<S: Source + ?Sized>(source: &S, header: &Header) -> bool {
+    matches!((header.end(), source.size()), (Some(end), Some(size)) if end > size)
 }
 
 /// The header of the element a seek head entry points at, which must be the one it names.

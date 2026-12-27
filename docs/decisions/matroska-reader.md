@@ -9,7 +9,10 @@ against, compressed twice (more than one compression encoding), or encrypted, ar
 frame says where it sits among the frames laced into its block, so a reader can place it within
 the block's duration without holding the block. A title or date that isn't valid is dropped
 rather than failing the file, and a segment of unknown size ends where the file does, even
-inside an element's header. So is any other value nothing needs to read the file that is
+inside an element's header. A file cut short, such as a download that stopped,
+reads without the cues, tags, chapters and attachments its seek head places after the clusters, if
+the file ends before them or inside them; its segment information and track list it can't do
+without. Also dropped is any other value nothing needs to read the file that is
 malformed or outside what RFC 9559 allows: a UUID that isn't 16 bytes or is all zeros, a tag
 target type or block addition name that isn't ASCII, a mastering display value that isn't a
 number in its range (chromaticity from 0 to 1, luminance from 0), a stereo mode, chroma siting or
