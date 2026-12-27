@@ -1,7 +1,8 @@
 //! An audio stream's details from its codec's own headers: AAC's AudioSpecificConfig, AC-3 and
 //! E-AC-3 frames or MP4's `dac3` and `dec3`, DTS frames with their DTS-HD substream, DTS-UHD's
 //! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, Vorbis's identification
-//! header, and FLAC's STREAMINFO however it's carried. What a codec's headers don't give comes from the container.
+//! header, ALAC's cookie and FLAC's STREAMINFO however they're carried.
+//! What a codec's headers don't give comes from the container.
 
 use pieria_headers::{ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, lpcm_dvd, opus, truehd, vorbis};
 
@@ -32,6 +33,8 @@ pub(crate) enum Setup<'a> {
     AacConfig(&'a [u8]),
     /// Opus's `OpusHead`, as Matroska carries it.
     OpusHead(&'a [u8]),
+    /// The ALAC setup parsed from the container's cookie.
+    Alac(pieria_alac::Config),
     /// MP4's `dOps`.
     Dops(&'a [u8]),
     /// Vorbis's identification header.
@@ -70,6 +73,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         (Codec::Mp1 | Codec::Mp2 | Codec::Mp3, _) => frame.and_then(mpeg_details),
         (Codec::DtsUhd, Setup::Udts(d)) => udts_details(d),
         (Codec::TrueHd, _) => frames.iter().find_map(|frame| truehd_details(frame)),
+        (Codec::Alac, Setup::Alac(c)) => Some(alac_details(c)),
         (Codec::Opus, Setup::OpusHead(d)) => opus_details(opus::parse_opus_head(d).ok()),
         (Codec::Opus, Setup::Dops(d)) => opus_details(opus::parse_dops(d).ok()),
         (Codec::Vorbis, Setup::VorbisIdentification(d)) => {
@@ -102,6 +106,20 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         a.atmos = Some(false);
     }
     a
+}
+
+fn alac_details(config: pieria_alac::Config) -> Audio {
+    let order = speakers::alac_order(config.channels).filter(|_| config.default_order());
+    Audio {
+        sample_rate: Some(config.sample_rate),
+        channels: Some(u32::from(config.channels)),
+        speakers: order.map(|order| mask(order.iter().copied())),
+        bit_depth: Some(config.bit_depth),
+        profile: None,
+        encoder_delay: None,
+        atmos: Some(false),
+        dts_x: None,
+    }
 }
 
 /// Blu-ray's LPCM, from the header before its samples, its speakers by its channel code.

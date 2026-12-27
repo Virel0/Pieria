@@ -3,7 +3,7 @@
 
 pub(crate) use pieria_probe::speakers::blu_ray;
 use pieria_probe::speakers::{
-    C, CS, L, LC, LFE1, LS, LSR, LSS, R, RC, RS, RSR, RSS, from_aac_program, from_ac3, from_truehd,
+    C, CS, L, LFE1, LS, LSR, LSS, R, RS, RSR, RSS, from_aac_program, from_ac3, from_truehd,
 };
 use pieria_truehd::Speaker;
 
@@ -125,23 +125,7 @@ pub(crate) fn alac(config: &pieria_alac::Config) -> Vec<u32> {
     }
 }
 
-/// The speakers ALAC's frames code for `channels` channels, 1 to 8, in order, as Apple's
-/// cookie description gives them; none for other counts. The description's surrounds (Ls,
-/// Rs) are taken as the surround pair, its Cs as the back centre, and its Lc and Rc as the pair
-/// between the front centre and the front left and right.
-pub fn alac_order(channels: u8) -> Option<&'static [u32]> {
-    Some(match channels {
-        1 => &[C],
-        2 => &[L, R],
-        3 => &[C, L, R],
-        4 => &[C, L, R, CS],
-        5 => &[C, L, R, LS, RS],
-        6 => &[C, L, R, LS, RS, LFE1],
-        7 => &[C, L, R, LS, RS, CS, LFE1],
-        8 => &[C, LC, RC, L, R, LS, RS, LFE1],
-        _ => return None,
-    })
-}
+pub use pieria_probe::speakers::alac_order;
 
 /// The speakers of a WavPack stream's channels or an AVI file's PCM: its WAV channel mask's, in
 /// the order the mask lists them, as WAV's own are; without a mask, mono's centre and stereo's

@@ -383,6 +383,7 @@ fn setup_atom<'a>(codec: &Codec, e: &'a Entry) -> Option<audio::Setup<'a>> {
         Codec::Eac3 => audio::Setup::Dec3(e.atom(b"dec3")?),
         Codec::DtsUhd => audio::Setup::Udts(e.atom(b"udts")?),
         Codec::Opus => audio::Setup::Dops(e.atom(b"dOps")?),
+        Codec::Alac => audio::Setup::Alac(pieria_alac::Config::from_atom(e.atom(b"alac")?).ok()?),
         Codec::Flac => audio::Setup::Dfla(e.atom(b"dfLa")?),
         _ => return None,
     })
