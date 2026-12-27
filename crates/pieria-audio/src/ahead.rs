@@ -39,8 +39,9 @@ pub fn each_block_threaded<S: Source + Sync + ?Sized>(
 
 /// Decodes as [`each_block_from`](crate::each_block_from) does, calling `each` with the same
 /// blocks, speakers and positions in the same order and giving the same result, with the
-/// decoding on a thread of its own while `each` runs on the calling thread. If the thread can't
-/// be started, it is `each_block_from`.
+/// decoding on a thread of its own while `each` runs on the calling thread, or, for a decoder that
+/// reads and decodes on threads of its own ([`each_block_with_codec`]), on [`Threads::default`]'s.
+/// If the thread can't be started, it is `each_block_from`.
 pub fn each_block_from_ahead<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
@@ -53,17 +54,21 @@ pub fn each_block_from_ahead<S: Source + Sync + ?Sized>(
     found(&codec);
     let damaged = AtomicU64::new(0);
     // The decoder tells each block's position just before it hands the block out. One thread
-    // decodes: decoders that share out their frames don't all follow the positions.
-    let decode = |each: &mut Placed<'_>| {
+    // decodes but for ALAC: other decoders that share out their frames don't follow the positions.
+    let decode = |threads: Threads, each: &mut Placed<'_>| {
         let told = Cell::new(0);
         let seek = Seek::telling(from_ns, &told).counting(&damaged);
         let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, told.get());
-        chosen.decode(source, &codec, limits, Threads::ONE, &seek, &mut each)
+        chosen.decode(source, &codec, limits, threads, &seek, &mut each)
     };
-    let samples = match hand_over(decode, &mut each) {
-        Ok(samples) => samples?,
-        // The thread couldn't start, so nothing was decoded yet.
-        Err(_) => decode(&mut each)?,
+    let samples = if chosen.reads_on_own_thread(&codec) {
+        decode(Threads::default(), &mut each)?
+    } else {
+        match hand_over(|send| decode(Threads::ONE, send), &mut each) {
+            Ok(samples) => samples?,
+            // The thread couldn't start, so nothing was decoded yet.
+            Err(_) => decode(Threads::ONE, &mut each)?,
+        }
     };
     Ok(Decoded {
         codec,

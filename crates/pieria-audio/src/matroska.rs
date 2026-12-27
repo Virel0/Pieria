@@ -85,10 +85,15 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     let mut tally = Tally::default();
     if let Some(config) = frames.alac_config().filter(|_| threads.get() > 1) {
         let read = |feed: &mut crate::alac::Read<'_>| {
+            let mut first = true;
             pieria_mkv::each_frame(source, &mkv, &[number], from, limits, |frame| {
                 let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
                 let cut = padding.map_or(0, |ns| samples_in(ns, rate));
-                Ok(if feed(frame.data, cut) {
+                // As below: from the start only the first block's time counts.
+                let place = (frame.lace.index == 0 && (from.is_some() || first))
+                    .then(|| placed(frame.timestamp));
+                first = first && place.is_none();
+                Ok(if feed(frame.data, cut, place) {
                     ControlFlow::Continue(())
                 } else {
                     ControlFlow::Break(())
