@@ -7,14 +7,11 @@
 //! docs/decisions/av1-cpu-path.md).
 
 use std::cell::OnceCell;
-use std::io;
 use std::time::Duration;
 
-use pieria_core::{Error, Limits, Threads};
+use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
-use pieria_gpu::decode::{
-    Codec, Format, Frame, PPS_IDS, SPS_IDS, Stats, h264_format, hevc, hevc_format,
-};
+use pieria_gpu::decode::{Codec, Format, PPS_IDS, SPS_IDS, Stats, h264_format, hevc, hevc_format};
 use pieria_headers::h264::{self, parse_sequence, picture_ids, slice_pps_id};
 use pieria_headers::hevc as h265;
 
@@ -26,9 +23,11 @@ use crate::Failure;
 
 mod av1;
 pub(crate) mod deep;
+pub(crate) mod held;
 pub(crate) mod mpeg2;
 
 use av1::Av1;
+use held::{HeldSink, frame, of_hevc, of_one_depth};
 use mpeg2::Mpeg2;
 
 /// What the summary names as the device decoding on the processor.
@@ -220,6 +219,8 @@ pub(crate) struct CpuDecoder<'a> {
     /// The first picture's format, once a slice of it is taken; AV1's and MPEG-2's are their
     /// engines'.
     format: Option<Format>,
+    /// Whether H.264's and H.265's frames stay where the decoder holds them.
+    in_place: bool,
 }
 
 impl<'a> CpuDecoder<'a> {
@@ -229,14 +230,37 @@ impl<'a> CpuDecoder<'a> {
             engine: decoder.into(),
             limits: *limits,
             format: None,
+            in_place: false,
         }
+    }
+
+    /// Leaves the frames of H.264 and H.265 where the decoder holds them, for a sink that takes
+    /// them there ([`CpuDecoder::push_held`]); other codecs' come whole all the same.
+    pub(crate) fn set_in_place(&mut self) {
+        match &mut self.engine {
+            Engine::H264(d, _) => d.set_in_place(true),
+            Engine::H265(d, _) => d.set_in_place(true),
+            Engine::Av1(_) | Engine::Mpeg2(_) => return,
+        }
+        self.in_place = true;
     }
 
     /// Takes the next NAL unit or temporal unit, handing frames to `sink` in output order.
     pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        self.push_held(nal, &mut |f, _| sink(f))
+    }
+
+    /// Ends the stream, handing on the frames left.
+    pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        self.finish_held(&mut |f, _| sink(f))
+    }
+
+    /// [`CpuDecoder::push`] for a sink that takes frames where they are.
+    pub(crate) fn push_held(&mut self, nal: &[u8], sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        let held = self.in_place;
         match &mut self.engine {
             Engine::H264(d, sets) => {
-                of_one_depth(self.format, sink, |out| d.push(nal, out))?;
+                of_one_depth(self.format, (sink, held), |out| d.push(nal, out))?;
                 if self.format.is_none() {
                     // A slice passed over begins no picture, and says nothing of the first.
                     self.format = sets.h264(nal, &self.limits).filter(|_| d.in_picture());
@@ -244,7 +268,7 @@ impl<'a> CpuDecoder<'a> {
             }
             Engine::H265(d, sets) => {
                 let before = passed_over(d.stats());
-                d.push(nal, &mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
+                d.push(nal, &mut |f| of_hevc(f, (sink, held)))?;
                 if self.format.is_none() {
                     // A picture passed over isn't the first, as where a stream starts part way.
                     self.format = sets
@@ -252,21 +276,20 @@ impl<'a> CpuDecoder<'a> {
                         .filter(|_| passed_over(d.stats()) == before);
                 }
             }
-            Engine::Av1(d) => d.push(nal, &self.limits, sink)?,
-            Engine::Mpeg2(d) => d.push(nal, &self.limits, sink)?,
+            Engine::Av1(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
+            Engine::Mpeg2(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
         }
         Ok(())
     }
 
-    /// Ends the stream, handing on the frames left.
-    pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+    /// [`CpuDecoder::finish`] for a sink that takes frames where they are.
+    pub(crate) fn finish_held(&mut self, sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        let held = self.in_place;
         match &mut self.engine {
-            Engine::H264(d, _) => of_one_depth(self.format, sink, |out| d.finish(out))?,
-            Engine::H265(d, _) => {
-                d.finish(&mut |f| sink(&frame(f.size, f.data, f.order, f.tag)))?;
-            }
-            Engine::Av1(d) => d.finish(sink)?,
-            Engine::Mpeg2(d) => d.finish(&self.limits, sink)?,
+            Engine::H264(d, _) => of_one_depth(self.format, (sink, held), |out| d.finish(out))?,
+            Engine::H265(d, _) => d.finish(&mut |f| of_hevc(f, (sink, held)))?,
+            Engine::Av1(d) => d.finish(&mut |f| sink(f, None))?,
+            Engine::Mpeg2(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
         }
         Ok(())
     }
@@ -331,31 +354,6 @@ impl<'a> CpuDecoder<'a> {
             Engine::Mpeg2(d) => d.set_tag(tag),
         }
     }
-}
-
-/// Has the H.264 decoder take `step`, the frames it hands on going to `sink`. A frame of another
-/// bit depth than the first picture's `format` is refused, as AV1's is: the summary and the
-/// frames' layout are the first one's.
-fn of_one_depth(
-    format: Option<Format>,
-    sink: &mut Sink<'_>,
-    step: impl FnOnce(&mut pieria_h264::Sink<'_>) -> Result<(), pieria_h264::DecodeError>,
-) -> Result<(), Stopped> {
-    let mut changed = false;
-    let ran = step(&mut |f| {
-        if format.is_some_and(|first| first.bit_depth != f.bit_depth) {
-            changed = true;
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        sink(&frame(f.size, f.data, f.order, f.tag))
-    });
-    if changed {
-        return Err(stopped(Error::Unsupported {
-            at: 0,
-            what: "an H.264 stream whose bit depth changes",
-        }));
-    }
-    ran.map_err(Stopped::from)
 }
 
 /// The slice segments and pictures an H.265 stream's decoder has passed over.
@@ -432,16 +430,6 @@ impl Sets<h265::Sps> {
             _ => {}
         }
         None
-    }
-}
-
-/// A frame of the processor's decoders as the GPU decoders hand theirs on: the same layout.
-fn frame(size: [u32; 2], data: &[u8], order: i32, tag: Option<u64>) -> Frame<'_> {
-    Frame {
-        size,
-        data,
-        order,
-        tag,
     }
 }
 

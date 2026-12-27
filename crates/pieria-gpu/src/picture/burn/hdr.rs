@@ -3,13 +3,13 @@
 //! lands at BT.2408's HDR reference white ([`REFERENCE_WHITE`]): display light by BT.1886's
 //! EOTF, BT.709's primaries turned into BT.2020's in linear light, then PQ's inverse EOTF, or
 //! HLG's inverse OOTF for BT.2100's reference display and its OETF. Worked out here in 64-bit
-//! floats, for the composite shader's constants and (in tests) the CPU's reference
+//! floats, for the composite shader's constants and for what the processor lays over pictures
 //! (docs/decisions/gpu-burn-in.md).
 
 use super::{Coding, rows};
-#[cfg(test)]
-use crate::picture::colour::pq_inverse;
-use crate::picture::colour::{ASSUMED_PEAK, bt709_to_bt2020, hlg_gamma, inverse, multiply};
+use crate::picture::colour::{
+    ASSUMED_PEAK, bt709_to_bt2020, hlg_gamma, inverse, multiply, pq_inverse,
+};
 use crate::picture::{Layout, Matrix, Transfer};
 
 /// BT.2408's HDR reference white, in cd/m2: where a subtitle's white goes in a PQ or HLG
@@ -20,11 +20,9 @@ pub const REFERENCE_WHITE: f64 = 203.0;
 /// The exponent of BT.1886's EOTF with a black of 0, which turns SDR R'G'B' into display
 /// light: the inverse of tone mapping's last step, so a colour below its knee keeps its light.
 /// `composite.comp` has it too.
-#[cfg(test)]
 pub(crate) const SDR_GAMMA: f64 = 2.4;
 
 /// HLG's OETF constant a (BT.2100 table 5); b is 1 - 4a and c is 0.5 - a ln(4a).
-#[cfg(test)]
 const HLG_A: f64 = 0.178_832_77;
 
 /// What the composite shader is made for: how bitmaps' colours are coded, and the output's
@@ -78,7 +76,6 @@ pub(crate) fn to_light(transfer: Transfer) -> [[f64; 3]; 3] {
 }
 
 /// HLG's OETF: scene light from 0 to 1 as an HLG value.
-#[cfg(test)]
 pub(crate) fn hlg_oetf(e: f64) -> f64 {
     let b = 1.0 - 4.0 * HLG_A;
     let c = 0.5 - HLG_A * (4.0 * HLG_A).ln();
@@ -93,7 +90,6 @@ pub(crate) fn hlg_oetf(e: f64) -> f64 {
 /// BT.1886's EOTF, then [`to_light`], then PQ's inverse EOTF; or for HLG, BT.2100's inverse
 /// OOTF for its reference display (luminance Yd, scene light Fd Yd^((1 - gamma) / gamma), its
 /// system gamma 1.2) and the OETF.
-#[cfg(test)]
 pub(crate) fn signal(transfer: Transfer, rgb: [f64; 3]) -> [f64; 3] {
     let linear = rgb.map(|v| v.clamp(0.0, 1.0).powf(SDR_GAMMA));
     let light = to_light(transfer).map(|row| row.iter().zip(linear).map(|(m, l)| m * l).sum());

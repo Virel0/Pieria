@@ -74,11 +74,11 @@ pub struct Packed {
 /// A bitmap's part inside the picture: its first column and row in the picture and in itself,
 /// and its width and height.
 #[derive(Clone, Copy)]
-struct Visible {
-    index: usize,
-    at: [u32; 2],
-    skip: [u32; 2],
-    size: [u32; 2],
+pub(super) struct Visible {
+    pub(super) index: usize,
+    pub(super) at: [u32; 2],
+    pub(super) skip: [u32; 2],
+    pub(super) size: [u32; 2],
 }
 
 /// The part of `bitmap` inside a picture of `size`, if any; refused if its pixels don't hold
@@ -113,6 +113,24 @@ fn visible(index: usize, bitmap: &Bitmap, size: [u32; 2]) -> Result<Option<Visib
         skip: [sx, sy],
         size: [w, h],
     }))
+}
+
+/// The parts of `bitmaps` inside a picture of `size`, in order; refused where one is, or past
+/// [`MAX_BITMAPS`].
+pub(super) fn all_visible(bitmaps: &[Bitmap], size: [u32; 2]) -> Result<Vec<Visible>, DecodeError> {
+    let mut shown = Vec::new();
+    for (index, bitmap) in bitmaps.iter().enumerate() {
+        if let Some(v) = visible(index, bitmap, size)? {
+            shown.push(v);
+        }
+    }
+    if shown.len() > MAX_BITMAPS {
+        return Err(DecodeError::Unsupported(format!(
+            "{} bitmaps over one picture, more than {MAX_BITMAPS}",
+            shown.len()
+        )));
+    }
+    Ok(shown)
 }
 
 /// The key a bitmap's pixels are known by: their address, which no other bitmap's can share
@@ -154,18 +172,7 @@ impl Atlas {
         bitmaps: &[Bitmap],
         size: [u32; 2],
     ) -> Result<Option<Packed>, DecodeError> {
-        let mut shown = Vec::new();
-        for (index, bitmap) in bitmaps.iter().enumerate() {
-            if let Some(v) = visible(index, bitmap, size)? {
-                shown.push(v);
-            }
-        }
-        if shown.len() > MAX_BITMAPS {
-            return Err(DecodeError::Unsupported(format!(
-                "{} bitmaps over one picture, more than {MAX_BITMAPS}",
-                shown.len()
-            )));
-        }
+        let shown = all_visible(bitmaps, size)?;
         let (uploads, fresh) = self.place(bitmaps, &shown)?;
         if shown.is_empty() {
             return Ok(None);

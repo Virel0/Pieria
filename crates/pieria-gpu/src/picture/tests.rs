@@ -4,6 +4,8 @@ use super::reference::{Codes, kernel, largest_difference, noise, pack, run, unpa
 use super::*;
 
 mod processor;
+#[cfg(feature = "dolby-vision-5")]
+mod reshaped;
 
 fn layout(size: [u32; 2], bit_depth: u8, full_range: bool) -> Layout {
     Layout {

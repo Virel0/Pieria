@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use super::super::gpu_tests::{file, source_times};
 use super::*;
 
+mod streams;
+
 const PYRAMID: &str = "h264-pyramid-176x144.mkv";
 const STARTS: &str = "--starts 0,400000000,700000000";
 
@@ -140,7 +142,7 @@ fn segments_start_at_key_pictures_no_other_picture_reaches_across() {
 
 /// The pictures of the file at `path`, H.264, as `transcode` decodes them: their times in
 /// nanoseconds, and their bytes.
-fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
+pub(super) fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
     let mut got = Vec::new();
     let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| got.push((ns, f.data.to_vec()));
     let (_, ended) = decoded_through(Api::Cpu, (path, None), None, &mut out);
@@ -149,13 +151,60 @@ fn pictures(path: &Path) -> Vec<(i64, Vec<u8>)> {
 }
 
 /// The mean square of the differences between two pictures' samples.
-fn error(a: &[u8], b: &[u8]) -> f64 {
+pub(super) fn error(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     let squares = a
         .iter()
         .zip(b)
         .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2));
     squares.sum::<f64>() / a.len() as f64
+}
+
+/// What `pieria-scale` makes of 8-bit narrow-range pictures of `input` with chroma at H.273's
+/// type 0, scaled to `output`.
+fn scaling(input: [u32; 2], output: [u32; 2]) -> pieria_scale::Settings {
+    pieria_scale::Settings {
+        input,
+        output,
+        depth: 8,
+        full_range: false,
+        siting: [[0.0, 0.5]; 2],
+        filter: pieria_scale::Filter::Bicubic,
+        colour: pieria_scale::Colour::Keep,
+    }
+}
+
+/// How far the pictures `transcode` of `input` with `extra` puts out are from those `pieria-scale`
+/// makes of the source's as `settings` say: each one's mean square error.
+fn errors(input: &str, extra: &str, settings: &pieria_scale::Settings) -> Vec<f64> {
+    let extra = format!("--format mp4 --qp 4 {extra}");
+    let [w, h] = settings.output;
+    let name = format!("{input}{extra}.mp4").replace([' ', '/'], "");
+    let (out, done) = run(&name, input, &extra);
+    let summary = done.unwrap();
+    assert_eq!([summary.width, summary.height], [w, h]);
+    assert_eq!((summary.bit_depth, summary.encode_api), (8, "cpu"));
+    let mut scaler = pieria_scale::Scaler::new(settings, &Limits::default()).unwrap();
+    let source = pictures(Path::new(&file(input)));
+    let coded = pictures(&out);
+    assert_eq!(coded.len(), source.len());
+    let each = coded.iter().zip(&source).map(|((_, coded), (_, source))| {
+        let mut scaled = Vec::new();
+        scaler.picture(source, &mut scaled).unwrap();
+        error(coded, &scaled)
+    });
+    let each = each.collect();
+    let _ = std::fs::remove_file(out);
+    each
+}
+
+/// Checks that none of [`errors`] reaches `most`.
+fn comes_out_as(input: &str, extra: &str, settings: &pieria_scale::Settings, most: f64) {
+    let errors = errors(input, extra, settings);
+    assert!(
+        errors.iter().all(|&e| e < most),
+        "{input}: {extra}: {errors:?}"
+    );
 }
 
 #[test]
@@ -166,33 +215,60 @@ fn pictures_are_scaled_and_made_8_bits_on_the_processor() {
         (PYRAMID, 8, "--scale 120x90 --filter bilinear", [120, 90]),
         (PYRAMID, 8, "--height 216", [264, 216]),
     ] {
-        let extra = format!("--format mp4 --qp 4 {extra}");
-        let (out, done) = run("scaled.mp4", input, &extra);
-        let summary = done.unwrap();
-        assert_eq!([summary.width, summary.height], size);
-        assert_eq!((summary.bit_depth, summary.encode_api), (8, "cpu"));
         let settings = pieria_scale::Settings {
-            input: [176, 144],
-            output: size,
             depth,
-            full_range: false,
-            siting: [[0.0, 0.5]; 2],
             filter: match extra.contains("bilinear") {
                 true => pieria_scale::Filter::Bilinear,
                 false => pieria_scale::Filter::Bicubic,
             },
+            ..scaling([176, 144], size)
         };
-        let mut scaler = pieria_scale::Scaler::new(&settings, &Limits::default()).unwrap();
-        let source = pictures(Path::new(&file(input)));
-        let coded = pictures(&out);
-        assert_eq!(coded.len(), source.len());
-        for ((_, coded), (_, source)) in coded.iter().zip(&source) {
-            let mut scaled = Vec::new();
-            scaler.picture(source, &mut scaled).unwrap();
-            assert!(error(coded, &scaled) < 1.0, "{input}: {extra}");
-        }
-        let _ = std::fs::remove_file(out);
+        comes_out_as(input, extra, &settings, 1.0);
     }
+}
+
+#[test]
+fn the_matrix_is_changed_on_the_processor() {
+    // The source names none, so its height says BT.601.
+    let matrix = |kr, kb| pieria_scale::Matrix { kr, kb };
+    let settings = pieria_scale::Settings {
+        colour: pieria_scale::Colour::Matrix {
+            from: matrix(0.299, 0.114),
+            to: matrix(0.2126, 0.0722),
+        },
+        ..scaling([176, 144], [88, 72])
+    };
+    comes_out_as(PYRAMID, "--height 72 --matrix bt709", &settings, 1.0);
+}
+
+#[test]
+fn subtitles_are_burned_in_on_the_processor() {
+    let script = std::env::temp_dir().join(format!("pieria-burned-{}.srt", std::process::id()));
+    std::fs::write(&script, "1\n00:00:00,200 --> 00:00:00,600\nMMMMM\nMMMMM\n").unwrap();
+    // At the size decoded, and at half of it.
+    for (extra, size) in [("", [176, 144]), ("--height 72", [88, 72])] {
+        let extra = format!("--subtitles {} {extra}", script.display());
+        // The source's pictures without them are only what was coded where none is shown.
+        let errors = errors(PYRAMID, &extra, &scaling([176, 144], size));
+        let times = pictures(Path::new(&file(PYRAMID)));
+        assert_eq!(times.len(), errors.len());
+        for (error, (ns, _)) in errors.iter().zip(times) {
+            let shown = (200_000_000..600_000_000).contains(&ns);
+            assert!(
+                (*error > 50.0) == shown && (shown || *error < 1.0),
+                "{ns}: {error}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(script);
+}
+
+#[test]
+fn pictures_of_an_odd_size_are_scaled_to_the_even_one_below() {
+    // H.264 lets a key picture this small take too few bits to come closer; without its last row and
+    // column instead, it would be 378 off.
+    let settings = scaling([49, 37], [48, 36]);
+    comes_out_as("mpeg2-odd-49x37.mkv", "", &settings, 20.0);
 }
 
 #[test]
@@ -350,6 +426,8 @@ fn what_the_processor_doesnt_encode_is_refused_before_anything_is_written() {
         ("--height 71", "odd"),
         ("--height 16", "shrink"),
         ("--qp 52", "settings"),
+        // Tone-mapped pictures are BT.709's.
+        ("--tonemap sdr --matrix bt601", "--matrix"),
         ("--bitrate 2000M", "level"),
     ] {
         let (out, done) = run("refused", PYRAMID, &format!("--starts 0 {extra}"));

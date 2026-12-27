@@ -22,7 +22,8 @@ pub struct Frame<'a> {
     /// each sample is then two bytes, little endian, as the number it is, in their low bits.
     ///
     /// Empty where the decoder was asked to leave the samples where they are
-    /// ([`Decoder::set_in_place`](crate::Decoder::set_in_place)), for [`Frame::write_planar`].
+    /// ([`Decoder::set_in_place`](crate::Decoder::set_in_place)), for [`Frame::write_planar`],
+    /// [`Frame::row`] and [`Frame::pack`].
     pub data: &'a [u8],
     /// Its `PicOrderCnt()`.
     pub order: i32,
@@ -44,6 +45,35 @@ impl Frame<'_> {
     pub fn write_planar(&self, out: &mut dyn Write) -> std::io::Result<()> {
         let (view, crop) = self.picture;
         at_depth!(view.bits(), S => write_planes::<S>(view, crop, out))
+    }
+
+    /// Writes row `y` of luma, or of Cb and Cr in turns (`chroma`), to `out` as NV12 or P010 has
+    /// it, read from the decoded picture; nothing where the frame has no such row.
+    pub fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        let (view, [left, top, w, h]) = self.picture;
+        at_depth!(view.bits(), S => {
+            let rows = if chroma { h.div_ceil(2) } else { h };
+            if y >= rows {
+                return;
+            }
+            if chroma {
+                let (left, wide) = (left / 2, w.div_ceil(2));
+                put_pairs::<S>(out, [0, 1].map(|comp| {
+                    let line = view.chroma(comp, top / 2 + y);
+                    line.get(left..left + wide).unwrap_or_default()
+                }));
+            } else {
+                let line: &[S] = view.luma(top + y);
+                put_line(out, 0, line.get(left..left + w).unwrap_or_default(), to_top::<S>());
+            }
+        });
+    }
+
+    /// Puts the whole frame in `out` as NV12 or P010, as `data` holds it where the decoder wasn't
+    /// asked for another form.
+    pub fn pack(&self, out: &mut Vec<u8>) {
+        let (view, crop) = self.picture;
+        at_depth!(view.bits(), S => semi_planar::<S>(view, crop, out));
     }
 }
 
@@ -170,7 +200,7 @@ pub(crate) fn semi_planar<S: Kept>(picture: View<'_>, crop: Crop, out: &mut Vec<
         at = put_line(out, at, line, to_top::<S>());
     }
     let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
-    let (bytes, up) = (size_of::<S>(), to_top::<S>());
+    let bytes = size_of::<S>();
     for y in ct..ct + ch {
         let cb: &[S] = picture.chroma(0, y);
         let cr: &[S] = picture.chroma(1, y);
@@ -181,16 +211,60 @@ pub(crate) fn semi_planar<S: Kept>(picture: View<'_>, crop: Crop, out: &mut Vec<
             continue;
         };
         at = end;
-        if S::BITS > 8 {
-            for (pair, (&u, &v)) in row.as_chunks_mut::<4>().0.iter_mut().zip(cb.iter().zip(cr)) {
-                let ([a, b], [c, d]) = (two_bytes(u, up), two_bytes(v, up));
-                *pair = [a, b, c, d];
-            }
-            continue;
-        }
-        for (pair, (&u, &v)) in row.as_chunks_mut::<2>().0.iter_mut().zip(cb.iter().zip(cr)) {
-            *pair = [u.int() as u8, v.int() as u8];
-        }
+        put_pairs(row, [cb, cr]);
     }
     out.truncate(at);
+}
+
+/// Writes the samples of a line of Cb and one of Cr in turns to `row`, as NV12 or P010 has them.
+fn put_pairs<S: Kept>(row: &mut [u8], [cb, cr]: [&[S]; 2]) {
+    let both = cb.iter().zip(cr);
+    if S::BITS > 8 {
+        let up = to_top::<S>();
+        for (pair, (&u, &v)) in row.as_chunks_mut::<4>().0.iter_mut().zip(both) {
+            let ([a, b], [c, d]) = (two_bytes(u, up), two_bytes(v, up));
+            *pair = [a, b, c, d];
+        }
+        return;
+    }
+    for (pair, (&u, &v)) in row.as_chunks_mut::<2>().0.iter_mut().zip(both) {
+        *pair = [u.int() as u8, v.int() as u8];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pieria_core::Limits;
+    use pieria_headers::nal::annex_b;
+
+    use super::*;
+    use crate::Decoder;
+
+    /// A part that starts neither at the top nor at the left is read there, row by row as whole.
+    #[test]
+    fn rows_are_those_of_the_part_put_out() {
+        let mut d = Decoder::new(&Limits::default());
+        d.set_in_place(true);
+        let mut frames = 0;
+        let mut sink = |f: &Frame<'_>| {
+            let f = Frame {
+                picture: (f.picture.0, [6, 10, 50, 30]),
+                ..*f
+            };
+            let mut whole = Vec::new();
+            f.pack(&mut whole);
+            let mut rows = vec![0; whole.len()];
+            for (n, row) in rows.chunks_mut(50).enumerate() {
+                f.row(n >= 30, if n < 30 { n } else { n - 30 }, row);
+            }
+            assert!(rows == whole && rows.len() == 50 * 45);
+            frames += 1;
+            Ok(())
+        };
+        for nal in annex_b(include_bytes!("../tests/files/crop-122x92.h264")) {
+            d.push(nal, &mut sink).unwrap();
+        }
+        d.finish(&mut sink).unwrap();
+        assert!(frames > 0);
+    }
 }

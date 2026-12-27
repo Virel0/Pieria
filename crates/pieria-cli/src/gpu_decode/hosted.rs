@@ -5,23 +5,69 @@
 //! Video's decoders do (docs/decisions/transcode.md). Without processing the pictures pass as
 //! the decoder gave them. The processor's may also be scaled where they are ([`scaling`]).
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::io;
+use std::rc::Rc;
 use std::time::Duration;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{DecodeError, Format, Frame, Stats};
-use pieria_gpu::picture::burn::Overlays;
+use pieria_gpu::picture::burn::{Bitmap, Overlays};
 use pieria_gpu::picture::{Process, Processes, Settings};
 use pieria_gpu::{Gpu, PictureProcessor};
 
 use super::cpu::Place;
+use super::cpu::held::{Held, HeldSink};
 use super::decoder::Decoder;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, no_gpu};
 use scaling::Scaling;
 
 mod scaling;
+
+/// Pictures handed over in buffers of their own rather than copied, between a decoder of the
+/// processor's and what takes its frames: where [`Buffers::filled`] is some, the frame just handed
+/// on has no `data`.
+#[derive(Default)]
+pub(crate) struct Buffers {
+    /// Room for the next picture, whatever it holds.
+    empty: Cell<Vec<u8>>,
+    /// The picture just handed on.
+    filled: Cell<Option<Vec<u8>>>,
+}
+
+impl Buffers {
+    /// The samples of `frame`, just handed on: its own buffer or a copy; `room` is for the next one,
+    /// or the copy.
+    pub(crate) fn take(&self, frame: &Frame<'_>, mut room: Vec<u8>) -> Vec<u8> {
+        if let Some(filled) = self.filled.take() {
+            self.empty.set(room);
+            return filled;
+        }
+        room.clear();
+        room.extend_from_slice(frame.data);
+        room
+    }
+}
+
+/// Hands on `frame`, whose samples are `data`, through `buffers` if there are any; `data` is then
+/// the next one's room.
+fn hand_on(
+    frame: &Frame<'_>,
+    data: &mut Vec<u8>,
+    (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),
+) -> io::Result<()> {
+    let Some(buffers) = buffers else {
+        return sink(&Frame { data, ..*frame });
+    };
+    buffers.filled.set(Some(std::mem::take(data)));
+    let handed = sink(&Frame {
+        data: &[],
+        ..*frame
+    });
+    *data = buffers.empty.take();
+    handed
+}
 
 /// NVIDIA's PCI vendor ID.
 pub(crate) const NVIDIA: u32 = 0x10DE;
@@ -41,8 +87,12 @@ struct Host<'g> {
     /// The Vulkan device that processes, or none for that of the GPU the decoder names.
     device: Option<usize>,
     /// What scales the pictures on the processor instead of either.
-    scaling: Option<Scaling>,
+    scaling: Option<Scaling<'g>>,
     limits: Limits,
+    /// The picture last taken whole from where the decoder held it.
+    whole: Vec<u8>,
+    /// Where pictures made or taken whole on the processor are handed over, if not copied.
+    buffers: Option<Rc<Buffers>>,
     /// What each picture is processed with, by its tag; without processing, none.
     processes: Processes,
     overlays: Option<Box<dyn Overlays + 'g>>,
@@ -64,6 +114,8 @@ impl<'g> Hosted<'g> {
                 device: None,
                 scaling: None,
                 limits: *limits,
+                whole: Vec::new(),
+                buffers: None,
                 processes: Processes::default(),
                 overlays: None,
                 shader: None,
@@ -81,7 +133,12 @@ impl<'g> Hosted<'g> {
     ) -> Self {
         let mut hosted = Self::new(inner, vulkan, limits);
         match place {
-            Place::Here => hosted.host.scaling = Some(Scaling::new(limits)),
+            Place::Here => {
+                hosted.host.scaling = Some(Scaling::new(limits));
+                if let Decoder::Cpu(decoder) = &mut hosted.inner {
+                    decoder.set_in_place();
+                }
+            }
             Place::Device(device) => hosted.host.device = Some(device),
         }
         hosted
@@ -131,6 +188,25 @@ impl<'g> Hosted<'g> {
         self.host.processes.of(tag)
     }
 
+    /// Has the processor take each picture as Dolby Vision profile 5 by what `reshaping` gives for it;
+    /// refused where a GPU processes them, whose pass takes its own decoder's pictures.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(crate) fn set_reshaping(
+        &mut self,
+        reshaping: Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>,
+    ) -> Result<(), DecodeError> {
+        let Some(scaling) = self.host.scaling.as_mut() else {
+            return Err(DecodeError::Unsupported(super::dovi::NO_PASS.to_owned()));
+        };
+        scaling.reshaping = Some(reshaping);
+        Ok(())
+    }
+
+    /// Has pictures made or taken whole on the processor handed over through `buffers`.
+    pub(crate) fn set_buffers(&mut self, buffers: Rc<Buffers>) {
+        self.host.buffers = Some(buffers);
+    }
+
     /// Has `overlays`' bitmaps burned into each picture processed.
     pub(crate) fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'g>) {
         self.host.overlays = Some(overlays);
@@ -148,22 +224,27 @@ impl<'g> Hosted<'g> {
     fn through(
         &mut self,
         sink: &mut Sink<'_>,
-        step: impl FnOnce(&mut Decoder<'g>, &mut Sink<'_>) -> Result<(), Stopped>,
+        step: impl FnOnce(&mut Decoder<'g>, &mut HeldSink<'_>) -> Result<(), Stopped>,
     ) -> Result<(), Stopped> {
         let Self { inner, host, .. } = self;
         if host.processes.of(None).is_none() {
-            return step(inner, sink);
+            return step(inner, &mut |frame, held| {
+                host.unprocessed(frame, held, sink)
+            });
         }
         let name = inner.device_name().map(str::to_owned);
-        // 9 bits lie in P010's top bits, so its pictures are of 10 whose last is 0.
-        let depth = inner.format().map(|f| f.bit_depth.next_multiple_of(2));
+        // 9 bits lie in P010's top bits, so its pictures are of 10 whose last is 0. The processor's
+        // decoders name their first picture's alone, and a later sequence's may be another.
+        let format = inner.format().filter(|_| inner.api() != "cpu");
+        let depth = format.map(|f| f.bit_depth.next_multiple_of(2));
         let mut stopped = None;
-        let mut processed = |frame: &Frame<'_>| {
+        let mut processed = |frame: &Frame<'_>, held: Option<&Held<'_>>| {
             let name = name.as_deref().unwrap_or_default();
-            host.picture(frame, (name, depth), sink).map_err(|s| {
-                stopped = Some(s);
-                io::Error::other("processing stopped")
-            })
+            host.picture((frame, held), (name, depth), sink)
+                .map_err(|s| {
+                    stopped = Some(s);
+                    io::Error::other("processing stopped")
+                })
         };
         let result = step(inner, &mut processed);
         // The processor's own failure, not the decoder's report that its sink refused.
@@ -184,32 +265,62 @@ impl Backend for Hosted<'_> {
         // The decoder's device and format are asked before each push. A decoder that opens
         // and puts a picture out in one push (AV1's, VP9's) has no name for its first picture
         // yet, which then goes to the only NVIDIA device Vulkan lists.
-        self.through(sink, |decoder, sink| decoder.push(unit, sink))
+        self.through(sink, |decoder, sink| match decoder {
+            Decoder::Cpu(d) => d.push_held(unit, sink),
+            d => d.push(unit, &mut |frame| sink(frame, None)),
+        })
     }
 
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        self.through(sink, |decoder, sink| decoder.finish(sink))?;
+        self.through(sink, |decoder, sink| match decoder {
+            Decoder::Cpu(d) => d.finish_held(sink),
+            d => d.finish(&mut |frame| sink(frame, None)),
+        })?;
         self.host.drain(sink)
     }
 }
 
 impl<'g> Host<'g> {
-    /// Processes `frame`, decoded on the device named `name` at `depth` bits (from its bytes
-    /// where the decoder doesn't say); results go to `sink` in order, with their frames' tags, this
-    /// one's in a later call or [`Host::drain`].
-    fn picture(
+    /// Hands `frame` on as it was decoded, taken whole from where it is `held`.
+    fn unprocessed(
         &mut self,
         frame: &Frame<'_>,
+        held: Option<&Held<'_>>,
+        sink: &mut Sink<'_>,
+    ) -> io::Result<()> {
+        let Some(held) = held else {
+            return sink(frame);
+        };
+        held.pack(&mut self.whole);
+        hand_on(frame, &mut self.whole, (self.buffers.as_deref(), sink))
+    }
+
+    /// Processes `frame`, decoded on the device named `name` at `depth` bits (from its bytes
+    /// where the decoder doesn't say); results go to `sink` in order, with their frames' tags, this
+    /// one's in a later call or [`Host::drain`]. Only for the scaler on the processor is it `held`
+    /// where the decoder has it.
+    fn picture(
+        &mut self,
+        (frame, held): (&Frame<'_>, Option<&Held<'_>>),
         (name, depth): (&str, Option<u8>),
         sink: &mut Sink<'_>,
     ) -> Result<(), Stopped> {
         let Some(process) = self.processes.of(frame.tag) else {
-            return sink(frame).map_err(|e| failure(DecodeError::Write(e.kind())).into());
+            let handed = self.unprocessed(frame, held, sink);
+            return handed.map_err(|e| failure(DecodeError::Write(e.kind())).into());
         };
-        let depth = depth.unwrap_or_else(|| depth_of(frame));
+        let of_frame = || held.map_or_else(|| depth_of(frame), Held::depth);
+        let depth = depth.unwrap_or_else(of_frame);
         let settings = process.settings(frame.size, depth);
-        if let Some(scaling) = self.scaling.as_mut() {
-            return scaling.picture(frame, &settings, sink);
+        if self.scaling.is_some() {
+            let bitmaps = self.bitmaps(frame, &settings)?;
+            return match self.scaling.as_mut() {
+                Some(scaling) => {
+                    let sink = (self.buffers.as_deref(), sink);
+                    scaling.picture((frame, held), (&settings, &process), bitmaps, sink)
+                }
+                None => Ok(()),
+            };
         }
         let opened = self.shader.as_ref().map(|(_, s, p)| (*s, *p));
         if opened != Some((settings, process)) {
@@ -218,20 +329,24 @@ impl<'g> Host<'g> {
             self.shader = None;
             self.shader = Some((self.open(name, &process, &settings)?, settings, process));
         }
+        let bitmaps = self.bitmaps(frame, &settings)?;
         let Some((processor, ..)) = self.shader.as_mut() else {
             return Err(failure(DecodeError::Internal("no picture processor")).into());
-        };
-        let index = self.shown;
-        self.shown += 1;
-        let bitmaps = match self.overlays.as_mut() {
-            Some(overlays) => overlays
-                .tagged_bitmaps(index, frame.tag, settings.output.size)
-                .map_err(failure)?,
-            None => Vec::new(),
         };
         processor
             .queue(frame, &bitmaps, sink)
             .map_err(|e| failure(e).into())
+    }
+
+    /// The bitmaps to lay over `frame`, the next picture put out.
+    fn bitmaps(&mut self, frame: &Frame<'_>, settings: &Settings) -> Result<Vec<Bitmap>, Stopped> {
+        let index = self.shown;
+        self.shown += 1;
+        let Some(overlays) = self.overlays.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let bitmaps = overlays.tagged_bitmaps(index, frame.tag, settings.output.size);
+        Ok(bitmaps.map_err(failure)?)
     }
 
     /// Hands on the pictures still in the processor.
@@ -293,7 +408,7 @@ pub(crate) fn vulkan_device(name: &str, listed: &[(String, u32)]) -> Option<usiz
 }
 
 /// The bit depth of a picture, from its bytes: two a sample are P010's.
-fn depth_of(frame: &Frame<'_>) -> u8 {
+pub(crate) fn depth_of(frame: &Frame<'_>) -> u8 {
     let [w, h] = frame.size.map(|v| v as usize);
     let samples = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
     if frame.data.len() >= 2 * samples {
