@@ -4,7 +4,8 @@
 //! coefficients of 16 bits, as scaled coefficients are; and the deblocking filter's luma and
 //! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them; and
 //! inter prediction's luma and chroma interpolation from windows of any bytes, whole or cut
-//! short after the last sample a block needs, as at a reference plane's end; and vertical
+//! short after the last sample a block needs, as at a reference plane's end, chroma's also both
+//! components together; and vertical
 //! and horizontal luma and chroma edges filtered in place in planes of any length, from any
 //! start and with any stride, whether their lines fit the plane or not; and a predicted block
 //! written to such a plane, as it is, as the mean of two, weighted with any weights, and
@@ -70,6 +71,9 @@ fuzz_target!(|data: &[u8]| {
     for [vector, scalar] in twins::luma((&win, tight), (&other, &before), wh, at) {
         assert_eq!(vector, scalar);
     }
+    for [vector, scalar] in twins::quarters((&win, tight), &before, wh) {
+        assert_eq!(vector, scalar);
+    }
     let cwin: twins::ChromaWindow = std::array::from_fn(|_| byte());
     let (fx, fy) = (u16::from(byte() % 8), u16::from(byte() % 8));
     let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
@@ -77,6 +81,10 @@ fuzz_target!(|data: &[u8]| {
     let cbefore: [u8; 64] = std::array::from_fn(|_| byte());
     let tight = byte() % 2 == 1;
     let [vector, scalar] = twins::chroma((&cwin, tight), weights, cwh, &cbefore);
+    assert_eq!(vector, scalar);
+    // Both components together, the second's window the end of the luma one.
+    let second = win.last_chunk().unwrap_or(&cwin);
+    let [vector, scalar] = twins::chroma_pair(([&cwin, second], tight), (fx, fy), cwh, &cbefore);
     assert_eq!(vector, scalar);
     // Vertical edges in place: planes up to 511 samples, a start and a stride that mostly fit
     // and sometimes don't, now and then far past the plane or a `usize`.

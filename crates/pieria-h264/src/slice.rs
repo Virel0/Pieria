@@ -113,6 +113,17 @@ impl Slice<'_> {
         }
     }
 
+    /// The number of the picture reference `index` of list `list` names ([`RefPic::key`]), of the
+    /// macroblock being decoded: −1 where the list hasn't it.
+    #[inline]
+    pub(crate) fn key(&self, list: usize, index: i8) -> i32 {
+        if self.mb_parity.is_some() {
+            return self.reference(list, index).map_or(-1, |r| r.key());
+        }
+        let named = || self.refs.get(list)?.get(usize::try_from(index).ok()?);
+        named().map_or(-1, RefPic::key)
+    }
+
     /// Reference `index` of list `list` of the macroblock being decoded, if the list has it:
     /// for a field macroblock of an MBAFF frame, the field of entry `index / 2` of the same
     /// parity as the macroblock, or of the other where `index` is odd (8.4.2.1).
@@ -264,6 +275,7 @@ pub(crate) fn cabac<S: Kept>(
             if mb >= total || rows.taken(mb) {
                 return Err(Corrupt);
             }
+            pic.enter(mb);
             if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
                 skipped::<Raster<S>>(s, pic, mb);
                 e.no_qp_delta_skip();

@@ -70,8 +70,12 @@ pub(super) fn copied<S: Kept>(s: &Slice<'_>, pic: &mut Current, (ox, oy): (usize
     let (Some(refs), Some([mv0, mv1])) = (refs, mvs) else {
         return false;
     };
+    // Whole samples of luma and of chroma, whose vectors are in eighths.
+    if [mv0, mv1].iter().flatten().any(|v| v & 7 != 0) {
+        return false;
+    }
     // The default weights, or weights that come to them.
-    if s.settled.of(refs.map(|r| r.max(-1))) != Some([None; 3]) {
+    if s.settled.of(refs.map(|r| r.max(-1))) != Some(None) {
         return false;
     }
     let of = |list: usize, r: i8, mv| {

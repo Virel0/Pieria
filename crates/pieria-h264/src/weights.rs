@@ -138,23 +138,23 @@ impl Settled {
         settled
     }
 
-    /// The weights of luma, Cb and Cr for a block predicted from references `r` of the lists
-    /// (−1 for a list not used), None for a plane they change nothing of; or None where they
+    /// The weights, one set for luma, Cb and Cr, of a block predicted from references `r` of the
+    /// lists (−1 for a list not used), None inside where they change nothing; or None where they
     /// aren't settled here and are to be worked out.
     #[inline]
-    pub(crate) fn of(&self, r: [i8; 2]) -> Option<[Option<Weight>; 3]> {
+    pub(crate) fn of(&self, r: [i8; 2]) -> Option<Option<&Weight>> {
         if self.default {
-            return Some([None; 3]);
+            return Some(None);
         }
         let [r0, r1] = r.map(|r| usize::try_from(r).ok());
         if self.width != 0 {
             // Implicit weights are for two predictions.
             return match (r0, r1) {
                 (Some(r0), Some(r1)) if r1 < self.width => {
-                    self.pairs.get(r0 * self.width + r1).map(|&w| [w; 3])
+                    self.pairs.get(r0 * self.width + r1).map(Option::as_ref)
                 }
                 (Some(_), Some(_)) | (None, None) => None,
-                _ => Some([None; 3]),
+                _ => Some(None),
             };
         }
         let plain = |list: &Vec<bool>, r: Option<usize>| match r {
@@ -163,7 +163,7 @@ impl Settled {
         };
         let [p0, p1] = &self.plain;
         match (plain(p0, r0), plain(p1, r1)) {
-            (Some(true), Some(true)) if r0.is_some() || r1.is_some() => Some([None; 3]),
+            (Some(true), Some(true)) if r0.is_some() || r1.is_some() => Some(None),
             _ => None,
         }
     }

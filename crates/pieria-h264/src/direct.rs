@@ -23,9 +23,11 @@ pub(crate) struct Spatial {
     zero: bool,
 }
 
-/// `MinPositive` (8-186).
+/// `MinPositive` (8-186) of two indices, −1 for none: as unsigned numbers, of which −1 is the
+/// largest.
 fn min_positive(x: i8, y: i8) -> i8 {
-    if x >= 0 && y >= 0 { x.min(y) } else { x.max(y) }
+    debug_assert!(x >= -1 && y >= -1);
+    x.cast_unsigned().min(y.cast_unsigned()).cast_signed()
 }
 
 /// The references and predictions of spatial direct prediction for macroblock `mb`, whose
@@ -45,22 +47,10 @@ pub(crate) fn spatial<L: Layout>(
     };
     let mut refs = [-1i8; 2];
     let mut mvp = [[0; 2]; 2];
-    let mut neighbours = [[None; 3]; 2];
-    for list in 0..2 {
-        let n = mvpred::abc::<L>(pic, (mb, s.num), list, part);
-        let r = n
-            .iter()
-            .map(|n| n.map_or(-1, |(r, _)| r))
-            .fold(
-                -1,
-                |acc, r| {
-                    if acc == -1 { r } else { min_positive(acc, r) }
-                },
-            );
-        if let (Some(slot), Some(store)) = (refs.get_mut(list), neighbours.get_mut(list)) {
-            *slot = r;
-            *store = n;
-        }
+    let neighbours = mvpred::abc_of_both::<L>(pic, (mb, s.num), part);
+    for (slot, n) in refs.iter_mut().zip(&neighbours) {
+        let [a, b, c] = n.map(|n| n.map_or(-1, |(r, _)| r));
+        *slot = min_positive(min_positive(a, b), c);
     }
     let zero = refs[0] < 0 && refs[1] < 0;
     if zero {
@@ -104,7 +94,7 @@ fn col_place<'a, L: Layout>(
 ) -> Option<(&'a Frame, (usize, usize), usize, Scale)> {
     let col = s.refs.get(1)?.first()?;
     let stored = col.frame;
-    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    let (mx, my) = pic.column_row(mb);
     // The field of a pair nearer the current picture in output order.
     let nearer = || {
         let distance = |p: i32| (i64::from(p) - i64::from(s.poc)).abs();
@@ -273,20 +263,21 @@ pub(crate) fn stills<L: Layout>(
     let Samples::Frame(f) = &col.frame.samples else {
         return None;
     };
-    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    let (mx, my) = pic.column_row(mb);
     // The co-located macroblock's row must be finished.
     f.wait(my + 1);
-    Some(std::array::from_fn(|b8| {
-        // The macroblock's corner in the 8x8 block decides for it.
-        let (x4, y4) = (mx * 4 + 3 * (b8 % 2), my * 4 + 3 * (b8 / 2));
-        let (refs, _) = f.refs(x4 / 2, y4 / 2);
-        let list = match refs {
-            [r, _] if r >= 0 => 0,
-            [_, r] if r >= 0 => 1,
-            _ => return false,
-        };
-        let mv = f.mv(x4, y4).get(list).copied().unwrap_or_default();
-        refs.get(list) == Some(&0) && mv.iter().all(|&v| (-1..=1).contains(&v))
+    // The macroblock's corner in each 8x8 block decides for it.
+    let corners = f.corners(mx, my);
+    debug_assert!(
+        corners.iter().enumerate().all(|(b8, &(refs, mv))| {
+            let (x4, y4) = (mx * 4 + 3 * (b8 % 2), my * 4 + 3 * (b8 / 2));
+            (refs, mv) == (f.refs(x4 / 2, y4 / 2).0, f.mv(x4, y4))
+        }),
+        "each corner by itself"
+    );
+    Some(corners.map(|([r0, r1], [mv0, mv1])| {
+        let (r, mv) = if r0 >= 0 { (r0, mv0) } else { (r1, mv1) };
+        r == 0 && mv.iter().all(|&v| (-1..=1).contains(&v))
     }))
 }
 

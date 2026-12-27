@@ -93,10 +93,10 @@ const BYTES_PER_MB: u64 = 16 * 8 + 4 * (2 + 8) + 1;
 
 /// The bytes per macroblock the decoder holds once beside its pictures: the picture being
 /// decoded's grids (each macroblock's record, coefficient counts, intra modes, vector
-/// differences) and the frame handed on, of `bits` bits per sample.
+/// differences, and which of them are bare) and the frame handed on, of `bits` bits per sample.
 fn once_per_mb(bits: u32) -> u64 {
     let record = std::mem::size_of::<crate::picture::MbInfo>() as u64;
-    record + 16 + 8 + 16 + 16 * 4 + SAMPLES_PER_MB * sample_bytes(bits)
+    record + 16 + 8 + 16 + 16 * 4 + 1 + SAMPLES_PER_MB * sample_bytes(bits)
 }
 
 /// [`bytes_of`] at 8 bits.

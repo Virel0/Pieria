@@ -11,11 +11,13 @@ use crate::sample::Kept;
 use crate::tables::BLOCK_XY;
 
 mod beside;
+mod place;
 mod planes;
 mod whole;
 
 pub(crate) use beside::within;
 pub(crate) use planes::{Planes, held};
+pub(crate) use whole::{DC_MODES, NO_COUNTS};
 
 /// How a macroblock was coded, as its neighbours' contexts and the deblocking filter ask.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,6 +80,21 @@ pub(crate) struct MbInfo {
     pub(crate) chroma_offsets: [i8; 2],
     /// Whether it is a field macroblock: every macroblock of a field picture is one.
     pub(crate) field: bool,
+    /// How finely its motion is known to be split.
+    pub(crate) split: Split,
+}
+
+/// How finely a macroblock's motion is split, as far as its decoding told: what the deblocking
+/// filter and inter prediction needn't compare block by block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Split {
+    /// Each 4x4 block may have its own.
+    #[default]
+    Fours,
+    /// Each 8x8 block has one.
+    Eights,
+    /// The macroblock has one, or none ([`Current::set_motion`]).
+    Whole,
 }
 
 /// Motion of a picture, kept with it as a reference for direct prediction: a vector per 4x4
@@ -119,6 +136,8 @@ pub(crate) struct Current {
     /// Macroblocks across and down.
     pub(crate) mbs_x: usize,
     pub(crate) mbs_y: usize,
+    /// The macroblock being decoded, its column and its row ([`Current::enter`]).
+    here: (usize, usize, usize),
     pub(crate) mbs: Vec<MbInfo>,
     /// Per 4x4 luma block: `TotalCoeff` of CAVLC, or CABAC's `coded_block_flag`.
     pub(crate) counts: Vec<u8>,
@@ -128,6 +147,10 @@ pub(crate) struct Current {
     pub(crate) modes: Vec<u8>,
     /// Per 4x4 luma block and list, the magnitudes of `mvd`'s two parts, capped at 255.
     pub(crate) mvd: Vec<[[u8; 2]; 2]>,
+    /// Per macroblock, which of its places in the grids are as [`Current::set_bare`] leaves them,
+    /// from this picture or one before: its counts ([`whole::NO_COUNTS`]) and its modes
+    /// ([`whole::DC_MODES`]), which most macroblocks of a film leave alone.
+    bare: Vec<u8>,
     /// Whether the picture is an MBAFF frame, whose macroblocks come in pairs: the grids then
     /// hold each pair's top macroblock above its bottom one ([`crate::neighbours`]).
     pub(crate) mbaff: bool,
@@ -152,11 +175,13 @@ impl Current {
             scratch: Scratch::default(),
             mbs_x,
             mbs_y,
+            here: (0, 0, 0),
             mbs: vec![MbInfo::default(); mbs],
             counts: vec![0; mbs * 16],
             chroma_counts: [vec![0; mbs * 4], vec![0; mbs * 4]],
             modes: vec![2; mbs * 16],
             mvd: vec![[[0; 2]; 2]; mbs * 16],
+            bare: vec![0; mbs],
             mbaff: false,
             seen: crate::neighbours::Seen::default(),
         })
@@ -170,60 +195,9 @@ impl Current {
         self.seen.forget();
     }
 
-    /// The grid index of the macroblock at address `addr`: the address itself, or in an MBAFF
-    /// frame its pair's place with the bottom macroblock a grid row below the top.
-    pub(crate) fn grid(&self, addr: usize) -> usize {
-        if !self.mbaff {
-            return addr;
-        }
-        let (pair, w) = (addr / 2, self.mbs_x.max(1));
-        (2 * (pair / w) + addr % 2) * w + pair % w
-    }
-
-    /// Where macroblock `g`'s samples lie in a plane of `width` samples a line and blocks of
-    /// `n` samples (16 for luma, 8 for chroma): its first sample, and the distance between its
-    /// lines; a field macroblock of an MBAFF frame takes every other line of its pair.
-    pub(crate) fn place(&self, g: usize, width: usize, n: usize) -> (usize, usize) {
-        let w = self.mbs_x.max(1);
-        let (x, row) = (g % w, g / w);
-        if self.mbaff && self.mb(g).field {
-            let line = (row / 2) * 2 * n + row % 2;
-            return (line * width + x * n, 2 * width);
-        }
-        (row * n * width + x * n, width)
-    }
-
-    /// [`Current::place_in`] within the planes as held: taken from the window's first row.
-    #[inline]
-    pub(crate) fn held_in<L: Layout>(&self, g: usize, width: usize, n: usize) -> (usize, usize) {
-        let (at, stride) = self.place_in::<L>(g, width, n);
-        (held(at, self.planes.base(width, n)), stride)
-    }
-
-    /// Holds the rows macroblock `mb` writes: its own, and in an MBAFF frame its pair's.
-    #[inline]
-    pub(crate) fn cover(&mut self, mb: usize) {
-        if self.planes.holds(mb) {
-            return;
-        }
-        let row = mb / self.mbs_x.max(1);
-        let end = if self.mbaff { (row | 1) + 1 } else { row + 1 };
-        self.planes.cover(end);
-    }
-
     /// The macroblock at `mb`.
     pub(crate) fn mb(&self, mb: usize) -> MbInfo {
         self.mbs.get(mb).copied().unwrap_or_default()
-    }
-
-    /// [`Current::place`] in a picture of layout `L`: in raster order, by its address alone.
-    #[inline]
-    pub(crate) fn place_in<L: Layout>(&self, g: usize, width: usize, n: usize) -> (usize, usize) {
-        if L::PAIRS {
-            return self.place(g, width, n);
-        }
-        let w = self.mbs_x.max(1);
-        ((g / w) * n * width + (g % w) * n, width)
     }
 
     /// The width of the 4x4 grid.
@@ -418,7 +392,7 @@ impl Current {
         let n = if above {
             mb.checked_sub(self.mbs_x)?
         } else {
-            if mb.is_multiple_of(self.mbs_x) {
+            if self.column_row(mb).0 == 0 {
                 return None;
             }
             mb - 1

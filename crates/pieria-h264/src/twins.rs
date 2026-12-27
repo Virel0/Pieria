@@ -178,6 +178,24 @@ pub fn luma(
     ]
 }
 
+/// The luma predictions of a block as for [`luma`] at each of the 12 vectors with a quarter of a
+/// sample, by the vector units where the processor has them and by the twin.
+pub fn quarters(
+    (win, tight): (&LumaWindow, bool),
+    before: &[u8; 256],
+    wh: (usize, usize),
+) -> impl Iterator<Item = [[u8; 256]; 2]> {
+    use crate::mc::interp;
+    let src = source(win, (wh.1 + 5, wh.0 + 5), tight);
+    let all = (0..16).map(|i| (i % 4, i / 4));
+    all.filter(|(fx, fy)| (fx | fy) % 2 == 1).map(move |at| {
+        let (mut a, mut b) = (*before, *before);
+        simd::luma_quarter(src, at, wh, &mut a);
+        interp::quarter_twin(src, at, wh, &mut b);
+        [a, b]
+    })
+}
+
 /// The chroma prediction of a block `w` (8, 4 or 2) by `h` (8, 4 or 2) from `win` (cut short
 /// where `tight`) with `weights` (8-266, from the vector's eighths), by the vector units where
 /// the processor has them and by the twin, each from `before`.
@@ -192,6 +210,28 @@ pub fn chroma(
     simd::chroma_bilinear(src, weights, (w, h), &mut a);
     crate::mc::interp::chroma_twin(src, weights, (w, h), &mut b);
     [a, b]
+}
+
+/// Both chroma components' predictions of a block `w` by `h` as for [`chroma`], each from its
+/// window in `wins` (cut short where `tight`) at `eighths` of a sample across and down (at most
+/// 7), made together by the vector units where the processor has them, and by the twin of one.
+pub fn chroma_pair(
+    (wins, tight): ([&ChromaWindow; 2], bool),
+    eighths: (u16, u16),
+    (w, h): (usize, usize),
+    before: &[u8; 64],
+) -> [[[u8; 64]; 2]; 2] {
+    use crate::mc::interp;
+    let srcs = wins.map(|win| source(win, (h + 1, w + 1), tight));
+    let mut vector = [*before; 2];
+    let [cb, cr] = &mut vector;
+    simd::chroma_pair(srcs, eighths, (w, h), [cb, cr]);
+    let scalar = srcs.map(|src| {
+        let mut out = *before;
+        interp::chroma_twin(src, interp::weights(eighths), (w, h), &mut out);
+        out
+    });
+    [vector, scalar]
 }
 
 /// Runs `$f::<W, P>` for a block `$w` wide (16, 8 or 4 of a luma prediction, whose rows are 16

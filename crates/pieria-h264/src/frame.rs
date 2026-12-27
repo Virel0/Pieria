@@ -279,11 +279,17 @@ impl Frame {
     }
 
     /// Waits until the first `n` rows are published (all of them, for `n` past the picture).
+    #[inline]
     pub(crate) fn wait(&self, n: usize) {
         let n = n.min(self.mbs_y);
-        if self.published.load(Ordering::Acquire) >= n {
-            return;
+        if self.published.load(Ordering::Acquire) < n {
+            self.wait_long(n);
         }
+    }
+
+    /// [`Frame::wait`] for rows that weren't published when it looked.
+    #[cold]
+    fn wait_long(&self, n: usize) {
         let mut done = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         while *done < n {
             done = self.more.wait(done).unwrap_or_else(PoisonError::into_inner);
@@ -352,6 +358,38 @@ impl Frame {
             .and_then(|r| r.mv.get(at))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The reference indices and the vectors of the four corner blocks of macroblock (`x`, `y`)
+    /// of the picture's grid, in the order of its 8x8 blocks, as [`Frame::refs`] and
+    /// [`Frame::mv`] give each.
+    pub(crate) fn corners(&self, x: usize, y: usize) -> [([i8; 2], [[i16; 2]; 2]); 4] {
+        const NONE: ([i8; 2], [[i16; 2]; 2]) = ([-1; 2], [[0; 2]; 2]);
+        let w4 = self.mbs_x * 4;
+        // Where the macroblock's vectors and references start, and how far from there its
+        // corners lie across and down.
+        let (vectors, first, (right, down), refs, first8) =
+            match (self.whole.get(), self.rows.get(y).and_then(OnceLock::get)) {
+                _ if self.keep == Keep::Nothing => return [NONE; 4],
+                (Some((_, m)), _) => {
+                    let first = 4 * (y * w4 + x);
+                    (&m.mv, first, (3, 3 * w4), &m.refs, y * w4 + 2 * x)
+                }
+                (None, Some(r)) if self.keep == Keep::Corners => {
+                    (&r.mv, 2 * x, (1, w4 / 2), &r.refs, 2 * x)
+                }
+                (None, Some(r)) => (&r.mv, 4 * x, (3, 3 * w4), &r.refs, 2 * x),
+                (None, None) => return [NONE; 4],
+            };
+        let pair = |row: usize| {
+            let at = refs.get(first8 + row * (w4 / 2)..);
+            let refs = at.and_then(<[_]>::first_chunk::<2>).copied();
+            let mv = |at: usize| vectors.get(at).copied().unwrap_or_default();
+            let at = first + row * down;
+            (refs.unwrap_or([NONE.0; 2]), [mv(at), mv(at + right)])
+        };
+        let (([r0, r1], [m0, m1]), ([r2, r3], [m2, m3])) = (pair(0), pair(1));
+        [(r0, m0), (r1, m1), (r2, m2), (r3, m3)]
     }
 
     /// Whether macroblock (`x`, `y`) of the picture's grid is a field macroblock of an MBAFF

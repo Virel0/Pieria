@@ -11,9 +11,13 @@ use crate::sample::{Kernels, Sample};
 use crate::simd;
 
 mod filters;
+mod quarter;
 
 use filters::integer;
-pub(crate) use filters::{average_twin, centre_twin, chroma_twin, horizontal_twin, vertical_twin};
+pub(crate) use filters::{
+    average_twin, centre_twin, chroma_twin, horizontal_twin, quarter_twin, vertical_twin,
+};
+pub(crate) use quarter::quarter;
 
 /// The distance between rows of a window: room for 16 + 5 samples.
 pub(crate) const STRIDE: usize = 24;
@@ -52,7 +56,7 @@ impl<'a, S> Src<'a, S> {
 
 /// The rows of a block's reference samples from one of them on, each cut from the one before
 /// a stride on, so a row costs one check of what is left.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Lines<'a, S = u8> {
     rest: &'a [S],
     stride: usize,
@@ -157,26 +161,8 @@ fn whole_samples_of<'a, S: Kernels, const W: usize, const P: usize, const N: usi
     out: &mut [S; N],
 ) -> bool {
     let inside = whole.and_then(|p| p.inside(size, at, (W, h)));
-    // A square block of a plane held whole is copied through a window of the plane, its
-    // rows checked once.
-    if let Some(src) = inside
-        && h == W
-        && simd::lift_of::<S, W, P>(out, src)
-    {
-        return true;
-    }
-    let rows = out.as_chunks_mut::<P>().0.iter_mut().take(h);
     if let Some(src) = inside {
-        let mut rest = src.data.get(src.origin..).unwrap_or_default();
-        for row in rows {
-            let (Some(dst), Some(from)) = (row.first_chunk_mut::<W>(), rest.first_chunk::<W>())
-            else {
-                return false;
-            };
-            *dst = *from;
-            rest = rest.get(src.stride..).unwrap_or_default();
-        }
-        return true;
+        return held_samples::<S, W, P>(src, h, out);
     }
     let (Ok(x0), Ok(y0)) = (usize::try_from(at.0), usize::try_from(at.1)) else {
         return false;
@@ -184,7 +170,7 @@ fn whole_samples_of<'a, S: Kernels, const W: usize, const P: usize, const N: usi
     if x0 + W > size.0 || y0 + h > size.1 {
         return false;
     }
-    for (r, row) in rows.enumerate() {
+    for (r, row) in out.as_chunks_mut::<P>().0.iter_mut().take(h).enumerate() {
         let src = lines(y0 + r).get(x0..).and_then(<[S]>::first_chunk::<W>);
         match (row.first_chunk_mut::<W>(), src) {
             (Some(dst), Some(src)) => *dst = *src,
@@ -252,6 +238,107 @@ pub(crate) fn luma_lines<'a, S: Kernels>(
     }
 }
 
+/// [`luma_lines`] from a plane held whole, for a block whose samples all lie inside it with the
+/// filter's reach around them, as nearly all do. Says whether they did; where they didn't,
+/// `out` isn't written.
+#[inline]
+pub(crate) fn luma_held<S: Kernels>(
+    plane: Whole<'_, S>,
+    size: (usize, usize),
+    (x, y): (usize, usize),
+    mv: [i32; 2],
+    (w, h): (usize, usize),
+    out: &mut [S; 256],
+) -> bool {
+    let (xi, yi) = (
+        x as isize + (mv[0] >> 2) as isize,
+        y as isize + (mv[1] >> 2) as isize,
+    );
+    let quarters = (mv[0] & 3, mv[1] & 3);
+    if quarters == (0, 0) {
+        let Some(src) = plane.inside(size, (xi, yi), (w, h)) else {
+            return false;
+        };
+        return match w {
+            16 => held_samples::<S, 16, PITCH>(src, h, out),
+            8 => held_samples::<S, 8, PITCH>(src, h, out),
+            _ => held_samples::<S, 4, PITCH>(src, h, out),
+        };
+    }
+    let Some(src) = plane.inside(size, (xi - 2, yi - 2), (w + 5, h + 5)) else {
+        return false;
+    };
+    match w {
+        16 => luma_filtered::<S, 16>(src, quarters, h, out),
+        8 => luma_filtered::<S, 8>(src, quarters, h, out),
+        _ => luma_filtered::<S, 4>(src, quarters, h, out),
+    }
+    true
+}
+
+/// [`chroma_lines`] of both components from planes held whole, for a block whose samples all lie
+/// inside them, as [`luma_held`] takes a luma block's.
+#[inline]
+pub(crate) fn chroma_held<S: Kernels>(
+    planes: [Whole<'_, S>; 2],
+    size: (usize, usize),
+    (x, y): (usize, usize),
+    mv: [i32; 2],
+    (w, h): (usize, usize),
+    out: [&mut [S; 64]; 2],
+) -> bool {
+    let at = (
+        x as isize + (mv[0] >> 3) as isize,
+        y as isize + (mv[1] >> 3) as isize,
+    );
+    let (fx, fy) = ((mv[0] & 7) as u16, (mv[1] & 7) as u16);
+    let whole = (fx, fy) == (0, 0);
+    let reach = if whole { (w, h) } else { (w + 1, h + 1) };
+    let [Some(cb), Some(cr)] = planes.map(|p| p.inside(size, at, reach)) else {
+        return false;
+    };
+    let [to_cb, to_cr] = out;
+    if whole {
+        let copy = |src, out: &mut [S; 64]| match w {
+            8 => held_samples::<S, 8, 8>(src, h, out),
+            4 => held_samples::<S, 4, 8>(src, h, out),
+            _ => held_samples::<S, 2, 8>(src, h, out),
+        };
+        return copy(cb, to_cb) && copy(cr, to_cr);
+    }
+    S::chroma_pair([cb, cr], (fx, fy), (w, h), [to_cb, to_cr]);
+    true
+}
+
+/// The weights (8-266) of a chroma sample's four neighbours at eighths (`fx`, `fy`) of a sample.
+#[inline(always)]
+pub(crate) fn weights((fx, fy): (u16, u16)) -> [u16; 4] {
+    [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy]
+}
+
+/// Copies the `W` x `h` samples of `src` to `out`, whose rows are `P` apart, each row straight
+/// from its line, taken a stride at a time. Says whether they were all there.
+#[inline(always)]
+fn held_samples<S: Sample, const W: usize, const P: usize>(
+    src: Src<'_, S>,
+    h: usize,
+    out: &mut [S],
+) -> bool {
+    // A square block is copied through a window of the plane, its rows checked once.
+    if h == W && simd::lift_of::<S, W, P>(out, src) {
+        return true;
+    }
+    let mut rest = src.data.get(src.origin..).unwrap_or_default();
+    for row in out.as_chunks_mut::<P>().0.iter_mut().take(h) {
+        let (Some(dst), Some(from)) = (row.first_chunk_mut::<W>(), rest.first_chunk::<W>()) else {
+            return false;
+        };
+        *dst = *from;
+        rest = rest.get(src.stride..).unwrap_or_default();
+    }
+    true
+}
+
 /// [`luma_lines`] for a block `W` samples wide.
 fn luma_w<'a, S: Kernels, const W: usize>(
     (lines, whole): (impl Fn(usize) -> &'a [S], Option<Whole<'a, S>>),
@@ -284,45 +371,24 @@ fn luma_w<'a, S: Kernels, const W: usize>(
             }
         }
     };
-    let wh = (W, h);
+    luma_filtered::<S, W>(src, (fx, fy), h, out);
+}
+
+/// The luma prediction at quarter samples (`fx`, `fy`) (table 8-12) of the `W` x `h` block
+/// whose reference samples, with two columns and rows before it and three after, are `src`.
+#[inline(always)]
+fn luma_filtered<S: Kernels, const W: usize>(
+    src: Src<'_, S>,
+    (fx, fy): (i32, i32),
+    h: usize,
+    out: &mut [S; 256],
+) {
     match (fx, fy) {
         (0, 0) => integer::<S, W>(src, (2, 2), h, out),
-        (_, 0) => {
-            S::luma_horizontal(src, 2, wh, out);
-            if fx != 2 {
-                let mut other = [S::default(); 256];
-                integer::<S, W>(src, (2 + usize::from(fx == 3), 2), h, &mut other);
-                S::average(out, &other, wh);
-            }
-        }
-        (0, _) => {
-            S::luma_vertical(src, 2, wh, out);
-            if fy != 2 {
-                let mut other = [S::default(); 256];
-                integer::<S, W>(src, (2, 2 + usize::from(fy == 3)), h, &mut other);
-                S::average(out, &other, wh);
-            }
-        }
-        (2, _) => {
-            S::luma_centre(src, wh, out);
-            if fy != 2 {
-                let mut other = [S::default(); 256];
-                S::luma_horizontal(src, 2 + usize::from(fy == 3), wh, &mut other);
-                S::average(out, &other, wh);
-            }
-        }
-        (_, 2) => {
-            S::luma_centre(src, wh, out);
-            let mut other = [S::default(); 256];
-            S::luma_vertical(src, 2 + usize::from(fx == 3), wh, &mut other);
-            S::average(out, &other, wh);
-        }
-        _ => {
-            S::luma_horizontal(src, 2 + usize::from(fy == 3), wh, out);
-            let mut other = [S::default(); 256];
-            S::luma_vertical(src, 2 + usize::from(fx == 3), wh, &mut other);
-            S::average(out, &other, wh);
-        }
+        (2, 0) => S::luma_horizontal(src, 2, (W, h), out),
+        (0, 2) => S::luma_vertical(src, 2, (W, h), out),
+        (2, 2) => S::luma_centre(src, (W, h), out),
+        _ => S::luma_quarter(src, (fx, fy), (W, h), out),
     }
 }
 
@@ -375,8 +441,7 @@ fn chroma_w<'a, S: Kernels, const W: usize>(
             }
         }
     };
-    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
-    S::chroma_bilinear(src, weights, (W, h), out);
+    S::chroma_bilinear(src, weights((fx, fy)), (W, h), out);
 }
 
 #[cfg(test)]

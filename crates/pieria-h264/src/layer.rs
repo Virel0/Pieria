@@ -4,7 +4,7 @@
 
 use crate::error::Corrupt;
 use crate::mbtype::{self, MbType};
-use crate::picture::{Current, Kind, Layout, MbInfo, block_xy};
+use crate::picture::{Current, DC_MODES, Kind, Layout, MbInfo, block_xy};
 use crate::recon::{self, Coeffs};
 use crate::sample::Sample;
 use crate::slice::{Slice, SliceKind};
@@ -175,12 +175,11 @@ pub(crate) fn macroblock<E: Entropy>(
     mb: usize,
 ) -> Result<(), Corrupt> {
     pic.cover(mb);
-    let w = pic.mbs_x.max(1);
     let mut at = Here {
         mb,
         slice: s.num,
         intra: false,
-        first: (4 * (mb % w), 4 * (mb / w)),
+        first: pic.first_block(mb),
     };
     let t = e.mb_type(s, pic, at)?;
     let ty = match s.kind {
@@ -210,7 +209,7 @@ pub(crate) fn macroblock<E: Entropy>(
             t8 = s.transform_8x8_mode && e.transform_8x8(pic, at)?;
             intra_modes(e, s, pic, at, t8)?;
         } else {
-            set_modes(pic, mb, 2);
+            pic.dc_modes(mb);
         }
         chroma_mode = e.chroma_mode(pic, at)?;
         if chroma_mode > 3 {
@@ -218,7 +217,7 @@ pub(crate) fn macroblock<E: Entropy>(
         }
         inter::no_motion(pic, mb);
     } else {
-        set_modes(pic, mb, 2);
+        pic.dc_modes(mb);
         let (small, known) = inter::prediction(e, s, pic, at, ty)?;
         shape = known;
         cbp = e.cbp(pic, at, false)?;
@@ -277,19 +276,6 @@ fn kind(ty: MbType) -> Kind {
     }
 }
 
-/// Gives every 4x4 block of macroblock `mb` the intra mode `mode`: its four rows of four in
-/// the grid, found once.
-pub(crate) fn set_modes(pic: &mut Current, mb: usize, mode: u8) {
-    let w = pic.mbs_x.max(1);
-    let (w4, first) = (pic.w4(), 4 * (mb / w) * pic.w4() + 4 * (mb % w));
-    for row in 0..4 {
-        let at = first + row * w4;
-        if let Some(modes) = pic.modes.get_mut(at..at + 4) {
-            modes.fill(mode);
-        }
-    }
-}
-
 /// Reads an I_NxN macroblock's prediction modes and works each out from its neighbours'
 /// (8.3.1.1 and 8.3.2.1).
 fn intra_modes<E: Entropy>(
@@ -303,6 +289,7 @@ fn intra_modes<E: Entropy>(
     if t8 && let Some(m) = pic.mbs.get_mut(mb) {
         m.kind = Kind::I8x8;
     }
+    pic.not_bare(mb, DC_MODES);
     let (count, step) = if t8 { (4, 4) } else { (16, 1) };
     for i in 0..count {
         let blk = i * step;
@@ -392,7 +379,7 @@ fn pcm<E: Entropy>(e: &mut E, s: &Slice<'_>, pic: &mut Current, mb: usize) -> Re
     e.pcm(&mut samples)?;
     e.no_qp_delta();
     recon::pcm::<E::L>(pic, mb, &samples);
-    set_modes(pic, mb, 2);
+    pic.dc_modes(mb);
     inter::no_motion(pic, mb);
     residual::all_coded(pic, mb);
     if let Some(m) = pic.mbs.get_mut(mb) {

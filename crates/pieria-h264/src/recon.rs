@@ -10,102 +10,10 @@ use crate::slice::Slice;
 use crate::tables::{BLOCK_XY, chroma_qp_at};
 use crate::transform::{add_4x4, add_8x8, add_dc_4x4, chroma_dc_of, luma_dc_of};
 
-/// A macroblock's coefficients in raster order, all zero between macroblocks.
-#[derive(Debug, Clone)]
-pub(crate) struct Coeffs {
-    /// 4x4 luma blocks by `luma4x4BlkIdx`.
-    pub(crate) luma: [[i32; 16]; 16],
-    /// 8x8 luma blocks by `luma8x8BlkIdx`.
-    pub(crate) luma8: [[i32; 64]; 4],
-    /// Intra_16x16's DC terms, by the raster position of their blocks.
-    pub(crate) dc: [i32; 16],
-    pub(crate) dc_coded: bool,
-    /// Each chroma component's DC terms, by the raster position of their blocks.
-    pub(crate) chroma_dc: [[i32; 4]; 2],
-    /// Bit 0 for Cb's DC, bit 1 for Cr's.
-    pub(crate) chroma_dc_coded: u8,
-    /// Each chroma component's 4x4 blocks.
-    pub(crate) chroma: [[[i32; 16]; 4]; 2],
-    /// Each component's AC blocks with coefficients, a bit each.
-    pub(crate) chroma_coded: [u8; 2],
-    /// The luma 4x4 blocks with coefficients, by `luma4x4BlkIdx`; all four of an 8x8 block.
-    pub(crate) coded: u16,
-}
+mod coeffs;
 
-impl Default for Coeffs {
-    fn default() -> Self {
-        Self {
-            luma: [[0; 16]; 16],
-            luma8: [[0; 64]; 4],
-            dc: [0; 16],
-            dc_coded: false,
-            chroma_dc: [[0; 4]; 2],
-            chroma_dc_coded: 0,
-            chroma: [[[0; 16]; 4]; 2],
-            chroma_coded: [0; 2],
-            coded: 0,
-        }
-    }
-}
-
-impl Coeffs {
-    /// The luma blocks with coefficients as the deblocking filter takes them: bit `4 * y + x`.
-    pub(crate) fn nonzero(&self) -> u16 {
-        let mut out = 0;
-        for (blk, &(x, y)) in BLOCK_XY.iter().enumerate() {
-            if self.coded & (1 << blk) != 0 {
-                out |= 1 << (4 * y + x);
-            }
-        }
-        out
-    }
-
-    /// Whether every level and flag is zero, as between macroblocks.
-    pub(crate) fn is_clear(&self) -> bool {
-        let zero = |b: &[i32]| b.iter().all(|&v| v == 0);
-        self.luma.iter().all(|b| zero(b))
-            && self.luma8.iter().all(|b| zero(b))
-            && zero(&self.dc)
-            && self.chroma_dc.iter().all(|b| zero(b))
-            && self.chroma.iter().flatten().all(|b| zero(b))
-            && !self.dc_coded
-            && self.chroma_dc_coded == 0
-            && self.chroma_coded == [0; 2]
-            && self.coded == 0
-    }
-
-    /// Clears what a macroblock left, whose luma blocks were 8x8 if `t8` and 4x4 if not: the
-    /// blocks of the other size were never written.
-    fn clear(&mut self, t8: bool) {
-        if t8 {
-            for (b8, b) in self.luma8.iter_mut().enumerate() {
-                if self.coded & (0xF << (4 * b8)) != 0 {
-                    b.fill(0);
-                }
-            }
-        } else {
-            for (blk, b) in self.luma.iter_mut().enumerate() {
-                if self.coded & (1 << blk) != 0 {
-                    b.fill(0);
-                }
-            }
-        }
-        self.dc.fill(0);
-        self.chroma_dc = [[0; 4]; 2];
-        for (comp, blocks) in self.chroma.iter_mut().enumerate() {
-            let coded = self.chroma_coded.get(comp).copied().unwrap_or(0);
-            for (blk, b) in blocks.iter_mut().enumerate() {
-                if coded & (1 << blk) != 0 {
-                    b.fill(0);
-                }
-            }
-        }
-        self.dc_coded = false;
-        self.chroma_dc_coded = 0;
-        self.chroma_coded = [0; 2];
-        self.coded = 0;
-    }
-}
+pub(crate) use coeffs::Coeffs;
+use coeffs::ones;
 
 /// The luma plane of a picture of layout `L`.
 #[inline(always)]
@@ -186,6 +94,55 @@ fn edges<L: Layout>(
     }
 }
 
+/// [`edges`] of the block of `w` 4x4 blocks across at (`bx`, `by`) of a macroblock in raster
+/// order, its `before`-th, from the macroblock's own (`around`, [`edges`] of all of it): the
+/// samples a block inside predicts from are its macroblock's, there once the blocks before it
+/// are decoded, and those of a block at its side are the macroblock's own neighbours', so one
+/// search a macroblock serves its blocks.
+#[inline(always)]
+fn edges_within(around: Edges, (bx, by, w): (usize, usize, usize), before: u8) -> Edges {
+    let top_right = match by.checked_sub(1) {
+        None if bx + w < 4 => around.top,
+        None => around.top_right,
+        // Right of the macroblock nothing is decoded yet.
+        Some(_) if bx + w >= 4 => false,
+        Some(above) => crate::tables::BLOCK_INDEX
+            .get(above * 4 + bx + w)
+            .is_some_and(|&index| index < before),
+    };
+    Edges {
+        left: bx != 0 || around.left,
+        top: by != 0 || around.top,
+        top_right,
+        top_left: match (bx != 0, by != 0) {
+            (true, true) => true,
+            (false, true) => around.left,
+            (true, false) => around.top,
+            (false, false) => around.top_left,
+        },
+    }
+}
+
+/// [`edges`] of a block of macroblock `mb`, whose first 4x4 block is (`mx`, `my`) of the grid:
+/// from the macroblock's own (`around`) in raster order, searched for in an MBAFF frame.
+#[inline(always)]
+fn edges_of<L: Layout>(
+    s: &Slice<'_>,
+    pic: &Current,
+    (mb, mx, my): (usize, usize, usize),
+    around: Option<Edges>,
+    (bx, by, w): (usize, usize, usize),
+    before: u8,
+) -> Edges {
+    let searched = || edges::<L>(s, pic, mb, (mx + bx, my + by, w), before);
+    let Some(around) = around else {
+        return searched();
+    };
+    let found = edges_within(around, (bx, by, w), before);
+    debug_assert_eq!(found, searched(), "block {before} of macroblock {mb}");
+    found
+}
+
 /// Whether the samples left of the block of `w` 4x4 blocks down at grid row `y` of macroblock
 /// `mb`, on the left of an MBAFF frame's macroblock, are there for intra prediction: a frame
 /// macroblock's may come from both macroblocks of a field pair, and a field macroblock's from
@@ -245,10 +202,11 @@ pub(crate) fn macroblock<L: Layout>(
 /// Intra_4x4: each block predicted from the ones before it, then its residual added.
 fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (mx, my) = pic.first_block(mb);
+    let around = (!L::PAIRS).then(|| edges::<L>(s, pic, mb, (mx, my, 4), 0));
     for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
         let (bx, by) = (usize::from(bx), usize::from(by));
-        let edges = edges::<L>(s, pic, mb, (mx + bx, my + by, 1), blk as u8);
+        let edges = edges_of::<L>(s, pic, (mb, mx, my), around, (bx, by, 1), blk as u8);
         let mode = pic
             .modes
             .get((my + by) * pic.w4() + mx + bx)
@@ -267,10 +225,11 @@ fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
 /// Intra_8x8: each 8x8 block predicted, then its residual added.
 fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (mx, my) = pic.first_block(mb);
+    let around = (!L::PAIRS).then(|| edges::<L>(s, pic, mb, (mx, my, 4), 0));
     for b8 in 0..4 {
         let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
-        let edges = edges::<L>(s, pic, mb, (mx + bx, my + by, 2), (4 * b8) as u8);
+        let edges = edges_of::<L>(s, pic, (mb, mx, my), around, (bx, by, 2), (4 * b8) as u8);
         let mode = pic
             .modes
             .get((my + by) * pic.w4() + mx + bx)
@@ -296,7 +255,7 @@ fn intra_16x16<L: Layout>(
     c: &mut Coeffs,
 ) {
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (mx, my) = pic.first_block(mb);
     let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
     let at = luma_at(origin, 0, 0);
     intra::predict_square::<16>(luma_of::<L>(pic), at, mode, edges);
@@ -323,6 +282,9 @@ fn intra_16x16<L: Layout>(
 
 /// An inter macroblock's luma residual: 4x4 or 8x8 blocks, `t8` for 8x8.
 fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coeffs) {
+    if c.coded == 0 {
+        return;
+    }
     let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     if t8 {
         for b8 in 0..4 {
@@ -336,11 +298,9 @@ fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coef
         }
         return;
     }
-    for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
-        let at = luma_at(origin, usize::from(bx), usize::from(by));
-        if c.coded & (1 << blk) != 0
-            && let Some(block) = c.luma.get(blk)
-        {
+    for blk in ones(c.coded) {
+        if let (Some(block), Some(&(bx, by))) = (c.luma.get(blk), BLOCK_XY.get(blk)) {
+            let at = luma_at(origin, usize::from(bx), usize::from(by));
             add_4x4(block, luma_of::<L>(pic), at.offset, at.stride);
         }
     }
@@ -355,8 +315,16 @@ fn chroma<L: Layout>(
     qp: u8,
     c: &mut Coeffs,
 ) {
-    let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
-    let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
+    if !intra && c.chroma_dc_coded == 0 && c.chroma_coded == [0; 2] {
+        return;
+    }
+    // Only an intra macroblock's prediction asks what is around it.
+    let edges = if intra {
+        let (mx, my) = pic.first_block(mb);
+        edges::<L>(s, pic, mb, (mx, my, 4), 0)
+    } else {
+        Edges::default()
+    };
     let (offset, stride) = pic.held_in::<L>(mb, pic.planes.width / 2, 8);
     let at = At { offset, stride };
     let mode = pic.mb(mb).chroma_mode;

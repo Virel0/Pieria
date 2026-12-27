@@ -123,25 +123,45 @@ fn params(qp_av: i32, (offset_a, offset_b): (i8, i8)) -> Params {
 /// mostly share them, and each asks for three sets.
 struct Table {
     offsets: (i8, i8),
-    by_qp: [Params; 52],
+    /// From average QP −[`BELOW`] on: a chroma QP at 9 or 10 bits may be below 0.
+    by_qp: [Params; 64],
 }
+
+/// How far below 0 a chroma QP goes (`QpBdOffset` at 10 bits, 7.4.2.1.1).
+const BELOW: i32 = 12;
 
 impl Table {
     /// The table for `offsets`.
     fn new(offsets: (i8, i8)) -> Self {
         Self {
             offsets,
-            by_qp: std::array::from_fn(|qp| params(qp as i32, offsets)),
+            by_qp: std::array::from_fn(|qp| params(qp as i32 - BELOW, offsets)),
         }
+    }
+
+    /// Whether no edge inside macroblock `m`, at its `QPY` and chroma QP offsets, has a
+    /// sample to filter, nor one between two such macroblocks: α or β is 0 up to index 15 (table
+    /// 8-16), where no difference is below it. A chroma QP is at most `QPY` and its offset (table
+    /// 8-15), and an average of two at most the larger.
+    #[inline]
+    fn idle(&self, m: &MbInfo) -> bool {
+        let [cb, cr] = m.chroma_offsets.map(i32::from);
+        let index = qp(m) + cb.max(cr).max(0);
+        let (a, b) = self.offsets;
+        index + i32::from(a.min(b)) < 16
     }
 
     /// [`params`] at average QP `qp_av`.
     #[inline(always)]
-    fn at(&self, qp_av: i32) -> Params {
-        let known = usize::try_from(qp_av).ok().and_then(|i| self.by_qp.get(i));
-        known
-            .copied()
-            .unwrap_or_else(|| params(qp_av, self.offsets))
+    fn at(&self, qp_av: i32) -> &Params {
+        const NOTHING: &Params = &Params {
+            alpha: 0,
+            beta: 0,
+            tc0: [-1; 8],
+        };
+        debug_assert!((-BELOW..=51).contains(&qp_av), "average QP {qp_av}");
+        let place = (qp_av + BELOW) as usize & 63;
+        self.by_qp.get(place).unwrap_or(NOTHING)
     }
 }
 
@@ -151,10 +171,10 @@ impl Table {
 /// quarter or on none (only an intra macroblock gives 4, to the whole edge it is on). Each
 /// quarter's tC0 is spread over its lanes by a multiplication.
 #[inline]
-fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
+fn lanes(bs: [u8; 4], p: [&Params; 2], chroma: bool) -> Edge {
     let [b0, b1, b2, b3] = bs;
     let [lo, hi] = if chroma {
-        [&p[0], &p[1]].map(|p| {
+        p.map(|p| {
             let quarters = [p.tc0(b0), 0, p.tc0(b1), 0, p.tc0(b2), 0, p.tc0(b3), 0];
             u64::from_le_bytes(quarters) * 0x0101
         })
@@ -162,7 +182,7 @@ fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
         let pair = |p: &Params, a: u8, b: u8| {
             (u64::from(p.tc0(a)) | u64::from(p.tc0(b)) << 32) * 0x0101_0101
         };
-        [pair(&p[0], b0, b1), pair(&p[1], b2, b3)]
+        [pair(p[0], b0, b1), pair(p[1], b2, b3)]
     };
     let tc0 = (u128::from(lo) | u128::from(hi) << 64).to_le_bytes();
     Edge {
@@ -176,7 +196,8 @@ fn lanes(bs: [u8; 4], p: &[Params; 2], chroma: bool) -> Edge {
 /// [`lanes`] at average QP `qp_av` for lanes 0 to 7 and for lanes 8 to 15 and the slice's
 /// offsets.
 fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
-    lanes(bs, &qp_av.map(|qp| params(qp, offsets)), chroma)
+    let [lo, hi] = qp_av.map(|qp| params(qp, offsets));
+    lanes(bs, [&lo, &hi], chroma)
 }
 
 /// Filters a luma edge of the picture, whose lines are `stride` apart, `q0` being the first sample
@@ -253,7 +274,9 @@ fn macroblock<S: Kept>(
     // Within the planes as held, which may start below the picture's top.
     let (luma_base, chroma_base) = (pic.planes.base(width, 16), pic.planes.base(cw, 8));
     let inner_luma = [table.at(qp(q)); 2];
-    let inner_chroma = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(q, q, comp)));
+    let inner_chroma = q
+        .chroma_offsets
+        .map(|offset| table.at(chroma_qpc::<S>(qp(q), i32::from(offset))));
     for (dir, (edges, p)) in bs.iter().zip(outer).enumerate() {
         let vertical = dir == 0;
         for (k, &b) in edges.iter().enumerate() {
@@ -262,9 +285,9 @@ fn macroblock<S: Kept>(
             }
             let alike = k != 0 || (qp(p) == qp(q) && p.chroma_offsets == q.chroma_offsets);
             let e = if alike {
-                lanes(b, &inner_luma, false)
+                lanes(b, inner_luma, false)
             } else {
-                lanes(b, &[table.at((qp(p) + qp(q) + 1) >> 1); 2], false)
+                lanes(b, [table.at((qp(p) + qp(q) + 1) >> 1); 2], false)
             };
             let (q0, c0) = if vertical {
                 (my * width + mx + 4 * k, (my / 2) * cw + mx / 2 + 2 * k)
@@ -277,10 +300,10 @@ fn macroblock<S: Kept>(
                 continue;
             }
             let e = if alike {
-                lanes(b, &inner_chroma, true)
+                lanes(b, inner_chroma, true)
             } else {
                 let across = [0, 1].map(|comp| table.at(chroma_qp_av::<S>(p, q, comp)));
-                lanes(b, &across, true)
+                lanes(b, across, true)
             };
             chroma::<S>(pic, c0, cw, vertical, &e);
         }
@@ -307,30 +330,38 @@ fn rows_of<S: Kept>(pic: &mut Current, range: std::ops::Range<usize>) {
         if m.kind == Kind::None || m.filter.0 == 1 {
             continue;
         }
-        let across = |pic: &Current, n: Option<usize>| {
-            let other = pic.mb(n?);
-            (other.kind != Kind::None && (m.filter.0 != 2 || other.slice == m.slice))
-                .then_some(other)
-        };
-        let left = across(pic, (mx != 0).then(|| mb - 1));
-        let top = across(pic, mb.checked_sub(mbs_x));
-        let origin = (mx * 4, my * 4);
-        let bs = strength::macroblock(pic, (&m, origin), [left.as_ref(), top.as_ref()]);
-        if bs == [[[0; 4]; 4]; 2] {
-            continue;
-        }
         let offsets = (m.filter.1, m.filter.2);
         let table = match &mut table {
             Some(t) if t.offsets == offsets => t,
             other => other.insert(Table::new(offsets)),
         };
-        macroblock::<S>(
-            pic,
-            (origin, &m),
-            [&left.unwrap_or(m), &top.unwrap_or(m)],
-            &bs,
-            table,
-        );
+        // Where nothing filters at the macroblock's QPs its inner edges are left out, and so is an
+        // outer edge where nothing does at those of the macroblock across either.
+        let quiet = table.idle(&m);
+        let across = |n: Option<usize>| {
+            let other = pic.mbs.get(n?)?;
+            let filtered = other.kind != Kind::None
+                && (m.filter.0 != 2 || other.slice == m.slice)
+                && !(quiet && table.idle(other));
+            filtered.then_some(other)
+        };
+        let outer = [
+            across((mx != 0).then(|| mb - 1)),
+            across(mb.checked_sub(mbs_x)),
+        ];
+        if quiet && outer.iter().all(Option::is_none) {
+            continue;
+        }
+        let origin = (mx * 4, my * 4);
+        let mut bs = strength::macroblock(pic, (&m, origin), outer);
+        if quiet {
+            bs = bs.map(|[first, ..]| [first, [0; 4], [0; 4], [0; 4]]);
+        }
+        if bs == [[[0; 4]; 4]; 2] {
+            continue;
+        }
+        let [left, top] = outer.map(|p| p.copied().unwrap_or(m));
+        macroblock::<S>(pic, (origin, &m), [&left, &top], &bs, table);
     }
 }
 

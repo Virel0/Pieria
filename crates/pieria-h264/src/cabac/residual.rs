@@ -94,15 +94,14 @@ impl<L: Layout> Cabac<'_, L> {
                     _ => 1,
                 };
                 let term = |above| {
-                    let n = pic.neighbour::<L>(at.mb, above, at.slice);
-                    Self::coded_term(n, pic, at, |n| {
-                        let m = pic.mb(n);
-                        let there = match block {
-                            Block::LumaDc => m.kind == Kind::I16x16,
-                            _ => !m.kind.skip() && m.cbp >> 4 != 0,
-                        };
-                        there && m.dc_coded & bit != 0
-                    })
+                    let Some(m) = pic.next_to::<L>(at, above) else {
+                        return at.intra;
+                    };
+                    let there = match block {
+                        Block::LumaDc => m.kind == Kind::I16x16,
+                        _ => !m.kind.skip() && m.cbp >> 4 != 0,
+                    };
+                    m.kind == Kind::Pcm || (there && m.dc_coded & bit != 0)
                 };
                 (term(false), term(true))
             }

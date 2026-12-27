@@ -6,7 +6,7 @@
 //! look at its slice says whether they are there; in an MBAFF frame the answer is kept while
 //! the macroblock is decoded ([`crate::neighbours::Seen`]) and found once.
 
-use super::{Current, Layout};
+use super::{Current, Layout, MbInfo};
 use crate::layer::Here;
 use crate::neighbours::{locate_at, seen};
 
@@ -39,6 +39,22 @@ impl Current {
         };
         n.and_then(|n| self.mbs.get(n))
             .is_some_and(|m| m.slice == at.slice)
+    }
+
+    /// The macroblock left of the one at `at` (`above` the one above it), if it is there:
+    /// [`Current::neighbour`], from what the macroblock knows of its place.
+    #[inline(always)]
+    pub(crate) fn next_to<L: Layout>(&self, at: Here, above: bool) -> Option<&MbInfo> {
+        let n = if L::PAIRS {
+            self.neighbour::<L>(at.mb, above, at.slice)?
+        } else if above {
+            at.mb.checked_sub(self.mbs_x)?
+        } else if at.first.0 == 0 {
+            return None;
+        } else {
+            at.mb.checked_sub(1)?
+        };
+        self.mbs.get(n).filter(|m| m.slice == at.slice)
     }
 
     /// The luma 4x4 block left of the macroblock's row `row` of blocks, 0 to 3: the macroblock

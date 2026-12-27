@@ -254,6 +254,75 @@ fn interpolation_matches_its_twins_on_a_few_windows() {
     }
 }
 
+/// The quarter samples against their twin at every vector with one, block size and round, each
+/// window whole and cut after the last sample needed.
+#[test]
+fn quarter_samples_match_their_twin() {
+    let mut seed = 0x85EB_CA6Bu32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let quarters = || {
+        (0..16)
+            .map(|i| (i % 4, i / 4))
+            .filter(|(fx, fy)| (fx | fy) % 2 == 1)
+    };
+    for round in 0..if cfg!(miri) { 1 } else { 300 } {
+        let win: [u8; 504] = window_bytes(round, &mut next);
+        let before: [u8; 256] = window_bytes(round + 1, &mut next);
+        for wh in [(16, 16), (16, 8), (8, 16), (8, 8), (8, 4), (4, 8), (4, 4)] {
+            for (src, at) in sources(&win, wh.1 + 5, wh.0 + 5)
+                .into_iter()
+                .flat_map(|src| quarters().map(move |at| (src, at)))
+            {
+                let (mut a, mut b) = (before, before);
+                luma_quarter(src, at, wh, &mut a);
+                interp::quarter_twin(src, at, wh, &mut b);
+                assert_eq!(a, b, "{wh:?} at {at:?}");
+            }
+        }
+    }
+}
+
+/// Both chroma components' prediction together against the twin of each by itself, at every
+/// eighth of a sample and block size, each from a window of its own, whole and cut after the last
+/// sample needed.
+#[test]
+fn chroma_pairs_match_their_twins_at_every_eighth() {
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let rounds = if cfg!(miri) { 1 } else { 20 };
+    for round in 0..rounds {
+        let windows: [[u8; 216]; 2] =
+            std::array::from_fn(|comp| window_bytes(round + comp, &mut next));
+        let before: [u8; 64] = window_bytes(round + 1, &mut next);
+        for eighths in (0..64u16).map(|i| (i % 8, i / 8)) {
+            for (w, h) in [(8, 8), (8, 4), (4, 8), (4, 4), (4, 2), (2, 4), (2, 2)] {
+                let [cb, cr] = windows.each_ref().map(|win| sources(win, h + 1, w + 1));
+                for (cb, cr) in cb.into_iter().zip(cr) {
+                    let mut pair = [before; 2];
+                    let [a, b] = &mut pair;
+                    chroma_pair([cb, cr], eighths, (w, h), [a, b]);
+                    let twins = [cb, cr].map(|src| {
+                        let mut out = before;
+                        interp::chroma_twin(src, interp::weights(eighths), (w, h), &mut out);
+                        out
+                    });
+                    assert_eq!(pair, twins, "chroma {w}x{h} {eighths:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The 4x4 transform's sums at the ends of 16 bits and past them, on samples at both ends:
 /// where the vector code narrows with saturation and the twin clips.
 #[test]

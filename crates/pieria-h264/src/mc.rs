@@ -6,33 +6,22 @@
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
 use crate::mbtype::Shape;
-use crate::picture::{Current, held};
+use crate::picture::{Current, Split, held};
 use crate::sample::{Kept, Nine, Ten};
 use crate::simd;
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
-use crate::weights::{Weight, Weights};
 
 pub(crate) mod interp;
 mod put;
 mod whole;
 
+#[cfg(test)]
+use crate::weights::Weight;
 use interp::Whole;
 #[cfg(test)]
 use put::put;
-use put::{Area, plain, put_of};
-
-/// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
-fn lines_of<'a, S>(
-    plane: &'a [S],
-    width: usize,
-    (first, step): (usize, usize),
-) -> impl Fn(usize) -> &'a [S] {
-    move |y| {
-        let at = (first + y * step) * width;
-        plane.get(at..at + width).unwrap_or_default()
-    }
-}
+use put::{Area, put_of, weights_of};
 
 /// Where a block is predicted from and to: its luma place in the picture, its luma vector and
 /// chroma vector, and its luma size.
@@ -91,6 +80,27 @@ fn straight<S: Kept>(
     }
 }
 
+/// The luma prediction of block `f` from `view` a line at a time: of a block that reaches past
+/// the picture's edge, or of a picture woven from two fields.
+#[cold]
+#[inline(never)]
+fn luma_apart<S: Kept>(view: View<'_>, f: Fetch, out: &mut [S; 256]) {
+    let lines = (|y| view.luma(y), None);
+    interp::luma_lines(lines, view.size(), f.at, f.mv, f.size, out);
+}
+
+/// [`luma_apart`] for both chroma components.
+#[cold]
+#[inline(never)]
+fn chroma_apart<S: Kept>(view: View<'_>, f: Fetch, out: [&mut [S; 64]; 2]) {
+    let (width, height) = view.size();
+    let (at, size) = ((f.at.0 / 2, f.at.1 / 2), (f.size.0 / 2, f.size.1 / 2));
+    for (comp, out) in out.into_iter().enumerate() {
+        let lines = (|y| view.chroma(comp, y), None);
+        interp::chroma_lines(lines, (width / 2, height / 2), at, f.mvc, size, out);
+    }
+}
+
 /// The luma and chroma predictions of a block from `view`, into `l`, `cb` and `cr`; or, for a
 /// plane `to` allows it for, at a whole-sample vector and with the reference's plane held
 /// whole and the block inside it, straight into the picture. Says which planes were written
@@ -115,13 +125,13 @@ fn fetch<S: Kept>(
         _ => None,
     };
     let mut done = [false; 3];
+    let mut made = [false; 2];
     if let Some(([py, pcb, pcr], lines)) = whole {
         let held = |data, width: usize| Whole {
             data,
             first: lines.0 * width,
             stride: lines.1 * width,
         };
-        let plane = |data, width: usize| (lines_of(data, width, lines), Some(held(data, width)));
         if let Some(to) = to {
             let [dy, dcb, dcr] = to.planes;
             let [la, ca] = to.areas;
@@ -141,22 +151,17 @@ fn fetch<S: Kept>(
                 done[2] = to.chroma[1] && straight(dcr, ca, held(pcr, cw), (cw, ch), from);
             }
         }
-        if !done[0] {
-            interp::luma_lines(plane(py, size.0), size, (x, y), f.mv, (w, h), l);
-        }
-        if !done[1] {
-            interp::chroma_lines(plane(pcb, cw), (cw, ch), at, f.mvc, csize, cb);
-        }
-        if !done[2] {
-            interp::chroma_lines(plane(pcr, cw), (cw, ch), at, f.mvc, csize, cr);
-        }
-    } else {
-        let luma = (|y| view.luma(y), None);
-        interp::luma_lines(luma, size, (x, y), f.mv, (w, h), l);
-        let cb_lines = (|y| view.chroma(0, y), None);
-        interp::chroma_lines(cb_lines, (cw, ch), at, f.mvc, csize, cb);
-        let cr_lines = (|y| view.chroma(1, y), None);
-        interp::chroma_lines(cr_lines, (cw, ch), at, f.mvc, csize, cr);
+        made[0] = done[0] || interp::luma_held(held(py, size.0), size, (x, y), f.mv, (w, h), l);
+        made[1] = (done[1] && done[2]) || {
+            let planes = [held(pcb, cw), held(pcr, cw)];
+            interp::chroma_held(planes, (cw, ch), at, f.mvc, csize, [cb, cr])
+        };
+    }
+    if !made[0] {
+        luma_apart(view, f, l);
+    }
+    if !made[1] {
+        chroma_apart(view, f, [cb, cr]);
     }
     done
 }
@@ -216,7 +221,7 @@ fn place(
     let width = pic.planes.width;
     match s.mb_parity {
         Some(_) => {
-            let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+            let (mx, my) = pic.column_row(mb);
             let (rx, ry) = (bx - 4 * mx, by - 4 * my);
             let ((l, ls), (c, cs)) = (pic.place(mb, width, 16), pic.place(mb, width / 2, 8));
             let at = (
@@ -231,38 +236,6 @@ fn place(
             (4 * bx, 4 * by, luma, chroma)
         }
     }
-}
-
-/// The weights of luma, Cb and Cr for a block predicted from references `refs` of the lists,
-/// the pictures `pics` where the lists have them: None for a plane they change nothing of.
-fn weights_of<S: Kept>(
-    s: &Slice<'_>,
-    refs: [i8; 2],
-    pics: [Option<&RefPic<'_>>; 2],
-) -> [Option<Weight>; 3] {
-    let [r0, r1] = refs;
-    let [p0, p1] = pics;
-    let used = (p0.is_some(), p1.is_some());
-    let work_out = || {
-        // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
-        let wrefs = match s.mb_parity {
-            Some(_) => refs.map(|r| r >> 1),
-            None => refs,
-        };
-        let wt = s.weights.of(0, wrefs, pics, s.mb_poc());
-        let [cb_wt, cr_wt] = chroma_weights(s, wt, wrefs, pics);
-        [wt, cb_wt, cr_wt].map(|w| w.filter(|w| !plain(w, used)).map(Weight::at_depth::<S>))
-    };
-    // The slice has most blocks' weights settled, but for field macroblocks of MBAFF frames,
-    // whose references are fields the slice's lists don't name.
-    let settled = match (s.mb_parity, used) {
-        (None, (true, true)) => s.settled.of(refs),
-        (None, (true, false)) => s.settled.of([r0, -1]),
-        (None, (false, true)) => s.settled.of([-1, r1]),
-        _ => None,
-    };
-    debug_assert!(settled.is_none_or(|w| w == work_out()), "weights settled");
-    settled.unwrap_or_else(work_out)
 }
 
 /// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
@@ -291,12 +264,23 @@ fn block<S: Kept>(
     let width = pic.planes.width;
     let current = s.mb_parity.or(parity(s.structure));
     let [r0, r1] = refs;
-    let (u0, u1) = (s.reference(0, r0), s.reference(1, r1));
+    // The lists' own entries, but for a field macroblock of an MBAFF frame, whose references are
+    // fields of them.
+    let fields = match s.mb_parity {
+        Some(_) => [s.reference(0, r0), s.reference(1, r1)],
+        None => [None; 2],
+    };
+    let named = |list: usize, r: i8| s.refs.get(list)?.get(usize::try_from(r).ok()?);
+    let [u0, u1] = match s.mb_parity {
+        Some(_) => fields.each_ref().map(Option::as_ref),
+        None => [named(0, r0), named(1, r1)],
+    };
     if u0.is_none() && u1.is_none() {
         return;
     }
     let used = (u0.is_some(), u1.is_some());
-    let weights = weights_of::<S>(s, refs, [u0.as_ref(), u1.as_ref()]);
+    let mut own = [None; 3];
+    let weights = weights_of::<S>(s, refs, [u0, u1], &mut own);
     // The planes as held may start below the picture's top (`Planes::base`).
     let areas = [
         Area {
@@ -316,8 +300,8 @@ fn block<S: Kept>(
     // reference's own samples too, they are copied with no prediction between.
     let alone = used.0 != used.1;
     let mut done = [false; 3];
-    for (list, rp) in [u0, u1].into_iter().enumerate() {
-        let Some(rp) = rp else {
+    for list in 0..2 {
+        let Some(rp) = (if list == 0 { u0 } else { u1 }) else {
             continue;
         };
         let mv = mvs
@@ -331,7 +315,7 @@ fn block<S: Kept>(
         if let (Some(l), Some(cb), Some(cr)) =
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
-            let mvc = chroma_vector(mv, current, &rp);
+            let mvc = chroma_vector(mv, current, rp);
             let f = Fetch {
                 at: (x, y),
                 mv,
@@ -351,40 +335,18 @@ fn block<S: Kept>(
     let [to_y, to_cb, to_cr] = S::planes_mut(&mut pic.planes);
     let [l0, l1] = &p.luma;
     let [luma, chroma] = areas;
-    let [wt, cb_wt, cr_wt] = &weights;
+    let [wt, cb_wt, cr_wt] = weights;
     if !done[0] {
-        put_of::<S, 16>(to_y, luma, (l0, l1), used, wt.as_ref());
+        put_of::<S, 16>(to_y, luma, (l0, l1), used, wt);
     }
     let [c0, c1] = &p.cb;
     if !done[1] {
-        put_of::<S, 8>(to_cb, chroma, (c0, c1), used, cb_wt.as_ref());
+        put_of::<S, 8>(to_cb, chroma, (c0, c1), used, cb_wt);
     }
     let [c0, c1] = &p.cr;
     if !done[2] {
-        put_of::<S, 8>(to_cr, chroma, (c0, c1), used, cr_wt.as_ref());
+        put_of::<S, 8>(to_cr, chroma, (c0, c1), used, cr_wt);
     }
-}
-
-/// The weights of Cb and of Cr for a block whose luma weights are `luma`, predicted from
-/// references `r` of the lists, the pictures `refs`. Only explicit weights differ between the
-/// planes: implicit ones, which take a division to work out, and the default serve the three.
-fn chroma_weights(
-    s: &Slice<'_>,
-    luma: Option<Weight>,
-    r: [i8; 2],
-    refs: [Option<&RefPic<'_>>; 2],
-) -> [Option<Weight>; 2] {
-    let each = || [1, 2].map(|plane| s.weights.of(plane, r, refs, s.mb_poc()));
-    let weights = match s.weights {
-        Weights::Explicit(_) => each(),
-        _ => [luma; 2],
-    };
-    debug_assert_eq!(
-        weights,
-        each(),
-        "the chroma planes' weights, each worked out"
-    );
-    weights
 }
 
 /// Whether the `n` x `n` 4x4 blocks from block (`x`, `y`) of the grid, `n` 2 or 4 and the
@@ -429,7 +391,7 @@ fn macroblock<S: Kept>(
     shape: Option<Shape>,
     p: &mut Preds<S>,
 ) {
-    let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let (ox, oy) = pic.first_block(mb);
     match shape {
         Some(Shape::Whole) => {
             if !whole::copied::<S>(s, pic, (ox, oy)) {
@@ -460,13 +422,15 @@ fn macroblock<S: Kept>(
         block(s, pic, (mb, ox, oy), (16, 16), p);
         return;
     }
+    let eights = pic.mb(mb).split == Split::Eights;
     for b8 in 0..4 {
         let (bx, by) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
-        let whole = one_motion(pic, (bx, by), 2).unwrap_or_else(|| {
-            [(1, 0), (0, 1), (1, 1)]
-                .iter()
-                .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)))
-        });
+        let whole = eights
+            || one_motion(pic, (bx, by), 2).unwrap_or_else(|| {
+                [(1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)))
+            });
         if whole {
             block(s, pic, (mb, bx, by), (8, 8), p);
         } else {
