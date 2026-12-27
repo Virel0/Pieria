@@ -38,7 +38,14 @@ pub(in crate::simd) fn chroma_pair(
                     }
                 }
             }
-            4 => predict::<4, 0, 2>([cut(cb), cut(cr)], eighths, h, [to_cb, to_cr]),
+            4 => {
+                let rows = (h == 4).then(|| [cb, cr].map(Checked::<5, false>::of));
+                if let Some([Some(a), Some(b)]) = rows {
+                    predict::<4, 4, 2>([a, b], eighths, 0, [to_cb, to_cr]);
+                } else {
+                    predict::<4, 0, 2>([cut(cb), cut(cr)], eighths, h, [to_cb, to_cr]);
+                }
+            }
             _ => predict::<2, 0, 2>([cut(cb), cut(cr)], eighths, h, [to_cb, to_cr]),
         }
     }
