@@ -1,7 +1,8 @@
 //! Code translated from another project keeps that project's notice
 //! (`docs/decisions/dependency-licences.md`): every file the decision's table of translated code
 //! names starts with a copyright line and a permission notice, and every source file that says in
-//! its opening comments it was translated from the Khronos registry is in that table.
+//! its opening comments it was translated from the Khronos registry is in that table. The notices
+//! `pieria licences` prints are those of the libraries `Cargo.lock` gives.
 
 #![allow(
     clippy::unwrap_used,
@@ -93,4 +94,45 @@ fn code_from_the_khronos_registry_is_listed() {
             );
         }
     }
+}
+
+/// The packages `Cargo.lock` takes from the registry, as "name version".
+fn locked() -> Vec<String> {
+    let text = fs::read_to_string(root().join("Cargo.lock")).unwrap();
+    text.split("[[package]]")
+        .filter(|p| p.contains("source = \"registry+"))
+        .map(|p| {
+            let value = |key: &str| {
+                let line = p.lines().find(|l| l.starts_with(key)).unwrap();
+                line.split('"').nth(1).unwrap()
+            };
+            format!("{} {}", value("name = "), value("version = "))
+        })
+        .collect()
+}
+
+#[test]
+fn every_library_has_its_notice_or_is_not_linked() {
+    let folder = root().join("crates/pieria-cli/src/licences");
+    let read = |name| fs::read_to_string(folder.join(name)).unwrap();
+    let mut noted: Vec<String> = read("linked.txt")
+        .lines()
+        .filter_map(|l| l.strip_prefix("- ")?.split_once(": "))
+        .map(|(name, _)| name.to_owned())
+        // The standard library, its crates and the headers come without a version.
+        .filter(|name| name.split_once(' ').is_some_and(|(_, v)| is_version(v)))
+        .collect();
+    assert!(noted.len() > 30, "{noted:?}");
+    noted.extend(read("not-linked.txt").lines().map(str::to_owned));
+    noted.sort_unstable();
+    let mut locked = locked();
+    locked.sort_unstable();
+    assert_eq!(
+        noted, locked,
+        "the notices aren't of what Cargo.lock has; run: python3 release/notices.py"
+    );
+}
+
+fn is_version(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit()) && !text.contains(' ')
 }
