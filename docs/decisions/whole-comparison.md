@@ -1,0 +1,35 @@
+Decision: Before a host hands a job to Pieria instead of ffmpeg, the job is in `bench/compare.py`,
+and its row there says how the two compare. The script runs each job a media server asks for
+through both, on files `bench/compare_files.py` makes from one freely licensed film:
+
+    python3 bench/compare_files.py --film FILM --out DIR
+    python3 bench/compare.py --pieria target/release/pieria --files DIR --film FILM --results R
+    python3 bench/compare.py --results R --table
+
+- **The ffmpeg side** is the command the host runs, with its options, not the fastest ffmpeg could
+  do. Both sides take their default thread counts.
+- **The target** of every job is the speed rule's (`speed-and-memory.md`): no more wall time and
+  no more peak memory than ffmpeg, and a right answer. The table calls a difference under 3 % level,
+  as runs of one program differ by about that.
+- **Right** is checked for each kind of job: facts, times and cues equal to ffmpeg's; lossless sound
+  and decoded video bit for bit; a level within 0.1 LU of ffmpeg's `ebur128`; a transcode with as many
+  pictures, at the same size, with an SSIM no more than 0.02 below ffmpeg's. Where the two are free
+  to differ (AC-3's noise, a resampler's filter), the check says by how much they may.
+- **Bits are matched:** both encoders are given a bit rate, and Pieria's is adjusted until both
+  write the same number of bytes within 1 %, or a job could look fast by writing less.
+- **A run counts** only if other programs left the machine alone, on Linux, where the system tells.
+  ffmpeg is started under another name, as some systems give a program called `ffmpeg` less
+  processor time.
+- **What Pieria doesn't handle** stays in the table as "not handled", so it can't be forgotten.
+- GPU rows compare the ways a host would use the same card: VA-API on both sides, or NVENC on both
+  with Vulkan Video decoding for Pieria and CUDA for ffmpeg. The script runs a command of the user's after
+  every GPU run and stops if it fails, to look for driver faults before going on.
+
+Left out: hosts' image jobs (cropping artwork, picking colours), which Pieria doesn't do; VC-1,
+as no free encoder makes a test file; and Dolby Vision, whose files aren't free.
+
+Why: Parts were timed one by one as they were written, each with its own files and commands.
+Nothing showed what a host would gain or lose by switching, and nothing noticed when a job had
+no measurement at all.
+
+Date: 2026-12-27
