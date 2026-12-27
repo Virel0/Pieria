@@ -537,6 +537,38 @@ fn picture_packets(file: &[u8], from: usize) -> Vec<usize> {
 }
 
 #[test]
+fn m2ts_keeps_a_lead_that_reaches_the_tables_when_the_window_has_room() {
+    for padding in [700, 1000, 1800] {
+        let (mut file, middle) = movie(false);
+        let request = [
+            "segment-source",
+            "0",
+            "1",
+            "62080000000",
+            "62720000000",
+            "--m2ts-window",
+        ];
+        let expected = serve(&request, &file);
+        let pictures = picture_packets(&file, middle);
+        // The program tables come 0.24 s before the requested picture,
+        // not right in front of it.
+        let (tables, early) = (pictures[16] - 2 * 192, pictures[10]);
+        assert!(file[tables + 5] & 31 == 0 && file[tables + 6] == 0);
+        file[early..pictures[16]].rotate_right(2 * 192);
+        // Both groups and the lead still fit well within one window.
+        let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
+        null.extend_from_slice(&[255; 184]);
+        for at in picture_packets(&file, middle).into_iter().take(32).rev() {
+            file.splice(at + 192..at + 192, null.repeat(padding));
+        }
+        assert!(
+            exchange(&request, &file).is_ok_and(|cut| cut == expected),
+            "{padding} packets a picture"
+        );
+    }
+}
+
+#[test]
 fn m2ts_keeps_the_lead_it_found_when_a_later_probe_says_nothing() {
     let (mut file, middle) = movie(false);
     let request = [
@@ -563,4 +595,35 @@ fn m2ts_keeps_the_lead_it_found_when_a_later_probe_says_nothing() {
         file.splice(at + 192..at + 192, null.repeat(200));
     }
     assert!(exchange(&request, &file).is_ok_and(|cut| cut == expected));
+}
+
+#[test]
+fn m2ts_keeps_the_longer_lead_when_the_search_runs_out_of_bytes() {
+    // The tables come 0.28 s before the requested picture and each picture
+    // of the group before takes most of a MiB, so the search spends all
+    // its bytes: before it settles, or while it checks what it settled on.
+    for (padding, tail) in [(5100, 13312), (3500, 30000)] {
+        let (mut file, middle) = movie(false);
+        let request = [
+            "segment-source",
+            "0",
+            "1",
+            "62080000000",
+            "62720000000",
+            "--m2ts-window",
+        ];
+        let expected = serve(&request, &file);
+        let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
+        null.extend_from_slice(&[255; 184]);
+        file.extend(null.repeat(tail));
+        let pictures = picture_packets(&file, middle);
+        file[pictures[9]..pictures[16]].rotate_right(2 * 192);
+        for &at in picture_packets(&file, middle)[..16].iter().rev() {
+            file.splice(at + 192..at + 192, null.repeat(padding));
+        }
+        assert!(
+            exchange(&request, &file).is_ok_and(|cut| cut == expected),
+            "{padding} packets a picture"
+        );
+    }
 }

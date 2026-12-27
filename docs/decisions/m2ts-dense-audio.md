@@ -18,4 +18,14 @@ probe byte limit and single 12 MiB packet window.
 A probe in the bisection that meets damage or no clock ends that
 direction. It does not refuse the cut, as a lead is already known.
 
+Before that bisection, ask whether the lead chosen without it already
+leaves room: a lead of at least a third of a second that saves 1.5 MiB,
+or else the usual second. It does when the video clock near the end of
+its window is a quarter of a second or more past the cut. Then keep it,
+because a program that repeats its tables every quarter or half second
+may have none close to the cut. The question spends probe bytes but no
+search step. When the bytes run out, keep that lead too. Where the
+window ends sooner after the cut, a closer start can still lose tables
+that the longer lead held.
+
 Date: 2026-12-26

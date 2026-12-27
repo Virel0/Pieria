@@ -116,7 +116,7 @@ impl Opening {
         end: Option<i64>,
         mut bytes: Vec<u8>,
     ) -> Result<[Vec<Payload>; 2], Error> {
-        let at = self.offset(source, start)?;
+        let at = self.offset(source, start, end)?;
         // A cut at offset zero can consume the opening already checked.
         if at != 0 {
             bytes.clear()

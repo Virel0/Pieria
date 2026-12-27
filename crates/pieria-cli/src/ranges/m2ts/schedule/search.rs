@@ -51,9 +51,39 @@ impl Opening {
         }
     }
 
+    // Whether the packet window from `at` has room for a cut: it reaches a
+    // quarter of a second past its end, for packed audio, or the file's end.
+    // With no probe bytes left there is nothing better to look for either.
+    fn covers(
+        &self,
+        source: &impl Source,
+        at: u64,
+        end: Option<i64>,
+        budget: &mut usize,
+    ) -> Result<bool, Error> {
+        if at + LIMIT as u64 >= self.size {
+            return Ok(true);
+        }
+        let Some(end) = end else {
+            return Ok(false);
+        };
+        Ok(
+            match self.extra(source, at + (LIMIT - BLOCK) as u64, budget)? {
+                Hint::Clock(t, _) => t >= self.origin + end + SECOND / 4,
+                Hint::End => false,
+                Hint::Budget => true,
+            },
+        )
+    }
+
     // Search by decode time, which remains ordered in streams with B pictures.
     // One second of lead permits a table repeat and a packed audio PES.
-    pub(super) fn offset(&self, source: &impl Source, start: i64) -> Result<u64, Error> {
+    pub(super) fn offset(
+        &self,
+        source: &impl Source,
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<u64, Error> {
         if start <= SECOND {
             return Ok(0);
         }
@@ -65,6 +95,8 @@ impl Opening {
         // The lead is only a hint. The cut must still prove both tables,
         // both boundaries and the full soundtrack in one packet window.
         let mut shorter: Option<(u64, u64)> = None;
+        // The first with at least a third of a second, for tables and audio.
+        let mut roomy = None;
         let mut budget = 22 * BLOCK;
         let latest = target + SECOND - SECOND / 12;
         let slot = self.clock.slot(self.origin + start)?;
@@ -77,6 +109,14 @@ impl Opening {
                 // Prefer the full second of history unless we can save at
                 // least one MiB. Test that threshold first if necessary.
                 let minimum = lo + (1024 * 1024_u64).div_ceil(STEP as u64);
+                if upper > minimum {
+                    // Give up that history only for a window that needs the space.
+                    let saves = |&p: &u64| p >= lo + (8 * BLOCK / STEP) as u64;
+                    let at = roomy.filter(saves).unwrap_or(lo) * STEP as u64;
+                    if self.covers(source, at, end, &mut budget)? {
+                        return Ok(at);
+                    }
+                }
                 for _ in step..22 {
                     if upper <= minimum {
                         break;
@@ -115,8 +155,9 @@ impl Opening {
             let at = mid * STEP as u64;
             match self.hint(source, at, &mut budget)? {
                 Hint::Budget => {
-                    return shorter
-                        .map(|(pos, _)| pos * STEP as u64)
+                    return roomy
+                        .or(shorter.map(|(pos, _)| pos))
+                        .map(|pos| pos * STEP as u64)
                         .ok_or_else(unsupported);
                 }
                 Hint::End => hi = mid,
@@ -124,6 +165,9 @@ impl Opening {
                 Hint::Clock(t, _) => {
                     if t <= latest && shorter.is_none() {
                         shorter = Some((mid, hi));
+                    }
+                    if t <= target + 2 * SECOND / 3 && roomy.is_none() {
+                        roomy = Some(mid);
                     }
                     hi = mid;
                 }
