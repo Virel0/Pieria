@@ -21,7 +21,8 @@ The host supplies the size and answers each R request from the same
 authorized source. The two readers share a queue of eight 64 KiB pages
 in memory, evicted in order of arrival. As for a file, the job runs from
 the requested segment to the end, and copied audio counts frames from
-the beginning even for a later start. Set limits on requests, bytes,
+the beginning even for a later start. For MP4, [the index can supply
+the earlier times](mp4-copy-seek.md). Set limits on requests, bytes,
 time and disk space. Stop the process and discard its output on loss of
 access or exhaustion of a budget. Closing input alone does not cancel
 processing of bytes already read.

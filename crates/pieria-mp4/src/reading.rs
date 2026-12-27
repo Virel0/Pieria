@@ -49,6 +49,30 @@ pub fn each_sample_from<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(TrackSample) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
+    each_sample_location(source, movie, tracks, limits, |track, sample, duration| {
+        let len = limits.allocation(u64::from(sample.size), sample.offset)?;
+        let mut data = pieria_core::buffers::take(len);
+        read_exact_at(source, sample.offset, &mut data)?;
+        each(TrackSample {
+            track,
+            sample,
+            duration,
+            data,
+        })
+    })
+}
+
+/// As [`each_sample_from`], but give the track ID, sample location and duration
+/// without fetching payloads. A caller can advance its clock from the index
+/// before deciding which bytes to request. The caller must check sample sizes
+/// and offsets before reading.
+pub fn each_sample_location<S: Source + ?Sized>(
+    source: &S,
+    movie: &Movie,
+    tracks: &[(u32, u64)],
+    limits: &Limits,
+    mut each: impl FnMut(u32, Sample, u32) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
     let wanted = |track: u32, offset: u64| {
         tracks
             .iter()
@@ -67,26 +91,15 @@ pub fn each_sample_from<S: Source + ?Sized>(
             })?;
         heads.push(Head::new(track)?);
     }
-    let mut read = |track: u32, sample: Sample, duration: u32| {
-        let len = limits.allocation(u64::from(sample.size), sample.offset)?;
-        let mut data = pieria_core::buffers::take(len);
-        read_exact_at(source, sample.offset, &mut data)?;
-        each(TrackSample {
-            track,
-            sample,
-            duration,
-            data,
-        })
-    };
     while let Some((head, sample)) = next_in_file(&mut heads)? {
         let (track, duration) = (head.id, head.duration_of(&sample)?);
-        if wanted(track, sample.offset) && read(track, sample, duration)?.is_break() {
+        if wanted(track, sample.offset) && each(track, sample, duration)?.is_break() {
             return Ok(());
         }
     }
     for f in fragments(source, movie, limits).only(&ids) {
         let f = f?;
-        if wanted(f.track, f.sample.offset) && read(f.track, f.sample, f.duration)?.is_break() {
+        if wanted(f.track, f.sample.offset) && each(f.track, f.sample, f.duration)?.is_break() {
             return Ok(());
         }
     }

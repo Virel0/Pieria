@@ -3,12 +3,40 @@
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
-use pieria_core::{Error, Limits, Source};
+use pieria_core::{Error, Limits, Source, buffers, read_exact_at};
 use pieria_mp4::Movie;
 
 use super::{Packet, Role, Start, Wanted, edit_shift, mp4_track};
 use crate::budget::Budget;
 use crate::sample_times::Counted;
+
+/// Counting begins at the start of the audio, even for later segments.
+/// The stored time, on the same clock as the count, places each frame.
+#[derive(Default)]
+pub(crate) struct Timing<'a> {
+    /// Rounding history when the output counts fixed-size audio frames.
+    pub(crate) counted: Option<&'a mut Counted>,
+    /// First placement to keep in nanoseconds, and the packet clock.
+    pub(crate) from: Option<(i64, crate::Clock)>,
+}
+
+/// An audio-only run can skip payloads before the first requested frame.
+pub(crate) fn audio<S: Source + ?Sized>(
+    source: &S,
+    movie: &Movie,
+    id: u64,
+    limits: &Limits,
+    timing: Timing<'_>,
+    each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let wanted = Wanted {
+        video: None,
+        audio: Some(id),
+        reorder_frames: 0,
+        frame_rate: (1, 1),
+    };
+    self::each(source, movie, wanted, None, limits, timing, each)
+}
 
 /// Calls `each` with the frames of `tracks`, as [`each_packet`](super::each_packet) does.
 pub(super) fn each<S: Source + ?Sized>(
@@ -17,7 +45,7 @@ pub(super) fn each<S: Source + ?Sized>(
     tracks: Wanted,
     start: Option<Start>,
     limits: &Limits,
-    mut counted: Option<&mut Counted>,
+    mut timing: Timing<'_>,
     each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let id = |n: u64| {
@@ -45,25 +73,44 @@ pub(super) fn each<S: Source + ?Sized>(
         .collect();
     // What's read from the file is counted, so an index can't copy its bytes many times over.
     let mut budget = Budget::of(source);
-    pieria_mp4::each_sample_from(source, movie, &from, limits, |s| {
-        budget.take(u64::from(s.sample.size), s.sample.offset)?;
-        let (role, shift) = if Some(s.track) == video {
+    pieria_mp4::each_sample_location(source, movie, &from, limits, |track, sample, duration| {
+        let size = u64::from(sample.size);
+        let len = limits.allocation(size, sample.offset)?;
+        budget.take(size, sample.offset)?;
+        let (role, shift) = if Some(track) == video {
             (Role::Video, shifts.0)
         } else {
             (Role::Audio, shifts.1)
         };
-        let dts = i64::try_from(s.sample.decode_time).unwrap_or(i64::MAX);
+        let dts = i64::try_from(sample.decode_time).unwrap_or(i64::MAX);
         let mut packet = Packet {
             role,
-            pts: s.sample.presentation_time.saturating_add(shift),
+            pts: sample.presentation_time.saturating_add(shift),
             dts: dts.saturating_add(shift),
-            duration: Some(u64::from(s.duration)),
-            keyframe: s.sample.sync,
-            data: s.data,
+            duration: Some(u64::from(duration)),
+            keyframe: sample.sync,
+            data: Vec::new(),
         };
-        if let (Role::Audio, Some(c)) = (role, counted.as_deref_mut()) {
-            c.count(&mut packet);
+        if role == Role::Audio {
+            if let Some(c) = timing.counted.as_deref_mut() {
+                c.count(&mut packet);
+            }
+            if let Some((start, clock)) = timing.from
+                && crate::rescale(packet.dts, clock.timescale, 1_000_000_000) < start
+                && let Some(end) = source.size()
+            {
+                // Still account for and validate a skipped sample.
+                if sample.offset > end || size > end - sample.offset {
+                    return Err(Error::Truncated { at: sample.offset });
+                }
+                return Ok(ControlFlow::Continue(()));
+            }
+            // The next frame determines this one's duration. Even a fragment
+            // whose clock goes backwards must reach the caller from here on.
+            timing.from = None;
         }
+        packet.data = buffers::take(len);
+        read_exact_at(source, sample.offset, &mut packet.data)?;
         each(packet)
     })
 }
