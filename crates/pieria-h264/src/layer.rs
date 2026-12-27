@@ -174,7 +174,7 @@ pub(crate) fn macroblock<E: Entropy>(
     coeffs: &mut Coeffs,
     mb: usize,
 ) -> Result<(), Corrupt> {
-    pic.cover(mb);
+    pic.enter(mb);
     let mut at = Here {
         mb,
         slice: s.num,

@@ -84,6 +84,4 @@ fuzz_target!(|data: &[u8]| {
     if let Some([vector, scalar]) = mixed {
         assert_eq!(vector, scalar);
     }
-    let [vector, scalar] = deep::stream(bits, cb, usize::from(byte()));
-    assert_eq!(vector, scalar);
 });

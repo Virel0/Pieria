@@ -1,143 +1,169 @@
-//! A plane filled from the top by the thread decoding its picture while other threads read the
-//! part filled so far (`docs/decisions/h264-shared-planes.md`): the one `unsafe` of the crate
-//! outside its `simd` module.
+//! A plane decoded in place by one thread while other threads read the part it has finished
+//! (`docs/decisions/h264-shared-planes.md`): the one `unsafe` of the crate outside its `simd`
+//! module.
+//!
+//! A buffer is split once into its two ends. [`Rest`], which can't be copied, holds the samples not
+//! handed on yet, for the thread decoding the picture to read and write as it likes. [`Plane`]
+//! gives slices of those handed on, to any thread. Handing samples on takes them from the front
+//! of the first, which then can't reach them again, before the count the second reads goes past
+//! them with release ordering; a reader takes its slice after an acquire load of that count. So no
+//! sample is ever reached from both ends, and what a reader sees was written before it looked.
 //!
 //! The samples, bytes or two bytes each, are plain numbers with no padding and nothing to drop.
-//! Those below the filled count are written once, before the count is raised past them
-//! with release ordering, and never again while the plane lives; a reader takes a slice of them
-//! after an acquire load of the count. Filling reads the count and copies in past it under one
-//! lock, so no two threads fill at once, a second filler can't put bytes at a place the first
-//! has moved past, and no reader's slice reaches what is being written.
 
 #![allow(unsafe_code)]
 
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
-/// A plane's samples, filled from the start.
+/// A plane's buffer, shared by its two ends and freed with the last of them.
 #[derive(Debug)]
-pub(crate) struct Plane<S = u8> {
-    /// The start of the buffer, a `Box<[S]>` of `len` samples this plane owns.
+struct Buffer<S> {
+    /// The start of a `Box<[S]>` of `len` samples, which this owns.
     data: NonNull<S>,
     len: usize,
-    /// How many samples from the start are filled, and final.
-    filled: AtomicUsize,
-    /// Held while filling, so only one thread fills at a time.
-    filling: Mutex<()>,
+    /// How many samples from the start are handed on, and final.
+    done: AtomicUsize,
 }
 
-// SAFETY: the buffer is owned by the plane and reached only through `filled` (samples that are no
-// longer written) and `fill_from` (samples no reader can reach yet, under a lock), so sharing a
-// plane between threads, or moving it to another, can't make two threads touch a sample at
+// SAFETY: the buffer's samples are reached only through `Plane` (those before `done`, which are no
+// longer written) and `Rest` (those from it on, which only the one `Rest` reaches), so sharing
+// the buffer between threads, or freeing it on another, can't make two threads touch a sample at
 // once with one of them writing. `S` itself may go to another thread, and be read from several.
-unsafe impl<S: Send + Sync> Send for Plane<S> {}
+unsafe impl<S: Send + Sync> Send for Buffer<S> {}
 // SAFETY: as for `Send`.
-unsafe impl<S: Send + Sync> Sync for Plane<S> {}
+unsafe impl<S: Send + Sync> Sync for Buffer<S> {}
 
-impl<S: Copy> Plane<S> {
-    /// A plane in `buffer`, nothing filled: what the buffer held is never read.
-    pub(crate) fn new(buffer: Vec<S>) -> Self {
-        let boxed = buffer.into_boxed_slice();
-        let len = boxed.len();
-        let data = NonNull::from(Box::leak(boxed)).cast::<S>();
-        Self {
-            data,
-            len,
-            filled: AtomicUsize::new(0),
-            filling: Mutex::new(()),
-        }
-    }
-
-    /// Fills the plane from `source`, a copy of the plane from its sample `from` on as far as it
-    /// is decoded: the plane's samples from the end of the part filled up to `to` (and no further
-    /// than the plane or `source` reach) are copied in from their place in `source` and counted
-    /// as filled. The filled length is read and the samples copied under one lock, so each
-    /// goes where it belongs whoever fills, and samples filled already are never written again.
-    /// A source starting past the filled part, which would leave a gap, gives nothing. Gives how
-    /// many samples it copied.
-    #[cfg(test)]
-    pub(crate) fn fill_from(&self, source: &[S], from: usize, to: usize) -> usize {
-        self.fill_with(source, from, to, crate::simd::stream_twin)
-    }
-
-    /// [`Plane::fill_from`], the samples copied by `copy`: from its first slice over its second,
-    /// which is as long. What it writes must be ordered before what this thread does after it,
-    /// as all but the stores past the caches are and [`crate::simd::stream`] sees to.
-    pub(crate) fn fill_with(
-        &self,
-        source: &[S],
-        from: usize,
-        to: usize,
-        copy: impl FnOnce(&[S], &mut [S]),
-    ) -> usize {
-        let _only = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
-        // Only changed under the lock, which this thread holds.
-        let at = self.filled.load(Ordering::Relaxed);
-        debug_assert!(
-            from <= at,
-            "a source starting past the filled part: {from} > {at}"
-        );
-        let end = to.min(self.len).min(source.len().saturating_add(from));
-        let (Some(start), Some(stop)) = (at.checked_sub(from), end.checked_sub(from)) else {
-            return 0;
-        };
-        let Some(samples) = source.get(start..stop) else {
-            return 0;
-        };
-        let n = samples.len();
-        if n == 0 {
-            return 0;
-        }
-        // SAFETY: `at + n <= len`, so the `n` samples from `at` lie inside the buffer, which the
-        // plane owns and which held samples when it was given. No reader holds a slice reaching
-        // them: `filled` hands out at most the samples before `filled`, which is `at` until the
-        // store below, and so ends before `at`. No other thread writes them: writing takes the
-        // lock. `samples` can't overlap them either: they lie in `source`, which, were it a slice
-        // `filled` handed out, would end at or before `at`, where they start. So this slice is
-        // the only one of them, and it is gone before the store below.
-        let room = unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr().add(at), n) };
-        copy(samples, room);
-        self.filled.store(at + n, Ordering::Release);
-        n
-    }
-
-    /// The part filled so far.
-    pub(crate) fn filled(&self) -> &[S] {
-        let n = self.filled.load(Ordering::Acquire).min(self.len);
-        // SAFETY: the first `n` samples lie inside the buffer, were written before the release
-        // store that made `n` visible (which the acquire load above saw), and are never written
-        // again: `fill_from` writes only past `filled`, which goes back only in `take`, and the
-        // buffer is freed or handed back only by `take`, which needs the plane exclusively, so
-        // no slice borrowed from it remains.
-        unsafe { std::slice::from_raw_parts(self.data.as_ptr(), n) }
-    }
-
-    /// The buffer back, for another plane.
-    pub(crate) fn into_vec(mut self) -> Vec<S> {
-        let taken = self.take();
-        taken.into_vec()
-    }
-}
-
-impl<S> Plane<S> {
-    /// Takes the buffer out, leaving the plane empty.
+impl<S> Buffer<S> {
+    /// Takes the samples out, leaving none.
     fn take(&mut self) -> Box<[S]> {
         let (data, len) = (self.data, self.len);
         self.data = NonNull::dangling();
         self.len = 0;
-        self.filled.store(0, Ordering::Relaxed);
-        // SAFETY: `data` and `len` are the `Box<[S]>` leaked in `new`, or an empty slice at a
+        // SAFETY: `data` and `len` are the `Box<[S]>` leaked in `split`, or an empty slice at a
         // dangling pointer after an earlier `take`, which a box of no samples may be; either way
-        // taken back once, as the plane now holds the empty one. `&mut self` means no slice of
-        // the buffer is borrowed.
+        // taken back once, as the buffer now holds the empty one. `&mut self` means neither end
+        // is left, as both keep the buffer alive, and so no slice either of them gave.
         unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data.as_ptr(), len)) }
     }
 }
 
-impl<S> Drop for Plane<S> {
+impl<S> Drop for Buffer<S> {
     fn drop(&mut self) {
         drop(self.take());
+    }
+}
+
+/// The readers' end of a plane: the samples handed on so far.
+#[derive(Debug)]
+pub(crate) struct Plane<S = u8>(Arc<Buffer<S>>);
+
+impl<S> Plane<S> {
+    /// The samples handed on so far, from the plane's first.
+    #[inline(always)]
+    pub(crate) fn done(&self) -> &[S] {
+        let n = self.0.done.load(Ordering::Acquire);
+        // SAFETY: `done` only ever holds how many samples `Rest::hand_on` has given up, at most
+        // the buffer's. They lie inside it, held samples when it was given, were last written
+        // before the release store that made `n` visible (which the acquire load above saw), and
+        // aren't written again, as the `Rest` starts after them. The buffer lives as long as
+        // `self`, from which the slice is borrowed.
+        unsafe { std::slice::from_raw_parts(self.0.data.as_ptr(), n) }
+    }
+
+    /// The buffer back, for another plane; `None` while the other end is still held.
+    pub(crate) fn into_vec(self) -> Option<Vec<S>> {
+        Some(Arc::into_inner(self.0)?.take().into_vec())
+    }
+}
+
+/// The decoding thread's end of a plane: the samples not handed on yet, which it alone reaches.
+#[derive(Debug)]
+pub(crate) struct Rest<S = u8> {
+    /// The first of them, and how many there are to the buffer's end.
+    start: NonNull<S>,
+    len: usize,
+    /// Keeps the samples alive; none for a plane of none.
+    buffer: Option<Arc<Buffer<S>>>,
+}
+
+// SAFETY: a `Rest` is the only way to its samples, as a `&mut [S]` would be, which may go to
+// another thread where `S` may; the buffer it shares may as well.
+unsafe impl<S: Send + Sync> Send for Rest<S> {}
+// SAFETY: a shared `Rest` gives only shared slices of its samples.
+unsafe impl<S: Send + Sync> Sync for Rest<S> {}
+
+/// The two ends of the plane in `buffer`, nothing handed on yet.
+pub(crate) fn split<S>(buffer: Vec<S>) -> (Plane<S>, Rest<S>) {
+    let boxed = buffer.into_boxed_slice();
+    let len = boxed.len();
+    let start = NonNull::from(Box::leak(boxed)).cast::<S>();
+    let buffer = Arc::new(Buffer {
+        data: start,
+        len,
+        done: AtomicUsize::new(0),
+    });
+    let rest = Rest {
+        start,
+        len,
+        buffer: Some(Arc::clone(&buffer)),
+    };
+    (Plane(buffer), rest)
+}
+
+impl<S> Rest<S> {
+    /// Hands on the first `n` samples (all of them, for `n` past the end), for good: this end
+    /// starts after them from now on.
+    pub(crate) fn hand_on(&mut self, n: usize) {
+        let n = n.min(self.len);
+        // SAFETY: `n` is at most `len`, so the new start lies inside the buffer or at its end.
+        self.start = unsafe { self.start.add(n) };
+        self.len -= n;
+        if let Some(buffer) = &self.buffer {
+            // This end holds the buffer's last `len`, and `&mut self` means no slice it gave of
+            // those before them is left.
+            buffer.done.store(buffer.len - self.len, Ordering::Release);
+        }
+    }
+}
+
+impl<S> Default for Rest<S> {
+    /// A plane of no samples.
+    fn default() -> Self {
+        Self {
+            start: NonNull::dangling(),
+            len: 0,
+            buffer: None,
+        }
+    }
+}
+
+impl<S> From<Vec<S>> for Rest<S> {
+    /// A plane no other thread reads while it is decoded.
+    fn from(buffer: Vec<S>) -> Self {
+        split(buffer).1
+    }
+}
+
+impl<S> std::ops::Deref for Rest<S> {
+    type Target = [S];
+
+    #[inline(always)]
+    fn deref(&self) -> &[S] {
+        // SAFETY: the `len` samples from `start` are the buffer's last, which `buffer` keeps alive
+        // and which held samples when it was given, or none at a dangling pointer. Only this
+        // end reaches them: a `Plane` gives those before `done`, which is where they start or,
+        // before `hand_on` stores it, less. `&self` keeps this end from writing them.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.len) }
+    }
+}
+
+impl<S> std::ops::DerefMut for Rest<S> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [S] {
+        // SAFETY: as for `deref`; `&mut self` makes this the only slice of them.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.len) }
     }
 }
 

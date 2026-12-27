@@ -103,8 +103,8 @@ fn mbaff_frames_match_ffmpeg() {
 
 #[test]
 fn tall_interlaced_pictures_match_ffmpeg_on_every_thread_count() {
-    // 24 macroblock rows, 12 pairs and 12 rows a field: on threads a worker lets go of rows
-    // above its window and moves the rest down while later pictures read far below.
+    // 24 macroblock rows, 12 pairs and 12 rows a field: on threads a worker hands rows on from
+    // the top while later pictures read far below.
     for (name, pictures) in [("mbaff-tall", 8), ("paff-tall", 12)] {
         let stats = matches(name);
         assert_eq!((stats.pictures, stats.frames), (pictures, 8), "{name}");

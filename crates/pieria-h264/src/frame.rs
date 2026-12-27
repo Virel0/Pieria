@@ -4,14 +4,14 @@
 //! (`docs/decisions/h264-cpu-decoder.md`).
 //!
 //! A row is final once the deblocking filter has passed the row below it, whose top edges
-//! change its last lines. A row's samples are copied once into whole planes shared with the
-//! readers, filled from the top ([`shared::Plane`], `docs/decisions/h264-shared-planes.md`), so
-//! a reader reads them as it reads a picture held whole; its motion is written once into a
-//! [`OnceLock`]. The count of rows published so far is kept under a lock with a condition
-//! variable for readers to wait on. On one thread nothing reads a picture before it is done, so
-//! its planes and motion are moved in whole instead, with no copy. Buffers come back to a pool
-//! when the picture is dropped, so a stream doesn't allocate a picture's worth of memory for
-//! every picture.
+//! change its last lines. A picture is decoded into whole planes shared with the readers, who
+//! see them from the top as far as they are finished ([`shared::Plane`],
+//! `docs/decisions/h264-shared-planes.md`), so a reader reads them as it reads a picture held
+//! whole; a row's motion is written once into a [`OnceLock`]. The count of rows published so far
+//! is kept under a lock with a condition variable for readers to wait on. On one thread nothing
+//! reads a picture before it is done, so its planes and motion are moved in whole instead, with
+//! no copy. Buffers come back to a pool when the picture is dropped, so a stream doesn't
+//! allocate a picture's worth of memory for every picture.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use pieria_core::{Error, Limits};
 
 use crate::picture::{Current, Motion, Planes};
-use crate::sample::{Kept, Nine, Ten, Three, at_depth};
+use crate::sample::{Kept, Nine, Ten, Three};
 use shared::Plane;
 
 pub(crate) mod shared;
@@ -63,9 +63,9 @@ pub(crate) struct Spare {
     of: (usize, u32),
     rows: Vec<Row>,
     /// Buffers of shared planes, Y, Cb and Cr, by the samples they hold.
-    pub(crate) planes: Vec<Three<u8>>,
-    pub(crate) nine: Vec<Three<Nine>>,
-    pub(crate) ten: Vec<Three<Ten>>,
+    pub(crate) planes: Vec<[Vec<u8>; 3]>,
+    pub(crate) nine: Vec<[Vec<Nine>; 3]>,
+    pub(crate) ten: Vec<[Vec<Ten>; 3]>,
     pub(crate) wholes: Vec<Whole>,
 }
 
@@ -80,8 +80,8 @@ pub(crate) struct Frame {
     /// Bits per sample.
     pub(crate) bits: u32,
     rows: Vec<OnceLock<Row>>,
-    /// Y, Cb and Cr filled from the top as rows are published, once the first is: of the
-    /// samples of the picture's depth; the others are never set.
+    /// Y, Cb and Cr read from the top as far as rows are published, once a worker decodes the
+    /// picture: of the samples of the picture's depth; the others are never set.
     pub(crate) shared: OnceLock<Shared<u8>>,
     pub(crate) nine: OnceLock<Shared<Nine>>,
     pub(crate) ten: OnceLock<Shared<Ten>>,
@@ -162,15 +162,13 @@ impl Frame {
         self.mbs_y * 16
     }
 
-    /// Copies rows `range` of `pic`, the picture this frame is for, out to be read, then says
-    /// they are published. Rows already published are left as they are.
+    /// Copies the motion of rows `range` of `pic`, the picture this frame is for, out to be read,
+    /// then says they are published; their samples are handed on already ([`Planes::hand_on`]).
+    /// Rows already published are left as they are.
     pub(crate) fn publish(&self, pic: &Current, range: std::ops::Range<usize>) {
         let end = range.end.min(self.mbs_y);
         // Only this frame's own thread publishes, so the rows below the count are set.
         let start = range.start.max(self.published.load(Ordering::Acquire));
-        if start < end {
-            at_depth!(self.bits, S => self.append_samples::<S>(pic, end));
-        }
         for r in start..end {
             if let Some(cell) = self.rows.get(r)
                 && cell.get().is_none()
@@ -181,45 +179,30 @@ impl Frame {
         self.say_published(end);
     }
 
-    /// Copies the samples of `pic`'s rows from the first not yet in the shared planes to `end`
-    /// into them, taking the planes' buffers from the pool, or allocating them, first.
-    fn append_samples<S: Kept>(&self, pic: &Current, end: usize) {
-        let (w, cw) = (self.width(), self.width() / 2);
-        let planes = S::shared(self).get_or_init(|| {
-            let spare = self.pool.as_ref().and_then(|p| {
-                let mut spare = p.lock().unwrap_or_else(PoisonError::into_inner);
-                S::spare(&mut spare).pop()
-            });
-            let sizes = [
-                w * self.height(),
-                cw * self.height() / 2,
-                cw * self.height() / 2,
-            ];
-            let [y, cb, cr] = spare.unwrap_or_default();
-            // A new buffer comes zeroed from the system, which maps its pages only as rows are
-            // written into them, so a picture holds memory as its rows are published, as rows
-            // copied one by one did; written by `resize`, every page would be mapped at once.
-            let fit = |buffer: Vec<S>, size: usize| {
-                Plane::new(if buffer.len() == size {
-                    buffer
-                } else {
-                    vec![S::default(); size]
-                })
-            };
-            [fit(y, sizes[0]), fit(cb, sizes[1]), fit(cr, sizes[2])]
+    /// The picture's planes for its worker to decode into, in buffers from the pool where it has
+    /// some; the frame keeps the other end of each, which reads the rows handed on.
+    pub(crate) fn lend<S: Kept>(&self) -> Three<S> {
+        let luma = self.width() * self.height();
+        let spare = self.pool.as_ref().and_then(|p| {
+            let mut spare = p.lock().unwrap_or_else(PoisonError::into_inner);
+            S::spare(&mut spare).pop()
         });
-        let [y, cb, cr] = planes;
-        let [from_y, from_cb, from_cr] = S::planes(&pic.planes);
-        for (plane, src, line, lines) in [
-            (y, from_y, w, 16),
-            (cb, from_cb, cw, 8),
-            (cr, from_cr, cw, 8),
-        ] {
-            // From the first row not yet filled, read under the plane's lock; the planes as
-            // held may start below the picture's top (`Planes::base`).
-            let (base, to) = (pic.planes.base(line, lines), end * lines * line);
-            plane.fill_with(src, base, to, S::stream);
-        }
+        let [y, cb, cr] = spare.unwrap_or_default();
+        // A new buffer comes zeroed from the system, which maps its pages only as rows are written
+        // into them, so a picture holds memory as its rows are decoded; written by `resize`,
+        // every page would be mapped at once.
+        let fit = |buffer: Vec<S>, size: usize| {
+            shared::split(if buffer.len() == size {
+                buffer
+            } else {
+                vec![S::default(); size]
+            })
+        };
+        let [(y, to_y), (cb, to_cb), (cr, to_cr)] =
+            [fit(y, luma), fit(cb, luma / 4), fit(cr, luma / 4)];
+        // A frame is decoded once: a second time would leave its readers the first planes.
+        let _ = S::shared(self).set([y, cb, cr]);
+        [to_y, to_cb, to_cr]
     }
 
     /// The motion of row `r` of `pic`, in buffers from the pool where it has some.
@@ -307,15 +290,15 @@ impl Frame {
     }
 
     /// The planes, Y, Cb and Cr, as far as they are published: whole if the picture was moved
-    /// in whole, else the shared planes' filled parts, the lines past them left out. A reader
-    /// taking many lines takes them from these directly.
+    /// in whole, else the finished parts of the shared planes, the lines past them left out. A
+    /// reader taking many lines takes them from these directly.
     pub(crate) fn whole_planes<S: Kept>(&self) -> Option<[&[S]; 3]> {
         if let Some((p, _)) = self.whole.get() {
-            return Some(S::planes(p).map(|plane| &plane[..]));
+            return Some(S::planes(p).map(|plane| &**plane));
         }
         S::shared(self)
             .get()
-            .map(|[y, cb, cr]| [y.filled(), cb.filled(), cr.filled()])
+            .map(|planes| planes.each_ref().map(Plane::done))
     }
 
     /// Luma line `y`, whose row must be published; empty where it isn't, or where the picture's
@@ -439,6 +422,12 @@ pub(crate) fn sample_bytes(bits: u32) -> u64 {
     if bits > 8 { 2 } else { 1 }
 }
 
+/// The buffers of a picture's planes, if its worker has let go of them.
+fn buffers<S>(planes: Shared<S>) -> Option<[Vec<S>; 3]> {
+    let [y, cb, cr] = planes.map(Plane::into_vec);
+    Some([y?, cb?, cr?])
+}
+
 impl Drop for Frame {
     fn drop(&mut self) {
         let Some(pool) = self.pool.take() else {
@@ -454,13 +443,9 @@ impl Drop for Frame {
         let Self {
             shared, nine, ten, ..
         } = self;
-        spare
-            .planes
-            .extend(shared.take().map(|p| p.map(Plane::into_vec)));
-        spare
-            .nine
-            .extend(nine.take().map(|p| p.map(Plane::into_vec)));
-        spare.ten.extend(ten.take().map(|p| p.map(Plane::into_vec)));
+        spare.planes.extend(shared.take().and_then(buffers));
+        spare.nine.extend(nine.take().and_then(buffers));
+        spare.ten.extend(ten.take().and_then(buffers));
         spare.wholes.extend(self.whole.take());
     }
 }
