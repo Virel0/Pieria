@@ -533,9 +533,9 @@ fn measures_the_same_loudness_on_one_thread_as_on_several() {
 
 #[test]
 fn refuses_a_copy_it_cant_make_with_status_4() {
-    // Transport streams have no index to start a copy from.
-    let path = file("pieria-ts", "hevc-ac3.m2ts");
-    let dir = scratch("ts-input");
+    // Nothing is copied from a program stream.
+    let path = file("pieria-ts", "ps-ac3.vob");
+    let dir = scratch("ps-input");
     let out = pieria(&[
         "remux".as_ref(),
         path.as_os_str(),

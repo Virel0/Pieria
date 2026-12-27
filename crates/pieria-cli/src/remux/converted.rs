@@ -211,6 +211,10 @@ pub(super) fn decoded_at(
 ) -> Result<Option<i64>, Failure> {
     let mut dts = None;
     each_packet(source, file, tracks, Some(start), &Limits::default(), |p| {
+        // A transport stream may be read from a keyframe before.
+        if matches!(file, File::Ts(_)) && !(p.keyframe && p.pts == start.keyframe_pts) {
+            return Ok(ControlFlow::Continue(()));
+        }
         dts = Some(p.dts);
         Ok(ControlFlow::Break(()))
     })

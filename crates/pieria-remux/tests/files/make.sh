@@ -481,3 +481,42 @@ python3 -I empty-samples.py h264-tracks-apart.mp4 h264-empty-samples.mp4 2 3 100
 # HEVC and AAC in MP4 stored a second of a track at a time, the audio's chunk first, as muxers
 # that write by the chunk may store them: hevc-aac.mp4 with its samples moved by audio-first.py.
 python3 -I audio-first.py hevc-aac.mp4 hevc-audio-first.mp4 1
+
+# Transport streams to copy from: H.264 with B-frames and AAC, and HEVC with AC-3 in packets with
+# arrival times, a keyframe a second, as ffmpeg's muxer cuts the audio's frames into packets
+# anywhere. Then ffmpeg's copy of each into MPEG-TS and fMP4 segments, one per keyframe.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=12:duration=4' -f lavfi \
+  -i 'sine=frequency=440:sample_rate=48000:duration=4' \
+  -c:v libx264 -preset medium -crf 45 -bf 3 -g 12 -c:a aac -b:a 24k -ac 1 from-ts-h264.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=12:duration=4' -f lavfi \
+  -i 'sine=frequency=440:sample_rate=48000:duration=4' -c:v libx265 -preset fast -crf 45 \
+  -x265-params log-level=error:bframes=3:keyint=12:min-keyint=12:info=0 -c:a ac3 -b:a 48k -ac 1 \
+  from-ts-hevc.m2ts
+for file in from-ts-h264.ts from-ts-hevc.m2ts; do
+  name=${file%.*}
+  case $name in
+    *hevc) fmp4='-tag:v hvc1' ;;
+    *) fmp4='-bsf:a aac_adtstoasc' ;;
+  esac
+  for kind in mpegts fmp4; do
+    options='' extension=ts segment=avoid_negative_ts=disabled
+    if [ $kind = fmp4 ]; then
+      # Times in the fragments rather than in an edit list, as Melete asks for them.
+      options=$fmp4 extension=m4s segment=$segment:use_editlist=0:movflags=+skip_sidx+frag_discont
+    fi
+    mkdir hls
+    # shellcheck disable=SC2086
+    ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:0 -map 0:1 -c copy \
+      $options -avoid_negative_ts disabled -hls_segment_options "$segment" \
+      -f hls -hls_time 0.001 -hls_list_size 0 -hls_segment_type $kind \
+      -hls_fmp4_init_filename init.mp4 -hls_segment_filename "hls/c%d.$extension" hls/ffmpeg.m3u8
+    for chunk in hls/c*.$extension; do
+      n=${chunk#hls/c}
+      mv "$chunk" "$name.${n%.*}.$extension"
+    done
+    [ $kind = mpegts ] || mv hls/init.mp4 "$name.init.mp4"
+    rm -r hls
+  done
+done
