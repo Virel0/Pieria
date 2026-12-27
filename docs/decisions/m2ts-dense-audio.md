@@ -15,4 +15,7 @@ position needs the same program, continuity, clock, picture and audio
 coverage checks before output. Keep the total 22 search steps, shared
 probe byte limit and single 12 MiB packet window.
 
+A probe in the bisection that meets damage or no clock ends that
+direction. It does not refuse the cut, as a lead is already known.
+
 Date: 2026-12-26

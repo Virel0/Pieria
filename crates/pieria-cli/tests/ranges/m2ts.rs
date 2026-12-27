@@ -523,3 +523,44 @@ fn dense_groups(padding: usize, requested: usize, tail: usize) {
     file[start + idr + 3] ^= 4;
     assert!(exchange(&request, &file).is_err());
 }
+
+/// Where the video pictures of `file` from byte `from` on start.
+fn picture_packets(file: &[u8], from: usize) -> Vec<usize> {
+    file[from..]
+        .as_chunks::<192>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p[5] & 31 == 1 && p[6] == 0)
+        .map(|(i, _)| from + i * 192)
+        .collect()
+}
+
+#[test]
+fn m2ts_keeps_the_lead_it_found_when_a_later_probe_says_nothing() {
+    let (mut file, middle) = movie(false);
+    let request = [
+        "segment-source",
+        "0",
+        "1",
+        "62080000000",
+        "62720000000",
+        "--m2ts-window",
+    ];
+    let expected = serve(&request, &file);
+    let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
+    null.extend_from_slice(&[255; 184]);
+    let pictures = picture_packets(&file, middle);
+    // The next group is too dense for the window to reach half a second
+    // past the cut, but its first picture arrives whole.
+    for &at in pictures[34..44].iter().rev() {
+        file.splice(at..at, null.repeat(5000));
+    }
+    // More than a probe's length holds no picture just before the cut.
+    // The search has a usable lead by the time a probe falls in there.
+    file.splice(pictures[16]..pictures[16], null.repeat(12000));
+    for &at in pictures[..16].iter().rev() {
+        file.splice(at + 192..at + 192, null.repeat(200));
+    }
+    assert!(exchange(&request, &file).is_ok_and(|cut| cut == expected));
+}

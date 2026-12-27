@@ -42,6 +42,15 @@ impl Opening {
         Ok(Hint::End)
     }
 
+    // As `hint` for a probe that can only improve a position already found.
+    // Damage or a long gap there says nothing about that position.
+    fn extra(&self, source: &impl Source, at: u64, budget: &mut usize) -> Result<Hint, Error> {
+        match self.hint(source, at, budget) {
+            Err(Error::Invalid { .. } | Error::Unsupported { .. }) => Ok(Hint::End),
+            other => other,
+        }
+    }
+
     // Search by decode time, which remains ordered in streams with B pictures.
     // One second of lead permits a table repeat and a packed audio PES.
     pub(super) fn offset(&self, source: &impl Source, start: i64) -> Result<u64, Error> {
@@ -83,7 +92,7 @@ impl Opening {
                         }
                         best + (gap / 2).min((8 * BLOCK / STEP) as u64)
                     };
-                    match self.hint(source, pos * STEP as u64, &mut budget)? {
+                    match self.extra(source, pos * STEP as u64, &mut budget)? {
                         // At the requested decode clock, keep a preceding
                         // step for repeated tables. At the clock immediately
                         // before it, use the step containing that picture.
