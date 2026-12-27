@@ -29,7 +29,7 @@ pub(crate) enum Job {
     Window(Option<i64>, Option<i64>, Option<u32>),
     Keyframes(Option<usize>),
     AvcIdrs(usize),
-    Subtitles(usize),
+    Subtitles(usize, crate::tracks::Timeline),
     Segment(crate::remux::segment::Request),
 }
 
@@ -39,14 +39,19 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
     let limits = Limits::default();
     match job {
         Job::Segment(request) => segment::run(io::stdin(), io::stdout(), request),
-        Job::Subtitles(stream) => {
+        Job::Subtitles(stream, timeline) => {
             let source = source()?;
-            let answer =
-                crate::tracks::read_limited(&source, Some(stream), &limits, 16 * 1024 * 1024)
-                    .and_then(|(track, _)| {
-                        pieria_subs::to_webvtt_limited(&track, 8 * 1024 * 1024)
-                            .ok_or(Failure::new(5, "the WebVTT file exceeds 8 MiB"))
-                    });
+            let answer = crate::tracks::read_limited(
+                &source,
+                Some(stream),
+                &limits,
+                16 * 1024 * 1024,
+                timeline,
+            )
+            .and_then(|(track, _)| {
+                pieria_subs::to_webvtt_limited(&track, 8 * 1024 * 1024)
+                    .ok_or(Failure::new(5, "the WebVTT file exceeds 8 MiB"))
+            });
             source.send(answer, |out, text| out.write_all(text.as_bytes()))
         }
         Job::Schedule(mode) => {

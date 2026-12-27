@@ -15,6 +15,9 @@ mod m2ts;
 #[path = "ranges/surround.rs"]
 mod surround;
 
+#[path = "ranges/timed_text.rs"]
+mod timed_text;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -126,6 +129,7 @@ fn incomplete_or_invalid_input_never_produces_a_report() {
         &["subtitles-source", "-1", "--to", "webvtt"][..],
         &["subtitles-source", "2", "--to", "ass"][..],
         &["subtitles-source", "2"][..],
+        &["subtitles-source", "2", "--to", "webvtt", "--other"][..],
         &["segment-source", "0", "0", "first", "end"][..],
         &["segment-source", "0", "none", "2", "1"][..],
         &["probe-source", "extra"][..],
