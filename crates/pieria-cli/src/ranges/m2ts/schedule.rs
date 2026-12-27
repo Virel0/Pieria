@@ -152,26 +152,43 @@ impl Opening {
         // packet window before we reach that cut. Never try two windows.
         let mut shorter = None;
         let mut budget = 22 * BLOCK;
-        for _ in 0..22 {
+        let latest = target + 2 * SECOND / 3;
+        for step in 0..22 {
             if hi - lo <= 1 {
                 let at = lo * STEP as u64;
-                // Two dense groups may fit separately but exceed one window
-                // together. Prefer the shorter lead when it saves at least
-                // a full opening probe (1.5 MiB). Otherwise keep the extra
-                // table and audio history. Both offsets use the same checks.
-                return Ok(shorter
-                    .filter(|&p| p >= at + (8 * BLOCK) as u64)
-                    .unwrap_or(at));
+                let Some((mut best, upper)) = shorter else {
+                    return Ok(at);
+                };
+                // Keep the longer table and audio history unless the shorter
+                // lead already saves at least one MiB. In a burst, even that
+                // first candidate can cost too much of the packet window.
+                if best < at + 1024 * 1024 {
+                    return Ok(at);
+                }
+                // Look 768 KiB further, then halve the stride. Stay inside
+                // the original bracket and both remaining search limits.
+                for stride in [4 * BLOCK, 2 * BLOCK].into_iter().take(22 - step) {
+                    let pos = best + stride as u64;
+                    if pos >= upper {
+                        continue;
+                    }
+                    match self.hint(source, pos, &mut budget)? {
+                        Hint::Clock(t) if t > target && t <= latest => best = pos,
+                        Hint::Clock(_) | Hint::End => {}
+                        Hint::Budget => break,
+                    }
+                }
+                return Ok(best);
             }
             let mid = (lo + hi) / 2;
             let at = mid * STEP as u64;
             match self.hint(source, at, &mut budget)? {
-                Hint::Budget => return shorter.ok_or_else(unsupported),
+                Hint::Budget => return shorter.map(|(pos, _)| pos).ok_or_else(unsupported),
                 Hint::End => hi = mid,
                 Hint::Clock(t) if t <= target => lo = mid,
                 Hint::Clock(t) => {
-                    if t <= target + 2 * SECOND / 3 && shorter.is_none() {
-                        shorter = Some(at);
+                    if t <= latest && shorter.is_none() {
+                        shorter = Some((at, hi * STEP as u64));
                     }
                     hi = mid;
                 }

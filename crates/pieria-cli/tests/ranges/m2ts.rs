@@ -440,6 +440,20 @@ fn m2ts_seeks_to_the_first_group_after_a_burst() {
 
 #[test]
 fn m2ts_shares_the_window_between_a_dense_lead_and_the_requested_group() {
+    dense_lead(2180, 0);
+}
+
+#[test]
+fn m2ts_refines_the_seek_when_the_first_shorter_lead_is_still_too_long() {
+    // Extra trailing packets move the first bisection point. The nearest
+    // observed shorter lead now saves less than the opening probe size.
+    dense_lead(2304, 4096);
+    // Move it again. The first shorter lead now saves over 1.5 MiB
+    // but still overflows until the remaining hints advance the start.
+    dense_lead(2304, 13312);
+}
+
+fn dense_lead(padding: usize, tail: usize) {
     let (mut file, middle) = movie(false);
     let request = [
         "segment-source",
@@ -452,7 +466,6 @@ fn m2ts_shares_the_window_between_a_dense_lead_and_the_requested_group() {
     let expected = serve(&request, &file);
     // The two groups fit separately but their combined packets exceed
     // one window. Neither needs an oversized picture or an extra read pass.
-    const PADDING: usize = 2180;
     let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
     null.extend_from_slice(&[255; 184]);
     let positions = file[middle..]
@@ -464,9 +477,10 @@ fn m2ts_shares_the_window_between_a_dense_lead_and_the_requested_group() {
         .take(32)
         .map(|(i, _)| middle + i * 192)
         .collect::<Vec<_>>();
-    let start = positions[16] + 16 * PADDING * 192;
+    file.extend(null.repeat(tail));
+    let start = positions[16] + 16 * padding * 192;
     for at in positions.into_iter().rev() {
-        file.splice(at + 192..at + 192, null.repeat(PADDING));
+        file.splice(at + 192..at + 192, null.repeat(padding));
     }
     let (cut, reads) = super::counted_exchange(&request, &file).unwrap();
     assert_eq!(cut, expected);
