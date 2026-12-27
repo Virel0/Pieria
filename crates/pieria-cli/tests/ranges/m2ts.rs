@@ -460,7 +460,18 @@ fn m2ts_refines_both_sides_of_the_short_lead_bracket() {
     dense_lead(2800, 0);
 }
 
+#[test]
+fn m2ts_keeps_room_for_audio_after_a_dense_group() {
+    // The requested group has four times the padding of its
+    // predecessor. Its soundtrack nearly fills the remaining window.
+    dense_groups(1000, 4000, 0);
+}
+
 fn dense_lead(padding: usize, tail: usize) {
+    dense_groups(padding, padding, tail);
+}
+
+fn dense_groups(padding: usize, requested: usize, tail: usize) {
     let (mut file, middle) = movie(false);
     let request = [
         "segment-source",
@@ -486,7 +497,8 @@ fn dense_lead(padding: usize, tail: usize) {
         .collect::<Vec<_>>();
     file.extend(null.repeat(tail));
     let start = positions[16] + 16 * padding * 192;
-    for at in positions.into_iter().rev() {
+    for (n, at) in positions.into_iter().enumerate().rev() {
+        let padding = if n < 16 { padding } else { requested };
         file.splice(at + 192..at + 192, null.repeat(padding));
     }
     let (cut, reads) = super::counted_exchange(&request, &file).unwrap();
