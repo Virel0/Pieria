@@ -72,6 +72,22 @@ ahead. The bits spent differ, so the two didn't do quite the same work: Pieria's
 2.7, 5.0 and 2.9 Mbit/s and ffmpeg's 3.0, 5.9 and 3.0. Peak memory is what it was, under half of
 ffmpeg's.
 
+The same with as many bits as ffmpeg spends: Pieria is asked for 4 to 24 % more, so that both write
+the same rate. This build also hands pictures from the decoder to the encoder without a copy. Means
+of three runs for the first three jobs and of two for the others:
+
+| | Pieria | ffmpeg | Pieria's time | kbit/s, Pieria and ffmpeg | peak MiB |
+|---|---|---|---|---|---|
+| 1080p film to 720 rows | 20.01 s | 19.21 s | +4 % | 3082, 2995 | 132, 303 |
+| 1080p film | 32.12 s | 31.91 s | +1 % | 6119, 5932 | 207, 467 |
+| Sintel to 720 rows | 44.76 s | 48.83 s | -8 % | 2992, 2972 | 138, 386 |
+| Sintel | 58.24 s | 58.73 s | -1 % | 5883, 5909 | 181, 458 |
+| H.265 1080p film, 10 bits, to 720 rows | 21.54 s | 24.54 s | -12 % | 3081, 3007 | 127, 325 |
+| H.265 1080p film, 10 bits | 36.14 s | 42.72 s | -15 % | 6110, 5961 | 194, 489 |
+| H.265 1080p film, 8 bits, to 720 rows | 20.38 s | 23.74 s | -14 % | 3090, 2992 | 102, 294 |
+
+So the 1080p H.264 film still misses the speed rule, by 4 % scaled to 720 rows and 1 % at its size.
+
 ## What helped
 
 Percentages are of x86-64's instructions on the two films, each step's against the one before.
