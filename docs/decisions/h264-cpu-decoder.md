@@ -282,5 +282,17 @@ and in interpolation. The plan, in steps:
   near the end of a plane takes the bytes there and zeros past them. The plain-Rust filters are
   the twins; the tests and the `h264_simd` fuzz target compare them bit for bit at every block
   size, from whole windows and from windows cut short after the last sample a block needs.
+- **Films by small steps, counted in instructions** (decided 2026-12-26,
+  `docs/benchmarks/2026-12-26-h264-cpu-small-steps.md`): on films no part of the decoder stands
+  out, so a rule that asks each change for 3 % keeps none. An exact change is kept where it
+  lowers x86-64's instructions, which repeat to the last digits, on the mean of two films and
+  makes neither slower; cycles, which move by some per cent with where the code lies, are
+  compared over four layouts at the end. Twenty-six such changes are kept together. What they
+  have in common: a macroblock's neighbours, references, QPs and thresholds are looked up once
+  and passed by reference; its motion, modes and counts are written as rows, and left alone where
+  they are what they would become; how its motion is split is noted when it is read, so neither
+  prediction nor the deblocking filter searches for it; and the x86-64 filters are compiled for
+  each block size, their rows checked once through a window (`simd/x86/rows.rs`), with the
+  plain-Rust filters as twins as before.
 
-Date: 2026-12-24
+Date: 2026-12-26
