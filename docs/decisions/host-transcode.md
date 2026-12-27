@@ -26,6 +26,13 @@ time and disk space. Stop the process and discard its output on loss of
 access or exhaustion of a budget. Closing input alone does not cancel
 processing of bytes already read.
 
+A job can read more bytes than the file holds, so a budget of the file's
+size stops ordinary jobs. In a trial with files of 4 Mbit/s, a whole job
+read an MP4 or Matroska file 1.06 times for video alone, and just over
+twice with copied audio, as each reader passes through it. A transport
+stream was read about twice for video alone, and up to three times its
+size from a later segment. Allow four times the size and a margin.
+
 J precedes a single JSON line such as `{"segments":1}`, counting the
 segments made by this run. Check the count and a successful exit before
 accepting the result. An interrupted read gives status 3 without J.
