@@ -12,6 +12,14 @@ import tempfile
 import time
 
 
+# Generated input, output dimensions and number of two-second cuts.
+WORKLOADS = {
+    "smoke": ("640x360", (640, 360), 3),
+    "hd": ("1920x1080", (1280, 720), 3),
+    "minute": ("1920x1080", (1280, 720), 30),
+}
+
+
 class Refused(Exception):
     """The selected combination did not pass the check."""
 
@@ -29,22 +37,22 @@ def digest(file):
     return total.hexdigest()
 
 
-def verify(summary, api, parts):
+def verify(summary, api, parts, size=(640, 360)):
     # Device names are free-form strings. Never forward the summary itself.
     expected = dict(decode_api=api, encode_api=api, codec="h264", format="ts",
-                    width=640, height=360, bit_depth=8, pictures=48 * parts, segments=parts)
+                    width=size[0], height=size[1], bit_depth=8, pictures=48 * parts, segments=parts)
     if not isinstance(summary, dict) or any(
         type(summary.get(k)) is not type(v) or summary[k] != v for k, v in expected.items()
     ):
         raise Refused()
 
 
-def check_part(directory, part):
+def check_part(directory, part, size):
     # Read independent transport files, never a playlist with arbitrary URIs.
     name = f"seg{part}.ts"
     streams = json.loads(run(["ffprobe", "-v", "error", "-show_entries",
                               "stream=codec_name,width,height", "-of", "json", name], directory))
-    if streams.get("streams") != [dict(codec_name="h264", width=640, height=360)]:
+    if streams.get("streams") != [dict(codec_name="h264", width=size[0], height=size[1])]:
         raise Refused()
     frames = run(["ffmpeg", "-v", "error", "-xerror", "-i", name, "-map", "0:v:0",
                   "-fps_mode", "passthrough", "-f", "framemd5", "-"], directory)
@@ -52,30 +60,38 @@ def check_part(directory, part):
         raise Refused()
 
 
-def exercise(binary, api, source, device, work):
+def exercise(binary, api, source, device, work, workload):
+    resolution, size, parts = WORKLOADS[workload]
+    starts = ",".join(str(n * 2_000_000_000) for n in range(parts))
     codec = "libx264" if source == "avc" else "libx265"
     pixel = "yuv420p" if source == "avc" else "yuv420p10le"
+    # Keep x265's worker pool bounded even on a large machine.
+    extra = ["-x265-params", "pools=2:frame-threads=1"] if source == "hevc10" else []
     run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-         "testsrc2=size=640x360:rate=24:duration=6", "-c:v", codec, "-threads", "2",
+         f"testsrc2=size={resolution}:rate=24:duration={2 * parts}", "-c:v", codec, "-threads", "2",
          "-pix_fmt", pixel, "-g", "48", "-bf", "0", "-preset", "ultrafast",
-         "-movflags", "+faststart", "input.mp4"], work)
+         *extra, "-movflags", "+faststart", "input.mp4"], work)
     timings = []
-    for start in (0, 2):
+    for start in (0, parts - 1):
         output = work / f"out{start}"
         output.mkdir()
         args = [binary, "transcode", "input.mp4", output.name, "--video", "0", "--starts",
-                "0,2000000000,4000000000", "--from", str(start), "--format", "ts",
+                starts, "--from", str(start), "--format", "ts",
                 "--codec", "h264", "--api", api, "--encoder", api]
+        if workload != "smoke":
+            args.extend(["--height", str(size[1])])
         if device is not None:
             args.extend(["--device", str(device)])
         before = time.monotonic()
         summary = json.loads(run(args, work))
         elapsed = time.monotonic() - before
-        verify(summary, api, 3 - start)
-        for part in range(start, 3):
-            check_part(output, part)
-        timings.append(round(elapsed * 1000))
-    return dict(full_ms=timings[0], seek_ms=timings[1])
+        verify(summary, api, parts - start, size)
+        for part in range(start, parts):
+            check_part(output, part, size)
+        timings.append(elapsed)
+    # Compare unrounded times. These measure the CLI, excluding the independent checks.
+    return dict(full_ms=round(timings[0] * 1000), seek_ms=round(timings[1] * 1000),
+                full_in_time=timings[0] <= 2 * parts, seek_in_time=timings[1] <= 2)
 
 
 def main():
@@ -84,9 +100,14 @@ def main():
     parser.add_argument("--api", choices=["vaapi", "vulkan", "cpu"], required=True)
     parser.add_argument("--input", choices=["avc", "hevc10"], default="avc")
     parser.add_argument("--device", type=int)
+    parser.add_argument("--workload", choices=WORKLOADS, default="smoke")
+    parser.add_argument("--require-realtime", action="store_true",
+                        help="also require full and seek jobs to fit their playback times")
     parser.add_argument("--sha256", help="require this trusted binary digest before execution")
     args = parser.parse_args()
     report = dict(api=args.api, source=args.input, passed=False)
+    if args.workload != "smoke":
+        report["workload"] = args.workload
     try:
         if args.device is not None and (args.api == "cpu" or args.device < 0):
             raise Refused()
@@ -97,10 +118,11 @@ def main():
         if args.sha256 is not None and checksum != args.sha256:
             raise Refused()
         with tempfile.TemporaryDirectory() as tmp:
-            times = exercise(binary, args.api, args.input, args.device, Path(tmp))
+            times = exercise(binary, args.api, args.input, args.device, Path(tmp), args.workload)
         if checksum != digest(binary):
             raise Refused()
-        report.update(times, sha256=checksum, passed=True)
+        on_time = times["full_in_time"] and times["seek_in_time"]
+        report.update(times, sha256=checksum, passed=on_time or not args.require_realtime)
     except (Refused, OSError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError):
         pass
     print(json.dumps(report, sort_keys=True))
