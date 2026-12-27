@@ -607,7 +607,10 @@ fn with_the_files_audio(name: &str, (starts, from): (&[i64], usize), fmp4: bool)
     };
     let source = std::fs::File::open(&file).unwrap();
     let mkv = pieria_mkv::read(&source, &Limits::default()).unwrap();
-    let opened = (&source, &pieria_remux::File::Matroska(&mkv));
+    let opened = (
+        &source as crate::transcode::Media<'_>,
+        &pieria_remux::File::Matroska(&mkv),
+    );
     let sound = (&Sound::Decoded(79 * MS), &wanted);
     let shown = pictures(30 * MS, 25, starts, from);
     with_audio(name, (starts, from), fmp4, (&file, opened), sound, shown).1
@@ -621,7 +624,10 @@ fn with_audio(
     name: &str,
     (starts, from): (&[i64], usize),
     fmp4: bool,
-    (path, opened): (&Path, (&std::fs::File, &pieria_remux::File<'_>)),
+    (path, opened): (
+        &Path,
+        (crate::transcode::Media<'_>, &pieria_remux::File<'_>),
+    ),
     (sound, wanted): (&Sound, &crate::transcode::audio::Wanted),
     shown: Vec<Decoded>,
 ) -> (Vec<u8>, Vec<Vec<u8>>) {

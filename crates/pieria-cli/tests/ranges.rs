@@ -18,6 +18,9 @@ mod timed_text;
 #[path = "ranges/surround.rs"]
 mod surround;
 
+#[path = "ranges/transcode.rs"]
+mod transcode;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -48,7 +51,11 @@ fn exchange(args: &[&str], file: &[u8]) -> Result<Vec<u8>, i32> {
 }
 
 fn counted_exchange(args: &[&str], file: &[u8]) -> Result<(Vec<u8>, usize), i32> {
-    let mut child = command().args(args).spawn().unwrap();
+    answer(command().args(args), file)
+}
+
+fn answer(job: &mut Command, file: &[u8]) -> Result<(Vec<u8>, usize), i32> {
+    let mut child = job.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
     input.write_all(&(file.len() as u64).to_be_bytes()).unwrap();

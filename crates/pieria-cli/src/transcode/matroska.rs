@@ -39,7 +39,7 @@ struct Stored {
 
 /// A Matroska file being written.
 pub(crate) struct MkvFile<'a> {
-    source: &'a File,
+    source: super::Media<'a>,
     mkv: &'a Matroska,
     /// The video track being encoded again.
     video_number: u64,
@@ -57,7 +57,7 @@ pub(crate) struct MkvFile<'a> {
 impl<'a> MkvFile<'a> {
     /// A file at `path` from `mkv`, read from `source`, its track `video_number` encoded again.
     pub(crate) fn create(
-        (source, mkv): (&'a File, &'a Matroska),
+        (source, mkv): (super::Media<'a>, &'a Matroska),
         video_number: u64,
         path: &'a Path,
     ) -> Result<Self, Failure> {

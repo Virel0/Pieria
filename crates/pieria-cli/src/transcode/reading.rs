@@ -23,7 +23,7 @@ pub(crate) enum Read {
 impl Read {
     /// Reads `source`, a file of `container`; status 4 for one videos aren't read from.
     pub(crate) fn open(
-        source: &std::fs::File,
+        source: super::Media<'_>,
         container: &Container,
         limits: &Limits,
     ) -> Result<Self, Failure> {
@@ -72,7 +72,7 @@ pub(crate) fn clocked(file: &File<'_>) -> bool {
 /// found by halving the file ([`pieria_remux::transport_start`], [`pieria_remux::program_start`]),
 /// and one whose clock is seen to jump back is refused whichever segment the run starts at.
 pub(crate) fn start(
-    source: &std::fs::File,
+    source: super::Media<'_>,
     file: &File<'_>,
     (stream, codec, tracks): (&pieria_probe::Stream, Codec, &Tracks),
     o: &Options,
@@ -128,7 +128,7 @@ pub(crate) fn start(
 
 /// [`start`] in a transport or program stream for a segment that starts at `at`.
 fn by_clock(
-    source: &std::fs::File,
+    source: super::Media<'_>,
     file: &File<'_>,
     tracks: &Tracks,
     at: i64,

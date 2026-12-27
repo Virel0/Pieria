@@ -6,7 +6,7 @@
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
-//! `segment-source`, `init-source`, `fragment-source` and `subtitles-source` ask the host
+//! `segment-source`, `init-source`, `fragment-source`, `transcode-source` and `subtitles-source` ask the host
 //! for the bytes they need over standard input and output (see [`ranges`]).
 //! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
 //! time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
@@ -170,6 +170,8 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
                                           [--subtitle-offset SECONDS]]
+       pieria transcode-source --video N --starts NS,NS,... [--from SEGMENT]
+                        --codec h264|h265|av1 [--audio N --audio-codec copy] [...]
        pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
                         --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
                         [--format ts|fmp4] [--offset-ms MS]
@@ -322,6 +324,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "gpu-decode" => gpu_decode::run(rest),
         [command, rest @ ..] if command == "decode" => decode::run(rest),
         [command, rest @ ..] if command == "transcode" => transcode::run(rest),
+        [command, rest @ ..] if command == "transcode-source" => transcode::host(rest),
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
         [command, rest @ ..] if command == "trickplay" => trickplay::run(rest),
         [command, rest @ ..] if command == "black-frames" => black_frames::run(rest),

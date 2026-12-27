@@ -112,6 +112,10 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let [file, dir, flags @ ..] = args else {
         return None;
     };
+    parse(file, dir, flags)
+}
+
+pub(super) fn parse(file: &OsString, dir: &OsString, flags: &[OsString]) -> Option<Options> {
     let mut o = Options {
         file: file.clone(),
         dir: PathBuf::from(dir),
