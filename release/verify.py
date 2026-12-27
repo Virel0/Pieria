@@ -22,14 +22,17 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def attest(path, tag, commit):
-    subprocess.run([
+def attest(path, tag, commit, bundle=None):
+    command = [
         "gh", "attestation", "verify", str(path.resolve()), "--hostname", "github.com",
         "--repo", REPO, "--signer-workflow", WORKFLOW, "--signer-digest", commit,
         "--source-ref", f"refs/tags/{tag}", "--source-digest", commit,
         "--predicate-type", "https://slsa.dev/provenance/v1", "--deny-self-hosted-runners",
-    ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        check=True, timeout=90)
+    ]
+    if bundle is not None:
+        command.extend(["--bundle", str(bundle.resolve())])
+    subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True, timeout=90)
 
 
 def binary_digest(path):
@@ -53,7 +56,17 @@ def binary_digest(path):
     return result.hexdigest()
 
 
-def verify(directory, tag, commit):
+def issued_bundle(proof):
+    if proof.is_symlink() or not proof.is_dir():
+        raise ValueError("unexpected proof directory")
+    bundle, = proof.iterdir()
+    if (bundle.is_symlink() or not bundle.is_file()
+            or not 0 < bundle.stat().st_size <= 4 * 1024 * 1024):
+        raise ValueError("unexpected proof file")
+    return bundle
+
+
+def verify(directory, tag, commit, *, proof=None):
     if (not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tag == "v0.0.0"
             or not re.fullmatch("[a-f0-9]{40}", commit)):
         raise ValueError("expected the full release tag and commit")
@@ -66,8 +79,16 @@ def verify(directory, tag, commit):
             or sums.stat().st_size > 1024):
         raise ValueError("unexpected release contents")
     expected = [digest(f) for f in subjects]
+    # Also check the bundle from this run. A public lookup by digest
+    # alone could find a valid attestation from an earlier attempt.
+    bundle = issued_bundle(proof) if proof is not None else None
+    original = digest(bundle) if bundle is not None else None
     for item in subjects:
+        if bundle is not None:
+            attest(item, tag, commit, bundle)
         attest(item, tag, commit)
+    if bundle is not None and digest(bundle) != original:
+        raise ValueError("proof changed during verification")
     if expected != [digest(f) for f in subjects]:
         raise ValueError("changed during verification")
     binary = binary_digest(package)
@@ -83,8 +104,10 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("tag")
     parser.add_argument("commit")
+    parser.add_argument("--proof", type=Path,
+                        help="also require the single signed bundle in this directory")
     args = parser.parse_args()
     try:
-        print(verify(args.directory, args.tag, args.commit))
+        print(verify(args.directory, args.tag, args.commit, proof=args.proof))
     except (OSError, ValueError, EOFError, tarfile.TarError, subprocess.SubprocessError):
         parser.exit(1, "Release verification failed. Do not use these files.\n")
