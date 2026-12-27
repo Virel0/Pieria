@@ -9,6 +9,9 @@ use crate::remux::segment::{Request, copy};
 
 const PAGE: usize = 64 * 1024;
 const WINDOW: usize = 8;
+// A four-second cut at 24 Mb/s can separate the video and audio readers.
+// Spend the larger window only when there is a second reader.
+const PAIRED: usize = 12 * 1024 * 1024 / PAGE;
 const PAGES: usize = 32 * 1024 * 1024 / PAGE;
 
 pub(super) fn run(
@@ -27,12 +30,13 @@ pub(super) fn run(
 
 /// Serve one video transcode. Its working set moves as the encoder proceeds.
 pub(crate) fn transcode(
+    copy_audio: bool,
     run: impl FnOnce(&(dyn Source + Sync)) -> Result<u64, Failure>,
 ) -> Result<(), Failure> {
     with_source(
         io::stdin(),
         io::stdout(),
-        Some(Pages::moving()),
+        Some(Pages::moving(copy_audio)),
         |source| run(source),
         |out, count| writeln!(out, "{{\"segments\":{count}}}"),
     )
@@ -63,21 +67,22 @@ struct Pages {
     data: BTreeMap<u64, Vec<u8>>,
     // A single remux cut must fit its existing budget. A transcode may span
     // the film, so keep only the last few pages brought in, for both readers.
-    order: Option<VecDeque<u64>>,
+    window: Option<(usize, VecDeque<u64>)>,
 }
 
 impl Pages {
-    fn moving() -> Self {
+    fn moving(copy_audio: bool) -> Self {
+        let limit = if copy_audio { PAIRED } else { WINDOW };
         Self {
-            order: Some(VecDeque::new()),
+            window: Some((limit, VecDeque::new())),
             ..Self::default()
         }
     }
 
     fn make_room(&mut self, base: u64) -> io::Result<()> {
         if !self.data.contains_key(&base) {
-            if let Some(order) = &mut self.order {
-                if order.len() == WINDOW
+            if let Some((limit, order)) = &mut self.window {
+                if order.len() == *limit
                     && let Some(old) = order.pop_front()
                 {
                     self.data.remove(&old);
@@ -149,7 +154,7 @@ mod tests {
         let ranges = Ranges::new(input.as_slice(), &mut log).unwrap();
         let source = Segment {
             size,
-            state: Mutex::new((ranges, Some(Pages::moving()))),
+            state: Mutex::new((ranges, Some(Pages::moving(false)))),
         };
         for n in (0..=WINDOW).chain([1, WINDOW, 0]) {
             let mut one = [0];
@@ -157,6 +162,34 @@ mod tests {
             assert_eq!(one, [n as u8]);
         }
         assert_eq!(log.len(), (WINDOW + 2) * 13);
+    }
+
+    #[test]
+    fn copied_audio_can_revisit_a_cut_before_its_oldest_page_leaves() {
+        // One reader gets ahead. The other catches up in a separate pass.
+        // A repeat hit must neither refresh arrival order nor cost a host read.
+        let pages = 12 * 1024 * 1024 / PAGE;
+        let size = ((pages + 1) * PAGE) as u64;
+        let mut input = size.to_be_bytes().to_vec();
+        for n in (0..=pages).chain([0]) {
+            input.extend(vec![n as u8; PAGE]);
+        }
+        let mut log = Vec::new();
+        let ranges = Ranges::new(input.as_slice(), &mut log).unwrap();
+        let source = Segment {
+            size,
+            state: Mutex::new((ranges, Some(Pages::moving(true)))),
+        };
+        for n in (0..pages).chain(0..pages).chain([0, pages, 1, 0]) {
+            let mut one = [0];
+            assert_eq!(source.read_at((n * PAGE + 9) as u64, &mut one).unwrap(), 1);
+            assert_eq!(one, [n as u8]);
+        }
+        assert_eq!(
+            source.state.lock().unwrap().1.as_ref().unwrap().data.len(),
+            pages
+        );
+        assert_eq!(log.len(), (pages + 2) * 13);
     }
 
     #[test]

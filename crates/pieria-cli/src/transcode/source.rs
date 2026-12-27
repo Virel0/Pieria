@@ -31,7 +31,7 @@ pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
         })
         .ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
     options::check_starts(&o)?;
-    crate::ranges::transcode(|source| {
+    crate::ranges::transcode(o.audio.is_some(), |source| {
         let mut dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
