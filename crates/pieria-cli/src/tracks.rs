@@ -205,7 +205,7 @@ fn mp4<S: Source + ?Sized>(
     pieria_mp4::each_sample(file, &movie, &[track.id], None, limits, |s| {
         let at = ns(i128::from(s.sample.presentation_time)).saturating_sub(start);
         let at = match delay {
-            Some(offset) => timed_text::shift(&s, track, at, offset)?,
+            Some(offset) => timed_text::shift(&s, track, description, at, offset)?,
             None => at,
         };
         charge(&mut budget, &samples, s.data.len())?;
