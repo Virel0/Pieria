@@ -12,11 +12,11 @@ mod fallback;
 #[path = "ranges/m2ts.rs"]
 mod m2ts;
 
-#[path = "ranges/surround.rs"]
-mod surround;
-
 #[path = "ranges/timed_text.rs"]
 mod timed_text;
+
+#[path = "ranges/surround.rs"]
+mod surround;
 
 use std::io::{Read, Write};
 use std::path::Path;
