@@ -6,8 +6,9 @@
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
-//! `segment-source`, `init-source`, `fragment-source` and `subtitles-source` ask the host
+//! `segment-source`, `init-source`, `fragment-source`, `transcode-source` and `subtitles-source` ask the host
 //! for the bytes they need over standard input and output (see [`ranges`]).
+//! `book-source` also checks the tag area before returning a report through these pipes.
 //! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
 //! time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
 //! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
@@ -115,6 +116,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
        pieria packets FILE [STREAM] [--intervals START%END,...]
        pieria probe-source
+       pieria book-source
        pieria keyframes-source [STREAM]
        pieria keyframes-source STREAM --avc-idr
        pieria schedule-source 0 1 --m2ts-hevc-window
@@ -170,6 +172,8 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
                                           [--subtitle-offset SECONDS]]
+       pieria transcode-source --video N --starts NS,NS,... [--from SEGMENT]
+                        --codec h264|h265|av1 [--audio N --audio-codec copy] [...]
        pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
                         --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
                         [--format ts|fmp4] [--offset-ms MS]
@@ -273,6 +277,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                 remux::segment::parse(command, rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             ranges::run(ranges::Job::Segment(request))
         }
+        [command] if command == "book-source" => ranges::run(ranges::Job::Book),
         [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
         [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
         [command, stream, option] if command == "keyframes-source" && option == "--avc-idr" => {
@@ -322,6 +327,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "gpu-decode" => gpu_decode::run(rest),
         [command, rest @ ..] if command == "decode" => decode::run(rest),
         [command, rest @ ..] if command == "transcode" => transcode::run(rest),
+        [command, rest @ ..] if command == "transcode-source" => transcode::host(rest),
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
         [command, rest @ ..] if command == "trickplay" => trickplay::run(rest),
         [command, rest @ ..] if command == "black-frames" => black_frames::run(rest),

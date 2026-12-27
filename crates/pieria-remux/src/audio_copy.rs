@@ -9,6 +9,7 @@ use pieria_fmp4::TrackSetup;
 use pieria_probe::Stream;
 use pieria_ts::StreamSetup;
 
+use crate::input::mp4;
 use crate::sample_times::{Counted, audio_samples, counted_clock};
 use crate::ts::AUDIO_PID;
 use crate::{Clock, File, Packet, audio_clock, each_audio_packet};
@@ -88,10 +89,31 @@ impl AudioCopy {
         source: &S,
         file: &File<'_>,
         limits: &Limits,
+        each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<(), Error> {
+        self.each_near(source, file, limits, None, each)
+    }
+
+    /// As [`Self::each`], but frames placed before `from_ns` may be omitted.
+    /// MP4 can count their samples from its index alone. A caller still
+    /// filters frames by their placement for other inputs.
+    pub fn each_near<S: Source + ?Sized>(
+        &self,
+        source: &S,
+        file: &File<'_>,
+        limits: &Limits,
+        from_ns: Option<i64>,
         mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
     ) -> Result<(), Error> {
         let samples = self.samples;
         let mut counted = samples.and_then(|s| Counted::new(self.stored.timescale, s));
+        if let (File::Mp4(movie), Some(start)) = (file, from_ns) {
+            let timing = mp4::Timing {
+                counted: counted.as_mut(),
+                from: Some((start, self.clock())),
+            };
+            return mp4::audio(source, movie, self.id, limits, timing, &mut each);
+        }
         each_audio_packet(source, file, self.id, limits, |mut packet| {
             if let Some(c) = &mut counted {
                 c.count(&mut packet);

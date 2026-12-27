@@ -3,6 +3,9 @@
 //! complete presentation order and soundtrack before anything is written.
 use super::*;
 use pieria_ts::WindowMap;
+
+mod search;
+
 impl Mode {
     fn tracks(
         self,
@@ -32,12 +35,6 @@ pub(in super::super) struct Schedule {
     schema: u32,
     starts_ns: Vec<i64>,
     end_ns: i64,
-}
-
-enum Hint {
-    Clock(i64),
-    End,
-    Budget,
 }
 
 struct Opening {
@@ -111,69 +108,6 @@ impl Opening {
         ))
     }
 
-    // A large picture can fill an entire probe. Missing a PES start
-    // says nothing about its time. Look ahead under the same total search
-    // budget, without accepting the scanned bytes as a verified cut.
-    fn hint(&self, source: &impl Source, mut at: u64, budget: &mut usize) -> Result<Hint, Error> {
-        let mut left = 8 * BLOCK;
-        while left > 0 && at < self.size {
-            let batch = if left == 8 * BLOCK { STEP } else { BATCH };
-            let count = batch.min(left).min(
-                usize::try_from((self.size - at).min(BATCH as u64)).map_err(|_| unsupported())?,
-            );
-            let Some(remaining) = budget.checked_sub(count) else {
-                return Ok(Hint::Budget);
-            };
-            *budget = remaining;
-            let bytes = read(source, at, count)?;
-            if let Some(time) = self.tables.clock(&bytes)? {
-                return Ok(Hint::Clock(time.try_into().map_err(|_| unsupported())?));
-            }
-            left -= count;
-            at += count as u64;
-        }
-        if at < self.size {
-            return Err(unsupported());
-        }
-        Ok(Hint::End)
-    }
-
-    // Search by decode time, which remains ordered in streams with B pictures.
-    // One second of lead permits a table repeat and a packed audio PES.
-    fn offset(&self, source: &impl Source, start: i64) -> Result<u64, Error> {
-        if start <= SECOND {
-            return Ok(0);
-        }
-        let target = self.origin + start - (self.video - self.clock.decode(0)) - SECOND;
-        let (mut lo, mut hi) = (0, self.size.div_ceil(STEP as u64));
-        // Keep the closest observed position with at least one third of
-        // a second for tables and audio. A dense burst just before a
-        // good cut can exhaust the search budget or fill the entire
-        // packet window before we reach that cut. Never try two windows.
-        let mut shorter = None;
-        let mut budget = 22 * BLOCK;
-        for _ in 0..22 {
-            if hi - lo <= 1 {
-                let at = lo * STEP as u64;
-                return Ok(shorter.filter(|&p| p >= at + LIMIT as u64).unwrap_or(at));
-            }
-            let mid = (lo + hi) / 2;
-            let at = mid * STEP as u64;
-            match self.hint(source, at, &mut budget)? {
-                Hint::Budget => return shorter.ok_or_else(unsupported),
-                Hint::End => hi = mid,
-                Hint::Clock(t) if t <= target => lo = mid,
-                Hint::Clock(t) => {
-                    if t <= target + 2 * SECOND / 3 && shorter.is_none() {
-                        shorter = Some(at);
-                    }
-                    hi = mid;
-                }
-            }
-        }
-        Err(unsupported())
-    }
-
     fn tracks(
         &self,
         source: &impl Source,
@@ -182,7 +116,7 @@ impl Opening {
         end: Option<i64>,
         mut bytes: Vec<u8>,
     ) -> Result<[Vec<Payload>; 2], Error> {
-        let at = self.offset(source, start)?;
+        let at = self.offset(source, start, end)?;
         // A cut at offset zero can consume the opening already checked.
         if at != 0 {
             bytes.clear()

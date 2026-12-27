@@ -1,7 +1,7 @@
 //! `--audio-codec copy`: the stream's frames as the file stores them, read, timed and placed as
 //! `pieria remux` copies them beside copied video ([`AudioCopy`]).
 //!
-//! Every run reads the track from the file's start, so a run from a later segment counts its
+//! Every run counts the track from the file's start, so a run from a later segment counts its
 //! times in samples from the same frame as a run from the first and shows the same frames at the
 //! same times, where `remux`'s copy from a later keyframe counts afresh from there. A frame falls
 //! in the segment whose first picture is the last shown at or before the time the file stores
@@ -30,7 +30,7 @@ impl Copying {
     /// Sets up copying `stream` of `file` into MP4 (`mp4`), fragmented or whole, or MPEG-TS;
     /// status 4 where the container can't carry it.
     pub(crate) fn new(
-        (source, file): (&std::fs::File, &File<'_>),
+        (source, file): (super::super::Media<'_>, &File<'_>),
         stream: &Stream,
         mp4: bool,
     ) -> Result<Self, Failure> {
@@ -61,7 +61,7 @@ impl Copying {
     pub(crate) fn spawn<'scope>(
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
-        (source, file): (&'scope std::fs::File, &'scope File<'_>),
+        (source, file): (super::super::Media<'scope>, &'scope File<'_>),
         run: Run,
     ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
         let (send, frames) = mpsc::sync_channel(FRAMES_AHEAD);
@@ -79,7 +79,7 @@ impl Copying {
     /// Stops early, without an error, if nobody is listening any more.
     fn send(
         &self,
-        (source, file): (&std::fs::File, &File<'_>),
+        (source, file): (super::super::Media<'_>, &File<'_>),
         run: Run,
         send: &SyncSender<Message>,
     ) -> Result<(), Failure> {
@@ -110,7 +110,7 @@ impl Copying {
         };
         let limits = Limits::default();
         self.copy
-            .each(source, file, &limits, |packet| {
+            .each_near(source, file, &limits, from_ns, |packet| {
                 let next = packet.pts;
                 Ok(match held.replace(packet) {
                     Some(before) => {

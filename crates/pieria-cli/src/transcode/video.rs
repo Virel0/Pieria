@@ -104,7 +104,7 @@ impl Cuts {
 
 /// The video stream to decode, read from `file`.
 pub(crate) struct Input<'a> {
-    pub(crate) source: &'a std::fs::File,
+    pub(crate) source: super::Media<'a>,
     pub(crate) file: &'a File<'a>,
     pub(crate) stream: &'a pieria_probe::Stream,
     pub(crate) codec: Codec,

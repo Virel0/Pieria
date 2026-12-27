@@ -22,7 +22,7 @@ fn remux_file(name: &str) -> PathBuf {
 /// The file at `path`, read as Matroska or MP4 by its name.
 fn with_file<T>(
     path: &Path,
-    then: impl FnOnce((&std::fs::File, &pieria_remux::File<'_>)) -> T,
+    then: impl FnOnce((crate::transcode::Media<'_>, &pieria_remux::File<'_>)) -> T,
 ) -> T {
     let limits = Limits::default();
     let source = std::fs::File::open(path).unwrap();

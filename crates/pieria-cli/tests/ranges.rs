@@ -18,6 +18,9 @@ mod timed_text;
 #[path = "ranges/surround.rs"]
 mod surround;
 
+#[path = "ranges/transcode.rs"]
+mod transcode;
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -48,7 +51,11 @@ fn exchange(args: &[&str], file: &[u8]) -> Result<Vec<u8>, i32> {
 }
 
 fn counted_exchange(args: &[&str], file: &[u8]) -> Result<(Vec<u8>, usize), i32> {
-    let mut child = command().args(args).spawn().unwrap();
+    answer(command().args(args), file)
+}
+
+fn answer(job: &mut Command, file: &[u8]) -> Result<(Vec<u8>, usize), i32> {
+    let mut child = job.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
     input.write_all(&(file.len() as u64).to_be_bytes()).unwrap();
@@ -59,6 +66,7 @@ fn counted_exchange(args: &[&str], file: &[u8]) -> Result<(Vec<u8>, usize), i32>
             let result = child.wait_with_output().unwrap();
             assert!(!result.status.success());
             assert!(result.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&result.stderr).contains("Private"));
             return Err(result.status.code().unwrap());
         }
         if kind == *b"J" {
@@ -417,5 +425,85 @@ fn no_partial_result_on_missing_layer_metadata_or_damaged_rpu() {
             &late
         )
         .is_err()
+    );
+}
+
+#[test]
+fn book_source_refuses_ambiguous_or_partial_tags_without_reporting_values() {
+    // Preserve the real stream header and audio payload around a small comment area.
+    let original = include_bytes!("../../pieria-flac/tests/files/level-8.flac");
+    let mut end = 4usize;
+    loop {
+        let header = &original[end..end + 4];
+        end += 4 + u32::from_be_bytes([0, header[1], header[2], header[3]]) as usize;
+        if header[0] & 128 != 0 {
+            break;
+        }
+    }
+    let make = |extra: Option<&[u8]>, count: u32| {
+        let mut data = Vec::from(0u32.to_le_bytes());
+        data.extend(count.to_le_bytes());
+        for field in [b"TITLE=PrivateBook".as_slice(), b"artist=PrivateReader"]
+            .into_iter()
+            .chain(extra)
+        {
+            data.extend((field.len() as u32).to_le_bytes());
+            data.extend(field);
+        }
+        let mut file = original[..42].to_vec();
+        file[4] = 0;
+        file.extend([132, 0, 0, data.len() as u8]);
+        file.extend(data);
+        file.extend(&original[end..]);
+        file
+    };
+    let valid = make(None, 2);
+    assert_eq!(
+        serve(&["book-source"], &valid),
+        serve(&["probe-source"], &valid)
+    );
+    for bad in [
+        make(None, 3),
+        make(Some(b"title=more"), 3),
+        make(Some(b"CHAPTER001=0"), 3),
+        make(Some(b"artist=\xff"), 3),
+    ] {
+        assert!(exchange(&["book-source"], &bad).is_err());
+    }
+}
+
+#[test]
+fn book_source_accepts_a_long_books_movie_atom() {
+    let atom = |kind: &[u8], body: &[u8]| {
+        let size = u32::try_from(body.len() + 8).unwrap();
+        [&size.to_be_bytes(), kind, body].concat()
+    };
+    let original = include_bytes!("../../pieria-alac/tests/files/ff-mono16.m4a");
+    let last = |tag: &[u8]| original.windows(4).rposition(|w| w == tag).unwrap() - 4;
+    // The movie ends the file, and its user data ends the movie.
+    let (moov, udta) = (last(b"moov"), last(b"udta"));
+    let make = |tags: &[u8]| {
+        let title = atom(
+            b"\xa9nam",
+            &atom(b"data", &[&[0, 0, 0, 1, 0, 0, 0, 0], tags].concat()),
+        );
+        let handler = atom(b"hdlr", &[&[0; 8], b"mdir".as_slice(), &[0; 13]].concat());
+        let meta = [&[0; 4], handler.as_slice(), &atom(b"ilst", &title)].concat();
+        let movie = [
+            &original[moov + 8..udta],
+            // More bytes than the sample sizes of an hour and a half take.
+            &atom(b"free", &vec![0; 1 << 20]),
+            &atom(b"udta", &atom(b"meta", &meta)),
+        ]
+        .concat();
+        [&original[..moov], &atom(b"moov", &movie)].concat()
+    };
+    let long = make(b"PrivateBook");
+    let report = serve(&["book-source"], &long);
+    assert!(String::from_utf8_lossy(&report).contains("PrivateBook"));
+    assert_eq!(report, serve(&["probe-source"], &long));
+    assert_eq!(
+        exchange(&["book-source"], &make(b"PrivateBook\0more")),
+        Err(4)
     );
 }

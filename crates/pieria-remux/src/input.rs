@@ -12,7 +12,7 @@ use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
 mod laces;
-mod mp4;
+pub(crate) mod mp4;
 pub(crate) mod program;
 pub(crate) mod transport;
 
@@ -242,8 +242,11 @@ pub fn each_packet<S: Source + ?Sized>(
             matroska(source, mkv, wanted, start, limits, counted, &mut each)
         }
         File::Mp4(movie) => {
-            let counted = counted.as_mut();
-            mp4::each(source, movie, wanted, start, limits, counted, &mut each)
+            let timing = mp4::Timing {
+                counted: counted.as_mut(),
+                from: None,
+            };
+            mp4::each(source, movie, wanted, start, limits, timing, &mut each)
         }
         // AVI's audio is stored a frame or a set number of samples a chunk: its times count
         // samples already.
@@ -287,7 +290,15 @@ pub fn each_audio_packet<S: Source + ?Sized>(
     };
     match file {
         File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
-        File::Mp4(movie) => mp4::each(source, movie, wanted, None, limits, None, &mut each),
+        File::Mp4(movie) => mp4::each(
+            source,
+            movie,
+            wanted,
+            None,
+            limits,
+            mp4::Timing::default(),
+            &mut each,
+        ),
         File::Avi(a, index) => avi::each(source, a, index, wanted, None, limits, &mut each),
         File::Ts(ts) => transport::each(source, ts, wanted, None, limits, &mut each),
         File::Ps(ps) => program::each(source, ps, wanted, None, limits, &mut each),

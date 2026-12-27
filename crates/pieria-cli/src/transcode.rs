@@ -136,6 +136,10 @@ mod placement;
 mod reading;
 pub(crate) mod setup;
 mod shapes;
+mod source;
+#[cfg(test)]
+use source::transcode;
+pub(crate) use source::{host, run};
 mod units;
 mod vc1;
 mod video;
@@ -181,20 +185,13 @@ struct Summary {
     wall_seconds: f64,
 }
 
-/// Runs the command on its arguments (those after `transcode`).
-pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
-    let options = options::options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
-    options::check_starts(&options)?;
-    let summary = transcode(&options)?;
-    print_json(&summary)
-}
+/// A file or a host serving reads from the audio and video threads.
+type Media<'a> = &'a (dyn pieria_core::Source + Sync);
 
-fn transcode(o: &Options) -> Result<Summary, Failure> {
-    let started = Instant::now();
+fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summary, Failure> {
     let limits = Limits::default();
-    let source = open_audio(&o.file)?;
-    let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
-    let read = Read::open(&source, &report.container, &limits)?;
+    let report = pieria_probe::probe(source, &limits).map_err(failure)?;
+    let read = Read::open(source, &report.container, &limits)?;
     let file = read.file();
     let (stream, codec) = video_stream(&report, o.video)?;
     // With `--dolby-vision 5`, a profile 5 track's base layer is decoded, as `gpu-decode` does.
@@ -212,10 +209,10 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         frame_rate: details.frame_rate.unwrap_or((1, 1)),
         audio_samples: None,
     };
-    let start = start(&source, &file, (stream, codec, &tracks), o)?;
+    let start = start(source, &file, (stream, codec, &tracks), o)?;
     let mut processing = o.processing;
     let first = (&tracks, start.map(|s| s.0));
-    let bits = source_depth((&source, &file), first, (codec, details))?;
+    let bits = source_depth((source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
@@ -230,7 +227,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     options::check_api(o, &processing)?;
     let script = script(o, start.as_ref().map(|s| s.1))?;
     let input = video::Input {
-        source: &source,
+        source,
         file: &file,
         stream,
         codec,
@@ -242,7 +239,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         script: script.as_ref(),
         seen: None,
     };
-    let sound = sound((&source, &file), &report, o)?;
+    let sound = sound((source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
     let settled = decoding_anywhere(
@@ -262,7 +259,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
             colour: colour(tagged(&input, details).as_ref(), &processing),
             last: plan.last,
             output: Box::new(Noted {
-                output: output(o, (&source, &read), stream.id, &plan)?,
+                output: output(o, (source, &read), stream.id, &plan)?,
                 written: &written,
             }),
             audio: None,
@@ -317,7 +314,7 @@ fn lent_or_copied<T>(
 /// only, copying the source's other tracks), or HLS segments.
 fn output<'a>(
     o: &'a Options,
-    (source, read): (&'a std::fs::File, &'a Read),
+    (source, read): (Media<'a>, &'a Read),
     video: u64,
     plan: &'a Plan,
 ) -> Result<Box<dyn Output + 'a>, Failure> {

@@ -1,0 +1,45 @@
+//! Local files or host-served video with optional copied audio. The host gives each job a fresh,
+//! private working directory, caps time, traffic and output, and owns cleanup.
+use super::*;
+
+/// Runs the command on its arguments (those after `transcode`).
+pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
+    let options = options::options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
+    options::check_starts(&options)?;
+    let summary = transcode(&options)?;
+    print_json(&summary)
+}
+
+/// Open a local file and run the same pipeline as the host command.
+pub(super) fn transcode(o: &Options) -> Result<Summary, Failure> {
+    let started = Instant::now();
+    let source = open_audio(&o.file)?;
+    from_source(o, &source, started)
+}
+
+/// Transcode without a source path. HLS output goes in a new `hls` directory.
+pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
+    let o = options::parse(&OsString::new(), &OsString::from("hls"), flags)
+        .filter(|o| {
+            !o.format().whole()
+                && o.subtitles.is_none()
+                && o.fonts.is_none()
+                && o.subtitle_stream.is_none()
+                && o.audio
+                    .as_ref()
+                    .is_none_or(|a| a.codec == audio::Become::Copy)
+        })
+        .ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
+    options::check_starts(&o)?;
+    crate::ranges::transcode(o.audio.is_some(), |source| {
+        let mut dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(&o.dir)
+            .map_err(|_| Failure::new(1, "can't create the output folder"))?;
+        let summary = from_source(&o, source, Instant::now())
+            .map_err(|e| Failure::new(e.code, "can't transcode the source"))?;
+        // Don't include driver strings, device names or timings in the host reply.
+        Ok(summary.segments)
+    })
+}
