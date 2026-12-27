@@ -16,7 +16,8 @@ digest before running it. The probe encodes six seconds of synthetic
 640 by 360 SDR video at 24 fps as H.264 transport segments, then starts
 again at four seconds. Both reported APIs must match the request.
 FFmpeg independently decodes every segment. Require 48 frames per
-two-second cut, including the seek. Exit status 1 means no usable result
+two-second cut, including the seek, whose cut must begin at the same
+time as the full run's. Exit status 1 means no usable result
 was established, including when tools or drivers are missing.
 
 Why: A capability list cannot show that a real conversion stays on

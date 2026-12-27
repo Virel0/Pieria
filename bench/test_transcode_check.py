@@ -44,6 +44,28 @@ class Check(unittest.TestCase):
             self.assertEqual([c.args[1] for c in part.call_args_list], [*range(30), 29])
             part.assert_called_with(Path(root) / "out29", 29, (1280, 720))
 
+    def test_refuse_a_seek_that_lands_at_another_time(self):
+        def fake(args, _cwd):
+            if args[0] == "ffprobe":
+                stream = dict(codec_name="h264", width=640, height=360, start_time=next(times))
+                return json.dumps(dict(streams=[stream]))
+            if args[0] == "ffmpeg":
+                return b"#header\n" + b"frame\n" * 48
+            parts = 3 - int(args[args.index("--from") + 1])
+            return json.dumps(dict(decode_api="cpu", encode_api="cpu", codec="h264", format="ts",
+                                   width=640, height=360, bit_depth=8, pictures=48 * parts,
+                                   segments=parts))
+
+        for last, right in [("5.4", True), ("1.4", False)]:
+            times = iter(["1.4", "3.4", "5.4", last])
+            with tempfile.TemporaryDirectory() as root, patch.object(check, "run", side_effect=fake):
+                args = ("pieria", "cpu", "avc", None, Path(root), "smoke")
+                if right:
+                    check.exercise(*args)
+                else:
+                    with self.assertRaises(check.Refused):
+                        check.exercise(*args)
+
     def test_timing_gate_is_explicit_and_preserves_measurements(self):
         for strict, status in [(False, 0), (True, 1)]:
             args = ["check", __file__, "--api", "cpu", "--workload", "hd"]

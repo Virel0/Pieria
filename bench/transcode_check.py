@@ -51,13 +51,16 @@ def check_part(directory, part, size):
     # Read independent transport files, never a playlist with arbitrary URIs.
     name = f"seg{part}.ts"
     streams = json.loads(run(["ffprobe", "-v", "error", "-show_entries",
-                              "stream=codec_name,width,height", "-of", "json", name], directory))
-    if streams.get("streams") != [dict(codec_name="h264", width=size[0], height=size[1])]:
+                              "stream=codec_name,width,height,start_time", "-of", "json", name],
+                             directory)).get("streams") or [{}]
+    begins = streams[0].pop("start_time", None)
+    if begins is None or streams != [dict(codec_name="h264", width=size[0], height=size[1])]:
         raise Refused()
     frames = run(["ffmpeg", "-v", "error", "-xerror", "-i", name, "-map", "0:v:0",
                   "-fps_mode", "passthrough", "-f", "framemd5", "-"], directory)
     if sum(not row.startswith(b"#") for row in frames.splitlines()) != 48:
         raise Refused()
+    return begins
 
 
 def exercise(binary, api, source, device, work, workload):
@@ -72,6 +75,7 @@ def exercise(binary, api, source, device, work, workload):
          "-pix_fmt", pixel, "-g", "48", "-bf", "0", "-preset", "ultrafast",
          *extra, "-movflags", "+faststart", "input.mp4"], work)
     timings = []
+    begins = {}
     for start in (0, parts - 1):
         output = work / f"out{start}"
         output.mkdir()
@@ -87,7 +91,10 @@ def exercise(binary, api, source, device, work, workload):
         elapsed = time.monotonic() - before
         verify(summary, api, parts - start, size)
         for part in range(start, parts):
-            check_part(output, part, size)
+            # A cut made after seeking must be the full run's cut, not just any two seconds.
+            at = check_part(output, part, size)
+            if begins.setdefault(part, at) != at:
+                raise Refused()
         timings.append(elapsed)
     # Compare unrounded times. These measure the CLI, excluding the independent checks.
     return dict(full_ms=round(timings[0] * 1000), seek_ms=round(timings[1] * 1000),
