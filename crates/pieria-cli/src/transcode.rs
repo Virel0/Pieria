@@ -28,9 +28,11 @@
 //! takes the stream, their pictures processed on the encoder's GPU's Vulkan device;
 //! VP9 only through a driver it was seen to decode exactly through, as `gpu-decode` chooses one;
 //! VC-1's Advanced profile through NVDEC where NVIDIA's
-//! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one (VA-API and
-//! the processor only without processing, the processor for H.264, H.265 and AV1, NVDEC
-//! for AV1, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device).
+//! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
+//! With `--api vaapi --encoder vaapi`, H.264 and H.265 may change bit depth or scale to
+//! even dimensions on the driver. Other explicit VA-API decoding is unprocessed.
+//! The processor decodes H.264, H.265 and AV1, NVDEC
+//! for AV1, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!

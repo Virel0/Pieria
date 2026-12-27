@@ -283,3 +283,41 @@ fn the_processors_pictures_are_processed_for_its_own_encoder() {
         assert!(options(&args(&line)).is_none(), "{other}");
     }
 }
+
+#[test]
+fn an_explicit_vaapi_pair_can_resize_and_change_depth_only() {
+    let line = format!("{BASE} --api vaapi --encoder vaapi");
+    for resize in [
+        "--height 720",
+        "--scale 1280x720",
+        "--device 0 --height 720",
+    ] {
+        let o = options(&args(&format!("{line} {resize}"))).unwrap();
+        assert_eq!((o.api, o.encoder.choice), (Api::Vaapi, Choice::Vaapi));
+        let mut resolved = o.processing;
+        resolved.scale = Some([1280, 720]);
+        resolved.depth = Some(8);
+        assert!(check_api(&o, &resolved).is_ok());
+        resolved.scale = Some([1279, 720]);
+        assert!(check_api(&o, &resolved).is_err());
+    }
+    for bad in [
+        "--height 721",
+        "--scale 1279x720",
+        "--matrix bt709",
+        "--tonemap sdr",
+        "--subtitles in.ass",
+        "--height 720 --filter bicubic",
+    ] {
+        assert!(options(&args(&format!("{line} {bad}"))).is_none(), "{bad}");
+    }
+    let depth = Processing {
+        depth: Some(8),
+        ..Processing::default()
+    };
+    assert!(check_api(&options(&args(&line)).unwrap(), &depth).is_ok());
+    for encoder in ["auto", "cpu", "vulkan"] {
+        let o = options(&args(&format!("{BASE} --api vaapi --encoder {encoder}"))).unwrap();
+        assert!(check_api(&o, &depth).is_err());
+    }
+}

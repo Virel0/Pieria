@@ -35,6 +35,12 @@ pub(crate) fn decoding(
     (codec, details): (Codec, &pieria_probe::Video),
     (depth, frame_rate, gop): (u8, [u32; 2], u32),
 ) -> Result<(Api, Option<Placement>), Failure> {
+    if o.api == Api::Vaapi && processing.any() && !matches!(codec, Codec::H264 | Codec::H265) {
+        return Err(Failure::new(
+            4,
+            "explicit VA-API processing requires AVC or HEVC",
+        ));
+    }
     if codec == Codec::Mpeg2 && details.chroma.is_some_and(|c| c != Chroma::Yuv420) {
         return Err(Failure::new(4, cpu::mpeg2::NOT_420));
     }

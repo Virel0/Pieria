@@ -249,8 +249,8 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         return None;
     }
     o.processing.burn = o.subtitles.is_some();
-    // VA-API's pictures aren't processed, nor the processor's but for its own encoder.
-    if unprocessed(&o).is_some() && (o.processing.any() || o.height.is_some()) {
+    // Check the flags now and the resolved size and depth once the source is open.
+    if unprocessed(&o, &o.processing).is_some() && (o.processing.any() || o.height.is_some()) {
         return None;
     }
     o.audio = audio(&g)?;
@@ -349,10 +349,17 @@ pub(crate) fn check_starts(o: &Options) -> Result<(), crate::Failure> {
     ))
 }
 
-/// The interface `--api` names whose pictures aren't processed: VA-API, and the processor unless
-/// it encodes them too.
-fn unprocessed(o: &Options) -> Option<&'static str> {
+/// The named decoder that cannot apply the requested picture changes.
+/// Keep VA-API processing on the existing plain size and depth path.
+fn unprocessed(o: &Options, wanted: &Processing) -> Option<&'static str> {
     match o.api {
+        Api::Vaapi
+            if o.encoder.choice == Choice::Vaapi
+                && o.height.is_none_or(|h| h.is_multiple_of(2))
+                && crate::gpu_decode::vaapi::plain(wanted) =>
+        {
+            None
+        }
         Api::Vaapi => Some("vaapi"),
         Api::Cpu if o.encoder.choice != Choice::Cpu => Some("cpu"),
         Api::Cpu | Api::Auto | Api::Vulkan | Api::Nvdec => None,
@@ -363,7 +370,7 @@ fn unprocessed(o: &Options) -> Option<&'static str> {
 /// only once the source's depth is, so checked before anything starts rather than with the
 /// other flags.
 pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {
-    let Some(name) = unprocessed(o) else {
+    let Some(name) = unprocessed(o, processing) else {
         return Ok(());
     };
     if processing.any() {
