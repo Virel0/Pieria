@@ -1,13 +1,14 @@
 //! One private read cache for the video and audio passes of a single request. No
 //! source identifiers, cross-process reuse, persistent files or extra host budget.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use super::*;
 use crate::remux::segment::{Request, copy};
 
 const PAGE: usize = 64 * 1024;
+const WINDOW: usize = 8;
 const PAGES: usize = 32 * 1024 * 1024 / PAGE;
 
 pub(super) fn run(
@@ -15,20 +16,82 @@ pub(super) fn run(
     output: impl Write + Send,
     request: Request,
 ) -> Result<(), Failure> {
+    with_source(
+        input,
+        output,
+        request.aac.is_some().then(Pages::default),
+        |source| copy(source, request, &Limits::default()),
+        |out, bytes| out.write_all(&bytes),
+    )
+}
+
+/// Serve one video transcode. Its working set moves as the encoder proceeds.
+pub(crate) fn transcode(
+    run: impl FnOnce(&(dyn Source + Sync)) -> Result<u64, Failure>,
+) -> Result<(), Failure> {
+    with_source(
+        io::stdin(),
+        io::stdout(),
+        Some(Pages::moving()),
+        |source| run(source),
+        |out, count| writeln!(out, "{{\"segments\":{count}}}"),
+    )
+}
+
+/// Run a threaded job and send its answer once all the readers have stopped.
+fn with_source<R: Read + Send, W: Write + Send, T>(
+    input: R,
+    output: W,
+    cache: Option<Pages>,
+    run: impl FnOnce(&Segment<R, W>) -> Result<T, Failure>,
+    write: impl FnOnce(&mut W, T) -> io::Result<()>,
+) -> Result<(), Failure> {
     // Unlocked host handles can be shared with the decoder. Keep the lock
     // over each request and reply pair so reads can never interleave.
     let ranges = Ranges::new(input, output)?;
     let source = Segment {
         size: ranges.size,
-        state: Mutex::new((ranges, request.aac.is_some().then(BTreeMap::new))),
+        state: Mutex::new((ranges, cache)),
     };
-    let result = copy(&source, request, &Limits::default());
+    let result = run(&source);
     let (ranges, _) = source.state.into_inner().map_err(|_| read_failure())?;
-    ranges.send(result, |out, bytes| out.write_all(&bytes))
+    ranges.send(result, write)
 }
 
-type Pages = BTreeMap<u64, Vec<u8>>;
+#[derive(Default)]
+struct Pages {
+    data: BTreeMap<u64, Vec<u8>>,
+    // A single remux cut must fit its existing budget. A transcode may span
+    // the film, so keep only the last few pages brought in, for both readers.
+    order: Option<VecDeque<u64>>,
+}
 
+impl Pages {
+    fn moving() -> Self {
+        Self {
+            order: Some(VecDeque::new()),
+            ..Self::default()
+        }
+    }
+
+    fn make_room(&mut self, base: u64) -> io::Result<()> {
+        if !self.data.contains_key(&base) {
+            if let Some(order) = &mut self.order {
+                if order.len() == WINDOW
+                    && let Some(old) = order.pop_front()
+                {
+                    self.data.remove(&old);
+                }
+                order.push_back(base);
+            } else if self.data.len() >= PAGES {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A shared range reader for one host job.
 struct Segment<R, W> {
     size: u64,
     state: Mutex<(Ranges<R, W>, Option<Pages>)>,
@@ -49,10 +112,8 @@ impl<R: Read, W: Write> Source for Segment<R, W> {
             return ranges.read_at(offset, buf);
         };
         let base = offset / PAGE as u64 * PAGE as u64;
-        if pages.len() >= PAGES && !pages.contains_key(&base) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let page = match pages.entry(base) {
+        pages.make_room(base)?;
+        let page = match pages.data.entry(base) {
             std::collections::btree_map::Entry::Occupied(page) => page.into_mut(),
             std::collections::btree_map::Entry::Vacant(page) => {
                 let mut data = vec![0; PAGE];
@@ -77,6 +138,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_transcode_reuses_recent_reads_and_reloads_evicted_pages() {
+        let size = ((WINDOW + 1) * PAGE) as u64;
+        let mut input = size.to_be_bytes().to_vec();
+        for n in 0..=WINDOW {
+            input.extend(vec![n as u8; PAGE]);
+        }
+        input.extend(vec![0; PAGE]);
+        let mut log = Vec::new();
+        let ranges = Ranges::new(input.as_slice(), &mut log).unwrap();
+        let source = Segment {
+            size,
+            state: Mutex::new((ranges, Some(Pages::moving()))),
+        };
+        for n in (0..=WINDOW).chain([1, WINDOW, 0]) {
+            let mut one = [0];
+            assert_eq!(source.read_at((n * PAGE) as u64, &mut one).unwrap(), 1);
+            assert_eq!(one, [n as u8]);
+        }
+        assert_eq!(log.len(), (WINDOW + 2) * 13);
+    }
+
+    #[test]
     fn reaching_the_page_limit_stops_before_requesting_more_bytes() {
         let size = ((PAGES + 1) * PAGE) as u64;
         let input = size.to_be_bytes();
@@ -85,7 +168,13 @@ mod tests {
         let pages = (0..PAGES).map(|n| ((n * PAGE) as u64, vec![7])).collect();
         let source = Segment {
             size,
-            state: Mutex::new((ranges, Some(pages))),
+            state: Mutex::new((
+                ranges,
+                Some(Pages {
+                    data: pages,
+                    ..Pages::default()
+                }),
+            )),
         };
         let mut one = [0];
         assert_eq!(source.read_at(0, &mut one).unwrap(), 1);
@@ -104,7 +193,7 @@ mod tests {
         let ranges = Ranges::new(input.as_slice(), &mut log).unwrap();
         let source = Segment {
             size,
-            state: Mutex::new((ranges, Some(Pages::new()))),
+            state: Mutex::new((ranges, Some(Pages::default()))),
         };
         for _ in 0..2 {
             let mut bytes = [0; 3];

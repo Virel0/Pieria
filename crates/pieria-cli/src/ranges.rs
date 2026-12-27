@@ -8,6 +8,7 @@
 
 mod m2ts;
 mod segment;
+pub(crate) use segment::transcode;
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};

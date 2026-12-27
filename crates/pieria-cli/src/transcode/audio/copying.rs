@@ -30,7 +30,7 @@ impl Copying {
     /// Sets up copying `stream` of `file` into MP4 (`mp4`), fragmented or whole, or MPEG-TS;
     /// status 4 where the container can't carry it.
     pub(crate) fn new(
-        (source, file): (&std::fs::File, &File<'_>),
+        (source, file): (super::super::Media<'_>, &File<'_>),
         stream: &Stream,
         mp4: bool,
     ) -> Result<Self, Failure> {
@@ -61,7 +61,7 @@ impl Copying {
     pub(crate) fn spawn<'scope>(
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
-        (source, file): (&'scope std::fs::File, &'scope File<'_>),
+        (source, file): (super::super::Media<'scope>, &'scope File<'_>),
         run: Run,
     ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
         let (send, frames) = mpsc::sync_channel(FRAMES_AHEAD);
@@ -79,7 +79,7 @@ impl Copying {
     /// Stops early, without an error, if nobody is listening any more.
     fn send(
         &self,
-        (source, file): (&std::fs::File, &File<'_>),
+        (source, file): (super::super::Media<'_>, &File<'_>),
         run: Run,
         send: &SyncSender<Message>,
     ) -> Result<(), Failure> {

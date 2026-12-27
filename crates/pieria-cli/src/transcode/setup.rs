@@ -38,7 +38,7 @@ const DEPTH_PACKETS: usize = 16;
 /// where neither says. The probe's VP9 depth, from the file's first frame alone, isn't taken:
 /// a file whose first frame doesn't read would be taken as 8 bits.
 pub(crate) fn source_depth(
-    (source, file): (&std::fs::File, &File<'_>),
+    (source, file): (super::Media<'_>, &File<'_>),
     (tracks, start): (&Tracks, Option<Start>),
     (codec, details): (Codec, &pieria_probe::Video),
 ) -> Result<Option<u8>, Failure> {
@@ -144,7 +144,7 @@ impl Sound {
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
         (name, wanted): (&'scope OsString, &'scope audio::Wanted),
-        (source, file): (&'scope std::fs::File, &'scope File<'_>),
+        (source, file): (super::Media<'scope>, &'scope File<'_>),
         run: Run,
     ) -> Result<(Queue, ScopedJoinHandle<'scope, ()>), Failure> {
         match self {
@@ -157,7 +157,7 @@ impl Sound {
 /// Where the audio comes from, if any is asked for: refused with status 4 where the output
 /// can't carry it, before anything is written.
 pub(crate) fn sound(
-    (source, file): (&std::fs::File, &File<'_>),
+    (source, file): (super::Media<'_>, &File<'_>),
     report: &Report,
     o: &Options,
 ) -> Result<Option<Sound>, Failure> {
@@ -193,7 +193,7 @@ pub(crate) fn audio_stream(
 
 /// When the audio stream `o` asks for shows its first sample ([`first_sample_ns`]); 0 without one.
 pub(crate) fn audio_zero(
-    source: &std::fs::File,
+    source: super::Media<'_>,
     file: &File<'_>,
     report: &Report,
     o: &Options,
@@ -209,7 +209,7 @@ pub(crate) fn audio_zero(
 /// first edit that shows media and the video's times include the empty edits; in an AVI file, its
 /// `dwStart`; in a transport or program stream, its first presentation time.
 pub(crate) fn first_sample_ns(
-    source: &std::fs::File,
+    source: super::Media<'_>,
     file: &File<'_>,
     stream: &pieria_probe::Stream,
 ) -> Result<i64, Failure> {

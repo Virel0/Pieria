@@ -1,0 +1,41 @@
+Decision: `pieria transcode-source` reads a single input of known size by
+the [host protocol](host-reads.md) and writes HLS with the same video
+pipeline, cut times and track numbers as [transcode](transcode.md).
+For example, for a six second clip with video followed by AAC, to make
+the last two seconds in H.264 with the audio copied, run
+
+```sh
+pieria transcode-source --video 0 --audio 1 --audio-codec copy \
+  --starts 0,2000000000,4000000000 --from 2 --codec h264 --api cpu --encoder cpu
+```
+
+Pass the HLS flags without input or output names. Whole files, subtitles,
+fonts and audio conversion give status 2 before a read. The host starts
+each process in a fresh private working directory it alone controls.
+The command creates a new `hls` directory there (mode 0700 on Unix,
+subject to umask), refusing any existing entry, including a symlink.
+The host owns the directory and its cleanup even if the job fails.
+It should give the child only the environment and device access it needs.
+
+The host supplies the size and answers each R request from the same
+authorized source. The two readers share a queue of eight 64 KiB pages
+in memory, evicted in order of arrival. As for a file, the job runs from
+the requested segment to the end, and copied audio counts frames from
+the beginning even for a later start. Set limits on requests, bytes,
+time and disk space. Stop the process and discard its output on loss of
+access or exhaustion of a budget. Closing input alone does not cancel
+processing of bytes already read.
+
+J precedes a single JSON line such as `{"segments":1}`, counting the
+segments made by this run. Check the count and a successful exit before
+accepting the result. An interrupted read gives status 3 without J.
+An output failure can leave files, including earlier complete segments.
+Never reuse the directory.
+
+Why: The host can serve a temporary or remote source without putting
+its name, address or credentials on a command line. Device names stay
+out of the reply. Reading nearby bytes together saves round trips,
+and eviction lets a run outlive the cache. Audio conversion currently
+reopens a file, so only explicit copies and video alone are eligible.
+
+Date: 2026-12-27
