@@ -1,7 +1,7 @@
 //! `--audio-codec copy`: the stream's frames as the file stores them, read, timed and placed as
 //! `pieria remux` copies them beside copied video ([`AudioCopy`]).
 //!
-//! Every run reads the track from the file's start, so a run from a later segment counts its
+//! Every run counts the track from the file's start, so a run from a later segment counts its
 //! times in samples from the same frame as a run from the first and shows the same frames at the
 //! same times, where `remux`'s copy from a later keyframe counts afresh from there. A frame falls
 //! in the segment whose first picture is the last shown at or before the time the file stores
@@ -110,7 +110,7 @@ impl Copying {
         };
         let limits = Limits::default();
         self.copy
-            .each(source, file, &limits, |packet| {
+            .each_near(source, file, &limits, from_ns, |packet| {
                 let next = packet.pts;
                 Ok(match held.replace(packet) {
                     Some(before) => {
