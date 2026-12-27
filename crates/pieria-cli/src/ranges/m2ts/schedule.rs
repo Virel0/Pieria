@@ -155,7 +155,13 @@ impl Opening {
         for _ in 0..22 {
             if hi - lo <= 1 {
                 let at = lo * STEP as u64;
-                return Ok(shorter.filter(|&p| p >= at + LIMIT as u64).unwrap_or(at));
+                // Two dense groups may fit separately but exceed one window
+                // together. Prefer the shorter lead when it saves at least
+                // a full opening probe (1.5 MiB). Otherwise keep the extra
+                // table and audio history. Both offsets use the same checks.
+                return Ok(shorter
+                    .filter(|&p| p >= at + (8 * BLOCK) as u64)
+                    .unwrap_or(at));
             }
             let mid = (lo + hi) / 2;
             let at = mid * STEP as u64;

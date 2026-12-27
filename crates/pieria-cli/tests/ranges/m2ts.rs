@@ -437,3 +437,44 @@ fn m2ts_seeks_to_the_first_group_after_a_burst() {
     file[at + slice + 3] ^= 4;
     assert!(exchange(&request, &file).is_err());
 }
+
+#[test]
+fn m2ts_shares_the_window_between_a_dense_lead_and_the_requested_group() {
+    let (mut file, middle) = movie(false);
+    let request = [
+        "segment-source",
+        "0",
+        "1",
+        "62080000000",
+        "62720000000",
+        "--m2ts-window",
+    ];
+    let expected = serve(&request, &file);
+    // The two groups fit separately but their combined packets exceed
+    // one window. Neither needs an oversized picture or an extra read pass.
+    const PADDING: usize = 2180;
+    let mut null = vec![0, 0, 0, 0, 71, 31, 255, 16];
+    null.extend_from_slice(&[255; 184]);
+    let positions = file[middle..]
+        .as_chunks::<192>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p[5] & 31 == 1 && p[6] == 0)
+        .take(32)
+        .map(|(i, _)| middle + i * 192)
+        .collect::<Vec<_>>();
+    let start = positions[16] + 16 * PADDING * 192;
+    for at in positions.into_iter().rev() {
+        file.splice(at + 192..at + 192, null.repeat(PADDING));
+    }
+    let (cut, reads) = super::counted_exchange(&request, &file).unwrap();
+    assert_eq!(cut, expected);
+    assert!(reads < 100);
+    let idr = file[start..start + 192]
+        .windows(4)
+        .position(|b| b == [0, 0, 1, 101])
+        .unwrap();
+    file[start + idr + 3] ^= 4;
+    assert!(exchange(&request, &file).is_err());
+}
