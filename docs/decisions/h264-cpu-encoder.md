@@ -154,6 +154,13 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   which not even one fits: by default 6144x3456 is taken and 7680x4320, which no job writes, is
   not. A picture's source goes when it is coded and its strips once no other is predicted from it,
   whether or not the host has taken its data.
+- **A picture comes in one of three ways.** `push` copies it. `push_owned` keeps the caller's buffer
+  and gives back one that is no longer needed, so a caller goes round with as many as the encoder
+  holds. `push_shared` takes an `Arc` of something else's picture, such as a decoder's, and reads it
+  there line by line, whatever lies between the lines, until it is coded. Borrowed rows wouldn't do:
+  the encoder needs a picture long after `push` returns, for its look ahead and on other threads. Cb
+  and Cr may lie in turns or apart, and apart spares taking them so. The memory bound counts a
+  picture shared as if it were the encoder's, though its holder pays for it.
 - **Forced key pictures** are the caller's to ask for, picture by picture: at given times it asks
   at the first picture shown at or after each.
 - **The level** written is the lowest whose limits take the picture's size, macroblocks a second,

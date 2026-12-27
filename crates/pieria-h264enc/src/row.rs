@@ -91,6 +91,7 @@ pub(crate) fn code(
     });
     let past_picture = references[0].as_deref();
     let vectors = picture.look.vectors(row);
+    let source = picture.source.planes();
     let still = references[1].as_ref().and_then(|r| r.still(row));
     let own = picture.lines.get(row)?;
     let above = row.checked_sub(1).and_then(|r| picture.lines.get(r));
@@ -113,7 +114,7 @@ pub(crate) fn code(
         let still = still.and_then(|s| s.get(column));
         near.still = still.copied().unwrap_or(0);
         near.seen = seen(vectors.get(column), picture.distance);
-        let source = picture.source.macroblock(column, row);
+        let source = source.macroblock(column, row);
         let from = past.as_ref().map(|past| From {
             windows: [past, after.as_ref().unwrap_or(past)],
             lists: if after.is_some() { BOTH } else { PAST },

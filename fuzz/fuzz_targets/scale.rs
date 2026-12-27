@@ -48,6 +48,10 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let by_row = ByRow(&settings, &picture);
+    let lent = match settings.depth {
+        8 => apart(settings.input, &picture),
+        _ => Vec::new(),
+    };
     let mut first: Option<Vec<u8>> = None;
     for mut scaler in scalers {
         // Read a row at a time it's the same picture.
@@ -57,6 +61,15 @@ fuzz_target!(|data: &[u8]| {
         assert!(scaler.picture(&picture, &mut out).is_ok());
         assert_eq!(out.len(), samples(output));
         assert!(rows == out, "{settings:?}");
+        // And so it is with its rows lent, or with Cb and Cr put out apart, in another order.
+        if settings.depth == 8 {
+            assert!(scaler.rows(&Lent(&by_row, &lent), &mut rows).is_ok());
+            assert!(rows == out, "{settings:?}");
+        }
+        if scaler.set_planes(true) {
+            assert!(scaler.rows(&Lent(&by_row, &lent), &mut rows).is_ok());
+            assert!(rows == apart(output, &out), "{settings:?}");
+        }
         match &first {
             Some(first) => assert!(*first == out, "{settings:?}"),
             None => first = Some(out),
@@ -100,6 +113,32 @@ impl Rows for ByRow<'_> {
         };
         let at = start * if self.0.depth > 8 { 2 } else { 1 };
         out.copy_from_slice(&self.1[at..at + out.len()]);
+    }
+}
+
+/// NV12's bytes `picture`, of `size`, as I420.
+fn apart([w, h]: [u32; 2], picture: &[u8]) -> Vec<u8> {
+    let (luma, chroma) = picture.split_at((w * h) as usize);
+    let of = |channel| chroma.iter().skip(channel).step_by(2);
+    luma.iter().chain(of(0)).chain(of(1)).copied().collect()
+}
+
+/// A picture that lends its rows out of its I420, where it has any.
+struct Lent<'a>(&'a ByRow<'a>, &'a [u8]);
+
+impl Rows for Lent<'_> {
+    fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        self.0.row(chroma, y, out);
+    }
+
+    fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        let [w, h] = self.0.0.input.map(|side| side as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (start, wide) = match plane {
+            0 => (0, w),
+            _ => (w * h + (plane - 1) * cw * ch, cw),
+        };
+        self.1.get(start + y * wide..)?.get(..wide)
     }
 }
 

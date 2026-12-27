@@ -110,6 +110,86 @@ fn a_picture_read_by_rows_comes_out_the_same() {
     }
 }
 
+/// NV12's bytes `picture`, of `size`, as I420.
+fn apart(size: [u32; 2], picture: &[u8]) -> Vec<u8> {
+    let (luma, chroma) = picture.split_at((size[0] * size[1]) as usize);
+    let of = |channel| chroma.iter().skip(channel).step_by(2);
+    luma.iter().chain(of(0)).chain(of(1)).copied().collect()
+}
+
+/// A picture that lends the rows of the first `lends` of its planes, all of them only from 4 on:
+/// below that not a plane's last.
+struct Lent<'a> {
+    rows: ByRow<'a>,
+    apart: Vec<u8>,
+    lends: usize,
+}
+
+impl Rows for Lent<'_> {
+    fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
+        self.rows.row(chroma, y, out);
+    }
+
+    fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        let [w, h] = self.rows.settings.input.map(|s| s as usize);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (start, wide, high) = match plane {
+            0 => (0, w, h),
+            _ => (w * h + (plane - 1) * cw * ch, cw, ch),
+        };
+        let lent = plane < self.lends && (self.lends > 3 || y + 1 < high);
+        lent.then(|| &self.apart[start + y * wide..][..wide])
+    }
+}
+
+/// Rows read where they lie make the picture that copies of them do, also where only some are
+/// lent, and with Cb and Cr put out apart it is that picture's bytes in another order.
+#[test]
+fn rows_lent_and_planes_put_out_make_the_same_picture() {
+    for (input, output) in [
+        ([64, 48], [40, 30]),
+        ([65, 47], [33, 25]),
+        ([16, 16], [50, 41]),
+        ([3, 1], [5, 7]),
+    ] {
+        let settings = settings(input, output);
+        let picture = noise(&settings, 6);
+        let mut scaler = Scaler::new(&settings, &Limits::default()).unwrap();
+        let pairs = scaled(&settings, &picture);
+        for lends in 0..5 {
+            let given = Lent {
+                rows: ByRow {
+                    picture: &picture,
+                    settings,
+                    asked: std::sync::Mutex::default(),
+                },
+                apart: apart(input, &picture),
+                lends,
+            };
+            for planes in [true, false] {
+                assert_eq!(scaler.set_planes(planes), planes);
+                let mut out = vec![7; 3];
+                scaler.rows(&given, &mut out).unwrap();
+                let same = match planes {
+                    true => out == apart(output, &pairs),
+                    false => out == pairs,
+                };
+                assert!(same, "{input:?} to {output:?}, {lends} lent, {planes}");
+            }
+            let asked = given.rows.asked.into_inner().unwrap();
+            assert_eq!(asked.is_empty(), lends > 3, "{lends} lent");
+        }
+    }
+    // Where colours change they stay in turns.
+    let settings = Settings {
+        depth: 10,
+        colour: tone_mapped(Transfer::Pq, [0.0, 1000.0]),
+        ..settings([16, 16], [8, 8])
+    };
+    let mut scaler = Scaler::new(&settings, &Limits::default()).unwrap();
+    assert!(!scaler.set_planes(true));
+}
+
 #[test]
 fn a_picture_of_its_own_size_stays_as_it_is() {
     for size in [[1, 1], [16, 16], [37, 21]] {
@@ -241,6 +321,39 @@ fn vector_code_gives_its_twins_pictures() {
         }
     }
     assert_eq!(tried, 28);
+}
+
+#[test]
+fn vector_code_filters_any_rows_down_as_its_twin_does() {
+    // Two bytes a sample above 8 bits, and rows that hold all samples, all but one and none.
+    let rows: Vec<Vec<u8>> = (0..MOST)
+        .map(|n| noise(&settings([40, 2], [40, 2]), n as u32 + 1))
+        .collect();
+    for (depth, bytes) in [(8, 1), (10, 2), (12, 2)] {
+        for count in (1..=9).chain([MOST - 1, MOST]) {
+            let weights: Vec<i16> = (0..count)
+                .map(|n| (16384 / count) as i16 + if n % 2 == 0 { 9 } else { -7 })
+                .collect();
+            for width in [1, 7, 8, 9, 16, 31, 40] {
+                for held in [width, width - 1, 0] {
+                    let cut = |(n, row): (usize, &'_ Vec<u8>)| {
+                        let samples = if n + 1 == count { held } else { width };
+                        row[..samples * bytes].to_vec()
+                    };
+                    let rows: Vec<Vec<u8>> = rows.iter().take(count).enumerate().map(cut).collect();
+                    let rows: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+                    let outs = simd::sets().into_iter().map(|at| {
+                        let mut out = vec![-1; width];
+                        simd::down(at, &rows, &weights, depth, &mut out);
+                        out
+                    });
+                    let outs: Vec<Vec<i16>> = outs.collect();
+                    let same = outs.windows(2).all(|w| w[0] == w[1]);
+                    assert!(same, "{depth} bits, {count} rows, {held} of {width}");
+                }
+            }
+        }
+    }
 }
 
 /// From BT.601's matrix to BT.709's.

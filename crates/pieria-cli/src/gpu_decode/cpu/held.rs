@@ -2,9 +2,11 @@
 //! scaler on the processor (docs/decisions/processor-scaling.md).
 
 use std::io;
+use std::sync::Arc;
 
 use pieria_core::Error;
 use pieria_gpu::decode::{Format, Frame};
+use pieria_h264enc::Shared;
 
 use super::super::run::Stopped;
 use super::stopped;
@@ -28,6 +30,15 @@ impl Held<'_> {
         .next_multiple_of(2)
     }
 
+    /// The picture itself for the processor's encoder to read, for as long as that needs it; none
+    /// where the encoder can't read it as it lies.
+    pub(crate) fn retain(&self) -> Option<Arc<dyn Shared>> {
+        Some(match self {
+            Self::H264(f) => Arc::new(Retained::H264(f.retain()?)),
+            Self::H265(f) => Arc::new(Retained::H265(f.retain()?)),
+        })
+    }
+
     /// Puts all of it in `out`, as NV12 or P010.
     pub(crate) fn pack(&self, out: &mut Vec<u8>) {
         match self {
@@ -37,11 +48,34 @@ impl Held<'_> {
     }
 }
 
+/// A picture its decoder and the processor's encoder both hold.
+#[derive(Debug)]
+enum Retained {
+    H264(pieria_h264::Retained),
+    H265(pieria_hevc::Retained),
+}
+
+impl Shared for Retained {
+    fn plane(&self, plane: usize) -> (&[u8], usize) {
+        match self {
+            Self::H264(p) => p.plane(plane),
+            Self::H265(p) => p.plane(plane),
+        }
+    }
+}
+
 impl pieria_scale::Rows for Held<'_> {
     fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
         match self {
             Self::H264(f) => f.row(chroma, y, out),
             Self::H265(f) => f.row(chroma, y, out),
+        }
+    }
+
+    fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        match self {
+            Self::H264(f) => f.line(plane, y),
+            Self::H265(f) => f.line(plane, y),
         }
     }
 }

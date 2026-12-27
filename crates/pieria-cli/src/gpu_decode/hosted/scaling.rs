@@ -8,6 +8,7 @@ use pieria_gpu::picture::burn::{Bitmap, Burned};
 use pieria_gpu::picture::{
     ASSUMED_PEAK, Colour, Filter, Matrix, Process, Settings, Siting, Transfer,
 };
+use pieria_h264enc::Chroma;
 use pieria_scale::Scaler;
 
 use super::super::cpu::held::Held;
@@ -78,10 +79,17 @@ impl Scaling<'_> {
         (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),
     ) -> Result<(), Stopped> {
         let written = |e: std::io::Error| Stopped::from(failure(DecodeError::Write(e.kind())));
+        // Subtitles are laid over pairs.
+        let planes = buffers.is_some() && bitmaps.is_empty();
+        let mut chroma = Chroma::Pairs;
         if !self.reshaped((frame, held), settings)? {
             let kept = settings.input == settings.output && settings.colour == Colour::Keep;
             if kept {
+                let shared = |held| buffers.is_some_and(|buffers| buffers.share(held));
                 match held {
+                    Some(held) if bitmaps.is_empty() && shared(held) => {
+                        return sink(frame).map_err(written);
+                    }
                     Some(held) => held.pack(&mut self.scaled),
                     None if bitmaps.is_empty() => return sink(frame).map_err(written),
                     None => {
@@ -91,6 +99,9 @@ impl Scaling<'_> {
                 }
             } else {
                 let scaler = scaler_for(&mut self.scaler, settings, &self.limits)?;
+                if scaler.set_planes(planes) {
+                    chroma = Chroma::Planes;
+                }
                 match held {
                     Some(held) => scaler.rows(held, &mut self.scaled),
                     None => scaler.picture(frame.data, &mut self.scaled),
@@ -105,7 +116,7 @@ impl Scaling<'_> {
             size: settings.output.size,
             ..*frame
         };
-        hand_on(&scaled, &mut self.scaled, (buffers, sink)).map_err(written)
+        hand_on(&scaled, (&mut self.scaled, chroma), (buffers, sink)).map_err(written)
     }
 
     /// Lays `bitmaps` over the picture made last.

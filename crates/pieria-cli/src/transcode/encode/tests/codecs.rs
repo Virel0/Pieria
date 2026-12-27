@@ -52,6 +52,8 @@ fn segments(
         .map(|n| Decoded {
             lent: None,
             data: vec![n as u8; BYTES],
+            chroma: Default::default(),
+            shared: None,
             size: SIZE,
             depth: 8,
             ns: starts[n],

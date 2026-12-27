@@ -81,6 +81,8 @@ fn pictures(first: i64, count: u8, starts: &[i64], from: usize) -> Vec<Decoded> 
             Some(Decoded {
                 lent: None,
                 data: vec![i; BYTES],
+                chroma: Default::default(),
+                shared: None,
                 size: SIZE,
                 depth: 8,
                 ns,
@@ -507,6 +509,8 @@ fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, P
         let p = Decoded {
             lent: None,
             data: vec![i as u8; BYTES],
+            chroma: Default::default(),
+            shared: None,
             size: SIZE,
             depth: 8,
             ns,

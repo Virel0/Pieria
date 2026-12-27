@@ -9,12 +9,12 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender};
 
 use pieria_core::{Error, Limits, Threads};
 use pieria_gpu::encode::RateControl;
-use pieria_h264enc::{Coded, Encoder, Frame, Rate, Settings, default_threads, encode};
+use pieria_h264enc::{Coded, Encoder, Rate, Settings, default_threads, encode};
 
-use super::give::give;
+use super::give::read;
 use super::writing::{Part, Writing};
 use super::{Decoded, Encoded, Encoding, Fed, OTHER_SHAPE, missing, take, written};
-use crate::transcode::encoders::{Choice, Room, Shape, VideoCodec, Wanted, rate_control};
+use crate::transcode::encoders::{Choice, Shape, VideoCodec, Wanted, rate_control};
 use crate::{Failure, failure};
 
 /// The most B pictures in a row, and how many pictures a decoder then holds back at most to show
@@ -125,8 +125,6 @@ fn feed(
     (receive, back): (&Receiver<Fed>, &Sender<Vec<u8>>),
     cut: &mut Cut<'_>,
 ) -> Result<(), Halt> {
-    let luma = shape.size.iter().map(|&side| side as usize).product();
-    let mut picture = vec![0; luma + luma / 2];
     let mut next = Some(first);
     while let Some(mut p) = next {
         if p.size != shape.size || p.depth != shape.depth {
@@ -134,12 +132,15 @@ fn feed(
         }
         let key = cut.place(p.segment, p.ns)?;
         let mut why = None;
-        give(&mut p, Room::Buffer(&mut picture), &mut why)
+        read(&mut p, &mut why)
             .map_err(|e| why.unwrap_or_else(|| Failure::new(5, e.to_string())))?;
-        // The decoding side may be gone; then the buffer is simply freed.
-        let _ = back.send(p.data);
-        let (y, uv) = picture.split_at(luma);
-        encoder.push(&Frame { y, uv }, key)?;
+        if let Some(shared) = p.shared {
+            encoder.push_shared(shared, key)?;
+        } else {
+            let room = encoder.push_owned(p.data, p.chroma, key)?;
+            // The decoding side may be gone; then the buffer is simply freed.
+            let _ = back.send(room);
+        }
         cut.take(encoder)?;
         if cut.stopped {
             return Ok(());

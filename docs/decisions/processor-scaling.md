@@ -56,6 +56,15 @@ are laid over them there.
   on aarch64 5 %. Luminance has none, as the compiler's was as fast.
   No AVX2: there was no such machine to time it on, and a kernel stays only with a gain
   measured. The fuzz target `scale` compares the instruction sets.
+- **One comparison a block in the loop that filters down.** Its rows are cut to the samples put out
+  before it begins, in blocks of eight, so the compiler sees that none can end early and drops the
+  comparison at each load. It had kept two for each row and block, and two thirds of the loop's
+  time was outside vector instructions. On x86-64 two rows' bytes are also put beside each other
+  before they are widened, one shuffle less for each pair of rows. Six rows, as from 1080 to 720
+  lines, take 34 instructions a block of eight samples where they took 84. Across, a row is
+  compared once for each four samples, as their place comes from a table. There are no unchecked
+  reads for it: a row too short goes to the twin. Times are in
+  `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
 - **Limits as the shader's:** sides up to 16,384, and no more than eight times smaller. Larger
   pictures come out too, with the same code. The picture given may be as large as the decoder was
   allowed, whatever the job's limit for one allocation; the one put out is held to that limit or
@@ -68,10 +77,19 @@ are laid over them there.
 - **Read a row at a time from the decoder's own picture** (H.264 and H.265): the decoder used to copy
   each picture whole, and the scaler read it back from memory. It now asks for the rows around the
   one it makes (`Rows`), laid out as NV12 or P010, and holds only those, so they stay in the
-  processor's caches. Dolby Vision's curves and pictures of their own size still take a whole copy,
-  as do AV1's and MPEG-2's pictures.
-- **Handed to the encoder in the buffer it was made in**, and the buffer comes back for a later
-  picture, so nothing is copied in between.
+  processor's caches. Dolby Vision's curves still take a whole copy, as do AV1's and MPEG-2's
+  pictures.
+- **Rows of 8 bits are lent, not copied** (`Rows::line`). Cb and Cr lie apart in the decoder, so each
+  is filtered down alone. They were put in turns to be asked for and taken apart again.
+- **Handed to the encoder in the buffer it was made in**, with Cb and Cr apart as the encoder wants
+  them, and the encoder keeps it instead of a copy (`h264-cpu-encoder.md`). For each it takes, it
+  gives back one it is done with. Pictures with subtitles over them, and those whose colours change,
+  are made as NV12 and handed over the same way.
+- **A picture of its own size goes to the encoder where the decoder has it:** both hold it, and its
+  memory goes back to the decoder's pool once neither needs it. That is so for H.264 and H.265 of 8
+  bits with nothing laid over them; a frame whose fields were decoded apart is still copied. The
+  encoder holds some fifteen pictures while it looks ahead, which used to be copies beside the
+  decoder's own, so the peak of memory stays where it was.
 - **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for
   the decoder's workers most of the time, and scales a picture as each is handed on; a job has the
   encoder's threads and the decoder's already. They keep four cores 97 to 98 % busy, so a thread for

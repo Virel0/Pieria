@@ -7,6 +7,17 @@ use super::{Decoded, OTHER_SHAPE};
 use crate::Failure;
 use crate::gpu_decode::vaapi;
 
+/// Reads `p` into host memory if it is a picture lent; why that failed is left in `why`.
+pub(super) fn read(p: &mut Decoded, why: &mut Option<Failure>) -> std::io::Result<()> {
+    let Some(mut picture) = p.lent.take() else {
+        return Ok(());
+    };
+    picture.read(&Limits::default(), &mut p.data).map_err(|e| {
+        *why = Some(vaapi::failure(e));
+        std::io::Error::other("a picture lent can't be read")
+    })
+}
+
 /// Puts `p` in `room`: a picture lent goes on as it is where the encoder takes such, and
 /// elsewhere is read into host memory first; why that failed is left in `why`.
 pub(super) fn give(
@@ -14,16 +25,13 @@ pub(super) fn give(
     room: Room<'_>,
     why: &mut Option<Failure>,
 ) -> std::io::Result<()> {
-    if let Some(mut picture) = p.lent.take() {
-        if let Room::Lent(_, to) = room {
-            *to = Some(picture);
-            return Ok(());
-        }
-        picture.read(&Limits::default(), &mut p.data).map_err(|e| {
-            *why = Some(vaapi::failure(e));
-            std::io::Error::other("a picture lent can't be read")
-        })?;
+    if p.lent.is_some()
+        && let Room::Lent(_, to) = room
+    {
+        *to = p.lent.take();
+        return Ok(());
     }
+    read(p, why)?;
     let bytes = match &room {
         Room::Fixed(picture) => picture.len(),
         Room::Buffer(picture) | Room::Lent(picture, _) => picture.len(),

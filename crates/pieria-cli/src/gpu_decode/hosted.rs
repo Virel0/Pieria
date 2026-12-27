@@ -8,6 +8,7 @@
 use std::cell::{Cell, OnceCell};
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pieria_core::Limits;
@@ -15,6 +16,7 @@ use pieria_gpu::decode::{DecodeError, Format, Frame, Stats};
 use pieria_gpu::picture::burn::{Bitmap, Overlays};
 use pieria_gpu::picture::{Process, Processes, Settings};
 use pieria_gpu::{Gpu, PictureProcessor};
+use pieria_h264enc::{Chroma, Shared};
 
 use super::cpu::Place;
 use super::cpu::held::{Held, HeldSink};
@@ -34,6 +36,12 @@ pub(crate) struct Buffers {
     empty: Cell<Vec<u8>>,
     /// The picture just handed on.
     filled: Cell<Option<Vec<u8>>>,
+    /// How Cb and Cr lie in it: as the processor's encoder, which takes the pictures made on the
+    /// processor, has them either way.
+    chroma: Cell<Chroma>,
+    /// Instead of `filled`, the picture just handed on where the decoder has it, for that encoder to
+    /// read there.
+    shared: Cell<Option<Arc<dyn Shared>>>,
 }
 
 impl Buffers {
@@ -44,23 +52,46 @@ impl Buffers {
             self.empty.set(room);
             return filled;
         }
+        self.chroma.set(Chroma::Pairs);
         room.clear();
         room.extend_from_slice(frame.data);
         room
     }
+
+    /// Has the picture `held` be the one next handed on, if the encoder can read it as it lies.
+    fn share(&self, held: &Held<'_>) -> bool {
+        let shared = held.retain();
+        let can = shared.is_some();
+        self.shared.set(shared);
+        can
+    }
+
+    /// The picture just handed on, if it is one its decoder holds too: there is nothing to
+    /// [`Buffers::take`] then.
+    pub(crate) fn take_shared(&self) -> Option<Arc<dyn Shared>> {
+        self.shared.take()
+    }
+
+    /// How Cb and Cr lie in the picture last taken.
+    pub(crate) fn chroma(&self) -> Chroma {
+        self.chroma.get()
+    }
 }
 
 /// Hands on `frame`, whose samples are `data`, through `buffers` if there are any; `data` is then
-/// the next one's room.
+/// the next one's room. Only there may `chroma` be other than pairs.
 fn hand_on(
     frame: &Frame<'_>,
-    data: &mut Vec<u8>,
+    (data, chroma): (&mut Vec<u8>, Chroma),
     (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),
 ) -> io::Result<()> {
     let Some(buffers) = buffers else {
         return sink(&Frame { data, ..*frame });
     };
     buffers.filled.set(Some(std::mem::take(data)));
+    buffers.chroma.set(chroma);
+    // One before may have been passed over by whoever takes them.
+    buffers.shared.set(None);
     let handed = sink(&Frame {
         data: &[],
         ..*frame
@@ -291,8 +322,12 @@ impl<'g> Host<'g> {
         let Some(held) = held else {
             return sink(frame);
         };
+        let buffers = self.buffers.as_deref();
+        if buffers.is_some_and(|buffers| buffers.share(held)) {
+            return sink(frame);
+        }
         held.pack(&mut self.whole);
-        hand_on(frame, &mut self.whole, (self.buffers.as_deref(), sink))
+        hand_on(frame, (&mut self.whole, Chroma::Pairs), (buffers, sink))
     }
 
     /// Processes `frame`, decoded on the device named `name` at `depth` bits (from its bytes

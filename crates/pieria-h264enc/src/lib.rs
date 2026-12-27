@@ -43,6 +43,7 @@ mod rate;
 mod row;
 #[allow(unsafe_code)]
 mod simd;
+mod source;
 mod tables;
 mod transform;
 #[cfg(feature = "twins")]
@@ -51,3 +52,4 @@ pub mod twins;
 
 pub use encoder::{Coded, Encoder, Frame, Settings, default_threads, encode};
 pub use rate::Rate;
+pub use source::{Chroma, Shared};

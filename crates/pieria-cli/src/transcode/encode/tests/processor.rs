@@ -95,6 +95,8 @@ fn encode(
     let (send, receive) = mpsc::channel();
     let mut pictures = placed.iter().enumerate().map(|(n, &segment)| Decoded {
         data: picture(n),
+        chroma: Default::default(),
+        shared: None,
         lent: None,
         size: SIZE,
         depth: 8,

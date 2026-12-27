@@ -12,7 +12,7 @@ use std::arch::aarch64::{
 };
 
 use crate::plain::{self, LEAST, Mix};
-use crate::taps::{Four, MOST, PAD, PAIRS, Taps};
+use crate::taps::{Four, MOST, PAD, PAIRS, REACH, Taps};
 use crate::tone::{Lanes, Light, PLACE, Sdr, TOP};
 
 /// Calls a function compiled for NEON.
@@ -28,9 +28,9 @@ macro_rules! checked {
 /// [`plain::down`].
 pub(super) fn down(rows: &[&[u8]], weights: &[i16], depth: u8, out: &mut [i16]) {
     match depth {
-        8 => checked!(down_with::<8>(rows, weights, out)),
-        10 => checked!(down_with::<10>(rows, weights, out)),
-        12 => checked!(down_with::<12>(rows, weights, out)),
+        8 => checked!(down_with::<8, 8>(rows, weights, out)),
+        10 => checked!(down_with::<10, 16>(rows, weights, out)),
+        12 => checked!(down_with::<12, 16>(rows, weights, out)),
         _ => plain::down(0, rows, weights, depth, out),
     }
 }
@@ -65,22 +65,20 @@ pub(super) fn sdr(
     checked!(sdr_with(rgb, grey, light, out));
 }
 
-/// Eight samples of `row` from the one at `x` on, in 16 bits each: zeros where it doesn't hold
-/// them.
+/// The eight samples of `DEPTH` bits in block `n` of `row`, in 16 bits each: zeros where it doesn't
+/// hold them.
 #[inline]
 #[target_feature(enable = "neon")]
-fn samples<const DEPTH: u8>(row: &[u8], x: usize) -> int16x8_t {
-    if DEPTH > 8 {
-        return match row.get(2 * x..).and_then(<[u8]>::first_chunk::<16>) {
-            Some(s) => {
-                // SAFETY: the array holds the 16 bytes read.
-                let s = vreinterpretq_u16_u8(unsafe { vld1q_u8(s.as_ptr()) });
-                vreinterpretq_s16_u16(vshlq_u16(s, vdupq_n_s16(i16::from(DEPTH) - 16)))
-            }
-            None => vdupq_n_s16(0),
-        };
+fn samples<const DEPTH: u8, const BYTES: usize>(row: &[[u8; BYTES]], n: usize) -> int16x8_t {
+    let Some(block) = row.get(n) else {
+        return vdupq_n_s16(0);
+    };
+    if let Some(s) = block.first_chunk::<16>() {
+        // SAFETY: the array holds the 16 bytes read.
+        let s = vreinterpretq_u16_u8(unsafe { vld1q_u8(s.as_ptr()) });
+        return vreinterpretq_s16_u16(vshlq_u16(s, vdupq_n_s16(i16::from(DEPTH) - 16)));
     }
-    match row.get(x..).and_then(<[u8]>::first_chunk::<8>) {
+    match block.first_chunk::<8>() {
         // SAFETY: the array holds the 8 bytes read.
         Some(s) => vreinterpretq_s16_u16(vmovl_u8(unsafe { vld1_u8(s.as_ptr()) })),
         None => vdupq_n_s16(0),
@@ -99,33 +97,50 @@ fn eight(row: &[i16], x: usize) -> int16x8_t {
 }
 
 #[target_feature(enable = "neon")]
-fn down_with<const DEPTH: u8>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+fn down_with<const DEPTH: u8, const BYTES: usize>(
+    rows: &[&[u8]],
+    weights: &[i16],
+    out: &mut [i16],
+) {
     // The usual numbers of rows each in a loop of its own.
     match rows.len() {
-        2 => down_of::<DEPTH, 2>(rows, weights, out),
-        4 => down_of::<DEPTH, 4>(rows, weights, out),
-        6 => down_of::<DEPTH, 6>(rows, weights, out),
-        8 => down_of::<DEPTH, 8>(rows, weights, out),
-        _ => down_of::<DEPTH, MOST>(rows, weights, out),
+        2 => down_of::<DEPTH, BYTES, 2>(rows, weights, out),
+        4 => down_of::<DEPTH, BYTES, 4>(rows, weights, out),
+        6 => down_of::<DEPTH, BYTES, 6>(rows, weights, out),
+        8 => down_of::<DEPTH, BYTES, 8>(rows, weights, out),
+        _ => down_of::<DEPTH, BYTES, MOST>(rows, weights, out),
     }
 }
 
-/// [`plain::down`] of at most `N` rows.
+/// [`plain::down`] of `N` rows, or at most as many for [`MOST`].
 #[target_feature(enable = "neon")]
-fn down_of<const DEPTH: u8, const N: usize>(rows: &[&[u8]], weights: &[i16], out: &mut [i16]) {
+fn down_of<const DEPTH: u8, const BYTES: usize, const N: usize>(
+    rows: &[&[u8]],
+    weights: &[i16],
+    out: &mut [i16],
+) {
     let shift = i32::from(DEPTH);
     let (half, drop) = (vdupq_n_s32(1 << (shift - 1)), vdupq_n_s32(-shift));
-    let mut taps = [(&[][..], 0); N];
-    for (tap, (row, by)) in taps.iter_mut().zip(rows.iter().zip(weights)) {
-        *tap = (*row, *by);
-    }
-    let taps = taps.get(..rows.len()).unwrap_or(&taps);
     let (blocks, rest) = out.as_chunks_mut::<8>();
-    let done = 8 * blocks.len();
-    for (n, block) in blocks.iter_mut().enumerate() {
+    let count = blocks.len();
+    let done = 8 * count;
+    // Each row cut to the blocks put out, so that one count is enough for all in the loop.
+    let taps: [(&[[u8; BYTES]], i16); N] = std::array::from_fn(|at| {
+        let row = rows.get(at).map_or(&[][..], |row| row.as_chunks().0);
+        let by = weights.get(at).copied().unwrap_or(0);
+        (row.get(..count).unwrap_or_default(), by)
+    });
+    let taps = match N {
+        MOST => taps.get(..rows.len()).unwrap_or(&taps),
+        _ => &taps,
+    };
+    if taps.iter().any(|(row, _)| row.len() != count) {
+        return plain::down(0, rows, weights, DEPTH, out);
+    }
+    for (n, block) in (0..count).zip(blocks) {
         let (mut low, mut high) = (half, half);
         for (row, by) in taps {
-            let row = samples::<DEPTH>(row, 8 * n);
+            let row = samples::<DEPTH, BYTES>(row, n);
             low = vmlal_n_s16(low, vget_low_s16(row), *by);
             high = vmlal_high_n_s16(high, row, *by);
         }
@@ -182,15 +197,11 @@ fn across_with<T>(
             put(block, [low, vmlal_high_n_s16(bias_4, v, by)]);
         }
     } else if !taps.fours().is_empty() {
-        let (pairs, _) = taps.fours().as_chunks::<2>();
-        for (block, fours) in blocks.iter_mut().zip(pairs) {
-            let sums = match taps.each() {
-                2 => fours.each_ref().map(|f| close::<1>(row, f)),
-                4 => fours.each_ref().map(|f| close::<2>(row, f)),
-                6 => fours.each_ref().map(|f| close::<3>(row, f)),
-                _ => fours.each_ref().map(|f| close::<PAIRS>(row, f)),
-            };
-            put(block, sums.map(|s| vaddq_s32(s, bias_4)));
+        match taps.each() {
+            2 => across_fours::<1, T>(row, taps.fours(), bias, blocks, put),
+            4 => across_fours::<2, T>(row, taps.fours(), bias, blocks, put),
+            6 => across_fours::<3, T>(row, taps.fours(), bias, blocks, put),
+            _ => across_fours::<PAIRS, T>(row, taps.fours(), bias, blocks, put),
         }
     } else {
         let mut each = taps.padded();
@@ -198,6 +209,24 @@ fn across_with<T>(
             let low = vaddq_s32(four(row, &mut each), bias_4);
             put(block, [low, vaddq_s32(four(row, &mut each), bias_4)]);
         }
+    }
+}
+
+/// [`across_with`] for samples of `N` pairs of taps each, which lie in `fours`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn across_fours<const N: usize, T>(
+    row: &[i16],
+    fours: &[Four],
+    bias: i32,
+    blocks: &mut [[T; 8]],
+    put: impl Fn(&mut [T; 8], [int32x4_t; 2]),
+) {
+    let bias = vdupq_n_s32(bias);
+    let (pairs, _) = fours.as_chunks::<2>();
+    for (block, fours) in blocks.iter_mut().zip(pairs) {
+        let sums = fours.each_ref().map(|four| close::<N>(row, four));
+        put(block, sums.map(|s| vaddq_s32(s, bias)));
     }
 }
 
@@ -237,8 +266,9 @@ fn close<const N: usize>(row: &[i16], four: &Four) -> int32x4_t {
     // SAFETY: the array holds the 16 bytes read.
     let places = unsafe { vld1q_u8(four.places.as_ptr()) };
     let (mut low, mut high) = (vdupq_n_s32(0), vdupq_n_s32(0));
-    let row = row.get(four.first..).unwrap_or_default();
-    let Some(row) = row.get(..8 + 2 * (PAIRS - 1)) else {
+    let first = four.first as usize;
+    let row = row.get(first..first + REACH);
+    let Some(row) = row.and_then(<[i16]>::first_chunk::<REACH>) else {
         return low;
     };
     for (n, by) in four.weights.iter().enumerate().take(N) {

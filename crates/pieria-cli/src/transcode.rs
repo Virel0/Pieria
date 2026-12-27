@@ -103,7 +103,7 @@ use std::time::Instant;
 
 use pieria_core::{Error, Limits};
 use pieria_gpu::decode::Codec;
-use pieria_probe::{Details, Report};
+use pieria_probe::Details;
 #[cfg(test)]
 use pieria_remux::File;
 use pieria_remux::Tracks;
@@ -425,7 +425,11 @@ fn decode_and_encode(
         };
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
             let lent = lent.take();
-            let data = buffers.take(frame, returned.try_recv().unwrap_or_default());
+            let shared = buffers.take_shared();
+            let data = match &shared {
+                Some(_) => Vec::new(),
+                None => buffers.take(frame, returned.try_recv().unwrap_or_default()),
+            };
             let frame = &pieria_gpu::decode::Frame {
                 data: &data,
                 ..*frame
@@ -440,6 +444,8 @@ fn decode_and_encode(
                 depth,
                 size: frame.size,
                 data,
+                chroma: buffers.chroma(),
+                shared,
                 ns,
                 segment,
             };
@@ -470,28 +476,6 @@ fn decode_and_encode(
             (Ok(_), encoded) => encoded,
         }
     })
-}
-
-/// The video stream `--video` names and its decoder's codec.
-fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream, Codec), Failure> {
-    let stream = report
-        .streams
-        .get(index)
-        .ok_or_else(|| Failure::new(2, "--video names a stream the file doesn't have"))?;
-    let codec = match stream.codec {
-        pieria_probe::Codec::H264 => Codec::H264,
-        pieria_probe::Codec::Hevc => Codec::H265,
-        pieria_probe::Codec::Av1 => Codec::Av1,
-        pieria_probe::Codec::Vc1 => Codec::Vc1,
-        pieria_probe::Codec::Vp9 => Codec::Vp9,
-        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
-        _ => {
-            return Err(unsupported(
-                "transcoding video other than H.264, H.265, AV1, VC-1, VP9 or MPEG-2",
-            ));
-        }
-    };
-    Ok((stream, codec))
 }
 
 fn unsupported(what: &'static str) -> Failure {

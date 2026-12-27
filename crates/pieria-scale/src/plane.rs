@@ -75,8 +75,8 @@ pub(crate) struct Scratch {
     down: Vec<i16>,
     /// The same as filters across read it: a channel at a time, its edges repeated.
     padded: Vec<i16>,
-    /// A channel of an output row.
-    across: Vec<u8>,
+    /// The channels of an output row.
+    across: [Vec<u8>; 2],
 }
 
 impl Scratch {
@@ -88,7 +88,7 @@ impl Scratch {
             held: [Held::new(), Held::new()],
             down: vec![0; from],
             padded: vec![0; from + 2 * PAD],
-            across: vec![0; to],
+            across: [(); 2].map(|()| vec![0; to]),
         }
     }
 
@@ -198,14 +198,41 @@ impl Plane {
         down
     }
 
-    /// Scales `source`, samples of `depth` bits, into `out`.
+    /// [`Plane::down`] of one `channel` alone, from rows lent by a picture of 8 bits: how many
+    /// samples `down` then has, or none if it doesn't lend them all.
+    fn down_lent(
+        &self,
+        y: usize,
+        (source, channel): (Source<'_>, usize),
+        down: &mut [i16],
+        level: Level,
+    ) -> Option<usize> {
+        let Source::Rows(picture) = source else {
+            return None;
+        };
+        let [width, height] = self.size;
+        let wide = width / self.channels;
+        let (first, weights) = self.rows.at(y);
+        let mut rows = [&[][..]; MOST];
+        for (at, y) in rows.iter_mut().zip(first..).take(weights.len()) {
+            let y = usize::try_from(y).unwrap_or(0).min(height - 1);
+            *at = picture.line(channel + self.channels - 1, y)?.get(..wide)?;
+        }
+        let rows = rows.get(..weights.len())?;
+        simd::down(level, rows, weights, 8, down.get_mut(..wide)?);
+        Some(wide)
+    }
+
+    /// Scales `source`, samples of `depth` bits, into `out`: a pair of channels in turns, or if
+    /// `apart` all of one and then all of the other.
     pub(crate) fn scale(
         &self,
         source: (Source<'_>, u8),
-        out: &mut [u8],
+        (out, apart): (&mut [u8], bool),
         scratch: &mut Scratch,
         level: Level,
     ) {
+        let [_, high] = self.output();
         let wide = self.columns.len();
         let Scratch {
             held,
@@ -213,20 +240,39 @@ impl Plane {
             padded,
             across,
         } = scratch;
-        for (y, out) in out.chunks_exact_mut(wide * self.channels).enumerate() {
-            let down = self.down(y, source, (held, down), level);
-            if self.channels == 1 {
-                pad(down, None, padded);
-                simd::across(level, padded, &self.columns, self.bias, out);
+        for y in 0..high {
+            // Whether `down` has both channels in turns.
+            let mut both = false;
+            for (channel, across) in across.iter_mut().enumerate().take(self.channels) {
+                let lent = (!both && source.1 == 8)
+                    .then(|| self.down_lent(y, (source.0, channel), down, level));
+                if let Some(count) = lent.flatten() {
+                    pad(down.get(..count).unwrap_or_default(), None, padded);
+                } else {
+                    if !both {
+                        self.down(y, source, (held, down), level);
+                        both = true;
+                    }
+                    let down = down.get(..self.size[0]).unwrap_or_default();
+                    pad(down, (self.channels > 1).then_some(channel), padded);
+                }
+                let row = if apart || self.channels == 1 {
+                    let start = (channel * high + y) * wide;
+                    out.get_mut(start..start + wide)
+                } else {
+                    across.get_mut(..wide)
+                };
+                let row = row.unwrap_or_default();
+                simd::across(level, padded, &self.columns, self.bias, row);
+            }
+            if apart || self.channels == 1 {
                 continue;
             }
-            for channel in 0..2 {
-                pad(down, Some(channel), padded);
-                let across = across.get_mut(..wide).unwrap_or_default();
-                simd::across(level, padded, &self.columns, self.bias, across);
-                for (at, s) in out.iter_mut().skip(channel).step_by(2).zip(across) {
-                    *at = *s;
-                }
+            let row = out.get_mut(2 * y * wide..2 * (y + 1) * wide);
+            let (row, _) = row.unwrap_or_default().as_chunks_mut::<2>();
+            let [cb, cr] = across;
+            for ((at, &cb), &cr) in row.iter_mut().zip(cb.iter()).zip(cr.iter()) {
+                *at = [cb, cr];
             }
         }
     }

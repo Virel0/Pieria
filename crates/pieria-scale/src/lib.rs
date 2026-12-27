@@ -77,6 +77,13 @@ pub trait Rows: Sync {
     /// Writes row `y` of the picture's luma, or of its Cb and Cr in turns (`chroma`), to `out`, as
     /// long as the row: its samples as [`Settings::depth`] says they lie in a picture.
     fn row(&self, chroma: bool, y: usize, out: &mut [u8]);
+
+    /// Row `y` of the picture's luma (`plane` 0), Cb (1) or Cr (2) where it lies, if the picture is
+    /// of 8 bits and has it as one: read there it is neither copied nor taken out of turns.
+    fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        let _ = (plane, y);
+        None
+    }
 }
 
 /// Scales pictures of one shape into those of another, one at a time.
@@ -90,6 +97,8 @@ pub struct Scaler {
     /// The bytes of luma in one given.
     luma: usize,
     level: Level,
+    /// Whether Cb and Cr are put out apart.
+    planes: bool,
     scratch: Scratch,
 }
 
@@ -164,6 +173,7 @@ impl Scaler {
             luma: input[0] as usize * input[1] as usize * bytes,
             sizes,
             level,
+            planes: false,
             scratch: Scratch::new(settings),
         })
     }
@@ -175,6 +185,13 @@ impl Scaler {
             Way::Coloured(coloured) => coloured.code(coding, self.depth),
             Way::Kept(_) => Err(tone::NOT_CODED),
         }
+    }
+
+    /// Has the pictures from here on put out as I420, with all of Cb and then all of Cr, or again as
+    /// NV12, with both in turns. Says which: pictures whose colours change stay NV12.
+    pub fn set_planes(&mut self, planes: bool) -> bool {
+        self.planes = planes && matches!(self.way, Way::Kept(_));
+        self.planes
     }
 
     /// Puts `picture`, scaled, in `out`, whatever that held.
@@ -209,6 +226,7 @@ impl Scaler {
             let [wide, high] = plane.output();
             let (rows, rest) = target.split_at_mut(wide * high);
             target = rest;
+            let rows = (rows, self.planes);
             plane.scale((source, self.depth), rows, &mut self.scratch, self.level);
         }
         Ok(())

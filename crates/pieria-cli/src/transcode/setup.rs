@@ -16,6 +16,7 @@ use pieria_gpu::decode::Codec;
 use super::audio::{self, Become, Copying, Queue, Run};
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::options::{Format, Options};
+use super::unsupported;
 use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::process::Container;
 use crate::{Failure, failure};
@@ -378,4 +379,29 @@ pub(crate) fn gop(starts: &[i64], from: usize, [num, den]: [u32; 2]) -> u32 {
     u32::try_from(pictures + 2)
         .unwrap_or(MOST_PICTURES)
         .clamp(1, MOST_PICTURES)
+}
+
+/// The video stream `--video` names and its decoder's codec.
+pub(crate) fn video_stream(
+    report: &Report,
+    index: usize,
+) -> Result<(&pieria_probe::Stream, Codec), Failure> {
+    let stream = report
+        .streams
+        .get(index)
+        .ok_or_else(|| Failure::new(2, "--video names a stream the file doesn't have"))?;
+    let codec = match stream.codec {
+        pieria_probe::Codec::H264 => Codec::H264,
+        pieria_probe::Codec::Hevc => Codec::H265,
+        pieria_probe::Codec::Av1 => Codec::Av1,
+        pieria_probe::Codec::Vc1 => Codec::Vc1,
+        pieria_probe::Codec::Vp9 => Codec::Vp9,
+        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
+        _ => {
+            return Err(unsupported(
+                "transcoding video other than H.264, H.265, AV1, VC-1, VP9 or MPEG-2",
+            ));
+        }
+    };
+    Ok((stream, codec))
 }

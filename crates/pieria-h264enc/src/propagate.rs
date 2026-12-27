@@ -177,18 +177,15 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::plane::Source;
+    use crate::source::Source;
 
     /// Pictures of 8 × 6 macroblocks looked at, picture `n` with samples `of(n, x, y)`.
     fn looks(count: usize, of: impl Fn(usize, usize, usize) -> u8) -> Vec<Arc<Look>> {
         let mut all: Vec<Arc<Look>> = Vec::new();
         for n in 0..count {
             let at = (0..96).flat_map(|y| (0..128).map(move |x| (x, y)));
-            let source = Source {
-                y: at.map(|(x, y)| of(n, x, y)).collect(),
-                c: Vec::new(),
-                width: 128,
-            };
+            let y: Vec<u8> = at.map(|(x, y)| of(n, x, y)).collect();
+            let source = Source::of(&y, &[], 128);
             let look = Look::new(&source, (8, 6));
             look.measure(all.last().map(|look| &**look));
             all.push(Arc::new(look));
