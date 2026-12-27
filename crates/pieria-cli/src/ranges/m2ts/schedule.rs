@@ -146,49 +146,58 @@ impl Opening {
         }
         let target = self.origin + start - (self.video - self.clock.decode(0)) - SECOND;
         let (mut lo, mut hi) = (0, self.size.div_ceil(STEP as u64));
-        // Keep the closest observed position with at least one third of
-        // a second for tables and audio. A dense burst just before a
-        // good cut can exhaust the search budget or fill the entire
-        // packet window before we reach that cut. Never try two windows.
-        let mut shorter = None;
+        // A dense burst can fill the whole window before the next IDR
+        // or the last audio packet. Keep an observed clock with at least
+        // 1/12 s of lead and the upper bound at which we first found it.
+        // The lead is only a hint. The cut must still prove both tables,
+        // both boundaries and the full soundtrack in one packet window.
+        let mut shorter: Option<(u64, u64)> = None;
         let mut budget = 22 * BLOCK;
-        let latest = target + 2 * SECOND / 3;
+        let latest = target + SECOND - SECOND / 12;
         for step in 0..22 {
             if hi - lo <= 1 {
-                let at = lo * STEP as u64;
-                let Some((mut best, upper)) = shorter else {
-                    return Ok(at);
+                let Some((mut best, mut upper)) = shorter else {
+                    return Ok(lo * STEP as u64);
                 };
-                // Keep the longer table and audio history unless the shorter
-                // lead already saves at least one MiB. In a burst, even that
-                // first candidate can cost too much of the packet window.
-                if best < at + 1024 * 1024 {
-                    return Ok(at);
-                }
-                // Look 768 KiB further, then halve the stride. Stay inside
-                // the original bracket and both remaining search limits.
-                for stride in [4 * BLOCK, 2 * BLOCK].into_iter().take(22 - step) {
-                    let pos = best + stride as u64;
-                    if pos >= upper {
-                        continue;
+                // Prefer the full second of history unless we can save at
+                // least one MiB. Test that threshold first if necessary.
+                let minimum = lo + (1024 * 1024_u64).div_ceil(STEP as u64);
+                for _ in step..22 {
+                    if upper <= minimum {
+                        break;
                     }
-                    match self.hint(source, pos, &mut budget)? {
+                    let pos = if best < minimum {
+                        minimum
+                    } else {
+                        // Bisect the remaining bracket. Limit each jump to
+                        // one probe span and stop within a block of the bound.
+                        let gap = upper - best;
+                        if gap < (BLOCK / STEP) as u64 {
+                            break;
+                        }
+                        best + (gap / 2).min((8 * BLOCK / STEP) as u64)
+                    };
+                    match self.hint(source, pos * STEP as u64, &mut budget)? {
                         Hint::Clock(t) if t > target && t <= latest => best = pos,
-                        Hint::Clock(_) | Hint::End => {}
+                        Hint::Clock(_) | Hint::End => upper = pos,
                         Hint::Budget => break,
                     }
                 }
-                return Ok(best);
+                return Ok(if best >= minimum { best } else { lo } * STEP as u64);
             }
             let mid = (lo + hi) / 2;
             let at = mid * STEP as u64;
             match self.hint(source, at, &mut budget)? {
-                Hint::Budget => return shorter.map(|(pos, _)| pos).ok_or_else(unsupported),
+                Hint::Budget => {
+                    return shorter
+                        .map(|(pos, _)| pos * STEP as u64)
+                        .ok_or_else(unsupported);
+                }
                 Hint::End => hi = mid,
                 Hint::Clock(t) if t <= target => lo = mid,
                 Hint::Clock(t) => {
                     if t <= latest && shorter.is_none() {
-                        shorter = Some((at, hi * STEP as u64));
+                        shorter = Some((mid, hi));
                     }
                     hi = mid;
                 }

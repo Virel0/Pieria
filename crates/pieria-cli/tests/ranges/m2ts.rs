@@ -453,6 +453,13 @@ fn m2ts_refines_the_seek_when_the_first_shorter_lead_is_still_too_long() {
     dense_lead(2304, 13312);
 }
 
+#[test]
+fn m2ts_refines_both_sides_of_the_short_lead_bracket() {
+    // Each group takes more than 8 MiB. Both the requested group and
+    // part of the preceding group must fit in a single packet window.
+    dense_lead(2800, 0);
+}
+
 fn dense_lead(padding: usize, tail: usize) {
     let (mut file, middle) = movie(false);
     let request = [
@@ -485,6 +492,18 @@ fn dense_lead(padding: usize, tail: usize) {
     let (cut, reads) = super::counted_exchange(&request, &file).unwrap();
     assert_eq!(cut, expected);
     assert!(reads < 100);
+    // The closer clock does not excuse a gap in the audio transport.
+    let audio = file[start..]
+        .as_chunks::<192>()
+        .0
+        .iter()
+        .position(|p| p[5] & 31 == 1 && p[6] == 1)
+        .unwrap()
+        * 192
+        + start;
+    file[audio + 7] ^= 1;
+    assert!(exchange(&request, &file).is_err());
+    file[audio + 7] ^= 1;
     let idr = file[start..start + 192]
         .windows(4)
         .position(|b| b == [0, 0, 1, 101])
