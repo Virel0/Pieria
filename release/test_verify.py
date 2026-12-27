@@ -51,6 +51,56 @@ class Verification(unittest.TestCase):
             self.assertIn("--deny-self-hosted-runners", args)
             self.assertTrue(call.kwargs["check"])
 
+    def test_same_bundle_and_public_service_must_both_cover_each_file(self):
+        proof = self.folder.parent / "proof"
+        proof.mkdir()
+        bundle = proof / "attestation.json"
+        bundle.write_bytes(b"local fixture")
+        with patch.object(subprocess, "run") as gh:
+            digest = verify.verify(self.folder, self.tag, self.commit, proof=proof)
+            self.assertEqual(digest, hashlib.sha256(self.cli).hexdigest())
+        self.assertEqual(gh.call_count, 6)
+        for i in range(3):
+            local, public = (c.args[0] for c in gh.call_args_list[2*i:2*i+2])
+            self.assertEqual(local, public + ["--bundle", str(bundle.resolve())])
+            self.assertNotIn("--bundle", public)
+        for failure in range(6):
+            with patch.object(subprocess, "run", side_effect=[
+                *([None] * failure), subprocess.CalledProcessError(1, "gh")
+            ]), patch.object(verify, "binary_digest") as read:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    verify.verify(self.folder, self.tag, self.commit, proof=proof)
+                read.assert_not_called()
+
+    def test_proof_must_be_a_single_separate_regular_file(self):
+        proof = self.folder.parent / "proof"
+        proof.mkdir()
+        bundle = proof / "proof.json"
+        def decline():
+            with patch.object(subprocess, "run") as gh, self.assertRaises(ValueError):
+                verify.verify(self.folder, self.tag, self.commit, proof=proof)
+            gh.assert_not_called()
+        decline()
+        bundle.touch()
+        decline()
+        bundle.unlink()
+        bundle.symlink_to(self.sums)
+        decline()
+        bundle.unlink()
+        bundle.write_bytes(b"proof")
+        (proof / "extra").touch()
+        decline()
+
+    def test_changed_proof_stops_before_opening_the_package(self):
+        proof = self.folder.parent / "proof"
+        proof.mkdir()
+        bundle = proof / "proof.json"
+        bundle.write_bytes(b"original")
+        with patch.object(subprocess, "run", side_effect=lambda *_a, **_k: bundle.write_bytes(b"changed")), \
+                patch.object(verify, "binary_digest") as read, self.assertRaises(ValueError):
+            verify.verify(self.folder, self.tag, self.commit, proof=proof)
+        read.assert_not_called()
+
     def test_incomplete_provenance_never_parses_an_archive(self):
         with patch.object(subprocess, "run", side_effect=[
             None, None, subprocess.CalledProcessError(1, "gh")

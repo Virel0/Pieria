@@ -11,7 +11,17 @@ can request an identity token and write attestations. It never checks
 out the tree or runs the built CLI. Attest the archive, source bundle
 and SHA256SUMS. This creates public provenance when deliberately run.
 It neither creates a tag nor publishes a GitHub release. The build
-artifact expires after seven days.
+artifact and the signed bundle expire from workflow storage after
+seven days.
+
+A fresh read-only job downloads the build and the new bundle by their
+separate artifact IDs. Check all three subjects twice, first against
+that bundle and then through GitHub's public service. A public lookup
+alone might be satisfied by an earlier build of the same commit.
+The job records the executable digest for review only after both
+checks and the package checks succeed. If verification fails, including
+a delay in service visibility, stop and rerun the failed check after
+investigating. Never publish or install from the signing job alone.
 
 Use a trusted copy of the verifier with Python 3.11 or newer and a
 current authenticated GitHub CLI. Put only those three regular files
@@ -20,7 +30,9 @@ against a reviewed tag and full commit from outside the download.
 
     python3 -B release/verify.py DIRECTORY TAG COMMIT
 
-The verifier queries GitHub for the public artifact digests. Do not
+For a separate check of the same run, add `--proof DIRECTORY` with the
+single downloaded bundle in its own directory. This keeps the public
+verification step. The verifier queries GitHub for the public artifact digests. Do not
 use this command for private media. Require GitHub-hosted provenance
 from this repository and workflow for that exact source ref and
 revision. Check archive names, CLI architecture and the manifest before
