@@ -141,7 +141,7 @@ Pieria already has, with no codec of its own:
   several pictures and gives the first alone a time. The rest could be timed only by guessing, so
   the second picture of a packet stops the run with status 4. That is seen only once it is
   decoded, so files may have been written by then. Copying the audio is refused: its frames don't
-  start with the packets, and nothing here cuts them out yet.
+  start with the packets, and only `pieria remux` cuts them out yet (`remux.md`).
 - **Program streams** (Decided 2026-12-25: `.mpg`, `.vob`): MPEG-2 alone, its frames cut out and
   timed as `program-stream-jobs.md` says, so several in one packet are no trouble here. The
   timeline is `pieria probe`'s and `pieria keyframes`'. A later run finds its keyframe by halving
