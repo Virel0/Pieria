@@ -18,8 +18,10 @@ The host owns the directory and its cleanup even if the job fails.
 It should give the child only the environment and device access it needs.
 
 The host supplies the size and answers each R request from the same
-authorized source. The two readers share a queue of eight 64 KiB pages
-in memory, evicted in order of arrival. As for a file, the job runs from
+authorized source. Cache only requested pages in memory, evicting in
+order of arrival. Keep up to eight 64 KiB pages for video alone. With
+copied audio, share up to 192 such pages (12 MiB) between both readers
+for this job. As for a file, the job runs from
 the requested segment to the end, and copied audio counts frames from
 the beginning even for a later start. For MP4, [the index can supply
 the earlier times](mp4-copy-seek.md). Set limits on requests, bytes,
@@ -43,7 +45,10 @@ Never reuse the directory.
 Why: The host can serve a temporary or remote source without putting
 its name, address or credentials on a command line. Device names stay
 out of the reply. Reading nearby bytes together saves round trips,
-and eviction lets a run outlive the cache. Audio conversion currently
+and eviction lets a run outlive the cache. Audio and video can cross the
+same interleaved data a whole segment apart. The larger window covers
+four seconds at 24 Mb/s without increasing the host request size. Reads
+farther apart can still repeat. Audio conversion currently
 reopens a file, so only explicit copies and video alone are eligible.
 
 Date: 2026-12-27
