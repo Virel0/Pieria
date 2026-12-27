@@ -176,6 +176,24 @@ pub fn from_xiph(channels: u32) -> Option<u32> {
     })
 }
 
+/// The speakers ALAC's frames code for `channels` channels, 1 to 8, in order, as Apple's
+/// cookie description gives them; none for other counts. The description's surrounds (Ls,
+/// Rs) are taken as the surround pair, its Cs as the back centre, and its Lc and Rc as the pair
+/// between the front centre and the front left and right.
+pub fn alac_order(channels: u8) -> Option<&'static [u32]> {
+    Some(match channels {
+        1 => &[C],
+        2 => &[L, R],
+        3 => &[C, L, R],
+        4 => &[C, L, R, CS],
+        5 => &[C, L, R, LS, RS],
+        6 => &[C, L, R, LS, RS, LFE1],
+        7 => &[C, L, R, LS, RS, CS, LFE1],
+        8 => &[C, LC, RC, L, R, LS, RS, LFE1],
+        _ => return None,
+    })
+}
+
 /// The speaker of a TrueHD channel. Dolby's names map as AC-3's do ([`from_ac3`]): the surround
 /// pair to the surrounds, the back pair to the rear surrounds, surround direct to the side
 /// surrounds, the top front pair to the front heights and the top side pair to the side heights.
