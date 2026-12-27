@@ -130,3 +130,21 @@ fn video_isnt_held_for_audio_once_it_has_ended() {
     assert_eq!(s.end_audio().len(), 1, "the video that waited");
     assert_eq!(s.push(video(80, 80, false)).len(), 1, "and what follows");
 }
+
+#[test]
+fn a_track_waits_only_so_long_for_one_that_stops() {
+    let mut s = Segmenter::new(vec![0, 4000], 0, (MS, Some(MS))).waiting_at_most(2);
+    let mut placed = Vec::new();
+    s.push(audio(0));
+    for at in (0..8000).step_by(500) {
+        let got = s.push(video(at, at, at % 4000 == 0));
+        placed.push(got.len());
+    }
+    // The first picture and the sound beside it go on. The next five fill 2 s, and each one after
+    // lets the first of them go.
+    assert_eq!(placed[..7], [1, 1, 0, 0, 0, 0, 1]);
+    assert!(placed[7..].iter().all(|&n| n == 1), "{placed:?}");
+    // Sound that comes back takes its place after what went on.
+    assert!(!s.push(audio(7900)).is_empty());
+    assert!(s.reached_last());
+}

@@ -115,8 +115,9 @@ pub enum File<'a> {
     Mp4(&'a Movie),
     /// An AVI file and its index. Its streams' IDs are their places in the file.
     Avi(&'a pieria_avi::Avi, &'a pieria_avi::Index),
-    /// A transport stream, whose streams' IDs are their packet IDs. Its video is read to be
-    /// decoded; nothing is copied from it.
+    /// A transport stream, whose streams' IDs are their packet IDs. [`each_packet`] reads its video
+    /// to be decoded; to be copied, it's read by
+    /// [`each_transport_packet`](crate::each_transport_packet).
     Ts(&'a pieria_ts::TransportStream),
     /// A program stream, whose streams' IDs are their numbers. Its MPEG-2 video is read to be
     /// decoded; nothing is copied from it.

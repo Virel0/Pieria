@@ -157,8 +157,8 @@ pub(crate) fn source_record(
             let config = entry.atom(b"hvcC").map(<[u8]>::to_vec).unwrap_or_default();
             mp4_record(entry).map(|dv| (dv, config))
         }
-        // AVI has no place for Dolby Vision's record, and nothing is copied from a transport
-        // or program stream.
+        // AVI has no place for Dolby Vision's record, keeping it from a transport stream is
+        // refused, and nothing is copied from a program stream.
         File::Avi(..) | File::Ts(_) | File::Ps(_) => None,
     })
 }

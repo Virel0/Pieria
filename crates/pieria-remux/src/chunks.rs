@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{Packet, Role};
+use crate::{Clock, Packet, Role};
 
 /// A frame ready to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,12 +45,22 @@ pub struct Chunker {
     waiting: [Option<(usize, Packet)>; 2],
     /// Each track's last duration, for a last frame the file gives none.
     last_duration: [u64; 2],
+    /// How many seconds a frame waits for the next of its track, and the tracks' clocks; any
+    /// number without.
+    wait: Option<(u32, [Clock; 2])>,
 }
 
 impl Chunker {
     /// An empty chunker.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Holds no chunk for a frame whose track has none for `seconds` after it, by the tracks'
+    /// clocks, the video's then the audio's: the frame lasts as long as the one before it.
+    pub fn waiting_at_most(mut self, seconds: u32, clocks: (Clock, Option<Clock>)) -> Self {
+        self.wait = Some((seconds, [clocks.0, clocks.1.unwrap_or(clocks.0)]));
+        self
     }
 
     /// Takes the next placed frame, as the [`Segmenter`](crate::Segmenter) gives them, and
@@ -76,6 +86,7 @@ impl Chunker {
         }
         let current = self.made.saturating_sub(1);
         let track = usize::from(packet.role == Role::Audio);
+        self.let_go(track, packet.dts);
         let time = |p: &Packet| if p.role == Role::Video { p.dts } else { p.pts };
         if let Some(slot) = self.waiting.get_mut(track)
             && let Some((chunk, previous)) = slot.replace((current, packet))
@@ -94,6 +105,30 @@ impl Chunker {
             self.file(chunk, previous, duration);
         }
         self.complete()
+    }
+
+    /// Files the frame the other track waits with, where one of track `track` decoded at `dts`
+    /// comes more than the longest wait after it.
+    fn let_go(&mut self, track: usize, dts: i64) {
+        let Some((seconds, [video, audio])) = self.wait else {
+            return;
+        };
+        let (own, clock) = if track == 0 {
+            (video, audio)
+        } else {
+            (audio, video)
+        };
+        let other = 1 - track.min(1);
+        let in_time = |waits: &Packet| {
+            let latest = i128::from(waits.dts) * i128::from(own.timescale)
+                + i128::from(seconds) * i128::from(own.timescale) * i128::from(clock.timescale);
+            i128::from(dts) * i128::from(clock.timescale) <= latest
+        };
+        let slot = self.waiting.get_mut(other);
+        if let Some((chunk, packet)) = slot.and_then(|s| s.take_if(|(_, p)| !in_time(p))) {
+            let lasts = self.last_duration.get(other).copied().unwrap_or(0);
+            self.file(chunk, packet, lasts);
+        }
     }
 
     /// Gives back the chunks still open, at the end of the copy.

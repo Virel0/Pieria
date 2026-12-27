@@ -13,6 +13,10 @@ use pieria_ts::{Payload, TransportStream, each_payload_between, first_pts_betwee
 
 use super::{Packet, Role, Start, Wanted};
 
+pub(crate) mod copy;
+mod frames;
+mod sets;
+
 /// Ticks a second of a transport stream's clock.
 pub(crate) const CLOCK: u32 = 90_000;
 const MASK: u64 = (1 << 33) - 1;

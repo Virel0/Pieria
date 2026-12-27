@@ -95,3 +95,23 @@ fn a_chunks_last_frame_lasts_as_the_file_says() {
     assert_eq!(times(&out[0].video), [(0, 42), (42, 41)]);
     assert_eq!(times(&out[1].video), [(84, 42), (126, 41)]);
 }
+
+#[test]
+fn a_chunk_isnt_held_for_a_track_that_stopped() {
+    let ms = Clock { timescale: 1000 };
+    let mut held = Chunker::new();
+    let mut chunker = Chunker::new().waiting_at_most(2, (ms, Some(ms)));
+    let (mut kept, mut out) = (0, Vec::new());
+    for p in [audio(0), audio(21)] {
+        held.push(0, p.clone());
+        chunker.push(0, p);
+    }
+    for at in (0..10_000).step_by(1000) {
+        kept += held.push(0, video(at, at, true)).len();
+        out.extend(chunker.push(0, video(at, at, true)));
+    }
+    assert_eq!(kept, 0, "without, every one waits");
+    assert_eq!(out.len(), 9, "all but the newest");
+    // The last frame of sound lasts as long as the one before.
+    assert_eq!(times(&out[0].audio), [(0, 21), (21, 21)]);
+}

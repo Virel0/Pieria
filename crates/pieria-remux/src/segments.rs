@@ -22,6 +22,8 @@ pub struct Segmenter {
     audio: VecDeque<Packet>,
     /// Whether every audio frame has come.
     audio_ended: bool,
+    /// How many seconds of a track wait for the other's frames; any number without.
+    wait: Option<u32>,
 }
 
 impl Segmenter {
@@ -37,7 +39,15 @@ impl Segmenter {
             video: VecDeque::new(),
             audio: VecDeque::new(),
             audio_ended: false,
+            wait: None,
         }
+    }
+
+    /// Holds no more than `seconds` of a track while the other's frames don't come: for a file
+    /// where one may stop part way, whose rest would all be held.
+    pub fn waiting_at_most(mut self, seconds: u32) -> Self {
+        self.wait = Some(seconds);
+        self
     }
 
     /// Takes the next frame of a track, in its decode order, and gives back the frames now
@@ -74,13 +84,18 @@ impl Segmenter {
         loop {
             let take_video = match (self.video.front(), self.audio.front()) {
                 (Some(v), Some(a)) => !self.before(a, v),
-                (Some(_), None) => !has_audio || self.audio_ended || end,
+                (Some(_), None) => {
+                    !has_audio || self.audio_ended || end || self.waited(&self.video, self.clocks.0)
+                }
                 (None, Some(_)) => false,
                 (None, None) => break,
             };
             let packet = if take_video {
                 self.video.pop_front()
-            } else if end || self.video.front().is_some() {
+            } else if end
+                || self.video.front().is_some()
+                || self.waited(&self.audio, self.clocks.1.unwrap_or(self.clocks.0))
+            {
                 self.audio.pop_front()
             } else {
                 None
@@ -96,6 +111,15 @@ impl Segmenter {
             }
         }
         out
+    }
+
+    /// Whether the first frame of `track` has waited as long as one may.
+    fn waited(&self, track: &VecDeque<Packet>, clock: Clock) -> bool {
+        let (Some(wait), Some(first), Some(last)) = (self.wait, track.front(), track.back()) else {
+            return false;
+        };
+        let most = i64::from(wait).saturating_mul(i64::from(clock.timescale));
+        last.dts.saturating_sub(first.dts) > most
     }
 
     /// Whether audio frame `a` is decoded before video frame `v`; a tie puts the video first.
