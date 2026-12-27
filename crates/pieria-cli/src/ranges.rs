@@ -6,6 +6,7 @@
 //! bytes, or closes its pipe on failure. J introduces the final JSON, TS, fMP4 or WebVTT, delimited by EOF.
 //! The host limits total traffic and time and accepts the answer only on exit status zero.
 
+mod book;
 mod m2ts;
 mod segment;
 pub(crate) use segment::transcode;
@@ -24,6 +25,7 @@ use m2ts::Mode;
 /// Which answer to return when the host has served the last read.
 pub(crate) enum Job {
     Probe,
+    Book,
     M2ts(Option<(Option<i64>, Option<i64>)>),
     Schedule(Mode),
     InitHevc,
@@ -83,6 +85,10 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
                     |out, bytes| out.write_all(&bytes),
                 ),
             }
+        }
+        Job::Book => {
+            let source = source()?;
+            source.finish(book::inspect(&source, &limits))
         }
         Job::Probe => {
             let source = source()?;
