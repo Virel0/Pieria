@@ -95,7 +95,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                 // Read on a thread of its own, so through a buffer of its own.
                 let read = |feed: &mut crate::alac::Read<'_>| {
                     let source = Buffered::new(file);
-                    pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
+                    pieria_mp4::each_sample(&source, &movie, &[track.id], start, limits, |s| {
                         let from = s.sample.decode_time;
                         if edit.end.is_some_and(|end| from >= end) {
                             return Ok(ControlFlow::Break(()));
@@ -103,7 +103,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                         // As below: what passes the edit's end is cut.
                         let to = from.saturating_add(u64::from(s.duration));
                         let past = samples(edit.end.map_or(0, |end| to.saturating_sub(end)));
-                        Ok(if feed(s.data, past) {
+                        Ok(if feed(s.data, past, Some(placed(from))) {
                             ControlFlow::Continue(())
                         } else {
                             ControlFlow::Break(())
