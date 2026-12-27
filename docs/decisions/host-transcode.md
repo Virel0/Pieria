@@ -30,11 +30,15 @@ access or exhaustion of a budget. Closing input alone does not cancel
 processing of bytes already read.
 
 A job can read more bytes than the file holds, so a budget of the file's
-size stops ordinary jobs. In a trial with files of 4 Mbit/s, a whole job
-read an MP4 or Matroska file 1.06 times for video alone, and just over
-twice with copied audio, as each reader passes through it. A transport
-stream was read about twice for video alone, and up to three times its
-size from a later segment. Allow four times the size and a margin.
+size stops ordinary jobs. In a trial with files of 4 and 20 Mbit/s, a
+whole job read an MP4 or Matroska file 1.00 to 1.04 times with copied
+audio and 1.00 to 1.13 times for video alone, fragmented MP4 the most.
+From the middle of the film with copied audio, MP4 took 0.50 to 0.57 of
+the file. Matroska took all of it, as its audio is counted from the
+start. Tracks stored further apart than the shared pages reach can still
+be read twice. In an earlier trial at 4 Mbit/s a transport stream was
+read about twice for video alone, and up to three times its size from a
+later segment. Allow four times the size and a margin.
 
 J precedes a single JSON line such as `{"segments":1}`, counting the
 segments made by this run. Check the count and a successful exit before
