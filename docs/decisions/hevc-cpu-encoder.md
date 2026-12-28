@@ -171,7 +171,11 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   pictures chosen by content, start vectors from the look ahead, and a constant-quality mode
   with a cap. A minute of film comes 2 to 6 % short of its rate where the target is also the
   most a decoder takes in; `pieria-h264enc` comes 3 to 5 % short on the same minute, so the
-  shortfall is the shared control's with such a rate.
+  shortfall is the shared control's with such a rate. It is what comes in while the buffer is
+  full, which such a stream can't spend later: 3.7 % of a minute at 1 Mbit/s, most of it in the
+  second after a scene cut's key picture and in quiet scenes. Steering the control to a buffer
+  less full brought the rate within 2 % and took SSIM down with more bits, so it wasn't kept:
+  the control has to spend sooner after a cut and in quiet scenes, not more overall.
 - **Hostile input:** sizes, bit depths, rates and counts a caller gives are checked, a picture
   must fit `pieria_core::Limits`' largest allocation and a level of annex A, and a frame of
   another size is refused. The `hevc_encode` fuzz target codes small pictures from any bytes
@@ -200,8 +204,8 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   at the same SSIM, with about a seventh of its memory; on aarch64 with 12 threads it takes 0.4
   to 1.1 times the wall time, and on a low-power x86-64 machine with 4 it takes 1.4 to 1.9
   times, so the speed rule isn't met there. To a rate, a minute of film at 1920x816 and 2, 4 and
-  8 Mbit/s comes out at SSIM 0.9873, 0.9918 and 0.9946 against libx265's 0.9892, 0.9929 and
-  0.9953, in 1.4 to 1.7 times its wall time on aarch64 and a quarter of its memory, 2 to 6 %
+  8 Mbit/s comes out at SSIM 0.9872, 0.9919 and 0.9947 against libx265's 0.9892, 0.9929 and
+  0.9953, in 1.1 to 1.6 times its wall time on aarch64 and a quarter of its memory, 3 to 7 %
   short of its rate.
 - **The excerpt from 700 seconds is a quarter worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
