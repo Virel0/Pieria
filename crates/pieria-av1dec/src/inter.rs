@@ -397,6 +397,23 @@ impl Painter<'_> {
             }
             return;
         }
+        let kind = if !is_compound && !interintra {
+            None
+        } else {
+            Some(b.compound_type)
+        };
+        let weights = match kind {
+            Some(compound::AVERAGE) => Some([8, 8]),
+            Some(compound::DISTANCE) => {
+                self.tools.hit(Tool::CompoundDistance);
+                Some(self.f.distance_weights(cand.ref_frame))
+            }
+            _ => None,
+        };
+        let even = is_compound && weights.is_some_and(|[fwd, back]| fwd == back);
+        if even && self.mean_whole(b, warp, call, &cand) {
+            return;
+        }
         let mut preds = std::mem::take(&mut self.with.preds);
         let [first, second] = &mut preds;
         self.predict_list(b, warp, call, 0, rounding, first);
@@ -404,27 +421,16 @@ impl Painter<'_> {
             self.predict_list(b, warp, call, 1, rounding, second);
         }
         let n = call.w * call.h;
-        let kind = if !is_compound && !interintra {
-            None
-        } else {
-            Some(b.compound_type)
-        };
-        match kind {
-            None => {
+        match (kind, weights) {
+            (None, _) => {
                 of_either!(&mut *self.picture, p => put_single(p, call, first));
             }
-            Some(compound::AVERAGE) | Some(compound::DISTANCE) => {
-                let weights = if kind == Some(compound::AVERAGE) {
-                    [8, 8]
-                } else {
-                    self.tools.hit(Tool::CompoundDistance);
-                    self.f.distance_weights(cand.ref_frame)
-                };
+            (_, Some(weights)) => {
                 of_either!(&mut *self.picture, p => {
                     put_pair(p, call, [first, second], weights, rounding);
                 });
             }
-            Some(_) => {
+            _ => {
                 self.prepare_mask(b, call, &preds, n, rounding);
                 self.mask_blend(b, call, &preds, rounding, interintra);
             }
