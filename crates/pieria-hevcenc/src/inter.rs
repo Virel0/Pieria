@@ -168,11 +168,17 @@ impl<T: Sample> From<'_, T> {
         // The first sample the filters read, in a line with its padding, and the first line.
         let first = (pad + x as isize + isize::from(mv[0] >> bits) - 3).max(0) as usize;
         let top = y as isize + isize::from(mv[1] >> bits) - 3;
-        let line = |k: usize| {
+        // The lines the filters read, looked up once.
+        let lines: [&[T]; 73] = std::array::from_fn(|k| {
+            if k >= height + 7 {
+                return &[][..];
+            }
             let line = self.reference.line(self.plane, top + k as isize);
             line.get(first..).unwrap_or_default()
-        };
+        });
+        let line = |k: usize| lines.get(k).copied().unwrap_or_default();
         let (early, late) = (self.depth - 8, 14 - self.depth);
+        let (across_taps, down_taps) = (taps(fx), taps(fy));
         let outs = out.chunks_exact_mut(width).take(height).enumerate();
         match (fx, fy) {
             (0, 0) => {
@@ -185,21 +191,20 @@ impl<T: Sample> From<'_, T> {
             }
             (_, 0) => {
                 for (j, out) in outs {
-                    across(line(j + 3), &taps(fx), early, out);
+                    across(line(j + 3), &across_taps, early, out);
                 }
             }
             (0, _) => {
                 for (j, out) in outs {
                     let lines: [&[T]; 8] =
                         std::array::from_fn(|k| line(j + k).get(3..).unwrap_or_default());
-                    down(&lines, &taps(fy), early, out);
+                    down(&lines, &down_taps, early, out);
                 }
             }
             _ => {
-                scratch.clear();
                 scratch.resize(width * (height + 7), 0);
-                for (j, to) in scratch.chunks_exact_mut(width).enumerate() {
-                    across(line(j), &taps(fx), early, to);
+                for (j, to) in scratch.chunks_exact_mut(width).enumerate().take(height + 7) {
+                    across(line(j), &across_taps, early, to);
                 }
                 for (j, out) in outs {
                     let lines: [&[i16]; 8] = std::array::from_fn(|k| {
@@ -207,7 +212,7 @@ impl<T: Sample> From<'_, T> {
                             .get((j + k) * width..(j + k + 1) * width)
                             .unwrap_or_default()
                     });
-                    down(&lines, &taps(fy), 6, out);
+                    down(&lines, &down_taps, 6, out);
                 }
             }
         }
@@ -217,18 +222,21 @@ impl<T: Sample> From<'_, T> {
 /// The samples of `depth` bits of a block predicted from one picture, `from` at 14 bits
 /// (8.5.3.3.4.2).
 pub(crate) fn one(from: &[i16], depth: u32, out: &mut [u16]) {
+    // Within 16 bits: a prediction at 14 bits is under 24512 either way.
     let shift = 14 - depth;
-    let (round, most) = (1 << (shift - 1), (1 << depth) - 1);
+    let (round, most) = (1i16 << (shift - 1), ((1i32 << depth) - 1) as i16);
     for (o, &v) in out.iter_mut().zip(from) {
-        *o = ((i32::from(v) + round) >> shift).clamp(0, most) as u16;
+        *o = (v.saturating_add(round) >> shift).clamp(0, most) as u16;
     }
 }
 
 /// The samples of a block predicted from two pictures: the mean of `a` and `b`.
 pub(crate) fn two(a: &[i16], b: &[i16], depth: u32, out: &mut [u16]) {
-    let shift = 15 - depth;
-    let (round, most) = (1 << (shift - 1), (1 << depth) - 1);
+    // Within 16 bits: half the sum first, which rounds the same as the whole sum does.
+    let shift = 14 - depth;
+    let (round, most) = (1i16 << (shift - 1), ((1i32 << depth) - 1) as i16);
     for (o, (&a, &b)) in out.iter_mut().zip(a.iter().zip(b)) {
-        *o = ((i32::from(a) + i32::from(b) + round) >> shift).clamp(0, most) as u16;
+        let half = (a >> 1) + (b >> 1) + (a & b & 1);
+        *o = (half.saturating_add(round) >> shift).clamp(0, most) as u16;
     }
 }
