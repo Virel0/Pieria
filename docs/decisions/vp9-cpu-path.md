@@ -28,7 +28,11 @@ for it but for what is below.
 - **`trickplay`** decodes only the key frames it shows, each alone, filtered as they are for
   every other job. **`black-frames`** decodes every frame of its window: a VP9 frame leaves
   probabilities, motion vectors and a segmentation map to the next one even where no later
-  picture is predicted from it, so none is left out.
+  picture is predicted from it, so none is left out. The one picture a second it measures is the
+  only one read out (`Decoder::set_wanted`, as VA-API's decoders have it), and where its grey is
+  the luma alone, which is where the file's own colour description names no matrix or full range
+  (`black-frames.md`), the decoder leaves the chroma out (`Decoder::set_luma_only`): no luma
+  sample of VP9 depends on a chroma one, so the shares are the same.
 - **`transcode`** settles the encoder before decoding starts, as after the other decoders on the
   processor, and processes the pictures where `transcode.md` says for what no GPU decodes: by the
   VA-API driver that encodes them where it does all that's asked for, and else on the processor

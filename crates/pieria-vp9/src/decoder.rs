@@ -23,6 +23,9 @@ pub use threaded::{decode_threaded, default_threads};
 /// Where a decoded frame goes: a sink taking each frame in output order.
 pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
 
+/// Says whether the samples of the next frame handed on are wanted.
+type Wanted = Box<dyn FnMut() -> bool>;
+
 /// A frame kept for prediction or for showing later.
 #[derive(Debug)]
 pub(crate) enum Stored {
@@ -89,6 +92,10 @@ pub struct Decoder {
     /// The worker threads, if frames are reconstructed on several.
     workers: Option<Workers>,
     pools: Pools,
+    /// What says whether the next frame's samples are wanted, if anything does.
+    wanted: Option<Wanted>,
+    /// Whether the chroma planes are left out.
+    luma_only: bool,
 }
 
 impl std::fmt::Debug for Decoder {
@@ -121,7 +128,22 @@ impl Decoder {
             pending: VecDeque::new(),
             workers: None,
             pools: Pools::default(),
+            wanted: None,
+            luma_only: false,
         }
+    }
+
+    /// Asks `wanted` just before each frame is handed on whether its samples are: a frame it
+    /// says no to comes without them, its [`Frame::data`] empty. Without it all are.
+    pub fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
+        self.wanted = Some(Box::new(wanted));
+    }
+
+    /// Decodes the luma plane alone from the next frame on, whose samples depend on no chroma:
+    /// the chroma of the frames handed on is all mid-grey. To be asked for before the first
+    /// chunk, as frames decoded with their chroma would be predicted from ones without.
+    pub fn set_luma_only(&mut self, luma_only: bool) {
+        self.luma_only = luma_only;
     }
 
     /// Tags the chunks pushed from now on with `tag`, such as the place of the sample of a
@@ -220,17 +242,12 @@ impl Decoder {
             if !done && self.pending.len() <= keep {
                 break;
             }
+            self.out.clear();
+            let wanted = self.wanted.as_mut().is_none_or(|wanted| wanted());
+            let out = wanted.then_some(&mut self.out);
             let (size, bit_depth) = match &**stored {
-                Stored::Low(picture) => {
-                    picture.wait(usize::MAX, 1);
-                    output::write(picture, &mut self.out);
-                    (picture.size, picture.bit_depth)
-                }
-                Stored::High(picture) => {
-                    picture.wait(usize::MAX, 1);
-                    output::write(picture, &mut self.out);
-                    (picture.size, picture.bit_depth)
-                }
+                Stored::Low(picture) => output::hand_on(picture, out),
+                Stored::High(picture) => output::hand_on(picture, out),
             };
             let frame = Frame {
                 size: size.map(|s| s as u32),

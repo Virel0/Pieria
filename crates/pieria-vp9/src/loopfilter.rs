@@ -265,7 +265,11 @@ impl<T: Sample> Job for Rows<'_, '_, T> {
                 if luma.level == [0; 8] {
                     continue;
                 }
-                for (plane, edges) in [&luma, &chroma, &chroma].into_iter().enumerate() {
+                for (plane, edges) in [&luma, &chroma, &chroma]
+                    .into_iter()
+                    .enumerate()
+                    .take(picture.decoded)
+                {
                     superblock::<T, V>((f, has), picture, plane, [row, col], edges);
                 }
             }

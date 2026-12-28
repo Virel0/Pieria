@@ -35,6 +35,16 @@ impl<'a> Vp9<'a> {
         }
     }
 
+    /// Asks `wanted` before each frame whether its samples are.
+    pub(super) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
+        self.decoder.set_wanted(wanted);
+    }
+
+    /// Decodes the luma plane alone, from the stream's start.
+    pub(super) fn set_luma_only(&mut self) {
+        self.decoder.set_luma_only(true);
+    }
+
     /// Takes the next chunk, a frame or a superframe, handing the frames it shows to `sink`.
     pub(super) fn push(&mut self, chunk: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if self.format.is_none() {

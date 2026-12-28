@@ -57,6 +57,13 @@ struct Cursor<'t> {
 }
 
 impl<'t> Cursor<'t> {
+    /// Passes over the next `n` transform blocks.
+    fn pass(&mut self, n: usize) {
+        for _ in 0..n {
+            self.next();
+        }
+    }
+
     /// The coefficients of the next transform block.
     fn next(&mut self) -> &'t [i32] {
         let Some((&eob, rest)) = self.eobs.split_first() else {
@@ -170,6 +177,16 @@ impl<T: Sample> Recon<'_, T> {
             let [w4, h4] = plane_4x4(size, plane, sub);
             let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
             let (base_x, base_y) = ((c * 8) >> sx, (r * 8) >> sy);
+            let (max_x, max_y) = ((self.grid.cols * 8) >> sx, (self.grid.rows * 8) >> sy);
+            if plane >= cur.decoded {
+                if !mi.skip {
+                    // The transform blocks that start in the frame are on the tape.
+                    let across = w4.min((max_x - base_x).div_ceil(4)).div_ceil(step);
+                    let down = h4.min((max_y - base_y).div_ceil(4)).div_ceil(step);
+                    cursor.pass(across * down);
+                }
+                continue;
+            }
             if inter && size < BLOCK_8X8 {
                 for y in 0..h4 {
                     for x in 0..w4 {
@@ -188,7 +205,6 @@ impl<T: Sample> Recon<'_, T> {
                     0,
                 );
             }
-            let (max_x, max_y) = ((self.grid.cols * 8) >> sx, (self.grid.rows * 8) >> sy);
             let mut block_idx = 0;
             for y in (0..h4).step_by(step) {
                 for x in (0..w4).step_by(step) {

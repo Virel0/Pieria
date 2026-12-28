@@ -407,7 +407,7 @@ impl Decoder {
         }
         let depth = u32::from(h.color.bit_depth);
         let pool = T::pool(&self.pools);
-        let shared = Shared::new(size, [1, 1], depth, (&self.limits, pool))?;
+        let shared = Shared::holding(self.luma_only, size, [1, 1], depth, (&self.limits, pool))?;
         let out = Arc::new(T::store(shared));
         let sizes = held
             .each_ref()
