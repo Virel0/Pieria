@@ -11,11 +11,13 @@ use crate::DecodeTimes;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
+mod cut;
 mod laces;
 pub(crate) mod mp4;
 pub(crate) mod program;
 pub(crate) mod transport;
 
+pub use cut::{cut_short, ends_early, whole};
 use laces::Laces;
 
 /// Which of the remux's tracks a frame belongs to.
@@ -178,10 +180,15 @@ pub fn start_at<S: Source + ?Sized>(
     let at = match file {
         File::Matroska(mkv) => {
             let stored = keyframe_pts.saturating_add(codec_delay(mkv, Some(video)));
-            pieria_mkv::read_cues(source, mkv, limits)?
-                .iter()
-                .find(|c| c.track == video && i64::try_from(c.time).ok() == Some(stored))
-                .map(|c| c.cluster_at)
+            let cues = pieria_mkv::read_cues(source, mkv, limits)?;
+            let mut cues = cues.iter().filter(|c| c.track == video).peekable();
+            // A file cut short has lost its cues, which come last.
+            if cues.peek().is_none() {
+                pieria_mkv::keyframes_cluster(source, mkv, video, stored, limits)?
+            } else {
+                cues.find(|c| i64::try_from(c.time).ok() == Some(stored))
+                    .map(|c| c.cluster_at)
+            }
         }
         File::Avi(a, index) => {
             return avi::start_at(source, a, index, video, keyframe_pts, limits);
@@ -369,7 +376,7 @@ fn matroska<S: Source + ?Sized>(
     let numbers: Vec<u64> = tracks.video.into_iter().chain(tracks.audio).collect();
     let mut stopped = false;
     let mut skip_until = start.map(|s| s.keyframe_pts);
-    pieria_mkv::each_frame(source, mkv, &numbers, start.map(|s| s.at), limits, |f| {
+    let ended = pieria_mkv::each_frame(source, mkv, &numbers, start.map(|s| s.at), limits, |f| {
         let video = Some(f.track) == tracks.video;
         let delay = if video { delays.0 } else { delays.1 };
         let timestamp = f.timestamp.saturating_sub(delay);
@@ -414,12 +421,19 @@ fn matroska<S: Source + ?Sized>(
         };
         stopped = flow.is_break();
         Ok(flow)
-    })?;
+    });
     if stopped {
         return Ok(());
     }
+    // A file cut short still gives the frames held back, and then says it was cut.
+    if mkv.cut_short(source, &ended).is_none() {
+        ended.clone()?;
+    }
     let mut ready = decode.finish();
-    send_ready(&mut ready, each).map(drop)
+    if send_ready(&mut ready, each)?.is_break() {
+        return Ok(());
+    }
+    ended
 }
 
 /// Hands on video frames whose decode times are known.

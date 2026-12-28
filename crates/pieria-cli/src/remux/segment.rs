@@ -282,10 +282,11 @@ fn collect(
     let mut remaining = cap;
     let mut packets = MAX_PACKETS;
     let mut cut;
+    let short = Cut::default();
     loop {
         cut = Segmenter::new(starts.clone(), number, clocks);
         let mut earlier = None;
-        each_packet(source, file, tracks, seek, limits, |packet| {
+        let ended = each_packet(source, file, tracks, seek, limits, |packet| {
             remaining = remaining.checked_sub(packet.data.len()).ok_or_else(large)?;
             packets = packets.checked_sub(1).ok_or(Error::TooLarge {
                 at: 0,
@@ -309,8 +310,8 @@ fn collect(
             } else {
                 ControlFlow::Continue(())
             })
-        })
-        .map_err(failure)?;
+        });
+        short.ends(source, file, ended, limits).map_err(failure)?;
         match (earlier, &mut seek) {
             (Some(at), Some(seek)) => seek.at = at,
             _ => break,
@@ -319,7 +320,9 @@ fn collect(
     if !segment.done {
         segment.place(cut.finish()).map_err(failure)?;
     }
-    if !segment.video || (end.is_some() && !segment.done) {
+    // Where the file is cut short, its last segment ends there.
+    let ends = segment.done || end.is_none() || short.at().is_some();
+    if !segment.video || !ends {
         return Err(failure(invalid()));
     }
     let last = segment.chunks.finish();

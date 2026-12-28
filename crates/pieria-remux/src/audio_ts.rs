@@ -188,13 +188,21 @@ impl AudioTs {
     /// didn't reach the last start, or no frame reached the first, as a segment would be
     /// missing.
     pub fn finish(&mut self) -> Result<Ended<'_>, Error> {
+        if let Some((segment, _)) = self.open
+            && segment.saturating_add(1) < self.starts.len()
+        {
+            return Err(empty());
+        }
+        self.finish_cut()
+    }
+
+    /// [`finish`](Self::finish) for a file cut short ([`crate::cut_short`]): in whichever
+    /// segment the file ends. Refused when no frame reached the first.
+    pub fn finish_cut(&mut self) -> Result<Ended<'_>, Error> {
         if std::mem::take(&mut self.handed) {
             self.out.clear();
         }
         let (segment, _) = self.open.take().ok_or_else(empty)?;
-        if segment.saturating_add(1) < self.starts.len() {
-            return Err(empty());
-        }
         self.writer.end_chunk(&mut self.out);
         Ok(Ended {
             segment,

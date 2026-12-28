@@ -20,6 +20,7 @@ mod blocks;
 mod chapters;
 mod compressed;
 mod cues;
+mod cut;
 mod ebml;
 mod frames;
 mod header;
@@ -33,7 +34,7 @@ mod write;
 
 pub use attachments::{Attachment, read_attachment};
 pub use blocks::cue::cue_prefix;
-pub use blocks::{BlockMore, Frame, Lace, first_frames, keyframe_timestamps};
+pub use blocks::{BlockMore, Frame, Lace, first_frames, keyframe_timestamps, keyframes_cluster};
 pub use chapters::{Chapter, ChapterTitle, Edition};
 pub use compressed::restored;
 pub use cues::CuePoint;

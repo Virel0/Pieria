@@ -143,7 +143,7 @@ fn last_packet(
         .transpose()?;
     let mut heard = Heard::Nothing;
     let mut packets = MAX_PACKETS;
-    each_packet(source, file, &both, start, limits, |packet| {
+    let ended = each_packet(source, file, &both, start, limits, |packet| {
         packets = packets.checked_sub(1).ok_or(Error::TooLarge {
             at: 0,
             limit: Limit::Elements,
@@ -167,7 +167,8 @@ fn last_packet(
             }
             Role::Video => ControlFlow::Continue(()),
         })
-    })?;
+    });
+    Cut::default().ends(source, file, ended, limits)?;
     Ok(heard)
 }
 

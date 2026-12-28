@@ -12,11 +12,15 @@ use std::ops::ControlFlow;
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
 use crate::compressed::{Restore, restore};
+use crate::cut::TAIL;
 use crate::ebml::{Header, as_u64, children, number, read_body, read_header, sint, uint};
 use crate::{Matroska, ids};
 
 pub(crate) mod additions;
 pub(crate) mod cue;
+mod keyframes;
+
+pub use keyframes::{keyframe_timestamps, keyframes_cluster};
 
 /// How far past the first cluster [`first_frames`] looks.
 const SCAN: u64 = 32 * 1024 * 1024;
@@ -95,9 +99,23 @@ pub(crate) struct Block {
     /// read by [`additions::read`] only for the frames handed out.
     pub(crate) additions: Option<(u64, u64)>,
     pub(crate) lacing: u8,
+    /// Where the cluster holding it starts; the cluster walk fills it in.
+    pub(crate) cluster_at: u64,
     /// Where the block's lacing and frames start, and how many bytes they take.
     pub(crate) data_at: u64,
     pub(crate) data_len: u64,
+}
+
+impl Block {
+    /// An error unless the file holds all of the block's frames.
+    fn held<S: Source + ?Sized>(&self, source: &S) -> Result<(), Error> {
+        match source.size() {
+            Some(size) if self.data_at.saturating_add(self.data_len) > size => {
+                Err(Error::Truncated { at: size })
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The first `per_track` frames of each of `tracks`, in the order they're stored, looking no
@@ -123,7 +141,7 @@ pub fn first_frames<S: Source + ?Sized>(
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    walk(
+    let walked = walk(
         &source,
         mkv,
         start,
@@ -162,7 +180,10 @@ pub fn first_frames<S: Source + ?Sized>(
                 ControlFlow::Continue(())
             })
         },
-    )?;
+    );
+    if mkv.cut_short(&source, &walked).is_none() {
+        walked?;
+    }
     Ok(out)
 }
 
@@ -180,29 +201,6 @@ pub(crate) fn placed(
         at = at.saturating_add(as_u64(f.len()));
         (f, start)
     })
-}
-
-/// The timestamps of every keyframe block of `track`, in the order they're stored, found by
-/// walking all the clusters: for files without cues. Within `limits`.
-pub fn keyframe_timestamps<S: Source + ?Sized>(
-    source: &S,
-    mkv: &Matroska,
-    track: u64,
-    limits: &Limits,
-) -> Result<Vec<i64>, Error> {
-    let source = Buffered::new(source);
-    let Some(start) = mkv.first_cluster else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    walk(&source, mkv, start, u64::MAX, limits, |b| {
-        if b.track == track && b.keyframe {
-            limits.elements(as_u64(out.len()).saturating_add(1), b.data_at)?;
-            out.push(b.timestamp);
-        }
-        Ok(ControlFlow::Continue(()))
-    })?;
-    Ok(out)
 }
 
 /// Calls `each` with every block in the clusters from `from` up to `to` (or the segment's end),
@@ -234,7 +232,7 @@ pub(crate) fn walk<S: Source + ?Sized>(
             }
             continue;
         }
-        match cluster(source, &header, limits, &mut step, &mut each)? {
+        match cluster(source, (at, &header), limits, &mut step, &mut each)? {
             ControlFlow::Break(()) => return Ok(()),
             ControlFlow::Continue(next) => at = next,
         }
@@ -246,7 +244,7 @@ pub(crate) fn walk<S: Source + ?Sized>(
 /// element starts, or that `each` asked to stop.
 fn cluster<S: Source + ?Sized>(
     source: &S,
-    header: &Header,
+    (cluster_at, header): (u64, &Header),
     limits: &Limits,
     step: &mut u64,
     each: &mut impl FnMut(Block) -> Result<ControlFlow<()>, Error>,
@@ -266,6 +264,22 @@ fn cluster<S: Source + ?Sized>(
         if end.is_none() && is_top_level(child.id) {
             break;
         }
+        // Taken for a child nobody knows, it would hide its frames.
+        if child.id == ids::CLUSTER {
+            return Err(Error::Invalid {
+                at,
+                what: "a cluster inside a cluster",
+            });
+        }
+        if let (Some(next), Some(size)) = (child.end(), source.size())
+            && next > size
+            && size.saturating_sub(at) > TAIL
+        {
+            return Err(Error::Invalid {
+                at,
+                what: "an element running far past the end of the file",
+            });
+        }
         *step = step.saturating_add(1);
         limits.elements(*step, at)?;
         let block = match child.id {
@@ -277,10 +291,11 @@ fn cluster<S: Source + ?Sized>(
             ids::BLOCK_GROUP => block_group(source, &child, timestamp, limits)?,
             _ => None,
         };
-        if let Some(b) = block
-            && each(b)?.is_break()
-        {
-            return Ok(ControlFlow::Break(()));
+        if let Some(mut b) = block {
+            b.cluster_at = cluster_at;
+            if each(b)?.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
         }
         at = child.end().ok_or(Error::Invalid {
             at,
@@ -312,6 +327,7 @@ fn simple_block<S: Source + ?Sized>(
         discard_padding: None,
         additions: None,
         lacing: (flags >> 1) & 0x03,
+        cluster_at: 0,
         data_at: child.data_at.saturating_add(as_u64(header_len)),
         data_len: size.saturating_sub(as_u64(header_len)),
     })
@@ -354,6 +370,7 @@ fn block_group<S: Source + ?Sized>(
         discard_padding,
         additions,
         lacing: (flags >> 1) & 0x03,
+        cluster_at: 0,
         data_at: c.at.saturating_add(as_u64(header_len)),
         data_len: as_u64(c.body.len().saturating_sub(header_len)),
     }))

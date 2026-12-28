@@ -13,7 +13,7 @@ use pieria_core::{Error, Limits, Source};
 use pieria_mkv::WriteError;
 use pieria_probe::Report;
 
-use crate::File;
+use crate::{File, whole};
 
 mod colour;
 mod describe;
@@ -43,7 +43,7 @@ pub fn to_matroska<S: Source + ?Sized, W: Write + Seek>(
         }
         .into());
     }
-    match file {
+    let out = match file {
         File::Matroska(mkv) => {
             let numbers: Vec<u64> = streams
                 .iter()
@@ -67,5 +67,7 @@ pub fn to_matroska<S: Source + ?Sized, W: Write + Seek>(
             what: "copying from a program stream into Matroska",
         }
         .into()),
-    }
+    }?;
+    whole(source, file, limits)?;
+    Ok(out)
 }

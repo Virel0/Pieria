@@ -17,6 +17,7 @@ use pieria_remux::{AudioTs, Ended, File, Step, each_audio_packet};
 
 use super::output::{Output, rescale_ns_back, seconds, write_failure};
 use super::{Options, unsupported};
+use crate::cut::Cut;
 use crate::{Failure, failure};
 
 /// The 90 kHz clock segment lengths come in.
@@ -37,7 +38,7 @@ pub(super) fn copy(
     std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
     let mut out = Output::new(&o.dir, o.from, &o.starts, CLOCK, false);
     let mut failed: Option<Failure> = None;
-    each_audio_packet(source, file, stream.id, limits, |packet| {
+    let ended = each_audio_packet(source, file, stream.id, limits, |packet| {
         let written = match ts.push(&packet) {
             Ok(step) => write(&mut out, &step),
             Err(e) => Err(failure(e)),
@@ -50,14 +51,21 @@ pub(super) fn copy(
                 ControlFlow::Break(())
             }
         })
-    })
-    .map_err(failure)?;
+    });
+    let cut = Cut::default();
+    cut.ends(source, file, ended, limits).map_err(failure)?;
     if let Some(f) = failed {
         return Err(f);
     }
-    let last = ts.finish().map_err(failure)?;
+    let last = match cut.at() {
+        Some(_) => ts.finish_cut(),
+        None => ts.finish(),
+    };
+    let last = last.map_err(failure)?;
     end(&mut out, &last)?;
-    out.finish()
+    out.finish()?;
+    cut.tell(source, file, limits);
+    Ok(())
 }
 
 /// The audio stream `o` names, refused when it isn't one or the options don't fit a copy of

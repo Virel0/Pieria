@@ -17,6 +17,7 @@ use pieria_flac::{Encoder, STREAMINFO_AT, Settings, file_header, stream_info_blo
 use super::mixing::{self, Mixing};
 use super::samples::{Shape, convert};
 use super::tags::{Given, vorbis_names};
+use crate::cut::whole;
 use crate::input::open_audio;
 use crate::{Failure, USAGE, failure};
 
@@ -111,6 +112,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         return Err(f);
     }
     decoded.map_err(failure)?;
+    whole(&source, &limits)?;
     let job = job.ok_or_else(|| {
         failure(Error::Unsupported {
             at: 0,

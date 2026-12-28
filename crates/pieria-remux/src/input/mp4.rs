@@ -73,9 +73,13 @@ pub(super) fn each<S: Source + ?Sized>(
         .collect();
     // What's read from the file is counted, so an index can't copy its bytes many times over.
     let mut budget = Budget::of(source);
+    let held = source.size().unwrap_or(u64::MAX);
     pieria_mp4::each_sample_location(source, movie, &from, limits, |track, sample, duration| {
         let size = u64::from(sample.size);
         let len = limits.allocation(size, sample.offset)?;
+        if sample.offset > held || size > held - sample.offset {
+            return Err(Error::Truncated { at: held });
+        }
         budget.take(size, sample.offset)?;
         let (role, shift) = if Some(track) == video {
             (Role::Video, shifts.0)
@@ -97,12 +101,7 @@ pub(super) fn each<S: Source + ?Sized>(
             }
             if let Some((start, clock)) = timing.from
                 && crate::rescale(packet.dts, clock.timescale, 1_000_000_000) < start
-                && let Some(end) = source.size()
             {
-                // Still account for and validate a skipped sample.
-                if sample.offset > end || size > end - sample.offset {
-                    return Err(Error::Truncated { at: sample.offset });
-                }
                 return Ok(ControlFlow::Continue(()));
             }
             // The next frame determines this one's duration. Even a fragment
@@ -159,7 +158,12 @@ fn audio_from<S: Source + ?Sized>(
     // Audio met before the keyframe, less what's decoded before the pictures met since.
     let mut waiting = VecDeque::new();
     for f in pieria_mp4::fragments(source, movie, limits).only(&[video, audio]) {
-        let f = f?;
+        let f = match f.map_err(Err) {
+            Ok(f) => f,
+            // No audio follows the keyframe in a file cut short there.
+            Err(ended) if movie.cut_short(source, &ended, limits).is_some() => break,
+            Err(ended) => return ended.map(|()| start.at),
+        };
         let (time, offset) = (f.sample.decode_time, f.sample.offset);
         match keyframe {
             None if f.track == audio => waiting.push_back((time, offset)),

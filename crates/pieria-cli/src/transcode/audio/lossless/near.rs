@@ -136,7 +136,8 @@ impl Near {
         if !any {
             return Ok(false);
         }
-        ended.map_err(failure)?;
+        // Only runs from a later segment start here.
+        end::or_cut(&source, ended, false)?;
         if !stopped {
             let _ = timeline.finish(&mut |audio| block(audio, &fed, None))?;
         }

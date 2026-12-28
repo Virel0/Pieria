@@ -3,9 +3,10 @@
 //! starting where the chapter does. Each sample is a 16-bit length and that many bytes of text
 //! ("Text sample data"), which may be followed by atoms that aren't read.
 
-use pieria_core::{Error, Limits, Source, read_exact_at};
+use pieria_core::{Error, Limits, Source};
 use pieria_mp4::{Movie, Track};
 
+use super::first::held;
 use crate::report::Chapter;
 
 /// The most bytes of a chapter's sample read: its length and a title far longer than any
@@ -49,9 +50,9 @@ pub(super) fn chapters<S: Source + ?Sized>(
                 .saturating_add(1),
             sample.offset,
         )?;
-        let mut data =
-            vec![0; limits.allocation(u64::from(sample.size.min(MAX_SAMPLE)), sample.offset)?];
-        read_exact_at(source, sample.offset, &mut data)?;
+        // A file cut short says when its last chapters start, but no longer holds their titles.
+        let size = sample.size.min(MAX_SAMPLE);
+        let data = held(source, (sample.offset, size), limits)?.unwrap_or_default();
         let start_ns = ns(sample.decode_time);
         if let Some(last) = chapters.last_mut() {
             last.end_ns = Some(start_ns);

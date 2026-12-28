@@ -12,7 +12,8 @@ held back before its first keyframe), Pieria follows ffmpeg's copy from the star
 DefaultDuration), and files whose timestamp scale isn't a whole fraction of a second, are
 refused, so the host falls back to ffmpeg. A start that isn't the time of a keyframe the copy meets fails the
 copy (status 5), its list not marked ended, as the host waits for every segment its starts name
-(`docs/decisions/ts-audio-only.md`).
+(`docs/decisions/ts-audio-only.md`). A file cut short is copied up to the cut, without the starts
+past it (`docs/decisions/files-cut-short.md`).
 
 `pieria remux` writes the segments into a folder as Melete's copy job expects them, with every
 packet's times, size and bytes equal to ffmpeg's copy (ffprobe's listing) apart from the

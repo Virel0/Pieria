@@ -95,7 +95,7 @@ pub(super) fn encode_all(
             Ok(fed.and(taken))
         })
         .map_err(failure)??;
-        let ended = cut.stopped || last.is_none_or(|last| cut.last == Some(last));
+        let ended = cut.stopped || last.reached(cut.last);
         ended.then_some(()).ok_or_else(missing)
     })
 }

@@ -1,8 +1,8 @@
 //! Where a file's video ends, beyond which no silence is made for its audio's times.
 
-use pieria_core::Limits;
+use pieria_core::{Error, Limits};
 use pieria_probe::{Container, Details, Report};
-use pieria_remux::File;
+use pieria_remux::{File, cut_short};
 
 use crate::transcode::reading::Read;
 use crate::{Failure, failure};
@@ -41,6 +41,25 @@ pub(super) fn of(source: &std::fs::File) -> Result<Option<i64>, Failure> {
         }
     };
     Ok(end.map(|end| end.saturating_add(LONGER_NS)))
+}
+
+/// How reading the audio of `source` `ended`: a file cut short is heard to its end, and fails
+/// where it's to be `whole`.
+pub(super) fn or_cut<T>(
+    source: &std::fs::File,
+    ended: Result<T, Error>,
+    whole: bool,
+) -> Result<(), Failure> {
+    let ended = ended.map(drop);
+    if !whole && matches!(ended, Err(Error::Truncated { .. })) {
+        let limits = Limits::default();
+        let report = pieria_probe::probe(source, &limits).map_err(failure)?;
+        let read = Read::open(source, &report.container, &limits)?;
+        if cut_short(source, &read.file(), &ended, &limits).is_some() {
+            return Ok(());
+        }
+    }
+    ended.map_err(failure)
 }
 
 fn whole(report: &Report) -> Option<i64> {

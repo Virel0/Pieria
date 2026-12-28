@@ -66,9 +66,12 @@ pub(super) fn encode(
         {
             return Ok(());
         }
-        decoded(name, (wanted.stream, zero_ns), &mut |audio, speakers| {
-            block(audio, speakers, None)
-        })
+        decoded(
+            name,
+            (wanted.stream, zero_ns),
+            run.whole,
+            &mut |audio, speakers| block(audio, speakers, None),
+        )
     })
 }
 

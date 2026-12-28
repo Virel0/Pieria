@@ -10,7 +10,7 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
-use pieria_mp4::{Movie, Track};
+use pieria_mp4::{FragmentSample, Movie, Track};
 use pieria_ts::TransportStream;
 
 use pieria_headers::{h264, hevc, mpeg2, vc1};
@@ -183,14 +183,17 @@ fn mp4<S: Source + ?Sized>(source: &S, id: u64, limits: &Limits) -> Result<Vec<K
             what: "a track the movie doesn't have",
         })?;
     let at = |ticks: i64| on_movie(&movie, track, ticks);
+    // The tables of a file cut short list what it no longer holds.
+    let held = held_by(source);
     let mut out: Vec<Keyframe> = pieria_mp4::keyframes(&track.sample_tables, limits)?
         .iter()
+        .filter(|k| held(k.offset, k.size))
         .map(|k| Keyframe {
             pts_ns: at(k.presentation_time),
             dts_ns: Some(at(i64::try_from(k.decode_time).unwrap_or(i64::MAX))),
         })
         .collect();
-    for f in pieria_mp4::fragments(source, &movie, limits) {
+    for f in whole_fragments(source, &movie, limits) {
         let f = f?;
         if u64::from(f.track) == id && f.sample.sync {
             limits.elements(
@@ -206,6 +209,31 @@ fn mp4<S: Source + ?Sized>(source: &S, id: u64, limits: &Limits) -> Result<Vec<K
         }
     }
     Ok(out)
+}
+
+/// The samples of `movie`'s fragments that `source` holds: in a file cut short, those before
+/// the cut.
+pub(crate) fn whole_fragments<'a, S: Source + ?Sized>(
+    source: &'a S,
+    movie: &'a Movie,
+    limits: &'a Limits,
+) -> impl Iterator<Item = Result<FragmentSample, Error>> + 'a {
+    let held = held_by(source);
+    pieria_mp4::fragments(source, movie, limits)
+        .take_while(|f| match f {
+            Ok(_) => true,
+            Err(e) => movie.cut_short(source, &Err(e.clone()), limits).is_none(),
+        })
+        .filter(move |f| {
+            f.as_ref()
+                .map_or(true, |f| held(f.sample.offset, f.sample.size))
+        })
+}
+
+/// Whether `source` holds a sample from its offset for its size.
+pub(crate) fn held_by<S: Source + ?Sized>(source: &S) -> impl Fn(u64, u32) -> bool + use<S> {
+    let size = source.size().unwrap_or(u64::MAX);
+    move |offset, len| offset.saturating_add(u64::from(len)) <= size
 }
 
 /// A time in `track`'s media ticks on the movie's timeline in nanoseconds, through its edit

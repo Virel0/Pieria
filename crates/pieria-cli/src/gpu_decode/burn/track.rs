@@ -189,7 +189,7 @@ fn first_picture<S: Source + ?Sized>(
         .map_or(4, |c| c.nal_length_size);
     let mut skipping = Skipping::new();
     let (mut earliest, mut read, mut since): (Option<i64>, usize, usize) = (None, 0, 0);
-    pieria_mkv::each_frame(file, mkv, &[video.number], None, limits, |frame| {
+    let ended = pieria_mkv::each_frame(file, mkv, &[video.number], None, limits, |frame| {
         read += 1;
         if !hevc || shown(&frame.data, length_size, &mut skipping) {
             earliest = Some(earliest.map_or(frame.timestamp, |e| e.min(frame.timestamp)));
@@ -203,7 +203,8 @@ fn first_picture<S: Source + ?Sized>(
         } else {
             ControlFlow::Continue(())
         })
-    })?;
+    });
+    or_cut(file, mkv, ended)?;
     earliest
         .map(|t| t.saturating_mul(scale))
         .ok_or(Error::Unsupported {
@@ -253,7 +254,7 @@ fn blocks<S: Source + ?Sized>(
     };
     let mut held = 0_u64;
     let mut blocks = Vec::new();
-    pieria_mkv::each_frame(file, mkv, &[number], None, limits, |frame| {
+    let ended = pieria_mkv::each_frame(file, mkv, &[number], None, limits, |frame| {
         // Each block also takes its place in the list.
         held = held.saturating_add(frame.data.len() as u64 + size_of::<Block>() as u64);
         most.allocation(held, 0)?;
@@ -267,8 +268,22 @@ fn blocks<S: Source + ?Sized>(
             frame.data,
         ));
         Ok(ControlFlow::Continue(()))
-    })?;
+    });
+    or_cut(file, mkv, ended)?;
     Ok(blocks)
+}
+
+/// How reading a track `ended`: a file cut short has the subtitles before the cut. A job that
+/// writes one whole file refuses it itself.
+fn or_cut<S: Source + ?Sized>(
+    file: &S,
+    mkv: &Matroska,
+    ended: Result<(), Error>,
+) -> Result<(), Error> {
+    match mkv.cut_short(file, &ended) {
+        Some(_) => Ok(()),
+        None => ended,
+    }
 }
 
 /// A text track's subtitles from its blocks, each lasting as [`pieria_subs::durations`] says

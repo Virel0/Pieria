@@ -56,7 +56,7 @@ pub fn cue_prefix<S: Source + ?Sized>(
         max_allocation: limits.max_allocation.min(as_u64(bytes.len())),
         ..*limits
     };
-    let _ = cluster(&bytes, &header, &bounded, &mut 0, &mut |block| {
+    let _ = cluster(&bytes, (0, &header), &bounded, &mut 0, &mut |block| {
         if block.track != cue.track || u64::try_from(block.timestamp).ok() != Some(cue.time) {
             return Ok(ControlFlow::Continue(()));
         }

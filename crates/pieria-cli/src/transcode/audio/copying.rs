@@ -15,7 +15,7 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 
 use pieria_core::{Error, Limits, buffers};
 use pieria_probe::{Codec, Stream};
-use pieria_remux::{AudioCopy, File, Packet};
+use pieria_remux::{AudioCopy, File, Packet, cut_short};
 
 use super::{AudioFrame, AudioSetup, Described, FRAMES_AHEAD, Message, Queue, Run};
 use crate::{Failure, failure};
@@ -109,7 +109,8 @@ impl Copying {
             }
         };
         let limits = Limits::default();
-        self.copy
+        let ended = self
+            .copy
             .each_near(source, file, &limits, from_ns, |packet| {
                 let next = packet.pts;
                 Ok(match held.replace(packet) {
@@ -119,8 +120,10 @@ impl Copying {
                     }
                     None => ControlFlow::Continue(()),
                 })
-            })
-            .map_err(failure)?;
+            });
+        if run.whole || cut_short(source, file, &ended, &limits).is_none() {
+            ended.map_err(failure)?;
+        }
         if let Some(last) = held {
             // The file's last frame lasts as it says, or as the one before.
             let lasts = last.duration.and_then(|d| i64::try_from(d).ok());

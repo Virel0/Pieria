@@ -2,6 +2,7 @@
 //! audio shown beside them.
 
 use super::{Encoded, Encoding, frame_ns};
+use crate::cut::Cut;
 use crate::transcode::audio::Queue;
 use crate::transcode::encoders::{self, Shape};
 use crate::transcode::hls::{Picture as Shown, Segment, VideoSetup};
@@ -30,6 +31,7 @@ pub(super) struct Writing<'a> {
     pub(super) audio: Option<Queue>,
     codec: encoders::VideoCodec,
     pub(super) last: Option<usize>,
+    pub(super) cut: Option<&'a Cut>,
     frame_ns: i64,
     sets: ParameterSets,
     done: Encoded,
@@ -49,6 +51,7 @@ impl<'a> Writing<'a> {
             frame_rate,
             colour,
             last,
+            cut,
             mut output,
             mut audio,
             ..
@@ -67,6 +70,7 @@ impl<'a> Writing<'a> {
             audio,
             codec: wanted.codec,
             last,
+            cut,
             frame_ns: frame_ns(frame_rate),
             sets: ParameterSets::default(),
             done: Encoded {

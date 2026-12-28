@@ -444,6 +444,7 @@ fn script(options: &Options) -> Result<Option<burn::Script>, Failure> {
         video,
     };
     let mut script = burn::Script::read_stream(file, streams, options.fonts.as_ref(), &limits)?;
+    crate::cut::whole(&crate::open(file)?, &limits)?;
     script.offset_ns = options.subtitle_offset_ns.unwrap_or(0);
     Ok(Some(script))
 }

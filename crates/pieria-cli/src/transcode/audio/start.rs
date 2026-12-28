@@ -36,6 +36,9 @@ pub(crate) struct Run {
     /// For a run from a later segment, the frames encoded and left out before the first it
     /// sends ([`Start`]).
     pub(crate) run_in: u64,
+    /// Whether one whole file is written, which a source cut short fails: elsewhere the sound
+    /// ends where the source does.
+    pub(crate) whole: bool,
 }
 
 impl Run {
@@ -45,6 +48,7 @@ impl Run {
             from_ns: starts.first().copied().unwrap_or(0),
             later_ns: starts.get(from).copied().filter(|_| from > 0),
             run_in: RUN_IN,
+            whole: false,
         }
     }
 
@@ -55,6 +59,7 @@ impl Run {
             from_ns: zero_ns,
             later_ns,
             run_in: RUN_IN,
+            whole: false,
         }
     }
 }
