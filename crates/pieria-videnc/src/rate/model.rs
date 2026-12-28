@@ -1,6 +1,6 @@
 //! What the rate control's model of a picture's bits starts from, by role.
 
-use crate::rate::Role;
+use crate::rate::{MAX_QP, Quantiser, Role};
 
 /// How much finer the quantiser of key pictures is than P pictures', as every picture until the
 /// next one is predicted from them, and how much coarser that of B pictures: of those others are
@@ -56,4 +56,19 @@ pub(super) fn power(x: f64) -> f64 {
         .fold(1.0, |sum, n| 1.0 + sum * y / f64::from(n));
     // The power of two whose exponent this is.
     series * f64::from_bits(((whole as i64 + 1023) as u64) << 52)
+}
+
+/// About the mean square of what a picture loses at the quantiser `qp`: a twelfth of the square of
+/// its step, which is 0.625 at 0 and doubles every six.
+pub fn distortion(qp: f64) -> f32 {
+    (0.625 * 0.625 / 12.0 * power(qp / 3.0)) as f32
+}
+
+/// The quantiser `qp`, whole steps of it, of a picture that isn't held to any bits.
+pub(super) fn free(qp: f64) -> Quantiser {
+    Quantiser {
+        qp: qp.clamp(0.0, f64::from(MAX_QP)) as u8,
+        most: u64::MAX,
+        expected: 0,
+    }
 }
