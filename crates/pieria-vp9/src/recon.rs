@@ -12,7 +12,7 @@ use crate::tables::sizes as t;
 use crate::tape::Tape;
 use crate::tile::tokens::{plane_4x4, scan_of, tx_type_of, uv_tx_size};
 use crate::tile::{BLOCK_8X8, BLOCK_64X64};
-use crate::transform;
+use crate::transform::{self, Inverse};
 use crate::util::{at, idx, pair, row};
 
 /// What a frame is reconstructed under.
@@ -259,11 +259,17 @@ impl<T: Sample> Recon<'_, T> {
             last = last.max(usize::from(pos));
         }
         let rows = (last >> (b.tx + 2)) + 1;
-        if cur.bit_depth == 8 {
-            transform::inverse::<i32>(block, b.tx + 2, b.tx_type, self.lossless, rows);
-        } else {
-            transform::inverse::<i64>(block, b.tx + 2, b.tx_type, self.lossless, rows);
-        }
+        let job = Inverse {
+            block,
+            n: b.tx + 2,
+            tx_type: b.tx_type,
+            lossless: self.lossless,
+            rows,
+        };
+        transform::inverse(job, cur.bit_depth);
+        let Some(block) = self.block.get(..n * n) else {
+            return;
+        };
         let max = (1 << cur.bit_depth) - 1;
         let Some(samples) = cur.planes.get_mut(b.plane) else {
             return;

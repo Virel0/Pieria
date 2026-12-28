@@ -1,5 +1,5 @@
-use super::super::book;
-use super::*;
+use super::super::{Inverse, book};
+use crate::simd::{self, Work};
 
 #[test]
 fn the_fast_transforms_are_the_book_s() {
@@ -34,13 +34,38 @@ fn the_fast_transforms_are_the_book_s() {
         }
         let mut by_the_book = block.clone();
         book::inverse(&mut by_the_book, n, tx_type, lossless);
-        let mut narrow = block.clone();
-        inverse::<i32>(&mut narrow, n, tx_type, lossless, rows);
-        assert_eq!(narrow, by_the_book, "round {round}: n {n}, type {tx_type}");
-        inverse::<i64>(&mut block, n, tx_type, lossless, rows);
+        fn of(
+            block: &mut [i32],
+            (n, tx_type, lossless, rows): (usize, u8, bool, usize),
+        ) -> Inverse<'_> {
+            Inverse {
+                block,
+                n,
+                tx_type,
+                lossless,
+                rows,
+            }
+        }
+        let shape = (n, tx_type, lossless, rows);
+        let mut one = block.clone();
+        of(&mut one, shape).run::<i32>(());
+        assert_eq!(one, by_the_book, "round {round}: n {n}, type {tx_type}");
+        let mut wide = block.clone();
+        of(&mut wide, shape).run::<i64>(());
+        assert_eq!(
+            wide, by_the_book,
+            "round {round}: n {n}, type {tx_type}, 64 bits"
+        );
+        let mut four = block.clone();
+        simd::work_twin(of(&mut four, shape));
+        assert_eq!(
+            four, by_the_book,
+            "round {round}: n {n}, type {tx_type}, four lanes"
+        );
+        simd::work(of(&mut block, shape));
         assert_eq!(
             block, by_the_book,
-            "round {round}: n {n}, type {tx_type}, 64 bits"
+            "round {round}: n {n}, type {tx_type}, registers"
         );
     }
 }

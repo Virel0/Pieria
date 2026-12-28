@@ -5,7 +5,7 @@
 
 use super::num::Num;
 use crate::tables::filters::COS64_LOOKUP;
-use crate::util::at;
+use crate::util::{at, row};
 
 /// `cos64( angle )`.
 #[inline(always)]
@@ -34,13 +34,14 @@ fn brev(bits: usize, x: usize) -> usize {
 /// The array `T`, and `S` beside it.
 struct Arrays<N: Num> {
     t: [N; 32],
-    s: [N; 16],
+    s: [N::Wide; 16],
+    has: N::Has,
 }
 
 impl<N: Num> Arrays<N> {
     #[inline(always)]
     fn get(&self, i: usize) -> N {
-        self.t.get(i).copied().unwrap_or_default()
+        self.t.get(i).copied().unwrap_or(N::splat(self.has, 0))
     }
 
     #[inline(always)]
@@ -55,8 +56,8 @@ impl<N: Num> Arrays<N> {
     fn b(&mut self, a: usize, b: usize, angle: i32, flip: bool) {
         let (cos, sin) = (cos64(angle), cos64(angle - 32));
         let (ta, tb) = (self.get(a), self.get(b));
-        let x = ta.mul(cos).sub(tb.mul(sin)).round(14);
-        let y = ta.mul(sin).add(tb.mul(cos)).round(14);
+        let x = N::narrow(self.has, ta.madd(tb, cos, -sin));
+        let y = N::narrow(self.has, ta.madd(tb, sin, cos));
         let (x, y) = if flip { (y, x) } else { (x, y) };
         self.set(a, x);
         self.set(b, y);
@@ -76,8 +77,8 @@ impl<N: Num> Arrays<N> {
     fn sb(&mut self, a: usize, b: usize, angle: i32) {
         let (cos, sin) = (cos64(angle), cos64(angle - 32));
         let (ta, tb) = (self.get(a), self.get(b));
-        let x = ta.mul(cos).sub(tb.mul(sin));
-        let y = ta.mul(sin).add(tb.mul(cos));
+        let x = ta.madd(tb, cos, -sin);
+        let y = ta.madd(tb, sin, cos);
         if let Some(slot) = self.s.get_mut(a) {
             *slot = y;
         }
@@ -89,10 +90,11 @@ impl<N: Num> Arrays<N> {
     /// `SH( a, b )`.
     #[inline(always)]
     fn sh(&mut self, a: usize, b: usize) {
-        let x = self.s.get(a).copied().unwrap_or_default();
-        let y = self.s.get(b).copied().unwrap_or_default();
-        self.set(a, x.add(y).round(14));
-        self.set(b, x.sub(y).round(14));
+        let (Some(&x), Some(&y)) = (self.s.get(a), self.s.get(b)) else {
+            return;
+        };
+        self.set(a, N::narrow(self.has, N::wide_add(x, y)));
+        self.set(b, N::narrow(self.has, N::wide_sub(x, y)));
     }
 
     /// The steps of the inverse DCT process (8.7.1.3) for `1 << n` numbers after its first,
@@ -190,19 +192,24 @@ impl<N: Num> Arrays<N> {
     fn adst4(&mut self) {
         const SINPI: [i32; 4] = [5283, 9929, 13377, 15212];
         let t = [self.get(0), self.get(1), self.get(2), self.get(3)];
-        let s0 = t[0].mul(SINPI[0]);
-        let s1 = t[0].mul(SINPI[1]);
-        let s2 = t[1].mul(SINPI[2]);
-        let s3 = t[2].mul(SINPI[3]);
-        let s4 = t[2].mul(SINPI[0]);
-        let s5 = t[3].mul(SINPI[1]);
-        let s6 = t[3].mul(SINPI[3]);
-        let s7 = t[0].sub(t[2]).add(t[3]).mul(SINPI[2]);
-        let (x0, x1, x2, x3) = (s0.add(s3).add(s5), s1.sub(s4).sub(s6), s7, s2);
-        self.set(0, x0.add(x3).round(14));
-        self.set(1, x1.add(x3).round(14));
-        self.set(2, x2.round(14));
-        self.set(3, x0.add(x1).sub(x3).round(14));
+        let (add, sub) = (N::wide_add, N::wide_sub);
+        // `s0 + s3 + s5`, `s1 - s4 - s6`, `s7` and `s2`.
+        let x0 = add(
+            t[0].madd(t[2], SINPI[0], SINPI[3]),
+            t[3].madd(t[3], SINPI[1], 0),
+        );
+        let x1 = add(
+            t[0].madd(t[2], SINPI[1], -SINPI[0]),
+            t[3].madd(t[3], -SINPI[3], 0),
+        );
+        let v = t[0].sub(t[2]).add(t[3]);
+        let x2 = v.madd(v, SINPI[2], 0);
+        let x3 = t[1].madd(t[1], SINPI[2], 0);
+        let has = self.has;
+        self.set(0, N::narrow(has, add(x0, x3)));
+        self.set(1, N::narrow(has, add(x1, x3)));
+        self.set(2, N::narrow(has, x2));
+        self.set(3, N::narrow(has, sub(add(x0, x1), x3)));
     }
 
     /// The inverse ADST output array permutation process (8.7.1.5), then the signs.
@@ -218,13 +225,13 @@ impl<N: Num> Arrays<N> {
                 let (a, b, c) = (bit(2), bit(1), bit(0));
                 4 * (c ^ b) + 2 * (b ^ a) + a
             };
-            self.set(i, copy.get(from).copied().unwrap_or_default());
+            self.set(i, copy.get(from).copied().unwrap_or(N::splat(self.has, 0)));
         }
     }
 
     #[inline(always)]
     fn negate(&mut self, i: usize) {
-        self.set(i, N::default().sub(self.get(i)));
+        self.set(i, N::splat(self.has, 0).sub(self.get(i)));
     }
 
     /// The inverse ADST8 process (8.7.1.7) after its permutation.
@@ -335,20 +342,21 @@ enum Kind {
     Wht(u32),
 }
 
-/// One 1D transform of `1 << n` numbers: read with `read`, by place, and each result
-/// rounded by `round` bits handed to `write`.
+/// One 1D transform of `1 << n` numbers, or one in each lane: read with `read`, by place,
+/// and each result rounded by `round` bits handed to `write`.
 #[inline(always)]
 fn pass<N: Num>(
-    n: usize,
-    kind: Kind,
-    round: u32,
-    read: impl Fn(usize) -> i32,
-    mut write: impl FnMut(usize, i32),
+    has: N::Has,
+    (n, kind, round): (usize, Kind, u32),
+    read: impl Fn(usize) -> N,
+    mut write: impl FnMut(usize, N),
 ) {
     let n0 = 1usize << n;
+    let zero = N::splat(has, 0);
     let mut a = Arrays::<N> {
-        t: [N::default(); 32],
-        s: [N::default(); 16],
+        t: [zero; 32],
+        s: [zero.madd(zero, 0, 0); 16],
+        has,
     };
     for i in 0..n0 {
         // The permutation each transform starts with (8.7.1.2, 8.7.1.4).
@@ -358,7 +366,7 @@ fn pass<N: Num>(
             Kind::Adst if n > 2 => i - 1,
             _ => i,
         };
-        a.set(i, N::of(read(from)));
+        a.set(i, read(from));
     }
     match (kind, n) {
         (Kind::Wht(shift), _) => a.wht(shift),
@@ -375,21 +383,33 @@ fn pass<N: Num>(
         write(
             i,
             if round > 0 {
-                value.round(round).get()
+                value.round(has, round)
             } else {
-                value.get()
+                value
             },
         );
     }
 }
 
+/// `Round2( Round2( x * cos64( 16 ), 14 ), round )`: what one coefficient alone becomes
+/// through a DCT, each butterfly it passes turning by a quarter.
+fn alone(x: i32, round: u32) -> i32 {
+    let turned = (i64::from(x) * i64::from(COS64_LOOKUP[16]) + (1 << 13)) >> 14;
+    if round == 0 {
+        turned as i32
+    } else {
+        ((turned + (1 << (round - 1))) >> round) as i32
+    }
+}
+
 /// The 2D inverse transform (8.7.2) of the `1 << n` by `1 << n` numbers of `block`, row after
 /// row, in place. Only the first `rows` rows hold numbers that aren't 0.
+#[inline(always)]
 pub(crate) fn inverse<N: Num>(
+    has: N::Has,
     block: &mut [i32],
     n: usize,
-    tx_type: u8,
-    lossless: bool,
+    (tx_type, lossless): (u8, bool),
     rows: usize,
 ) {
     let n0 = 1usize << n;
@@ -399,52 +419,65 @@ pub(crate) fn inverse<N: Num>(
         [tx_type & 2 != 0, tx_type & 1 != 0].map(|adst| if adst { Kind::Adst } else { Kind::Dct })
     };
     let round = if lossless { 0 } else { (n as u32 + 2).min(6) };
-    for row in block.chunks_exact_mut(n0).take(rows) {
-        let old: [i32; 32] = std::array::from_fn(|i| at(row, i));
-        if kinds[0] == Kind::Dct && old.iter().skip(1).all(|&c| c == 0) {
-            // The first coefficient alone: each butterfly it passes turns by a quarter,
-            // and every number of the row comes out the same.
-            row.fill(N::of(old[0]).mul(COS64_LOOKUP[16]).round(14).get());
+    // As many rows at once as a number has lanes, each lane a row.
+    for first in (0..rows).step_by(N::LANES) {
+        let group = block.get_mut(first * n0..).unwrap_or_default();
+        let most = group.len().min(N::LANES * n0);
+        let group = group.get_mut(..most).unwrap_or_default();
+        let alone_each = group
+            .chunks_exact(n0)
+            .all(|row| row.iter().skip(1).all(|&c| c == 0));
+        if kinds[0] == Kind::Dct && alone_each {
+            // The first coefficient alone: every number of the row comes out the same.
+            for row in group.chunks_exact_mut(n0) {
+                row.fill(alone(at(row, 0), 0));
+            }
             continue;
         }
+        let old: [[i32; 8]; 32] =
+            std::array::from_fn(|i| std::array::from_fn(|lane| at(group, lane * n0 + i)));
+        let mut new = [[0i32; 8]; 32];
         pass::<N>(
-            n,
-            kinds[0],
-            0,
-            |i| at(&old, i),
+            has,
+            (n, kinds[0], 0),
+            |i| N::load(has, row(&old, i)),
             |i, v| {
-                if let Some(slot) = row.get_mut(i) {
-                    *slot = v;
+                if let Some(slot) = new.get_mut(i) {
+                    v.store(slot);
                 }
             },
         );
+        for (lane, row) in group.chunks_exact_mut(n0).enumerate() {
+            for (slot, new) in row.iter_mut().zip(&new) {
+                *slot = at(new, lane);
+            }
+        }
     }
     if rows == 1 && kinds[1] == Kind::Dct {
         // One row: each column is its first number alone.
         let (first, rest) = block.split_at_mut(n0);
         for slot in first.iter_mut() {
-            *slot = N::of(*slot)
-                .mul(COS64_LOOKUP[16])
-                .round(14)
-                .round(round)
-                .get();
+            *slot = alone(*slot, round);
         }
         for row in rest.chunks_exact_mut(n0) {
             row.copy_from_slice(first);
         }
         return;
     }
-    for j in 0..n0 {
-        let old: [i32; 32] = std::array::from_fn(|i| at(block, i * n0 + j));
+    // As many columns at once as a number has lanes.
+    for j in (0..n0).step_by(N::LANES) {
+        let wide = N::LANES.min(n0 - j);
+        let old: [N; 32] = std::array::from_fn(|i| {
+            let from = block.get(i * n0 + j..).unwrap_or_default();
+            N::load(has, from.get(..wide).unwrap_or_default())
+        });
         pass::<N>(
-            n,
-            kinds[1],
-            round,
-            |i| at(&old, i),
+            has,
+            (n, kinds[1], round),
+            |i| old.get(i).copied().unwrap_or(N::splat(has, 0)),
             |i, v| {
-                if let Some(slot) = block.get_mut(i * n0 + j) {
-                    *slot = v;
-                }
+                let to = block.get_mut(i * n0 + j..).unwrap_or_default();
+                v.store(to.get_mut(..wide).unwrap_or_default());
             },
         );
     }

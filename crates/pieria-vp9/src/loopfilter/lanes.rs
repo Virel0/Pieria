@@ -12,6 +12,7 @@ use super::lines::Strength;
 use crate::simd::Lanes;
 
 /// How many lines are filtered at once.
+#[cfg(any(test, feature = "twins"))]
 pub(crate) const LINES: usize = 8;
 
 /// All ones where the two values differ by more than `limit`.

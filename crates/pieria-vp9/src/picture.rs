@@ -7,6 +7,7 @@ use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use pieria_core::{Error, Limits};
 
+use crate::inter::taps::Block;
 use crate::simd::Lanes;
 
 /// A sample: a byte at 8 bits, two above.
@@ -24,11 +25,16 @@ pub(crate) trait Sample:
     fn lanes<V: Lanes>(has: V::Has, row: &[Self]) -> V;
     /// Writes lanes to `row`, as far as it goes.
     fn give<V: Lanes>(lanes: V, row: &mut [Self]);
+    /// An interpolation filter (8.5.2.4) over a block, one way.
+    #[inline]
+    fn eight_tap(block: Block<'_, Self>, max: i32) {
+        crate::inter::taps::by_rows(block, max);
+    }
 }
 
 /// The first eight of `row`, zeros where it ends.
 #[inline(always)]
-fn first_eight<T: Copy + Default>(row: &[T]) -> [T; 8] {
+pub(crate) fn first_eight<T: Copy + Default>(row: &[T]) -> [T; 8] {
     if let Some(all) = row.first_chunk() {
         return *all;
     }
@@ -39,7 +45,7 @@ fn first_eight<T: Copy + Default>(row: &[T]) -> [T; 8] {
 
 /// Writes `from` to `row`, as far as it goes.
 #[inline(always)]
-fn put_eight<T: Copy>(row: &mut [T], from: [T; 8]) {
+pub(crate) fn put_eight<T: Copy>(row: &mut [T], from: [T; 8]) {
     if let Some(all) = row.first_chunk_mut() {
         *all = from;
     } else {
@@ -70,6 +76,11 @@ impl Sample for u8 {
     #[inline(always)]
     fn give<V: Lanes>(lanes: V, row: &mut [Self]) {
         put_eight(row, lanes.bytes());
+    }
+
+    #[inline]
+    fn eight_tap(block: Block<'_, Self>, _: i32) {
+        crate::simd::run(block);
     }
 }
 

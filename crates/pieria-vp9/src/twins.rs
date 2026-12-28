@@ -4,10 +4,12 @@
 //! Each function gives what the quick code makes of its input, and what the wording makes
 //! of it.
 
+use crate::inter::taps::{self, Block};
 use crate::loopfilter::lanes::{self, LINES};
 use crate::loopfilter::lines::{self, Strength};
-use crate::simd::{self, Job, Lanes};
-use crate::transform::{book, fast};
+use crate::simd::{self, Job, Lanes, Work};
+use crate::tables::filters::SUBPEL_FILTERS;
+use crate::transform::{Inverse, book};
 
 /// Filters lanes of whichever kind runs it.
 struct Filter<'a> {
@@ -66,21 +68,76 @@ pub fn loop_filter(
 }
 
 /// The 2D inverse transform (8.7.2) of `block`, `1 << n` numbers a row, `n` from 2 to 5,
-/// whose first `rows` rows alone hold numbers that aren't 0: in 32 bits, in 64, and as the
-/// specification words it. The three agree for the coefficients of a conformant stream of
-/// 8 bits a sample; the last two for any.
+/// whose first `rows` rows alone hold numbers that aren't 0: with the vector instructions
+/// the processor has, in arrays of four numbers, in 64 bits, and as the specification words
+/// it. The first two always agree, and the last two; all four for the coefficients of a
+/// conformant stream of 8 bits a sample.
 pub fn transform(
     block: &[i32],
     n: usize,
     tx_type: u8,
     lossless: bool,
     rows: usize,
-) -> [Vec<i32>; 3] {
-    let mut narrow = block.to_vec();
-    fast::inverse::<i32>(&mut narrow, n, tx_type, lossless, rows);
+) -> [Vec<i32>; 4] {
+    fn job(
+        block: &mut [i32],
+        (n, tx_type, lossless, rows): (usize, u8, bool, usize),
+    ) -> Inverse<'_> {
+        Inverse {
+            block,
+            n,
+            tx_type,
+            lossless,
+            rows,
+        }
+    }
+    let shape = (n, tx_type, lossless, rows);
+    let mut vector = block.to_vec();
+    simd::work(job(&mut vector, shape));
+    let mut plain = block.to_vec();
+    simd::work_twin(job(&mut plain, shape));
     let mut wide = block.to_vec();
-    fast::inverse::<i64>(&mut wide, n, tx_type, lossless, rows);
+    job(&mut wide, shape).run::<i64>(());
     let mut worded = block.to_vec();
     book::inverse(&mut worded, n, tx_type, lossless);
-    [narrow, wide, worded]
+    [vector, plain, wide, worded]
+}
+
+/// An interpolation filter (8.5.2.4) one way over a block of `size` samples of 8 bits:
+/// each from eight of `src`, `step` apart from its own place, rows `stride` apart, with
+/// the taps of `filter` (0 to 3) at the sixteenth `phase`. With the vector instructions the
+/// processor has, in arrays, and as the specification words it; each as rows of the width.
+pub fn eight_tap(
+    (src, stride): (&[u8], usize),
+    step: usize,
+    [filter, phase]: [usize; 2],
+    size: [usize; 2],
+) -> [Vec<u8>; 3] {
+    let taps = SUBPEL_FILTERS
+        .get(filter % 4)
+        .and_then(|f| f.get(phase % 16))
+        .unwrap_or(&[0; 8]);
+    fn block<'a>(
+        (src, stride, step): (&'a [u8], usize, usize),
+        taps: &'a [i16; 8],
+        out: &'a mut [u8],
+        size: [usize; 2],
+    ) -> Block<'a, u8> {
+        Block {
+            src,
+            src_stride: stride,
+            step,
+            taps,
+            out,
+            out_stride: size[0],
+            size,
+        }
+    }
+    let from = (src, stride, step);
+    let len = size[0] * size[1];
+    let (mut vector, mut plain, mut worded) = (vec![0; len], vec![0; len], vec![0; len]);
+    simd::run(block(from, taps, &mut vector, size));
+    simd::twin(block(from, taps, &mut plain, size));
+    taps::worded(block(from, taps, &mut worded, size), 255);
+    [vector, plain, worded]
 }

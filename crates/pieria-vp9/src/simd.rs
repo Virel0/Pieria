@@ -12,6 +12,8 @@ pub(crate) mod aarch64;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 
+use crate::transform::num::Num;
+
 /// Eight numbers of 16 bits, one for each line across an edge or each column of a block.
 pub(crate) trait Lanes: Copy {
     /// What says the processor has the instructions.
@@ -22,6 +24,8 @@ pub(crate) trait Lanes: Copy {
     fn plus(self, other: Self) -> Self;
     /// The differences, wrapping.
     fn minus(self, other: Self) -> Self;
+    /// Each times `by`, the low 16 bits.
+    fn times(self, by: i16) -> Self;
     /// The larger of each two, as signed numbers.
     fn larger(self, other: Self) -> Self;
     /// The smaller of each two, as signed numbers.
@@ -71,6 +75,11 @@ impl Lanes for [i16; 8] {
     #[inline(always)]
     fn minus(self, other: Self) -> Self {
         zip(self, other, i16::wrapping_sub)
+    }
+
+    #[inline(always)]
+    fn times(self, by: i16) -> Self {
+        self.map(|a| a.wrapping_mul(by))
     }
 
     #[inline(always)]
@@ -193,4 +202,31 @@ pub(crate) fn run<J: Job>(job: J) {
 /// [`run`] in plain Rust.
 pub(crate) fn twin<J: Job>(job: J) {
     job.run::<[i16; 8]>(());
+}
+
+/// Work on numbers of whichever kind the processor has.
+pub(crate) trait Work {
+    /// Does the work on numbers of type `N`. To be inlined, so that it is compiled for the
+    /// instructions they use.
+    fn run<N: Num>(self, has: N::Has);
+}
+
+/// Runs `work` on registers of eight numbers if the processor has them, on arrays otherwise.
+pub(crate) fn work<W: Work>(work: W) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(has) = x86::Sse41::ask() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { x86::work(work, has) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { aarch64::work(work, has) };
+    }
+    work_twin(work);
+}
+
+/// [`work`] in plain Rust.
+pub(crate) fn work_twin<W: Work>(work: W) {
+    work.run::<[i16; 8]>(());
 }

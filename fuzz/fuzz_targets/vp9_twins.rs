@@ -1,9 +1,11 @@
 //! Runs the quick loops of `pieria-vp9` beside the specification's wording of them on any
 //! bytes and checks they agree: the loop filter that takes eight lines of an edge at once,
 //! in vector registers and in arrays, against the one that takes a line, at every filter size, strength and bit depth; and the
-//! inverse transforms written as straight-line code, in 32 and in 64 bits, against the
+//! inverse transforms written as straight-line code, in registers of four numbers of 32
+//! bits, in arrays of four and in 64 bits, against the
 //! butterflies of the specification, for every size and type, with coefficients as large as
-//! a conformant stream's.
+//! a conformant stream's; and the interpolation filters over a block of samples of 8 bits,
+//! across and down, with every filter's taps.
 
 #![no_main]
 
@@ -14,7 +16,20 @@ fuzz_target!(|data: &[u8]| {
     let Some((&[kind, a, b, c], rest)) = data.split_first_chunk::<4>() else {
         return;
     };
-    if kind & 1 == 0 {
+    if kind % 3 == 2 {
+        // A block of up to 16 by 16 filtered across or down from rows 24 apart.
+        let stride = 24;
+        let mut src: Vec<u8> = rest.to_vec();
+        src.resize(stride * 24, c);
+        let size = [1 + usize::from(a & 15), 1 + usize::from(a >> 4)];
+        let step = if b & 1 == 0 { 1 } else { stride };
+        let taps = [usize::from(b >> 1) & 3, usize::from(b >> 3) & 15];
+        let [vector, plain, worded] = twins::eight_tap((&src, stride), step, taps, size);
+        assert_eq!(vector, plain);
+        assert_eq!(plain, worded);
+        return;
+    }
+    if kind % 3 == 0 {
         let bit_depth = [8, 10, 12][usize::from(a % 3)];
         let max = (1i32 << bit_depth) - 1;
         let mut samples = [[0i16; 8]; 16];
@@ -47,9 +62,10 @@ fuzz_target!(|data: &[u8]| {
         *slot = value % most;
     }
     let energy: i64 = block.iter().map(|&v| i64::from(v.abs())).sum();
-    let [narrow, wide, worded] = twins::transform(&block, n, tx_type, lossless, rows);
+    let [vector, plain, wide, worded] = twins::transform(&block, n, tx_type, lossless, rows);
+    assert_eq!(vector, plain);
     assert_eq!(wide, worded);
     if energy < 1 << 13 {
-        assert_eq!(narrow, worded);
+        assert_eq!(plain, worded);
     }
 });

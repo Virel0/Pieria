@@ -1,14 +1,17 @@
 //! x86-64: SSE4.1, checked for at run time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_and_si128, _mm_blendv_epi8, _mm_cmpgt_epi16, _mm_cvtepu8_epi16,
-    _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_max_epi16, _mm_min_epi16,
-    _mm_or_si128, _mm_packus_epi16, _mm_set1_epi16, _mm_sra_epi16, _mm_srl_epi16, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_test_all_ones, _mm_testz_si128, _mm_unpackhi_epi16,
-    _mm_unpacklo_epi16,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_blendv_epi8, _mm_cmpgt_epi16,
+    _mm_cvtepi16_epi32, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128,
+    _mm_madd_epi16, _mm_max_epi16, _mm_min_epi16, _mm_mullo_epi16, _mm_or_si128, _mm_packus_epi16,
+    _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8, _mm_shuffle_epi8, _mm_sra_epi16, _mm_sra_epi32,
+    _mm_srl_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
+    _mm_test_all_ones, _mm_testz_si128, _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi16,
+    _mm_unpacklo_epi64,
 };
 
-use super::{Job, Lanes};
+use super::{Job, Lanes, Work};
+use crate::transform::num::Num;
 
 /// That the processor has SSE4.1: nothing but asking it ([`Sse41::ask`]) makes one, as the
 /// field is private to this module.
@@ -108,6 +111,15 @@ impl Lanes for Words {
     }
 
     #[inline(always)]
+    fn times(self, by: i16) -> Self {
+        // SAFETY: as in `splat`.
+        Self(
+            unsafe { _mm_mullo_epi16(self.0, _mm_set1_epi16(by)) },
+            self.1,
+        )
+    }
+
+    #[inline(always)]
     fn larger(self, other: Self) -> Self {
         // SAFETY: as in `splat`.
         Self(unsafe { _mm_max_epi16(self.0, other.0) }, self.1)
@@ -203,5 +215,132 @@ impl Lanes for Words {
         let has = rows[0].1;
         // SAFETY: as in `splat`.
         unsafe { transposed(rows.map(|row| row.0)) }.map(|column| Self(column, has))
+    }
+}
+
+/// [`super::work`].
+#[target_feature(enable = "sse4.1")]
+pub(super) fn work<W: Work>(work: W, has: Sse41) {
+    work.run::<Oct>(has);
+}
+
+/// Eight lanes of 16 bits, for the transforms.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Oct(__m128i, Sse41);
+
+/// The low 16 bits of each of two registers' four numbers of 32 bits.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn low_words(low: __m128i, high: __m128i) -> __m128i {
+    let pick = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1);
+    _mm_unpacklo_epi64(_mm_shuffle_epi8(low, pick), _mm_shuffle_epi8(high, pick))
+}
+
+impl Num for Oct {
+    type Has = Sse41;
+    type Wide = [__m128i; 2];
+    const LANES: usize = 8;
+
+    #[inline(always)]
+    fn splat(has: Sse41, value: i32) -> Self {
+        // SAFETY: the function needs SSE4.1, which `has` says the processor has, here and
+        // in the functions below that of `self`.
+        Self(unsafe { _mm_set1_epi16(value as i16) }, has)
+    }
+
+    #[inline(always)]
+    fn load(has: Sse41, from: &[i32]) -> Self {
+        let mut eight = [0i32; 8];
+        eight.iter_mut().zip(from).for_each(|(lane, &v)| *lane = v);
+        let [low, high] = *eight.as_chunks::<4>().0 else {
+            return Self::splat(has, 0);
+        };
+        // SAFETY: as in `splat`; each array holds the 16 bytes read, and the loads need no
+        // alignment.
+        let narrowed = unsafe {
+            low_words(
+                _mm_loadu_si128(low.as_ptr().cast()),
+                _mm_loadu_si128(high.as_ptr().cast()),
+            )
+        };
+        Self(narrowed, has)
+    }
+
+    #[inline(always)]
+    fn store(self, to: &mut [i32]) {
+        let mut eight = [0i32; 8];
+        if let [low, high] = eight.as_chunks_mut::<4>().0 {
+            // SAFETY: as in `splat`; each array holds the 16 bytes written, and the stores
+            // need no alignment.
+            unsafe {
+                _mm_storeu_si128(low.as_mut_ptr().cast(), _mm_cvtepi16_epi32(self.0));
+                let upper = _mm_unpackhi_epi64(self.0, self.0);
+                _mm_storeu_si128(high.as_mut_ptr().cast(), _mm_cvtepi16_epi32(upper));
+            }
+        }
+        to.iter_mut().zip(eight).for_each(|(slot, v)| *slot = v);
+    }
+
+    #[inline(always)]
+    fn add(self, other: Self) -> Self {
+        // SAFETY: as in `splat`.
+        Self(unsafe { _mm_add_epi16(self.0, other.0) }, self.1)
+    }
+
+    #[inline(always)]
+    fn sub(self, other: Self) -> Self {
+        // SAFETY: as in `splat`.
+        Self(unsafe { _mm_sub_epi16(self.0, other.0) }, self.1)
+    }
+
+    #[inline(always)]
+    fn shr(self, n: u32) -> Self {
+        // SAFETY: as in `splat`.
+        Self(
+            unsafe { _mm_sra_epi16(self.0, _mm_cvtsi32_si128(n as i32)) },
+            self.1,
+        )
+    }
+
+    #[inline(always)]
+    fn madd(self, other: Self, c: i32, d: i32) -> [__m128i; 2] {
+        // Each pair of a lane of `self` and one of `other`, times the pair of factors.
+        let factors = ((d as u32 & 0xFFFF) << 16 | (c as u32 & 0xFFFF)) as i32;
+        // SAFETY: as in `splat`.
+        unsafe {
+            let factors = _mm_set1_epi32(factors);
+            [
+                _mm_madd_epi16(_mm_unpacklo_epi16(self.0, other.0), factors),
+                _mm_madd_epi16(_mm_unpackhi_epi16(self.0, other.0), factors),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn wide_add([a, b]: [__m128i; 2], [c, d]: [__m128i; 2]) -> [__m128i; 2] {
+        // SAFETY: a wide number comes from `madd` alone, whose `self` says the processor
+        // has SSE4.1.
+        unsafe { [_mm_add_epi32(a, c), _mm_add_epi32(b, d)] }
+    }
+
+    #[inline(always)]
+    fn wide_sub([a, b]: [__m128i; 2], [c, d]: [__m128i; 2]) -> [__m128i; 2] {
+        // SAFETY: as in `wide_add`.
+        unsafe { [_mm_sub_epi32(a, c), _mm_sub_epi32(b, d)] }
+    }
+
+    #[inline(always)]
+    fn narrow(has: Sse41, [low, high]: [__m128i; 2]) -> Self {
+        // SAFETY: as in `splat`. The sum wraps and the narrowing keeps the low bits, as
+        // the arrays do.
+        let narrowed = unsafe {
+            let round = _mm_set1_epi32(1 << 13);
+            let shift = _mm_cvtsi32_si128(14);
+            low_words(
+                _mm_sra_epi32(_mm_add_epi32(low, round), shift),
+                _mm_sra_epi32(_mm_add_epi32(high, round), shift),
+            )
+        };
+        Self(narrowed, has)
     }
 }
