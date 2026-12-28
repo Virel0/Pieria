@@ -4,7 +4,7 @@ use super::*;
 
 /// How many rows of each plane of `shared` are final.
 fn rows_final(shared: &Shared<u8>) -> [usize; 3] {
-    shared.planes.each_ref().map(|plane| plane.from(0, 0).1)
+    shared.planes.each_ref().map(Done::rows_final)
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn a_frame_that_stops_short_ends_in_zeros_and_its_planes_are_used_again() {
     cur.advance(&shared, 0, false);
     cur.finish(&shared);
     assert!(shared.is_done());
-    let luma = shared.planes[0].from(0, 0).0;
+    let luma = shared.planes[0].rest(0, 0);
     assert!(luma.iter().take(56 * 64).all(|&s| s == 9));
     assert!(luma.iter().skip(56 * 64).all(|&s| s == 0));
     // Not given back while the thread's end lives; then all three are.

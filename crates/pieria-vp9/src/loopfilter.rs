@@ -70,14 +70,15 @@ fn filter_size(mi: &Mi, e: Edge, plane: usize, sub: [usize; 2], grid: &Grid) -> 
     } else {
         mi.tx_size
     };
+    // The blocks' sizes are powers of two, so a multiple of one is found by its low bits.
     let s = if e.pass == 0 { sx } else { sy };
     let sb_size = if s == 0 { size } else { size.max(BLOCK_16X16) };
     let block_edge = if e.pass == 0 {
-        e.x.is_multiple_of(8 * idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, sb_size))
+        e.x & (8 * idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, sb_size) - 1) == 0
     } else {
-        e.y.is_multiple_of(8 * idx(&t::NUM_8X8_BLOCKS_HIGH_LOOKUP, sb_size))
+        e.y & (8 * idx(&t::NUM_8X8_BLOCKS_HIGH_LOOKUP, sb_size) - 1) == 0
     };
-    let tx_edge = e.edge.is_multiple_of(1 << tx);
+    let tx_edge = e.edge & ((1 << tx) - 1) == 0;
     if !(block_edge || (tx_edge && (!mi.is_inter() || !mi.skip))) {
         return None;
     }
@@ -224,9 +225,9 @@ fn superblock<T: Sample, V: Lanes>(
                         }
                         // The samples along the edge that are on screen.
                         let len = if pass == 0 {
-                            (rows * 8 - y).div_ceil(1 << sy).min(8)
+                            ((rows * 8 - y + sy) >> sy).min(8)
                         } else {
-                            (cols * 8 - x).div_ceil(1 << sx).min(8)
+                            ((cols * 8 - x + sx) >> sx).min(8)
                         };
                         let edge = Edge {
                             pass,

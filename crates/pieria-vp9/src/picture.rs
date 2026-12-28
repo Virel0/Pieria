@@ -282,22 +282,24 @@ pub(crate) struct Done<T> {
 }
 
 impl<T: Sample> Done<T> {
-    /// The samples from row `y`, `x` on, and how many rows from `y` on are final; nothing
-    /// where the row isn't final yet.
+    /// The samples that are final from row `y`, `x` on; nothing where the row isn't final
+    /// yet.
     #[inline]
-    pub(crate) fn from(&self, x: usize, y: usize) -> (&[T], usize) {
+    pub(crate) fn rest(&self, x: usize, y: usize) -> &[T] {
         let done = self.plane.done();
-        let stride = self.stride.max(1);
-        (
-            done.get(y * stride + x..).unwrap_or_default(),
-            (done.len() / stride).saturating_sub(y),
-        )
+        done.get(y * self.stride + x..).unwrap_or_default()
+    }
+
+    /// How many rows are final.
+    #[cfg(test)]
+    fn rows_final(&self) -> usize {
+        self.plane.done().len() / self.stride.max(1)
     }
 
     /// `len` samples of row `y` from `x`; fewer, or none, where the plane ends.
     #[inline]
     pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[T] {
-        let (from, _) = self.from(x, y);
+        let from = self.rest(x, y);
         from.get(..len.min(self.stride.saturating_sub(x)))
             .unwrap_or_default()
     }
@@ -408,12 +410,14 @@ impl<T: Sample> Shared<T> {
     /// rows each is final.
     pub(crate) fn wait(&self, row: usize, band: usize) {
         // A row of superblocks done leaves its last rows to the filter of the next.
+        // Most rows asked for are final already, which is found with no division.
+        let seen = self.seen.load(Ordering::Acquire);
+        if seen >= self.bands || seen.saturating_mul(band) > row.saturating_add(LEAD) {
+            return;
+        }
         let needed = ((row.saturating_add(LEAD)) / band.max(1))
             .saturating_add(1)
             .min(self.bands);
-        if self.seen.load(Ordering::Acquire) >= needed {
-            return;
-        }
         let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
         while *done < needed {
             done = self.more.wait(done).unwrap_or_else(PoisonError::into_inner);

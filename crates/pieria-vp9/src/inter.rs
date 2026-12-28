@@ -143,7 +143,7 @@ impl<'a, T> Rows<'a, T> {
 
 /// The samples a block reads of `plane`, whose last sample is at `last`: `wide` by `high`
 /// from (`x0`, `y0`), which may lie outside the plane, where the nearest sample of it
-/// stands. They are the plane's own where one row of superblocks of it holds them all, a
+/// stands. They are the plane's own where it holds them all and they are final, a
 /// copy otherwise.
 fn window<'a, T: Sample>(
     plane: &'a Done<T>,
@@ -157,8 +157,8 @@ fn window<'a, T: Sample>(
         && x0 as usize + wide <= last[0] + 1
         && y0 as usize + high <= last[1] + 1;
     if inside {
-        let (data, rows) = plane.from(x0 as usize, y0 as usize);
-        if rows >= high {
+        let data = plane.rest(x0 as usize, y0 as usize);
+        if data.len() >= (high.max(1) - 1) * plane.stride + wide {
             return Rows {
                 data,
                 stride: plane.stride,
