@@ -150,6 +150,7 @@ use encode::{Decoded, Encoded, Encoding, Fed};
 use encoders::Choice;
 use options::{Format, Options};
 use output::{Noted, Output};
+use placement::Placement;
 use reading::{Read, start};
 use setup::*;
 
@@ -253,7 +254,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         (codec, details),
         (depth, frame_rate, plan.gop),
     )?;
-    let process_on = place(o, &processing, (settled, [details.width, details.height]))?;
+    let process_on = place(o, &processing, (codec, details), (settled, bits))?;
     let written = AtomicBool::new(false);
     let encoding = |settled| -> Result<Encoding<'_>, Failure> {
         Ok(Encoding {
@@ -362,7 +363,8 @@ fn run_threads(
     let encoding_on = encoding.settled;
     let run = |decoder: &mut Decoder<'_>| {
         let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
-        lending.set(lending.get() && auto && decoder.api() == "vaapi");
+        let beside = matches!(process_on, Some(cpu::Place::Vaapi(_)));
+        lending.set(lending.get() && auto && (beside || decoder.api() == "vaapi"));
         let to = (plan, lending.get());
         let result = decode_and_encode(o, to, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
@@ -397,6 +399,7 @@ fn decode_and_encode(
         whole: plan.cut.is_none(),
         ..audio::Run::of(&plan.starts, plan.from)
     };
+    let whole = encoding.settled != Some(Placement::Processor);
     let (pictures, receive) =
         mpsc::sync_channel::<Fed>(if lends { LENT_AHEAD } else { PICTURES_AHEAD });
     let (back, returned) = mpsc::channel::<Vec<u8>>();
@@ -419,7 +422,7 @@ fn decode_and_encode(
             let lent = Rc::clone(&lent);
             decoder.set_lending(MOST_LENT, move |picture| lent.set(Some(picture)));
         }
-        let buffers = Rc::new(Buffers::default());
+        let buffers = Rc::new(Buffers::new(whole));
         decoder.set_buffers(Rc::clone(&buffers));
         let clocked = reading::clocked(input.file);
         let mut cutting = cutting::Cutting::new(cuts(plan), clocked);

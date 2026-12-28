@@ -2,8 +2,9 @@
 //! `pieria-av1dec`, and MPEG-2 by `pieria-mpeg2` ([`mpeg2`]), behind the interface the GPU
 //! decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
 //! `auto` where the machine has no GPU interface at all ([`chosen`]), and on every machine
-//! H.264 of the kinds no GPU takes ([`deep`]), and MPEG-2 wherever VA-API doesn't take it
-//! (docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
+//! H.264 of the kinds no GPU takes ([`deep`]), and MPEG-2 wherever VA-API doesn't take it;
+//! `transcode` sends it more (docs/decisions/transcode.md,
+//! docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
 //! docs/decisions/av1-cpu-path.md).
 
 use std::cell::OnceCell;
@@ -111,6 +112,9 @@ pub(crate) enum Place {
     Here,
     /// On the Vulkan device of this number, in the order `pieria gpu` lists them.
     Device(usize),
+    /// By the VA-API driver of the render node of this number, or of the first that does it, which
+    /// gives them another size or bit depth and nothing else ([`super::vaapi::plain`]).
+    Vaapi(Option<usize>),
 }
 
 /// The same, with where Vulkan is opened if it is a device.

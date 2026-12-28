@@ -17,6 +17,7 @@ mod recordings;
 mod reshaped;
 mod sources;
 mod ten_bits;
+mod undecoded;
 
 #[test]
 fn widths_follow_ffmpegs_scale_to_a_height() {

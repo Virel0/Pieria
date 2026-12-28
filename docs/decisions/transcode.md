@@ -11,7 +11,7 @@ Pieria already has, with no codec of its own:
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
   `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 there unless VA-API encodes and decodes it, and
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
-  always there. Decided
+  always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
   (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
@@ -112,8 +112,26 @@ Pieria already has, with no codec of its own:
   status 4, rather than another GPU or the processor's own Vulkan device. The step is not tied to
   the codec: it takes NV12 or P010 from any decoder on the processor. H.264 of 9 and 10 bits uses
   it too (decided 2026-12-25), as an H.264 output is of 8 bits; 9-bit pictures go in as the
-  10-bit ones P010 makes them. Other H.264, H.265 and AV1 don't use it yet, and `--api cpu` with
-  processing stays refused (status 2) for every codec.
+  10-bit ones P010 makes them. `--api cpu` with processing for a GPU's encoder stays refused
+  (status 2) for every codec.
+- **What no GPU here decodes, the processor decodes** (Decided 2026-12-27): under `auto`, with no
+  `--device`, H.264, H.265 and AV1 go to the processor where no Vulkan device lists the codec's
+  decoding and, for H.264 and H.265, no VA-API driver does either (VA-API's AV1 decoder isn't
+  written yet, so a driver that lists it changes nothing). Such a run ended with status 4 before. The
+  encoder is settled before decoding starts, as for everything the processor decodes. Where the job
+  asks for another size or bit depth and nothing else, and the encoder is VA-API's, its driver does
+  that: each picture is copied into a surface on the encoder's display, processed there and lent to
+  the encoder (`gpu-vaapi.md`). Anything else at 8 bits is done on the processor, as beside its own
+  encoder, but tone mapping goes to the encoder's Vulkan device while there is one, and so do 10
+  bits put out. A named interface or `--device` still ends with status 4, and MPEG-2 and the H.264
+  no GPU takes are processed where they were.
+
+  This was measured for 10-bit AV1 of 1920x818 to 720 lines of H.264 on the low-power x86-64 machine
+  (`docs/benchmarks/2026-12-27-av1-decoded-on-the-processor.md`): copying the pictures up and
+  scaling there took 5.7 s, scaling on the processor 6.8 s, the picture shader 7.3 s, and all of it
+  on the processor 12.0 s. ffmpeg took 4.9 s, so this isn't as fast as it yet: Pieria's
+  AV1 decoder takes 2.3 times ffmpeg's processor time on this stream, and alone nearly as much as
+  ffmpeg's whole job.
 - **Pictures stay on the GPU between VA-API's decoder and encoder** (Decided 2026-12-25): where both
   are on one render node, the encoder takes the decoder's surface (`gpu-vaapi.md`,
   `gpu-vaapi-encode.md`), up to eight lent at once. Everything else crosses in host memory as
@@ -416,9 +434,9 @@ transport streams, program streams and AVI, video other than H.264 and H.265 in 
 and AVI but for MPEG-2 in transport streams, video other than MPEG-2 in program streams (MPEG-1's
 among them), MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
-neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder (for MPEG-2 and 10-bit H.264, where the
-encoder's GPU isn't a Vulkan device; another size or bit depth of other H.264 and of H.265 only
-needs VA-API to do both),
+neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder or under
+`auto` (for MPEG-2 and 10-bit H.264, where the encoder's GPU isn't a Vulkan device; another size or
+bit depth of other H.264 and of H.265 only needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport or program stream, Matroska output from
 other than Matroska, and

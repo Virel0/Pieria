@@ -3,7 +3,8 @@
 //! `pieria-gpu`'s processor for pictures from the host ([`PictureProcessor`]) on a Vulkan device,
 //! NVDEC's on the same GPU's and the processor's on the one its caller names, a few at once while the next ones decode, and comes back in host memory, as the pictures of Vulkan
 //! Video's decoders do (docs/decisions/transcode.md). Without processing the pictures pass as
-//! the decoder gave them. The processor's may also be scaled where they are ([`scaling`]).
+//! the decoder gave them. The processor's may also be scaled where they are ([`scaling`]),
+//! or by the VA-API driver that encodes them ([`driver`]).
 
 use std::cell::{Cell, OnceCell};
 use std::io;
@@ -23,8 +24,10 @@ use super::cpu::held::{Held, HeldSink};
 use super::decoder::Decoder;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, no_gpu};
+use driver::{Driver, Lend};
 use scaling::Scaling;
 
+mod driver;
 mod scaling;
 
 /// Pictures handed over in buffers of their own rather than copied, between a decoder of the
@@ -42,9 +45,20 @@ pub(crate) struct Buffers {
     /// Instead of `filled`, the picture just handed on where the decoder has it, for that encoder to
     /// read there.
     shared: Cell<Option<Arc<dyn Shared>>>,
+    /// Whether what takes the pictures reads them only whole, Cb and Cr in pairs, as a GPU's encoder
+    /// does.
+    whole: bool,
 }
 
 impl Buffers {
+    /// Buffers for the processor's encoder, or for a GPU's, which takes pictures only `whole`.
+    pub(crate) fn new(whole: bool) -> Self {
+        Self {
+            whole,
+            ..Self::default()
+        }
+    }
+
     /// The samples of `frame`, just handed on: its own buffer or a copy; `room` is for the next one,
     /// or the copy.
     pub(crate) fn take(&self, frame: &Frame<'_>, mut room: Vec<u8>) -> Vec<u8> {
@@ -60,7 +74,7 @@ impl Buffers {
 
     /// Has the picture `held` be the one next handed on, if the encoder can read it as it lies.
     fn share(&self, held: &Held<'_>) -> bool {
-        let shared = held.retain();
+        let shared = (!self.whole).then(|| held.retain()).flatten();
         let can = shared.is_some();
         self.shared.set(shared);
         can
@@ -119,6 +133,8 @@ struct Host<'g> {
     device: Option<usize>,
     /// What scales the pictures on the processor instead of either.
     scaling: Option<Scaling<'g>>,
+    /// The VA-API driver that processes them instead.
+    driver: Option<Driver>,
     limits: Limits,
     /// The picture last taken whole from where the decoder held it.
     whole: Vec<u8>,
@@ -144,6 +160,7 @@ impl<'g> Hosted<'g> {
                 vulkan,
                 device: None,
                 scaling: None,
+                driver: None,
                 limits: *limits,
                 whole: Vec::new(),
                 buffers: None,
@@ -171,6 +188,7 @@ impl<'g> Hosted<'g> {
                 }
             }
             Place::Device(device) => hosted.host.device = Some(device),
+            Place::Vaapi(node) => hosted.host.driver = Some(Driver::new(node, limits)),
         }
         hosted
     }
@@ -236,6 +254,13 @@ impl<'g> Hosted<'g> {
     /// Has pictures made or taken whole on the processor handed over through `buffers`.
     pub(crate) fn set_buffers(&mut self, buffers: Rc<Buffers>) {
         self.host.buffers = Some(buffers);
+    }
+
+    /// Has the pictures a VA-API driver processes lent to `to`, which holds at most `spare` at once.
+    /// Whether one does.
+    pub(crate) fn set_lending(&mut self, spare: usize, to: Lend) -> bool {
+        let driver = self.host.driver.as_mut();
+        driver.map(|d| d.set_lending(spare, to)).is_some()
     }
 
     /// Has `overlays`' bitmaps burned into each picture processed.
@@ -346,6 +371,9 @@ impl<'g> Host<'g> {
         };
         let of_frame = || held.map_or_else(|| depth_of(frame), Held::depth);
         let depth = depth.unwrap_or_else(of_frame);
+        if let Some(driver) = self.driver.as_mut() {
+            return driver.picture((frame, depth), &process, (self.buffers.as_deref(), sink));
+        }
         let settings = process.settings(frame.size, depth);
         if self.scaling.is_some() {
             let bitmaps = self.bitmaps(frame, &settings)?;
