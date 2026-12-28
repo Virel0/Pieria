@@ -15,6 +15,7 @@ use crate::simd::cdef::{self, Block, Taps};
 use crate::simd::deblock;
 use crate::simd::interp::{self, Last, Shape, Source};
 use crate::simd::rows::{self, Wiener};
+use crate::simd::stream;
 use crate::simd::symbols::{self, Cdf4, Four, Job, Part, Twin};
 use crate::transform::{Coefs, Transform, exists, with_twin};
 
@@ -174,6 +175,46 @@ pub fn cdef_cross(rows: &[[u8; 68]; 12], marks: u8, strength: u16, shift: u32) -
 /// The costs of the CDEF direction process for a block of samples of 8 bits, less 128.
 pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
     [cdef::costs(rows), cdef::costs_twin(rows)]
+}
+
+/// Rows of samples written out one after another, then those of two planes by turns: `rows`
+/// rows of `width` samples, which lie `stride` apart in `u` and in `v`, after `start` bytes
+/// that stay as they are. With `up`, each sample is a 16-bit number of 12 bits, written as two
+/// bytes of it times `1 << up`.
+pub fn written(
+    u: &[u8],
+    v: &[u8],
+    [stride, width, rows, start]: [usize; 4],
+    up: Option<u32>,
+) -> [Vec<u8>; 2] {
+    fn run<T: Sample>(u: &[T], v: &[T], rows: stream::Rows, start: usize) -> [Vec<u8>; 2] {
+        let plain = rows.width * rows.rows * size_of::<T>();
+        let mut out = [vec![0; start + 3 * plain], vec![0; start + 3 * plain]];
+        let [vector, twin] = &mut out;
+        let rest = vector.get_mut(start..).unwrap_or_default();
+        let (first, second) = rest.split_at_mut(plain.min(rest.len()));
+        stream::plain(u, rows, first);
+        stream::paired(u, v, rows, second);
+        let rest = twin.get_mut(start..).unwrap_or_default();
+        let (first, second) = rest.split_at_mut(plain.min(rest.len()));
+        stream::plain_twin(u, rows, first);
+        stream::paired_twin(u, v, rows, second);
+        out
+    }
+    let rows = stream::Rows {
+        stride,
+        width,
+        rows,
+        up: up.unwrap_or(0),
+    };
+    if up.is_none() {
+        return run(u, v, rows, start);
+    }
+    let words = |plane: &[u8]| -> Vec<u16> {
+        let words = plane.iter().map(|&s| (u16::from(s) * 257) & 0xfff);
+        words.collect()
+    };
+    run(&words(u), &words(v), rows, start)
 }
 
 /// What the loop filter leaves of the lines across an edge at eight places, the first eight

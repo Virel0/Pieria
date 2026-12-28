@@ -5,6 +5,7 @@ pub(super) mod cross;
 pub(super) mod deblock;
 pub(super) mod interp;
 pub(super) mod rows;
+pub(super) mod stream;
 pub(super) mod symbols;
 pub(super) mod transform;
 

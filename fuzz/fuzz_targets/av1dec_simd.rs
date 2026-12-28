@@ -4,8 +4,8 @@
 //! filter across left, at every size, filter and position, from data that ends with the last
 //! number read; both passes of the Wiener filter; symbols of four read one after another with the
 //! same CDF; the inverse transforms of every size and type; the CDEF filter over a block of
-//! bytes, over blocks side by side and the costs of its directions; and the loop filter at eight
-//! places of an edge.
+//! bytes, over blocks side by side and the costs of its directions; the rows of a picture
+//! written out; and the loop filter at eight places of an edge.
 
 #![no_main]
 
@@ -151,6 +151,15 @@ fuzz_target!(|data: &[u8]| {
             let (strength, shift) = (u16::from(head[9] % 5), u32::from(head[11] % 9));
             let [vector, twin] = twins::cdef_cross(&rows, head[1], strength, shift);
             assert_eq!(vector, twin);
+            let (stride, rows) = (1 + usize::from(head[3] % 100), usize::from(head[4] % 4));
+            let width = usize::from(head[5]) % (stride + 1);
+            let mut plane = || (0..stride * rows).map(|_| number() as u8).collect::<Vec<u8>>();
+            let (u, v) = (plane(), plane());
+            for up in [None, Some(u32::from(head[6] % 9))] {
+                let shape = [stride, width, rows, usize::from(head[7] % 70)];
+                let [vector, twin] = twins::written(&u, &v, shape, up);
+                assert_eq!(vector, twin);
+            }
         }
         _ => {
             let depth = if head[1] & 1 == 0 { 8 } else { 10 };

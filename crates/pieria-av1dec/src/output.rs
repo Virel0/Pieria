@@ -2,7 +2,8 @@
 //! its pictures ([`Stats`]).
 
 use crate::picture::View;
-use crate::plane::Sample;
+use crate::plane::{Lines, Sample};
+use crate::simd::stream::{Rows, paired, plain};
 
 /// A decoded frame, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -84,7 +85,24 @@ impl<'o> Writer<'o> {
 
     /// Writes `rows`, a picture of the same width, as the rows from the even `top` on.
     pub(crate) fn rows<T: Sample>(&mut self, rows: &View<'_, T>, top: usize) {
-        if rows.bit_depth > 8 {
+        let (w, h, each) = (rows.width, rows.height, size_of::<T>());
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let [luma, cb, cr] = &rows.planes;
+        // Whole planes of the picture's own kind of sample go out in rows of registers.
+        let whole = luma.width >= w && cb.width >= cw && cr.width == cb.width;
+        if whole && !rows.monochrome && (each > 1) == (rows.bit_depth > 8) {
+            let up = 16u32.saturating_sub(rows.bit_depth) * u32::from(each > 1);
+            let of = |plane: &Lines<'_, T>, width: usize, rows: usize| Rows {
+                stride: plane.width,
+                width,
+                rows,
+                up,
+            };
+            let to = self.luma.get_mut(top * w * each..).unwrap_or_default();
+            plain(luma.data, of(luma, w, h), to);
+            let to = self.chroma.get_mut(top / 2 * 2 * cw * each..);
+            paired(cb.data, cr.data, of(cb, cw, ch), to.unwrap_or_default());
+        } else if rows.bit_depth > 8 {
             let up = 16u32.saturating_sub(rows.bit_depth);
             self.rows_as(rows, top, |s| (s << up).to_le_bytes());
         } else {
