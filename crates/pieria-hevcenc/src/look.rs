@@ -22,12 +22,19 @@ const BLOCK: usize = 8;
 const MIDDLE: u32 = 12;
 const COARSE: u32 = 18;
 
+/// What a block leaves that the picture before predicts no better than its own samples do.
+pub(crate) const NOTHING: u32 = u32::MAX;
+
+/// The binary logarithm of the squares over 8x8 samples, their mean taken off, that count as no
+/// detail: near the constant SSIM has for them.
+const FLAT: u32 = 11;
+
 /// How far a block is looked for in the picture before, in samples at half size.
 const REACH: isize = 12;
 
 /// What a block costs whose prediction leaves squares adding up to `left`: 64 times
 /// `log2(1 + left / 2^even)`, straight between whole logarithms.
-fn rate(left: u32, even: u32) -> u64 {
+pub(crate) fn rate(left: u32, even: u32) -> u64 {
     let x = left.saturating_add(1 << even);
     let whole = x.ilog2();
     u64::from(64 * (whole - even) + ((x - (1 << whole)) >> (whole - 6)))
@@ -122,6 +129,8 @@ pub(crate) struct Look {
     parts: Vec<Part>,
     /// How many of them a line has.
     across: usize,
+    /// The mean of their detail.
+    usual: i32,
 }
 
 /// A block of 16x16 samples looked at.
@@ -131,61 +140,36 @@ struct Part {
     own: u64,
     /// What predicting it from the picture before leaves of that.
     left: u64,
+    /// The squares that leaves at half size, or [`NOTHING`].
+    squares: u32,
+    /// How much detail it has: the mean of the logarithms of its four 8x8 blocks' variances,
+    /// in 64ths.
+    detail: i32,
     /// Where in that picture it is predicted from, in samples at half size from its place.
     moved: [i16; 2],
 }
 
-/// How much finer than its picture each coding tree block of 64 of `first` is coded, in steps
-/// of the quantiser, for what the pictures `after` it are predicted from it: what a block
-/// costs and what later blocks hand back to it goes on to where it is predicted from, by the
-/// share that prediction saves (Yang, Zhu, Fan and Peng 2013 for how far a loss goes on), and
-/// a block is coded a step finer for each doubling of what it is worth, up to four. On a
-/// minute of film that gained 0.10 dB of SSIM at 1 Mbit/s and 0.09 at 2.5 for 1 % more bits or
-/// none; two steps a doubling up to six gained 0.07 and nothing.
-pub(crate) fn finer(first: &Look, after: &[&Look]) -> Vec<u8> {
-    let count = first.parts.len();
-    let across = first.across.max(1);
-    let mut handed = vec![0u64; count];
-    for look in after.iter().rev() {
-        let mut on = vec![0u64; count];
-        for (at, (part, &got)) in look.parts.iter().zip(&handed).enumerate() {
-            let saved = part.own.saturating_sub(part.left);
-            let share = (part.own + got) * saved / part.own.max(1);
-            // The block of the picture before that most of it comes from.
-            let [dx, dy] = part.moved.map(|v| (isize::from(v) + 4).div_euclid(8));
-            let (x, y) = ((at % across) as isize + dx, (at / across) as isize + dy);
-            let inside = x >= 0 && (x as usize) < across && y >= 0;
-            let to = on
-                .get_mut(y as usize * across + x as usize)
-                .filter(|_| inside);
-            if let Some(to) = to {
-                *to += share;
-            }
-        }
-        handed = on;
-    }
-    // By coding tree block: four blocks of 16 each way.
-    let lines = count / across;
-    let mut out = Vec::new();
-    for y in (0..lines.max(1)).step_by(4) {
-        for x in (0..across).step_by(4) {
-            let (mut own, mut got) = (0u64, 0u64);
-            for line in y..(y + 4).min(lines) {
-                for column in x..(x + 4).min(across) {
-                    let at = line * across + column;
-                    own += first.parts.get(at).map_or(0, |p| p.own);
-                    got += handed.get(at).copied().unwrap_or(0);
-                }
-            }
-            // The binary logarithm of 1 + got / own, in whole steps.
-            let steps = ((own + got) / own.max(1)).max(1).ilog2();
-            out.push(steps.min(4) as u8);
-        }
-    }
-    out
-}
-
 impl Look {
+    /// How many blocks of 16x16 across and down were looked at.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        let across = self.across.max(1);
+        (across, self.parts.len() / across)
+    }
+
+    /// Where in the picture before block `at` is predicted from, in samples at half size from
+    /// its place, and the squares that leaves, or [`NOTHING`].
+    pub(crate) fn moved(&self, at: usize) -> ([i16; 2], u32) {
+        let part = self.parts.get(at);
+        part.map_or(([0; 2], NOTHING), |part| (part.moved, part.squares))
+    }
+
+    /// How many 64ths of a doubling more variance block `at` has than the picture's others.
+    pub(crate) fn detail(&self, at: usize) -> i32 {
+        self.parts
+            .get(at)
+            .map_or(0, |part| part.detail - self.usual)
+    }
+
     /// How many blocks of 16x16 were looked at.
     pub(crate) fn blocks(&self) -> usize {
         self.parts.len()
@@ -235,10 +219,13 @@ impl Look {
                     None => (u32::MAX, [0; 2]),
                 };
                 still = moved;
+                let squares = if inter <= intra { inter } else { NOTHING };
                 let inter = inter.min(intra);
                 parts.push(Part {
                     own: rate(intra, MIDDLE),
                     left: rate(inter, MIDDLE),
+                    squares,
+                    detail: detail(source, [2 * x as usize, 2 * y as usize], depth),
                     moved,
                 });
                 costs.middle[0] += rate(intra, MIDDLE);
@@ -267,14 +254,40 @@ impl Look {
         };
         let new = before.is_none_or(cut);
         half.costs = costs.middle;
+        let details: i64 = parts.iter().map(|p| i64::from(p.detail)).sum();
+        let usual = (details / parts.len().max(1) as i64) as i32;
         Self {
             half: Arc::new(half),
             costs,
             new,
             parts,
             across,
+            usual,
         }
     }
+}
+
+/// How much detail the 16x16 luma samples of `source` at (`x`, `y`) have, of `depth` bits: the
+/// mean of the logarithms of its 8x8 blocks' variances, in 64ths.
+fn detail<T: Sample>(source: &Source<T>, [x, y]: [usize; 2], depth: u32) -> i32 {
+    let Some(luma) = source.planes.first() else {
+        return 0;
+    };
+    let mut sums = [[0u32; 2]; 4];
+    for (i, line) in luma.lines_from(x, y).take(16).enumerate() {
+        for (j, eight) in line.as_chunks::<8>().0.iter().take(2).enumerate() {
+            let (mut sum, mut squares) = (0, 0);
+            for &v in eight {
+                let v = Into::<u32>::into(v) >> (depth - 8);
+                (sum, squares) = (sum + v, squares + v * v);
+            }
+            if let Some(both) = sums.get_mut(i / 8 * 2 + j) {
+                *both = [both[0] + sum, both[1] + squares];
+            }
+        }
+    }
+    let logs = sums.map(|[sum, squares]| rate(squares - sum * sum / 64, FLAT));
+    (logs.iter().sum::<u64>() / 4) as i32
 }
 
 impl Half {

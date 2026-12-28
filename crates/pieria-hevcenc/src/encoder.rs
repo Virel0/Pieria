@@ -130,6 +130,8 @@ struct Core<'f, T> {
     /// The B pictures of the run being started that aren't started yet, as the rate control
     /// takes them.
     pending: VecDeque<Load>,
+    /// How many steps coarser than usual the last P picture was to be.
+    coarser: f64,
     /// How many may be in work at once.
     most: usize,
 }
@@ -229,6 +231,7 @@ fn run<T: Sample, R>(
             seen: None,
             steer: Steer::new(settings.rate, time),
             pending: VecDeque::new(),
+            coarser: 0.0,
             most,
         };
         let out = job(core);

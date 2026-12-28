@@ -31,14 +31,14 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     if !hold.deltas || pic.most == u64::MAX {
         return hold;
     }
-    // Finer where later pictures are predicted from the block.
+    // Finer where later pictures are predicted from the block, or it is smooth.
     let across = (pic.shape.coded[0] / 16).div_ceil(4).max(1);
-    let finer = pic
-        .finer
+    let steps = pic
+        .steps
         .get(r * across + column)
         .filter(|_| column < across);
-    let finer = finer.copied().unwrap_or(0);
-    hold.qp = hold.qp.saturating_sub(finer);
+    let steps = steps.copied().unwrap_or(0);
+    hold.qp = hold.qp.saturating_add_signed(steps).min(MAX_QP);
     let columns = pic.shape.columns();
     // What the look ahead has the first `count` blocks of row `row` cost.
     let cost = |row: usize, count: usize| {

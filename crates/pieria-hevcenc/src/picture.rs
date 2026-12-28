@@ -43,9 +43,9 @@ pub(crate) struct Picture<T> {
     pub(crate) lists: Lists,
     /// The most bits it may take, if it is held to any.
     pub(crate) most: u64,
-    /// How many steps finer than the picture each coding tree block of 64 is coded, line by
+    /// How many steps coarser than the picture each coding tree block of 64 is coded, line by
     /// line as the look ahead has them, if any is.
-    pub(crate) finer: Vec<u8>,
+    pub(crate) steps: Vec<i8>,
     /// For each row of coding tree blocks, what the look ahead has its first ones cost
     /// together, from none to all of them: empty if the picture isn't held to any bits.
     pub(crate) costs: Vec<Vec<u64>>,
@@ -78,7 +78,7 @@ impl<T: Sample> Picture<T> {
             source,
             lists,
             most: u64::MAX,
-            finer: Vec::new(),
+            steps: Vec::new(),
             costs: Vec::new(),
             rows: (0..rows)
                 .map(|_| Shared {

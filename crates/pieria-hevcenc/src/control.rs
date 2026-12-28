@@ -22,9 +22,9 @@ fn tuning() -> Tuning {
         ahead: 3.0,
         stay: 3.0,
         over: 2.0,
-        beside: 2.0,
+        beside: 1.0,
         saved: Some(0.7),
-        surprise: Some(0.3),
+        surprise: Some(0.5),
         keys_once: true,
     }
 }
@@ -33,8 +33,9 @@ fn tuning() -> Tuning {
 /// picture that the one before predicts whole, or a black one, still takes some bits.
 const LEAST: [f64; 3] = [2.0, 4.0, 1.0];
 
-/// What a picture looked at is to the rate control as one of `role`.
-pub(crate) fn load(look: &Look, role: Role) -> Load {
+/// What a picture looked at is to the rate control as one of `role`, to be `shift` steps
+/// coarser than those are.
+pub(crate) fn load(look: &Look, role: Role, shift: f64) -> Load {
     let of = |[intra, inter]: [u64; 2]| if role == Role::Key { intra } else { inter };
     let [key, p, b] = LEAST;
     let least = match role {
@@ -47,7 +48,7 @@ pub(crate) fn load(look: &Look, role: Role) -> Load {
         cost: of(look.costs.middle).max(1) as f64 + least * look.blocks() as f64,
         coarse: of(look.costs.coarse) as f64,
         new: look.new,
-        shift: 0.0,
+        shift,
     }
 }
 
@@ -80,6 +81,11 @@ impl<T: Sample> Steer<T> {
             control: Control::new(shared, time).tuned(tuning()),
             sizes: VecDeque::new(),
         }
+    }
+
+    /// About the mean square of what the P pictures coded now lose.
+    pub(crate) fn distortion(&self) -> f32 {
+        self.control.distortion()
     }
 
     /// The picture whose size the control must hear before it gives another quantiser, if
