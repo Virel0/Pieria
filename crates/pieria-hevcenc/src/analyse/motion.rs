@@ -60,6 +60,38 @@ impl<T: Sample> Coding<'_, T> {
         satd(&s.work.residual, n)
     }
 
+    /// A vector into list `list` for the block of `n` samples at `at`. Units of 32 and 64 are
+    /// searched for themselves. Each block of 16 of a coding tree block is searched once, when
+    /// a unit of 16 or of 8 in it first asks, and both take that vector: searching every unit
+    /// of 8 took an eighth more instructions for 1.4 % fewer bits.
+    pub(super) fn vector_for(
+        &mut self,
+        (at, n): ([usize; 2], usize),
+        list: usize,
+        predictor: Mv,
+        starts: &[Mv],
+        reach: &Reach,
+    ) -> Mv {
+        let [wide, high] = self.pic.shape.coded;
+        let block = at.map(|v| v & !15);
+        if n > 16 || block[0] + 16 > wide || block[1] + 16 > high {
+            return self.search((at, n), list, predictor, starts, reach).0;
+        }
+        let within = (1usize << self.pic.shape.ctu_log2) - 1;
+        let place = (block[1] & within) / 16 * 4 + (block[0] & within) / 16;
+        let known = self.row.scratch.field.get(list).and_then(|f| f.get(place));
+        if let Some(mv) = known.copied().flatten() {
+            return reach.clamp(mv);
+        }
+        let whole = Reach::new(block, 16, wide, self.ready);
+        let (mv, _) = self.search((block, 16), list, predictor, starts, &whole);
+        let field = self.row.scratch.field.get_mut(list);
+        if let Some(slot) = field.and_then(|f| f.get_mut(place)) {
+            *slot = Some(mv);
+        }
+        reach.clamp(mv)
+    }
+
     /// The vector into list `list` for the block of `n` samples at `at` that costs the least
     /// with predictor `predictor`, searched from `starts`, and its cost.
     pub(super) fn search(

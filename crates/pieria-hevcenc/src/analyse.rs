@@ -71,6 +71,7 @@ impl<T: Sample> Coding<'_, T> {
     pub(crate) fn tree_block(&mut self, column: usize) {
         let log2 = self.pic.shape.ctu_log2;
         let at = [column << log2, self.row.top()];
+        self.row.scratch.field = [[None; 16]; 2];
         let mut trials = std::mem::take(&mut self.row.scratch.trials);
         let mut contexts = self.row.coder.contexts;
         self.decide(at, log2, &mut contexts, &mut trials);

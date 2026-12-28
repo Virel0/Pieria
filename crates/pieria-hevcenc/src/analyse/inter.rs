@@ -209,7 +209,7 @@ impl<T: Sample> Coding<'_, T> {
             let mut starts: Vec<Mv> = two.to_vec();
             let used = candidates.iter().filter(|m| m.uses(list));
             starts.extend(used.filter_map(|m| m.mv.get(list)));
-            let (mv, _) = self.search((at, n), list, first, &starts, reach);
+            let mv = self.vector_for((at, n), list, first, &starts, reach);
             let left = self.left_by(at, n, list, mv);
             if left == u32::MAX {
                 continue;

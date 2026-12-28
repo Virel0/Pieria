@@ -117,6 +117,9 @@ pub(crate) struct Scratch {
     /// to one after: those at whole samples, then those half a sample to the right, half a
     /// sample down, and both.
     pub(crate) around: [Vec<u16>; 4],
+    /// The vectors searched for the coding tree block's blocks of 16, line by line, into each
+    /// list: none where no unit asked yet.
+    pub(crate) field: [[Option<[i16; 2]>; 16]; 2],
 }
 
 impl Scratch {
@@ -132,6 +135,7 @@ impl Scratch {
             lines: Vec::with_capacity(66 * 73),
             block: vec![0; MOST],
             around: std::array::from_fn(|_| vec![0; AROUND]),
+            field: [[None; 16]; 2],
         }
     }
 }
