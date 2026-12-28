@@ -70,6 +70,49 @@ pub(crate) fn read_header<S: Source + ?Sized>(source: &S, at: u64) -> Result<Hea
     })
 }
 
+/// A top-level atom's place in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Atom {
+    /// Its type.
+    pub kind: FourCc,
+    /// Where its header starts.
+    pub at: u64,
+    /// Where its data starts.
+    pub data_at: u64,
+    /// Where it says it ends, which may be past the file's end.
+    pub end: u64,
+}
+
+/// Calls `each` with every top-level atom of `source` in order, by their headers alone, within
+/// `limits`, and gives where they stop: at the file's end or past it, or before bytes that can't
+/// be an atom.
+pub fn each_atom<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    mut each: impl FnMut(Atom),
+) -> Result<u64, Error> {
+    let size = source.size().unwrap_or(u64::MAX);
+    let (mut at, mut step) = (0, 0);
+    while at < size {
+        step += 1;
+        limits.elements(step, at)?;
+        let header = match read_header(source, at) {
+            Ok(header) => header,
+            Err(e @ Error::Read { .. }) => return Err(e),
+            Err(_) => break,
+        };
+        let end = header.end.unwrap_or(size);
+        each(Atom {
+            kind: FourCc(header.kind),
+            at,
+            data_at: header.data_at,
+            end,
+        });
+        at = end;
+    }
+    Ok(at)
+}
+
 /// A top-level atom's whole data, within the limits, after checking the source holds it.
 pub(crate) fn read_body<S: Source + ?Sized>(
     source: &S,

@@ -20,8 +20,19 @@ wasn't or couldn't be checked.
   less than two seconds and no more than a minute, counts as reaching it, since sound often stops
   before the picture. Where nothing in a file tells, as in a raw stream that ends with a whole
   frame, a field is `null`. By default a Matroska file's last blocks are found through its
-  cues, and a file of more than 32 MiB without them gives no stream ends. An MP3's frames are
-  counted against its header's count only with `--full`.
+  cues, and a file of more than 32 MiB without them gives no stream ends. The frames of
+  an MP3 of more than 2 MiB are counted against its header's count only with `--full`.
+- **What doesn't belong.** `unaccounted` lists the blocks of data in a media file that no stream or
+  header accounts for: before it, after it, between its parts, in declared padding, in a part its
+  format doesn't have, in packets of a stream it doesn't list (Matroska only), and among an MP4 or
+  AVI file's media data where no index entry points. Each has its place, size and kind. A block
+  counts from 64 KiB on, as writers leave small gaps of old data; a smaller one only if it's a
+  program, shortcut, script, installer, disk image, archive or document. Zeros never count, nor do
+  the tags music files end with, nor a movie atom an editor has freed. A stream missing from a
+  transport stream's tables isn't looked for.
+- **Zeros.** `empty` lists stretches of a megabyte or more of zeros outside padding, which a download
+  leaves for the pieces it lacks. By default only those that end the file are found. Files of
+  uncompressed sound aren't looked at, since silence is zeros too.
 - **How much is read.** By default the start and the end, which `read` gives as `start_and_end`; with
   `--full`, everything. Raw audio files whose length only their frames tell are read whole in both,
   as `probe` reads them.

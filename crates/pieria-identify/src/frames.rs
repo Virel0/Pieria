@@ -80,26 +80,29 @@ pub(crate) enum Step {
     Lost { at: u64, end: u64 },
 }
 
-/// Calls `each` with the units of `source` from byte `from`, and with what lies between them, to
-/// the end of the file.
+/// Calls `each` with the units of `source` that start from byte `from` to `to`, and with what lies
+/// between them. `aligned` is whether a unit is known to start at `from`.
 pub(crate) fn walk<S: Source + ?Sized>(
     source: &S,
     units: Units,
-    from: u64,
+    (from, to): (u64, u64),
+    aligned: bool,
     mut each: impl FnMut(Step),
 ) -> Result<(), Error> {
     let size = source.size().unwrap_or(0);
+    let to = to.min(size);
     let mut window = Window {
         start: 0,
         bytes: Vec::new(),
     };
     // Whether a unit has just ended at `at`, and where bytes that are none began.
     let (mut at, mut in_step, mut lost) = (from, false, None);
-    while at < size {
+    while at < to {
         let rest = window.from(source, at, size)?;
         let found = units.len(rest, in_step).filter(|n| {
             // Past other bytes, one header may be chance: another must follow it.
-            in_step || at == from || follows(units, source, at.saturating_add(*n as u64), size)
+            let next = at.saturating_add(*n as u64);
+            in_step || (aligned && at == from) || follows(units, source, next, size)
         });
         let Some(len) = found else {
             lost.get_or_insert(at);
@@ -119,10 +122,7 @@ pub(crate) fn walk<S: Source + ?Sized>(
         (at, in_step) = (end, true);
     }
     if let Some(start) = lost {
-        each(Step::Lost {
-            at: start,
-            end: size,
-        });
+        each(Step::Lost { at: start, end: to });
     }
     Ok(())
 }

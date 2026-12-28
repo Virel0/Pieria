@@ -1,4 +1,5 @@
 use super::*;
+use crate::frames::{Step, Units};
 use crate::testing::{committed, film, full, quick};
 
 fn whole_of(report: crate::Report) -> Whole {
@@ -97,7 +98,7 @@ fn a_last_unit_that_isnt_whole_is_a_cut() {
         ("pieria-cli/tests/files/stills/mpeg2-keys-96x64.ts", None),
         ("pieria-vorbis/tests/files/surround-q3.ogg", Some(false)),
         ("pieria-wavpack/tests/files/clicks.wv", Some(false)),
-        ("pieria-mp3/tests/files/joint-12k-cbr24.mp3", None),
+        ("pieria-mp3/tests/files/joint-12k-cbr24.mp3", Some(false)),
         ("pieria-flac/tests/files/level-0.flac", Some(false)),
     ] {
         let data = committed(name);
@@ -120,15 +121,14 @@ fn audio_that_counts_itself_is_counted() {
     assert_eq!((w.cut_short, w.duration_fits), (Some(false), Some(true)));
     // Without its last frames, but with its last one whole.
     let mut ends = Vec::new();
-    crate::frames::walk(&mp3[..], Units::Mpeg, 0, |s| {
+    crate::frames::walk(&mp3[..], Units::Mpeg, (0, u64::MAX), true, |s| {
         if let Step::Unit { end, .. } = s {
             ends.push(end as usize);
         }
     })
     .unwrap();
     let cut = &mp3[..ends[ends.len() / 2]];
-    assert_eq!(whole_of(quick(cut)).cut_short, None, "not counted");
-    assert_eq!(whole_of(full(cut)).cut_short, Some(true));
+    assert_eq!(whole_of(quick(cut)).cut_short, Some(true));
 }
 
 #[test]

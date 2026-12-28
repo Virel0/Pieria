@@ -1,5 +1,6 @@
 //! Saying what a file really is, for a host to look at before it keeps one: what its bytes are,
-//! whether that fits its name, and whether a media file is all there.
+//! whether that fits its name, whether a media file is all there, and what in one belongs to
+//! none of its streams.
 //!
 //! [`identify`] reports facts and decides nothing (`docs/decisions/identify.md`): it knows no
 //! malware and calls nothing safe. It takes the containers Pieria reads from
@@ -13,6 +14,7 @@ mod part;
 mod report;
 mod search;
 mod signature;
+mod stray;
 #[cfg(test)]
 mod testing;
 mod text;
@@ -20,12 +22,13 @@ mod whole;
 mod zip;
 
 use pieria_core::{Error, Limits, Source};
-use pieria_probe::probe;
+use pieria_probe::{Codec, probe};
 
 pub use kind::{Group, Kind};
-pub use report::{Depth, Report, SCHEMA, StreamEnd, Whole};
+pub use report::{Block, Depth, Empty, Place, Report, SCHEMA, StreamEnd, Whole};
 
 use part::Part;
+use stray::Stray;
 
 /// Says what the file in `source` is, reading as much of it as `depth` says, within `limits`.
 /// `extension` is its name's, without the dot. Only a source that can't be read, or doesn't
@@ -51,10 +54,24 @@ pub fn identify<S: Source + ?Sized>(
     if kind == Kind::Text && named.and_then(|e| Kind::Script.fits(e)) == Some(true) {
         kind = Kind::Script;
     }
-    let mut whole = None;
+    let (mut whole, mut unaccounted, mut empty) = (None, None, None);
     if let Some((at, report)) = &media {
         let file = Part::new(source, *at, size);
-        whole = checked(whole::whole(&file, report, depth, limits), &mut error)?;
+        let mut stray = Stray::new(&file, *at, depth, limits);
+        let found = whole::whole(&file, report, depth, limits, &mut stray);
+        whole = checked(found, &mut error)?.flatten();
+        // Uncompressed sound has long silences.
+        if !report.streams.iter().any(|s| s.codec == Codec::Pcm) {
+            empty = Some(stray.empty()?);
+        }
+        if whole.is_some() {
+            let mut before = Stray::new(source, 0, depth, limits);
+            before.block(Place::Before, stray::tags_end(source, 0)?.min(*at), *at)?;
+            unaccounted = Some([before.blocks(), stray.blocks()].concat());
+        }
+    } else if matches!(kind, Kind::Unknown) || kind.group() == Group::Media {
+        // What a download has yet to fill in is often what the probe needed.
+        empty = Some(Stray::new(source, 0, depth, limits).empty()?);
     }
     let (problem, unsupported) = match error {
         Some(e @ Error::Unsupported { .. }) => (None, Some(e.to_string())),
@@ -72,6 +89,8 @@ pub fn identify<S: Source + ?Sized>(
         problem,
         unsupported,
         whole,
+        unaccounted,
+        empty,
     })
 }
 

@@ -42,6 +42,12 @@ fn raised(r: &Report) -> Vec<String> {
             out.push(format!("stream {} stops early", s.index));
         }
     }
+    for b in r.unaccounted.iter().flatten() {
+        out.push(format!("has {b:?}"));
+    }
+    for e in r.empty.iter().flatten() {
+        out.push(format!("has {e:?}"));
+    }
     out
 }
 

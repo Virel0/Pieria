@@ -10,7 +10,7 @@ fn packets(count: usize) -> Vec<u8> {
 /// The steps, units after one another as one: the start and end of each run.
 fn steps(data: &[u8], units: Units) -> Vec<Step> {
     let mut out: Vec<Step> = Vec::new();
-    walk(data, units, 0, |step| {
+    walk(data, units, (0, u64::MAX), true, |step| {
         if let (Some(Step::Unit { end, .. }), Step::Unit { at, end: to }) = (out.last_mut(), step)
             && *end == at
         {

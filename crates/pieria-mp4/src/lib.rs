@@ -35,7 +35,7 @@ mod samples;
 mod tables;
 mod track;
 
-pub use atom::FourCc;
+pub use atom::{Atom, FourCc, each_atom};
 pub use entry::{Entry, EntryKind, ExtraAtom};
 pub use fragments::{FragmentDefaults, FragmentSample, Fragments, fragments};
 pub use gapless::Gapless;

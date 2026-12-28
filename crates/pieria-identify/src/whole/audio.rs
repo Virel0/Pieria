@@ -2,14 +2,23 @@
 
 use pieria_core::{Error, Limits, Source};
 
-use super::{Found, TAIL, last, ns};
-use crate::frames::{Step, Units, walk};
+use super::framed::{after, units};
+use super::{Found, chunks, ns};
+use crate::frames::Units;
 use crate::part::read;
 use crate::report::Depth;
 use crate::signature::{be32, le32};
+use crate::stray::Stray;
+
+/// How much of a FLAC file's end is looked through for its last frame.
+const TAIL: u64 = 1024 * 1024;
 
 /// WAV and AIFF: the size the file's first chunk gives, which is all of it.
-pub(super) fn riff<S: Source + ?Sized>(source: &S) -> Result<Found, Error> {
+pub(super) fn riff<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    stray: &mut Stray<'_, S>,
+) -> Result<Found, Error> {
     let head = read(source, 0, 28)?;
     let size = match head.first_chunk::<4>() {
         Some(b"FORM") => be32(&head, 4).map(u64::from),
@@ -23,6 +32,7 @@ pub(super) fn riff<S: Source + ?Sized>(source: &S) -> Result<Found, Error> {
     // A writer that couldn't go back to fill it in left one of these.
     let size = size.filter(|s| !matches!(*s, 0 | 0xFFFF_FFFF | u64::MAX));
     let expected = size.map(|s| s.saturating_add(8));
+    chunks::audio(source, head.starts_with(b"FORM"), expected, limits, stray)?;
     Ok(Found {
         cut_short: expected.map(|e| source.size().is_some_and(|s| s < e)),
         expected_size: expected,
@@ -31,22 +41,58 @@ pub(super) fn riff<S: Source + ?Sized>(source: &S) -> Result<Found, Error> {
 }
 
 /// FLAC: its header's count of samples against the last frame's place in the stream.
-pub(super) fn flac<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Found, Error> {
+pub(super) fn flac<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    stray: &mut Stray<'_, S>,
+) -> Result<Found, Error> {
     let file = pieria_flac::read(source, limits)?;
+    for block in file.metadata.iter().filter(|b| b.kind == FLAC_PADDING) {
+        stray.padding(block.at, block.at.saturating_add(block.len.into()))?;
+    }
     let size = source.size().unwrap_or(0);
-    let from = size.saturating_sub(TAIL).max(file.audio_at);
-    let tail = read(source, from, usize::try_from(TAIL).unwrap_or(0))?;
-    let held = pieria_flac::last_frame(&tail, &file.info, limits).map(|l| l.samples);
+    let find = |to: u64| -> Result<_, Error> {
+        let from = to.saturating_sub(TAIL).max(file.audio_at);
+        let data = read(source, from, usize::try_from(to - from).unwrap_or(0))?;
+        let last = pieria_flac::last_frame(&data, &file.info, limits);
+        Ok(last.map(|l| (l.samples, from.saturating_add(l.end as u64))))
+    };
+    let mut last = find(size)?;
+    if last.is_none() {
+        // The frames stop further back: halve to where, by pieces that overlap.
+        let step = TAIL / 2;
+        let (mut low, mut high) = (0u64, size.saturating_sub(file.audio_at).div_ceil(step));
+        while low.saturating_add(1) < high {
+            let middle = low.midpoint(high);
+            let to = file.audio_at.saturating_add(middle * step);
+            match find(to.min(size))? {
+                Some(found) => (low, last) = (middle, Some(found)),
+                None => high = middle,
+            }
+        }
+        if let Some((_, end)) = last {
+            last = find(end.saturating_add(step).min(size))?.or(last);
+        }
+    }
+    after(source, last.map_or(file.audio_at, |l| l.1), stray)?;
     Ok(counted(
         file.info.total_samples,
-        held,
+        last.map(|l| l.0),
         u64::from(file.info.sample_rate),
     ))
 }
 
+/// FLAC's block type for padding (RFC 9639, 8.1).
+const FLAC_PADDING: u8 = 1;
+
 /// WavPack: the count of samples each block repeats, against where the last block ends.
-pub(super) fn wavpack<S: Source + ?Sized>(source: &S) -> Result<Found, Error> {
-    let (Some(at), cut) = last(source, Units::WavPack)? else {
+pub(super) fn wavpack<S: Source + ?Sized>(
+    source: &S,
+    depth: Depth,
+    stray: &mut Stray<'_, S>,
+) -> Result<Found, Error> {
+    let walked = units(source, Units::WavPack, 0, depth, stray)?;
+    let Some(at) = walked.last else {
         return Ok(Found::default());
     };
     let Ok(block) = pieria_wavpack::Header::parse(&read(source, at, pieria_wavpack::HEADER)?)
@@ -56,44 +102,39 @@ pub(super) fn wavpack<S: Source + ?Sized>(source: &S) -> Result<Found, Error> {
     let held = block.block_index.saturating_add(u64::from(block.samples));
     let rate = u64::from(block.sample_rate().unwrap_or(0));
     let mut found = counted(block.total_samples, Some(held), rate);
-    found.cut_short = cut.or(found.cut_short);
+    found.cut_short = walked.cut.or(found.cut_short);
     Ok(found)
 }
 
 /// MPEG audio: the count of frames in its first one, where its encoder left it, against the
-/// frames there are, counted only where the whole file is to be read.
-pub(super) fn mpeg<S: Source + ?Sized>(source: &S, depth: Depth) -> Result<Found, Error> {
+/// frames there are, where all were stepped through.
+pub(super) fn mpeg<S: Source + ?Sized>(
+    source: &S,
+    depth: Depth,
+    stray: &mut Stray<'_, S>,
+) -> Result<Found, Error> {
     let start = pieria_probe::id3_end(&read(source, 0, 10)?).unwrap_or(0);
+    let walked = units(source, Units::Mpeg, start, depth, stray)?;
     let head = read(source, start, 8 * 1024)?;
-    let cut_short = last(source, Units::Mpeg)?.1;
     let header = pieria_mp3::Header::parse(&head).ok();
     let frames = pieria_mp3::Info::parse(&head).and_then(|i| i.frames);
     let (Some(header), Some(frames)) = (header, frames) else {
         return Ok(Found {
-            cut_short,
+            cut_short: walked.cut,
             ..Found::default()
         });
     };
-    let mut held = None;
-    if depth == Depth::Everything {
-        // The frame that holds the count isn't in it.
-        let mut n = 0u64;
-        walk(source, Units::Mpeg, start, |step| {
-            n = n.saturating_add(u64::from(matches!(step, Step::Unit { .. })));
-        })?;
-        held = Some(n.saturating_sub(1));
-    }
-    let samples = |frames: u64| {
-        ns(
-            frames.saturating_mul(header.samples() as u64),
-            header.sample_rate().into(),
-        )
+    // The frame that holds the count isn't in it.
+    let held = walked.count.map(|n| n.saturating_sub(1));
+    let time = |frames: u64| {
+        let samples = frames.saturating_mul(header.samples() as u64);
+        ns(samples, header.sample_rate().into())
     };
     Ok(Found {
-        cut_short: cut_short.or(held.map(|n| n < u64::from(frames))),
-        duration_ns: samples(frames.into()),
+        cut_short: walked.cut.or(held.map(|n| n < u64::from(frames))),
+        duration_ns: time(frames.into()),
         ends: held
-            .and_then(samples)
+            .and_then(time)
             .map(|end| (0, end))
             .into_iter()
             .collect(),

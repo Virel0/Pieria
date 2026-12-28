@@ -31,7 +31,10 @@ pub enum Holds {
     /// An element RFC 9559 puts there, other than a block or padding.
     Element,
     /// A Void element, which is there to be skipped.
-    Padding,
+    Padding {
+        /// Where its data starts.
+        data_at: u64,
+    },
     /// An element RFC 9559 doesn't put there.
     Unknown,
     /// A block, whole in the file.
@@ -123,7 +126,7 @@ impl<S: Source> Walk<'_, S> {
                 (ids::CLUSTER, end) => self.cluster(at, &header, end)?,
                 (_, Some(end)) if end <= self.end => {
                     let holds = match header.id {
-                        ids::VOID => Holds::Padding,
+                        ids::VOID => padding(&header),
                         ids::CRC_32 => Holds::Element,
                         id if is_top_level(id) => Holds::Element,
                         // Any bytes start some element: a real one has another after it.
@@ -136,7 +139,9 @@ impl<S: Source> Walk<'_, S> {
                     self.give(at, end, holds)?;
                     end
                 }
-                _ => self.past_the_end(at)?,
+                (ids::VOID | ids::CRC_32, _) => self.past_the_end(at)?,
+                (id, _) if is_top_level(id) => self.past_the_end(at)?,
+                _ => self.lost(at)?,
             };
         }
         Ok(())
@@ -157,10 +162,13 @@ impl<S: Source> Walk<'_, S> {
             };
             if next > stop {
                 // A cluster of a file cut short, or damage.
-                return self.past_the_end(at);
+                return match child.id {
+                    ids::VOID | ids::SIMPLE_BLOCK | ids::BLOCK_GROUP => self.past_the_end(at),
+                    _ => self.lost(at),
+                };
             }
             let holds = match child.id {
-                ids::VOID => Holds::Padding,
+                ids::VOID => padding(&child),
                 ids::CLUSTER_TIMESTAMP => {
                     timestamp = self.uint(&child);
                     Holds::Element
@@ -258,6 +266,12 @@ impl<S: Source> Walk<'_, S> {
             from = from.saturating_add(as_u64(block.len() - (id.len() - 1)));
         }
         Ok(self.end)
+    }
+}
+
+fn padding(header: &Header) -> Holds {
+    Holds::Padding {
+        data_at: header.data_at,
     }
 }
 

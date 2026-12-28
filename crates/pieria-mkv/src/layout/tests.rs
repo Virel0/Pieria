@@ -72,8 +72,9 @@ fn every_byte_of_a_whole_file_is_accounted_for() {
     assert_eq!(spans.last().unwrap().end, file.len() as u64);
     assert!(spans.windows(2).all(|w| w[0].end == w[1].at));
     let block = |b| (113, b);
+    let data_at = spans.iter().find(|s| s.end - s.at == 59).unwrap().at + 9;
     let want = [
-        (59, Holds::Padding),
+        (59, Holds::Padding { data_at }),
         block(ONE),
         block(TWO),
         block(ONE),

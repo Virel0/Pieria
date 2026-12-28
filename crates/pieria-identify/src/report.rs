@@ -45,6 +45,59 @@ pub struct Report {
     pub unsupported: Option<String>,
     /// Whether a media file is all there; `None` for other files and those that can't be read.
     pub whole: Option<Whole>,
+    /// Large blocks of data in a media file that no stream or header accounts for, in the file's
+    /// order; `None` where they weren't looked for.
+    pub unaccounted: Option<Vec<Block>>,
+    /// Stretches of a megabyte or more of zeros outside padding in a media file, or one of no known
+    /// kind, as a download leaves the pieces it lacks; `None` where they weren't looked for.
+    pub empty: Option<Vec<Empty>>,
+}
+
+/// A block of data in a media file that no stream or header accounts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Block {
+    /// Where it is in the file's structure.
+    pub place: Place,
+    /// Where it starts, in bytes from the file's start.
+    pub at: u64,
+    /// How many bytes it takes.
+    pub size: u64,
+    /// What its bytes are.
+    pub kind: Kind,
+    /// What such files are for.
+    pub group: Group,
+}
+
+/// Where a [`Block`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum Place {
+    /// Before the media starts.
+    Before,
+    /// After it ends.
+    After,
+    /// Between two parts of it.
+    Between,
+    /// In a part that says it's padding, which should be zeros or nothing much.
+    Padding,
+    /// In a part of a type its format doesn't have.
+    UnknownPart,
+    /// In the packets of a stream the file doesn't list.
+    UndeclaredStream,
+    /// Among its media data, between the packets its index lists.
+    MediaData,
+}
+
+/// A stretch of zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Empty {
+    /// Where it starts, in bytes from the file's start.
+    pub at: u64,
+    /// How many bytes it takes.
+    pub size: u64,
 }
 
 /// Whether a media file is all there, by its own headers and what it holds.

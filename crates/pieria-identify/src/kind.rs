@@ -234,6 +234,23 @@ pub enum Group {
     Other,
 }
 
+impl Group {
+    /// Whether files of this group, found in or after a media file's data, are worth naming
+    /// however small they are.
+    pub(crate) fn is_foreign(self) -> bool {
+        matches!(
+            self,
+            Self::Program
+                | Self::Shortcut
+                | Self::Script
+                | Self::Installer
+                | Self::DiskImage
+                | Self::Archive
+                | Self::Document
+        )
+    }
+}
+
 /// Every kind with a use or a name: its group and the extensions its files have.
 #[rustfmt::skip]
 const KINDS: &[(Kind, Group, &[&str])] = &[
