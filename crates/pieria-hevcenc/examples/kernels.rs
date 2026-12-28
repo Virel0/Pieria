@@ -65,6 +65,55 @@ fn blocks() -> io::Result<()> {
     Ok(())
 }
 
+/// Levels of a residual and the way back, with each instruction set.
+fn levels() -> io::Result<()> {
+    let bytes = samples(7, 4096);
+    for n in [4, 8, 16, 32] {
+        // Noise of about 2 and 6 a sample, at quantiser 28.
+        for spread in [8, 24] {
+            let noise = bytes
+                .iter()
+                .map(|&v| i16::from(v % spread) - i16::from(spread) / 2);
+            let residual: Vec<i16> = noise.take(n * n).collect();
+            let bits = 14 + 4 + 7 - n.ilog2();
+            let (mut block, mut scratch) = (residual.clone(), vec![0i16; n * n]);
+            for at in kernels::sets() {
+                time(&format!("levels {n} of {spread} {at:?}"), || {
+                    block.copy_from_slice(&residual);
+                    let step = [16384, (171 << bits) >> 10, bits];
+                    black_box(kernels::levels(
+                        at,
+                        (n, 8),
+                        step,
+                        black_box(&mut block),
+                        &mut scratch,
+                    ));
+                })?;
+            }
+        }
+        for corner in [1, 2, 4, n] {
+            let coefficients: Vec<i16> = (0..n * n)
+                .map(|i| i16::from(i % n < corner && i / n < corner) * 50)
+                .collect();
+            let (mut block, mut scratch) = (coefficients.clone(), vec![0i16; n * n]);
+            for at in kernels::sets() {
+                time(&format!("inverse {n} of {corner} {at:?}"), || {
+                    block.copy_from_slice(&coefficients);
+                    kernels::inverse_at(at, (n, 8), black_box(&mut block), &mut scratch);
+                })?;
+            }
+        }
+        let mut block = vec![0i16; n * n];
+        for at in kernels::sets() {
+            time(&format!("scale {n} {at:?}"), || {
+                block.fill(1);
+                kernels::scale(at, (64, 0, 4), black_box(&mut block));
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let taps = [-1, 4, -11, 40, 40, -11, 4, -1];
     for width in [8, 16, 32, 64] {
@@ -120,6 +169,7 @@ fn main() -> io::Result<()> {
             })?;
         }
     }
+    levels()?;
     blocks()?;
     let block: [[i16; 8]; 8] =
         std::array::from_fn(|y| std::array::from_fn(|x| ((x * 37 + y * 91) % 511) as i16 - 255));

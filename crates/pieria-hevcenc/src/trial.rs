@@ -6,7 +6,7 @@ use crate::pixels::{add, residual};
 use crate::sample::Sample;
 use crate::tables::chroma_qp;
 use crate::tables::contexts::CONTEXTS;
-use crate::transform::{Quantiser, forward, inverse};
+use crate::transform::{Quantiser, inverse};
 
 /// The samples of the largest coding unit.
 const MOST: usize = 64 * 64;
@@ -176,8 +176,7 @@ pub(crate) fn transform_block<'a, T: Sample>(
         return false;
     };
     residual(source, pred, n, levels);
-    forward(n, quantiser.depth, levels, &mut work.between);
-    if !quantiser.quantise(n, levels) {
+    if !quantiser.levels(n, levels, &mut work.between) {
         return false;
     }
     let Some(back) = work.residual.get_mut(..n * n) else {

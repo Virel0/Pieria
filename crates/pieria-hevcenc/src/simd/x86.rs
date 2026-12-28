@@ -9,9 +9,12 @@ use std::arch::x86_64::{
     _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
-use crate::transform::matrix;
+use crate::transform::{Scale, Step, matrix};
 
 mod interp;
+mod inverse;
+mod quantise;
+mod transform;
 
 /// Calls a function compiled for SSE4.1.
 macro_rules! checked {
@@ -30,6 +33,7 @@ pub(super) fn hadamard(block: &[[i16; 8]; 8]) -> u32 {
 }
 
 /// [`crate::transform::along_twin`] on x86-64, for lines of 8, 16 and 32.
+#[cfg(any(test, feature = "kernels"))]
 #[inline(always)]
 pub(super) fn along(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     checked!(along_sse41(n, shift, from, to));
@@ -57,6 +61,57 @@ pub(super) fn down_bytes(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &m
 #[inline(always)]
 pub(super) fn down_again(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     checked!(interp::down_again(from, taps, width, out));
+}
+
+/// [`crate::transform::forward_twin`] on x86-64, and with `step` [`crate::transform::Quantiser`]'s
+/// levels.
+#[inline(always)]
+pub(super) fn forward(
+    n: usize,
+    depth: u32,
+    step: Option<&Step>,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    match (n, block.first_chunk_mut()) {
+        (4, Some(block)) => checked!(transform::forward_4(depth, step, block)),
+        (8, _) => checked!(transform::forward::<8>(depth, step, block, scratch)),
+        (16, _) => checked!(transform::forward::<16>(depth, step, block, scratch)),
+        _ => checked!(transform::forward::<32>(depth, step, block, scratch)),
+    }
+}
+
+/// [`crate::transform::inverse_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    match (n, block.first_chunk_mut()) {
+        (4, Some(block)) => checked!(inverse::inverse_4(depth, block)),
+        (8, _) => checked!(inverse::inverse::<8>(depth, block, scratch)),
+        (16, _) => checked!(inverse::inverse::<16>(depth, block, scratch)),
+        _ => checked!(inverse::inverse::<32>(depth, block, scratch)),
+    }
+}
+
+/// [`crate::transform::Scale::twin`] on x86-64, for whole eights.
+#[inline(always)]
+pub(super) fn scale(scale: &Scale, block: &mut [i16]) {
+    checked!(quantise::scale(scale, block));
+}
+
+/// The eight numbers of an array.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load(from: &[i16; 8]) -> __m128i {
+    // SAFETY: the array holds the 16 bytes read.
+    unsafe { _mm_loadu_si128(from.as_ptr().cast()) }
+}
+
+/// Writes eight numbers to an array.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn store(v: __m128i, to: &mut [i16; 8]) {
+    // SAFETY: the array takes the 16 bytes written.
+    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), v) };
 }
 
 /// The four 32-bit lanes of `v` added up.
@@ -150,48 +205,54 @@ fn fold(line: &[i16], folded: &mut [[i16; 16]; 2]) -> bool {
     _mm_movemask_epi8(past) & 0xAAAA == 0
 }
 
-/// Each line's products with a basis function are added in pairs into 32 bits, which the
+/// [`along_line`] for each of the `n` lines of `from`.
+#[cfg(any(test, feature = "kernels"))]
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+    let lines = from.chunks_exact(n).zip(to.chunks_exact_mut(n));
+    for (from, to) in lines.take(n) {
+        along_line(n, shift, from, to);
+    }
+}
+
+/// A line's products with each basis function are added in pairs into 32 bits, which the
 /// transforms' numbers stay within; four functions' sums are brought into one register,
 /// rounded, and packed into 16 bits, which clamps them as the twin does. The functions read
 /// the same from both ends, every second one but for its sign: half the products do for a line
 /// of 16 or 32 that [`fold`]s.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+fn along_line(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     let round = _mm_set1_epi32(1 << (shift - 1));
     let by = _mm_cvtsi32_si128(shift as i32);
-    // SAFETY: each array holds the 16 bytes read.
-    let load = |eight: &[i16; 8]| unsafe { _mm_loadu_si128(eight.as_ptr().cast()) };
-    let lines = from.chunks_exact(n).zip(to.chunks_exact_mut(n)).take(n);
-    for (from, to) in lines {
-        let mut functions = matrix(n);
-        let mut folded = [[0; 16]; 2];
-        let [even, odd] = if n >= 16 && fold(from, &mut folded) {
-            folded
-                .each_ref()
-                .map(|half| half.get(..n / 2).unwrap_or_default())
-        } else {
-            [from, from]
+    let mut functions = matrix(n);
+    let mut folded = [[0; 16]; 2];
+    let [even, odd] = if n >= 16 && fold(from, &mut folded) {
+        folded
+            .each_ref()
+            .map(|half| half.get(..n / 2).unwrap_or_default())
+    } else {
+        [from, from]
+    };
+    for to in to.as_chunks_mut::<4>().0 {
+        let mut sum = |from: &[i16]| {
+            let function = functions.next().map_or(&[][..], |f| &f[..]);
+            let pairs = from
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(function.as_chunks::<8>().0);
+            pairs.fold(_mm_setzero_si128(), |sum, (a, b)| {
+                _mm_add_epi32(sum, _mm_madd_epi16(load(a), load(b)))
+            })
         };
-        for to in to.as_chunks_mut::<4>().0 {
-            let mut sum = |from: &[i16]| {
-                let function = functions.next().map_or(&[][..], |f| &f[..]);
-                let pairs = from
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(function.as_chunks::<8>().0);
-                pairs.fold(_mm_setzero_si128(), |sum, (a, b)| {
-                    _mm_add_epi32(sum, _mm_madd_epi16(load(a), load(b)))
-                })
-            };
-            let (a, b, c, d) = (sum(even), sum(odd), sum(even), sum(odd));
-            let all = _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
-            let all = _mm_sra_epi32(_mm_add_epi32(all, round), by);
-            let packed = _mm_packs_epi32(all, all);
-            // SAFETY: the array takes the 8 bytes written.
-            unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), packed) };
-        }
+        let (a, b, c, d) = (sum(even), sum(odd), sum(even), sum(odd));
+        let all = _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
+        let all = _mm_sra_epi32(_mm_add_epi32(all, round), by);
+        let packed = _mm_packs_epi32(all, all);
+        // SAFETY: the array takes the 8 bytes written.
+        unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), packed) };
     }
 }
 

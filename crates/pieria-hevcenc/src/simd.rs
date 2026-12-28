@@ -10,12 +10,15 @@
 //!
 //! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples of 8 bits, in 16-bit lanes,
 //!   a line to a register: down the columns, turned, and down again.
-//! - **The forward transform along lines** ([`along`]), as sums of products of 16-bit numbers
-//!   added in pairs, four results at a time, and **sums of absolute differences** ([`apart`])
-//!   of bytes, on x86-64, whose baseline instructions the compiler's vector code is held to.
+//! - **A residual's levels** ([`levels`]) and the way back ([`scale`], [`inverse`]), on x86-64:
+//!   the transforms eight columns at a time, as sums of products of 16-bit numbers added in
+//!   pairs, without the blocks, lines and columns that can't hold levels.
+//! - **Sums of absolute differences** ([`apart`]) of bytes, on x86-64, whose baseline
+//!   instructions the compiler's vector code is held to.
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
 //!   ([`down`]), and down again ([`down_again`]) of 16-bit numbers, on x86-64.
 
+use crate::transform::{Scale, Step};
 use crate::{inter, pixels, transform};
 
 #[cfg(target_arch = "aarch64")]
@@ -103,20 +106,54 @@ pub(crate) fn apart(at: Level, a: &[u8], b: &[u8]) -> u32 {
     }
 }
 
-/// [`transform::forward_twin`] with the instructions of `at`: on x86-64 the block's columns
-/// are made lines, so that both passes are [`along`] lines, and made columns again.
+/// [`transform::forward_twin`] with the instructions of `at`: the forward transform of the
+/// residual `block` of `depth` bits, `n` lines of `n`.
+#[cfg(any(test, feature = "kernels"))]
 #[inline(always)]
 pub(crate) fn forward(at: Level, n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     match at.0 {
         #[cfg(target_arch = "x86_64")]
-        Kind::Vector if n >= 8 => {
-            let log2 = n.ilog2();
-            transform::turn(n, block, scratch);
-            vector::along(n, log2 + depth - 9, scratch, block);
-            transform::turn(n, block, scratch);
-            vector::along(n, log2 + 6, scratch, block);
-        }
+        Kind::Vector => _ = vector::forward(n, depth, None, block, scratch),
         _ => transform::forward_twin(n, depth, block, scratch),
+    }
+}
+
+/// [`transform::levels_twin`] with the instructions of `at`: the levels of the residual
+/// `block`, and whether there are any.
+#[inline(always)]
+pub(crate) fn levels(
+    at: Level,
+    (n, depth): (usize, u32),
+    step: &Step,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::forward(n, depth, Some(step), block, scratch),
+        _ => transform::levels_twin((n, depth), step, block, scratch),
+    }
+}
+
+/// [`Scale::twin`] with the instructions of `at`: scales the levels `block`, a multiple of 8,
+/// back to coefficients.
+#[inline(always)]
+pub(crate) fn scale(at: Level, scale: &Scale, block: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::scale(scale, block),
+        _ => scale.twin(block),
+    }
+}
+
+/// [`transform::inverse_twin`] with the instructions of `at`: the inverse transform of the
+/// coefficients `block`, `n` lines of `n`.
+#[inline(always)]
+pub(crate) fn inverse(at: Level, n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::inverse(n, depth, block, scratch),
+        _ => transform::inverse_twin(n, depth, block, scratch),
     }
 }
 

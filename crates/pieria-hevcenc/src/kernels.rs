@@ -67,6 +67,30 @@ pub fn forward_at(at: Set, n: usize, block: &mut [i16], scratch: &mut [i16]) {
     simd::forward(at.0, n, 8, block, scratch);
 }
 
+/// The levels of a residual `n` across of samples of `depth` bits, by a coefficient's `scale`
+/// under 2^15, what is `add`ed to that product and the `bits` it is shifted down by, and whether
+/// there are any.
+pub fn levels(
+    at: Set,
+    (n, depth): (usize, u32),
+    [scale, add, bits]: [u32; 3],
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    let step = transform::Step { scale, add, bits };
+    simd::levels(at.0, (n, depth), &step, block, scratch)
+}
+
+/// Levels scaled back to coefficients: times `by`, and shifted `down`, rounded, then `up`.
+pub fn scale(at: Set, (by, down, up): (i32, u32, u32), block: &mut [i16]) {
+    simd::scale(at.0, &transform::Scale { by, down, up }, block);
+}
+
+/// The inverse transform of coefficients `n` across to a residual of `depth` bits.
+pub fn inverse_at(at: Set, (n, depth): (usize, u32), block: &mut [i16], scratch: &mut [i16]) {
+    simd::inverse(at.0, n, depth, block, scratch);
+}
+
 /// A block of lines of samples through an interpolation filter across, each line of `out`
 /// `width` numbers.
 pub fn across_block(at: Set, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {

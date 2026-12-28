@@ -178,3 +178,92 @@ fn blocks_are_interpolated_as_the_twins_do() {
         }
     }
 }
+
+/// A residual of `n` lines of `n`: noise within `most`, or that in some lines or columns, or a
+/// slope.
+fn residual(noise: &mut Noise, n: usize, most: i32) -> Vec<i16> {
+    let kind = noise.next() % 5;
+    let mask = noise.next();
+    (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let any = (noise.next() % (2 * most as u32 + 1)) as i32 - most;
+            match kind {
+                0 if mask >> (y % 16) & 1 != 0 => 0,
+                1 if mask >> (x % 16) & 1 != 0 => 0,
+                2 => (x as i32 - y as i32) * most / n as i32,
+                3 => most * (1 - 2 * (any & 1)),
+                _ => any,
+            }
+        })
+        .map(|v| v as i16)
+        .collect()
+}
+
+#[test]
+fn levels_are_the_whole_transforms() {
+    let mut noise = Noise(23);
+    for round in 0..rounds() * 2 {
+        let n = [4, 8, 16, 32][round % 4];
+        let depth = [8, 10][round / 4 % 2];
+        let quantiser = crate::transform::Quantiser {
+            qp: noise.next() % (52 + 6 * (depth - 8)),
+            depth,
+            round: [171, 341][round / 8 % 2],
+            bare: false,
+        };
+        // About as much as leaves a few levels, or none, or any.
+        let near = (1 << (quantiser.qp / 6).min(9)) * [1, 2, 4, 1000][round / 16 % 4];
+        let block = residual(&mut noise, n, near.clamp(1, (1 << depth) - 1));
+        let step = quantiser.step(n);
+        let mut whole = block.clone();
+        let mut scratch = vec![0; n * n];
+        transform::forward_twin(n, depth, &mut whole, &mut scratch);
+        let any = step.twin(&mut whole);
+        for at in sets() {
+            let mut ours = block.clone();
+            let left = levels(at, (n, depth), &step, &mut ours, &mut scratch);
+            assert_eq!(left, any, "{n} at {quantiser:?}, {at:?}");
+            assert!(!any || ours == whole, "{n} at {quantiser:?}, {at:?}");
+        }
+    }
+}
+
+#[test]
+fn the_way_back_is_the_twins() {
+    let mut noise = Noise(29);
+    for round in 0..rounds() * 2 {
+        let n = [4, 8, 16, 32][round % 4];
+        let depth = [8, 10][round / 4 % 2];
+        // Coefficients in one corner of any size, few or all of them, up to the largest.
+        let (wide, high) = (noise.next() as usize % n + 1, noise.next() as usize % n + 1);
+        let (one_in, most) = (1 + noise.next() % 6, 1 << (noise.next() % 16));
+        let block: Vec<i16> = (0..n * n)
+            .map(|i| {
+                let inside = i % n < wide && i / n < high && noise.next().is_multiple_of(one_in);
+                let any = (noise.next() % (2 * most + 1)) as i32 - most as i32;
+                if inside {
+                    any.clamp(-32768, 32767) as i16
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let shift = noise.next() % 12;
+        let by = Scale {
+            by: crate::tables::LEVEL_SCALE[round % 6],
+            down: 7u32.saturating_sub(shift),
+            up: shift.saturating_sub(7),
+        };
+        let all: Vec<[Vec<i16>; 2]> = sets()
+            .into_iter()
+            .map(|at| {
+                let [mut scaled, mut back] = [block.clone(), block.clone()];
+                scale(at, &by, &mut scaled);
+                inverse(at, n, depth, &mut back, &mut vec![0; n * n]);
+                [scaled, back]
+            })
+            .collect();
+        assert!(all.windows(2).all(|w| w[0] == w[1]), "{n}: {by:?}");
+    }
+}
