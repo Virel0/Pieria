@@ -4,11 +4,11 @@
 pub(crate) mod lanes;
 pub(crate) mod lines;
 
-use lanes::LINES;
 use lines::Strength;
 
 use crate::grid::{Grid, Mi};
 use crate::picture::{Picture, Plane, Sample};
+use crate::simd::{self, Job, Lanes};
 use crate::tables::sizes as t;
 use crate::tile::tokens::uv_tx_size;
 use crate::util::{idx, pair};
@@ -92,40 +92,78 @@ fn filter_size(mi: &Mi, e: Edge, plane: usize, sub: [usize; 2], grid: &Grid) -> 
 }
 
 /// Filters `len` lines, eight at most, across an edge: the first has `q0` at `at`, the
-/// samples of a line are `step` apart, and the lines `next` apart.
-fn filter_edge<T: Sample>(
+/// samples of a line are `step` apart, and the lines `next` apart (one of the two is 1).
+#[inline(always)]
+fn filter_edge<T: Sample, V: Lanes>(
+    has: V::Has,
     plane: &mut Plane<T>,
     at: usize,
     [step, next]: [usize; 2],
-    len: usize,
-    size: u8,
+    (len, size): (usize, u8),
     k: Strength,
 ) {
     let reach = if size == 2 { 8 } else { 4 };
     let Some(first) = at.checked_sub(reach * step) else {
         return;
     };
-    let mut v = [[0; LINES]; 16];
-    // Lane `j` of the lanes read holds, for each line, the sample `j` steps from the first.
-    for (j, lane) in v.iter_mut().skip(8 - reach).take(2 * reach).enumerate() {
-        let from = plane.data.get(first + j * step..).unwrap_or_default();
-        for (slot, &s) in lane.iter_mut().zip(from.iter().step_by(next)) {
-            *slot = s.get();
+    let from = |data: &[T], place: usize| T::lanes::<V>(has, data.get(place..).unwrap_or_default());
+    let mut v = [V::splat(has, 0); 16];
+    if step > 1 {
+        // A lane is eight samples of a row.
+        for (j, lane) in v.iter_mut().skip(8 - reach).take(2 * reach).enumerate() {
+            *lane = from(&plane.data, first + j * step);
         }
+        lanes::filter(has, &mut v, size, k);
+        let changed = match size {
+            0 => 2,
+            1 => 3,
+            _ => 7,
+        };
+        for (j, lane) in v.iter().enumerate().skip(8 - changed).take(2 * changed) {
+            let to = plane.data.get_mut(first + (j + reach - 8) * step..);
+            T::give(
+                *lane,
+                to.unwrap_or_default().get_mut(..len).unwrap_or_default(),
+            );
+        }
+        return;
     }
-    lanes::filter(&mut v, size, k);
-    let changed = match size {
-        0 => 2,
-        1 => 3,
-        _ => 7,
-    };
-    for (j, lane) in v.iter().enumerate().skip(8 - changed).take(2 * changed) {
-        let to = plane
-            .data
-            .get_mut(first + (j + reach - 8) * step..)
-            .unwrap_or_default();
-        for (slot, &value) in to.iter_mut().step_by(next).zip(lane).take(len) {
-            *slot = T::of(value);
+    // A line is a row of samples: each eight rows of eight turn into eight lanes.
+    for (block, lanes) in v
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .skip(2 - reach / 4)
+        .enumerate()
+    {
+        let rows: [usize; 8] = std::array::from_fn(|line| first + block * 8 + line * next);
+        let turned = V::turned(rows.map(|place| from(&plane.data, place)));
+        // Four samples each side sit in the middle of the sixteen lanes.
+        if reach == 4 {
+            let [a, b, c, d, e, f, g, h] = turned;
+            *lanes = [a, b, c, d, a, b, c, d];
+            v.iter_mut()
+                .skip(4)
+                .zip([a, b, c, d, e, f, g, h])
+                .for_each(|(to, lane)| *to = lane);
+            break;
+        }
+        *lanes = turned;
+    }
+    lanes::filter(has, &mut v, size, k);
+    for block in 0..reach / 4 {
+        let mut lanes = [V::splat(has, 0); 8];
+        let held = v.iter().skip(if reach == 4 { 4 } else { block * 8 });
+        lanes
+            .iter_mut()
+            .zip(held)
+            .for_each(|(to, lane)| *to = *lane);
+        for (line, row) in V::turned(lanes).into_iter().enumerate().take(len) {
+            let to = plane.data.get_mut(first + block * 8 + line * next..);
+            T::give(row, to.unwrap_or_default());
+        }
+        if reach == 4 {
+            break;
         }
     }
 }
@@ -140,8 +178,9 @@ fn row_of<'c, 'a>(cells: &'c Cells<'a>, r: usize) -> &'c [Option<&'a Mi>] {
 
 /// The superblock loop filter process (8.8.2) for both passes of `plane` of the superblock
 /// at (`row`, `col`), in 8x8 blocks.
-fn superblock<T: Sample>(
-    f: Frame<'_>,
+#[inline(always)]
+fn superblock<T: Sample, V: Lanes>(
+    (f, has): (Frame<'_>, V::Has),
     picture: &mut Picture<T>,
     plane: usize,
     [row, col]: [usize; 2],
@@ -217,8 +256,38 @@ fn superblock<T: Sample>(
                             continue;
                         };
                         let steps = if pass == 0 { [1, stride] } else { [stride, 1] };
-                        filter_edge(samples, at, steps, edge.len, size, k);
+                        filter_edge::<T, V>(has, samples, at, steps, (edge.len, size), k);
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The loop filter process (8.8) over rows of superblocks, as work on lanes.
+struct Rows<'a, 'p, T> {
+    f: Frame<'a>,
+    picture: &'p mut Picture<T>,
+    rows: (usize, usize),
+}
+
+impl<T: Sample> Job for Rows<'_, '_, T> {
+    #[inline(always)]
+    fn run<V: Lanes>(self, has: V::Has) {
+        let Self { f, picture, rows } = self;
+        for row in (rows.0 * 8..(rows.1 * 8).min(f.grid.rows)).step_by(8) {
+            for col in (0..f.grid.cols).step_by(8) {
+                let mut cells: Cells<'_> = [[None; 8]; 8];
+                for (r, cells) in cells.iter_mut().enumerate() {
+                    for (c, cell) in cells.iter_mut().enumerate() {
+                        *cell = f.grid.get(row + r, col + c).filter(|mi| mi.level > 0);
+                    }
+                }
+                if cells.as_flattened().iter().all(Option::is_none) {
+                    continue;
+                }
+                for plane in 0..3 {
+                    superblock::<T, V>((f, has), picture, plane, [row, col], &cells);
                 }
             }
         }
@@ -228,20 +297,5 @@ fn superblock<T: Sample>(
 /// The loop filter process (8.8) over the rows of superblocks from `rows.0` to before
 /// `rows.1`, in superblocks.
 pub(crate) fn filter_rows<T: Sample>(f: Frame<'_>, picture: &mut Picture<T>, rows: (usize, usize)) {
-    for row in (rows.0 * 8..(rows.1 * 8).min(f.grid.rows)).step_by(8) {
-        for col in (0..f.grid.cols).step_by(8) {
-            let mut cells: Cells<'_> = [[None; 8]; 8];
-            for (r, cells) in cells.iter_mut().enumerate() {
-                for (c, cell) in cells.iter_mut().enumerate() {
-                    *cell = f.grid.get(row + r, col + c).filter(|mi| mi.level > 0);
-                }
-            }
-            if cells.as_flattened().iter().all(Option::is_none) {
-                continue;
-            }
-            for plane in 0..3 {
-                superblock(f, picture, plane, [row, col], &cells);
-            }
-        }
-    }
+    simd::run(Rows { f, picture, rows });
 }
