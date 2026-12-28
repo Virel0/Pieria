@@ -357,9 +357,17 @@ Pieria already has, with no codec of its own:
   the full run's coding error. The run-in also settles `--compress` with releases up to 2 s
   (Melete's is 250 ms), not with 9 s, the most it takes: then most starts differ, by up to -20.8
   dBFS. A later run past the audio's end writes its segments without audio, as a run from the
-  first segment does, rather than being refused. A run numbers its fMP4 fragments and counts its
-  MPEG-TS packets from its own first segment, so a later run's segments carry the same pictures
-  and audio times in files that differ in those counters.
+  first segment does, rather than being refused. Decided 2026-12-27: such a run reads the sound
+  from a second and a half before its run-in, found as for audio without loss (below), and for more
+  codecs: AAC, AC-3, E-AC-3, MP1 to MP3 and Opus in Matroska, WebM, MP4 and QuickTime too. Why:
+  decoding from the stream's start still made a run wait longer the later it began. These decoders
+  settle within the second they're given. What a decoder makes up by itself, such as the noise AAC
+  and AC-3 can ask for, isn't the full run's there; frames of sound encoded with loss needn't be
+  the same bytes, only shown at the same times. AC-3 and the rest in AVI, Vorbis, and transport and
+  program streams are still decoded from their start. The first pictures are encoded while the
+  sound's run-in is; only writing the segment waits for it. A run numbers its fMP4 fragments and
+  counts its MPEG-TS packets from its own first segment, so a later run's segments carry the same
+  pictures and audio times in files that differ in those counters.
 - **Audio without loss** (`--audio-codec flac|alac`, in fMP4 or MP4): decoded, cut, folded down
   and compressed as for AAC, then encoded as `pieria convert` does: integers of up to 16 bits as
   16, wider ones and floats as 24 (ALAC keeps 32-bit integers whole), at the source's rate. Frame

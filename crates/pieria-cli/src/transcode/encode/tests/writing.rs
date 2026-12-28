@@ -56,8 +56,23 @@ impl Output for Waiting {
 /// Encodes three segments of five pictures into [`Waiting`], the encoder failing at the call
 /// `encoder_fails`: what it came to, and how many calls the encoder finished.
 fn encode_beside(fails: usize, encoder_fails: usize) -> (Result<Encoded, Failure>, usize) {
-    let starts = [0, 200 * MS, 400 * MS];
     let (tell, started) = mpsc::channel();
+    encode_into(
+        Box::new(Waiting { started, fails }),
+        None,
+        (tell, encoder_fails),
+    )
+}
+
+/// Encodes three segments of five pictures into `output` with `audio`, the encoder telling when
+/// each call starts and failing at the call numbered so: what it came to, and how many calls the
+/// encoder finished.
+fn encode_into(
+    output: Box<dyn Output>,
+    audio: Option<Queue>,
+    (tell, encoder_fails): (Sender<()>, usize),
+) -> (Result<Encoded, Failure>, usize) {
+    let starts = [0, 200 * MS, 400 * MS];
     let shape = Shape {
         aspect: None,
         size: SIZE,
@@ -75,8 +90,8 @@ fn encode_beside(fails: usize, encoder_fails: usize) -> (Result<Encoded, Failure
         colour: None,
         last: Some(2),
         cut: None,
-        output: Box::new(Waiting { started, fails }),
-        audio: None,
+        output,
+        audio,
         settled: None,
     };
     let fake = Fake {
@@ -125,4 +140,44 @@ fn a_failed_write_comes_before_what_the_encoder_met_after_it() {
     assert_eq!(calls, 1);
     let (done, _) = encode_beside(usize::MAX, 1);
     assert_eq!(done.unwrap_err().message, "the encoder failed");
+}
+
+/// An output that takes everything.
+struct Taking;
+
+impl Output for Taking {
+    fn set_streams(&mut self, _: VideoSetup, _: Option<AudioSetup>) {}
+    fn write(&mut self, _: &Segment<'_>, _: &ParameterSets) -> Result<(), Failure> {
+        Ok(())
+    }
+    fn finish(self: Box<Self>) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// The encoder starts while the audio is still on its way, as in a run from a later segment, whose
+/// audio's run-in takes a while.
+#[test]
+fn the_encoder_starts_before_the_audio_has_come() {
+    let (tell, started) = mpsc::channel();
+    let (send, receive) = mpsc::sync_channel(1);
+    let sound = std::thread::spawn(move || {
+        let waited = started.recv_timeout(Duration::from_secs(10));
+        let waited = waited.map_err(|_| Failure::new(3, "the encoder waited for the audio"));
+        if waited.is_ok() {
+            let setup = AudioSetup {
+                config: [0x11, 0x90],
+                sample_rate: 48_000,
+                channels: 2,
+                bit_rate: 192_000,
+                described: None,
+            };
+            send.send(Message::Setup(setup)).unwrap();
+        }
+        send.send(Message::End(waited)).unwrap();
+    });
+    let queue = Queue::new(receive);
+    let (done, calls) = encode_into(Box::new(Taking), Some(queue), (tell, usize::MAX));
+    assert_eq!((done.unwrap().segments, calls), (3, 3));
+    sound.join().unwrap();
 }

@@ -306,7 +306,7 @@ fn encode_all(
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
     let by = (encoder.api(), encoder.device());
-    let writing = Writing::start(encoding, by, (shape, 0))?;
+    let writing = Writing::new(encoding, by, (shape, 0));
     written(writing, first.ns, |last, parts| {
         encode_parts(encoder, (first, shape), last, (receive, back), parts)
     })
@@ -336,9 +336,6 @@ fn written(
     first_ns: i64,
     encode: impl FnOnce(Last<'_>, &SyncSender<Part>) -> Result<(), Failure>,
 ) -> Result<Encoded, Failure> {
-    if let Some(queue) = &mut writing.audio {
-        queue.start(first_ns)?;
-    }
     let (last, cut) = (writing.last, writing.cut);
     thread::scope(|scope| {
         // Nothing waits between the two: one part is written while the next is encoded, so what's
@@ -346,6 +343,8 @@ fn written(
         let (parts, written) = mpsc::sync_channel::<Part>(0);
         let writer = thread::Builder::new()
             .spawn_scoped(scope, move || {
+                // A later run's audio may take a while to come: the first part is encoded meanwhile.
+                writing.start(first_ns)?;
                 for part in written {
                     writing.write(part)?;
                 }

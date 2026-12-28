@@ -8,7 +8,7 @@ mod avi_audio;
 mod fallback;
 mod hevc;
 mod hosted;
-mod lost_audio;
+pub(super) mod lost_audio;
 mod mpeg2;
 mod processor;
 pub(super) mod program_streams;
