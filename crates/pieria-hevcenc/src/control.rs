@@ -32,9 +32,9 @@ fn tuning() -> Tuning {
 /// P pictures' quantiser at a constant `quality`, before what is predicted from each says more:
 /// that at which SSIM comes to what `libx265 -preset medium` has at the same `-crf` from 16 to
 /// 26, on the mean of 19 excerpts of film and animation
-/// (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-quality.md`).
+/// (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-dense.md`).
 fn base(quality: u8) -> f64 {
-    1.15 * f64::from(quality) - 0.1
+    1.09 * f64::from(quality)
 }
 
 /// How many times what a picture loses counts against what its prediction misses, when it is
