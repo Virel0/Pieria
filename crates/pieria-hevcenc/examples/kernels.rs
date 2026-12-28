@@ -1,0 +1,94 @@
+//! Times the encoder's inner loops:
+//! `cargo run --release -p pieria-hevcenc --features kernels --example kernels`.
+//!
+//! Prints the nanoseconds a call takes, the least of twenty runs.
+
+use std::hint::black_box;
+use std::io::{self, Write};
+use std::time::Instant;
+
+use pieria_hevcenc::kernels;
+
+/// Runs of a kernel that are timed, and in each how often it is called.
+const RUNS: usize = 20;
+const ROUNDS: usize = 20_000;
+
+fn time(name: &str, mut call: impl FnMut()) -> io::Result<()> {
+    let runs = (0..RUNS).map(|_| {
+        let start = Instant::now();
+        for _ in 0..ROUNDS {
+            call();
+        }
+        start.elapsed().as_nanos() as f64 / ROUNDS as f64
+    });
+    let least = runs.fold(f64::MAX, f64::min);
+    writeln!(io::stdout().lock(), "{name:24}{least:8.1}")
+}
+
+/// `count` samples that differ.
+fn samples(seed: u32, count: usize) -> Vec<u8> {
+    let mut s = seed;
+    let mut next = || {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (s >> 24) as u8
+    };
+    (0..count).map(|_| next()).collect()
+}
+
+fn main() -> io::Result<()> {
+    let taps = [-1, 4, -11, 40, 40, -11, 4, -1];
+    for width in [8, 16, 32, 64] {
+        let line = samples(1, width + 7);
+        let lines: Vec<Vec<u8>> = (0..8).map(|k| samples(k, width)).collect();
+        let lines: [&[u8]; 8] = std::array::from_fn(|k| lines.get(k).map_or(&[][..], |l| l));
+        let wide: Vec<Vec<i16>> = lines
+            .iter()
+            .map(|l| l.iter().map(|&v| i16::from(v) * 60 - 7000).collect())
+            .collect();
+        let wide: [&[i16]; 8] = std::array::from_fn(|k| wide.get(k).map_or(&[][..], |l| l));
+        let mut out = vec![0i16; width];
+        time(&format!("across {width}"), || {
+            kernels::across(black_box(&line), &taps, &mut out);
+        })?;
+        time(&format!("down {width}"), || {
+            kernels::down(black_box(&lines), &taps, &mut out);
+        })?;
+        time(&format!("down_wide {width}"), || {
+            kernels::down_wide(black_box(&wide), &taps, &mut out);
+        })?;
+        let (a, b) = (samples(3, width * width), samples(4, width * width));
+        time(&format!("sad {width}"), || {
+            black_box(kernels::sad(black_box(&a), &b, width));
+        })?;
+        let residual: Vec<i16> = a
+            .iter()
+            .zip(&b)
+            .map(|(&a, &b)| i16::from(a) - i16::from(b))
+            .collect();
+        time(&format!("satd {width}"), || {
+            black_box(kernels::satd(black_box(&residual), width));
+        })?;
+        if width <= 32 {
+            let mut scratch = vec![0i16; width * width];
+            let mut block = residual.clone();
+            time(&format!("forward {width}"), || {
+                block.copy_from_slice(&residual);
+                kernels::forward(width, black_box(&mut block), &mut scratch);
+            })?;
+            let levels: Vec<i16> = (0..width * width)
+                .map(|i| {
+                    if i % width < 4 && i / width < 4 {
+                        50
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            time(&format!("inverse {width}"), || {
+                block.copy_from_slice(&levels);
+                kernels::inverse(width, black_box(&mut block), &mut scratch);
+            })?;
+        }
+    }
+    Ok(())
+}

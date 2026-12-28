@@ -88,7 +88,12 @@ impl Reach {
 /// One line through an interpolation filter: each of `out` from eight samples of `from`
 /// starting at its own place.
 #[inline(always)]
-fn across<V: Copy + Into<i32>>(from: &[V], taps: &[i32; 8], shift: u32, out: &mut [i16]) {
+pub(crate) fn across<V: Copy + Into<i32>>(
+    from: &[V],
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i16],
+) {
     for (o, window) in out.iter_mut().zip(from.windows(8)) {
         let sum: i32 = window.iter().zip(taps).map(|(&v, &t)| v.into() * t).sum();
         *o = (sum >> shift) as i16;
@@ -96,19 +101,28 @@ fn across<V: Copy + Into<i32>>(from: &[V], taps: &[i32; 8], shift: u32, out: &mu
 }
 
 /// One line down through a filter: each of `out` from the samples at its place in eight
-/// `lines`.
+/// `lines`, each as long as `out`.
 #[inline(always)]
-fn down<V: Copy + Into<i32>>(lines: &[&[V]; 8], taps: &[i32; 8], shift: u32, out: &mut [i16]) {
-    let mut sums = [0i32; 72];
-    for (line, &tap) in lines.iter().zip(taps) {
-        if tap != 0 {
-            for (s, &v) in sums.iter_mut().zip(*line) {
-                *s += v.into() * tap;
-            }
-        }
-    }
-    for (o, &s) in out.iter_mut().zip(&sums) {
-        *o = (s >> shift) as i16;
+pub(crate) fn down<V: Copy + Into<i32>>(
+    lines: &[&[V]; 8],
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i16],
+) {
+    let [a, b, c, d, e, f, g, h] = *lines;
+    let [ta, tb, tc, td, te, tf, tg, th] = *taps;
+    let first = a.iter().zip(b).zip(c).zip(d);
+    let second = e.iter().zip(f).zip(g).zip(h);
+    for (o, ((((&a, &b), &c), &d), (((&e, &f), &g), &h))) in out.iter_mut().zip(first.zip(second)) {
+        let sum = a.into() * ta
+            + b.into() * tb
+            + c.into() * tc
+            + d.into() * td
+            + e.into() * te
+            + f.into() * tf
+            + g.into() * tg
+            + h.into() * th;
+        *o = (sum >> shift) as i16;
     }
 }
 

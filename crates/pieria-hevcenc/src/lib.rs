@@ -22,6 +22,9 @@ mod encoder;
 mod flow;
 mod inter;
 mod intra;
+#[cfg(feature = "kernels")]
+#[doc(hidden)]
+pub mod kernels;
 mod mvpred;
 mod params;
 mod picture;
