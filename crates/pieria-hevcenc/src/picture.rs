@@ -42,6 +42,9 @@ pub(crate) struct Picture<T> {
     pub(crate) lists: Lists,
     /// The most bits it may take, if it is held to any.
     pub(crate) most: u64,
+    /// How many steps finer than the picture each coding tree block of 64 is coded, line by
+    /// line as the look ahead has them, if any is.
+    pub(crate) finer: Vec<u8>,
     /// Its rows of coding tree blocks.
     pub(crate) rows: Vec<Shared<T>>,
     /// Each row as decoders reconstruct it, once the filters are through with it.
@@ -71,6 +74,7 @@ impl<T: Sample> Picture<T> {
             source,
             lists,
             most: u64::MAX,
+            finer: Vec::new(),
             rows: (0..rows)
                 .map(|_| Shared {
                     below: (0..columns).map(|_| OnceLock::new()).collect(),

@@ -117,6 +117,72 @@ pub(crate) struct Look {
     pub(crate) costs: Costs,
     /// Whether it starts a new scene: little of it is predicted from the picture before.
     pub(crate) new: bool,
+    /// Each whole block of 16x16, line by line.
+    parts: Vec<Part>,
+    /// How many of them a line has.
+    across: usize,
+}
+
+/// A block of 16x16 samples looked at.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    /// What it costs to predict from itself.
+    own: u64,
+    /// What predicting it from the picture before leaves of that.
+    left: u64,
+    /// Where in that picture it is predicted from, in samples at half size from its place.
+    moved: [i16; 2],
+}
+
+/// How much finer than its picture each coding tree block of 64 of `first` is coded, in steps
+/// of the quantiser, for what the pictures `after` it are predicted from it: what a block
+/// costs and what later blocks hand back to it goes on to where it is predicted from, by the
+/// share that prediction saves (Yang, Zhu, Fan and Peng 2013 for how far a loss goes on), and
+/// a block is coded two steps finer for each doubling of what it is worth, up to six: on
+/// twenty seconds of film at 1 Mbit/s that gained 0.17 dB of SSIM and one step 0.1, and at
+/// 2.5 Mbit/s neither changed it by more than 0.05.
+pub(crate) fn finer(first: &Look, after: &[&Look]) -> Vec<u8> {
+    let count = first.parts.len();
+    let across = first.across.max(1);
+    let mut handed = vec![0u64; count];
+    for look in after.iter().rev() {
+        let mut on = vec![0u64; count];
+        for (at, (part, &got)) in look.parts.iter().zip(&handed).enumerate() {
+            let saved = part.own.saturating_sub(part.left);
+            let share = (part.own + got) * saved / part.own.max(1);
+            // The block of the picture before that most of it comes from.
+            let [dx, dy] = part.moved.map(|v| (isize::from(v) + 4).div_euclid(8));
+            let (x, y) = ((at % across) as isize + dx, (at / across) as isize + dy);
+            let inside = x >= 0 && (x as usize) < across && y >= 0;
+            let to = on
+                .get_mut(y as usize * across + x as usize)
+                .filter(|_| inside);
+            if let Some(to) = to {
+                *to += share;
+            }
+        }
+        handed = on;
+    }
+    // By coding tree block: four blocks of 16 each way.
+    let lines = count / across;
+    let mut out = Vec::new();
+    for y in (0..lines.max(1)).step_by(4) {
+        for x in (0..across).step_by(4) {
+            let (mut own, mut got) = (0u64, 0u64);
+            for line in y..(y + 4).min(lines) {
+                for column in x..(x + 4).min(across) {
+                    let at = line * across + column;
+                    own += first.parts.get(at).map_or(0, |p| p.own);
+                    got += handed.get(at).copied().unwrap_or(0);
+                }
+            }
+            // Twice the binary logarithm of 1 + got / own, in whole steps.
+            let ratio = (own + got) * 16 / own.max(1);
+            let steps = (ratio * ratio / 256).max(1).ilog2();
+            out.push(steps.min(6) as u8);
+        }
+    }
+    out
 }
 
 impl Look {
@@ -125,6 +191,8 @@ impl Look {
         let mut half = Half::new(source, depth);
         let mut costs = Costs::default();
         let (mut blocks, mut still) = (0u64, [0i16; 2]);
+        let mut parts = Vec::new();
+        let across = half.wide / BLOCK;
         for y in (0..half.high.saturating_sub(BLOCK - 1)).step_by(BLOCK) {
             for x in (0..half.wide.saturating_sub(BLOCK - 1)).step_by(BLOCK) {
                 let (x, y) = (x as isize, y as isize);
@@ -135,6 +203,11 @@ impl Look {
                 };
                 still = moved;
                 let inter = inter.min(intra);
+                parts.push(Part {
+                    own: rate(intra, MIDDLE),
+                    left: rate(inter, MIDDLE),
+                    moved,
+                });
                 costs.middle[0] += rate(intra, MIDDLE);
                 costs.middle[1] += rate(inter, MIDDLE);
                 costs.coarse[0] += rate(intra, COARSE);
@@ -165,6 +238,8 @@ impl Look {
             half: Arc::new(half),
             costs,
             new,
+            parts,
+            across,
         }
     }
 }

@@ -352,6 +352,11 @@ impl<T: Sample> Core<'_, T> {
             if count < most && until_key.is_none() && !end {
                 return Ok(());
             }
+            // Held to a rate, a run waits for the pictures it is weighed against.
+            let ahead = if self.shape.deltas { plan::AHEAD } else { 0 };
+            if self.waiting.len() < count + ahead && until_key.is_none() && !end {
+                return Ok(());
+            }
             self.group(count)?;
         }
     }

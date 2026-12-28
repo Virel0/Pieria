@@ -31,6 +31,14 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     if !hold.deltas || pic.most == u64::MAX {
         return hold;
     }
+    // Finer where later pictures are predicted from the block.
+    let across = (pic.shape.coded[0] / 16).div_ceil(4).max(1);
+    let finer = pic
+        .finer
+        .get(r * across + column)
+        .filter(|_| column < across);
+    let finer = finer.copied().unwrap_or(0);
+    hold.qp = hold.qp.saturating_sub(finer);
     let columns = pic.shape.columns();
     let (mut bits, mut done) = (row.coder.bits(), column as u64);
     for up in 1..=r {

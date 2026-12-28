@@ -9,10 +9,14 @@ use pieria_videnc::rate::{Load, Role};
 use super::{Core, Waiting};
 use crate::control::load;
 use crate::flow::Job;
+use crate::look::{Look, finer};
 use crate::mvpred::Lists;
 use crate::params::{Header, Kept, Kind};
 use crate::picture::Picture;
 use crate::sample::Sample;
+
+/// How many pictures that wait a picture is weighed against for what they are predicted from.
+pub(super) const AHEAD: usize = 8;
 
 /// A B picture others aren't predicted from.
 const B: Role = Role::B { reference: false };
@@ -130,6 +134,7 @@ impl<T: Sample> Core<'_, T> {
             self.work_until(|| owed.coded())?;
             self.steer.heard();
         }
+        let header_is_reference = header.kind != Kind::B;
         let role = match (header.key, header.kind) {
             (true, _) => Role::Key,
             (_, Kind::B) => Role::B {
@@ -165,6 +170,12 @@ impl<T: Sample> Core<'_, T> {
         };
         let mut picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
         picture.most = bits;
+        if header_is_reference && self.shape.deltas {
+            // What the pictures that wait, up to the next key picture, are predicted from.
+            let later = self.waiting.iter().take_while(|w| !w.key).take(AHEAD);
+            let later: Vec<&Look> = later.map(|w| &w.look).collect();
+            picture.finer = finer(&waiting.look, &later);
+        }
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));
         self.steer.sent(&picture);
