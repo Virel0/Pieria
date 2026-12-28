@@ -57,7 +57,7 @@ fn samples_are_sorted_and_offset_as_the_specification_has_it() {
                 let line = |y: Option<usize>| y.and_then(|y| rec.get(y)).map_or(&[][..], |l| l);
                 let around = [line(y.checked_sub(1)), line(Some(y)), line(Some(y + 1))];
                 lines::sum(&mut sums, source[y], around, reach);
-                for class in 0..4 {
+                for (class, expected) in expected.iter_mut().enumerate() {
                     let mut out = rec[y][1..].to_vec();
                     let mut wanted = out.clone();
                     let plan = Plan {
@@ -69,7 +69,7 @@ fn samples_are_sorted_and_offset_as_the_specification_has_it() {
                         if let Some(k) = category(&rec, [x, y], class) {
                             let v = i32::from(rec[y][x + 1]);
                             wanted[x] = (v + i32::from(by[k])).clamp(0, 1023) as u16;
-                            let sum = &mut expected[class][k];
+                            let sum = &mut expected[k];
                             sum.count += 1;
                             sum.above += i32::from(source[y][x]) - v;
                         }

@@ -35,6 +35,36 @@ fn samples(seed: u32, count: usize) -> Vec<u8> {
     (0..count).map(|_| next()).collect()
 }
 
+/// Interpolation of whole blocks with each instruction set.
+fn blocks() -> io::Result<()> {
+    let filters = [
+        ("luma", [-1, 4, -11, 40, 40, -11, 4, -1]),
+        ("chroma", [0, 0, -4, 36, 36, -4, 0, 0]),
+    ];
+    for (name, taps) in filters {
+        for width in [4, 8, 16, 32, 64] {
+            let long = width + 16;
+            let bytes = samples(5, long * (width + 7));
+            let lines: Vec<&[u8]> = bytes.chunks_exact(long).collect();
+            let words = bytes.iter().map(|&v| i16::from(v) * 60 - 7000);
+            let words: Vec<i16> = words.take(width * (width + 7)).collect();
+            let mut out = vec![0i16; width * width];
+            for at in kernels::sets() {
+                time(&format!("{name} across {width}x{width} {at:?}"), || {
+                    kernels::across_block(at, black_box(&lines), black_box(&taps), width, &mut out);
+                })?;
+                time(&format!("{name} down {width}x{width} {at:?}"), || {
+                    kernels::down_block(at, black_box(&lines), black_box(&taps), width, &mut out);
+                })?;
+                time(&format!("{name} down again {width}x{width} {at:?}"), || {
+                    kernels::down_again(at, black_box(&words), black_box(&taps), width, &mut out);
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let taps = [-1, 4, -11, 40, 40, -11, 4, -1];
     for width in [8, 16, 32, 64] {
@@ -48,13 +78,13 @@ fn main() -> io::Result<()> {
         let wide: [&[i16]; 8] = std::array::from_fn(|k| wide.get(k).map_or(&[][..], |l| l));
         let mut out = vec![0i16; width];
         time(&format!("across {width}"), || {
-            kernels::across(black_box(&line), &taps, &mut out);
+            kernels::across(black_box(&line), black_box(&taps), &mut out);
         })?;
         time(&format!("down {width}"), || {
-            kernels::down(black_box(&lines), &taps, &mut out);
+            kernels::down(black_box(&lines), black_box(&taps), &mut out);
         })?;
         time(&format!("down_wide {width}"), || {
-            kernels::down_wide(black_box(&wide), &taps, &mut out);
+            kernels::down_wide(black_box(&wide), black_box(&taps), &mut out);
         })?;
         let (a, b) = (samples(3, width * width), samples(4, width * width));
         time(&format!("sad {width}"), || {
@@ -90,6 +120,7 @@ fn main() -> io::Result<()> {
             })?;
         }
     }
+    blocks()?;
     let block: [[i16; 8]; 8] =
         std::array::from_fn(|y| std::array::from_fn(|x| ((x * 37 + y * 91) % 511) as i16 - 255));
     let bytes = samples(9, 128);

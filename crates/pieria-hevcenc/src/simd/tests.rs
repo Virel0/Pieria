@@ -126,3 +126,55 @@ fn the_forward_transform_is_the_twins() {
         assert!(all.windows(2).all(|w| w[0] == w[1]), "{n} at {depth} bits");
     }
 }
+
+/// The filters there are, chroma's in the middle of eight taps.
+fn filters() -> Vec<[i32; 8]> {
+    let luma = crate::tables::LUMA_TAPS.iter().skip(1);
+    let chroma = crate::tables::CHROMA_TAPS.iter().skip(1);
+    let chroma = chroma.map(|&[a, b, c, d]| [0, 0, a, b, c, d, 0, 0]);
+    let all = luma.copied().chain(chroma);
+    all.map(|taps| taps.map(i32::from)).collect()
+}
+
+#[test]
+fn blocks_are_interpolated_as_the_twins_do() {
+    let mut noise = Noise(17);
+    let filters = filters();
+    for round in 0..rounds() / 2 {
+        let width = [4, 8, 10, 16, 18, 32, 34, 64, 66, 2, 13][round % 11];
+        let height = [4, 8, 10, 16, 18, 7][noise.next() as usize % 6];
+        let taps = &filters[round % filters.len()];
+        // Lines that end where the filter's samples do, or up to 16 samples later.
+        let long = width + 7 + noise.next() as usize % 17;
+        let extreme = round % 5 == 0;
+        let samples: Vec<u8> = (0..long * (height + 7))
+            .map(|_| match noise.next() {
+                v if extreme => 255 * (v & 1) as u8,
+                v => v as u8,
+            })
+            .collect();
+        let lines: Vec<&[u8]> = samples.chunks_exact(long).collect();
+        let short: Vec<&[u8]> = lines.iter().map(|l| &l[..width + round % 2]).collect();
+        let words: Vec<i16> = (0..width * (height + 7))
+            .map(|_| match noise.next() {
+                v if extreme => [i16::MIN, i16::MAX][(v & 1) as usize],
+                v => v as i16,
+            })
+            .collect();
+        let all: Vec<[Vec<i16>; 3]> = sets()
+            .into_iter()
+            .map(|at| {
+                let mut out = [(); 3].map(|()| vec![7; width * height]);
+                across(at, &lines, taps, width, &mut out[0]);
+                down(at, &short, taps, width, &mut out[1]);
+                down_again(at, &words, taps, width, &mut out[2]);
+                out
+            })
+            .collect();
+        for w in all.windows(2) {
+            for (way, (a, b)) in w[0].iter().zip(&w[1]).enumerate() {
+                assert!(a == b, "{width}x{height}, {taps:?}, way {way}");
+            }
+        }
+    }
+}

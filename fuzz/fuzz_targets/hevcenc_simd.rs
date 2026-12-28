@@ -1,12 +1,27 @@
 //! Runs pieria-hevcenc's vector code and its twins in plain Rust on any bytes and checks they
 //! agree, bit for bit: the Hadamard sum of 8x8 differences of samples, the sum of absolute
-//! differences of two lines of any length, and the forward transform along the lines of blocks
-//! of 4 to 32 at any rounding.
+//! differences of two lines of any length, the forward transform along the lines of blocks of 4
+//! to 32 at any rounding, and interpolation of blocks of any width up to 66 with each filter of
+//! the specification, across, down, and down again of any numbers.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_hevcenc::kernels::{self, Set};
+
+/// The filters of tables 8-11 and 8-12, chroma's in the middle of eight taps.
+const TAPS: [[i32; 8]; 10] = [
+    [-1, 4, -10, 58, 17, -5, 1, 0],
+    [-1, 4, -11, 40, 40, -11, 4, -1],
+    [0, 1, -5, 17, 58, -10, 4, -1],
+    [0, 0, -2, 58, 10, -2, 0, 0],
+    [0, 0, -4, 54, 16, -2, 0, 0],
+    [0, 0, -6, 46, 28, -4, 0, 0],
+    [0, 0, -4, 36, 36, -4, 0, 0],
+    [0, 0, -4, 28, 46, -6, 0, 0],
+    [0, 0, -2, 16, 54, -4, 0, 0],
+    [0, 0, -2, 10, 58, -2, 0, 0],
+];
 
 /// What `of` gives, which must be the same with every instruction set.
 fn same<T: PartialEq + std::fmt::Debug>(of: impl Fn(Set) -> T) {
@@ -23,7 +38,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut sample = || bytes.next().unwrap_or(0);
-    match what % 3 {
+    match what % 4 {
         0 => {
             // Differences of samples of 8 bits, as the kernel is for.
             let block = [(); 8].map(|_| [(); 8].map(|_| i16::from(sample()) - i16::from(sample())));
@@ -33,6 +48,29 @@ fuzz_target!(|data: &[u8]| {
             let a: Vec<u8> = (0..how).map(|_| sample()).collect();
             let b: Vec<u8> = (0..how.rotate_left(3)).map(|_| sample()).collect();
             same(|at| kernels::apart(at, &a, &b));
+        }
+        2 => {
+            let (width, height) = (1 + usize::from(how) % 66, 1 + usize::from(what >> 2) % 18);
+            let filter = sample();
+            let taps = match TAPS.get(usize::from(filter % 10)) {
+                Some(taps) => *taps,
+                None => return,
+            };
+            // Lines that end with the last sample a filter reads, or up to 15 later.
+            let long = width + 7 + usize::from(filter >> 4);
+            let samples: Vec<u8> = (0..long * (height + 7)).map(|_| sample()).collect();
+            let lines: Vec<&[u8]> = samples.chunks_exact(long).collect();
+            let narrow: Vec<&[u8]> = lines.iter().filter_map(|l| l.get(7..)).collect();
+            let two = |s: &mut dyn FnMut() -> u8| i16::from_le_bytes([s(), s()]);
+            let words: Vec<i16> = (0..width * (height + 7)).map(|_| two(&mut sample)).collect();
+            same(|at| {
+                let mut out = [(); 3].map(|()| vec![0; width * height]);
+                let [across, down, again] = &mut out;
+                kernels::across_block(at, &lines, &taps, width, across);
+                kernels::down_block(at, &narrow, &taps, width, down);
+                kernels::down_again(at, &words, &taps, width, again);
+                out
+            });
         }
         _ => {
             let n = 4usize << (how & 3);

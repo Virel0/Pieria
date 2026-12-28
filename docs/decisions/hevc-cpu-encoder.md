@@ -85,15 +85,22 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
 - **Inner loops are plain Rust shaped for the compiler's vector code, and timed one by one**
   by the `kernels` example. Interpolation down a block sums its eight lines place by place;
   predictions are rounded, averaged and added within 16 bits and levels worked out in 32, as
-  x86-64's baseline instructions have no minimum, maximum or product for wider lanes. Kernels
-  written by hand for interpolation lost to these by 2 to 3 times on both machines.
+  x86-64's baseline instructions have no minimum, maximum or product for wider lanes. NEON
+  written by hand for interpolation, a line at a time, lost to these.
 - **Vector code by hand** (`simd.md`), each with a twin, a test and a place in the
   `hevcenc_simd` fuzz target, only where the benchmark showed a gain: Hadamard sums of 8x8
   differences in 16-bit lanes with NEON and SSE4.1 (2.5 and 6 times the twin's speed), and on
-  x86-64 sums of absolute differences by 16 bytes and the forward transform as sums of
-  products added in pairs (3 times). The same code compiled a second time for SSE4.1 gained
+  x86-64 sums of absolute differences by 16 bytes, the forward transform as sums of products
+  added in pairs (3 times) and interpolation. The same code compiled a second time for SSE4.1 gained
   the transforms nothing, and summing a block's differences inside one such function no more
   than line by line.
+- **Interpolation on x86-64 takes a whole block,** in strips of eight columns, or of four for
+  the second of two filters, each down every line before the next: bytes times bytes added in
+  pairs across, and down with each line laid beside the next once. That is 4 to 10 times the
+  twin's speed on blocks of 8 to 64, and 17 to 21 % less time to encode. An earlier trial a line
+  at a time was recorded as losing by three times, but the benchmark had let the compiler know
+  the filter's taps, which an encoder's don't; timed again without that, the twin takes 273 ns
+  for a line of 64 and not 33. Samples of 10 bits still go through the twin.
 - **A block's quarters aren't tried where its worst part is predicted well:** where the 8x8
   samples that a prediction from another picture leaves most of leave under a fifth of a
   quantiser's step a sample after a Hadamard transform. That saved 7 % of the instructions for

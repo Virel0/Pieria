@@ -7,6 +7,7 @@ use crate::cu::{Motion, Mv};
 use crate::mvpred::Lists;
 use crate::plane::Strip;
 use crate::sample::Sample;
+use crate::simd;
 use crate::tables::{CHROMA_TAPS, LUMA_TAPS};
 
 /// How far past a block's sides its prediction reads, and a little more, so that chroma's
@@ -142,6 +143,45 @@ pub(crate) fn down<V: Copy + Into<i32>>(
     }
 }
 
+/// A block through a filter across: each line of `out`, `width` samples, by [`across`].
+#[inline(always)]
+pub(crate) fn across_twin<V: Copy + Into<i32>>(
+    lines: &[&[V]],
+    taps: &[i32; 8],
+    shift: u32,
+    width: usize,
+    out: &mut [i16],
+) {
+    for (line, out) in lines.iter().zip(out.chunks_exact_mut(width)) {
+        across(line, taps, shift, out);
+    }
+}
+
+/// A block through a filter down: each line of `out`, `width` samples, by [`down`] from eight
+/// of `lines`, starting at its own.
+#[inline(always)]
+pub(crate) fn down_twin<V: Copy + Into<i32>>(
+    lines: &[&[V]],
+    taps: &[i32; 8],
+    shift: u32,
+    width: usize,
+    out: &mut [i16],
+) {
+    for (lines, out) in lines.array_windows::<8>().zip(out.chunks_exact_mut(width)) {
+        down(lines, taps, shift, out);
+    }
+}
+
+/// The same of the lines another filter left in `from`, `width` numbers each.
+#[inline(always)]
+pub(crate) fn again_twin(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    for (j, out) in out.chunks_exact_mut(width).enumerate() {
+        let line = |k: usize| from.get((j + k) * width..(j + k + 1) * width);
+        let lines: [&[i16]; 8] = std::array::from_fn(|k| line(k).unwrap_or_default());
+        down(&lines, taps, 6, out);
+    }
+}
+
 /// What a block is predicted with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct From<'a, T> {
@@ -192,44 +232,31 @@ impl<T: Sample> From<'_, T> {
             let line = self.reference.line(self.plane, top + k as isize);
             line.get(first..).unwrap_or_default()
         });
-        let line = |k: usize| lines.get(k).copied().unwrap_or_default();
         let (early, late) = (self.depth - 8, 14 - self.depth);
         let (across_taps, down_taps) = (taps(fx), taps(fy));
-        let outs = out.chunks_exact_mut(width).take(height).enumerate();
+        let out = out.get_mut(..width * height).unwrap_or_default();
         match (fx, fy) {
             (0, 0) => {
-                for (j, out) in outs {
-                    let from = line(j + 3).get(3..).unwrap_or_default();
+                for (from, out) in lines.iter().skip(3).zip(out.chunks_exact_mut(width)) {
+                    let from = from.get(3..).unwrap_or_default();
                     for (o, &v) in out.iter_mut().zip(from) {
                         *o = (Into::<i32>::into(v) << late) as i16;
                     }
                 }
             }
             (_, 0) => {
-                for (j, out) in outs {
-                    across(line(j + 3), &across_taps, early, out);
-                }
+                let lines = lines.get(3..).unwrap_or_default();
+                T::across(lines, &across_taps, early, width, out);
             }
             (0, _) => {
-                for (j, out) in outs {
-                    let lines: [&[T]; 8] =
-                        std::array::from_fn(|k| line(j + k).get(3..).unwrap_or_default());
-                    down(&lines, &down_taps, early, out);
-                }
+                let lines = lines.map(|line| line.get(3..).unwrap_or_default());
+                let lines = lines.get(..height + 7).unwrap_or_default();
+                T::down(lines, &down_taps, early, width, out);
             }
             _ => {
                 scratch.resize(width * (height + 7), 0);
-                for (j, to) in scratch.chunks_exact_mut(width).enumerate().take(height + 7) {
-                    across(line(j), &across_taps, early, to);
-                }
-                for (j, out) in outs {
-                    let lines: [&[i16]; 8] = std::array::from_fn(|k| {
-                        scratch
-                            .get((j + k) * width..(j + k + 1) * width)
-                            .unwrap_or_default()
-                    });
-                    down(&lines, &down_taps, 6, out);
-                }
+                T::across(&lines, &across_taps, early, width, scratch);
+                simd::down_again(simd::level(), scratch, &down_taps, width, out);
             }
         }
     }

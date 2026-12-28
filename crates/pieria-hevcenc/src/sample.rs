@@ -2,6 +2,7 @@
 
 use std::fmt::Debug;
 
+use crate::inter::{across_twin, down_twin};
 use crate::pixels::apart_twin;
 use crate::simd::{self, Level};
 
@@ -20,6 +21,10 @@ pub(crate) trait Sample:
     fn write(self, depth: u32, out: &mut Vec<u8>);
     /// The sum of the absolute differences of two lines, as long as the shorter.
     fn apart(at: Level, a: &[Self], b: &[Self]) -> u32;
+    /// [`across_twin`], for samples of `shift` bits more than 8.
+    fn across(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]);
+    /// [`down_twin`], likewise.
+    fn down(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]);
 }
 
 impl Sample for u8 {
@@ -43,6 +48,16 @@ impl Sample for u8 {
     #[inline(always)]
     fn apart(at: Level, a: &[Self], b: &[Self]) -> u32 {
         simd::apart(at, a, b)
+    }
+
+    #[inline(always)]
+    fn across(lines: &[&[Self]], taps: &[i32; 8], _shift: u32, width: usize, out: &mut [i16]) {
+        simd::across(simd::level(), lines, taps, width, out);
+    }
+
+    #[inline(always)]
+    fn down(lines: &[&[Self]], taps: &[i32; 8], _shift: u32, width: usize, out: &mut [i16]) {
+        simd::down(simd::level(), lines, taps, width, out);
     }
 }
 
@@ -70,5 +85,15 @@ impl Sample for u16 {
     #[inline(always)]
     fn apart(_at: Level, a: &[Self], b: &[Self]) -> u32 {
         apart_twin(a, b)
+    }
+
+    #[inline(always)]
+    fn across(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]) {
+        across_twin(lines, taps, shift, width, out);
+    }
+
+    #[inline(always)]
+    fn down(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]) {
+        down_twin(lines, taps, shift, width, out);
     }
 }

@@ -11,6 +11,8 @@ use std::arch::x86_64::{
 
 use crate::transform::matrix;
 
+mod interp;
+
 /// Calls a function compiled for SSE4.1.
 macro_rules! checked {
     ($call:expr) => {
@@ -37,6 +39,24 @@ pub(super) fn along(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
 #[inline(always)]
 pub(super) fn apart(a: &[u8], b: &[u8]) -> u32 {
     checked!(apart_sse41(a, b))
+}
+
+/// [`crate::inter::across_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn across(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::across(lines, taps, width, out));
+}
+
+/// [`crate::inter::down_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn down_bytes(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::down(lines, taps, width, out));
+}
+
+/// [`crate::inter::again_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn down_again(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::down_again(from, taps, width, out));
 }
 
 /// The four 32-bit lanes of `v` added up.
