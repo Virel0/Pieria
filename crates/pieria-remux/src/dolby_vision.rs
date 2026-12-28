@@ -6,7 +6,7 @@
 use pieria_core::Error;
 use pieria_fmp4::DolbyVision;
 use pieria_headers::dolby_vision::{self, DolbyVisionConfig, rpu};
-use pieria_probe::Codec;
+use pieria_probe::{Codec, Details};
 
 use crate::{File, Packet, Role, Streams, Tracks};
 
@@ -31,6 +31,13 @@ impl To81 {
     ) -> Result<Option<Self>, Error> {
         if !streams.dolby_vision_to_81 || streams.video.codec != Codec::Hevc {
             return Ok(None);
+        }
+        let described =
+            matches!(&streams.video.details, Details::Video(v) if v.dolby_vision.is_some());
+        if matches!(file, File::Ts(_)) && described {
+            return Err(unsupported(
+                "converting Dolby Vision from a transport stream",
+            ));
         }
         if other_layer_track(file, tracks.video) {
             return Err(unsupported(
@@ -157,8 +164,8 @@ pub(crate) fn source_record(
             let config = entry.atom(b"hvcC").map(<[u8]>::to_vec).unwrap_or_default();
             mp4_record(entry).map(|dv| (dv, config))
         }
-        // AVI has no place for Dolby Vision's record, and nothing is copied from a transport
-        // or program stream.
+        // AVI has no place for Dolby Vision's record, keeping it from a transport stream is
+        // refused, and nothing is copied from a program stream.
         File::Avi(..) | File::Ts(_) | File::Ps(_) => None,
     })
 }

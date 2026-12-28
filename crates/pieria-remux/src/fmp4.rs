@@ -34,6 +34,10 @@ pub struct Fmp4 {
     /// Where each track's last fragment ended, in the output's ticks: the next one starts
     /// there, as ffmpeg's fragments do.
     ends: [Option<i64>; 2],
+    /// Whether each fragment starts at its first frame's own time instead: a transport stream's
+    /// frames all have one, so that a copy from a later segment has the full copy's times, and
+    /// what comes after a gap stays in its place.
+    own_times: bool,
 }
 
 /// What the copy's tracks are, from the probe report and the source.
@@ -87,6 +91,7 @@ impl Fmp4 {
             sequence: 1,
             out: Vec::new(),
             ends: [None; 2],
+            own_times: matches!(file, File::Ts(_)),
         })
     }
 
@@ -171,6 +176,7 @@ impl Fmp4 {
             .get(track)
             .copied()
             .flatten()
+            .filter(|_| !self.own_times)
             .unwrap_or_else(|| at(decode(first)));
         let mut samples = Vec::with_capacity(frames.len());
         let mut start = base;
@@ -178,6 +184,9 @@ impl Fmp4 {
             let own = decode(f);
             let end = match frames.get(i + 1) {
                 Some(next) => at(decode(next)),
+                None if self.own_times => {
+                    at(own.saturating_add(i64::try_from(f.duration).unwrap_or(i64::MAX)))
+                }
                 // Its duration is moved to the output's ticks on its own, as ffmpeg moves it.
                 None => at(own).saturating_add(rescale(
                     i64::try_from(f.duration).unwrap_or(i64::MAX),
@@ -266,7 +275,13 @@ fn video_setup<S: Source + ?Sized>(
                 "copying video other than H.264 or HEVC from AVI",
             ));
         }
-        File::Ts(_) => return Err(unsupported("copying video from a transport stream")),
+        File::Ts(_) if v.dolby_vision.is_some() && streams.dolby_vision => {
+            return Err(unsupported("keeping Dolby Vision from a transport stream"));
+        }
+        File::Ts(ts) => (
+            crate::input::transport::copy::record(source, ts, id, limits)?,
+            None,
+        ),
         File::Ps(_) => return Err(unsupported("copying video from a program stream")),
     };
     // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
@@ -360,7 +375,11 @@ pub(crate) fn audio_setup<S: Source + ?Sized>(
             }
             matroska_audio(&stream.codec, extra, first)?
         }
-        File::Ts(_) => return Err(unsupported("copying audio from a transport stream")),
+        File::Ts(ts) => {
+            let (first, config) =
+                crate::input::transport::copy::audio_setup(source, ts, stream, limits)?;
+            matroska_audio(&stream.codec, &config, || Ok(first))?
+        }
         File::Ps(_) => return Err(unsupported("copying audio from a program stream")),
     };
     let sample_size = match &codec {

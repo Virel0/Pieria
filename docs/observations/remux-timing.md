@@ -60,3 +60,22 @@ decode times out from the frames from there, as ffmpeg does, but places and time
 the copy from the start does: in all four files, its second segment from a restart equals its
 second segment from the start, and in the HEVC Matroska file that is ffmpeg's copy from the
 start, frame for frame.
+
+## Copying from a transport stream
+
+Observed with ffmpeg 9.0.2 on 2026-12-27, on generated files of H.264 or HEVC with AAC, AC-3, E-AC-3,
+MP2, MP3 or AAC in LATM, one of them starting in the middle of a group of pictures and others with
+three transport packets overwritten.
+
+- Every frame keeps its time in the file, moved on by the muxer's 1.4 s in MPEG-TS. Audio is written
+  frame by frame, however the source's packets cut it, and an audio frame decoded before a keyframe
+  is in the segment before it, as in copies from other files.
+- Pictures before the first keyframe are left out. The audio beside them is kept, in the first
+  segment.
+- In MPEG-TS the access units are the source's, delimiter and parameter sets included. In fMP4,
+  H.264 samples keep both, and HEVC samples (`hvc1`) keep the delimiter and lose the parameter sets.
+- AAC goes into fMP4 only with ffmpeg's `aac_adtstoasc` filter, which takes the ADTS headers off.
+- Where packets were overwritten, ffmpeg's copy decoded to as many pictures and audio frames as
+  Pieria's. In two of the six pictures hit in one file it also dropped one or two undamaged
+  transport packets after the damage, which Pieria keeps, so those pictures and the ones predicted
+  from them decode differently.

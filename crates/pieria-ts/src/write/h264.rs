@@ -18,6 +18,21 @@ const SPS: u8 = 7;
 const PPS: u8 = 8;
 const AUD: u8 = 9;
 
+/// What goes before the Annex B access unit `frame`: a delimiter, unless it starts with one.
+pub(super) fn delimiter_before(frame: &[u8]) -> &'static [u8] {
+    match first_unit(frame) {
+        Some(header) if header & 0x1F == AUD => &[],
+        _ => &DELIMITER,
+    }
+}
+
+/// The first byte of the first NAL unit of `frame`, which start codes come before.
+pub(super) fn first_unit(frame: &[u8]) -> Option<u8> {
+    let zeros = frame.iter().take_while(|&&b| b == 0).count();
+    let start = frame.get(zeros).filter(|&&b| zeros >= 2 && b == 1);
+    start.and_then(|_| frame.get(zeros + 1).copied())
+}
+
 /// Turns one H.264 stream's frames into Annex B access units.
 #[derive(Debug, Clone)]
 pub(super) struct AnnexB {

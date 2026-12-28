@@ -19,6 +19,14 @@ const START: [u8; 4] = [0, 0, 0, 1];
 /// NAL unit types (H.265, table 7-1): the access unit delimiter.
 const AUD: u8 = 35;
 
+/// What goes before the Annex B access unit `frame`: a delimiter, unless it starts with one.
+pub(super) fn delimiter_before(frame: &[u8]) -> &'static [u8] {
+    match super::h264::first_unit(frame) {
+        Some(header) if (header >> 1) & 0x3F == AUD => &[],
+        _ => &DELIMITER,
+    }
+}
+
 /// The NAL unit type in a unit's first byte.
 fn unit_type(unit: &[u8]) -> u8 {
     unit.first().map_or(0xFF, |b| (b >> 1) & 0x3F)

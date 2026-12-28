@@ -103,8 +103,14 @@ impl Ts {
         let (video_clock, mut audio_clock) = crate::clocks(file, tracks)?;
         let id = tracks.video;
         let codec = match (&streams.video.codec, file) {
+            // As its frames come from `each_transport_packet`.
+            (Codec::H264 | Codec::Hevc, File::Ts(_)) if converted.is_none() => TsCodec::AnnexB {
+                hevc: streams.video.codec == Codec::Hevc,
+            },
             (_, File::Ts(_)) => {
-                return Err(unsupported("copying video from a transport stream"));
+                return Err(unsupported(
+                    "copying video other than H.264 or HEVC from a transport stream",
+                ));
             }
             (_, File::Ps(_)) => {
                 return Err(unsupported("copying video from a program stream"));
@@ -135,7 +141,12 @@ impl Ts {
         if let (Some(id), Some(stream)) = (tracks.audio, streams.audio) {
             setups.push(StreamSetup {
                 pid: AUDIO_PID,
-                codec: audio(file, id, stream)?,
+                codec: match file {
+                    File::Ts(ts) => {
+                        crate::input::transport::copy::carried(source, ts, stream, limits)?
+                    }
+                    _ => audio(file, id, stream)?,
+                },
                 language: language(file, id, stream),
             });
         }

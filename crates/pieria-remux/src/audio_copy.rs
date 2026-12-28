@@ -44,6 +44,12 @@ impl AudioCopy {
         mp4: bool,
         limits: &Limits,
     ) -> Result<Self, Error> {
+        if matches!(file, File::Ts(_)) {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "copying audio from a transport stream",
+            });
+        }
         let id = stream.id;
         let carried = if mp4 {
             Carried::Mp4(crate::fmp4::audio_setup(source, file, id, stream, limits)?)

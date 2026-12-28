@@ -13,6 +13,7 @@ use pieria_avi::{Avi, Format, FrameOrder, Index, Stream, VideoCodec, each_chunk,
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{config, hevc, nal};
 
+use super::transport::copy::length_prefixed;
 use super::{Packet, Role, Start, Wanted};
 use crate::budget::Budget;
 use crate::{Clock, DecodeTimes};
@@ -142,20 +143,6 @@ fn hevc_record(sets: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
         .find(|u| hevc::video_id(u).ok() == vps_id)
         .ok_or_else(missing)?;
     config::write_hevc_config(vps, sps, pps, limits)
-}
-
-/// Annex B data as NAL units each after a 4-byte length, as MP4 and the MPEG-TS writer take
-/// them.
-fn length_prefixed(data: &[u8]) -> Vec<u8> {
-    let units = nal::annex_b(data);
-    let len: usize = units.iter().map(|u| u.len().saturating_add(4)).sum();
-    let mut out = pieria_core::buffers::take(0);
-    out.reserve(len);
-    for unit in units {
-        out.extend_from_slice(&u32::try_from(unit.len()).unwrap_or(u32::MAX).to_be_bytes());
-        out.extend_from_slice(unit);
-    }
-    out
 }
 
 /// Where a copy starting at the video keyframe shown at `keyframe_pts` (in the clock's ticks)
@@ -366,7 +353,7 @@ pub(super) fn each<S: Source + ?Sized>(
             let (ready, data) = match order.as_mut() {
                 Some(o) => {
                     let ready = o.push(c.time, &c.data);
-                    let converted = length_prefixed(&c.data);
+                    let converted = length_prefixed(&nal::annex_b(&c.data));
                     pieria_core::buffers::give(c.data);
                     (ready, converted)
                 }

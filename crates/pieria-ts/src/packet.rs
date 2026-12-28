@@ -18,6 +18,9 @@ pub(crate) struct Packet<'a> {
     pub scrambled: bool,
     /// Whether the adaptation field marks this as a random access point.
     pub random_access: bool,
+    /// The continuity counter, which goes up by one with each of a stream's packets that carry a
+    /// payload (2.4.3.3).
+    pub counter: u8,
     /// The payload after the header and adaptation field.
     pub payload: &'a [u8],
 }
@@ -57,6 +60,7 @@ pub(crate) fn parse(data: &[u8], at: u64) -> Result<Packet<'_>, Error> {
         unit_start,
         scrambled,
         random_access,
+        counter: b3 & 0x0F,
         payload,
     })
 }

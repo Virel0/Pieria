@@ -39,14 +39,13 @@
 //! `--threads` says.
 
 use std::ffi::OsString;
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use pieria_core::{Error, Limits, Threads, pipeline};
 use pieria_probe::{Details, Report};
 use pieria_remux::{
     Chunk, Chunker, Clock, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, audio_samples,
-    clocks, each_packet, start_at,
+    clocks,
 };
 
 use crate::transcode::audio::Wanted;
@@ -57,6 +56,7 @@ mod converted;
 pub(crate) mod matroska;
 pub(crate) mod output;
 pub(crate) mod segment;
+mod transport;
 
 use converted::{Converted, Given, decoded_at};
 use output::{Output, write_atomically, write_failure};
@@ -155,7 +155,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     let source = open(&o.file)?;
     let limits = Limits::default();
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
-    let (mkv, movie, avi, index);
+    let (mkv, movie, avi, index, ts);
     let file = match report.container {
         pieria_probe::Container::Matroska | pieria_probe::Container::WebM => {
             mkv = pieria_mkv::read(&source, &limits).map_err(failure)?;
@@ -166,9 +166,8 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             File::Mp4(&movie)
         }
         pieria_probe::Container::MpegTs => {
-            return Err(unsupported(
-                "copying from a transport stream, which has no index",
-            ));
+            ts = pieria_ts::read(&source, &limits).map_err(failure)?;
+            File::Ts(&ts)
         }
         pieria_probe::Container::MpegPs => {
             return Err(unsupported(
@@ -216,12 +215,13 @@ fn beside_video(
         // Only the video is copied.
         (tracks.audio, tracks.audio_samples, streams.audio) = (None, None, None);
     }
+    transport::check(source, file, &mut tracks)?;
     let mut clocks = clocks(file, &tracks).map_err(failure)?;
     let scale = clocks.0.timescale;
     let starts: Vec<i64> = o.starts.iter().map(|&ns| rescale_ns(ns, scale)).collect();
     let start = match starts.get(o.from) {
         Some(&pts) if o.from > 0 => {
-            Some(start_at(source, file, tracks.video, pts, limits).map_err(failure)?)
+            Some(transport::start(source, file, tracks.video, pts, limits)?)
         }
         _ => None,
     };
@@ -251,23 +251,19 @@ fn beside_video(
         if let Muxer::Fmp4(f) = &muxer {
             write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
         }
+        let (segmenter, chunker) = transport::placing(file, (starts, o.from), clocks);
         let copy = Copy {
             to_81,
             out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
-            segmenter: Segmenter::new(starts, o.from, clocks),
-            chunker: Chunker::new(),
+            segmenter,
+            chunker,
             muxer,
             converted,
             video_clock: clocks.0,
         };
         let read = |each: &mut dyn FnMut(Packet) -> bool| {
-            each_packet(source, file, &tracks, start, limits, |packet| {
-                Ok(if each(packet) {
-                    ControlFlow::Continue(())
-                } else {
-                    ControlFlow::Break(())
-                })
-            })
+            let copied = (&tracks, &streams);
+            transport::read((source, file), copied, (fmp4, start), limits, each)
         };
         if o.threads.get() > 1 {
             read_ahead(copy, read)

@@ -234,3 +234,18 @@ fn refuses_a_frame_without_one_rpu() {
         "a length past the frame"
     );
 }
+
+#[test]
+fn refuses_profile_7_from_a_transport_stream() {
+    let (_, report) = matroska();
+    let (tracks, on) = (tracks(&report), streams(&report, true));
+    let ts = pieria_ts::TransportStream {
+        packet_size: 188,
+        prefix: 0,
+        programs: Vec::new(),
+    };
+    let refused = To81::new(&File::Ts(&ts), &tracks, &on);
+    assert!(matches!(refused, Err(Error::Unsupported { .. })));
+    let kept = To81::new(&File::Ts(&ts), &tracks, &streams_off(&report));
+    assert!(kept.unwrap().is_none(), "not asked for");
+}

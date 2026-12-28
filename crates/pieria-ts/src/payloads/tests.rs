@@ -273,3 +273,79 @@ fn tells_which_packets_are_marked_as_random_access_points() {
         ]
     );
 }
+
+#[test]
+fn reads_several_streams_at_once_and_says_where_packets_are_missing() {
+    let counted = |pid: u16, start: bool, counter: u8, payload: &[u8]| {
+        let mut p = packet(pid, start, false, payload);
+        p[3] |= counter;
+        p
+    };
+    let first = |fill: u8| [&pes_start(0xE0, 0)[..], &[fill; 170]].concat();
+    let data = [
+        counted(256, true, 0, &first(1)),
+        counted(257, true, 5, &first(2)),
+        counted(256, false, 1, &[1; 184]),
+        // One of the first stream's is missing before its next PES packet, one of the other's
+        // within it.
+        counted(256, true, 3, &first(3)),
+        counted(257, false, 7, &[2; 184]),
+        counted(257, true, 8, &first(4)),
+        counted(256, false, 4, &[3; 184]),
+    ]
+    .concat();
+    let mut got = Vec::new();
+    let of = |pids: &[u16], stop: usize, got: &mut Vec<(u16, u8, usize, bool)>| {
+        let all = 0..data.len() as u64;
+        let limits = Limits::default();
+        each_payload_of(
+            data.as_slice(),
+            &ts(&[256, 257]),
+            pids,
+            all,
+            &limits,
+            |p, how| {
+                got.push((p.pid, p.data[0], p.data.len(), how.broken));
+                Ok(if got.len() == stop {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            },
+        )
+        .unwrap();
+    };
+    of(&[256, 257], 0, &mut got);
+    let all = [
+        (256, 1, 354, true),
+        (257, 2, 354, true),
+        (256, 3, 354, false),
+        (257, 4, 170, false),
+    ];
+    assert_eq!(got, all);
+    got.clear();
+    of(&[256, 257], 3, &mut got);
+    assert_eq!(got, all[..3]);
+}
+
+#[test]
+fn what_was_lost_before_a_whole_packet_doesnt_mark_it() {
+    // PES packets that say how long they are, each complete before the next starts, then the
+    // counter jumps, as where recordings are joined.
+    let whole = |counter: u8, fill: u8| {
+        let data = [&pes_start(0xE0, 8 + 20)[..], &[fill; 20]].concat();
+        let mut p = packet(256, true, false, &data);
+        p[3] |= counter;
+        p
+    };
+    let data = [whole(0, 1), whole(1, 2), whole(9, 3), whole(10, 4)].concat();
+    let mut got = Vec::new();
+    let all = 0..u64::MAX;
+    let limits = Limits::default();
+    each_payload_of(&data, &ts(&[256]), &[256], all, &limits, |p, how| {
+        got.push((p.data[0], p.data.len(), how.broken));
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(got, [1, 2, 3, 4].map(|n| (n, 20, false)));
+}

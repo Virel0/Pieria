@@ -130,6 +130,46 @@ sample decoded at or after the keyframe, wherever the file stores it, as copies 
 muxer that writes a chunk of each track at a time can put the audio's chunk before the video's,
 and reading both from the keyframe's offset lost up to a chunk of audio at the restart.
 
+Decided 2026-12-27: `pieria remux` copies H.264 and HEVC from a transport stream (`.ts`, `.m2ts`),
+into MPEG-TS and fMP4, with the audio copied or made anew. Recordings and Blu-ray rips come that
+way, and ffmpeg copies them. Into MPEG-TS the segments of the undamaged files compared were ffmpeg's
+byte for byte, less its service table, but for a tick (1/90,000 s) in some times of AAC at 44.1 kHz.
+- **Its clock** must rise, by `transcode`'s rule (`transcode.md`, **A transport stream's clock**).
+  Sixteen places of each track and its end are looked at before anything is written. A fall they
+  don't show stops the copy with status 4 when it's read. In the audio only a fall of over 2 seconds
+  does; frames that overlap the last by less are left out. A clock that jumps ahead leaves a gap.
+- **A later run** finds its keyframe by halving the file, and starts the audio at least 3 seconds
+  before it. All its frames have times of their own, so its segments have the full run's frames and
+  times; in MPEG-TS only continuity counters differ. Each fMP4 fragment starts at its first
+  frame's own time, not where the last ended.
+- **Pictures** go into MPEG-TS as they're stored, with a delimiter where one is missing. The
+  parameter sets in force are put into a keyframe sent without any, as a segment is played from
+  there; a later run at such a keyframe reads from the last whole one that has every kind. The sets
+  put in may come to the file's own size, and past that the copy ends with status 5: a small file
+  could name megabytes of them and have them copied into each of its keyframes. Pictures before the
+  file's first keyframe are left out and the audio beside them kept, as ffmpeg does.
+- **fMP4** has the first keyframe's sets in its setup, and any other set later is status 4. HEVC's
+  samples leave their sets out, as `hvc1` asks and ffmpeg does.
+- **A packet of several pictures** gives a time to the first alone. That is status 4, except for
+  the two fields of one H.264 frame. So is video that gives no decoding times but is shown out of
+  order. What's left of a picture that lost transport packets is copied without that check.
+- **Audio frames** are found by their headers, each followed by another, and timed by the packets:
+  a packet's time is its first frame's, and the others count on from it. AAC in ADTS, AC-3, E-AC-3
+  and MPEG audio are cut out for both formats, and AAC in LATM for MPEG-TS. After damage, frames
+  that lost bytes are left out. The ones after them are early by what was lost until the next
+  stated time, as in ffmpeg's copy.
+- **Memory**: a track waits at most 5 seconds for the other, so one that stops doesn't keep the
+  rest of the file in memory. Where the video has stopped, the sound goes on in chunks of a minute.
+- **Bytes lost or added** part way, as a damaged download has, end the copy there: the packets after
+  them no longer start where a multiple of their length says.
+- **Status 4** remains for DTS, TrueHD, LPCM and Opus copied, ADTS with a checksum, LATM and MPEG
+  audio layers I and II into fMP4, audio whose setup changes part way into fMP4, E-AC-3 of fewer
+  than six blocks a frame into fMP4, `--dolby-vision` on a stream that has it (into MPEG-TS only `--dolby-vision-81`), the audio alone,
+  other video, and program streams. Audio that can't be copied can still be made anew.
+- **Not done**: audio made anew in a later run is decoded from the file's start, as `transcode`
+  does with transport streams. The copied tracks aren't read from there. A transport packet sent
+  twice, as the standard allows, is copied twice: streams that never count their packets look alike.
+
 Why: Melete serves a session's segments from whichever copy made them, so a segment has to be the
 same whether the copy started with the file or at a seek. ffmpeg's restart breaks that for open
 groups of pictures; Pieria doesn't.

@@ -1,7 +1,7 @@
 //! Copying a file's video and audio, frame for frame, into HLS segments that start at its
 //! keyframes, as Melete's remux job has ffmpeg do: the frames of a video and an audio track of a
-//! Matroska or MP4 file, on the file's timeline, with decode times worked out where Matroska
-//! stores none, put into the segments that start at chosen keyframes. An audio track can also
+//! Matroska, MP4, AVI or transport stream file, on the file's timeline, with decode times worked out
+//! where Matroska stores none, put into the segments that start at chosen keyframes. An audio track can also
 //! be copied alone into MPEG-TS segments ([`AudioTs`]), a video track read as the elementary
 //! stream a decoder takes ([`Elementary`]), and chosen streams copied into a Matroska file
 //! ([`to_matroska`]).
@@ -35,6 +35,7 @@ pub use input::{
     edit_shift,
     program::{program_rises, program_start, program_time},
     start_at,
+    transport::copy::{Form, each_transport_packet, transport_copy_start},
     transport::{transport_rises, transport_start, transport_time},
 };
 pub use matroska::to_matroska;

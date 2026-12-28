@@ -4,6 +4,11 @@
 //! keyframe found is shown at or before the time, and reading from it gives that keyframe first
 //! and, in a transport stream, the last frames of the whole reading; every unit handed to a
 //! decoder is a non-empty part of its frame.
+//!
+//! And copies a transport stream's first H.264 or H.265 stream with its first audio stream into
+//! fMP4 and MPEG-TS as `pieria remux` does, from the start and from its last keyframe: nothing
+//! panics, each track's times never fall, and the pictures of the later copy are the last of the
+//! full one's.
 
 #![no_main]
 
@@ -13,7 +18,8 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_probe::{Codec, Container, Details};
 use pieria_remux::{
-    Elementary, File, Start, Tracks, each_packet, program_rises, program_start, transport_rises, transport_start,
+    Chunker, Elementary, File, Fmp4, Form, Role, Segmenter, Start, Streams, Tracks, Ts, clocks, each_packet,
+    each_transport_packet, program_rises, program_start, transport_copy_start, transport_rises, transport_start,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -38,6 +44,7 @@ fuzz_target!(|data: &[u8]| {
             };
             ts = read;
             let _ = transport_rises(file, &ts, stream.id);
+            copies(file, &ts, &report, stream);
             File::Ts(&ts)
         }
         Container::MpegPs => {
@@ -101,3 +108,71 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(later.first().map(|f| f.0), Some(start.keyframe_pts));
     assert!(whole.ends_with(&later));
 });
+
+/// Copies `video` of `ts` beside its first audio stream.
+fn copies(file: &[u8], ts: &pieria_ts::TransportStream, report: &pieria_probe::Report, video: &pieria_probe::Stream) {
+    let limits = Limits::default();
+    let audio = report.streams.iter().find(|s| matches!(s.details, Details::Audio(_)));
+    let streams = Streams {
+        video,
+        audio,
+        dolby_vision: false,
+        dolby_vision_to_81: false,
+    };
+    let tracks = Tracks {
+        video: video.id,
+        audio: audio.map(|a| a.id),
+        reorder_frames: 0,
+        frame_rate: (25, 1),
+        audio_samples: None,
+    };
+    let read = File::Ts(ts);
+    let Ok(clocks) = clocks(&read, &tracks) else {
+        return;
+    };
+    for form in [Form::Fmp4, Form::Ts] {
+        let mut fmp4 = Fmp4::new(file, &read, &tracks, &streams, 10_000_000_000, &limits).ok();
+        let mut muxer = Ts::new(file, &read, &tracks, &streams, 0, &limits).ok();
+        let mut copy = |start: Option<Start>| {
+            let mut segmenter = Segmenter::new(vec![0], 0, clocks).waiting_at_most(5);
+            let mut chunker = Chunker::new().waiting_at_most(5, clocks);
+            let mut pictures = Vec::new();
+            let mut last = [i64::MIN; 2];
+            let mut write = |chunk: pieria_remux::Chunk| {
+                match form {
+                    Form::Fmp4 => drop(fmp4.as_mut().map(|f| f.fragment(&chunk).map(<[u8]>::len))),
+                    Form::Ts => drop(muxer.as_mut().map(|t| t.chunk(&chunk).map(<[u8]>::len))),
+                }
+            };
+            let done = each_transport_packet(file, ts, (&tracks, &streams), (form, start), &limits, |p| {
+                let last = &mut last[usize::from(p.role == Role::Audio)];
+                assert!(p.dts >= *last, "a time that falls");
+                *last = p.dts;
+                if p.role == Role::Video {
+                    pictures.push((p.pts, p.dts, p.keyframe));
+                }
+                for (segment, packet) in segmenter.push(p) {
+                    chunker.push(segment, packet).into_iter().for_each(&mut write);
+                }
+                Ok(ControlFlow::Continue(()))
+            });
+            for (segment, packet) in segmenter.finish() {
+                chunker.push(segment, packet).into_iter().for_each(&mut write);
+            }
+            chunker.finish().into_iter().for_each(&mut write);
+            done.map(|()| pictures)
+        };
+        let Ok(whole) = copy(None) else {
+            continue;
+        };
+        let Some(&(time, ..)) = whole.iter().rfind(|p| p.2) else {
+            continue;
+        };
+        let Ok(start) = transport_copy_start(file, ts, video.id, time, &limits) else {
+            continue;
+        };
+        if let Ok(later) = copy(Some(start)) {
+            assert!(!later.is_empty() && whole.ends_with(&later));
+        }
+    }
+}
