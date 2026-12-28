@@ -41,28 +41,19 @@ pub struct Stats {
 /// Writes `picture` to `out` as NV12, or as its 16-bit kind above 8 bits.
 pub(crate) fn write<T: Sample>(picture: &Picture<T>, out: &mut Vec<u8>) {
     out.clear();
-    let wide = picture.bit_depth > 8;
-    let up = 16 - picture.bit_depth;
-    let put = |out: &mut Vec<u8>, s: T| {
-        if wide {
-            out.extend_from_slice(&((s.get() << up) as u16).to_le_bytes());
-        } else {
-            out.push(s.get() as u8);
-        }
-    };
     let [w, h] = picture.plane_size(0);
+    let [cw, ch] = picture.plane_size(1);
+    out.reserve((w * h + 2 * cw * ch) * size_of::<T>());
+    let [luma, u, v] = &picture.planes;
     for y in 0..h {
-        for &s in picture.planes[0].row(0, y, w) {
-            put(out, s);
-        }
+        T::write(luma.row(0, y, w), picture.bit_depth, out);
     }
-    let [w, h] = picture.plane_size(1);
-    for y in 0..h {
-        let u = picture.planes[1].row(0, y, w);
-        let v = picture.planes[2].row(0, y, w);
-        for (&u, &v) in u.iter().zip(v) {
-            put(out, u);
-            put(out, v);
+    let mut pairs = vec![T::default(); 2 * cw];
+    for y in 0..ch {
+        let both = u.row(0, y, cw).iter().zip(v.row(0, y, cw));
+        for (pair, (&u, &v)) in pairs.as_chunks_mut::<2>().0.iter_mut().zip(both) {
+            *pair = [u, v];
         }
+        T::write(&pairs, picture.bit_depth, out);
     }
 }

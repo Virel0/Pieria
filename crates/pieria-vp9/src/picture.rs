@@ -11,6 +11,9 @@ pub(crate) trait Sample:
     fn get(self) -> i32;
     /// The sample of `value`, which is within the bit depth.
     fn of(value: i32) -> Self;
+    /// Adds a row of samples of `bit_depth` bits to `out` as a picture handed on holds
+    /// them: bytes, or two bytes each, little endian, in the top bits.
+    fn write(row: &[Self], bit_depth: u32, out: &mut Vec<u8>);
 }
 
 impl Sample for u8 {
@@ -23,6 +26,10 @@ impl Sample for u8 {
     fn of(value: i32) -> Self {
         value as u8
     }
+
+    fn write(row: &[Self], _: u32, out: &mut Vec<u8>) {
+        out.extend_from_slice(row);
+    }
 }
 
 impl Sample for u16 {
@@ -34,6 +41,11 @@ impl Sample for u16 {
     #[inline(always)]
     fn of(value: i32) -> Self {
         value as u16
+    }
+
+    fn write(row: &[Self], bit_depth: u32, out: &mut Vec<u8>) {
+        let up = 16u32.saturating_sub(bit_depth);
+        out.extend(row.iter().flat_map(|&s| (s << up).to_le_bytes()));
     }
 }
 

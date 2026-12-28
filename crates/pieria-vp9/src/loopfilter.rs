@@ -1,9 +1,11 @@
 //! The loop filter process (8.8): each superblock's edges between prediction blocks and
 //! transform blocks smoothed, vertical edges first, then horizontal ones, a plane at a time.
 
+mod lanes;
 pub(crate) mod lines;
 
-use lines::{Strength, filter};
+use lanes::LINES;
+use lines::Strength;
 
 use crate::grid::{Grid, Mi};
 use crate::picture::{Picture, Plane, Sample};
@@ -89,8 +91,8 @@ fn filter_size(mi: &Mi, e: Edge, plane: usize, sub: [usize; 2], grid: &Grid) -> 
     Some(if base == 2 && at_end { 1 } else { base })
 }
 
-/// Filters `len` lines across an edge: the first has `q0` at `at`, the samples of a line
-/// are `step` apart, and the lines `next` apart.
+/// Filters `len` lines, eight at most, across an edge: the first has `q0` at `at`, the
+/// samples of a line are `step` apart, and the lines `next` apart.
 fn filter_edge<T: Sample>(
     plane: &mut Plane<T>,
     at: usize,
@@ -100,20 +102,30 @@ fn filter_edge<T: Sample>(
     k: Strength,
 ) {
     let reach = if size == 2 { 8 } else { 4 };
-    for line in 0..len {
-        let q0 = at + line * next;
-        let mut s = [0i32; 16];
-        for (i, slot) in s.iter_mut().enumerate().skip(8 - reach).take(2 * reach) {
-            let Some(place) = (q0 + i * step).checked_sub(8 * step) else {
-                return;
-            };
-            *slot = plane.data.get(place).copied().unwrap_or_default().get();
+    let Some(first) = at.checked_sub(reach * step) else {
+        return;
+    };
+    let mut v = [[0; LINES]; 16];
+    // Lane `j` of the lanes read holds, for each line, the sample `j` steps from the first.
+    for (j, lane) in v.iter_mut().skip(8 - reach).take(2 * reach).enumerate() {
+        let from = plane.data.get(first + j * step..).unwrap_or_default();
+        for (slot, &s) in lane.iter_mut().zip(from.iter().step_by(next)) {
+            *slot = s.get();
         }
-        let changed = filter(&mut s, size, k);
-        for (i, &value) in s.iter().enumerate().skip(8 - changed).take(2 * changed) {
-            if let Some(slot) = plane.data.get_mut(q0 + i * step - 8 * step) {
-                *slot = T::of(value);
-            }
+    }
+    lanes::filter(&mut v, size, k);
+    let changed = match size {
+        0 => 2,
+        1 => 3,
+        _ => 7,
+    };
+    for (j, lane) in v.iter().enumerate().skip(8 - changed).take(2 * changed) {
+        let to = plane
+            .data
+            .get_mut(first + (j + reach - 8) * step..)
+            .unwrap_or_default();
+        for (slot, &value) in to.iter_mut().step_by(next).zip(lane).take(len) {
+            *slot = T::of(value);
         }
     }
 }

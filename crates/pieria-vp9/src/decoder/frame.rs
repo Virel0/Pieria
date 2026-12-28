@@ -305,7 +305,7 @@ impl Decoder {
             }
         }
         let mut cur = Picture::<T>::new(size, [1, 1], u32::from(h.color.bit_depth), &self.limits)?;
-        let (scratch, block, preds) = Recon::<T>::buffers();
+        let (scratch, block, second) = Recon::<T>::buffers();
         let mut recon = Recon {
             grid: &grid,
             lossless,
@@ -316,7 +316,7 @@ impl Decoder {
             quant: quantizers(h),
             scratch,
             block,
-            preds,
+            second,
         };
         let scaled = recon
             .refs

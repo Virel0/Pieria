@@ -25,10 +25,10 @@ pub(crate) struct Recon<'a, T: Sample> {
     pub(crate) refs: [Option<(&'a Picture<T>, Scale)>; 3],
     /// `get_dc_quant( plane )` and `get_ac_quant( plane )` by segment, for luma and chroma.
     pub(crate) quant: [[[i32; 2]; 2]; 8],
-    pub(crate) scratch: Scratch,
-    /// `Dequant`, and the two predictions of a block.
+    pub(crate) scratch: Scratch<T>,
+    /// `Dequant`, and the second prediction of a block predicted from two frames.
     pub(crate) block: Vec<i32>,
-    pub(crate) preds: [Vec<i32>; 2],
+    pub(crate) second: Vec<T>,
 }
 
 /// `get_dc_quant` and `get_ac_quant` (8.6.1) for every segment of the frame `h`.
@@ -84,12 +84,8 @@ struct Transform {
 
 impl<T: Sample> Recon<'_, T> {
     /// A reconstruction's buffers.
-    pub(crate) fn buffers() -> (Scratch, Vec<i32>, [Vec<i32>; 2]) {
-        (
-            Scratch::default(),
-            vec![0; 1024],
-            [vec![0; 4096], vec![0; 4096]],
-        )
+    pub(crate) fn buffers() -> (Scratch<T>, Vec<i32>, Vec<T>) {
+        (Scratch::default(), vec![0; 1024], vec![T::default(); 4096])
     }
 
     /// Reconstructs row `sb_row` of superblocks of the tile column `column` into `cur`.
@@ -253,14 +249,21 @@ impl<T: Sample> Recon<'_, T> {
             usize::from(b.plane > 0),
         );
         let scan = scan_of(b.tx, b.tx_type);
+        let mut last = 0;
         for (i, (&pos, &coef)) in scan.iter().zip(coefs).enumerate() {
             let q = if i == 0 { *dc } else { *ac };
             let value = coef.wrapping_mul(q);
             if let Some(slot) = block.get_mut(usize::from(pos)) {
                 *slot = if b.tx == 3 { value / 2 } else { value };
             }
+            last = last.max(usize::from(pos));
         }
-        transform::inverse(block, b.tx + 2, b.tx_type, self.lossless);
+        let rows = (last >> (b.tx + 2)) + 1;
+        if cur.bit_depth == 8 {
+            transform::inverse::<i32>(block, b.tx + 2, b.tx_type, self.lossless, rows);
+        } else {
+            transform::inverse::<i64>(block, b.tx + 2, b.tx_type, self.lossless, rows);
+        }
         let max = (1 << cur.bit_depth) - 1;
         let Some(samples) = cur.planes.get_mut(b.plane) else {
             return;
@@ -312,6 +315,7 @@ impl<T: Sample> Recon<'_, T> {
         [w, h]: [usize; 2],
         block_idx: usize,
     ) {
+        let sub_of = cur.sub;
         let sub = if plane > 0 { cur.sub } else { [0, 0] };
         let size = usize::from(mi.size);
         let bounds = Bounds {
@@ -323,45 +327,59 @@ impl<T: Sample> Recon<'_, T> {
             frame: [self.grid.cols, self.grid.rows],
         };
         let compound = mi.ref_frame[1] > 0;
+        let depth = cur.bit_depth;
+        let Some(out) = cur.planes.get_mut(plane) else {
+            return;
+        };
+        let stride = out.stride;
+        let Some(out) = out.data.get_mut(at[1] * stride + at[0]..) else {
+            return;
+        };
         for list in 0..1 + usize::from(compound) {
-            let Some(pred) = self.preds.get_mut(list).and_then(|p| p.get_mut(..w * h)) else {
-                return;
+            // The second prediction goes beside the first, to be averaged with it.
+            let (dst, dst_stride) = if list == 0 {
+                (&mut *out, stride)
+            } else {
+                (self.second.get_mut(..w * h).unwrap_or_default(), w)
             };
             let reference = (pair(&mi.ref_frame, list) - 1).max(0) as usize;
-            let Some((picture, scale)) = self.refs.get(reference).copied().flatten() else {
-                pred.fill(1 << (cur.bit_depth - 1));
+            let found = self.refs.get(reference).copied().flatten();
+            let found = found
+                .and_then(|(picture, scale)| Some((picture, scale, picture.planes.get(plane)?)));
+            let Some((picture, scale, samples)) = found else {
+                for line in dst.chunks_mut(dst_stride.max(1)).take(h) {
+                    line.iter_mut()
+                        .take(w)
+                        .for_each(|s| *s = T::of(1 << (depth - 1)));
+                }
                 continue;
             };
-            let mv = Self::select_mv(mi, plane, list, block_idx, cur.sub);
-            let clamped = inter::clamp_mv(mv, &bounds, sub);
-            let start = inter::scale_mv(scale, at, sub, clamped);
-            let Some(samples) = picture.planes.get(plane) else {
-                return;
-            };
-            let last = inter::last_of(picture, plane);
+            let mv = Self::select_mv(mi, plane, list, block_idx, sub_of);
+            let start = inter::scale_mv(scale, at, sub, inter::clamp_mv(mv, &bounds, sub));
             let shape = Shape {
                 size: [w, h],
                 filter: mi.interp_filter,
-                bit_depth: cur.bit_depth,
+                bit_depth: depth,
             };
-            inter::block(samples, last, start, shape, &mut self.scratch, pred);
+            let last = inter::last_of(picture, plane);
+            inter::block(
+                samples,
+                last,
+                start,
+                shape,
+                &mut self.scratch,
+                (dst, dst_stride),
+            );
         }
-        let [first, second] = &self.preds;
-        let Some(samples) = cur.planes.get_mut(plane) else {
-            return;
-        };
-        let rows = samples
-            .rows_mut(at[0], at[1])
-            .zip(first.chunks_exact(w))
-            .take(h);
-        for (y, (out, first)) in rows.enumerate() {
-            let second = second.get(y * w..).unwrap_or_default();
-            for (x, (out, &p)) in out.iter_mut().zip(first).enumerate() {
-                *out = T::of(if compound {
-                    (p + second.get(x).copied().unwrap_or(p) + 1) >> 1
-                } else {
-                    p
-                });
+        if compound {
+            let lines = out
+                .chunks_mut(stride.max(1))
+                .zip(self.second.chunks_exact(w))
+                .take(h);
+            for (line, second) in lines {
+                for (a, &b) in line.iter_mut().zip(second) {
+                    *a = T::of((a.get() + b.get() + 1) >> 1);
+                }
             }
         }
     }

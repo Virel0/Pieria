@@ -1,5 +1,5 @@
 //! Decodes a VP9 stream to raw planar samples, to compare with another decoder's output:
-//! `yuv IN OUT` reads IN, an IVF file, and writes each frame shown to OUT as its Y, U and V
+//! `yuv IN OUT` reads IN, an IVF file, and writes each frame shown to OUT (nowhere for `none`) as its Y, U and V
 //! planes, a byte a sample at 8 bits and two bytes, little endian, above. A third argument
 //! `sizes` makes it list each frame's size, and any other makes it list how often each coding tool was used, which a debug build counts.
 
@@ -58,7 +58,12 @@ fn planar(frame: &Frame<'_>) -> Vec<u8> {
 fn main() -> Result<(), Failure> {
     let args: Vec<String> = std::env::args().collect();
     let data = std::fs::read(&args[1])?;
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&args[2])?);
+    let to = if args[2] == "none" {
+        "/dev/null"
+    } else {
+        &args[2]
+    };
+    let mut out = std::io::BufWriter::new(std::fs::File::create(to)?);
     let mut decoder = Decoder::new(&Limits {
         max_allocation: 1 << 30,
         ..Limits::default()
@@ -70,6 +75,10 @@ fn main() -> Result<(), Failure> {
                 "frame {} {} {}",
                 frame.size[0], frame.size[1], frame.bit_depth
             );
+        }
+        // Nothing to write to: the decoder alone, for timing it.
+        if args[2] == "none" {
+            return Ok(());
         }
         out.write_all(&planar(frame))
     };
