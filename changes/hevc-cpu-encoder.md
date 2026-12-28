@@ -5,5 +5,6 @@
   offset and motion predicted from other pictures', on any number of threads with the same
   bytes. The command line doesn't use it yet.
 - `pieria-hevcenc`: encoding to a bit rate with a decoder's most and buffer, a key picture
-  where a new scene starts.
+  where a new scene starts, and quantisers that follow what later pictures are predicted from
+  and a block's detail.
 - `pieria-videnc`: what the video encoders on the processor share, the rate control among it.
