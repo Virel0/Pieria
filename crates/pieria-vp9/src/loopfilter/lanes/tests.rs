@@ -112,3 +112,94 @@ fn rows_turn_into_columns() {
     simd::run(Bytes(&mut bytes));
     assert_eq!(bytes, [1, 2, 3, 101, 201, 254, 255, 10]);
 }
+
+/// Filters an edge of a plane of rows of 40 samples with lanes of whichever kind runs it.
+struct InPlane<'a> {
+    data: &'a mut [u16],
+    along: bool,
+    place: usize,
+    reach: u8,
+    k: Strength,
+}
+
+impl Job for InPlane<'_> {
+    fn run<V: Lanes>(self, has: V::Has) {
+        let (plane, place, k) = ((self.data, 40), self.place, self.k);
+        match (self.along, self.reach) {
+            (true, 1) => along::<V, 1>(has, plane, place, k),
+            (true, 2) => along::<V, 2>(has, plane, place, k),
+            (true, _) => along::<V, 3>(has, plane, place, k),
+            (false, 1) => beside::<V, 1>(has, plane, place, k),
+            (false, 2) => beside::<V, 2>(has, plane, place, k),
+            (false, _) => beside::<V, 3>(has, plane, place, k),
+        }
+    }
+}
+
+#[test]
+fn an_edge_of_a_plane_is_filtered_where_it_lies() {
+    let mut seed = 0x0FED_CBA9_8765_4321;
+    let mut changed = 0;
+    for round in 0..if cfg!(miri) { 12 } else { 1200 } {
+        let bit_depth = [10, 12][round % 2];
+        let (reach, down) = ((round / 2 % 3) as u8 + 1, round / 6 % 2 == 0);
+        let k = Strength {
+            limit: 9,
+            blimit: 90,
+            thresh: 2,
+            bit_depth,
+        };
+        // The edge between the 16th and the 17th line of samples, across or down, eight lines
+        // from the 10th on.
+        let (across, next) = if down { (1, 40) } else { (40, 1) };
+        let place = 16 * across + 10 * next;
+        let mut data = vec![0u16; 40 * 40];
+        for (i, slot) in data.iter_mut().enumerate() {
+            *slot = (i % 7) as u16;
+        }
+        let v = samples(&mut seed, bit_depth);
+        for (i, lane) in v.iter().enumerate() {
+            for (line, &sample) in lane.iter().enumerate() {
+                data[place + line * next + i * across - 8 * across] = sample as u16;
+            }
+        }
+        let (mut vector, mut plain, mut worded) = (data.clone(), data.clone(), data.clone());
+        for line in 0..LINES {
+            let at = |i: usize| place + line * next + i * across - 8 * across;
+            let mut one: [i32; 16] = std::array::from_fn(|i| i32::from(worded[at(i)]));
+            lines::filter(&mut one, reach - 1, k);
+            for (i, &sample) in one.iter().enumerate() {
+                worded[at(i)] = sample as u16;
+            }
+        }
+        let along = !down;
+        simd::run(InPlane {
+            data: &mut vector,
+            along,
+            place,
+            reach,
+            k,
+        });
+        simd::twin(InPlane {
+            data: &mut plain,
+            along,
+            place,
+            reach,
+            k,
+        });
+        assert_eq!(vector, plain, "round {round}");
+        assert_eq!(plain, worded, "round {round}");
+        changed += usize::from(worded != data);
+        // An edge too near the plane's start for its samples is left alone.
+        let mut short = data.clone();
+        simd::run(InPlane {
+            data: &mut short,
+            along,
+            place: 3 * across,
+            reach,
+            k,
+        });
+        assert_eq!(short, data, "round {round}");
+    }
+    assert!(cfg!(miri) || changed > 600, "{changed}");
+}
