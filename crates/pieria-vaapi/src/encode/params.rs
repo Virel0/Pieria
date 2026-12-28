@@ -7,7 +7,7 @@ use super::h264::{self, Targets};
 use super::hevc;
 use super::plan::{Codec, Headers, Plan};
 use crate::ffi::enc::{
-    Misc, MiscFrameRate, MiscHrd, MiscQualityLevel, MiscRateControl, misc, packed_type,
+    Misc, MiscFrameRate, MiscHrd, MiscQualityLevel, MiscRateControl, misc, packed_type, rc,
 };
 use crate::ffi::enc_h264::{PictureParameter, SequenceParameter, SliceParameter};
 use crate::ffi::enc_hevc;
@@ -133,12 +133,13 @@ pub(crate) fn picture_params(plan: &Plan, picture: &Picture, targets: &Targets) 
 }
 
 /// The misc parameters a sequence starts with: rate control, frame rate and a one-second
-/// buffer starting half full where the rate is controlled, and the quality level if one was
+/// buffer starting half full where the driver controls the rate, and the quality level if one was
 /// asked for.
 fn sequence_misc(plan: &Plan) -> Vec<Param> {
     let mut params = Vec::new();
     let peak = u32::try_from(plan.max_bitrate).unwrap_or(u32::MAX);
     let target = match plan.settings.rate_control {
+        _ if plan.rate_control == rc::CQP => None,
         RateControl::ConstantQp(_) => None,
         RateControl::Cbr(_) => Some(100),
         RateControl::Vbr(_) => Some(50),

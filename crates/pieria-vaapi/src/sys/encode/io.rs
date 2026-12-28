@@ -88,8 +88,27 @@ impl EncodeSession {
         self.writer.write(&source, picture)
     }
 
-    /// Waits for `slot`'s picture and appends its bitstream to `out`, at most `max` bytes.
+    /// Waits for `slot`'s picture, appends its bitstream to `out`, at most `max` bytes, and lets go
+    /// of the picture.
     pub(crate) fn read(
+        &mut self,
+        slot: usize,
+        out: &mut Vec<u8>,
+        max: usize,
+    ) -> Result<(), EncodeError> {
+        let read = self.peek(slot, out, max);
+        // Waited for, so the encoder reads the picture no more; where that failed, it's kept, and
+        // waited for again as the session closes.
+        if !matches!(read, Err(EncodeError::Va("vaSyncSurface", _)))
+            && let Some(lent) = self.lent.get_mut(slot)
+        {
+            *lent = None;
+        }
+        read
+    }
+
+    /// As [`EncodeSession::read`], but keeps hold of the picture, to be encoded again.
+    pub(crate) fn peek(
         &mut self,
         slot: usize,
         out: &mut Vec<u8>,
@@ -111,10 +130,6 @@ impl EncodeSession {
         let unmapped = va("vaUnmapBuffer", unsafe {
             (d.f.unmap_buffer)(d.handle, coded)
         });
-        // Its bitstream is out, so the encoder reads the picture no more.
-        if let Some(lent) = self.lent.get_mut(slot) {
-            *lent = None;
-        }
         read.and(unmapped)
     }
 }

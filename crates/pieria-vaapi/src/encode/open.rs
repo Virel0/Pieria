@@ -203,6 +203,10 @@ impl Hardware for EncodeSession {
         EncodeSession::encode(self, slot, params)
     }
 
+    fn peek(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), EncodeError> {
+        EncodeSession::peek(self, slot, out, max)
+    }
+
     fn read(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), EncodeError> {
         EncodeSession::read(self, slot, out, max)
     }

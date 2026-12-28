@@ -35,6 +35,8 @@ pub(crate) struct ParameterSets {
     /// The sequence parameter set, or AV1's sequence header OBU, which plays its part.
     pub(crate) sps: Option<Vec<u8>>,
     pub(crate) pps: Option<Vec<u8>>,
+    /// The picture parameter sets after the first: H.265 through VA-API at a bitrate has several.
+    pub(crate) more_pps: Vec<Vec<u8>>,
 }
 
 impl ParameterSets {
@@ -55,7 +57,9 @@ impl ParameterSets {
             VideoCodec::H264 => config::write_avc_config(sps, pps),
             VideoCodec::H265 => {
                 let vps = self.vps.as_ref().ok_or(missing)?;
-                config::write_hevc_config(vps, sps, pps, &Limits::default())
+                let mut pictures = vec![pps.as_slice()];
+                pictures.extend(self.more_pps.iter().map(Vec::as_slice));
+                config::write_hevc_config_of([&[vps], &[sps], &pictures], &Limits::default())
             }
             VideoCodec::Av1 => Err(missing),
         }
@@ -126,6 +130,8 @@ pub(crate) fn samples(
     }
     let mut out: Vec<Sample> = Vec::new();
     let mut leading: Vec<&[u8]> = Vec::new();
+    // The stream's first picture is led by every set there is.
+    let opening = sets.pps.is_none();
     for data in nal::annex_b(annex_b) {
         let kind = unit(codec, data);
         let slot = match kind {
@@ -135,7 +141,16 @@ pub(crate) fn samples(
             Unit::Slice { .. } | Unit::Other => None,
         };
         if let Some(slot) = slot {
-            note(slot, data)?;
+            let another = kind == Unit::Pps && slot.as_ref().is_some_and(|first| first != data);
+            if another && codec == VideoCodec::H265 {
+                if opening && out.is_empty() {
+                    sets.more_pps.push(data.to_vec());
+                } else if !sets.more_pps.iter().any(|known| known == data) {
+                    return Err(invalid(CHANGED));
+                }
+            } else {
+                note(slot, data)?;
+            }
             continue;
         }
         match kind {
@@ -202,12 +217,12 @@ fn av1_samples(stream: &[u8], sets: &mut ParameterSets) -> Result<Vec<Sample>, E
     Ok(out)
 }
 
+const CHANGED: &str = "parameter sets that change between segments";
+
 /// Notes a parameter set in `slot`, refusing one that differs from the set noted before.
 fn note(slot: &mut Option<Vec<u8>>, data: &[u8]) -> Result<(), Error> {
     match slot {
-        Some(known) if known.as_slice() != data => {
-            Err(invalid("parameter sets that change between segments"))
-        }
+        Some(known) if known.as_slice() != data => Err(invalid(CHANGED)),
         Some(_) => Ok(()),
         None => {
             *slot = Some(data.to_vec());

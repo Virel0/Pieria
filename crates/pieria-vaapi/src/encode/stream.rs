@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 
 use pieria_core::Limits;
-use pieria_gpu::encode::{SegmentStats, picture};
+use pieria_gpu::encode::{Picture, SegmentStats, picture};
 use pieria_headers::nal::annex_b;
 
 use super::annex_b::{check_driver_sets, check_picture, is_parameter_set};
@@ -14,6 +14,7 @@ use super::error::EncodeError;
 use super::h264::Targets;
 use super::params::{Param, parameter_sets, picture_params};
 use super::plan::{Headers, Plan};
+use super::rate::Controller;
 use crate::ffi::Id;
 
 /// What the encoding loop asks of a VA-API encoder. Pictures go into numbered slots, from 0 to
@@ -39,7 +40,10 @@ pub(crate) trait Hardware {
     /// Encodes the picture in `slot` with `params`.
     fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError>;
     /// Waits for `slot`'s picture and appends its bitstream to `out`, refusing one past `max`
-    /// bytes.
+    /// bytes, but keeps hold of the picture, so that [`Hardware::encode`] may encode it again.
+    fn peek(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), EncodeError>;
+    /// Waits for `slot`'s picture and appends its bitstream to `out`, refusing one past `max`
+    /// bytes, and lets go of the picture.
     fn read(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), EncodeError>;
 }
 
@@ -75,6 +79,8 @@ pub(crate) struct Encoding<H> {
     /// Whether `parameter_sets` are the driver's.
     from_driver: bool,
     segments: u64,
+    /// What picks each picture's QP, where the driver codes H.265 for a bitrate.
+    rate: Option<Controller>,
     /// Whether a segment failed: pictures may be lost, so the stream can't go on.
     failed: bool,
 }
@@ -89,6 +95,9 @@ impl<H: Hardware> Encoding<H> {
             hardware,
             frame,
             parameter_sets: parameter_sets(&plan),
+            rate: (plan.codec.is_hevc())
+                .then(|| Controller::new(&plan))
+                .flatten(),
             plan,
             from_driver: false,
             segments: 0,
@@ -181,8 +190,7 @@ impl<H: Hardware> Encoding<H> {
                 Some(picture) => self.hardware.accept(slot, picture)?,
                 None => self.hardware.upload(slot, &self.frame)?,
             }
-            let params = picture_params(&self.plan, &pic, &targets);
-            self.hardware.encode(slot, &params)?;
+            self.send(slot, &pic, &targets)?;
             pending.push_back((slot, pic.idr));
         }
         while !pending.is_empty() {
@@ -192,6 +200,32 @@ impl<H: Hardware> Encoding<H> {
             self.segments += 1;
         }
         Ok(stats)
+    }
+
+    /// Encodes the picture in `slot`, at the QP the controller picks if there is one. A key picture
+    /// is waited for then, and encoded again where that was far from what it needs.
+    fn send(
+        &mut self,
+        slot: usize,
+        picture: &Picture,
+        targets: &Targets,
+    ) -> Result<(), EncodeError> {
+        if let Some(rate) = &mut self.rate {
+            self.plan.slice_qp = rate.next(picture.idr);
+        }
+        let params = picture_params(&self.plan, picture, targets);
+        self.hardware.encode(slot, &params)?;
+        let Some(rate) = self.rate.as_mut().filter(|_| picture.idr) else {
+            return Ok(());
+        };
+        let mut data = Vec::new();
+        self.hardware.peek(slot, &mut data, self.plan.capacity())?;
+        if let Some(qp) = rate.again(bits(&data)) {
+            self.plan.slice_qp = qp;
+            let params = picture_params(&self.plan, picture, targets);
+            self.hardware.encode(slot, &params)?;
+        }
+        Ok(())
     }
 
     /// Reads the oldest picture in flight, checks it and writes it, after the parameter sets
@@ -206,8 +240,10 @@ impl<H: Hardware> Encoding<H> {
             return Ok(());
         };
         let mut data = Vec::new();
-        let max = usize::try_from(self.plan.coded_capacity).unwrap_or(usize::MAX);
-        self.hardware.read(slot, &mut data, max)?;
+        self.hardware.read(slot, &mut data, self.plan.capacity())?;
+        if let Some(rate) = &mut self.rate {
+            rate.took(bits(&data));
+        }
         check_picture(self.plan.codec, &data, idr)?;
         let led = idr && !self.carried_sets(&data)?;
         let lead: &[u8] = if led { &self.parameter_sets } else { &[] };
@@ -251,6 +287,13 @@ impl<H: Hardware> Encoding<H> {
         }
         Ok(true)
     }
+}
+
+/// How many bits `data` is.
+fn bits(data: &[u8]) -> u64 {
+    u64::try_from(data.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(8)
 }
 
 #[cfg(test)]

@@ -236,7 +236,7 @@ fn leaves_slice_headers_to_the_driver_under_rate_control() {
 }
 
 #[test]
-fn takes_hevc_only_with_pieria_s_headers_at_constant_qp() {
+fn takes_hevc_only_with_pieria_s_headers_and_the_driver_at_constant_qp() {
     use crate::encode::testing::hevc_low_power;
     let qp = settings(1280, 720, RateControl::ConstantQp(30));
     let ok = plan(&qp, Codec::Hevc, &hevc_low_power(), false).unwrap();
@@ -252,14 +252,22 @@ fn takes_hevc_only_with_pieria_s_headers_at_constant_qp() {
         plan(&qp, Codec::Hevc10, &hevc_low_power(), true),
         Err(EncodeError::Unsupported(_))
     ));
-    // Under rate control the slice QP is the driver's, and libva has no way to say it rewrites
-    // a packed slice header.
+    // Under the driver's rate control the slice QP would be the driver's, and libva has no way to
+    // say it rewrites a packed slice header: at a bitrate the driver is asked for constant QP all the
+    // same, and Pieria picks each picture's. One that offers no constant QP is refused.
     let all = Caps {
         rate_control: rc::CQP | rc::CBR | rc::VBR,
         ..hevc_low_power()
     };
+    let no_constant_qp = Caps {
+        rate_control: rc::CBR | rc::VBR,
+        ..hevc_low_power()
+    };
     for rc in [RateControl::Cbr(4_000_000), RateControl::Vbr(4_000_000)] {
-        let why = refusal_in(&settings(1280, 720, rc), Codec::Hevc, &all);
+        let s = settings(1280, 720, rc);
+        let ok = plan(&s, Codec::Hevc, &all, false).unwrap();
+        assert_eq!((ok.headers, ok.rate_control), (Headers::Pieria, rc::CQP));
+        let why = refusal_in(&s, Codec::Hevc, &no_constant_qp);
         assert!(why.contains("rate control"), "{why}");
     }
 }
