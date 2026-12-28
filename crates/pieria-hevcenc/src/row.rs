@@ -180,6 +180,17 @@ impl<T: Sample> Row<T> {
         }
     }
 
+    /// Keeps the row's motion with its samples, once all of it is coded.
+    pub(crate) fn keep_motion(&mut self) {
+        let [wide, high] = self.shape.coded;
+        let bottom = (self.top() + (1 << self.shape.ctu_log2)).min(high);
+        let places = (self.top()..bottom).step_by(16);
+        let places = places.flat_map(|y| (0..wide).step_by(16).map(move |x| (x, y)));
+        self.strip.motion = places
+            .map(|(x, y)| self.cell(x as isize, y as isize).motion)
+            .collect();
+    }
+
     /// How many of the blocks to the left of and above the block at (`x`, `y`) are split
     /// further than to `log2` (9.3.4.2.2).
     pub(crate) fn deeper(&self, [x, y]: [usize; 2], log2: u32) -> usize {

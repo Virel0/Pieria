@@ -98,6 +98,7 @@ impl<T: Sample> Picture<T> {
             strips: &self.strips,
             ctu_log2: self.shape.ctu_log2,
             lines: self.shape.coded[1],
+            lists: self.lists,
         }
     }
 

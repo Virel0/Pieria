@@ -3,7 +3,8 @@
 
 use std::sync::OnceLock;
 
-use crate::cu::Mv;
+use crate::cu::{Motion, Mv};
+use crate::mvpred::Lists;
 use crate::plane::Strip;
 use crate::sample::Sample;
 use crate::tables::{CHROMA_TAPS, LUMA_TAPS};
@@ -22,6 +23,8 @@ pub(crate) struct Reference<'a, T> {
     pub(crate) ctu_log2: u32,
     /// The picture's lines of luma.
     pub(crate) lines: usize,
+    /// The pictures it was predicted from itself.
+    pub(crate) lists: Lists,
 }
 
 impl<'a, T: Sample> Reference<'a, T> {
@@ -38,6 +41,19 @@ impl<'a, T: Sample> Reference<'a, T> {
         let strip = self.strips.get(y >> log2).and_then(OnceLock::get);
         let plane = strip.and_then(|s| s.planes.get(p));
         plane.map_or(&[][..], |plane| plane.line((y & ((1 << log2) - 1)) + 1))
+    }
+
+    /// The motion of its block at luma sample (`x`, `y`), a multiple of 16 each: none for an
+    /// intra block.
+    pub(crate) fn motion(&self, [x, y]: [usize; 2]) -> Motion {
+        let strip = self.strips.get(y >> self.ctu_log2).and_then(OnceLock::get);
+        let line = (y & ((1 << self.ctu_log2) - 1)) / 16;
+        let motion = strip.and_then(|strip| {
+            // Lines as long as the picture has blocks of 16 across, the last one in part.
+            let wide = strip.planes.first()?.stride - 2 * crate::plane::PAD;
+            strip.motion.get(line * wide.div_ceil(16) + x / 16)
+        });
+        motion.copied().unwrap_or(Motion::NONE)
     }
 }
 

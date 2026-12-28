@@ -141,6 +141,9 @@ impl<T: Sample> Job<T> {
             wake();
         }
         deblock::within(&mut row, &pic.lists);
+        if pic.header.reference {
+            row.keep_motion();
+        }
         pic.finish
             .push(r, row, |number, row, finish| finish.row(pic, number, row));
         wake();

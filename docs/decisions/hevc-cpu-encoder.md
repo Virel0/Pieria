@@ -20,16 +20,18 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   SVT-HEVC, x264 or any other encoder or decoder is read, nor descriptions of their code. ffmpeg
   and libx265 are run as black boxes, to check streams and to compare with.
 - **Tools used:** coding tree blocks of 64; coding units of 8 to 64, each one prediction block;
-  transform blocks of 4 to 32, split no further than a unit of 64 forces; all 35 intra modes
-  with strong smoothing, chroma in luma's mode; merge with three candidates and skip; vectors of
-  its own at quarter samples from one picture a list, or the mean of both lists; CABAC; the
-  deblocking filter at its default strength; sample adaptive offset along edges; wavefronts, so
-  each row of coding tree blocks is a substream of its own.
-- **Not used yet,** each to be measured before it is taken or left: sign data hiding, vectors from the picture before in time, rectangular and asymmetric prediction
-  blocks, intra blocks of 4, transform trees, transform skip, weighted prediction, more than one
-  reference picture a list, quantisers that differ within a picture, and levels chosen by rate
-  and distortion. Scaling lists, PCM, tiles, slices and long-term pictures aren't planned: no
-  job asks for them. Odd sizes are refused, as 4:2:0 cropping goes by two samples.
+  transform blocks of 4 to 32, split no further than a unit of 64 forces; all 35 intra modes with
+  strong smoothing, chroma in luma's mode; merge with three candidates and skip, among them and
+  among a vector's predictors one from another picture's motion; vectors of its own at quarter
+  samples from one picture a list, or the mean of both lists; CABAC; the deblocking filter at its
+  default strength; sample adaptive offset along edges; wavefronts, so each row of coding tree
+  blocks is a substream of its own.
+- **Not used yet,** each to be measured before it is taken or left: sign data hiding, rectangular
+  and asymmetric prediction blocks, intra blocks of 4, transform trees, transform skip, weighted
+  prediction, more than one reference picture a list, quantisers that differ within a picture, and
+  levels chosen by rate and distortion. Scaling lists, PCM, tiles, slices and long-term pictures
+  aren't planned: no job asks for them. Odd sizes are refused, as 4:2:0 cropping goes by two
+  samples.
 - **Coding tree blocks of 64:** against libx265 at the same SSIM, four film excerpts took 2.5 %
   fewer bits with them, 2.2 % more with blocks of 32 and 19.7 % more with blocks of 16. They took
   a tenth more time than those of 32. A picture has fewer rows with them, so fewer can be coded
@@ -58,11 +60,11 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   Stopping at every skipped unit saved another fifth for 4.3 %, and leaving units of 8 out of
   predicted pictures a fifth for 6.2 %: neither was taken.
 - **Vectors are searched** from the neighbours' and the merge candidates' at whole samples, by a
-  hexagon that moves while it finds better, then on planes at whole and half samples made once
-  by the stream's own filters around the best place, quarter samples being the means of their
+  hexagon that moves while it finds better, then on planes at whole and half samples made once by
+  the stream's own filters around the best place, quarter samples being the means of their
   neighbours there. That took 30 % less time than reading each of sixteen places through the
-  filters, for 0.3 % more bits. A grid of 63 far starting places saved 1.5 % of one excerpt's bytes and
-  none of another's, so the search isn't what the excerpts lack.
+  filters, for 0.3 % more bits. A grid of 63 far starting places saved 1.5 % of one excerpt's
+  bytes and none of another's, so the search isn't what the excerpts lack.
 - **A block of 16 is searched once** for its units of 16 and of 8, when one first asks: a unit of
   8 with a search of its own took an eighth more instructions for 1.4 % fewer bits. Units of 32
   and 64 are searched for themselves; giving them their corners' vectors saved 4 % more for
@@ -113,6 +115,12 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   the row above in order, by whichever thread brings the row. A reconstructed row is kept as a
   strip of its own with its sides repeated, so no `unsafe` is needed to read one picture while
   another is written.
+- **Vectors from another picture's motion** are among the merge candidates and the predictors,
+  from list 1's picture in B pictures: 1.2 % fewer bits on the four excerpts for 0.7 % fewer
+  instructions. List 0's picture did as well. The motion of each 16x16 samples goes with a row's
+  samples, and the block that is asked for is never below the row's own, so nothing more is waited
+  for. With them a fourth merge candidate saved 0.3 % for 2 % more instructions and wasn't taken;
+  two instead of three cost 0.7 % for 2 % fewer.
 - **Sample adaptive offset, along edges, in pictures others are predicted from.** A coding tree
   block takes the offsets that save the most squared error against their bits, its own or its
   left or upper neighbour's, from sums over its deblocked samples. On the four excerpts that

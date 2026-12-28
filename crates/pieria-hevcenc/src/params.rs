@@ -10,6 +10,9 @@ pub(crate) const MIN_LOG2: u32 = 3;
 /// `MaxNumMergeCand`.
 pub(crate) const MERGE_MOST: u8 = 3;
 
+/// The list whose picture's motion predicts a B picture's (`collocated_from_l0_flag`).
+pub(crate) const PAST_LIST: usize = 1;
+
 /// The bits of `slice_pic_order_cnt_lsb`.
 const ORDER_BITS: u32 = 8;
 
@@ -232,10 +235,11 @@ impl Shape {
         w.ue(0);
         w.ue(0);
         // No scaling lists or asymmetric partitions; sample adaptive offset; no PCM, no
-        // reference picture sets here, no long-term pictures, no temporal vectors.
+        // reference picture sets here, no long-term pictures; vectors from
+        // other pictures' in time.
         w.u(4, 0b0010);
         w.ue(0);
-        w.u(2, 0);
+        w.u(2, 0b01);
         // Strong intra smoothing.
         w.flag(true);
         w.flag(true);
@@ -347,6 +351,8 @@ impl Header {
         if !self.key {
             w.u(ORDER_BITS, self.order as u32 & ((1 << ORDER_BITS) - 1));
             self.reference_pictures(&mut w);
+            // Vectors in time.
+            w.flag(true);
         }
         // Of luma and of chroma.
         w.flag(self.offset());
@@ -355,6 +361,7 @@ impl Header {
             w.flag(false);
             if self.kind == Kind::B {
                 w.flag(false);
+                w.flag(PAST_LIST == 0);
             }
             w.ue(u32::from(5 - MERGE_MOST));
         }
