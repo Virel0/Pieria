@@ -239,7 +239,7 @@ pub(crate) fn held_by<S: Source + ?Sized>(source: &S) -> impl Fn(u64, u32) -> bo
 /// A time in `track`'s media ticks on the movie's timeline in nanoseconds, through its edit
 /// list as Apple's QuickTime File Format describes it: after the leading empty edits, counted
 /// from the first edit's media time.
-pub(crate) fn on_movie(movie: &Movie, track: &Track, ticks: i64) -> i64 {
+pub fn on_movie(movie: &Movie, track: &Track, ticks: i64) -> i64 {
     let empty: u64 = track
         .edits
         .iter()

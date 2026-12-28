@@ -1,10 +1,28 @@
 //! Every media file, subtitle, picture and font committed for the other crates' tests: ordinary
-//! files, with the oddities their crates' tests need, must raise nothing.
+//! files, with the oddities their crates' tests need, must raise nothing but what a few of them
+//! were made to have.
 
 use std::path::Path;
 
 use pieria_core::Limits;
 use pieria_identify::{Depth, Group, Report, identify};
+
+/// Files made for tests of what is raised here, and what their reports truly say.
+const MEANT: &[(&str, &str)] = &[
+    ("truncated.avi", "is cut short"),
+    // Pictures for twelve seconds, sound for one.
+    ("mpeg2-keys-96x64.mkv", "stream 1 stops early"),
+    ("mpeg2-keys-96x64.ts", "stream 1 stops early"),
+    // Its last sound frame is said to last a day.
+    ("h264-empty-samples.mp4", "stream 0 stops early"),
+    // Its Vorbis stream starts hours in.
+    ("grouped.ogg", "stream 0 stops early"),
+    // A caption an hour in, after eight seconds of pictures.
+    ("text-tracks.mkv", "stream 0 stops early"),
+    // Half a second that says it lasts two days.
+    ("stereo-q-1.mka", "lasts another time than it says"),
+    ("stereo-q-1.mka", "stream 0 stops early"),
+];
 
 /// What a report says that a host might look twice at.
 fn raised(r: &Report) -> Vec<String> {
@@ -13,6 +31,17 @@ fn raised(r: &Report) -> Vec<String> {
         out.push(format!("{:?} doesn't fit its name", r.kind));
     }
     out.extend(r.problem.clone());
+    if let Some(w) = &r.whole {
+        if w.cut_short == Some(true) {
+            out.push("is cut short".to_owned());
+        }
+        if w.duration_fits == Some(false) {
+            out.push("lasts another time than it says".to_owned());
+        }
+        for s in w.streams.iter().filter(|s| s.reaches_end == Some(false)) {
+            out.push(format!("stream {} stops early", s.index));
+        }
+    }
     out
 }
 
@@ -50,7 +79,14 @@ fn no_file_here_raises_anything() {
                 continue;
             }
             looked += 1;
-            for what in raised(&r) {
+            let raised = raised(&r);
+            for meant in MEANT.iter().filter(|m| m.0 == name) {
+                assert!(raised.iter().any(|r| r == meant.1), "{name}: {raised:?}");
+            }
+            for what in raised {
+                if MEANT.contains(&(name, what.as_str())) {
+                    continue;
+                }
                 wrong.push(format!("{name}, {depth:?}: {what}"));
             }
         }

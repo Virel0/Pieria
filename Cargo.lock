@@ -516,11 +516,18 @@ dependencies = [
 name = "pieria-identify"
 version = "0.0.0"
 dependencies = [
+ "pieria-avi",
  "pieria-core",
+ "pieria-flac",
  "pieria-headers",
+ "pieria-mkv",
  "pieria-mp3",
+ "pieria-mp4",
+ "pieria-ogg",
  "pieria-probe",
  "pieria-subs",
+ "pieria-ts",
+ "pieria-wavpack",
  "serde",
 ]
 

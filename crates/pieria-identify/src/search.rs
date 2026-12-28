@@ -1,7 +1,7 @@
 //! Looking for media past other data at a file's start.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_probe::{id3_end, probe};
+use pieria_probe::{Report, id3_end, probe};
 
 use crate::part::{Part, read};
 use crate::{Depth, signature};
@@ -17,13 +17,14 @@ const TRIES: usize = 16;
 const BLOCK: usize = 256 * 1024;
 const AHEAD: usize = 8 * 1024;
 
-/// Where the first media Pieria reads starts, past byte 0; `None` where none is near.
+/// Where the first media Pieria reads starts, past byte 0, and what the probe says of it; `None`
+/// where none is near.
 pub(crate) fn media<S: Source + ?Sized>(
     source: &S,
     size: u64,
     depth: Depth,
     limits: &Limits,
-) -> Result<Option<u64>, Error> {
+) -> Result<Option<(u64, Report)>, Error> {
     // An ID3v2 tag's pictures take more than the search does.
     let tag = id3_end(&read(source, 0, 10)?).unwrap_or(0);
     let far = match depth {
@@ -40,7 +41,7 @@ pub(crate) fn media<S: Source + ?Sized>(
                 continue;
             }
             match probe(&Part::new(source, offset, size), limits) {
-                Ok(_) => return Ok(Some(offset)),
+                Ok(report) => return Ok(Some((offset, report))),
                 Err(e @ Error::Read { .. }) => return Err(e),
                 Err(_) => tries += 1,
             }

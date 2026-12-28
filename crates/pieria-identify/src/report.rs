@@ -43,4 +43,38 @@ pub struct Report {
     /// What in the file Pieria's reader of this container doesn't handle, where it couldn't
     /// read it: this says nothing against the file.
     pub unsupported: Option<String>,
+    /// Whether a media file is all there; `None` for other files and those that can't be read.
+    pub whole: Option<Whole>,
+}
+
+/// Whether a media file is all there, by its own headers and what it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Whole {
+    /// Whether the file ends before its own structure does. `None` where nothing in it tells, as
+    /// in a stream of frames that ends with a whole one.
+    pub cut_short: Option<bool>,
+    /// How large the file's headers say it is, where they do.
+    pub expected_size: Option<u64>,
+    /// How long the file's headers say it plays, in nanoseconds, where they do.
+    pub duration_ns: Option<u64>,
+    /// Whether what it holds lasts that long and no longer: to two seconds, or for a long file
+    /// to a fiftieth of it but no more than a minute.
+    pub duration_fits: Option<bool>,
+    /// Its audio and video streams.
+    pub streams: Vec<StreamEnd>,
+}
+
+/// Where a stream's packets end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct StreamEnd {
+    /// The stream's place in `pieria probe`'s list.
+    pub index: usize,
+    /// When its last packet in the file ends, in nanoseconds from the start of the file's
+    /// timeline, where that was found.
+    pub end_ns: Option<u64>,
+    /// Whether that's as long as the file plays, by its headers or else by its longest stream,
+    /// to the same tolerance as [`Whole::duration_fits`].
+    pub reaches_end: Option<bool>,
 }

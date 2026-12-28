@@ -12,6 +12,7 @@ pub(crate) const DOC_TYPE_READ_VERSION: u32 = 0x4285;
 
 // Global elements, allowed anywhere (RFC 8794, section 11.3).
 pub(crate) const VOID: u32 = 0xEC;
+pub(crate) const CRC_32: u32 = 0xBF;
 
 // The segment and its top-level elements (RFC 9559, section 5.1).
 pub(crate) const SEGMENT: u32 = 0x1853_8067;
@@ -121,6 +122,10 @@ pub(crate) const CLUSTER: u32 = 0x1F43_B675;
 
 // A cluster's children (section 5.1.3).
 pub(crate) const CLUSTER_TIMESTAMP: u32 = 0xE7;
+pub(crate) const CLUSTER_POSITION: u32 = 0xA7;
+pub(crate) const CLUSTER_PREV_SIZE: u32 = 0xAB;
+pub(crate) const SILENT_TRACKS: u32 = 0x5854;
+pub(crate) const ENCRYPTED_BLOCK: u32 = 0xAF;
 pub(crate) const SIMPLE_BLOCK: u32 = 0xA3;
 pub(crate) const BLOCK_GROUP: u32 = 0xA0;
 pub(crate) const BLOCK: u32 = 0xA1;

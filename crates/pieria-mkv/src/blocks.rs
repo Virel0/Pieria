@@ -306,7 +306,7 @@ fn cluster<S: Source + ?Sized>(
 }
 
 /// A SimpleBlock's header, read from its first bytes.
-fn simple_block<S: Source + ?Sized>(
+pub(crate) fn simple_block<S: Source + ?Sized>(
     source: &S,
     child: &Header,
     cluster_timestamp: Option<u64>,
@@ -335,7 +335,7 @@ fn simple_block<S: Source + ?Sized>(
 
 /// A BlockGroup's Block header, and whether the group references another block; None if it has
 /// no Block.
-fn block_group<S: Source + ?Sized>(
+pub(crate) fn block_group<S: Source + ?Sized>(
     source: &S,
     child: &Header,
     cluster_timestamp: Option<u64>,
@@ -484,7 +484,7 @@ fn invalid(at: u64, what: &'static str) -> Error {
 }
 
 /// Whether `id` is a top-level element: one that ends a cluster of unknown size.
-fn is_top_level(id: u32) -> bool {
+pub(crate) fn is_top_level(id: u32) -> bool {
     matches!(
         id,
         ids::CLUSTER

@@ -210,7 +210,7 @@ fn walk_by<S: Source + ?Sized>(
 
 /// How long the unit `data` starts with is: a pack, or where `in_step` any unit. None if none
 /// starts here.
-fn length(data: &[u8], in_step: bool) -> Option<usize> {
+pub(super) fn length(data: &[u8], in_step: bool) -> Option<usize> {
     let [0, 0, 1, code] = *data.first_chunk::<4>()? else {
         return None;
     };

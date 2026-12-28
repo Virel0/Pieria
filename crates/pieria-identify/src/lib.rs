@@ -1,5 +1,5 @@
 //! Saying what a file really is, for a host to look at before it keeps one: what its bytes are,
-//! and whether that fits its name.
+//! whether that fits its name, and whether a media file is all there.
 //!
 //! [`identify`] reports facts and decides nothing (`docs/decisions/identify.md`): it knows no
 //! malware and calls nothing safe. It takes the containers Pieria reads from
@@ -7,19 +7,23 @@
 
 #![forbid(unsafe_code)]
 
+mod frames;
 mod kind;
 mod part;
 mod report;
 mod search;
 mod signature;
+#[cfg(test)]
+mod testing;
 mod text;
+mod whole;
 mod zip;
 
 use pieria_core::{Error, Limits, Source};
 use pieria_probe::probe;
 
 pub use kind::{Group, Kind};
-pub use report::{Depth, Report, SCHEMA};
+pub use report::{Depth, Report, SCHEMA, StreamEnd, Whole};
 
 use part::Part;
 
@@ -36,14 +40,23 @@ pub fn identify<S: Source + ?Sized>(
         at: 0,
         what: "a source of unknown length",
     })?;
-    let mut found = find(source, size, depth, limits)?;
+    let Found {
+        mut kind,
+        mut error,
+        media,
+    } = find(source, size, depth, limits)?;
     let extension = extension.and_then(usable);
     let named = extension.as_deref();
     // Most scripts sign nowhere: a system runs them by their name.
-    if found.kind == Kind::Text && named.and_then(|e| Kind::Script.fits(e)) == Some(true) {
-        found.kind = Kind::Script;
+    if kind == Kind::Text && named.and_then(|e| Kind::Script.fits(e)) == Some(true) {
+        kind = Kind::Script;
     }
-    let (problem, unsupported) = match found.error {
+    let mut whole = None;
+    if let Some((at, report)) = &media {
+        let file = Part::new(source, *at, size);
+        whole = checked(whole::whole(&file, report, depth, limits), &mut error)?;
+    }
+    let (problem, unsupported) = match error {
         Some(e @ Error::Unsupported { .. }) => (None, Some(e.to_string())),
         e => (e.map(|e| e.to_string()), None),
     };
@@ -51,14 +64,28 @@ pub fn identify<S: Source + ?Sized>(
         schema: SCHEMA,
         read: depth,
         size,
-        kind: found.kind,
-        group: found.kind.group(),
+        kind,
+        group: kind.group(),
         extension_group: named.and_then(kind::claimed),
-        extension_fits: named.and_then(|e| found.kind.fits(e)),
+        extension_fits: named.and_then(|e| kind.fits(e)),
         extension,
         problem,
         unsupported,
+        whole,
     })
+}
+
+/// What a check found; where the file stopped it, `None`, and why in `error`. Only a source that
+/// can't be read is an error.
+fn checked<T>(found: Result<T, Error>, error: &mut Option<Error>) -> Result<Option<T>, Error> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(e @ Error::Read { .. }) => Err(e),
+        Err(e) => {
+            error.get_or_insert(e);
+            Ok(None)
+        }
+    }
 }
 
 /// A name's extension as it's compared and reported, where it's one: a few letters and digits.
@@ -73,6 +100,26 @@ struct Found {
     kind: Kind,
     /// Why the reader couldn't describe it.
     error: Option<Error>,
+    /// Where the media in it starts, and what the probe says of it.
+    media: Option<(u64, pieria_probe::Report)>,
+}
+
+impl Found {
+    fn other(kind: Kind, error: Option<Error>) -> Self {
+        Self {
+            kind,
+            error,
+            media: None,
+        }
+    }
+
+    fn media(at: u64, report: pieria_probe::Report) -> Self {
+        Self {
+            kind: kind::of_container(report.container),
+            error: None,
+            media: Some((at, report)),
+        }
+    }
 }
 
 /// Finds what `source` is: by the signature of a file that isn't media, else by the probe, and
@@ -84,20 +131,11 @@ fn find<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Found, Error> {
     let signed = signature::detect(source, limits)?;
-    let media = matches!(signed, Kind::Unknown) || signed.group() == Group::Media;
-    if !media {
-        return Ok(Found {
-            kind: signed,
-            error: None,
-        });
+    if signed != Kind::Unknown && signed.group() != Group::Media {
+        return Ok(Found::other(signed, None));
     }
     let error = match probe(source, limits) {
-        Ok(report) => {
-            return Ok(Found {
-                kind: kind::of_container(report.container),
-                error: None,
-            });
-        }
+        Ok(report) => return Ok(Found::media(0, report)),
         Err(e @ Error::Read { .. }) => return Err(e),
         Err(e) => e,
     };
@@ -107,18 +145,12 @@ fn find<S: Source + ?Sized>(
             signed,
             Kind::Mp4Segment | Kind::VideoStream | Kind::Asf | Kind::Flv | Kind::Ivf
         );
-        return Ok(Found {
-            kind: signed,
-            error: (!foreign).then_some(error),
-        });
+        return Ok(Found::other(signed, (!foreign).then_some(error)));
     }
-    let start = search::media(source, size, depth, limits)?;
-    let kind = match start {
-        Some(at) => probe(&Part::new(source, at, size), limits)
-            .map_or(Kind::Unknown, |r| kind::of_container(r.container)),
-        None => Kind::Unknown,
-    };
-    Ok(Found { kind, error: None })
+    Ok(match search::media(source, size, depth, limits)? {
+        Some((at, report)) => Found::media(at, report),
+        None => Found::other(Kind::Unknown, None),
+    })
 }
 
 #[cfg(test)]
