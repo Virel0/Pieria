@@ -139,12 +139,20 @@ fn block<T: Sample>(
     };
     let mut out = [[0; 8]; 8];
     by_kind!(filter, w, s, &block, pri, sec, &mut out);
+    let mut to = Out { rows, pitch };
     for (i, out) in out.iter().enumerate().take(h) {
-        let Some(to) = rows.get_mut(i * pitch..i * pitch + across) else {
-            break;
-        };
-        let pairs = to.iter_mut().zip(out);
-        pairs.for_each(|(to, &v)| *to = T::narrow(v as i16));
+        // A whole row of the block goes out in one piece.
+        let row = out.map(|v| T::narrow(v as i16));
+        match (across, row.first_chunk::<4>()) {
+            (8, _) => to.put(i, row),
+            (4, Some(row)) => to.put(i, *row),
+            _ => {
+                let Some(to) = to.rows.get_mut(i * pitch..i * pitch + across) else {
+                    break;
+                };
+                to.iter_mut().zip(row).for_each(|(to, v)| *to = v);
+            }
+        }
     }
 }
 
