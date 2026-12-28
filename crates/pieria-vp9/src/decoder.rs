@@ -19,7 +19,7 @@ use crate::output::{self, Frame, Stats};
 use crate::picture::{Pool, Shared};
 use crate::probs::Probs;
 use crate::tools::{Tool, Tools};
-use coded::Counted;
+use coded::{Counted, Rows};
 use threaded::Workers;
 pub use threaded::{decode_threaded, default_threads};
 
@@ -38,11 +38,12 @@ pub(crate) enum Stored {
     High(Shared<u16>),
 }
 
-/// The buffers frames' planes are kept in, of each kind of sample.
+/// The buffers frames' planes are kept in, of each kind of sample, and those their symbols are.
 #[derive(Debug, Default)]
 pub(crate) struct Pools {
     bytes: Pool<u8>,
     words: Pool<u16>,
+    rows: Rows,
 }
 
 /// What the frame decoded last leaves for the next one's headers and symbols (7.2, 7.2.6,

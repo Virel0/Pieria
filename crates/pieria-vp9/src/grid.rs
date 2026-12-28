@@ -233,6 +233,14 @@ impl Grid {
         })
     }
 
+    /// Whether `other` has its size, its tile columns and as many rows held.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        let held = |c: &Column| (c.start, c.end, c.cells.len());
+        let columns = self.columns.iter().map(held);
+        [self.rows, self.cols] == [other.rows, other.cols]
+            && columns.eq(other.columns.iter().map(held))
+    }
+
     /// Every block held.
     pub(crate) fn blocks(&self) -> impl Iterator<Item = &Mi> {
         let rows = |column: &Column| {
