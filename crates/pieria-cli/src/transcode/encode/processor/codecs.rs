@@ -133,9 +133,10 @@ impl Settings {
                 height,
                 bit_depth: shape.depth,
                 frame_rate,
-                rate: match rate {
-                    Rate::Quantiser(qp) => h265::Rate::Quantiser(qp),
-                    Rate::Bits([target, most, buffer]) => h265::Rate::Bits {
+                rate: match (wanted.quality, rate) {
+                    (Some(quality), _) => h265::Rate::Quality { quality, cap: None },
+                    (None, Rate::Quantiser(qp)) => h265::Rate::Quantiser(qp),
+                    (None, Rate::Bits([target, most, buffer])) => h265::Rate::Bits {
                         target,
                         most,
                         buffer,

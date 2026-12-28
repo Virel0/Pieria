@@ -143,6 +143,31 @@ fn every_kind_of_file_shows_each_h265_picture_at_its_time() {
     }
 }
 
+#[test]
+fn a_finer_quality_is_a_larger_file_nearer_the_source() {
+    for (input, depth) in [(PYRAMID, 8), (TEN, 10)] {
+        let source = pictures(Path::new(&file(input)));
+        let of = |quality: u8| {
+            let extra = format!("--codec h265 --format mkv --quality {quality}");
+            let (out, done) = run(&format!("h265-quality-{quality}"), input, &extra);
+            let summary = done.unwrap();
+            let got = pictures(&out);
+            assert_eq!(got.len(), source.len());
+            let _ = std::fs::remove_file(out);
+            let each = got.iter().zip(&source);
+            let lost: f64 = each
+                .map(|(got, given)| apart(&got.1, &given.1, depth))
+                .sum();
+            (summary.video_bytes, lost)
+        };
+        let (fine, coarse) = (of(12), of(32));
+        assert!(
+            fine.0 > coarse.0 && fine.1 < coarse.1,
+            "{fine:?} {coarse:?}"
+        );
+    }
+}
+
 /// The mean square of the differences between two pictures of `depth` bits, in steps of 8 bits.
 fn apart(a: &[u8], b: &[u8], depth: u8) -> f64 {
     if depth == 8 {

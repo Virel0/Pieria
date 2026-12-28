@@ -80,6 +80,7 @@ fn encode(
             codec: VideoCodec::H264,
             choice: Choice::Cpu,
             rate_control: Some(rate),
+            quality: None,
             quality_level: 0,
             preset: 4,
             device: None,

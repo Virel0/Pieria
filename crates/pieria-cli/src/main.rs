@@ -176,7 +176,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria transcode-source [--batch-reads] --video N --starts NS,NS,... [--from SEGMENT]
                         --codec h264|h265|av1 [--audio N --audio-codec copy] [...]
        pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
-                        --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
+                        --codec h264|h265|av1
+                        [--bitrate B [--rate-control cbr|vbr] | --qp N | --quality N]
                         [--format ts|fmp4] [--offset-ms MS]
                         [--api auto|vulkan|vaapi|nvdec|cpu]
                         [--encoder auto|vulkan|vaapi|nvenc|cpu]

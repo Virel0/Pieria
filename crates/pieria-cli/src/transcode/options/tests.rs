@@ -76,6 +76,28 @@ fn takes_the_encoders_and_rate_controls() {
 }
 
 #[test]
+fn a_quality_is_the_processors_h265_encoders_alone() {
+    let base = "in.mkv out.mkv --video 0 --format mkv --quality";
+    let o = options(&args(&format!("{base} 20 --codec h265 --encoder cpu"))).unwrap();
+    assert_eq!(o.encoder.quality, Some(20));
+    assert_eq!(options(&args(BASE)).unwrap().encoder.quality, None);
+    for wrong in [
+        "20 --codec h265",
+        "20 --codec h265 --encoder nvenc",
+        "20 --codec h264 --encoder cpu",
+        "52 --codec h265 --encoder cpu",
+        "20 --codec h265 --encoder cpu --qp 20",
+        "20 --codec h265 --encoder cpu --bitrate 2M",
+        "20 --codec h265 --encoder cpu --rate-control cbr",
+    ] {
+        assert!(
+            options(&args(&format!("{base} {wrong}"))).is_none(),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
 fn burns_subtitles_in_with_their_stream_and_fonts() {
     let o = options(&args(&format!(
         "{BASE} --subtitles in.mkv --subtitle-stream 3 --fonts /path/to/fonts"

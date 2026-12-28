@@ -273,6 +273,9 @@ Pieria already has, with no codec of its own:
     host asks libx264 for with `-maxrate` and `-bufsize`. A host that caps at the rate itself
     (`-maxrate` the rate, `-bufsize` twice it) wants `cbr`: `vbr` holds only the average to the
     rate, and hard parts may take twice that. `--qp` is P pictures' quantiser.
+  - `--quality` codes H.265 to a constant quality without a cap, for the job that shrinks files.
+    It needs `--encoder cpu` and `--codec h265`: no other encoder here has such a mode, and `auto`
+    would take a GPU's. It takes more time than a rate does for the same pictures.
   - **One encoder runs the whole job.** Ending it with each segment, as the GPU encoders' calls end,
     would empty it: twelve pictures wait in its look ahead, and its threads work down several
     pictures at once. A segment's first picture is asked for as a key picture instead, and the

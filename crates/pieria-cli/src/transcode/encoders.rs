@@ -78,6 +78,8 @@ pub(crate) struct Wanted {
     /// None for AV1 without `--qp` or `--bitrate`: VBR at the bitrate its picture's size and
     /// rate get ([`rate_control`]).
     pub(crate) rate_control: Option<RateControl>,
+    /// `--quality`, which goes before `rate_control`: only the processor's H.265 encoder has it.
+    pub(crate) quality: Option<u8>,
     /// Vulkan's or VA-API's quality level.
     pub(crate) quality_level: u32,
     /// NVENC's preset, 1 to 7.
