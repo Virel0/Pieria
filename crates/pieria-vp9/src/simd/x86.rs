@@ -3,12 +3,14 @@
 use std::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_blendv_epi8, _mm_cmpgt_epi16,
     _mm_cvtepi16_epi32, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_madd_epi16, _mm_max_epi16, _mm_min_epi16, _mm_mullo_epi16, _mm_or_si128, _mm_packus_epi16,
-    _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8, _mm_shuffle_epi8, _mm_sra_epi16, _mm_sra_epi32,
-    _mm_srl_epi16, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
-    _mm_test_all_ones, _mm_testz_si128, _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi16,
+    _mm_madd_epi16, _mm_max_epi16, _mm_min_epi16, _mm_or_si128, _mm_packus_epi16, _mm_set1_epi16,
+    _mm_set1_epi32, _mm_setr_epi8, _mm_shuffle_epi8, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi16,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32, _mm_test_all_ones,
+    _mm_testz_si128, _mm_unpackhi_epi16, _mm_unpackhi_epi64, _mm_unpacklo_epi16,
     _mm_unpacklo_epi64,
 };
+
+pub(crate) mod taps;
 
 use super::{Job, Lanes, Work};
 use crate::transform::num::Num;
@@ -108,15 +110,6 @@ impl Lanes for Words {
     fn minus(self, other: Self) -> Self {
         // SAFETY: as in `splat`.
         Self(unsafe { _mm_sub_epi16(self.0, other.0) }, self.1)
-    }
-
-    #[inline(always)]
-    fn times(self, by: i16) -> Self {
-        // SAFETY: as in `splat`.
-        Self(
-            unsafe { _mm_mullo_epi16(self.0, _mm_set1_epi16(by)) },
-            self.1,
-        )
     }
 
     #[inline(always)]

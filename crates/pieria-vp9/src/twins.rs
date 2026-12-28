@@ -136,8 +136,8 @@ pub fn eight_tap(
     let from = (src, stride, step);
     let len = size[0] * size[1];
     let (mut vector, mut plain, mut worded) = (vec![0; len], vec![0; len], vec![0; len]);
-    simd::run(block(from, taps, &mut vector, size));
-    simd::twin(block(from, taps, &mut plain, size));
+    simd::eight_tap(block(from, taps, &mut vector, size));
+    taps::plain(block(from, taps, &mut plain, size));
     taps::worded(block(from, taps, &mut worded, size), 255);
     [vector, plain, worded]
 }

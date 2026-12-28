@@ -12,6 +12,7 @@ pub(crate) mod aarch64;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 
+use crate::inter::taps::{self, Block};
 use crate::transform::num::Num;
 
 /// Eight numbers of 16 bits, one for each line across an edge or each column of a block.
@@ -24,8 +25,6 @@ pub(crate) trait Lanes: Copy {
     fn plus(self, other: Self) -> Self;
     /// The differences, wrapping.
     fn minus(self, other: Self) -> Self;
-    /// Each times `by`, the low 16 bits.
-    fn times(self, by: i16) -> Self;
     /// The larger of each two, as signed numbers.
     fn larger(self, other: Self) -> Self;
     /// The smaller of each two, as signed numbers.
@@ -75,11 +74,6 @@ impl Lanes for [i16; 8] {
     #[inline(always)]
     fn minus(self, other: Self) -> Self {
         zip(self, other, i16::wrapping_sub)
-    }
-
-    #[inline(always)]
-    fn times(self, by: i16) -> Self {
-        self.map(|a| a.wrapping_mul(by))
     }
 
     #[inline(always)]
@@ -229,4 +223,22 @@ pub(crate) fn work<W: Work>(work: W) {
 /// [`work`] in plain Rust.
 pub(crate) fn work_twin<W: Work>(work: W) {
     work.run::<[i16; 8]>(());
+}
+
+/// The interpolation filters' sums for a block of samples of 8 bits
+/// ([`crate::inter::taps`]), sixteen places at once where the processor has the
+/// instructions.
+#[inline]
+pub(crate) fn eight_tap(block: Block<'_, u8>) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::Sse41::ask().is_some() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { x86::taps::run(block) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::Neon::ask().is_some() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { aarch64::taps::run(block) };
+    }
+    taps::plain(block);
 }

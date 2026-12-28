@@ -2,14 +2,11 @@
 //! as the specification words it ([`worded`]) and on lanes of eight samples of 8 bits
 //! ([`EightTap`]).
 //!
-//! In 16 bits the sum of eight samples of 8 bits times their taps doesn't fit: the taps of a
-//! filter come to 128, some below 0, and a sum may pass 46,000. With 128 taken from each
-//! sample it does: a sample is then 128 at most either way, and the taps' magnitudes come
-//! to 236 at most, so the sum stays within 30,208. As the taps come to 128, the 128 taken
-//! from each sample is 128 less in the result, which is put back after the rounding.
+//! The sum of eight samples of 8 bits times their taps runs from about -14,000 to 46,500,
+//! more than 16 bits hold with a sign; started 16,384 up it stays within 16 bits without
+//! one ([`START`]), and the vector code and its twin ([`plain`]) add in 16 bits that wrap.
 
-use crate::picture::{Sample, first_eight, put_eight};
-use crate::simd::{Job, Lanes};
+use crate::picture::Sample;
 
 /// A block to filter one way: each sample of `out` from eight of `src`, `step` apart, the
 /// first of them at the sample's own place.
@@ -78,48 +75,48 @@ pub(crate) fn by_rows<T: Sample>(block: Block<'_, T>, max: i32) {
     }
 }
 
-impl Job for Block<'_, u8> {
-    #[inline(always)]
-    fn run<V: Lanes>(self, has: V::Has) {
-        let splat = |v: i16| V::splat(has, v);
-        let (middle, round, low, high) = (splat(128), splat(64), splat(0), splat(255));
-        let [w, h] = self.size;
-        for (y, out) in self
-            .out
-            .chunks_mut(self.out_stride.max(1))
-            .take(h)
-            .enumerate()
-        {
-            let row = self.src.get(y * self.src_stride..).unwrap_or_default();
-            for (i, out) in out
-                .get_mut(..w)
-                .unwrap_or_default()
-                .chunks_mut(8)
-                .enumerate()
-            {
-                let mut sum = round;
-                for (k, &tap) in self.taps.iter().enumerate() {
-                    if tap != 0 {
-                        let from = row.get(i * 8 + k * self.step..).unwrap_or_default();
-                        // Eight samples where the row has them, which is all but at its end.
-                        let lanes = match from.first_chunk() {
-                            Some(eight) => V::from_bytes(has, eight),
-                            None => V::from_bytes(has, &first_eight(from)),
-                        };
-                        sum = sum.plus(lanes.minus(middle).times(tap));
-                    }
-                }
-                let made = sum.shr(7).plus(middle).larger(low).smaller(high);
-                put_eight(out, made.bytes());
-            }
+/// What the sums of 16 bits start at for samples of 8 bits: the rounding, and 16,384 that
+/// keeps every sum above 0, as a sum may come to -14,000; 128 is taken off again once the
+/// sum is shifted. Sums up to 46,500 stay under 65,536 with it, so they wrap nowhere they
+/// shouldn't.
+pub(crate) const START: u16 = 64 + (128 << 7);
+
+/// One row of the sums for samples of 8 bits in 16 bits, a place at a time: `out` from
+/// the samples of `row` `step` apart. The twin of the vector code.
+#[inline]
+pub(crate) fn plain_row(row: &[u8], step: usize, taps: &[i16; 8], out: &mut [u8]) {
+    for (x, out) in out.iter_mut().enumerate() {
+        let mut sum = START;
+        for (k, &tap) in taps.iter().enumerate() {
+            let sample = u16::from(row.get(x + k * step).copied().unwrap_or(0));
+            sum = sum.wrapping_add(sample.wrapping_mul(tap as u16));
         }
+        *out = (sum >> 7).saturating_sub(128).min(255) as u8;
+    }
+}
+
+/// The sums for a block of samples of 8 bits in 16 bits, a place at a time.
+pub(crate) fn plain(block: Block<'_, u8>) {
+    let [w, h] = block.size;
+    for (y, out) in block
+        .out
+        .chunks_mut(block.out_stride.max(1))
+        .take(h)
+        .enumerate()
+    {
+        let row = block.src.get(y * block.src_stride..).unwrap_or_default();
+        plain_row(
+            row,
+            block.step,
+            block.taps,
+            out.get_mut(..w).unwrap_or_default(),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simd;
     use crate::tables::filters::SUBPEL_FILTERS;
 
     #[test]
@@ -174,8 +171,8 @@ mod tests {
             let (mut wanted, mut vector, mut plain) =
                 (vec![7u8; len], vec![7u8; len], vec![7u8; len]);
             worded(block(&mut wanted), 255);
-            simd::run(block(&mut vector));
-            simd::twin(block(&mut plain));
+            crate::simd::eight_tap(block(&mut vector));
+            super::plain(block(&mut plain));
             assert_eq!(vector, plain, "round {round}");
             assert_eq!(plain, wanted, "round {round}");
         }

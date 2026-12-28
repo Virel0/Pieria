@@ -80,7 +80,7 @@ impl Sample for u8 {
 
     #[inline]
     fn eight_tap(block: Block<'_, Self>, _: i32) {
-        crate::simd::run(block);
+        crate::simd::eight_tap(block);
     }
 }
 
