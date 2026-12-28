@@ -1,0 +1,135 @@
+name: Attest a reviewed Linux CLI
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full reviewed main commit at the selected version tag
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository == 'Virel0/Pieria' && github.ref_type == 'tag' && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag against main and the reviewed revision
+        env:
+          APPROVED: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_NAME" != v0.0.0 ]]
+          [[ "$(git rev-parse HEAD)" == "$APPROVED" ]]
+          [[ "$(git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}")" == "$APPROVED" ]]
+          git merge-base --is-ancestor "$APPROVED" refs/remotes/origin/main
+      - name: Build and stage without signing permissions
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          python3 -B -m unittest discover -s release
+          cargo build --release --locked -p pieria-cli
+          python3 -B release/bundle.py target/release/pieria "$GITHUB_REF_NAME" x86_64 "$GITHUB_SHA" "$RUNNER_TEMP/package"
+      - id: package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pieria-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    outputs:
+      provenance: ${{ steps.proof.outputs.artifact-id }}
+    if: needs.build.outputs.artifact != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Only the immutable artifact ID from this run. Never execute the build.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: package
+      - name: Check all three subjects
+        run: |
+          set -euo pipefail
+          cd package
+          [[ "$(find . -mindepth 1 -printf x)" == xxx ]]
+          for file in SHA256SUMS "pieria-$GITHUB_REF_NAME-linux-x86_64.tar.gz" "pieria-$GITHUB_REF_NAME-source-$GITHUB_SHA.tar.gz"; do
+            [[ -f "$file" && -s "$file" && ! -L "$file" ]]
+          done
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            package/SHA256SUMS
+            package/pieria-${{ github.ref_name }}-linux-x86_64.tar.gz
+            package/pieria-${{ github.ref_name }}-source-${{ github.sha }}.tar.gz
+          create-storage-record: false
+
+      - id: proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: provenance-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - name: Require both artifact IDs
+        env:
+          BUILD_ID: ${{ needs.build.outputs.artifact }}
+          PROOF_ID: ${{ needs.sign.outputs.provenance }}
+        run: |
+          [[ "$BUILD_ID" =~ ^[0-9]+$ && "$PROOF_ID" =~ ^[0-9]+$ && "$BUILD_ID" != "$PROOF_ID" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.provenance }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/proof
+      - name: Verify the new bundle and the public attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          pin=$(python3 -B release/verify.py "$RUNNER_TEMP/package" "$GITHUB_REF_NAME" "$GITHUB_SHA" --proof "$RUNNER_TEMP/proof")
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
+          printf 'Verified Linux x86-64 CLI SHA-256 for review: %s\n' "$pin" >> "$GITHUB_STEP_SUMMARY"
