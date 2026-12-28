@@ -39,7 +39,7 @@ for it but for what is below.
   or the encoder's Vulkan device. A stream Intel's VA-API driver decodes is resized and brought to
   another bit depth there for a VA-API encoder; one that asks for more (tone mapping, burned-in
   subtitles), or for another encoder, goes to the processor, as VA-API's decoders do no more.
-- **Threads:** `pieria_vp9::default_threads`, one more than the processors and at most 6, or
+- **Threads:** `pieria_vp9::default_threads`, one more than the processors and at most 8, or
   `--threads` in `trickplay` and `black-frames`.
 
 Why: VP9 was the one codec of a library's files that a server without the right GPU could make no

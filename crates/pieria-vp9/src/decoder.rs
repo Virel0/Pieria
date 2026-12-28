@@ -1,22 +1,25 @@
 //! The decoder: a stream's chunks taken in order, each frame read, reconstructed, filtered
 //! and kept for the frames predicted from it, and the frames shown handed on.
 
+mod coded;
 pub(crate) mod frame;
 mod job;
 mod threaded;
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
 use pieria_core::{Error, Limits};
 use pieria_headers::vp9::{self as headers, MOST_SLOTS, Stream};
 
 use crate::error::DecodeError;
-use crate::grid::Grid;
+use crate::grid::Motion;
 use crate::output::{self, Frame, Stats};
 use crate::picture::{Pool, Shared};
 use crate::probs::Probs;
 use crate::tools::{Tool, Tools};
+use coded::Counted;
 use threaded::Workers;
 pub use threaded::{decode_threaded, default_threads};
 
@@ -52,8 +55,8 @@ pub(crate) struct Last {
     shown: bool,
     /// Whether it was a key frame: `LastFrameType`.
     key: bool,
-    /// Its blocks: `PrevMvs` and `PrevRefFrames`.
-    grid: Option<Arc<Grid>>,
+    /// `PrevMvs` and `PrevRefFrames`.
+    motion: Option<Arc<Motion>>,
 }
 
 /// A VP9 stream being decoded on the processor. Give it each chunk in order, as a container
@@ -87,6 +90,8 @@ pub struct Decoder {
     out: Vec<u8>,
     stats: Stats,
     tools: Tools,
+    /// What is counted of the frames whose symbols the workers read.
+    counted: Arc<Counted>,
     /// The frames shown that aren't handed on yet, each with its chunk's tag, in order.
     pending: VecDeque<(Arc<Stored>, Option<u64>)>,
     /// The worker threads, if frames are reconstructed on several.
@@ -125,6 +130,7 @@ impl Decoder {
             out: Vec::new(),
             stats: Stats::default(),
             tools: Tools::default(),
+            counted: Arc::default(),
             pending: VecDeque::new(),
             workers: None,
             pools: Pools::default(),
@@ -152,11 +158,13 @@ impl Decoder {
         self.tag = tag;
     }
 
-    /// What the stream held so far besides the frames handed on.
+    /// What the stream held so far besides the frames handed on. On several threads, tiles whose
+    /// symbols ran past their data may be counted only once [`Decoder::finish`] returns or the stream is refused.
     pub fn stats(&self) -> Stats {
         Stats {
             skipped_frames: self.stream.skipped_frames(),
             missing_references: self.stream.lost_references(),
+            overrun_tiles: self.stats.overrun_tiles + self.counted.overrun.load(Ordering::Relaxed),
             ..self.stats
         }
     }
@@ -164,7 +172,9 @@ impl Decoder {
     /// How often the stream used `tool` so far: counted in debug builds only, 0 otherwise.
     #[doc(hidden)]
     pub fn tool_count(&self, tool: Tool) -> u64 {
-        self.tools.count(tool)
+        let counted = self.counted.tools.lock();
+        let counted = counted.unwrap_or_else(PoisonError::into_inner);
+        self.tools.count(tool) + counted.count(tool)
     }
 
     /// Takes the next chunk, handing the frames it shows to `sink`. Refuses a stream the
@@ -200,6 +210,7 @@ impl Decoder {
                             self.stream.lose();
                             self.stats.dropped_frames += 1;
                             if matches!(e, Error::Unsupported { .. } | Error::TooLarge { .. }) {
+                                self.wait();
                                 return Err(e.into());
                             }
                         }
@@ -217,7 +228,16 @@ impl Decoder {
         if let Some(kind) = self.failed {
             return Err(DecodeError::Write(kind));
         }
-        self.deliver(sink, 0)
+        self.deliver(sink, 0)?;
+        self.wait();
+        Ok(())
+    }
+
+    /// Waits for the frames worker threads are at, hidden ones among them, so that all is counted.
+    fn wait(&self) {
+        if let Some(workers) = &self.workers {
+            workers.queue.wait();
+        }
     }
 
     /// Queues the frame in `slot` to be handed on, and hands on what is ready.

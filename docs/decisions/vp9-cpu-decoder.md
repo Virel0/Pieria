@@ -26,11 +26,20 @@ decodes VP9 (`vp9-cpu-path.md`).
   bits and in the same layout with two bytes a sample above (P010 at 10 bits, the samples in
   the top bits), in the order the stream shows them, with the tag of the chunk that showed it
   (`Decoder::set_tag`).
-- **Two steps a frame.** A frame's symbols are read whole first, into a grid of what each 8x8
-  block is and a tape of its coefficients for each tile column; then its rows of superblocks
-  are predicted, reconstructed and filtered. The next frame's symbols depend on this frame's
+- **Two steps a frame.** A frame's symbols are read first, into a grid of what each 8x8 block is
+  and a tape of its coefficients for each tile column; then its rows of superblocks are
+  predicted, reconstructed and filtered. The next frame's symbols depend on this frame's
   (the adapted probabilities, the motion vectors and the segmentation map), not on its
   samples, so the first step of the next frame can run while the second of this one does.
+- **Symbols a row at a time where they may be** (decided 2026-12-28). Where the probabilities
+  don't adapt after a frame (`frame_parallel_decoding_mode` or an error resilient frame) and
+  it has no segments, all the next frame needs of its symbols is the motion vector of the
+  block in the same place. Such a frame's tiles are read on a worker (`decoder/coded.rs`): each row of
+  superblocks goes to the worker reconstructing the frame as soon as it is read, and its
+  motion vectors to the next frame's reader (`grid::Motion`). At most 17 rows are read ahead, and
+  their buffers go round. One thread does the two steps of each row in turn. Every other frame is
+  read whole on the calling thread before the next is begun, as it has to be. A row's
+  symbols can't outgrow the limits: a frame so wide that one may is refused.
 - **Threads** (`threads.md`): the calling thread reads the stream; `decode_threaded` gives a
   decoder whose frames are reconstructed on worker threads, several at once, with the same
   frames in the same order. A frame is reconstructed in place in three whole planes that the

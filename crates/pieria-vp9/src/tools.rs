@@ -258,8 +258,7 @@ impl Tools {
         if !cfg!(debug_assertions) {
             return;
         }
-        self.hit_if(scaled.contains(&true), Tool::ScaledReference);
-        for mi in grid.columns.iter().flat_map(|c| &c.cells) {
+        for mi in grid.blocks() {
             self.hit(nth(Tool::Block4x4, usize::from(mi.size)));
             self.hit(nth(Tool::Tx4, usize::from(mi.tx_size)));
             self.hit_if(mi.skip, Tool::Skipped);

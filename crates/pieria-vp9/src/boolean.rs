@@ -49,6 +49,11 @@ impl<'a> BoolDecoder<'a> {
         Ok(d)
     }
 
+    /// Whether what was read ran past the data.
+    pub(crate) fn is_past(&self) -> bool {
+        self.overrun()
+    }
+
     /// Takes whole bytes of the data until `value` holds 56 bits at least.
     #[inline]
     fn fill(&mut self) {

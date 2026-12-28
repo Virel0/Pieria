@@ -3,7 +3,7 @@
 use super::Tile;
 use super::modes::{NEARESTMV, NEARMV, NEWMV};
 use crate::boolean::{Bits, What};
-use crate::grid::{Mi, Mv};
+use crate::grid::{Mi, Moved, Mv};
 use crate::tables::sizes as t;
 use crate::trees;
 use crate::util::{at, bump, bump_at, clip3, pair, row};
@@ -40,8 +40,8 @@ impl List {
     }
 
     /// `if_same_ref_frame_add_mv` (6.5.7) for the block `cand`.
-    fn add_same(&mut self, cand: &Mi, ref_frame: i8) {
-        for (&frame, &mv) in cand.ref_frame.iter().zip(&cand.mv[3]) {
+    fn add_same(&mut self, cand: Moved, ref_frame: i8) {
+        for (&frame, &mv) in cand.ref_frame.iter().zip(&cand.mv) {
             if frame == ref_frame {
                 self.add(mv);
                 return;
@@ -50,8 +50,8 @@ impl List {
     }
 
     /// `if_diff_ref_frame_add_mv` (6.5.8) for the block `cand`, with `scale_mv` (6.5.9).
-    fn add_diff(&mut self, cand: &Mi, ref_frame: i8, bias: &[bool; 4]) {
-        let [mv0, mv1] = cand.mv[3];
+    fn add_diff(&mut self, cand: Moved, ref_frame: i8, bias: &[bool; 4]) {
+        let [mv0, mv1] = cand.mv;
         let scaled = |mv: Mv, frame: i8| {
             if at(bias, frame.max(0) as usize) != at(bias, ref_frame.max(0) as usize) {
                 [mv[0].saturating_neg(), mv[1].saturating_neg()]
@@ -125,7 +125,7 @@ impl<D: Bits> Tile<'_, D> {
         for &offset in search.iter().skip(2) {
             if let Some(cand) = self.candidate(offset) {
                 found = true;
-                list.add_same(cand, ref_frame);
+                list.add_same(cand.moved(), ref_frame);
             }
         }
         let prev = f.prev.and_then(|prev| prev.get(self.b.row, self.b.col));
@@ -136,7 +136,7 @@ impl<D: Bits> Tile<'_, D> {
         if found {
             for &offset in &search {
                 if let Some(cand) = self.candidate(offset) {
-                    list.add_diff(cand, ref_frame, bias);
+                    list.add_diff(cand.moved(), ref_frame, bias);
                 }
             }
         }

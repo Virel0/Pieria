@@ -5,17 +5,19 @@
 use std::sync::Arc;
 
 use pieria_core::{Error, Limits};
-use pieria_headers::vp9::{Decode, FrameHeader, SWITCHABLE, filter_levels};
+use pieria_headers::vp9::{Decode, FrameHeader, SWITCHABLE};
 
-use super::job::Job;
+use super::coded::{Coded, Reader};
+use super::job::{Job, Symbols};
 use super::{Decoder, Last, Pools, Stored};
 use crate::adapt::{Adapted, adapt_coefs, adapt_modes};
 use crate::boolean::{Bits, BoolDecoder};
 use crate::compressed::{self, TX_MODE_SELECT};
-use crate::grid::{Grid, tile_offset};
+use crate::grid::{Grid, Motion, tile_offset};
 use crate::picture::{Pool, Sample, Shared};
 use crate::probs::{Counts, Probs};
 use crate::tape::Tape;
+use crate::tile::tokens::TokenCache;
 use crate::tile::{Above, Block, FrameCtx, Left, Tile};
 use crate::tools::Tool;
 
@@ -72,6 +74,10 @@ pub(crate) trait Source {
     /// The next tile's, `last` saying it is the frame's last; none for a tile without
     /// blocks, when `empty`.
     fn tile(&mut self, last: bool, empty: bool) -> Result<Option<Self::Bits>, Error>;
+    /// The tiles' bytes, if that is where they come from: another thread may then read them.
+    fn data(&self) -> Option<&[u8]> {
+        None
+    }
     /// Takes back what read a compressed header or a tile.
     fn finish(&mut self, _bits: Self::Bits) {}
 }
@@ -90,23 +96,33 @@ impl<'a> Source for FromData<'a> {
     }
 
     fn tile(&mut self, last: bool, empty: bool) -> Result<Option<Self::Bits>, Error> {
-        let tile = if last {
-            self.tiles
-        } else {
-            let cut = self.tiles.split_at_checked(4).and_then(|(size, after)| {
-                let size = u32::from_be_bytes(<[u8; 4]>::try_from(size).ok()?);
-                after.split_at_checked(size as usize)
-            });
-            let Some((tile, after)) = cut else {
-                return Err(Error::Truncated { at: 0 });
-            };
-            self.tiles = after;
-            tile
-        };
+        let tile = self.cut(last)?;
         if empty {
             return Ok(None);
         }
         BoolDecoder::new(tile).map(Some)
+    }
+
+    fn data(&self) -> Option<&[u8]> {
+        Some(self.tiles)
+    }
+}
+
+impl<'a> FromData<'a> {
+    /// The next tile's bytes, `last` saying it is the frame's last.
+    pub(super) fn cut(&mut self, last: bool) -> Result<&'a [u8], Error> {
+        if last {
+            return Ok(self.tiles);
+        }
+        let cut = self.tiles.split_at_checked(4).and_then(|(size, after)| {
+            let size = u32::from_be_bytes(<[u8; 4]>::try_from(size).ok()?);
+            after.split_at_checked(size as usize)
+        });
+        let Some((tile, after)) = cut else {
+            return Err(Error::Truncated { at: 0 });
+        };
+        self.tiles = after;
+        Ok(tile)
     }
 }
 
@@ -125,6 +141,7 @@ fn read_column<D: Bits>(
     let mut counts = Box::<Counts>::default();
     let mut tape = Tape::default();
     let mut above = Above::new(cells.end - cells.start, f.sub_x);
+    let mut cache = TokenCache::default();
     let mut done = Vec::new();
     let mut overrun = 0;
     let mut failed = None;
@@ -146,10 +163,9 @@ fn read_column<D: Bits>(
             above: &mut above,
             left: Left::default(),
             b: Block::default(),
-            limits,
-            cache: Default::default(),
+            cache: &mut cache,
         };
-        match tile.decode(rows) {
+        match tile.decode(rows, limits) {
             Ok(past) => overrun += u64::from(past),
             Err(e) => failed = Some(e),
         }
@@ -243,6 +259,12 @@ where
     }
 }
 
+/// Which of the frames `held` the frame `h` is predicted from are of another size.
+fn scaled<T: Kept>(h: &FrameHeader, held: &[Option<Arc<Stored>>; 3]) -> [bool; 3] {
+    let sizes = held.each_ref().map(|r| r.as_deref().and_then(T::picture));
+    sizes.map(|p| p.is_some_and(|p| p.size != h.size.map(|s| s as usize)) && !h.intra())
+}
+
 impl Decoder {
     /// Decodes the frame `data` with the headers `h` into the slot `place` names.
     pub(super) fn decode(
@@ -300,6 +322,18 @@ impl Decoder {
             }
         }
         Ok(same)
+    }
+
+    /// Keeps the segmentation map of the frame `h` with the blocks `grid`, if it has one coded.
+    fn keep_segments(&mut self, h: &FrameHeader, grid: &Grid) {
+        if !(h.segmentation.enabled && h.segmentation.update_map) {
+            return;
+        }
+        for (row, ids) in self.segments.chunks_exact_mut(grid.cols.max(1)).enumerate() {
+            for (col, id) in ids.iter_mut().enumerate() {
+                *id = grid.get(row, col).map_or(0, |mi| mi.segment_id);
+            }
+        }
     }
 
     /// The probability adaptation of `refresh_probs( )` (6.1.2) for the frame `h`, read with
@@ -369,59 +403,53 @@ impl Decoder {
             Tool::SizeChanged,
         );
         let use_prev = same && self.last.shown && !h.error_resilient_mode && !h.intra();
-        let prev = self.last.grid.clone().filter(|_| use_prev);
-        let f = FrameCtx {
-            hdr: h,
-            modes,
-            probs: &probs,
-            mi_rows,
-            mi_cols,
-            sub_x: 1,
-            sub_y: 1,
-            bit_depth: u32::from(h.color.bit_depth),
-            lossless: h.quantization.lossless(),
-            prev: prev
-                .as_deref()
-                .filter(|g| g.rows == mi_rows && g.cols == mi_cols),
-            prev_segments: &self.segments,
-            levels: std::array::from_fn(|segment| filter_levels(h, segment)),
-            counting: !h.error_resilient_mode && !h.frame_parallel_decoding_mode,
-        };
-        let mut grid = Grid::new(
-            [mi_cols, mi_rows],
-            u32::from(h.tile_cols_log2),
-            &self.limits,
-        )?;
-        let overrun = &mut self.stats.overrun_tiles;
-        let threads = (overrun, self.workers.is_some());
-        let (tapes, counts) = read_tiles(&f, &mut grid, source, &self.limits, threads)?;
-        let lossless = f.lossless;
-        self.tools.hit_if(f.prev.is_some(), Tool::PreviousMvs);
-        self.refresh(h, probs, &counts, modes.tx_mode);
-        if h.segmentation.enabled && h.segmentation.update_map {
-            for (row, ids) in self.segments.chunks_exact_mut(mi_cols.max(1)).enumerate() {
-                for (col, id) in ids.iter_mut().enumerate() {
-                    *id = grid.get(row, col).map_or(0, |mi| mi.segment_id);
-                }
+        let prev = self.last.motion.clone().filter(|_| use_prev);
+        let prev = prev.filter(|prev| prev.size == [mi_rows, mi_cols]);
+        self.tools.hit_if(prev.is_some(), Tool::PreviousMvs);
+        let motion = Arc::new(Motion::new([mi_rows, mi_cols]));
+        let adapts = !h.error_resilient_mode && !h.frame_parallel_decoding_mode;
+        let scaled = scaled::<T>(h, &held);
+        self.tools
+            .hit_if(scaled.contains(&true), Tool::ScaledReference);
+        let apart = source.data().filter(|_| !adapts && !h.segmentation.enabled);
+        // Read apart, a frame's blocks are held a row of superblocks at a time.
+        let held_rows = if apart.is_some() { 8 } else { mi_rows };
+        let shape = ([mi_cols, mi_rows], u32::from(h.tile_cols_log2));
+        let mut grid = Grid::new(held_rows, shape.0, shape.1, &self.limits)?;
+        let symbols = if let Some(data) = apart {
+            let from = (prev, Arc::clone(&motion));
+            let to = (&self.limits, &self.counted);
+            let coded = Coded::new(data, h, &grid, (modes, probs.clone()), from, to)?;
+            self.refresh(h, probs, &Counts::default(), modes.tx_mode);
+            Symbols::Unread(Box::new(Reader {
+                h: h.clone(),
+                coded: Box::new(coded),
+                grid,
+                scaled,
+            }))
+        } else {
+            let size = [mi_rows, mi_cols];
+            let prev = (prev.as_deref(), self.segments.as_slice());
+            let f = FrameCtx::new(h, (modes, &probs), size, prev);
+            let threads = (&mut self.stats.overrun_tiles, self.workers.is_some());
+            let (tapes, counts) = read_tiles(&f, &mut grid, source, &self.limits, threads)?;
+            self.refresh(h, probs, &counts, modes.tx_mode);
+            self.keep_segments(h, &grid);
+            for sb_row in 0..mi_rows.div_ceil(8) {
+                motion.give(sb_row, &grid);
             }
-        }
+            self.tools.blocks(h, &grid, scaled);
+            Symbols::Read(grid, tapes)
+        };
         let depth = u32::from(h.color.bit_depth);
         let pool = T::pool(&self.pools);
         let shared = Shared::holding(self.luma_only, size, [1, 1], depth, (&self.limits, pool))?;
         let out = Arc::new(T::store(shared));
-        let sizes = held
-            .each_ref()
-            .map(|r| r.as_deref().and_then(T::picture).map(|p| p.size));
-        let scaled = sizes.map(|s| s.is_some_and(|s| s != size) && !h.intra());
-        self.tools.blocks(h, &grid, scaled);
-        let grid = Arc::new(grid);
         let job = Job {
             h: h.clone(),
-            grid: Arc::clone(&grid),
-            tapes,
+            symbols,
             held,
             out: Arc::clone(&out),
-            lossless,
         };
         match &self.workers {
             Some(workers) => workers.queue.push(job, workers.most),
@@ -431,7 +459,7 @@ impl Decoder {
             size: Some(h.size),
             shown: h.show_frame,
             key: h.key_frame,
-            grid: Some(grid),
+            motion: Some(motion),
         };
         Ok(out)
     }

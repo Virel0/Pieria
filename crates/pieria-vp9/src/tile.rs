@@ -8,11 +8,11 @@ mod refs;
 pub(crate) mod tokens;
 
 use pieria_core::{Error, Limits};
-use pieria_headers::vp9::FrameHeader;
+use pieria_headers::vp9::{FrameHeader, filter_levels};
 
 use crate::boolean::{Bits, What};
 use crate::compressed::Modes;
-use crate::grid::{Column, Grid, Mi, Mv};
+use crate::grid::{Column, Mi, Motion, Mv};
 use crate::probs::{Counts, Probs};
 use crate::tables::probs::KF_PARTITION_PROBS;
 use crate::tables::sizes as t;
@@ -50,7 +50,7 @@ pub(crate) struct FrameCtx<'a> {
     /// `Lossless`.
     pub(crate) lossless: bool,
     /// The frame before, where `UsePrevFrameMvs` is 1: `PrevMvs` and `PrevRefFrames`.
-    pub(crate) prev: Option<&'a Grid>,
+    pub(crate) prev: Option<&'a Motion>,
     /// `PrevSegmentIds`, a row of `MiCols` after another; all 0 where it is empty.
     pub(crate) prev_segments: &'a [u8],
     /// `LvlLookup` (8.8.1).
@@ -60,7 +60,32 @@ pub(crate) struct FrameCtx<'a> {
     pub(crate) counting: bool,
 }
 
-impl FrameCtx<'_> {
+impl<'a> FrameCtx<'a> {
+    /// What the tiles of the frame `hdr` of `size` (`MiRows`, `MiCols`) are read under, with
+    /// `modes` and `probs` as its compressed header left them; `prev` is the motion vectors of
+    /// the frame before, if `UsePrevFrameMvs` is 1, and `PrevSegmentIds`.
+    pub(crate) fn new(
+        hdr: &'a FrameHeader,
+        (modes, probs): (Modes, &'a Probs),
+        [mi_rows, mi_cols]: [usize; 2],
+        prev: (Option<&'a Motion>, &'a [u8]),
+    ) -> Self {
+        Self {
+            hdr,
+            modes,
+            probs,
+            mi_rows,
+            mi_cols,
+            sub_x: 1,
+            sub_y: 1,
+            bit_depth: u32::from(hdr.color.bit_depth),
+            lossless: hdr.quantization.lossless(),
+            prev: prev.0.filter(|p| p.size == [mi_rows, mi_cols]),
+            prev_segments: prev.1,
+            levels: std::array::from_fn(|segment| filter_levels(hdr, segment)),
+            counting: !hdr.error_resilient_mode && !hdr.frame_parallel_decoding_mode,
+        }
+    }
     /// `seg_feature_active( feature )` for a block of `segment`.
     #[inline]
     pub(crate) fn seg_active(&self, segment: u8, feature: usize) -> bool {
@@ -148,23 +173,28 @@ pub(crate) struct Tile<'a, D: Bits> {
     pub(crate) above: &'a mut Above,
     pub(crate) left: Left,
     pub(crate) b: Block,
-    pub(crate) limits: &'a Limits,
-    pub(crate) cache: tokens::TokenCache,
+    pub(crate) cache: &'a mut tokens::TokenCache,
 }
 
 impl<D: Bits> Tile<'_, D> {
     /// `decode_tile( )` (6.4.2) over the rows of blocks from `rows.0` to before `rows.1`.
     /// Refused where the tape outgrows the limits. Says whether the symbols ran past the
     /// data, where zeros were read (9.2.2).
-    pub(crate) fn decode(&mut self, rows: (usize, usize)) -> Result<bool, Error> {
+    pub(crate) fn decode(&mut self, rows: (usize, usize), limits: &Limits) -> Result<bool, Error> {
         for r in (rows.0..rows.1).step_by(8) {
-            self.left = Left::default();
-            self.tape.start_row(self.limits)?;
-            for c in (self.cells.start..self.cells.end).step_by(8) {
-                self.partition(r, c, BLOCK_64X64);
-            }
+            self.tape.within(limits)?;
+            self.row(r);
         }
         Ok(self.d.overrun())
+    }
+
+    /// The row of superblocks at row `r` of blocks of `decode_tile( )`.
+    pub(crate) fn row(&mut self, r: usize) {
+        self.left = Left::default();
+        self.tape.start_row();
+        for c in (self.cells.start..self.cells.end).step_by(8) {
+            self.partition(r, c, BLOCK_64X64);
+        }
     }
 
     /// The context `partition` is read in (9.3.2).

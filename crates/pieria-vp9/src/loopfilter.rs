@@ -14,21 +14,19 @@ use crate::picture::{Picture, Plane, Sample};
 use crate::simd::{self, Job, Lanes};
 
 /// What the loop filter needs of a frame besides its blocks.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Frame<'a> {
     pub(crate) grid: &'a Grid,
-    strengths: Strengths,
+    pub(crate) strengths: &'a Strengths,
 }
 
-impl<'a> Frame<'a> {
-    /// The frame of `grid`, of `loop_filter_sharpness` `sharpness`.
-    pub(crate) fn new(grid: &'a Grid, sharpness: u8) -> Self {
-        let mut strengths = [Strength::default(); 64];
-        for (level, slot) in (0..).zip(&mut strengths) {
-            *slot = strength(level, sharpness);
-        }
-        Self { grid, strengths }
+/// How each level's edges are filtered in a frame of `loop_filter_sharpness` `sharpness`.
+pub(crate) fn strengths(sharpness: u8) -> Strengths {
+    let mut strengths = [Strength::default(); 64];
+    for (level, slot) in (0..).zip(&mut strengths) {
+        *slot = strength(level, sharpness);
     }
+    strengths
 }
 
 /// The adaptive filter strength process (8.8.4) for a block of level `lvl`, of samples of 8
@@ -117,7 +115,7 @@ fn filter_edge<T: Sample, V: Lanes, const SIZE: u8>(
 }
 
 /// How each level's edges are filtered, by level.
-type Strengths = [Strength; 64];
+pub(crate) type Strengths = [Strength; 64];
 
 /// Two edges in line, each of eight samples or less, to filter at once: those of two blocks
 /// side by side.
