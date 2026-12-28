@@ -253,4 +253,18 @@ The aarch64 machine was under other load (load average 13 to 18). With 1, 2, 3 a
 offered by `taskset` on the x86-64 machine, Pieria now takes 1, 3, 4 and 5 workers, as ffmpeg
 does there.
 
-Date: 2026-12-16
+Decided 2026-12-27: `trickplay` and `black-frames`, given no count, decode H.264 on the processor on
+at most 4 and 12 threads, not 16. Every thread holds pictures, and there the memory grew past
+ffmpeg's in 10 bits with little time won: previews want one picture every few seconds, and a credits
+search leaves many out. On a 16-core aarch64 machine, wall time and peak memory on 1080p in 10 bits:
+
+| | before | after | ffmpeg |
+|---|---|---|---|
+| previews, 30 s | 0.05 s, 127 MiB | 0.05 s, 75 MiB | 0.13 s, 85 MiB |
+| previews, 10 min | 0.39 s, 176 MiB | 0.52 s, 78 MiB | 1.79 s, 98 MiB |
+| credits, 30 s | 0.19 s, 191 MiB | 0.20 s, 153 MiB | 0.35 s, 176 MiB |
+| credits, 10 min | 3.73 s, 179 MiB | 3.94 s, 161 MiB | 6.07 s, 175 MiB |
+
+On a machine with four processors previews go from 5 threads to 4, and nothing else changes.
+
+Date: 2026-12-27
