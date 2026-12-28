@@ -46,12 +46,40 @@ pub(crate) fn bit_depth_minus8(codec: Codec) -> u32 {
     if codec == Codec::Hevc10 { 2 } else { 0 }
 }
 
-/// The QP every picture starts from: the constant QP asked for, else the middle.
-pub(crate) fn init_qp(plan: &Plan) -> u8 {
+/// The picture parameter sets of a stream whose QP changes, and the first one's QP: each is for the
+/// QP it names and the ones beside it. Hardware codes a picture far from the QP of its PPS as if it
+/// were nearer (`docs/decisions/gpu-vaapi-encode.md`).
+const PPS_COUNT: u8 = 14;
+const FIRST_QP: u8 = 11;
+const QPS_EACH: u8 = 3;
+
+/// `pps_pic_parameter_set_id` of the one the picture being sent refers to.
+pub(crate) fn pps_id(plan: &Plan) -> u8 {
+    match plan.settings.rate_control {
+        RateControl::ConstantQp(_) => 0,
+        RateControl::Cbr(_) | RateControl::Vbr(_) => {
+            (plan.slice_qp.saturating_sub(FIRST_QP - 1) / QPS_EACH).min(PPS_COUNT - 1)
+        }
+    }
+}
+
+/// The QP that picture parameter set `id` names: the constant QP asked for, or its own.
+fn pps_qp(plan: &Plan, id: u8) -> u8 {
     match plan.settings.rate_control {
         RateControl::ConstantQp(qp) => qp,
-        RateControl::Cbr(_) | RateControl::Vbr(_) => 26,
+        RateControl::Cbr(_) | RateControl::Vbr(_) => FIRST_QP + QPS_EACH * id,
     }
+}
+
+/// The QP the picture being sent tells its own from: its PPS's.
+pub(crate) fn init_qp(plan: &Plan) -> u8 {
+    pps_qp(plan, pps_id(plan))
+}
+
+/// `slice_qp_delta` of the picture being sent.
+pub(crate) fn qp_delta(plan: &Plan) -> i8 {
+    let delta = i16::from(plan.slice_qp) - i16::from(init_qp(plan));
+    i8::try_from(delta).unwrap_or(0)
 }
 
 /// The conformance window's right and bottom offsets, in units of two samples (4:2:0).
@@ -191,11 +219,19 @@ fn vui(plan: &Plan, b: &mut Bits) {
     b.ue(MV_LENGTH);
 }
 
-/// The picture parameter set as Annex B.
+/// The picture parameter sets as Annex B: one at a constant QP, else one for every QP or so.
 pub(crate) fn pps(plan: &Plan) -> Vec<u8> {
+    let count = match plan.settings.rate_control {
+        RateControl::ConstantQp(_) => 1,
+        RateControl::Cbr(_) | RateControl::Vbr(_) => PPS_COUNT,
+    };
+    (0..count).flat_map(|id| one_pps(plan, id)).collect()
+}
+
+fn one_pps(plan: &Plan, id: u8) -> Vec<u8> {
     let t = &plan.tools;
     let mut b = Bits::default();
-    b.ue(0); // pps_pic_parameter_set_id
+    b.ue(u32::from(id)); // pps_pic_parameter_set_id
     b.ue(0); // pps_seq_parameter_set_id
     b.flag(false); // dependent_slice_segments_enabled_flag
     b.flag(false); // output_flag_present_flag
@@ -204,7 +240,7 @@ pub(crate) fn pps(plan: &Plan) -> Vec<u8> {
     b.flag(false); // cabac_init_present_flag
     b.ue(0); // num_ref_idx_l0_default_active_minus1
     b.ue(0); // num_ref_idx_l1_default_active_minus1
-    b.se(i32::from(init_qp(plan)) - 26);
+    b.se(i32::from(pps_qp(plan, id)) - 26);
     b.flag(t.constrained_intra_pred);
     b.flag(t.transform_skip);
     b.flag(t.cu_qp_delta);
@@ -259,7 +295,7 @@ pub(crate) fn slice_header(plan: &Plan, picture: &Picture) -> (Vec<u8>, u32) {
     if picture.idr {
         b.flag(false); // no_output_of_prior_pics_flag
     }
-    b.ue(0); // slice_pic_parameter_set_id
+    b.ue(u32::from(pps_id(plan))); // slice_pic_parameter_set_id
     let slice_type = slice_type(plan, picture);
     b.ue(u32::from(slice_type));
     if !picture.idr {
@@ -289,7 +325,7 @@ pub(crate) fn slice_header(plan: &Plan, picture: &Picture) -> (Vec<u8>, u32) {
         }
         b.ue(u32::from(5 - MERGE_CANDIDATES));
     }
-    b.se(0); // slice_qp_delta
+    b.se(i32::from(qp_delta(plan))); // slice_qp_delta
     // byte_alignment(): a one, then zeros to the byte's end.
     b.trailing();
     let bits = u32::try_from(b.len()).unwrap_or(u32::MAX);

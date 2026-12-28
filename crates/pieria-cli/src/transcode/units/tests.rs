@@ -123,8 +123,52 @@ fn a_record_needs_its_parameter_sets() {
         vps: None,
         sps: Some(vec![0x42, 1]),
         pps: Some(vec![0x44, 1]),
+        more_pps: Vec::new(),
     };
     assert!(no_vps.record(VideoCodec::H265).is_err());
+}
+
+#[test]
+fn an_h265_stream_may_open_with_several_picture_parameter_sets() {
+    let stream = file("hevc-open-gop-176x144.h265");
+    let units: Vec<&[u8]> = pieria_headers::nal::annex_b(&stream);
+    let of = |kind: u8| *units.iter().find(|u| u[0] >> 1 == kind).unwrap();
+    // The same set under ID 1: `ue(v)` 0 is "1" and 1 is "010", so the bits after move by two.
+    let pps = of(34);
+    let mut second = pps[..2].to_vec();
+    let bits: Vec<u8> = pps[2..]
+        .iter()
+        .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1))
+        .collect();
+    let moved: Vec<u8> = [0, 1, 0].iter().chain(&bits[1..]).copied().collect();
+    second.extend(
+        moved
+            .chunks(8)
+            .map(|c| (0..8).fold(0, |v, i| v << 1 | c.get(i).copied().unwrap_or(0))),
+    );
+    // Zeros past the stop bit belong to no unit.
+    while second.last() == Some(&0) {
+        second.pop();
+    }
+    let slice = *units.iter().find(|u| matches!(u[0] >> 1, 19 | 20)).unwrap();
+    let join = |units: &[&[u8]]| -> Vec<u8> {
+        units
+            .iter()
+            .flat_map(|u| [&[0, 0, 0, 1][..], u].concat())
+            .collect()
+    };
+    let mut sets = ParameterSets::default();
+    let opening = join(&[of(32), of(33), pps, &second, slice]);
+    samples(VideoCodec::H265, &opening, &mut sets).unwrap();
+    assert!(samples(VideoCodec::H265, &opening, &mut sets).is_ok());
+    let record = sets.record(VideoCodec::H265).unwrap();
+    let parsed = config::parse_hevc_config(&record).unwrap();
+    let pictures = parsed.arrays.iter().find(|a| a.nal_type == 34).unwrap();
+    assert_eq!(pictures.units, [pps.to_vec(), second.clone()]);
+    // A set the stream didn't open with is refused.
+    let third = [pps, &[0x55]].concat();
+    let later = join(&[of(32), of(33), pps, &third, slice]);
+    assert!(samples(VideoCodec::H265, &later, &mut sets).is_err());
 }
 
 /// AV1 as the Vulkan encoder writes it: temporal units, each with its temporal delimiter, the

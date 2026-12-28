@@ -143,11 +143,18 @@ pub struct Plan {
     /// For H.265, whether inter pictures are low-delay B pictures (B slices whose list 1
     /// repeats list 0) rather than P pictures: where the driver wants both lists filled.
     pub low_delay_b: bool,
-    /// The `VA_RC_*` mode asked of the driver.
+    /// The `VA_RC_*` mode asked of the driver: for H.265 always constant QP, each picture at the
+    /// QP it is given.
     pub(crate) rate_control: u32,
+    /// For H.265, the QP of the picture being sent: the constant one, or the one
+    /// [`super::rate`] picked for it.
+    pub(crate) slice_qp: u8,
     /// For H.265, the block sizes and tools the stream is coded with.
     pub(crate) tools: Tools,
 }
+
+/// The QP pictures under rate control have until one is picked: the middle.
+const MIDDLE_QP: u8 = 26;
 
 /// The most bytes an H.264 macroblock takes at 8 bits, with room for slice headers (as the
 /// Vulkan encoder plans), and room for a picture's headers beyond them.
@@ -176,8 +183,8 @@ pub(crate) fn plan(
         ));
     }
     let tools = if codec.is_hevc() {
-        let controlled = !matches!(settings.rate_control, RateControl::ConstantQp(_));
-        tools::choose(caps.hevc_features, caps.hevc_block_sizes, controlled)?
+        // The driver never controls H.265's rate, so it moves no QP within a picture.
+        tools::choose(caps.hevc_features, caps.hevc_block_sizes, false)?
     } else {
         Tools::default()
     };
@@ -194,7 +201,7 @@ pub(crate) fn plan(
         ));
     }
     let low_delay_b = check_prediction(caps.prediction_direction, codec)?;
-    let (rate_control, max_bitrate) = rate_control(settings, caps)?;
+    let (rate_control, max_bitrate) = rate_control(settings, codec, caps)?;
     let quality_levels = answered(caps.quality_range).unwrap_or(0).max(1);
     if settings.quality_level > quality_levels {
         return Err(unsupported(format!(
@@ -219,7 +226,7 @@ pub(crate) fn plan(
     let packed = answered(caps.packed_headers).unwrap_or(packed::NONE);
     let headers = headers(packed, rate_control, driver_headers);
     if codec.is_hevc() {
-        check_hevc_headers(headers, rate_control)?;
+        check_hevc_headers(headers)?;
     }
     Ok(Plan {
         settings: *settings,
@@ -234,6 +241,10 @@ pub(crate) fn plan(
         low_power: caps.entrypoint == entrypoint::ENC_SLICE_LP,
         low_delay_b,
         rate_control,
+        slice_qp: match settings.rate_control {
+            RateControl::ConstantQp(qp) => qp,
+            RateControl::Cbr(_) | RateControl::Vbr(_) => MIDDLE_QP,
+        },
         tools,
     })
 }
@@ -246,6 +257,11 @@ impl Plan {
             Headers::ParameterSets => packed::SEQUENCE | packed::PICTURE,
             Headers::Driver => packed::NONE,
         }
+    }
+
+    /// The most bytes a picture's bitstream may take.
+    pub(crate) fn capacity(&self) -> usize {
+        usize::try_from(self.coded_capacity).unwrap_or(usize::MAX)
     }
 
     /// The frame rate as libva's misc parameter takes it, the numerator in the low 16 bits and
@@ -302,16 +318,8 @@ fn headers(packed: u32, rate_control: u32, driver_headers: bool) -> Headers {
 
 /// Refuses H.265 anywhere Pieria's own slice headers can't be used. libva's H.265 sequence
 /// parameters carry neither the SPS's picture order count length nor its reference picture
-/// sets, so slice headers a driver wrote couldn't be trusted to match Pieria's SPS. And under
-/// rate control the driver picks each picture's QP, which a slice header written ahead of time
-/// can't carry, while libva has no way for a driver to say it rewrites one.
-fn check_hevc_headers(headers: Headers, rate_control: u32) -> Result<(), EncodeError> {
-    if rate_control != rc::CQP {
-        return Err(unsupported(
-            "H.265 rate control would need the driver to rewrite Pieria's slice headers, \
-             which libva can't promise: use a constant QP",
-        ));
-    }
+/// sets, so slice headers a driver wrote couldn't be trusted to match Pieria's SPS.
+fn check_hevc_headers(headers: Headers) -> Result<(), EncodeError> {
     if headers != Headers::Pieria {
         return Err(unsupported(
             "H.265 needs a driver that takes packed sequence, picture and slice headers",
@@ -375,19 +383,22 @@ fn check_settings(s: &Settings) -> Result<(), EncodeError> {
     }
 }
 
-/// The `VA_RC_*` mode and peak bitrate for `settings`, or why the driver can't do them.
-fn rate_control(settings: &Settings, caps: &Caps) -> Result<(u32, u64), EncodeError> {
+/// The `VA_RC_*` mode and peak bitrate for `settings`, or why the driver can't do them. H.265's
+/// mode is always constant QP: under the driver's rate control it picks each picture's QP, which a
+/// slice header Pieria wrote ahead of time can't carry, while libva has no way for a driver to say
+/// it rewrites one. So Pieria picks the QPs itself ([`super::rate`]).
+fn rate_control(settings: &Settings, codec: Codec, caps: &Caps) -> Result<(u32, u64), EncodeError> {
     let rc = settings.rate_control;
-    let mode = match rc {
-        RateControl::ConstantQp(_) => rc::CQP,
-        RateControl::Cbr(_) => rc::CBR,
-        RateControl::Vbr(_) => rc::VBR,
+    let (mode, name) = match rc {
+        _ if codec.is_hevc() => (rc::CQP, "constant-qp"),
+        RateControl::ConstantQp(_) => (rc::CQP, rc.name()),
+        RateControl::Cbr(_) => (rc::CBR, rc.name()),
+        RateControl::Vbr(_) => (rc::VBR, rc.name()),
     };
     let offered = caps.rate_control != ATTRIB_NOT_SUPPORTED && caps.rate_control & mode != 0;
     if !offered {
         return Err(unsupported(format!(
-            "the driver doesn't offer {} rate control",
-            rc.name()
+            "the driver doesn't offer {name} rate control"
         )));
     }
     let peak = match rc {
@@ -395,6 +406,9 @@ fn rate_control(settings: &Settings, caps: &Caps) -> Result<(u32, u64), EncodeEr
         RateControl::Cbr(bitrate) => bitrate,
         RateControl::Vbr(bitrate) => bitrate.saturating_mul(2),
     };
+    if codec.is_hevc() {
+        return Ok((mode, peak));
+    }
     if peak > u64::from(u32::MAX) {
         return Err(unsupported(format!(
             "a peak of {peak} bit/s is past what libva takes"

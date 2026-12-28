@@ -115,6 +115,10 @@ impl Hardware for Fake {
         Ok(())
     }
 
+    fn peek(&mut self, _: usize, _: &mut Vec<u8>, _: usize) -> Result<(), EncodeError> {
+        panic!("H.264 is never encoded twice")
+    }
+
     fn read(&mut self, slot: usize, out: &mut Vec<u8>, _max: usize) -> Result<(), EncodeError> {
         self.reads += 1;
         if self.fail_read_at == Some(self.reads) {
@@ -358,6 +362,9 @@ fn leads_hevc_segments_with_three_parameter_sets() {
         fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError> {
             self.0[slot] = Some(params.iter().any(|p| matches!(p, Param::HevcSequence(_))));
             Ok(())
+        }
+        fn peek(&mut self, _: usize, _: &mut Vec<u8>, _: usize) -> Result<(), EncodeError> {
+            panic!("nothing is encoded twice at a constant QP")
         }
         fn read(&mut self, slot: usize, out: &mut Vec<u8>, _: usize) -> Result<(), EncodeError> {
             let idr = self.0[slot].take().unwrap();

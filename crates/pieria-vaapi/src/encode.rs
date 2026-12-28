@@ -20,6 +20,7 @@ mod hevc;
 mod open;
 pub(crate) mod params;
 mod plan;
+mod rate;
 mod stream;
 #[cfg(test)]
 mod testing;

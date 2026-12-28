@@ -5,7 +5,7 @@ use pieria_gpu::encode::Picture;
 
 use super::{
     IDR_W_RADL, MERGE_CANDIDATES, MV_LENGTH, SLICE_B, TRAIL_R, bit_depth_minus8, init_qp, poc,
-    profile_idc, slice_type,
+    pps_id, profile_idc, qp_delta, slice_type,
 };
 use crate::encode::h264::{EXTENDED_SAR, Targets};
 use crate::encode::plan::Plan;
@@ -44,7 +44,8 @@ pub(crate) fn sequence_parameter(plan: &Plan) -> SequenceParameter {
         intra_period: plan.settings.gop,
         intra_idr_period: plan.settings.gop,
         ip_period: 1,
-        bits_per_second: u32::try_from(plan.max_bitrate).unwrap_or(u32::MAX),
+        // Pieria picks the QPs, so the driver has no rate to keep.
+        bits_per_second: 0,
         pic_width_in_luma_samples: width,
         pic_height_in_luma_samples: height,
         seq_fields,
@@ -122,6 +123,7 @@ pub(crate) fn picture_parameter(
         coded_buf: targets.coded,
         collocated_ref_pic_index: collocated,
         pic_init_qp: init_qp(plan),
+        slice_pic_parameter_set_id: pps_id(plan),
         nal_unit_type: if picture.idr { IDR_W_RADL } else { TRAIL_R },
         pic_fields,
         ..PictureParameter::default()
@@ -153,9 +155,11 @@ pub(crate) fn slice_parameter(plan: &Plan, picture: &Picture, targets: &Targets)
     SliceParameter {
         num_ctu_in_slice: width * height,
         slice_type,
+        slice_pic_parameter_set_id: pps_id(plan),
         ref_pic_list0: list0,
         ref_pic_list1: list1,
         max_num_merge_cand: MERGE_CANDIDATES,
+        slice_qp_delta: qp_delta(plan),
         slice_fields,
         ..SliceParameter::default()
     }
