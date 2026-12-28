@@ -1,0 +1,200 @@
+//! The decoder: a stream's chunks taken in order, each frame read, reconstructed, filtered
+//! and kept for the frames predicted from it, and the frames shown handed on.
+
+pub(crate) mod frame;
+
+use std::sync::Arc;
+
+use pieria_core::{Error, Limits};
+use pieria_headers::vp9::{self as headers, MOST_SLOTS, Stream};
+
+use crate::error::DecodeError;
+use crate::grid::Grid;
+use crate::output::{self, Frame, Stats};
+use crate::picture::Picture;
+use crate::probs::Probs;
+use crate::tools::{Tool, Tools};
+
+/// Where a decoded frame goes: a sink taking each frame in output order.
+pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
+
+/// A frame kept for prediction or for showing later.
+#[derive(Debug)]
+pub(crate) enum Stored {
+    /// At 8 bits.
+    Low(Picture<u8>),
+    /// At 10 or 12 bits.
+    High(Picture<u16>),
+}
+
+/// What the frame decoded last leaves for the next one's headers and symbols (7.2, 7.2.6,
+/// 8.4.3).
+#[derive(Debug, Default)]
+pub(crate) struct Last {
+    /// `FrameWidth` and `FrameHeight`, once a frame was decoded.
+    size: Option<[u32; 2]>,
+    /// `show_frame`.
+    shown: bool,
+    /// Whether it was a key frame: `LastFrameType`.
+    key: bool,
+    /// Its blocks: `PrevMvs` and `PrevRefFrames`.
+    grid: Option<Arc<Grid>>,
+}
+
+/// A VP9 stream being decoded on the processor. Give it each chunk in order, as a container
+/// holds its samples (a frame, or a superframe of several), with [`Decoder::push`]; the
+/// frames the stream shows go to the sink given, in output order.
+///
+/// It decodes profiles 0 and 2: 4:2:0 at 8, 10 or 12 bits. Profiles 1 and 3 are refused as
+/// unsupported (`Error::Unsupported`) as the first frame of one comes. A stream may start
+/// at a key frame or an
+/// intra-only frame: frames before the first are passed over. A frame that can't be read
+/// is dropped with every frame after it up to the next key frame, and counted, as the frames
+/// between would be predicted from it.
+///
+/// Once the sink fails, the decoder is finished: every later `push` gives the sink's error
+/// again and does nothing.
+pub struct Decoder {
+    limits: Limits,
+    stream: Stream,
+    /// The frame in each slot of the picture buffer.
+    slots: [Option<Arc<Stored>>; MOST_SLOTS],
+    /// The four frame contexts (7.2).
+    contexts: [Probs; 4],
+    last: Last,
+    /// `PrevSegmentIds`, for a frame of the size in `last`.
+    segments: Vec<u8>,
+    /// The tag given for the chunks pushed now.
+    tag: Option<u64>,
+    shown: i32,
+    /// The sink's error, once it failed: the decoder is finished.
+    failed: Option<std::io::ErrorKind>,
+    out: Vec<u8>,
+    stats: Stats,
+    tools: Tools,
+}
+
+impl std::fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Decoder")
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Decoder {
+    /// A decoder at the start of a stream; `limits` bound each frame's allocations.
+    pub fn new(limits: &Limits) -> Self {
+        let mut stream = Stream::new();
+        // The frame contexts start as a reset leaves them, as such a start needs.
+        stream.start_at_intra_only();
+        Self {
+            limits: *limits,
+            stream,
+            slots: Default::default(),
+            contexts: Default::default(),
+            last: Last::default(),
+            segments: Vec::new(),
+            tag: None,
+            shown: 0,
+            failed: None,
+            out: Vec::new(),
+            stats: Stats::default(),
+            tools: Tools::default(),
+        }
+    }
+
+    /// Tags the chunks pushed from now on with `tag`, such as the place of the sample of a
+    /// file they came from: each frame handed on carries the tag of the chunk that showed it.
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
+    }
+
+    /// What the stream held so far besides the frames handed on.
+    pub fn stats(&self) -> Stats {
+        Stats {
+            skipped_frames: self.stream.skipped_frames(),
+            ..self.stats
+        }
+    }
+
+    /// How often the stream used `tool` so far: counted in debug builds only, 0 otherwise.
+    #[doc(hidden)]
+    pub fn tool_count(&self, tool: Tool) -> u64 {
+        self.tools.count(tool)
+    }
+
+    /// Takes the next chunk, handing the frames it shows to `sink`. Refuses a stream the
+    /// decoder doesn't decode or that goes past the limits, and stops when the sink fails.
+    ///
+    /// After a refusal (`Error::Unsupported` or `Error::TooLarge`) the frame wasn't decoded,
+    /// and the frames after it are dropped up to the next key frame.
+    pub fn push(&mut self, chunk: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
+        let Ok(frames) = headers::frames(chunk) else {
+            self.stream.lose();
+            self.stats.dropped_frames += 1;
+            return Ok(());
+        };
+        for data in frames {
+            match self.stream.frame(data) {
+                Ok(None) => {}
+                Ok(Some(headers::Frame::Show { slot, .. })) => {
+                    self.tools.hit(Tool::ShownAgain);
+                    self.show(usize::from(slot), sink)?;
+                }
+                Ok(Some(headers::Frame::Decode { header, decode })) => {
+                    match self.decode(data, &header, &decode) {
+                        Ok(()) => {
+                            self.stats.pictures += 1;
+                            if header.show_frame {
+                                self.show(usize::from(decode.slot), sink)?;
+                            }
+                        }
+                        Err(e) => {
+                            self.stream.lose();
+                            self.stats.dropped_frames += 1;
+                            if matches!(e, Error::Unsupported { .. } | Error::TooLarge { .. }) {
+                                return Err(e.into());
+                            }
+                        }
+                    }
+                }
+                Err(_) => self.stats.dropped_frames += 1,
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands the frame in `slot` on.
+    fn show(&mut self, slot: usize, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        let Some(stored) = self.slots.get(slot).cloned().flatten() else {
+            return Ok(());
+        };
+        let (size, bit_depth) = match &*stored {
+            Stored::Low(picture) => {
+                output::write(picture, &mut self.out);
+                (picture.size, picture.bit_depth)
+            }
+            Stored::High(picture) => {
+                output::write(picture, &mut self.out);
+                (picture.size, picture.bit_depth)
+            }
+        };
+        let frame = Frame {
+            size: size.map(|s| s as u32),
+            bit_depth: bit_depth as u8,
+            data: &self.out,
+            order: self.shown,
+            tag: self.tag,
+        };
+        self.shown += 1;
+        self.stats.frames += 1;
+        sink(&frame).map_err(|e| {
+            self.failed = Some(e.kind());
+            DecodeError::Write(e.kind())
+        })
+    }
+}

@@ -79,12 +79,22 @@ pub struct Stream {
     /// Whether a frame was lost since the last key frame.
     lost_since_key: bool,
     lost: u64,
+    /// Whether a stream may start at an intra-only frame ([`Stream::start_at_intra_only`]).
+    intra_only_starts: bool,
 }
 
 impl Stream {
     /// A stream at its start.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Lets the stream start at an intra-only frame as well as at a key frame (8.2): such a
+    /// frame resets what a key frame resets but fills only the reference slots it names, so
+    /// a frame after it that names another slot is refused as any frame naming an empty one.
+    /// A decoder that keeps the frame contexts must take them as reset before such a start.
+    pub fn start_at_intra_only(&mut self) {
+        self.intra_only_starts = true;
     }
 
     /// The frames skipped before the first key frame.
@@ -106,7 +116,8 @@ impl Stream {
     /// first key frame. Refuses a frame that breaks the specification's rules, whose compressed
     /// header doesn't read, or whose tiles don't fit its data.
     pub fn frame(&mut self, data: &[u8]) -> Result<Option<Frame>, Error> {
-        if !self.started && !is_key(data) {
+        let starts = is_key(data) || (self.intra_only_starts && is_intra_only(data));
+        if !self.started && !starts {
             self.skipped += 1;
             return Ok(None);
         }
@@ -215,6 +226,24 @@ fn is_key(data: &[u8]) -> bool {
         Ok(!r.read_bit()? && !r.read_bit()?)
     };
     key().unwrap_or(false)
+}
+
+/// Whether `data` starts with an intra-only frame's header: a frame that isn't shown, isn't
+/// a key frame and has `intra_only` set.
+fn is_intra_only(data: &[u8]) -> bool {
+    let r = &mut BitReader::new(data);
+    let mut intra_only = || -> Result<bool, Error> {
+        r.skip_bits(2)?; // frame_marker
+        let low = r.read_bit()?;
+        let high = r.read_bit()?;
+        if low && high {
+            r.skip_bits(1)?;
+        }
+        let coded = !r.read_bit()? && r.read_bit()? && !r.read_bit()?;
+        r.skip_bits(1)?; // error_resilient_mode
+        Ok(coded && r.read_bit()?)
+    };
+    intra_only().unwrap_or(false)
 }
 
 /// Checks the tiles of the frame `h` describes fill `data`, the bytes after its headers (6.4):
