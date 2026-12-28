@@ -56,12 +56,12 @@ pub(crate) struct Shape {
     pub(crate) aspect: Option<[u16; 2]>,
     /// What the stream says of the samples.
     pub(crate) described: Described,
-    /// Whether coding tree blocks may say their own quantisers, as a stream held to a rate
-    /// needs.
+    /// Whether blocks of 16 have quantisers of their own, as streams held to a rate or a quality
+    /// do.
     pub(crate) deltas: bool,
-    /// Whether the time is taken for what costs more of it than of bits elsewhere: a quantiser
-    /// for each block of 16, levels chosen by their cost with a sign hidden among them, fades,
-    /// more merge candidates, a vector for each unit of 8 and fewer ways left untried.
+    /// Whether the time is taken for what costs more of it than of bits elsewhere: levels
+    /// chosen by their cost with a sign hidden among them, fades, more merge candidates, a vector
+    /// for each unit of 8 and fewer ways left untried.
     pub(crate) thorough: bool,
     /// `general_level_idc`.
     level: u8,
@@ -154,7 +154,7 @@ impl Shape {
 
     /// The binary logarithm of the size of the blocks that have a quantiser each.
     pub(crate) fn group_log2(&self) -> u32 {
-        if self.thorough { 4 } else { self.ctu_log2 }
+        if self.deltas { 4 } else { self.ctu_log2 }
     }
 
     /// Raises the level to one whose decoders take in `most` bits a second and hold `buffer` bits,

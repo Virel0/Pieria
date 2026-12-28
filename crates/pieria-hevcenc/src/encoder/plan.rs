@@ -66,7 +66,7 @@ impl<T: Sample> Core<'_, T> {
             return Ok(());
         };
         let last_at = group.len() + 1;
-        let moves = if self.shape.thorough {
+        let moves = if self.shape.deltas {
             Moves::new(group.iter().chain([&last]).map(|w| &w.look))
         } else {
             Moves::default()
@@ -238,9 +238,7 @@ impl<T: Sample> Core<'_, T> {
         if self.shape.deltas {
             picture.costs = waiting.look.shares(&self.shape, picture.header.key);
             picture.steps = all.steps(&waiting.look);
-            if self.shape.thorough {
-                picture.fine = all.fine(&waiting.look);
-            }
+            picture.fine = all.fine(&waiting.look);
         }
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));
