@@ -5,8 +5,8 @@ use super::{Error, Payload, pts, unsupported};
 #[derive(Clone, Copy)]
 pub(super) struct Clock {
     origin: i64,
-    // Quarter ticks on the 90 kHz transport clock. 24000/1001 fps is
-    // exactly 15015 quarters per picture.
+    // Quarter ticks on the 90 kHz transport clock. 24000/1001 fps takes
+    // 15015 quarters per picture, 60000/1001 takes 6006.
     step: i64,
     delay: i64,
 }
@@ -21,7 +21,7 @@ impl Clock {
             || den == 0
             || den > 1001
             || !(15..=60).contains(&(num / den))
-            || (90_000 * den % num != 0 && (num, den) != (24_000, 1001))
+            || (90_000 * den % num != 0 && !matches!((num, den), (24_000 | 60_000, 1001)))
         {
             return Err(unsupported());
         }
@@ -108,5 +108,33 @@ mod tests {
         }
         p.dts = Some(126001);
         assert!(Clock::new((24000, 1001), &p).is_err());
+    }
+
+    #[test]
+    fn half_ticks_keep_the_sixty_frame_clock_through_reordering_and_seeks() {
+        // Two pictures of decoding lead. At 60000/1001 fps each odd
+        // distance falls on a half tick relative to the first picture.
+        let mut first = Payload {
+            pid: 256,
+            offset: 0,
+            pts: Some(129003),
+            dts: Some(126000),
+            data: vec![],
+        };
+        let clock = Clock::new((60000, 1001), &first).unwrap();
+        assert_eq!(clock.decode(0), 126000);
+        assert_eq!(clock.decode(1), 127501);
+        assert_eq!(clock.decode(2), 129003);
+        for i in [0, 1, 2, 119, 238, 357, 476, 5_178_819] {
+            let pts = 129003 + (i * 3003 + 1) / 2;
+            assert_eq!(clock.presentation(i), pts);
+            assert_eq!(clock.decode(i + 2), pts);
+            assert_eq!(clock.slot(pts), Ok(i));
+            assert!(clock.slot(pts + 1).is_err());
+            assert!(clock.slot(pts - 1).is_err());
+        }
+        assert!(Clock::new((59999, 1001), &first).is_err());
+        first.dts = Some(126001);
+        assert!(Clock::new((60000, 1001), &first).is_err());
     }
 }

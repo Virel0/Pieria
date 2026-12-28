@@ -19,7 +19,7 @@ use crate::report::{
 };
 use crate::{Codec, audio, video};
 use duration::{duration_ns, last_frame, packet_duration, stream_duration_ns};
-use frame_rate::average_frame_rate;
+use frame_rate::{average_frame_rate, half_tick_rate};
 
 /// How many of each stream's first PES packets are read: enough for a video stream's frame
 /// rate from their times, and for an audio stream's frames that come in more than one.
@@ -438,12 +438,13 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
         _ => None,
     }
     .unwrap_or_default();
-    let average = average_frame_rate(codec, &facts, &units, own);
+    let gap = packet_duration(own);
     let mut v = video_from(codec, &facts, first);
-    v.frame_rate = packet_duration(own)
-        .map(|d| snap(CLOCK, d))
+    let half = half_tick_rate(&facts, own, gap);
+    v.frame_rate = half
+        .or_else(|| gap.map(|d| snap(CLOCK, d)))
         .or(v.frame_rate);
-    v.average_frame_rate = average;
+    v.average_frame_rate = half.or_else(|| average_frame_rate(codec, &facts, &units, gap));
     v.dolby_vision = s
         .descriptors
         .iter()
