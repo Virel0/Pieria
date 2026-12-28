@@ -210,5 +210,13 @@ fn rows_carried_are_the_twin_s() {
             assert_eq!(got[4][..2], own[4][w..w + 2]);
             assert_eq!(got[4][2..], lines[4 * stride + 2..4 * stride + SIDE]);
         }
+        let words: Vec<u16> = lines.iter().map(|&s| u16::from(s) * 251 + 7).collect();
+        let own = own.map(|row| row.map(|s| u16::from(s) * 241 + 3));
+        for w in [4, 8] {
+            let (mut got, mut want) = (own, own);
+            carry_words(&mut got, w, &words, stride);
+            carry_twin(&mut want, w, &words, stride);
+            assert_eq!(got, want);
+        }
     }
 }

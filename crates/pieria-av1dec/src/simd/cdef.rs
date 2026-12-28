@@ -98,6 +98,13 @@ pub(crate) fn filter_bytes<const W: usize, const PRI: bool, const SEC: bool>(
             super::x86::cdef::filter_bytes::<W, PRI, SEC>(window, height, pri, sec, out)
         };
     }
+    #[cfg(target_arch = "aarch64")]
+    if super::aarch64::has_neon() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe {
+            super::aarch64::cdef::filter_bytes::<W, PRI, SEC>(window, height, pri, sec, out)
+        };
+    }
     filter_bytes_twin::<W, PRI, SEC>(window, height, pri, sec, out);
 }
 
@@ -130,6 +137,22 @@ pub(crate) fn carry_bytes(own: &mut [[u8; SIDE]], w: usize, lines: &[u8], stride
     if super::x86::has_sse41() {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe { super::x86::cdef::carry(own, w, lines, stride) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if super::aarch64::has_neon() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { super::aarch64::cdef::carry(own, w, lines, stride) };
+    }
+    carry_twin(own, w, lines, stride);
+}
+
+/// As [`carry_bytes`], for rows of 16-bit samples.
+#[inline(always)]
+pub(crate) fn carry_words(own: &mut [[u16; SIDE]], w: usize, lines: &[u16], stride: usize) {
+    #[cfg(target_arch = "aarch64")]
+    if super::aarch64::has_neon() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { super::aarch64::cdef::carry_words(own, w, lines, stride) };
     }
     carry_twin(own, w, lines, stride);
 }
@@ -181,6 +204,11 @@ pub(crate) fn costs(rows: &[[i16; 8]; 8]) -> [i32; 8] {
     if super::x86::has_sse41() {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe { super::x86::cdef::costs(rows) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if super::aarch64::has_neon() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { super::aarch64::costs::costs(rows) };
     }
     costs_twin(rows)
 }

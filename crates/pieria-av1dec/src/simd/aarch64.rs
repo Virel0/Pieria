@@ -1,6 +1,7 @@
 //! aarch64: NEON, which every aarch64 processor has; checked for at run time all the same.
 
 pub(super) mod cdef;
+pub(super) mod costs;
 pub(super) mod interp;
 pub(super) mod symbols;
 

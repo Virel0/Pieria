@@ -10,7 +10,7 @@ use pieria_core::{Error, Limits};
 use crate::picture::Either;
 use crate::pool::{Pool, Pools};
 use crate::shared::Rest;
-use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_twin};
+use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_words};
 use crate::simd::interp::Source;
 
 mod grid;
@@ -94,7 +94,7 @@ impl Sample for u16 {
 
     #[inline(always)]
     fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
-        carry_twin(own, w, lines, stride);
+        carry_words(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {

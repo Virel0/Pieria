@@ -158,6 +158,18 @@ pub fn joined(left: [u8; 2], row: &[u8; 16]) -> [[u8; 16]; 2] {
     out
 }
 
+/// [`joined`] for a row of 16-bit samples.
+pub fn joined_words(left: [u16; 2], row: &[u16; 16]) -> [[u16; 16]; 2] {
+    let mut out = [[0; 16]; 2];
+    for to in &mut out {
+        [to[14], to[15]] = left;
+    }
+    let [vector, twin] = &mut out;
+    cdef::carry_words(std::array::from_mut(vector), 14, row, 16);
+    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
+    out
+}
+
 /// What the loop filter leaves of the lines across an edge at eight places, the first eight
 /// lines turned into columns, and which filters it used.
 pub type Deblocked = deblock::Deblocked;
