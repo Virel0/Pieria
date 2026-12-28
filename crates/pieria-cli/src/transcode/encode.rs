@@ -106,6 +106,8 @@ pub(crate) struct Encoding<'a> {
     /// With `--encoder auto` and the stream decoded on the processor, the encoder settled
     /// before decoding started ([`after_processor`]); none otherwise.
     pub(crate) settled: Option<Placement>,
+    /// The size and bit depth the pictures should have, by the options and the file.
+    pub(crate) expected: ([u32; 2], u8),
 }
 
 /// Encodes the pictures `receive` brings, giving their buffers back on `back`, into `encoding`'s
@@ -115,15 +117,13 @@ pub(crate) fn run(
     (receive, decoded_on): (&Receiver<Fed>, &Receiver<DecodedOn>),
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
+    let early = early::opened(&encoding);
     let first = take(receive)?
         .ok_or_else(|| Failure::new(5, "no picture falls in the segments asked for"))?;
-    let shape = Shape {
-        size: first.size,
-        depth: first.depth,
-        frame_rate: encoding.frame_rate,
-        gop: encoding.gop,
-        aspect: encoding.aspect,
-    };
+    let shape = encoding.shape((first.size, first.depth));
+    if let Some((_, mut encoder)) = early.filter(|(opened, _)| *opened == shape) {
+        return encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back);
+    }
     let placements = placements(&encoding, decoded_on);
     if matches!(placements.as_deref(), Ok([Placement::Processor])) {
         return processor::encode_all((first, &shape), encoding, receive, back);
@@ -495,6 +495,7 @@ fn missing() -> Failure {
     Failure::new(5, "a segment that no picture falls in")
 }
 
+mod early;
 mod give;
 pub(crate) mod processor;
 #[cfg(test)]

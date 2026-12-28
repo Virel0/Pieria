@@ -1,7 +1,7 @@
 //! The few CUDA driver API calls Pieria makes, declared from NVIDIA's CUDA Driver API reference
 //! (docs.nvidia.com/cuda/cuda-driver-api): the signatures from its function pages, the
-//! `CUDA_MEMCPY2D_v2` layout from its structure page, and the values of `CUmemorytype` and
-//! `CUresult` from its type page. Functions whose 64-bit form the reference calls the `_v2`
+//! `CUDA_MEMCPY2D_v2` layout from its structure page, and the values of `CUmemorytype`,
+//! `CUctx_flags` and `CUresult` from its type page. Functions whose 64-bit form the reference calls the `_v2`
 //! variant (`cuGetProcAddress`'s page names `cuMemAlloc_v2` as the example) are looked up by
 //! that exported name; `cuCtxCreate_v2` takes the three arguments the reference gave
 //! `cuCtxCreate` before its later variants were added. `cuCtxPushCurrent_v2` and
@@ -17,6 +17,9 @@ pub(crate) type DevicePtr = u64;
 pub(crate) const SUCCESS: u32 = 0;
 pub(crate) const ERROR_NO_DEVICE: u32 = 100;
 pub(crate) const ERROR_NOT_SUPPORTED: u32 = 801;
+/// `CU_CTX_SCHED_BLOCKING_SYNC`: a thread that waits for the GPU sleeps until it's done. By
+/// default one that waits may keep a processor busy instead.
+pub(crate) const CTX_SCHED_BLOCKING_SYNC: u32 = 0x04;
 pub(crate) const MEMORYTYPE_HOST: u32 = 0x01;
 pub(crate) const MEMORYTYPE_DEVICE: u32 = 0x02;
 

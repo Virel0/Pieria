@@ -36,6 +36,16 @@ loop, never through calls of its own. An encoder dropped before the end of the s
 failure or a cut input, ends the stream and waits for the pictures the driver holds before
 anything is freed, as NVENC's header asks.
 
+The CUDA context is made with `CU_CTX_SCHED_BLOCKING_SYNC` (Decided 2026-12-27). By default the
+driver chose to keep the encoding thread busy while it waited for a picture: 240 seconds of video to
+720 lines took 5.94 s of processor time, and take 1.14 s with it, in the same time and to the same
+bytes (`docs/benchmarks/2026-12-27-nvidia-start.md`).
+
+`transcode` with `--encoder nvenc` opens the encoder while the decoder starts, for the size and depth
+the options and the file say, and again if the first picture has another (Decided 2026-12-27).
+Starting CUDA and opening a session takes over a tenth of a second, and waited for the first picture
+before.
+
 `pieria nvenc-encode` takes `pieria gpu-encode`'s options and prints its summary, with NVIDIA's
 preset and tuning in place of a Vulkan quality level; a choice of backend on one command can
 replace the two once both are in.

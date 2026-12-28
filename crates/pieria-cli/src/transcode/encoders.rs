@@ -186,7 +186,7 @@ fn open_vaapi(
 }
 
 /// NVENC's encoder on CUDA device `device` (0 if none).
-fn open_nvenc(
+pub(crate) fn open_nvenc(
     wanted: &Wanted,
     shape: &Shape,
     device: Option<usize>,

@@ -106,9 +106,9 @@ fn create_context(cuda: &Cuda, ordinal: u32, context: &mut *mut c_void) -> Resul
         "cuDeviceGet",
     )?;
     let mut created = ptr::null_mut();
-    // SAFETY: `device` came from cuDeviceGet; flags 0 is the default scheduling; the context
-    // handle is written to a live local.
-    let code = unsafe { (cuda.ctx_create)(&mut created, 0, device) };
+    // SAFETY: `device` came from cuDeviceGet; the flag is one the call takes; the context handle
+    // is written to a live local.
+    let code = unsafe { (cuda.ctx_create)(&mut created, cuda::CTX_SCHED_BLOCKING_SYNC, device) };
     *context = created;
     cuda_ok(code, "cuCtxCreate")?;
     if created.is_null() {
