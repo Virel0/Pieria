@@ -1,0 +1,246 @@
+//! Searching a reference picture for a block: whole samples by a hexagon that moves while it
+//! finds better (Zhu, Lin and Chau 2002), then half and quarter samples around the best.
+
+use super::Coding;
+use crate::cu::Mv;
+use crate::inter::{From, Reach, one};
+use crate::pixels::{residual, sad, satd};
+use crate::plane::PAD;
+use crate::sample::Sample;
+
+/// How often the hexagon may move.
+const MOVES: usize = 24;
+
+/// Roughly the bits of a vector's difference `d` from its predictor (7.3.8.9).
+pub(super) fn vector_bits(d: [i32; 2]) -> u32 {
+    d.map(|c| match c.unsigned_abs() {
+        0 => 1,
+        a => 2 * a.ilog2() + 3,
+    })
+    .iter()
+    .sum()
+}
+
+/// `a` less `b`, as wide numbers.
+pub(super) fn apart(a: Mv, b: Mv) -> [i32; 2] {
+    [
+        i32::from(a[0]) - i32::from(b[0]),
+        i32::from(a[1]) - i32::from(b[1]),
+    ]
+}
+
+impl<T: Sample> Coding<'_, T> {
+    /// What the luma prediction of the block of `n` samples at `at` by `mv` into list `list`
+    /// leaves, after a Hadamard transform.
+    pub(super) fn left_by(&mut self, at: [usize; 2], n: usize, list: usize, mv: Mv) -> u32 {
+        let depth = self.pic.shape.depth;
+        let (Some(reference), Some(source)) = (
+            self.refs.get(list).copied().flatten(),
+            self.pic.source.planes.first(),
+        ) else {
+            return u32::MAX;
+        };
+        let from = From {
+            reference,
+            plane: 0,
+            depth,
+        };
+        let s = &mut self.row.scratch;
+        let Some(fine) = s.fine.first_mut() else {
+            return u32::MAX;
+        };
+        from.predict(at, mv, [n, n], &mut s.lines, fine);
+        one(fine, depth, &mut s.block);
+        residual(
+            source.lines_from(at[0], at[1]),
+            &s.block,
+            n,
+            &mut s.work.residual,
+        );
+        satd(&s.work.residual, n)
+    }
+
+    /// The vector into list `list` for the block of `n` samples at `at` that costs the least
+    /// with predictor `predictor`, searched from `starts`, and its cost.
+    pub(super) fn search(
+        &mut self,
+        (at, n): ([usize; 2], usize),
+        list: usize,
+        predictor: Mv,
+        starts: &[Mv],
+        reach: &Reach,
+    ) -> (Mv, u64) {
+        let (Some(reference), Some(source)) = (
+            self.refs.get(list).copied().flatten(),
+            self.pic.source.planes.first(),
+        ) else {
+            return ([0; 2], u64::MAX);
+        };
+        let lambda = self.pic.lambda;
+        // Whole samples within reach.
+        let least = reach.least.map(|v| (i32::from(v) + 3) >> 2);
+        let most = reach.most.map(|v| i32::from(v) >> 2);
+        let whole = |[mx, my]: [i32; 2]| -> u64 {
+            if mx < least[0] || mx > most[0] || my < least[1] || my > most[1] {
+                return u64::MAX;
+            }
+            let first = (PAD as i32 + at[0] as i32 + mx).max(0) as usize;
+            let lines = (0..n).map(|j| {
+                let line = reference.line(0, at[1] as isize + my as isize + j as isize);
+                line.get(first..).unwrap_or_default()
+            });
+            let sum = sad(source.lines_from(at[0], at[1]).take(n), lines, n);
+            let d = [
+                4 * mx - i32::from(predictor[0]),
+                4 * my - i32::from(predictor[1]),
+            ];
+            lambda.search(sum, vector_bits(d))
+        };
+        let mut best = ([0i32; 2], u64::MAX);
+        for start in starts.iter().chain([&[0; 2]]) {
+            let mv = reach.clamp(*start).map(|v| (i32::from(v) + 2) >> 2);
+            let cost = whole(mv);
+            if cost < best.1 {
+                best = (mv, cost);
+            }
+        }
+        for _ in 0..MOVES {
+            let ([x, y], before) = best;
+            for [dx, dy] in [[2, 0], [-2, 0], [1, 2], [-1, 2], [1, -2], [-1, -2]] {
+                let cost = whole([x + dx, y + dy]);
+                if cost < best.1 {
+                    best = ([x + dx, y + dy], cost);
+                }
+            }
+            if best.1 == before {
+                break;
+            }
+        }
+        let [x, y] = best.0;
+        for [dx, dy] in [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+            [1, 1],
+            [-1, 1],
+            [1, -1],
+            [-1, -1],
+        ] {
+            let cost = whole([x + dx, y + dy]);
+            if cost < best.1 {
+                best = ([x + dx, y + dy], cost);
+            }
+        }
+        if best.1 == u64::MAX {
+            return ([0; 2], u64::MAX);
+        }
+        // Half samples by the stream's own filters around the best place, then quarter
+        // samples as the means of their neighbours, which is near what the filters give.
+        self.around(at, n, list, best.0);
+        let whole: Mv = best.0.map(|v| (4 * v) as i16);
+        let mut found = ([0i16; 2], u64::MAX);
+        for step in [2i16, 1] {
+            let [x, y] = found.0;
+            for [dx, dy] in NEAR {
+                let part = [x + dx * step, y + dy * step];
+                let to = [whole[0] + part[0], whole[1] + part[1]];
+                if (step == 1 && dx == 0 && dy == 0) || !reach.holds(to) {
+                    continue;
+                }
+                let left = self.left_around(at, n, part);
+                let now = lambda.search(left, vector_bits(apart(to, predictor)));
+                if now < found.1 {
+                    found = (part, now);
+                }
+            }
+        }
+        if found.1 == u64::MAX {
+            return ([0; 2], u64::MAX);
+        }
+        let mv = [whole[0] + found.0[0], whole[1] + found.0[1]];
+        (mv, found.1)
+    }
+
+    /// Fills the scratch planes with the reference picture's samples around the block of `n`
+    /// samples at `at` moved by `whole` samples, at whole and half samples.
+    fn around(&mut self, at: [usize; 2], n: usize, list: usize, whole: [i32; 2]) {
+        let depth = self.pic.shape.depth;
+        let Some(reference) = self.refs.get(list).copied().flatten() else {
+            return;
+        };
+        let from = From {
+            reference,
+            plane: 0,
+            depth,
+        };
+        let s = &mut self.row.scratch;
+        let Some(fine) = s.fine.first_mut() else {
+            return;
+        };
+        for (phase, plane) in s.around.iter_mut().enumerate() {
+            let part = [phase as i32 & 1, phase as i32 >> 1];
+            let mv = [
+                (4 * (whole[0] - 1) + 2 * part[0]) as i16,
+                (4 * (whole[1] - 1) + 2 * part[1]) as i16,
+            ];
+            from.predict(at, mv, [n + 2, n + 2], &mut s.lines, fine);
+            one(fine, depth, plane);
+        }
+    }
+
+    /// What the luma prediction of the block of `n` samples at `at` leaves, by the scratch
+    /// planes at `part` quarter samples from their middle, each within 3, after a Hadamard
+    /// transform.
+    fn left_around(&mut self, at: [usize; 2], n: usize, part: Mv) -> u32 {
+        let Some(source) = self.pic.source.planes.first() else {
+            return u32::MAX;
+        };
+        let s = &mut self.row.scratch;
+        // The block at an even place, in quarter samples from the planes' first sample.
+        let lines = |[x, y]: [i16; 2]| {
+            let phase = usize::from(x & 2 != 0) | usize::from(y & 2 != 0) << 1;
+            let plane = s.around.get(phase).map_or(&[][..], |p| &p[..]);
+            let (x, y) = ((x >> 2) as usize, (y >> 2) as usize);
+            plane
+                .chunks_exact(n + 2)
+                .skip(y)
+                .take(n)
+                .map(move |line| line.get(x..x + n).unwrap_or_default())
+        };
+        let [x, y] = [part[0] + 4, part[1] + 4];
+        let (odd_x, odd_y) = (x & 1 != 0, y & 1 != 0);
+        // An odd place is between two even ones: side by side, above each other, or across.
+        let (a, b) = match (odd_x, odd_y) {
+            (false, false) => ([x, y], [x, y]),
+            (true, false) => ([x - 1, y], [x + 1, y]),
+            (false, true) => ([x, y - 1], [x, y + 1]),
+            (true, true) => ([x + 1, y - 1], [x - 1, y + 1]),
+        };
+        for ((to, a), b) in s.block.chunks_exact_mut(n).zip(lines(a)).zip(lines(b)) {
+            for ((t, &a), &b) in to.iter_mut().zip(a).zip(b) {
+                *t = (a + b + 1) >> 1;
+            }
+        }
+        residual(
+            source.lines_from(at[0], at[1]),
+            &s.block,
+            n,
+            &mut s.work.residual,
+        );
+        satd(&s.work.residual, n)
+    }
+}
+
+/// A place and the eight around it.
+const NEAR: [[i16; 2]; 9] = [
+    [0, 0],
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [-1, 1],
+    [1, -1],
+    [-1, -1],
+];

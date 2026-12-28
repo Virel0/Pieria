@@ -4,7 +4,8 @@ it doesn't, and NVENC/NVDEC as NVIDIA's fallback. Mesa's debug switches that rev
 Vulkan Video support are for development only. A release that touches GPU code says which
 vendors it was tested on.
 
-Why: Hardware does the heavy video work, so Pieria needs no CPU H.264 or HEVC encoder. Current
+Why: Hardware does the heavy video work where a server has a usable GPU; one without encodes
+H.264 and H.265 on the processor (`h264-cpu-encoder.md`, `hevc-cpu-encoder.md`). Current
 distribution Mesa hides Vulkan Video on older and smaller chips, such as Intel's Gen11 graphics
 and AMD's integrated Raphael graphics, while VA-API works on them by default.
 

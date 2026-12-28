@@ -1,0 +1,38 @@
+//! Encoding H.265 video on the processor, written from ITU-T H.265
+//! (`docs/decisions/hevc-cpu-encoder.md`).
+//!
+//! [`encode`] runs a job with an [`Encoder`], which takes each picture as a [`Frame`] (4:2:0 at
+//! 8 or 10 bits) and gives it back [`Coded`] as an access unit of the byte stream format, in
+//! coding order. An IDR picture comes where one is asked for; the others are P pictures with up
+//! to three B pictures between them. [`Settings::rate`] is a constant quantiser. Main and
+//! Main 10 profiles: coding units of 8 to 64 samples, every intra mode, merged and searched
+//! motion at quarter samples from one picture a list, transforms of 4 to 32, and the deblocking
+//! filter.
+//!
+//! Threads code rows of coding tree blocks in a wave down each picture and across pictures.
+//! The stream is the same for any number of them.
+
+#![forbid(unsafe_code)]
+
+mod analyse;
+mod cabac;
+mod cu;
+mod deblock;
+mod encoder;
+mod flow;
+mod inter;
+mod intra;
+mod mvpred;
+mod params;
+mod picture;
+mod pixels;
+mod plane;
+mod row;
+mod sample;
+mod scan;
+mod syntax;
+mod tables;
+mod transform;
+mod trial;
+
+pub use encoder::{Coded, Encoder, Frame, Rate, Settings, default_threads, encode};

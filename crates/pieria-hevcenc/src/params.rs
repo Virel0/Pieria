@@ -1,0 +1,394 @@
+//! What a stream is like, and its parameter sets and slice segment headers (ITU-T H.265, 7.3.2
+//! and 7.3.6, annexes A and E).
+
+use pieria_core::{Error, Limits};
+use pieria_videnc::bits::{BitWriter, escaped, unit};
+
+/// The smallest coding block's size, which the coded picture's sides are multiples of.
+pub(crate) const MIN_LOG2: u32 = 3;
+
+/// `MaxNumMergeCand`.
+pub(crate) const MERGE_MOST: u8 = 3;
+
+/// The bits of `slice_pic_order_cnt_lsb`.
+const ORDER_BITS: u32 = 8;
+
+/// A slice's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Intra coded.
+    I,
+    /// Predicted from one picture a block.
+    P,
+    /// From up to two.
+    B,
+}
+
+/// What every picture of a stream shares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shape {
+    /// The pictures' width and height as shown.
+    pub(crate) size: [usize; 2],
+    /// As coded: multiples of the smallest coding block.
+    pub(crate) coded: [usize; 2],
+    /// The samples' bits, 8 or 10.
+    pub(crate) depth: u32,
+    /// The coding tree blocks' size, 4 to 6.
+    pub(crate) ctu_log2: u32,
+    /// Frames a second, as a numerator and a denominator.
+    pub(crate) rate: [u32; 2],
+    /// The most B pictures in a row.
+    pub(crate) between: usize,
+    /// The pixels' shape.
+    pub(crate) aspect: Option<[u16; 2]>,
+    /// `general_level_idc`.
+    level: u8,
+}
+
+/// The levels' limits (table A.8): `general_level_idc`, `MaxLumaPs` and `MaxLumaSr`.
+const LEVELS: [(u8, u64, u64); 13] = [
+    (30, 36_864, 552_960),
+    (60, 122_880, 3_686_400),
+    (63, 245_760, 7_372_800),
+    (90, 552_960, 16_588_800),
+    (93, 983_040, 33_177_600),
+    (120, 2_228_224, 66_846_720),
+    (123, 2_228_224, 133_693_440),
+    (150, 8_912_896, 267_386_880),
+    (153, 8_912_896, 534_773_760),
+    (156, 8_912_896, 1_069_547_520),
+    (180, 35_651_584, 1_069_547_520),
+    (183, 35_651_584, 2_139_095_040),
+    (186, 35_651_584, 4_278_190_080),
+];
+
+impl Shape {
+    /// The shape of pictures of `size` and `depth` bits at `rate` frames a second with up to
+    /// `between` B pictures in a row, in coding tree blocks of `1 << ctu_log2`, if a level
+    /// holds them and `limits` allow a picture.
+    pub(crate) fn new(
+        size: [u32; 2],
+        depth: u8,
+        rate: [u32; 2],
+        between: usize,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        let wrong = |what| Error::Invalid { at: 0, what };
+        let [width, height] = size;
+        if width < 16 || height < 16 || width % 2 != 0 || height % 2 != 0 {
+            return Err(wrong(
+                "a picture under 16 samples a side, or of an odd size",
+            ));
+        }
+        if depth != 8 && depth != 10 {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "samples of other than 8 or 10 bits",
+            });
+        }
+        if rate[0] == 0 || rate[1] == 0 || between > 3 {
+            return Err(wrong(
+                "a frame rate of zero, or more than three B pictures in a row",
+            ));
+        }
+        let too_much = Error::Unsupported {
+            at: 0,
+            what: "pictures larger or faster than level 6.2 holds",
+        };
+        // Before anything is multiplied: no side is longer than the root of 8 times the most
+        // samples a level holds (A.4.1).
+        if width.max(height) > 16_888 {
+            return Err(too_much);
+        }
+        let coded = size.map(|s| s.div_ceil(8) * 8);
+        let samples = u64::from(coded[0]) * u64::from(coded[1]);
+        // Samples a second, rounded up.
+        let a_second = (samples * u64::from(rate[0])).div_ceil(u64::from(rate[1]));
+        let side = u64::from(coded[0].max(coded[1]));
+        let holds = |&&(_, most, most_a_second): &&(u8, u64, u64)| {
+            samples <= most && a_second <= most_a_second && side * side <= 8 * most
+        };
+        let Some(&(level, ..)) = LEVELS.iter().find(holds) else {
+            return Err(too_much);
+        };
+        limits.allocation(samples * 2 * u64::from(depth.div_ceil(8)), 0)?;
+        Ok(Self {
+            size: size.map(|s| s as usize),
+            coded: coded.map(|s| s as usize),
+            depth: u32::from(depth),
+            ctu_log2: 6,
+            rate,
+            between,
+            aspect: None,
+            level,
+        })
+    }
+
+    /// How many coding tree blocks a picture has across.
+    pub(crate) fn columns(&self) -> usize {
+        self.coded[0].div_ceil(1 << self.ctu_log2)
+    }
+
+    /// How many lines of them.
+    pub(crate) fn rows(&self) -> usize {
+        self.coded[1].div_ceil(1 << self.ctu_log2)
+    }
+
+    /// How many pictures a decoder holds, the one it decodes among them, and how many may
+    /// come before one that is shown before them.
+    fn held(&self) -> (u32, u32) {
+        match self.between {
+            0 => (2, 0),
+            1 | 2 => (3, 1),
+            _ => (4, 2),
+        }
+    }
+
+    /// `profile_tier_level( )` (7.3.3) for the Main or Main 10 profile and the main tier.
+    fn profile(&self, w: &mut BitWriter) {
+        let profile = if self.depth > 8 { 2 } else { 1 };
+        w.u(8, profile);
+        // Main streams are Main 10 streams too.
+        w.u(
+            32,
+            if profile == 1 {
+                0x6000_0000
+            } else {
+                0x2000_0000
+            },
+        );
+        // Progressive frames, not packed.
+        w.u(4, 0b1001);
+        w.u(32, 0);
+        w.u(12, 0);
+        w.u(8, u32::from(self.level));
+    }
+
+    /// The video, sequence and picture parameter sets as NAL units of the byte stream format.
+    pub(crate) fn parameter_sets(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        unit(&mut out, &[32 << 1, 1], &self.video());
+        unit(&mut out, &[33 << 1, 1], &self.sequence());
+        unit(&mut out, &[34 << 1, 1], &self.picture());
+        out
+    }
+
+    fn ordering(&self, w: &mut BitWriter) {
+        let (held, reordered) = self.held();
+        w.flag(true);
+        w.ue(held - 1);
+        w.ue(reordered);
+        w.ue(0);
+    }
+
+    fn video(&self) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.u(4, 0);
+        w.u(2, 0b11);
+        w.u(6 + 3, 0);
+        w.flag(true);
+        w.u(16, 0xFFFF);
+        self.profile(&mut w);
+        self.ordering(&mut w);
+        w.u(6, 0);
+        w.ue(0);
+        // No timing here, and no extension.
+        w.u(2, 0);
+        w.trailing()
+    }
+
+    fn sequence(&self) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.u(4 + 3, 0);
+        w.flag(true);
+        self.profile(&mut w);
+        w.ue(0);
+        w.ue(1);
+        for side in self.coded {
+            w.ue(side as u32);
+        }
+        let window = self.coded != self.size;
+        w.flag(window);
+        if window {
+            // In chroma samples: nothing off the left and the top.
+            w.ue(0);
+            w.ue(((self.coded[0] - self.size[0]) / 2) as u32);
+            w.ue(0);
+            w.ue(((self.coded[1] - self.size[1]) / 2) as u32);
+        }
+        w.ue(self.depth - 8);
+        w.ue(self.depth - 8);
+        w.ue(ORDER_BITS - 4);
+        self.ordering(&mut w);
+        w.ue(MIN_LOG2 - 3);
+        w.ue(self.ctu_log2 - MIN_LOG2);
+        // Transform blocks of 4 to 32, split no further than sizes force.
+        w.ue(0);
+        w.ue(self.ctu_log2.min(5) - 2);
+        w.ue(0);
+        w.ue(0);
+        // No scaling lists, asymmetric partitions, sample adaptive offset or PCM; no
+        // reference picture sets here, no long-term pictures, no temporal vectors.
+        w.u(4, 0);
+        w.ue(0);
+        w.u(2, 0);
+        // Strong intra smoothing.
+        w.flag(true);
+        w.flag(true);
+        self.usability(&mut w);
+        w.flag(false);
+        w.trailing()
+    }
+
+    /// `vui_parameters( )` (E.2.1): the pixels' shape and the frame rate.
+    fn usability(&self, w: &mut BitWriter) {
+        w.flag(self.aspect.is_some());
+        if let Some([across, down]) = self.aspect {
+            w.u(8, 255);
+            w.u(16, u32::from(across));
+            w.u(16, u32::from(down));
+        }
+        // No overscan, video signal type, chroma location, neutral chroma, fields, frame
+        // field information or default display window.
+        w.u(7, 0);
+        w.flag(true);
+        w.u(32, self.rate[1]);
+        w.u(32, self.rate[0]);
+        // The order count isn't tied to the timing; no HRD; no bitstream restriction.
+        w.u(3, 0);
+    }
+
+    fn picture(&self) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.ue(0);
+        w.ue(0);
+        // No dependent slice segments, output flags, extra bits, sign data hiding or choice
+        // of initial contexts.
+        w.u(7, 0);
+        w.ue(0);
+        w.ue(0);
+        w.se(0);
+        // No constrained intra prediction, transform skip or quantiser deltas.
+        w.u(3, 0);
+        w.se(0);
+        w.se(0);
+        // No slice chroma offsets, weighted prediction, bypass or tiles.
+        w.u(5, 0);
+        // Wavefronts.
+        w.flag(true);
+        // Filters don't cross slices, of which a picture has one; the deblocking filter as
+        // it is by default.
+        w.u(2, 0);
+        // No scaling lists or list modification.
+        w.u(2, 0);
+        w.ue(0);
+        w.u(2, 0);
+        w.trailing()
+    }
+}
+
+/// A picture another one is predicted from or keeps for later ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// Its order count less the picture's own.
+    pub(crate) delta: i32,
+    /// Whether the picture itself is predicted from it.
+    pub(crate) used: bool,
+}
+
+/// What a picture's slice segment header says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Header {
+    /// The slice's kind.
+    pub(crate) kind: Kind,
+    /// Whether it is an IDR picture.
+    pub(crate) key: bool,
+    /// Whether other pictures are predicted from it.
+    pub(crate) reference: bool,
+    /// Its order count since the last IDR picture.
+    pub(crate) order: i32,
+    /// The pictures a decoder keeps, nearest first.
+    pub(crate) kept: Vec<Kept>,
+    /// `SliceQpY`.
+    pub(crate) qp: u8,
+}
+
+impl Header {
+    /// The NAL unit of the picture's one slice, whose rows of coding tree blocks are `rows`,
+    /// each a substream of its own (7.3.8.1), as the byte stream format has it.
+    pub(crate) fn slice(&self, rows: &[Vec<u8>], out: &mut Vec<u8>) {
+        let mut data = Vec::new();
+        let mut sizes = Vec::new();
+        for row in rows {
+            let before = data.len();
+            escaped(&mut data, row);
+            sizes.push(data.len() - before);
+        }
+        let mut w = BitWriter::default();
+        w.flag(true);
+        if self.key {
+            w.flag(false);
+        }
+        w.ue(0);
+        w.ue(match self.kind {
+            Kind::B => 0,
+            Kind::P => 1,
+            Kind::I => 2,
+        });
+        if !self.key {
+            w.u(ORDER_BITS, self.order as u32 & ((1 << ORDER_BITS) - 1));
+            self.reference_pictures(&mut w);
+        }
+        if self.kind != Kind::I {
+            w.flag(false);
+            if self.kind == Kind::B {
+                w.flag(false);
+            }
+            w.ue(u32::from(5 - MERGE_MOST));
+        }
+        w.se(i32::from(self.qp) - 26);
+        // Entry points: every row but the first.
+        sizes.pop();
+        w.ue(sizes.len() as u32);
+        if let Some(&most) = sizes.iter().max() {
+            let bits = (usize::BITS - (most.max(2) - 1).leading_zeros()).min(32);
+            w.ue(bits - 1);
+            for &size in &sizes {
+                w.u(bits, (size - 1) as u32);
+            }
+        }
+        let header = w.trailing();
+        let kind: u8 = match (self.key, self.reference) {
+            (true, _) => 20,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
+        out.extend_from_slice(&[0, 0, 0, 1, kind << 1, 1]);
+        escaped(out, &header);
+        out.extend_from_slice(&data);
+    }
+
+    /// `st_ref_pic_set( )` (7.3.7) in the header, as the sequence has none.
+    fn reference_pictures(&self, w: &mut BitWriter) {
+        w.flag(false);
+        let before = self.kept.iter().filter(|k| k.delta < 0);
+        let after = self.kept.iter().filter(|k| k.delta > 0);
+        w.ue(before.clone().count() as u32);
+        w.ue(after.clone().count() as u32);
+        for side in [before.collect::<Vec<_>>(), after.collect()] {
+            let mut last = 0;
+            for kept in side {
+                w.ue(kept
+                    .delta
+                    .wrapping_sub(last)
+                    .unsigned_abs()
+                    .saturating_sub(1));
+                w.flag(kept.used);
+                last = kept.delta;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
