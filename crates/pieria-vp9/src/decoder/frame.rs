@@ -191,17 +191,16 @@ where
     let columns = grid.columns.iter_mut().zip(tiles);
     let read: Vec<(Tape, Column<S::Bits>)> = if threads && tile_cols > 1 {
         std::thread::scope(|scope| {
+            // The first column on this thread, once the others' threads are started, so
+            // that all of them are read at once.
+            let mut columns = columns;
+            let first = columns.next();
             let mut handles = Vec::new();
-            let mut here = Vec::new();
             for (cells, tiles) in columns {
                 let work = move || read_column(f, cells, tiles, limits);
-                // The first column on this thread, and any whose thread doesn't start.
-                if handles.is_empty() && here.is_empty() {
-                    here.push(work());
-                    continue;
-                }
                 handles.push(std::thread::Builder::new().spawn_scoped(scope, work));
             }
+            let here = first.map(|(cells, tiles)| read_column(f, cells, tiles, limits));
             let joined = handles
                 .into_iter()
                 .map(|handle| match handle.map(|h| h.join()) {
