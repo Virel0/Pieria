@@ -4,7 +4,7 @@
 //! hard scene may then take more than its time's share, and an easy one leaves some.
 
 use super::model::{OFFSETS, of, place, power, times};
-use crate::params::Role;
+use crate::rate::Role;
 
 /// The seconds over which a picture before comes to count half.
 const HALF: f64 = 60.0;

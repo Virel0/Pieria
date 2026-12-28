@@ -280,17 +280,7 @@ fn picture() -> Vec<u8> {
     w.trailing()
 }
 
-/// What a picture is in its stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Role {
-    /// An IDR picture of intra macroblocks.
-    Key,
-    /// A P picture, predicted from the key or P picture before it.
-    P,
-    /// A B picture, predicted from the nearest reference pictures before and after it, and
-    /// whether others are predicted from it.
-    B { reference: bool },
-}
+pub(crate) use pieria_videnc::rate::Role;
 
 /// A picture as its slice header tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

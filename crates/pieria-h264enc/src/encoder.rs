@@ -12,8 +12,8 @@ use crate::params::{Header, PYRAMID, Role, Shape};
 use crate::picture::{self, Output, Picture, Pool, References, Size};
 use crate::plan::{self, Waiting};
 use crate::propagate::{self, Worth};
-use crate::rate::{Control, LAG, Load, Rate};
 use crate::tables::MAX_QP;
+use pieria_videnc::rate::{Control, LAG, Load, Rate};
 
 mod push;
 

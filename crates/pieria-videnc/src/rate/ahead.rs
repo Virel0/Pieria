@@ -2,8 +2,8 @@
 //! of the stream.
 
 use super::{AHEAD, Control, Load};
-use crate::params::Role;
-use crate::tables::MAX_QP;
+use crate::rate::MAX_QP;
+use crate::rate::Role;
 
 /// The seconds a scene is taken to go on for, the pictures seen of it among them. What follows is
 /// like the stream's others, if anything is known of those.

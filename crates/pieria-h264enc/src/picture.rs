@@ -117,12 +117,7 @@ impl Output {
     }
 }
 
-/// The bits a picture took, and what they were estimated at while its rows were coded.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Size {
-    pub(crate) bits: u64,
-    pub(crate) estimate: u64,
-}
+pub(crate) use pieria_videnc::rate::Size;
 
 /// The pictures one is predicted from, by list: the one before it and the one after it.
 pub(crate) type References = [Option<Arc<Picture>>; 2];

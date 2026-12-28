@@ -5,7 +5,7 @@
 //! than those before gives or takes some of the bits.
 
 use super::model::power;
-use crate::tables::MAX_QP;
+use crate::rate::MAX_QP;
 
 /// The share of the way to the quantiser of the scenes before that one goes, and the most steps.
 const SHARE: f64 = 0.8;
