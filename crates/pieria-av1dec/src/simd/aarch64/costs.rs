@@ -16,20 +16,12 @@ fn four(of: [i32; 4]) -> int32x4_t {
     unsafe { vld1q_s32(of.as_ptr()) }
 }
 
-/// Where the bytes of the lanes `lanes` names lie, in that order; no byte for those past the
-/// seventh.
-const fn places(lanes: [u8; 8]) -> [u8; 16] {
-    let mut bytes = [0xFF; 16];
-    let mut i = 0;
-    while i < 8 {
-        if lanes[i] < 8 {
-            bytes[2 * i] = 2 * lanes[i];
-            bytes[2 * i + 1] = 2 * lanes[i] + 1;
-        }
-        i += 1;
-    }
-    bytes
-}
+/// Where the bytes of the first seven lanes lie from the last of them to the first, the
+/// eighth lane staying; and those of the first three so, with no byte for the others.
+const SEVEN_BACK: [u8; 16] = [12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1, 14, 15];
+const THREE_BACK: [u8; 16] = [
+    4, 5, 2, 3, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+];
 
 /// The lanes of `v` whose bytes `places` names, 0 where it names none.
 #[inline]
@@ -69,7 +61,7 @@ fn diagonal([a, b, c, d, e, f, g, h]: [int16x8_t; 8]) -> int32x4_t {
     }
     let (low, high) = moved!(b 7, c 6, d 5, e 4, f 3, g 2, h 1);
     // The last of `high` is no line, and 0.
-    let high = picked(high, const { &places([6, 5, 4, 3, 2, 1, 0, 7]) });
+    let high = picked(high, &SEVEN_BACK);
     squares(low, high, [840, 420, 280, 210], [168, 140, 120, 105])
 }
 
@@ -87,7 +79,7 @@ fn between([a, b, c, d]: [int16x8_t; 4]) -> int32x4_t {
         vextq_s16::<7>(b, zero),
         vaddq_s16(vextq_s16::<6>(c, zero), vextq_s16::<5>(d, zero)),
     );
-    let high = picked(high, const { &places([2, 1, 0, 8, 8, 8, 8, 8]) });
+    let high = picked(high, &THREE_BACK);
     squares(low, high, [420, 210, 140, 105], [105; 4])
 }
 
