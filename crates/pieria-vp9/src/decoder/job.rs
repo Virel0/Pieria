@@ -76,21 +76,19 @@ impl Job {
             for (column, tape) in self.grid.columns.iter().zip(&self.tapes) {
                 recon.row(&mut cur, column, tape, row);
             }
-            // The row above is filtered once this one is reconstructed, as this one was
-            // predicted from its samples before the filter; the filter changes the last
-            // lines of the row above that one, which is final after it.
-            if filtered && row > 0 {
-                loopfilter::filter_rows(frame, &mut cur, (row - 1, row));
+            // The filter runs over the row at once, so that the row above, whose last lines
+            // it changes, is final and others may predict from it; the row below is
+            // predicted from this one's last row as it was before.
+            cur.keep_last(row);
+            if filtered {
+                loopfilter::filter_rows(frame, &mut cur, (row, row + 1));
             }
-            if row >= 2 {
-                cur.publish(shared, row - 2);
+            if row >= 1 {
+                cur.publish(shared, row - 1);
             }
         }
-        if filtered && rows > 0 {
-            loopfilter::filter_rows(frame, &mut cur, (rows - 1, rows));
-        }
-        for row in rows.saturating_sub(2)..rows {
-            cur.publish(shared, row);
+        if rows > 0 {
+            cur.publish(shared, rows - 1);
         }
     }
 }

@@ -119,6 +119,12 @@ pub(crate) struct Plane<T> {
     pub(crate) stride: usize,
     /// The first row it holds.
     pub(crate) first: usize,
+    /// How many rows a row of superblocks is.
+    band: usize,
+    /// A row as it was before the loop filter ran over it, and which one: the last row of
+    /// the row of superblocks above the one being reconstructed, which is predicted from it.
+    kept: Vec<T>,
+    kept_row: usize,
 }
 
 impl<T: Sample> Plane<T> {
@@ -136,6 +142,16 @@ impl<T: Sample> Plane<T> {
         };
         let end = (at + len).min(at - x + self.stride);
         self.data.get(at..end).unwrap_or_default()
+    }
+
+    /// Row `y` as intra prediction reads it: before the loop filter.
+    #[inline]
+    pub(crate) fn unfiltered(&self, y: usize) -> &[T] {
+        if y == self.kept_row {
+            &self.kept
+        } else {
+            self.row(0, y, self.stride)
+        }
     }
 
     /// The sample at (`x`, `y`); 0 outside the plane.
@@ -176,9 +192,8 @@ pub(crate) struct Picture<T> {
 }
 
 /// How many rows of superblocks a frame being decoded works on at once: the one being
-/// reconstructed, the one above it, which is filtered next, and the one above that, whose
-/// last lines that filter changes.
-pub(crate) const BANDS: usize = 3;
+/// reconstructed and filtered, and the one above it, whose last lines that filter changes.
+pub(crate) const BANDS: usize = 2;
 
 impl<T: Sample> Picture<T> {
     /// The working rows of a frame like `shared`, at its top.
@@ -187,6 +202,9 @@ impl<T: Sample> Picture<T> {
             data: vec![T::default(); bands.stride * bands.rows * BANDS],
             stride: bands.stride,
             first: 0,
+            band: bands.rows,
+            kept: Vec::new(),
+            kept_row: usize::MAX,
         };
         let [luma, u, v] = &shared.planes;
         Self {
@@ -194,6 +212,21 @@ impl<T: Sample> Picture<T> {
             size: shared.size,
             sub: shared.sub,
             bit_depth: shared.bit_depth,
+        }
+    }
+
+    /// Keeps the last row of row `band` of superblocks as it is now, before the loop filter
+    /// runs over it, for the row of superblocks below to be predicted from.
+    pub(crate) fn keep_last(&mut self, band: usize) {
+        for plane in &mut self.planes {
+            let y = (band + 1) * plane.band - 1;
+            let Some(at) = plane.place(0, y) else {
+                continue;
+            };
+            plane.kept.clear();
+            let row = plane.data.get(at..at + plane.stride).unwrap_or_default();
+            plane.kept.extend_from_slice(row);
+            plane.kept_row = y;
         }
     }
 

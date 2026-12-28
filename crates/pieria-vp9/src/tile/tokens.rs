@@ -6,7 +6,7 @@ use crate::boolean::Bits;
 use crate::tables::coefs::PARETO_TABLE;
 use crate::tables::scans as s;
 use crate::tables::sizes as t;
-use crate::util::{at, bump_in, idx, row};
+use crate::util::{at, bump_in, idx, put, row};
 
 /// `DCT_DCT`, `ADST_DCT` and `DCT_ADST`.
 pub(crate) const DCT_DCT: u8 = 0;
@@ -158,7 +158,7 @@ impl<D: Bits> Tile<'_, D> {
         let (plane_type, inter) = (usize::from(b.plane > 0), usize::from(self.b.mi.is_inter()));
         let probs = row(row(row(&self.f.probs.coef, b.tx), plane_type), inter);
         let mut ctx = self.first_ctx(b, max);
-        let depth = self.f.bit_depth;
+        let (depth, counting) = (self.f.bit_depth, self.f.counting);
         let at3 = [b.tx, plane_type, inter];
         let (Some(more_counts), Some(token_counts)) = (
             in3(&mut self.counts.more_coefs, at3),
@@ -175,27 +175,37 @@ impl<D: Bits> Tile<'_, D> {
         let shift = b.tx + 2;
         let mut check_eob = true;
         let mut c = 0u16;
-        for (&pos, &band) in scan.iter().zip(bands) {
+        // The decoder's state beside the loop, so that it stays in registers through it.
+        let mut d = self.d.clone();
+        let read = &mut *self.cache.1;
+        let classes = &mut *self.cache.0;
+        for ((&pos, &band), slot) in scan.iter().zip(bands).zip(read.iter_mut()) {
             let (pos, band) = (usize::from(pos), usize::from(band));
             if c > 0 {
-                ctx = self.cache.neighbours(pos, shift, b.tx_type);
+                ctx = neighbours(classes, pos, shift, b.tx_type);
             }
             let p = *row(row(probs, band), ctx);
             if check_eob {
-                let more = self.d.read(p[0]);
-                bump_in(more_counts, [band, ctx, usize::from(more)]);
+                let more = d.read(p[0]);
+                if counting {
+                    bump_in(more_counts, [band, ctx, usize::from(more)]);
+                }
                 if !more {
                     break;
                 }
             }
-            let (value, class) = token(&mut self.d, p, depth);
-            bump_in(token_counts, [band, ctx, usize::from(class.min(2))]);
-            self.cache
-                .set(pos, at(&t::ENERGY_CLASS, usize::from(class)));
+            let (value, class) = token(&mut d, p, depth);
+            if counting {
+                bump_in(token_counts, [band, ctx, usize::from(class.min(2))]);
+            }
+            put(classes, pos, at(&t::ENERGY_CLASS, usize::from(class)));
             check_eob = value != 0;
-            self.tape.coefs.push(value);
+            *slot = value;
             c += 1;
         }
+        self.d = d;
+        let read = read.get(..usize::from(c)).unwrap_or_default();
+        self.tape.coefs.extend_from_slice(read);
         self.tape.eobs.push(c);
         self.b.eob_total += u32::from(c);
         c > 0
@@ -254,42 +264,34 @@ fn in3<T, const A: usize, const B: usize, const C: usize>(
     tables.get_mut(at[0])?.get_mut(at[1])?.get_mut(at[2])
 }
 
-/// `TokenCache`: the size class of each coefficient read of the transform block.
+/// `TokenCache`: the size class of each coefficient read of the transform block; and the
+/// coefficients read of it, before they go on the tape.
 #[derive(Debug, Clone)]
-pub(crate) struct TokenCache(Box<[u8; 1024]>);
+pub(crate) struct TokenCache(Box<[u8; 1024]>, Box<[i32; 1024]>);
 
 impl Default for TokenCache {
     fn default() -> Self {
-        Self(Box::new([0; 1024]))
+        Self(Box::new([0; 1024]), Box::new([0; 1024]))
     }
 }
 
-impl TokenCache {
-    #[inline]
-    fn set(&mut self, pos: usize, class: u8) {
-        if let Some(slot) = self.0.get_mut(pos) {
-            *slot = class;
+/// The context of the coefficient at `pos` of a transform block `1 << shift` wide (9.3.2),
+/// from the classes of the coefficients above it and to its left.
+#[inline(always)]
+fn neighbours(classes: &[u8; 1024], pos: usize, shift: usize, tx_type: u8) -> usize {
+    let (i, j) = (pos >> shift, pos & ((1 << shift) - 1));
+    let above = pos.wrapping_sub(1 << shift);
+    let left = pos.wrapping_sub(1);
+    let (a, b) = if i > 0 && j > 0 {
+        match tx_type {
+            DCT_ADST => (above, above),
+            ADST_DCT => (left, left),
+            _ => (above, left),
         }
-    }
-
-    /// The context of the coefficient at `pos` of a transform block `1 << shift` wide
-    /// (9.3.2), from the coefficients above it and to its left.
-    #[inline]
-    fn neighbours(&self, pos: usize, shift: usize, tx_type: u8) -> usize {
-        let (i, j) = (pos >> shift, pos & ((1 << shift) - 1));
-        let above = pos.wrapping_sub(1 << shift);
-        let left = pos.wrapping_sub(1);
-        let (a, b) = if i > 0 && j > 0 {
-            match tx_type {
-                DCT_ADST => (above, above),
-                ADST_DCT => (left, left),
-                _ => (above, left),
-            }
-        } else if i > 0 {
-            (above, above)
-        } else {
-            (left, left)
-        };
-        (1 + usize::from(at(&*self.0, a)) + usize::from(at(&*self.0, b))) >> 1
-    }
+    } else if i > 0 {
+        (above, above)
+    } else {
+        (left, left)
+    };
+    (1 + usize::from(at(classes, a)) + usize::from(at(classes, b))) >> 1
 }

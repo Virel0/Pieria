@@ -376,6 +376,7 @@ impl Decoder {
                 .filter(|g| g.rows == mi_rows && g.cols == mi_cols),
             prev_segments: &self.segments,
             levels: std::array::from_fn(|segment| filter_levels(h, segment)),
+            counting: !h.error_resilient_mode && !h.frame_parallel_decoding_mode,
         };
         let mut grid = Grid::new(
             [mi_cols, mi_rows],

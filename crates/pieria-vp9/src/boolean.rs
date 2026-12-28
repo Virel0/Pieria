@@ -94,7 +94,7 @@ pub(crate) enum What {
 
 /// Where a frame's symbols come from: the boolean decoder, or in tests a writer that chooses
 /// each bit and codes it.
-pub(crate) trait Bits {
+pub(crate) trait Bits: Clone {
     /// `read_bool( p )` (9.2.2).
     fn read(&mut self, p: u8) -> bool;
 
