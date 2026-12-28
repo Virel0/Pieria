@@ -188,17 +188,22 @@ impl<T: Sample> Around<'_, T> {
     }
 
     /// Chooses the offsets of the row's block `column`, whose samples are in `strip` after
-    /// the last line of the row above, writes them to `b` and gives them. The block was
-    /// quantised with `qp`, `near` has the neighbours', and `b` starts from `contexts`.
+    /// the last line of the row above, writes them to `b` and gives them and
+    /// their bits (in [`BIT`]s). The block was quantised with `qp`; without one it has none.
+    /// `near` has the neighbours', and `b` starts from `contexts`.
     pub(crate) fn choose<B: Bins>(
         &self,
         strip: &Strip<T>,
-        (column, qp): (usize, u8),
+        (column, qp): (usize, Option<u8>),
         near: &Near,
         contexts: &Contexts,
         b: &mut B,
-    ) -> Offsets {
+    ) -> (Offsets, u64) {
         let depth = self.pic.shape.depth;
+        let Some(qp) = qp else {
+            write(b, near, Source::Own, &Offsets::default(), depth);
+            return (Offsets::default(), 0);
+        };
         let price = Price {
             // A bit at a quarter of its price elsewhere, as what is saved here is saved in the
             // pictures predicted from this one too.
@@ -218,7 +223,7 @@ impl<T: Sample> Around<'_, T> {
         let [y] = price.plans([luma], first);
         let [u, v] = price.plans([cb, cr], first);
         let own = [y, u, v];
-        let mut best = (Source::Own, own, i64::MAX);
+        let mut best = (Source::Own, own, i64::MAX, 0);
         for (source, offsets) in [
             (Source::Own, Some(own)),
             (Source::Left, near[0]),
@@ -231,11 +236,11 @@ impl<T: Sample> Around<'_, T> {
             write(&mut counter, near, source, &offsets, depth);
             let cost = gain(&sums, &offsets) + price.of(counter.bits);
             if cost < best.2 {
-                best = (source, offsets, cost);
+                best = (source, offsets, cost, counter.bits);
             }
         }
         write(b, near, best.0, &best.1, depth);
-        best.1
+        (best.1, best.3)
     }
 
     /// Adds the samples of plane `p` of block `column` to `sums`.

@@ -8,7 +8,7 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::cabac::{Coder, Contexts};
+use crate::cabac::{BIT, Coder, Contexts};
 use crate::deblock;
 use crate::picture::Picture;
 use crate::plane::Strip;
@@ -27,6 +27,8 @@ pub(crate) struct Finish<T> {
     /// The context variables after its second one, with which the next row starts (9.3.2.4),
     /// if it has two.
     contexts: Option<Contexts>,
+    /// The bits the picture's offsets took so far, in [`BIT`]s.
+    taken: u64,
 }
 
 impl<T: Sample> Finish<T> {
@@ -36,6 +38,7 @@ impl<T: Sample> Finish<T> {
             before: None,
             offsets: Vec::new(),
             contexts: None,
+            taken: 0,
         }
     }
 
@@ -66,6 +69,10 @@ impl<T: Sample> Finish<T> {
         let fresh = || initial(pic.header.kind, i32::from(pic.header.qp));
         let mut coder = Coder::new(self.contexts.take().unwrap_or_else(fresh));
         let columns = pic.shape.columns();
+        // Offsets aren't in the count a picture is held to its bits by, which leaves a tenth:
+        // half of that is for them, and no more of it by any row than its share.
+        let share = pic.most / 20 / pic.rows.len().max(1) as u64;
+        let may = share.saturating_mul((number + 1) as u64 * BIT);
         let mut offsets: Vec<Offsets> = Vec::with_capacity(columns);
         let mut bytes = None;
         for column in 0..columns {
@@ -73,8 +80,10 @@ impl<T: Sample> Finish<T> {
                 let near = [offsets.last().copied(), self.offsets.get(column).copied()];
                 let contexts = coder.contexts;
                 let qp = row.quantised.get(column).copied().unwrap_or(pic.header.qp);
-                let at = (column, qp);
-                offsets.push(around.choose(&row.strip, at, &near, &contexts, &mut coder));
+                let at = (column, (self.taken <= may).then_some(qp));
+                let (own, bits) = around.choose(&row.strip, at, &near, &contexts, &mut coder);
+                self.taken += bits;
+                offsets.push(own);
             }
             row.bins.give(column, &mut coder);
             debug_assert!(
