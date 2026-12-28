@@ -312,6 +312,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-asf"
+version = "0.0.0"
+dependencies = [
+ "pieria-avi",
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-ass"
 version = "0.0.0"
 dependencies = [
@@ -330,6 +339,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-asf",
  "pieria-avi",
  "pieria-core",
  "pieria-dts",
@@ -442,6 +452,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-asf",
  "pieria-ass",
  "pieria-audio",
  "pieria-av1dec",
@@ -651,6 +662,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-aac",
  "pieria-alac",
+ "pieria-asf",
  "pieria-avi",
  "pieria-core",
  "pieria-headers",

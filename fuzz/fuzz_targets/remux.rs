@@ -92,6 +92,7 @@ fuzz_target!(|data: &[u8]| {
         // No index to copy from, or a file of one audio stream.
         Container::MpegTs
         | Container::MpegPs
+        | Container::Asf
         | Container::Ogg
         | Container::Flac
         | Container::Wave
@@ -290,6 +291,7 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
         // No index to copy from, or a file of one audio stream.
         Container::MpegTs
         | Container::MpegPs
+        | Container::Asf
         | Container::Ogg
         | Container::Flac
         | Container::Wave
