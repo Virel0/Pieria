@@ -20,14 +20,20 @@ fn use_mv_hp(mv: Mv) -> bool {
         .all(|c| (c.unsigned_abs() >> 3) < COMPANDED_MVREF_THRESH)
 }
 
-/// The candidates found so far: `RefListMv` and `RefMvCount`.
-#[derive(Debug, Default)]
+/// The candidates found so far: `RefListMv` and `RefMvCount`, up to the `wanted` first of them.
+#[derive(Debug)]
 struct List {
     mv: [Mv; 2],
     count: usize,
+    wanted: usize,
 }
 
 impl List {
+    /// Whether no candidate that follows changes what is wanted.
+    fn full(&self) -> bool {
+        self.count >= self.wanted
+    }
+
     /// `add_mv_ref_list( refList )` (6.5.6) for the candidate `mv`.
     fn add(&mut self, mv: Mv) {
         if self.count >= 2 || (self.count > 0 && mv == self.mv[0]) {
@@ -97,20 +103,42 @@ impl<D: Bits> Tile<'_, D> {
         ]
     }
 
-    /// `find_mv_refs( refFrame, block )` (6.5.1): `RefListMv`, with `ModeContext` kept for the
-    /// block.
-    pub(super) fn find_mv_refs(&mut self, ref_frame: i8, block: Option<usize>) -> [Mv; 2] {
+    /// `ModeContext` for the block (6.5.1), which the first two blocks beside it give, whatever
+    /// the reference frame.
+    pub(super) fn find_mode_context(&mut self) {
+        let search = row(&t::MV_REF_BLOCKS, self.b.size);
+        let beside = search.iter().take(2).filter_map(|&at| self.candidate(at));
+        let counter: usize = beside
+            .map(|cand| usize::from(at(&t::MODE_2_COUNTER, usize::from(cand.y_mode))))
+            .sum();
+        self.b.mode_context = at(&t::COUNTER_TO_CONTEXT, counter).min(6);
+    }
+
+    /// `find_mv_refs( refFrame, block )` (6.5.1) but for `ModeContext`: the first `wanted`, 1 or
+    /// 2, of `RefListMv`.
+    pub(super) fn find_mv_refs(
+        &self,
+        ref_frame: i8,
+        block: Option<usize>,
+        wanted: usize,
+    ) -> [Mv; 2] {
+        let mut list = List {
+            mv: [[0; 2]; 2],
+            count: 0,
+            wanted,
+        };
+        self.find(ref_frame, block, &mut list);
+        list.mv.map(|mv| self.clamp_mv(mv, MV_BORDER))
+    }
+
+    /// Adds the candidates for `ref_frame` to `list` until it is full.
+    fn find(&self, ref_frame: i8, block: Option<usize>, list: &mut List) {
         let f = self.f;
-        let mut list = List::default();
-        let mut found = false;
-        let mut counter = 0usize;
-        let search = *row(&t::MV_REF_BLOCKS, self.b.size);
+        let search = row(&t::MV_REF_BLOCKS, self.b.size);
         for &offset in search.iter().take(2) {
             let Some(cand) = self.candidate(offset) else {
                 continue;
             };
-            found = true;
-            counter += usize::from(at(&t::MODE_2_COUNTER, usize::from(cand.y_mode)));
             let sub = block.map_or(3, |block| {
                 let column = row(&t::IDX_N_COLUMN_TO_SUBBLOCK, block);
                 usize::from(pair(column, usize::from(offset[1] == 0)))
@@ -121,30 +149,37 @@ impl<D: Bits> Tile<'_, D> {
                     break;
                 }
             }
+            if list.full() {
+                return;
+            }
         }
         for &offset in search.iter().skip(2) {
             if let Some(cand) = self.candidate(offset) {
-                found = true;
                 list.add_same(cand.moved(), ref_frame);
+                if list.full() {
+                    return;
+                }
             }
         }
         let prev = f.prev.and_then(|prev| prev.get(self.b.row, self.b.col));
         if let Some(prev) = prev {
             list.add_same(prev, ref_frame);
+            if list.full() {
+                return;
+            }
         }
         let bias = &f.hdr.ref_frame_sign_bias;
-        if found {
-            for &offset in &search {
-                if let Some(cand) = self.candidate(offset) {
-                    list.add_diff(cand.moved(), ref_frame, bias);
+        for &offset in search {
+            if let Some(cand) = self.candidate(offset) {
+                list.add_diff(cand.moved(), ref_frame, bias);
+                if list.full() {
+                    return;
                 }
             }
         }
         if let Some(prev) = prev {
             list.add_diff(prev, ref_frame, bias);
         }
-        self.b.mode_context = at(&t::COUNTER_TO_CONTEXT, counter).min(6);
-        list.mv.map(|mv| self.clamp_mv(mv, MV_BORDER))
     }
 
     /// `find_best_ref_mvs( refList )` (6.5.12) from the candidates `list`.
@@ -175,7 +210,7 @@ impl<D: Bits> Tile<'_, D> {
     /// `append_sub8x8_mvs( block, refList )` (6.5.14).
     pub(super) fn append_sub8x8_mvs(&mut self, block: usize, ref_list: usize) {
         let ref_frame = at(&self.b.mi.ref_frame, ref_list);
-        let list = self.find_mv_refs(ref_frame, Some(block));
+        let list = self.find_mv_refs(ref_frame, Some(block), 2);
         let done = |b: usize| pair(&row_mv(&self.b.mi.mv, b), ref_list);
         // `sub8x8Mvs`: the candidates that differ from the first, then zero.
         let mut found = Found::default();

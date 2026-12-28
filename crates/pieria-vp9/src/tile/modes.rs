@@ -283,12 +283,7 @@ impl<D: Bits> Tile<'_, D> {
     fn inter_block_mode_info(&mut self) {
         self.read_ref_frames();
         let refs = self.b.mi.ref_frame;
-        for (j, &reference) in refs.iter().enumerate() {
-            if reference > 0 {
-                let list = self.find_mv_refs(reference, None);
-                self.find_best_ref_mvs(j, list);
-            }
-        }
+        self.find_mode_context();
         let compound = refs[1] > 0;
         if self.f.seg_active(self.b.mi.segment_id, SEG_LVL_SKIP) {
             self.b.mi.y_mode = ZEROMV;
@@ -296,7 +291,20 @@ impl<D: Bits> Tile<'_, D> {
             self.b.mi.y_mode = self.inter_mode();
         }
         self.b.mi.interp_filter = self.interp_filter();
-        if self.b.size >= BLOCK_8X8 {
+        // The candidates are looked for once the mode says how many of them it takes: no symbol
+        // read before depends on them. Blocks smaller than 8 by 8 take the first alone, for
+        // `NEWMV`, and look for the others themselves.
+        let whole = self.b.size >= BLOCK_8X8;
+        if !whole || self.b.mi.y_mode != ZEROMV {
+            let wanted = 1 + usize::from(whole && self.b.mi.y_mode == NEARMV);
+            for (j, &reference) in refs.iter().enumerate() {
+                if reference > 0 {
+                    let list = self.find_mv_refs(reference, None, wanted);
+                    self.find_best_ref_mvs(j, list);
+                }
+            }
+        }
+        if whole {
             let mv = self.assign_mv(compound);
             self.b.mi.mv = [mv; 4];
             return;
