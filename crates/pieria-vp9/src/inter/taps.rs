@@ -1,6 +1,7 @@
 //! The interpolation filters' sums (8.5.2.4): each sample made from eight, one for each tap,
-//! as the specification words it ([`worded`]) and on lanes of eight samples of 8 bits
-//! ([`EightTap`]).
+//! as the specification words it ([`worded`]), and for samples of 8 bits in the 16 bits
+//! the vector code adds them in ([`plain`]; [`super::walk`] has the vector code's way over
+//! a block).
 //!
 //! The sum of eight samples of 8 bits times their taps runs from about -14,000 to 46,500,
 //! more than 16 bits hold with a sign; started 16,384 up it stays within 16 bits without
@@ -137,6 +138,21 @@ mod tests {
     }
 
     #[test]
+    fn two_taps_products_fit_16_bits_with_a_sign() {
+        // Each pair of taps, as SSE4.1 multiplies them with two samples of 8 bits: bytes
+        // with a sign, bar the 128 of a whole sample's filter, which isn't run there.
+        let filters = SUBPEL_FILTERS.as_flattened().iter();
+        for taps in filters.filter(|taps| !taps.contains(&128)) {
+            for pair in taps.as_chunks::<2>().0 {
+                assert!(pair.iter().all(|t| (-128..128).contains(t)), "{taps:?}");
+                let up: i32 = pair.iter().map(|&t| i32::from(t.max(0))).sum();
+                let down: i32 = pair.iter().map(|&t| i32::from(t.min(0))).sum();
+                assert!(up * 255 <= 32767 && down * 255 >= -32768, "{taps:?}");
+            }
+        }
+    }
+
+    #[test]
     fn eight_places_at_once_are_the_sums_as_worded() {
         let mut seed = 0x0DDB_1A5E_5BAD_5EEDu64;
         let mut next = move || {
@@ -175,6 +191,50 @@ mod tests {
             super::plain(block(&mut plain));
             assert_eq!(vector, plain, "round {round}");
             assert_eq!(plain, wanted, "round {round}");
+        }
+    }
+
+    #[test]
+    fn rows_that_end_with_the_block_are_filtered_alike() {
+        // The rows between a filter across and one down are as wide as the block, and
+        // the block goes into a plane much wider: the samples of the last places end short
+        // of a whole register, and nothing beside the block may change.
+        let mut seed = 0x5EED_0F7A_95ED_B10Cu64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as usize
+        };
+        for round in 0..2000 {
+            let size = [
+                [4, 8, 16, 32, 64][next() % 5],
+                [4, 8, 16, 32, 64][next() % 5],
+            ];
+            let stride = size[0];
+            let step = [1, stride][round % 2];
+            let rows = size[1] + if step == 1 { 0 } else { 7 };
+            let short = if step == 1 { 7 } else { 0 };
+            let src: Vec<u8> = (0..stride * rows + short).map(|_| next() as u8).collect();
+            let taps = &SUBPEL_FILTERS[next() % 4][1 + next() % 15];
+            let out_stride = size[0] + 40;
+            let block = |out| Block {
+                src: &src,
+                src_stride: stride,
+                step,
+                taps,
+                out,
+                out_stride,
+                size,
+            };
+            let len = out_stride * size[1];
+            let (mut wanted, mut vector, mut plain) =
+                (vec![7u8; len], vec![7u8; len], vec![7u8; len]);
+            worded(block(&mut wanted), 255);
+            crate::simd::eight_tap(block(&mut vector));
+            super::plain(block(&mut plain));
+            assert_eq!(vector, plain, "round {round}: {size:?}, step {step}");
+            assert_eq!(plain, wanted, "round {round}: {size:?}, step {step}");
         }
     }
 }

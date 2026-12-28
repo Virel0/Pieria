@@ -260,14 +260,14 @@ pub(crate) fn both_twin<B: Both>(work: B) {
 #[inline]
 pub(crate) fn eight_tap(block: Block<'_, u8>) {
     #[cfg(target_arch = "x86_64")]
-    if x86::Sse41::ask().is_some() {
+    if let Some(has) = x86::Sse41::ask() {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
-        return unsafe { x86::taps::run(block) };
+        return unsafe { x86::taps::run(block, has) };
     }
     #[cfg(target_arch = "aarch64")]
-    if aarch64::Neon::ask().is_some() {
+    if let Some(has) = aarch64::Neon::ask() {
         // SAFETY: the function needs NEON, which the processor was just said to have.
-        return unsafe { aarch64::taps::run(block) };
+        return unsafe { aarch64::taps::run(block, has) };
     }
     taps::plain(block);
 }

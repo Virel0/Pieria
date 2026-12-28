@@ -129,12 +129,13 @@ pub fn eight_tap(
             step,
             taps,
             out,
-            out_stride: size[0],
+            // Wider than the block, so that a sample written beside it shows.
+            out_stride: size[0] + 8,
             size,
         }
     }
     let from = (src, stride, step);
-    let len = size[0] * size[1];
+    let len = (size[0] + 8) * size[1];
     let (mut vector, mut plain, mut worded) = (vec![0; len], vec![0; len], vec![0; len]);
     simd::eight_tap(block(from, taps, &mut vector, size));
     taps::plain(block(from, taps, &mut plain, size));

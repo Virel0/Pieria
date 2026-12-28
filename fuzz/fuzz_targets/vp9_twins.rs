@@ -17,12 +17,15 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     if kind % 3 == 2 {
-        // A block of up to 16 by 16 filtered across or down from rows 24 apart.
-        let stride = 24;
-        let mut src: Vec<u8> = rest.to_vec();
-        src.resize(stride * 24, c);
+        // A block of up to 16 by 16 filtered across or down, from rows 24 apart or, as
+        // between the two filters of a block, from rows that end where the block does.
         let size = [1 + usize::from(a & 15), 1 + usize::from(a >> 4)];
+        let tight = b & 128 != 0;
+        let stride = if tight { size[0] } else { 24 };
+        let mut src: Vec<u8> = rest.to_vec();
         let step = if b & 1 == 0 { 1 } else { stride };
+        let (rows, past) = if step == 1 { (size[1], 7) } else { (size[1] + 7, 0) };
+        src.resize(if tight { stride * rows + past } else { stride * 24 }, c);
         let taps = [usize::from(b >> 1) & 3, usize::from(b >> 3) & 15];
         let [vector, plain, worded] = twins::eight_tap((&src, stride), step, taps, size);
         assert_eq!(vector, plain);

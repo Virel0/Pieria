@@ -2,6 +2,7 @@
 //! reference frame, and the block interpolated from that frame's samples.
 
 pub(crate) mod taps;
+pub(crate) mod walk;
 
 use taps::Block;
 
