@@ -83,9 +83,10 @@ pub(crate) fn decoding(
     Ok((Api::Cpu, settled))
 }
 
-/// [`decoding`], but where pictures are processed and the machine has no GPU interface to decode
-/// through, on the processor as with `--api cpu`: for H.264 at 8 bits, with the encoder left to
-/// choose or the processor's, as it may then do all a GPU would.
+/// [`decoding`], but on the processor as with `--api cpu` where `auto` finds no GPU for it: where
+/// pictures are processed and the machine has no GPU interface to decode through, for H.264 at 8
+/// bits with the encoder left to choose or the processor's, as it may then do all a GPU would; and,
+/// whatever encodes, where there are GPUs and none decodes the codec ([`no_gpu_decodes`]).
 pub(crate) fn decoding_anywhere(
     o: &Options,
     processing: &Wanted,
@@ -94,17 +95,37 @@ pub(crate) fn decoding_anywhere(
 ) -> Result<(Api, Option<Placement>), Failure> {
     let limits = Limits::default();
     let present = |i| cpu::present(i, &limits);
+    let vulkan = |codec| vaapi::vulkan_offers(codec, &limits);
     let encodes = matches!(o.encoder.choice, Choice::Auto | Choice::Cpu)
         && (o.encoder.codec, depth) == (VideoCodec::H264, 8);
     let mut o = o.clone();
     if o.api == Api::Auto
-        && processing.any()
-        && encodes
-        && cpu::chosen(Api::Auto, codec, o.encoder.device, &present)?
+        && (processing.any()
+            && encodes
+            && cpu::chosen(Api::Auto, codec, o.encoder.device, &present)?
+            || no_gpu_decodes(codec, o.encoder.device, &vulkan, &vaapi::vaapi_offers))
     {
         o.api = Api::Cpu;
     }
     decoding(&o, processing, (codec, details), (depth, frame_rate, gop))
+}
+
+/// Whether the processor decodes `codec` and no GPU does as `auto` would have it here, though one
+/// may encode: neither a Vulkan device, as `vulkan_offers` says, nor for H.264 and H.265 a VA-API
+/// driver, as `vaapi_offers` says. Not where `--device` names the GPU.
+pub(crate) fn no_gpu_decodes(
+    codec: Codec,
+    device: Option<usize>,
+    vulkan_offers: &dyn Fn(Codec) -> bool,
+    vaapi_offers: &dyn Fn(Codec) -> bool,
+) -> bool {
+    let through_vaapi = match codec {
+        Codec::H264 | Codec::H265 => true,
+        // VA-API's decoder isn't written yet, so what a driver lists changes nothing.
+        Codec::Av1 => false,
+        Codec::Vc1 | Codec::Vp9 | Codec::Mpeg2 => return false,
+    };
+    device.is_none() && !vulkan_offers(codec) && !(through_vaapi && vaapi_offers(codec))
 }
 
 /// The render node to decode MPEG-2 on for the encoder `settled`, or else the one `o` names: a
@@ -146,17 +167,31 @@ fn processed_by_vaapi(o: &Options, processing: &Wanted, codec: Codec) -> bool {
         && vaapi::processes(codec, device, processing, &vulkan, &vaapi::vaapi_processes)
 }
 
-/// Where the processor's pictures are processed, where `processing` asks for any: on the processor
-/// where it encodes them too and that's best ([`Wanted::stays`]), which is also where those nothing
-/// is done to are handed over, and elsewhere on a Vulkan device ([`processed_on`]), or without one
-/// there too if it does all that's asked for ([`Wanted::on_processor`]). Both refuse (status 4)
-/// pictures of `size` made more than [`MAX_SHRINK`] times smaller, here before anything is written.
+/// Where the processor's pictures are processed, where `processing` asks for any: by the driver of
+/// a VA-API encoder where only `auto` had the processor decode them ([`undecoded`]) and it does all
+/// that's asked for ([`vaapi::processes_host`]); on the processor where it encodes them too, or
+/// `auto` had it decode them and they're put out at 8 bits, and that's best ([`Wanted::stays`]),
+/// which is also where those nothing is done to are handed over; and elsewhere on a Vulkan device
+/// ([`processed_on`]), or without one there too if it does all that's asked for
+/// ([`Wanted::on_processor`]). The last two refuse (status 4) pictures of `details` made more than
+/// [`MAX_SHRINK`] times smaller, here before anything is written. They have `bits` a sample, if
+/// that's known.
 pub(crate) fn place(
     o: &Options,
     processing: &Wanted,
-    (settled, size): ((Api, Option<Placement>), [u32; 2]),
+    (codec, details): (Codec, &pieria_probe::Video),
+    (settled, bits): ((Api, Option<Placement>), Option<u8>),
 ) -> Result<Option<cpu::Place>, Failure> {
-    let here = settled == (Api::Cpu, Some(Placement::Processor));
+    let size = [details.width, details.height];
+    let undecoded = processing.any() && undecoded(o, (codec, details), settled.0);
+    let given = (size, bits.unwrap_or(8));
+    let does = |&node: &_| vaapi::processes_host(node, given, processing, &Limits::default());
+    let node = node_beside(o, settled.1).filter(|_| undecoded);
+    if let Some(node) = node.filter(does) {
+        return Ok(Some(cpu::Place::Vaapi(node)));
+    }
+    let here = settled == (Api::Cpu, Some(Placement::Processor))
+        || undecoded && processing.depth != Some(10);
     let place = match here && processing.stays() {
         true => Some(cpu::Place::Here),
         false => match processed_on(o, processing, settled) {
@@ -171,6 +206,21 @@ pub(crate) fn place(
         return Err(Failure::new(4, why));
     }
     Ok(place)
+}
+
+/// Whether `auto` settled on the processor (`api`) for a stream only because no GPU here decodes
+/// its codec: MPEG-2 and the H.264 no GPU takes ([`cpu::deep`]) go there on every machine.
+pub(crate) fn undecoded(
+    o: &Options,
+    (codec, details): (Codec, &pieria_probe::Video),
+    api: Api,
+) -> bool {
+    let always = match codec {
+        Codec::Mpeg2 => true,
+        Codec::H264 => cpu::deep::probed(details),
+        _ => false,
+    };
+    (o.api, api) == (Api::Auto, Api::Cpu) && !always
 }
 
 /// For video decoded through `api` as [`decoding`] settled, the Vulkan device that processes the

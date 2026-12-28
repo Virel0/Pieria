@@ -25,7 +25,7 @@ use crate::{Failure, failure};
 mod decoding;
 
 #[cfg(test)]
-pub(crate) use decoding::{decoding, processed_on};
+pub(crate) use decoding::{decoding, no_gpu_decodes, processed_on, undecoded};
 pub(crate) use decoding::{decoding_anywhere, node_beside, place};
 
 /// The most packets [`source_depth`] reads for a VP9 frame header, as `pieria-probe` looks at

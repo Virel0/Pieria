@@ -97,6 +97,24 @@ pub(crate) fn plain(wanted: &Wanted) -> bool {
     *wanted == plain && even
 }
 
+/// Whether the VA-API driver of the render node numbered `node`, or of the first that does, takes
+/// pictures of a size and bit depth from host memory and changes them as `wanted` asks: seen by
+/// opening it for them.
+pub(crate) fn processes_host(
+    node: Option<usize>,
+    given: ([u32; 2], u8),
+    wanted: &Wanted,
+    limits: &Limits,
+) -> bool {
+    let process = pieria_vaapi::Process {
+        size: wanted.scale,
+        bit_depth: wanted.depth,
+        ..pieria_vaapi::Process::default()
+    };
+    let opens = |va: Vaapi| va.host_processor(node, given, (process, 0), limits).is_ok();
+    plain(wanted) && Vaapi::open().is_ok_and(opens)
+}
+
 /// Whether MPEG-2 of pictures of `size` is decoded, and changed as `wanted` asks, by the VA-API
 /// driver of the render node numbered `node`, or of the first that decodes it: one the codec was
 /// tried on ([`tried_on_mpeg2`]), and that opens for it. Where it doesn't, the stream goes to the

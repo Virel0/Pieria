@@ -26,7 +26,8 @@ and handles them as it does a GPU's.
   H.264 stream under `auto` is read ahead. A named GPU interface or `--device` still ends with
   status 4, and so does a stream that begins at 8 bits and turns to 10 part way, on a GPU or not.
   `transcode` sends them to the processor too, by the probe, and as with MPEG-2 (`transcode.md`)
-  whatever `--device` says, which then numbers the encoder's GPU (decided 2026-12-25).
+  whatever `--device` says, which then numbers the encoder's GPU (decided 2026-12-25). Other H.264
+  it sends there with no `--device` where no GPU decodes H.264 (`transcode.md`, decided 2026-12-27).
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
   profiles other than Baseline, Main, High, High 10 and High 4:2:2 at 4:2:0, formats other than
   4:2:0 at 8, 9 or 10 bits, slice groups, data partitioning, SP and SI slices. A later sequence

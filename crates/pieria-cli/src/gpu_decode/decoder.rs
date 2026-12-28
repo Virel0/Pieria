@@ -304,7 +304,8 @@ impl<'a> Decoder<'a> {
 
     /// Has VA-API's H.264, H.265 and MPEG-2 decoders lend their pictures to `to` on the GPU rather than
     /// read them out, where it may hold `spare` at once; each then reaches the sink without
-    /// samples, right after. Whether it does: the other decoders' pictures come in host memory.
+    /// samples, right after; and so the pictures decoded on the processor that VA-API processes.
+    /// Whether it does: the other decoders' pictures come in host memory.
     pub(crate) fn set_lending(
         &mut self,
         spare: usize,
@@ -314,6 +315,7 @@ impl<'a> Decoder<'a> {
             Self::VaH264(d) => d.set_lending(spare, Box::new(to)),
             Self::VaH265(d) => d.set_lending(spare, Box::new(to)),
             Self::VaMpeg2(d) => d.set_lending(spare, Box::new(to)),
+            Self::Hosted(d) => return d.set_lending(spare, Box::new(to)),
             _ => return false,
         }
         true

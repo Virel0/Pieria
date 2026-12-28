@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pieria_gpu::picture::Matrix;
 use pieria_gpu::picture::burn::{Bitmap, Coding};
+use pieria_gpu::picture::{Colour, Matrix};
 
 use super::*;
 
@@ -41,6 +41,7 @@ fn host(vulkan: &OnceCell<Gpu>) -> Host<'_> {
         vulkan,
         device: None,
         scaling: None,
+        driver: None,
         limits: Limits::default(),
         whole: Vec::new(),
         buffers: None,
@@ -312,4 +313,71 @@ fn pictures_made_here_are_handed_over_and_not_copied() {
     assert_eq!(made.as_ptr(), given);
     let copied = buffers.take(&frame, vec![1; 3]);
     assert_eq!(copied, [90; 24]);
+}
+
+/// A GPU's encoder reads pictures whole, with Cb and Cr in turns; the processor's takes them apart.
+#[test]
+fn pictures_made_here_for_a_gpus_encoder_have_chroma_in_pairs() {
+    let vulkan = OnceCell::new();
+    // Cb is 60 and Cr 200.
+    let mut data = vec![90; 16];
+    data.extend([60, 200].repeat(4));
+    let frame = Frame {
+        size: [4, 4],
+        data: &data,
+        order: 0,
+        tag: None,
+    };
+    let made = |whole| {
+        let buffers = Rc::new(Buffers::new(whole));
+        let mut host = host(&vulkan);
+        host.scaling = Some(Scaling::new(&Limits::default()));
+        host.buffers = Some(Rc::clone(&buffers));
+        let process = Process {
+            size: Some([4, 2]),
+            ..Process::default()
+        };
+        host.processes.set(None, process);
+        let mut made = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            made = buffers.take(f, Vec::new());
+            Ok(())
+        };
+        assert!(host.picture((&frame, None), ("", None), &mut sink).is_ok());
+        (buffers.chroma(), made.split_off(8))
+    };
+    assert_eq!(made(true), (Chroma::Pairs, vec![60, 200, 60, 200]));
+    assert_eq!(made(false), (Chroma::Planes, vec![60, 60, 200, 200]));
+}
+
+/// Without a driver that takes them, pictures for one are refused rather than passed on as they are.
+#[test]
+fn pictures_no_driver_processes_are_refused() {
+    if !pieria_vaapi::render_nodes().is_empty() {
+        return;
+    }
+    let vulkan = OnceCell::new();
+    let mut host = host(&vulkan);
+    host.driver = Some(Driver::new(None, &Limits::default()));
+    let other = Colour::Matrix {
+        from: Matrix::Bt601,
+        to: Matrix::Bt709,
+    };
+    for colour in [Colour::Keep, other] {
+        let process = Process {
+            size: Some([2, 2]),
+            colour,
+            ..Process::default()
+        };
+        host.processes.set(None, process);
+        let frame = Frame {
+            size: [4, 4],
+            data: &[90; 24],
+            order: 0,
+            tag: None,
+        };
+        let mut sink = |_: &Frame<'_>| panic!("a picture handed on");
+        let refused = host.picture((&frame, None), ("", None), &mut sink);
+        assert_eq!(refused.unwrap_err().failure.code, 4);
+    }
 }

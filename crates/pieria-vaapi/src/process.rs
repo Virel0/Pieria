@@ -11,6 +11,10 @@ use crate::readback::Crop;
 use crate::slots::spares;
 use crate::sys::{Colour, ProcessSession, ProcessSetup, Session};
 
+mod host;
+
+pub use host::HostProcessor;
+
 /// How a decoder's pictures are processed ([`crate::H264Decoder::set_process`]). Colours stay as
 /// they are coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

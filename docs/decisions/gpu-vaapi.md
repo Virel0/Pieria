@@ -164,6 +164,16 @@ Vulkan shader (`gpu-shaders.md`).
 A decoder that starts over for a stream's larger pictures opens another display. Its pictures are
 then processed by a session opened again there, as a driver knows only its own display's surfaces.
 
+Pictures from host memory are processed the same way (Decided 2026-12-27), for a stream the
+processor decodes and this GPU encodes (`transcode.md`): each is copied into one of three surfaces,
+through an image derived from it or `vaPutImage` as an encoder's pictures are, and processed into
+another. A surface is written again only once the picture made from it was waited for. Pictures of
+10 bits that are to have 8 are rounded to 8 as they are copied, which is half as much to write: a
+job took 5.6 s where it took 6.7 s with the driver doing it after scaling, and the SSIM of its first
+300 pictures against the source was 0.99096 instead of 0.99101. On the driver measured, mapping and unmapping a
+surface cost more than the copy between, so a surface in linear layout and `vaPutImage` were tried
+too: the driver took the first and it was no faster, and the second was slower.
+
 Scaling was compared with the Vulkan shader's by SSIM. As encoded, at QP 23, the two are within
 0.0003 of each other at 720, 480 and 360 rows. Encoded almost without loss, the driver's is up to
 0.0006 lower at 720 and 480 rows and up to 0.0018 lower at 360. At such reductions it lets fine

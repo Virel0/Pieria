@@ -80,7 +80,7 @@ impl Scaling<'_> {
     ) -> Result<(), Stopped> {
         let written = |e: std::io::Error| Stopped::from(failure(DecodeError::Write(e.kind())));
         // Subtitles are laid over pairs.
-        let planes = buffers.is_some() && bitmaps.is_empty();
+        let planes = buffers.is_some_and(|b| !b.whole) && bitmaps.is_empty();
         let mut chroma = Chroma::Pairs;
         if !self.reshaped((frame, held), settings)? {
             let kept = settings.input == settings.output && settings.colour == Colour::Keep;

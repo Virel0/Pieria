@@ -8,7 +8,8 @@ says of H.264 holds for it but for what is below.
   else: with `--api cpu`, whatever GPUs the machine has; with `--api auto`, only where no
   `--device` is given and the machine has no GPU interface at all, where the job stopped with
   status 4 before. On a machine with a GPU nothing changes, NVDEC taking over from Vulkan Video
-  (`nvdec.md`) included, and no job is taken over from ffmpeg. VP9 is still refused by
+  (`nvdec.md`) included, but for `transcode`: there `auto` also sends it here where no Vulkan
+  device decodes AV1, whatever encodes (`transcode.md`, decided 2026-12-27). VP9 is still refused by
   `--api cpu` with status 4.
 - **Output** is the GPU path's: NV12 at 8 bits and P010 at 10, each frame at its own upscaled
   width and height, in output order, with the tag of the temporal unit that showed it. A hidden

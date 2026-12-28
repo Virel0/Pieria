@@ -33,12 +33,14 @@ mod load;
 mod process;
 mod reader;
 mod surface;
+mod writer;
 
 pub(crate) use decode::{Session, Setup};
 pub(crate) use encode::{EncodeSession, EncodeSetup};
 pub(crate) use process::{Colour, ProcessSession, ProcessSetup};
 pub(crate) use reader::Reader;
 pub(crate) use surface::Surface;
+pub(crate) use writer::{Writer, Written};
 
 /// The most profiles or entrypoints a driver may say it lists before Pieria refuses to make room
 /// for them: several times what libva names.
