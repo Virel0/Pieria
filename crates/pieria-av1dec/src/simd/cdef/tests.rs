@@ -187,3 +187,51 @@ fn the_costs_of_a_block_s_directions_are_the_twin_s() {
         assert_eq!(costs(&rows), costs_twin(&rows), "{rows:?}");
     }
 }
+
+#[test]
+fn blocks_filtered_across_and_down_at_once_are_the_twin_s() {
+    let mut random = Random(0x6a09_e667_f3bc_c908);
+    let rounds = if cfg!(miri) { 12 } else { 4000 };
+    for round in 0..rounds {
+        let most = [2, 40, 256][round % 3];
+        let window = [(); ROWS].map(|()| {
+            [(); SIDE].map(|()| match random.below(8) {
+                0 => 0,
+                1 => 255,
+                _ => random.below(most) as u8,
+            })
+        });
+        let sec = Taps {
+            places: CROSS,
+            weights: [2, 1],
+            strength: random.below(5) as u16,
+            shift: random.below(9) as u32,
+        };
+        // Every block in the first rounds, so that each sixteen samples follow others.
+        let marks = if round < 8 {
+            255
+        } else {
+            random.below(256) as u8
+        };
+        let pitch = 64 + random.below(9) as usize;
+        let (mut got, mut want) = (vec![7; pitch * 8], vec![7; pitch * 8]);
+        let mut out = Out {
+            rows: &mut got,
+            pitch,
+        };
+        cross_bytes(&window, marks, &sec, &mut out);
+        let mut out = Out {
+            rows: &mut want,
+            pitch,
+        };
+        cross_bytes_twin(&window, marks, &sec, &mut out);
+        assert_eq!(got, want, "blocks {marks:08b}, {sec:?}");
+        for b in (0..8).filter(|b| marks >> b & 1 == 0) {
+            assert_eq!(
+                got[3 * pitch + b * 8..][..8],
+                [7; 8],
+                "block {b} of {marks:08b}"
+            );
+        }
+    }
+}

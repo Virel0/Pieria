@@ -169,11 +169,11 @@ fn sixteen<const W: usize>(from: &Moved, i: usize) -> uint8x16_t {
 
 /// A strength, and how far a difference is shifted before it is taken off it, as a count to
 /// the left.
-type Fading = (uint8x16_t, int8x16_t);
+pub(super) type Fading = (uint8x16_t, int8x16_t);
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn fading<const N: usize>(taps: &Taps<N>) -> Fading {
+pub(super) fn fading<const N: usize>(taps: &Taps<N>) -> Fading {
     (
         vdupq_n_u8(taps.strength as u8),
         vdupq_n_s8(-((taps.shift & 15) as i8)),
@@ -183,7 +183,11 @@ fn fading<const N: usize>(taps: &Taps<N>) -> Fading {
 /// `constrain( )` of the differences of the bytes `p` from `x`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn constrained_bytes(p: uint8x16_t, x: uint8x16_t, (strength, rise): Fading) -> int8x16_t {
+pub(super) fn constrained_bytes(
+    p: uint8x16_t,
+    x: uint8x16_t,
+    (strength, rise): Fading,
+) -> int8x16_t {
     let size = vabdq_u8(p, x);
     let kept = vminq_u8(vqsubq_u8(strength, vshlq_u8(size, rise)), size);
     let below = vreinterpretq_s8_u8(vcltq_u8(p, x));

@@ -13,7 +13,8 @@ use crate::frame::{FrameCtx, Mi};
 use crate::picture::{Either, Picture};
 use crate::plane::{Grid, Plane, Sample};
 use crate::simd::cdef::{
-    ABSENT, Block, Out, REACH, ROWS, SIDE, Taps, Window, costs, filter, filter_bytes_at,
+    ABSENT, Block, Out, REACH, ROWS, SIDE, Taps, Window, costs, cross_bytes, filter,
+    filter_bytes_at,
 };
 use crate::tools::{Tool, Tools};
 use crate::util::at;
@@ -282,6 +283,7 @@ impl<T: Sample> Cdef<T> {
         let [Some(luma), ..] = self.before.each_ref().map(|before| before.get(i % 2)) else {
             return;
         };
+        let together = self.together(f, picture, at_part(parts, 0), [i, idx], marks);
         for b in (0..8).filter(|b| marks >> b & 1 != 0) {
             tools.hit(Tool::Cdef);
             // The direction and the variance only matter to a primary strength.
@@ -291,7 +293,8 @@ impl<T: Sample> Cdef<T> {
                 (0, 0)
             };
             let [luma, chroma] = strengths(f, chosen, found);
-            for (s, planes) in [(luma, 0..1), (chroma, 1..f.num_planes)] {
+            let first = usize::from(together >> b & 1);
+            for (s, planes) in [(luma, first..1), (chroma, 1..f.num_planes)] {
                 if s.pri == 0 && s.sec == 0 {
                     continue;
                 }
@@ -307,6 +310,50 @@ impl<T: Sample> Cdef<T> {
                 }
             }
         }
+    }
+}
+
+impl<T: Sample> Cdef<T> {
+    /// Filters at once the luma blocks `marks` of window `i` of the line `part`, whose 64x64
+    /// block read `idx`, where they are bytes filtered by a secondary strength alone, but for
+    /// those at the frame's edges. Which blocks it filtered.
+    fn together(
+        &self,
+        f: &FrameCtx<'_>,
+        picture: &mut Picture<T>,
+        part: Part,
+        [i, idx]: [usize; 2],
+        marks: u8,
+    ) -> u8 {
+        let chosen = chosen(f, idx);
+        let ([[y_pri, _], _], [width, height]) = (chosen, part.size);
+        let [luma, _] = strengths(f, chosen, (0, 0));
+        let [Some(window), ..] = self.before.each_ref().map(|before| before.get(i % 2)) else {
+            return 0;
+        };
+        let (Either::Bytes(window), [Some(plane), ..]) =
+            (T::window(window), picture.planes.each_mut().map(Some))
+        else {
+            return 0;
+        };
+        if y_pri != 0 || luma.sec == 0 || part.y == 0 || part.y + 8 >= height {
+            return 0;
+        }
+        // The blocks with samples of the frame either side of them, all of them in the plane.
+        let inside = |b: &usize| {
+            let x = (i * 8 + b) * 8;
+            x > 0 && x + 8 < width && x + 8 <= plane.width
+        };
+        let marks = (0..8).filter(inside).fold(0, |all, b| all | marks & 1 << b);
+        let Some((Either::Bytes(rows), pitch)) = plane
+            .rest_mut(i * 64, part.y)
+            .map(|(rows, pitch)| (T::either_mut(rows), pitch))
+        else {
+            return 0;
+        };
+        let (_, sec) = taps(&self.steps, luma);
+        cross_bytes(window, marks, &sec, &mut Out { rows, pitch });
+        marks
     }
 }
 

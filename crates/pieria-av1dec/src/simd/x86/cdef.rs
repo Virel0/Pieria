@@ -183,7 +183,11 @@ fn sixteen<const W: usize>(from: &Moved, i: usize) -> __m128i {
 /// `constrain( )` of the differences of the bytes `p` from `x`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn constrained_bytes(p: __m128i, x: __m128i, (strength, shift, kept): Fading) -> __m128i {
+pub(super) fn constrained_bytes(
+    p: __m128i,
+    x: __m128i,
+    (strength, shift, kept): Fading,
+) -> __m128i {
     // One of the two is 0.
     let (more, less) = (_mm_subs_epu8(p, x), _mm_subs_epu8(x, p));
     let size = _mm_or_si128(more, less);
@@ -193,14 +197,14 @@ fn constrained_bytes(p: __m128i, x: __m128i, (strength, shift, kept): Fading) ->
 
 /// A strength, how far a difference is shifted before it is taken off it, and what a byte
 /// shifted so keeps.
-type Fading = (__m128i, __m128i, __m128i);
+pub(super) type Fading = (__m128i, __m128i, __m128i);
 
 /// The samples each tap takes, forwards and backwards, for either weight.
 type Places<'a, const N: usize> = [[[&'a Moved; 2]; N]; 2];
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn fading<const N: usize>(taps: &Taps<N>) -> Fading {
+pub(super) fn fading<const N: usize>(taps: &Taps<N>) -> Fading {
     let shift = taps.shift & 15;
     (
         _mm_set1_epi8(taps.strength as i8),

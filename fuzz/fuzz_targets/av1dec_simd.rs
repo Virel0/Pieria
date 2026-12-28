@@ -4,7 +4,8 @@
 //! filter across left, at every size, filter and position, from data that ends with the last
 //! number read; both passes of the Wiener filter; symbols of four read one after another with the
 //! same CDF; the inverse transforms of every size and type; the CDEF filter over a block of
-//! bytes and the costs of its directions; and the loop filter at eight places of an edge.
+//! bytes, over blocks side by side and the costs of its directions; and the loop filter at eight
+//! places of an edge.
 
 #![no_main]
 
@@ -145,6 +146,10 @@ fuzz_target!(|data: &[u8]| {
             }
             let rows = [(); 8].map(|()| [(); 8].map(|()| i16::from(number() as i8)));
             let [vector, twin] = twins::costs(&rows);
+            assert_eq!(vector, twin);
+            let rows = [(); 12].map(|()| [(); 68].map(|()| number() as u8));
+            let (strength, shift) = (u16::from(head[9] % 5), u32::from(head[11] % 9));
+            let [vector, twin] = twins::cdef_cross(&rows, head[1], strength, shift);
             assert_eq!(vector, twin);
         }
         _ => {

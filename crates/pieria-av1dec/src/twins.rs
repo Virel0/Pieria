@@ -148,6 +148,29 @@ pub fn cdef_bytes(
     }
 }
 
+/// Filters those of eight 8x8 blocks of bytes side by side that `marks` has with the secondary
+/// taps of direction 0 alone, by a strength of 4 at most and its shift: `rows` are their eight
+/// rows of 64 samples with two rows above and below and two samples either side.
+pub fn cdef_cross(rows: &[[u8; 68]; 12], marks: u8, strength: u16, shift: u32) -> [Vec<u8>; 2] {
+    let mut window = [[0; cdef::SIDE]; 12];
+    for (to, from) in window.iter_mut().zip(rows) {
+        to.iter_mut().zip(from).for_each(|(to, &s)| *to = s);
+    }
+    let sec = Taps {
+        places: cdef::CROSS,
+        weights: [2, 1],
+        strength,
+        shift,
+    };
+    let mut out = [vec![0; 64 * 8], vec![0; 64 * 8]];
+    let [vector, twin] = &mut out;
+    let (rows, pitch) = (&mut vector[..], 64);
+    cdef::cross_bytes(&window, marks, &sec, &mut cdef::Out { rows, pitch });
+    let rows = &mut twin[..];
+    cdef::cross_bytes_twin(&window, marks, &sec, &mut cdef::Out { rows, pitch });
+    out
+}
+
 /// The costs of the CDEF direction process for a block of samples of 8 bits, less 128.
 pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
     [cdef::costs(rows), cdef::costs_twin(rows)]

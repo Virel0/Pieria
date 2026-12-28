@@ -60,7 +60,13 @@ impl<T: Copy> Out<'_, T> {
     /// Writes `samples` as row `row`, if all of them fit.
     #[inline(always)]
     pub(crate) fn put<const W: usize>(&mut self, row: usize, samples: [T; W]) {
-        let to = self.rows.get_mut(row * self.pitch..);
+        self.put_at(row, 0, samples);
+    }
+
+    /// Writes `samples` from sample `x` of row `row` on, if all of them fit.
+    #[inline(always)]
+    pub(crate) fn put_at<const W: usize>(&mut self, row: usize, x: usize, samples: [T; W]) {
+        let to = self.rows.get_mut(row * self.pitch + x..);
         if let Some(to) = to.and_then(|to| to.first_chunk_mut()) {
             *to = samples;
         }
@@ -186,6 +192,54 @@ pub(crate) fn filter_bytes_twin<const W: usize, const PRI: bool, const SEC: bool
         pitch: 8,
     };
     filter_bytes_at_twin::<W, PRI, SEC>(window, REACH, height, pri, sec, &mut out);
+}
+
+/// Where the secondary taps of direction 0 lie in a [`Window`]: a sample down and one across,
+/// then two of each.
+pub(crate) const CROSS: [[isize; 2]; 2] = [[SIDE as isize, 1], [2 * SIDE as isize, 2]];
+
+/// [`filter_bytes_at`] with the secondary taps `sec` alone for each 8x8 block of `window`'s
+/// first eight that `marks` has, into `out`, whose first sample is the first block's.
+///
+/// Where the taps are those of direction 0, the two samples either side of each sample across
+/// and down, a sample's difference from the one after it is that one's from it with the
+/// other sign, so each is worked out once for sixteen samples of a row.
+pub(crate) fn cross_bytes(window: &Window<u8>, marks: u8, sec: &Taps<2>, out: &mut Out<'_, u8>) {
+    if sec.places == CROSS && sec.weights == [2, 1] && sec.strength <= 4 {
+        #[cfg(target_arch = "x86_64")]
+        if super::x86::has_sse41() {
+            // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+            return unsafe { super::x86::cross::cross(window, marks, sec, out) };
+        }
+        #[cfg(target_arch = "aarch64")]
+        if super::aarch64::has_neon() {
+            // SAFETY: the function needs NEON, which the processor was just said to have.
+            return unsafe { super::aarch64::cross::cross(window, marks, sec, out) };
+        }
+    }
+    cross_bytes_twin(window, marks, sec, out);
+}
+
+/// [`cross_bytes`] a block at a time.
+pub(crate) fn cross_bytes_twin(
+    window: &Window<u8>,
+    marks: u8,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    let none = Taps {
+        places: [[0], [0]],
+        weights: [0, 0],
+        strength: 0,
+        shift: 0,
+    };
+    for b in (0..8).filter(|b| marks >> b & 1 != 0) {
+        let mut out = Out {
+            rows: out.rows.get_mut(b * 8..).unwrap_or_default(),
+            pitch: out.pitch,
+        };
+        filter_bytes_at_twin::<8, false, true>(window, REACH + b * 8, 8, &none, sec, &mut out);
+    }
 }
 
 /// What the square of the sum of each line of a direction is multiplied by: 840 over how many

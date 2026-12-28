@@ -2,6 +2,7 @@
 
 pub(super) mod cdef;
 pub(super) mod costs;
+pub(super) mod cross;
 pub(super) mod deblock;
 pub(super) mod interp;
 pub(super) mod symbols;
