@@ -1,6 +1,7 @@
 //! Sums over blocks of samples: how far a prediction is from what it predicts.
 
 use crate::sample::Sample;
+use crate::simd;
 
 /// The sum of absolute differences of two blocks `width` across, given as their lines.
 #[inline(always)]
@@ -9,14 +10,23 @@ pub(crate) fn sad<'a, T: Sample>(
     b: impl Iterator<Item = &'a [T]>,
     width: usize,
 ) -> u32 {
-    let mut sum = 0;
-    for (a, b) in a.zip(b) {
-        let line = a.iter().zip(b).take(width);
-        sum += line
-            .map(|(&a, &b)| (Into::<i32>::into(a) - Into::<i32>::into(b)).unsigned_abs())
-            .sum::<u32>();
-    }
-    sum
+    let at = simd::level();
+    a.zip(b)
+        .map(|(a, b)| {
+            let (a, b) = (a.get(..width), b.get(..width));
+            a.zip(b).map_or(0, |(a, b)| T::apart(at, a, b))
+        })
+        .sum()
+}
+
+/// The sum of the absolute differences of two lines, as long as the shorter.
+#[inline(always)]
+pub(crate) fn apart_twin<V: Copy + Into<i32>>(a: &[V], b: &[V]) -> u32 {
+    let each = a
+        .iter()
+        .zip(b)
+        .map(|(&a, &b)| (a.into() - b.into()).unsigned_abs());
+    each.sum()
 }
 
 /// The block `n` across that `from`'s lines start with, less `pred`, into `out`.
@@ -114,24 +124,34 @@ fn hadamard_sum(lines: [[i32; 8]; 8]) -> u32 {
     pairs.iter().map(|&(s, d)| line(s) + line(d)).sum()
 }
 
+/// The sum of the magnitudes of the Hadamard transform of 8 lines of 8.
+pub(crate) fn hadamard_twin(block: &[[i16; 8]; 8]) -> u32 {
+    hadamard_sum(block.map(|line| line.map(i32::from)))
+}
+
 /// The sum of the absolute values of the Hadamard transforms of the 8x8 blocks of `residual`,
 /// `n` across with `n` at least 8, or of its one 4x4 block: what a prediction leaves, as a
-/// transform would see it.
-pub(crate) fn satd(residual: &[i16], n: usize) -> u32 {
+/// transform would see it. `narrow` says that the residual is of samples of 8 bits, whose sums
+/// 16 bits hold.
+pub(crate) fn satd(residual: &[i16], n: usize, narrow: bool) -> u32 {
     if n < 8 {
         return satd4(residual);
     }
+    let at = simd::level();
     let mut sum = 0u32;
     for band in residual.chunks_exact(8 * n).take(n / 8) {
         for x in (0..n).step_by(8) {
-            let mut block = [[0i32; 8]; 8];
+            let mut block = [[0i16; 8]; 8];
             for (to, line) in block.iter_mut().zip(band.chunks_exact(n)) {
-                let from = line.get(x..x + 8).unwrap_or_default();
-                for (t, &f) in to.iter_mut().zip(from) {
-                    *t = i32::from(f);
+                if let Some(from) = line.get(x..).and_then(<[i16]>::first_chunk::<8>) {
+                    *to = *from;
                 }
             }
-            sum += hadamard_sum(block);
+            sum += if narrow {
+                simd::hadamard(at, &block)
+            } else {
+                hadamard_twin(&block)
+            };
         }
     }
     (sum + 2) >> 2

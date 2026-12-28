@@ -63,9 +63,9 @@ fn hadamard_sums_are_the_matrixs() {
             .step_by(8)
             .flat_map(|y| (0..n).step_by(8).map(move |x| (x, y)));
         let expected: u32 = tiles.map(|(x, y)| plain(&block, n, x, y)).sum();
-        assert_eq!(satd(&block, n), (expected + 2) >> 2, "{n}");
+        assert_eq!(satd(&block, n, false), (expected + 2) >> 2, "{n}");
     }
-    assert_eq!(satd(&[0; 64], 8), 0);
+    assert_eq!(satd(&[0; 64], 8, true), 0);
     // A flat block of 4x4 has one coefficient, 16 times its samples.
-    assert_eq!(satd(&[3; 16], 4), 24);
+    assert_eq!(satd(&[3; 16], 4, true), 24);
 }

@@ -57,7 +57,7 @@ impl<T: Sample> Coding<'_, T> {
             n,
             &mut s.work.residual,
         );
-        satd(&s.work.residual, n)
+        satd(&s.work.residual, n, depth == 8)
     }
 
     /// A vector into list `list` for the block of `n` samples at `at`. Units of 32 and 64 are
@@ -260,7 +260,7 @@ impl<T: Sample> Coding<'_, T> {
             n,
             &mut s.work.residual,
         );
-        satd(&s.work.residual, n)
+        satd(&s.work.residual, n, self.pic.shape.depth == 8)
     }
 }
 

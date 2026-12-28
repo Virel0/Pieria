@@ -34,7 +34,7 @@ impl<T: Sample> Coding<'_, T> {
             let lines = source.lines_from(at[0], at[1]);
             residual(lines, &work.block, n, &mut work.work.residual);
             let bits = if likely.contains(&mode) { 2 } else { 6 };
-            lambda.search(satd(&work.work.residual, n), bits)
+            lambda.search(satd(&work.work.residual, n, depth == 8), bits)
         };
         // The best few: the cost, then the mode.
         let mut best = [(u64::MAX, DC); FULL];

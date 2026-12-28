@@ -1,0 +1,104 @@
+//! Vector instructions for the loops where a benchmark showed that the compiler's own vector
+//! code falls short (`docs/decisions/simd.md`), each beside its twin in plain Rust, which stays
+//! where the loop belongs ([`crate::pixels`], [`crate::transform`]): the twin is what every other
+//! processor runs, and what the tests and the `hevcenc_simd` fuzz target compare these with, bit
+//! for bit.
+//!
+//! The only `unsafe` here is calling a function compiled for some instructions right after
+//! checking at run time that the processor has them, and loads of whole arrays. The functions
+//! take arrays, slices and integers, never pointers.
+//!
+//! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples of 8 bits, in 16-bit lanes,
+//!   a line to a register: down the columns, turned, and down again.
+//! - **The forward transform along lines** ([`along`]), as sums of products of 16-bit numbers
+//!   added in pairs, four results at a time, and **sums of absolute differences** ([`apart`])
+//!   of bytes, on x86-64, whose baseline instructions the compiler's vector code is held to.
+
+use crate::{pixels, transform};
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(target_arch = "aarch64")]
+use aarch64 as vector;
+#[cfg(target_arch = "x86_64")]
+mod x86;
+#[cfg(target_arch = "x86_64")]
+use x86 as vector;
+
+/// Instructions the processor was found to have: the proof the functions of the architecture
+/// files need before they run. Its field is private to this module and only [`level`] and
+/// [`sets`] make one, each after checking the processor at run time, so holding a `Level` other
+/// than the twins' means its instructions are there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Level(Kind);
+
+/// The instruction sets the module has code for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The twins, which every processor runs.
+    Scalar,
+    /// aarch64's NEON or x86-64's SSE4.1.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    Vector,
+}
+
+/// The best instructions the processor has. The standard library looks once and remembers.
+#[inline(always)]
+pub(crate) fn level() -> Level {
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        return Level(Kind::Vector);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("sse4.1") {
+        return Level(Kind::Vector);
+    }
+    Level(Kind::Scalar)
+}
+
+/// Every level the processor can run, the twins first: for the tests and the fuzz target,
+/// which compare each with the twins.
+#[cfg(any(test, feature = "kernels"))]
+pub(crate) fn sets() -> Vec<Level> {
+    let mut out = vec![Level(Kind::Scalar)];
+    if level() != Level(Kind::Scalar) {
+        out.push(level());
+    }
+    out
+}
+
+/// [`pixels::hadamard_twin`] with the instructions of `at`: the sum of the magnitudes of the
+/// Hadamard transform of `block`, whose numbers are differences of samples of 8 bits.
+#[inline(always)]
+pub(crate) fn hadamard(at: Level, block: &[[i16; 8]; 8]) -> u32 {
+    match at.0 {
+        Kind::Scalar => pixels::hadamard_twin(block),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::hadamard(block),
+    }
+}
+
+/// [`transform::along_twin`] with the instructions of `at`: each of the `n` lines of `n` of
+/// `from` through the forward transform into `to`, rounding by `shift` bits.
+#[inline(always)]
+pub(crate) fn along(at: Level, n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if n >= 8 => vector::along(n, shift, from, to),
+        _ => transform::along_twin(n, shift, from, to),
+    }
+}
+
+/// [`pixels::apart_twin`] with the instructions of `at`: the sum of the absolute differences
+/// of the bytes of `a` and `b`, as many as the shorter holds.
+#[inline(always)]
+pub(crate) fn apart(at: Level, a: &[u8], b: &[u8]) -> u32 {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::apart(a, b),
+        _ => pixels::apart_twin(a, b),
+    }
+}
+
+#[cfg(test)]
+mod tests;

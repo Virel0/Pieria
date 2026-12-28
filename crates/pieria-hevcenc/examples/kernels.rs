@@ -22,7 +22,7 @@ fn time(name: &str, mut call: impl FnMut()) -> io::Result<()> {
         start.elapsed().as_nanos() as f64 / ROUNDS as f64
     });
     let least = runs.fold(f64::MAX, f64::min);
-    writeln!(io::stdout().lock(), "{name:24}{least:8.1}")
+    writeln!(io::stdout().lock(), "{name:40}{least:8.1}")
 }
 
 /// `count` samples that differ.
@@ -89,6 +89,25 @@ fn main() -> io::Result<()> {
                 kernels::inverse(width, black_box(&mut block), &mut scratch);
             })?;
         }
+    }
+    let block: [[i16; 8]; 8] =
+        std::array::from_fn(|y| std::array::from_fn(|x| ((x * 37 + y * 91) % 511) as i16 - 255));
+    let bytes = samples(9, 128);
+    let (first, second) = bytes.split_at(64);
+    for at in kernels::sets() {
+        time(&format!("hadamard {at:?}"), || {
+            black_box(kernels::hadamard(at, black_box(&block)));
+        })?;
+        let from: Vec<i16> = (0..1024).map(|i| (i * 1021 % 511) as i16 - 255).collect();
+        let mut to = vec![0i16; 1024];
+        for n in [8, 16, 32] {
+            time(&format!("along {n} {at:?}"), || {
+                kernels::along(at, n, 4, black_box(&from), &mut to);
+            })?;
+        }
+        time(&format!("apart 64 {at:?}"), || {
+            black_box(kernels::apart(at, black_box(first), second));
+        })?;
     }
     Ok(())
 }
