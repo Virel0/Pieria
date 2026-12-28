@@ -54,6 +54,31 @@ and 7.0 % larger in HDR10**, in 0.84 and about 0.69 of the time. They were 2.9 %
 while a key picture was also asked for every six seconds on the clock: 13 of them, where 10 are
 made now. libx265 makes 7 of the 8-bit clip, as it lets up to 250 pictures pass between two.
 
+## After the work on dense content
+
+With the encoder of `2026-12-28-hevc-cpu-encoder-dense.md`, on the same machine by the same methods.
+To a rate, medians of two runs, Pieria's figure first:
+
+| Job | Wall (s) | Ratio | Processor (s) | Peak (MiB) | First segment (s) | SSIM |
+|---|---:|---:|---:|---:|---:|---:|
+| to H.265, 544 lines | 25.8 / 27.6 | 0.94 | 101.4 / 103.3 | 115 / 338 | 7.03 / 7.43 | 0.9940 / 0.9938 |
+| to H.265 at its own size | 53.8 / 56.0 | 0.96 | 212.2 / 217.4 | 174 / 503 | 14.07 / 14.65 | 0.9952 / 0.9948 |
+| HDR10 kept, 544 lines | 30.1 / 35.2 | 0.86 | 118.4 / 133.1 | 178 / 467 | 9.01 / 9.96 | 0.9954 / 0.9953 |
+
+With `--quality`, one run each, against the runs of libx265 above:
+
+| Clip | Encoder | Wall (s) | Processor (s) | Peak (MiB) | Video (bytes) | SSIM |
+|---|---|---:|---:|---:|---:|---:|
+| 8 bits | Pieria, 18 | 46.7 | 182.9 | 175 | 6,203,775 | 0.994374 |
+| 8 bits | Pieria, 19 | 43.0 | 168.6 | 175 | 5,351,722 | 0.993914 |
+| 8 bits | Pieria, 20 | 39.9 | 156.2 | 170 | 4,618,594 | 0.993418 |
+| HDR10 | Pieria, 18 | 42.5 | 166.4 | 280 | 3,502,742 | 0.998012 |
+| HDR10 | Pieria, 19 | 40.1 | 157.1 | 281 | 3,108,450 | 0.997759 |
+| HDR10 | Pieria, 20 | 37.7 | 147.6 | 291 | 2,746,692 | 0.997480 |
+
+At libx265's SSIM, read off between those points, the files are 5.5 % smaller than libx265's at 8 bits
+and 0.7 % smaller in HDR10, in 0.75 and 0.59 of its time.
+
 ## Before it
 
 On both machines, Pieria's figure first.
