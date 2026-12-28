@@ -164,3 +164,6 @@ pub(crate) fn predictors(
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

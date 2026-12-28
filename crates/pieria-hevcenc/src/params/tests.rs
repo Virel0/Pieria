@@ -1,0 +1,87 @@
+use pieria_headers::hevc::parse_sps;
+use pieria_headers::nal::annex_b;
+
+use super::*;
+
+fn shape(size: [u32; 2], depth: u8, rate: [u32; 2], between: usize) -> Result<Shape, Error> {
+    Shape::new(size, depth, rate, between, &Limits::default())
+}
+
+#[test]
+fn parameter_sets_read_back() {
+    for (size, depth, between) in [([1920, 1080], 8, 3), ([176, 144], 10, 0), ([18, 16], 8, 1)] {
+        let mut shape = shape(size, depth, [30_000, 1_001], between).unwrap();
+        shape.aspect = Some([4, 3]);
+        let sets = shape.parameter_sets();
+        let units = annex_b(&sets);
+        let kinds: Vec<u8> = units.iter().map(|u| u[0] >> 1).collect();
+        assert_eq!(kinds, [32, 33, 34]);
+        let sps = parse_sps(units[1]).unwrap();
+        assert_eq!([sps.width, sps.height], size);
+        assert_eq!(
+            (sps.bit_depth_luma, sps.bit_depth_chroma),
+            (u32::from(depth), u32::from(depth))
+        );
+        assert_eq!(sps.profile_idc, if depth == 8 { 1 } else { 2 });
+        assert_eq!(sps.chroma_format_idc, 1);
+        assert_eq!(sps.sample_aspect_ratio, Some((4, 3)));
+        assert_eq!(sps.timing, Some((1_001, 30_000)));
+        assert_eq!(sps.max_num_reorder_pics, [0, 1, 1, 2][between]);
+        assert!(sps.progressive_source && !sps.interlaced_source && !sps.high_tier);
+    }
+}
+
+#[test]
+fn levels_hold_the_usual_sizes() {
+    let level = |size, rate| shape(size, 8, [rate, 1], 3).unwrap().level;
+    assert_eq!(level([176, 144], 15), 30);
+    assert_eq!(level([640, 360], 30), 63);
+    assert_eq!(level([1280, 720], 30), 93);
+    assert_eq!(level([1920, 1080], 30), 120);
+    assert_eq!(level([1920, 1080], 60), 123);
+    assert_eq!(level([3840, 2160], 30), 150);
+    assert_eq!(level([3840, 2160], 60), 153);
+    assert_eq!(level([7680, 4320], 60), 183);
+    // A picture too wide for the level its samples fit in takes a higher one.
+    assert_eq!(level([4096, 16], 1), 120);
+}
+
+#[test]
+fn a_slice_header_counts_its_rows_bytes_as_they_are_stored() {
+    let header = Header {
+        kind: Kind::B,
+        key: false,
+        reference: false,
+        order: 259,
+        kept: vec![
+            Kept {
+                delta: -1,
+                used: true,
+            },
+            Kept {
+                delta: 1,
+                used: true,
+            },
+            Kept {
+                delta: 3,
+                used: false,
+            },
+        ],
+        qp: 31,
+    };
+    // The second row needs an emulation prevention byte, which its entry point counts.
+    let rows = [vec![0x80; 3], vec![0, 0, 1, 0x80], vec![0x80]];
+    let mut out = Vec::new();
+    header.slice(&rows, &mut out);
+    assert_eq!(out[..6], [0, 0, 0, 1, 0, 1]);
+    let data = [&[0x80; 3][..], &[0, 0, 3, 1, 0x80], &[0x80]].concat();
+    assert!(out.ends_with(&data));
+    // first_slice_segment_in_pic_flag, pps 0, a B slice, order count 3, the picture set in
+    // the header: one before and two after, each a distance less 1 and whether it is used.
+    let bits: String = out[6..].iter().map(|b| format!("{b:08b}")).collect();
+    let expected = [
+        "1", "1", "1", "00000011", "0", "010", "011", "11", "11", "0100",
+    ]
+    .concat();
+    assert!(bits.starts_with(&expected), "{bits}");
+}

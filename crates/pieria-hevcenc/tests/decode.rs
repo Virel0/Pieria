@@ -1,5 +1,6 @@
-//! Encodes moving pictures and decodes the streams with Pieria's decoder: every picture must
-//! come out as the encoder reconstructed it, and the streams must not depend on the threads.
+//! Encodes moving pictures and decodes the streams with Pieria's decoder, and with ffmpeg's as a
+//! black box, whose frames' checksums `files/make.sh` recorded: every picture must come out as
+//! the encoder reconstructed it, and the streams must not depend on the threads.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,7 +12,10 @@
 
 mod common;
 
+use std::path::Path;
+
 use common::{decoded, encoded, joined, moving};
+use pieria_bits::crc32_ieee;
 use pieria_hevcenc::{Rate, Settings};
 
 fn settings(size: [u32; 2], depth: u8, qp: u8, between: u8) -> Settings {
@@ -19,7 +23,7 @@ fn settings(size: [u32; 2], depth: u8, qp: u8, between: u8) -> Settings {
         width: size[0],
         height: size[1],
         bit_depth: depth,
-        frame_rate: (25, 1),
+        frame_rate: (1, 1),
         rate: Rate::Quantiser(qp),
         between,
         reconstruction: true,
@@ -47,78 +51,86 @@ fn check(kind: &str, s: Settings, interval: usize, threads: usize, frames: i64) 
 }
 
 #[test]
-fn key_pictures_decode_as_reconstructed() {
-    for qp in [10, 22, 30, 40, 51] {
-        check("pan", settings([64, 64], 8, qp, 0), 1, 1, 2);
-    }
-    check("noise", settings([64, 48], 8, 24, 0), 1, 1, 1);
-    check("pan", settings([144, 80], 8, 26, 0), 1, 1, 2);
-}
-
-#[test]
-fn predicted_pictures_decode_as_reconstructed() {
-    let kinds = ["pan", "parts", "fast", "cuts", "noise", "still"];
-    for (i, kind) in kinds.into_iter().enumerate() {
-        for between in 0..4u8 {
-            let qp = [20, 27, 34, 41][(i + usize::from(between)) % 4];
-            let interval = if (i + usize::from(between)) % 3 == 0 {
-                4
-            } else {
-                0
-            };
-            check(kind, settings([96, 64], 8, qp, between), interval, 1, 9);
+fn reconstructions_are_what_ffmpeg_decodes_on_any_number_of_threads() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/decoded.txt");
+    let list = std::fs::read_to_string(path).unwrap();
+    assert!(list.lines().count() >= 25);
+    for line in list.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [kind, numbers @ .., stream_crc, decoded_crc] = &fields[..] else {
+            panic!("bad line {line:?}");
+        };
+        let numbers: Vec<u32> = numbers.iter().map(|n| n.parse().unwrap()).collect();
+        let [width, height, bits, qp, interval, between, frames] = numbers[..] else {
+            panic!("bad line {line:?}");
+        };
+        let s = settings([width, height], bits as u8, qp as u8, between as u8);
+        let raw = moving(kind, [width, height], bits as u8, i64::from(frames));
+        let coded = encoded(s, interval as usize, 1, &raw).unwrap();
+        let (stream, frames) = joined(&coded);
+        assert!(
+            decoded(&stream) == frames,
+            "{line}: Pieria's decoder differs"
+        );
+        for c in &coded {
+            let n = c.number as usize;
+            let asked = n == 0 || interval > 0 && n.is_multiple_of(interval as usize);
+            assert_eq!(c.key, asked, "{line}: picture {n}");
+        }
+        let crc = |data: &[u8]| format!("{:08x}", crc32_ieee(data));
+        assert_eq!(
+            [crc(&stream), crc(&frames.concat())],
+            [*stream_crc, *decoded_crc],
+            "{line}"
+        );
+        // Where a picture has three rows of coding tree blocks or more, and where it has one.
+        if height >= 136 || (width, bits, qp) == (96, 10, 27) {
+            for threads in [2, 12] {
+                let again = encoded(s, interval as usize, threads, &raw).unwrap();
+                assert!(again == coded, "{line} on {threads} threads");
+            }
         }
     }
-}
-
-#[test]
-fn ten_bits_decode_as_reconstructed() {
-    for (kind, between, qp) in [
-        ("pan", 0, 24),
-        ("parts", 3, 30),
-        ("noise", 2, 36),
-        ("cuts", 1, 18),
-    ] {
-        check(kind, settings([96, 64], 10, qp, between), 0, 1, 7);
-    }
-    check("pan", settings([70, 38], 10, 0, 3), 3, 2, 6);
-    check("parts", settings([70, 38], 10, 51, 3), 0, 2, 6);
 }
 
 #[test]
 fn sizes_that_need_a_window_decode_as_reconstructed() {
-    for size in [
-        [16, 16],
-        [18, 16],
-        [34, 50],
-        [66, 38],
-        [130, 70],
-        [258, 34],
-        [30, 130],
-    ] {
-        check("parts", settings(size, 8, 28, 3), 5, 1, 7);
+    for size in [[16, 16], [34, 50], [66, 38], [130, 70], [30, 130]] {
+        check("parts", settings(size, 8, 28, 3), 5, 1, 6);
     }
 }
 
 #[test]
-fn the_finest_and_the_coarsest_quantisers_decode_as_reconstructed() {
-    for qp in [0, 1, 50, 51] {
-        check("parts", settings([64, 48], 8, qp, 3), 0, 1, 6);
-        check("noise", settings([64, 48], 8, qp, 1), 0, 1, 3);
+fn quality_and_size_follow_the_quantiser() {
+    let raw = moving("parts", [176, 144], 8, 5);
+    let mut last = (usize::MAX, 0);
+    for qp in [16, 24, 32, 40] {
+        let coded = encoded(settings([176, 144], 8, qp, 1), 0, 2, &raw).unwrap();
+        let (stream, frames) = joined(&coded);
+        let squares = |(&a, &b): (&u8, &u8)| u64::from(a.abs_diff(b)).pow(2);
+        let error: u64 = raw.iter().zip(&frames.concat()).map(squares).sum();
+        assert!(stream.len() < last.0 && error > last.1, "QP {qp}");
+        // The error of a uniform quantiser of this step, 0.625 * 2^(QP / 6), over 12, is a
+        // bound here, as most of the picture is smooth; B pictures are three steps coarser.
+        let step = 0.625 * 2f64.powf(f64::from(qp + 3) / 6.0);
+        assert!(
+            (error as f64) < raw.len() as f64 * (step * step / 12.0 + 1.0),
+            "QP {qp}"
+        );
+        last = (stream.len(), error);
     }
 }
 
 #[test]
-fn the_stream_does_not_depend_on_the_threads() {
-    for (kind, depth, counts) in [
-        ("parts", 8, &[2, 5][..]),
-        ("pan", 10, &[3]),
-        ("cuts", 8, &[12]),
-    ] {
-        let s = settings([136, 200], depth, 30, 3);
-        let one = check(kind, s, 6, 1, 8);
-        for &threads in counts {
-            assert!(one == check(kind, s, 6, threads, 8), "{kind} on {threads}");
-        }
+fn a_long_stream_with_one_key_picture_decodes_to_its_reconstruction() {
+    // The order count's low bits start over after 256 pictures, here at every place of a run
+    // of B pictures.
+    for between in 0..4 {
+        let s = settings([32, 32], 8, 30, between);
+        let raw = moving("pan", [32, 32], 8, 300);
+        let coded = encoded(s, 0, 2, &raw).unwrap();
+        assert_eq!(coded.iter().filter(|c| c.key).count(), 1);
+        let (stream, shown) = joined(&coded);
+        assert!(decoded(&stream) == shown, "{between} B pictures");
     }
 }

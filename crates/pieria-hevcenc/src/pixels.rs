@@ -156,3 +156,6 @@ fn satd4(residual: &[i16]) -> u32 {
     }
     (sum + 1) >> 1
 }
+
+#[cfg(test)]
+mod tests;

@@ -110,9 +110,12 @@ struct Core<'f, T> {
     most: usize,
 }
 
-/// As many threads as the processors the process may run on, up to twelve.
+/// How many threads to code on where the host gives no count of its own: as many as the
+/// processors this process may run on (`std::thread::available_parallelism`, which follows its
+/// affinity and a container's quota), at most 12, as the H.264 encoder takes.
 pub fn default_threads() -> Threads {
-    Threads::new(Threads::free().get().min(12))
+    let offered = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    Threads::new(offered.min(12))
 }
 
 /// Runs `job` with an encoder for pictures of `settings`, coding on `threads` threads, the

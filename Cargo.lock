@@ -502,6 +502,7 @@ dependencies = [
 name = "pieria-hevcenc"
 version = "0.0.0"
 dependencies = [
+ "pieria-bits",
  "pieria-core",
  "pieria-headers",
  "pieria-hevc",

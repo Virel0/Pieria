@@ -13,6 +13,7 @@ pieria-core = { path = "../pieria-core" }
 pieria-videnc = { path = "../pieria-videnc" }
 
 [dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
 pieria-headers = { path = "../pieria-headers" }
 pieria-hevc = { path = "../pieria-hevc" }
 

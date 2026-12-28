@@ -379,3 +379,6 @@ impl Header {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
