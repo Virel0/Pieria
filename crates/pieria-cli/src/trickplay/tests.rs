@@ -503,3 +503,37 @@ fn takes_the_vp9_keyframes_ffmpeg_takes_on_the_gpu() {
     }
     assert_eq!(index.decoder, "vulkan");
 }
+
+#[test]
+fn takes_the_vp9_keyframes_ffmpeg_takes_on_the_processor_where_no_gpu_decodes_it() {
+    use crate::gpu_decode::vp9_choice;
+    if vp9_choice::here(&Limits::default()).is_some() {
+        return;
+    }
+    let name = "vp9-share-256x144.webm";
+    let dir = own_folder("vp9");
+    let mut sheets = Vec::new();
+    for threads in ["", "--threads 1", "--threads 3"] {
+        let line = format!("x x --width 48 --interval 2 --columns 4 --rows 2 {threads}");
+        let mut o = options(&args(&line)).unwrap();
+        o.input = file(name);
+        o.dir = dir.clone();
+        let index = make(&o).unwrap();
+        let want = ffmpeg_times(name);
+        assert_eq!(index.times.len(), want.len());
+        for (got, want) in index.times.iter().zip(&want) {
+            assert!((got - want).abs() < 1e-6, "{got} against {want}");
+        }
+        assert_eq!(index.decoder, "cpu");
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
+        let files: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        assert!(!files.is_empty());
+        sheets.push(files);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(sheets.windows(2).all(|w| w[0] == w[1]));
+}

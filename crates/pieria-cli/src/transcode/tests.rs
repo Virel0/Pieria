@@ -18,6 +18,7 @@ mod reshaped;
 mod sources;
 mod ten_bits;
 mod undecoded;
+mod vp9;
 
 #[test]
 fn widths_follow_ffmpegs_scale_to_a_height() {

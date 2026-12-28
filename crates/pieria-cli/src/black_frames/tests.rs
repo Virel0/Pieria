@@ -299,3 +299,24 @@ fn measures_the_frames_ffmpeg_measures_from_ten_bit_h264_on_any_machine() {
         }
     }
 }
+
+#[test]
+fn measures_the_frames_ffmpeg_measures_from_vp9_on_the_processor_where_no_gpu_decodes_it() {
+    if vp9_choice::here(&Limits::default()).is_some() {
+        return;
+    }
+    for threads in ["", "--threads 1", "--threads 3"] {
+        for (start, length, want) in ffmpeg_windows("vp9-share-256x144.blackframe") {
+            let mut command = vec![file("vp9-share-256x144.webm")];
+            command.extend(args(&format!(
+                "--start {start} --length {length} {threads}"
+            )));
+            let report = measure(&options(&command).unwrap()).unwrap();
+            assert_eq!(report.frames, want, "from {start} for {length} {threads}");
+            assert_eq!(
+                (report.width, report.height, report.decoder),
+                (160, 90, "cpu")
+            );
+        }
+    }
+}

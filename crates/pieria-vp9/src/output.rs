@@ -31,6 +31,8 @@ pub struct Stats {
     /// Frames dropped as unreadable, and those dropped after one up to the next key frame,
     /// which would have been predicted from them.
     pub dropped_frames: u64,
+    /// Of those, the frames dropped after a loss, before the next key frame.
+    pub missing_references: u64,
     /// Frames passed over where decoding starts: those before the first key frame.
     pub skipped_frames: u64,
     /// Tiles whose symbols ran past their data: the bits after it are read as zeros, as the

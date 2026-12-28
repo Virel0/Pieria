@@ -26,7 +26,8 @@
 //! where the machine has no GPU interface at all; H.264 of the kinds no GPU takes
 //! ([`cpu::deep`]) always on it, and MPEG-2 but through VA-API where its driver encodes it and
 //! takes the stream, their pictures processed on the encoder's GPU's Vulkan device;
-//! VP9 only through a driver it was seen to decode exactly through, as `gpu-decode` chooses one;
+//! VP9 through a driver it was seen to decode exactly through, as `gpu-decode` chooses one, or
+//! else on the processor;
 //! VC-1's Advanced profile through NVDEC where NVIDIA's
 //! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
 //! With `--api vaapi --encoder vaapi`, H.264 and H.265 may change bit depth or scale to
@@ -372,15 +373,15 @@ fn run_threads(
         Ok(((decoder.api(), name), result))
     };
     let vulkan = OnceCell::new();
-    let ran = if let Some(on) = process_on {
-        cpu::with_decoder_at(input.codec, (None, &limits), Some((&vulkan, on)), run)
+    let ran = if process_on.is_some() || api == Api::Cpu {
+        let host = process_on.map(|on| (&vulkan, on));
+        cpu::with_decoder_at(input.codec, (None, &limits), host, run)
     } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
         let node = setup::node_beside(o, encoding_on).flatten();
         vaapi::with_decoder((input.codec, node), &limits, run)
     } else {
-        let exact = || vp9_choice::exact_vulkan(&limits);
-        let apis = (o.api, api);
-        let device = vp9_choice::processed_device(apis, input.codec, o.encoder.device, &exact)?;
+        let (apis, device) = ((o.api, api), o.encoder.device);
+        let device = vp9_choice::settled_device(apis, input.codec, device, &limits)?;
         with_decoder((api, input.codec, device), (None, &limits), run)
     };
     let (decoded_by, result) = ran.map_err(|s| s.failure)?;

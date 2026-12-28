@@ -4,8 +4,9 @@ no other decoder's or encoder's code read, so servers with no usable GPU can mak
 VP9 files and transcode them. It reuses `pieria-headers` for superframes, the uncompressed
 header and the reference slots (`gpu-vp9-decode.md`). It was built to be right on one thread in
 safe Rust first; its inner loops were then made quicker, and its frames are reconstructed on
-worker threads. It isn't yet as fast as ffmpeg's decoder, so the command line's jobs don't take
-it yet (`docs/benchmarks/2026-12-28-vp9-cpu-in-place.md`).
+worker threads. It isn't yet as fast as ffmpeg's decoder
+(`docs/benchmarks/2026-12-28-vp9-cpu-in-place.md`); the command line's jobs take it where no GPU
+decodes VP9 (`vp9-cpu-path.md`).
 
 - **Scope:** profiles 0 and 2, 4:2:0 at 8, 10 and 12 bits. The compressed header with every
   change to the probabilities, the four frame contexts with each way of resetting them, and the

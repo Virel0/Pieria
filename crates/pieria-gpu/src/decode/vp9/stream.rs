@@ -156,15 +156,20 @@ pub(super) fn format(h: &FrameHeader, extent: [u32; 2]) -> Result<Format, Decode
             "12-bit VP9 (only 8 and 10 bits are decoded on a GPU)",
         ));
     }
-    Ok(Format {
+    Ok(described(h, extent))
+}
+
+/// The format of the frame `h` describes, of a stream whose largest frame so far is `extent`.
+pub(in crate::decode) fn described(h: &FrameHeader, extent: [u32; 2]) -> Format {
+    Format {
         codec: Codec::Vp9,
         profile_idc: h.profile,
         level_idc: 0,
-        bit_depth: c.bit_depth,
+        bit_depth: h.color.bit_depth,
         coded_extent: extent,
         crop: [0, 0, h.size[0], h.size[1]],
         interlaced: false,
         slots: SLOTS,
         references: REFERENCES,
-    })
+    }
 }

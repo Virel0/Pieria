@@ -2,7 +2,10 @@
 //! decode exactly through, as ffmpeg's software decoder does (docs/decisions/gpu-vp9-decode.md):
 //! NVIDIA's Vulkan Video driver first, as Vulkan Video comes first for the other codecs, then
 //! Intel's VA-API driver (iHD). Intel's Vulkan driver offers VP9 only behind a debug switch and
-//! AMD's not at all, and AMD's VA-API driver wasn't checked, so none of those is ever chosen.
+//! AMD's not at all, and AMD's VA-API driver wasn't checked, so none of those is ever chosen:
+//! where nothing else is here, the processor decodes it (docs/decisions/vp9-cpu-path.md).
+
+use std::sync::OnceLock;
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
@@ -18,7 +21,7 @@ const NVIDIA_DRIVER: &str = "nvidia-proprietary";
 /// How Intel's VA-API media driver describes itself (`vaQueryVendorString`), version after.
 pub(crate) const INTEL_IHD: &str = "Intel iHD driver";
 
-/// Why `auto` doesn't decode a VP9 stream here.
+/// Why `auto` doesn't decode a VP9 stream on the device named.
 pub(crate) const UNCHOSEN: &str = "auto decodes VP9 only through NVIDIA's Vulkan Video driver or \
      Intel's VA-API driver (iHD), the drivers seen to decode it exactly, and neither is here: name \
      an interface with --api";
@@ -59,6 +62,14 @@ pub(crate) fn route(
         .ok_or_else(|| Failure::new(4, UNCHOSEN))
 }
 
+/// Where `auto` with no `--device` decodes VP9 on this machine ([`route`]); none where the
+/// processor does, no GPU here being one it was seen to decode exactly on. The drivers are asked
+/// once, as each asking starts them.
+pub(crate) fn here(limits: &Limits) -> Option<Route> {
+    static HERE: OnceLock<Option<Route>> = OnceLock::new();
+    *HERE.get_or_init(|| route(None, &|| exact_vulkan(limits), &exact_vaapi).ok())
+}
+
 /// The Vulkan device a stream is decoded on where pictures are processed, which only Vulkan
 /// Video's decoders do, so that `asked` (`--api`) gives way to `api` Vulkan: for VP9 under
 /// `auto`, a device [`exact_vulkan`] lists, as [`route`] picks one, else refused (status 4);
@@ -75,6 +86,23 @@ pub(crate) fn processed_device(
     vulkan_device(device, &exact_vulkan())
         .map(Some)
         .ok_or_else(|| Failure::new(4, UNPROCESSED))
+}
+
+/// The device `transcode` decodes `codec` on through `api`, settled for `asked` (`--api`):
+/// [`processed_device`]'s, or for VP9 that `auto` has VA-API process the render node [`here`]
+/// names, as another driver may decode it too.
+pub(crate) fn settled_device(
+    (asked, api): (Api, Api),
+    codec: Codec,
+    device: Option<usize>,
+    limits: &Limits,
+) -> Result<Option<usize>, Failure> {
+    if (asked, api, codec) == (Api::Auto, Api::Vaapi, Codec::Vp9)
+        && let Some(Route::Vaapi(node)) = here(limits)
+    {
+        return Ok(Some(node));
+    }
+    processed_device((asked, api), codec, device, &|| exact_vulkan(limits))
 }
 
 /// The device `device` numbers if `exact` lists it, or with none the first `exact` lists.

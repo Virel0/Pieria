@@ -1,6 +1,7 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
 //! through, Vulkan Video, VA-API (H.264, H.265, VC-1 and VP9, [`super::vaapi`]), NVIDIA's NVDEC
-//! (AV1, VC-1 and VP9) or the processor (H.264, H.265 and AV1, [`super::cpu`]).
+//! (AV1, VC-1 and VP9) or the processor (H.264, H.265 and AV1, and VP9 under `auto`,
+//! [`super::cpu`]).
 
 use std::cell::OnceCell;
 
@@ -80,13 +81,16 @@ pub(crate) fn decoder(
 
 /// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's own on the
 /// processor, on `threads` (if none, as many as it takes by default, [`cpu::with_decoder`]),
-/// where [`cpu::chosen`] says so; otherwise a GPU's, as [`open_decoder`] opens it.
+/// where [`cpu::chosen`] says so, and for VP9 under `auto` with no `device` where no GPU decodes
+/// it ([`vp9_choice::here`]); otherwise a GPU's, as [`open_decoder`] opens it.
 pub(crate) fn with_decoder<R>(
     (api, codec, device): (Api, Codec, Option<usize>),
     (threads, limits): (Option<Threads>, &Limits),
     body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
 ) -> Result<R, Stopped> {
-    if cpu::chosen(api, codec, device, &|i| cpu::present(i, limits))? {
+    let undecoded =
+        (api, codec, device) == (Api::Auto, Codec::Vp9, None) && vp9_choice::here(limits).is_none();
+    if undecoded || cpu::chosen(api, codec, device, &|i| cpu::present(i, limits))? {
         return cpu::with_decoder(codec, (threads, limits), None, body);
     }
     let (gpu, mut va) = (OnceCell::new(), None);
@@ -123,7 +127,12 @@ pub(crate) fn open_decoder<'g>(
         // Only a driver VP9 was seen to decode exactly through (docs/decisions/gpu-vp9-decode.md).
         (Api::Auto, Codec::Vp9) => {
             let exact = || vp9_choice::exact_vulkan(limits);
-            match vp9_choice::route(device, &exact, &vp9_choice::exact_vaapi)? {
+            let here = vp9_choice::here(limits).filter(|_| device.is_none());
+            let route = here.map_or_else(
+                || vp9_choice::route(device, &exact, &vp9_choice::exact_vaapi),
+                Ok,
+            )?;
+            match route {
                 Route::Vaapi(node) => return Ok(vaapi::decoder(va, codec, Some(node), limits)?),
                 Route::Vulkan(index) => Some(index),
             }

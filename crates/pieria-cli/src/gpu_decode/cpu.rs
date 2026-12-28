@@ -1,11 +1,12 @@
-//! H.264, H.265 and AV1 decoded on the processor by `pieria-h264`, `pieria-hevc` and
-//! `pieria-av1dec`, and MPEG-2 by `pieria-mpeg2` ([`mpeg2`]), behind the interface the GPU
+//! H.264, H.265, AV1 and VP9 decoded on the processor by `pieria-h264`, `pieria-hevc`,
+//! `pieria-av1dec` and `pieria-vp9`, and MPEG-2 by `pieria-mpeg2` ([`mpeg2`]), behind the interface the GPU
 //! decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
 //! `auto` where the machine has no GPU interface at all ([`chosen`]), and on every machine
-//! H.264 of the kinds no GPU takes ([`deep`]), and MPEG-2 wherever VA-API doesn't take it;
+//! H.264 of the kinds no GPU takes ([`deep`]), and MPEG-2 wherever VA-API doesn't take it; VP9
+//! with `auto` where no GPU decodes it ([`super::vp9_choice::here`]);
 //! `transcode` sends it more (docs/decisions/transcode.md,
 //! docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
-//! docs/decisions/av1-cpu-path.md).
+//! docs/decisions/av1-cpu-path.md, docs/decisions/vp9-cpu-path.md).
 
 use std::cell::OnceCell;
 use std::time::Duration;
@@ -26,10 +27,12 @@ mod av1;
 pub(crate) mod deep;
 pub(crate) mod held;
 pub(crate) mod mpeg2;
+mod vp9;
 
 use av1::Av1;
 use held::{HeldSink, frame, of_hevc, of_one_depth};
 use mpeg2::Mpeg2;
+use vp9::Vp9;
 
 /// What the summary names as the device decoding on the processor.
 const DEVICE: &str = "processor";
@@ -49,7 +52,8 @@ pub(crate) enum Interface {
 /// H.265 and AV1 with `--api cpu`, which refuses other codecs (status 4); with `auto`, those
 /// three with no `--device` where `present` finds none of the GPU interfaces, asked the cheapest
 /// first and only until one is found. A choice made before decoding starts: a GPU that fails part
-/// way never hands a stream to the processor. MPEG-2 goes to it too, but where
+/// way never hands a stream to the processor. VP9 under `auto` is
+/// settled apart ([`super::vp9_choice::here`]). MPEG-2 goes to it too, but where
 /// `transcode` settled on VA-API before asking: naming a GPU's interface for it is refused.
 pub(crate) fn chosen(
     api: Api,
@@ -176,7 +180,13 @@ pub(crate) fn with_decoder_at<R>(
                 body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
             })
         }
-        Codec::Vc1 | Codec::Vp9 => return Err(undecoded().into()),
+        Codec::Vp9 => {
+            let threads = threads.unwrap_or_else(pieria_vp9::default_threads);
+            pieria_vp9::decode_threaded(threads, *limits, |d| {
+                body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
+            })
+        }
+        Codec::Vc1 => return Err(undecoded().into()),
     };
     ran.map_err(|e| Stopped::from(crate::failure(e)))?
 }
@@ -188,6 +198,7 @@ pub(crate) enum Engine<'a> {
     /// Boxed, as its stream's state is large.
     Av1(Box<Av1<'a>>),
     Mpeg2(Box<Mpeg2<'a>>),
+    Vp9(Box<Vp9<'a>>),
 }
 
 impl<'a> From<&'a mut pieria_h264::Decoder> for Engine<'a> {
@@ -214,14 +225,20 @@ impl<'a> From<&'a mut pieria_mpeg2::Decoder> for Engine<'a> {
     }
 }
 
+impl<'a> From<&'a mut pieria_vp9::Decoder> for Engine<'a> {
+    fn from(decoder: &'a mut pieria_vp9::Decoder) -> Self {
+        Self::Vp9(Box::new(Vp9::new(decoder)))
+    }
+}
+
 /// A decoder of Pieria's on the processor, as the GPU decoders are used: it takes NAL units, or
-/// AV1's temporal units, or MPEG-2 a frame of the file's at a time, hands on NV12 or P010 frames
+/// AV1's temporal units, VP9's chunks, or MPEG-2 a frame of the file's at a time, hands on NV12 or P010 frames
 /// in output order with their tags, and describes the stream by the first picture's sequence, as a GPU session is opened for it.
 pub(crate) struct CpuDecoder<'a> {
     engine: Engine<'a>,
     limits: Limits,
-    /// The first picture's format, once a slice of it is taken; AV1's and MPEG-2's are their
-    /// engines'.
+    /// The first picture's format, once a slice of it is taken; AV1's, VP9's and MPEG-2's are
+    /// their engines'.
     format: Option<Format>,
     /// Whether H.264's and H.265's frames stay where the decoder holds them.
     in_place: bool,
@@ -244,7 +261,7 @@ impl<'a> CpuDecoder<'a> {
         match &mut self.engine {
             Engine::H264(d, _) => d.set_in_place(true),
             Engine::H265(d, _) => d.set_in_place(true),
-            Engine::Av1(_) | Engine::Mpeg2(_) => return,
+            Engine::Av1(_) | Engine::Mpeg2(_) | Engine::Vp9(_) => return,
         }
         self.in_place = true;
     }
@@ -282,6 +299,7 @@ impl<'a> CpuDecoder<'a> {
             }
             Engine::Av1(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg2(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
+            Engine::Vp9(d) => d.push(nal, &mut |f| sink(f, None))?,
         }
         Ok(())
     }
@@ -294,6 +312,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::H265(d, _) => d.finish(&mut |f| of_hevc(f, (sink, held)))?,
             Engine::Av1(d) => d.finish(&mut |f| sink(f, None))?,
             Engine::Mpeg2(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
+            Engine::Vp9(d) => d.finish(&mut |f| sink(f, None))?,
         }
         Ok(())
     }
@@ -303,6 +322,7 @@ impl<'a> CpuDecoder<'a> {
         match &self.engine {
             Engine::Av1(d) => d.format(),
             Engine::Mpeg2(d) => d.format(),
+            Engine::Vp9(d) => d.format(),
             Engine::H264(..) | Engine::H265(..) => self.format,
         }
     }
@@ -336,6 +356,7 @@ impl<'a> CpuDecoder<'a> {
             }
             Engine::Av1(d) => d.stats(),
             Engine::Mpeg2(d) => d.stats(),
+            Engine::Vp9(d) => d.stats(),
         }
     }
 
@@ -356,6 +377,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::H265(d, _) => d.set_tag(tag),
             Engine::Av1(d) => d.set_tag(tag),
             Engine::Mpeg2(d) => d.set_tag(tag),
+            Engine::Vp9(d) => d.set_tag(tag),
         }
     }
 }

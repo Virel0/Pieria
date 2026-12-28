@@ -18,6 +18,7 @@ use super::Step;
 mod stream;
 
 pub use stream::Stream;
+pub(super) use stream::described;
 
 /// The slots of the decoded picture buffer: one for each of VP9's eight reference slots, and
 /// the frame being decoded (`pieria_headers::vp9::MOST_SLOTS`).

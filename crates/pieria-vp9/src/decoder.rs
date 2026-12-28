@@ -134,6 +134,7 @@ impl Decoder {
     pub fn stats(&self) -> Stats {
         Stats {
             skipped_frames: self.stream.skipped_frames(),
+            missing_references: self.stream.lost_references(),
             ..self.stats
         }
     }

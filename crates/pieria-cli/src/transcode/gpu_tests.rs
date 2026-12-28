@@ -13,6 +13,7 @@ mod mpeg2;
 mod program_streams;
 mod ten_bits;
 mod undecoded;
+mod vp9;
 
 const MS: i64 = 1_000_000;
 

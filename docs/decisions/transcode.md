@@ -9,7 +9,8 @@ Pieria already has, with no codec of its own:
   decodes an H.264 or H.265 stream and a VA-API driver does, which then also scales and changes the
   bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 there unless VA-API encodes and decodes it, and
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), VP9 there where no GPU decodes it (`vp9-cpu-path.md`), MPEG-2 there unless
+  VA-API encodes and decodes it, and
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
   always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
@@ -117,7 +118,8 @@ Pieria already has, with no codec of its own:
 - **What no GPU here decodes, the processor decodes** (Decided 2026-12-27): under `auto`, with no
   `--device`, H.264, H.265 and AV1 go to the processor where no Vulkan device lists the codec's
   decoding and, for H.264 and H.265, no VA-API driver does either (VA-API's AV1 decoder isn't
-  written yet, so a driver that lists it changes nothing). Such a run ended with status 4 before. The
+  written yet, so a driver that lists it changes nothing), and VP9 where no driver it was seen to
+  decode exactly through does what is asked (`vp9-cpu-path.md`, decided 2026-12-28). Such a run ended with status 4 before. The
   encoder is settled before decoding starts, as for everything the processor decodes. Where the job
   asks for another size or bit depth and nothing else, and the encoder is VA-API's, its driver does
   that: each picture is copied into a surface on the encoder's display, processed there and lent to
@@ -141,7 +143,8 @@ Pieria already has, with no codec of its own:
   the driver's processing.
   Under `auto`, where no Vulkan device decodes the H.264 or H.265 stream, `--height` and 10 bits to
   8 go through VA-API's video processing, if a driver lists it on the node that decodes; such runs
-  were refused before (status 4). Tone mapping, burned-in subtitles and Dolby Vision still need
+  were refused before (status 4). VP9 that Intel's driver decodes goes the same way (decided
+  2026-12-28). Tone mapping, burned-in subtitles and Dolby Vision still need
   Vulkan. `--api vaapi` with processing stays refused (status 2). A driver that lists the
   processing and then refuses it fails at the first picture, before anything is written (status 4).
   A driver may also fail later, when a picture is waited for. If nothing has been written, the run

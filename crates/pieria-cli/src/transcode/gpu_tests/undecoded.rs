@@ -3,7 +3,7 @@
 use super::*;
 
 /// The pictures the H.264 in the segment at `path` decodes to.
-fn decoded_h264(path: &std::path::Path) -> Vec<Vec<u8>> {
+pub(super) fn decoded_h264(path: &std::path::Path) -> Vec<Vec<u8>> {
     let limits = Limits::default();
     let data = std::fs::read(path).unwrap();
     let ts = pieria_ts::read(&data, &limits).unwrap();

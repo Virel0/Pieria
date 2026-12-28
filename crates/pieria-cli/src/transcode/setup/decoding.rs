@@ -11,6 +11,7 @@ use crate::gpu_decode::cpu;
 use crate::gpu_decode::nvdec::Api;
 use crate::gpu_decode::process::Wanted;
 use crate::gpu_decode::vaapi;
+use crate::gpu_decode::vp9_choice::{self, Route};
 use crate::transcode::encode;
 use crate::transcode::encoders::{Choice, Shape, VideoCodec};
 use crate::transcode::options::Options;
@@ -25,7 +26,8 @@ use crate::transcode::placement::Placement;
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
 /// ([`encode::after_processor`]); none is status 4. With `--encoder cpu` that encoder, whatever
 /// decodes, once it takes the settings.
-/// H.264 of the kinds no GPU takes goes to the processor under `auto` ([`cpu::deep`]). MPEG-2 goes to the
+/// H.264 of the kinds no GPU takes goes to the processor under `auto` ([`cpu::deep`]), and so
+/// does VP9 no GPU takes ([`vp9_api`]). MPEG-2 goes to the
 /// processor, its pictures processed or not ([`processed_on`]), but with `auto`
 /// through VA-API where the encoder is VA-API's and its GPU takes the stream
 /// ([`mpeg2_beside_encoder`]).
@@ -58,6 +60,11 @@ pub(crate) fn decoding(
     let api = match (o.api, codec) {
         (Api::Auto, Codec::Mpeg2) => Api::Cpu,
         (Api::Auto, Codec::H264) if cpu::deep::probed(details) => Api::Cpu,
+        (Api::Auto, Codec::Vp9) if o.encoder.device.is_none() => {
+            let encoder = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
+            let resizes = |node| encoder && vaapi::plain(processing) && vaapi::node_processes(node);
+            vp9_api(processing, vp9_choice::here(&Limits::default()), &resizes)
+        }
         (Api::Auto, Codec::Vc1) => {
             let present = pieria_nvenc::nvdec::present;
             crate::transcode::vc1::auto(o.encoder.device, details.profile, &present)?
@@ -68,7 +75,8 @@ pub(crate) fn decoding(
     };
     let limits = Limits::default();
     let present = |i| cpu::present(i, &limits);
-    if !cpu::chosen(api, codec, o.encoder.device, &present)? {
+    let undecoded = (o.api, api, codec) == (Api::Auto, Api::Cpu, Codec::Vp9);
+    if !undecoded && !cpu::chosen(api, codec, o.encoder.device, &present)? {
         return Ok((api, here.then_some(Placement::Processor)));
     }
     let settled = match o.encoder.choice {
@@ -81,6 +89,23 @@ pub(crate) fn decoding(
         return Ok((Api::Vaapi, settled));
     }
     Ok((Api::Cpu, settled))
+}
+
+/// The interface VP9 is decoded through under `auto` with no `--device`, `here` being the one a
+/// GPU decodes it exactly through on this machine: that one, but for pictures processed VA-API
+/// only where its driver on that render node `resizes` them as asked, for an encoder that may take
+/// them there; the processor where that leaves none.
+pub(crate) fn vp9_api(
+    processing: &Wanted,
+    here: Option<Route>,
+    resizes: &dyn Fn(usize) -> bool,
+) -> Api {
+    match here {
+        Some(_) if !processing.any() => Api::Auto,
+        Some(Route::Vulkan(_)) => Api::Vulkan,
+        Some(Route::Vaapi(node)) if resizes(node) => Api::Vaapi,
+        Some(Route::Vaapi(_)) | None => Api::Cpu,
+    }
 }
 
 /// [`decoding`], but on the processor as with `--api cpu` where `auto` finds no GPU for it: where
@@ -123,6 +148,7 @@ pub(crate) fn no_gpu_decodes(
         Codec::H264 | Codec::H265 => true,
         // VA-API's decoder isn't written yet, so what a driver lists changes nothing.
         Codec::Av1 => false,
+        // Settled in [`decoding`].
         Codec::Vc1 | Codec::Vp9 | Codec::Mpeg2 => return false,
     };
     device.is_none() && !vulkan_offers(codec) && !(through_vaapi && vaapi_offers(codec))

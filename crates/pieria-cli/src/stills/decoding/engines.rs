@@ -1,5 +1,5 @@
 //! The decoders: a GPU's, through whichever interface takes the stream, or Pieria's H.264,
-//! H.265 and AV1 decoders on the processor behind the same interface; and Pieria's MPEG-2 decoder
+//! H.265, AV1 and VP9 decoders on the processor behind the same interface; and Pieria's MPEG-2 decoder
 //! on the processor.
 
 use std::cell::RefCell;
@@ -222,8 +222,8 @@ fn fewer(codec: GpuCodec, plan: Plan) -> Option<Threads> {
     Some(Threads::new(pieria_h264::default_threads().get().min(most)))
 }
 
-/// Decodes on a GPU through `api`, or H.264, H.265 and AV1 on the processor on `threads` (if none,
-/// as [`fewer`] says, or their decoders' default) where `api` asks or the machine has no GPU interface, counting the
+/// Decodes on a GPU through `api`, or H.264, H.265, AV1 and VP9 on the processor on `threads` (if
+/// none, as [`fewer`] says, or their decoders' default) where [`with_decoder`] says so, counting the
 /// pictures shown in `shown`.
 pub(super) fn gpu(
     opened: &Opened,
