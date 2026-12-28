@@ -28,7 +28,8 @@ const CODING_EXTENSION: u8 = 8;
 /// Decodes an MPEG-2 video elementary stream to frames in display order.
 ///
 /// Feed it the stream's bytes in pieces of any size with [`Decoder::push`], then call
-/// [`Decoder::finish`]; each frame comes out through the callback as soon as it can, in
+/// [`Decoder::finish`]; each frame comes out through the callback as soon as it can, or with worker
+/// threads ([`crate::decode_threaded`]) while the picture after it decodes, in
 /// display order (6.1.1.11). See the crate's documentation for what it decodes.
 #[derive(Debug)]
 pub struct Decoder {
@@ -128,11 +129,21 @@ impl Decoder {
             before: self.tags.last,
         };
         self.buffer.extend_from_slice(data);
-        self.units(false, out)
+        let pushed = self.units(false, out);
+        if pushed.is_err() {
+            self.release(out);
+        }
+        pushed
     }
 
     /// Decodes what is left of the stream and gives `out` the last frames.
     pub fn finish(&mut self, out: &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error> {
+        let ended = self.end(out);
+        self.release(out);
+        ended
+    }
+
+    fn end(&mut self, out: &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error> {
         self.units(true, out)?;
         self.end_picture(out)?;
         if self.headless && self.sequence.is_none() {

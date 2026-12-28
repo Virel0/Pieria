@@ -35,16 +35,17 @@ pub(crate) struct Picture<'a> {
     pub(crate) data: &'a [u8],
 }
 
-/// Decodes the rows of `pic` into `planes`, noting what each found in `rows`.
+/// Decodes the rows of `pic` into `planes`, noting what each found in `rows`: on `workers`, if any,
+/// with what the calling thread does while they decode.
 pub(crate) fn rows(
-    workers: Option<&mut Workers>,
+    workers: Option<(&mut Workers, &mut dyn FnMut())>,
     pic: &Picture<'_>,
     planes: &mut Planes,
     rows: &mut [RowInfo],
 ) -> Result<(), Error> {
     let order = by_row(pic.params, pic.slices, pic.data);
-    if let Some(w) = workers {
-        return threaded(w, pic, &order, planes, rows);
+    if let Some((w, meanwhile)) = workers {
+        return threaded(w, pic, &order, (planes, rows), meanwhile);
     }
     let [forward, backward, own] = pic.refs;
     let ctx = Ctx {
