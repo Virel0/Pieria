@@ -170,6 +170,9 @@ impl<T: Sample> Core<'_, T> {
         };
         let mut picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
         picture.most = bits;
+        if self.shape.deltas {
+            picture.costs = waiting.look.shares(&self.shape, picture.header.key);
+        }
         if header_is_reference && self.shape.deltas {
             // What the pictures that wait, up to the next key picture, are predicted from.
             let later = self.waiting.iter().take_while(|w| !w.key).take(AHEAD);

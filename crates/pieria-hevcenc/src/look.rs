@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use crate::params::Shape;
 use crate::plane::Source;
 use crate::sample::Sample;
 
@@ -185,6 +186,39 @@ pub(crate) fn finer(first: &Look, after: &[&Look]) -> Vec<u8> {
 }
 
 impl Look {
+    /// How many blocks of 16x16 were looked at.
+    pub(crate) fn blocks(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// What the coding tree blocks of each row of a picture of `shape` cost together up to each
+    /// of them, from none to all, predicted from the picture itself alone if it is a `key` one.
+    /// Each has a quarter of their mean on top, as none is free.
+    pub(crate) fn shares(&self, shape: &Shape, key: bool) -> Vec<Vec<u64>> {
+        let (columns, rows) = (shape.columns(), shape.rows());
+        let mut sums = vec![vec![0; columns + 1]; rows];
+        let mut all = 0;
+        for (y, line) in self.parts.chunks(self.across.max(1)).enumerate() {
+            for (x, part) in line.iter().enumerate() {
+                let cost = if key { part.own } else { part.left };
+                all += cost;
+                let row = sums.get_mut(y / 4);
+                if let Some(sum) = row.and_then(|row| row.get_mut(x / 4 + 1)) {
+                    *sum += cost;
+                }
+            }
+        }
+        let each = (all / (4 * columns * rows).max(1) as u64).max(1);
+        for row in &mut sums {
+            let mut sum = 0;
+            for cost in row.iter_mut().skip(1) {
+                sum += *cost + each;
+                *cost = sum;
+            }
+        }
+        sums
+    }
+
     /// Looks at `source`, of samples of `depth` bits, which follows `before`.
     pub(crate) fn new<T: Sample>(source: &Source<T>, depth: u32, before: Option<&Half>) -> Self {
         let mut half = Half::new(source, depth);

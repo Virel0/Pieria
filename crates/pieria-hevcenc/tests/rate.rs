@@ -213,3 +213,25 @@ fn rates_that_make_no_sense_are_refused() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_key_picture_amid_a_scene_is_as_good_as_the_pictures_around_it() {
+    // The control took the bits of a key picture with nothing known after it for those of every
+    // picture to come, and coded it and the ones after it at the coarsest quantisers.
+    let size = [176, 144];
+    let raw = moving("pan", size, 8, 48);
+    let s = settings(size, 8, [150_000, 150_000, 300_000]);
+    let coded = encoded(s, 24, 3, &raw).unwrap();
+    let (_, frames) = joined(&coded);
+    let error = |n: usize| {
+        let each = frames[n].len();
+        let pairs = raw[n * each..].iter().zip(&frames[n]);
+        pairs
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+            .sum::<u64>()
+    };
+    let before: u64 = (12..24).map(error).sum();
+    let after: u64 = (24..36).map(error).sum();
+    assert!(coded.iter().any(|c| c.key && c.number == 24));
+    assert!(2 * after < 3 * before, "{before} {after}");
+}

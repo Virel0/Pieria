@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use pieria_videnc::rate::{self, Control, Load, Role, Size};
+use pieria_videnc::rate::{self, Control, Load, Role, Size, Tuning};
 
 use crate::encoder::Rate;
 use crate::look::Look;
@@ -12,17 +12,39 @@ use crate::picture::Picture;
 use crate::sample::Sample;
 use crate::tables::MAX_QP;
 
-/// How many times the bits of H.264's pictures this encoder's take at the same cost and
-/// quantiser, for the rate control to start from: roughly, as it learns what they take. With
-/// 1 a minute of film at 1 Mbit/s came 8.7 % short of its rate, with this 6.0 %, with 0.5 5.6 %.
-const CODEC: f64 = 0.7;
+/// How the shared rate control goes about this encoder's pictures. Set by SSIM over the bits spent
+/// on minutes of film and animation at 0.25 to 2.5 Mbit/s
+/// (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-steady.md`).
+fn tuning() -> Tuning {
+    Tuning {
+        codec: 0.5,
+        kept: 0.9,
+        ahead: 3.0,
+        stay: 3.0,
+        over: 2.0,
+        beside: 2.0,
+        saved: Some(0.7),
+        surprise: Some(0.3),
+        keys_once: true,
+    }
+}
+
+/// What every block of 16x16 of a picture costs on top of what its look ahead has, by role: a
+/// picture that the one before predicts whole, or a black one, still takes some bits.
+const LEAST: [f64; 3] = [2.0, 4.0, 1.0];
 
 /// What a picture looked at is to the rate control as one of `role`.
 pub(crate) fn load(look: &Look, role: Role) -> Load {
     let of = |[intra, inter]: [u64; 2]| if role == Role::Key { intra } else { inter };
+    let [key, p, b] = LEAST;
+    let least = match role {
+        Role::Key => key,
+        Role::P => p,
+        Role::B { .. } => b,
+    };
     Load {
         role,
-        cost: of(look.costs.middle).max(1) as f64,
+        cost: of(look.costs.middle).max(1) as f64 + least * look.blocks() as f64,
         coarse: of(look.costs.coarse) as f64,
         new: look.new,
         shift: 0.0,
@@ -36,16 +58,11 @@ pub(crate) struct Steer<T> {
     control: Control,
     /// The pictures whose sizes the control hasn't heard, in coding order.
     sizes: VecDeque<Arc<Picture<T>>>,
-    /// Seconds a picture is shown.
-    time: f64,
-    /// The bits a decoder's buffer holds after the pictures heard of, by the model of
-    /// [`Steer::after`].
-    held: f64,
 }
 
 impl<T: Sample> Steer<T> {
-    /// For pictures of `blocks` blocks of 16x16, each shown `time` seconds.
-    pub(crate) fn new(rate: Rate, time: f64, blocks: usize) -> Self {
+    /// For pictures shown `time` seconds each.
+    pub(crate) fn new(rate: Rate, time: f64) -> Self {
         let shared = match rate {
             Rate::Quantiser(qp) => rate::Rate::Quantiser(qp),
             Rate::Bits {
@@ -60,13 +77,8 @@ impl<T: Sample> Steer<T> {
         };
         Self {
             rate,
-            control: Control::new(shared, time).of_film(blocks).of_codec(CODEC),
+            control: Control::new(shared, time).tuned(tuning()),
             sizes: VecDeque::new(),
-            time,
-            held: match rate {
-                Rate::Bits { buffer, .. } => 0.9 * buffer as f64,
-                Rate::Quantiser(_) => 0.0,
-            },
         }
     }
 
@@ -81,7 +93,6 @@ impl<T: Sample> Steer<T> {
     pub(crate) fn heard(&mut self) {
         if let Some(picture) = self.sizes.pop_front() {
             let bits = picture.bits();
-            self.held = self.after(self.held, bits as f64);
             self.control.done(Size {
                 bits,
                 estimate: bits,
@@ -101,25 +112,11 @@ impl<T: Sample> Steer<T> {
                 Role::B { reference: false } => (qp + 3).min(MAX_QP),
             },
             Rate::Bits { .. } => {
-                // Whatever the control allows, no more than three quarters of what the buffer
-                // holds if every picture being coded takes all it may.
-                let caps = self.sizes.iter().map(|p| p.most as f64);
-                let worst = caps.fold(self.held, |held, most| self.after(held, most));
                 let quantiser = self.control.next(load, after);
-                return (quantiser.qp, quantiser.most.min((0.75 * worst) as u64));
+                return (quantiser.qp, quantiser.most);
             }
         };
         (qp, u64::MAX)
-    }
-
-    /// What a decoder's buffer holds after a picture of `bits`, having held `held` before it:
-    /// it gives up the picture's bits and takes in what comes while the picture is shown, up
-    /// to its size.
-    fn after(&self, held: f64, bits: f64) -> f64 {
-        let Rate::Bits { most, buffer, .. } = self.rate else {
-            return held;
-        };
-        ((held - bits).max(0.0) + most as f64 * self.time).min(buffer as f64)
     }
 
     /// Notes that `picture` was given its quantiser and is being coded.

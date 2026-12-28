@@ -40,7 +40,12 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     let finer = finer.copied().unwrap_or(0);
     hold.qp = hold.qp.saturating_sub(finer);
     let columns = pic.shape.columns();
-    let (mut bits, mut done) = (row.bits(), column as u64);
+    // What the look ahead has the first `count` blocks of row `row` cost.
+    let cost = |row: usize, count: usize| {
+        let row = pic.costs.get(row);
+        row.and_then(|row| row.get(count)).copied().unwrap_or(0)
+    };
+    let (mut bits, mut done) = (row.bits(), cost(r, column));
     for up in 1..=r {
         let known = (column + up + 1).min(columns);
         let last = pic
@@ -50,22 +55,22 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
         bits += last
             .and_then(|below| below.get())
             .map_or(0, |below| below.bits);
-        done += known as u64;
+        done += cost(r - up, known);
     }
     if done == 0 {
         return hold;
     }
     // The blocks that a wave two blocks apart has coded by now, whether their bits are known
-    // or not, taken to have cost what the known ones did; against what each of the rest may
-    // take of nine tenths of the picture's bits less those: as many steps of the quantiser, an
-    // eighth of the bits each, as bring the one within the other. With nothing left, the rest
-    // goes without levels.
+    // or not, and the rest are taken to take the bits the known ones did, by what the look
+    // ahead has each cost; against what is left for the rest of nine tenths of the picture's
+    // bits: as many steps of the quantiser, an eighth of the bits each, as bring the one within
+    // the other. With nothing left, the rest goes without levels.
     let rows = pic.shape.rows();
-    let all = (columns * rows) as u64;
-    let coded: usize = (0..rows)
-        .map(|i| (column + 2 * r).saturating_sub(2 * i).min(columns))
+    let all: u64 = (0..rows).map(|i| cost(i, columns)).sum();
+    let coded: u64 = (0..rows)
+        .map(|i| cost(i, (column + 2 * r).saturating_sub(2 * i).min(columns)))
         .sum();
-    let coded = (coded as u64).clamp(done, all);
+    let coded = coded.clamp(done, all);
     let spent = u128::from(bits) * u128::from(coded) / u128::from(done);
     let rest = all.saturating_sub(coded).max(1);
     let left = u128::from(pic.most / 10 * 9).saturating_sub(spent);

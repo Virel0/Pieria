@@ -217,7 +217,6 @@ fn run<T: Sample, R>(
             }
         }
         let time = f64::from(shape.rate[1]) / f64::from(shape.rate[0]);
-        let blocks = shape.coded[0].div_ceil(16) * shape.coded[1].div_ceil(16);
         let core = Core {
             flow: &flow,
             settings,
@@ -228,7 +227,7 @@ fn run<T: Sample, R>(
             key: 0,
             pushed: 0,
             seen: None,
-            steer: Steer::new(settings.rate, time, blocks),
+            steer: Steer::new(settings.rate, time),
             pending: VecDeque::new(),
             most,
         };
@@ -341,7 +340,14 @@ impl<T: Sample> Core<'_, T> {
             let Some(first) = self.waiting.front() else {
                 return Ok(());
             };
+            // Held to a rate, a run waits for the pictures it is weighed against, and a key
+            // picture too: one coded with none of them known had the control take what follows
+            // for more like it.
+            let ahead = if self.shape.deltas { plan::AHEAD } else { 0 };
             if first.key {
+                if self.waiting.len() < 1 + ahead && !end {
+                    return Ok(());
+                }
                 self.group(1)?;
                 continue;
             }
@@ -352,9 +358,7 @@ impl<T: Sample> Core<'_, T> {
             if count < most && until_key.is_none() && !end {
                 return Ok(());
             }
-            // Held to a rate, a run waits for the pictures it is weighed against.
-            let ahead = if self.shape.deltas { plan::AHEAD } else { 0 };
-            if self.waiting.len() < count + ahead && until_key.is_none() && !end {
+            if self.waiting.len() < count + ahead && !end {
                 return Ok(());
             }
             self.group(count)?;
