@@ -116,7 +116,10 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   Hadamard sums, the sums of differences, the transforms and the interpolation filters, which
   took about 70 % of the time in a profile; a look-ahead vector to start searches from; fewer trials at the sizes
   that seldom win; and waking only the threads that have work, as twelve threads do 6.5 times
-  one's work now. The hard part is the low-power machine, which is 4 times off with no vector
+  one's work now. `pieria-h264enc` codes the same excerpt in a thirtieth of the instructions,
+  and libx265 in a fifth, so most of the way is in trying less: this encoder codes up to five
+  ways in full for every unit at four sizes, where a Hadamard sum could choose among them
+  first. The hard part is the low-power machine, which is 4 times off with no vector
   code beyond the compiler's. Then the tools above that pay, sample adaptive offset and
   vectors from the picture before first; the `medium` job with a constant-quality mode, HDR
   colour description and mastering messages; and the command line.

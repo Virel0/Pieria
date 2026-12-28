@@ -101,3 +101,11 @@ of the sixteen encodes on 4 threads, in the order the choices were made:
 
 Each row from blocks of 64 on has the choices above it that were taken; two weren't: no intra
 units, and no search at any skipped unit. libx265 took 5.2 s for its sixteen on all cores.
+
+## The H.264 encoder with the shared parts
+
+`pieria-h264enc` takes its bit writer and its chain of rows from `pieria-videnc` now. Its example
+wrote the same bytes before and after for two of the excerpts at quantiser 26 and at 3 Mbit/s
+with a buffer of two seconds, and ran the excerpt from 560 s at that rate in 6.42 thousand million
+instructions both before and after, three runs each within 0.2 % of each other, and on one thread
+at quantiser 26 in 5.85 both times.
