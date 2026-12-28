@@ -12,7 +12,7 @@ use pieria_headers::vp9::{FrameHeader, filter_levels};
 
 use crate::boolean::{Bits, What};
 use crate::compressed::Modes;
-use crate::grid::{Column, Mi, Motion, Mv};
+use crate::grid::{Column, Mi, Motion, Mv, SubMvs};
 use crate::probs::{Counts, Probs};
 use crate::tables::probs::KF_PARTITION_PROBS;
 use crate::tables::sizes as t;
@@ -150,8 +150,9 @@ pub(crate) struct Block {
     /// The blocks above and to the left, where `AvailU` and `AvailL` are 1.
     pub(crate) above: Option<Mi>,
     pub(crate) left: Option<Mi>,
-    /// What is kept of it.
+    /// What is kept of it, and the motion vectors of its 4x4 blocks, if it is smaller than 8 by 8.
     pub(crate) mi: Mi,
+    pub(crate) sub_mvs: SubMvs,
     /// `NearestMv`, `NearMv` and `BestMv`.
     pub(crate) nearest: [Mv; 2],
     pub(crate) near: [Mv; 2],
@@ -308,8 +309,7 @@ impl<D: Bits> Tile<'_, D> {
         let levels = row(&self.f.levels, usize::from(b.mi.segment_id));
         let mode_type = usize::from(matches!(b.mi.y_mode, 10 | 11 | 13));
         b.mi.level = at(row(levels, b.mi.ref_frame[0].max(0) as usize), mode_type);
-        let mi = b.mi;
-        self.cells.fill(r, c, [b.w8, b.h8], &mi);
+        self.cells.fill([r, c], [b.w8, b.h8], &b.mi, &b.sub_mvs);
     }
 
     /// Sets `n` entries of a context row from `from`.

@@ -3,7 +3,7 @@
 
 use pieria_headers::vp9::{FrameHeader, segment_qindex};
 
-use crate::grid::{Column, Grid, Mi};
+use crate::grid::{Column, Grid, Mi, Mv, SubMvs};
 use crate::inter::{self, Bounds, Scale, Scratch, Shape};
 use crate::intra::{self, Edges};
 use crate::picture::{Picture, Sample, Shared};
@@ -164,20 +164,20 @@ impl<T: Sample> Recon<'_, T> {
         let half = idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, bsize) >> 1;
         let is = |partition: usize| size == idx(row(&t::SUBSIZE_LOOKUP, partition), bsize);
         if bsize == BLOCK_8X8 || is(0) {
-            self.block(cur, &mi, [r, c], column.start, cursor);
+            self.block(cur, &mi, [r, c], column, cursor);
         } else if is(1) {
-            self.block(cur, &mi, [r, c], column.start, cursor);
+            self.block(cur, &mi, [r, c], column, cursor);
             if r + half < grid.rows
                 && let Some(mi) = column.get(r + half, c).copied()
             {
-                self.block(cur, &mi, [r + half, c], column.start, cursor);
+                self.block(cur, &mi, [r + half, c], column, cursor);
             }
         } else if is(2) {
-            self.block(cur, &mi, [r, c], column.start, cursor);
+            self.block(cur, &mi, [r, c], column, cursor);
             if c + half < grid.cols
                 && let Some(mi) = column.get(r, c + half).copied()
             {
-                self.block(cur, &mi, [r, c + half], column.start, cursor);
+                self.block(cur, &mi, [r, c + half], column, cursor);
             }
         } else {
             let sub = idx(row(&t::SUBSIZE_LOOKUP, 3), bsize);
@@ -193,7 +193,7 @@ impl<T: Sample> Recon<'_, T> {
         cur: &mut Picture<T>,
         mi: &Mi,
         [r, c]: [usize; 2],
-        tile_start: usize,
+        column: &Column,
         cursor: &mut Cursor<'_>,
     ) {
         let size = usize::from(mi.size);
@@ -222,7 +222,7 @@ impl<T: Sample> Recon<'_, T> {
                 ],
                 base,
                 end,
-                have: [c > tile_start, r > 0],
+                have: [c > column.start, r > 0],
             };
             if plane >= cur.decoded {
                 if !mi.skip {
@@ -237,14 +237,17 @@ impl<T: Sample> Recon<'_, T> {
                 continue;
             }
             if size < BLOCK_8X8 {
+                let mvs = column.sub_mvs(r, c, mi);
                 for y in 0..h4 {
                     for x in 0..w4 {
                         let at = [base[0] + 4 * x, base[1] + 4 * y];
-                        self.predict_inter(cur, mi, &bounds, plane, at, [4, 4], y * w4 + x);
+                        let sub = if plane > 0 { sub } else { [0, 0] };
+                        let mv = Self::select_mv(&mvs, y * w4 + x, sub);
+                        self.predict_inter(cur, (mi, mv), &bounds, plane, at, [4, 4]);
                     }
                 }
             } else {
-                self.predict_inter(cur, mi, &bounds, plane, base, [w4 * 4, h4 * 4], 0);
+                self.predict_inter(cur, (mi, mi.mv), &bounds, plane, base, [w4 * 4, h4 * 4]);
             }
             if !mi.skip {
                 self.residual(cur, mi, part, cursor);
@@ -386,17 +389,11 @@ impl<T: Sample> Recon<'_, T> {
         block.fill(0);
     }
 
-    /// The motion vector selection process (8.5.2.1).
-    fn select_mv(
-        mi: &Mi,
-        plane: usize,
-        list: usize,
-        block_idx: usize,
-        sub: [usize; 2],
-    ) -> [i16; 2] {
-        let mv = |b: usize| mi.mv.get(b).map_or([0; 2], |m| pair(m, list));
-        if plane == 0 || usize::from(mi.size) >= BLOCK_8X8 || sub == [0, 0] {
-            return mv(block_idx);
+    /// The motion vector selection process (8.5.2.1) for 4x4 block `block_idx` of a plane
+    /// subsampled by `sub` of a block smaller than 8 by 8, by reference list.
+    fn select_mv(mvs: &SubMvs, block_idx: usize, sub: [usize; 2]) -> [Mv; 2] {
+        if sub == [0, 0] {
+            return at(mvs, block_idx);
         }
         let blocks: &[usize] = match sub {
             [0, _] => &[block_idx, block_idx + 2],
@@ -404,29 +401,27 @@ impl<T: Sample> Recon<'_, T> {
             _ => &[0, 1, 2, 3],
         };
         let half = blocks.len() as i32 / 2;
-        [0, 1].map(|comp| {
-            let sum: i32 = blocks.iter().map(|&b| i32::from(pair(&mv(b), comp))).sum();
-            let rounded = if sum < 0 { sum - half } else { sum + half };
-            (rounded / (2 * half)) as i16
+        [0, 1].map(|list| {
+            [0, 1].map(|comp| {
+                let one = |&b: &usize| i32::from(pair(&pair(&at(mvs, b), list), comp));
+                let sum: i32 = blocks.iter().map(one).sum();
+                let rounded = if sum < 0 { sum - half } else { sum + half };
+                (rounded / (2 * half)) as i16
+            })
         })
     }
 
-    /// The inter prediction process (8.5.2) for the `w` by `h` samples at `at` of `plane`.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the inputs the specification lists"
-    )]
+    /// The inter prediction process (8.5.2) for the `w` by `h` samples at `at` of `plane`, moved by
+    /// `mvs`, by reference list.
     fn predict_inter(
         &mut self,
         cur: &mut Picture<T>,
-        mi: &Mi,
+        (mi, mvs): (&Mi, [Mv; 2]),
         bounds: &Bounds,
         plane: usize,
         at: [usize; 2],
         [w, h]: [usize; 2],
-        block_idx: usize,
     ) {
-        let sub_of = cur.sub;
         let sub = if plane > 0 { cur.sub } else { [0, 0] };
         let compound = mi.ref_frame[1] > 0;
         let depth = cur.bit_depth;
@@ -454,7 +449,7 @@ impl<T: Sample> Recon<'_, T> {
                 }
                 continue;
             };
-            let mv = Self::select_mv(mi, plane, list, block_idx, sub_of);
+            let mv = pair(&mvs, list);
             let start = inter::scale_mv(scale, at, sub, inter::clamp_mv(mv, bounds, sub));
             let shape = Shape {
                 size: [w, h],

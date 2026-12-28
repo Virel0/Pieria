@@ -14,7 +14,7 @@ use pieria_headers::vp9::FrameHeader;
 use super::frame::FromData;
 use crate::boolean::BoolDecoder;
 use crate::compressed::Modes;
-use crate::grid::{Grid, Mi, Motion, tile_offset};
+use crate::grid::{Grid, Motion, Rows as LastRows, tile_offset};
 use crate::probs::{Counts, Probs};
 use crate::tape::Tape;
 use crate::tile::tokens::TokenCache;
@@ -101,7 +101,7 @@ impl Coded {
         let columns = grid.columns.iter().map(|cells| Side {
             d: None,
             above: Above::new(cells.end - cells.start, f.sub_x),
-            last: Vec::new(),
+            last: LastRows::default(),
             cache: TokenCache::default(),
         });
         Reading {
@@ -119,7 +119,7 @@ struct Side<'a> {
     d: Option<BoolDecoder<'a>>,
     above: Above,
     /// The blocks of the last row the next one's are read by.
-    last: Vec<Mi>,
+    last: LastRows,
     cache: TokenCache,
 }
 

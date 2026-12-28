@@ -306,7 +306,7 @@ impl<D: Bits> Tile<'_, D> {
         }
         if whole {
             let mv = self.assign_mv(compound);
-            self.b.mi.mv = [mv; 4];
+            self.b.mi.mv = mv;
             return;
         }
         let w = idx(&t::NUM_4X4_BLOCKS_WIDE_LOOKUP, self.b.size);
@@ -322,11 +322,12 @@ impl<D: Bits> Tile<'_, D> {
                 let mv = self.assign_mv(compound);
                 for y2 in 0..h {
                     for x2 in 0..w {
-                        if let Some(block) = self.b.mi.mv.get_mut((idy + y2) * 2 + idx + x2) {
+                        if let Some(block) = self.b.sub_mvs.get_mut((idy + y2) * 2 + idx + x2) {
                             *block = mv;
                         }
                     }
                 }
+                self.b.mi.mv = mv;
             }
         }
     }

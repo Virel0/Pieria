@@ -3,7 +3,7 @@
 use super::Tile;
 use super::modes::{NEARESTMV, NEARMV, NEWMV};
 use crate::boolean::{Bits, What};
-use crate::grid::{Mi, Moved, Mv};
+use crate::grid::{Mi, Moved, Mv, SubMvs};
 use crate::tables::sizes as t;
 use crate::trees;
 use crate::util::{at, bump, bump_at, clip3, pair, row};
@@ -79,12 +79,17 @@ impl<D: Bits> Tile<'_, D> {
     /// The block at `offset` (rows, columns) from the one being read, where `is_inside`
     /// (6.5.2).
     fn candidate(&self, offset: [i8; 2]) -> Option<&Mi> {
+        self.candidate_at(offset).map(|(cand, _)| cand)
+    }
+
+    /// [`Tile::candidate`], and where it is.
+    fn candidate_at(&self, offset: [i8; 2]) -> Option<(&Mi, [usize; 2])> {
         let r = self.b.row.checked_add_signed(isize::from(offset[0]))?;
         let c = self.b.col.checked_add_signed(isize::from(offset[1]))?;
         if r >= self.f.mi_rows {
             return None;
         }
-        self.cells.get(r, c)
+        Some((self.cells.get(r, c)?, [r, c]))
     }
 
     /// `clamp_mv_row` and `clamp_mv_col` (6.5.4, 6.5.5) with the same `border`.
@@ -136,14 +141,15 @@ impl<D: Bits> Tile<'_, D> {
         let f = self.f;
         let search = row(&t::MV_REF_BLOCKS, self.b.size);
         for &offset in search.iter().take(2) {
-            let Some(cand) = self.candidate(offset) else {
+            let Some((cand, [r, c])) = self.candidate_at(offset) else {
                 continue;
             };
-            let sub = block.map_or(3, |block| {
+            let mvs = block.map_or(cand.mv, |block| {
                 let column = row(&t::IDX_N_COLUMN_TO_SUBBLOCK, block);
-                usize::from(pair(column, usize::from(offset[1] == 0)))
+                let sub = usize::from(pair(column, usize::from(offset[1] == 0)));
+                row_mv(&self.cells.sub_mvs(r, c, cand), sub)
             });
-            for (&frame, &mv) in cand.ref_frame.iter().zip(&row_mv(&cand.mv, sub)) {
+            for (&frame, &mv) in cand.ref_frame.iter().zip(&mvs) {
                 if frame == ref_frame {
                     list.add(mv);
                     break;
@@ -211,7 +217,7 @@ impl<D: Bits> Tile<'_, D> {
     pub(super) fn append_sub8x8_mvs(&mut self, block: usize, ref_list: usize) {
         let ref_frame = at(&self.b.mi.ref_frame, ref_list);
         let list = self.find_mv_refs(ref_frame, Some(block), 2);
-        let done = |b: usize| pair(&row_mv(&self.b.mi.mv, b), ref_list);
+        let done = |b: usize| pair(&row_mv(&self.b.sub_mvs, b), ref_list);
         // `sub8x8Mvs`: the candidates that differ from the first, then zero.
         let mut found = Found::default();
         match block {
@@ -331,6 +337,6 @@ impl Found {
 }
 
 /// The motion vectors of 4x4 block `b` of a block.
-fn row_mv(mv: &[[Mv; 2]; 4], b: usize) -> [Mv; 2] {
+fn row_mv(mv: &SubMvs, b: usize) -> [Mv; 2] {
     mv.get(b).copied().unwrap_or_default()
 }
