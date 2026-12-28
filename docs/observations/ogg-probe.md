@@ -28,7 +28,7 @@ its stream, format and packet listings compared with Pieria's.
   duration is the second's granule over the first's rate, and ffmpeg stops decoding at the
   second link ("Sample rate change is not supported"). Pieria gives the links' lengths added up,
   0.801088 s.
-- **Start time.** ffprobe gives 0 for each file; Pieria leaves it unknown.
+- **Start time.** ffprobe gives 0 for each file; Pieria gives the same (below).
 
 ## Start times
 
@@ -44,9 +44,12 @@ every crate:
   960), the last page's granule position stopping short as RFC 7845 (4) allows.
 - **FLAC:** 0, also for the moved file.
 - **Vorbis:** 1.978667 s for the moved file, 0 for the others. In samples at 48 kHz the moved
-  file's start, 94976, is its first audio page's granule position less the durations ffprobe lists
-  for the 47 packets that end there (143104 − 48128). Two more files whose first audio page isn't
-  their last gave −1024 and −256 by the same sum, the first packet's time in ffprobe's list, and
-  a start of 0. In another two (`stereo-clicks.ogg` and `surround-q3.ogg` of `pieria-vorbis`) the
-  sum left 768 and 320 where ffprobe's first packet was at −128 and the start 0, which wasn't
-  explained. So the rule isn't settled, and Pieria gives no start for Vorbis.
+  file's start, 94976, is its first audio page's granule position less the lengths of the 47
+  packets that end there (143104 − 48128): a quarter of each packet's block and of the one's
+  before it (Vorbis I, 4.3.8), and half the first's own. Where that is negative ffprobe gives 0,
+  and so it does where the page is the stream's last. The lengths ffprobe lists can't be used for
+  the sum: for a short block after a long one of 2048 samples it lists 128 where the packet
+  decodes to 576, which had left 768 and 320 samples unexplained in `stereo-clicks.ogg` and
+  `surround-q3.ogg` of `pieria-vorbis`. With the decoded lengths both start at −128. Those two
+  files, moved by 2 ms and by 2 s with pages of 60, 100 and 200 ms, and the file of Opus beside
+  Vorbis moved by 2 s, 13 in all, start where this rule says (`start-blocks.ogg`: 1.997098 s).

@@ -29,14 +29,13 @@ its identification header, in every container. The start time is ffprobe's: an O
 audio page's granule position less the samples of the packets that end on it, counted from their
 TOC bytes (RFC 6716, 3.1), with the pre-skip kept in, or 0 where that page is the stream's last,
 whose granule position may stop short of its packets; FLAC's 0, as ffprobe gives it whatever its
-granule positions say; the earliest of the first link's streams. A Vorbis stream's start isn't
-given, as its packets' lengths take the modes at the end of its setup header, which the probe
-doesn't read; ffprobe gave 1.978667 s for Vorbis moved two seconds on
-(`docs/observations/ogg-probe.md`). So a first link holding Vorbis, or another codec, beside
-Opus or FLAC has no start either, where ffprobe gives one (0 for Opus and Vorbis grouped from
-the start); nor has a file whose Opus granule position doesn't fit a signed count or whose start
-doesn't fit in nanoseconds, nor one whose Opus stream's first audio page isn't among its first
-256 packets.
+granule positions say; the earliest of the first link's streams. A Vorbis
+stream's is found as Opus's is, its packets' lengths from their block sizes, which take the modes
+at the end of the setup header (`pieria_vorbis::PacketLengths`); the first packet counts for half
+its block, and a start before 0 is 0. A first link holding another codec beside these has no
+start; nor has a file whose granule position doesn't fit a signed count or whose start doesn't
+fit in nanoseconds, one whose Vorbis setup header can't be read, nor one with a stream whose
+first audio page doesn't end within the file's first 512 packets.
 
 Why: Ogg carries Vorbis, Opus and FLAC music, and the `ogg` crate failed vetting, so Pieria's
 audio decoders need a reader of their own; RFC 3533 is free and short. Checking every page's CRC
