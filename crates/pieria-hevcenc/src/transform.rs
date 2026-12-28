@@ -209,15 +209,16 @@ impl Quantiser {
             .copied()
             .unwrap_or(0);
         let bits = 14 + self.qp / 6 + 15 - self.depth - n.ilog2();
-        let add = (self.round << bits) >> 10;
-        let mut any = false;
+        // Within 32 bits: a magnitude of 15 bits times a scale of 15, and under half a step.
+        let (scale, add) = (scale as u32, ((self.round << bits) >> 10) as u32);
+        let mut any = 0;
         for c in block.iter_mut().take(n * n) {
-            let level = (i64::from(c.unsigned_abs()) * i64::from(scale) + add) >> bits;
+            let level = (u32::from(c.unsigned_abs()) * scale + add) >> bits;
             let level = level.min(32767) as i16;
             *c = if *c < 0 { -level } else { level };
-            any |= level != 0;
+            any |= level;
         }
-        any
+        any != 0
     }
 
     /// Scales the levels `block` back to coefficients (8.6.3), in place.

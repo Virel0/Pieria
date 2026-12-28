@@ -55,13 +55,13 @@ pub(crate) fn squares<'a, T: Sample>(
 ) -> u64 {
     let mut sum = 0;
     for (from, other) in from.zip(other.chunks_exact(n)).take(n) {
+        // A line's sum is within 32 bits, and each difference within 16.
         let line = from.iter().zip(other);
-        sum += line
-            .map(|(&f, &o)| {
-                let d = Into::<i32>::into(f) - i32::from(o);
-                (d * d) as u64
-            })
-            .sum::<u64>();
+        let squared = line.map(|(&f, &o)| {
+            let d = (Into::<i32>::into(f) - i32::from(o)) as i16;
+            (i32::from(d) * i32::from(d)) as u32
+        });
+        sum += u64::from(squared.sum::<u32>());
     }
     sum
 }
@@ -69,9 +69,10 @@ pub(crate) fn squares<'a, T: Sample>(
 /// `pred` plus `residual` within `depth` bits, in place: blocks `n` across.
 #[inline(always)]
 pub(crate) fn add(pred: &mut [u16], residual: &[i16], depth: u32) {
-    let most = (1 << depth) - 1;
+    // Within 16 bits, as a sum past them is past the samples' range too.
+    let most = ((1i32 << depth) - 1) as i16;
     for (p, &r) in pred.iter_mut().zip(residual) {
-        *p = (i32::from(*p) + i32::from(r)).clamp(0, most) as u16;
+        *p = (*p as i16).saturating_add(r).clamp(0, most) as u16;
     }
 }
 
