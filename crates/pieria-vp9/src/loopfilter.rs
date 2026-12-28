@@ -1,7 +1,7 @@
 //! The loop filter process (8.8): each superblock's edges between prediction blocks and
 //! transform blocks smoothed, vertical edges first, then horizontal ones, a plane at a time.
 
-mod lanes;
+pub(crate) mod lanes;
 pub(crate) mod lines;
 
 use lanes::LINES;

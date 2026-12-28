@@ -60,7 +60,7 @@ pieria-truehd = { path = "../crates/pieria-truehd" }
 pieria-ts = { path = "../crates/pieria-ts" }
 pieria-vaapi = { path = "../crates/pieria-vaapi" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
-pieria-vp9 = { path = "../crates/pieria-vp9" }
+pieria-vp9 = { path = "../crates/pieria-vp9", features = ["twins"] }
 pieria-wavpack = { path = "../crates/pieria-wavpack" }
 serde_json = "=1.0.157"
 
@@ -480,6 +480,13 @@ bench = false
 [[bin]]
 name = "vp9_cpu"
 path = "fuzz_targets/vp9_cpu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vp9_twins"
+path = "fuzz_targets/vp9_twins.rs"
 test = false
 doc = false
 bench = false

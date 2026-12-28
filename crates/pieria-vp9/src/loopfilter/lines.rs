@@ -2,7 +2,7 @@
 //! specification words it: what the filter that takes eight lines at once is checked
 //! against.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "twins"))]
 use crate::util::{at, put};
 
 /// The strength of the filtering of an edge (8.8.4), scaled to the bit depth.
@@ -16,7 +16,7 @@ pub(crate) struct Strength {
 }
 
 /// `filter4_clamp( value )`.
-#[cfg(test)]
+#[cfg(any(test, feature = "twins"))]
 fn clamp4(value: i32, bit_depth: u32) -> i32 {
     let half = 1 << (bit_depth - 1);
     value.clamp(-half, half - 1)
@@ -24,7 +24,7 @@ fn clamp4(value: i32, bit_depth: u32) -> i32 {
 
 /// The narrow filter process (8.8.5.2) on `s`, the eight samples each side of the edge
 /// (`s[ 7 ]` is `p0`, `s[ 8 ]` is `q0`).
-#[cfg(test)]
+#[cfg(any(test, feature = "twins"))]
 fn narrow(s: &mut [i32; 16], hev: bool, bit_depth: u32) {
     let bias = 0x80 << (bit_depth - 8);
     let (ps1, ps0, qs0, qs1) = (s[6] - bias, s[7] - bias, s[8] - bias, s[9] - bias);
@@ -42,7 +42,7 @@ fn narrow(s: &mut [i32; 16], hev: bool, bit_depth: u32) {
 }
 
 /// The wide filter process (8.8.5.3) on `s`, `log2_size` being 3 or 4.
-#[cfg(test)]
+#[cfg(any(test, feature = "twins"))]
 fn wide(s: &mut [i32; 16], log2_size: u32) {
     let n = (1i32 << (log2_size - 1)) - 1;
     let old = *s;
@@ -63,7 +63,7 @@ fn wide(s: &mut [i32; 16], log2_size: u32) {
 /// Filters `s`, the eight samples each side of an edge (`s[ 7 ]` is `p0`, `s[ 8 ]` is
 /// `q0`), with a filter of `size` at most (0 for 4 samples, 1 for 8, 2 for 16): how many
 /// samples each side may have changed.
-#[cfg(test)]
+#[cfg(any(test, feature = "twins"))]
 pub(crate) fn filter(s: &mut [i32; 16], size: u8, k: Strength) -> usize {
     let d = |a: usize, b: usize| (at(s, a) - at(s, b)).abs();
     let shift = k.bit_depth - 8;

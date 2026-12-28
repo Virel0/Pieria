@@ -36,6 +36,9 @@ mod tile;
 mod tools;
 mod transform;
 mod trees;
+#[cfg(feature = "twins")]
+#[doc(hidden)]
+pub mod twins;
 mod util;
 
 pub use decoder::{Decoder, Sink, decode_threaded, default_threads};
