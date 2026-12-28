@@ -10,7 +10,7 @@ use bytes::{Side, Strength};
 use edges::Edges;
 
 use crate::grid::Grid;
-use crate::picture::{Picture, Plane, Sample};
+use crate::picture::{Picture, Sample};
 use crate::simd::{self, Job, Lanes};
 
 /// What the loop filter needs of a frame besides its blocks.
@@ -49,71 +49,6 @@ fn strength(lvl: u8, sharpness: u8) -> Strength {
     }
 }
 
-/// Filters eight lines across an edge with a filter of `SIZE` at most: the first line has
-/// `q0` at `at`, the samples of a line are `step` apart, and the lines `next` apart (one of
-/// the two is 1). Each size is compiled apart, so that the samples of
-/// one stay in registers.
-#[inline(always)]
-fn filter_edge<T: Sample, V: Lanes, const SIZE: u8>(
-    has: V::Has,
-    plane: &mut Plane<T>,
-    at: usize,
-    [step, next]: [usize; 2],
-    k: lines::Strength,
-) {
-    let reach = if SIZE == 2 { 8 } else { 4 };
-    let Some(first) = at.checked_sub(reach * step) else {
-        return;
-    };
-    let from = |data: &[T], place: usize| T::lanes::<V>(has, data.get(place..).unwrap_or_default());
-    let mut v = [V::splat(has, 0); 16];
-    if step > 1 {
-        // A lane is eight samples of a row.
-        for (j, lane) in v.iter_mut().skip(8 - reach).take(2 * reach).enumerate() {
-            *lane = from(&plane.data, first + j * step);
-        }
-        let changed = lanes::filter(has, &mut v, SIZE, k);
-        for (j, lane) in v.iter().enumerate().skip(8 - changed).take(2 * changed) {
-            let to = plane.data.get_mut(first + (j + reach - 8) * step..);
-            T::give(*lane, to.unwrap_or_default());
-        }
-        return;
-    }
-    // A line is a row of samples: each eight rows of eight samples turn into eight lanes,
-    // which are the middle ones where a line has four samples each side.
-    let blocks = reach / 4;
-    let skipped = 8 - reach;
-    for block in 0..blocks {
-        let rows: [usize; 8] = std::array::from_fn(|line| first + block * 8 + line * next);
-        let turned = V::turned(rows.map(|place| from(&plane.data, place)));
-        v.iter_mut()
-            .skip(skipped + block * 8)
-            .zip(turned)
-            .for_each(|(to, lane)| *to = lane);
-        if reach == 4 {
-            break;
-        }
-    }
-    if lanes::filter(has, &mut v, SIZE, k) == 0 {
-        return;
-    }
-    for block in 0..blocks {
-        let mut lanes = [V::splat(has, 0); 8];
-        let held = v.iter().skip(skipped + block * 8);
-        lanes
-            .iter_mut()
-            .zip(held)
-            .for_each(|(to, lane)| *to = *lane);
-        for (line, row) in V::turned(lanes).into_iter().enumerate() {
-            let to = plane.data.get_mut(first + block * 8 + line * next..);
-            T::give(row, to.unwrap_or_default());
-        }
-        if reach == 4 {
-            break;
-        }
-    }
-}
-
 /// How each level's edges are filtered, by level.
 pub(crate) type Strengths = [Strength; 64];
 
@@ -146,14 +81,14 @@ pub(crate) fn filter_bytes<V: Lanes>(has: V::Has, data: &mut [u8], stride: usize
 
 /// Filters across the edges `e` of samples of `bit_depth` bits, one after the other.
 #[inline(always)]
-pub(crate) fn filter_words<T: Sample, V: Lanes>(
+pub(crate) fn filter_words<V: Lanes>(
     has: V::Has,
-    plane: &mut Plane<T>,
+    data: &mut [u16],
+    stride: usize,
     e: Pair<'_>,
     bit_depth: u32,
 ) {
-    let stride = plane.stride;
-    let steps = if e.along { [stride, 1] } else { [1, stride] };
+    let next = if e.along { 8 } else { 8 * stride };
     for (i, side) in e.sides.into_iter().enumerate() {
         let k = lines::Strength {
             limit: i32::from(side.k.limit[0]),
@@ -161,12 +96,15 @@ pub(crate) fn filter_words<T: Sample, V: Lanes>(
             thresh: i32::from(side.k.thresh[0]),
             bit_depth,
         };
-        let place = e.place + i * 8 * steps[1];
-        match side.reach {
-            0 => {}
-            1 => filter_edge::<T, V, 0>(has, plane, place, steps, k),
-            2 => filter_edge::<T, V, 1>(has, plane, place, steps, k),
-            _ => filter_edge::<T, V, 2>(has, plane, place, steps, k),
+        let (plane, place) = ((&mut *data, stride), e.place + i * next);
+        match (e.along, side.reach) {
+            (_, 0) => {}
+            (true, 1) => lanes::along::<V, 1>(has, plane, place, k),
+            (true, 2) => lanes::along::<V, 2>(has, plane, place, k),
+            (true, _) => lanes::along::<V, 3>(has, plane, place, k),
+            (false, 1) => lanes::beside::<V, 1>(has, plane, place, k),
+            (false, 2) => lanes::beside::<V, 2>(has, plane, place, k),
+            (false, _) => lanes::beside::<V, 3>(has, plane, place, k),
         }
     }
 }

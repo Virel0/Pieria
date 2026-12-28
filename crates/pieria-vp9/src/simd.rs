@@ -29,6 +29,8 @@ pub(crate) trait Lanes: Copy {
     fn plus(self, other: Self) -> Self;
     /// The differences, wrapping.
     fn minus(self, other: Self) -> Self;
+    /// How far apart each two are, as signed numbers no more than 32,767 apart.
+    fn apart(self, other: Self) -> Self;
     /// The larger of each two, as signed numbers.
     fn larger(self, other: Self) -> Self;
     /// The smaller of each two, as signed numbers.
@@ -79,6 +81,11 @@ impl Lanes for [i16; 8] {
     #[inline(always)]
     fn minus(self, other: Self) -> Self {
         zip(self, other, i16::wrapping_sub)
+    }
+
+    #[inline(always)]
+    fn apart(self, other: Self) -> Self {
+        zip(self, other, |a, b| a.wrapping_sub(b).wrapping_abs())
     }
 
     #[inline(always)]

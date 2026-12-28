@@ -8,73 +8,18 @@
 //! fit with their signs, and the sum of the sixteen samples of the widest filter fits
 //! without one, so that sum is shifted as an unsigned number.
 
+use super::bytes::{Filtered, eight};
 use super::lines::Strength;
 use crate::simd::Lanes;
+use crate::simd::window::Window;
 
 /// How many lines are filtered at once.
 #[cfg(any(test, feature = "twins"))]
 pub(crate) const LINES: usize = 8;
 
-/// All ones where the two values differ by more than `limit`.
-#[inline(always)]
-fn apart<V: Lanes>(a: V, b: V, limit: V) -> V {
-    a.minus(b).larger(b.minus(a)).above(limit)
-}
-
-/// The masks of the filter mask process (8.8.5.1), each all ones where its filter isn't
-/// for a line: where the edge isn't filtered at all, where it has high variance, and where
-/// four and eight samples each side aren't flat.
-struct Masks<V> {
-    outside: V,
-    hev: V,
-    rough: V,
-    rough2: V,
-}
-
-#[inline(always)]
-fn masks<V: Lanes>(has: V::Has, v: &[V; 16], size: u8, k: Strength) -> Masks<V> {
-    let shift = k.bit_depth - 8;
-    let splat = |x: i32| V::splat(has, x as i16);
-    let (limit, blimit, thresh) = (
-        splat(k.limit << shift),
-        splat(k.blimit << shift),
-        splat(k.thresh << shift),
-    );
-    let one = splat(1 << shift);
-    let [_, _, _, _, p3, p2, p1, p0, q0, q1, q2, q3, ..] = *v;
-    let mut outside = apart(p3, p2, limit).or(apart(p2, p1, limit));
-    outside = outside.or(apart(p1, p0, limit)).or(apart(q1, q0, limit));
-    outside = outside.or(apart(q2, q1, limit)).or(apart(q3, q2, limit));
-    let across = p0.minus(q0).larger(q0.minus(p0));
-    let beside = p1.minus(q1).larger(q1.minus(p1)).shr(1);
-    outside = outside.or(across.plus(across).plus(beside).above(blimit));
-    let hev = apart(p1, p0, thresh).or(apart(q1, q0, thresh));
-    let mut rough = outside;
-    if size >= 1 {
-        rough = rough.or(apart(p1, p0, one)).or(apart(q1, q0, one));
-        rough = rough.or(apart(p2, p0, one)).or(apart(q2, q0, one));
-        rough = rough.or(apart(p3, p0, one)).or(apart(q3, q0, one));
-    }
-    let mut rough2 = rough;
-    if size >= 2 {
-        for far in v.iter().take(4) {
-            rough2 = rough2.or(apart(*far, p0, one));
-        }
-        for far in v.iter().skip(12) {
-            rough2 = rough2.or(apart(*far, q0, one));
-        }
-    }
-    Masks {
-        outside,
-        hev,
-        rough,
-        rough2,
-    }
-}
-
 /// The narrow filter process (8.8.5.2): `p1`, `p0`, `q0` and `q1` filtered.
 #[inline(always)]
-fn narrow<V: Lanes>(has: V::Has, v: &[V; 16], hev: V, bit_depth: u32) -> [V; 4] {
+fn narrow<V: Lanes>(has: V::Has, [p1, p0, q0, q1]: [V; 4], hev: V, bit_depth: u32) -> [V; 4] {
     let splat = |x: i32| V::splat(has, x as i16);
     let half = 1 << (bit_depth - 1);
     let (low, high, bias) = (
@@ -83,7 +28,6 @@ fn narrow<V: Lanes>(has: V::Has, v: &[V; 16], hev: V, bit_depth: u32) -> [V; 4] 
         splat(0x80 << (bit_depth - 8)),
     );
     let clamp = |x: V| x.larger(low).smaller(high);
-    let [.., p1, p0, q0, q1, _, _, _, _, _, _] = *v;
     let (ps1, ps0, qs0, qs1) = (
         p1.minus(bias),
         p0.minus(bias),
@@ -103,61 +47,324 @@ fn narrow<V: Lanes>(has: V::Has, v: &[V; 16], hev: V, bit_depth: u32) -> [V; 4] 
     [op1, op0, oq0, oq1]
 }
 
-/// The wide filter process (8.8.5.3) with `N` samples each side of the middle one: the
-/// `2 * N` samples around the edge filtered, from `p` of `N - 1`.
+/// The sum of the taps around a sample from that around the one before: two samples taken, two
+/// dropped.
 #[inline(always)]
-pub(super) fn wide<V: Lanes, const N: usize>(has: V::Has, v: &[V; 16], log2_size: u32) -> [V; 14] {
-    let zero = V::splat(has, 0);
-    let at = |k: isize| {
-        let k = k.clamp(-(N as isize) - 1, N as isize);
-        v.get((8 + k) as usize).copied().unwrap_or(zero)
-    };
-    let n = N as isize;
-    // The sum of the taps around the first sample; each next one drops a tap and takes one.
-    let mut window = V::splat(has, 1 << (log2_size - 1));
-    for j in -n..=n {
-        window = window.plus(at(-n + j));
-    }
-    let mut out = [zero; 14];
-    for (slot, i) in out.iter_mut().zip(-n..n) {
-        *slot = window.plus(at(i)).shr_unsigned(log2_size);
-        window = window.minus(at(i - n)).plus(at(i + 1 + n));
-    }
+fn moved<V: Lanes>(sum: V, [a, b]: [V; 2], [c, d]: [V; 2]) -> V {
+    sum.plus(a.minus(c)).plus(b.minus(d))
+}
+
+/// The wide filter process (8.8.5.3) with three samples each side of the middle one: `p2`
+/// to `q2` from `p3` to `q3`.
+#[inline(always)]
+fn wide8<V: Lanes>(has: V::Has, [p3, p2, p1, p0, q0, q1, q2, q3]: [V; 8]) -> [V; 6] {
+    let ends = p3.plus(p3).plus(p3).plus(p2);
+    let near = p2.plus(p1).plus(p0).plus(q0);
+    let a = ends.plus(near).plus(V::splat(has, 4));
+    let b = moved(a, [p1, q1], [p3, p2]);
+    let c = moved(b, [p0, q2], [p3, p1]);
+    let d = moved(c, [q0, q3], [p3, p0]);
+    let e = moved(d, [q1, q3], [p2, q0]);
+    let f = moved(e, [q2, q3], [p1, q1]);
+    [a, b, c, d, e, f].map(|sum| sum.shr_unsigned(3))
+}
+
+/// The wide filter process with seven samples each side of the middle one: `p6` to `q6`
+/// from `p7` to `q7`, each as `old` has it where `rough` is all ones.
+#[inline(always)]
+fn wide16<V: Lanes>(has: V::Has, v: &[V; 16], rough: V, old: &[V; 16]) -> [V; 16] {
+    let [
+        p7,
+        p6,
+        p5,
+        p4,
+        p3,
+        p2,
+        p1,
+        p0,
+        q0,
+        q1,
+        q2,
+        q3,
+        q4,
+        q5,
+        q6,
+        q7,
+    ] = *v;
+    let two = p7.plus(p7);
+    let ends = two.plus(two).plus(two).plus(p7).plus(p6).plus(p6);
+    let near = p5.plus(p4).plus(p3).plus(p2).plus(p1).plus(p0).plus(q0);
+    let mut sum = ends.plus(near).plus(V::splat(has, 8));
+    let mut out = *old;
+    let new = |sum: V, old: V| old.pick(rough, sum.shr_unsigned(4));
+    out[1] = new(sum, out[1]);
+    sum = moved(sum, [p5, q1], [p7, p6]);
+    out[2] = new(sum, out[2]);
+    sum = moved(sum, [p4, q2], [p7, p5]);
+    out[3] = new(sum, out[3]);
+    sum = moved(sum, [p3, q3], [p7, p4]);
+    out[4] = new(sum, out[4]);
+    sum = moved(sum, [p2, q4], [p7, p3]);
+    out[5] = new(sum, out[5]);
+    sum = moved(sum, [p1, q5], [p7, p2]);
+    out[6] = new(sum, out[6]);
+    sum = moved(sum, [p0, q6], [p7, p1]);
+    out[7] = new(sum, out[7]);
+    sum = moved(sum, [q0, q7], [p7, p0]);
+    out[8] = new(sum, out[8]);
+    sum = moved(sum, [q1, q7], [p6, q0]);
+    out[9] = new(sum, out[9]);
+    sum = moved(sum, [q2, q7], [p5, q1]);
+    out[10] = new(sum, out[10]);
+    sum = moved(sum, [q3, q7], [p4, q2]);
+    out[11] = new(sum, out[11]);
+    sum = moved(sum, [q4, q7], [p3, q3]);
+    out[12] = new(sum, out[12]);
+    sum = moved(sum, [q5, q7], [p2, q4]);
+    out[13] = new(sum, out[13]);
+    sum = moved(sum, [q6, q7], [p1, q5]);
+    out[14] = new(sum, out[14]);
     out
+}
+
+/// Filters across an edge on eight lines, whose four samples on each side are `v`, with filters
+/// that reach `REACH` at most ([`Side::reach`](super::bytes::Side)). `far` gives the four samples
+/// next to those on each side, `p7` to `p4` and `q4` to `q7`, if they are needed.
+#[inline(always)]
+fn across<V: Lanes, const REACH: u8>(
+    has: V::Has,
+    v: [V; 8],
+    k: Strength,
+    far: impl FnOnce() -> [V; 8],
+) -> Filtered<V> {
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = v;
+    let scaled = |x: i32| V::splat(has, (x << (k.bit_depth - 8)) as i16);
+    // The masks of the filter mask process (8.8.5.1), all ones where a line's edge isn't
+    // filtered, has high variance, or isn't flat over four or eight samples each side.
+    let near = p1.apart(p0).larger(q1.apart(q0));
+    let steps = p3.apart(p2).larger(p2.apart(p1)).larger(near);
+    let steps = steps.larger(q2.apart(q1)).larger(q3.apart(q2));
+    let edge = p0.apart(q0);
+    let edge = edge.plus(edge).plus(p1.apart(q1).shr(1));
+    let outside = steps.above(scaled(k.limit));
+    let outside = outside.or(edge.above(scaled(k.blimit)));
+    if outside.all() {
+        return Filtered::Same;
+    }
+    let hev = near.above(scaled(k.thresh));
+    let inner = [p1, p0, q0, q1];
+    let kept = |new: [V; 4]| {
+        [
+            p1.pick(outside, new[0]),
+            p0.pick(outside, new[1]),
+            q0.pick(outside, new[2]),
+            q1.pick(outside, new[3]),
+        ]
+    };
+    if REACH == 1 {
+        return Filtered::Two(kept(narrow(has, inner, hev, k.bit_depth)));
+    }
+    let past = p2.apart(p0).larger(q2.apart(q0)).larger(near);
+    let past = past.larger(p3.apart(p0)).larger(q3.apart(q0));
+    let rough = past.above(scaled(1)).or(outside);
+    let [e, f, g, h] = if rough.any() {
+        kept(narrow(has, inner, hev, k.bit_depth))
+    } else {
+        inner
+    };
+    if rough.all() {
+        return Filtered::Two([e, f, g, h]);
+    }
+    let [a, b, c, d, i, j] = wide8(has, v);
+    let old = [
+        p3,
+        p2.pick(rough, a),
+        e.pick(rough, b),
+        f.pick(rough, c),
+        g.pick(rough, d),
+        h.pick(rough, i),
+        q2.pick(rough, j),
+        q3,
+    ];
+    if REACH == 2 {
+        return Filtered::Three(old);
+    }
+    let [p7, p6, p5, p4, q4, q5, q6, q7] = far();
+    let past = p7.apart(p0).larger(p6.apart(p0)).larger(p5.apart(p0));
+    let past = past.larger(p4.apart(p0)).larger(q4.apart(q0));
+    let past = past.larger(q5.apart(q0)).larger(q6.apart(q0));
+    let rough = past.larger(q7.apart(q0)).above(scaled(1)).or(rough);
+    if rough.all() {
+        return Filtered::Three(old);
+    }
+    let all = [
+        p7, p6, p5, p4, p3, p2, p1, p0, q0, q1, q2, q3, q4, q5, q6, q7,
+    ];
+    let [a, b, c, d, e, f, g, h] = old;
+    let old = [p7, p6, p5, p4, a, b, c, d, e, f, g, h, q4, q5, q6, q7];
+    Filtered::Seven(wide16(has, &all, rough, &old))
 }
 
 /// Filters the eight samples each side of an edge on eight lines (`v[ 7 ]` is `p0`,
 /// `v[ 8 ]` is `q0`), with a filter of `size` at most (0 for 4 samples, 1 for 8, 2 for 16).
-/// Says how many samples each side of the edge may have changed.
-#[inline(always)]
-pub(crate) fn filter<V: Lanes>(has: V::Has, v: &mut [V; 16], size: u8, k: Strength) -> usize {
-    let m = masks(has, v, size, k);
-    // Most edges need no filter on any line, or not the widest ones.
-    if m.outside.all() {
-        return 0;
+#[cfg(any(test, feature = "twins"))]
+pub(crate) fn filter<V: Lanes>(has: V::Has, v: &mut [V; 16], size: u8, k: Strength) {
+    let [a, b, c, d, near @ .., e, f, g, h] = *v;
+    let far = || [a, b, c, d, e, f, g, h];
+    let filtered = match size {
+        0 => across::<V, 1>(has, near, k, far),
+        1 => across::<V, 2>(has, near, k, far),
+        _ => across::<V, 3>(has, near, k, far),
+    };
+    let mut put = |from: usize, new: &[V]| {
+        for (slot, &new) in v.iter_mut().skip(from).zip(new) {
+            *slot = new;
+        }
+    };
+    match filtered {
+        Filtered::Same => {}
+        Filtered::Two(new) => put(6, &new),
+        Filtered::Three(new) => put(4, &new),
+        Filtered::Seven(new) => put(0, &new),
     }
-    let old = *v;
-    if size == 0 || m.rough.any() {
-        let filtered = narrow(has, v, m.hev, k.bit_depth);
-        for (slot, new) in v.iter_mut().skip(6).zip(filtered) {
-            *slot = slot.pick(m.outside, new);
+}
+
+/// Filters across an edge along a row, eight places from `place`, where the first `q0` is.
+#[inline(always)]
+pub(super) fn along<V: Lanes, const REACH: u8>(
+    has: V::Has,
+    (data, stride): (&mut [u16], usize),
+    place: usize,
+    k: Strength,
+) {
+    if REACH < 3 {
+        // The four rows above the edge and the four below it.
+        let first = place.wrapping_sub(4 * stride);
+        let Some(mut w) = Window::<8, 8, u16>::over(data, first, stride) else {
+            return;
+        };
+        let near = eight(|k| V::from_words(has, &w.row(k)));
+        let filtered = across::<V, REACH>(has, near, k, || near);
+        give_rows(&mut w, filtered);
+    } else {
+        let first = place.wrapping_sub(8 * stride);
+        let Some(mut w) = Window::<8, 16, u16>::over(data, first, stride) else {
+            return;
+        };
+        let near = eight(|k| V::from_words(has, &w.row(4 + k)));
+        let far = || eight(|k| V::from_words(has, &w.row(if k < 4 { k } else { 8 + k })));
+        let filtered = across::<V, REACH>(has, near, k, far);
+        give_rows(&mut w, filtered);
+    }
+}
+
+/// Writes what an edge's rows became over those of the window around it, the edge being in
+/// the middle.
+#[inline(always)]
+fn give_rows<V: Lanes, const N: usize>(w: &mut Window<'_, 8, N, u16>, filtered: Filtered<V>) {
+    let q0 = N / 2;
+    match filtered {
+        Filtered::Same => {}
+        Filtered::Two([p1, p0, a, b]) => {
+            w.put(q0 - 2, 0, p1.words());
+            w.put(q0 - 1, 0, p0.words());
+            w.put(q0, 0, a.words());
+            w.put(q0 + 1, 0, b.words());
+        }
+        Filtered::Three([_, p2, p1, p0, a, b, c, _]) => {
+            w.put(q0 - 3, 0, p2.words());
+            w.put(q0 - 2, 0, p1.words());
+            w.put(q0 - 1, 0, p0.words());
+            w.put(q0, 0, a.words());
+            w.put(q0 + 1, 0, b.words());
+            w.put(q0 + 2, 0, c.words());
+        }
+        Filtered::Seven([_, rows @ .., _]) => {
+            for (k, lane) in rows.into_iter().enumerate() {
+                w.put(1 + k, 0, lane.words());
+            }
         }
     }
-    if size == 0 || m.rough.all() {
-        return 2;
+}
+
+/// The eight samples from `at` on of each row of `w`, as columns.
+#[inline(always)]
+fn columns<V: Lanes, const W: usize>(has: V::Has, w: &Window<'_, W, 8, u16>, at: usize) -> [V; 8] {
+    V::turned(eight(|line| {
+        let row = w.row(line);
+        let part = row.get(at..).and_then(|row| row.first_chunk());
+        V::from_words(has, part.unwrap_or(&[0; 8]))
+    }))
+}
+
+/// Writes the eight columns `v` from sample `at` on of each row of `w`.
+#[inline(always)]
+fn give<V: Lanes, const W: usize>(w: &mut Window<'_, W, 8, u16>, at: usize, v: [V; 8]) {
+    let [a, b, c, d, e, f, g, h] = V::turned(v);
+    w.put(0, at, a.words());
+    w.put(1, at, b.words());
+    w.put(2, at, c.words());
+    w.put(3, at, d.words());
+    w.put(4, at, e.words());
+    w.put(5, at, f.words());
+    w.put(6, at, g.words());
+    w.put(7, at, h.words());
+}
+
+/// Filters across an edge down a column, eight rows from the one of `place`, where the first
+/// `q0` is.
+#[inline(always)]
+pub(super) fn beside<V: Lanes, const REACH: u8>(
+    has: V::Has,
+    (data, stride): (&mut [u16], usize),
+    place: usize,
+    k: Strength,
+) {
+    if REACH < 3 {
+        let first = place.wrapping_sub(4);
+        let Some(mut w) = Window::<8, 8, u16>::over(data, first, stride) else {
+            return;
+        };
+        let near = columns::<V, 8>(has, &w, 0);
+        let filtered = across::<V, REACH>(has, near, k, || near);
+        give_columns(&mut w, near, filtered);
+    } else {
+        let first = place.wrapping_sub(8);
+        let Some(mut w) = Window::<16, 8, u16>::over(data, first, stride) else {
+            return;
+        };
+        let near = columns::<V, 16>(has, &w, 4);
+        let far = || {
+            let p = columns::<V, 16>(has, &w, 0);
+            let q = columns::<V, 16>(has, &w, 8);
+            [p[0], p[1], p[2], p[3], q[4], q[5], q[6], q[7]]
+        };
+        let filtered = across::<V, REACH>(has, near, k, far);
+        give_columns(&mut w, near, filtered);
     }
-    let eight = wide::<V, 3>(has, &old, 3);
-    for (slot, new) in v.iter_mut().skip(5).zip(eight).take(6) {
-        *slot = slot.pick(m.rough, new);
+}
+
+/// Writes what an edge's columns became over those of the window around it, the edge being in
+/// the middle and `near` the four each side of it as they were.
+#[inline(always)]
+fn give_columns<V: Lanes, const W: usize>(
+    w: &mut Window<'_, W, 8, u16>,
+    near: [V; 8],
+    filtered: Filtered<V>,
+) {
+    let q0 = W / 2;
+    match filtered {
+        Filtered::Same => {}
+        Filtered::Two([p1, p0, a, b]) => {
+            let [p3, p2, .., q2, q3] = near;
+            give(w, q0 - 4, [p3, p2, p1, p0, a, b, q2, q3]);
+        }
+        Filtered::Three(v) => give(w, q0 - 4, v),
+        Filtered::Seven([a, b, c, d, e, f, g, h, q @ ..]) => {
+            give(w, 0, [a, b, c, d, e, f, g, h]);
+            give(w, q0, q);
+        }
     }
-    if size == 1 || m.rough2.all() {
-        return 3;
-    }
-    let sixteen = wide::<V, 7>(has, &old, 4);
-    for (slot, new) in v.iter_mut().skip(1).zip(sixteen) {
-        *slot = slot.pick(m.rough2, new);
-    }
-    7
 }
 
 #[cfg(test)]

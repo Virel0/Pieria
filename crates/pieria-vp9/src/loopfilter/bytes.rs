@@ -294,7 +294,7 @@ pub(super) fn along<B: Bytes, const REACH: u8>(
 
 /// What `of` makes of 0 to 7: written out, so that the compiler keeps lanes in registers.
 #[inline(always)]
-fn eight<B>(of: impl Fn(usize) -> B) -> [B; 8] {
+pub(super) fn eight<B>(of: impl Fn(usize) -> B) -> [B; 8] {
     [of(0), of(1), of(2), of(3), of(4), of(5), of(6), of(7)]
 }
 
