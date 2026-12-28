@@ -29,7 +29,7 @@ use serde::Serialize;
 use pieria_gpu::decode::Codec as GpuCodec;
 
 use crate::gpu_decode::cpu::deep;
-use crate::gpu_decode::{Api, cpu, seconds_ns};
+use crate::gpu_decode::{Api, cpu, seconds_ns, vp9_choice};
 use crate::stills::decoding::{Plan, Shown, Want, decode};
 use crate::stills::grey::{grey, needs_chroma};
 use crate::stills::picture::Planes;
@@ -166,7 +166,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         to: (o.width, height),
         threshold: o.threshold,
         full_range: opened.full_range,
-        // MPEG-2's decoding threads, and H.264's, H.265's and AV1's on the processor, already keep
+        // MPEG-2's decoding threads, and H.264's, H.265's, AV1's and VP9's on the processor, keep
         // the processors busy, each taking its own count, so it is counted here only for a GPU's
         // (on Linux it can watch the processors for 50 ms).
         threads: match opened.codec {
@@ -174,6 +174,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
             Codec::H264 if on_processor(h264, GpuCodec::H264, &limits) => 1,
             Codec::H265 if on_processor(o.api, GpuCodec::H265, &limits) => 1,
             Codec::Av1 if on_processor(o.api, GpuCodec::Av1, &limits) => 1,
+            Codec::Vp9 if o.api == Api::Auto && vp9_choice::here(&limits).is_none() => 1,
             _ => o.threads.unwrap_or_else(Threads::free).get(),
         },
     };

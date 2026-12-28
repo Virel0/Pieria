@@ -9,7 +9,7 @@ Pieria already has, with no codec of its own:
   decodes an H.264 or H.265 stream and a VA-API driver does, which then also scales and changes the
   bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
-  `hevc-cpu-path.md`, `av1-cpu-path.md`), MPEG-2 there unless VA-API encodes and decodes it, and
+  `hevc-cpu-path.md`, `av1-cpu-path.md`), VP9 there where no GPU decodes it (`vp9-cpu-path.md`), MPEG-2 there unless VA-API encodes and decodes it, and
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
   always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes

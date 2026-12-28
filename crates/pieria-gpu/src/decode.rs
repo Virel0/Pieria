@@ -56,6 +56,13 @@ pub fn av1_format(
     av1::described(sequence, first)
 }
 
+/// The format of a VP9 stream of 4:2:0 frames whose first frame decoded has the header `first`,
+/// as the GPU path's decoders give it once that frame is decoded ([`Format`]). It checks nothing:
+/// a decoder on the processor refuses what it doesn't decode itself.
+pub fn vp9_format(first: &pieria_headers::vp9::FrameHeader) -> Format {
+    vp9::described(first, first.size)
+}
+
 /// The largest picture parameter set ID, plus one.
 pub const PPS_IDS: usize = 256;
 /// The largest sequence parameter set ID, plus one.

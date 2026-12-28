@@ -17,6 +17,7 @@ use crate::testing::h264::refused_part_way;
 mod av1;
 mod hevc;
 mod ten_bits;
+mod vp9;
 
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")

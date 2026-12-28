@@ -120,7 +120,8 @@ compressed header's syntax, and keeps what persists from frame to frame;
   (`nvidia-proprietary`; Mesa's NVK on the same GPUs wasn't checked) and offers VP9's decoding,
   first, as Vulkan Video comes first for the other codecs; else, with no `--device` (which
   numbers Vulkan's devices), VA-API on a render node whose driver is Intel's iHD and lists VP9
-  decoding; else it is refused (status 4). Intel's Vulkan driver, which offers VP9 only behind
+  decoding; else, with no `--device`, the processor decodes it (`vp9-cpu-path.md`, decided
+  2026-12-28; it was refused with status 4 before). Intel's Vulkan driver, which offers VP9 only behind
   a debug switch, AMD's, which doesn't offer it, and AMD's and Intel's older (i965) VA-API
   drivers, which weren't checked, are never chosen. Where pictures are processed, which only
   Vulkan Video's decoders do, `auto` takes only such an NVIDIA device. NVDEC isn't chosen for

@@ -372,8 +372,9 @@ fn run_threads(
         Ok(((decoder.api(), name), result))
     };
     let vulkan = OnceCell::new();
-    let ran = if let Some(on) = process_on {
-        cpu::with_decoder_at(input.codec, (None, &limits), Some((&vulkan, on)), run)
+    let ran = if process_on.is_some() || api == Api::Cpu {
+        let host = process_on.map(|on| (&vulkan, on));
+        cpu::with_decoder_at(input.codec, (None, &limits), host, run)
     } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
         let node = setup::node_beside(o, encoding_on).flatten();
         vaapi::with_decoder((input.codec, node), &limits, run)

@@ -376,6 +376,7 @@ dependencies = [
  "pieria-subs",
  "pieria-ts",
  "pieria-vaapi",
+ "pieria-vp9",
  "serde",
  "serde_json",
 ]
