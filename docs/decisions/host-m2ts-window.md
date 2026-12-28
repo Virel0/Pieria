@@ -48,3 +48,16 @@ elements. Retain a trailing PES in a partial window when its explicit
 payload length is exactly satisfied. Continue dropping packets with
 an unknown length or any remaining bytes. This matters when the last
 complete PES contains several AAC frames and covers the cut boundary.
+
+Update 2026-12-28
+
+A 60000/1001 fps picture takes 6006 quarter ticks. Neither 1501 nor 1502
+ticks alone gives the rate. For transport video, use the header rate for
+both frame rates when it gives this exact fraction and the opening PTS
+agree. Require both odd and even distances from the first presentation
+and a common gap of 1501 or 1502 ticks. This uses the same eight packets
+as the ordinary probe. Keep the usual estimates for ambiguous input.
+
+Use the existing quarter-tick clock and whole-picture preroll checks
+for this rate on the H.264 and HEVC paths. Each requested range must
+still agree with the original clock. Keep all existing limits.
