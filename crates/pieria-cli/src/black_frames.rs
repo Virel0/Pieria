@@ -176,6 +176,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
             Codec::H264 if on_processor(h264, GpuCodec::H264, &limits) => 1,
             Codec::H265 if on_processor(o.api, GpuCodec::H265, &limits) => 1,
             Codec::Av1 if on_processor(o.api, GpuCodec::Av1, &limits) => 1,
+            Codec::Vp9 if o.api == Api::Cpu => 1,
             Codec::Vp9 if o.api == Api::Auto && vp9_choice::here(&limits).is_none() => 1,
             _ => o.threads.unwrap_or_else(Threads::free).get(),
         },

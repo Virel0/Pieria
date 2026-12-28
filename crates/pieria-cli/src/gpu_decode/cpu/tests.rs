@@ -33,10 +33,10 @@ fn chooses_the_processor_where_asked_or_where_no_gpu_interface_exists() {
     let chosen = |api, codec, device, present: &dyn Fn(Interface) -> bool| {
         chosen(api, codec, device, present).map_err(|f| f.code)
     };
-    // `--api cpu` takes H.264 whatever the machine has, and refuses codecs it has no decoder for.
+    // `--api cpu` takes H.264 and VP9 whatever the machine has.
     assert_eq!(chosen(Api::Cpu, Codec::H264, None, &never), Ok(true));
     assert_eq!(chosen(Api::Cpu, Codec::H264, Some(1), &never), Ok(true));
-    assert_eq!(chosen(Api::Cpu, Codec::Vp9, None, &never), Err(4));
+    assert_eq!(chosen(Api::Cpu, Codec::Vp9, None, &never), Ok(true));
     // `auto` takes H.264 only where no interface at all is found, each asked in turn.
     let asked = std::cell::RefCell::new(Vec::new());
     let none = |i| {
@@ -243,11 +243,19 @@ fn writes_mbaff_frames_as_the_processors_decoder_does() {
 }
 
 #[test]
-fn refuses_other_codecs_on_the_processor() {
-    let path = "pieria-cli/tests/files/vp9-altref-256x144.webm";
-    let (result, written) = gpu_decode_cpu(&crates().join(path), "");
-    assert_eq!(result.map(|_| ()), Err(4), "{path}");
-    assert!(written.is_empty(), "{path}");
+fn takes_vp9_on_the_processor_and_refuses_what_its_decoder_does() {
+    let files = crates().join("pieria-cli/tests/files");
+    let (result, written) = gpu_decode_cpu(&files.join("vp9-altref-256x144.webm"), "");
+    let summary = result.unwrap();
+    assert_eq!((summary.api, summary.codec), ("cpu", "vp9"));
+    let frames: Vec<u32> = written.chunks(256 * 144 * 3 / 2).map(crc32).collect();
+    let theirs = crates().join("pieria-gpu/tests/files/vp9-altref-256x144.crc");
+    assert_eq!(frames, crcs(&theirs));
+    for name in ["vp9-four-four-four.webm", "vp9-twelve-bit.webm"] {
+        let (result, written) = gpu_decode_cpu(&files.join(name), "");
+        assert_eq!(result.map(|_| ()), Err(4), "{name}");
+        assert!(written.is_empty(), "{name}");
+    }
 }
 
 #[test]

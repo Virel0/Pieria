@@ -64,14 +64,13 @@ pub(crate) fn chosen(
     present: &dyn Fn(Interface) -> bool,
 ) -> Result<bool, Failure> {
     match (api, codec) {
-        (Api::Cpu, Codec::H264 | Codec::H265 | Codec::Av1) => Ok(true),
+        (Api::Cpu, Codec::H264 | Codec::H265 | Codec::Av1 | Codec::Vp9) => Ok(true),
         (Api::Auto | Api::Cpu, Codec::Mpeg2) => Ok(true),
         (Api::Vaapi, Codec::Mpeg2) => Err(Failure::new(4, super::vaapi::NO_MPEG2)),
         (_, Codec::Mpeg2) => Err(Failure::new(
             4,
             "MPEG-2 isn't decoded through this interface",
         )),
-        (Api::Cpu, Codec::Vp9) => Err(undecoded()),
         (Api::Auto, Codec::H264 | Codec::H265 | Codec::Av1) if device.is_none() => {
             let interfaces = [
                 Interface::RenderNode,
@@ -88,7 +87,7 @@ pub(crate) fn chosen(
 fn undecoded() -> Failure {
     Failure::new(
         4,
-        "--api cpu decodes only H.264, H.265 and AV1 (and MPEG-2 for stills and transcode) so far",
+        "--api cpu decodes only H.264, H.265, AV1 and VP9 (and MPEG-2 for stills and transcode) so far",
     )
 }
 
