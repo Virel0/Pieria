@@ -108,6 +108,15 @@ impl<T: Sample> Picture<T> {
         self.filtered.load(Ordering::Acquire) == self.rows.len()
     }
 
+    /// The bits its rows took, once it is [`Picture::coded`].
+    pub(crate) fn bits(&self) -> u64 {
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| row.bytes.get().map_or(0, Vec::len));
+        8 * rows.sum::<usize>() as u64
+    }
+
     /// The picture's NAL unit, once it is [`Picture::coded`].
     pub(crate) fn unit(&self, out: &mut Vec<u8>) {
         let rows: Vec<Vec<u8>> = self

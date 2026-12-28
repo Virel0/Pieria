@@ -187,6 +187,8 @@ pub struct Control {
     weights: f64,
     /// How many times its estimate a picture lately took, 1 or more.
     short: f64,
+    /// How many times the bits the model starts from a codec's pictures take.
+    codec: f64,
     /// Pictures given a quantiser since something new came.
     since: usize,
     scenes: Scenes,
@@ -213,10 +215,20 @@ impl Control {
             keys: 0.0,
             weights: 0.0,
             short: 1.0,
+            codec: 1.0,
             since: 0,
             scenes: Scenes::default(),
             stream: None,
             base: None,
+        }
+    }
+
+    /// The same for a codec whose pictures take `times` the bits of H.264's at the same cost
+    /// and quantiser, before the model has learnt what they take.
+    pub fn of_codec(self, times: f64) -> Self {
+        Self {
+            codec: times,
+            ..self
         }
     }
 
@@ -284,7 +296,7 @@ impl Control {
         let cost = load.cost * times(load.role, qp);
         if let Some(learnt) = self.learnt.get_mut(place(load.role)) {
             let before = learnt.unwrap_or(Learnt {
-                bits: BEGIN * cost * of(&FACTORS, load.role),
+                bits: BEGIN * cost * of(&FACTORS, load.role) * self.codec,
                 cost: BEGIN * cost,
             });
             *learnt = Some(Learnt {
@@ -318,11 +330,11 @@ impl Control {
 
     /// The factor of a role no picture has had: P pictures' in proportion, if they are known.
     fn unlearnt(&self, role: Role) -> f64 {
-        let own = of(&FACTORS, role);
+        let own = of(&FACTORS, role) * self.codec;
         let [_, p, ..] = &self.learnt;
         match p {
             Some(p) if p.cost > 0.0 && role != Role::Key => {
-                own * p.bits / (p.cost * of(&FACTORS, Role::P))
+                own * p.bits / (p.cost * of(&FACTORS, Role::P) * self.codec)
             }
             _ => own,
         }

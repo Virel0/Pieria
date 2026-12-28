@@ -115,17 +115,43 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   strip of its own with its sides repeated, so no `unsafe` is needed to read one picture while
   another is written.
 - **Shared with `pieria-h264enc`,** in the crate `pieria-videnc`: the bit writer with its
-  Exp-Golomb codes and emulation prevention bytes, and the chain that does rows' work in order.
-  The H.264 encoder's stored checksums hold with them. Its rate control, look ahead, row flow
-  and sources are not shared yet, and can't be moved as they are: the look ahead reads its
-  source a macroblock of 16 at a time through that crate's own vector code, its sources are 8-bit
-  NV12, and the flow is written around its pictures and rows. The rate control depends only on a
-  picture's role, its size and the coarsest quantiser, and moves to `pieria-videnc` first, when
-  this encoder gets its bit-rate control; the look ahead follows with the kernels it needs, read
-  through a trait for blocks of samples instead of macroblocks, and at 10 bits fed the samples'
-  high 8 bits. Tables from the specification that `pieria-hevc` also holds (the transform
-  matrix, the context variables' first values, the scans) are copied: the decoder's are private,
-  and a crate for both is the cleaner end.
+  Exp-Golomb codes and emulation prevention bytes, the chain that does rows' work in order, and
+  the rate control, which depends only on a picture's role, its size in bits and the coarsest
+  quantiser. The H.264 encoder's stored checksums hold with them, nine film streams at a
+  constant quantiser and at two rates are the same bytes as before the rate control moved, and
+  its instructions are within 0.1 %. Its look ahead, row flow and sources are not shared: the
+  look ahead reads its source a macroblock of 16 at a time through that crate's own vector
+  code, its sources are 8-bit NV12, and the flow is written around its pictures and rows.
+  Tables from the specification that `pieria-hevc` also holds (the transform matrix, the
+  context variables' first values, the scans) are copied: the decoder's are private, and a
+  crate for both is the cleaner end.
+- **To a bit rate** (`Rate::Bits`, a target with a decoder's most and buffer) each picture takes
+  the quantiser the shared rate control gives it from its cost and the costs of those that
+  wait, and the control hears each picture's size once it is coded, at most seven pictures
+  late, so the bytes don't depend on the threads. The control starts from 0.7 times the bits it
+  takes H.264's pictures to cost, and learns the rest.
+- **A look ahead of its own, for now:** each picture as it comes, at half its size and 8 bits (the
+  high 8 of 10), costs what `pieria-h264enc`'s look ahead would have it cost, 64 times
+  `log2(1 + left / D)` for each 16x16, predicted from itself (its mean, or the samples above or
+  to the left repeated) and from the picture before by a search of 12 samples. Sharing that
+  encoder's look ahead means taking it apart from its macroblocks and its vector code, which
+  is more than this round held; the costs are defined the same so that one can replace the
+  other.
+- **A new scene starts with a key picture where the stream is held to a rate:** a picture that
+  predicting from the one before saves under a tenth of, where that cost half as much for the
+  picture before or saved a fifth more of it. A minute of film got 22 such pictures beside its
+  ten forced ones, where libx265 made 24; without the second condition it got 76, as fast motion
+  looks like a cut to a search of 12 samples. At a constant quantiser only the pictures asked
+  for are key pictures, as the recorded streams have it: there the four excerpts took 1.9 %
+  fewer bits with scene cuts, the one from 700 seconds 8.8 % fewer.
+- **Not there yet, of what a rate needs:** a picture isn't held to the bits it may take while it
+  is coded, so noise at the coarsest quantiser runs a decoder's buffer empty, and a hard cut
+  nearly does; that needs quantiser deltas in the stream and a way past the coarsest quantiser,
+  as `pieria-h264enc` has. Nor are there quantisers that follow a block's detail or what is
+  predicted from it, runs of B pictures chosen by content, start vectors from the look ahead,
+  or a constant-quality mode with a cap. A minute of film comes 2 to 6 % short of its rate where
+  the target is also the most a decoder takes in; `pieria-h264enc` comes 3 to 5 % short on the
+  same minute, so the shortfall is the shared control's with such a rate.
 - **Hostile input:** sizes, bit depths, rates and counts a caller gives are checked, a picture
   must fit `pieria_core::Limits`' largest allocation and a level of annex A, and a frame of
   another size is refused. The `hevc_encode` fuzz target codes small pictures from any bytes
@@ -149,11 +175,13 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   mending it costs more than it gains. No fault was found; the jobs have a key picture every six
   seconds.
 - **Not guarded:** a level's limit on a picture's bits, which a constant quantiser can't promise.
-- **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-kernels.md`): on four film
-  excerpts at 1280x544 it takes 2.6 % more bits than libx265 `veryfast` at the same SSIM, between
-  16.5 % fewer and 24.9 % more, with about a seventh of its memory. On aarch64 with 12 threads
-  it takes 0.4 to 1.1 times the wall time, and 1.4 times at 1920x816; on a low-power x86-64
-  machine with 4 it takes 1.4 to 1.9 times, so the speed rule isn't met there.
+- **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-rate.md`): at a constant
+  quantiser, on four film excerpts at 1280x544 it takes 2.6 % more bits than libx265 `veryfast`
+  at the same SSIM, with about a seventh of its memory; on aarch64 with 12 threads it takes 0.4
+  to 1.1 times the wall time, and on a low-power x86-64 machine with 4 it takes 1.4 to 1.9
+  times, so the speed rule isn't met there. To a rate, a minute of film at 1920x816 and 2, 4 and
+  8 Mbit/s comes out at SSIM 0.9873, 0.9920 and 0.9947 against libx265's 0.9892, 0.9929 and
+  0.9953, in 1.1 to 1.7 times its wall time on aarch64 and a fifth of its memory.
 - **The excerpt from 700 seconds is a quarter worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
@@ -163,16 +191,16 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   5.1 and 3.0 %, and weighted prediction changes nothing on either. So scene cuts and quality
   for what others are predicted from come with the look ahead, and sample adaptive offset is
   the first tool after it.
-- **What comes next,** in order. Bit-rate control: the rate control moved to `pieria-videnc` and
-  given this encoder's factors, quantiser deltas in the stream, the look ahead for runs, scene
-  cuts and costs; the hard part is a look ahead both encoders can read, and holding a cap
-  within a picture when rows are coded apart. Speed on x86-64, where a third of the time is
-  still interpolation: the second pass of a block filtered both ways is three times slower
-  there than the first, and no step tried since gained 3 %; a look-ahead vector to start
-  searches from; and fewer sizes tried, which the bits allow little of now. Then the tools
-  above that pay, sample adaptive offset and vectors from the picture before first; the
-  `medium` job with a constant-quality mode, HDR colour description and mastering messages;
-  and the command line.
+- **What comes next,** in order. Holding a picture to its bits: quantiser deltas by coding tree
+  block, steered by the rows above as far as the wave has them, and a way past the coarsest
+  quantiser; then the buffer model as a test over a hard cut, a fade, black and noise. Quality
+  where it pays: finer quantisers for what later pictures are predicted from, which is worth
+  8 to 12 % to libx265 on the excerpts, and for smooth blocks; sample adaptive offset, worth
+  5 %. The look ahead shared with `pieria-h264enc`, with runs of B pictures by content and
+  start vectors for the searches. A constant-quality mode with a cap, the `medium` job with HDR
+  colour description and mastering messages, and the command line. Speed on x86-64, where a
+  third of the time is interpolation: a kernel that takes a whole block, its rows interleaved
+  for sums of products in pairs, is the next thing to try.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
 apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own

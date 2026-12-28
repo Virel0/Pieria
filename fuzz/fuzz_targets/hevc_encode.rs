@@ -1,6 +1,6 @@
 //! Encodes any bytes as a few small pictures with `pieria-hevcenc`, at a size, bit depth,
-//! quantiser, frame rate and count of B pictures the first bytes choose, with key pictures where
-//! they say, and decodes the stream with Pieria's own decoder: nothing panics, the decoder finds
+//! quantiser or bit rate, frame rate and count of B pictures the first bytes choose, with key
+//! pictures where they say, and decodes the stream with Pieria's own decoder: nothing panics, the decoder finds
 //! nothing wrong, its frames are the encoder's reconstruction, pictures asked for as key ones
 //! are, and coding the frames again on 2 to 5 threads gives the same bytes. Each picture is its
 //! bytes, or the one before moved and changed by some of them, so that motion is searched and
@@ -43,12 +43,26 @@ fuzz_target!(|data: &[u8]| {
     };
     // The top bit of `qp`: ten bits a sample.
     let ten = qp & 0x80 != 0;
+    // The other seven bits: a quantiser, or from 52 on a bit rate, with a cap of up to twice
+    // it and a buffer of one to eight pictures of that.
+    let (num, den) = (1 + u32::from(keys) * 1000, 1001);
+    let rate = match qp & 0x7F {
+        qp @ 0..52 => Rate::Quantiser(qp),
+        high => {
+            let each = 20 * u64::from(high - 51).pow(2);
+            let target = (each * u64::from(num) / u64::from(den)).max(1);
+            let most = target * (1 + u64::from(step & 1));
+            let pictures = 1 + u64::from(step >> 1 & 7);
+            let buffer = pictures * (most * u64::from(den) / u64::from(num) + 1);
+            Rate::Bits { target, most, buffer }
+        }
+    };
     let settings = Settings {
         width: 16 + 2 * u32::from(a % 60),
         height: 16 + 2 * u32::from(b % 60),
         bit_depth: if ten { 10 } else { 8 },
-        frame_rate: (1 + u32::from(keys) * 1000, 1001),
-        rate: Rate::Quantiser((qp & 0x7F) % 52),
+        frame_rate: (num, den),
+        rate,
         between: form >> 5 & 3,
         reconstruction: true,
         sample_aspect_ratio: (step & 1 == 1).then_some([u16::from(a) + 1, u16::from(b) + 1]),
@@ -84,7 +98,9 @@ fuzz_target!(|data: &[u8]| {
     let coded = encoded(settings, 1, keys, &raw).unwrap();
     assert_eq!(coded.len(), raw.len());
     let asked = |n: u64| n == 0 || keys >> (n % 8) & 1 == 1;
-    assert!(coded.iter().all(|c| c.key == asked(c.number)));
+    // Held to a rate, new scenes start with key pictures too.
+    let held = matches!(rate, Rate::Bits { .. });
+    assert!(coded.iter().all(|c| c.key == asked(c.number) || (c.key && held)));
     let threads = 2 + usize::from(form >> 2 & 3);
     assert!(encoded(settings, threads, keys, &raw).unwrap() == coded);
 
