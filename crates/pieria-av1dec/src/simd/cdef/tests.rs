@@ -168,11 +168,6 @@ fn a_block_of_bytes_filtered_is_the_twin_s() {
             both::<4, true, false>(&window, height, &pri, &sec);
             both::<4, false, true>(&window, height, &pri, &sec);
         }
-        let mut got = [0; SIDE];
-        let left = [random.below(256) as u8, random.below(256) as u8];
-        join_bytes(&mut got, left, &window[3]);
-        assert_eq!((got[0], got[1]), (left[0], left[1]));
-        assert_eq!(got[2..], window[3][2..]);
     }
 }
 
@@ -190,33 +185,5 @@ fn the_costs_of_a_block_s_directions_are_the_twin_s() {
             })
         });
         assert_eq!(costs(&rows), costs_twin(&rows), "{rows:?}");
-    }
-}
-
-#[test]
-fn rows_carried_are_the_twin_s() {
-    let mut random = Random(0x1f83_d9ab_fb41_bd6b);
-    for round in 0..if cfg!(miri) { 20 } else { 2000 } {
-        let stride = SIDE + random.below(9) as usize;
-        // In every fourth round the lines end before the rows do.
-        let len = 7 * stride + SIDE - if round % 4 == 0 { 1 + 2 * stride } else { 0 };
-        let lines: Vec<u8> = (0..len).map(|_| random.below(256) as u8).collect();
-        let own = [(); 8].map(|()| [(); SIDE].map(|()| random.below(256) as u8));
-        for w in [4, 8] {
-            let (mut got, mut want) = (own, own);
-            carry_bytes(&mut got, w, &lines, stride);
-            carry_twin(&mut want, w, &lines, stride);
-            assert_eq!(got, want);
-            assert_eq!(got[4][..2], own[4][w..w + 2]);
-            assert_eq!(got[4][2..], lines[4 * stride + 2..4 * stride + SIDE]);
-        }
-        let words: Vec<u16> = lines.iter().map(|&s| u16::from(s) * 251 + 7).collect();
-        let own = own.map(|row| row.map(|s| u16::from(s) * 241 + 3));
-        for w in [4, 8] {
-            let (mut got, mut want) = (own, own);
-            carry_words(&mut got, w, &words, stride);
-            carry_twin(&mut want, w, &words, stride);
-            assert_eq!(got, want);
-        }
     }
 }

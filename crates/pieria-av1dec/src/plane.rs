@@ -10,7 +10,7 @@ use pieria_core::{Error, Limits};
 use crate::picture::Either;
 use crate::pool::{Pool, Pools};
 use crate::shared::Rest;
-use crate::simd::cdef::{SIDE, Window, carry_bytes, carry_words};
+use crate::simd::cdef::Window;
 use crate::simd::interp::Source;
 
 mod grid;
@@ -29,9 +29,6 @@ pub(crate) trait Sample:
     fn narrow(v: i16) -> Self;
     /// The window `of`, whichever its samples are.
     fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>>;
-    /// Fills the rows `own` from `lines`, where they lie `stride` apart, but for the first two
-    /// samples of each, which are those it had at `w`.
-    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize);
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
     /// The samples `row`, whichever they are.
@@ -54,11 +51,6 @@ impl Sample for u8 {
     #[inline(always)]
     fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>> {
         Either::Bytes(of)
-    }
-
-    #[inline(always)]
-    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
-        carry_bytes(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -90,11 +82,6 @@ impl Sample for u16 {
     #[inline(always)]
     fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>> {
         Either::Words(of)
-    }
-
-    #[inline(always)]
-    fn carry(own: &mut [[Self; SIDE]], w: usize, lines: &[Self], stride: usize) {
-        carry_words(own, w, lines, stride);
     }
 
     fn pool(pools: &Pools) -> &Pool<Self> {
@@ -251,6 +238,13 @@ impl<T: Sample> Plane<T> {
     pub(crate) fn from(&self, x: usize, y: usize) -> Option<(&[T], usize)> {
         let at = self.place(y).filter(|_| x < self.width)?;
         Some((self.data.get(at + x..)?, self.width))
+    }
+
+    /// As [`Plane::from`], to write.
+    #[inline]
+    pub(crate) fn rest_mut(&mut self, x: usize, y: usize) -> Option<(&mut [T], usize)> {
+        let at = self.place(y).filter(|_| x < self.width)?;
+        Some((self.data.get_mut(at + x..)?, self.width))
     }
 
     /// The sample at (`x`, `y`), 0 outside the plane.

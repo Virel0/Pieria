@@ -108,7 +108,14 @@ pub fn cdef_bytes(
         c: &CdefBytes,
         height: usize,
     ) -> [Vec<u8>; 2] {
-        let places = c.places.map(|[down, across]| down * 16 + across);
+        let places = c
+            .places
+            .map(|[down, across]| down * cdef::SIDE as isize + across);
+        // The block as a window's first, with nothing after it.
+        let mut window = [[0; cdef::SIDE]; 12];
+        for (to, from) in window.iter_mut().zip(&c.window) {
+            to.iter_mut().zip(from).for_each(|(to, &s)| *to = s);
+        }
         let [near, far, before, before_far, after, after_far] = places;
         let pri = Taps {
             places: [[near], [far]],
@@ -124,8 +131,8 @@ pub fn cdef_bytes(
         };
         let mut out = [[[0; 8]; 8]; 2];
         let [vector, twin] = &mut out;
-        cdef::filter_bytes::<W, PRI, SEC>(&c.window, height, &pri, &sec, vector);
-        cdef::filter_bytes_twin::<W, PRI, SEC>(&c.window, height, &pri, &sec, twin);
+        cdef::filter_bytes::<W, PRI, SEC>(&window, height, &pri, &sec, vector);
+        cdef::filter_bytes_twin::<W, PRI, SEC>(&window, height, &pri, &sec, twin);
         out.map(|rows| {
             let rows = rows.iter().take(height);
             rows.flat_map(|row| row.iter().take(W).copied()).collect()
@@ -144,30 +151,6 @@ pub fn cdef_bytes(
 /// The costs of the CDEF direction process for a block of samples of 8 bits, less 128.
 pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
     [cdef::costs(rows), cdef::costs_twin(rows)]
-}
-
-/// A row of samples but for its first two, which are `left`.
-pub fn joined(left: [u8; 2], row: &[u8; 16]) -> [[u8; 16]; 2] {
-    let mut out = [[0; 16]; 2];
-    for to in &mut out {
-        [to[14], to[15]] = left;
-    }
-    let [vector, twin] = &mut out;
-    cdef::carry_bytes(std::array::from_mut(vector), 14, row, 16);
-    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
-    out
-}
-
-/// [`joined`] for a row of 16-bit samples.
-pub fn joined_words(left: [u16; 2], row: &[u16; 16]) -> [[u16; 16]; 2] {
-    let mut out = [[0; 16]; 2];
-    for to in &mut out {
-        [to[14], to[15]] = left;
-    }
-    let [vector, twin] = &mut out;
-    cdef::carry_words(std::array::from_mut(vector), 14, row, 16);
-    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
-    out
 }
 
 /// What the loop filter leaves of the lines across an edge at eight places, the first eight

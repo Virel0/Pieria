@@ -4,16 +4,14 @@ use std::arch::aarch64::{
     int8x16_t, int16x8_t, uint8x16_t, uint16x8_t, vabdq_u8, vabdq_u16, vaddq_s8, vaddq_s16,
     vcgtq_u16, vcltq_u8, vcombine_s8, vcombine_u8, vcombine_u16, vcreate_u8, vcreate_u16,
     vdupq_n_s8, vdupq_n_s16, vdupq_n_u8, vdupq_n_u16, veorq_s8, veorq_s16, vextq_u16, vget_low_s8,
-    vld1q_u8, vmaxq_s16, vmaxq_u8, vminq_s16, vminq_u8, vminq_u16, vmlal_high_s8, vmlal_s8,
-    vmlaq_n_s16, vqmovn_s16, vqsubq_u8, vqsubq_u16, vreinterpretq_s8_u8, vreinterpretq_s16_u16,
-    vreinterpretq_u8_u16, vreinterpretq_u16_s16, vreinterpretq_u16_u8, vreinterpretq_u16_u32,
-    vreinterpretq_u32_u16, vrshrq_n_s16, vsetq_lane_u16, vsetq_lane_u32, vshlq_u8, vshlq_u16,
-    vsqaddq_u8, vsraq_n_s16, vst1q_u8, vsubq_s8, vsubq_s16,
+    vgetq_lane_u32, vgetq_lane_u64, vmaxq_s16, vmaxq_u8, vminq_s16, vminq_u8, vminq_u16,
+    vmlal_high_s8, vmlal_s8, vmlaq_n_s16, vqmovn_s16, vqsubq_u8, vqsubq_u16, vreinterpretq_s8_u8,
+    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vreinterpretq_u32_u8, vreinterpretq_u64_u8,
+    vrshrq_n_s16, vshlq_u8, vshlq_u16, vsqaddq_u8, vsraq_n_s16, vsubq_s8, vsubq_s16,
 };
 
-use super::super::cdef::{Block, REACH, Rows, SIDE, Taps, Window, samples};
+use super::super::cdef::{Block, Out, REACH, Rows, SIDE, Taps, Window, samples};
 use super::{load, store};
-use crate::util::at;
 
 /// Four samples as a number.
 #[inline(always)]
@@ -137,10 +135,11 @@ pub(in super::super) fn filter<const W: usize, const PRI: bool, const SEC: bool>
 /// The samples of a window that lie one step from each of a block's.
 type Moved = [u8; 7 * SIDE + 8];
 
-/// The samples of `window` that lie `step` from those of its block, in rows [`SIDE`] apart.
+/// The samples of `window` that lie `step` from those of the block `x` across, in rows
+/// [`SIDE`] apart.
 #[inline(always)]
-fn moved(window: &Window<u8>, step: isize) -> &Moved {
-    let at = (REACH * SIDE + REACH).wrapping_add_signed(step);
+fn moved(window: &Window<u8>, x: usize, step: isize) -> &Moved {
+    let at = (REACH * SIDE + x).wrapping_add_signed(step);
     let from = window.as_flattened().get(at..);
     from.and_then(|from| from.first_chunk())
         .unwrap_or(const { &[0; 7 * SIDE + 8] })
@@ -232,21 +231,40 @@ impl TakenBytes {
     }
 }
 
-/// [`super::super::cdef::filter_bytes`] with NEON.
+/// The rows of `v`, two of 8 samples or four of 4, into `out` from row `row` on.
+#[inline]
+#[target_feature(enable = "neon")]
+fn put<const W: usize>(out: &mut Out<'_, u8>, row: usize, v: uint8x16_t) {
+    if W == 8 {
+        let v = vreinterpretq_u64_u8(v);
+        out.put(row, vgetq_lane_u64::<0>(v).to_le_bytes());
+        out.put(row + 1, vgetq_lane_u64::<1>(v).to_le_bytes());
+    } else {
+        let v = vreinterpretq_u32_u8(v);
+        out.put(row, vgetq_lane_u32::<0>(v).to_le_bytes());
+        out.put(row + 1, vgetq_lane_u32::<1>(v).to_le_bytes());
+        out.put(row + 2, vgetq_lane_u32::<2>(v).to_le_bytes());
+        out.put(row + 3, vgetq_lane_u32::<3>(v).to_le_bytes());
+    }
+}
+
+/// [`super::super::cdef::filter_bytes_at`] with NEON.
+#[inline(never)]
 #[target_feature(enable = "neon")]
 pub(in super::super) fn filter_bytes<const W: usize, const PRI: bool, const SEC: bool>(
     window: &Window<u8>,
+    x: usize,
     height: usize,
     pri: &Taps<1>,
     sec: &Taps<2>,
-    out: &mut [[u8; 8]; 8],
+    out: &mut Out<'_, u8>,
 ) {
-    let block = moved(window, 0);
-    let both = |place: isize| [moved(window, place), moved(window, -place)];
+    let block = moved(window, x, 0);
+    let both = |place: isize| [moved(window, x, place), moved(window, x, -place)];
     let pri_from = pri.places.map(|places| places.map(both));
     let sec_from = sec.places.map(|places| places.map(both));
     let rows = 16 / W;
-    for (i, out) in out.chunks_exact_mut(rows).enumerate().take(height / rows) {
+    for i in 0..(height / rows).min(W / 2) {
         let x = sixteen::<W>(block, i);
         let mut taken = TakenBytes {
             x,
@@ -270,55 +288,6 @@ pub(in super::super) fn filter_bytes<const W: usize, const PRI: bool, const SEC:
         if PRI && SEC {
             filtered = vmaxq_u8(vminq_u8(filtered, taken.max), taken.min);
         }
-        let mut bytes = [0; 16];
-        // SAFETY: the array holds the 16 bytes written.
-        unsafe { vst1q_u8(bytes.as_mut_ptr(), filtered) };
-        for (out, row) in out.iter_mut().zip(bytes.as_chunks::<W>().0) {
-            if let Some(out) = out.first_chunk_mut() {
-                *out = *row;
-            }
-        }
-    }
-}
-
-/// [`super::super::cdef::carry_bytes`] with NEON.
-#[target_feature(enable = "neon")]
-pub(in super::super) fn carry(own: &mut [[u8; SIDE]], w: usize, lines: &[u8], stride: usize) {
-    for (i, to) in own.iter_mut().enumerate() {
-        let row = lines.get(i * stride..).and_then(|row| row.first_chunk());
-        let Some(row): Option<&[u8; SIDE]> = row else {
-            return;
-        };
-        let left = u16::from_le_bytes([at(to, w), at(to, w + 1)]);
-        // SAFETY: the array holds the 16 bytes read.
-        let row = vreinterpretq_u16_u8(unsafe { vld1q_u8(row.as_ptr()) });
-        let joined = vreinterpretq_u8_u16(vsetq_lane_u16::<0>(left, row));
-        // SAFETY: the array holds the 16 bytes written.
-        unsafe { vst1q_u8(to.as_mut_ptr(), joined) };
-    }
-}
-
-/// [`super::super::cdef::carry_words`] with NEON.
-#[target_feature(enable = "neon")]
-pub(in super::super) fn carry_words(
-    own: &mut [[u16; SIDE]],
-    w: usize,
-    lines: &[u16],
-    stride: usize,
-) {
-    for (i, to) in own.iter_mut().enumerate() {
-        let row = lines.get(i * stride..).and_then(|row| row.first_chunk());
-        let Some(row): Option<&[u16; SIDE]> = row else {
-            return;
-        };
-        let left = u32::from(at(to, w)) | u32::from(at(to, w + 1)) << 16;
-        let (([first, last], _), ([to_first, to_last], _)) =
-            (row.as_chunks::<8>(), to.as_chunks_mut::<8>())
-        else {
-            return;
-        };
-        let joined = vsetq_lane_u32::<0>(left, vreinterpretq_u32_u16(load(first)));
-        store(to_first, vreinterpretq_u16_u32(joined));
-        *to_last = *last;
+        put::<W>(out, i * rows, filtered);
     }
 }
