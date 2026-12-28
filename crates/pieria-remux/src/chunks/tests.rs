@@ -115,3 +115,30 @@ fn a_chunk_isnt_held_for_a_track_that_stopped() {
     // The last frame of sound lasts as long as the one before.
     assert_eq!(times(&out[0].audio), [(0, 21), (21, 21)]);
 }
+
+#[test]
+fn sound_that_goes_on_alone_isnt_held_to_the_end() {
+    let ms = Clock { timescale: 1000 };
+    let mut chunker = Chunker::new().waiting_at_most(2, (ms, Some(ms)));
+    let mut out = chunker.push(0, video(0, 0, true));
+    let mut most = 0;
+    for at in (0..600_000).step_by(100) {
+        out.extend(chunker.push(0, audio(at)));
+        let held = chunker.open.iter().map(|(_, c)| c.audio.len()).sum();
+        most = most.max(held);
+    }
+    assert!((600..610).contains(&most), "about a minute's: {most}");
+    out.extend(chunker.finish());
+    assert_eq!(out.iter().map(|c| c.audio.len()).sum::<usize>(), 6000);
+    assert_eq!(out[0].video.len(), 1);
+    assert!(out[1..].iter().all(|c| c.video.is_empty()));
+    // With video all along, a chunk is as long as its keyframe's pictures.
+    let mut chunker = Chunker::new().waiting_at_most(2, (ms, Some(ms)));
+    let mut out = Vec::new();
+    for at in (0..200_000).step_by(100) {
+        out.extend(chunker.push(0, video(at, at, at == 0)));
+        out.extend(chunker.push(0, audio(at)));
+    }
+    out.extend(chunker.finish());
+    assert_eq!(out.len(), 1);
+}

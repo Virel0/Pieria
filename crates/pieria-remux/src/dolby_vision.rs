@@ -6,7 +6,7 @@
 use pieria_core::Error;
 use pieria_fmp4::DolbyVision;
 use pieria_headers::dolby_vision::{self, DolbyVisionConfig, rpu};
-use pieria_probe::Codec;
+use pieria_probe::{Codec, Details};
 
 use crate::{File, Packet, Role, Streams, Tracks};
 
@@ -31,6 +31,13 @@ impl To81 {
     ) -> Result<Option<Self>, Error> {
         if !streams.dolby_vision_to_81 || streams.video.codec != Codec::Hevc {
             return Ok(None);
+        }
+        let described =
+            matches!(&streams.video.details, Details::Video(v) if v.dolby_vision.is_some());
+        if matches!(file, File::Ts(_)) && described {
+            return Err(unsupported(
+                "converting Dolby Vision from a transport stream",
+            ));
         }
         if other_layer_track(file, tracks.video) {
             return Err(unsupported(

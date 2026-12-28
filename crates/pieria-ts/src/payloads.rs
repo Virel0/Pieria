@@ -140,7 +140,7 @@ pub fn each_payload<S: Source + ?Sized>(
 
 /// Calls `each` with every PES packet of stream `pid` that starts in the transport packets
 /// starting within `bytes` of the file, in file order, as [`each_payload`] does for the whole
-/// file: for reading a stretch from a seek point. `bytes.start` is rounded down to a packet's
+/// file: for reading a stretch from a seek point. `bytes.start` inside a packet stands for its
 /// start. The last packet that starts before `bytes.end` is completed from the packets after it.
 /// `each` is also told whether the PES packet's first transport packet marks it a random access
 /// point, as a muxer marks a keyframe.
@@ -187,6 +187,8 @@ impl Lane {
         each: &mut impl FnMut(&Payload, Arrival) -> Result<ControlFlow<()>, Error>,
     ) -> Result<ControlFlow<()>, Error> {
         let Some(mut o) = self.open.take() else {
+            // What was lost is of a packet already handed over, or one whose start was lost too.
+            self.broken = false;
             return Ok(ControlFlow::Continue(()));
         };
         if o.declared > 0 {
@@ -262,8 +264,7 @@ pub fn each_payload_of<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(&Payload, Arrival) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    let size = ts.packet_size.max(1);
-    let from = bytes.start / size * size;
+    let from = Framing::of(ts).packet_at(source, bytes.start)?;
     let lane = |&pid: &u16| Lane {
         pid,
         open: None,

@@ -34,6 +34,9 @@ pub struct Chunk {
     pub audio: Vec<Frame>,
 }
 
+/// How many seconds of sound a chunk takes where the video has stopped.
+const ALONE: i64 = 60;
+
 /// Groups placed frames into chunks.
 #[derive(Debug, Default)]
 pub struct Chunker {
@@ -72,6 +75,7 @@ impl Chunker {
             && self.waiting[0].is_none()
             && self.open.back().is_some_and(|(_, c)| c.segment == segment);
         let starts_chunk = self.open.is_empty()
+            || self.sound_alone(&packet)
             || (packet.role == Role::Video && packet.keyframe && !leading_audio)
             || self.open.back().is_some_and(|(_, c)| c.segment != segment);
         if starts_chunk {
@@ -105,6 +109,20 @@ impl Chunker {
             self.file(chunk, previous, duration);
         }
         self.complete()
+    }
+
+    /// Whether `packet` is sound more than [`ALONE`] seconds into a chunk whose video has stopped,
+    /// where nothing is to wait for the video: the chunk would hold the rest of the file.
+    fn sound_alone(&self, packet: &Packet) -> bool {
+        let Some((_, [_, clock])) = self.wait else {
+            return false;
+        };
+        let first = (self.open.back()).and_then(|(_, c)| c.audio.first());
+        packet.role == Role::Audio
+            && self.waiting[0].is_none()
+            && first.is_some_and(|f| {
+                packet.dts.saturating_sub(f.dts) > ALONE.saturating_mul(i64::from(clock.timescale))
+            })
     }
 
     /// Files the frame the other track waits with, where one of track `track` decoded at `dts`

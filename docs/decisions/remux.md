@@ -144,7 +144,9 @@ byte for byte, less its service table, but for a tick (1/90,000 s) in some times
   frame's own time, not where the last ended.
 - **Pictures** go into MPEG-TS as they're stored, with a delimiter where one is missing. The
   parameter sets in force are put into a keyframe sent without any, as a segment is played from
-  there; a later run at such a keyframe reads from the last one that has them. Pictures before the
+  there; a later run at such a keyframe reads from the last whole one that has every kind. The sets
+  put in may come to the file's own size, and past that the copy ends with status 5: a small file
+  could name megabytes of them and have them copied into each of its keyframes. Pictures before the
   file's first keyframe are left out and the audio beside them kept, as ffmpeg does.
 - **fMP4** has the first keyframe's sets in its setup, and any other set later is status 4. HEVC's
   samples leave their sets out, as `hvc1` asks and ffmpeg does.
@@ -157,13 +159,16 @@ byte for byte, less its service table, but for a tick (1/90,000 s) in some times
   that lost bytes are left out. The ones after them are early by what was lost until the next
   stated time, as in ffmpeg's copy.
 - **Memory**: a track waits at most 5 seconds for the other, so one that stops doesn't keep the
-  rest of the file in memory.
+  rest of the file in memory. Where the video has stopped, the sound goes on in chunks of a minute.
+- **Bytes lost or added** part way, as a damaged download has, are stepped over: the packets are
+  found again where three follow one another.
 - **Status 4** remains for DTS, TrueHD, LPCM and Opus copied, ADTS with a checksum, LATM and MPEG
   audio layers I and II into fMP4, audio whose setup changes part way into fMP4, E-AC-3 of fewer
-  than six blocks a frame into fMP4, `--dolby-vision` on a stream that has it, the audio alone,
+  than six blocks a frame into fMP4, `--dolby-vision` on a stream that has it (into MPEG-TS only `--dolby-vision-81`), the audio alone,
   other video, and program streams. Audio that can't be copied can still be made anew.
 - **Not done**: audio made anew in a later run is decoded from the file's start, as `transcode`
-  does with transport streams. The copied tracks aren't read from there.
+  does with transport streams. The copied tracks aren't read from there. A transport packet sent
+  twice, as the standard allows, is copied twice: streams that never count their packets look alike.
 
 Why: Melete serves a session's segments from whichever copy made them, so a segment has to be the
 same whether the copy started with the file or at a seek. ffmpeg's restart breaks that for open

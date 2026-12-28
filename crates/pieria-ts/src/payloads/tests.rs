@@ -327,3 +327,25 @@ fn reads_several_streams_at_once_and_says_where_packets_are_missing() {
     of(&[256, 257], 3, &mut got);
     assert_eq!(got, all[..3]);
 }
+
+#[test]
+fn what_was_lost_before_a_whole_packet_doesnt_mark_it() {
+    // PES packets that say how long they are, each complete before the next starts, then the
+    // counter jumps, as where recordings are joined.
+    let whole = |counter: u8, fill: u8| {
+        let data = [&pes_start(0xE0, 8 + 20)[..], &[fill; 20]].concat();
+        let mut p = packet(256, true, false, &data);
+        p[3] |= counter;
+        p
+    };
+    let data = [whole(0, 1), whole(1, 2), whole(9, 3), whole(10, 4)].concat();
+    let mut got = Vec::new();
+    let all = 0..u64::MAX;
+    let limits = Limits::default();
+    each_payload_of(&data, &ts(&[256]), &[256], all, &limits, |p, how| {
+        got.push((p.data[0], p.data.len(), how.broken));
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(got, [1, 2, 3, 4].map(|n| (n, 20, false)));
+}

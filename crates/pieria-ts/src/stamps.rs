@@ -48,5 +48,12 @@ impl Stamps {
     /// Says that the first `bytes` of those kept were let go of.
     pub fn drop(&mut self, bytes: usize) {
         self.gone += bytes as u64;
+        // A frame that starts from here on is of the last packet that starts by then.
+        while self.held.get(1).is_some_and(|&(from, _)| from <= self.gone) {
+            self.held.pop_front();
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

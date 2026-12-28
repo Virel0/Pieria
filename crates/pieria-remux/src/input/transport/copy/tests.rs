@@ -345,3 +345,58 @@ fn other_copies_still_refuse_its_audio() {
         assert!(matches!(copy, Err(Error::Unsupported { .. })));
     }
 }
+
+#[test]
+fn a_later_run_starts_where_every_set_came_whole() {
+    let [sps, pps] = sets();
+    // The fourth second's keyframe has one set of the two; the fifth's none.
+    let with = |second: usize| match second {
+        0 | 2 => vec![sps.clone(), pps.clone()],
+        3 => vec![sps.clone()],
+        _ => Vec::new(),
+    };
+    let file = stream_of(&pictures(6, with), 90_000..90_000);
+    let same_from = |file: &[u8], second: usize| {
+        let (all, ended) = read(file, Form::Ts, None);
+        ended.unwrap();
+        let (later, ended) = read(file, Form::Ts, Some(all[second * 25].pts));
+        ended.unwrap();
+        assert!(later == all[second * 25..], "from second {second}");
+        assert!(nal::annex_b(&later[0].data).len() >= 4, "with its sets");
+    };
+    for second in 3..6 {
+        same_from(&file, second);
+    }
+    // The third second's keyframe spread over two transport packets, the second one lost: its
+    // sets may be cut short, so they come from the first's.
+    let mut large = pictures(6, with);
+    large[50].2.extend_from_slice(&[0x55; 400]);
+    let mut file = stream_of(&large, 90_000..90_000);
+    let limits = Limits::default();
+    let ts = pieria_ts::read(file.as_slice(), &limits).unwrap();
+    let time = 90_000 + 50 * 3600 + DELAY;
+    let key = transport_copy_start(file.as_slice(), &ts, 0x100, time, &limits).unwrap();
+    let lost = key.at as usize + 188;
+    file.drain(lost..lost + 188);
+    for second in 2..6 {
+        same_from(&file, second);
+    }
+}
+
+#[test]
+fn sets_put_into_keyframes_stop_at_the_files_size() {
+    let [sps, mut pps] = sets();
+    // A picture parameter set of 60,000 bytes, sent once, and 200 small keyframes without.
+    pps.extend_from_slice(&[0xFF; 60_000]);
+    let with = |second: usize| match second {
+        0 => vec![sps.clone(), pps.clone()],
+        _ => Vec::new(),
+    };
+    let mut all = pictures(200, with);
+    all.retain(|p| p.2.len() > 60_000 || (p.0 - 90_000) % 90_000 == 0);
+    let file = stream_of(&all, 90_000..90_000);
+    let (got, ended) = read(&file, Form::Ts, None);
+    assert!(matches!(ended, Err(Error::Invalid { .. })), "{ended:?}");
+    let copied: usize = got.iter().map(|p| p.data.len()).sum();
+    assert!(copied <= 2 * file.len(), "{copied} from {}", file.len());
+}

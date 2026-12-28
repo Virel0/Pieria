@@ -9,7 +9,9 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{h264, hevc, mpeg2, nal};
-use pieria_ts::{Payload, TransportStream, each_payload_between, first_pts_between};
+use pieria_ts::{
+    Arrival, Payload, TransportStream, each_payload_between, each_payload_of, first_pts_between,
+};
 
 use super::{Packet, Role, Start, Wanted};
 
@@ -85,18 +87,23 @@ fn is_keyframe(kind: u8, data: &[u8]) -> bool {
 }
 
 /// Whether `data`, of a stream of `kind`, holds the headers its pictures are decoded with: the
-/// sequence's. A stream may give them at its start alone, and decoding can't start at a keyframe
+/// sequence's, and in H.264 and HEVC every kind of parameter set. A stream may give them at its start alone, and decoding can't start at a keyframe
 /// without them.
 fn has_headers(kind: u8, data: &[u8]) -> bool {
     let head = data.get(..HEAD).unwrap_or(data);
-    let unit = |wanted: &dyn Fn(u8) -> bool| {
+    let units = |kind: &dyn Fn(u8) -> u8, wanted: &[u8]| {
         let units = nal::annex_b(head);
-        units.iter().any(|u| u.first().is_some_and(|&b| wanted(b)))
+        let has = |w: &u8| {
+            units
+                .iter()
+                .any(|u| u.first().is_some_and(|&b| kind(b) == *w))
+        };
+        wanted.iter().all(has)
     };
     match kind {
         MPEG2 => matches!(mpeg2::find_sequence(head), Ok(Some(_))),
-        H264 => unit(&|header| header & 0x1F == 7),
-        HEVC => unit(&|header| (header >> 1) & 0x3F == 33),
+        H264 => units(&|header| header & 0x1F, &[7, 8]),
+        HEVC => units(&|header| (header >> 1) & 0x3F, &[32, 33, 34]),
         _ => false,
     }
 }
@@ -197,7 +204,7 @@ pub(super) fn each<S: Source + ?Sized>(
 }
 
 /// Where to read video stream `id` from for the picture shown at `time` (in ticks on the file's
-/// timeline): its last keyframe shown at or before that which has the sequence's headers with it,
+/// timeline): its last whole keyframe shown at or before that which has the headers it's decoded with,
 /// or none where no such keyframe is.
 ///
 /// A transport stream has no index, so the place is found by halving the file, its times
@@ -218,14 +225,16 @@ pub fn transport_start<S: Source + ?Sized>(
         let from = end.saturating_sub(stretch);
         let mut found = None;
         let mut rises = Rises::default();
-        let look = |p: &Payload, marked: bool| {
+        let look = |p: &Payload, how: Arrival| {
             let Some(pts) = p.pts.map(|t| unwrapped(origin, t)) else {
                 return Ok(ControlFlow::Continue(()));
             };
             if !rises.next(pts, p.dts.map(|t| unwrapped(origin, t))) {
                 return Err(unsupported(JUMPS_BACK));
             }
-            if pts <= time && (marked || is_keyframe(kind, &p.data)) && has_headers(kind, &p.data) {
+            let keyframe = how.marked || is_keyframe(kind, &p.data);
+            // The headers of a picture that lost packets may be cut short.
+            if pts <= time && keyframe && !how.broken && has_headers(kind, &p.data) {
                 found = Some(Start {
                     at: p.offset,
                     keyframe_pts: pts,
@@ -233,7 +242,7 @@ pub fn transport_start<S: Source + ?Sized>(
             }
             Ok(ControlFlow::Continue(()))
         };
-        each_payload_between(source, ts, pid, from..end, limits, look)?;
+        each_payload_of(source, ts, &[pid], from..end, limits, look)?;
         if found.is_some() || from == 0 {
             return Ok(found);
         }

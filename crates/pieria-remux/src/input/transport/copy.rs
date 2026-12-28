@@ -216,6 +216,7 @@ pub fn each_transport_packet<S: Source + ?Sized>(
         started: false,
         stated: false,
         latest: None,
+        room: source.size().unwrap_or(u64::MAX),
         origin: origin(ts),
         limits: *limits,
     };
@@ -354,6 +355,9 @@ struct Pictures {
     stated: bool,
     /// When the last picture is decoded.
     latest: Option<i64>,
+    /// How many more bytes of parameter sets may be put into keyframes sent without them: as many
+    /// as the file has, so that a small file with long sets doesn't make a huge copy.
+    room: u64,
     origin: u64,
     limits: Limits,
 }
@@ -405,7 +409,7 @@ impl Pictures {
                 pieria_core::buffers::give(whole.data);
                 data
             }
-            Form::Ts if lacks_sets => self.with_sets(&units),
+            Form::Ts if lacks_sets => self.with_sets(&units)?,
             Form::Ts => whole.data,
         };
         Ok(Some(Packet {
@@ -452,7 +456,13 @@ impl Pictures {
 
     /// The access unit of `units` with the parameter sets in force after its delimiter, or first
     /// where it has none.
-    fn with_sets(&self, units: &[&[u8]]) -> Vec<u8> {
+    fn with_sets(&mut self, units: &[&[u8]]) -> Result<Vec<u8>, Error> {
+        let sets = self.sets.annex_b();
+        let len = u64::try_from(sets.len()).unwrap_or(u64::MAX);
+        self.room = self.room.checked_sub(len).ok_or(Error::Invalid {
+            at: 0,
+            what: "parameter sets that copied into each keyframe hold more bytes than the file",
+        })?;
         let delimiter = units.first().filter(|u| {
             u.first().is_some_and(|&b| match self.sets.coding {
                 Coding::H264 => b & 0x1F == 9,
@@ -464,12 +474,12 @@ impl Pictures {
             out.extend_from_slice(&[0, 0, 0, 1]);
             out.extend_from_slice(unit);
         }
-        out.extend_from_slice(&self.sets.annex_b());
+        out.extend_from_slice(&sets);
         for unit in units.iter().skip(usize::from(delimiter.is_some())) {
             out.extend_from_slice(&[0, 0, 0, 1]);
             out.extend_from_slice(unit);
         }
-        out
+        Ok(out)
     }
 }
 
