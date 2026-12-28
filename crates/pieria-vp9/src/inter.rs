@@ -5,7 +5,7 @@ pub(crate) mod taps;
 
 use taps::Block;
 
-use crate::picture::{Bands, Sample, Shared};
+use crate::picture::{Done, Sample, Shared};
 use crate::tables::filters::SUBPEL_FILTERS;
 use crate::util::{clip3, pair, row};
 
@@ -145,7 +145,7 @@ impl<'a, T> Rows<'a, T> {
 /// stands. They are the plane's own where one row of superblocks of it holds them all, a
 /// copy otherwise.
 fn window<'a, T: Sample>(
-    plane: &'a Bands<T>,
+    plane: &'a Done<T>,
     last: [usize; 2],
     [x0, y0]: [i64; 2],
     [wide, high]: [usize; 2],
@@ -189,7 +189,7 @@ fn window<'a, T: Sample>(
 /// The block inter prediction process (8.5.2.4) from a reference frame of the frame's
 /// size: the filters left out at a whole sample, where each is its middle tap alone.
 fn unscaled<T: Sample>(
-    plane: &Bands<T>,
+    plane: &Done<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -264,7 +264,7 @@ fn unscaled<T: Sample>(
 /// The block inter prediction process (8.5.2.4) as the specification words it, for a
 /// reference frame of any size.
 fn scaled<T: Sample>(
-    plane: &Bands<T>,
+    plane: &Done<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -321,7 +321,7 @@ fn scaled<T: Sample>(
 /// `plane` of the reference frame, whose last sample is at `last`, into the rows of `dst`,
 /// `stride` apart.
 pub(crate) fn block<T: Sample>(
-    plane: &Bands<T>,
+    plane: &Done<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,

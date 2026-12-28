@@ -390,7 +390,7 @@ impl<T: Sample> Recon<'_, T> {
             let taps = if whole { 0 } else { 5 };
             let bottom = ((start.y + start.step_y * (h as i64 - 1)) >> 4) + taps;
             let bottom = (bottom.max(0) as usize).min(last[1]);
-            picture.wait(bottom / samples.rows.max(1));
+            picture.wait(bottom, samples.rows);
             inter::block(
                 samples,
                 last,

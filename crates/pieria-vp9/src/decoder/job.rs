@@ -31,11 +31,11 @@ pub(crate) struct Job {
 
 /// Makes every row of a frame final when the work on it ends, however it ends, so that no
 /// frame waits for it for ever.
-struct Finish<'a, T: Kept>(&'a Shared<T>);
+struct Finish<'a, T: Kept>(&'a Shared<T>, Picture<T>);
 
 impl<T: Kept> Drop for Finish<'_, T> {
     fn drop(&mut self) {
-        self.0.finish();
+        self.1.finish(self.0);
     }
 }
 
@@ -50,9 +50,9 @@ impl Job {
 
     /// [`Job::run`] in samples of `T`.
     fn run_as<T: Kept>(&self, shared: &Shared<T>) {
-        let _finish = Finish(shared);
+        let mut finish = Finish(shared, Picture::over(shared));
+        let cur = &mut finish.1;
         let h = &self.h;
-        let mut cur = Picture::over(shared);
         let (scratch, block, second) = Recon::<T>::buffers();
         let mut recon = Recon {
             grid: &self.grid,
@@ -74,21 +74,16 @@ impl Job {
         let rows = shared.bands();
         for row in 0..rows {
             for (column, tape) in self.grid.columns.iter().zip(&self.tapes) {
-                recon.row(&mut cur, column, tape, row);
+                recon.row(cur, column, tape, row);
             }
-            // The filter runs over the row at once, so that the row above, whose last lines
-            // it changes, is final and others may predict from it; the row below is
-            // predicted from this one's last row as it was before.
+            // The filter runs over the row at once, so that all but its last lines, which
+            // the filter of the row below changes, are final and others may predict from
+            // them; the row below is predicted from this one's last row as it was before.
             cur.keep_last(row);
             if filtered {
-                loopfilter::filter_rows(frame, &mut cur, (row, row + 1));
+                loopfilter::filter_rows(frame, cur, (row, row + 1));
             }
-            if row >= 1 {
-                cur.publish(shared, row - 1);
-            }
-        }
-        if rows > 0 {
-            cur.publish(shared, rows - 1);
+            cur.advance(shared, row, row + 1 == rows);
         }
     }
 }

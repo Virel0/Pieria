@@ -8,12 +8,12 @@ use pieria_core::{Error, Limits};
 use pieria_headers::vp9::{Decode, FrameHeader, SWITCHABLE, filter_levels};
 
 use super::job::Job;
-use super::{Decoder, Last, Stored};
+use super::{Decoder, Last, Pools, Stored};
 use crate::adapt::{Adapted, adapt_coefs, adapt_modes};
 use crate::boolean::{Bits, BoolDecoder};
 use crate::compressed::{self, TX_MODE_SELECT};
 use crate::grid::{Grid, tile_offset};
-use crate::picture::{Sample, Shared};
+use crate::picture::{Pool, Sample, Shared};
 use crate::probs::{Counts, Probs};
 use crate::tape::Tape;
 use crate::tile::{Above, Block, FrameCtx, Left, Tile};
@@ -25,6 +25,8 @@ pub(crate) trait Kept: Sample {
     fn picture(stored: &Stored) -> Option<&Shared<Self>>;
     /// `picture`, to keep.
     fn store(picture: Shared<Self>) -> Stored;
+    /// The pool of buffers of this kind of sample.
+    fn pool(pools: &Pools) -> &Pool<Self>;
 }
 
 impl Kept for u8 {
@@ -38,6 +40,10 @@ impl Kept for u8 {
     fn store(picture: Shared<Self>) -> Stored {
         Stored::Low(picture)
     }
+
+    fn pool(pools: &Pools) -> &Pool<Self> {
+        &pools.bytes
+    }
 }
 
 impl Kept for u16 {
@@ -50,6 +56,10 @@ impl Kept for u16 {
 
     fn store(picture: Shared<Self>) -> Stored {
         Stored::High(picture)
+    }
+
+    fn pool(pools: &Pools) -> &Pool<Self> {
+        &pools.words
     }
 }
 
@@ -397,7 +407,9 @@ impl Decoder {
             }
         }
         let depth = u32::from(h.color.bit_depth);
-        let out = Arc::new(T::store(Shared::new(size, [1, 1], depth, &self.limits)?));
+        let pool = T::pool(&self.pools);
+        let shared = Shared::new(size, [1, 1], depth, (&self.limits, pool))?;
+        let out = Arc::new(T::store(shared));
         let sizes = held
             .each_ref()
             .map(|r| r.as_deref().and_then(T::picture).map(|p| p.size));
