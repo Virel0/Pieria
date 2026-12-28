@@ -1,7 +1,7 @@
 //! x86-64: SSE4.1, checked for at run time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_blendv_epi8, _mm_cmpgt_epi16,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_and_si128, _mm_andnot_si128, _mm_cmpgt_epi16,
     _mm_cvtepi16_epi32, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128,
     _mm_madd_epi16, _mm_max_epi16, _mm_min_epi16, _mm_or_si128, _mm_packus_epi16, _mm_set1_epi16,
     _mm_set1_epi32, _mm_setr_epi8, _mm_shuffle_epi8, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi16,
@@ -166,9 +166,11 @@ impl Lanes for Words {
 
     #[inline(always)]
     fn pick(self, mask: Self, other: Self) -> Self {
-        // SAFETY: as in `splat`. A mask's lanes are all ones or 0, so each byte's top bit
-        // says which.
-        Self(unsafe { _mm_blendv_epi8(other.0, self.0, mask.0) }, self.1)
+        // The instruction that picks bytes takes a small processor several times as long as
+        // these three.
+        // SAFETY: as in `splat`.
+        let rest = Self(unsafe { _mm_andnot_si128(mask.0, other.0) }, self.1);
+        self.and(mask).or(rest)
     }
 
     #[inline(always)]

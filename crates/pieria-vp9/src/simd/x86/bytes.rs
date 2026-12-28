@@ -2,11 +2,10 @@
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi8, _mm_adds_epi8, _mm_adds_epu8, _mm_and_si128, _mm_andnot_si128,
-    _mm_blendv_epi8, _mm_cmpeq_epi8, _mm_cvtsi128_si32, _mm_cvtsi128_si64, _mm_extract_epi32,
-    _mm_extract_epi64, _mm_loadu_si128, _mm_max_epu8, _mm_or_si128, _mm_packus_epi16,
-    _mm_set_epi64x, _mm_set1_epi8, _mm_setzero_si128, _mm_srli_epi16, _mm_storeu_si128,
-    _mm_sub_epi8, _mm_subs_epi8, _mm_subs_epu8, _mm_testz_si128, _mm_unpackhi_epi8,
-    _mm_unpacklo_epi8, _mm_xor_si128,
+    _mm_cmpeq_epi8, _mm_cvtsi128_si32, _mm_cvtsi128_si64, _mm_extract_epi32, _mm_extract_epi64,
+    _mm_loadu_si128, _mm_max_epu8, _mm_or_si128, _mm_packus_epi16, _mm_set_epi64x, _mm_set1_epi8,
+    _mm_setzero_si128, _mm_srli_epi16, _mm_storeu_si128, _mm_sub_epi8, _mm_subs_epi8,
+    _mm_subs_epu8, _mm_testz_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm_xor_si128,
 };
 
 use super::{Sse41, Words};
@@ -176,8 +175,9 @@ impl Bytes for Sixteen {
 
     #[inline(always)]
     fn pick(self, mask: Self, other: Self) -> Self {
-        // SAFETY: as in `splat`.
-        Self(unsafe { _mm_blendv_epi8(other.0, self.0, mask.0) }, self.1)
+        // The instruction that picks bytes takes a small processor several times as long as
+        // these three.
+        self.and(mask).or(other.without(mask))
     }
 
     #[inline(always)]
