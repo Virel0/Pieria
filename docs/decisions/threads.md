@@ -49,6 +49,10 @@ afterwards. Threads are used in two ways:
   ended with: their tiles are read on any threads, a few frames ahead, and each frame is then
   painted a row of superblocks apart from another, by one worker or by several, each waiting
   for the row above and for the lines its vectors reach (`av1-cpu-decoder.md`).
+  VP9's frames go in two steps as well, since a frame's symbols depend on those of the frame
+  before: the calling thread reads them, a tile column to a thread, and a worker reconstructs
+  and filters the frame, handing each row of superblocks on once it is final
+  (`vp9-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`). FLAC's
