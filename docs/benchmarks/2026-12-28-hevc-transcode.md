@@ -2,9 +2,10 @@
 
 `pieria transcode --encoder cpu --codec h265` against ffmpeg with libx265 `veryfast`, the whole job:
 decoding, resizing, encoding, sound and segments. At the same bytes SSIM is the same or up to
-0.0004 higher, with 31 to 37 % of ffmpeg's memory. It is slower in five of six measurements: by 50 to 83 %
-on a low-power x86-64 machine and by 4 and 34 % on aarch64, where the 10-bit job ends 16 % sooner.
-So the speed rule (`docs/decisions/speed-and-memory.md`) isn't met, and hosts keep ffmpeg for this job.
+0.0004 higher, with 31 to 37 % of ffmpeg's memory. With the encoder's vector code
+(`2026-12-28-hevc-cpu-encoder-speed-two.md`) the three jobs end 2 to 11 % sooner than ffmpeg on a
+low-power x86-64 machine, which meets the speed rule (`docs/decisions/speed-and-memory.md`) there.
+Before it they took 50 to 83 % longer. On aarch64 only the encoder from before was measured.
 
 ## Method
 
@@ -19,9 +20,21 @@ So the speed rule (`docs/decisions/speed-and-memory.md`) isn't met, and hosts ke
   two sides take turns, each at its default threads.
 - **Versions:** ffmpeg 9.0.2 on aarch64 and 9.1 on x86-64. Pieria is a release build.
 
-## Results
+## With the encoder's vector code
 
-Pieria's figure first, then ffmpeg's.
+The low-power x86-64 machine, the same method. Pieria's figure first, then ffmpeg's.
+
+| Job | Wall (s) | Ratio | Processor (s) | Peak (MiB) | First segment (s) | SSIM |
+|---|---:|---:|---:|---:|---:|---:|
+| to H.265, 544 lines | 26.0 / 27.6 | 0.94 | 102.0 / 102.9 | 122 / 338 | 7.15 / 7.49 | 0.9938 / 0.9938 |
+| to H.265 at its own size | 54.7 / 56.1 | 0.98 | 215.7 / 217.4 | 180 / 504 | 14.31 / 14.67 | 0.9951 / 0.9948 |
+| HDR10 kept, 544 lines | 31.7 / 35.8 | 0.89 | 123.7 / 134.1 | 176 / 473 | 9.56 / 10.13 | 0.9954 / 0.9953 |
+
+The clip lasts 30 seconds, so only the 544-line 8-bit job keeps up with playback, for either.
+
+## Before it
+
+On both machines, Pieria's figure first.
 
 | Machine | Job | Wall (s) | Ratio | Processor (s) | Peak (MiB) | First segment (s) | SSIM |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -31,9 +44,6 @@ Pieria's figure first, then ffmpeg's.
 | x86-64 | to H.265, 544 lines | 41.6 / 27.7 | 1.50 | 163.0 / 103.5 | 112 / 336 | 11.06 / 7.46 | 0.9938 / 0.9938 |
 | x86-64 | to H.265 at its own size | 90.8 / 56.6 | 1.60 | 356.5 / 218.0 | 172 / 503 | 23.29 / 14.84 | 0.9951 / 0.9948 |
 | x86-64 | HDR10 kept, 544 lines | 65.5 / 35.8 | 1.83 | 256.5 / 134.3 | 176 / 470 | 19.69 / 10.14 | 0.9954 / 0.9953 |
-
-On the low-power machine no job keeps up with playback: the clip lasts 30 seconds. Nor does libx265
-there but for the 544-line 8-bit job.
 
 **Both undershoot the rate on this clip, and Pieria by more at 10 bits.** Asked for 1.5 Mbit/s at 544
 lines, Pieria spent 1.38 on the 8-bit clip and libx265 1.41. On the HDR10 clip Pieria spent 1.16 and
