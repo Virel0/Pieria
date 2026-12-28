@@ -153,8 +153,16 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   excerpts at 1280x544 it takes 2.6 % more bits than libx265 `veryfast` at the same SSIM, between
   16.5 % fewer and 24.9 % more, with about a seventh of its memory. On aarch64 with 12 threads
   it takes 0.4 to 1.1 times the wall time, and 1.4 times at 1920x816; on a low-power x86-64
-  machine with 4 it takes 1.4 to 1.9 times, so the speed rule isn't met there. What makes the
-  excerpt from 700 seconds a quarter worse than the others hasn't been looked for.
+  machine with 4 it takes 1.4 to 1.9 times, so the speed rule isn't met there.
+- **The excerpt from 700 seconds is a quarter worse than libx265 because of a scene cut** at its
+  eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
+  coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
+  5.7 % more bits with its scene cuts off, 12.5 % more without its finer quantisers for what
+  later pictures are predicted from, 4.9 % more without sample adaptive offset and 1.3 % more
+  without vectors from the picture before; on the excerpt from 330 seconds those are 1.9, 7.8,
+  5.1 and 3.0 %, and weighted prediction changes nothing on either. So scene cuts and quality
+  for what others are predicted from come with the look ahead, and sample adaptive offset is
+  the first tool after it.
 - **What comes next,** in order. Bit-rate control: the rate control moved to `pieria-videnc` and
   given this encoder's factors, quantiser deltas in the stream, the look ahead for runs, scene
   cuts and costs; the hard part is a look ahead both encoders can read, and holding a cap
