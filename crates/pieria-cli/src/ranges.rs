@@ -9,7 +9,7 @@
 mod book;
 mod m2ts;
 mod segment;
-pub(crate) use segment::transcode;
+pub(crate) use segment::{ReadWindow, transcode};
 
 use std::cell::{Cell, RefCell};
 use std::io::{self, Read, Write};
