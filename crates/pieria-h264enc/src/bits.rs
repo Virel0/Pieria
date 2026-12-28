@@ -1,68 +1,7 @@
 //! Writing the bits of parameter sets and slice headers (ITU-T H.264, 7.2 and 9.1), and NAL
 //! units in the byte stream format (7.4.1 and annex B).
 
-/// Bits written most significant first into bytes.
-#[derive(Debug, Default)]
-pub(crate) struct BitWriter {
-    bytes: Vec<u8>,
-    /// Bits used in the last byte, 0 when it is full or there is none.
-    used: u32,
-}
-
-impl BitWriter {
-    /// One bit.
-    pub(crate) fn flag(&mut self, set: bool) {
-        if self.used == 0 {
-            self.bytes.push(0);
-        }
-        if set && let Some(last) = self.bytes.last_mut() {
-            *last |= 0x80 >> self.used;
-        }
-        self.used = (self.used + 1) % 8;
-    }
-
-    /// `u(n)`: `value`'s low `n` bits, at most 32.
-    pub(crate) fn u(&mut self, n: u32, value: u32) {
-        for i in (0..n).rev() {
-            self.flag((value >> i) & 1 == 1);
-        }
-    }
-
-    /// `ue(v)` (9.1): an Exp-Golomb code.
-    pub(crate) fn ue(&mut self, value: u32) {
-        let code = u64::from(value) + 1;
-        let length = 64 - code.leading_zeros();
-        for _ in 1..length {
-            self.flag(false);
-        }
-        for i in (0..length).rev() {
-            self.flag((code >> i) & 1 == 1);
-        }
-    }
-
-    /// `se(v)` (9.1.1): positive values take the odd codes.
-    pub(crate) fn se(&mut self, value: i32) {
-        let twice = value.unsigned_abs() * 2;
-        self.ue(if value > 0 { twice - 1 } else { twice });
-    }
-
-    /// `rbsp_trailing_bits()` (7.3.2.11): a one, then zeros to the end of the byte.
-    pub(crate) fn trailing(mut self) -> Vec<u8> {
-        self.flag(true);
-        self.bytes
-    }
-
-    /// `cabac_alignment_one_bit` (7.3.4): ones to the end of the byte.
-    pub(crate) fn align_ones(mut self) -> Vec<u8> {
-        while self.used != 0 {
-            self.flag(true);
-        }
-        self.bytes
-    }
-}
-
-/// The bytes [`nal`] starts with that aren't the NAL unit's.
-pub(crate) const START_CODE: usize = 4;
+pub(crate) use pieria_videnc::bits::{BitWriter, START_CODE};
 
 /// A `cabac_zero_word` with the emulation prevention byte it needs (7.4.2.10).
 pub(crate) const ZERO_WORD: [u8; 3] = [0, 0, 3];
@@ -93,27 +32,7 @@ pub(crate) fn most_bins(bits: u64, blocks: u64) -> u64 {
 /// four bytes, with an emulation prevention byte wherever the payload would hold two zeros and
 /// a byte of 3 or less (7.4.1.1).
 pub(crate) fn nal(out: &mut Vec<u8>, header: u8, rbsp: &[u8]) {
-    out.extend_from_slice(&[0, 0, 0, 1, header]);
-    out.reserve(rbsp.len() + rbsp.len() / 256);
-    // Whole runs are copied between the few places that need the byte: after two zeros.
-    let mut copied = 0;
-    let mut i = 0;
-    while let Some(pair) = rbsp.get(i..i + 3) {
-        match *pair {
-            [0, 0, 0..=3] => {
-                out.extend_from_slice(rbsp.get(copied..i + 2).unwrap_or_default());
-                out.push(3);
-                copied = i + 2;
-                i += 2;
-            }
-            [_, 0, _] => i += 1,
-            [_, _, _] => i += 2,
-            _ => break,
-        }
-    }
-    let rest = rbsp.get(copied..).unwrap_or_default();
-    out.extend_from_slice(rest);
-    // A payload never ends in a zero byte: its last byte holds the stop bit.
+    pieria_videnc::bits::unit(out, &[header], rbsp);
 }
 
 #[cfg(test)]
