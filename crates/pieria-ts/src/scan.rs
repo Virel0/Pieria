@@ -9,13 +9,15 @@ use pieria_core::{Error, Limits, Source};
 use crate::packet::{self, PACKET, Packet};
 use crate::psi::{self, Assembler};
 use crate::{AccessPoint, Program, Stream, TransportStream, pes};
+use walk::walk_by;
+pub(crate) use walk::{Framing, walk};
+
+mod walk;
 
 /// How far into the file [`read`] looks for the tables and each stream's first time.
 const HEAD: u64 = 16 * 1024 * 1024;
 /// How far from the end it looks for each stream's last time.
 const TAIL: u64 = 4 * 1024 * 1024;
-/// How many packets are read from the source at once.
-const BLOCK: usize = 512;
 
 /// Reads the transport stream in `source`, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<TransportStream, Error> {
@@ -33,7 +35,7 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Transport
     ts.packet_size = framing.size as u64;
     ts.prefix = framing.prefix as u64;
     if let Some(total) = source.size() {
-        let from = total.saturating_sub(TAIL) / ts.packet_size * ts.packet_size;
+        let from = total.saturating_sub(TAIL);
         walk(source, framing, from, u64::MAX, |p, _| {
             if let (Some(pts), _) = start_times(&p)
                 && let Some(stream) = find(&mut ts, p.pid)
@@ -139,100 +141,33 @@ pub fn access_points_where<S: Source + ?Sized>(
     Ok(points)
 }
 
-/// How many packets [`first_pts_between`] reads at once: a few kilobytes, as a stream's next
-/// PES packet start is seldom further.
-const LOOK: usize = 32;
-
 /// The presentation time of stream `pid`'s first PES packet that starts in the transport packets
 /// starting within `bytes` of the file (`bytes.start` rounded down to a packet's start), read a
-/// few packets at a time: for finding where a time lies in the file by bisection.
+/// few kilobytes at a time, as a stream's next PES packet start is seldom further: for finding
+/// where a time lies in the file by bisection.
 pub fn first_pts_between<S: Source + ?Sized>(
     source: &S,
     ts: &TransportStream,
     pid: u16,
     bytes: std::ops::Range<u64>,
 ) -> Result<Option<u64>, Error> {
-    let framing = Framing::of(ts);
-    let size = framing.size.max(1) as u64;
-    let mut at = bytes.start / size * size;
-    let mut block = vec![0; framing.size * LOOK];
-    while at < bytes.end {
-        let have = fill(source, at, &mut block)?;
-        let packets = block.get(..have).unwrap_or(&[]).chunks_exact(framing.size);
-        for (offset, raw) in (0..).map(|i: u64| at.saturating_add(i * size)).zip(packets) {
-            if offset >= bytes.end {
-                return Ok(None);
+    let mut found = None;
+    walk_by(
+        source,
+        (Framing::of(ts), 1),
+        bytes.start,
+        bytes.end,
+        |p, _| {
+            if p.pid == pid {
+                found = start_times(&p).0;
             }
-            let body_at = offset.saturating_add(framing.prefix as u64);
-            let Some(Ok(p)) = raw.get(framing.prefix..).map(|b| packet::parse(b, body_at)) else {
-                continue;
-            };
-            if let (true, (Some(pts), _)) = (p.pid == pid, start_times(&p)) {
-                return Ok(Some(pts));
-            }
-        }
-        if have < block.len() {
-            break;
-        }
-        at = at.saturating_add(have as u64);
-    }
-    Ok(None)
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Framing {
-    size: usize,
-    prefix: usize,
-}
-
-impl Framing {
-    /// The framing of a stream already read.
-    pub(crate) fn of(ts: &TransportStream) -> Self {
-        Self {
-            size: usize::try_from(ts.packet_size).unwrap_or(PACKET),
-            prefix: usize::try_from(ts.prefix).unwrap_or(0),
-        }
-    }
-}
-
-/// Calls `each` with every packet whose start lies between `from` and `to` (and the offset of
-/// its first byte, prefix included), until it says to stop. Packets that have lost their sync
-/// byte are stepped over, as a damaged recording may hold some.
-pub(crate) fn walk<S: Source + ?Sized>(
-    source: &S,
-    framing: Framing,
-    from: u64,
-    to: u64,
-    mut each: impl FnMut(Packet<'_>, u64) -> Result<ControlFlow<()>, Error>,
-) -> Result<(), Error> {
-    let mut block = vec![0; framing.size * BLOCK];
-    let mut at = from;
-    while at < to {
-        let have = fill(source, at, &mut block)?;
-        for (i, raw) in block
-            .get(..have)
-            .unwrap_or(&[])
-            .chunks_exact(framing.size)
-            .enumerate()
-        {
-            let offset = at.saturating_add((i * framing.size) as u64);
-            let body_at = offset.saturating_add(framing.prefix as u64);
-            let Some(body) = raw.get(framing.prefix..) else {
-                continue;
-            };
-            let Ok(p) = packet::parse(body, body_at) else {
-                continue;
-            };
-            if each(p, offset)?.is_break() {
-                return Ok(());
-            }
-        }
-        if have < block.len() {
-            return Ok(());
-        }
-        at = at.saturating_add(have as u64);
-    }
-    Ok(())
+            Ok(match found {
+                Some(_) => ControlFlow::Break(()),
+                None => ControlFlow::Continue(()),
+            })
+        },
+    )?;
+    Ok(found)
 }
 
 /// Fills as much of `buf` from `source` at `at` as the source holds.

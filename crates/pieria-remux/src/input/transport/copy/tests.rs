@@ -400,3 +400,29 @@ fn sets_put_into_keyframes_stop_at_the_files_size() {
     let copied: usize = got.iter().map(|p| p.data.len()).sum();
     assert!(copied <= 2 * file.len(), "{copied} from {}", file.len());
 }
+
+#[test]
+fn a_copy_goes_on_past_bytes_lost_or_added() {
+    let [sps, pps] = sets();
+    let file = stream_of(
+        &pictures(6, |_| vec![sps.clone(), pps.clone()]),
+        90_000..90_000,
+    );
+    let (whole, ended) = read(&file, Form::Ts, None);
+    ended.unwrap();
+    // Just past the middle, within a packet.
+    let (before, after) = file.split_at(file.len() / 2 / 188 * 188 + 50);
+    for damaged in [
+        [before, &[0xAA; 77], after].concat(),
+        [before, &after[77..]].concat(),
+    ] {
+        let (got, ended) = read(&damaged, Form::Ts, None);
+        ended.unwrap();
+        assert!(got.len() >= whole.len() - 3, "{}", got.len());
+        assert!(whole.ends_with(&got[got.len() - 60..]));
+        // A later run is the whole one's end there too.
+        let (later, ended) = read(&damaged, Form::Ts, Some(whole[125].pts));
+        ended.unwrap();
+        assert!(later.len() == 25 && got.ends_with(&later));
+    }
+}
