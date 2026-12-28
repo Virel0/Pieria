@@ -3,6 +3,9 @@
 //! what comes out is cut there: the encoder's pictures come in coding order, B pictures after the
 //! one shown after them, and none is predicted across a key picture, so all of a segment's come
 //! before the next one's first.
+//!
+//! A whole file has no segments to start: a key picture is asked for only where the last one, a
+//! new scene's own among them, is as far back as they may be.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
@@ -14,6 +17,7 @@ use super::give::read;
 use super::writing::{Part, Writing};
 use super::{Decoded, Encoded, Encoding, Fed, OTHER_SHAPE, missing, take, written};
 use crate::transcode::encoders::{Choice, Shape, Wanted};
+use crate::transcode::setup::WHOLE_KEYFRAMES_NS;
 use crate::{Failure, failure};
 pub(crate) use codecs::encodes;
 use codecs::{Coded, Codes, REORDERED, Settings};
@@ -63,9 +67,10 @@ pub(super) fn encode_all<'a>(
     let mut settings = Settings::new(&encoding.wanted, shape)?;
     settings.describe(described);
     let by = ("cpu", "processor".to_owned());
+    let whole = encoding.last.is_none();
     let writing = Writing::new(encoding, by, (shape, REORDERED));
     written(writing, first.ns, |last, parts| {
-        let mut cut = Cut::new(parts, shape.gop);
+        let mut cut = Cut::new(parts, shape.gop, whole);
         // The run's own failure comes inside: the encoder's are all it can end with itself.
         let encoded = settings.run(None, |encoder| {
             let fed = match feed(encoder, (first, shape), (receive, back), &mut cut) {
@@ -117,7 +122,9 @@ fn feed(
         if p.size != shape.size || p.depth != shape.depth {
             return Err(Failure::new(5, OTHER_SHAPE).into());
         }
-        let key = cut.place(p.segment, p.ns)?;
+        let (segment, ns) = (p.segment, p.ns);
+        cut.follows(segment, ns)?;
+        let mut key = cut.starts(segment, ns);
         let mut why = None;
         read(&mut p, &mut why)
             .map_err(|e| why.unwrap_or_else(|| Failure::new(5, e.to_string())))?;
@@ -125,6 +132,8 @@ fn feed(
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(room);
         }
+        key |= cut.whole && encoder.keyed();
+        cut.place((segment, ns), key);
         cut.take(encoder)?;
         if cut.stopped {
             return Ok(());
@@ -154,7 +163,11 @@ struct Cut<'a> {
     parts: &'a SyncSender<Part>,
     /// The most pictures in a part, so that what's held in memory is bounded.
     most: usize,
+    /// Whether the parts are a whole file's, which start with its key pictures wherever they are.
+    whole: bool,
     open: VecDeque<Open>,
+    /// The parts begun.
+    begun: usize,
     /// The pictures placed, and the last one's segment.
     placed: u64,
     last: Option<usize>,
@@ -163,44 +176,64 @@ struct Cut<'a> {
 }
 
 impl<'a> Cut<'a> {
-    fn new(parts: &'a SyncSender<Part>, most: u32) -> Self {
+    fn new(parts: &'a SyncSender<Part>, most: u32, whole: bool) -> Self {
         Self {
             parts,
             most: most.max(1) as usize,
+            whole,
             open: VecDeque::new(),
+            begun: 0,
             placed: 0,
             last: None,
             stopped: false,
         }
     }
 
-    /// Places the next picture, shown at `ns`, in `segment`: whether it starts a part, and so is
-    /// to be a key picture. Fails where it leaves a segment out.
-    fn place(&mut self, segment: usize, ns: i64) -> Result<bool, Failure> {
-        let same = self.last == Some(segment);
-        if !same && self.last.is_some_and(|last| segment != last + 1) {
+    /// Whether `segment`, that of the next picture, shown at `ns`, is the last one's or the one
+    /// after it: fails where it leaves a segment out.
+    fn follows(&mut self, segment: usize, ns: i64) -> Result<(), Failure> {
+        if self
+            .last
+            .is_some_and(|last| ![last, last + 1].contains(&segment))
+        {
             self.close(Some(ns), true);
             return Err(missing());
         }
-        let room = self.open.back().is_some_and(|p| p.shown.len() < self.most);
-        let starts = !(same && room);
+        Ok(())
+    }
+
+    /// Whether the next picture, shown at `ns` in `segment`, has to start a part, and so is to be a
+    /// key picture.
+    fn starts(&self, segment: usize, ns: i64) -> bool {
+        let Some(part) = self.open.back().filter(|p| p.shown.len() < self.most) else {
+            return true;
+        };
+        if !self.whole {
+            return self.last != Some(segment);
+        }
+        let first = part.shown.first().copied().unwrap_or(ns);
+        ns.saturating_sub(first) >= WHOLE_KEYFRAMES_NS
+    }
+
+    /// Places the next picture, shown at `ns` in `segment`: first in a part if it `starts` one.
+    fn place(&mut self, (segment, ns): (usize, i64), starts: bool) {
         if starts {
-            self.close(Some(ns), !same);
+            self.close(Some(ns), self.whole || self.last != Some(segment));
             self.open.push_back(Open {
-                segment,
+                segment: if self.whole { self.begun } else { segment },
                 first: self.placed,
                 shown: Vec::new(),
                 bytes: Vec::new(),
                 coded: Vec::new(),
                 closed: None,
             });
+            self.begun += 1;
         }
         self.last = Some(segment);
         self.placed += 1;
         if let Some(part) = self.open.back_mut() {
             part.shown.push(ns);
         }
-        Ok(starts)
     }
 
     /// Notes that the last part has all its pictures: the next one is shown at `next_ns`, if one

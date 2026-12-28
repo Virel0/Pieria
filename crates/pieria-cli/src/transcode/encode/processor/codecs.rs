@@ -42,6 +42,11 @@ pub(super) trait Codes {
     /// Takes `picture`, of the encoder's shape and not lent on a GPU, to be a `key` picture or not.
     /// Gives a buffer for another, if one of its own isn't needed any more.
     fn push(&mut self, picture: Decoded, key: bool) -> Result<Option<Vec<u8>>, Error>;
+    /// Whether the last picture given is a key picture, asked for or not; `false` where the encoder
+    /// doesn't say.
+    fn keyed(&self) -> bool {
+        false
+    }
     /// The next picture coded, if one is ready.
     fn take(&mut self) -> Option<Coded>;
     /// Codes the pictures that wait, as no more follow.
@@ -78,6 +83,10 @@ impl Codes for h265::Encoder<'_> {
         }
         self.push_packed(&picture.data, picture.chroma, key)?;
         Ok(Some(picture.data))
+    }
+
+    fn keyed(&self) -> bool {
+        self.key()
     }
 
     fn take(&mut self) -> Option<Coded> {

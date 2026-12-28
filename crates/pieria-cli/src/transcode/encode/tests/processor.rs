@@ -61,6 +61,21 @@ fn picture(n: usize) -> Vec<u8> {
 fn encode(
     placed: &[usize],
     (rate, gop, last): (RateControl, u32, usize),
+    end: (bool, Option<usize>),
+) -> (Result<Encoded, Failure>, Kept) {
+    let wanted = (VideoCodec::H264, Some(rate), None);
+    encode_as(wanted, (placed, picture), (gop, Some(last)), end)
+}
+
+/// What makes the `n`th picture.
+type Making = fn(usize) -> Vec<u8>;
+
+/// [`encode`] with a codec at a rate or a quality, of the pictures `picture` makes, a whole file
+/// where there is no `last` segment.
+fn encode_as(
+    (codec, rate_control, quality): (VideoCodec, Option<RateControl>, Option<u8>),
+    (placed, picture): (&[usize], Making),
+    (gop, last): (u32, Option<usize>),
     (ended, fails): (bool, Option<usize>),
 ) -> (Result<Encoded, Failure>, Kept) {
     let kept = Kept {
@@ -77,10 +92,10 @@ fn encode(
     let encoding = Encoding {
         aspect: None,
         wanted: Wanted {
-            codec: VideoCodec::H264,
+            codec,
             choice: Choice::Cpu,
-            rate_control: Some(rate),
-            quality: None,
+            rate_control,
+            quality,
             quality_level: 0,
             preset: 4,
             device: None,
@@ -88,7 +103,7 @@ fn encode(
         frame_rate: [25, 1],
         gop,
         colour: None,
-        last: Some(last),
+        last,
         cut: None,
         output: Box::new(kept.clone()),
         audio: None,
@@ -213,4 +228,38 @@ fn a_decoders_buffer_holds_across_segments() {
             "{asked:?}: {mean}"
         );
     }
+}
+
+/// The `n`th picture of two scenes, the second from the hundredth on.
+fn scenes(n: usize) -> Vec<u8> {
+    let [w, h] = SIZE.map(|v| v as usize);
+    let luma = (0..w * h).map(|i| {
+        let wave = ((i % w + n) * 5 % 128 + (i / w) * 3 % 64) as u8 + 20;
+        if n < 100 { wave } else { 235 - wave }
+    });
+    let mut out: Vec<u8> = luma.collect();
+    out.resize(BYTES, 128);
+    out
+}
+
+#[test]
+fn a_whole_files_key_pictures_are_six_seconds_from_the_last_a_new_scenes_among_them() {
+    // Twelve seconds at 25 pictures a second, told apart every six on the clock.
+    let placed = segments(&[150, 150]);
+    let keys = |wanted| {
+        let (done, kept) = encode_as(wanted, (&placed, scenes), (150, None), (true, None));
+        assert_eq!(done.unwrap().pictures, 300);
+        let pictures = kept.pictures.lock().unwrap().clone();
+        let keys = pictures.iter().filter(|p| p.2).map(|p| p.1 / 40);
+        (keys.collect::<Vec<_>>(), kept.parts.lock().unwrap().clone())
+    };
+    let (h265, parts) = keys((VideoCodec::H265, None, Some(30)));
+    assert_eq!(h265, [0, 100, 250]);
+    assert_eq!(parts, [(0, 100, true), (1, 150, true), (2, 50, true)]);
+    // At a constant quantiser the H.265 encoder doesn't look for new scenes. The H.264 one does,
+    // but doesn't say, so its key pictures stay six seconds apart on the clock besides.
+    let whole = [(0, 150, true), (1, 150, true)];
+    let qp = |codec| keys((codec, Some(QP), None));
+    assert_eq!(qp(VideoCodec::H265), (vec![0, 150], whole.to_vec()));
+    assert_eq!(qp(VideoCodec::H264), (vec![0, 100, 150], whole.to_vec()));
 }

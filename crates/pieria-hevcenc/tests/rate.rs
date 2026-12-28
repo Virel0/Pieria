@@ -15,7 +15,7 @@ mod common;
 
 use common::{decoded, encoded, joined, moving};
 use pieria_core::{Error, Limits, Threads};
-use pieria_hevcenc::{Coded, Rate, Settings, encode};
+use pieria_hevcenc::{Coded, Frame, Rate, Settings, encode};
 
 fn settings(size: [u32; 2], depth: u8, [target, most, buffer]: [u64; 3]) -> Settings {
     Settings {
@@ -86,6 +86,25 @@ fn a_new_scene_starts_with_a_key_picture() {
     // A scene that moves on has the one it starts with.
     let coded = encoded(s, 0, 2, &moving("pan", [96, 64], 8, 12)).unwrap();
     assert_eq!(coded.iter().filter(|c| c.key).count(), 1);
+}
+
+#[test]
+fn the_encoder_says_which_picture_given_is_a_key_picture() {
+    let s = settings([96, 64], 8, [100_000, 100_000, 200_000]);
+    let raw = moving("cuts", [96, 64], 8, 16);
+    let (mut keys, each) = (Vec::new(), 96 * 64 * 3 / 2);
+    encode(s, Threads::new(2), &Limits::default(), |encoder| {
+        for (n, frame) in raw.chunks(each).enumerate() {
+            let (y, uv) = frame.split_at(96 * 64);
+            encoder.push(&Frame { y, uv }, n == 7)?;
+            keys.push(encoder.key());
+        }
+        encoder.finish()
+    })
+    .unwrap();
+    // The new scenes' first pictures, and the one asked for.
+    let of = |n: usize| n.is_multiple_of(5) || n == 7;
+    assert_eq!(keys, (0..16).map(of).collect::<Vec<bool>>());
 }
 
 #[test]

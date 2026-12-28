@@ -150,6 +150,8 @@ struct Core<'f, T> {
     key: u64,
     /// Pictures pushed.
     pushed: u64,
+    /// Whether the last of them is to be a key picture.
+    newest_key: bool,
     /// The last one at half size.
     seen: Option<Arc<Half>>,
     /// The quantisers.
@@ -269,6 +271,7 @@ fn run<T: Sample, R>(
             anchor: None,
             key: 0,
             pushed: 0,
+            newest_key: false,
             seen: None,
             steer: Steer::new(settings.rate, time),
             pending: VecDeque::new(),
@@ -324,6 +327,14 @@ impl Encoder<'_> {
         match &mut self.inner {
             Inner::Eight(core) => core.push_shared(picture, key),
             Inner::Ten(_) => Err(OTHER_SIZE),
+        }
+    }
+
+    /// Whether the last picture given is a key picture, asked for or as a new scene starts with it.
+    pub fn key(&self) -> bool {
+        match &self.inner {
+            Inner::Eight(core) => core.newest_key,
+            Inner::Ten(core) => core.newest_key,
         }
     }
 
@@ -399,9 +410,10 @@ impl<T: Sample> Core<'_, T> {
         // constant quantiser only the pictures asked for are key pictures, which the tests
         // and their recorded streams hold to.
         let cut = look.new && !matches!(self.settings.rate, Rate::Quantiser(_));
+        self.newest_key = key || number == 0 || cut;
         self.waiting.push_back(Waiting {
             source,
-            key: key || number == 0 || cut,
+            key: self.newest_key,
             look,
             number,
         });
