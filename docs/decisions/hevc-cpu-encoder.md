@@ -307,7 +307,8 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   0.8 Mbit/s on two harder clips it is 0.1 to 0.2 dB behind. On a low-power x86-64
   machine with 4 threads (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`) it takes
   0.68 to 0.81 times libx265's wall time at a constant quantiser and 1280x544, and 0.94 to
-  0.97 times to a bit rate, so the speed rule is met on those jobs, the last ones barely.
+  0.97 times to a bit rate, so the speed rule is met on those jobs, the last ones barely. The whole
+  job through `pieria transcode` is in `docs/benchmarks/2026-12-28-hevc-transcode.md`.
 - **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes

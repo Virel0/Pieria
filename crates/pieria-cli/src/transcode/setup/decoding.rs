@@ -111,7 +111,8 @@ pub(crate) fn vp9_api(
 /// [`decoding`], but on the processor as with `--api cpu` where `auto` finds no GPU for it: where
 /// pictures are processed and the machine has no GPU interface to decode through, for what the
 /// processor encodes ([`encode::processor::encodes`]) with the encoder left to choose or the
-/// processor's, as it may then do all a GPU would; and, whatever encodes, where there are GPUs and none decodes the codec ([`no_gpu_decodes`]).
+/// processor's, as it may then do all a GPU would; and, whatever encodes, where there are GPUs and
+/// none decodes the codec ([`no_gpu_decodes`]).
 pub(crate) fn decoding_anywhere(
     o: &Options,
     processing: &Wanted,

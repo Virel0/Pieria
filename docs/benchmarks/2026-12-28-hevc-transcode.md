@@ -1,0 +1,61 @@
+# H.265 encoded on the processor by `pieria transcode`, 2026-12-28
+
+`pieria transcode --encoder cpu --codec h265` against ffmpeg with libx265 `veryfast`, the whole job:
+decoding, resizing, encoding, sound and segments. At the same bytes SSIM is the same or up to
+0.0004 higher, with 31 to 37 % of ffmpeg's memory. It is slower in five of six measurements: by 50 to 83 %
+on a low-power x86-64 machine and by 4 and 34 % on aarch64, where the 10-bit job ends 16 % sooner.
+So the speed rule (`docs/decisions/speed-and-memory.md`) isn't met, and hosts keep ffmpeg for this job.
+
+## Method
+
+- **Jobs:** the three H.265 jobs of `bench/compare.py` named below, on its clips: 30 s of 1920x818 at
+  24 pictures a second, H.264 at 8 bits or HDR10 H.265 at 10. Segments of 6 s in fMP4 with a key
+  picture at each start, and stereo AAC.
+- **Rates:** 1.5 Mbit/s at 1276x544 and 3 Mbit/s at 1920x818. ffmpeg has `-b:v` and `-maxrate` at the
+  rate and `-bufsize` at twice it; Pieria has `--rate-control cbr`, which is the same cap and
+  buffer. Pieria's rate is raised until both spend the same bytes, as the harness does.
+- **Machines:** aarch64 with 16 cores and other work on it (load 5 when the runs began), medians of
+  three runs; and an idle low-power x86-64 machine with 4 cores and no AVX, medians of two. The
+  two sides take turns, each at its default threads.
+- **Versions:** ffmpeg 9.0.2 on aarch64 and 9.1 on x86-64. Pieria is a release build.
+
+## Results
+
+Pieria's figure first, then ffmpeg's.
+
+| Machine | Job | Wall (s) | Ratio | Processor (s) | Peak (MiB) | First segment (s) | SSIM |
+|---|---|---:|---:|---:|---:|---:|---:|
+| aarch64 | to H.265, 544 lines | 5.24 / 5.02 | 1.04 | 51.0 / 28.5 | 199 / 644 | 1.32 / 1.37 | 0.9939 / 0.9937 |
+| aarch64 | to H.265 at its own size | 9.62 / 7.20 | 1.34 | 108.6 / 62.1 | 283 / 859 | 2.41 / 1.95 | 0.9951 / 0.9947 |
+| aarch64 | HDR10 kept, 544 lines | 5.18 / 6.19 | 0.84 | 52.8 / 40.2 | 288 / 818 | 1.44 / 1.77 | 0.9958 / 0.9957 |
+| x86-64 | to H.265, 544 lines | 41.6 / 27.7 | 1.50 | 163.0 / 103.5 | 112 / 336 | 11.06 / 7.46 | 0.9938 / 0.9938 |
+| x86-64 | to H.265 at its own size | 90.8 / 56.6 | 1.60 | 356.5 / 218.0 | 172 / 503 | 23.29 / 14.84 | 0.9951 / 0.9948 |
+| x86-64 | HDR10 kept, 544 lines | 65.5 / 35.8 | 1.83 | 256.5 / 134.3 | 176 / 470 | 19.69 / 10.14 | 0.9954 / 0.9953 |
+
+On the low-power machine no job keeps up with playback: the clip lasts 30 seconds. Nor does libx265
+there but for the 544-line 8-bit job.
+
+**Both undershoot the rate on this clip, and Pieria by more at 10 bits.** Asked for 1.5 Mbit/s at 544
+lines, Pieria spent 1.38 on the 8-bit clip and libx265 1.41. On the HDR10 clip Pieria spent 1.16 and
+libx265 1.34, so there Pieria was asked for 26 % more to spend the same bytes. Most of the gap is
+between seconds 12 and 18.
+
+## What was checked
+
+ffmpeg and ffprobe read 14 outputs on aarch64: segments as fMP4 and MPEG-TS, and whole MP4 and
+Matroska files; from H.264, H.265, AV1 and MPEG-2, at 8 and 10 bits, at a rate and at a constant
+quantiser, resized, with subtitles, and tone-mapped.
+
+- All 720 pictures were there once, within a millisecond of the source's times moved on by one
+  offset, and ffmpeg decoded each file without a warning.
+- `pieria-hevc` and ffmpeg decoded the same samples.
+- HDR10 outputs gave the source's BT.2020, PQ, mastering display, MaxCLL and MaxFALL. The
+  tone-mapped one gave BT.709 and no light.
+- On the x86-64 machine, three jobs held to one processor made the same bytes as on four.
+- There too, an 8-bit H.264 and a 10-bit H.265 clip decoded through VA-API and encoded on the
+  processor gave the pictures they give decoded on the processor. The HDR10 clip gave the same
+  pictures on both machines.
+
+Where VA-API decodes and no Vulkan device does, `--api auto` with `--encoder cpu` and a new size ends
+with status 4, for H.264 and H.265 outputs alike, and so did builds before this one for H.264.
+`--api cpu` does those jobs.
