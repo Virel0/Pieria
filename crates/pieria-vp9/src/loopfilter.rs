@@ -91,18 +91,20 @@ fn filter_size(mi: &Mi, e: Edge, plane: usize, sub: [usize; 2], grid: &Grid) -> 
     Some(if base == 2 && at_end { 1 } else { base })
 }
 
-/// Filters `len` lines, eight at most, across an edge: the first has `q0` at `at`, the
-/// samples of a line are `step` apart, and the lines `next` apart (one of the two is 1).
+/// Filters `len` lines, eight at most, across an edge with a filter of `SIZE` at most: the
+/// first line has `q0` at `at`, the samples of a line are `step` apart, and the lines
+/// `next` apart (one of the two is 1). Each size is compiled apart, so that the samples of
+/// one stay in registers.
 #[inline(always)]
-fn filter_edge<T: Sample, V: Lanes>(
+fn filter_edge<T: Sample, V: Lanes, const SIZE: u8>(
     has: V::Has,
     plane: &mut Plane<T>,
     at: usize,
     [step, next]: [usize; 2],
-    (len, size): (usize, u8),
+    len: usize,
     k: Strength,
 ) {
-    let reach = if size == 2 { 8 } else { 4 };
+    let reach = if SIZE == 2 { 8 } else { 4 };
     let Some(first) = at.checked_sub(reach * step) else {
         return;
     };
@@ -113,12 +115,7 @@ fn filter_edge<T: Sample, V: Lanes>(
         for (j, lane) in v.iter_mut().skip(8 - reach).take(2 * reach).enumerate() {
             *lane = from(&plane.data, first + j * step);
         }
-        lanes::filter(has, &mut v, size, k);
-        let changed = match size {
-            0 => 2,
-            1 => 3,
-            _ => 7,
-        };
+        let changed = lanes::filter(has, &mut v, SIZE, k);
         for (j, lane) in v.iter().enumerate().skip(8 - changed).take(2 * changed) {
             let to = plane.data.get_mut(first + (j + reach - 8) * step..);
             T::give(
@@ -128,32 +125,27 @@ fn filter_edge<T: Sample, V: Lanes>(
         }
         return;
     }
-    // A line is a row of samples: each eight rows of eight turn into eight lanes.
-    for (block, lanes) in v
-        .as_chunks_mut::<8>()
-        .0
-        .iter_mut()
-        .skip(2 - reach / 4)
-        .enumerate()
-    {
+    // A line is a row of samples: each eight rows of eight samples turn into eight lanes,
+    // which are the middle ones where a line has four samples each side.
+    let blocks = reach / 4;
+    let skipped = 8 - reach;
+    for block in 0..blocks {
         let rows: [usize; 8] = std::array::from_fn(|line| first + block * 8 + line * next);
         let turned = V::turned(rows.map(|place| from(&plane.data, place)));
-        // Four samples each side sit in the middle of the sixteen lanes.
+        v.iter_mut()
+            .skip(skipped + block * 8)
+            .zip(turned)
+            .for_each(|(to, lane)| *to = lane);
         if reach == 4 {
-            let [a, b, c, d, e, f, g, h] = turned;
-            *lanes = [a, b, c, d, a, b, c, d];
-            v.iter_mut()
-                .skip(4)
-                .zip([a, b, c, d, e, f, g, h])
-                .for_each(|(to, lane)| *to = lane);
             break;
         }
-        *lanes = turned;
     }
-    lanes::filter(has, &mut v, size, k);
-    for block in 0..reach / 4 {
+    if lanes::filter(has, &mut v, SIZE, k) == 0 {
+        return;
+    }
+    for block in 0..blocks {
         let mut lanes = [V::splat(has, 0); 8];
-        let held = v.iter().skip(if reach == 4 { 4 } else { block * 8 });
+        let held = v.iter().skip(skipped + block * 8);
         lanes
             .iter_mut()
             .zip(held)
@@ -196,8 +188,9 @@ fn superblock<T: Sample, V: Lanes>(
     let stride = samples.stride;
     for pass in 0..2 {
         for cy in 0..8 >> sy {
-            // The horizontal edges of a row of blocks go a line at a time.
-            for half in 0..2 {
+            // The horizontal edges of a row of blocks go a line at a time; the vertical ones
+            // a block at a time.
+            for half in 0..1 + pass {
                 for cx in 0..8 >> sx {
                     let (mi_row, mi_col) = (row + (cy << sy), col + (cx << sx));
                     let Some(mi) = row_of(cells, cy << sy).get(cx << sx).copied().flatten() else {
@@ -222,9 +215,6 @@ fn superblock<T: Sample, V: Lanes>(
                     } else {
                         0..2
                     };
-                    if pass == 0 && half == 1 {
-                        continue;
-                    }
                     for e in halves {
                         let (ex, ey) = if pass == 0 { (e, 0) } else { (0, e) };
                         let x = mi_col * 8 + ex * (4 << sx);
@@ -256,7 +246,12 @@ fn superblock<T: Sample, V: Lanes>(
                             continue;
                         };
                         let steps = if pass == 0 { [1, stride] } else { [stride, 1] };
-                        filter_edge::<T, V>(has, samples, at, steps, (edge.len, size), k);
+                        let len = edge.len;
+                        match size {
+                            0 => filter_edge::<T, V, 0>(has, samples, at, steps, len, k),
+                            1 => filter_edge::<T, V, 1>(has, samples, at, steps, len, k),
+                            _ => filter_edge::<T, V, 2>(has, samples, at, steps, len, k),
+                        }
                     }
                 }
             }

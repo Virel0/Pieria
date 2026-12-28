@@ -128,12 +128,13 @@ fn wide<V: Lanes, const N: usize>(has: V::Has, v: &[V; 16], log2_size: u32) -> [
 
 /// Filters the eight samples each side of an edge on eight lines (`v[ 7 ]` is `p0`,
 /// `v[ 8 ]` is `q0`), with a filter of `size` at most (0 for 4 samples, 1 for 8, 2 for 16).
+/// Says how many samples each side of the edge may have changed.
 #[inline(always)]
-pub(crate) fn filter<V: Lanes>(has: V::Has, v: &mut [V; 16], size: u8, k: Strength) {
+pub(crate) fn filter<V: Lanes>(has: V::Has, v: &mut [V; 16], size: u8, k: Strength) -> usize {
     let m = masks(has, v, size, k);
     // Most edges need no filter on any line, or not the widest ones.
     if m.outside.all() {
-        return;
+        return 0;
     }
     let old = *v;
     if size == 0 || m.rough.any() {
@@ -143,19 +144,20 @@ pub(crate) fn filter<V: Lanes>(has: V::Has, v: &mut [V; 16], size: u8, k: Streng
         }
     }
     if size == 0 || m.rough.all() {
-        return;
+        return 2;
     }
     let eight = wide::<V, 3>(has, &old, 3);
     for (slot, new) in v.iter_mut().skip(5).zip(eight).take(6) {
         *slot = slot.pick(m.rough, new);
     }
     if size == 1 || m.rough2.all() {
-        return;
+        return 3;
     }
     let sixteen = wide::<V, 7>(has, &old, 4);
     for (slot, new) in v.iter_mut().skip(1).zip(sixteen) {
         *slot = slot.pick(m.rough2, new);
     }
+    7
 }
 
 #[cfg(test)]
