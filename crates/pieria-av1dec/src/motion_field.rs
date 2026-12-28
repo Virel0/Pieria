@@ -18,11 +18,18 @@ const REFMVS_LIMIT: i32 = (1 << 12) - 1;
 /// The mark of no vector.
 pub(crate) const NO_MV: i16 = i16::MIN;
 
+/// What was projected to an 8x8 block: the vector of the reference frame's block, and how far
+/// that block's own reference frame was from it (`refOffset`), 0 where nothing landed.
+type Landed = (Mv, u8);
+
 /// `MotionFieldMvs`: for each of `LAST_FRAME` to `ALTREF_FRAME`, a vector for each 8x8 block
-/// of the frame.
+/// of the frame. The seven vectors of a block are one vector scaled by the distance to each
+/// reference frame, so the block keeps that one, and it is scaled for the frame asked for.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MotionField {
-    mvs: Vec<Mv>,
+    landed: Vec<Landed>,
+    /// `get_relative_dist( OrderHint, OrderHints[ dstRef ] )` for each reference frame.
+    to_dst: [i32; 8],
     w8: usize,
     h8: usize,
 }
@@ -33,11 +40,12 @@ impl MotionField {
         if !(refs::LAST..=refs::ALTREF).contains(&reference) || x8 >= self.w8 || y8 >= self.h8 {
             return [NO_MV; 2];
         }
-        let plane = (reference - 1) as usize * self.w8 * self.h8;
-        self.mvs
-            .get(plane + y8 * self.w8 + x8)
-            .copied()
-            .unwrap_or([NO_MV; 2])
+        match self.landed.get(y8 * self.w8 + x8) {
+            Some(&(mv, offset)) if offset > 0 => {
+                mv_projection(mv, at(&self.to_dst, reference as usize), i32::from(offset))
+            }
+            _ => [NO_MV; 2],
+        }
     }
 }
 
@@ -85,37 +93,34 @@ impl FrameCtx<'_> {
         let (w8, h8) = (field.w8, field.h8);
         let src_hint = i32::from(at(&self.hdr.order_hints, src as usize));
         let ref_to_cur = self.relative_dist(src_hint, i32::from(self.hdr.order_hint));
+        if ref_to_cur.abs() > MAX_FRAME_DISTANCE {
+            return true;
+        }
+        // `refOffset` for each reference frame of the source's blocks, 0 where it isn't valid.
+        let offsets: [u8; 8] = std::array::from_fn(|src_ref| {
+            let saved_hint = i32::from(at(&stored.order_hints, src_ref));
+            let ref_offset = self.relative_dist(src_hint, saved_hint);
+            if (1..=MAX_FRAME_DISTANCE).contains(&ref_offset) {
+                ref_offset as u8
+            } else {
+                0
+            }
+        });
         for y8 in 0..h8 {
-            for x8 in 0..w8 {
-                let (src_ref, mv) = at(motion, y8 * w8 + x8);
-                if src_ref <= refs::INTRA {
+            let row = motion.get(y8 * w8..(y8 + 1) * w8).unwrap_or_default();
+            for (x8, &(src_ref, mv)) in row.iter().enumerate() {
+                let offset = at(&offsets, src_ref.max(0) as usize);
+                if src_ref <= refs::INTRA || offset == 0 {
                     continue;
                 }
-                let saved_hint = i32::from(at(&stored.order_hints, src_ref as usize));
-                let ref_offset = self.relative_dist(src_hint, saved_hint);
-                let valid = ref_to_cur.abs() <= MAX_FRAME_DISTANCE
-                    && ref_offset.abs() <= MAX_FRAME_DISTANCE
-                    && ref_offset > 0;
-                if !valid {
-                    continue;
-                }
-                let proj = mv_projection(mv, ref_to_cur * sign, ref_offset);
+                let proj = mv_projection(mv, ref_to_cur * sign, i32::from(offset));
                 let (Some(pos_y), Some(pos_x)) = (
                     project(y8, proj[0], sign, h8, 0),
                     project(x8, proj[1], sign, w8, MAX_OFFSET_WIDTH),
                 ) else {
                     continue;
                 };
-                for dst in refs::LAST..=refs::ALTREF {
-                    let dst_hint = i32::from(at(&self.hdr.order_hints, dst as usize));
-                    let ref_to_dst = self.relative_dist(i32::from(self.hdr.order_hint), dst_hint);
-                    let to = (dst - 1) as usize * w8 * h8 + pos_y * w8 + pos_x;
-                    put(
-                        &mut field.mvs,
-                        to,
-                        mv_projection(mv, ref_to_dst, ref_offset),
-                    );
-                }
+                put(&mut field.landed, pos_y * w8 + pos_x, (mv, offset));
             }
         }
         true
@@ -124,8 +129,8 @@ impl FrameCtx<'_> {
     /// How many vectors the frame's motion field holds, if that is within `limits`.
     pub(crate) fn motion_field_fits(&self, limits: &Limits) -> Result<usize, Error> {
         let (w8, h8) = (self.mi_cols >> 1, self.mi_rows >> 1);
-        let count = limits.elements((7 * w8 * h8) as u64, 0)?;
-        limits.allocation((count * size_of::<[Mv; 2]>()) as u64, 0)?;
+        let count = limits.elements((w8 * h8) as u64, 0)?;
+        limits.allocation((count * size_of::<Landed>()) as u64, 0)?;
         Ok(count)
     }
 
@@ -133,13 +138,14 @@ impl FrameCtx<'_> {
     pub(crate) fn estimate_motion_field(&self, limits: &Limits) -> Result<MotionField, Error> {
         let (w8, h8) = (self.mi_cols >> 1, self.mi_rows >> 1);
         let count = self.motion_field_fits(limits)?;
+        let hint = |r: i8| i32::from(at(&self.hdr.order_hints, r as usize));
+        let own = i32::from(self.hdr.order_hint);
         let mut field = MotionField {
-            mvs: vec![[NO_MV; 2]; count],
+            landed: vec![([0; 2], 0); count],
+            to_dst: std::array::from_fn(|dst| self.relative_dist(own, hint(dst as i8))),
             w8,
             h8,
         };
-        let hint = |r: i8| i32::from(at(&self.hdr.order_hints, r as usize));
-        let own = i32::from(self.hdr.order_hint);
         let last_alt = self
             .stored(refs::LAST)
             .map(|s| i32::from(at(&s.order_hints, refs::ALTREF as usize)));
