@@ -6,28 +6,13 @@ use crate::boolean::Bits;
 use crate::tables::coefs::PARETO_TABLE;
 use crate::tables::scans as s;
 use crate::tables::sizes as t;
+use crate::tape::Coef;
 use crate::util::{at, bump_at, idx, put, row};
 
 /// `DCT_DCT`, `ADST_DCT` and `DCT_ADST`.
 pub(crate) const DCT_DCT: u8 = 0;
 pub(crate) const ADST_DCT: u8 = 1;
 pub(crate) const DCT_ADST: u8 = 2;
-
-/// `get_scan( plane, txSz, blockIdx )` (6.4.25) once `TxType` is known.
-pub(crate) fn scan_of(tx: usize, tx_type: u8) -> &'static [u16] {
-    match (tx, tx_type) {
-        (0, ADST_DCT) => &s::ROW_SCAN_4X4,
-        (0, DCT_ADST) => &s::COL_SCAN_4X4,
-        (0, _) => &s::DEFAULT_SCAN_4X4,
-        (1, ADST_DCT) => &s::ROW_SCAN_8X8,
-        (1, DCT_ADST) => &s::COL_SCAN_8X8,
-        (1, _) => &s::DEFAULT_SCAN_8X8,
-        (2, ADST_DCT) => &s::ROW_SCAN_16X16,
-        (2, DCT_ADST) => &s::COL_SCAN_16X16,
-        (2, _) => &s::DEFAULT_SCAN_16X16,
-        _ => &s::DEFAULT_SCAN_32X32,
-    }
-}
 
 /// What reading a coefficient takes of its place in the scan, worked out once for each scan:
 /// eight bytes, so that one place is found where the last one was, not five.
@@ -95,7 +80,7 @@ static PLACES_16X16: [[Place; 256]; 3] = [
 ];
 static PLACES_32X32: [Place; 1024] = places(&s::DEFAULT_SCAN_32X32, 5, DCT_DCT, BANDS);
 
-/// The places of the scan of [`scan_of`].
+/// The places of `get_scan( plane, txSz, blockIdx )` (6.4.25) once `TxType` is known.
 fn places_of(tx: usize, tx_type: u8) -> &'static [Place] {
     let kind = match tx_type {
         ADST_DCT => 1,
@@ -343,7 +328,8 @@ impl<D: Bits> Tile<'_, D> {
         let mut d = self.d.clone();
         let read = &mut *self.cache.1;
         let classes = &mut *self.cache.0;
-        let mut c = 0;
+        // The coefficients read, and those of them that aren't 0.
+        let (mut c, mut count) = (0, 0);
         let mut next = places.first();
         'block: while let Some(&(mut place)) = next {
             // Whether there are more coefficients is asked before the first, and after
@@ -363,7 +349,6 @@ impl<D: Bits> Tile<'_, D> {
                     bump_at(token_counts, from, 0);
                 }
                 put(classes, usize::from(place.pos), 0);
-                put(read, c, 0);
                 c += 1;
                 let Some(&after) = places.get(c) else {
                     break 'block;
@@ -382,7 +367,8 @@ impl<D: Bits> Tile<'_, D> {
                 usize::from(place.pos),
                 at(&t::ENERGY_CLASS, usize::from(class)),
             );
-            put(read, c, value);
+            put(read, count, Coef::new(value, place.pos));
+            count += 1;
             c += 1;
             next = places.get(c);
             if let Some(place) = next {
@@ -392,8 +378,8 @@ impl<D: Bits> Tile<'_, D> {
         self.d = d;
         self.tape
             .coefs
-            .extend_from_slice(read.get(..c).unwrap_or_default());
-        self.tape.eobs.push(c as u16);
+            .extend_from_slice(read.get(..count).unwrap_or_default());
+        self.tape.counts.push(count as u16);
         self.b.eob_total += c as u32;
         c > 0
     }
@@ -455,13 +441,13 @@ fn in3<T, const A: usize, const B: usize, const C: usize>(
 }
 
 /// `TokenCache`: the size class of each coefficient read of the transform block; and the
-/// coefficients read of it, before they go on the tape.
+/// coefficients read of it that aren't 0, before they go on the tape.
 #[derive(Debug, Clone)]
-pub(crate) struct TokenCache(Box<[u8; 1024]>, Box<[i32; 1024]>);
+pub(crate) struct TokenCache(Box<[u8; 1024]>, Box<[Coef; 1024]>);
 
 impl Default for TokenCache {
     fn default() -> Self {
-        Self(Box::new([0; 1024]), Box::new([0; 1024]))
+        Self(Box::new([0; 1024]), Box::new([Coef::default(); 1024]))
     }
 }
 

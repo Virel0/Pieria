@@ -296,14 +296,14 @@ impl<D: Bits> Tile<'_, D> {
         } else {
             self.inter_frame_mode_info();
         }
-        let mark = self.tape.eobs.len();
+        let mark = self.tape.counts.len();
         self.d.about(What::Tokens);
         self.residual();
         let b = &mut self.b;
         if b.mi.is_inter() && subsize >= BLOCK_8X8 && b.eob_total == 0 && !b.mi.skip {
             b.mi.skip = true;
             // Every transform block was empty: reconstruction won't look for them.
-            self.tape.eobs.truncate(mark);
+            self.tape.counts.truncate(mark);
         }
         let levels = row(&self.f.levels, usize::from(b.mi.segment_id));
         let mode_type = usize::from(matches!(b.mi.y_mode, 10 | 11 | 13));

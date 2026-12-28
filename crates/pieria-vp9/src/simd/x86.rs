@@ -13,7 +13,9 @@ use std::arch::x86_64::{
 pub(crate) mod bytes;
 pub(crate) mod taps;
 
-use super::{Both, Job, Lanes, Work};
+#[cfg(any(test, feature = "twins"))]
+use super::Work;
+use super::{Both, Job, Lanes};
 use crate::transform::num::Num;
 
 /// That the processor has SSE4.1: nothing but asking it ([`Sse41::ask`]) makes one, as the
@@ -214,6 +216,7 @@ impl Lanes for Words {
 }
 
 /// [`super::work`].
+#[cfg(any(test, feature = "twins"))]
 #[target_feature(enable = "sse4.1")]
 pub(super) fn work<W: Work>(work: W, has: Sse41) {
     work.run::<Words>(has);

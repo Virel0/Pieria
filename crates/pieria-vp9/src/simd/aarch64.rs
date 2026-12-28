@@ -13,7 +13,9 @@ use std::arch::aarch64::{
 pub(crate) mod bytes;
 pub(crate) mod taps;
 
-use super::{Both, Job, Lanes, Work};
+#[cfg(any(test, feature = "twins"))]
+use super::Work;
+use super::{Both, Job, Lanes};
 use crate::transform::num::Num;
 
 /// That the processor has NEON: nothing but asking it ([`Neon::ask`]) makes one, as the
@@ -225,6 +227,7 @@ impl Lanes for Words {
 }
 
 /// [`super::work`].
+#[cfg(any(test, feature = "twins"))]
 #[target_feature(enable = "neon")]
 pub(super) fn work<W: Work>(work: W, has: Neon) {
     work.run::<Words>(has);

@@ -10,9 +10,10 @@ use crate::picture::{Picture, Sample, Shared};
 use crate::simd;
 use crate::tables::quant::{AC_QLOOKUP, DC_QLOOKUP};
 use crate::tables::sizes as t;
-use crate::tape::Tape;
-use crate::tile::tokens::{plane_4x4, scan_of, tx_type_of, uv_tx_size};
+use crate::tape::{Coef, Tape};
+use crate::tile::tokens::{plane_4x4, tx_type_of, uv_tx_size};
 use crate::tile::{BLOCK_8X8, BLOCK_64X64};
+use crate::transform::reach::SIXTEEN;
 use crate::transform::{self, Inverse, InverseAdd};
 use crate::util::{at, idx, pair, row};
 
@@ -68,8 +69,8 @@ pub(crate) fn quantizers(h: &FrameHeader) -> [[[i32; 2]; 2]; 8] {
 
 /// Where reconstruction is on a tape.
 struct Cursor<'t> {
-    eobs: &'t [u16],
-    coefs: &'t [i32],
+    counts: &'t [u16],
+    coefs: &'t [Coef],
 }
 
 impl<'t> Cursor<'t> {
@@ -80,19 +81,35 @@ impl<'t> Cursor<'t> {
         }
     }
 
-    /// The coefficients of the next transform block.
-    fn next(&mut self) -> &'t [i32] {
-        let Some((&eob, rest)) = self.eobs.split_first() else {
+    /// The coefficients of the next transform block that aren't 0.
+    fn next(&mut self) -> &'t [Coef] {
+        let Some((&count, rest)) = self.counts.split_first() else {
             return &[];
         };
-        self.eobs = rest;
+        self.counts = rest;
         let (now, later) = self
             .coefs
-            .split_at_checked(usize::from(eob))
+            .split_at_checked(usize::from(count))
             .unwrap_or_default();
         self.coefs = later;
         now
     }
+}
+
+/// The part of a block a plane has.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    plane: usize,
+    /// The size of its transform blocks.
+    tx: usize,
+    /// Its width and height, and how much of each is in the frame, in blocks of 4 by 4 samples.
+    size: [usize; 2],
+    held: [usize; 2],
+    /// Its first sample, and where the frame's blocks end.
+    base: [usize; 2],
+    end: [usize; 2],
+    /// Whether it has samples of its tile to its left, and of the frame above it.
+    have: [bool; 2],
 }
 
 /// A transform block to reconstruct.
@@ -116,9 +133,9 @@ impl<T: Sample> Recon<'_, T> {
         (tape, taped): (&Tape, usize),
         sb_row: usize,
     ) {
-        let [eobs, coefs] = at(&tape.rows, taped);
+        let [counts, coefs] = at(&tape.rows, taped);
         let mut cursor = Cursor {
-            eobs: tape.eobs.get(eobs..).unwrap_or_default(),
+            counts: tape.counts.get(counts..).unwrap_or_default(),
             coefs: tape.coefs.get(coefs..).unwrap_or_default(),
         };
         for c in (column.start..column.end).step_by(8) {
@@ -182,92 +199,129 @@ impl<T: Sample> Recon<'_, T> {
         let size = usize::from(mi.size);
         let sub = cur.sub;
         let uv_tx = uv_tx_size(size, mi.tx_size, sub);
-        let inter = mi.is_inter();
+        let bounds = Bounds {
+            mi: [c, r],
+            size8: [
+                idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, size),
+                idx(&t::NUM_8X8_BLOCKS_HIGH_LOOKUP, size),
+            ],
+            frame: [self.grid.cols, self.grid.rows],
+        };
         for plane in 0..3 {
-            let tx = usize::from(if plane > 0 { uv_tx } else { mi.tx_size });
-            let step = 1 << tx;
             let [w4, h4] = plane_4x4(size, plane, sub);
             let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
-            let (base_x, base_y) = ((c * 8) >> sx, (r * 8) >> sy);
-            let (max_x, max_y) = ((self.grid.cols * 8) >> sx, (self.grid.rows * 8) >> sy);
+            let base = [(c * 8) >> sx, (r * 8) >> sy];
+            let end = [(self.grid.cols * 8) >> sx, (self.grid.rows * 8) >> sy];
+            let part = Part {
+                plane,
+                tx: usize::from(if plane > 0 { uv_tx } else { mi.tx_size }),
+                size: [w4, h4],
+                held: [
+                    w4.min((end[0] - base[0]).div_ceil(4)),
+                    h4.min((end[1] - base[1]).div_ceil(4)),
+                ],
+                base,
+                end,
+                have: [c > tile_start, r > 0],
+            };
             if plane >= cur.decoded {
                 if !mi.skip {
                     // The transform blocks that start in the frame are on the tape.
-                    let across = w4.min((max_x - base_x).div_ceil(4)).div_ceil(step);
-                    let down = h4.min((max_y - base_y).div_ceil(4)).div_ceil(step);
+                    let [across, down] = part.held.map(|n| n.div_ceil(1 << part.tx));
                     cursor.pass(across * down);
                 }
                 continue;
             }
-            if inter && size < BLOCK_8X8 {
+            if !mi.is_inter() {
+                self.intra(cur, mi, part, cursor);
+                continue;
+            }
+            if size < BLOCK_8X8 {
                 for y in 0..h4 {
                     for x in 0..w4 {
-                        let at = [base_x + 4 * x, base_y + 4 * y];
-                        self.predict_inter(cur, mi, [r, c], plane, at, [4, 4], y * w4 + x);
+                        let at = [base[0] + 4 * x, base[1] + 4 * y];
+                        self.predict_inter(cur, mi, &bounds, plane, at, [4, 4], y * w4 + x);
                     }
                 }
-            } else if inter {
-                self.predict_inter(
-                    cur,
-                    mi,
-                    [r, c],
-                    plane,
-                    [base_x, base_y],
-                    [w4 * 4, h4 * 4],
-                    0,
-                );
+            } else {
+                self.predict_inter(cur, mi, &bounds, plane, base, [w4 * 4, h4 * 4], 0);
             }
-            let mut block_idx = 0;
-            for y in (0..h4).step_by(step) {
-                for x in (0..w4).step_by(step) {
-                    let (x0, y0) = (base_x + 4 * x, base_y + 4 * y);
-                    let mode = if size < BLOCK_8X8 {
-                        at(&mi.sub_modes, block_idx)
-                    } else {
-                        mi.y_mode
+            if !mi.skip {
+                self.residual(cur, mi, part, cursor);
+            }
+        }
+    }
+
+    /// Reconstructs the transform blocks of `part` of the inter block `mi`, which is predicted.
+    fn residual(&mut self, cur: &mut Picture<T>, mi: &Mi, part: Part, cursor: &mut Cursor<'_>) {
+        let step = 1 << part.tx;
+        let tx_type = tx_type_of(part.plane, part.tx, self.lossless, 10);
+        for y in (0..part.held[1]).step_by(step) {
+            for x in (0..part.held[0]).step_by(step) {
+                let coefs = cursor.next();
+                if coefs.is_empty() {
+                    continue;
+                }
+                let transform = Transform {
+                    plane: part.plane,
+                    x: part.base[0] + 4 * x,
+                    y: part.base[1] + 4 * y,
+                    tx: part.tx,
+                    tx_type,
+                    segment: mi.segment_id,
+                };
+                self.reconstruct(cur, transform, coefs);
+            }
+        }
+    }
+
+    /// Predicts and reconstructs the transform blocks of `part` of the intra block `mi`, one
+    /// after the other, as each is predicted from those before it.
+    fn intra(&mut self, cur: &mut Picture<T>, mi: &Mi, part: Part, cursor: &mut Cursor<'_>) {
+        let step = 1 << part.tx;
+        for y in (0..part.held[1]).step_by(step) {
+            for x in (0..part.held[0]).step_by(step) {
+                let [x0, y0] = [part.base[0] + 4 * x, part.base[1] + 4 * y];
+                let mode = if usize::from(mi.size) < BLOCK_8X8 {
+                    // Four blocks of 4 by 4 samples.
+                    at(&mi.sub_modes, y * part.size[0] + x)
+                } else {
+                    mi.y_mode
+                };
+                let edges = Edges {
+                    have_left: part.have[0] || x > 0,
+                    have_above: part.have[1] || y > 0,
+                    not_on_right: x + step < part.size[0],
+                    max_x: part.end[0] - 1,
+                    max_y: part.end[1] - 1,
+                    bit_depth: cur.bit_depth,
+                };
+                let predicted = if part.plane > 0 { mi.uv_mode } else { mode };
+                if let Some(samples) = cur.planes.get_mut(part.plane) {
+                    intra::predict(samples, [x0, y0], 4 << part.tx, predicted, &edges);
+                }
+                if mi.skip {
+                    continue;
+                }
+                let coefs = cursor.next();
+                if !coefs.is_empty() {
+                    let transform = Transform {
+                        plane: part.plane,
+                        x: x0,
+                        y: y0,
+                        tx: part.tx,
+                        tx_type: tx_type_of(part.plane, part.tx, self.lossless, mode),
+                        segment: mi.segment_id,
                     };
-                    block_idx += 1;
-                    if x0 >= max_x || y0 >= max_y {
-                        continue;
-                    }
-                    if !inter {
-                        let edges = Edges {
-                            have_left: c > tile_start || x > 0,
-                            have_above: r > 0 || y > 0,
-                            not_on_right: x + step < w4,
-                            max_x: max_x - 1,
-                            max_y: max_y - 1,
-                            bit_depth: cur.bit_depth,
-                        };
-                        let mode = if plane > 0 { mi.uv_mode } else { mode };
-                        if let Some(samples) = cur.planes.get_mut(plane) {
-                            intra::predict(samples, [x0, y0], 4 << tx, mode, &edges);
-                        }
-                    }
-                    if mi.skip {
-                        continue;
-                    }
-                    let coefs = cursor.next();
-                    if !coefs.is_empty() {
-                        let mode = if inter { 10 } else { mode };
-                        let transform = Transform {
-                            plane,
-                            x: x0,
-                            y: y0,
-                            tx,
-                            tx_type: tx_type_of(plane, tx, self.lossless, mode),
-                            segment: mi.segment_id,
-                        };
-                        self.reconstruct(cur, transform, coefs);
-                    }
+                    self.reconstruct(cur, transform, coefs);
                 }
             }
         }
     }
 
     /// The reconstruct process (8.6.2) for the transform block `b` with the coefficients
-    /// `coefs`, in scan order.
-    fn reconstruct(&mut self, cur: &mut Picture<T>, b: Transform, coefs: &[i32]) {
+    /// `coefs`, those that aren't 0.
+    fn reconstruct(&mut self, cur: &mut Picture<T>, b: Transform, coefs: &[Coef]) {
         let n = 4usize << b.tx;
         let Some(block) = self.buffers.block.get_mut(..n * n) else {
             return;
@@ -277,15 +331,20 @@ impl<T: Sample> Recon<'_, T> {
             row(&self.quant, usize::from(b.segment)),
             usize::from(b.plane > 0),
         );
-        let scan = scan_of(b.tx, b.tx_type);
-        let mut last = 0;
-        for (i, (&pos, &coef)) in scan.iter().zip(coefs).enumerate() {
-            let q = if i == 0 { *dc } else { *ac };
-            let value = coef.wrapping_mul(q);
-            if let Some(slot) = block.get_mut(usize::from(pos)) {
-                *slot = if b.tx == 3 { value / 2 } else { value };
+        let halved = u32::from(b.tx == 3);
+        // The farthest of them, and their sum with the signs dropped.
+        let (mut last, mut sum) = (0, 0u32);
+        for &coef in coefs {
+            let pos = coef.pos();
+            let q = if pos == 0 { *dc } else { *ac };
+            let value = coef.value().wrapping_mul(q);
+            // Towards 0, as `/ 2` goes.
+            let value = (value + ((value >> 31) & halved as i32)) >> halved;
+            if let Some(slot) = block.get_mut(pos) {
+                *slot = value;
             }
-            last = last.max(usize::from(pos));
+            last = last.max(pos);
+            sum = sum.saturating_add(value.unsigned_abs());
         }
         let job = Inverse {
             block,
@@ -298,7 +357,7 @@ impl<T: Sample> Recon<'_, T> {
         let Some(samples) = cur.planes.get_mut(b.plane) else {
             return;
         };
-        if cur.bit_depth == 8 {
+        if cur.bit_depth == 8 || sum < SIXTEEN {
             let stride = samples.stride;
             let dst = samples.rest_mut(b.x, b.y);
             simd::both(InverseAdd {
@@ -308,14 +367,14 @@ impl<T: Sample> Recon<'_, T> {
                 max,
             });
             // The transform left the coefficients where they were.
-            for &pos in scan.iter().take(coefs.len()) {
-                if let Some(slot) = self.buffers.block.get_mut(usize::from(pos)) {
+            for &coef in coefs {
+                if let Some(slot) = self.buffers.block.get_mut(coef.pos()) {
                     *slot = 0;
                 }
             }
             return;
         }
-        transform::inverse(job, cur.bit_depth);
+        transform::inverse(job, sum);
         let Some(block) = self.buffers.block.get_mut(..n * n) else {
             return;
         };
@@ -361,7 +420,7 @@ impl<T: Sample> Recon<'_, T> {
         &mut self,
         cur: &mut Picture<T>,
         mi: &Mi,
-        [r, c]: [usize; 2],
+        bounds: &Bounds,
         plane: usize,
         at: [usize; 2],
         [w, h]: [usize; 2],
@@ -369,15 +428,6 @@ impl<T: Sample> Recon<'_, T> {
     ) {
         let sub_of = cur.sub;
         let sub = if plane > 0 { cur.sub } else { [0, 0] };
-        let size = usize::from(mi.size);
-        let bounds = Bounds {
-            mi: [c, r],
-            size8: [
-                idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, size),
-                idx(&t::NUM_8X8_BLOCKS_HIGH_LOOKUP, size),
-            ],
-            frame: [self.grid.cols, self.grid.rows],
-        };
         let compound = mi.ref_frame[1] > 0;
         let depth = cur.bit_depth;
         let Some(out) = cur.planes.get_mut(plane) else {
@@ -405,7 +455,7 @@ impl<T: Sample> Recon<'_, T> {
                 continue;
             };
             let mv = Self::select_mv(mi, plane, list, block_idx, sub_of);
-            let start = inter::scale_mv(scale, at, sub, inter::clamp_mv(mv, &bounds, sub));
+            let start = inter::scale_mv(scale, at, sub, inter::clamp_mv(mv, bounds, sub));
             let shape = Shape {
                 size: [w, h],
                 filter: mi.interp_filter,

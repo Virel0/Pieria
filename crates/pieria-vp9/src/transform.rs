@@ -5,9 +5,10 @@ mod add;
 pub(crate) mod book;
 pub(crate) mod fast;
 pub(crate) mod num;
+pub(crate) mod reach;
 
 use crate::picture::Sample;
-use crate::simd::{self, Both, Lanes, Work};
+use crate::simd::{Both, Lanes, Work};
 use num::Num;
 
 /// A 2D inverse transform, as work on numbers of whichever kind runs it.
@@ -34,18 +35,17 @@ impl Work for Inverse<'_> {
     }
 }
 
-/// Runs the 2D inverse transform `job` (8.7.2) for samples of `bit_depth` bits: in lanes of
-/// 32 bits at 8 bits a sample, where every product of a conformant stream fits them, and in
-/// 64 bits above.
-pub(crate) fn inverse(job: Inverse<'_>, bit_depth: u32) {
-    if bit_depth == 8 {
-        simd::work(job);
+/// Runs the 2D inverse transform `job` (8.7.2) of coefficients that add up to `sum`, signs
+/// dropped: in 32 bits where they hold every product, else in 64.
+pub(crate) fn inverse(job: Inverse<'_>, sum: u32) {
+    if sum < reach::THIRTY_TWO {
+        job.run::<i32>(());
     } else {
         job.run::<i64>(());
     }
 }
 
-/// A 2D inverse transform at 8 bits a sample, added to the samples it is for.
+/// A 2D inverse transform whose numbers 16 bits hold, added to the samples it is for.
 pub(crate) struct InverseAdd<'a, 'd, T> {
     pub(crate) job: Inverse<'a>,
     /// The samples from the block's first on, rows `stride` apart.
