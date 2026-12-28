@@ -14,7 +14,7 @@ use crate::flow::Flow;
 use crate::look::{Half, Look};
 use crate::params::Shape;
 use crate::picture::Picture;
-use crate::plane::{Colours, Lines, Source};
+use crate::plane::{Colours, Given, Source};
 use crate::sample::Sample;
 use crate::tables::MAX_QP;
 
@@ -363,7 +363,7 @@ impl<T: Sample> Core<'_, T> {
             return self.push(&Frame { y, uv }, key);
         }
         let (cb, cr) = uv.split_at(uv.len() / 2);
-        let lines = |bytes, stride| Lines { bytes, stride };
+        let lines = |bytes, stride| Given { bytes, stride };
         let planes = [cb, cr].map(|plane| lines(plane, line / 2));
         let source = Source::read(&self.shape, lines(y, line), Colours::Planes(planes));
         self.encode(source, key)
@@ -373,7 +373,7 @@ impl<T: Sample> Core<'_, T> {
         let [width, height] = self.shape.size;
         let plane = |plane| {
             let (bytes, stride) = picture.plane(plane);
-            Lines { bytes, stride }
+            Given { bytes, stride }
         };
         let (y, chroma) = (plane(0), [plane(1), plane(2)]);
         let whole = y.whole(width, height) && chroma.iter().all(|c| c.whole(width / 2, height / 2));

@@ -77,14 +77,14 @@ pub(crate) struct Source<T> {
 
 /// Lines of a picture given, each `stride` bytes after the one before.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Lines<'a> {
+pub(crate) struct Given<'a> {
     /// The samples, as [`Sample::read`] takes them.
     pub(crate) bytes: &'a [u8],
     /// The bytes from a line to the next.
     pub(crate) stride: usize,
 }
 
-impl<'a> Lines<'a> {
+impl<'a> Given<'a> {
     /// Its lines of `bytes` each.
     fn of(self, bytes: usize) -> impl Iterator<Item = &'a [u8]> {
         self.bytes
@@ -103,9 +103,9 @@ impl<'a> Lines<'a> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Colours<'a> {
     /// In turns.
-    Pairs(Lines<'a>),
+    Pairs(Given<'a>),
     /// Each alone.
-    Planes([Lines<'a>; 2]),
+    Planes([Given<'a>; 2]),
 }
 
 impl<T: Sample> Source<T> {
@@ -113,12 +113,12 @@ impl<T: Sample> Source<T> {
     /// at `shape`'s size, which they are checked to have.
     pub(crate) fn new(shape: &Shape, y: &[u8], uv: &[u8]) -> Self {
         let stride = shape.size[0] * T::BYTES;
-        let lines = |bytes| Lines { bytes, stride };
+        let lines = |bytes| Given { bytes, stride };
         Self::read(shape, lines(y), Colours::Pairs(lines(uv)))
     }
 
     /// The picture of `luma` and `chroma`, which are checked to hold `shape`'s size.
-    pub(crate) fn read(shape: &Shape, luma: Lines<'_>, chroma: Colours<'_>) -> Self {
+    pub(crate) fn read(shape: &Shape, luma: Given<'_>, chroma: Colours<'_>) -> Self {
         let [width, height] = shape.size;
         let [wide, high] = shape.coded;
         let half = [width / 2, height / 2];
@@ -128,7 +128,7 @@ impl<T: Sample> Source<T> {
             Plane::new(wide / 2, high / 2),
         ];
         let read = |from: &[u8]| T::read(from, shape.depth);
-        let alone = |to: &mut Plane<T>, from: Lines<'_>, [width, height]: [usize; 2]| {
+        let alone = |to: &mut Plane<T>, from: Given<'_>, [width, height]: [usize; 2]| {
             let lines = to.data.chunks_exact_mut(to.stride).take(height);
             for (to, from) in lines.zip(from.of(width * T::BYTES)) {
                 for (t, f) in to.iter_mut().zip(from.chunks_exact(T::BYTES)) {
