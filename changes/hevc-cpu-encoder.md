@@ -8,7 +8,8 @@
   where a new scene starts, and quantisers that follow what later pictures are predicted from
   and a block's detail.
 - `pieria-hevcenc`: vector code for the transforms, comparing blocks, the sample adaptive offset
-  and interpolation, which cuts the time to encode by a third or more on x86-64 without AVX.
+  and interpolation, which cuts the time to encode by a third or more on x86-64 without AVX, and
+  NEON for the forward transforms.
 - `pieria-hevcenc`: encoding to a constant quality, with a cap on what a decoder takes in and
   holds if one is given. It takes a tenth fewer bits than x265's `medium` preset at the same
   SSIM on film and animation, and less than a third of its memory.
