@@ -286,7 +286,7 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   mending it costs more than it gains. No fault was found; the jobs have a key picture every six
   seconds.
 - **The level** is the lowest of the main tier (tables A.8 and A.9) that has the picture's size and
-  rate and, held to a bit rate, takes in its most bits a second and holds its buffer. Past level 6.2
+  rate and, held to a bit rate or a cap, takes in its most bits a second and holds its buffer. Past level 6.2
   the settings are refused.
 - **What the samples stand for** is said where the caller gives it (`Encoder::describe`): colour
   codes, range and chroma's place in the VUI (E.2.1), and HDR10's mastering display and content light
