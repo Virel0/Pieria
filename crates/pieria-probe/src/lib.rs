@@ -2,13 +2,14 @@
 //! chapters, attachments and tags, and each stream's codec and details, read from the container
 //! and the codecs' own headers.
 //!
-//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport and program stream, Ogg and AVI
-//! files, and files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF,
+//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport and program stream, Ogg, AVI
+//! and ASF files, and files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF,
 //! WavPack and MPEG audio files, DTS-HD files and raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams.
 //! [`keyframes`] lists a video stream's keyframes in the containers.
 
 #![forbid(unsafe_code)]
 
+mod asf;
 mod audio;
 mod avi;
 mod bit_rates;
@@ -60,6 +61,7 @@ fn describe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, E
         [b'O', b'g', b'g', b'S'] => ogg::probe(source, limits),
         [b'D', b'T', b'S', b'H'] => raw::dtshd(source, limits),
         [b'R', b'I', b'F', b'F'] if is_avi(source) => avi::probe(source, limits),
+        [0x30, 0x26, 0xB2, 0x75] if is_asf(source) => asf::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),
         // A Blu-ray stream's first packet can have come at a time that reads as a pack's start,
@@ -100,6 +102,12 @@ fn is_mp4<S: Source + ?Sized>(source: &S) -> bool {
 fn is_avi<S: Source + ?Sized>(source: &S) -> bool {
     let mut kind = [0; 4];
     read_exact_at(source, 8, &mut kind).is_ok() && &kind == b"AVI "
+}
+
+/// Whether the file starts with the whole identifier of an ASF file's header.
+fn is_asf<S: Source + ?Sized>(source: &S) -> bool {
+    let mut id = [0; 16];
+    read_exact_at(source, 0, &mut id).is_ok() && pieria_asf::is_asf(&id)
 }
 
 /// Whether the file starts with three of a Blu-ray transport stream's packets.

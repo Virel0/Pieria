@@ -9,6 +9,7 @@
 //!   Opus's (RFC 7845, 5.2) or FLAC's.
 //! - **MP3 files:** the ID3v2 tag at the start (id3.org's ID3v2.2, 2.3 and 2.4 documents).
 //! - **MP4 and M4A files:** the movie's metadata items (`pieria_mp4::items`).
+//! - **ASF files:** the header's titles and named tags (`pieria_asf`).
 //!
 //! Other files give none. An encoder's own name isn't a tag (the writer puts its own), nor are
 //! pictures, which ffmpeg reads as streams, nor a channel mask, which it reads as the layout.
@@ -20,6 +21,7 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 pub use chapter_tags::chapters;
 pub use pictures::{Picture, pictures};
 
+mod asf;
 mod chapter_tags;
 mod id3;
 mod ilst;
@@ -60,6 +62,9 @@ pub fn read<S: Source + ?Sized>(
     }
     if head.starts_with(b"OggS") {
         return ogg(source, limits, vorbis::comments);
+    }
+    if head.starts_with(&[0x30, 0x26, 0xB2, 0x75]) {
+        return asf::tags(source, limits);
     }
     if head
         .get(4..8)

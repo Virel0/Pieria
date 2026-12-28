@@ -285,6 +285,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-asf",
  "pieria-avi",
  "pieria-bits",
  "pieria-core",
@@ -645,6 +646,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-aac",
  "pieria-alac",
+ "pieria-asf",
  "pieria-avi",
  "pieria-core",
  "pieria-headers",

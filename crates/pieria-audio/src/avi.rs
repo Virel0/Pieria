@@ -64,6 +64,49 @@ pub(crate) fn decode<S: Source + ?Sized>(
     Ok(sink.samples)
 }
 
+/// The decoder at the start of a stream of `codec` whose format is `wave`, as AVI and ASF give one;
+/// `adts` says whether its first frame has an ADTS header.
+pub(crate) fn decoder(
+    wave: &WaveFormat,
+    codec: &Codec,
+    limits: &Limits,
+    adts: impl FnOnce() -> Result<bool, Error>,
+) -> Result<Frames, Error> {
+    Ok(match codec {
+        Codec::Pcm => {
+            let encoding = pieria_pcm::tracks::wave_format(wave.format_tag, wave.bits_per_sample)
+                .ok_or(unsupported("a PCM stream's sample size"))?;
+            let channels = u8::try_from(wave.channels)
+                .ok()
+                .filter(|&c| c > 0 && wave.samples_per_sec > 0)
+                .ok_or(unsupported("a PCM stream's channels or rate"))?;
+            if u32::from(channels) * u32::from(encoding.bytes())
+                != u32::from(wave.block_align).max(1)
+            {
+                return Err(unsupported(
+                    "PCM in blocks other than one sample per channel",
+                ));
+            }
+            let rate = wave.samples_per_sec;
+            let decoder = pieria_pcm::Decoder::new(encoding, channels, rate, *limits);
+            let mask = wave.extensible.map_or(0, |e| e.channel_mask);
+            Frames::Pcm(decoder, speakers::wavpack(mask, channels))
+        }
+        Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
+        Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
+        Codec::Dts => Frames::dts(),
+        // Some writers store ADTS frames beside a setup of their own. A raw frame never starts
+        // as one does: its first element would be the one that ends it.
+        Codec::Aac if wave.extra.is_empty() || adts()? => Frames::adts(),
+        Codec::Aac => {
+            let mut frames = Frames::aac(&wave.extra)?;
+            frames.several_to_a_packet();
+            frames
+        }
+        _ => return Err(unsupported("a codec Pieria doesn't decode in AVI or ASF")),
+    })
+}
+
 /// The stream read.
 struct Input<'a, S: ?Sized> {
     source: &'a S,
@@ -113,39 +156,7 @@ impl<'a, S: Source + ?Sized> Input<'a, S> {
 
     /// The decoder for the stream, at its start.
     fn frames(&self, codec: &Codec) -> Result<Frames, Error> {
-        let wave = self.wave;
-        Ok(match codec {
-            Codec::Pcm => {
-                let encoding =
-                    pieria_pcm::tracks::wave_format(wave.format_tag, wave.bits_per_sample)
-                        .ok_or(unsupported("an AVI file's PCM sample size"))?;
-                let channels = u8::try_from(wave.channels)
-                    .ok()
-                    .filter(|&c| c > 0 && wave.samples_per_sec > 0)
-                    .ok_or(unsupported("an AVI file's PCM channels or rate"))?;
-                if u64::from(channels) * u64::from(encoding.bytes()) != self.block() {
-                    return Err(unsupported(
-                        "PCM in blocks other than one sample per channel",
-                    ));
-                }
-                let rate = wave.samples_per_sec;
-                let decoder = pieria_pcm::Decoder::new(encoding, channels, rate, *self.limits);
-                let mask = wave.extensible.map_or(0, |e| e.channel_mask);
-                Frames::Pcm(decoder, speakers::wavpack(mask, channels))
-            }
-            Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
-            Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
-            Codec::Dts => Frames::dts(),
-            // Some writers store ADTS frames beside a setup of their own. A raw frame never starts
-            // as one does: its first element would be the one that ends it.
-            Codec::Aac if wave.extra.is_empty() || self.starts_with_adts()? => Frames::adts(),
-            Codec::Aac => {
-                let mut frames = Frames::aac(&wave.extra)?;
-                frames.several_to_a_packet();
-                frames
-            }
-            _ => return Err(unsupported("a codec Pieria doesn't decode in AVI")),
-        })
+        decoder(self.wave, codec, self.limits, || self.starts_with_adts())
     }
 
     fn starts_with_adts(&self) -> Result<bool, Error> {

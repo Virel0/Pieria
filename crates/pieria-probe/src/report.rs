@@ -26,7 +26,8 @@ pub struct Report {
     pub duration_ns: Option<u64>,
     /// When the file starts, in nanoseconds on its own timeline, as ffprobe's `start_time`: a
     /// transport or program stream's earliest presentation time, Matroska's earliest first audio
-    /// or video frame, or the earliest audio or video track's start after its MP4 edit list. It
+    /// or video frame, ASF's likewise but for video whose times only say when it's decoded, or
+    /// the earliest audio or video track's start after its MP4 edit list. It
     /// may be far from zero in a transport stream, and below zero where an edit list says so or
     /// a program stream starts in its clock's last minute.
     pub start_ns: Option<i64>,
@@ -35,7 +36,7 @@ pub struct Report {
     /// The streams, in the order the file lists them.
     pub streams: Vec<Stream>,
     /// The chapters: Matroska's default edition's (or the first's), an MP4 file's chapter list
-    /// or Nero's, or those of an MP3, FLAC or Ogg file's tags, in the file's order.
+    /// or Nero's, an ASF file's, or those of an MP3, FLAC or Ogg file's tags, in the file's order.
     pub chapters: Vec<Chapter>,
     /// The attached files, such as fonts, and pictures, such as cover art, without their bytes.
     pub attachments: Vec<Attachment>,
@@ -77,6 +78,8 @@ pub enum Container {
     Ogg,
     /// AVI (`.avi`).
     Avi,
+    /// ASF (`.wmv`, `.wma`, `.asf`).
+    Asf,
     /// A FLAC file (`.flac`).
     Flac,
     /// WAV (`.wav`), with its RF64 and BW64 forms for files past 4 GiB.

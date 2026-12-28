@@ -130,16 +130,21 @@ pub(crate) fn codec(s: &AviStream) -> Codec {
             VideoCodec::Mpeg2 => Codec::Mpeg2Video,
             _ => Codec::Other(String::from_utf8_lossy(&b.compression).into_owned()),
         },
-        Format::Audio(w) => match w.format_tag {
-            0x0001 | 0x0003 => Codec::Pcm,
-            0x0050 => Codec::Mp2,
-            0x0055 => Codec::Mp3,
-            0x2000 => Codec::Ac3,
-            0x2001 => Codec::Dts,
-            0x00FF | 0x706D | 0x1600 | 0x1610 | 0xA106 | 0x4143 => Codec::Aac,
-            tag => Codec::Other(format!("0x{tag:04X}")),
-        },
+        Format::Audio(w) => wave_codec(w),
         Format::Other(_) => Codec::Other(String::new()),
+    }
+}
+
+/// An audio stream's codec, by its format tag, which ffprobe reads the same in ASF.
+pub(crate) fn wave_codec(w: &WaveFormat) -> Codec {
+    match w.format_tag {
+        0x0001 | 0x0003 => Codec::Pcm,
+        0x0050 => Codec::Mp2,
+        0x0055 => Codec::Mp3,
+        0x2000 => Codec::Ac3,
+        0x2001 => Codec::Dts,
+        0x00FF | 0x706D | 0x1600 | 0x1610 | 0xA106 | 0x4143 => Codec::Aac,
+        tag => Codec::Other(format!("0x{tag:04X}")),
     }
 }
 
@@ -175,7 +180,8 @@ fn stream(place: usize, s: &AviStream, codec: Codec, frames: &[&[u8]]) -> Stream
     }
 }
 
-fn audio_details(codec: &Codec, w: &WaveFormat, frames: &[&[u8]]) -> crate::Audio {
+/// What an audio stream's format and first frames say of it.
+pub(crate) fn audio_details(codec: &Codec, w: &WaveFormat, frames: &[&[u8]]) -> crate::Audio {
     let container = audio::Container {
         sample_rate: Some(w.samples_per_sec).filter(|&r| r > 0),
         channels: Some(u32::from(w.channels)).filter(|&c| c > 0),
@@ -190,7 +196,11 @@ fn audio_details(codec: &Codec, w: &WaveFormat, frames: &[&[u8]]) -> crate::Audi
 
 /// H.264's or HEVC's sequence parameter set in the stream's setup data or first frame, in Annex
 /// B's byte stream as AVI carries them.
-fn parameter_set(codec: &Codec, extra: &[u8], frame: Option<&[u8]>) -> Option<video::Facts> {
+pub(crate) fn parameter_set(
+    codec: &Codec,
+    extra: &[u8],
+    frame: Option<&[u8]>,
+) -> Option<video::Facts> {
     let units = [extra, frame.unwrap_or_default()];
     let mut units = units.iter().flat_map(|data| nal::annex_b(data));
     match codec {

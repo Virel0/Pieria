@@ -281,7 +281,11 @@ pub(crate) fn vc1_advanced(code: [u8; 4]) -> Option<bool> {
 /// sequence header in the setup data after the structure; for `WMV3`, `STRUCT_C` there and the
 /// coded size in the structure (SMPTE ST 421:2013, annex J.1.3).
 pub(crate) fn vc1_bitmap(private: &[u8]) -> Option<Facts> {
-    let b = pieria_avi::bitmap_info(private, 0).ok()?;
+    vc1_format(&pieria_avi::bitmap_info(private, 0).ok()?)
+}
+
+/// The same, from the structure already read, as ASF has it too.
+pub(crate) fn vc1_format(b: &pieria_avi::BitmapInfo) -> Option<Facts> {
     if vc1_advanced(b.compression)? {
         return vc1_stream(&b.extra);
     }
