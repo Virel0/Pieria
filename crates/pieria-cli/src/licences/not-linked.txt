@@ -1,0 +1,12 @@
+autocfg 1.5.1
+bytemuck_derive 1.12.1
+proc-macro2 1.0.107
+quote 1.0.47
+serde_derive 1.0.230
+syn 2.0.119
+syn 3.0.10
+synstructure 0.14.0
+unicode-ident 1.0.27
+visibility 0.1.1
+yoke-derive 0.8.4
+zerofrom-derive 0.1.8

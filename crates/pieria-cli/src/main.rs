@@ -344,15 +344,20 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
     }
 }
 
+/// The notices of the libraries linked in and of the headers translated into Pieria's sources, as
+/// `release/notices.py` collects them.
+const LINKED: &str = include_str!("licences/linked.txt");
+
 /// Writes the notices of what is built into the program under its own licence: the font
-/// burned-in subtitles fall back to, under the SIL Open Font License 1.1.
+/// burned-in subtitles fall back to, under the SIL Open Font License 1.1, and the libraries.
 fn licences(out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "Noto Sans Regular 2.015 is built in to draw burned-in subtitles. Its notice and licence:"
     )?;
     writeln!(out)?;
-    out.write_all(pieria_ass::BUILT_IN_FONT_LICENCE.as_bytes())
+    out.write_all(pieria_ass::BUILT_IN_FONT_LICENCE.as_bytes())?;
+    write!(out, "\n{LINKED}")
 }
 
 /// Describes the file at `path` and prints its report.

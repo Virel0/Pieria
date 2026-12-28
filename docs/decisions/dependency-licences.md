@@ -25,7 +25,16 @@ Data built into Pieria rather than code keeps its own licence and its text besid
 A crate that builds such data in names its licence beside its own (`pieria-ass`:
 `GPL-3.0-or-later AND OFL-1.1`), and `pieria licences` prints the notice.
 
+`pieria licences` also prints the notices of the crates linked into the program, of Rust's standard
+library and what that links, and of the headers above. `release/notices.py` collects them from the
+files the crates came with into `crates/pieria-cli/src/licences/`; the check fails while they aren't
+those of `Cargo.lock`. Where a crate offers several licences, MIT is taken if it's among them, as
+its notice is short. Crates that only run at build time (procedural macros and what they use) are
+listed apart and need no notice, not being in the program. A crate that came without its licence's
+text, or whose text names no one, is listed with the authors its manifest gives.
+
 Why: Permissive code puts no conditions on Pieria's own licence or on its App Store permission,
-which only works if every dependency allows it.
+which only works if every dependency allows it. MIT, the BSD licences and ISC ask that a program
+built from such code comes with their notices, so a released program has to carry them itself.
 
 Date: 2026-12-10

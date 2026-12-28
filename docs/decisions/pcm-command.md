@@ -19,7 +19,9 @@ as one line of JSON after the audio; errors keep their one-line message there.
 To start near a window rather than decode a long file from its start, `pieria-audio` gains
 `each_block_from`: it starts reading a second before the window, at the last cluster Matroska's
 cues put there or the last sample MP4's sample tables do, and tells where each block sits on the
-stream's timeline. A cue is used only if it holds: a Cluster ID where it points, from the first
+stream's timeline. ALAC in MP4 and Matroska, whose frames are independent, is decoded on several
+threads there as in every other job; other codecs on one, ahead of the thread that writes. A cue
+is used only if it holds: a Cluster ID where it points, from the first
 cluster on and before the file's end, and the cluster's first block of the track no later than
 the time asked for; otherwise the stream is decoded from its start. MP4's times are samples, so
 blocks sit exactly where they say, after the track's leading empty edits, which start it later on

@@ -197,6 +197,23 @@ fn prints_loudness_with_its_units_and_nulls_for_what_silence_lacks() {
 }
 
 #[test]
+fn prints_the_notices_of_the_libraries_linked_in() {
+    let mut out = Vec::new();
+    licences(&mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    for notice in [
+        "\n- serde_json ",
+        "\n- Rust's standard library: Copyright (c) The Rust Project Developers",
+        "\n- NVIDIA's nvEncodeAPI.h: Copyright (c) 2010-2023 NVIDIA Corporation",
+        "\n- libva's headers: Copyright (c) 2007-2009 Intel Corporation",
+        "\n- the Khronos registry's Vulkan headers: Copyright 2015-2026 The Khronos Group Inc.",
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF",
+    ] {
+        assert!(text.contains(notice), "{notice}");
+    }
+}
+
+#[test]
 fn prints_the_built_in_fonts_notice_and_licence() {
     let mut out = Vec::new();
     licences(&mut out).unwrap();
