@@ -11,7 +11,7 @@ const PAGE: usize = 64 * 1024;
 const WINDOW: usize = 8;
 // A four-second cut at 24 Mb/s can separate the video and audio readers.
 // Spend the larger window only when there is a second reader.
-const PAIRED: usize = 12 * 1024 * 1024 / PAGE;
+const PAIRED_BYTES: usize = 12 * 1024 * 1024;
 const PAGES: usize = 32 * 1024 * 1024 / PAGE;
 
 pub(super) fn run(
@@ -28,15 +28,22 @@ pub(super) fn run(
     )
 }
 
+/// The host can opt into larger pages for a complete, authorized source.
+pub(crate) enum ReadWindow {
+    Video,
+    Paired,
+    Batched,
+}
+
 /// Serve one video transcode. Its working set moves as the encoder proceeds.
 pub(crate) fn transcode(
-    copy_audio: bool,
+    window: ReadWindow,
     run: impl FnOnce(&(dyn Source + Sync)) -> Result<u64, Failure>,
 ) -> Result<(), Failure> {
     with_source(
         io::stdin(),
         io::stdout(),
-        Some(Pages::moving(copy_audio)),
+        Some(Pages::moving(window)),
         |source| run(source),
         |out, count| writeln!(out, "{{\"segments\":{count}}}"),
     )
@@ -65,15 +72,21 @@ fn with_source<R: Read + Send, W: Write + Send, T>(
 #[derive(Default)]
 struct Pages {
     data: BTreeMap<u64, Vec<u8>>,
+    batched: bool,
     // A single remux cut must fit its existing budget. A transcode may span
     // the film, so keep only the last few pages brought in, for both readers.
     window: Option<(usize, VecDeque<u64>)>,
 }
 
 impl Pages {
-    fn moving(copy_audio: bool) -> Self {
-        let limit = if copy_audio { PAIRED } else { WINDOW };
+    fn moving(window: ReadWindow) -> Self {
+        let limit = match window {
+            ReadWindow::Video => WINDOW,
+            ReadWindow::Paired => PAIRED_BYTES / PAGE,
+            ReadWindow::Batched => PAIRED_BYTES / MAX_READ,
+        };
         Self {
+            batched: matches!(window, ReadWindow::Batched),
             window: Some((limit, VecDeque::new())),
             ..Self::default()
         }
@@ -116,12 +129,13 @@ impl<R: Read, W: Write> Source for Segment<R, W> {
         let Some(pages) = pages else {
             return ranges.read_at(offset, buf);
         };
-        let base = offset / PAGE as u64 * PAGE as u64;
+        let length = if pages.batched { MAX_READ } else { PAGE };
+        let base = offset / length as u64 * length as u64;
         pages.make_room(base)?;
         let page = match pages.data.entry(base) {
             std::collections::btree_map::Entry::Occupied(page) => page.into_mut(),
             std::collections::btree_map::Entry::Vacant(page) => {
-                let mut data = vec![0; PAGE];
+                let mut data = vec![0; length];
                 let n = ranges.read_at(base, &mut data)?;
                 data.truncate(n);
                 page.insert(data)
@@ -154,7 +168,7 @@ mod tests {
         let ranges = Ranges::new(input.as_slice(), &mut log).unwrap();
         let source = Segment {
             size,
-            state: Mutex::new((ranges, Some(Pages::moving(false)))),
+            state: Mutex::new((ranges, Some(Pages::moving(ReadWindow::Video)))),
         };
         for n in (0..=WINDOW).chain([1, WINDOW, 0]) {
             let mut one = [0];
@@ -178,7 +192,7 @@ mod tests {
         let ranges = Ranges::new(input.as_slice(), &mut log).unwrap();
         let source = Segment {
             size,
-            state: Mutex::new((ranges, Some(Pages::moving(true)))),
+            state: Mutex::new((ranges, Some(Pages::moving(ReadWindow::Paired)))),
         };
         for n in (0..pages).chain(0..pages).chain([0, pages, 1, 0]) {
             let mut one = [0];
@@ -234,5 +248,74 @@ mod tests {
             assert_eq!(bytes, [7, 8, 9]);
         }
         assert_eq!(log.len(), 26);
+    }
+
+    #[test]
+    fn batched_reads_share_one_request_and_keep_the_same_byte_limit() {
+        let pages = 12 * 1024 * 1024 / MAX_READ;
+        let size = (pages * MAX_READ + 2) as u64;
+        let mut input = size.to_be_bytes().to_vec();
+        for n in 0..pages {
+            input.extend(vec![n as u8; MAX_READ]);
+        }
+        input.extend([91, 92]);
+        input.extend(vec![0; MAX_READ]);
+        let mut log = Vec::new();
+        let source = Segment {
+            size,
+            state: Mutex::new((
+                Ranges::new(input.as_slice(), &mut log).unwrap(),
+                Some(Pages::moving(ReadWindow::Batched)),
+            )),
+        };
+        for n in 0..pages {
+            for offset in [0, PAGE, PAGE * 2, MAX_READ - 1] {
+                let mut byte = [0];
+                assert_eq!(
+                    source
+                        .read_at((n * MAX_READ + offset) as u64, &mut byte)
+                        .unwrap(),
+                    1
+                );
+                assert_eq!(byte, [n as u8]);
+            }
+        }
+        let mut tail = [0; 3];
+        pieria_core::read_exact_at(&source, size - 3, &mut tail).unwrap();
+        assert_eq!(tail, [(pages - 1) as u8, 91, 92]);
+        assert_eq!(source.read_at(size, &mut tail).unwrap(), 0);
+        assert_eq!(source.read_at(0, &mut tail).unwrap(), 3);
+        let (_, cache) = source.state.into_inner().unwrap();
+        let pages_by_offset = cache.unwrap().data;
+        assert_eq!(pages_by_offset.len(), pages);
+        assert!(pages_by_offset.values().map(Vec::capacity).sum::<usize>() <= 12 * 1024 * 1024);
+        assert_eq!(log.len(), (pages + 2) * 13);
+        assert_eq!(&log[9..13], &262144_u32.to_be_bytes());
+        assert_eq!(&log[pages * 13 + 9..pages * 13 + 13], &2_u32.to_be_bytes());
+        assert_eq!(
+            &log[(pages + 1) * 13 + 1..(pages + 1) * 13 + 9],
+            &0_u64.to_be_bytes()
+        );
+    }
+
+    #[test]
+    fn a_short_batch_never_exposes_a_prefix_or_issues_a_second_request() {
+        let size = MAX_READ as u64;
+        let mut input = size.to_be_bytes().to_vec();
+        input.extend(vec![7; PAGE]);
+        let mut log = Vec::new();
+        let source = Segment {
+            size,
+            state: Mutex::new((
+                Ranges::new(input.as_slice(), &mut log).unwrap(),
+                Some(Pages::moving(ReadWindow::Batched)),
+            )),
+        };
+        for _ in 0..2 {
+            let mut byte = [0];
+            assert!(source.read_at(0, &mut byte).is_err());
+            assert_eq!(byte, [0]);
+        }
+        assert_eq!(log.len(), 13);
     }
 }

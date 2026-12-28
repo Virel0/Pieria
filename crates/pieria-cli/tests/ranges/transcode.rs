@@ -132,3 +132,45 @@ fn broken_reply_and_an_existing_directory_never_acknowledge_a_job() {
     assert_eq!(fs::read(&file).unwrap(), b"earlier");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_complete_short_source_can_batch_copied_audio_after_a_seek() {
+    let dir = private("batch");
+    let file = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/av-late-audio-176x144.mp4"),
+    )
+    .unwrap();
+    let flags = format!("{VIDEO} {STARTS} --from 1 --audio 1 --audio-codec copy");
+    let job = &mut command();
+    job.current_dir(&dir)
+        .args(["transcode-source", "--batch-reads"])
+        .args(flags.split_whitespace());
+    let (summary, requests) = answer(job, &file).unwrap();
+    assert_eq!(summary, b"{\"segments\":2}\n");
+    assert_eq!(requests, 1);
+    assert!(!fs::read(dir.join("hls/seg1.ts")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batching_is_only_a_leading_host_option_with_copied_audio() {
+    let dir = private("batch-flags");
+    let audio = "--audio 1 --audio-codec copy";
+    for flags in [
+        format!("--batch-reads {VIDEO} {STARTS}"),
+        format!("--batch-reads {VIDEO} {STARTS} --audio 1 --audio-codec aac"),
+        format!("{VIDEO} {STARTS} {audio} --batch-reads"),
+        format!("--batch-reads --batch-reads {VIDEO} {STARTS} {audio}"),
+    ] {
+        let out = command()
+            .current_dir(&dir)
+            .arg("transcode-source")
+            .args(flags.split_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(!dir.join("hls").exists());
+    }
+    fs::remove_dir(dir).unwrap();
+}

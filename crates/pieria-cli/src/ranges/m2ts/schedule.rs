@@ -75,6 +75,22 @@ fn extend(source: &impl Source, bytes: &mut Vec<u8>, at: u64, count: usize) -> R
     read_exact_at(source, at, bytes.get_mut(before..).ok_or_else(unsupported)?)
 }
 
+// End of the final complete PES on the same 48 kHz clock. A single
+// PES can contain multiple frames and straddle the requested boundary.
+fn packed_end(p: &Payload, origin: i64, channels: u8) -> Option<i64> {
+    let mut time = pts(p).ok()?;
+    if p.dts.is_some() || p.data.is_empty() || time < origin || (time - origin) % 1920 != 0 {
+        return None;
+    }
+    let mut data = p.data.as_slice();
+    while !data.is_empty() {
+        let (_, rest) = adts_frame(data, channels).ok()?;
+        data = rest;
+        time = time.checked_add(1920)?;
+    }
+    Some(time)
+}
+
 impl Opening {
     fn parse(
         size: u64,
@@ -108,6 +124,21 @@ impl Opening {
         ))
     }
 
+    // A dense group can push the soundtrack past the window even
+    // when the last picture fits. Only a complete audio PES on the
+    // opening clock can prove that the audio ends too soon. An
+    // inconclusive suffix leaves every decision to the full window.
+    fn short_audio(&self, bytes: &[u8], end: i64, limits: &Limits) -> bool {
+        let Ok((map, [_, audio])) = self.mode.tracks(bytes, limits, false, false) else {
+            return false;
+        };
+        map == self.tables
+            && audio
+                .last()
+                .and_then(|p| packed_end(p, self.audio, self.channels))
+                .is_some_and(|t| t < self.origin + end)
+    }
+
     fn tracks(
         &self,
         source: &impl Source,
@@ -116,33 +147,58 @@ impl Opening {
         end: Option<i64>,
         mut bytes: Vec<u8>,
     ) -> Result<[Vec<Payload>; 2], Error> {
-        let at = self.offset(source, start, end)?;
-        // A cut at offset zero can consume the opening already checked.
-        if at != 0 {
-            bytes.clear()
+        let (at, tight) = self.offset(source, start, end)?;
+        // When space is tight, read the last 1.5 MiB of this same
+        // window first. Fill the gap in order and reuse the suffix.
+        const TAIL: usize = LIMIT - 8 * BLOCK;
+        let mut stop = LIMIT;
+        if tight
+            && at != 0
+            && at + (LIMIT as u64) < self.size
+            && let Some(to) = end
+        {
+            stop = TAIL;
+            bytes.resize(LIMIT, 0);
+            let suffix = bytes.get_mut(stop..).ok_or_else(unsupported)?;
+            read_exact_at(source, at + stop as u64, suffix)?;
+            if self.short_audio(suffix, to, limits) {
+                return Err(unsupported());
+            }
         }
+        let mut filled = if at == 0 { bytes.len() } else { 0 };
         let mut checked = 0;
         while checked < LIMIT {
-            if checked == bytes.len() {
+            if checked == stop {
+                filled = LIMIT;
+            }
+            if checked == filled {
                 let pos = at + checked as u64;
                 if pos == self.size {
                     break;
                 }
                 let count = usize::try_from((self.size - pos).min(BATCH as u64))
                     .map_err(|_| unsupported())?;
-                extend(source, &mut bytes, pos, count.min(LIMIT - checked))?;
+                filled += count.min(stop - checked);
+                if filled > bytes.len() {
+                    bytes.resize(filled, 0);
+                }
+                read_exact_at(
+                    source,
+                    pos,
+                    bytes.get_mut(checked..filled).ok_or_else(unsupported)?,
+                )?;
             }
-            let step = bytes.get(checked..).ok_or_else(unsupported)?;
+            let step = bytes.get(checked..filled).ok_or_else(unsupported)?;
             let step = step.get(..STEP).unwrap_or(step);
             let clock = self.tables.clock(step)?;
             checked += step.len();
             if end.zip(clock).is_some_and(|(to, t)| {
                 i64::try_from(t).is_ok_and(|t| t >= self.origin + to + SECOND / 2)
             }) {
-                bytes.truncate(checked);
                 break;
             }
         }
+        bytes.truncate(checked);
         let last = at + bytes.len() as u64 == self.size;
         if end.is_none() && !last {
             return Err(unsupported());
@@ -334,5 +390,32 @@ pub(in super::super) fn window(
             head.clock.decode(after) - head.origin,
         ),
         _ => Err(unsupported()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_audio_hint_needs_every_frame_and_the_same_clock() {
+        // Two stereo AAC-LC silence frames with 48 kHz ADTS headers.
+        let mut p = Payload {
+            pid: 257,
+            offset: 0,
+            pts: Some(126000),
+            dts: None,
+            data: [255, 241, 76, 128, 1, 191, 252, 33, 16, 4, 96, 140, 28].repeat(2),
+        };
+        assert_eq!(packed_end(&p, 126000, 2), Some(129840));
+        assert_eq!(packed_end(&p, 124080, 2), Some(129840));
+        assert_eq!(packed_end(&p, 126000, 6), None);
+        assert_eq!(packed_end(&p, 126001, 2), None);
+        assert_eq!(packed_end(&p, 125999, 2), None);
+        p.dts = Some(126000);
+        assert_eq!(packed_end(&p, 126000, 2), None);
+        p.dts = None;
+        p.data.pop();
+        assert_eq!(packed_end(&p, 126000, 2), None);
     }
 }

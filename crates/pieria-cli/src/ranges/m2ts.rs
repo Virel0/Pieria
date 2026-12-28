@@ -198,6 +198,22 @@ fn pts(p: &Payload) -> Result<i64, Error> {
         .ok_or_else(unsupported)
 }
 
+fn adts_frame(data: &[u8], channels: u8) -> Result<(&[u8], &[u8]), Error> {
+    let header = aac::parse_adts(data)?;
+    if header.object_type != 2
+        || header.sample_rate != 48000
+        || header.channel_configuration != channels
+        || header.raw_blocks != 1
+        || header.frame_length <= 7
+    {
+        return Err(unsupported());
+    }
+    let (frame, rest) = data
+        .split_at_checked(header.frame_length)
+        .ok_or_else(unsupported)?;
+    Ok((frame, rest))
+}
+
 // One PES may contain several complete ADTS frames. Assign a frame to exactly
 // one cut by its first sample even when a cut lands in the middle of the PES.
 fn soundtrack(
@@ -219,19 +235,10 @@ fn soundtrack(
         }
         let mut data = p.data.as_slice();
         while !data.is_empty() {
-            let header = aac::parse_adts(data)?;
-            if header.object_type != 2
-                || header.sample_rate != 48000
-                || header.channel_configuration != channels
-                || header.raw_blocks != 1
-                || header.frame_length <= 7
-                || samples.len() >= 32768
-            {
+            let (frame, rest) = adts_frame(data, channels)?;
+            if samples.len() >= 32768 {
                 return Err(unsupported());
             }
-            let (frame, rest) = data
-                .split_at_checked(header.frame_length)
-                .ok_or_else(unsupported)?;
             samples.push(Sample {
                 stream: 1,
                 pts: time,

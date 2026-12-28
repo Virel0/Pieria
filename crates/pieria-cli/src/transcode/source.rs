@@ -19,9 +19,15 @@ pub(super) fn transcode(o: &Options) -> Result<Summary, Failure> {
 
 /// Transcode without a source path. HLS output goes in a new `hls` directory.
 pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
+    use crate::ranges::ReadWindow;
+    let (batch, flags) = match flags {
+        [first, rest @ ..] if first == "--batch-reads" => (true, rest),
+        _ => (false, flags),
+    };
     let o = options::parse(&OsString::new(), &OsString::from("hls"), flags)
         .filter(|o| {
             !o.format().whole()
+                && (!batch || o.audio.is_some())
                 && o.subtitles.is_none()
                 && o.fonts.is_none()
                 && o.subtitle_stream.is_none()
@@ -31,7 +37,14 @@ pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
         })
         .ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
     options::check_starts(&o)?;
-    crate::ranges::transcode(o.audio.is_some(), |source| {
+    let window = if batch {
+        ReadWindow::Batched
+    } else if o.audio.is_some() {
+        ReadWindow::Paired
+    } else {
+        ReadWindow::Video
+    };
+    crate::ranges::transcode(window, |source| {
         let mut dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
