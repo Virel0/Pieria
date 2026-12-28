@@ -210,8 +210,13 @@ impl<T: Sample> Coding<'_, T> {
             let used = candidates.iter().filter(|m| m.uses(list));
             starts.extend(used.filter_map(|m| m.mv.get(list)));
             let mv = self.vector_for((at, n), list, first, &starts, reach);
-            let left = self.left_by(at, n, list, mv);
-            if left == u32::MAX {
+            // With one list there is nothing to weigh the vector against.
+            let left = if count == 1 {
+                0
+            } else {
+                self.left_by(at, n, list, mv)
+            };
+            if left == u32::MAX || self.refs.get(list).copied().flatten().is_none() {
                 continue;
             }
             let bits = two.map(|p| vector_bits(apart(mv, p)));
