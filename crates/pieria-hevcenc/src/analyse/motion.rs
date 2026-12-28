@@ -34,8 +34,21 @@ pub(super) fn apart(a: Mv, b: Mv) -> [i32; 2] {
 }
 
 impl<T: Sample> Coding<'_, T> {
+    /// Whether a list's predictions are kept in its own scratch as they are searched, and what is
+    /// searched is made of the block's samples alone. Streams with one quantiser are as
+    /// `tests/files/decoded.txt` has them: their search takes two of a place's eight quarter
+    /// samples from what the scratch last held where no half sample did better.
+    pub(super) fn keeps(&self) -> bool {
+        self.pic.shape.deltas
+    }
+
+    /// Whose scratch predictions from `list` are searched in.
+    fn own(&self, list: usize) -> usize {
+        if self.keeps() { list } else { 0 }
+    }
+
     /// What the luma prediction of the block of `n` samples at `at` by `mv` into list `list`
-    /// leaves, after a Hadamard transform.
+    /// leaves, after a Hadamard transform. The prediction stays in the scratch of [`Self::own`].
     pub(super) fn left_by(&mut self, at: [usize; 2], n: usize, list: usize, mv: Mv) -> u32 {
         let depth = self.pic.shape.depth;
         let (Some(reference), Some(source)) =
@@ -48,12 +61,13 @@ impl<T: Sample> Coding<'_, T> {
             plane: 0,
             depth,
         };
+        let own = self.own(list);
         let s = &mut self.row.scratch;
-        let Some(fine) = s.fine.first_mut() else {
+        let Some(fine) = s.fine.get_mut(own) else {
             return u32::MAX;
         };
         from.predict(at, mv, [n, n], &mut s.lines, fine);
-        one(fine, depth, &mut s.block);
+        one(fine, depth, s.block.get_mut(..n * n).unwrap_or_default());
         let block = Lines::from(&s.block, n, [0; 2]);
         left(source.block(at), [block; 2], n)[0]
     }
@@ -258,8 +272,9 @@ impl<T: Sample> Coding<'_, T> {
             plane: 0,
             depth,
         };
+        let (own, keeps) = (self.own(list), self.keeps());
         let s = &mut self.row.scratch;
-        let Some(fine) = s.fine.first_mut() else {
+        let Some(fine) = s.fine.get_mut(own) else {
             return;
         };
         for (phase, plane) in s.around.iter_mut().enumerate() {
@@ -284,7 +299,12 @@ impl<T: Sample> Coding<'_, T> {
                 (4 * (whole[1] - 1) + 2 * part[1]) as i16,
             ];
             from.predict(at, mv, [n + 2, n + 2], &mut s.lines, fine);
-            one(fine, depth, plane);
+            let count = if keeps {
+                (n + 2) * (n + 2)
+            } else {
+                plane.len()
+            };
+            one(fine, depth, plane.get_mut(..count).unwrap_or_default());
         }
     }
 
@@ -304,11 +324,15 @@ impl<T: Sample> Coding<'_, T> {
         };
         let [x, y] = [part[0] + 4, part[1] + 4];
         let (odd_x, odd_y) = (x & 1 != 0, y & 1 != 0);
-        // An odd place is between two even ones: side by side, above each other, or across.
+        // An odd place is between two even ones: side by side, above each other, or across, and
+        // then those half a sample to the right and half a sample down, which are always made.
+        let half = |v: i16| if v & 3 == 1 { v + 1 } else { v - 1 };
+        let whole = |v: i16| 2 * v - half(v);
         let (a, b) = match (odd_x, odd_y) {
             (false, false) => ([x, y], [x, y]),
             (true, false) => ([x - 1, y], [x + 1, y]),
             (false, true) => ([x, y - 1], [x, y + 1]),
+            (true, true) if self.keeps() => ([half(x), whole(y)], [whole(x), half(y)]),
             (true, true) => ([x + 1, y - 1], [x - 1, y + 1]),
         };
         left(source.block(at), [lines(a), lines(b)], n)[0]

@@ -25,43 +25,56 @@ impl<T: Sample> Coding<'_, T> {
         recon: &mut [Vec<u16>; 3],
         planes: Range<usize>,
     ) {
-        let depth = self.pic.shape.depth;
         let recon = recon.iter_mut().enumerate();
         for (p, recon) in recon.take(planes.end).skip(planes.start) {
             let shift = usize::from(p > 0);
             let (at, n) = (at.map(|v| v >> shift), n >> shift);
-            let s = &mut self.row.scratch;
-            for (list, fine) in s.fine.iter_mut().enumerate() {
-                let (Some(reference), true) =
-                    (self.refs.get(list).copied().flatten(), motion.uses(list))
-                else {
-                    continue;
-                };
-                let from = From {
-                    reference,
-                    plane: p,
-                    depth,
-                };
-                let mv = motion.mv.get(list).copied().unwrap_or_default();
-                from.predict(at, mv, [n, n], &mut s.lines, fine);
-            }
-            let [first, second] = &s.fine;
-            let count = n * n;
-            let (Some(first), Some(second), Some(recon)) = (
-                first.get(..count),
-                second.get(..count),
-                recon.get_mut(..count),
-            ) else {
-                return;
+            self.fill(p, (at, n), motion);
+            self.mix(p, n, motion, recon);
+        }
+    }
+
+    /// Fills the scratch of each list `motion` uses with its prediction of the block of `n`
+    /// samples at `at` of plane `p`.
+    fn fill(&mut self, p: usize, (at, n): ([usize; 2], usize), motion: &Motion) {
+        let depth = self.pic.shape.depth;
+        let s = &mut self.row.scratch;
+        for (list, fine) in s.fine.iter_mut().enumerate() {
+            let (Some(reference), true) =
+                (self.refs.get(list).copied().flatten(), motion.uses(list))
+            else {
+                continue;
             };
-            match (motion.uses(0), motion.uses(1)) {
-                (true, true) => two(first, second, depth, recon),
-                (true, false) => match self.pic.header.weights.and_then(|w| w.get(p).copied()) {
-                    Some(weight) => weighted(first, weight, depth, recon),
-                    None => one(first, depth, recon),
-                },
-                _ => one(second, depth, recon),
-            }
+            let from = From {
+                reference,
+                plane: p,
+                depth,
+            };
+            let mv = motion.mv.get(list).copied().unwrap_or_default();
+            from.predict(at, mv, [n, n], &mut s.lines, fine);
+        }
+    }
+
+    /// Makes the prediction of plane `p` of a block, `n` samples across there, of what the
+    /// scratch holds for the lists that `motion` uses.
+    fn mix(&self, p: usize, n: usize, motion: &Motion, recon: &mut [u16]) {
+        let depth = self.pic.shape.depth;
+        let [first, second] = &self.row.scratch.fine;
+        let count = n * n;
+        let (Some(first), Some(second), Some(recon)) = (
+            first.get(..count),
+            second.get(..count),
+            recon.get_mut(..count),
+        ) else {
+            return;
+        };
+        match (motion.uses(0), motion.uses(1)) {
+            (true, true) => two(first, second, depth, recon),
+            (true, false) => match self.pic.header.weights.and_then(|w| w.get(p).copied()) {
+                Some(weight) => weighted(first, weight, depth, recon),
+                None => one(first, depth, recon),
+            },
+            _ => one(second, depth, recon),
         }
     }
 
@@ -245,7 +258,14 @@ impl<T: Sample> Coding<'_, T> {
         if self.pic.shape.thorough && merged.is_some_and(|merged| cost > merged) {
             return;
         }
-        self.predict((at, n), &motion, &mut pair[1].recon, 0..3);
+        // The search leaves its luma predictions where it made them.
+        let kept = self.keeps() && (lists.kind == Kind::B || self.pic.shape.thorough);
+        if kept {
+            let [luma, ..] = &mut pair[1].recon;
+            self.mix(0, n, &motion, luma);
+        }
+        let planes = usize::from(kept)..3;
+        self.predict((at, n), &motion, &mut pair[1].recon, planes);
         self.with_levels(block, pred, motion, pair);
     }
 
@@ -277,7 +297,8 @@ impl<T: Sample> Coding<'_, T> {
     }
 
     /// The vectors searched for `block`, from one list or both, as the syntax has them and as
-    /// motion: `candidates`' vectors are where the search starts.
+    /// motion: `candidates`' vectors are where the search starts. The scratch of each list holds
+    /// the luma prediction by its vector afterwards, if it [`Self::keeps`] them.
     fn searched(
         &mut self,
         block: &Block<'_>,
@@ -328,11 +349,14 @@ impl<T: Sample> Coding<'_, T> {
         let [first, second] = found;
         let mut both = u64::MAX;
         if first.cost != u64::MAX && second.cost != u64::MAX {
-            let motion = Motion {
-                mv: [first.mv, second.mv],
-                refs: [0, 0],
-            };
-            let left = self.left_by_both(at, n, &motion);
+            if !self.keeps() {
+                let motion = Motion {
+                    mv: [first.mv, second.mv],
+                    refs: [0, 0],
+                };
+                self.fill(0, (at, n), &motion);
+            }
+            let left = self.left_by_both(at, n);
             both = lambda.search(left, first.bits + second.bits + 1);
         }
         let least = first.cost.min(second.cost).min(both);
@@ -360,25 +384,14 @@ impl<T: Sample> Coding<'_, T> {
         Some((pred, motion, least))
     }
 
-    /// What the mean of the luma predictions by both of `motion`'s vectors leaves of the block
-    /// of `n` samples at `at`, after a Hadamard transform.
-    fn left_by_both(&mut self, at: [usize; 2], n: usize, motion: &Motion) -> u32 {
+    /// What the mean of the luma predictions in the scratch, one from each list, leaves of the
+    /// block of `n` samples at `at` after a Hadamard transform.
+    fn left_by_both(&mut self, at: [usize; 2], n: usize) -> u32 {
         let depth = self.pic.shape.depth;
         let s = &mut self.row.scratch;
-        for (list, fine) in s.fine.iter_mut().enumerate() {
-            let Some(reference) = self.refs.get(list).copied().flatten() else {
-                return u32::MAX;
-            };
-            let from = From {
-                reference,
-                plane: 0,
-                depth,
-            };
-            let mv = motion.mv.get(list).copied().unwrap_or_default();
-            from.predict(at, mv, [n, n], &mut s.lines, fine);
-        }
         let [first, second] = &s.fine;
-        two(first, second, depth, &mut s.block);
+        let block = s.block.get_mut(..n * n).unwrap_or_default();
+        two(first, second, depth, block);
         let Some(source) = self.pic.source.planes.first() else {
             return u32::MAX;
         };
