@@ -1,0 +1,125 @@
+name: Compare
+
+on:
+  # Every job a media server asks for, against ffmpeg, so a slowdown shows the night after it
+  # lands (docs/decisions/whole-comparison.md).
+  schedule:
+    - cron: "17 7 * * *"
+  # A change to the comparison itself is tried where it runs. Not a required check.
+  pull_request:
+    paths: [".github/workflows/compare.yml", "bench/compare*.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compare-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compare:
+    name: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Install ffmpeg and GNU time
+        # Ubuntu's own packages, signed by its archive.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends ffmpeg time
+
+      - name: Build
+        run: cargo build --release --locked -p pieria-cli
+
+      - name: Test the scripts
+        working-directory: bench
+        run: python3 -m unittest test_compare_history
+
+      - name: Restore the test files
+        id: files
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: compare/files
+          key: compare-files-${{ hashFiles('bench/compare_files.py', '.github/workflows/compare.yml') }}
+
+      - name: Make the test files
+        # A film made here, as nothing is downloaded: moving shapes under grain, tones and noise
+        # in six channels, dark for its last ten seconds. The script cuts its clips out of it.
+        if: steps.files.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p compare/files
+          ffmpeg -nostdin -v error -y \
+            -f lavfi -i "testsrc2=s=1280x720:r=24:d=240,noise=alls=6:allf=t,fade=out:st=229:d=1" \
+            -f lavfi -i "anoisesrc=d=240:c=pink:r=48000:a=0.1:seed=1" \
+            -filter_complex "[1:a]asplit=6[a][b][c][d][e][f];[a]tremolo=2:0.8[a1];[b]tremolo=3:0.8[b1];[c]bandpass=1000[c1];[d]lowpass=120[d1];[e]volume=0.4[e1];[f]volume=0.3[f1];[a1][b1][c1][d1][e1][f1]join=inputs=6:channel_layout=5.1[s]" \
+            -map 0:v -map "[s]" -c:v libx264 -preset veryfast -crf 23 -g 96 -c:a ac3 -b:a 448k \
+            compare/files/film.mkv
+          python3 bench/compare_files.py --film compare/files/film.mkv --out compare/files
+
+      - name: Keep the test files
+        if: steps.files.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: compare/files
+          key: compare-files-${{ hashFiles('bench/compare_files.py', '.github/workflows/compare.yml') }}
+
+      - name: Restore the runs before
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: compare/history
+          key: compare-history-${{ github.run_id }}
+          restore-keys: compare-history-
+
+      - name: Compare
+        # 75 says time was up: what was measured is judged, the rest waits for the next night.
+        run: |
+          film=compare/files/film.mkv
+          python3 bench/compare.py --pieria target/release/pieria --files compare/files \
+            --film "$film" --results compare/results.jsonl --minutes 60 || test $? -eq 75
+
+      - name: Judge
+        # What did worse is measured once more, and only what does so again fails the run.
+        run: |
+          film=compare/files/film.mkv history=compare/history/shares.jsonl
+          results=compare/results.jsonl
+          if ! python3 bench/compare_history.py --results "$results" --history "$history" \
+              --retry compare/again.jsonl; then
+            results=compare/again.jsonl
+            python3 bench/compare.py --pieria target/release/pieria --files compare/files \
+              --film "$film" --results "$results" --minutes 20 || test $? -eq 75
+          fi
+          python3 bench/compare.py --results "$results" --table >> "$GITHUB_STEP_SUMMARY"
+          python3 bench/compare_history.py --results "$results" --history "$history" --keep \
+            > compare/judged.md || status=$?
+          cat compare/judged.md
+          cat compare/judged.md >> "$GITHUB_STEP_SUMMARY"
+          exit "${status:-0}"
+
+      - name: Keep this run's shares
+        # Only main's runs are kept, so a pull request can't change what later runs are held to.
+        if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: compare/history
+          key: compare-history-${{ github.run_id }}
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compare-results
+          path: compare/*.jsonl
+          retention-days: 90
+          if-no-files-found: ignore
