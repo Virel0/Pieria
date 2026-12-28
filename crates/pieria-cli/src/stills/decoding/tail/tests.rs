@@ -197,3 +197,57 @@ fn keeps_the_frames_before_anything_uncertain() {
     assert_eq!(left_out(&gop(Plain), &[], 16, 2), [2, 3]);
     assert_eq!(left_out(&gop(Plain), &[], 16, 0), [1, 2, 3]);
 }
+
+/// Each chunk of a committed WebM file, and whether the file says it is a keyframe.
+fn chunks(path: &str) -> Vec<(Vec<u8>, bool)> {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(path);
+    let limits = Limits::default();
+    let opened = crate::stills::reading::open_video(&file.into_os_string(), None, &limits).unwrap();
+    let mut out = Vec::new();
+    opened
+        .each_frame(None, &limits, &mut |f| {
+            out.push((f.data, f.keyframe));
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
+        .unwrap();
+    out
+}
+
+#[test]
+fn tells_vp9_key_frames_the_other_frames_and_the_rest_apart() {
+    use Class::{Idr, Other, Plain};
+    // Chunks with a hidden frame and a shown one among them, and frames shown again.
+    let stream = chunks("pieria-cli/tests/files/vp9-altref-256x144.webm");
+    assert!(stream.iter().any(|(c, _)| frames(c).unwrap().len() == 2));
+    let mut tail = Tail::vp9();
+    for (chunk, key) in &stream {
+        let class = tail.classify(&[chunk]);
+        assert_eq!(class, if *key { Idr } else { Plain });
+    }
+    // Before a key frame nothing reads; after one that doesn't, nothing up to the next.
+    let (key, inter) = (stream[0].0.as_slice(), stream[1].0.as_slice());
+    let mut tail = Tail::vp9();
+    assert_eq!(tail.classify(&[inter]), Other);
+    assert_eq!(tail.classify(&[key]), Idr);
+    assert_eq!(tail.classify(&[&inter[..2]]), Other);
+    assert_eq!(tail.classify(&[inter]), Other);
+    assert_eq!(tail.classify(&[key]), Idr);
+    assert_eq!(tail.classify(&[inter]), Plain);
+    // A chunk that isn't there loses what was read, too.
+    assert_eq!(tail.classify(&[]), Other);
+    assert_eq!(tail.classify(&[inter]), Other);
+    // A hidden frame alone shows nothing.
+    let both = stream
+        .iter()
+        .map(|(c, _)| frames(c).unwrap())
+        .position(|f| f.len() == 2)
+        .unwrap();
+    let mut tail = Tail::vp9();
+    for (chunk, _) in &stream[..both] {
+        tail.classify(&[chunk]);
+    }
+    let hidden = frames(&stream[both].0).unwrap()[0];
+    assert_eq!(tail.classify(&[hidden]), Other);
+}

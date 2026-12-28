@@ -61,7 +61,10 @@ judged. Any of them keeps the frames before it decoded. An I picture that isn't 
 GOP's keyframe, a recovery point) is no end, as later pictures may predict across it: it is
 left out like any other frame between the last one measured and a later IDR picture, and kept,
 with the frames before it, where a picture after it up to the IDR picture (an open GOP's
-B-frames, decoded after it and shown before it) may be measured. The decoders
+B-frames, decoded after it and shown before it) may be measured. VP9 decoded on the processor ends its
+groups at key frames the same way (decided 2026-12-28): a key frame is stored in every reference
+slot and resets what one frame leaves to the next, and no picture waits past it. The frames left
+out are chunks that show one frame each and whose headers read. The decoders
 on GPUs keep buffers of their own and decode every reference frame as before. As with frames no
 other is decoded from, a frame the decoder would refuse (an SP slice, slice groups) or that is
 damaged may be among those left out, where the job then measures what it would otherwise have

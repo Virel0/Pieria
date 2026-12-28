@@ -251,7 +251,7 @@ pub(crate) fn decode(
 /// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
 /// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
 /// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's are told by the
-/// stream so far ([`Skipping`]); VP9's frames are all kept.
+/// stream so far ([`Skipping`]); VP9's frames all leave something to the next one.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),

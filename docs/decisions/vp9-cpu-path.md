@@ -26,9 +26,10 @@ for it but for what is below.
 - **Where it differs from the GPU path:** decoding also starts at an intra-only frame, which the
   GPU path passes over up to the next key frame.
 - **`trickplay`** decodes only the key frames it shows, each alone, filtered as they are for
-  every other job. **`black-frames`** decodes every frame of its window: a VP9 frame leaves
-  probabilities, motion vectors and a segmentation map to the next one even where no later
-  picture is predicted from it, so none is left out. The one picture a second it measures is the
+  every other job. **`black-frames`** leaves out the frames between the last one
+  it measures and the next key frame (decided 2026-12-28, `black-frames.md`), and decodes every
+  other: a VP9 frame leaves probabilities, motion vectors and a segmentation map to the next one
+  even where no later picture is predicted from it. The one picture a second it measures is the
   only one read out (`Decoder::set_wanted`, as VA-API's decoders have it), and where its grey is
   the luma alone, which is where the file's own colour description names no matrix or full range
   (`black-frames.md`), the decoder leaves the chroma out (`Decoder::set_luma_only`): no luma

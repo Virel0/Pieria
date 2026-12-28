@@ -452,3 +452,39 @@ fn feeds_the_vp9_keyframes_ffmpeg_takes_and_leaves_no_frame_out() {
     let got: Vec<i64> = fed.iter().map(|t| t - opened.origin_ns).collect();
     assert_eq!(got, want);
 }
+
+/// Wanting one frame in each VP9 group of pictures, those decoded after it up to the next key
+/// frame, or the end, are left out, and the ones wanted are those of a full decode.
+#[test]
+fn leaves_out_the_end_of_a_vp9_group_of_pictures_with_the_same_pictures() {
+    use crate::gpu_decode::container::tests::crc32;
+    use crate::stills::reading::tests::file;
+    let limits = Limits::default();
+    let name = file("vp9-share-256x144.webm");
+    // A key frame every five frames.
+    let run = |wanted: Option<Vec<i64>>| {
+        let opened = crate::stills::reading::open_video(&name, None, &limits).unwrap();
+        let plan = Plan::Window {
+            from_ns: opened.start_ns,
+            until_ns: opened.start_ns + 60_000_000_000,
+        };
+        let want: Want = Rc::new(move |t, _| wanted.as_ref().is_none_or(|w| w.contains(&t)));
+        let mut shown = Vec::new();
+        let mut each = |s: Shown<'_>| {
+            let View::Gpu(f) = s.view else {
+                panic!("not an NV12 frame")
+            };
+            shown.push((s.pts_ns, crc32(f.data)));
+            Ok(())
+        };
+        let api = (Api::Cpu, Some(Threads::new(2)));
+        let decoder = decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
+        assert_eq!(decoder, "cpu");
+        shown
+    };
+    let full = run(None);
+    assert_eq!(full.len(), 60);
+    let second: Vec<_> = full.iter().copied().skip(1).step_by(5).collect();
+    let some = run(Some(second.iter().map(|p| p.0).collect()));
+    assert_eq!(some, second);
+}

@@ -49,7 +49,7 @@ struct Feed<'d, 'g, 'e, 'f> {
     ahead: VecDeque<(Coded, i64, Class)>,
     /// What is wanted of a window's pictures; none for keyframes, which are all fed.
     window: Option<Window>,
-    /// For a window of H.264 decoded on the processor, the ends of groups of pictures left
+    /// For a window of H.264 or VP9 decoded on the processor, the ends of groups of pictures left
     /// out.
     tail: Option<Tail>,
 }
@@ -90,7 +90,7 @@ impl Feed<'_, '_, '_, '_> {
                 let t = time_of(&f, &mut self.latest, opened.frame_ns);
                 self.waiting.borrow_mut().add(t);
                 let class = match &mut self.tail {
-                    Some(tail) => tail.sets.classify(&units(opened, &f.data)),
+                    Some(tail) => tail.classify(&units(opened, &f.data)),
                     None => Class::Other,
                 };
                 self.ahead.push_back((f, t, class));
@@ -259,13 +259,15 @@ fn feed_all(
     }
     // The decoders on GPUs keep their own buffers, so the ends of groups of pictures are left
     // out only for the processor's, whose buffer this follows.
-    let tail = (opened.codec == Codec::H264
-        && decoder.api() == "cpu"
-        && matches!(plan, Plan::Window { .. }))
-    .then(|| {
-        let config = opened.elementary.as_ref().map_or(&[][..], |e| e.config());
-        Tail::new(limits, config)
-    });
+    let ends = decoder.api() == "cpu" && matches!(plan, Plan::Window { .. });
+    let tail = match opened.codec {
+        Codec::H264 if ends => {
+            let config = opened.elementary.as_ref().map_or(&[][..], |e| e.config());
+            Some(Tail::new(limits, config))
+        }
+        Codec::Vp9 if ends => Some(Tail::vp9()),
+        _ => None,
+    };
     let mut feed = Feed {
         decoder,
         waiting,
