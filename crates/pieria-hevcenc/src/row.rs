@@ -19,6 +19,8 @@ pub(crate) struct Below<T> {
     pub(crate) cells: Vec<Cell>,
     /// The context variables after it.
     pub(crate) contexts: crate::cabac::Contexts,
+    /// The bits of the row up to its end.
+    pub(crate) bits: u64,
 }
 
 /// A row at work.
@@ -28,6 +30,8 @@ pub(crate) struct Row<T> {
     pub(crate) number: usize,
     /// The next coding tree block to code.
     pub(crate) column: usize,
+    /// The luma quantiser of the last unit coded, or the slice's.
+    pub(crate) before: u8,
     /// The samples reconstructed.
     pub(crate) strip: Strip<T>,
     /// What is known of each 8x8 samples: a line for the last of the row above, then the
@@ -65,6 +69,7 @@ impl<T: Sample> Row<T> {
         Self {
             number,
             column: 0,
+            before: 0,
             strip: Strip::new(shape),
             cells: vec![Cell::NONE; (wide + 2) * (ctu / 8 + 1)],
             wide,
@@ -155,6 +160,7 @@ impl<T: Sample> Row<T> {
             lines,
             cells: cells.map(|x| self.cell(x as isize, last)).collect(),
             contexts: self.coder.contexts,
+            bits: 0,
         }
     }
 

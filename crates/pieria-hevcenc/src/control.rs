@@ -36,6 +36,11 @@ pub(crate) struct Steer<T> {
     control: Control,
     /// The pictures whose sizes the control hasn't heard, in coding order.
     sizes: VecDeque<Arc<Picture<T>>>,
+    /// Seconds a picture is shown.
+    time: f64,
+    /// The bits a decoder's buffer holds after the pictures heard of, by the model of
+    /// [`Steer::after`].
+    held: f64,
 }
 
 impl<T: Sample> Steer<T> {
@@ -57,6 +62,11 @@ impl<T: Sample> Steer<T> {
             rate,
             control: Control::new(shared, time).of_film(blocks).of_codec(CODEC),
             sizes: VecDeque::new(),
+            time,
+            held: match rate {
+                Rate::Bits { buffer, .. } => 0.9 * buffer as f64,
+                Rate::Quantiser(_) => 0.0,
+            },
         }
     }
 
@@ -71,6 +81,7 @@ impl<T: Sample> Steer<T> {
     pub(crate) fn heard(&mut self) {
         if let Some(picture) = self.sizes.pop_front() {
             let bits = picture.bits();
+            self.held = self.after(self.held, bits as f64);
             self.control.done(Size {
                 bits,
                 estimate: bits,
@@ -78,9 +89,10 @@ impl<T: Sample> Steer<T> {
         }
     }
 
-    /// The quantiser of the next picture coded, `load`, with what is known to follow it.
-    pub(crate) fn quantiser(&mut self, load: Load, after: &[Load]) -> u8 {
-        match self.rate {
+    /// The quantiser of the next picture coded, `load`, with what is known to follow it, and
+    /// the most bits it may take.
+    pub(crate) fn quantiser(&mut self, load: Load, after: &[Load]) -> (u8, u64) {
+        let qp = match self.rate {
             // Key pictures a little finer, B pictures coarser.
             Rate::Quantiser(qp) => match load.role {
                 Role::Key => qp.saturating_sub(3),
@@ -88,8 +100,26 @@ impl<T: Sample> Steer<T> {
                 Role::B { reference: true } => (qp + 2).min(MAX_QP),
                 Role::B { reference: false } => (qp + 3).min(MAX_QP),
             },
-            Rate::Bits { .. } => self.control.next(load, after).qp,
-        }
+            Rate::Bits { .. } => {
+                // Whatever the control allows, no more than three quarters of what the buffer
+                // holds if every picture being coded takes all it may.
+                let caps = self.sizes.iter().map(|p| p.most as f64);
+                let worst = caps.fold(self.held, |held, most| self.after(held, most));
+                let quantiser = self.control.next(load, after);
+                return (quantiser.qp, quantiser.most.min((0.75 * worst) as u64));
+            }
+        };
+        (qp, u64::MAX)
+    }
+
+    /// What a decoder's buffer holds after a picture of `bits`, having held `held` before it:
+    /// it gives up the picture's bits and takes in what comes while the picture is shown, up
+    /// to its size.
+    fn after(&self, held: f64, bits: f64) -> f64 {
+        let Rate::Bits { most, buffer, .. } = self.rate else {
+            return held;
+        };
+        ((held - bits).max(0.0) + most as f64 * self.time).min(buffer as f64)
     }
 
     /// Notes that `picture` was given its quantiser and is being coded.

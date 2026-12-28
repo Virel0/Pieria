@@ -152,7 +152,8 @@ impl<T: Sample> Core<'_, T> {
             load(&w.look, role)
         });
         let after: Vec<Load> = self.pending.iter().copied().chain(later).collect();
-        header.qp = self.steer.quantiser(load(&waiting.look, role), &after);
+        let (qp, bits) = self.steer.quantiser(load(&waiting.look, role), &after);
+        header.qp = qp;
         let (coding, most) = (&self.coding, self.most);
         let in_work = || coding.iter().filter(|p| !(p.coded() && p.whole())).count();
         self.work_until(|| in_work() < most)?;
@@ -162,7 +163,8 @@ impl<T: Sample> Core<'_, T> {
             order: header.order,
             refs: [order(&refs[0]), order(&refs[1])],
         };
-        let picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
+        let mut picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
+        picture.most = bits;
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));
         self.steer.sent(&picture);

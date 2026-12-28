@@ -11,7 +11,6 @@ use crate::params::{Header, Shape};
 use crate::plane::{Source, Strip};
 use crate::row::{Below, Row};
 use crate::sample::Sample;
-use crate::trial::Lambda;
 
 /// What a picture's threads share of one of its rows.
 #[derive(Debug)]
@@ -41,8 +40,8 @@ pub(crate) struct Picture<T> {
     pub(crate) source: Source<T>,
     /// The pictures it is predicted from.
     pub(crate) lists: Lists,
-    /// What bits are worth.
-    pub(crate) lambda: Lambda,
+    /// The most bits it may take, if it is held to any.
+    pub(crate) most: u64,
     /// Its rows of coding tree blocks.
     pub(crate) rows: Vec<Shared<T>>,
     /// Each row as decoders reconstruct it, once the filters are through with it.
@@ -65,14 +64,13 @@ impl<T: Sample> Picture<T> {
         lists: Lists,
     ) -> Self {
         let (columns, rows) = (shape.columns(), shape.rows());
-        let lambda = Lambda::new(header.qp, shape.depth);
         Self {
             shape: Arc::clone(shape),
             header,
             number,
             source,
             lists,
-            lambda,
+            most: u64::MAX,
             rows: (0..rows)
                 .map(|_| Shared {
                     below: (0..columns).map(|_| OnceLock::new()).collect(),

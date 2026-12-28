@@ -21,6 +21,7 @@ mod cu;
 mod deblock;
 mod encoder;
 mod flow;
+mod hold;
 mod inter;
 mod intra;
 #[cfg(feature = "kernels")]

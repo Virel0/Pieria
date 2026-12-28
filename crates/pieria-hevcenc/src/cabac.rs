@@ -92,6 +92,11 @@ impl Coder {
         }
     }
 
+    /// The bits written since the coder last started, those that wait among them.
+    pub(crate) fn bits(&self) -> u64 {
+        8 * self.out.len() as u64 + self.waiting.max(0) as u64
+    }
+
     /// Codes a bin before termination: the last of a row of coding tree blocks ends with a 1,
     /// after which the coder is flushed, its last bit a one, and zeros fill the byte (9.3.2.5).
     /// The bytes written come back, and the coder starts again with its contexts.

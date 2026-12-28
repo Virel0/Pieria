@@ -9,7 +9,7 @@ use crate::mvpred::{merge, predictors};
 use crate::params::{Kind, MERGE_MOST};
 use crate::pixels::{residual, satd, worst};
 use crate::sample::Sample;
-use crate::trial::{Trial, quantisers, transform_block};
+use crate::trial::{Trial, transform_block};
 
 impl<T: Sample> Coding<'_, T> {
     /// Predicts the block of `n` luma samples at `at` with `motion` into `recon`, a line of
@@ -56,7 +56,7 @@ impl<T: Sample> Coding<'_, T> {
     fn levels(&mut self, block: &Block<'_>, pair: &mut [Trial; 2]) -> [u8; 3] {
         let (at, n) = (block.at, block.n());
         let depth = self.pic.shape.depth;
-        let [luma_q, chroma_q] = quantisers(self.pic.header.qp, depth, false);
+        let [luma_q, chroma_q] = self.quantisers(false);
         let trial = &mut pair[1];
         if let (Some(source), Some(pred)) = (self.pic.source.planes.first(), trial.recon.first()) {
             let s = &mut self.row.scratch;
@@ -146,6 +146,7 @@ impl<T: Sample> Coding<'_, T> {
                 pred: Pred::Skip { index: index as u8 },
                 motion: *motion,
                 cbf: [0; 3],
+                ..Cu::NONE
             };
             let error = self.error(at, n, &pair[1].recon);
             self.price(block, error, pair);
@@ -195,6 +196,7 @@ impl<T: Sample> Coding<'_, T> {
             pred,
             motion,
             cbf,
+            ..Cu::NONE
         };
         let error = self.error(block.at, block.n(), &pair[1].recon);
         self.price(block, error, pair);
@@ -211,7 +213,7 @@ impl<T: Sample> Coding<'_, T> {
     ) -> Option<(Pred, Motion)> {
         let (at, n) = (block.at, block.n());
         let lists = self.pic.lists;
-        let lambda = self.pic.lambda;
+        let lambda = self.lambda;
         let count = if lists.kind == Kind::B { 2 } else { 1 };
         let mut found = [Found::NONE; 2];
         for (list, found) in found.iter_mut().enumerate().take(count) {

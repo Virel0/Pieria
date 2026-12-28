@@ -11,7 +11,8 @@ use crate::pixels::squares;
 use crate::row::{Row, place};
 use crate::sample::Sample;
 use crate::syntax::{self, Env, Levels};
-use crate::trial::Trial;
+use crate::transform::Quantiser;
+use crate::trial::{Lambda, Trial, quantisers};
 
 mod inter;
 mod intra;
@@ -28,6 +29,25 @@ pub(crate) struct Coding<'a, T> {
     pub(crate) row: &'a mut Row<T>,
     /// How many lines of the reference pictures the row may read.
     pub(crate) ready: usize,
+    /// How the coding tree block is quantised.
+    pub(crate) hold: Hold,
+    /// What bits are worth at its quantiser.
+    pub(crate) lambda: Lambda,
+}
+
+/// How a coding tree block is quantised.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Hold {
+    /// Its luma quantiser, which its first unit with levels says.
+    pub(crate) qp: u8,
+    /// The quantiser of the units before that one: the block before's, or the slice's.
+    pub(crate) before: u8,
+    /// Whether a unit has said it.
+    pub(crate) said: bool,
+    /// Whether units go without levels, as the picture has no bits left for them.
+    pub(crate) bare: bool,
+    /// Whether the stream's coding tree blocks say their quantisers at all.
+    pub(crate) deltas: bool,
 }
 
 /// A block of the coding tree: its place and size, and what its own bins start from.
@@ -58,6 +78,14 @@ fn settled(best: &Trial) -> bool {
 }
 
 impl<T: Sample> Coding<'_, T> {
+    /// The quantisers of luma and chroma for the coding tree block's units, `intra` or not.
+    pub(crate) fn quantisers(&self, intra: bool) -> [Quantiser; 2] {
+        quantisers(self.hold.qp, self.pic.shape.depth, intra).map(|q| Quantiser {
+            bare: self.hold.bare,
+            ..q
+        })
+    }
+
     fn env(&self) -> Env {
         Env {
             kind: self.pic.header.kind,
@@ -137,6 +165,7 @@ impl<T: Sample> Coding<'_, T> {
             return 0;
         };
         let flag = (inside && log2 > MIN_LOG2).then(|| self.row.deeper(at, log2));
+        let said = self.hold.said;
         let mut whole = u64::MAX;
         if inside {
             let block = Block {
@@ -150,14 +179,14 @@ impl<T: Sample> Coding<'_, T> {
         }
         // Where even the worst 8x8 part of a prediction from another picture leaves under a
         // fifth of a quantiser's step a sample, the block's quarters aren't tried.
-        let calm = u64::from(pair[0].worst) * 256 < 32 * self.pic.lambda.motion;
+        let calm = u64::from(pair[0].worst) * 256 < 32 * self.lambda.motion;
         let skipped = inside && (settled(&pair[0]) || calm);
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);
             if let Some(deeper) = flag {
                 syntax::split(&mut counter, deeper, true);
             }
-            let mut parts = self.pic.lambda.cost(0, counter.bits);
+            let mut parts = self.lambda.cost(0, counter.bits);
             let mut after = counter.contexts;
             for [dx, dy] in [[0, 0], [1, 0], [0, 1], [1, 1]] {
                 if parts < whole {
@@ -171,6 +200,7 @@ impl<T: Sample> Coding<'_, T> {
                 return parts;
             }
         }
+        self.hold.said = said;
         self.commit(at, &pair[0]);
         *contexts = pair[0].contexts;
         whole
@@ -193,6 +223,15 @@ impl<T: Sample> Coding<'_, T> {
     /// it costs less than the one there.
     fn price(&self, block: &Block<'_>, error: u64, pair: &mut [Trial; 2]) {
         let [best, trial] = pair;
+        let hold = self.hold;
+        let levels = trial.cu.cbf != [0; 3];
+        trial.cu.qp = if hold.said || levels {
+            hold.qp
+        } else {
+            hold.before
+        };
+        let says = hold.deltas && levels && !hold.said;
+        trial.cu.delta = says.then(|| hold.qp as i8 - hold.before as i8);
         let mut counter = Counter::new(*block.contexts);
         if let Some(deeper) = block.flag {
             syntax::split(&mut counter, deeper, false);
@@ -204,7 +243,7 @@ impl<T: Sample> Coding<'_, T> {
         };
         let near = self.row.near(block.at);
         syntax::unit(&mut counter, &self.env(), &near, &trial.cu, &levels);
-        trial.cost = self.pic.lambda.cost(error, counter.bits);
+        trial.cost = self.lambda.cost(error, counter.bits);
         trial.contexts = counter.contexts;
         if trial.cost < best.cost {
             std::mem::swap(best, trial);
@@ -225,6 +264,7 @@ impl<T: Sample> Coding<'_, T> {
     /// Makes `trial` the way the block at `at` is coded.
     fn commit(&mut self, at: [usize; 2], trial: &Trial) {
         let cu = trial.cu;
+        self.hold.said |= cu.cbf != [0; 3];
         let n = 1usize << cu.log2;
         let ctu = (1usize << self.pic.shape.ctu_log2) - 1;
         let z = place(at[0] & ctu, at[1] & ctu);
@@ -257,7 +297,7 @@ impl<T: Sample> Coding<'_, T> {
             },
             skip: matches!(cu.pred, Pred::Skip { .. }),
             coded: cu.cbf[0] != 0,
-            qp: self.pic.header.qp,
+            qp: cu.qp,
             motion: cu.motion,
         };
         if n < 64 {

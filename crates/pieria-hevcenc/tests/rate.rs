@@ -109,6 +109,84 @@ fn more_bits_asked_for_are_more_bits_and_less_error() {
     }
 }
 
+/// `frames` pictures of 176x144 that are hard on a buffer: `cut` between two scenes every five
+/// pictures, `fade` to black and back, `black`, or `noise`.
+fn hard(kind: &str, depth: u8, frames: i64) -> Vec<u8> {
+    let size = [176, 144];
+    let bytes = if depth > 8 { 2 } else { 1 };
+    let each = 176 * 144 * 3 / 2 * bytes;
+    match kind {
+        "cut" => moving("cuts", size, depth, frames),
+        "noise" => moving("noise", size, depth, frames),
+        "black" => {
+            let dark = moving("still", size, depth, 1);
+            let black: Vec<u8> = dark
+                .iter()
+                .map(|_| if depth > 8 { 4 } else { 16 })
+                .collect();
+            black.repeat(frames as usize)
+        }
+        _ => {
+            // Each picture's samples brought towards nothing, most in the middle of the clip.
+            let mut raw = moving("pan", size, depth, frames);
+            for (f, picture) in raw.chunks_mut(each).enumerate() {
+                let far = (2 * f as i64 - frames).unsigned_abs() as u32;
+                let keep = far * 256 / frames as u32;
+                for sample in picture.chunks_mut(bytes) {
+                    if let [low, high] = sample {
+                        let v = u32::from(u16::from_le_bytes([*low, *high])) * keep / 256;
+                        [*low, *high] = ((v as u16) & 0xFFC0).to_le_bytes();
+                    } else if let [v] = sample {
+                        *v = (u32::from(*v) * keep / 256) as u8;
+                    }
+                }
+            }
+            raw
+        }
+    }
+}
+
+#[test]
+fn a_decoders_buffer_never_runs_empty() {
+    // 100 kbit/s with a buffer of two seconds: far under what noise takes at any quantiser,
+    // and what a new scene every fifth of a second does.
+    let rate = [100_000, 100_000, 200_000];
+    for depth in [8, 10] {
+        for kind in ["cut", "fade", "black", "noise"] {
+            let s = settings([176, 144], depth, rate);
+            let coded = encoded(s, 0, 4, &hard(kind, depth, 30)).unwrap();
+            assert_eq!(coded.len(), 30);
+            let least = least_held(&coded, [rate[1], rate[2]], 25.0);
+            assert!(least >= 0.0, "{kind} at {depth} bits: {least} bits short");
+            let (stream, frames) = joined(&coded);
+            assert!(decoded(&stream) == frames, "{kind} at {depth} bits");
+        }
+        // Noise after a still scene, which the rate control can't tell the bits of from what
+        // came before: without quantisers of their own for the coding tree blocks the buffer
+        // came 40 to 90 kbit short on each of these.
+        let rates = [
+            (8, [400_000, 400_000, 800_000]),
+            (12, [1_000_000, 1_000_000, 500_000]),
+            (4, [300_000, 300_000, 150_000]),
+        ];
+        for (still, rate) in rates {
+            let mut raw = moving("still", [176, 144], depth, still);
+            raw.extend(moving("noise", [176, 144], depth, 30 - still));
+            let coded = encoded(settings([176, 144], depth, rate), 0, 4, &raw).unwrap();
+            let least = least_held(&coded, [rate[1], rate[2]], 25.0);
+            assert!(
+                least >= 0.0,
+                "noise after {still} still at {depth} bits: {least} short"
+            );
+            let (stream, frames) = joined(&coded);
+            assert!(
+                decoded(&stream) == frames,
+                "noise after {still} still at {depth} bits"
+            );
+        }
+    }
+}
+
 #[test]
 fn rates_that_make_no_sense_are_refused() {
     let limits = Limits::default();

@@ -172,6 +172,7 @@ pub fn encode<R>(
         });
     }
     shape.aspect = settings.sample_aspect_ratio;
+    shape.deltas = matches!(settings.rate, Rate::Bits { .. });
     let shape = Arc::new(shape);
     if settings.bit_depth == 8 {
         run::<u8, R>(settings, shape, threads, |core| {

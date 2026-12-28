@@ -154,6 +154,7 @@ pub(crate) fn quantisers(qp: u8, depth: u32, intra: bool) -> [Quantiser; 2] {
         qp: qp.max(0) as u32 + offset,
         depth,
         round,
+        bare: false,
     })
 }
 

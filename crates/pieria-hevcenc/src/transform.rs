@@ -199,6 +199,8 @@ pub(crate) struct Quantiser {
     pub(crate) depth: u32,
     /// The part of a step from which a coefficient rounds up, in 1024ths.
     pub(crate) round: i64,
+    /// Whether no level is kept, whatever the coefficients.
+    pub(crate) bare: bool,
 }
 
 impl Quantiser {
@@ -208,6 +210,10 @@ impl Quantiser {
             .get((self.qp % 6) as usize)
             .copied()
             .unwrap_or(0);
+        if self.bare {
+            block.iter_mut().take(n * n).for_each(|c| *c = 0);
+            return false;
+        }
         let bits = 14 + self.qp / 6 + 15 - self.depth - n.ilog2();
         // Within 32 bits: a magnitude of 15 bits times a scale of 15, and under half a step.
         let (scale, add) = (scale as u32, ((self.round << bits) >> 10) as u32);
