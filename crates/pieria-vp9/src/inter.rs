@@ -22,6 +22,12 @@ pub(crate) struct Scale {
 }
 
 impl Scale {
+    /// The scale from a frame to a reference frame of its size.
+    const SAME: Self = Self {
+        x: 1 << REF_SCALE_SHIFT,
+        y: 1 << REF_SCALE_SHIFT,
+    };
+
     /// The scale from a frame of `size` to a reference frame of `reference` size.
     pub(crate) fn between(size: [usize; 2], reference: [usize; 2]) -> Option<Self> {
         let [w, h] = size.map(|s| s as i64);
@@ -78,7 +84,16 @@ pub(crate) fn clamp_mv(mv: [i16; 2], b: &Bounds, sub: [usize; 2]) -> [i32; 2] {
 
 /// The motion vector scaling process (8.5.2.3) for the block at (`x`, `y`) of a plane
 /// subsampled by `sub`.
+#[inline]
 pub(crate) fn scale_mv(scale: Scale, [x, y]: [usize; 2], sub: [usize; 2], mv: [i32; 2]) -> Start {
+    if scale == Scale::SAME {
+        return Start {
+            x: ((x as i64) << 4) + i64::from(mv[1]),
+            y: ((y as i64) << 4) + i64::from(mv[0]),
+            step_x: 16,
+            step_y: 16,
+        };
+    }
     let one = |at: usize, scale: i64, sub: usize, mv: i32| {
         let base = (at as i64 * scale) >> REF_SCALE_SHIFT;
         let luma = (at as i64) << sub;
@@ -107,6 +122,10 @@ pub(crate) struct Shape {
 /// The most rows the first filter makes for a block: `intermediateHeight` for 64 rows at the
 /// widest spacing of samples, 80 sixteenths.
 const MOST_ROWS: usize = ((63 * 80 + 15) >> 4) + 8;
+
+/// The least samples a row of the buffers holds, so that a register reads the rows of the
+/// narrowest blocks too.
+const LEAST: usize = 8;
 
 /// Buffers of the block inter prediction process.
 pub(crate) struct Scratch<T> {
@@ -165,6 +184,7 @@ fn window<'a, T: Sample>(
             };
         }
     }
+    let wide = wide.max(LEAST);
     let copy = copy.get_mut(..wide * high).unwrap_or_default();
     for (r, out) in copy.chunks_exact_mut(wide.max(1)).enumerate() {
         let y = (y0 + r as i64).clamp(0, last[1] as i64) as usize;
@@ -265,17 +285,19 @@ fn unscaled<T: Sample>(
             );
         }
         (true, true) => {
-            let Some(mid) = mid.get_mut(..w * (h + 7)) else {
+            let wide = w.max(LEAST);
+            let Some(mid) = mid.get_mut(..wide * (h + 7)) else {
                 return;
             };
             one_way(
                 (src.data, src.stride),
                 1,
                 row(filters, fx),
-                (&mut *mid, w),
+                (&mut *mid, wide),
                 [w, h + 7],
             );
-            one_way((&*mid, w), w, row(filters, fy), (dst, out.stride), [w, h]);
+            let to = (dst, out.stride);
+            one_way((&*mid, wide), wide, row(filters, fy), to, [w, h]);
         }
     }
 }

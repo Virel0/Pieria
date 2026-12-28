@@ -276,3 +276,21 @@ pub(crate) fn eight_tap(block: Block<'_, u8>) {
     }
     taps::plain(block);
 }
+
+/// The interpolation filters' sums for a block of samples above 8 bits, of 15 bits at most,
+/// held to `max` ([`crate::inter::taps`]), eight places at once where the processor has the
+/// instructions.
+#[inline]
+pub(crate) fn eight_tap_wide(block: Block<'_, u16>, max: i32) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(has) = x86::Sse41::ask() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { x86::taps::wide::run(block, max, has) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { aarch64::taps::wide::run(block, max, has) };
+    }
+    taps::by_rows(block, max);
+}

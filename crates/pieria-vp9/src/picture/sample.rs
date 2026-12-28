@@ -26,10 +26,7 @@ pub(crate) trait Sample:
         loopfilter::filter_words::<Self, V>(has, plane, edges, bit_depth);
     }
     /// An interpolation filter (8.5.2.4) over a block, one way.
-    #[inline]
-    fn eight_tap(block: Block<'_, Self>, max: i32) {
-        crate::inter::taps::by_rows(block, max);
-    }
+    fn eight_tap(block: Block<'_, Self>, max: i32);
 }
 
 /// The first eight of `row`, zeros where it ends.
@@ -114,5 +111,10 @@ impl Sample for u16 {
     #[inline(always)]
     fn give<V: Lanes>(lanes: V, row: &mut [Self]) {
         put_eight(row, lanes.words());
+    }
+
+    #[inline]
+    fn eight_tap(block: Block<'_, Self>, max: i32) {
+        crate::simd::eight_tap_wide(block, max);
     }
 }

@@ -225,6 +225,39 @@ pub fn eight_tap(
     [vector, plain, worded]
 }
 
+/// [`eight_tap`] for samples of 10 or 12 bits, the largest being `max`.
+pub fn eight_tap_wide(
+    (src, stride): (&[u16], usize),
+    step: usize,
+    [filter, phase]: [usize; 2],
+    size: [usize; 2],
+    max: u16,
+) -> [Vec<u16>; 3] {
+    let taps = SUBPEL_FILTERS
+        .get(filter % 4)
+        .and_then(|f| f.get(phase % 16))
+        .unwrap_or(&[0; 8]);
+    let made = |run: fn(Block<'_, u16>, i32)| {
+        let mut out = vec![0; (size[0] + 8) * size[1]];
+        let block = Block {
+            src,
+            src_stride: stride,
+            step,
+            taps,
+            out: &mut out,
+            out_stride: size[0] + 8,
+            size,
+        };
+        run(block, i32::from(max));
+        out
+    };
+    [
+        made(simd::eight_tap_wide),
+        made(taps::by_rows),
+        made(taps::worded),
+    ]
+}
+
 /// The 2D inverse transform of `block` (as [`transform`] takes it) added to the samples of
 /// 8 bits `dst`, rows `1 << n` apart: in registers, in arrays, and as the specification
 /// words it, held to bytes. The first two always agree; all three for the coefficients of a
