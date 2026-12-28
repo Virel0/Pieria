@@ -269,3 +269,47 @@ pub(in super::super) fn bytes<const FIRST: usize, const N: usize>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::arch::aarch64::{vgetq_lane_s16, vgetq_lane_u8};
+
+    use super::*;
+
+    /// The loads and the store are the only `unsafe` here, and Miri runs these where it has
+    /// no shifts by a register to run the filters with.
+    #[test]
+    fn loads_and_stores_stay_within_what_they_are_given() {
+        assert!(crate::simd::aarch64::has_neon());
+        let words: [u16; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let bytes: [u8; 17] = std::array::from_fn(|i| i as u8 + 1);
+        for len in 0..=words.len() {
+            // SAFETY: the processor has NEON, as was just checked.
+            let (first, last) = unsafe {
+                let v = load_words(&words[..len]);
+                (vgetq_lane_s16::<0>(v), vgetq_lane_s16::<7>(v))
+            };
+            assert_eq!(first, i16::from(len > 0));
+            assert_eq!(last, if len >= 8 { 8 } else { 0 });
+            let mut out = [-1i16; 9];
+            // SAFETY: as above.
+            unsafe { store_some(&mut out[..len], vdupq_n_s16(7)) };
+            let stored = len.min(8);
+            assert!(out[..stored].iter().all(|&v| v == 7));
+            assert!(out[stored..].iter().all(|&v| v == -1));
+        }
+        for len in 0..=bytes.len() {
+            // SAFETY: as above.
+            let (first, last) = unsafe {
+                let v = load_bytes(&bytes[..len]);
+                (vgetq_lane_u8::<0>(v), vgetq_lane_u8::<15>(v))
+            };
+            assert_eq!(first, u8::from(len > 0));
+            assert_eq!(last, if len >= 16 { 16 } else { 0 });
+            let mut some = [9u8; 16];
+            let near = window(&bytes[..len], &mut some);
+            assert_eq!(near[..len.min(16)], bytes[..len.min(16)]);
+            assert!(near[len.min(16)..].iter().all(|&v| v == 0));
+        }
+    }
+}
