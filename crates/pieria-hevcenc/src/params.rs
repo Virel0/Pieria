@@ -1,6 +1,7 @@
 //! What a stream is like, and its parameter sets and slice segment headers (ITU-T H.265, 7.3.2
 //! and 7.3.6, annexes A and E).
 
+use crate::tone::Weight;
 use pieria_core::{Error, Limits};
 use pieria_videnc::bits::{BitWriter, escaped, unit};
 
@@ -8,7 +9,14 @@ use pieria_videnc::bits::{BitWriter, escaped, unit};
 pub(crate) const MIN_LOG2: u32 = 3;
 
 /// `MaxNumMergeCand`.
-pub(crate) const MERGE_MOST: u8 = 3;
+const MERGE_MOST: u8 = 3;
+/// The same where the time is taken for all of them.
+const MERGE_ALL: u8 = 5;
+
+/// How many merge candidates a unit has, in a stream coded thoroughly or not.
+pub(crate) fn merge_most(thorough: bool) -> u8 {
+    if thorough { MERGE_ALL } else { MERGE_MOST }
+}
 
 /// The list whose picture's motion predicts a B picture's (`collocated_from_l0_flag`).
 pub(crate) const PAST_LIST: usize = 1;
@@ -47,6 +55,10 @@ pub(crate) struct Shape {
     /// Whether coding tree blocks may say their own quantisers, as a stream held to a rate
     /// needs.
     pub(crate) deltas: bool,
+    /// Whether the time is taken for what costs more of it than of bits elsewhere: a quantiser
+    /// for each block of 16, levels chosen by their cost with a sign hidden among them, fades,
+    /// more merge candidates, a vector for each unit of 8 and fewer ways left untried.
+    pub(crate) thorough: bool,
     /// `general_level_idc`.
     level: u8,
 }
@@ -127,8 +139,14 @@ impl Shape {
             between,
             aspect: None,
             deltas: false,
+            thorough: false,
             level,
         })
+    }
+
+    /// The binary logarithm of the size of the blocks that have a quantiser each.
+    pub(crate) fn group_log2(&self) -> u32 {
+        if self.thorough { 4 } else { self.ctu_log2 }
     }
 
     /// How many coding tree blocks a picture has across.
@@ -270,23 +288,28 @@ impl Shape {
         let mut w = BitWriter::default();
         w.ue(0);
         w.ue(0);
-        // No dependent slice segments, output flags, extra bits, sign data hiding or choice
-        // of initial contexts.
-        w.u(7, 0);
+        // No dependent slice segments, output flags or extra bits; signs hidden or not; no
+        // choice of initial contexts.
+        w.u(5, 0);
+        w.flag(self.thorough);
+        w.flag(false);
         w.ue(0);
         w.ue(0);
         w.se(0);
         // No constrained intra prediction or transform skip; a quantiser delta for each
-        // coding tree block, if any.
+        // coding tree block or block of 16, if any.
         w.u(2, 0);
         w.flag(self.deltas);
         if self.deltas {
-            w.ue(0);
+            w.ue(self.ctu_log2 - self.group_log2());
         }
         w.se(0);
         w.se(0);
-        // No slice chroma offsets, weighted prediction, bypass or tiles.
-        w.u(5, 0);
+        // No slice chroma offsets; P pictures weighted or not, B pictures not; no bypass or
+        // tiles.
+        w.flag(false);
+        w.flag(self.thorough);
+        w.u(3, 0);
         // Wavefronts.
         w.flag(true);
         // Filters don't cross slices, of which a picture has one; the deblocking filter as
@@ -324,6 +347,10 @@ pub(crate) struct Header {
     pub(crate) kept: Vec<Kept>,
     /// `SliceQpY`.
     pub(crate) qp: u8,
+    /// [`Shape::thorough`].
+    pub(crate) thorough: bool,
+    /// The weights of what a P picture is predicted from, plane by plane, if it is a fade.
+    pub(crate) weights: Option<[Weight; 3]>,
 }
 
 impl Header {
@@ -363,7 +390,10 @@ impl Header {
                 w.flag(false);
                 w.flag(PAST_LIST == 0);
             }
-            w.ue(u32::from(5 - MERGE_MOST));
+            if self.kind == Kind::P && self.thorough {
+                self.weight_table(&mut w);
+            }
+            w.ue(u32::from(5 - merge_most(self.thorough)));
         }
         w.se(i32::from(self.qp) - 26);
         // Entry points: every row but the first.
@@ -385,6 +415,26 @@ impl Header {
         out.extend_from_slice(&[0, 0, 0, 1, kind << 1, 1]);
         escaped(out, &header);
         out.extend_from_slice(&data);
+    }
+
+    /// `pred_weight_table( )` (7.3.6.3) of one picture.
+    fn weight_table(&self, w: &mut BitWriter) {
+        let Some([luma, cb, cr]) = self.weights else {
+            w.ue(0);
+            w.se(0);
+            w.u(2, 0);
+            return;
+        };
+        w.ue(luma.down);
+        w.se(cb.down as i32 - luma.down as i32);
+        w.u(2, 0b11);
+        w.se(luma.by - (1 << luma.down));
+        w.se(luma.add);
+        for c in [cb, cr] {
+            w.se(c.by - (1 << c.down));
+            // Against what the weight does to the middle grey (7-56).
+            w.se(c.add - 128 + ((128 * c.by) >> c.down));
+        }
     }
 
     /// Whether the picture has sample adaptive offsets: one that no other is predicted from

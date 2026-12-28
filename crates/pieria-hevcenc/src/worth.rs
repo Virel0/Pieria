@@ -15,8 +15,11 @@
 
 use crate::look::{Look, NOTHING, rate};
 
-/// The samples a block of 16x16 has on a side at half size.
-const SIDE: i32 = 8;
+/// The half samples a block of 16x16 has on a side at half size.
+const SIDE: i32 = 16;
+
+/// How many of them there are.
+const SAMPLES: f32 = 64.0;
 
 /// The most pictures from one that B pictures are between to the next.
 const RUN: usize = 4;
@@ -26,6 +29,13 @@ const RUN: usize = 4;
 /// them.
 const OWN: f64 = 1.0;
 const ALL: f64 = 2.0;
+
+/// The same where blocks of 16 have a quantiser each: nearly what the theory asks for, three
+/// steps for each doubling, and the most a picture and a block differ from what is usual.
+const OWN_BLOCK: f64 = 2.0;
+const ALL_BLOCKS: f64 = 3.0;
+const FAR_PICTURE: f64 = 10.0;
+const FAR_BLOCK: f64 = 8.0;
 
 /// The doublings that the offsets of key and of P pictures already stand for.
 const USUAL_KEY: f64 = 1.5;
@@ -55,6 +65,25 @@ impl Worth {
     pub(crate) fn coarser(&self, key: bool) -> f64 {
         let usual = if key { USUAL_KEY } else { USUAL };
         (ALL * (usual - self.all)).clamp(-4.0, 4.0)
+    }
+
+    /// The same where blocks of 16 have a quantiser each.
+    pub(crate) fn coarser_by_all(&self, key: bool) -> f64 {
+        let usual = if key { USUAL_KEY } else { USUAL };
+        (ALL_BLOCKS * (usual - self.all)).clamp(-FAR_PICTURE, FAR_PICTURE)
+    }
+
+    /// The steps each block of 16 is coded coarser than its picture, of which `look` is known,
+    /// line by line, in 64ths.
+    pub(crate) fn fine(&self, look: &Look) -> Vec<i16> {
+        let (columns, rows) = look.size();
+        let far = 64.0 * FAR_BLOCK;
+        let steps = (0..columns * rows).map(|at| {
+            let own = f64::from(self.own.get(at).copied().unwrap_or(0));
+            let detail = f64::from(look.detail(at));
+            (DETAIL * detail - OWN_BLOCK * own).clamp(-far, far) as i16
+        });
+        steps.collect()
     }
 
     /// The steps each coding tree block of 64 is coded coarser than its picture, of which
@@ -89,7 +118,7 @@ pub(crate) fn worth(looks: &[&Look], run: usize, distortion: f32) -> Worth {
     let Some(size) = looks.first().map(|look| look.size()) else {
         return Worth::default();
     };
-    let distortion = (SIDE * SIDE) as f32 * distortion;
+    let distortion = SAMPLES * distortion;
     let mut more = vec![0.0; size.0 * size.1];
     let mut end = looks.len() - 1;
     while end > 0 {
@@ -206,7 +235,7 @@ mod tests {
             let y: Vec<u8> = at.map(|(x, y)| of(n, x, y)).collect();
             let source = Source::<u8>::new(&shape, &y, &[128; 128 * 64]);
             let before = all.last().map(|look| &*look.half);
-            all.push(Look::new(&source, 8, before));
+            all.push(Look::new(&source, 8, before, false));
         }
         all
     }

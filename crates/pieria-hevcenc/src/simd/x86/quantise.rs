@@ -1,10 +1,11 @@
 //! The quantiser and its way back with SSE4.1, eight numbers at a time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_abs_epi16, _mm_add_epi32, _mm_adds_epu16, _mm_and_si128, _mm_cvtsi32_si128,
-    _mm_madd_epi16, _mm_mulhi_epu16, _mm_mullo_epi16, _mm_packs_epi32, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_sign_epi16, _mm_sll_epi32, _mm_sra_epi32, _mm_srl_epi32,
-    _mm_srli_epi32, _mm_subs_epu16, _mm_testz_si128, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    __m128i, _mm_abs_epi16, _mm_add_epi32, _mm_adds_epu16, _mm_and_si128, _mm_andnot_si128,
+    _mm_cmpeq_epi16, _mm_cvtsi32_si128, _mm_madd_epi16, _mm_mulhi_epu16, _mm_mullo_epi16,
+    _mm_packs_epi32, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_sign_epi16,
+    _mm_sll_epi32, _mm_sra_epi32, _mm_srl_epi32, _mm_srli_epi32, _mm_subs_epu16, _mm_testz_si128,
+    _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
 use super::{load, store, total};
@@ -48,7 +49,9 @@ pub(super) fn quantised(v: __m128i, rounding: &Rounding) -> __m128i {
         level(_mm_unpacklo_epi16(low, high)),
         level(_mm_unpackhi_epi16(low, high)),
     );
-    _mm_sign_epi16(levels, v)
+    // A coefficient under the least stays none also where levels are the coefficients.
+    let none = _mm_cmpeq_epi16(over, _mm_setzero_si128());
+    _mm_andnot_si128(none, _mm_sign_epi16(levels, v))
 }
 
 /// The magnitudes of `line` added up, or some sum of 65,535 or more if they come to that.

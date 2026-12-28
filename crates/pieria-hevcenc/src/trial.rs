@@ -1,11 +1,13 @@
 //! A way to code a coding unit, tried: its reconstruction, its levels and what it costs.
 
 use crate::cabac::Contexts;
+use crate::choose::Weigh;
 use crate::cu::Cu;
 use crate::pixels::{add, residual};
 use crate::sample::Sample;
 use crate::tables::chroma_qp;
 use crate::tables::contexts::CONTEXTS;
+use crate::tone::Weight;
 use crate::transform::{Quantiser, inverse};
 
 /// The samples of the largest coding unit.
@@ -51,6 +53,18 @@ impl Lambda {
         }
     }
 
+    /// The same for a search without the fade of `weights`, in which differences are smaller.
+    pub(crate) fn faded(self, weights: Option<[Weight; 3]>) -> Self {
+        let Some([luma, ..]) = weights else {
+            return self;
+        };
+        let by = u64::from(luma.by.max(1).unsigned_abs());
+        Self {
+            motion: ((self.motion << luma.down) / by).max(1),
+            ..self
+        }
+    }
+
     /// What `squares` of error and `bits` (in [`crate::cabac::BIT`]s) cost together.
     #[inline(always)]
     pub(crate) fn cost(&self, squares: u64, bits: u64) -> u64 {
@@ -78,6 +92,8 @@ pub(crate) struct Trial {
     /// What its luma prediction leaves of the 8x8 samples it predicts worst, after a Hadamard
     /// transform, if it is predicted from another picture; the most there is if not.
     pub(crate) worst: u32,
+    /// The same of all of it.
+    pub(crate) left: u32,
     /// The context variables after it.
     pub(crate) contexts: Contexts,
     /// The bits of its syntax, in [`crate::cabac::BIT`]s.
@@ -92,6 +108,7 @@ impl Trial {
             levels: [vec![0; MOST], vec![0; MOST / 4], vec![0; MOST / 4]],
             cost: u64::MAX,
             worst: u32::MAX,
+            left: u32::MAX,
             contexts: [0; CONTEXTS],
             bits: 0,
         }
@@ -171,12 +188,17 @@ pub(crate) fn transform_block<'a, T: Sample>(
     pred: &mut [u16],
     levels: &mut [i16],
     work: &mut Work,
+    weigh: Option<Weigh<'_>>,
 ) -> bool {
     let (Some(levels), Some(pred)) = (levels.get_mut(..n * n), pred.get_mut(..n * n)) else {
         return false;
     };
     residual(source, pred, n, levels);
-    if !quantiser.levels(n, levels, &mut work.between) {
+    let any = match weigh {
+        Some(weigh) => quantiser.chosen(n, levels, &mut work.between, weigh),
+        None => quantiser.levels(n, levels, &mut work.between),
+    };
+    if !any {
         return false;
     }
     let Some(back) = work.residual.get_mut(..n * n) else {

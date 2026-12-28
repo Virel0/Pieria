@@ -42,6 +42,8 @@ pub(crate) struct Block<'a> {
     pub(crate) chroma: bool,
     /// `scanIdx`: 0 diagonal, 1 horizontal, 2 vertical.
     pub(crate) scan: usize,
+    /// Whether signs are hidden.
+    pub(crate) hide: bool,
 }
 
 impl Block<'_> {
@@ -63,27 +65,14 @@ impl Block<'_> {
 /// follow: its bits and how many.
 fn last_prefix<B: Bins>(b: &mut B, base: usize, block: &Block<'_>, at: u32) -> (u32, u32) {
     let log2 = block.log2;
-    let (offset, shift) = if block.chroma {
-        (15, log2 - 2)
-    } else {
-        (3 * (log2 - 2) + ((log2 - 1) >> 2), (log2 + 1) >> 2)
-    };
-    let (prefix, suffix) = if at < 4 {
-        (at, (0, 0))
-    } else {
-        let bits = at.ilog2() - 1;
-        (
-            2 * (bits + 1) + (at >> bits & 1),
-            (at & ((1 << bits) - 1), bits),
-        )
-    };
+    let (prefix, [offset, shift], bits) = last_place(log2, block.chroma, at);
     for v in 0..prefix {
         b.decision(base + (offset + (v >> shift)) as usize, true);
     }
     if prefix < (log2 << 1) - 1 {
         b.decision(base + (offset + (prefix >> shift)) as usize, false);
     }
-    suffix
+    (at & ((1 << bits) - 1), bits)
 }
 
 /// `coeff_abs_level_remaining` (9.3.3.11) of `value` with Rice parameter `rice`.
@@ -110,6 +99,68 @@ fn remaining<B: Bins>(b: &mut B, value: u32, rice: u32) {
     } else {
         b.bypass_bits(rest, bits);
     }
+}
+
+/// How the place `at` of a block's last level is sent, across or down: the bins of 1 that say
+/// about where, the offset and the shift of their contexts, and how many bits follow.
+#[inline(always)]
+pub(crate) fn last_place(log2: u32, chroma: bool, at: u32) -> (u32, [u32; 2], u32) {
+    let contexts = if chroma {
+        [15, log2 - 2]
+    } else {
+        [3 * (log2 - 2) + ((log2 - 1) >> 2), (log2 + 1) >> 2]
+    };
+    if at < 4 {
+        return (at, contexts, 0);
+    }
+    let bits = at.ilog2() - 1;
+    (2 * (bits + 1) + (at >> bits & 1), contexts, bits)
+}
+
+/// How many bits [`remaining`] sends `value` in.
+#[inline(always)]
+pub(crate) fn remaining_bits(value: u32, rice: u32) -> u32 {
+    let past = value >> rice;
+    if past < 4 {
+        return past + 1 + rice;
+    }
+    // A prefix one longer for each doubling past the first four.
+    2 * (past - 2).ilog2() + 4 + rice
+}
+
+/// The contexts of the `sig_coeff_flag`s of sub-block `i` in the scan's order, those to its
+/// right and below being coded as `near` says.
+#[inline(always)]
+pub(crate) fn significance(
+    chroma: usize,
+    log2: u32,
+    scan: usize,
+    near: usize,
+    i: usize,
+) -> [usize; 16] {
+    let (row, base) = if log2 == 2 {
+        (4, 0)
+    } else {
+        let base = match (chroma, log2, scan) {
+            (0, 3, 0) => 9,
+            (0, 3, _) => 15,
+            (0, ..) => 21,
+            (_, 3, _) => 9,
+            _ => 12,
+        };
+        // Luma's sub-blocks but the first have contexts of their own.
+        (near, base + if chroma == 0 && i > 0 { 3 } else { 0 })
+    };
+    let first = ctx::SIG + 27 * chroma;
+    let incs = SIG.get(scan).and_then(|s| s.get(row));
+    let mut out = incs
+        .copied()
+        .unwrap_or_default()
+        .map(|inc| first + base + usize::from(inc));
+    if i == 0 {
+        out[0] = first;
+    }
+    out
 }
 
 /// Writes `block`.
@@ -141,6 +192,7 @@ pub(crate) fn residual<B: Bins>(b: &mut B, block: &Block<'_>) {
         chroma,
         scan: block.scan,
         greater1_ctx: 1,
+        hide: block.hide,
     };
     // For each line of sub-blocks, a bit for each one coded.
     let mut coded_subs = [0u16; 9];
@@ -177,6 +229,8 @@ struct Levels {
     scan: usize,
     /// `greater1Ctx` as the sub-block before left it.
     greater1_ctx: usize,
+    /// Whether signs are hidden.
+    hide: bool,
 }
 
 impl Levels {
@@ -184,26 +238,10 @@ impl Levels {
     /// or those before the block's `last`.
     #[inline(always)]
     fn significant<B: Bins>(&self, b: &mut B, sig: u32, i: usize, near: usize, last: Option<u32>) {
-        let (row, base) = if self.log2 == 2 {
-            (4, 0)
-        } else {
-            let base = match (self.chroma, self.log2, self.scan) {
-                (0, 3, 0) => 9,
-                (0, 3, _) => 15,
-                (0, ..) => 21,
-                (_, 3, _) => 9,
-                _ => 12,
-            };
-            // Luma's sub-blocks but the first have contexts of their own.
-            (near, base + if self.chroma == 0 && i > 0 { 3 } else { 0 })
-        };
-        let first = ctx::SIG + 27 * self.chroma;
-        let base = first + base;
-        let incs = SIG.get(self.scan).and_then(|s| s.get(row));
-        let incs = incs.copied().unwrap_or_default();
+        let contexts = significance(self.chroma, self.log2, self.scan, near, i);
         let from = last.map_or(16, |n| n as usize);
-        for (n, &inc) in incs.iter().enumerate().take(from).skip(1).rev() {
-            b.decision(base + usize::from(inc), sig >> n & 1 != 0);
+        for (n, &at) in contexts.iter().enumerate().take(from).skip(1).rev() {
+            b.decision(at, sig >> n & 1 != 0);
         }
         if from == 0 {
             return;
@@ -212,12 +250,7 @@ impl Levels {
         if last.is_none() && i > 0 && sig == 1 {
             return;
         }
-        let at = if i == 0 {
-            first
-        } else {
-            base + usize::from(incs[0])
-        };
-        b.decision(at, sig & 1 != 0);
+        b.decision(contexts[0], sig & 1 != 0);
     }
 
     /// The levels of sub-block `i` past their `sig_coeff_flag`s: `levels` in the scan's order,
@@ -262,7 +295,23 @@ impl Levels {
             rest ^= 1 << n;
             signs = signs << 1 | u32::from(levels.get(n as usize).is_some_and(|&l| l < 0));
         }
-        b.bypass_bits(signs, sig.count_ones());
+        // The parity of the levels is the first one's sign where the two ends are far apart.
+        let ends = 31 - sig.leading_zeros() - sig.trailing_zeros();
+        if self.hide && ends > 3 {
+            debug_assert!(
+                (levels
+                    .iter()
+                    .map(|&l| u32::from(l.unsigned_abs()))
+                    .sum::<u32>()
+                    ^ signs)
+                    & 1
+                    == 0,
+                "a hidden sign isn't the levels' parity"
+            );
+            b.bypass_bits(signs >> 1, sig.count_ones() - 1);
+        } else {
+            b.bypass_bits(signs, sig.count_ones());
+        }
         let mut rice = 0;
         let mut rest = sig;
         while rest != 0 {

@@ -68,6 +68,8 @@ fn a_slice_header_counts_its_rows_bytes_as_they_are_stored() {
             },
         ],
         qp: 31,
+        thorough: false,
+        weights: None,
     };
     // The second row needs an emulation prevention byte, which its entry point counts.
     let rows = [vec![0x80; 3], vec![0, 0, 1, 0x80], vec![0x80]];

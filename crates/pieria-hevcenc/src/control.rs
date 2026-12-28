@@ -4,9 +4,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use pieria_videnc::rate::{self, Control, Load, Role, Size, Tuning};
+use pieria_videnc::rate::{self, Control, Load, Quantiser, Role, Size, Tuning, distortion};
 
-use crate::encoder::Rate;
+use crate::encoder::{Cap, Rate};
 use crate::look::Look;
 use crate::picture::Picture;
 use crate::sample::Sample;
@@ -28,6 +28,20 @@ fn tuning() -> Tuning {
         keys_once: true,
     }
 }
+
+/// P pictures' quantiser at a constant `quality`, before what is predicted from each says more:
+/// that at which SSIM comes to what `libx265 -preset medium` has at the same `-crf` from 16 to
+/// 26, on the mean of 19 excerpts of film and animation
+/// (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-quality.md`).
+fn base(quality: u8) -> f64 {
+    1.15 * f64::from(quality) - 0.1
+}
+
+/// How many times what a picture loses counts against what its prediction misses, when it is
+/// worked out what later pictures take from it. The look ahead's vectors are half as fine as
+/// the encoder's or less, and what they miss of steady motion adds up over a run, though it is
+/// the same each time.
+const STILL: f32 = 5.0;
 
 /// What every block of 16x16 of a picture costs on top of what its look ahead has, by role: a
 /// picture that the one before predicts whole, or a black one, still takes some bits.
@@ -66,6 +80,16 @@ impl<T: Sample> Steer<T> {
     pub(crate) fn new(rate: Rate, time: f64) -> Self {
         let shared = match rate {
             Rate::Quantiser(qp) => rate::Rate::Quantiser(qp),
+            // The base of a quality is given with each picture.
+            Rate::Quality { cap: None, .. } => rate::Rate::Quantiser(0),
+            Rate::Quality {
+                cap: Some(Cap { most, buffer }),
+                ..
+            } => rate::Rate::Bits {
+                target: most,
+                most,
+                buffer,
+            },
             Rate::Bits {
                 target,
                 most,
@@ -85,6 +109,9 @@ impl<T: Sample> Steer<T> {
 
     /// About the mean square of what the P pictures coded now lose.
     pub(crate) fn distortion(&self) -> f32 {
+        if let Rate::Quality { quality, .. } = self.rate {
+            return STILL * distortion(base(quality));
+        }
         self.control.distortion()
     }
 
@@ -117,6 +144,11 @@ impl<T: Sample> Steer<T> {
                 Role::B { reference: true } => (qp + 2).min(MAX_QP),
                 Role::B { reference: false } => (qp + 3).min(MAX_QP),
             },
+            Rate::Quality { quality, .. } => {
+                let Quantiser { qp, most, expected } =
+                    self.control.at_quality(base(quality), load, after);
+                return (qp, most, expected);
+            }
             Rate::Bits { .. } => {
                 let quantiser = self.control.next(load, after);
                 return (quantiser.qp, quantiser.most, quantiser.expected);
@@ -127,7 +159,11 @@ impl<T: Sample> Steer<T> {
 
     /// Notes that `picture` was given its quantiser and is being coded.
     pub(crate) fn sent(&mut self, picture: &Arc<Picture<T>>) {
-        if matches!(self.rate, Rate::Bits { .. }) {
+        let free = matches!(
+            self.rate,
+            Rate::Quantiser(_) | Rate::Quality { cap: None, .. }
+        );
+        if !free {
             self.sizes.push_back(Arc::clone(picture));
         }
     }

@@ -4,8 +4,8 @@
 //! [`encode`] runs a job with an [`Encoder`], which takes each picture as a [`Frame`] (4:2:0 at
 //! 8 or 10 bits) and gives it back [`Coded`] as an access unit of the byte stream format, in
 //! coding order. An IDR picture comes where one is asked for; the others are P pictures with up
-//! to three B pictures between them. [`Settings::rate`] is a constant quantiser. Main and
-//! Main 10 profiles: coding units of 8 to 64 samples, every intra mode, merged and searched
+//! to three B pictures between them. [`Settings::rate`] is a constant quantiser, a bit rate, or a
+//! constant quality, which takes more time over fewer bits. Main and Main 10 profiles: coding units of 8 to 64 samples, every intra mode, merged and searched
 //! motion at quarter samples from one picture a list, transforms of 4 to 32, the deblocking
 //! filter and sample adaptive offset.
 //!
@@ -16,6 +16,7 @@
 
 mod analyse;
 mod cabac;
+mod choose;
 mod control;
 mod cu;
 mod deblock;
@@ -40,10 +41,12 @@ mod sao;
 mod scan;
 #[allow(unsafe_code)]
 mod simd;
+mod starts;
 mod syntax;
 mod tables;
+mod tone;
 mod transform;
 mod trial;
 mod worth;
 
-pub use encoder::{Coded, Encoder, Frame, Rate, Settings, default_threads, encode};
+pub use encoder::{Cap, Coded, Encoder, Frame, Rate, Settings, default_threads, encode};
