@@ -112,7 +112,7 @@ impl Decoder {
     }
 
     /// Decodes `data`, the stream's next bytes, giving `out` each frame that is ready. Fails on
-    /// a stream it can't go on with: MPEG-1 video or a scalable one, a sequence past the
+    /// a stream it can't go on with: a scalable one, a sequence past the
     /// limits, a header out of shape. Damage within slices isn't an error: the macroblocks it
     /// hides are concealed and counted.
     pub fn push(&mut self, data: &[u8], out: &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error> {
@@ -235,30 +235,32 @@ impl Decoder {
             _ => {}
         }
         self.end_picture(out)?;
+        if matches!(code, GROUP | PICTURE) {
+            self.mpeg1_sequence(at, out)?;
+        }
         let body = self.buffer.get(start + 4..end).unwrap_or_default();
         match code {
             SEQUENCE_HEADER => self.header = Some(headers::sequence_header(body, at)?),
             GROUP => self.group = Some(headers::group_header(body, at)?),
             PICTURE => {
-                if self.header.is_some() {
-                    return Err(Error::Unsupported {
-                        at,
-                        what: "MPEG-1 video",
-                    });
-                }
-                if self.sequence.is_none() {
+                let Some(sequence) = &self.sequence else {
                     // A recording may start part way through a group of pictures: decoding
                     // starts at the first sequence header.
                     self.headless = true;
                     return Ok(());
-                }
+                };
                 let (temporal_reference, kind) = headers::picture_header(body, at)?;
                 let tag = if at < self.tags.from {
                     self.tags.before
                 } else {
                     self.tags.last
                 };
-                self.pending = Some(Pending::new(temporal_reference, kind, tag));
+                let mut pending = Pending::new(temporal_reference, kind, tag);
+                if sequence.mpeg1 {
+                    let (coding, full_pel) = headers::mpeg1_coding(body, kind, at)?;
+                    (pending.coding, pending.mpeg1) = (Some(coding), Some(full_pel));
+                }
+                self.pending = Some(pending);
             }
             SEQUENCE_END => self.flush(out)?,
             _ => {}
@@ -300,7 +302,18 @@ impl Decoder {
     ) -> Result<(), Error> {
         let body = self.buffer.get(start..end).unwrap_or_default();
         let mut b = Bits::new(body);
-        match b.read(4) as u8 {
+        let id = b.read(4) as u8;
+        if self.sequence.is_some_and(|s| s.mpeg1) && id != SEQUENCE_EXTENSION {
+            // MPEG-1 pictures have none: this is MPEG-2, whose sequence extension was lost.
+            if id == CODING_EXTENSION {
+                return Err(headers::invalid(
+                    at,
+                    "an MPEG-2 sequence without its extension",
+                ));
+            }
+            return Ok(());
+        }
+        match id {
             SEQUENCE_EXTENSION => {
                 if let Some((mut s, m)) = self.header.take() {
                     headers::sequence_extension(&mut b, &mut s, at)?;
@@ -332,6 +345,22 @@ impl Decoder {
         Ok(())
     }
 
+    /// Takes on the sequence header a group or picture came right after, as MPEG-1 video's: H.262
+    /// has a sequence extension follow it (6.2.2). An MPEG-2 stream doesn't go on as MPEG-1.
+    fn mpeg1_sequence(&mut self, at: u64, out: &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error> {
+        let Some((s, matrices)) = self.header.take() else {
+            return Ok(());
+        };
+        if self.jobs.is_some() || self.sequence.is_some_and(|s| !s.mpeg1) {
+            return Err(Error::Unsupported {
+                at,
+                what: "MPEG-1 video on a GPU, or in an MPEG-2 stream",
+            });
+        }
+        self.matrices = matrices;
+        self.start_sequence(Sequence { mpeg1: true, ..s }, at, out)
+    }
+
     /// Takes on a sequence whose headers have all come; one of another size or format ends the
     /// one before, its frames given out and its references dropped.
     fn start_sequence(
@@ -341,8 +370,13 @@ impl Decoder {
         out: &mut dyn FnMut(&Picture<'_>),
     ) -> Result<(), Error> {
         let same = self.sequence.is_some_and(|old| {
-            (old.width, old.height, old.chroma, old.progressive)
-                == (s.width, s.height, s.chroma, s.progressive)
+            (
+                old.width,
+                old.height,
+                old.chroma,
+                old.progressive,
+                old.mpeg1,
+            ) == (s.width, s.height, s.chroma, s.progressive, s.mpeg1)
         });
         if !same {
             // The old sequence's frames go out while it is still the one they belong to.

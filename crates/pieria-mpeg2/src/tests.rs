@@ -74,6 +74,9 @@ fn decodes_every_test_file_as_ffmpeg_does() {
         "odd-49x37",
         "fields",
         "fields-422",
+        "mpeg1",
+        "mpeg1-escapes",
+        "mpeg1-slices",
     ] {
         let data = file(&format!("{name}.m2v"));
         let want = ffmpeg(name);
@@ -160,6 +163,7 @@ fn write_synthetic_streams() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
     std::fs::write(dir.join("fields.m2v"), synthetic(1, false)).unwrap();
     std::fs::write(dir.join("fields-422.m2v"), synthetic(2, true)).unwrap();
+    std::fs::write(dir.join("mpeg1-slices.m2v"), mpeg1_stream(3)).unwrap();
     std::fs::write(dir.join("odd-49x37.m2v"), odd_size(file("odd.m2v"))).unwrap();
 }
 
@@ -379,4 +383,31 @@ fn a_long_stream_pushed_a_picture_at_a_time_stays_within_the_limits() {
     }
     d.finish(&mut |_| frames += 1).unwrap();
     assert_eq!(frames, times * pictures.len());
+}
+
+/// MPEG-1 test streams of the kinds of picture there are, by seed.
+fn mpeg1_stream(seed: u64) -> Vec<u8> {
+    use Kind::{B, I, P};
+    let mut s = Stream::new(seed, 5, 4, false);
+    s.mpeg1(&[
+        (I, 0),
+        (P, 3),
+        (B, 1),
+        (B, 2),
+        (P, 4),
+        (I, 6),
+        (B, 5),
+        (P, 7),
+    ]);
+    s.w.start(0xB7);
+    s.w.data
+}
+
+#[test]
+#[ignore = "writes MPEG-1 test writer streams to a folder named by MPEG2_SYNTH_DIR"]
+fn write_many_mpeg1() {
+    let dir = std::env::var("MPEG2_SYNTH_DIR").unwrap();
+    for seed in 0..200 {
+        std::fs::write(format!("{dir}/s{seed}.m1v"), mpeg1_stream(seed)).unwrap();
+    }
 }

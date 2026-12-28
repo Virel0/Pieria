@@ -7,7 +7,8 @@
 //! dual-prime, 16 × 8), alternate scan, both quantiser scales, downloaded weighting matrices,
 //! skipped macroblocks and concealment motion vectors. The inverse DCT gives Annex A's exact
 //! transform (`docs/decisions/mpeg2-idct.md`). Damaged slices don't stop it: what they hide is
-//! concealed and counted. MPEG-1 video and the scalable extensions are refused as unsupported.
+//! concealed and counted. MPEG-1 video, which H.262 (D.9) sets apart from MPEG-2, decodes too, but
+//! for its DC-only pictures. The scalable extensions are refused as unsupported.
 //!
 //! [`jobs::Stream`] reads a stream the same way but decodes nothing: it hands each picture on for a
 //! GPU's decoder, with the frames it predicts from and when each is shown.
@@ -28,6 +29,7 @@ mod idct;
 pub mod jobs;
 mod macroblock;
 mod motion;
+mod mpeg1;
 mod output;
 mod picture;
 mod predict;

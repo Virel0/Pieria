@@ -124,7 +124,7 @@ pub(crate) fn address_increment(bits: &mut Bits<'_>, mb_width: usize) -> Result<
 }
 
 /// Notes macroblock `col` as decoded, with its concealment vector if it has one.
-fn mark(info: &mut RowInfo, col: usize, conceal: Option<[i32; 3]>) {
+pub(crate) fn mark(info: &mut RowInfo, col: usize, conceal: Option<[i32; 3]>) {
     if let Some(d) = info.decoded.get_mut(col) {
         *d = true;
     }

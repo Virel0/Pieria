@@ -43,9 +43,13 @@ pub(crate) fn rows(
     planes: &mut Planes,
     rows: &mut [RowInfo],
 ) -> Result<(), Error> {
+    let mpeg1 = pic.params.mpeg1.is_some();
     let order = by_row(pic.params, pic.slices, pic.data);
     if let Some((w, meanwhile)) = workers {
-        return threaded(w, pic, &order, (planes, rows), meanwhile);
+        if !mpeg1 {
+            return threaded(w, pic, &order, (planes, rows), meanwhile);
+        }
+        meanwhile();
     }
     let [forward, backward, own] = pic.refs;
     let ctx = Ctx {
@@ -57,6 +61,10 @@ pub(crate) fn rows(
         },
         t: &TABLES,
     };
+    if mpeg1 {
+        crate::mpeg1::rows(&ctx, &order, pic.data, planes, rows);
+        return Ok(());
+    }
     let mut next = order.iter().peekable();
     for (row, info) in rows.iter_mut().enumerate() {
         let mut out = pic.params.row_out(planes, row);

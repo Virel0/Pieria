@@ -55,6 +55,7 @@ fn check((kind, coding): (PictureType, Coding), shows: Shows, references: &[Plan
         mb_rows: 2,
         second_field: false,
         extended_rows: false,
+        mpeg1: None,
     };
     let mut planes = textured(50);
     let mut want = planes.clone();
