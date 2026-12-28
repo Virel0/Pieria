@@ -44,6 +44,11 @@ timing, read-ahead, scaling and grey stay the ones checked for the other decoder
 for a driver seen to decode it exactly, not for any GPU, because `auto` already refused every
 other driver, and a refusal is all the processor's decoder replaces.
 
+It isn't as fast as ffmpeg (`docs/benchmarks/2026-12-28-vp9-jobs.md`): previews take a sixteenth of
+its time, but the credits search 1.19 and 1.86 times it, on an aarch64 machine and a low-power
+x86-64 one, and a transcode to 720 lines of H.264 1.35 and 1.07 times. A host that must not lose
+time can still leave the last two to ffmpeg where no GPU decodes VP9.
+
 Checked: every frame of 36 committed streams at 8 and 10 bits through the shared interface has
 libvpx's checksum, on 1 and 3 threads. Formats, counts, orders and tags equal those of the GPU
 path's own reading of each stream, whole, cut in two places and with a chunk broken off, but
