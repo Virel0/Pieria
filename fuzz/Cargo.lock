@@ -461,6 +461,7 @@ dependencies = [
  "pieria-headers",
  "pieria-hevc",
  "pieria-hevcenc",
+ "pieria-identify",
  "pieria-inflate",
  "pieria-jpeg",
  "pieria-loudness",
@@ -535,6 +536,18 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-videnc",
+]
+
+[[package]]
+name = "pieria-identify"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mp3",
+ "pieria-probe",
+ "pieria-subs",
+ "serde",
 ]
 
 [[package]]

@@ -38,6 +38,7 @@ pieria-h264enc = { path = "../crates/pieria-h264enc", features = ["twins"] }
 pieria-hevc = { path = "../crates/pieria-hevc" }
 pieria-hevcenc = { path = "../crates/pieria-hevcenc", features = ["kernels"] }
 pieria-headers = { path = "../crates/pieria-headers" }
+pieria-identify = { path = "../crates/pieria-identify", features = ["serde"] }
 pieria-inflate = { path = "../crates/pieria-inflate" }
 pieria-jpeg = { path = "../crates/pieria-jpeg", features = ["check"] }
 pieria-loudness = { path = "../crates/pieria-loudness" }
@@ -781,6 +782,13 @@ bench = false
 [[bin]]
 name = "program_stream"
 path = "fuzz_targets/program_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "identify"
+path = "fuzz_targets/identify.rs"
 test = false
 doc = false
 bench = false
