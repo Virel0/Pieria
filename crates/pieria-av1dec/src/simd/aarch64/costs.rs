@@ -3,27 +3,10 @@
 use std::arch::aarch64::{
     int16x8_t, int32x4_t, vaddq_s16, vaddq_s32, vdupq_n_s16, vdupq_n_s32, vextq_s16, vget_low_s16,
     vld1q_s16, vld1q_s32, vld1q_u8, vmlal_high_s16, vmlal_s16, vmull_high_s16, vmull_s16,
-    vmulq_s32, vpaddq_s32, vqtbl1q_u8, vreinterpretq_s16_u8, vreinterpretq_s16_u64,
-    vreinterpretq_u8_s16, vreinterpretq_u32_s16, vreinterpretq_u64_u32, vst1q_s32, vtrn1q_s16,
-    vtrn1q_u32, vtrn1q_u64, vtrn2q_s16, vtrn2q_u32, vtrn2q_u64,
+    vmulq_s32, vpaddq_s32, vqtbl1q_u8, vreinterpretq_s16_u8, vreinterpretq_u8_s16, vst1q_s32,
 };
 
-/// Eight rows turned into the eight columns.
-#[inline]
-#[target_feature(enable = "neon")]
-fn transposed([a, b, c, d, e, f, g, h]: [int16x8_t; 8]) -> [int16x8_t; 8] {
-    // Pairs of rows by turns, then pairs of those, then halves.
-    let two = |x, y| [vtrn1q_s16(x, y), vtrn2q_s16(x, y)].map(|v| vreinterpretq_u32_s16(v));
-    let ([ab, ab1], [cd, cd1]) = (two(a, b), two(c, d));
-    let ([ef, ef1], [gh, gh1]) = (two(e, f), two(g, h));
-    let four = |x, y| [vtrn1q_u32(x, y), vtrn2q_u32(x, y)].map(|v| vreinterpretq_u64_u32(v));
-    let ([p0, p2], [p1, p3]) = (four(ab, cd), four(ab1, cd1));
-    let ([q0, q2], [q1, q3]) = (four(ef, gh), four(ef1, gh1));
-    let whole = |x, y| [vtrn1q_u64(x, y), vtrn2q_u64(x, y)].map(|v| vreinterpretq_s16_u64(v));
-    let ([r0, r4], [r1, r5]) = (whole(p0, q0), whole(p1, q1));
-    let ([r2, r6], [r3, r7]) = (whole(p2, q2), whole(p3, q3));
-    [r0, r1, r2, r3, r4, r5, r6, r7]
-}
+use super::transposed;
 
 /// Four numbers of 32 bits in a register.
 #[inline]
