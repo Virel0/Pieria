@@ -251,6 +251,35 @@ fn a_worker_that_stops_ends_the_decode_with_a_thread_error() {
     assert_eq!(result, Ok(Err(pieria_core::Error::Thread)));
 }
 
+/// With workers, a finished frame waits for the next picture: it comes out all the same before a
+/// sequence of another size, and before the stream fails.
+#[test]
+fn frames_that_wait_for_a_picture_come_out_before_a_new_size_and_before_an_error() {
+    // MPEG-1's sequence header, without an extension, then a picture.
+    let mpeg1 = [&[0, 0, 1, 0xB3][..], &[0x04; 8], &[0, 0, 1, 0, 0, 8, 0, 0]].concat();
+    let whole = [
+        file("odd-49x37.m2v"),
+        file("progressive.m2v"),
+        mpeg1,
+        vec![0, 0, 1],
+    ]
+    .concat();
+    let run = |d: &mut Decoder| {
+        let mut got = Vec::new();
+        let mut each = |p: &Picture<'_>| got.push((p.size(0), checksum(p)));
+        let ended = d.push(&whole, &mut each);
+        (got, ended, d.stats())
+    };
+    let one = run(&mut Decoder::new(Limits::default()));
+    let sizes: Vec<_> = one.0.iter().map(|f| f.0).collect();
+    assert!(sizes.contains(&(49, 37)) && sizes.last() == Some(&(64, 48)));
+    assert!(one.1.is_err());
+    for threads in [2, 5] {
+        let got = decode_threaded(Threads::new(threads), Limits::default(), run).unwrap();
+        assert_eq!(got, one, "on {threads} threads");
+    }
+}
+
 /// Splits `data` into its pictures, each from its picture header, or from the sequence or group
 /// header before it.
 fn pictures(data: &[u8]) -> Vec<&[u8]> {

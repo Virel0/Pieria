@@ -76,6 +76,9 @@ pub(crate) struct Frames {
     /// The `closed_gop` and `broken_link` that apply to the B-frames being decoded, those right
     /// after the first I-frame after a group of pictures header.
     leading: Option<(bool, bool)>,
+    /// With worker threads, the frames finished and not yet given out, each with its sequence:
+    /// they go out while the next picture's rows decode.
+    ready: Vec<(Sequence, Frame)>,
     /// Planes no frame holds, for reuse.
     spare: Vec<Planes>,
     /// The coded frame size and chroma format.
@@ -219,7 +222,7 @@ impl Decoder {
             return Ok(());
         };
         if let Some(planes) = &mut b.planes {
-            let concealed = self.decode(pending, coding, second, data, planes)?;
+            let concealed = self.decode(pending, coding, (second, planes), data, out)?;
             b.meta.concealed += concealed;
         } else if b.broken_link {
             self.stats.broken_link += 1;
@@ -255,14 +258,15 @@ impl Decoder {
         }
     }
 
-    /// Decodes one picture into `planes`, giving how many macroblocks were concealed.
+    /// Decodes one picture into `planes`, giving how many macroblocks were concealed; the frames
+    /// ready go to `out` meanwhile.
     fn decode(
         &mut self,
         pending: &Pending,
         coding: Coding,
-        second: bool,
+        (second, planes): (bool, &mut Planes),
         data: &[u8],
-        planes: &mut Planes,
+        out: &mut dyn FnMut(&Picture<'_>),
     ) -> Result<u32, Error> {
         let Some(s) = self.sequence else {
             return Ok(0);
@@ -282,6 +286,7 @@ impl Decoder {
             extended_rows: s.height > 2800,
         };
         let mut rows = std::mem::take(&mut self.frames.rows);
+        let ready = std::mem::take(&mut self.frames.ready);
         rows.resize_with(mb_rows, RowInfo::default);
         let f = &self.frames;
         let (forward, backward) = match pending.kind {
@@ -301,7 +306,16 @@ impl Decoder {
             slices: &pending.slices,
             data,
         };
-        crate::rows::rows(self.workers.as_mut(), &pic, planes, &mut rows)?;
+        let mut meanwhile = || {
+            for (s, frame) in &ready {
+                out(&Picture::new(s, frame));
+            }
+        };
+        let workers = self.workers.as_mut().map(|w| (w, &mut meanwhile as _));
+        crate::rows::rows(workers, &pic, planes, &mut rows)?;
+        for (_, frame) in ready {
+            self.frames.recycle(frame.planes);
+        }
         self.stats.pictures += 1;
         self.stats.damaged_slices += rows.iter().map(|r| u64::from(r.errors)).sum::<u64>();
         let concealed = conceal(&params, planes, &rows, fallback.as_deref());
@@ -336,13 +350,23 @@ impl Decoder {
         self.frames.last = Some(frame);
     }
 
-    /// Gives out `frame` of sequence `s`, or says to where pictures are handed on.
+    /// Gives out `frame` of sequence `s`, with worker threads once the next picture's rows are with
+    /// them ([`Decoder::release`]); or says to where pictures are handed on.
     pub(crate) fn give(&mut self, s: &Sequence, frame: &Frame, out: &mut dyn FnMut(&Picture<'_>)) {
         match &mut self.jobs {
             Some(jobs) => jobs.output(frame),
+            None if self.workers.is_some() => self.frames.ready.push((*s, frame.clone())),
             None => out(&Picture::new(s, frame)),
         }
         self.stats.frames += 1;
+    }
+
+    /// Gives out the frames that waited for another picture, where none comes.
+    pub(crate) fn release(&mut self, out: &mut dyn FnMut(&Picture<'_>)) {
+        for (s, frame) in std::mem::take(&mut self.frames.ready) {
+            out(&Picture::new(&s, &frame));
+            self.frames.recycle(frame.planes);
+        }
     }
 
     /// Completes a frame whose second field never came, its lines concealed.

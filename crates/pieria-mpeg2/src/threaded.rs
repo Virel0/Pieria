@@ -1,8 +1,9 @@
 //! A picture's macroblock rows decoded on worker threads (`docs/decisions/threads.md`): a worker
 //! decodes a row into a buffer of its own, and the calling thread copies it into the frame,
-//! then conceals what no row decoded, as one thread would.
+//! then conceals what no row decoded, as one thread would. While they decode, the calling thread
+//! gives out the frames finished before.
 
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits, Threads};
@@ -46,11 +47,9 @@ pub(crate) struct Workers {
     /// For tests: the next job's worker panics.
     #[cfg(test)]
     pub(crate) panic_next: bool,
-    jobs: Option<SyncSender<Job>>,
+    jobs: Option<Sender<Job>>,
     /// Each row decoded, or `None` from a worker that stopped unexpectedly.
     done: Receiver<Option<Done>>,
-    /// How many rows may be with the workers at once: two for each.
-    window: usize,
     spare: Vec<RowBuffer>,
 }
 
@@ -67,10 +66,10 @@ pub fn decode_threaded<R>(
         return Ok(body(&mut Decoder::new(limits)));
     }
     std::thread::scope(|scope| {
-        let window = 2 * threads.get();
-        let (jobs, queue) = mpsc::sync_channel::<Job>(window);
+        // Neither channel holds more than one picture's rows.
+        let (jobs, queue) = mpsc::channel::<Job>();
         let queue = Arc::new(Mutex::new(queue));
-        let (finished, done) = mpsc::sync_channel::<Option<Done>>(window);
+        let (finished, done) = mpsc::channel::<Option<Done>>();
         let mut handles = Vec::new();
         for _ in 0..threads.get() {
             let (queue, finished) = (Arc::clone(&queue), finished.clone());
@@ -88,7 +87,6 @@ pub fn decode_threaded<R>(
                 panic_next: false,
                 jobs: Some(jobs),
                 done,
-                window,
                 spare: Vec::new(),
             });
             body(&mut d)
@@ -105,7 +103,7 @@ pub fn decode_threaded<R>(
 /// A worker: decodes rows until the queue closes. A row whose decoding panics, which the lints
 /// keep out of Pieria's code, is reported as `None` and ends the worker, so the calling thread
 /// fails with [`Error::Thread`] rather than wait for it.
-fn work(queue: &Mutex<Receiver<Job>>, finished: &SyncSender<Option<Done>>) {
+fn work(queue: &Mutex<Receiver<Job>>, finished: &Sender<Option<Done>>) {
     loop {
         let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = job else {
@@ -167,14 +165,14 @@ fn decode_job(job: Job) -> Done {
     Done { row, buffer, info }
 }
 
-/// [`rows`](crate::rows::rows) on the workers: every row goes out as a job, at most `window`
-/// at once, and each comes back to be copied into the frame.
+/// [`rows`](crate::rows::rows) on the workers: every row goes out as a job, `meanwhile` runs, and
+/// each row comes back to be copied into the frame.
 pub(crate) fn threaded(
     w: &mut Workers,
     pic: &Picture<'_>,
     order: &[(usize, usize, usize)],
-    planes: &mut Planes,
-    rows: &mut [RowInfo],
+    (planes, rows): (&mut Planes, &mut [RowInfo]),
+    meanwhile: &mut dyn FnMut(),
 ) -> Result<(), Error> {
     let params = Arc::new(pic.params.clone());
     let refs = pic.refs.map(|r| r.map(Arc::clone));
@@ -182,7 +180,6 @@ pub(crate) fn threaded(
     let first = order.iter().map(|o| o.1).min().unwrap_or(0);
     let last = order.iter().map(|o| o.2).max().unwrap_or(0);
     let data = Arc::new(pic.data.get(first..last).unwrap_or_default().to_vec());
-    let mut pending = 0usize;
     let mut next = order.iter().peekable();
     for row in 0..rows.len() {
         let mut slices = Vec::new();
@@ -192,10 +189,6 @@ pub(crate) fn threaded(
             }
             slices.push((start - first, end - first));
             next.next();
-        }
-        if pending == w.window {
-            receive(w, pic.params, planes, rows)?;
-            pending -= 1;
         }
         let job = Job {
             #[cfg(test)]
@@ -211,9 +204,9 @@ pub(crate) fn threaded(
         if !sent {
             return Err(Error::Thread);
         }
-        pending += 1;
     }
-    for _ in 0..pending {
+    meanwhile();
+    for _ in 0..rows.len() {
         receive(w, pic.params, planes, rows)?;
     }
     Ok(())

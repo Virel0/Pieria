@@ -33,6 +33,11 @@ every slice resets its predictors and stays within its row (6.1.2), and a pictur
 reference frames, so each row decodes apart from the others. A worker decodes a row into a
 buffer of its own, and the calling thread copies it into the frame, conceals what no slice
 decoded and puts the frames out, so every thread count gives the same frames and counts.
+Decided 2026-12-27: with workers, a finished frame is put out while the next picture's rows decode, so
+it comes out a picture later than on one thread. Why: what takes the frames, such as a resize,
+kept every worker waiting. On sixteen arm64 cores a transcode of 720 pictures of 1920x818 to 720
+lines took 1.04 s where it took 1.34 (ffmpeg 1.16), and the credits search 142 ms where it took 150
+(ffmpeg 142), for one frame and one picture's rows more in memory.
 
 The inverse DCT and forming predictions, the decoder's busiest loops, run with vector
 instructions where the processor has them (SSE4.1 on x86-64, NEON on aarch64), under `simd.md`:

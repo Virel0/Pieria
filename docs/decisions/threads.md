@@ -30,8 +30,8 @@ afterwards. Threads are used in two ways:
 - **Row-parallel decoding,** where a picture's parts decode apart: MPEG-2 video's slices each
   reset every predictor and stay within one macroblock row (H.262 6.1.2), and a picture reads only
   its reference frames, so worker threads decode a picture's rows, each into a buffer of its own,
-  at most two for each worker in hand at once, and the calling thread copies them into the frame,
-  conceals what no slice decoded and puts the frames out in order (`mpeg2-decoder.md`).
+  at most a picture's in hand at once, and the calling thread puts out the frames finished before,
+  copies the rows into the frame and conceals what no slice decoded (`mpeg2-decoder.md`).
 - **Picture-parallel decoding in a wavefront,** where a codec's pictures predict from earlier
   ones a few rows at a time: H.264's pictures decode one to a worker thread, several at once.
   The calling thread reads the stream, keeps the decoded picture buffer and hands each picture
