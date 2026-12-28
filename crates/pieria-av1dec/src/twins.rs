@@ -286,12 +286,14 @@ pub fn wiener(
         shift: 3,
         low: -offset,
         high: ((1 << (depth + 5)) - 1 - i32::from(offset)) as i16,
+        bias: 0,
     };
     let down = Wiener {
         taps,
         shift: 11,
         low: 0,
         high: (1 << depth) - 1,
+        bias: if depth > 8 { 1 << 14 } else { 0 },
     };
     let mids: Vec<i16> = mids
         .iter()
