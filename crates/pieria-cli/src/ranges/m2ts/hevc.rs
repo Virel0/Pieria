@@ -61,8 +61,53 @@ fn static_boxes(units: &[&[u8]]) -> Result<Vec<ExtraBox>, Error> {
     Ok(boxes)
 }
 
+// Keep the opening IDR's slice starts so a later missing or reordered
+// slice cannot turn into a shorter sample. Tiled pictures can visit
+// addresses out of raster order. Keep those on the single-slice path.
+fn layout(
+    slices: &[&[u8]],
+    sps: &hevc::Sps,
+    pps: &hevc::Pps,
+    limits: &Limits,
+) -> Result<Vec<u32>, Error> {
+    let [_, later @ ..] = slices else {
+        return Err(unsupported());
+    };
+    if slices.len() > 16 || (!later.is_empty() && pps.tiles.is_some()) {
+        return Err(unsupported());
+    }
+    let mut starts = Vec::new();
+    let mut last = 0;
+    for unit in later {
+        // Without an independent parent the parser refuses dependent segments.
+        let h = hevc::parse_slice_header(unit, sps, pps, None, limits)?;
+        if h.slice_segment_address <= last {
+            return Err(unsupported());
+        }
+        last = h.slice_segment_address;
+        starts.push(last);
+    }
+    Ok(starts)
+}
+
+fn same_picture(first: &hevc::SliceHeader, next: &hevc::SliceHeader) -> bool {
+    !next.first_slice_segment_in_pic
+        && next.nal == first.nal
+        && next.no_output_of_prior_pics == first.no_output_of_prior_pics
+        && next.slice_type == first.slice_type
+        && next.pic_output_flag == first.pic_output_flag
+        && next.slice_pic_order_cnt_lsb == first.slice_pic_order_cnt_lsb
+        && next.short_term_ref_pic_set_sps_flag == first.short_term_ref_pic_set_sps_flag
+        && next.short_term_ref_pic_set_idx == first.short_term_ref_pic_set_idx
+        && next.short_term_ref_pic_set == first.short_term_ref_pic_set
+        && next.num_long_term_sps == first.num_long_term_sps
+        && next.long_term == first.long_term
+        && next.slice_temporal_mvp_enabled == first.slice_temporal_mvp_enabled
+}
+
 pub(super) struct Config {
     sets: [Vec<u8>; 3],
+    later_slices: Vec<u32>,
     sps: hevc::Sps,
     pps: hevc::Pps,
     metadata: Vec<ExtraBox>,
@@ -75,7 +120,7 @@ pub(super) struct Config {
 impl Config {
     pub(super) fn new(data: &[u8], limits: &Limits) -> Result<Self, Error> {
         let units = nal::annex_b(data);
-        let [_, v, s, p, extra @ .., _] = units.as_slice() else {
+        let [_, v, s, p, body @ ..] = units.as_slice() else {
             return Err(unsupported());
         };
         if v.len() + s.len() + p.len() > 4096 {
@@ -86,7 +131,13 @@ impl Config {
         let pps = hevc::parse_picture(p, &sps)?;
         let info = hevc::parse_sps(s)?;
         let colour = info.colour.ok_or_else(unsupported)?;
+        let prefix = body
+            .iter()
+            .take_while(|unit| unit.starts_with(&[78, 1]))
+            .count();
+        let (extra, slices) = body.split_at(prefix);
         let metadata = static_boxes(extra)?;
+        let later_slices = layout(slices, &sps, &pps, limits)?;
         if vps.vps_video_parameter_set_id != sps.sps_video_parameter_set_id
             || vps.vps_max_layers_minus1 != 0
             || vps.vps_max_layer_id != 0
@@ -109,6 +160,7 @@ impl Config {
             return Err(unsupported());
         }
         Ok(Self {
+            later_slices,
             sets: [v.to_vec(), s.to_vec(), p.to_vec()],
             sps,
             pps,
@@ -122,21 +174,36 @@ impl Config {
 
     pub(super) fn picture(&self, data: &[u8], limits: &Limits) -> Result<(bool, Vec<u8>), Error> {
         let units = nal::annex_b(data);
-        let [aud, body @ .., slice] = units.as_slice() else {
+        let [aud, rest @ ..] = units.as_slice() else {
             return Err(unsupported());
         };
         if !data.starts_with(&[0, 0, 0, 1]) || !matches!(*aud, [70, 1, 16 | 48 | 80]) {
             return Err(unsupported());
         }
+        let (body, slices) = rest.split_at(rest.len().saturating_sub(1 + self.later_slices.len()));
+        let [slice, later @ ..] = slices else {
+            return Err(unsupported());
+        };
         let header = hevc::parse_slice_header(slice, &self.sps, &self.pps, None, limits)?;
         let idr = header.nal.is_idr();
-        if !header.first_slice_segment_in_pic
+        if later.len() != self.later_slices.len()
+            || header.data_offset >= slice.len() as u64
+            || !header.first_slice_segment_in_pic
             || !header.pic_output_flag
             || header.slice_pic_parameter_set_id != self.pps.pps_pic_parameter_set_id
             || !matches!(header.nal.nal_unit_type, 0 | 1 | 19 | 20)
             || (idr && header.slice_type != hevc::SliceType::I)
         {
             return Err(unsupported());
+        }
+        for (unit, &address) in later.iter().zip(&self.later_slices) {
+            let next = hevc::parse_slice_header(unit, &self.sps, &self.pps, None, limits)?;
+            if next.data_offset >= unit.len() as u64
+                || next.slice_segment_address != address
+                || !same_picture(&header, &next)
+            {
+                return Err(unsupported());
+            }
         }
         let extra = if idr {
             let [v, s, p, extra @ ..] = body else {
@@ -154,7 +221,7 @@ impl Config {
             return Err(unsupported());
         };
         let mut frame = Vec::new();
-        for unit in extra.iter().chain(std::iter::once(slice)) {
+        for unit in extra.iter().chain(slices) {
             frame.extend_from_slice(
                 &u32::try_from(unit.len())
                     .map_err(|_| unsupported())?
@@ -357,3 +424,6 @@ mod tests {
         assert!(static_boxes(&[&[78, 1, 144, 4, 3, 232, 1, 144, 128][..]; 2]).is_err());
     }
 }
+
+#[cfg(test)]
+mod slices;
