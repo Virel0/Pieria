@@ -45,6 +45,59 @@ fn strength(lvl: u8, sharpness: u8, bit_depth: u32) -> Strength {
     }
 }
 
+/// What the loop filter needs of a block of 8 by 8 samples of a plane, worked out once for
+/// both passes over its superblock.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    /// The filter strength of its block's level.
+    k: Strength,
+    /// The transform size of the plane.
+    tx: u8,
+    /// Whether it has no edge within its 8 samples: no residual, or transforms of 8 by 8
+    /// samples or more.
+    whole: bool,
+    /// Whether its block has a residual: its transforms' edges are filtered then.
+    coded: bool,
+    /// The low bits of `x` and of `y`, in luma samples, that are 0 at an edge of its block:
+    /// the block's sizes are powers of two.
+    masks: [usize; 2],
+}
+
+/// The [`Cell`] of each block of 8 by 8 samples of `plane` in a superblock that is
+/// filtered.
+type Info = [[Option<Cell>; 8]; 8];
+
+fn info(f: Frame<'_>, cells: &Cells<'_>, plane: usize, sub: [usize; 2], bit_depth: u32) -> Info {
+    let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
+    let mut info: Info = [[None; 8]; 8];
+    for (cy, info) in info.iter_mut().enumerate().take(8 >> sy) {
+        for (cx, info) in info.iter_mut().enumerate().take(8 >> sx) {
+            let Some(mi) = row_of(cells, cy << sy).get(cx << sx).copied().flatten() else {
+                continue;
+            };
+            let size = usize::from(mi.size);
+            let tx = if plane > 0 {
+                uv_tx_size(size, mi.tx_size, sub)
+            } else {
+                mi.tx_size
+            };
+            // In a plane of half the size a block's edges are those of 16 by 16 at least.
+            let size_in = |s: usize| if s == 0 { size } else { size.max(BLOCK_16X16) };
+            *info = Some(Cell {
+                k: strength(mi.level, f.sharpness, bit_depth),
+                tx,
+                whole: mi.is_inter() && mi.skip || tx > 0,
+                coded: !mi.is_inter() || !mi.skip,
+                masks: [
+                    8 * idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, size_in(sx)) - 1,
+                    8 * idx(&t::NUM_8X8_BLOCKS_HIGH_LOOKUP, size_in(sy)) - 1,
+                ],
+            });
+        }
+    }
+    info
+}
+
 /// An edge of a block of 8 by 8 samples of a plane: which pass it is filtered in, and where
 /// it is.
 #[derive(Debug, Clone, Copy)]
@@ -56,30 +109,16 @@ struct Edge {
     /// `x` and `y` of its first sample, in luma samples.
     x: usize,
     y: usize,
-    /// How many of its 8 samples are on screen.
-    len: usize,
 }
 
 /// The filter size an edge is filtered with at most (8.8.2, 8.8.3), none where it
-/// isn't filtered.
-fn filter_size(mi: &Mi, e: Edge, plane: usize, sub: [usize; 2], grid: &Grid) -> Option<u8> {
-    let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
-    let size = usize::from(mi.size);
-    let tx = if plane > 0 {
-        uv_tx_size(size, mi.tx_size, sub)
-    } else {
-        mi.tx_size
-    };
-    // The blocks' sizes are powers of two, so a multiple of one is found by its low bits.
-    let s = if e.pass == 0 { sx } else { sy };
-    let sb_size = if s == 0 { size } else { size.max(BLOCK_16X16) };
-    let block_edge = if e.pass == 0 {
-        e.x & (8 * idx(&t::NUM_8X8_BLOCKS_WIDE_LOOKUP, sb_size) - 1) == 0
-    } else {
-        e.y & (8 * idx(&t::NUM_8X8_BLOCKS_HIGH_LOOKUP, sb_size) - 1) == 0
-    };
+/// isn't filtered. `sub` is the plane's subsampling.
+#[inline(always)]
+fn filter_size(cell: &Cell, e: Edge, [sx, sy]: [usize; 2], grid: &Grid) -> Option<u8> {
+    let tx = cell.tx;
+    let block_edge = pair(&[e.x, e.y], e.pass) & pair(&cell.masks, e.pass) == 0;
     let tx_edge = e.edge & ((1 << tx) - 1) == 0;
-    if !(block_edge || (tx_edge && (!mi.is_inter() || !mi.skip))) {
+    if !(block_edge || (tx_edge && cell.coded)) {
         return None;
     }
     let base = if tx == 0 && e.edge.is_multiple_of(8) {
@@ -180,38 +219,29 @@ fn superblock<T: Sample, V: Lanes>(
     cells: &Cells<'_>,
 ) {
     let sub = picture.sub;
-    let bit_depth = picture.bit_depth;
     let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
     let (rows, cols) = (f.grid.rows, f.grid.cols);
+    let info = info(f, cells, plane, sub, picture.bit_depth);
     let Some(samples) = picture.planes.get_mut(plane) else {
         return;
     };
     let stride = samples.stride;
     for pass in 0..2 {
-        for cy in 0..8 >> sy {
+        for (cy, info) in info.iter().enumerate().take(8 >> sy) {
             // The horizontal edges of a row of blocks go a line at a time; the vertical ones
             // a block at a time.
             for half in 0..1 + pass {
-                for cx in 0..8 >> sx {
-                    let (mi_row, mi_col) = (row + (cy << sy), col + (cx << sx));
-                    let Some(mi) = row_of(cells, cy << sy).get(cx << sx).copied().flatten() else {
-                        continue;
-                    };
+                for (cx, cell) in info.iter().enumerate().take(8 >> sx) {
                     // Nothing to filter, or no edge within the block's 8 samples.
-                    let tx = if plane > 0 {
-                        uv_tx_size(usize::from(mi.size), mi.tx_size, sub)
-                    } else {
-                        mi.tx_size
-                    };
-                    let whole = mi.is_inter() && mi.skip || tx > 0;
-                    if mi.level == 0 || (half == 1 && whole) {
+                    let Some(cell) = cell.as_ref().filter(|cell| half == 0 || !cell.whole) else {
                         continue;
-                    }
+                    };
+                    let (mi_row, mi_col) = (row + (cy << sy), col + (cx << sx));
                     // In pass 0 the two edges of a block follow one another; in pass 1 the
                     // first edges of the row of blocks come before the second ones.
                     let halves = if pass == 1 {
                         half..half + 1
-                    } else if whole {
+                    } else if cell.whole {
                         0..1
                     } else {
                         0..2
@@ -234,20 +264,18 @@ fn superblock<T: Sample, V: Lanes>(
                             edge: if pass == 0 { 2 * cx + e } else { 2 * cy + e },
                             x,
                             y,
-                            len,
                         };
                         if pass == 1 && sx == 1 && cols % 2 == 1 && e == 1 && x + 8 >= cols * 8 {
                             continue;
                         }
-                        let Some(size) = filter_size(mi, edge, plane, sub, f.grid) else {
+                        let Some(size) = filter_size(cell, edge, [sx, sy], f.grid) else {
                             continue;
                         };
-                        let k = strength(mi.level, f.sharpness, bit_depth);
                         let Some(at) = samples.place(x >> sx, y >> sy) else {
                             continue;
                         };
                         let steps = if pass == 0 { [1, stride] } else { [stride, 1] };
-                        let len = edge.len;
+                        let k = cell.k;
                         match size {
                             0 => filter_edge::<T, V, 0>(has, samples, at, steps, len, k),
                             1 => filter_edge::<T, V, 1>(has, samples, at, steps, len, k),
