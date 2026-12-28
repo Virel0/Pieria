@@ -40,6 +40,47 @@ fn the_pure_modes_repeat_the_samples_beside_the_block() {
     }
 }
 
+/// The sample at (`x`, `y`) of an angular mode as 8.4.4.2.6 writes it.
+fn plain_angular(edge: &Edge, mode: u8, x: usize, y: usize) -> u16 {
+    let down = mode >= 18;
+    let angle = i32::from(ANGLES[usize::from(mode) - 2]);
+    let at = |k: i32| i32::from(edge.line[(Edge::CORNER as i32 + k) as usize]);
+    let (way, a, b) = if down { (1, y, x) } else { (-1, x, y) };
+    let reference = |k: i32| {
+        if k >= 0 {
+            return at(way * k);
+        }
+        let inverse = i32::from(INVERSE_ANGLES[usize::from(mode) - 11]);
+        at(-way * ((k * inverse + 128) >> 8))
+    };
+    let along = (a as i32 + 1) * angle;
+    let (whole, part) = (along >> 5, along & 31);
+    let first = b as i32 + whole + 1;
+    if part == 0 {
+        return reference(first) as u16;
+    }
+    (((32 - part) * reference(first) + part * reference(first + 1) + 16) >> 5) as u16
+}
+
+#[test]
+fn the_angular_modes_are_the_specifications() {
+    let noise = |x: isize, y: isize| ((x * 7919 + y * 104_729 + x * y * 31) & 1023) as u16;
+    for n in [4, 8, 16, 32] {
+        for (edge, most) in [(edge_of(n, noise), 1023), (edge_of(n, |_, _| 1023), 1023)] {
+            for mode in 2..=34 {
+                let mut out = vec![0u16; n * n];
+                edge.predict(mode, (false, 10), &mut out);
+                for (i, &v) in out.iter().enumerate() {
+                    let (x, y) = (i % n, i / n);
+                    assert!(v <= most);
+                    let expected = plain_angular(&edge, mode, x, y);
+                    assert_eq!(v, expected, "mode {mode} of {n} at {x},{y}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn flat_surroundings_predict_a_flat_block() {
     for n in [4usize, 8, 16, 32] {

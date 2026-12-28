@@ -197,9 +197,9 @@ impl Edge {
             }
         };
         // `ref`, with room for 32 samples before its first.
-        let mut reference = [0i32; 32 + 2 * 32 + 1];
+        let mut reference = [0u16; 32 + 2 * 32 + 1];
         for (k, v) in reference.iter_mut().skip(32).take(2 * n + 1).enumerate() {
-            *v = along(k);
+            *v = along(k) as u16;
         }
         let last = (n as i32 * angle) >> 5;
         if angle < 0 && last < -1 {
@@ -210,24 +210,34 @@ impl Edge {
             for x in last..0 {
                 let from = (x * i32::from(inverse) + 128) >> 8;
                 if let Some(v) = reference.get_mut((32 + x) as usize) {
-                    *v = other(from as usize);
+                    *v = other(from as usize) as u16;
                 }
             }
         }
-        let at = |i: i32| reference.get((32 + i) as usize).copied().unwrap_or(0);
-        for a in 0..n {
-            let (index, part) = (((a as i32 + 1) * angle) >> 5, ((a as i32 + 1) * angle) & 31);
-            for b in 0..n {
-                let from = b as i32 + index + 1;
-                let value = if part == 0 {
-                    at(from)
-                } else {
-                    ((32 - part) * at(from) + part * at(from + 1) + 16) >> 5
-                };
-                // Modes that go down fill line `a`, the others column `a`.
-                let place = if down { a * n + b } else { b * n + a };
-                if let Some(v) = out.get_mut(place) {
-                    *v = value as u16;
+        // Line `a` of the modes that go down; the others' columns, turned into lines after.
+        let mut turned = [0u16; 32 * 32];
+        let lines = if down { &mut *out } else { &mut turned[..] };
+        for (a, line) in lines.chunks_exact_mut(n).take(n).enumerate() {
+            let along = (a as i32 + 1) * angle;
+            let part = (along & 31) as u16;
+            let first = (33 + (along >> 5)) as usize;
+            let near = reference.get(first..).unwrap_or_default();
+            if part == 0 {
+                for (v, &near) in line.iter_mut().zip(near) {
+                    *v = near;
+                }
+                continue;
+            }
+            // Within 16 bits, for samples of up to 11.
+            let next = near.get(1..).unwrap_or_default();
+            for ((v, &near), &next) in line.iter_mut().zip(near).zip(next) {
+                *v = ((32 - part) * near + part * next + 16) >> 5;
+            }
+        }
+        if !down {
+            for (b, line) in out.chunks_exact_mut(n).take(n).enumerate() {
+                for (v, &from) in line.iter_mut().zip(turned.iter().skip(b).step_by(n)) {
+                    *v = from;
                 }
             }
         }
