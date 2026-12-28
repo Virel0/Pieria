@@ -7,15 +7,15 @@
 //! bits that wrap comes to the same.
 
 use std::arch::aarch64::{
-    int8x8_t, int16x8_t, uint8x8_t, vaddq_s16, vcombine_u8, vdup_n_s8, vdup_n_u8, vdupq_n_s16,
-    vdupq_n_u8, vdupq_n_u16, veor_u8, veorq_u8, vget_high_s8, vget_low_s8, vld1_u8, vld1q_u8,
-    vmlal_s8, vqmovn_u16, vqsubq_u16, vreinterpret_s8_u8, vreinterpretq_s8_u8,
-    vreinterpretq_u16_s16, vshrq_n_u16, vst1_u8, vst1q_u8,
+    int8x8_t, int8x16_t, int16x8_t, uint8x8_t, vaddq_s16, vcombine_u8, vdup_n_s8, vdup_n_u8,
+    vdupq_n_s8, vdupq_n_s16, vdupq_n_u8, vdupq_n_u16, veor_u8, veorq_u8, vext_s8, vextq_s8,
+    vget_high_s8, vget_low_s8, vld1_u8, vld1q_u8, vmlal_s8, vmull_s8, vqmovn_u16, vqsubq_u16,
+    vreinterpret_s8_u8, vreinterpretq_s8_u8, vreinterpretq_u16_s16, vshrq_n_u16, vst1_u8, vst1q_u8,
 };
 
 use super::Neon;
 use crate::inter::taps::{Block, START, plain};
-use crate::inter::walk::{Sums, walk};
+use crate::inter::walk::{Down, Sums, down, walk};
 
 /// The taps of a filter, and what the sums start at. The last field says the processor
 /// has NEON, which every function here needs.
@@ -31,73 +31,145 @@ fn finish(sums: int16x8_t) -> uint8x8_t {
     vqmovn_u16(vqsubq_u16(vshrq_n_u16::<7>(sums), vdupq_n_u16(128)))
 }
 
+/// Sixteen samples, each down by 128.
 #[inline]
 #[target_feature(enable = "neon")]
-fn sixteen(Taps(taps, start, _): Taps, from: [&[u8; 16]; 8]) -> [u8; 16] {
-    let down = vdupq_n_u8(0x80);
-    let samples = from.map(|from| {
-        // SAFETY: the array holds the 16 bytes read.
-        vreinterpretq_s8_u8(veorq_u8(unsafe { vld1q_u8(from.as_ptr()) }, down))
-    });
-    // Two runs of sums for each half, so that one tap's needn't wait for the one before.
-    let (mut low, mut high) = ([start, vdupq_n_s16(0)], [start, vdupq_n_s16(0)]);
-    for (pair, taps) in samples
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(taps.as_chunks::<2>().0)
-    {
-        for ((low, high), (&samples, &tap)) in
-            low.iter_mut().zip(&mut high).zip(pair.iter().zip(taps))
-        {
-            *low = vmlal_s8(*low, vget_low_s8(samples), tap);
-            *high = vmlal_s8(*high, vget_high_s8(samples), tap);
-        }
-    }
-    let [low, high] = [low, high].map(|[even, odd]| finish(vaddq_s16(even, odd)));
+fn load(from: &[u8; 16]) -> int8x16_t {
+    // SAFETY: the array holds the 16 bytes read.
+    let samples = unsafe { vld1q_u8(from.as_ptr()) };
+    vreinterpretq_s8_u8(veorq_u8(samples, vdupq_n_u8(0x80)))
+}
+
+/// The sums of the products of eight samples of each tap, in two runs so that one tap's needn't
+/// wait for the one before.
+#[inline]
+#[target_feature(enable = "neon")]
+fn sums(Taps(taps, start, _): Taps, [a, b, c, d, e, f, g, h]: [int8x8_t; 8]) -> uint8x8_t {
+    let [ta, tb, tc, td, te, tf, tg, th] = taps;
+    let even = vmlal_s8(vmlal_s8(start, a, ta), c, tc);
+    let even = vmlal_s8(vmlal_s8(even, e, te), g, tg);
+    let odd = vmlal_s8(vmull_s8(b, tb), d, td);
+    let odd = vmlal_s8(vmlal_s8(odd, f, tf), h, th);
+    finish(vaddq_s16(even, odd))
+}
+
+/// Sixteen places, from sixteen samples of each tap.
+#[inline]
+#[target_feature(enable = "neon")]
+fn both(taps: Taps, s: [int8x16_t; 8]) -> [u8; 16] {
+    let low = sums(taps, s.map(|s| vget_low_s8(s)));
+    let high = sums(taps, s.map(|s| vget_high_s8(s)));
     let mut made = [0; 16];
     // SAFETY: the array holds the 16 bytes written.
     unsafe { vst1q_u8(made.as_mut_ptr(), vcombine_u8(low, high)) };
     made
 }
 
+/// Eight places, from eight samples of each tap.
 #[inline]
 #[target_feature(enable = "neon")]
-fn eight(Taps(taps, start, _): Taps, from: [&[u8; 8]; 8]) -> [u8; 8] {
-    let down = vdup_n_u8(0x80);
-    let samples = from.map(|from| {
-        // SAFETY: the array holds the 8 bytes read.
-        vreinterpret_s8_u8(veor_u8(unsafe { vld1_u8(from.as_ptr()) }, down))
-    });
-    let mut sums = [start, vdupq_n_s16(0)];
-    for (pair, taps) in samples
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(taps.as_chunks::<2>().0)
-    {
-        for (sums, (&samples, &tap)) in sums.iter_mut().zip(pair.iter().zip(taps)) {
-            *sums = vmlal_s8(*sums, samples, tap);
-        }
-    }
-    let [even, odd] = sums;
+fn one(taps: Taps, s: [int8x8_t; 8]) -> [u8; 8] {
     let mut made = [0; 8];
     // SAFETY: the array holds the 8 bytes written.
-    unsafe { vst1_u8(made.as_mut_ptr(), finish(vaddq_s16(even, odd))) };
+    unsafe { vst1_u8(made.as_mut_ptr(), sums(taps, s)) };
     made
 }
 
 impl Sums for Taps {
     #[inline(always)]
-    fn sixteen(self, from: [&[u8; 16]; 8]) -> [u8; 16] {
+    fn sixteen(self, from: &[u8; 23]) -> [u8; 16] {
         // SAFETY: `self.2` says the processor has NEON.
-        unsafe { sixteen(self, from) }
+        unsafe {
+            let first = from.first_chunk().map_or(vdupq_n_s8(0), |s| load(s));
+            let last = from.last_chunk().map_or(vdupq_n_s8(0), |s| load(s));
+            // The seven samples past the first sixteen, from the front.
+            let rest = vextq_s8::<9>(last, last);
+            both(
+                self,
+                [
+                    first,
+                    vextq_s8::<1>(first, rest),
+                    vextq_s8::<2>(first, rest),
+                    vextq_s8::<3>(first, rest),
+                    vextq_s8::<4>(first, rest),
+                    vextq_s8::<5>(first, rest),
+                    vextq_s8::<6>(first, rest),
+                    vextq_s8::<7>(first, rest),
+                ],
+            )
+        }
     }
 
     #[inline(always)]
-    fn eight(self, from: [&[u8; 8]; 8]) -> [u8; 8] {
+    fn eight(self, from: &[u8; 16]) -> [u8; 8] {
         // SAFETY: `self.2` says the processor has NEON.
-        unsafe { eight(self, from) }
+        unsafe {
+            let all = load(from);
+            let (low, high) = (vget_low_s8(all), vget_high_s8(all));
+            one(
+                self,
+                [
+                    low,
+                    vext_s8::<1>(low, high),
+                    vext_s8::<2>(low, high),
+                    vext_s8::<3>(low, high),
+                    vext_s8::<4>(low, high),
+                    vext_s8::<5>(low, high),
+                    vext_s8::<6>(low, high),
+                    vext_s8::<7>(low, high),
+                ],
+            )
+        }
+    }
+
+    #[inline(always)]
+    fn sixteen_down(self, block: &mut Block<'_, u8>, x: usize) -> bool {
+        down::<Self, 16, 16>(self, block, x);
+        true
+    }
+}
+
+impl Down<16> for Taps {
+    type Row = int8x16_t;
+    type Two = [int8x16_t; 2];
+
+    #[inline(always)]
+    fn row(self, from: &[u8; 16]) -> int8x16_t {
+        // SAFETY: `self.2` says the processor has NEON.
+        unsafe { load(from) }
+    }
+
+    #[inline(always)]
+    fn two(self, above: int8x16_t, below: int8x16_t) -> [int8x16_t; 2] {
+        [above, below]
+    }
+
+    #[inline(always)]
+    fn made(self, [[a, b], [c, d], [e, f], [g, h]]: [[int8x16_t; 2]; 4]) -> [u8; 16] {
+        // SAFETY: `self.2` says the processor has NEON.
+        unsafe { both(self, [a, b, c, d, e, f, g, h]) }
+    }
+}
+
+impl Down<8> for Taps {
+    type Row = int8x8_t;
+    type Two = [int8x8_t; 2];
+
+    #[inline(always)]
+    fn row(self, from: &[u8; 8]) -> int8x8_t {
+        // SAFETY: `self.2` says the processor has NEON, and the array holds the 8 bytes read.
+        unsafe { vreinterpret_s8_u8(veor_u8(vld1_u8(from.as_ptr()), vdup_n_u8(0x80))) }
+    }
+
+    #[inline(always)]
+    fn two(self, above: int8x8_t, below: int8x8_t) -> [int8x8_t; 2] {
+        [above, below]
+    }
+
+    #[inline(always)]
+    fn made(self, [[a, b], [c, d], [e, f], [g, h]]: [[int8x8_t; 2]; 4]) -> [u8; 8] {
+        // SAFETY: `self.2` says the processor has NEON.
+        unsafe { one(self, [a, b, c, d, e, f, g, h]) }
     }
 }
 
