@@ -259,7 +259,7 @@ impl<T: Sample> Coding<'_, T> {
             return;
         }
         // The search leaves its luma predictions where it made them.
-        let kept = self.keeps() && (lists.kind == Kind::B || self.pic.shape.thorough);
+        let kept = lists.kind == Kind::B || self.pic.shape.thorough;
         if kept {
             let [luma, ..] = &mut pair[1].recon;
             self.mix(0, n, &motion, luma);
@@ -298,7 +298,8 @@ impl<T: Sample> Coding<'_, T> {
 
     /// The vectors searched for `block`, from one list or both, as the syntax has them and as
     /// motion: `candidates`' vectors are where the search starts. The scratch of each list holds
-    /// the luma prediction by its vector afterwards, if it [`Self::keeps`] them.
+    /// the luma prediction by its vector afterwards, but for the one list of a P picture whose
+    /// stream isn't thorough.
     fn searched(
         &mut self,
         block: &Block<'_>,
@@ -349,13 +350,6 @@ impl<T: Sample> Coding<'_, T> {
         let [first, second] = found;
         let mut both = u64::MAX;
         if first.cost != u64::MAX && second.cost != u64::MAX {
-            if !self.keeps() {
-                let motion = Motion {
-                    mv: [first.mv, second.mv],
-                    refs: [0, 0],
-                };
-                self.fill(0, (at, n), &motion);
-            }
             let left = self.left_by_both(at, n);
             both = lambda.search(left, first.bits + second.bits + 1);
         }

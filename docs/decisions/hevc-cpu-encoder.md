@@ -130,8 +130,7 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   every block had cost a tenth of the instructions. A quarter sample off both ways is the mean of
   the planes half a sample across and down, which are always made. It used to take the plane half a
   sample both ways at two places of eight, which held an earlier block's samples unless one of the
-  others had done better. Streams with one quantiser still do, as the tests' recorded bytes are
-  theirs; recording them again would end that.
+  others had done better.
 - **Threads: a wave of rows down each picture and across pictures,** as in `pieria-h264enc`. A
   row codes a coding tree block once the row above is two ahead, as wavefronts need, and starts
   once the pictures it is predicted from are filtered one row past its own, which bounds how far

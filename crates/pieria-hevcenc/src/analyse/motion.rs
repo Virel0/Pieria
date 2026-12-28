@@ -34,21 +34,9 @@ pub(super) fn apart(a: Mv, b: Mv) -> [i32; 2] {
 }
 
 impl<T: Sample> Coding<'_, T> {
-    /// Whether a list's predictions are kept in its own scratch as they are searched, and what is
-    /// searched is made of the block's samples alone. Streams with one quantiser are as
-    /// `tests/files/decoded.txt` has them: their search takes two of a place's eight quarter
-    /// samples from what the scratch last held where no half sample did better.
-    pub(super) fn keeps(&self) -> bool {
-        self.pic.shape.deltas
-    }
-
-    /// Whose scratch predictions from `list` are searched in.
-    fn own(&self, list: usize) -> usize {
-        if self.keeps() { list } else { 0 }
-    }
-
     /// What the luma prediction of the block of `n` samples at `at` by `mv` into list `list`
-    /// leaves, after a Hadamard transform. The prediction stays in the scratch of [`Self::own`].
+    /// leaves, after a Hadamard transform. The prediction stays in
+    /// the list's own scratch.
     pub(super) fn left_by(&mut self, at: [usize; 2], n: usize, list: usize, mv: Mv) -> u32 {
         let depth = self.pic.shape.depth;
         let (Some(reference), Some(source)) =
@@ -61,9 +49,8 @@ impl<T: Sample> Coding<'_, T> {
             plane: 0,
             depth,
         };
-        let own = self.own(list);
         let s = &mut self.row.scratch;
-        let Some(fine) = s.fine.get_mut(own) else {
+        let Some(fine) = s.fine.get_mut(list) else {
             return u32::MAX;
         };
         from.predict(at, mv, [n, n], &mut s.lines, fine);
@@ -272,9 +259,8 @@ impl<T: Sample> Coding<'_, T> {
             plane: 0,
             depth,
         };
-        let (own, keeps) = (self.own(list), self.keeps());
         let s = &mut self.row.scratch;
-        let Some(fine) = s.fine.get_mut(own) else {
+        let Some(fine) = s.fine.get_mut(list) else {
             return;
         };
         for (phase, plane) in s.around.iter_mut().enumerate() {
@@ -299,11 +285,7 @@ impl<T: Sample> Coding<'_, T> {
                 (4 * (whole[1] - 1) + 2 * part[1]) as i16,
             ];
             from.predict(at, mv, [n + 2, n + 2], &mut s.lines, fine);
-            let count = if keeps {
-                (n + 2) * (n + 2)
-            } else {
-                plane.len()
-            };
+            let count = (n + 2) * (n + 2);
             one(fine, depth, plane.get_mut(..count).unwrap_or_default());
         }
     }
@@ -332,8 +314,7 @@ impl<T: Sample> Coding<'_, T> {
             (false, false) => ([x, y], [x, y]),
             (true, false) => ([x - 1, y], [x + 1, y]),
             (false, true) => ([x, y - 1], [x, y + 1]),
-            (true, true) if self.keeps() => ([half(x), whole(y)], [whole(x), half(y)]),
-            (true, true) => ([x + 1, y - 1], [x - 1, y + 1]),
+            (true, true) => ([half(x), whole(y)], [whole(x), half(y)]),
         };
         left(source.block(at), [lines(a), lines(b)], n)[0]
     }

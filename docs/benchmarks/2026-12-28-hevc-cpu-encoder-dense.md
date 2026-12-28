@@ -148,19 +148,24 @@ So the speed rule holds there at 0.76 and 0.94 times libx265's time. Fifteen exc
 and 2 Mbit/s with buffers of one and two seconds never ran the modelled buffer empty: its least was
 3 % of its size, where it was 2 % before.
 
-## Still open
+## At a constant quantiser
 
-At a constant quantiser the search still rounds its whole scratch, and at two of the eight quarter
-samples around a whole one it reads what an earlier block left there. The recorded streams of the
-tests (`tests/files/decoded.txt`) hold those bytes, so that mode was left as it is. Without that
-it takes 2.8 to 5.6 % fewer instructions on four excerpts, for 0.5 % fewer to 0.4 % more bytes.
+The search changed last there, as the recorded streams of the tests (`tests/files/decoded.txt`) held
+bytes that depended on it: at two of the eight quarter samples around a whole one it read what an
+earlier block had left in the scratch. They were recorded again. On nine excerpts of 48 to 144
+pictures, one of them of 10 bits, at quantisers 22, 26 and 30 on aarch64, it takes 1.6 to 6.1 % fewer
+instructions, 4.2 % on the mean, and at the same SSIM 0.7 % fewer to 0.1 % more bits, 0.3 % fewer on
+the mean.
+
+## Still open
 
 F 150 is the one excerpt on which libx265 now does better. P pictures at three steps suit it.
 
 ## Checks
 
-- At a constant quantiser streams are the same bytes as before, for 5.5 and 6.9 % fewer
-  instructions on two excerpts.
+- At a constant quantiser streams were the same bytes as before up to the last change, for 5.5 and
+  6.9 % fewer instructions on two excerpts. After it ffmpeg decodes the 25 recorded streams without
+  a warning, to the encoder's reconstruction.
 - Ten streams of every mode, at 8 and 10 bits, with and without a cap, decode in ffmpeg to the
   encoder's reconstruction, and are the same bytes on 1, 2 and 7 threads.
 - An excerpt at two qualities and the minute at 1 Mbit/s are the same bytes from the aarch64 and the
