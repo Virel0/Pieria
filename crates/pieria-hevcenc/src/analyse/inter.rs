@@ -148,7 +148,10 @@ impl<T: Sample> Coding<'_, T> {
             let [skipped, trial] = pair;
             trial.recon.clone_from(&skipped.recon);
             let motion = skipped.cu.motion;
-            self.with_levels(block, Pred::Merge { index: index as u8 }, motion, pair);
+            if !self.with_levels(block, Pred::Merge { index: index as u8 }, motion, pair) {
+                // A neighbour's motion leaves nothing to code: no vector is searched for.
+                return;
+            }
         }
         let Some((pred, motion)) = self.searched(block, &candidates, &reach) else {
             return;
@@ -158,18 +161,19 @@ impl<T: Sample> Coding<'_, T> {
     }
 
     /// Prices the trial second in `pair`, which holds `block`'s prediction by `motion`, coded
-    /// as `pred` with what the prediction leaves.
+    /// as `pred` with what the prediction leaves. Says whether that is anything, if a merged
+    /// unit is asked for.
     fn with_levels(
         &mut self,
         block: &Block<'_>,
         pred: Pred,
         motion: Motion,
         pair: &mut [Trial; 2],
-    ) {
+    ) -> bool {
         let cbf = self.levels(block, pair);
         if cbf == [0; 3] && matches!(pred, Pred::Merge { .. }) {
             // A skipped unit, which was tried.
-            return;
+            return false;
         }
         pair[1].cu = Cu {
             log2: block.log2 as u8,
@@ -179,6 +183,7 @@ impl<T: Sample> Coding<'_, T> {
         };
         let error = self.error(block.at, block.n(), &pair[1].recon);
         self.price(block, error, pair);
+        true
     }
 
     /// The vectors searched for `block`, from one list or both, as the syntax has them and as

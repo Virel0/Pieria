@@ -65,10 +65,9 @@ pub(crate) fn add(pred: &mut [u16], residual: &[i16], depth: u32) {
     }
 }
 
-/// A Hadamard transform of 8 values, in place.
+/// A Hadamard transform of 8 values.
 #[inline(always)]
-fn hadamard8(v: &mut [i32; 8]) {
-    let [a, b, c, d, e, f, g, h] = *v;
+fn hadamard8([a, b, c, d, e, f, g, h]: [i32; 8]) -> [i32; 8] {
     let s = [a + e, b + f, c + g, d + h, a - e, b - f, c - g, d - h];
     let t = [
         s[0] + s[2],
@@ -80,7 +79,7 @@ fn hadamard8(v: &mut [i32; 8]) {
         s[4] - s[6],
         s[5] - s[7],
     ];
-    *v = [
+    [
         t[0] + t[1],
         t[0] - t[1],
         t[2] + t[3],
@@ -89,7 +88,30 @@ fn hadamard8(v: &mut [i32; 8]) {
         t[4] - t[5],
         t[6] + t[7],
         t[6] - t[7],
-    ];
+    ]
+}
+
+/// The sums and the differences of two lines.
+#[inline(always)]
+fn both(a: [i32; 8], b: [i32; 8]) -> ([i32; 8], [i32; 8]) {
+    let (mut sums, mut differences) = ([0; 8], [0; 8]);
+    let pairs = a.iter().zip(&b);
+    for ((s, d), (&a, &b)) in sums.iter_mut().zip(&mut differences).zip(pairs) {
+        (*s, *d) = (a + b, a - b);
+    }
+    (sums, differences)
+}
+
+/// The sum of the absolute values of the Hadamard transform of 8 lines of 8.
+#[inline(always)]
+fn hadamard_sum(lines: [[i32; 8]; 8]) -> u32 {
+    let [a, b, c, d, e, f, g, h] = lines.map(hadamard8);
+    // The same transform down the columns, a line at a time.
+    let ((a, e), (b, f), (c, g), (d, h)) = (both(a, e), both(b, f), both(c, g), both(d, h));
+    let ((a, c), (b, d), (e, g), (f, h)) = (both(a, c), both(b, d), both(e, g), both(f, h));
+    let pairs = [both(a, b), both(c, d), both(e, f), both(g, h)];
+    let line = |l: [i32; 8]| l.iter().map(|v| v.unsigned_abs()).sum::<u32>();
+    pairs.iter().map(|&(s, d)| line(s) + line(d)).sum()
 }
 
 /// The sum of the absolute values of the Hadamard transforms of the 8x8 blocks of `residual`,
@@ -108,13 +130,8 @@ pub(crate) fn satd(residual: &[i16], n: usize) -> u32 {
                 for (t, &f) in to.iter_mut().zip(from) {
                     *t = i32::from(f);
                 }
-                hadamard8(to);
             }
-            for column in 0..8 {
-                let mut v = block.map(|line| line.get(column).copied().unwrap_or(0));
-                hadamard8(&mut v);
-                sum += v.iter().map(|c| c.unsigned_abs()).sum::<u32>();
-            }
+            sum += hadamard_sum(block);
         }
     }
     (sum + 2) >> 2

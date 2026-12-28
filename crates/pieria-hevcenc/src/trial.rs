@@ -11,6 +11,9 @@ use crate::transform::{Quantiser, forward, inverse};
 /// The samples of the largest coding unit.
 const MOST: usize = 64 * 64;
 
+/// Those with a sample more on every side.
+const AROUND: usize = 66 * 66;
+
 /// What bits are worth in squared error: a cost is the squared error times 256, plus the
 /// bits' price.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +113,10 @@ pub(crate) struct Scratch {
     pub(crate) lines: Vec<i16>,
     /// A prediction.
     pub(crate) block: Vec<u16>,
+    /// The samples around a block's place in a reference picture, from one sample before it
+    /// to one after: those at whole samples, then those half a sample to the right, half a
+    /// sample down, and both.
+    pub(crate) around: [Vec<u16>; 4],
 }
 
 impl Scratch {
@@ -121,9 +128,10 @@ impl Scratch {
                 residual: vec![0; MOST],
                 between: vec![0; MOST],
             },
-            fine: [vec![0; MOST], vec![0; MOST]],
-            lines: Vec::with_capacity(64 * 71),
+            fine: [vec![0; AROUND], vec![0; AROUND]],
+            lines: Vec::with_capacity(66 * 73),
             block: vec![0; MOST],
+            around: std::array::from_fn(|_| vec![0; AROUND]),
         }
     }
 }

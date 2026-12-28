@@ -99,7 +99,7 @@ fn across<V: Copy + Into<i32>>(from: &[V], taps: &[i32; 8], shift: u32, out: &mu
 /// `lines`.
 #[inline(always)]
 fn down<V: Copy + Into<i32>>(lines: &[&[V]; 8], taps: &[i32; 8], shift: u32, out: &mut [i16]) {
-    let mut sums = [0i32; 64];
+    let mut sums = [0i32; 72];
     for (line, &tap) in lines.iter().zip(taps) {
         if tap != 0 {
             for (s, &v) in sums.iter_mut().zip(*line) {
