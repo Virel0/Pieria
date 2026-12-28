@@ -231,9 +231,9 @@ impl Shape {
         w.ue(self.ctu_log2.min(5) - 2);
         w.ue(0);
         w.ue(0);
-        // No scaling lists, asymmetric partitions, sample adaptive offset or PCM; no
+        // No scaling lists or asymmetric partitions; sample adaptive offset; no PCM, no
         // reference picture sets here, no long-term pictures, no temporal vectors.
-        w.u(4, 0);
+        w.u(4, 0b0010);
         w.ue(0);
         w.u(2, 0);
         // Strong intra smoothing.
@@ -348,6 +348,9 @@ impl Header {
             w.u(ORDER_BITS, self.order as u32 & ((1 << ORDER_BITS) - 1));
             self.reference_pictures(&mut w);
         }
+        // Of luma and of chroma.
+        w.flag(self.offset());
+        w.flag(self.offset());
         if self.kind != Kind::I {
             w.flag(false);
             if self.kind == Kind::B {
@@ -375,6 +378,12 @@ impl Header {
         out.extend_from_slice(&[0, 0, 0, 1, kind << 1, 1]);
         escaped(out, &header);
         out.extend_from_slice(&data);
+    }
+
+    /// Whether the picture has sample adaptive offsets: one that no other is predicted from
+    /// gained nothing by them.
+    pub(crate) fn offset(&self) -> bool {
+        self.reference
     }
 
     /// `st_ref_pic_set( )` (7.3.7) in the header, as the sequence has none.

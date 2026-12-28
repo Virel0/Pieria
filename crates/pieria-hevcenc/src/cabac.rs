@@ -92,11 +92,6 @@ impl Coder {
         }
     }
 
-    /// The bits written since the coder last started, those that wait among them.
-    pub(crate) fn bits(&self) -> u64 {
-        8 * self.out.len() as u64 + self.waiting.max(0) as u64
-    }
-
     /// Codes a bin before termination: the last of a row of coding tree blocks ends with a 1,
     /// after which the coder is flushed, its last bit a one, and zeros fill the byte (9.3.2.5).
     /// The bytes written come back, and the coder starts again with its contexts.
@@ -201,6 +196,65 @@ impl Bins for Counter {
     #[inline(always)]
     fn bypass_bits(&mut self, _value: u32, n: u32) {
         self.bits += BIT * u64::from(n);
+    }
+}
+
+/// A row's bins, kept until its stream can be written: what comes first in a coding tree
+/// block's part, its sample adaptive offsets, is chosen after its samples are deblocked.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Kept {
+    /// A bin with a context variable as twice its place plus the bin; bins of even chances, up
+    /// to [`Kept::MOST`] of them, as [`Kept::EVEN`], their count and their value.
+    bins: Vec<u16>,
+    /// Where each coding tree block's end.
+    ends: Vec<usize>,
+}
+
+impl Kept {
+    const EVEN: u16 = 1 << 15;
+    const MOST: u32 = 11;
+
+    /// Ends a coding tree block.
+    pub(crate) fn end(&mut self) {
+        self.ends.push(self.bins.len());
+    }
+
+    /// Gives coding tree block `column`'s bins to `to`.
+    pub(crate) fn give<B: Bins>(&self, column: usize, to: &mut B) {
+        let end = |c: Option<usize>| c.and_then(|c| self.ends.get(c)).copied().unwrap_or(0);
+        let range = end(column.checked_sub(1))..end(Some(column));
+        for &bin in self.bins.get(range).unwrap_or_default() {
+            if bin & Self::EVEN == 0 {
+                to.decision(usize::from(bin >> 1), bin & 1 != 0);
+            } else {
+                let count = u32::from(bin >> Self::MOST & 15);
+                to.bypass_bits(u32::from(bin) & ((1 << Self::MOST) - 1), count);
+            }
+        }
+    }
+}
+
+impl Bins for Kept {
+    #[inline(always)]
+    fn decision(&mut self, at: usize, bin: bool) {
+        self.bins.push((at as u16) << 1 | u16::from(bin));
+    }
+
+    #[inline(always)]
+    fn bypass(&mut self, bin: bool) {
+        self.bypass_bits(u32::from(bin), 1);
+    }
+
+    #[inline(always)]
+    fn bypass_bits(&mut self, value: u32, n: u32) {
+        let mut left = n;
+        while left > 0 {
+            let count = left.min(Self::MOST);
+            left -= count;
+            let part = value >> left & ((1 << count) - 1);
+            self.bins
+                .push(Self::EVEN | (count as u16) << Self::MOST | part as u16);
+        }
     }
 }
 

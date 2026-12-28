@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use pieria_videnc::chain::Chain;
 
+use crate::finish::Finish;
 use crate::inter::Reference;
 use crate::mvpred::Lists;
 use crate::params::{Header, Shape};
@@ -53,8 +54,8 @@ pub(crate) struct Picture<T> {
     pub(crate) filtered: AtomicUsize,
     /// How many rows' parts of the stream aren't there yet.
     pub(crate) uncoded: AtomicUsize,
-    /// The rows as they come to the filter across their upper edges: the row before waits.
-    pub(crate) filter: Chain<Box<Row<T>>, Option<Box<Row<T>>>>,
+    /// The rows as they come to be finished: the row before waits.
+    pub(crate) finish: Chain<Box<Row<T>>, Finish<T>>,
 }
 
 impl<T: Sample> Picture<T> {
@@ -87,7 +88,7 @@ impl<T: Sample> Picture<T> {
             strips: (0..rows).map(|_| OnceLock::new()).collect(),
             filtered: AtomicUsize::new(0),
             uncoded: AtomicUsize::new(rows),
-            filter: Chain::new(None),
+            finish: Chain::new(Finish::new()),
         }
     }
 

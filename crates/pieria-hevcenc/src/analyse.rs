@@ -94,19 +94,26 @@ impl<T: Sample> Coding<'_, T> {
         }
     }
 
-    /// Chooses how coding tree block `column` of the row is coded, reconstructs it and writes
-    /// it to the stream.
+    /// Chooses how coding tree block `column` of the row is coded, reconstructs it and keeps
+    /// its bins for the stream.
     pub(crate) fn tree_block(&mut self, column: usize) {
         let log2 = self.pic.shape.ctu_log2;
         let at = [column << log2, self.row.top()];
         self.row.scratch.field = [[None; 16]; 2];
         let mut trials = std::mem::take(&mut self.row.scratch.trials);
-        let mut contexts = self.row.coder.contexts;
-        self.decide(at, log2, &mut contexts, &mut trials);
+        let mut contexts = self.row.contexts;
+        let (_, bits) = self.decide(at, log2, &mut contexts, &mut trials);
+        let before = std::mem::replace(&mut self.row.contexts, contexts);
+        self.row.counted += bits;
         self.row.scratch.trials = trials;
         self.write(at, at, log2);
-        debug_assert_eq!(
-            contexts, self.row.coder.contexts,
+        self.row.bins.end();
+        debug_assert!(
+            {
+                let mut counter = Counter::new(before);
+                self.row.bins.give(column, &mut counter);
+                (counter.contexts, counter.bits) == (contexts, bits)
+            },
             "bits counted for other bins"
         );
     }
@@ -123,7 +130,7 @@ impl<T: Sample> Coding<'_, T> {
         let split = u32::from(self.row.cell(x as isize, y as isize).log2) < log2;
         if inside && log2 > MIN_LOG2 {
             let deeper = self.row.deeper(at, log2);
-            syntax::split(&mut self.row.coder, deeper, split);
+            syntax::split(&mut self.row.bins, deeper, split);
         }
         if split {
             for [dx, dy] in [[0, 0], [1, 0], [0, 1], [1, 1]] {
@@ -141,28 +148,28 @@ impl<T: Sample> Coding<'_, T> {
             y: luma.get(z * 64..).unwrap_or_default(),
             c: [cb, cr].map(|c| c.get(z * 16..).unwrap_or_default()),
         };
-        syntax::unit(&mut row.coder, &env, &near, &cu, &levels);
+        syntax::unit(&mut row.bins, &env, &near, &cu, &levels);
     }
 
     /// Chooses how the block at `at` is coded and reconstructs it; `contexts` go from what
     /// they are before it to what they are after. `trials` are lent for it and for each
-    /// smaller size. Says what it costs.
+    /// smaller size. Says what it costs, and its bits in [`crate::cabac::BIT`]s.
     fn decide(
         &mut self,
         at: [usize; 2],
         log2: u32,
         contexts: &mut Contexts,
         trials: &mut [[Trial; 2]],
-    ) -> u64 {
+    ) -> (u64, u64) {
         let [wide, high] = self.pic.shape.coded;
         let [x, y] = at;
         if x >= wide || y >= high {
-            return 0;
+            return (0, 0);
         }
         let n = 1usize << log2;
         let inside = x + n <= wide && y + n <= high;
         let Some((pair, smaller)) = trials.split_first_mut() else {
-            return 0;
+            return (0, 0);
         };
         let flag = (inside && log2 > MIN_LOG2).then(|| self.row.deeper(at, log2));
         let said = self.hold.said;
@@ -187,23 +194,24 @@ impl<T: Sample> Coding<'_, T> {
                 syntax::split(&mut counter, deeper, true);
             }
             let mut parts = self.lambda.cost(0, counter.bits);
-            let mut after = counter.contexts;
+            let (mut after, mut bits) = (counter.contexts, counter.bits);
             for [dx, dy] in [[0, 0], [1, 0], [0, 1], [1, 1]] {
                 if parts < whole {
                     let part = [x + dx * n / 2, y + dy * n / 2];
-                    let cost = self.decide(part, log2 - 1, &mut after, smaller);
+                    let (cost, more) = self.decide(part, log2 - 1, &mut after, smaller);
+                    bits += more;
                     parts = parts.saturating_add(cost);
                 }
             }
             if parts < whole {
                 *contexts = after;
-                return parts;
+                return (parts, bits);
             }
         }
         self.hold.said = said;
         self.commit(at, &pair[0]);
         *contexts = pair[0].contexts;
-        whole
+        (whole, pair[0].bits)
     }
 
     /// Tries the ways to code `block` as one unit, and leaves the one that costs the least
@@ -245,6 +253,7 @@ impl<T: Sample> Coding<'_, T> {
         syntax::unit(&mut counter, &self.env(), &near, &trial.cu, &levels);
         trial.cost = self.lambda.cost(error, counter.bits);
         trial.contexts = counter.contexts;
+        trial.bits = counter.bits;
         if trial.cost < best.cost {
             std::mem::swap(best, trial);
         }

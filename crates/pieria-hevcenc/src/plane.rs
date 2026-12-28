@@ -159,6 +159,16 @@ impl<T: Sample> Strip<T> {
         if p == 0 { PAD } else { PAD / 2 }
     }
 
+    /// Takes the last line of the row `above`, deblocked, in place of what it was before.
+    pub(crate) fn follow(&mut self, above: &Self) {
+        for (plane, above) in self.planes.iter_mut().zip(&above.planes) {
+            let last = above.data.chunks_exact(above.stride).last();
+            if let (Some(last), Some(to)) = (last, plane.data.get_mut(..above.stride)) {
+                to.copy_from_slice(last);
+            }
+        }
+    }
+
     /// Repeats each line's first and last picture samples through its padding.
     pub(crate) fn pad_out(&mut self) {
         for (p, plane) in self.planes.iter_mut().enumerate() {

@@ -23,10 +23,9 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   transform blocks of 4 to 32, split no further than a unit of 64 forces; all 35 intra modes
   with strong smoothing, chroma in luma's mode; merge with three candidates and skip; vectors of
   its own at quarter samples from one picture a list, or the mean of both lists; CABAC; the
-  deblocking filter at its default strength; wavefronts, so each row of coding tree blocks is a
-  substream of its own.
-- **Not used yet,** each to be measured before it is taken or left: sample adaptive offset, sign
-  data hiding, vectors from the picture before in time, rectangular and asymmetric prediction
+  deblocking filter at its default strength; sample adaptive offset along edges; wavefronts, so
+  each row of coding tree blocks is a substream of its own.
+- **Not used yet,** each to be measured before it is taken or left: sign data hiding, vectors from the picture before in time, rectangular and asymmetric prediction
   blocks, intra blocks of 4, transform trees, transform skip, weighted prediction, more than one
   reference picture a list, quantisers that differ within a picture, and levels chosen by rate
   and distortion. Scaling lists, PCM, tiles, slices and long-term pictures aren't planned: no
@@ -114,6 +113,23 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   the row above in order, by whichever thread brings the row. A reconstructed row is kept as a
   strip of its own with its sides repeated, so no `unsafe` is needed to read one picture while
   another is written.
+- **Sample adaptive offset, along edges, in pictures others are predicted from.** A coding tree
+  block takes the offsets that save the most squared error against their bits, its own or its
+  left or upper neighbour's, from sums over its deblocked samples. On the four excerpts that
+  took 5.3 % fewer bits at the same SSIM for 1.3 % more instructions. Three choices are in
+  that. Pictures nothing is predicted from have none: with them the bits were the same. A bit
+  counts at a quarter of its price elsewhere, as an error mended in a reference picture stays
+  mended in the next ones: 1 % fewer bits than at the full price, and an eighth gave 0.3 %
+  more. And offsets to bands of values, the other kind the specification has, were written,
+  measured to save nothing on the excerpts, and taken out.
+- **Offsets are chosen when a row's samples are final but for them,** and a block's come first in
+  its part of the stream, so a row's bins are kept, two bytes for each or for up to 11 of even
+  chances, and go through the arithmetic coder then. That happens as the row below comes to be
+  filtered, in order down the picture, by whichever thread brings it: the offsets of a row's
+  last line need the first line below, which is final once the edge between the two is
+  filtered. The deblocking filter alone has a row wait for the one below as well, so pictures
+  follow each other as closely as without offsets, and times on 12 threads and on one were the
+  same. The bits a picture took are known as late as its last row is finished.
 - **Shared with `pieria-h264enc`,** in the crate `pieria-videnc`: the bit writer with its
   Exp-Golomb codes and emulation prevention bytes, the chain that does rows' work in order, and
   the rate control, which depends only on a picture's role, its size in bits and the coarsest
