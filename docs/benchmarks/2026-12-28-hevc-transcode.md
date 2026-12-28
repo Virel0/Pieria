@@ -32,6 +32,28 @@ The low-power x86-64 machine, the same method. Pieria's figure first, then ffmpe
 
 The clip lasts 30 seconds, so only the 544-line 8-bit job keeps up with playback, for either.
 
+## Shrinking a file: `--quality`
+
+The same clips at their own size, whole, into Matroska, on the low-power x86-64 machine, one run
+each: `--codec h265 --encoder cpu --quality N` against `libx265 -preset medium -crf 20`, with
+nothing said of key pictures to either.
+
+| Clip | Encoder | Wall (s) | Processor (s) | Peak (MiB) | Video (bytes) | SSIM |
+|---|---|---:|---:|---:|---:|---:|
+| 8 bits | Pieria, 18 | 53.8 | 209.9 | 177 | 7,024,664 | 0.994550 |
+| 8 bits | Pieria, 20 | 45.9 | 178.7 | 172 | 5,187,650 | 0.993585 |
+| 8 bits | Pieria, 22 | 39.4 | 153.3 | 171 | 3,813,138 | 0.992452 |
+| 8 bits | libx265, 20 | 54.6 | 212.9 | 498 | 5,088,309 | 0.993554 |
+| HDR10 | Pieria, 18 | 48.1 | 188.4 | 289 | 3,872,034 | 0.998064 |
+| HDR10 | Pieria, 20 | 42.6 | 166.3 | 291 | 3,022,938 | 0.997539 |
+| HDR10 | Pieria, 22 | 38.0 | 148.2 | 281 | 2,316,983 | 0.996850 |
+| HDR10 | libx265, 20 | 66.8 | 259.2 | 776 | 3,056,527 | 0.997706 |
+
+At libx265's SSIM, read off between Pieria's own points, Pieria's files are **1.1 % larger at 8 bits
+and 7.0 % larger in HDR10**, in 0.84 and about 0.69 of the time. They were 2.9 % and 9.7 % larger
+while a key picture was also asked for every six seconds on the clock: 13 of them, where 10 are
+made now. libx265 makes 7 of the 8-bit clip, as it lets up to 250 pictures pass between two.
+
 ## Before it
 
 On both machines, Pieria's figure first.

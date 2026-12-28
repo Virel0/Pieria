@@ -276,6 +276,12 @@ Pieria already has, with no codec of its own:
   - `--quality` codes H.265 to a constant quality without a cap, for the job that shrinks files.
     It needs `--encoder cpu` and `--codec h265`: no other encoder here has such a mode, and `auto`
     would take a GPU's. It takes more time than a rate does for the same pictures.
+  - **A whole file's key pictures are at most six seconds apart, counted from the last one** (Decided
+    2026-12-28, for H.265). Its encoder starts a new scene with a key picture, except at a constant
+    quantiser. Asking for one every six seconds on the clock besides gave a film clip 13 where 10
+    do, and cost it 1.7 % of its bytes at 8 bits and 2.5 % at 10. Segments keep their starts, as the
+    host's playlist names them. H.264's encoder doesn't say where it made one, so its files stay on
+    the clock.
   - **One encoder runs the whole job.** Ending it with each segment, as the GPU encoders' calls end,
     would empty it: twelve pictures wait in its look ahead, and its threads work down several
     pictures at once. A segment's first picture is asked for as a key picture instead, and the
