@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
 
-use crate::packet::{self, PACKET, Packet, SYNC};
+use crate::packet::{self, PACKET, Packet};
 use crate::psi::{self, Assembler};
 use crate::{AccessPoint, Program, Stream, TransportStream, pes};
 
@@ -16,8 +16,6 @@ const HEAD: u64 = 16 * 1024 * 1024;
 const TAIL: u64 = 4 * 1024 * 1024;
 /// How many packets are read from the source at once.
 const BLOCK: usize = 512;
-/// How many packets must follow one another where they're looked for after a gap.
-const IN_A_ROW: usize = 3;
 
 /// Reads the transport stream in `source`, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<TransportStream, Error> {
@@ -146,7 +144,7 @@ pub fn access_points_where<S: Source + ?Sized>(
 const LOOK: usize = 32;
 
 /// The presentation time of stream `pid`'s first PES packet that starts in the transport packets
-/// starting within `bytes` of the file (`bytes.start` inside a packet stands for its start), read a
+/// starting within `bytes` of the file (`bytes.start` rounded down to a packet's start), read a
 /// few packets at a time: for finding where a time lies in the file by bisection.
 pub fn first_pts_between<S: Source + ?Sized>(
     source: &S,
@@ -155,18 +153,30 @@ pub fn first_pts_between<S: Source + ?Sized>(
     bytes: std::ops::Range<u64>,
 ) -> Result<Option<u64>, Error> {
     let framing = Framing::of(ts);
-    let from = framing.packet_at(source, bytes.start)?;
-    let mut found = None;
-    walk_by(source, (framing, LOOK), from, bytes.end, |p, _| {
-        if p.pid == pid {
-            found = start_times(&p).0;
+    let size = framing.size.max(1) as u64;
+    let mut at = bytes.start / size * size;
+    let mut block = vec![0; framing.size * LOOK];
+    while at < bytes.end {
+        let have = fill(source, at, &mut block)?;
+        let packets = block.get(..have).unwrap_or(&[]).chunks_exact(framing.size);
+        for (offset, raw) in (0..).map(|i: u64| at.saturating_add(i * size)).zip(packets) {
+            if offset >= bytes.end {
+                return Ok(None);
+            }
+            let body_at = offset.saturating_add(framing.prefix as u64);
+            let Some(Ok(p)) = raw.get(framing.prefix..).map(|b| packet::parse(b, body_at)) else {
+                continue;
+            };
+            if let (true, (Some(pts), _)) = (p.pid == pid, start_times(&p)) {
+                return Ok(Some(pts));
+            }
         }
-        Ok(match found {
-            Some(_) => ControlFlow::Break(()),
-            None => ControlFlow::Continue(()),
-        })
-    })?;
-    Ok(found)
+        if have < block.len() {
+            break;
+        }
+        at = at.saturating_add(have as u64);
+    }
+    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -183,98 +193,46 @@ impl Framing {
             prefix: usize::try_from(ts.prefix).unwrap_or(0),
         }
     }
-
-    /// Whether `bytes` start with a packet's prefix and sync byte.
-    fn starts(self, bytes: &[u8]) -> bool {
-        bytes.get(self.prefix) == Some(&SYNC)
-    }
-
-    /// Whether a packet starts `at` in `block`, or the block ends before that shows.
-    fn in_step(self, block: &[u8], at: usize) -> bool {
-        block.get(at + self.prefix).is_none_or(|&b| b == SYNC)
-    }
-
-    /// Whether [`IN_A_ROW`] packets follow one another from the start of `bytes`.
-    fn runs(self, bytes: &[u8]) -> bool {
-        (0..IN_A_ROW).all(|i| bytes.get(i * self.size + self.prefix) == Some(&SYNC))
-    }
-
-    /// The first place from `from` on where [`IN_A_ROW`] packets follow one another in `block`,
-    /// or the first where the block ends before that shows.
-    fn find(self, block: &[u8], from: usize) -> usize {
-        let last = block
-            .len()
-            .saturating_sub((IN_A_ROW - 1) * self.size + self.prefix)
-            .max(from);
-        (from..last)
-            .find(|&at| block.get(at..).is_some_and(|b| self.runs(b)))
-            .unwrap_or(last)
-    }
-
-    /// Where the packet at byte `at` of `source` starts: there, where packets follow one another
-    /// from there on, or else the last multiple of a packet's length before it.
-    pub(crate) fn packet_at<S: Source + ?Sized>(self, source: &S, at: u64) -> Result<u64, Error> {
-        let size = self.size.max(1) as u64;
-        if at.is_multiple_of(size) {
-            return Ok(at);
-        }
-        let mut start = vec![0; IN_A_ROW * self.size];
-        let have = fill(source, at, &mut start)?;
-        let runs = start.get(..have).is_some_and(|b| self.runs(b));
-        Ok(if runs { at } else { at / size * size })
-    }
 }
 
 /// Calls `each` with every packet whose start lies between `from` and `to` (and the offset of
 /// its first byte, prefix included), until it says to stop. Packets that have lost their sync
-/// byte are stepped over, as a damaged recording may hold some; where bytes were lost or added,
-/// the packets are found again after them.
+/// byte are stepped over, as a damaged recording may hold some.
 pub(crate) fn walk<S: Source + ?Sized>(
     source: &S,
     framing: Framing,
     from: u64,
     to: u64,
-    each: impl FnMut(Packet<'_>, u64) -> Result<ControlFlow<()>, Error>,
-) -> Result<(), Error> {
-    walk_by(source, (framing, BLOCK), from, to, each)
-}
-
-/// [`walk`], reading so many packets at once, 4 or more.
-fn walk_by<S: Source + ?Sized>(
-    source: &S,
-    (framing, packets): (Framing, usize),
-    from: u64,
-    to: u64,
     mut each: impl FnMut(Packet<'_>, u64) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    let mut block = vec![0; framing.size * packets];
+    let mut block = vec![0; framing.size * BLOCK];
     let mut at = from;
-    loop {
+    while at < to {
         let have = fill(source, at, &mut block)?;
-        let filled = block.get(..have).unwrap_or(&[]);
-        let mut read = 0;
-        while let Some(raw) = filled.get(read..read + framing.size) {
-            let offset = at.saturating_add(read as u64);
-            if offset >= to {
+        for (i, raw) in block
+            .get(..have)
+            .unwrap_or(&[])
+            .chunks_exact(framing.size)
+            .enumerate()
+        {
+            let offset = at.saturating_add((i * framing.size) as u64);
+            let body_at = offset.saturating_add(framing.prefix as u64);
+            let Some(body) = raw.get(framing.prefix..) else {
+                continue;
+            };
+            let Ok(p) = packet::parse(body, body_at) else {
+                continue;
+            };
+            if each(p, offset)?.is_break() {
                 return Ok(());
             }
-            let body_at = offset.saturating_add(framing.prefix as u64);
-            let body = raw.get(framing.prefix..).unwrap_or(&[]);
-            if let Ok(p) = packet::parse(body, body_at) {
-                if each(p, offset)?.is_break() {
-                    return Ok(());
-                }
-            } else if !framing.starts(raw) && !framing.in_step(filled, read + framing.size) {
-                read = framing.find(filled, read + 1);
-                continue;
-            }
-            read += framing.size;
         }
-        if have < block.len() || read == 0 {
+        if have < block.len() {
             return Ok(());
         }
-        at = at.saturating_add(read as u64);
+        at = at.saturating_add(have as u64);
     }
+    Ok(())
 }
 
 /// Fills as much of `buf` from `source` at `at` as the source holds.

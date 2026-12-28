@@ -160,8 +160,8 @@ byte for byte, less its service table, but for a tick (1/90,000 s) in some times
   stated time, as in ffmpeg's copy.
 - **Memory**: a track waits at most 5 seconds for the other, so one that stops doesn't keep the
   rest of the file in memory. Where the video has stopped, the sound goes on in chunks of a minute.
-- **Bytes lost or added** part way, as a damaged download has, are stepped over: the packets are
-  found again where three follow one another.
+- **Bytes lost or added** part way, as a damaged download has, end the copy there: the packets after
+  them no longer start where a multiple of their length says.
 - **Status 4** remains for DTS, TrueHD, LPCM and Opus copied, ADTS with a checksum, LATM and MPEG
   audio layers I and II into fMP4, audio whose setup changes part way into fMP4, E-AC-3 of fewer
   than six blocks a frame into fMP4, `--dolby-vision` on a stream that has it (into MPEG-TS only `--dolby-vision-81`), the audio alone,
