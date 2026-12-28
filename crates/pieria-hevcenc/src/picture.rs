@@ -1,0 +1,144 @@
+//! A picture being encoded: what its rows share, and what comes of it.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use pieria_videnc::chain::Chain;
+
+use crate::inter::Reference;
+use crate::mvpred::Lists;
+use crate::params::{Header, Shape};
+use crate::plane::{Source, Strip};
+use crate::row::{Below, Row};
+use crate::sample::Sample;
+use crate::trial::Lambda;
+
+/// What a picture's threads share of one of its rows.
+#[derive(Debug)]
+pub(crate) struct Shared<T> {
+    /// What the row left of each of its coding tree blocks.
+    pub(crate) below: Vec<OnceLock<Below<T>>>,
+    /// How many of them are done.
+    pub(crate) done: AtomicUsize,
+    /// Whether a thread is at work on the row, or the row is done.
+    pub(crate) taken: AtomicBool,
+    /// The row as the thread that last worked on it left it, if it isn't done.
+    pub(crate) parked: Mutex<Option<Box<Row<T>>>>,
+    /// The row's part of the stream.
+    pub(crate) bytes: OnceLock<Vec<u8>>,
+}
+
+/// A picture.
+#[derive(Debug)]
+pub(crate) struct Picture<T> {
+    /// What the stream's pictures share.
+    pub(crate) shape: Arc<Shape>,
+    /// Its header.
+    pub(crate) header: Header,
+    /// Its place among the pictures pushed.
+    pub(crate) number: u64,
+    /// The picture to encode.
+    pub(crate) source: Source<T>,
+    /// The pictures it is predicted from.
+    pub(crate) lists: Lists,
+    /// What bits are worth.
+    pub(crate) lambda: Lambda,
+    /// Its rows of coding tree blocks.
+    pub(crate) rows: Vec<Shared<T>>,
+    /// Each row as decoders reconstruct it, once the filters are through with it.
+    pub(crate) strips: Vec<OnceLock<Strip<T>>>,
+    /// How many of those are there, from the first on.
+    pub(crate) filtered: AtomicUsize,
+    /// How many rows' parts of the stream aren't there yet.
+    pub(crate) uncoded: AtomicUsize,
+    /// The rows as they come to the filter across their upper edges: the row before waits.
+    pub(crate) filter: Chain<Box<Row<T>>, Option<Box<Row<T>>>>,
+}
+
+impl<T: Sample> Picture<T> {
+    /// A picture of `shape` to code as `header` says.
+    pub(crate) fn new(
+        shape: &Arc<Shape>,
+        header: Header,
+        number: u64,
+        source: Source<T>,
+        lists: Lists,
+    ) -> Self {
+        let (columns, rows) = (shape.columns(), shape.rows());
+        let lambda = Lambda::new(header.qp, shape.depth);
+        Self {
+            shape: Arc::clone(shape),
+            header,
+            number,
+            source,
+            lists,
+            lambda,
+            rows: (0..rows)
+                .map(|_| Shared {
+                    below: (0..columns).map(|_| OnceLock::new()).collect(),
+                    done: AtomicUsize::new(0),
+                    taken: AtomicBool::new(false),
+                    parked: Mutex::new(None),
+                    bytes: OnceLock::new(),
+                })
+                .collect(),
+            strips: (0..rows).map(|_| OnceLock::new()).collect(),
+            filtered: AtomicUsize::new(0),
+            uncoded: AtomicUsize::new(rows),
+            filter: Chain::new(None),
+        }
+    }
+
+    /// The picture as one to predict from.
+    pub(crate) fn reference(&self) -> Reference<'_, T> {
+        Reference {
+            strips: &self.strips,
+            ctu_log2: self.shape.ctu_log2,
+            lines: self.shape.coded[1],
+        }
+    }
+
+    /// Whether every row's part of the stream is there.
+    pub(crate) fn coded(&self) -> bool {
+        self.uncoded.load(Ordering::Acquire) == 0
+    }
+
+    /// Whether every row is reconstructed and filtered.
+    pub(crate) fn whole(&self) -> bool {
+        self.filtered.load(Ordering::Acquire) == self.rows.len()
+    }
+
+    /// The picture's NAL unit, once it is [`Picture::coded`].
+    pub(crate) fn unit(&self, out: &mut Vec<u8>) {
+        let rows: Vec<Vec<u8>> = self
+            .rows
+            .iter()
+            .map(|row| row.bytes.get().cloned().unwrap_or_default())
+            .collect();
+        self.header.slice(&rows, out);
+    }
+
+    /// The picture as decoders reconstruct it, as NV12 or P010 at the size shown, once it is
+    /// [`Picture::whole`].
+    pub(crate) fn reconstruction(&self) -> Vec<u8> {
+        let [width, height] = self.shape.size;
+        let depth = self.shape.depth;
+        let mut out = Vec::with_capacity(width * height * 3 / 2 * T::BYTES);
+        let reference = self.reference();
+        for y in 0..height {
+            let line = reference.line(0, y as isize);
+            for &v in line.iter().skip(Strip::<T>::pad(0)).take(width) {
+                v.write(depth, &mut out);
+            }
+        }
+        for y in 0..height / 2 {
+            let (cb, cr) = (reference.line(1, y as isize), reference.line(2, y as isize));
+            let pad = Strip::<T>::pad(1);
+            for (&b, &r) in cb.iter().zip(cr).skip(pad).take(width / 2) {
+                b.write(depth, &mut out);
+                r.write(depth, &mut out);
+            }
+        }
+        out
+    }
+}

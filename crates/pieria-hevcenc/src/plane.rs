@@ -1,0 +1,180 @@
+//! Samples in lines: a picture to encode, and a row of coding tree blocks as it is
+//! reconstructed.
+
+use crate::params::Shape;
+use crate::sample::Sample;
+
+/// Luma samples kept to each side of a reconstructed row, repeating its ends, for vectors
+/// that point outside the picture.
+pub(crate) const PAD: usize = 80;
+
+/// Samples in lines of `stride`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Plane<T> {
+    /// The samples.
+    pub(crate) data: Vec<T>,
+    /// How many a line has.
+    pub(crate) stride: usize,
+}
+
+impl<T: Sample> Plane<T> {
+    /// A plane of `lines` lines of `stride` samples, all zero.
+    pub(crate) fn new(stride: usize, lines: usize) -> Self {
+        Self {
+            data: vec![T::default(); stride * lines],
+            stride,
+        }
+    }
+
+    /// Line `y`, or nothing past the last.
+    #[inline(always)]
+    pub(crate) fn line(&self, y: usize) -> &[T] {
+        let from = y * self.stride;
+        self.data.get(from..from + self.stride).unwrap_or_default()
+    }
+
+    /// Line `y` to write to.
+    #[inline(always)]
+    pub(crate) fn line_mut(&mut self, y: usize) -> &mut [T] {
+        let from = y * self.stride;
+        self.data
+            .get_mut(from..from + self.stride)
+            .unwrap_or_default()
+    }
+
+    /// The lines from `y` on, each from sample `x` on.
+    #[inline(always)]
+    pub(crate) fn lines_from(&self, x: usize, y: usize) -> impl Iterator<Item = &[T]> {
+        let rest = self.data.get(y * self.stride..).unwrap_or_default();
+        rest.chunks_exact(self.stride)
+            .map(move |line| line.get(x..).unwrap_or_default())
+    }
+
+    /// The lines from `y` on to write to, each from sample `x` on.
+    #[inline(always)]
+    pub(crate) fn lines_from_mut(&mut self, x: usize, y: usize) -> impl Iterator<Item = &mut [T]> {
+        let rest = self.data.get_mut(y * self.stride..).unwrap_or_default();
+        rest.chunks_exact_mut(self.stride)
+            .map(move |line| line.get_mut(x..).unwrap_or_default())
+    }
+}
+
+/// A picture to encode: luma, Cb and Cr at the coded size, the samples past the size shown
+/// repeating the last ones.
+#[derive(Debug, Clone)]
+pub(crate) struct Source<T> {
+    /// The planes.
+    pub(crate) planes: [Plane<T>; 3],
+}
+
+impl<T: Sample> Source<T> {
+    /// The picture of luma `y` and chroma `uv`, Cb and Cr in turn, as NV12 or P010 hold them
+    /// at `shape`'s size, which they are checked to have.
+    pub(crate) fn new(shape: &Shape, y: &[u8], uv: &[u8]) -> Self {
+        let [width, height] = shape.size;
+        let [wide, high] = shape.coded;
+        let mut planes = [
+            Plane::new(wide, high),
+            Plane::new(wide / 2, high / 2),
+            Plane::new(wide / 2, high / 2),
+        ];
+        let [luma, cb, cr] = &mut planes;
+        let read = |from: &[u8]| T::read(from, shape.depth);
+        for (to, from) in luma
+            .data
+            .chunks_exact_mut(wide)
+            .zip(y.chunks_exact(width * T::BYTES))
+        {
+            for (t, f) in to.iter_mut().zip(from.chunks_exact(T::BYTES)) {
+                *t = read(f);
+            }
+        }
+        let lines = cb
+            .data
+            .chunks_exact_mut(wide / 2)
+            .zip(cr.data.chunks_exact_mut(wide / 2));
+        for ((b, r), from) in lines.zip(uv.chunks_exact(width * T::BYTES)) {
+            for ((b, r), f) in b.iter_mut().zip(r).zip(from.chunks_exact(2 * T::BYTES)) {
+                *b = read(f);
+                *r = read(f.get(T::BYTES..).unwrap_or_default());
+            }
+        }
+        for (plane, [width, height]) in planes.iter_mut().zip([
+            [width, height],
+            [width / 2, height / 2],
+            [width / 2, height / 2],
+        ]) {
+            extend(plane, width, height);
+        }
+        Self { planes }
+    }
+}
+
+/// Repeats the last of `plane`'s first `width` samples of each line to the line's end, and
+/// the last of its first `height` lines down to the plane's.
+fn extend<T: Sample>(plane: &mut Plane<T>, width: usize, height: usize) {
+    let stride = plane.stride;
+    for line in plane.data.chunks_exact_mut(stride).take(height) {
+        let (kept, rest) = line.split_at_mut(width.min(stride));
+        if let Some(&last) = kept.last() {
+            rest.fill(last);
+        }
+    }
+    if height == 0 || plane.data.len() < height * stride {
+        return;
+    }
+    let (kept, rest) = plane.data.split_at_mut(height * stride);
+    if let Some(last) = kept.chunks_exact(stride).last() {
+        for line in rest.chunks_exact_mut(stride) {
+            line.copy_from_slice(last);
+        }
+    }
+}
+
+/// A row of coding tree blocks as it is reconstructed: for each plane the row's lines after
+/// the last line of the row above, each with [`PAD`] samples (half as many of chroma) before
+/// and after the picture's.
+#[derive(Debug, Clone)]
+pub(crate) struct Strip<T> {
+    /// Luma, Cb and Cr.
+    pub(crate) planes: [Plane<T>; 3],
+}
+
+impl<T: Sample> Strip<T> {
+    /// A strip for a row of `shape`.
+    pub(crate) fn new(shape: &Shape) -> Self {
+        let (wide, high) = (shape.coded[0], 1 << shape.ctu_log2);
+        Self {
+            planes: [
+                Plane::new(wide + 2 * PAD, high + 1),
+                Plane::new(wide / 2 + PAD, high / 2 + 1),
+                Plane::new(wide / 2 + PAD, high / 2 + 1),
+            ],
+        }
+    }
+
+    /// How many samples come before the picture's in a line of plane `p`.
+    #[inline(always)]
+    pub(crate) fn pad(p: usize) -> usize {
+        if p == 0 { PAD } else { PAD / 2 }
+    }
+
+    /// Repeats each line's first and last picture samples through its padding.
+    pub(crate) fn pad_out(&mut self) {
+        for (p, plane) in self.planes.iter_mut().enumerate() {
+            let pad = Self::pad(p);
+            let stride = plane.stride;
+            for line in plane.data.chunks_exact_mut(stride) {
+                let (before, rest) = line.split_at_mut(pad);
+                let Some(&first) = rest.first() else {
+                    continue;
+                };
+                before.fill(first);
+                let (kept, after) = rest.split_at_mut(stride - 2 * pad);
+                if let Some(&last) = kept.last() {
+                    after.fill(last);
+                }
+            }
+        }
+    }
+}

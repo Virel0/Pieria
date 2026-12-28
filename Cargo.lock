@@ -499,6 +499,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-hevcenc"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-hevc",
+ "pieria-videnc",
+]
+
+[[package]]
 name = "pieria-inflate"
 version = "0.0.0"
 dependencies = [
