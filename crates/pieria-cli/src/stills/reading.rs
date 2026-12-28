@@ -82,8 +82,9 @@ pub(crate) struct Opened {
     pub(crate) luma_only: bool,
 }
 
-/// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
-const TS_TYPES: [(u8, Codec); 3] = [
+/// The transport stream types of MPEG-1, MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
+const TS_TYPES: [(u8, Codec); 4] = [
+    (0x01, Codec::Mpeg2),
     (0x02, Codec::Mpeg2),
     (0x1B, Codec::H264),
     (0x24, Codec::H265),
@@ -114,11 +115,12 @@ pub(crate) fn open_video(
         pieria_probe::Codec::Hevc => Codec::H265,
         pieria_probe::Codec::Av1 => Codec::Av1,
         pieria_probe::Codec::Vp9 => Codec::Vp9,
-        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
+        // One decoder takes both.
+        pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
         _ => {
             return Err(Failure::new(
                 4,
-                "stills come from H.264, H.265, AV1, VP9 and MPEG-2 video",
+                "stills come from H.264, H.265, AV1, VP9, MPEG-1 and MPEG-2 video",
             ));
         }
     };
@@ -163,7 +165,7 @@ pub(crate) fn open_video(
     if codec == Codec::Mpeg2 && matches!(kind, Kind::Mp4(..)) {
         return Err(Failure::new(
             4,
-            "stills come from MPEG-2 in Matroska, transport and program streams",
+            "stills come from MPEG-1 and MPEG-2 in Matroska, transport and program streams",
         ));
     }
     let hevc_top_layer = elementary
@@ -259,7 +261,7 @@ fn ts_video(ts: &TransportStream, id: u64) -> Result<(u16, u64), Failure> {
         .find(|s| s.pid == pid && TS_TYPES.iter().any(|t| t.0 == s.stream_type))
         .ok_or(Failure::new(
             4,
-            "stills come from MPEG-2, H.264 and H.265 in a transport stream",
+            "stills come from MPEG-1, MPEG-2, H.264 and H.265 in a transport stream",
         ))?
         .first_pts
         .unwrap_or(0);
@@ -267,12 +269,12 @@ fn ts_video(ts: &TransportStream, id: u64) -> Result<(u16, u64), Failure> {
 }
 
 /// A program stream's video stream `id` of `codec`: its number, and its first presentation time
-/// in nanoseconds. Refused (status 4): a codec other than MPEG-2.
+/// in nanoseconds. Refused (status 4): a codec other than MPEG-1 and MPEG-2.
 fn ps_video(ps: &ProgramStream, codec: Codec, id: u64) -> Result<(u16, i64), Failure> {
     if codec != Codec::Mpeg2 {
         return Err(Failure::new(
             4,
-            "stills come from MPEG-2 alone in a program stream",
+            "stills come from MPEG-1 and MPEG-2 alone in a program stream",
         ));
     }
     let id = u16::try_from(id).map_err(|_| Failure::new(5, "a stream number out of range"))?;

@@ -21,9 +21,6 @@ use crate::{Codec, audio, bit_rates, rates, ts, video};
 const CLOCK: u64 = 90_000;
 /// How much of a video stream is looked at first for its headers.
 const LEAST: usize = 4096;
-/// The start codes of MPEG video's sequence header and of an extension (ITU-T H.262, table 6-1).
-const SEQUENCE: u8 = 0xB3;
-const EXTENSION: u8 = 0xB5;
 
 /// Describes the program stream in `source`, within `limits`.
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
@@ -259,14 +256,12 @@ fn joined(s: &PsStream) -> Vec<u8> {
 /// the data ends before that's told.
 fn sequence(data: &[u8]) -> Option<(Codec, video::Facts)> {
     if let Ok(Some(s)) = mpeg2::find_sequence(data) {
-        if s.profile_and_level.is_some() {
-            return Some((Codec::Mpeg2Video, video::mpeg2(data).unwrap_or_default()));
-        }
-        let mut codes = data
-            .windows(4)
-            .filter_map(|w| w.strip_prefix(&[0, 0, 1])?.first());
-        codes.find(|&&code| code == SEQUENCE)?;
-        return (*codes.next()? != EXTENSION).then(|| (Codec::Mpeg1Video, video::Facts::default()));
+        let codec = match s.mpeg1? {
+            true => Codec::Mpeg1Video,
+            // Its extension is to be there whole.
+            false => s.profile_and_level.map(|_| Codec::Mpeg2Video)?,
+        };
+        return Some((codec, video::mpeg2(data).unwrap_or_default()));
     }
     let units = nal::annex_b(data);
     let of = |matches: fn(u8) -> bool, read: fn(&[u8]) -> Option<video::Facts>| {

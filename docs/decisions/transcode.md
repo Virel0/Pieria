@@ -163,7 +163,7 @@ Pieria already has, with no codec of its own:
   the second picture of a packet stops the run with status 4. That is seen only once it is
   decoded, so files may have been written by then. Copying the audio is refused: its frames don't
   start with the packets, and only `pieria remux` cuts them out yet (`remux.md`).
-- **Program streams** (Decided 2026-12-25: `.mpg`, `.vob`): MPEG-2 alone, its frames cut out and
+- **Program streams** (Decided 2026-12-25: `.mpg`, `.vob`): MPEG-1 and MPEG-2 alone, its frames cut out and
   timed as `program-stream-jobs.md` says, so several in one packet are no trouble here. The
   timeline is `pieria probe`'s and `pieria keyframes`'. A later run finds its keyframe by halving
   the file on its packs' clock references and reading from 5 seconds before the segment, further
@@ -442,8 +442,8 @@ Pieria already has, with no codec of its own:
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
 transport streams, program streams and AVI, video other than H.264 and H.265 in transport streams
-and AVI but for MPEG-2 in transport streams, video other than MPEG-2 in program streams (MPEG-1's
-among them), MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+and AVI but for MPEG-2 in transport streams, video other than MPEG-1 and MPEG-2 in program streams,
+MPEG-1 or MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-1, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder or under
 `auto` (for MPEG-2 and 10-bit H.264, where the encoder's GPU isn't a Vulkan device; another size or

@@ -241,12 +241,18 @@ pub(crate) fn none() -> audio::Container {
     }
 }
 
+/// MPEG video as the first packet's sequence header says, or without one as `named`.
+fn mpeg_video(named: Codec, own: &[&Payload]) -> Codec {
+    let first = own.first().map(|p| p.data.as_slice()).unwrap_or_default();
+    video::mpeg_video(named, first)
+}
+
 /// The codec of stream `s`, from its type, registration and first packets.
 fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     // H.222.0, table 2-34.
     match s.stream_type {
-        0x01 => return Codec::Mpeg1Video,
-        0x02 => return Codec::Mpeg2Video,
+        0x01 => return mpeg_video(Codec::Mpeg1Video, own),
+        0x02 => return mpeg_video(Codec::Mpeg2Video, own),
         0x0F => return aac_framing(Codec::Aac, own),
         0x10 => return Codec::Mpeg4Part2,
         0x11 => return aac_framing(Codec::AacLatm, own),
@@ -432,7 +438,7 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
             .iter()
             .find(|u| u.first().is_some_and(|b| (b >> 1) & 0x3F == 33))
             .and_then(|u| video::hevc_sps(u)),
-        Codec::Mpeg2Video => video::mpeg2(first),
+        Codec::Mpeg1Video | Codec::Mpeg2Video => video::mpeg2(first),
         // The first packet holding a sequence header, as a stream may start between them.
         Codec::Vc1 => own.iter().find_map(|p| video::vc1_stream(&p.data)),
         _ => None,

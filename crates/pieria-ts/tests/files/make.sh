@@ -104,9 +104,12 @@ ffmpeg $quiet -f lavfi -i "${tone%1}0.05" -f lavfi -i "${picture%1}0.08" -map 0 
 # shellcheck disable=SC2086
 ffmpeg $quiet -i ps-ac3.vob -itsoffset -0.5 -i ../../../pieria-subs/tests/files/vobsub.mkv \
   -map 0:v -map 1:s:0 -c copy -t 1 ps-subpictures.vob
-# MPEG-1's system stream, which isn't read.
+# MPEG-1's system stream: sound alone, and with MPEG-1 video of 60 frames.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "${tone%1}0.1" -c:a mp2 -b:a 64k -f mpeg mpeg1-system.mpg
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=64x48:rate=25" -f lavfi -i "sine=f=440:r=44100" -t 2.4 \
+  -c:v mpeg1video -bf 2 -g 12 -q:v 8 -c:a mp2 -b:a 64k -f mpeg mpeg1-video.mpg
 # Its first two packs, then two thousand video packets without data, for the fuzzer to start from.
 # shellcheck disable=SC2046
 {

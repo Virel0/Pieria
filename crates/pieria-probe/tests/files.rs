@@ -187,3 +187,29 @@ fn truehd_without_atmos() {
     assert_eq!(a.speakers, Some(L | R | C | LFE1 | LS | RS));
     assert_eq!(a.atmos, Some(false));
 }
+
+#[test]
+fn mpeg_1_video_in_every_container_that_takes_it() {
+    // ffprobe: mpeg1video 64x48 30000/1001 yuv420p progressive, has_b_frames 1, in each; the
+    // transport stream's type is MPEG-2's, and ffprobe gives its pixels as 178:163.
+    for name in [
+        "mpeg1.avi",
+        "mpeg1.mkv",
+        "mpeg1.mov",
+        "mpeg1.mp4",
+        "mpeg1.ts",
+    ] {
+        let r = report("pieria-probe", name);
+        assert_eq!(r.streams[0].codec, Codec::Mpeg1Video, "{name}");
+        let v = video(&r, 0);
+        assert_eq!((v.width, v.height), (64, 48), "{name}");
+        assert_eq!(v.average_frame_rate, Some((30_000, 1001)), "{name}");
+        assert_eq!(
+            (v.chroma, v.interlaced, v.reorder_frames),
+            (Some(Chroma::Yuv420), Some(false), Some(1)),
+            "{name}"
+        );
+    }
+    let r = report("pieria-probe", "mpeg1.ts");
+    assert_eq!(video(&r, 0).sample_aspect_ratio, Some((178, 163)));
+}

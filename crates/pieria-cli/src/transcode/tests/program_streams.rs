@@ -148,6 +148,18 @@ fn decodes_mpeg2_as_ffmpeg_does_at_the_files_times() {
 }
 
 #[test]
+fn decodes_mpeg1_as_ffmpeg_does_at_the_files_times() {
+    let path = crates().join("pieria-ts/tests/files/mpeg1-video.mpg");
+    let (got, _, ended) = decoded_on_the_processor(&path);
+    assert_eq!(ended, Ok(60));
+    let (times, frames): (Vec<i64>, Vec<u32>) = got.into_iter().unzip();
+    assert_eq!(frames, crcs(&files().join("mpeg1-video.crc")));
+    // ffprobe: 0.54 s, and 25 pictures a second.
+    let want: Vec<i64> = (0..60).map(|n| 540_000_000 + n * 40_000_000).collect();
+    assert_eq!(times, want);
+}
+
+#[test]
 fn a_later_run_starts_at_a_keyframe_and_leaves_its_leading_pictures_out() {
     // Its clock wraps after ten seconds.
     let file = saved("program-long.vob", &file(long(20, (1 << 33) - 900_000)));
@@ -209,20 +221,11 @@ fn a_lost_pack_costs_a_picture_or_two_and_no_later_ones_time() {
 }
 
 #[test]
-fn what_isnt_mpeg2_or_would_be_copied_is_refused_before_anything_is_written() {
+fn what_isnt_mpeg_video_or_would_be_copied_is_refused_before_anything_is_written() {
     let folder = crates().join("pieria-ts/tests/files");
-    let mut mpeg1 = std::fs::read(folder.join("ps-ac3.vob")).unwrap();
-    // Without MPEG-2's sequence extension, its headers are MPEG-1's.
-    for at in 0..mpeg1.len() - 5 {
-        if mpeg1[at..].starts_with(&[0, 0, 1, 0xB5]) && mpeg1[at + 4] >> 4 == 1 {
-            mpeg1[at + 3] = 0xB2;
-        }
-    }
-    let mpeg1 = saved("program-mpeg1.vob", &mpeg1);
-    let why = refused(&mpeg1, "--starts 0");
-    assert!(why.contains("other than"), "{why}");
+    // Sound alone.
     let why = refused(folder.join("mpeg1-system.mpg").as_os_str(), "--starts 0");
-    assert!(why.contains("MPEG-1"), "{why}");
+    assert!(why.contains("other than"), "{why}");
     // H.264's units with their start codes, the parameter sets before the first.
     let h264 = std::fs::read(files().join("h264-pyramid-176x144.h264")).unwrap();
     let h264: Vec<u8> = (0..)

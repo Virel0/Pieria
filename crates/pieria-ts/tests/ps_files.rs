@@ -9,7 +9,7 @@
 
 use std::ops::ControlFlow;
 
-use pieria_core::{Error, Limits};
+use pieria_core::Limits;
 use pieria_ts::ps::{NAVIGATION, ProgramStream, each_chunk, each_picture, read};
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -202,9 +202,25 @@ fn later(data: &[u8], ticks: u64) -> Vec<u8> {
 }
 
 #[test]
-fn mpeg_1s_system_stream_is_refused() {
-    let refused = read(&bytes("mpeg1-system.mpg")[..], &Limits::default());
-    assert!(matches!(refused, Err(Error::Unsupported { at: 4, .. })));
+fn mpeg_1s_system_streams() {
+    // ffprobe: 0x1e0 from 48600, 60 pictures at 25 a second; 0x1c0 from 47618, 19226 bytes.
+    let data = bytes("mpeg1-video.mpg");
+    let ps = open(&data);
+    let mut shown = Vec::new();
+    each_picture(&data[..], &ps, 0x1E0, &Limits::default(), |p| {
+        shown.push(p.pts.unwrap());
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    shown.sort_unstable();
+    let want: Vec<i64> = (0..60).map(|n| 48_600 + n * 3600).collect();
+    assert_eq!(shown, want);
+    let sound = chunks(&data, &ps, 0x1C0);
+    assert_eq!(sound.iter().map(|c| c.1).sum::<usize>(), 19_226);
+    assert_eq!(sound[0].0, Some(47_618));
+    // Sound alone.
+    let alone = open(&bytes("mpeg1-system.mpg"));
+    assert_eq!(times(&alone)[0].0, 0x1C0);
 }
 
 #[test]

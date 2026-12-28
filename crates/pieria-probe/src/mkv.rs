@@ -251,7 +251,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         Codec::H264 => video::h264(&t.codec_private, frame),
         Codec::Hevc => video::hevc(&t.codec_private, frame),
         Codec::Av1 => video::av1(&t.codec_private, frame),
-        Codec::Mpeg2Video => {
+        Codec::Mpeg1Video | Codec::Mpeg2Video => {
             video::mpeg2(&[t.codec_private.as_slice(), frame.unwrap_or_default()].concat())
         }
         Codec::Vc1 => video::vc1_bitmap(&t.codec_private),

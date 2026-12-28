@@ -67,7 +67,8 @@ gives it; its other types name HE-AAC for plain AAC too (EN 300 468, table 26, n
 stream is for comes from DVB's subtitling and AAC types and from H.222.0's audio type, and is
 unknown where they don't say. MPEG-2 video's size, rate, pixel shape, profile, chroma, colour and
 interlacing come from its sequence header, as observed (`docs/observations/mpeg2-video.md`);
-MPEG-1 video's aren't read. Video's reorder count, the frames its decoder holds back, comes
+MPEG-1
+video's come from the same header, which has no extension after it (`docs/observations/mpeg1.md`). Video's reorder count, the frames its decoder holds back, comes
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
 and from MPEG-2's low delay flag as observed; H.264 without the restriction leaves it unknown,
 where ffprobe gives a count ffmpeg works out by decoding.

@@ -240,3 +240,34 @@ fn a_blu_ray_stream_can_start_as_a_pack_does() {
     let r = probe(&data, &Limits::default()).unwrap();
     assert_eq!(r.container, Container::MpegPs);
 }
+
+#[test]
+fn mpeg_1s_video_and_layer_ii() {
+    // ffprobe: mpeg, start_time 0.529089, duration 2.324900; 0x1e0 mpeg1video 64x48, 1:1, 25/1,
+    // yuv420p, progressive, has_b_frames 1, and 1.98 s, counting a last frame of half its length;
+    // 0x1c0 mp2 2.324900, 44100 Hz mono
+    let r = report("pieria-ts", "mpeg1-video.mpg");
+    assert_eq!(
+        (r.start_ns, r.duration_ns),
+        (Some(529_088_888), Some(2_324_900_000))
+    );
+    let named: Vec<_> = streams(&r).into_iter().map(|s| (s.0, s.1, s.2)).collect();
+    assert_eq!(
+        named,
+        [
+            (0x1E0, Codec::Mpeg1Video, Some(2_000_000_000)),
+            (0x1C0, Codec::Mp2, Some(2_324_900_000)),
+        ]
+    );
+    let v = video(&r, 0);
+    assert_eq!((v.width, v.height), (64, 48));
+    assert_eq!(v.sample_aspect_ratio, Some((1, 1)));
+    assert_eq!(v.average_frame_rate, Some((25, 1)));
+    assert_eq!(
+        (v.chroma, v.interlaced, v.reorder_frames),
+        (Some(Chroma::Yuv420), Some(false), Some(1))
+    );
+    assert_eq!((v.profile_name, v.level), (None, None));
+    let a = audio(&r, 1);
+    assert_eq!((a.sample_rate, a.channels), (Some(44_100), Some(1)));
+}

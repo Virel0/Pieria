@@ -38,3 +38,8 @@ would take longer than the decoding. A frame's time taken from its packet alone 
 frames of a low-rate file without one.
 
 Date: 2026-12-24
+
+Update 2026-12-28
+
+These jobs and `transcode` take MPEG-1 video from every container they take MPEG-2 from, decoded on the
+processor (`mpeg2-decoder.md`). Its pictures are always whole frames, so each has two fields.

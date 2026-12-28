@@ -23,8 +23,9 @@ const AC3: u16 = 0x80;
 const PRIVATE_1: u8 = 0xBD;
 const PRIVATE_2: u8 = 0xBF;
 
-/// A pack header's length without its stuffing.
+/// A pack header's length without its stuffing, and MPEG-1's, which has none.
 const PACK_HEADER: usize = 14;
+const MPEG1_PACK_HEADER: usize = 12;
 /// How long a packet can be: its start code, its length and what that counts.
 const LONGEST: usize = 6 + 0xFFFF;
 /// How much of the source is read at once.
@@ -214,6 +215,7 @@ fn length(data: &[u8], in_step: bool) -> Option<usize> {
         return None;
     };
     match code {
+        PACK if starts_mpeg1_pack(data) => Some(MPEG1_PACK_HEADER),
         PACK => {
             let header = data.first_chunk::<PACK_HEADER>()?;
             // The marker bits between the clock reference's parts.
@@ -230,6 +232,18 @@ fn length(data: &[u8], in_step: bool) -> Option<usize> {
     }
 }
 
+/// Whether `data` starts with an MPEG-1 pack, laid out as observed (`docs/observations/mpeg1.md`):
+/// after the start code 0010 and a clock reference packed as a PES packet's times are, then the
+/// multiplex rate between marker bits.
+pub(super) fn starts_mpeg1_pack(data: &[u8]) -> bool {
+    match data.get(4..MPEG1_PACK_HEADER) {
+        Some(&[a, _, b, _, c, d, _, e]) => {
+            a & 0xF1 == 0x21 && b & c & e & 1 == 1 && d & 0x80 == 0x80
+        }
+        _ => false,
+    }
+}
+
 /// Where the next pack may start in `data`, after its first byte.
 fn next_code(data: &[u8]) -> Option<usize> {
     data.windows(4)
@@ -240,6 +254,9 @@ fn next_code(data: &[u8]) -> Option<usize> {
 
 fn unit(data: &[u8]) -> Unit<'_> {
     match data.get(3) {
+        Some(&PACK) if starts_mpeg1_pack(data) => {
+            pes::time_at(data, 4).map_or(Unit::Other, Unit::Pack)
+        }
         Some(&PACK) => data.get(4..10).map_or(Unit::Other, |b| {
             let bits = b.iter().fold(0u64, |v, &b| (v << 8) | u64::from(b));
             Unit::Pack(
@@ -270,14 +287,16 @@ fn packet(code: u8, data: &[u8]) -> Option<Packet<'_>> {
     if !matches!(code, PRIVATE_1 | 0xC0..=0xEF) {
         return None;
     }
-    // H.222.0's PES header opens with the bits 10; MPEG-1's packets have another.
+    // H.222.0's PES header opens with the bits 10, which MPEG-1's never does.
     let flags = *data.get(6)?;
-    if flags >> 6 != 0b10 {
-        return None;
-    }
-    let (start, _) = pes::data_start(data)?;
+    let mpeg1 = flags >> 6 != 0b10;
+    let (start, pts, dts) = if mpeg1 {
+        mpeg1_header(data)?
+    } else {
+        let (pts, dts) = pes::timestamps(data);
+        (pes::data_start(data)?.0, pts, dts)
+    };
     let body = data.get(start..)?;
-    let (pts, dts) = pes::timestamps(data);
     let private = (code == PRIVATE_1).then_some(body);
     let (id, body, frame_at) = match private {
         Some(body) => private_1(body)?,
@@ -287,11 +306,30 @@ fn packet(code: u8, data: &[u8]) -> Option<Packet<'_>> {
         id,
         pts,
         dts,
-        scrambled: flags >> 4 & 3 != 0,
+        scrambled: !mpeg1 && flags >> 4 & 3 != 0,
         data: body,
         frame_at,
         private,
     })
+}
+
+/// Where the data of an MPEG-1 packet starts, and its times, laid out as observed
+/// (`docs/observations/mpeg1.md`): up to 16 stuffing bytes, two for the buffer's size after the bits
+/// 01, then 0010 and one time, 0011 and two, or the byte 0x0F for none.
+fn mpeg1_header(data: &[u8]) -> Option<(usize, Option<u64>, Option<u64>)> {
+    let stuffing = data.iter().skip(6).take_while(|&&b| b == 0xFF).count();
+    let mut at = 6 + stuffing.min(16);
+    if data.get(at)? >> 6 == 0b01 {
+        at += 2;
+    }
+    match data.get(at)? {
+        0x0F => Some((at + 1, None, None)),
+        b if b >> 4 == 0b0010 => Some((at + 5, pes::time_at(data, at), None)),
+        b if b >> 4 == 0b0011 => {
+            Some((at + 10, pes::time_at(data, at), pes::time_at(data, at + 5)))
+        }
+        _ => None,
+    }
 }
 
 /// Private stream 1's data as DVD numbers and heads it: the stream's number; for audio then how

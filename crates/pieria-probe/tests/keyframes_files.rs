@@ -96,6 +96,11 @@ fn program_streams_from_their_pictures() {
     let k = list("pieria-ts", "ps-wrap.vob");
     let times: Vec<_> = k.keyframes.iter().map(|k| k.pts_ns).collect();
     assert_eq!(times, [-377_688_888, 102_311_111, 582_311_111]);
+    // MPEG-1. ffprobe: six I-pictures, the first at pts 0.54 and the others in packets without
+    // times; one every 12 pictures of 25 a second, and the last picture.
+    let k = list("pieria-ts", "mpeg1-video.mpg");
+    let times: Vec<_> = k.keyframes.iter().map(|k| k.pts_ns / 1_000_000).collect();
+    assert_eq!(times, [540, 1020, 1500, 1980, 2460, 2900]);
 }
 
 #[test]

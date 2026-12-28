@@ -134,7 +134,7 @@ impl Codec {
             (b"vc-1", _) => Self::Vc1,
             (b"mp4v", Some(0x20)) => Self::Mpeg4Part2,
             (b"mp4v", Some(0x60..=0x65)) => Self::Mpeg2Video,
-            (b"mp4v", Some(0x6A)) => Self::Mpeg1Video,
+            (b"mp4v", Some(0x6A)) | (b"m1v ", _) => Self::Mpeg1Video,
             (b"mp4a", Some(0x40 | 0x66..=0x68)) => Self::Aac,
             // MPEG-2 and MPEG-1 audio (ISO/IEC 13818-3 and 11172-3, by MP4RA's registry), which
             // ffprobe names MP3 whatever their layer.

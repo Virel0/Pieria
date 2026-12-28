@@ -1071,3 +1071,10 @@ for s in json.load(sys.stdin)["streams"]:
         d["visual_impaired"])))
 '
 done > labels-untold-ffprobe.txt
+
+# MPEG-1 video in the containers ffmpeg puts it in, its pixels asked for as 12:11.
+for kind in avi mkv mov mp4 ts; do
+  ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=64x48:rate=30000/1001 \
+    -frames:v 4 -c:v mpeg1video -bf 2 -aspect 16:11 -q:v 12 -fflags +bitexact \
+    -flags:v +bitexact "mpeg1.$kind"
+done

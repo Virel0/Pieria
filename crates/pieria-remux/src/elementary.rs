@@ -169,10 +169,10 @@ impl Elementary {
             // Each frame is a VP9 frame or superframe, handed on whole as AV1's temporal units
             // are; VP9 has no setup data a decoder needs.
             Codec::Vp9 => (Split::Av1, Vec::new()),
-            Codec::Mpeg2Video => mpeg2(file, id)?,
+            Codec::Mpeg1Video | Codec::Mpeg2Video => mpeg2(file, id)?,
             _ => {
                 return Err(unsupported(
-                    "decoding video other than H.264, HEVC, AV1, VC-1, VP9 or MPEG-2",
+                    "decoding video other than H.264, HEVC, AV1, VC-1, VP9, MPEG-1 or MPEG-2",
                 ));
             }
         };
@@ -272,9 +272,9 @@ fn in_transport(codec: &Codec, dropped: &'static [u8]) -> Result<Split, Error> {
             hevc: true,
             dropped,
         }),
-        Codec::Mpeg2Video => Ok(Split::Av1),
+        Codec::Mpeg1Video | Codec::Mpeg2Video => Ok(Split::Av1),
         _ => Err(unsupported(
-            "decoding video other than H.264, HEVC or MPEG-2 from a transport stream",
+            "decoding video other than H.264, HEVC, MPEG-1 or MPEG-2 from a transport stream",
         )),
     }
 }
@@ -282,18 +282,18 @@ fn in_transport(codec: &Codec, dropped: &'static [u8]) -> Result<Split, Error> {
 /// How a program stream's frames of `codec` are split.
 fn in_program(codec: &Codec) -> Result<Split, Error> {
     match codec {
-        Codec::Mpeg2Video => Ok(Split::Av1),
+        Codec::Mpeg1Video | Codec::Mpeg2Video => Ok(Split::Av1),
         _ => Err(unsupported(
-            "decoding video other than MPEG-2 from a program stream",
+            "decoding video other than MPEG-1 or MPEG-2 from a program stream",
         )),
     }
 }
 
-/// How MPEG-2 track `id` of a Matroska file is split, and its sequence header.
+/// How MPEG-1 or MPEG-2 track `id` of a Matroska file is split, and its sequence header.
 fn mpeg2(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
     let File::Matroska(mkv) = file else {
         return Err(unsupported(
-            "decoding MPEG-2 other than from Matroska or a transport stream",
+            "decoding MPEG-1 and MPEG-2 other than from Matroska or a transport stream",
         ));
     };
     let track = mkv.tracks.iter().find(|t| t.number == id);
