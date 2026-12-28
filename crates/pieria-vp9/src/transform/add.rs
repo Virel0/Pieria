@@ -56,17 +56,46 @@ pub(crate) fn inverse_add<V, T: Sample>(
         }
         return;
     }
+    let shape = Shape { kinds, round, rows };
+    match n {
+        2 => sized::<V, 4, 1>(has, job.block, shape, add),
+        3 => sized::<V, 8, 1>(has, job.block, shape, add),
+        4 => sized::<V, 16, 2>(has, job.block, shape, add),
+        _ => sized::<V, 32, 4>(has, job.block, shape, add),
+    }
+}
+
+/// How a block is transformed: each pass's kind, the rounding at the end, and how many of
+/// its rows hold coefficients.
+#[derive(Clone, Copy)]
+struct Shape {
+    kinds: [Kind; 2],
+    round: u32,
+    rows: usize,
+}
+
+/// Both passes over a block of `N0` by `N0`, `TILES` registers a row, each result given to
+/// `add` with its row and its place among the row's registers.
+#[inline(always)]
+fn sized<V, const N0: usize, const TILES: usize>(
+    has: <V as Lanes>::Has,
+    block: &[i32],
+    Shape { kinds, round, rows }: Shape,
+    mut add: impl FnMut(usize, usize, V),
+) where
+    V: Lanes + Num<Has = <V as Lanes>::Has>,
+{
+    let n = N0.trailing_zeros() as usize;
+    let wide = N0.min(8);
+    let zero = <V as Lanes>::splat(has, 0);
     // Rows eight at a time, each register a column of them; what comes out is turned back
     // into rows, eight columns to a register.
-    let mut mid = [[zero; 4]; 32];
+    let mut mid = [[zero; TILES]; N0];
     for group in (0..rows).step_by(8) {
-        let mut t = [zero; 32];
-        for tile in 0..tiles {
+        let mut t = [zero; N0];
+        for tile in 0..TILES {
             let rows_in: [V; 8] = std::array::from_fn(|r| {
-                let from = job
-                    .block
-                    .get((group + r) * n0 + tile * 8..)
-                    .unwrap_or_default();
+                let from = block.get((group + r) * N0 + tile * 8..).unwrap_or_default();
                 <V as Num>::load(has, from.get(..wide).unwrap_or_default())
             });
             let columns = V::turned(rows_in);
@@ -75,7 +104,7 @@ pub(crate) fn inverse_add<V, T: Sample>(
                 .zip(columns)
                 .for_each(|(to, c)| *to = c);
         }
-        let mut out = [zero; 32];
+        let mut out = [zero; N0];
         pass::<V>(
             has,
             (n, kinds[0], 0),
@@ -86,7 +115,7 @@ pub(crate) fn inverse_add<V, T: Sample>(
                 }
             },
         );
-        for tile in 0..tiles {
+        for tile in 0..TILES {
             let columns: [V; 8] =
                 std::array::from_fn(|c| out.get(tile * 8 + c).copied().unwrap_or(zero));
             for (r, lanes) in V::turned(columns).into_iter().enumerate() {
@@ -96,7 +125,7 @@ pub(crate) fn inverse_add<V, T: Sample>(
             }
         }
     }
-    for tile in 0..tiles {
+    for tile in 0..TILES {
         pass::<V>(
             has,
             (n, kinds[1], round),
