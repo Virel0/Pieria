@@ -641,6 +641,7 @@ dependencies = [
  "pieria-pcm",
  "pieria-truehd",
  "pieria-ts",
+ "pieria-vorbis",
  "pieria-wavpack",
  "serde",
 ]
