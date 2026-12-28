@@ -28,8 +28,10 @@ full-range file was measured.
 Frames are read 16 ahead of the decoder, so that the times of those after a frame are known
 when it's fed and when its picture comes out. A frame no other is decoded from (H.264's with
 `nal_ref_idc` 0, H.265's sub-layer non-reference pictures of the highest sub-layer where a
-Matroska or MP4 configuration names it, MPEG-2's B-pictures) that can't be a second's last isn't
-decoded at all. The highest H.265 sub-layer is the most any sequence parameter set of the
+Matroska or MP4 configuration names it, MPEG-2's B-pictures, AV1's shown frames stored in no
+reference slot) that can't be a second's last isn't decoded at all. AV1's are told by reading every
+frame header in turn (decided 2026-12-27); streams with frame ids, which count on from one frame to
+the next, are decoded whole, as is what follows a unit that doesn't read. The highest H.265 sub-layer is the most any sequence parameter set of the
 configuration allows; from the first frame that shows more (an in-band sequence parameter set
 allowing more, or one that doesn't read, or a picture above it), as a later coded video sequence
 can, nothing more is left out, since a picture of the old highest sub-layer may then be referred

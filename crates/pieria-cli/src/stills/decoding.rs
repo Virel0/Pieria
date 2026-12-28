@@ -22,9 +22,11 @@ use crate::Failure;
 use crate::gpu_decode::Api;
 use crate::gpu_decode::cpu::deep;
 
+mod av1;
 mod engines;
 mod tail;
 
+use av1::Av1;
 use engines::{gpu, mpeg2};
 
 /// How far past a window's end frames are still read, for pictures shown before its end that
@@ -247,8 +249,8 @@ pub(crate) fn decode(
 /// out changes nothing else: H.264 slices with `nal_ref_idc` 0 (ITU-T H.264, 7.4.1); H.265
 /// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
 /// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
-/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's and VP9's frames are all
-/// kept.
+/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's are told by the
+/// stream so far ([`Skipping`]); VP9's frames are all kept.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),
@@ -294,11 +296,12 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
 /// start a coded video sequence with more (a sequence parameter set sent in band), where a
 /// picture of the old highest sub-layer may be referred to by one above it: from the first
 /// frame that shows that, a sequence parameter set allowing more sub-layers, one that doesn't
-/// read, or a picture above the configuration's highest, nothing more is left out.
-#[derive(Debug)]
+/// read, or a picture above the configuration's highest, nothing more is left out. AV1's frame
+/// headers read only with those before them, so every one is followed here ([`Av1`]).
 pub(crate) struct Skipping {
     limits: Limits,
     stopped: Cell<bool>,
+    av1: RefCell<Option<Av1>>,
 }
 
 impl Skipping {
@@ -308,6 +311,7 @@ impl Skipping {
         Self {
             limits: *limits,
             stopped: Cell::new(false),
+            av1: RefCell::new(None),
         }
     }
 
@@ -317,6 +321,13 @@ impl Skipping {
     pub(crate) fn may_leave_out(&self, opened: &Opened, data: &[u8]) -> bool {
         if !self.stopped.get() && raises_layers(opened, data, &self.limits) {
             self.stopped.set(true);
+        }
+        if opened.codec == Codec::Av1 && !self.stopped.get() {
+            let mut av1 = self.av1.borrow_mut();
+            let av1 = av1.get_or_insert_with(|| Av1::new(opened, &self.limits));
+            let read = av1.unreferenced(data, &self.limits);
+            self.stopped.set(read.is_none());
+            return read.unwrap_or(false);
         }
         !self.stopped.get() && disposable(opened, data)
     }
