@@ -43,6 +43,8 @@ pub(crate) struct Picture<T> {
     pub(crate) lists: Lists,
     /// The most bits it may take, if it is held to any.
     pub(crate) most: u64,
+    /// The bits the rate control takes it to take, if it is held to any.
+    pub(crate) expected: u64,
     /// How many steps coarser than the picture each coding tree block of 64 is coded, line by
     /// line as the look ahead has them, if any is.
     pub(crate) steps: Vec<i8>,
@@ -78,6 +80,7 @@ impl<T: Sample> Picture<T> {
             source,
             lists,
             most: u64::MAX,
+            expected: 0,
             steps: Vec::new(),
             costs: Vec::new(),
             rows: (0..rows)

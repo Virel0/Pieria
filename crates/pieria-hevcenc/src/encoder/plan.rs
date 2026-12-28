@@ -173,7 +173,7 @@ impl<T: Sample> Core<'_, T> {
             load(&w.look, role, shift)
         });
         let after: Vec<Load> = self.pending.iter().copied().chain(later).collect();
-        let (qp, bits) = self
+        let (qp, bits, expected) = self
             .steer
             .quantiser(load(&waiting.look, role, shift), &after);
         header.qp = qp;
@@ -188,6 +188,7 @@ impl<T: Sample> Core<'_, T> {
         };
         let mut picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
         picture.most = bits;
+        picture.expected = expected;
         if self.shape.deltas {
             picture.costs = waiting.look.shares(&self.shape, picture.header.key);
             picture.steps = all.steps(&waiting.look);

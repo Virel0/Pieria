@@ -16,6 +16,10 @@ use crate::tables::MAX_QP;
 /// levels.
 const PAST: u8 = 0;
 
+/// The part of a picture that the rate control's model of its bits counts as much as, beside the
+/// blocks coded: the first ones have nothing else to go by, and say little of the rest.
+const MODEL: u64 = 8;
+
 /// The most a quantiser may differ from the one before it (7.4.9.14), for 8 bits.
 const REACH: u8 = 25;
 
@@ -57,25 +61,25 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
             .map_or(0, |below| below.bits);
         done += cost(r - up, known);
     }
-    if done == 0 {
-        return hold;
-    }
     // The blocks that a wave two blocks apart has coded by now, whether their bits are known
-    // or not, and the rest are taken to take the bits the known ones did, by what the look
-    // ahead has each cost; against what is left for the rest of nine tenths of the picture's
-    // bits: as many steps of the quantiser, an eighth of the bits each, as bring the one within
-    // the other. With nothing left, the rest goes without levels.
+    // or not, and the rest are taken to take the bits the known ones did, and in part those the
+    // rate control has the picture take, by what the look ahead has each cost; against what is
+    // left for the rest of nine tenths of the picture's bits: as many steps of the quantiser,
+    // an eighth of the bits each, as bring the one within the other. With nothing left, the
+    // rest goes without levels.
     let rows = pic.shape.rows();
     let all: u64 = (0..rows).map(|i| cost(i, columns)).sum();
     let coded: u64 = (0..rows)
         .map(|i| cost(i, (column + 2 * r).saturating_sub(2 * i).min(columns)))
         .sum();
     let coded = coded.clamp(done, all);
-    let spent = u128::from(bits) * u128::from(coded) / u128::from(done);
+    let took = u128::from(bits) + u128::from(pic.expected / MODEL);
+    let by = u128::from((done + all / MODEL).max(1));
+    let spent = u128::from(bits) + took * u128::from(coded - done) / by;
     let rest = all.saturating_sub(coded).max(1);
     let left = u128::from(pic.most / 10 * 9).saturating_sub(spent);
-    let mut taking = u128::from(bits) * u128::from(rest);
-    let may = left * u128::from(done);
+    let mut taking = took * u128::from(rest);
+    let may = left * by;
     let mut steps = 0u8;
     while taking > may && steps <= MAX_QP + PAST {
         taking = taking * 7 / 8;
@@ -89,4 +93,55 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     );
     hold.qp = wanted.min(MAX_QP).clamp(least, most.min(MAX_QP));
     hold
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pieria_core::Limits;
+
+    use super::*;
+    use crate::mvpred::Lists;
+    use crate::params::{Header, Kind, Shape};
+    use crate::plane::Source;
+    use crate::tables::contexts::initial;
+
+    /// How the first block of a picture is quantised that may take `most` bits, and is taken to
+    /// take `expected` at the quantiser 30.
+    fn first(most: u64, expected: u64) -> (u8, bool) {
+        let mut shape = Shape::new([256, 128], 8, [25, 1], 3, &Limits::default()).unwrap();
+        shape.deltas = true;
+        let shape = Arc::new(shape);
+        let header = Header {
+            kind: Kind::I,
+            key: true,
+            reference: true,
+            order: 0,
+            kept: Vec::new(),
+            qp: 30,
+        };
+        let lists = Lists {
+            kind: Kind::I,
+            order: 0,
+            refs: [0; 2],
+        };
+        let source = Source::<u8>::new(&shape, &[0; 256 * 128], &[0; 256 * 64]);
+        let mut pic = Picture::new(&shape, header, 0, source, lists);
+        (pic.most, pic.expected) = (most, expected);
+        pic.costs = vec![vec![0, 100, 200, 300, 400]; 2];
+        let mut row = Row::new(&shape, 0, initial(Kind::I, 30));
+        row.before = 30;
+        let hold = of(&pic, 0, 0, &row);
+        (hold.qp, hold.bare)
+    }
+
+    #[test]
+    fn the_first_block_goes_by_what_the_picture_is_taken_to_take() {
+        assert_eq!(first(100_000, 20_000), (30, false));
+        assert_eq!(first(100_000, 90_000), (30, false));
+        // Twice what is left without the tenth kept aside: six steps take an eighth each.
+        assert_eq!(first(100_000, 180_000), (36, false));
+        assert_eq!(first(1_000, 180_000), (51, true));
+    }
 }

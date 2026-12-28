@@ -107,8 +107,8 @@ impl<T: Sample> Steer<T> {
     }
 
     /// The quantiser of the next picture coded, `load`, with what is known to follow it, and
-    /// the most bits it may take.
-    pub(crate) fn quantiser(&mut self, load: Load, after: &[Load]) -> (u8, u64) {
+    /// the most bits it may take, and those it is taken to take.
+    pub(crate) fn quantiser(&mut self, load: Load, after: &[Load]) -> (u8, u64, u64) {
         let qp = match self.rate {
             // Key pictures a little finer, B pictures coarser.
             Rate::Quantiser(qp) => match load.role {
@@ -119,10 +119,10 @@ impl<T: Sample> Steer<T> {
             },
             Rate::Bits { .. } => {
                 let quantiser = self.control.next(load, after);
-                return (quantiser.qp, quantiser.most);
+                return (quantiser.qp, quantiser.most, quantiser.expected);
             }
         };
-        (qp, u64::MAX)
+        (qp, u64::MAX, 0)
     }
 
     /// Notes that `picture` was given its quantiser and is being coded.
