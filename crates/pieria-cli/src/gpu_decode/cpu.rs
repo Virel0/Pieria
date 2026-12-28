@@ -267,10 +267,14 @@ impl<'a> CpuDecoder<'a> {
         self.in_place = true;
     }
 
-    /// Reads out only the VP9 frames `wanted` asks for; other codecs' all come whole.
+    /// Has VP9's and AV1's frames read out only where `wanted`, asked just before each is handed on,
+    /// says so: the others come with no samples (`data` empty), as VA-API's do. The other codecs' come
+    /// whole all the same.
     pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
-        if let Engine::Vp9(d) = &mut self.engine {
-            d.set_wanted(wanted);
+        match &mut self.engine {
+            Engine::Vp9(d) => d.set_wanted(wanted),
+            Engine::Av1(d) => d.set_wanted(Box::new(wanted)),
+            Engine::H264(..) | Engine::H265(..) | Engine::Mpeg2(_) => {}
         }
     }
 

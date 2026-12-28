@@ -136,7 +136,10 @@ impl Decoder {
             self.stats.missing_references += 1;
             return Ok(());
         };
-        let data = if let Some(grained) = &showing.grained {
+        let wanted = self.wanted.as_mut().is_none_or(|wanted| wanted());
+        let data = if !wanted {
+            &[][..]
+        } else if let Some(grained) = &showing.grained {
             grained.count(&mut self.tools);
             if let Some(workers) = &self.workers {
                 workers.queue.wait_grained(grained)?;

@@ -112,6 +112,11 @@ impl<'a> Av1<'a> {
         }
     }
 
+    /// Has frames written only where `wanted` says so (`pieria_av1dec::Decoder::set_wanted`).
+    pub(super) fn set_wanted(&mut self, wanted: Box<dyn FnMut() -> bool>) {
+        self.decoder.set_wanted(Some(wanted));
+    }
+
     /// Tags the units that follow.
     pub(super) fn set_tag(&mut self, tag: Option<u64>) {
         self.decoder.set_tag(tag);

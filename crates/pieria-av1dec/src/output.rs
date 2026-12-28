@@ -18,7 +18,8 @@ pub struct Frame<'a> {
     pub monochrome: bool,
     /// Its samples. At 8 bits, NV12: the luma plane, then U and V interleaved at half size
     /// (rounded up, for odd sizes), with no padding. At 10 bits, P010: the same layout, each
-    /// sample two bytes, little endian, in the top ten bits.
+    /// sample two bytes, little endian, in the top ten bits. Empty for a frame not wanted
+    /// ([`Decoder::set_wanted`](crate::Decoder::set_wanted)).
     pub data: &'a [u8],
     /// Its number among the frames shown, from 0.
     pub order: i32,
