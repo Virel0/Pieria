@@ -235,24 +235,34 @@ impl<T: Sample> From<'_, T> {
     }
 }
 
+/// The middle of what predictions at 14 bits reach. Filtered both ways one can come to 33,247,
+/// which 16 bits don't hold, and wraps there; none is below -16,880. So this much off, wrapping
+/// again, gives each exactly.
+const MIDDLE: i16 = 1 << 13;
+
 /// The samples of `depth` bits of a block predicted from one picture, `from` at 14 bits
 /// (8.5.3.3.4.2).
 pub(crate) fn one(from: &[i16], depth: u32, out: &mut [u16]) {
-    // Within 16 bits: a prediction at 14 bits is under 24512 either way.
-    let shift = 14 - depth;
-    let (round, most) = (1i16 << (shift - 1), ((1i32 << depth) - 1) as i16);
+    // Within 16 bits: a sum past them saturates, and is clipped all the same.
+    let (shift, most) = (14 - depth, ((1i32 << depth) - 1) as i16);
+    let round = MIDDLE + (1 << (shift - 1));
     for (o, &v) in out.iter_mut().zip(from) {
-        *o = (v.saturating_add(round) >> shift).clamp(0, most) as u16;
+        let sum = v.wrapping_sub(MIDDLE).saturating_add(round);
+        *o = (sum >> shift).clamp(0, most) as u16;
     }
 }
 
 /// The samples of a block predicted from two pictures: the mean of `a` and `b`.
 pub(crate) fn two(a: &[i16], b: &[i16], depth: u32, out: &mut [u16]) {
-    // Within 16 bits: half the sum first, which rounds the same as the whole sum does.
-    let shift = 14 - depth;
-    let (round, most) = (1i16 << (shift - 1), ((1i32 << depth) - 1) as i16);
+    let (shift, most) = (15 - depth, ((1i32 << depth) - 1) as i16);
+    let round = 2 * MIDDLE + (1 << (shift - 1));
     for (o, (&a, &b)) in out.iter_mut().zip(a.iter().zip(b)) {
-        let half = (a >> 1) + (b >> 1) + (a & b & 1);
-        *o = (half.saturating_add(round) >> shift).clamp(0, most) as u16;
+        let sum = a
+            .wrapping_sub(MIDDLE)
+            .saturating_add(b.wrapping_sub(MIDDLE));
+        *o = (sum.saturating_add(round) >> shift).clamp(0, most) as u16;
     }
 }
+
+#[cfg(test)]
+mod tests;
