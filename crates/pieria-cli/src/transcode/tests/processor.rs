@@ -422,8 +422,6 @@ fn mpeg2_and_other_sizes_need_no_gpu() {
 #[test]
 fn what_the_processor_doesnt_encode_is_refused_before_anything_is_written() {
     for (extra, why) in [
-        ("--codec h265", "8 bits"),
-        ("--codec h265 --depth 10", "8 bits"),
         ("--height 71", "odd"),
         ("--height 16", "shrink"),
         ("--qp 52", "settings"),
@@ -462,8 +460,9 @@ fn auto_takes_the_processor_only_without_a_gpus_encoder() {
     if gpu {
         return;
     }
-    let summary = run("h264").unwrap();
-    let apis = (summary.decode_api, summary.encode_api);
-    assert_eq!((apis, summary.height), (("cpu", "cpu"), 72));
-    assert_eq!(run("h265").unwrap_err().code, 4);
+    for codec in ["h264", "h265"] {
+        let summary = run(codec).unwrap();
+        let apis = (summary.decode_api, summary.encode_api);
+        assert_eq!((apis, summary.height), (("cpu", "cpu"), 72));
+    }
 }
