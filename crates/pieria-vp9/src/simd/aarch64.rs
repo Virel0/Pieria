@@ -10,6 +10,7 @@ use std::arch::aarch64::{
     vsubq_s32, vtrn1q_s16, vtrn1q_u32, vtrn1q_u64, vtrn2q_s16, vtrn2q_u32, vtrn2q_u64,
 };
 
+pub(crate) mod bytes;
 pub(crate) mod taps;
 
 use super::{Both, Job, Lanes, Work};
@@ -93,6 +94,7 @@ fn store_words(v: int16x8_t) -> [u16; 8] {
 
 impl Lanes for Words {
     type Has = Neon;
+    type Sixteen = bytes::Sixteen;
 
     #[inline(always)]
     fn splat(has: Neon, v: i16) -> Self {
@@ -127,6 +129,11 @@ impl Lanes for Words {
 
     #[inline(always)]
     fn shr(self, n: u32) -> Self {
+        // Miri doesn't run the instruction, here and below: a lane at a time, there.
+        if cfg!(miri) {
+            let shifted = self.words().map(|v| ((v as i16) >> n) as u16);
+            return Self::from_words(self.1, &shifted);
+        }
         // SAFETY: as in `splat`. A shift left by a negative count is a shift right.
         Self(
             unsafe { vshlq_s16(self.0, vdupq_n_s16(-(n as i16))) },
@@ -136,6 +143,9 @@ impl Lanes for Words {
 
     #[inline(always)]
     fn shr_unsigned(self, n: u32) -> Self {
+        if cfg!(miri) {
+            return Self::from_words(self.1, &self.words().map(|v| v >> n));
+        }
         // SAFETY: as in `splat`.
         let shifted = unsafe { vshlq_u16(vreinterpretq_u16_s16(self.0), vdupq_n_s16(-(n as i16))) };
         // SAFETY: as in `splat`.

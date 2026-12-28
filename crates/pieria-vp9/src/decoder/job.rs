@@ -66,10 +66,7 @@ impl Job {
             block,
             second,
         };
-        let frame = loopfilter::Frame {
-            grid: &self.grid,
-            sharpness: h.loop_filter.sharpness,
-        };
+        let frame = loopfilter::Frame::new(&self.grid, h.loop_filter.sharpness);
         let filtered = h.loop_filter.level != 0;
         let rows = shared.bands();
         for row in 0..rows {
@@ -81,7 +78,7 @@ impl Job {
             // them; the row below is predicted from this one's last row as it was before.
             cur.keep_last(row);
             if filtered {
-                loopfilter::filter_rows(frame, cur, (row, row + 1));
+                loopfilter::filter_rows(&frame, cur, (row, row + 1));
             }
             cur.advance(shared, row, row + 1 == rows);
         }

@@ -38,7 +38,7 @@ mod tile;
 mod tools;
 mod transform;
 mod trees;
-#[cfg(feature = "twins")]
+#[cfg(any(test, feature = "twins"))]
 #[doc(hidden)]
 pub mod twins;
 mod util;

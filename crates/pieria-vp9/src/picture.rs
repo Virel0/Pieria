@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use pieria_core::{Error, Limits};
 
 use crate::inter::taps::Block;
+use crate::loopfilter::{self, Pair};
 use crate::simd::Lanes;
 use shared::Rest;
 
@@ -28,6 +29,11 @@ pub(crate) trait Sample:
     fn lanes<V: Lanes>(has: V::Has, row: &[Self]) -> V;
     /// Writes lanes to `row`, as far as it goes.
     fn give<V: Lanes>(lanes: V, row: &mut [Self]);
+    /// Filters across two edges in line (8.8.5).
+    #[inline(always)]
+    fn filter<V: Lanes>(has: V::Has, plane: &mut Plane<Self>, edges: Pair<'_>, bit_depth: u32) {
+        loopfilter::filter_words::<Self, V>(has, plane, edges, bit_depth);
+    }
     /// An interpolation filter (8.5.2.4) over a block, one way.
     #[inline]
     fn eight_tap(block: Block<'_, Self>, max: i32) {
@@ -79,6 +85,12 @@ impl Sample for u8 {
     #[inline(always)]
     fn give<V: Lanes>(lanes: V, row: &mut [Self]) {
         put_eight(row, lanes.bytes());
+    }
+
+    #[inline(always)]
+    fn filter<V: Lanes>(has: V::Has, plane: &mut Plane<Self>, edges: Pair<'_>, _: u32) {
+        let stride = plane.stride;
+        loopfilter::filter_bytes::<V>(has, &mut plane.data, stride, edges);
     }
 
     #[inline]

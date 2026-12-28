@@ -5,7 +5,8 @@
 //! bits, in arrays of four and in 64 bits, against the
 //! butterflies of the specification, for every size and type, with coefficients as large as
 //! a conformant stream's; and the interpolation filters over a block of samples of 8 bits,
-//! across and down, with every filter's taps.
+//! across and down, with every filter's taps; and the loop filter for samples of 8 bits, which
+//! takes two edges of eight places at once where they lie in the plane.
 
 #![no_main]
 
@@ -16,7 +17,24 @@ fuzz_target!(|data: &[u8]| {
     let Some((&[kind, a, b, c], rest)) = data.split_first_chunk::<4>() else {
         return;
     };
-    if kind % 3 == 2 {
+    if kind % 4 == 3 {
+        let mut samples = [c; twins::SQUARE * twins::SQUARE];
+        samples.iter_mut().zip(rest).for_each(|(to, &s)| *to = s);
+        // Samples near one another, so that the wide filters run too.
+        if a & 32 != 0 {
+            samples.iter_mut().for_each(|s| *s = 100 + (*s & 3));
+        }
+        let limits = [b, b.rotate_left(3) ^ c].map(|k| {
+            let (lvl, limit) = (k & 63, 1 + (k >> 3) % 63);
+            [limit, 2 * (lvl + 2) + limit, lvl >> 4]
+        });
+        let reaches = [a & 3, (a >> 2) & 3];
+        let [vector, plain, worded] = twins::edges(&samples, a & 16 != 0, reaches, limits);
+        assert_eq!(vector, plain);
+        assert_eq!(plain, worded);
+        return;
+    }
+    if kind % 4 == 2 {
         // A block of up to 16 by 16 filtered across or down, from rows 24 apart or, as
         // between the two filters of a block, from rows that end where the block does.
         let size = [1 + usize::from(a & 15), 1 + usize::from(a >> 4)];
@@ -32,7 +50,7 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(plain, worded);
         return;
     }
-    if kind % 3 == 0 {
+    if kind % 4 == 0 {
         let bit_depth = [8, 10, 12][usize::from(a % 3)];
         let max = (1i32 << bit_depth) - 1;
         let mut samples = [[0i16; 8]; 16];

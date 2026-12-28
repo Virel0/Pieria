@@ -10,6 +10,7 @@ use std::arch::x86_64::{
     _mm_unpacklo_epi64,
 };
 
+pub(crate) mod bytes;
 pub(crate) mod taps;
 
 use super::{Both, Job, Lanes, Work};
@@ -92,6 +93,7 @@ fn store_words(v: __m128i) -> [u16; 8] {
 
 impl Lanes for Words {
     type Has = Sse41;
+    type Sixteen = bytes::Sixteen;
 
     #[inline(always)]
     fn splat(has: Sse41, v: i16) -> Self {

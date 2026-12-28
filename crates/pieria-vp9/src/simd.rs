@@ -9,6 +9,8 @@
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod aarch64;
+pub(crate) mod bytes;
+pub(crate) mod window;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 
@@ -19,6 +21,8 @@ use crate::transform::num::Num;
 pub(crate) trait Lanes: Copy {
     /// What says the processor has the instructions.
     type Has: Copy;
+    /// Sixteen lanes of a byte with the same instructions.
+    type Sixteen: bytes::Bytes<Has = Self::Has, Half = Self>;
     /// `v` in every lane.
     fn splat(has: Self::Has, v: i16) -> Self;
     /// The sums, wrapping.
@@ -60,6 +64,7 @@ pub(crate) trait Lanes: Copy {
 /// The twin: arrays of eight.
 impl Lanes for [i16; 8] {
     type Has = ();
+    type Sixteen = [u8; 16];
 
     #[inline(always)]
     fn splat((): (), v: i16) -> Self {

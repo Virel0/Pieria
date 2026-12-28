@@ -143,4 +143,16 @@ impl Grid {
     pub(crate) fn get(&self, row: usize, col: usize) -> Option<&Mi> {
         self.column(col)?.get(row, col)
     }
+
+    /// The blocks from (`row`, `col`) to the end of the row of their tile column; none
+    /// outside the frame.
+    #[inline]
+    pub(crate) fn run(&self, row: usize, col: usize) -> &[Mi] {
+        let run = self.column(col).and_then(|column| {
+            let width = column.end - column.start;
+            let from = row * width + col.checked_sub(column.start)?;
+            column.cells.get(from..(row + 1) * width)
+        });
+        run.unwrap_or_default()
+    }
 }
