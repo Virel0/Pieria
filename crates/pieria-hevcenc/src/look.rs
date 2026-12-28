@@ -138,9 +138,9 @@ struct Part {
 /// of the quantiser, for what the pictures `after` it are predicted from it: what a block
 /// costs and what later blocks hand back to it goes on to where it is predicted from, by the
 /// share that prediction saves (Yang, Zhu, Fan and Peng 2013 for how far a loss goes on), and
-/// a block is coded two steps finer for each doubling of what it is worth, up to six: on
-/// twenty seconds of film at 1 Mbit/s that gained 0.17 dB of SSIM and one step 0.1, and at
-/// 2.5 Mbit/s neither changed it by more than 0.05.
+/// a block is coded a step finer for each doubling of what it is worth, up to four. On a
+/// minute of film that gained 0.10 dB of SSIM at 1 Mbit/s and 0.09 at 2.5 for 1 % more bits or
+/// none; two steps a doubling up to six gained 0.07 and nothing.
 pub(crate) fn finer(first: &Look, after: &[&Look]) -> Vec<u8> {
     let count = first.parts.len();
     let across = first.across.max(1);
@@ -176,10 +176,9 @@ pub(crate) fn finer(first: &Look, after: &[&Look]) -> Vec<u8> {
                     got += handed.get(at).copied().unwrap_or(0);
                 }
             }
-            // Twice the binary logarithm of 1 + got / own, in whole steps.
-            let ratio = (own + got) * 16 / own.max(1);
-            let steps = (ratio * ratio / 256).max(1).ilog2();
-            out.push(steps.min(6) as u8);
+            // The binary logarithm of 1 + got / own, in whole steps.
+            let steps = ((own + got) / own.max(1)).max(1).ilog2();
+            out.push(steps.min(4) as u8);
         }
     }
     out
