@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
 pub use chapter_tags::chapters;
+pub use pictures::{Picture, pictures};
 
 mod chapter_tags;
 mod id3;

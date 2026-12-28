@@ -22,6 +22,13 @@ const MEANT: &[(&str, &str)] = &[
     // Half a second that says it lasts two days.
     ("stereo-q-1.mka", "lasts another time than it says"),
     ("stereo-q-1.mka", "stream 0 stops early"),
+    // A few words in place of each font.
+    ("cover.mka", "stream 2, font/ttf, is Text"),
+    (
+        "text-tracks.mkv",
+        "stream 5, application/x-truetype-font, is Text",
+    ),
+    ("text-tracks.mkv", "stream 6, font/otf, is Text"),
 ];
 
 /// What a report says that a host might look twice at.
@@ -44,6 +51,14 @@ fn raised(r: &Report) -> Vec<String> {
     }
     for b in r.unaccounted.iter().flatten() {
         out.push(format!("has {b:?}"));
+    }
+    for a in r.attachments.iter().flatten() {
+        if a.type_fits == Some(false) || a.extension_fits == Some(false) {
+            out.push(format!(
+                "stream {}, {}, is {:?}",
+                a.index, a.claimed_type, a.kind
+            ));
+        }
     }
     for e in r.empty.iter().flatten() {
         out.push(format!("has {e:?}"));

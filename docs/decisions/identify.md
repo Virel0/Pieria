@@ -33,6 +33,10 @@ wasn't or couldn't be checked.
 - **Zeros.** `empty` lists stretches of a megabyte or more of zeros outside padding, which a download
   leaves for the pieces it lacks. By default only those that end the file are found. Files of
   uncompressed sound aren't looked at, since silence is zeros too.
+- **Attachments.** `attachments` lists the files attached to a Matroska file and the pictures in a FLAC,
+  MP3 or MP4 file, up to 1,000: the type each claims, what its first bytes say it is, and whether
+  the two agree (`type_fits`) and its name's extension does (`extension_fits`). Any font fits any
+  font's type, since writers mix them up. A type not known here gives `null`.
 - **How much is read.** By default the start and the end, which `read` gives as `start_and_end`; with
   `--full`, everything. Raw audio files whose length only their frames tell are read whole in both,
   as `probe` reads them.

@@ -51,6 +51,32 @@ pub struct Report {
     /// Stretches of a megabyte or more of zeros outside padding in a media file, or one of no known
     /// kind, as a download leaves the pieces it lacks; `None` where they weren't looked for.
     pub empty: Option<Vec<Empty>>,
+    /// The files attached to a media file and its cover pictures, in `pieria probe`'s order, the
+    /// first thousand of them; `None` where they couldn't be read.
+    pub attachments: Option<Vec<Attached>>,
+}
+
+/// A file attached to a media file, or a cover picture: what it is next to what it claims to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Attached {
+    /// Its place among the streams, as `pieria probe` numbers it.
+    pub index: usize,
+    /// Its file name, or a music file's picture's description, often empty.
+    pub name: String,
+    /// The media type the file gives it, such as `font/ttf`.
+    pub claimed_type: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// What its bytes are.
+    pub kind: Kind,
+    /// What such files are for.
+    pub group: Group,
+    /// Whether that's what the media type says, if it's one known here. Any font fits any font's
+    /// type, as writers mix them up.
+    pub type_fits: Option<bool>,
+    /// Whether files of this kind have its name's extension, if it's one known here.
+    pub extension_fits: Option<bool>,
 }
 
 /// A block of data in a media file that no stream or header accounts for.

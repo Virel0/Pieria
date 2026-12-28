@@ -364,6 +364,42 @@ impl Kind {
         }
         known.then_some(false)
     }
+
+    /// Whether a file of this kind is what `media_type` says; `None` for a type not known here.
+    /// The types' names are IANA's and those writers used before there were any.
+    pub(crate) fn fits_type(self, media_type: &str) -> Option<bool> {
+        let media_type = media_type.trim().to_ascii_lowercase();
+        let one = |kind| Some(self == kind);
+        match media_type.as_str() {
+            "image/jpeg" | "image/jpg" | "image/pjpeg" => one(Self::Jpeg),
+            "image/png" | "image/x-png" => one(Self::Png),
+            "image/gif" => one(Self::Gif),
+            "image/webp" => one(Self::WebP),
+            "image/bmp" | "image/x-ms-bmp" | "image/x-bmp" => one(Self::Bmp),
+            "image/tiff" => one(Self::Tiff),
+            "image/avif" => one(Self::Avif),
+            "image/svg+xml" => one(Self::Svg),
+            "image/heic" | "image/heif" => one(Self::Heif),
+            "application/pdf" => one(Self::Pdf),
+            "application/zip" => one(Self::Zip),
+            "application/x-truetype-font"
+            | "application/x-font-ttf"
+            | "application/x-font-truetype"
+            | "application/x-font-otf"
+            | "application/x-font-opentype"
+            | "application/x-font"
+            | "application/font-sfnt"
+            | "application/font-woff"
+            | "application/vnd.ms-opentype" => Some(self.group() == Group::Font),
+            t if t.starts_with("font/") => Some(self.group() == Group::Font),
+            t if t.starts_with("image/") => Some(self.group() == Group::Picture),
+            // Anything written out, but not a script or a shortcut, which are text too.
+            t if t.starts_with("text/") => {
+                Some(matches!(self.group(), Group::Text | Group::Subtitle))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What a file named with `extension`, in lower case, says it's for.

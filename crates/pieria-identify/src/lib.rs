@@ -1,6 +1,6 @@
 //! Saying what a file really is, for a host to look at before it keeps one: what its bytes are,
-//! whether that fits its name, whether a media file is all there, and what in one belongs to
-//! none of its streams.
+//! whether that fits its name, whether a media file is all there, what in one belongs to none
+//! of its streams, and what its attachments are.
 //!
 //! [`identify`] reports facts and decides nothing (`docs/decisions/identify.md`): it knows no
 //! malware and calls nothing safe. It takes the containers Pieria reads from
@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod attached;
 mod frames;
 mod kind;
 mod part;
@@ -25,7 +26,7 @@ use pieria_core::{Error, Limits, Source};
 use pieria_probe::{Codec, probe};
 
 pub use kind::{Group, Kind};
-pub use report::{Block, Depth, Empty, Place, Report, SCHEMA, StreamEnd, Whole};
+pub use report::{Attached, Block, Depth, Empty, Place, Report, SCHEMA, StreamEnd, Whole};
 
 use part::Part;
 use stray::Stray;
@@ -54,7 +55,7 @@ pub fn identify<S: Source + ?Sized>(
     if kind == Kind::Text && named.and_then(|e| Kind::Script.fits(e)) == Some(true) {
         kind = Kind::Script;
     }
-    let (mut whole, mut unaccounted, mut empty) = (None, None, None);
+    let (mut whole, mut unaccounted, mut empty, mut attachments) = (None, None, None, None);
     if let Some((at, report)) = &media {
         let file = Part::new(source, *at, size);
         let mut stray = Stray::new(&file, *at, depth, limits);
@@ -69,6 +70,8 @@ pub fn identify<S: Source + ?Sized>(
             before.block(Place::Before, stray::tags_end(source, 0)?.min(*at), *at)?;
             unaccounted = Some([before.blocks(), stray.blocks()].concat());
         }
+        let found = attached::attachments(&file, report, limits);
+        attachments = checked(found, &mut error)?;
     } else if matches!(kind, Kind::Unknown) || kind.group() == Group::Media {
         // What a download has yet to fill in is often what the probe needed.
         empty = Some(Stray::new(source, 0, depth, limits).empty()?);
@@ -91,6 +94,7 @@ pub fn identify<S: Source + ?Sized>(
         whole,
         unaccounted,
         empty,
+        attachments,
     })
 }
 
