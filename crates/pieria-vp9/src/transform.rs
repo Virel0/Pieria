@@ -1,11 +1,13 @@
 //! The inverse transforms (8.7).
 
+mod add;
 #[cfg(any(test, feature = "twins"))]
 pub(crate) mod book;
 pub(crate) mod fast;
 pub(crate) mod num;
 
-use crate::simd::{self, Work};
+use crate::picture::Sample;
+use crate::simd::{self, Both, Lanes, Work};
 use num::Num;
 
 /// A 2D inverse transform, as work on numbers of whichever kind runs it.
@@ -40,5 +42,25 @@ pub(crate) fn inverse(job: Inverse<'_>, bit_depth: u32) {
         simd::work(job);
     } else {
         job.run::<i64>(());
+    }
+}
+
+/// A 2D inverse transform at 8 bits a sample, added to the samples it is for.
+pub(crate) struct InverseAdd<'a, 'd, T> {
+    pub(crate) job: Inverse<'a>,
+    /// The samples from the block's first on, rows `stride` apart.
+    pub(crate) dst: &'d mut [T],
+    pub(crate) stride: usize,
+    /// The largest sample.
+    pub(crate) max: i32,
+}
+
+impl<T: Sample> Both for InverseAdd<'_, '_, T> {
+    #[inline(always)]
+    fn run<V>(self, has: <V as Lanes>::Has)
+    where
+        V: Lanes + Num<Has = <V as Lanes>::Has>,
+    {
+        add::inverse_add::<V, T>(has, &self.job, (self.dst, self.stride), self.max);
     }
 }

@@ -62,6 +62,14 @@ fuzz_target!(|data: &[u8]| {
         *slot = value % most;
     }
     let energy: i64 = block.iter().map(|&v| i64::from(v.abs())).sum();
+    let mut dst = vec![c; n0 * n0];
+    dst.iter_mut().zip(rest.iter().rev()).for_each(|(to, &s)| *to = s);
+    let shape = (n, tx_type, lossless, rows);
+    let [added, plainly, as_worded] = twins::transform_add(&block, shape, &dst);
+    assert_eq!(added, plainly);
+    if energy < 1 << 13 {
+        assert_eq!(plainly, as_worded);
+    }
     let [vector, plain, wide, worded] = twins::transform(&block, n, tx_type, lossless, rows);
     assert_eq!(vector, plain);
     assert_eq!(wide, worded);

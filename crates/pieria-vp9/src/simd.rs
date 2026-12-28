@@ -225,6 +225,35 @@ pub(crate) fn work_twin<W: Work>(work: W) {
     work.run::<[i16; 8]>(());
 }
 
+/// Work on lanes that are numbers of the transforms too.
+pub(crate) trait Both {
+    /// Does the work on lanes of type `V`. To be inlined, so that it is compiled for the
+    /// instructions they use.
+    fn run<V>(self, has: <V as Lanes>::Has)
+    where
+        V: Lanes + Num<Has = <V as Lanes>::Has>;
+}
+
+/// Runs `work` on vector registers if the processor has them, on arrays otherwise.
+pub(crate) fn both<B: Both>(work: B) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(has) = x86::Sse41::ask() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { x86::both(work, has) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { aarch64::both(work, has) };
+    }
+    both_twin(work);
+}
+
+/// [`both`] in plain Rust.
+pub(crate) fn both_twin<B: Both>(work: B) {
+    work.run::<[i16; 8]>(());
+}
+
 /// The interpolation filters' sums for a block of samples of 8 bits
 /// ([`crate::inter::taps`]), sixteen places at once where the processor has the
 /// instructions.

@@ -9,7 +9,7 @@ use crate::loopfilter::lanes::{self, LINES};
 use crate::loopfilter::lines::{self, Strength};
 use crate::simd::{self, Job, Lanes, Work};
 use crate::tables::filters::SUBPEL_FILTERS;
-use crate::transform::{Inverse, book};
+use crate::transform::{Inverse, InverseAdd, book};
 
 /// Filters lanes of whichever kind runs it.
 struct Filter<'a> {
@@ -139,5 +139,44 @@ pub fn eight_tap(
     simd::eight_tap(block(from, taps, &mut vector, size));
     taps::plain(block(from, taps, &mut plain, size));
     taps::worded(block(from, taps, &mut worded, size), 255);
+    [vector, plain, worded]
+}
+
+/// The 2D inverse transform of `block` (as [`transform`] takes it) added to the samples of
+/// 8 bits `dst`, rows `1 << n` apart: in registers, in arrays, and as the specification
+/// words it, held to bytes. The first two always agree; all three for the coefficients of a
+/// conformant stream.
+pub fn transform_add(
+    block: &[i32],
+    (n, tx_type, lossless, rows): (usize, u8, bool, usize),
+    dst: &[u8],
+) -> [Vec<u8>; 3] {
+    fn adding<'a, 'd>(
+        block: &'a mut [i32],
+        (n, tx_type, lossless, rows): (usize, u8, bool, usize),
+        dst: &'d mut [u8],
+    ) -> InverseAdd<'a, 'd, u8> {
+        InverseAdd {
+            job: Inverse {
+                block,
+                n,
+                tx_type,
+                lossless,
+                rows,
+            },
+            dst,
+            stride: 1 << n,
+            max: 255,
+        }
+    }
+    let shape = (n, tx_type, lossless, rows);
+    let mut scratch = block.to_vec();
+    let (mut vector, mut plain, mut worded) = (dst.to_vec(), dst.to_vec(), dst.to_vec());
+    simd::both(adding(&mut scratch, shape, &mut vector));
+    simd::both_twin(adding(&mut scratch, shape, &mut plain));
+    book::inverse(&mut scratch, n, tx_type, lossless);
+    for (out, &residual) in worded.iter_mut().zip(&scratch) {
+        *out = (i32::from(*out) + residual).clamp(0, 255) as u8;
+    }
     [vector, plain, worded]
 }

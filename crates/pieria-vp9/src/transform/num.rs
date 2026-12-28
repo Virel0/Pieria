@@ -25,7 +25,7 @@ pub(crate) trait Num: Copy {
     fn add(self, other: Self) -> Self;
     fn sub(self, other: Self) -> Self;
     /// The arithmetic shift right.
-    fn shr(self, n: u32) -> Self;
+    fn shift(self, n: u32) -> Self;
     /// `self * c + other * d`, the factors cosines of 15 bits and a sign.
     fn madd(self, other: Self, c: i32, d: i32) -> Self::Wide;
     fn wide_add(a: Self::Wide, b: Self::Wide) -> Self::Wide;
@@ -35,7 +35,7 @@ pub(crate) trait Num: Copy {
     /// `Round2( self, n )`.
     #[inline(always)]
     fn round(self, has: Self::Has, n: u32) -> Self {
-        self.add(Self::splat(has, 1 << (n - 1))).shr(n)
+        self.add(Self::splat(has, 1 << (n - 1))).shift(n)
     }
 }
 
@@ -75,7 +75,7 @@ macro_rules! one {
             }
 
             #[inline(always)]
-            fn shr(self, n: u32) -> Self {
+            fn shift(self, n: u32) -> Self {
                 self >> n
             }
 
@@ -153,7 +153,7 @@ impl Num for [i16; 8] {
     }
 
     #[inline(always)]
-    fn shr(self, n: u32) -> Self {
+    fn shift(self, n: u32) -> Self {
         self.map(|a| a >> n)
     }
 

@@ -12,7 +12,7 @@ use std::arch::aarch64::{
 
 pub(crate) mod taps;
 
-use super::{Job, Lanes, Work};
+use super::{Both, Job, Lanes, Work};
 use crate::transform::num::Num;
 
 /// That the processor has NEON: nothing but asking it ([`Neon::ask`]) makes one, as the
@@ -217,14 +217,10 @@ impl Lanes for Words {
 /// [`super::work`].
 #[target_feature(enable = "neon")]
 pub(super) fn work<W: Work>(work: W, has: Neon) {
-    work.run::<Oct>(has);
+    work.run::<Words>(has);
 }
 
-/// Eight lanes of 16 bits, for the transforms.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Oct(int16x8_t, Neon);
-
-impl Num for Oct {
+impl Num for Words {
     type Has = Neon;
     type Wide = [int32x4_t; 2];
     const LANES: usize = 8;
@@ -241,7 +237,7 @@ impl Num for Oct {
         let mut eight = [0i32; 8];
         eight.iter_mut().zip(from).for_each(|(lane, &v)| *lane = v);
         let [low, high] = *eight.as_chunks::<4>().0 else {
-            return Self::splat(has, 0);
+            return <Self as Num>::splat(has, 0);
         };
         // SAFETY: as in `splat`; each array holds the 16 bytes read.
         let narrowed = unsafe {
@@ -279,12 +275,8 @@ impl Num for Oct {
     }
 
     #[inline(always)]
-    fn shr(self, n: u32) -> Self {
-        // SAFETY: as in `splat`. A shift left by a negative count is a shift right.
-        Self(
-            unsafe { vshlq_s16(self.0, vdupq_n_s16(-(n as i16))) },
-            self.1,
-        )
+    fn shift(self, n: u32) -> Self {
+        Lanes::shr(self, n)
     }
 
     #[inline(always)]
@@ -328,4 +320,10 @@ impl Num for Oct {
         };
         Self(narrowed, has)
     }
+}
+
+/// [`super::both`].
+#[target_feature(enable = "neon")]
+pub(super) fn both<B: Both>(work: B, has: Neon) {
+    work.run::<Words>(has);
 }

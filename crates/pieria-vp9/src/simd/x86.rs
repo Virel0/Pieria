@@ -12,7 +12,7 @@ use std::arch::x86_64::{
 
 pub(crate) mod taps;
 
-use super::{Job, Lanes, Work};
+use super::{Both, Job, Lanes, Work};
 use crate::transform::num::Num;
 
 /// That the processor has SSE4.1: nothing but asking it ([`Sse41::ask`]) makes one, as the
@@ -214,12 +214,8 @@ impl Lanes for Words {
 /// [`super::work`].
 #[target_feature(enable = "sse4.1")]
 pub(super) fn work<W: Work>(work: W, has: Sse41) {
-    work.run::<Oct>(has);
+    work.run::<Words>(has);
 }
-
-/// Eight lanes of 16 bits, for the transforms.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Oct(__m128i, Sse41);
 
 /// The low 16 bits of each of two registers' four numbers of 32 bits.
 #[inline]
@@ -229,7 +225,7 @@ fn low_words(low: __m128i, high: __m128i) -> __m128i {
     _mm_unpacklo_epi64(_mm_shuffle_epi8(low, pick), _mm_shuffle_epi8(high, pick))
 }
 
-impl Num for Oct {
+impl Num for Words {
     type Has = Sse41;
     type Wide = [__m128i; 2];
     const LANES: usize = 8;
@@ -246,7 +242,7 @@ impl Num for Oct {
         let mut eight = [0i32; 8];
         eight.iter_mut().zip(from).for_each(|(lane, &v)| *lane = v);
         let [low, high] = *eight.as_chunks::<4>().0 else {
-            return Self::splat(has, 0);
+            return <Self as Num>::splat(has, 0);
         };
         // SAFETY: as in `splat`; each array holds the 16 bytes read, and the loads need no
         // alignment.
@@ -287,12 +283,8 @@ impl Num for Oct {
     }
 
     #[inline(always)]
-    fn shr(self, n: u32) -> Self {
-        // SAFETY: as in `splat`.
-        Self(
-            unsafe { _mm_sra_epi16(self.0, _mm_cvtsi32_si128(n as i32)) },
-            self.1,
-        )
+    fn shift(self, n: u32) -> Self {
+        Lanes::shr(self, n)
     }
 
     #[inline(always)]
@@ -336,4 +328,10 @@ impl Num for Oct {
         };
         Self(narrowed, has)
     }
+}
+
+/// [`super::both`].
+#[target_feature(enable = "sse4.1")]
+pub(super) fn both<B: Both>(work: B, has: Sse41) {
+    work.run::<Words>(has);
 }

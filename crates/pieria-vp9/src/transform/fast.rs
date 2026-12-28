@@ -315,13 +315,13 @@ impl<N: Num> Arrays<N> {
     /// The inverse Walsh-Hadamard transform process (8.7.1.10).
     #[inline(always)]
     fn wht(&mut self, shift: u32) {
-        let mut a = self.get(0).shr(shift);
-        let mut c = self.get(1).shr(shift);
-        let mut d = self.get(2).shr(shift);
-        let mut b = self.get(3).shr(shift);
+        let mut a = self.get(0).shift(shift);
+        let mut c = self.get(1).shift(shift);
+        let mut d = self.get(2).shift(shift);
+        let mut b = self.get(3).shift(shift);
         a = a.add(c);
         d = d.sub(b);
-        let e = a.sub(d).shr(1);
+        let e = a.sub(d).shift(1);
         b = e.sub(b);
         c = e.sub(c);
         a = a.sub(b);
@@ -335,7 +335,7 @@ impl<N: Num> Arrays<N> {
 
 /// Which 1D transform a pass runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Dct,
     Adst,
     /// The Walsh-Hadamard transform, with its shift.
@@ -345,7 +345,7 @@ enum Kind {
 /// One 1D transform of `1 << n` numbers, or one in each lane: read with `read`, by place,
 /// and each result rounded by `round` bits handed to `write`.
 #[inline(always)]
-fn pass<N: Num>(
+pub(super) fn pass<N: Num>(
     has: N::Has,
     (n, kind, round): (usize, Kind, u32),
     read: impl Fn(usize) -> N,
@@ -393,7 +393,7 @@ fn pass<N: Num>(
 
 /// `Round2( Round2( x * cos64( 16 ), 14 ), round )`: what one coefficient alone becomes
 /// through a DCT, each butterfly it passes turning by a quarter.
-fn alone(x: i32, round: u32) -> i32 {
+pub(super) fn alone(x: i32, round: u32) -> i32 {
     let turned = (i64::from(x) * i64::from(COS64_LOOKUP[16]) + (1 << 13)) >> 14;
     if round == 0 {
         turned as i32

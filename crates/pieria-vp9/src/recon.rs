@@ -7,12 +7,13 @@ use crate::grid::{Column, Grid, Mi};
 use crate::inter::{self, Bounds, Scale, Scratch, Shape};
 use crate::intra::{self, Edges};
 use crate::picture::{Picture, Sample, Shared};
+use crate::simd;
 use crate::tables::quant::{AC_QLOOKUP, DC_QLOOKUP};
 use crate::tables::sizes as t;
 use crate::tape::Tape;
 use crate::tile::tokens::{plane_4x4, scan_of, tx_type_of, uv_tx_size};
 use crate::tile::{BLOCK_8X8, BLOCK_64X64};
-use crate::transform::{self, Inverse};
+use crate::transform::{self, Inverse, InverseAdd};
 use crate::util::{at, idx, pair, row};
 
 /// What a frame is reconstructed under.
@@ -243,7 +244,7 @@ impl<T: Sample> Recon<'_, T> {
         let Some(block) = self.block.get_mut(..n * n) else {
             return;
         };
-        block.fill(0);
+        // The block is all zeros between transform blocks.
         let [dc, ac] = row(
             row(&self.quant, usize::from(b.segment)),
             usize::from(b.plane > 0),
@@ -258,20 +259,36 @@ impl<T: Sample> Recon<'_, T> {
             }
             last = last.max(usize::from(pos));
         }
-        let rows = (last >> (b.tx + 2)) + 1;
         let job = Inverse {
             block,
             n: b.tx + 2,
             tx_type: b.tx_type,
             lossless: self.lossless,
-            rows,
-        };
-        transform::inverse(job, cur.bit_depth);
-        let Some(block) = self.block.get(..n * n) else {
-            return;
+            rows: (last >> (b.tx + 2)) + 1,
         };
         let max = (1 << cur.bit_depth) - 1;
         let Some(samples) = cur.planes.get_mut(b.plane) else {
+            return;
+        };
+        if cur.bit_depth == 8 {
+            let stride = samples.stride;
+            let dst = samples.rest_mut(b.x, b.y);
+            simd::both(InverseAdd {
+                job,
+                dst,
+                stride,
+                max,
+            });
+            // The transform left the coefficients where they were.
+            for &pos in scan.iter().take(coefs.len()) {
+                if let Some(slot) = self.block.get_mut(usize::from(pos)) {
+                    *slot = 0;
+                }
+            }
+            return;
+        }
+        transform::inverse(job, cur.bit_depth);
+        let Some(block) = self.block.get_mut(..n * n) else {
             return;
         };
         for (out, residual) in samples.rows_mut(b.x, b.y).zip(block.chunks_exact(n)) {
@@ -279,6 +296,7 @@ impl<T: Sample> Recon<'_, T> {
                 *out = T::of(out.get().wrapping_add(residual).clamp(0, max));
             }
         }
+        block.fill(0);
     }
 
     /// The motion vector selection process (8.5.2.1).
