@@ -91,6 +91,15 @@ impl Shape {
                 "a frame rate of zero, or more than three B pictures in a row",
             ));
         }
+        let too_much = Error::Unsupported {
+            at: 0,
+            what: "pictures larger or faster than level 6.2 holds",
+        };
+        // Before anything is multiplied: no side is longer than the root of 8 times the most
+        // samples a level holds (A.4.1).
+        if width.max(height) > 16_888 {
+            return Err(too_much);
+        }
         let coded = size.map(|s| s.div_ceil(8) * 8);
         let samples = u64::from(coded[0]) * u64::from(coded[1]);
         // Samples a second, rounded up.
@@ -100,10 +109,7 @@ impl Shape {
             samples <= most && a_second <= most_a_second && side * side <= 8 * most
         };
         let Some(&(level, ..)) = LEVELS.iter().find(holds) else {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "pictures larger or faster than level 6.2 holds",
-            });
+            return Err(too_much);
         };
         limits.allocation(samples * 2 * u64::from(depth.div_ceil(8)), 0)?;
         Ok(Self {

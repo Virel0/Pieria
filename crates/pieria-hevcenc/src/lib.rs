@@ -5,7 +5,7 @@
 //! 8 or 10 bits) and gives it back [`Coded`] as an access unit of the byte stream format, in
 //! coding order. An IDR picture comes where one is asked for; the others are P pictures with up
 //! to three B pictures between them. [`Settings::rate`] is a constant quantiser. Main and
-//! Main 10 profiles: coding units of 8 to 32 samples, every intra mode, merged and searched
+//! Main 10 profiles: coding units of 8 to 64 samples, every intra mode, merged and searched
 //! motion at quarter samples from one picture a list, transforms of 4 to 32, and the deblocking
 //! filter.
 //!

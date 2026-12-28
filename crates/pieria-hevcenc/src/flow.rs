@@ -39,6 +39,20 @@ struct State<T> {
     jobs: VecDeque<Arc<Job<T>>>,
     /// Whether the encoder is gone.
     closed: bool,
+    /// Whether a thread stopped in the middle of its work, so that the job can't end.
+    failed: bool,
+}
+
+/// Closes a flow as failed if its thread stops in the middle of its work.
+struct Watch<'a, T: Sample>(&'a Flow<T>);
+
+impl<T: Sample> Drop for Watch<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            lock(&self.0.state).failed = true;
+            self.0.close();
+        }
+    }
 }
 
 impl<T: Sample> Job<T> {
@@ -166,6 +180,7 @@ impl<T: Sample> Flow<T> {
             state: Mutex::new(State {
                 jobs: VecDeque::new(),
                 closed: false,
+                failed: false,
             }),
             wake: Condvar::new(),
         }
@@ -183,9 +198,15 @@ impl<T: Sample> Flow<T> {
         self.wake.notify_all();
     }
 
+    /// Whether a thread stopped in the middle of its work.
+    pub(crate) fn failed(&self) -> bool {
+        lock(&self.state).failed
+    }
+
     /// Codes rows until `enough` says so, as it is asked whenever something changed, or until
     /// the flow is closed.
     pub(crate) fn work(&self, enough: impl Fn() -> bool) {
+        let _watch = Watch(self);
         let wake = || {
             drop(lock(&self.state));
             self.wake.notify_all();
@@ -221,3 +242,6 @@ impl<T: Sample> Flow<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

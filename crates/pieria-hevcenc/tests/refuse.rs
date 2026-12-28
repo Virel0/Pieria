@@ -61,6 +61,17 @@ fn settings_that_cannot_be_coded_are_refused() {
         ..GOOD
     }));
     // Past the largest level's pictures, and past its samples a second.
+    for [width, height] in [
+        [u32::MAX - 1, u32::MAX - 1],
+        [u32::MAX - 1, 16],
+        [16, 16890],
+    ] {
+        assert!(unsupported(Settings {
+            width,
+            height,
+            ..GOOD
+        }));
+    }
     assert!(unsupported(Settings {
         width: 16384,
         height: 8192,

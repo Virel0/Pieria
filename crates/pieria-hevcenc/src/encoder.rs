@@ -246,15 +246,21 @@ impl<T: Sample> Core<'_, T> {
             number,
             key: key || number == 0,
         });
-        self.plan(false);
-        Ok(())
+        self.plan(false)
     }
 
     fn finish(&mut self) -> Result<(), Error> {
-        self.plan(true);
+        self.plan(true)?;
         let coding = &self.coding;
-        self.flow
-            .work(|| coding.iter().all(|p| p.coded() && p.whole()));
+        self.work_until(|| coding.iter().all(|p| p.coded() && p.whole()))
+    }
+
+    /// Codes until `enough` says so.
+    fn work_until(&self, enough: impl Fn() -> bool) -> Result<(), Error> {
+        self.flow.work(enough);
+        if self.flow.failed() {
+            return Err(Error::Thread);
+        }
         Ok(())
     }
 
@@ -285,13 +291,13 @@ impl<T: Sample> Core<'_, T> {
 
     /// Starts coding the pictures that wait, as far as their kinds are settled: all of them at
     /// the `end`.
-    fn plan(&mut self, end: bool) {
+    fn plan(&mut self, end: bool) -> Result<(), Error> {
         loop {
             let Some(first) = self.waiting.front() else {
-                return;
+                return Ok(());
             };
             if first.key {
-                self.group(1);
+                self.group(1)?;
                 continue;
             }
             // The pictures up to the next one others are predicted from.
@@ -299,18 +305,18 @@ impl<T: Sample> Core<'_, T> {
             let until_key = self.waiting.iter().position(|w| w.key);
             let count = until_key.unwrap_or(self.waiting.len()).min(most);
             if count < most && until_key.is_none() && !end {
-                return;
+                return Ok(());
             }
-            self.group(count);
+            self.group(count)?;
         }
     }
 
     /// Codes the next `count` pictures: the last as a key or P picture, and before it the ones
     /// between as B pictures, the middle one of three first.
-    fn group(&mut self, count: usize) {
+    fn group(&mut self, count: usize) -> Result<(), Error> {
         let mut group: Vec<Waiting<T>> = self.waiting.drain(..count).collect();
         let Some(last) = group.pop() else {
-            return;
+            return Ok(());
         };
         let Rate::Quantiser(qp) = self.settings.rate;
         let before = self.anchor.clone();
@@ -335,14 +341,14 @@ impl<T: Sample> Core<'_, T> {
                 .collect(),
             qp: if last.key { qp.saturating_sub(3) } else { qp },
         };
-        let after = self.start(last, header, [past.cloned(), None]);
+        let after = self.start(last, header, [past.cloned(), None])?;
         self.anchor = Some(Arc::clone(&after));
         let Some(before) = before else {
-            return;
+            return Ok(());
         };
         let middle = (group.len() == 3).then(|| group.remove(1));
         let delta = |p: &Arc<Picture<T>>, order: i32| p.header.order.wrapping_sub(order);
-        let middle = middle.map(|waiting| {
+        let middle = middle.map(|waiting| -> Result<_, Error> {
             let at = order(waiting.number, key);
             let kept = [&before, &after].map(|p| Kept {
                 delta: delta(p, at),
@@ -362,6 +368,7 @@ impl<T: Sample> Core<'_, T> {
                 [Some(Arc::clone(&before)), Some(Arc::clone(&after))],
             )
         });
+        let middle = middle.transpose()?;
         for waiting in group {
             let at = order(waiting.number, key);
             // The pictures before and after it, nearest first; the far ones are kept only
@@ -400,8 +407,9 @@ impl<T: Sample> Core<'_, T> {
                 qp: (qp + 3).min(MAX_QP),
             };
             let [first, second] = refs;
-            self.start(waiting, header, [Some(first), Some(second)]);
+            self.start(waiting, header, [Some(first), Some(second)])?;
         }
+        Ok(())
     }
 
     /// Hands a picture to the threads, once fewer are in work than may be.
@@ -410,10 +418,10 @@ impl<T: Sample> Core<'_, T> {
         waiting: Waiting<T>,
         header: Header,
         refs: [Option<Arc<Picture<T>>>; 2],
-    ) -> Arc<Picture<T>> {
+    ) -> Result<Arc<Picture<T>>, Error> {
         let (coding, most) = (&self.coding, self.most);
         let in_work = || coding.iter().filter(|p| !(p.coded() && p.whole())).count();
-        self.flow.work(|| in_work() < most);
+        self.work_until(|| in_work() < most)?;
         let order = |p: &Option<Arc<Picture<T>>>| p.as_ref().map_or(0, |p| p.header.order);
         let lists = Lists {
             kind: header.kind,
@@ -427,6 +435,6 @@ impl<T: Sample> Core<'_, T> {
             picture: Arc::clone(&picture),
             refs,
         });
-        picture
+        Ok(picture)
     }
 }
