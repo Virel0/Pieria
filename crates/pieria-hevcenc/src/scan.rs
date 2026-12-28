@@ -67,6 +67,24 @@ pub(crate) fn positions(scan_idx: usize) -> &'static [[u8; 2]; 16] {
     }
 }
 
+/// The levels of a sub-block, given as its lines, in the order of `scan_idx`, and a bit for each
+/// that isn't zero.
+pub(crate) fn gathered_twin(lines: [&[i16; 4]; 4], scan_idx: usize) -> ([i16; 16], u32) {
+    let (mut out, mut there) = ([0; 16], 0);
+    if lines.iter().all(|line| **line == [0; 4]) {
+        return (out, there);
+    }
+    for (n, (to, [x, y])) in out.iter_mut().zip(positions(scan_idx)).enumerate() {
+        let line = lines.get(usize::from(*y));
+        *to = line
+            .and_then(|line| line.get(usize::from(*x)))
+            .copied()
+            .unwrap_or(0);
+        there |= u32::from(*to != 0) << n;
+    }
+    (out, there)
+}
+
 /// The order of the 4x4 sub-blocks of a transform block `1 << log2` samples across.
 pub(crate) fn sub_blocks(log2: u32, scan_idx: usize) -> &'static [[u8; 2]] {
     match (log2, scan_idx) {

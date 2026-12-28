@@ -3,6 +3,7 @@
 
 use crate::cabac::Bins;
 use crate::scan::{positions, sub_blocks, within};
+use crate::simd;
 use crate::tables::contexts::ctx;
 
 /// `sig_coeff_flag`'s context increments (9.3.4.2.5) by scan, then by which neighbouring
@@ -47,26 +48,14 @@ impl Block<'_> {
     /// Sub-block (`xs`, `ys`)'s levels in the scan's order, and a bit for each that isn't zero.
     #[inline]
     fn sub(&self, [xs, ys]: [u8; 2]) -> ([i16; 16], u32) {
-        let mut square = [[0i16; 4]; 4];
         let first = usize::from(ys) << (self.log2 + 2) | usize::from(xs) << 2;
-        let lines = self.levels.get(first..).unwrap_or_default();
-        for (to, from) in square.iter_mut().zip(lines.chunks(1 << self.log2)) {
-            if let Some(four) = from.first_chunk::<4>() {
-                *to = *four;
-            }
-        }
-        let square = square.as_flattened();
-        let mut out = [0; 16];
-        if square.iter().fold(0, |any, v| any | v) == 0 {
-            return (out, 0);
-        }
-        let mut sig = 0;
-        for (n, (to, [px, py])) in out.iter_mut().zip(positions(self.scan)).enumerate() {
-            let place = usize::from(py << 2 | px) & 15;
-            *to = square.get(place).copied().unwrap_or(0);
-            sig |= u32::from(*to != 0) << n;
-        }
-        (out, sig)
+        let mut rest = self.levels.get(first..).unwrap_or_default();
+        let lines = std::array::from_fn(|_| {
+            let line = rest.first_chunk().unwrap_or(&[0; 4]);
+            rest = rest.get(1 << self.log2..).unwrap_or_default();
+            line
+        });
+        simd::gathered(simd::level(), lines, self.scan)
     }
 }
 

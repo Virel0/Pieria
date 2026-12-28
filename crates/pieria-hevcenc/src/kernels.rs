@@ -121,6 +121,24 @@ pub fn offset(at: Set, line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u
     simd::offset(at.0, line, sides, by, out);
 }
 
+/// The sum of squared differences of two blocks of `n` samples of 8 bits, in lines of `n`.
+pub fn squares(at: Set, from: &[u8], other: &[u16], n: usize) -> u64 {
+    let other = pixels::Lines {
+        data: other,
+        stride: n,
+    };
+    let from = pixels::Lines {
+        data: from,
+        stride: n,
+    };
+    simd::squares(at.0, from, other, n)
+}
+
+/// A sub-block's levels in the order of scan `scan`, and a bit for each that isn't zero.
+pub fn gathered(at: Set, lines: [&[i16; 4]; 4], scan: usize) -> ([i16; 16], u32) {
+    simd::gathered(at.0, lines, scan)
+}
+
 /// Lines for columns of a block of `n` lines of `n`.
 pub fn turn(at: Set, n: usize, block: &mut [u16]) {
     simd::turn(at.0, n, block);
@@ -161,7 +179,17 @@ pub fn across_block(at: Set, lines: &[&[u8]], taps: &[i32; 8], width: usize, out
     simd::across(at.0, lines, taps, width, out);
 }
 
-/// The same down, a line from each eight of `lines`.
+/// The same of samples of 10 bits.
+pub fn across_deep(at: Set, lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    simd::across_deep(at.0, lines, taps, width, out);
+}
+
+/// Those down.
+pub fn down_deep(at: Set, lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    simd::down_deep(at.0, lines, taps, width, out);
+}
+
+/// Bytes down, a line from each eight of `lines`.
 pub fn down_block(at: Set, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     simd::down(at.0, lines, taps, width, out);
 }

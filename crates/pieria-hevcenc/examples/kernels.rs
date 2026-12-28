@@ -48,6 +48,8 @@ fn blocks() -> io::Result<()> {
             let lines: Vec<&[u8]> = bytes.chunks_exact(long).collect();
             let words = bytes.iter().map(|&v| i16::from(v) * 60 - 7000);
             let words: Vec<i16> = words.take(width * (width + 7)).collect();
+            let deep: Vec<u16> = bytes.iter().map(|&v| u16::from(v) * 4).collect();
+            let deep: Vec<&[u16]> = deep.chunks_exact(long).collect();
             let mut out = vec![0i16; width * width];
             for at in kernels::sets() {
                 time(&format!("{name} across {width}x{width} {at:?}"), || {
@@ -55,6 +57,21 @@ fn blocks() -> io::Result<()> {
                 })?;
                 time(&format!("{name} down {width}x{width} {at:?}"), || {
                     kernels::down_block(at, black_box(&lines), black_box(&taps), width, &mut out);
+                })?;
+                time(
+                    &format!("{name} deep across {width}x{width} {at:?}"),
+                    || {
+                        kernels::across_deep(
+                            at,
+                            black_box(&deep),
+                            black_box(&taps),
+                            width,
+                            &mut out,
+                        );
+                    },
+                )?;
+                time(&format!("{name} deep down {width}x{width} {at:?}"), || {
+                    kernels::down_deep(at, black_box(&deep), black_box(&taps), width, &mut out);
                 })?;
                 time(&format!("{name} down again {width}x{width} {at:?}"), || {
                     kernels::down_again(at, black_box(&words), black_box(&taps), width, &mut out);
@@ -75,6 +92,9 @@ fn sums() -> io::Result<()> {
                 let means = [&plane[..], plane.get(1..).unwrap_or_default()];
                 black_box(kernels::left(at, black_box(&source), means, n + 2, n));
             })?;
+            time(&format!("squares {n} {at:?}"), || {
+                black_box(kernels::squares(at, black_box(&source), &plane, n));
+            })?;
             time(&format!("sad block {n} {at:?}"), || {
                 let blocks = [black_box(&source[..]), &other];
                 black_box(kernels::sad_block(at, blocks, [n, n + 2], [n, n], u64::MAX));
@@ -94,6 +114,10 @@ fn lines() -> io::Result<()> {
         })?;
         time(&format!("offset 64 {at:?}"), || {
             kernels::offset(at, black_box(&line), [&a, &b], [3, 1, -1, -3], &mut out);
+        })?;
+        let sub = [[3, -1, 1, 0], [1, 0, 0, 0], [-1, 0, 0, 0], [0; 4]];
+        time(&format!("gathered {at:?}"), || {
+            black_box(kernels::gathered(at, black_box(sub.each_ref()), 0));
         })?;
         for n in [8, 16, 32] {
             let mut block = vec![1u16; n * n];

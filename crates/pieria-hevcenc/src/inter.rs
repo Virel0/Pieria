@@ -290,7 +290,7 @@ impl<T: Sample> From<'_, T> {
             }
             (rest, y) = (after, y + count as isize);
         }
-        let (early, late) = (self.depth - 8, 14 - self.depth);
+        let late = 14 - self.depth;
         match taps {
             [None, None] => {
                 for (from, out) in lines.iter().zip(out.chunks_exact_mut(width)) {
@@ -299,11 +299,11 @@ impl<T: Sample> From<'_, T> {
                     }
                 }
             }
-            [Some(across), None] => T::across(lines, &across, early, width, out),
-            [None, Some(down)] => T::down(lines, &down, early, width, out),
+            [Some(across), None] => T::across(lines, &across, width, out),
+            [None, Some(down)] => T::down(lines, &down, width, out),
             [Some(across), Some(down)] => {
                 scratch.resize(width * count, 0);
-                T::across(lines, &across, early, width, scratch);
+                T::across(lines, &across, width, scratch);
                 simd::down_again(simd::level(), scratch, &down, width, out);
             }
         }

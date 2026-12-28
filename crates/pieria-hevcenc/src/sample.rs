@@ -2,8 +2,7 @@
 
 use std::fmt::Debug;
 
-use crate::inter::{across_twin, down_twin};
-use crate::pixels::{Lines, apart_twin, sad_twin};
+use crate::pixels::{Lines, apart_twin, sad_twin, squares_twin};
 use crate::sao::{offset_twin, sorted_twin};
 use crate::simd::{self, Level};
 
@@ -27,6 +26,8 @@ pub(crate) trait Sample:
     /// [`crate::pixels::left_twin`]: what the mean of two predictions leaves, after a Hadamard
     /// transform.
     fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2];
+    /// [`squares_twin`]: the sum of squared differences of two blocks.
+    fn squares(at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64;
     /// [`sorted_twin`]: a line's samples in each category of the sample adaptive offset.
     fn sorted(at: Level, source: &[Self], line: &[Self], sides: [&[Self]; 2]) -> [[i32; 2]; 4];
     /// [`offset_twin`]: a line with the categories' offsets.
@@ -38,10 +39,10 @@ pub(crate) trait Sample:
         depth: u32,
         out: &mut [Self],
     );
-    /// [`across_twin`], for samples of `shift` bits more than 8.
-    fn across(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]);
-    /// [`down_twin`], likewise.
-    fn down(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]);
+    /// [`crate::inter::across_twin`], for samples of the type's bits: 8 or 10.
+    fn across(lines: &[&[Self]], taps: &[i32; 8], width: usize, out: &mut [i16]);
+    /// [`crate::inter::down_twin`], likewise.
+    fn down(lines: &[&[Self]], taps: &[i32; 8], width: usize, out: &mut [i16]);
 }
 
 impl Sample for u8 {
@@ -78,6 +79,11 @@ impl Sample for u8 {
     }
 
     #[inline(always)]
+    fn squares(at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64 {
+        simd::squares(at, from, other, n)
+    }
+
+    #[inline(always)]
     fn sorted(at: Level, source: &[Self], line: &[Self], sides: [&[Self]; 2]) -> [[i32; 2]; 4] {
         simd::sorted(at, source, line, sides)
     }
@@ -95,12 +101,12 @@ impl Sample for u8 {
     }
 
     #[inline(always)]
-    fn across(lines: &[&[Self]], taps: &[i32; 8], _shift: u32, width: usize, out: &mut [i16]) {
+    fn across(lines: &[&[Self]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
         simd::across(simd::level(), lines, taps, width, out);
     }
 
     #[inline(always)]
-    fn down(lines: &[&[Self]], taps: &[i32; 8], _shift: u32, width: usize, out: &mut [i16]) {
+    fn down(lines: &[&[Self]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
         simd::down(simd::level(), lines, taps, width, out);
     }
 }
@@ -142,6 +148,11 @@ impl Sample for u16 {
     }
 
     #[inline(always)]
+    fn squares(_at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64 {
+        squares_twin(from, other, n)
+    }
+
+    #[inline(always)]
     fn sorted(_at: Level, source: &[Self], line: &[Self], sides: [&[Self]; 2]) -> [[i32; 2]; 4] {
         sorted_twin(source, line, sides)
     }
@@ -159,12 +170,12 @@ impl Sample for u16 {
     }
 
     #[inline(always)]
-    fn across(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]) {
-        across_twin(lines, taps, shift, width, out);
+    fn across(lines: &[&[Self]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+        simd::across_deep(simd::level(), lines, taps, width, out);
     }
 
     #[inline(always)]
-    fn down(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]) {
-        down_twin(lines, taps, shift, width, out);
+    fn down(lines: &[&[Self]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+        simd::down_deep(simd::level(), lines, taps, width, out);
     }
 }

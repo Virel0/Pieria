@@ -10,6 +10,7 @@ use std::arch::aarch64::{
 
 use crate::pixels::Lines;
 
+mod levels;
 mod offsets;
 
 /// Calls a function compiled for NEON.
@@ -58,6 +59,12 @@ pub(super) fn sorted(source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]
 #[inline(always)]
 pub(super) fn offset(line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]) {
     neon!(offsets::offset(line, sides, by, out));
+}
+
+/// [`crate::scan::gathered_twin`] on aarch64.
+#[inline(always)]
+pub(super) fn gathered(lines: [&[i16; 4]; 4], scan: usize) -> ([i16; 16], u32) {
+    neon!(levels::gathered(lines, scan))
 }
 
 /// [`crate::pixels::turn_twin`] on aarch64, for blocks of 8, 16 and 32.

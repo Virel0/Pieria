@@ -15,6 +15,7 @@ use crate::transform::{Scale, Step, matrix};
 mod blocks;
 mod interp;
 mod inverse;
+mod levels;
 mod offsets;
 mod quantise;
 mod transform;
@@ -78,6 +79,18 @@ pub(super) fn offset(line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]
     checked!(offsets::offset(line, sides, by, out));
 }
 
+/// [`crate::pixels::squares_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn squares(from: Lines<'_, u8>, other: Lines<'_, u16>, n: usize) -> u64 {
+    checked!(blocks::squares(from, other, n))
+}
+
+/// [`crate::scan::gathered_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn gathered(lines: [&[i16; 4]; 4], scan: usize) -> ([i16; 16], u32) {
+    checked!(levels::gathered(lines, scan))
+}
+
 /// [`crate::pixels::turn_twin`] on x86-64, for blocks of 8, 16 and 32.
 #[inline(always)]
 pub(super) fn turn(n: usize, block: &mut [u16]) {
@@ -88,6 +101,18 @@ pub(super) fn turn(n: usize, block: &mut [u16]) {
 #[inline(always)]
 pub(super) fn across(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     checked!(interp::across(lines, taps, width, out));
+}
+
+/// [`crate::inter::across_twin`] on x86-64, for samples of 10 bits.
+#[inline(always)]
+pub(super) fn across_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::across_deep(lines, taps, width, out));
+}
+
+/// [`crate::inter::down_twin`] on x86-64, for samples of 10 bits.
+#[inline(always)]
+pub(super) fn down_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::down_deep(lines, taps, width, out));
 }
 
 /// [`crate::inter::down_twin`] on x86-64, for bytes.

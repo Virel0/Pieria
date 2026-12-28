@@ -139,6 +139,19 @@ pub(crate) fn squares<'a, T: Sample>(
     sum
 }
 
+/// The sum of squared differences between the blocks of `n` samples that `from` and `other`
+/// start with.
+#[inline(always)]
+pub(crate) fn squares_twin<T: Sample>(from: Lines<'_, T>, other: Lines<'_, u16>, n: usize) -> u64 {
+    let lines = from.iter().zip(other.iter()).take(n);
+    let lines = lines.map(|(from, other)| {
+        let (from, other) = (from.get(..n), other.get(..n));
+        let (from, other) = (from.unwrap_or_default(), other.unwrap_or_default());
+        squares([from].into_iter(), other, n)
+    });
+    lines.sum()
+}
+
 /// `pred` plus `residual` within `depth` bits, in place: blocks `n` across.
 #[inline(always)]
 pub(crate) fn add(pred: &mut [u16], residual: &[i16], depth: u32) {

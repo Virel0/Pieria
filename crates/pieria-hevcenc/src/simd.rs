@@ -19,12 +19,15 @@
 //! - **Sample adaptive offset** of lines of bytes: sorting them ([`sorted`]) and adding the
 //!   offsets ([`offset`]).
 //! - **Lines for columns** ([`turn`]) of a square block, eight by eight.
+//! - **Squared differences** ([`squares`]) of bytes, on x86-64.
+//! - **Levels in the scan's order** ([`gathered`]), a sub-block at a time.
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
-//!   ([`down`]), and down again ([`down_again`]) of 16-bit numbers, on x86-64.
+//!   ([`down`]), and of 10 ([`across_deep`], [`down_deep`]), and down again ([`down_again`]) of
+//!   16-bit numbers, on x86-64.
 
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
-use crate::{inter, pixels, sao, transform};
+use crate::{inter, pixels, sao, scan, transform};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -207,6 +210,45 @@ pub(crate) fn offset(at: Level, line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out
     }
 }
 
+/// [`pixels::squares_twin`] of samples of 8 bits with the instructions of `at`, which pay in
+/// blocks of 16 and up.
+#[inline(always)]
+pub(crate) fn squares(at: Level, from: Lines<'_, u8>, other: Lines<'_, u16>, n: usize) -> u64 {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if n >= 16 => vector::squares(from, other, n),
+        _ => pixels::squares_twin(from, other, n),
+    }
+}
+
+/// [`scan::gathered_twin`] with the instructions of `at`: the levels of a sub-block in the
+/// order of `scan`, and a bit for each that isn't zero.
+#[inline(always)]
+pub(crate) fn gathered(at: Level, lines: [&[i16; 4]; 4], scan: usize) -> ([i16; 16], u32) {
+    match at.0 {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::gathered(lines, scan),
+        Kind::Scalar => scan::gathered_twin(lines, scan),
+    }
+}
+
+/// Where the bytes of a sub-block's levels are in the scan's order, for a shuffle of its lines
+/// one after the other: those of the first eight levels, and of the last.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+const fn places(scan: usize) -> [[u8; 16]; 2] {
+    let order = scan::within(scan);
+    let mut out = [[0; 16]; 2];
+    let mut n = 0;
+    while n < 16 {
+        let [x, y] = order[n];
+        out[n / 8][n % 8 * 2] = (y * 4 + x) * 2;
+        out[n / 8][n % 8 * 2 + 1] = (y * 4 + x) * 2 + 1;
+        n += 1;
+    }
+    out
+}
+
 /// [`pixels::turn_twin`] with the instructions of `at`: lines for columns.
 #[inline(always)]
 pub(crate) fn turn(at: Level, n: usize, block: &mut [u16]) {
@@ -265,6 +307,38 @@ pub(crate) fn down(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, ou
         #[cfg(target_arch = "x86_64")]
         Kind::Vector if taken(width, out) => vector::down_bytes(lines, taps, width, out),
         _ => inter::down_twin(lines, taps, 0, width, out),
+    }
+}
+
+/// [`inter::across_twin`] of samples of 10 bits with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn across_deep(
+    at: Level,
+    lines: &[&[u16]],
+    taps: &[i32; 8],
+    width: usize,
+    out: &mut [i16],
+) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if width >= 8 || width == 4 => vector::across_deep(lines, taps, width, out),
+        _ => inter::across_twin(lines, taps, 2, width, out),
+    }
+}
+
+/// [`inter::down_twin`] of samples of 10 bits with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn down_deep(
+    at: Level,
+    lines: &[&[u16]],
+    taps: &[i32; 8],
+    width: usize,
+    out: &mut [i16],
+) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if taken(width, out) => vector::down_deep(lines, taps, width, out),
+        _ => inter::down_twin(lines, taps, 2, width, out),
     }
 }
 

@@ -2,7 +2,8 @@
 //! agree, bit for bit: the Hadamard sum of 8x8 differences of samples, the sum of absolute
 //! differences of two lines of any length, the forward transform along the lines of blocks of 4
 //! to 32 at any rounding, a residual's levels at any quantiser, the way back from any levels,
-//! what predictions leave of blocks, the sample adaptive offset of lines, turning blocks, and
+//! what predictions leave of blocks, the sample adaptive offset of lines, turning blocks,
+//! squared differences, levels in a scan's order, and
 //! interpolation of blocks of any width up to 66 with each filter of the specification, across,
 //! down, and down again of any numbers.
 
@@ -110,6 +111,8 @@ fn blocks(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
     let source: Vec<u8> = source.iter().map(|&v| v as u8).collect();
     let [a, b] = [a, b].map(|v| v.iter().map(|&v| v & 255).collect::<Vec<u16>>());
     same(|at| kernels::left(at, &source, [&a, &b], wide, n));
+    let small = if how >> 5 == 0 { 4 } else { n };
+    same(|at| kernels::squares(at, &source, &a, small));
 }
 
 /// The sample adaptive offset of a line, and a block's lines for its columns.
@@ -125,6 +128,9 @@ fn lines(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
         kernels::offset(at, &here, [&a, &b], by, &mut out);
         (kernels::sorted(at, &source, &here, [&a, &b]), out)
     });
+    let mut number = || i16::from_le_bytes([sample() & mask, sample() & mask]);
+    let sub = [(); 4].map(|()| [(); 4].map(|()| number()));
+    same(|at| kernels::gathered(at, sub.each_ref(), count % 3));
     let n = 4usize << (how >> 6);
     let block: Vec<u16> = (0..n * n)
         .map(|_| u16::from_le_bytes([sample(), sample()]))
@@ -172,6 +178,16 @@ fuzz_target!(|data: &[u8]| {
             let words: Vec<i16> = (0..width * (height + 7))
                 .map(|_| two(&mut sample))
                 .collect();
+            let deep: Vec<u16> = samples.iter().map(|&v| u16::from(v) * 4 + 3).collect();
+            let deep: Vec<&[u16]> = deep.chunks_exact(long).collect();
+            let narrow_deep: Vec<&[u16]> = deep.iter().filter_map(|l| l.get(7..)).collect();
+            same(|at| {
+                let mut out = [(); 2].map(|()| vec![0; width * height]);
+                let [across, down] = &mut out;
+                kernels::across_deep(at, &deep, &taps, width, across);
+                kernels::down_deep(at, &narrow_deep, &taps, width, down);
+                out
+            });
             same(|at| {
                 let mut out = [(); 3].map(|()| vec![0; width * height]);
                 let [across, down, again] = &mut out;

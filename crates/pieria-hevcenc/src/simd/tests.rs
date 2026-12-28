@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod blocks;
+
 /// A small deterministic generator (xorshift).
 struct Noise(u32);
 
@@ -174,140 +176,6 @@ fn blocks_are_interpolated_as_the_twins_do() {
         for w in all.windows(2) {
             for (way, (a, b)) in w[0].iter().zip(&w[1]).enumerate() {
                 assert!(a == b, "{width}x{height}, {taps:?}, way {way}");
-            }
-        }
-    }
-}
-
-/// Samples of `depth` bits in lines of `stride`: any, or the least and the most.
-fn samples(noise: &mut Noise, count: usize, depth: u32) -> Vec<u16> {
-    let extreme = noise.next().is_multiple_of(4);
-    let most = (1 << depth) - 1;
-    (0..count)
-        .map(|_| match noise.next() {
-            v if extreme => most * (v & 1),
-            v => v & most,
-        })
-        .map(|v| v as u16)
-        .collect()
-}
-
-#[test]
-fn what_a_prediction_leaves_is_the_twins() {
-    let mut noise = Noise(31);
-    for k in 0..64usize {
-        // Each row of the Hadamard matrix at full scale, with samples of 10 bits.
-        let sign = |x: usize, y: usize| ((x & k) ^ (y & (k >> 3))).count_ones() % 2;
-        let block = std::array::from_fn(|y| {
-            std::array::from_fn(|x| if sign(x, y) == 0 { 1023 } else { -1023 })
-        });
-        let all: Vec<u32> = sets().iter().map(|&at| hadamard(at, &block)).collect();
-        assert!(all.iter().all(|&sum| sum == 64 * 1023), "{k}: {all:?}");
-    }
-    for round in 0..rounds() {
-        let n = [8, 16, 32, 64][round % 4];
-        let depth = [8, 10][round / 4 % 2];
-        let strides = [(); 3].map(|()| n + noise.next() as usize % 9);
-        let [source, a, b] = strides.map(|stride| samples(&mut noise, stride * n, depth));
-        let narrow: Vec<u8> = source.iter().map(|&v| v as u8).collect();
-        let means = [
-            Lines::from(&a, strides[1], [0; 2]),
-            Lines::from(&b, strides[2], [0; 2]),
-        ];
-        let mut residual = vec![0; n * n];
-        for (i, r) in residual.iter_mut().enumerate() {
-            let (x, y) = (i % n, i / n);
-            let mean = (a[y * strides[1] + x] + b[y * strides[2] + x] + 1) >> 1;
-            *r = source[y * strides[0] + x] as i16 - mean as i16;
-        }
-        let each: Vec<u32> = (0..n * n / 64)
-            .map(|k| {
-                let (x, y) = (k % (n / 8) * 8, k / (n / 8) * 8);
-                pixels::hadamard_twin(&std::array::from_fn(|j| {
-                    std::array::from_fn(|i| residual[(y + j) * n + x + i])
-                }))
-            })
-            .collect();
-        let wanted = [each.iter().sum(), each.iter().copied().max().unwrap()];
-        for at in sets() {
-            let words = Lines::from(&source, strides[0], [0; 2]);
-            assert_eq!(left_words(at, words, means, n), wanted, "{n} by {at:?}");
-            if depth == 8 {
-                let bytes = Lines::from(&narrow, strides[0], [0; 2]);
-                assert_eq!(left_bytes(at, bytes, means, n), wanted, "{n} by {at:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn blocks_sums_of_differences_are_the_twins() {
-    let mut noise = Noise(37);
-    for round in 0..rounds() {
-        let (n, high) = (
-            [8, 16, 32, 64, 12][round % 5],
-            1 + noise.next() as usize % 64,
-        );
-        let strides = [(); 2].map(|()| n + noise.next() as usize % 9);
-        let [a, b] = strides.map(|stride| {
-            let samples = samples(&mut noise, stride * high, 8);
-            samples.iter().map(|&v| v as u8).collect::<Vec<_>>()
-        });
-        let [a, b] = [
-            Lines::from(&a, strides[0], [0; 2]),
-            Lines::from(&b, strides[1], [0; 2]),
-        ];
-        let whole = pixels::sad_twin(a, b, [n, high], u64::MAX);
-        for most in [u64::MAX, u64::from(whole), u64::from(whole) / 2, 0] {
-            for at in sets() {
-                let sum = sad(at, a, b, [n, high], most);
-                let same = sum == pixels::sad_twin(a, b, [n, high], most);
-                assert!(same, "{n}x{high} up to {most}, {at:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn sample_offsets_are_the_twins() {
-    let mut noise = Noise(41);
-    for round in 0..rounds() {
-        let count = 1 + noise.next() as usize % 64;
-        // Few values, so that neighbours are often alike, the range's ends, or any.
-        let few = [0, 1, 2, 127, 128, 129, 254, 255];
-        let mut line = || -> Vec<u8> {
-            let value = |v: u32| match round % 3 {
-                0 => few[v as usize % 8],
-                1 => 100 + (v % 3) as u8,
-                _ => v as u8,
-            };
-            (0..count).map(|_| value(noise.next())).collect()
-        };
-        let [source, here, a, b] = [line(), line(), line(), line()];
-        let by = [(); 4].map(|()| noise.next() as i8);
-        for at in sets() {
-            let sums = sorted(at, &source, &here, [&a, &b]);
-            assert_eq!(sums, sao::sorted_twin(&source, &here, [&a, &b]), "{at:?}");
-            let (mut out, mut wanted) = (vec![7; count], vec![7; count]);
-            offset(at, &here, [&a, &b], by, &mut out);
-            sao::offset_twin(&here, [&a, &b], by, 8, &mut wanted);
-            assert_eq!(out, wanted, "{count} by {by:?}, {at:?}");
-        }
-    }
-}
-
-#[test]
-fn lines_turned_are_columns() {
-    let mut noise = Noise(43);
-    for n in [4, 8, 16, 32] {
-        // And nothing past the block.
-        let from = samples(&mut noise, n * n + 5, 10);
-        for at in sets() {
-            let mut block = from.clone();
-            turn(at, n, &mut block);
-            for (i, &v) in block.iter().enumerate() {
-                let place = if i < n * n { i % n * n + i / n } else { i };
-                assert_eq!(v, from[place], "{i} of {n}, {at:?}");
             }
         }
     }

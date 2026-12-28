@@ -165,3 +165,23 @@ fn sad_by<const N: usize>(
         }
     }
 }
+
+/// [`crate::pixels::squares_twin`] of bytes, for blocks of multiples of 8.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+pub(super) fn squares(from: Lines<'_, u8>, other: Lines<'_, u16>, n: usize) -> u64 {
+    let square = |a: __m128i, b: __m128i| {
+        let d = _mm_sub_epi16(a, b);
+        _mm_madd_epi16(d, d)
+    };
+    // 64x64 differences of bytes come to 28 bits at most.
+    let mut sum = _mm_setzero_si128();
+    for (from, other) in from.iter().zip(other.iter()).take(n) {
+        let (from, other) = (from.get(..n), other.get(..n));
+        let (from, other) = (from.unwrap_or_default(), other.unwrap_or_default());
+        for (from, other) in from.as_chunks().0.iter().zip(other.as_chunks().0) {
+            sum = _mm_add_epi32(sum, square(bytes(from), words(other)));
+        }
+    }
+    u64::from(total(sum) as u32)
+}
