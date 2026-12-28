@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod described;
+
 const TEN: &str = "hevc-main10-176x144.mkv";
 const PQ: &str = "hevc-pq-128x96.mkv";
 
@@ -285,6 +287,7 @@ fn what_the_h265_encoder_doesnt_take_is_refused_before_anything_is_written() {
         (PYRAMID, "--scale 14x100", "H.265 on the processor"),
         (PYRAMID, "--height 16", "shrink"),
         (PYRAMID, "--qp 52", "quantiser"),
+        (PYRAMID, "--bitrate 2000M", "level 6.2"),
         (PQ, "--tonemap sdr --matrix bt601", "--matrix"),
     ] {
         let extra = format!("--starts 0 --codec h265 {extra}");
@@ -296,6 +299,18 @@ fn what_the_h265_encoder_doesnt_take_is_refused_before_anything_is_written() {
             "{extra}: {}",
             refused.message
         );
+        assert!(!out.exists(), "{extra}");
+    }
+    // H.264's own limits stand as they were.
+    for (extra, why) in [
+        ("--height 71", "odd"),
+        ("--qp 52", "settings"),
+        ("--bitrate 2000M", "level"),
+    ] {
+        let (out, done) = run("h264-refused", PYRAMID, &format!("--starts 0 {extra}"));
+        let refused = done.unwrap_err();
+        assert_eq!(refused.code, 4, "{extra}: {}", refused.message);
+        assert!(refused.message.contains(why), "{}", refused.message);
         assert!(!out.exists(), "{extra}");
     }
     // Other colours at 10 bits take a GPU.

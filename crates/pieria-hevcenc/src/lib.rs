@@ -5,9 +5,10 @@
 //! 8 or 10 bits) and gives it back [`Coded`] as an access unit of the byte stream format, in
 //! coding order. An IDR picture comes where one is asked for; the others are P pictures with up
 //! to three B pictures between them. [`Settings::rate`] is a constant quantiser, a bit rate, or a
-//! constant quality, which takes more time over fewer bits. Main and Main 10 profiles: coding
-//! units of 8 to 64 samples, every intra mode, merged and searched motion at quarter samples from
-//! one picture a list, transforms of 4 to 32, the deblocking filter and sample adaptive offset.
+//! constant quality, which takes more time over fewer bits, and [`Encoder::describe`] has the
+//! stream say what its samples stand for. Main and Main 10 profiles: coding units of 8 to 64
+//! samples, every intra mode, merged and searched motion at quarter samples from one picture a
+//! list, transforms of 4 to 32, the deblocking filter and sample adaptive offset.
 //!
 //! Threads code rows of coding tree blocks in a wave down each picture and across pictures.
 //! The stream is the same for any number of them.
@@ -20,6 +21,7 @@ mod choose;
 mod control;
 mod cu;
 mod deblock;
+mod described;
 mod encoder;
 mod finish;
 mod flow;
@@ -49,5 +51,6 @@ mod transform;
 mod trial;
 mod worth;
 
+pub use described::{Described, Mastering};
 pub use encoder::{Cap, Coded, Encoder, Frame, Rate, Settings, default_threads, encode};
 pub use pieria_videnc::picture::{Chroma, Shared};

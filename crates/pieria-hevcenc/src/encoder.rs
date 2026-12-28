@@ -9,6 +9,7 @@ use pieria_videnc::picture::{Chroma, Shared};
 use pieria_videnc::rate::Load;
 
 use crate::control::Steer;
+use crate::described::Described;
 use crate::flow::Flow;
 use crate::look::{Half, Look};
 use crate::params::Shape;
@@ -205,6 +206,14 @@ pub fn encode<R>(
         });
     }
     shape.aspect = settings.sample_aspect_ratio;
+    let held = match settings.rate {
+        Rate::Bits { most, buffer, .. } => Some(Cap { most, buffer }),
+        Rate::Quality { cap, .. } => cap,
+        Rate::Quantiser(_) => None,
+    };
+    if let Some(Cap { most, buffer }) = held {
+        shape.hold(most, buffer)?;
+    }
     shape.deltas = !matches!(settings.rate, Rate::Quantiser(_));
     shape.thorough = matches!(settings.rate, Rate::Quality { .. });
     let shape = Arc::new(shape);
@@ -273,6 +282,24 @@ fn run<T: Sample, R>(
 }
 
 impl Encoder<'_> {
+    /// Has the stream say what `described` does of its pictures, all of them: before the first one.
+    /// Without this it says nothing.
+    pub fn describe(&mut self, described: Described) -> Result<(), Error> {
+        described.check()?;
+        let (shape, pushed) = match &mut self.inner {
+            Inner::Eight(core) => (&mut core.shape, core.pushed),
+            Inner::Ten(core) => (&mut core.shape, core.pushed),
+        };
+        if pushed > 0 {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a description after the first picture",
+            });
+        }
+        Arc::make_mut(shape).described = described;
+        Ok(())
+    }
+
     /// Takes `frame` as the next picture, an IDR picture if `key`: the first one is one anyway.
     /// Fails if it isn't of the encoder's size.
     pub fn push(&mut self, frame: &Frame<'_>, key: bool) -> Result<(), Error> {

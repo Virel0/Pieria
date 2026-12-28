@@ -23,10 +23,12 @@ use crate::gpu_decode::process::Container;
 use crate::{Failure, failure};
 
 mod decoding;
+mod described;
 
 #[cfg(test)]
 pub(crate) use decoding::{decoding, no_gpu_decodes, processed_on, undecoded, vp9_api};
 pub(crate) use decoding::{decoding_anywhere, node_beside, place};
+pub(crate) use described::{Described, said};
 
 /// The most packets [`source_depth`] reads for a VP9 frame header, as `pieria-probe` looks at
 /// a track's first 16 samples for its timing: a file whose first packets don't read, or flag

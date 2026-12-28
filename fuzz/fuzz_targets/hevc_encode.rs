@@ -2,7 +2,8 @@
 //! quantiser, quality or bit rate, frame rate and count of B pictures the first bytes choose, with key
 //! pictures where they say, and decodes the stream with Pieria's own decoder: nothing panics, the decoder finds
 //! nothing wrong, its frames are the encoder's reconstruction, pictures asked for as key ones
-//! are, and coding the frames again on 2 to 5 threads gives the same bytes. Each picture is its
+//! are, and coding the frames again on 2 to 5 threads, given with Cb and Cr in planes, gives the
+//! same bytes. What the stream is to say of its pictures reads back. Each picture is its
 //! bytes, or the one before moved and changed by some of them, so that motion is searched and
 //! found.
 
@@ -10,13 +11,74 @@
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::{Error, Limits, Threads};
+use pieria_headers::hdr::sei_light;
+use pieria_headers::hevc::parse_sequence;
 use pieria_headers::nal::annex_b;
 use pieria_hevc::Decoder;
-use pieria_hevcenc::{Cap, Coded, Frame, Rate, Settings, encode};
+use pieria_hevcenc::{
+    Cap, Chroma, Coded, Described, Encoder, Frame, Mastering, Rate, Settings, encode,
+};
 
-/// Every frame of `raw` coded on `threads` threads, key where `keys` has a bit.
+/// What a stream says, from `bytes`: some of it nothing H.265 can say.
+fn described(bytes: &[u8]) -> Described {
+    let mut bytes = bytes.iter().rev().copied().chain(std::iter::repeat(0));
+    let mut next = || bytes.next().unwrap_or(0);
+    let parts = next();
+    let mut pair = || [0; 2].map(|_| u16::from_be_bytes([next(), next()]));
+    let content = pair();
+    let mastering = Mastering {
+        primaries: [0; 3].map(|_| pair()),
+        white: pair(),
+        luminance: [0; 2].map(|_| {
+            let [high, low] = pair();
+            u32::from(high) << 16 | u32::from(low)
+        }),
+    };
+    Described {
+        colour: (parts & 1 != 0).then(|| content.map(|v| v as u8)).map(|[a, b]| [a, b, parts >> 4]),
+        full_range: parts & 2 != 0,
+        siting: (parts & 4 != 0).then_some(parts >> 5),
+        mastering: (parts & 8 != 0).then_some(mastering),
+        content_light: (parts & 16 != 0).then_some(content),
+    }
+}
+
+/// Whether the key picture `coded` says `described`.
+fn says(coded: &Coded, described: &Described) -> bool {
+    let units = annex_b(&coded.data);
+    let kind = |unit: &[u8]| unit[0] >> 1;
+    let sps = units.iter().find(|u| kind(u) == 33).unwrap();
+    let vui = parse_sequence(sps, &Limits::default()).unwrap().vui.unwrap();
+    let signal = vui.signal;
+    let colour = signal.and_then(|s| s.colour_description);
+    let light: Vec<_> =
+        units.iter().filter(|u| kind(u) == 39).map(|u| sei_light(&u[2..])).collect();
+    let display = light.iter().find_map(|l| l.mastering);
+    let content = light.iter().find_map(|l| l.content);
+    colour.map(|c| [c.0, c.1, c.2]) == described.colour
+        && signal.is_some_and(|s| s.video_full_range) == described.full_range
+        && vui.chroma_sample_loc == described.siting.map(|s| (s, s))
+        && display.map(|d| (d.primaries, d.white, [d.max_luminance, d.min_luminance]))
+            == described.mastering.map(|m| (m.primaries, m.white, m.luminance.map(u64::from)))
+        && content.map(|c| [c.max_cll, c.max_fall]) == described.content_light
+}
+
+/// Gives `encoder` the picture of `y` and `uv`, samples of `bytes` bytes, with its chroma in planes.
+fn push_planes(
+    encoder: &mut Encoder<'_>,
+    (y, uv): (&[u8], &[u8]),
+    bytes: usize,
+    key: bool,
+) -> Result<(), Error> {
+    let plane = |n: usize| uv.chunks(bytes).skip(n).step_by(2).flatten().copied();
+    let packed: Vec<u8> = y.iter().copied().chain(plane(0)).chain(plane(1)).collect();
+    encoder.push_packed(&packed, Chroma::Planes, key)
+}
+
+/// Every frame of `raw` coded on `threads` threads, key where `keys` has a bit, by an encoder told
+/// `described`, given in planes where there is more than one thread.
 fn encoded(
-    settings: Settings,
+    (settings, described): (Settings, Described),
     threads: usize,
     keys: u8,
     raw: &[Vec<u8>],
@@ -25,9 +87,14 @@ fn encoded(
     let luma = (settings.width * settings.height) as usize * bytes;
     let mut coded = Vec::new();
     encode(settings, Threads::new(threads), &Limits::default(), |e| {
+        e.describe(described)?;
         for (n, frame) in raw.iter().enumerate() {
             let (y, uv) = frame.split_at(luma);
-            e.push(&Frame { y, uv }, keys >> (n % 8) & 1 == 1)?;
+            let key = keys >> (n % 8) & 1 == 1;
+            match threads {
+                1 => e.push(&Frame { y, uv }, key)?,
+                _ => push_planes(e, (y, uv), bytes, key)?,
+            }
             coded.extend(std::iter::from_fn(|| e.take()));
         }
         e.finish()?;
@@ -102,14 +169,20 @@ fuzz_target!(|data: &[u8]| {
         frame.iter().flat_map(sample).collect()
     };
     let raw: Vec<Vec<u8>> = if ten { frames.iter().map(wide).collect() } else { frames };
-    let coded = encoded(settings, 1, keys, &raw).unwrap();
+    // What can't be said is refused, and then the stream says nothing.
+    let mut said = described(bytes);
+    if encoded((settings, said), 1, keys, &[]).is_err() {
+        said = Described::default();
+    }
+    let coded = encoded((settings, said), 1, keys, &raw).unwrap();
+    assert!(coded.iter().filter(|c| c.key).all(|c| says(c, &said)));
     assert_eq!(coded.len(), raw.len());
     let asked = |n: u64| n == 0 || keys >> (n % 8) & 1 == 1;
     // But at a constant quantiser, new scenes start with key pictures too.
     let held = !matches!(rate, Rate::Quantiser(_));
     assert!(coded.iter().all(|c| c.key == asked(c.number) || (c.key && held)));
     let threads = 2 + usize::from(form >> 2 & 3);
-    assert!(encoded(settings, threads, keys, &raw).unwrap() == coded);
+    assert!(encoded((settings, said), threads, keys, &raw).unwrap() == coded);
 
     let mut decoder = Decoder::new(&Limits::default());
     let mut shown: Vec<&Coded> = coded.iter().collect();

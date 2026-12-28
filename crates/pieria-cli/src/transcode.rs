@@ -221,10 +221,8 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
-    if let Some(h) = o.height {
-        processing.scale = Some([even_width(details.width, details.height, h), h]);
-    }
-    processing.scale = processing.scale.or(shown_even(details));
+    let asked = (o.height).map(|h| [even_width(details.width, details.height, h), h]);
+    processing.scale = asked.or(processing.scale).or(shown_even(details));
     // Pictures processed anyway keep that depth where the source's changes midway.
     if bits != Some(depth) || processing.any() {
         processing.depth = Some(depth);
@@ -256,6 +254,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         (depth, frame_rate, plan.gop),
     )?;
     let process_on = place(o, &processing, (codec, details), (settled, bits))?;
+    let (colour, described) = said(o, &input, details, &processing);
     let written = AtomicBool::new(false);
     let encoding = |settled| -> Result<Encoding<'_>, Failure> {
         Ok(Encoding {
@@ -263,7 +262,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
             frame_rate,
             gop: plan.gop,
             aspect,
-            colour: colour(tagged(&input, details).as_ref(), &processing),
+            colour,
             last: plan.last,
             cut: plan.cut.as_ref(),
             output: Box::new(Noted {
@@ -277,7 +276,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
     };
     let run = |lending: &Cell<bool>| {
         let to = (settled.0, process_on, &plan, lending);
-        let encoding = encoding(settled.1)?;
+        let encoding = (encoding(settled.1)?, described);
         run_threads(o, to, (&input, &processed), encoding, sound.as_ref())
     };
     let (decoded, encoded) = lent_or_copied(&written, run)?;
@@ -358,11 +357,11 @@ fn run_threads(
     o: &Options,
     (api, process_on, plan, lending): (Api, Option<cpu::Place>, &Plan, &Cell<bool>),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
-    encoding: Encoding<'_>,
+    encoding: (Encoding<'_>, Described),
     sound: Option<&Sound>,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
-    let encoding_on = encoding.settled;
+    let encoding_on = encoding.0.settled;
     let run = |decoder: &mut Decoder<'_>| {
         let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
         let beside = matches!(process_on, Some(cpu::Place::Vaapi(_)));
@@ -395,7 +394,7 @@ fn decode_and_encode(
     (plan, lends): (&Plan, bool),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     decoder: &mut Decoder<'_>,
-    (mut encoding, sound): (Encoding<'_>, Option<&Sound>),
+    ((mut encoding, described), sound): ((Encoding<'_>, Described), Option<&Sound>),
 ) -> Result<Encoded, Failure> {
     let run = audio::Run {
         whole: plan.cut.is_none(),
@@ -416,7 +415,7 @@ fn decode_and_encode(
         }
         let encoder = thread::Builder::new()
             .spawn_scoped(scope, move || {
-                encode::run(encoding, (&receive, &decoded_on), &back)
+                encode::run((encoding, described), (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
         let lent = Rc::new(Cell::new(None));

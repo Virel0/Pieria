@@ -27,7 +27,7 @@ pub(crate) fn encodes(codec: VideoCodec, depth: u8) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Settings {
     H264(h264::Settings),
-    H265(h265::Settings),
+    H265(h265::Settings, h265::Described),
 }
 
 /// A picture encoded: its access unit, its place among those given, and whether it's a key picture.
@@ -128,7 +128,7 @@ impl Settings {
         let frame_rate = shape.frame_rate.into();
         let rate = Rate::of(rate_control(wanted, shape));
         if wanted.codec == VideoCodec::H265 {
-            return Ok(Self::H265(h265::Settings {
+            let settings = h265::Settings {
                 width,
                 height,
                 bit_depth: shape.depth,
@@ -144,7 +144,8 @@ impl Settings {
                 between: BETWEEN,
                 reconstruction: false,
                 sample_aspect_ratio: shape.aspect,
-            }));
+            };
+            return Ok(Self::H265(settings, h265::Described::default()));
         }
         Ok(Self::H264(h264::Settings {
             width,
@@ -164,11 +165,18 @@ impl Settings {
         }))
     }
 
+    /// Has an H.265 stream say `described` of its pictures.
+    pub(super) fn describe(&mut self, described: h265::Described) {
+        if let Self::H265(_, said) = self {
+            *said = described;
+        }
+    }
+
     /// The codec's name.
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::H264(_) => "H.264",
-            Self::H265(_) => "H.265",
+            Self::H265(..) => "H.265",
         }
     }
 
@@ -184,9 +192,12 @@ impl Settings {
                 let threads = threads.unwrap_or_else(h264::default_threads);
                 h264::encode(settings, threads, &limits, |encoder| job(encoder))
             }
-            Self::H265(settings) => {
+            Self::H265(settings, described) => {
                 let threads = threads.unwrap_or_else(h265::default_threads);
-                h265::encode(settings, threads, &limits, |encoder| job(encoder))
+                h265::encode(settings, threads, &limits, |encoder| {
+                    encoder.describe(described)?;
+                    job(encoder)
+                })
             }
         }
     }

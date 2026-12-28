@@ -1,9 +1,9 @@
 ### Added
 
 - `pieria-hevcenc`: encoding H.265 on the processor at a constant quantiser, for servers
-  without a usable GPU: I, P and B pictures in the Main and Main 10 profiles, with sample adaptive
-  offset and motion predicted from other pictures', on any number of threads with the same
-  bytes.
+  without a usable GPU: I, P and B pictures in the Main and Main 10 profiles, with sample
+  adaptive offset and motion predicted from other pictures', on any number of threads with the
+  same bytes.
 - `pieria-hevcenc`: encoding to a bit rate with a decoder's most and buffer, a key picture
   where a new scene starts, and quantisers that follow what later pictures are predicted from
   and a block's detail.

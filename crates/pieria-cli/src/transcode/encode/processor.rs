@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 
 use pieria_core::{Error, Threads};
+use pieria_hevcenc::Described;
 
 use super::give::read;
 use super::writing::{Part, Writing};
@@ -34,15 +35,33 @@ pub(crate) fn check(wanted: &Wanted, shape: &Shape) -> Result<(), Failure> {
         .map_err(refused)
 }
 
-/// Encodes `first` and the pictures after it, of `shape`, as [`super::encode_all`] does through a
+/// The pictures' shape, and what an H.265 stream says of them.
+pub(super) struct Given<'a>(&'a Shape, Described);
+
+impl<'a> From<&'a Shape> for Given<'a> {
+    /// Pictures the stream says nothing of.
+    fn from(shape: &'a Shape) -> Self {
+        Self(shape, Described::default())
+    }
+}
+
+impl<'a> From<(&'a Shape, Described)> for Given<'a> {
+    fn from((shape, described): (&'a Shape, Described)) -> Self {
+        Self(shape, described)
+    }
+}
+
+/// Encodes `first` and the pictures after it, as `given`, as [`super::encode_all`] does through a
 /// GPU's encoder.
-pub(super) fn encode_all(
-    (first, shape): (Decoded, &Shape),
+pub(super) fn encode_all<'a>(
+    (first, given): (Decoded, impl Into<Given<'a>>),
     encoding: Encoding<'_>,
     receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
-    let settings = Settings::new(&encoding.wanted, shape)?;
+    let Given(shape, described) = given.into();
+    let mut settings = Settings::new(&encoding.wanted, shape)?;
+    settings.describe(described);
     let by = ("cpu", "processor".to_owned());
     let writing = Writing::new(encoding, by, (shape, REORDERED));
     written(writing, first.ns, |last, parts| {
