@@ -99,6 +99,8 @@ pub struct Scaler {
     level: Level,
     /// Whether Cb and Cr are put out apart.
     planes: bool,
+    /// Whether samples are put out with 10 bits.
+    deep: bool,
     scratch: Scratch,
 }
 
@@ -125,6 +127,27 @@ impl Scaler {
     /// little to be worth it. Every count gives the same pictures.
     pub fn threaded(settings: &Settings, threads: Threads, limits: &Limits) -> Result<Self, Error> {
         Self::on(simd::level(), settings, threads, limits)
+    }
+
+    /// A scaler that puts pictures out with 10 bits a sample, as P010, and not 8: their colours are
+    /// kept.
+    pub fn deep(settings: &Settings, limits: &Limits) -> Result<Self, Error> {
+        Self::deep_at(simd::level(), settings, limits)
+    }
+
+    fn deep_at(level: Level, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
+        if settings.colour != Colour::Keep {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "10 bits of a picture whose colours change",
+            });
+        }
+        let mut scaler = Self::at(level, settings, limits)?;
+        let [_, put_out] = &mut scaler.sizes;
+        *put_out = limits.allocation(*put_out as u64 * 2, 0)?;
+        scaler.way = Way::Kept(Box::new([false, true].map(|c| Plane::deep(settings, c))));
+        scaler.deep = true;
+        Ok(scaler)
     }
 
     fn at(level: Level, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
@@ -174,6 +197,7 @@ impl Scaler {
             sizes,
             level,
             planes: false,
+            deep: false,
             scratch: Scratch::new(settings),
         })
     }
@@ -188,9 +212,10 @@ impl Scaler {
     }
 
     /// Has the pictures from here on put out as I420, with all of Cb and then all of Cr, or again as
-    /// NV12, with both in turns. Says which: pictures whose colours change stay NV12.
+    /// NV12, with both in turns. Says which: pictures whose colours change stay NV12, and those of 10
+    /// bits P010.
     pub fn set_planes(&mut self, planes: bool) -> bool {
-        self.planes = planes && matches!(self.way, Way::Kept(_));
+        self.planes = planes && !self.deep && matches!(self.way, Way::Kept(_));
         self.planes
     }
 
@@ -224,8 +249,14 @@ impl Scaler {
         let mut target = out.as_mut_slice();
         for (plane, source) in planes.iter().zip(sources) {
             let [wide, high] = plane.output();
-            let (rows, rest) = target.split_at_mut(wide * high);
+            let bytes = if self.deep { 2 } else { 1 };
+            let (rows, rest) = target.split_at_mut(wide * high * bytes);
             target = rest;
+            if self.deep {
+                let source = (source, self.depth);
+                plane.scale_deep(source, rows, &mut self.scratch, self.level);
+                continue;
+            }
             let rows = (rows, self.planes);
             plane.scale((source, self.depth), rows, &mut self.scratch, self.level);
         }

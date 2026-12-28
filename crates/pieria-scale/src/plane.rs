@@ -12,7 +12,8 @@ pub(crate) struct Plane {
     pub(crate) size: [usize; 2],
     rows: Taps,
     columns: Taps,
-    /// Added before the last shift to 8 bits: half a step, and where the range's middle moves.
+    /// Added before the last shift to 8 bits, or 10: half a step, and where the range's middle
+    /// moves.
     bias: i32,
     /// 1 for luma, 2 for Cb and Cr in turn.
     channels: usize,
@@ -77,6 +78,8 @@ pub(crate) struct Scratch {
     padded: Vec<i16>,
     /// The channels of an output row.
     across: [Vec<u8>; 2],
+    /// The same with 14 bits a sample, where 10 are put out.
+    deep: [Vec<i16>; 2],
 }
 
 impl Scratch {
@@ -89,6 +92,7 @@ impl Scratch {
             down: vec![0; from],
             padded: vec![0; from + 2 * PAD],
             across: [(); 2].map(|()| vec![0; to]),
+            deep: [Vec::new(), Vec::new()],
         }
     }
 
@@ -120,6 +124,22 @@ impl Plane {
         };
         let bias = ((0.5 + moved) * f64::from(1 << plain::ACROSS)).round() as i32;
         Self::new(settings, [chroma; 2], gain * steps, bias)
+    }
+
+    /// The way of the source's luma, or its `chroma`, to 10 bits at the output's own samples.
+    pub(crate) fn deep(settings: &Settings, chroma: bool) -> Self {
+        let steps = f64::from(1u32 << (settings.depth - 8));
+        // How many of the output's steps one of the source's is, over the 4 to a step of 8 bits.
+        let (gain, moved) = match settings.full_range {
+            false => (1.0, 0.0),
+            true => {
+                let each = 1023.0 / (256.0 * steps - 1.0);
+                let middle = if chroma { 1.0 } else { 0.0 };
+                (each * steps / 4.0, middle * (512.0 - 128.0 * steps * each))
+            }
+        };
+        let bias = ((0.5 + moved) * f64::from(1 << plain::TEN)).round() as i32;
+        Self::new(settings, [chroma; 2], gain, bias)
     }
 
     /// The way of the source's luma, or its `chroma`, to where the output's luma samples are, or
@@ -239,6 +259,7 @@ impl Plane {
             down,
             padded,
             across,
+            ..
         } = scratch;
         for y in 0..high {
             // Whether `down` has both channels in turns.
@@ -275,6 +296,37 @@ impl Plane {
                 *at = [cb, cr];
             }
         }
+    }
+
+    /// Scales `source`, samples of `depth` bits, into `out`, two bytes a sample as P010 has them.
+    pub(crate) fn scale_deep(
+        &self,
+        source: (Source<'_>, u8),
+        out: &mut [u8],
+        scratch: &mut Scratch,
+        level: Level,
+    ) {
+        let wide = self.columns.len();
+        let mut deep = std::mem::take(&mut scratch.deep);
+        deep.iter_mut().for_each(|row| row.resize(wide, 0));
+        let lines = out.chunks_exact_mut((2 * wide * self.channels).max(1));
+        for (y, line) in lines.enumerate() {
+            self.row(y, source, &mut deep, (scratch, level));
+            let [one, two] = &deep;
+            if self.channels == 1 {
+                let (line, _) = line.as_chunks_mut::<2>();
+                for (at, &s) in line.iter_mut().zip(one) {
+                    *at = plain::ten(s, self.bias);
+                }
+            } else {
+                let (line, _) = line.as_chunks_mut::<4>();
+                for ((at, &cb), &cr) in line.iter_mut().zip(one).zip(two) {
+                    let [[a, b], [c, d]] = [cb, cr].map(|s| plain::ten(s, self.bias));
+                    *at = [a, b, c, d];
+                }
+            }
+        }
+        scratch.deep = deep;
     }
 
     /// Output row `y` of `source`, samples of `depth` bits, with 14 bits a sample, 64 to a step of

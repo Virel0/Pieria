@@ -13,6 +13,16 @@ pub(crate) const ACROSS: i32 = 20;
 /// The bits a filter across drops for samples of 14.
 pub(crate) const SAMPLE: i32 = 14;
 
+/// The bits dropped of samples of 14 for ones of 10.
+pub(crate) const TEN: i32 = 4;
+
+/// A sample of 14 bits as one of 10, the way P010 has it.
+#[inline(always)]
+pub(crate) fn ten(sample: i16, bias: i32) -> [u8; 2] {
+    let value = ((i32::from(sample) + bias) >> TEN).clamp(0, 1023) as u16;
+    (value << 6).to_le_bytes()
+}
+
 /// A sum of three samples, each times its own weight, that makes one of 8 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mix {

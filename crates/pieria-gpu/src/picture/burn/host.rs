@@ -39,7 +39,7 @@ struct Row {
 /// What one pixel of a bitmap adds to luma, Cb and Cr, and its alpha, from 0 to 1.
 type Added = [f32; 4];
 
-/// Bitmaps laid over 8-bit pictures of one layout on the processor.
+/// Bitmaps laid over pictures of one layout on the processor.
 #[derive(Debug, Clone)]
 pub struct Burned {
     output: Layout,
@@ -69,16 +69,34 @@ impl Burned {
                 "the processor burns subtitles into pictures of 8 bits".to_owned(),
             ));
         }
+        Ok(Self::over(output, target))
+    }
+
+    /// As [`Burned::new`] for P010 pictures, of 10 bits, whose colours are kept.
+    pub fn deep(
+        output: &Layout,
+        coding: Coding,
+        hdr: Option<Transfer>,
+    ) -> Result<Self, DecodeError> {
+        let target = Target { coding, hdr };
+        taken(Colour::Keep, target)?;
+        if output.bit_depth != 10 {
+            return Err(DecodeError::Internal("P010 pictures of other than 10 bits"));
+        }
+        Ok(Self::over(output, target))
+    }
+
+    fn over(output: &Layout, target: Target) -> Self {
         let rows = rows(output, coded_as(output, target));
-        Ok(Self {
+        Self {
             output: *output,
             target,
             rows: rows.map(|row| row.map(|k| k as f32)),
-            adjust: hdr::adjustment(output, coding),
+            adjust: hdr::adjustment(output, target.coding),
             shown: Vec::new(),
             reached: Vec::new(),
             over: Over::default(),
-        })
+        }
     }
 
     /// Lays `bitmaps` over `picture`, each over those before it.
@@ -93,13 +111,17 @@ impl Burned {
             self.cover(&bitmaps)?;
             self.shown = bitmaps;
         }
-        let (luma, chroma) = picture.split_at_mut(wide * high);
+        let bytes = if self.output.bit_depth > 8 { 2 } else { 1 };
+        let (luma, chroma) = picture.split_at_mut(wide * high * bytes);
         for row in &self.reached {
             let Range { start, end } = row.pairs;
             let count = 2 * (end - start);
             let lay = |plane: &mut [u8], from: usize, to: usize, part: usize| {
-                let samples = plane.get_mut(from..to).unwrap_or_default();
-                self.over.lay(row.at + part * count, count, samples);
+                let samples = plane.get_mut(from * bytes..to * bytes).unwrap_or_default();
+                match bytes {
+                    1 => self.over.lay(row.at + part * count, count, samples),
+                    _ => self.over.lay_deep(row.at + part * count, count, samples),
+                }
             };
             for down in 0..2 {
                 let y = 2 * row.y + down;
@@ -292,6 +314,18 @@ impl Over {
         for ((s, added), through) in samples.iter_mut().zip(added).zip(through) {
             let sum = i32::from(*s) * i32::from(*through) + added;
             *s = (sum >> SHARE).clamp(0, 255) as u8;
+        }
+    }
+
+    /// The same over `samples` of 10 bits, two bytes each as P010 has them.
+    fn lay_deep(&self, at: usize, count: usize, samples: &mut [u8]) {
+        let added = self.added.get(at..at + count).unwrap_or_default();
+        let through = self.through.get(at..at + count).unwrap_or_default();
+        let (samples, _) = samples.as_chunks_mut::<2>();
+        for ((s, added), through) in samples.iter_mut().zip(added).zip(through) {
+            let sum = i32::from(u16::from_le_bytes(*s) >> 6) * i32::from(*through) + added;
+            let laid = (sum >> SHARE).clamp(0, 1023) as u16;
+            *s = (laid << 6).to_le_bytes();
         }
     }
 }
