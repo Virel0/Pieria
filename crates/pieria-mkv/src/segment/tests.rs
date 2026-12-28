@@ -205,6 +205,88 @@ fn finds_cues_and_tags_written_after_the_clusters_through_the_seek_head() {
     assert_eq!(at_cue.id, ids::CLUSTER, "the cue points at the cluster");
 }
 
+/// A file whose seek head points at tags and a second seek head after its cluster, where they start,
+/// and the same for a track list there when `tracks_last`.
+fn with_tags_last(tracks_last: bool) -> (Vec<u8>, usize) {
+    let cluster = el(ids::CLUSTER, &[0xE7, 0x81, 0x00]);
+    let tags = master(ids::TAGS, &[master(ids::TAG, &[])]);
+    let second = master(ids::SEEK_HEAD, &[seek(ids::INFO, 0)]);
+    let last = if tracks_last { ids::TRACKS } else { ids::TAGS };
+    let seek_head_len = master(
+        ids::SEEK_HEAD,
+        &[seek(last, 0), seek(ids::SEEK_HEAD, 0), seek(ids::CUES, 0)],
+    )
+    .len() as u64;
+    let front = if tracks_last {
+        info()
+    } else {
+        [info(), tracks()].concat()
+    };
+    let last_at = seek_head_len + (front.len() + cluster.len()) as u64;
+    let body = if tracks_last { tracks() } else { tags };
+    let second_at = last_at + body.len() as u64;
+    let seek_head = master(
+        ids::SEEK_HEAD,
+        &[
+            seek(last, last_at),
+            seek(ids::SEEK_HEAD, second_at),
+            // Cues past even the whole file's end.
+            seek(ids::CUES, second_at + 1000),
+        ],
+    );
+    // The segment's size is unknown, so the walk alone doesn't refuse the end.
+    let mut segment = vec![0x18, 0x53, 0x80, 0x67, 0xFF];
+    segment.extend([seek_head, front, cluster, body, second].concat());
+    let start = ebml_header("matroska");
+    let at = start.len() + 5 + last_at as usize;
+    ([start, segment].concat(), at)
+}
+
+#[test]
+fn a_file_cut_short_reads_without_what_came_after_the_end() {
+    let (file, tags_at) = with_tags_last(false);
+    let whole = read(file.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(whole.tags.len(), 1);
+    for end in tags_at..file.len() {
+        let mkv = read(&file[..end], &Limits::default()).unwrap();
+        assert_eq!(mkv.tracks, whole.tracks, "cut at {end}");
+        assert!(
+            crate::read_cues(&file[..end], &mkv, &Limits::default())
+                .unwrap()
+                .is_empty()
+        );
+        // The tags are there once all of them is.
+        assert!(
+            mkv.tags.is_empty() || mkv.tags == whole.tags,
+            "cut at {end}"
+        );
+    }
+    assert!(
+        read(&file[..tags_at + 1], &Limits::default())
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_file_cut_before_its_track_list_is_truncated() {
+    let (file, tracks_at) = with_tags_last(true);
+    assert_eq!(
+        read(file.as_slice(), &Limits::default())
+            .unwrap()
+            .tracks
+            .len(),
+        1
+    );
+    for end in [tracks_at, tracks_at + 1, tracks_at + 9] {
+        assert!(matches!(
+            read(&file[..end], &Limits::default()),
+            Err(Error::Truncated { .. })
+        ));
+    }
+}
+
 #[test]
 fn a_title_or_date_that_isnt_valid_is_dropped_and_the_file_still_reads() {
     let file = |title: &[u8], date: &[u8]| {
