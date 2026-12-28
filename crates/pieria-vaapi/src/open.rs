@@ -25,24 +25,14 @@ pub(crate) fn open(
     (format, profiles, spare): (&Format, &[i32], usize),
     limits: &Limits,
 ) -> Result<(Session, String), DecodeError> {
-    let count = vaapi.nodes.len();
-    let devices: Vec<usize> = match device {
-        Some(index) if index < count => vec![index],
-        Some(_) => return Err(unsupported("there's no render node of that number")),
-        None => (0..count).collect(),
-    };
+    let devices = numbered(vaapi, device)?;
     if format.slots == 0 || format.slots > MOST_SURFACES {
         return Err(DecodeError::Internal(
             "a decoded picture buffer of no slots or too many",
         ));
     }
     first_that_works(devices, |index| {
-        let node = vaapi
-            .nodes
-            .get(index)
-            .ok_or(Refusal::NoDriver(unsupported("there's no render node")))?;
-        let display = Display::open(&vaapi.va, &node.path)
-            .map_err(|e| Refusal::NoDriver(unsupported(format!("{}: {e}", node.answer.name))))?;
+        let display = display(vaapi, index)?;
         let setup = Setup {
             spare,
             ..setup(&display, format, profiles).map_err(Refusal::Driver)?
@@ -60,9 +50,29 @@ pub(crate) fn open(
     })
 }
 
+/// The numbers of the render nodes to try: `device`'s alone, or without one all of them.
+pub(crate) fn numbered(vaapi: &Vaapi, device: Option<usize>) -> Result<Vec<usize>, DecodeError> {
+    let count = vaapi.nodes.len();
+    match device {
+        Some(index) if index < count => Ok(vec![index]),
+        Some(_) => Err(unsupported("there's no render node of that number")),
+        None => Ok((0..count).collect()),
+    }
+}
+
+/// libva's display on the render node numbered `index`.
+pub(crate) fn display(vaapi: &Vaapi, index: usize) -> Result<Display, Refusal> {
+    let node = vaapi
+        .nodes
+        .get(index)
+        .ok_or(Refusal::NoDriver(unsupported("there's no render node")))?;
+    Display::open(&vaapi.va, &node.path)
+        .map_err(|e| Refusal::NoDriver(unsupported(format!("{}: {e}", node.answer.name))))
+}
+
 /// Why a node didn't take a stream.
 #[derive(Debug)]
-enum Refusal {
+pub(crate) enum Refusal {
     /// No driver started on it, or it couldn't be opened.
     NoDriver(DecodeError),
     /// Its driver started but doesn't decode the stream, or opening the session failed.
@@ -72,7 +82,7 @@ enum Refusal {
 /// The first of `candidates` that `attempt` opens. Every candidate is tried until one works,
 /// whatever stopped the ones before; when none does, the reason given is the first from a node
 /// whose driver started, as it says what stands in the way, failing that the last node's.
-fn first_that_works<C, T>(
+pub(crate) fn first_that_works<C, T>(
     candidates: impl IntoIterator<Item = C>,
     mut attempt: impl FnMut(C) -> Result<T, Refusal>,
 ) -> Result<T, DecodeError> {

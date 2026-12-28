@@ -50,7 +50,7 @@ pub use driver::{Driver, Failure, InitAnswer, NodeAnswer};
 pub use error::DecodeError;
 pub use lent::Picture;
 pub use nodes::MAX_NODES;
-pub use process::Process;
+pub use process::{HostProcessor, Process};
 pub use query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR, report};
 pub use report::{Capabilities, Decode, Device, DeviceStatus, Profile, Status};
 
@@ -113,6 +113,20 @@ impl Vaapi {
         limits: &Limits,
     ) -> Result<(), DecodeError> {
         mpeg2::opens(self, device, (size, process), limits)
+    }
+
+    /// What processes pictures from host memory on the render node numbered `device`, or on the first
+    /// whose driver does it for pictures of `size` at `bit_depth` bits, 8 or 10, as `process` says:
+    /// seen by opening a session for them. At most `held` of the pictures made are held at once;
+    /// `limits` bound the surfaces made.
+    pub fn host_processor(
+        &self,
+        device: Option<usize>,
+        (size, bit_depth): ([u32; 2], u8),
+        (process, held): (Process, usize),
+        limits: &Limits,
+    ) -> Result<HostProcessor, DecodeError> {
+        HostProcessor::open(self, device, (size, bit_depth), (process, held, limits))
     }
 
     /// A VP9 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: profile 0, and profile 2

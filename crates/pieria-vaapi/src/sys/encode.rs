@@ -7,6 +7,7 @@ use pieria_core::Limits;
 
 use super::context::{Buffers, Config, Context, Failed, Plain, Uses};
 use super::surface::finish;
+use super::writer::{Writer, Written};
 use super::{Display, Surface};
 use crate::encode::error::EncodeError;
 use crate::encode::params::Param;
@@ -55,8 +56,8 @@ pub(crate) struct EncodeSession {
     /// The reconstructed pictures', one more than the slots.
     reconstructed: Vec<Arc<Surface>>,
     coded: Vec<Arc<Buffers>>,
-    /// How pictures go in: through an image derived from the surface, or one of Pieria's.
-    upload: io::Upload,
+    /// What copies pictures in.
+    writer: Writer,
     /// The picture lent that each slot encodes from in place of its source surface, held until
     /// its bitstream has been read.
     lent: Vec<Option<Picture>>,
@@ -114,13 +115,20 @@ impl EncodeSession {
         let reconstructed = surfaces(&display, &setup, setup.slots + 1)?;
         let flag = ffi::PROGRESSIVE;
         let context = Context::new(config, setup.coded, flag, &reconstructed).map_err(failed)?;
+        let written = Written {
+            fourcc: setup.fourcc,
+            size: setup.size,
+            coded: setup.coded,
+            sample_bytes: setup.sample_bytes,
+            narrowed: false,
+        };
         let mut session = Self {
             setup,
             context,
             sources: Vec::new(),
             reconstructed,
             coded: Vec::new(),
-            upload: io::Upload::Untried,
+            writer: Writer::new(&display, written),
             lent: (0..setup.slots).map(|_| None).collect(),
             unpadded: false,
             copied: Vec::new(),
@@ -239,11 +247,6 @@ impl Drop for EncodeSession {
         let own = self.sources.iter().chain(&self.reconstructed);
         finish(lent.chain(own));
         let copying = self.sources.iter().any(|s| s.unfinished());
-        if let (false, io::Upload::Own(image)) = (copying, &self.upload) {
-            let d = &self.display;
-            // SAFETY: an image made on this display, destroyed once; every job on the surfaces it
-            // was copied to is over.
-            let _ = unsafe { (d.f.destroy_image)(d.handle, image.image_id) };
-        }
+        self.writer.close(copying);
     }
 }

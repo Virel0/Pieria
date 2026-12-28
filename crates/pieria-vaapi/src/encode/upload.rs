@@ -53,6 +53,36 @@ pub(crate) fn copy_padded(
     Ok(())
 }
 
+/// Copies `picture`, a P010 one of `size`, into `image` laid out as `layout` as NV12: each sample to
+/// the nearest of 8 bits. The driver's layout is checked as [`copy_padded`] does.
+pub(crate) fn copy_narrowed(
+    picture: &[u8],
+    size: [u32; 2],
+    image: &mut [u8],
+    layout: &Layout,
+) -> Result<(), EncodeError> {
+    let [width, height] = size.map(|v| v as usize);
+    let (luma, chroma) = picture
+        .split_at_checked(2 * width * height)
+        .ok_or(EncodeError::Invalid("a picture shorter than its size"))?;
+    let planes = [(luma, height), (chroma, height / 2)];
+    for (index, (plane, rows)) in planes.into_iter().enumerate() {
+        let offset = layout.offsets.get(index).copied().unwrap_or(0) as usize;
+        let pitch = layout.pitches.get(index).copied().unwrap_or(0) as usize;
+        let end = offset + pitch * rows.saturating_sub(1) + width;
+        if width == 0 || pitch < width || end > image.len() {
+            return Err(EncodeError::Driver("an image smaller than its picture"));
+        }
+        let target = image.get_mut(offset..end).unwrap_or_default();
+        for (row, out) in plane.chunks_exact(2 * width).zip(target.chunks_mut(pitch)) {
+            for (to, from) in out.iter_mut().zip(row.as_chunks::<2>().0) {
+                *to = (u16::from_le_bytes(*from).saturating_add(1 << 7) >> 8) as u8;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Copies `h` rows of `row` bytes from `plane` into rows of `target` `pitch` apart, each padded
 /// to `coded_row` bytes with its last `pixel` bytes, then repeats the last row to `coded_h`
 /// rows. Rows missing from a short `plane` are left as they were.
@@ -106,6 +136,29 @@ mod tests {
         assert_eq!(image[24..32], [5, 6, 7, 8, 8, 8, 0, 0]);
         assert_eq!(image[32..40], [10, 20, 11, 21, 11, 21, 0, 0]);
         assert_eq!(image[40..48], [10, 20, 11, 21, 11, 21, 0, 0]);
+    }
+
+    #[test]
+    fn narrows_p010_to_the_nearest_of_8_bits() {
+        // 2x2 luma of 10 bits in the top of 16, one chroma pair, in rows of 4 bytes.
+        let deep = [64, 65, 66, 1023, 512, 514].map(|v: u16| (v << 6).to_le_bytes());
+        let layout = Layout {
+            offsets: [0, 8],
+            pitches: [4, 4],
+        };
+        let mut image = [7u8; 10];
+        copy_narrowed(deep.as_flattened(), [2, 2], &mut image, &layout).unwrap();
+        assert_eq!(image, [16, 16, 7, 7, 17, 255, 7, 7, 128, 129]);
+        // Rows past the image, or closer together than they are long, are refused.
+        let refused = |size, pitch: u32| {
+            let layout = Layout {
+                pitches: [pitch; 2],
+                ..layout
+            };
+            copy_narrowed(&[0; 96], size, &mut [0; 10], &layout).is_err()
+        };
+        assert!(refused([2, 4], 4) && refused([2, 2], 1) && !refused([2, 2], 4));
+        assert!(copy_narrowed(&[0; 4], [2, 2], &mut image, &layout).is_err());
     }
 
     #[test]
