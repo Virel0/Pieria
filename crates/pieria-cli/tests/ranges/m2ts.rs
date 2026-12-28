@@ -627,3 +627,10 @@ fn m2ts_keeps_the_longer_lead_when_the_search_runs_out_of_bytes() {
         );
     }
 }
+
+#[test]
+fn m2ts_uses_the_remaining_partial_batch_to_find_the_boundary() {
+    // The seek has less than five steps left. Its final decode clock
+    // lets the entire group and the audio fit in the packet window.
+    dense_groups(2000, 3500, 0);
+}

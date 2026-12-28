@@ -15,13 +15,15 @@ impl Opening {
         let mut left = 8 * BLOCK;
         while left > 0 && at < self.size {
             let batch = if left == 8 * BLOCK { STEP } else { BATCH };
-            let count = batch.min(left).min(
+            // Only part of the last batch may fit. It can still hold the
+            // clock immediately before the requested picture.
+            let count = batch.min(left).min(*budget).min(
                 usize::try_from((self.size - at).min(BATCH as u64)).map_err(|_| unsupported())?,
             );
-            let Some(remaining) = budget.checked_sub(count) else {
+            if count == 0 {
                 return Ok(Hint::Budget);
-            };
-            *budget = remaining;
+            }
+            *budget -= count;
             let bytes = read(source, at, count)?;
             // Remember the step containing the clock. The probe
             // itself may start deep inside the preceding picture.
@@ -78,14 +80,16 @@ impl Opening {
 
     // Search by decode time, which remains ordered in streams with B pictures.
     // One second of lead permits a table repeat and a packed audio PES.
+    // Report a tight fit when the search had to refine that lead or
+    // exhausted its budget before establishing coverage.
     pub(super) fn offset(
         &self,
         source: &impl Source,
         start: i64,
         end: Option<i64>,
-    ) -> Result<u64, Error> {
+    ) -> Result<(u64, bool), Error> {
         if start <= SECOND {
-            return Ok(0);
+            return Ok((0, false));
         }
         let target = self.origin + start - (self.video - self.clock.decode(0)) - SECOND;
         let (mut lo, mut hi) = (0, self.size.div_ceil(STEP as u64));
@@ -104,17 +108,18 @@ impl Opening {
         for step in 0..22 {
             if hi - lo <= 1 {
                 let Some((mut best, mut upper)) = shorter else {
-                    return Ok(lo * STEP as u64);
+                    return Ok((lo * STEP as u64, false));
                 };
                 // Prefer the full second of history unless we can save at
                 // least one MiB. Test that threshold first if necessary.
                 let minimum = lo + (1024 * 1024_u64).div_ceil(STEP as u64);
-                if upper > minimum {
+                let tight = upper > minimum;
+                if tight {
                     // Give up that history only for a window that needs the space.
                     let saves = |&p: &u64| p >= lo + (8 * BLOCK / STEP) as u64;
                     let at = roomy.filter(saves).unwrap_or(lo) * STEP as u64;
                     if self.covers(source, at, end, &mut budget)? {
-                        return Ok(at);
+                        return Ok((at, false));
                     }
                 }
                 for _ in step..22 {
@@ -149,7 +154,7 @@ impl Opening {
                         Hint::Budget => break,
                     }
                 }
-                return Ok(if best >= minimum { best } else { lo } * STEP as u64);
+                return Ok((if best >= minimum { best } else { lo } * STEP as u64, tight));
             }
             let mid = (lo + hi) / 2;
             let at = mid * STEP as u64;
@@ -157,7 +162,7 @@ impl Opening {
                 Hint::Budget => {
                     return roomy
                         .or(shorter.map(|(pos, _)| pos))
-                        .map(|pos| pos * STEP as u64)
+                        .map(|pos| (pos * STEP as u64, true))
                         .ok_or_else(unsupported);
                 }
                 Hint::End => hi = mid,
