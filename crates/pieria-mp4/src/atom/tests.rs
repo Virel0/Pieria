@@ -98,17 +98,21 @@ fn top_level_atoms_are_given_up_to_what_is_none() {
     let mut found = Vec::new();
     let all = Limits::default();
     let stop = each_atom(&data[..], &all, |a| {
-        found.push((a.kind.bytes(), a.at, a.end))
+        found.push((a.kind.bytes(), a.at, a.end));
+        Ok(())
     });
     assert_eq!(stop, Ok(25), "before the bytes that are no atom");
     assert_eq!(found, [(*b"ftyp", 0, 16), (*b"oddx", 16, 25)]);
     // One that runs past the file's end is given as it says.
-    let past = each_atom(&data[..20], &all, |a| assert!(a.data_at <= 24));
+    let past = each_atom(&data[..20], &all, |a| {
+        assert!(a.data_at <= 24);
+        Ok(())
+    });
     assert_eq!(past, Ok(16), "its header is cut");
-    assert_eq!(each_atom(&data[..24], &all, |_| ()), Ok(25));
+    assert_eq!(each_atom(&data[..24], &all, |_| Ok(())), Ok(25));
     let tight = Limits {
         max_elements: 1,
         ..all
     };
-    assert!(each_atom(&data[..], &tight, |_| ()).is_err());
+    assert!(each_atom(&data[..], &tight, |_| Ok(())).is_err());
 }

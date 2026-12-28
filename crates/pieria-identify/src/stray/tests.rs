@@ -29,9 +29,13 @@ fn found(r: &Report) -> Vec<(Place, u64, u64, Kind)> {
 
 /// What the quick and the full report both find in `file`.
 fn both(file: &[u8]) -> Vec<(Place, u64, u64, Kind)> {
-    let (quick, full) = (found(&quick(file)), found(&full(file)));
-    assert_eq!(quick, full);
-    quick
+    let (quick, full) = (quick(file), full(file));
+    for r in [&quick, &full] {
+        let whole = r.whole.as_ref().unwrap();
+        assert_ne!(whole.cut_short, Some(true), "more of it isn't less");
+    }
+    assert_eq!(found(&quick), found(&full));
+    found(&quick)
 }
 
 fn holes(r: &Report) -> Vec<(u64, u64)> {
@@ -159,6 +163,8 @@ fn blocks_inside_an_mp4_file() {
         (Place::After, at + 70_008, 70_000, Kind::Unknown),
     ];
     assert_eq!(both(&odd), want);
+    let last = [&mp4[..], &program()].concat();
+    assert_eq!(both(&last), [(Place::After, at, 200, Kind::WindowsProgram)]);
 }
 
 #[test]

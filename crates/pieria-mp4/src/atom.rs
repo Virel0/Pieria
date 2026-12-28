@@ -85,11 +85,11 @@ pub struct Atom {
 
 /// Calls `each` with every top-level atom of `source` in order, by their headers alone, within
 /// `limits`, and gives where they stop: at the file's end or past it, or before bytes that can't
-/// be an atom.
+/// be an atom. An error of `each`'s ends it.
 pub fn each_atom<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
-    mut each: impl FnMut(Atom),
+    mut each: impl FnMut(Atom) -> Result<(), Error>,
 ) -> Result<u64, Error> {
     let size = source.size().unwrap_or(u64::MAX);
     let (mut at, mut step) = (0, 0);
@@ -107,7 +107,7 @@ pub fn each_atom<S: Source + ?Sized>(
             at,
             data_at: header.data_at,
             end,
-        });
+        })?;
         at = end;
     }
     Ok(at)

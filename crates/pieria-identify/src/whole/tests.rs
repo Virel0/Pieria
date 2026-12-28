@@ -143,3 +143,19 @@ fn a_wave_file_says_how_large_it_is() {
     let w = whole_of(quick(&wav));
     assert_eq!((w.cut_short, w.expected_size), (None, None));
 }
+
+/// The header alone, with padding that would run past the file's end.
+#[test]
+fn a_flac_file_cut_in_its_header_is_cut() {
+    let flac = committed("pieria-flac/tests/files/level-0.flac");
+    // The mark, then the 38 bytes of stream information, no longer the last block.
+    let mut cut = flac[..42].to_vec();
+    cut[4] = 0;
+    cut.extend([0x81, 0, 0x10, 0]);
+    cut.extend([0; 100]);
+    for report in [quick(&cut), full(&cut)] {
+        let whole = whole_of(report);
+        assert_eq!(whole.cut_short, Some(true));
+        assert_eq!(whole.streams[0].end_ns, None);
+    }
+}

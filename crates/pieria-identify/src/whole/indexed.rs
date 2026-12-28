@@ -56,8 +56,9 @@ pub(super) fn mp4<S: Source + ?Sized>(
     // from other data.
     let sized = |t: &Track| !matches!(t.sample_tables.sizes, SampleSizes::Constant { size: 1, .. });
     let runs = movie.tracks.iter().all(sized).then_some(runs);
-    atoms(source, runs, limits, stray)?;
-    let cut = needed > size || movie.ends_early(source, limits).is_some();
+    // What runs past the end and is no atom of the format isn't a part of it cut short.
+    let all_atoms = atoms(source, runs, limits, stray)?;
+    let cut = needed > size || (all_atoms && movie.ends_early(source, limits).is_some());
     // A fragmented file's header may count only the samples before its first fragment.
     let total = Some(movie.duration).filter(|d| *d > 0 && !movie.fragmented);
     let placed = movie.tracks.iter().zip(&ends).enumerate();
@@ -73,18 +74,16 @@ pub(super) fn mp4<S: Source + ?Sized>(
 }
 
 /// Notes what in an MP4 file is no atom of its format, and what of its media data none of `runs`,
-/// where its samples are, covers, if that's known.
+/// where its samples are, covers, if that's known. Gives whether they're atoms to the file's end.
 fn atoms<S: Source + ?Sized>(
     source: &S,
     runs: Option<Vec<(u64, u64)>>,
     limits: &Limits,
     stray: &mut Stray<'_, S>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let size = source.size().unwrap_or(0);
-    let mut atoms = Vec::new();
-    let mut stop = pieria_mp4::each_atom(source, limits, |a| atoms.push(a))?;
-    let mut data = Vec::new();
-    for a in &atoms {
+    let (mut data, mut other) = (Vec::new(), None);
+    let stop = pieria_mp4::each_atom(source, limits, |a| {
         let end = a.end.min(size);
         match &a.kind.bytes() {
             b"mdat" => data.push((a.data_at, end)),
@@ -100,17 +99,16 @@ fn atoms<S: Source + ?Sized>(
             kind if KNOWN.contains(&kind) => {}
             _ if a.end <= size => stray.block(Place::UnknownPart, a.at, a.end)?,
             // Not an atom at all, as it has neither a known type nor room for its size.
-            _ => {
-                stop = a.at;
-                break;
-            }
+            _ => other = Some(a.at),
         }
-    }
+        Ok(())
+    })?;
     let between = runs.map(|runs| gaps(&data, runs));
     for (at, end) in between.unwrap_or_default() {
         stray.block(Place::MediaData, at, end)?;
     }
-    after(source, stop.min(size), stray)
+    after(source, other.unwrap_or(stop).min(size), stray)?;
+    Ok(other.is_none())
 }
 
 /// The other atoms found at a file's top level: those Apple's QuickTime File Format puts there, and

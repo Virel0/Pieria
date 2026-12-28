@@ -51,6 +51,13 @@ pub(super) fn flac<S: Source + ?Sized>(
         stray.padding(block.at, block.at.saturating_add(block.len.into()))?;
     }
     let size = source.size().unwrap_or(0);
+    if file.audio_at > size {
+        // The last block of its header runs past the end.
+        return Ok(Found {
+            cut_short: Some(true),
+            ..Found::default()
+        });
+    }
     let find = |to: u64| -> Result<_, Error> {
         let from = to.saturating_sub(TAIL).max(file.audio_at);
         let data = read(source, from, usize::try_from(to - from).unwrap_or(0))?;
