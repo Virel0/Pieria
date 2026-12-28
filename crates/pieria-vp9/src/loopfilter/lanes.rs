@@ -145,23 +145,31 @@ fn wide<const N: usize>(v: &[Lane; 16], log2_size: u32) -> [Lane; 14] {
 pub(crate) fn filter(v: &mut [Lane; 16], size: u8, k: Strength) {
     let m = masks(v, size, k);
     let and = |a: Lane, b: Lane| zip(a, b, |a, b| a & b);
-    let [op1, op0, oq0, oq1] = narrow(v, m.hev, k.bit_depth);
-    let old = *v;
-    for (slot, new) in v.iter_mut().skip(6).zip([op1, op0, oq0, oq1]) {
-        *slot = select(m.filter, new, *slot);
-    }
-    if size == 0 {
+    let any = |a: Lane| a.iter().fold(0, |all, &m| all | m) != 0;
+    // Most edges need no filter on any line, or not the widest ones.
+    if !any(m.filter) {
         return;
     }
+    let old = *v;
     let flat = and(m.filter, m.flat);
+    let all_flat = size > 0 && flat == [-1; LINES];
+    if !all_flat {
+        let [op1, op0, oq0, oq1] = narrow(v, m.hev, k.bit_depth);
+        for (slot, new) in v.iter_mut().skip(6).zip([op1, op0, oq0, oq1]) {
+            *slot = select(m.filter, new, *slot);
+        }
+    }
+    if size == 0 || !any(flat) {
+        return;
+    }
     let eight = wide::<3>(&old, 3);
     for (slot, new) in v.iter_mut().skip(5).zip(eight).take(6) {
         *slot = select(flat, new, *slot);
     }
-    if size == 1 {
+    let flat2 = and(flat, m.flat2);
+    if size == 1 || !any(flat2) {
         return;
     }
-    let flat2 = and(flat, m.flat2);
     let sixteen = wide::<7>(&old, 4);
     for (slot, new) in v.iter_mut().skip(1).zip(sixteen) {
         *slot = select(flat2, new, *slot);

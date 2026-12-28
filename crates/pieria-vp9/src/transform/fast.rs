@@ -487,8 +487,15 @@ pub(crate) fn inverse<N: Num>(
     } else {
         [tx_type & 2 != 0, tx_type & 1 != 0].map(|adst| if adst { Kind::Adst } else { Kind::Dct })
     };
+    let round = if lossless { 0 } else { (n as u32 + 2).min(6) };
     for row in block.chunks_exact_mut(n0).take(rows) {
         let old: [i32; 32] = std::array::from_fn(|i| at(row, i));
+        if kinds[0] == Kind::Dct && old.iter().skip(1).all(|&c| c == 0) {
+            // The first coefficient alone: each butterfly it passes turns by a quarter,
+            // and every number of the row comes out the same.
+            row.fill(N::of(old[0]).mul(COS64_LOOKUP[16]).round(14).get());
+            continue;
+        }
         pass::<N>(
             n,
             kinds[0],
@@ -501,7 +508,17 @@ pub(crate) fn inverse<N: Num>(
             },
         );
     }
-    let round = if lossless { 0 } else { (n as u32 + 2).min(6) };
+    if rows == 1 && kinds[1] == Kind::Dct {
+        // One row: each column is its first number alone.
+        let (first, rest) = block.split_at_mut(n0);
+        for slot in first.iter_mut() {
+            *slot = N::of(*slot).mul(COS64_LOOKUP[16]).round(14).round(round).get();
+        }
+        for row in rest.chunks_exact_mut(n0) {
+            row.copy_from_slice(first);
+        }
+        return;
+    }
     for j in 0..n0 {
         let old: [i32; 32] = std::array::from_fn(|i| at(block, i * n0 + j));
         pass::<N>(
@@ -538,12 +555,16 @@ mod tests {
             let lossless = n == 2 && round % 5 == 0;
             let tx_type = if n == 5 { 0 } else { (round / 4 % 4) as u8 };
             // Few coefficients, or many small ones, as far down as `rows` rows.
-            let rows = 1 + next().unsigned_abs() as usize % n0;
+            let rows = if round % 7 == 0 { 1 } else { 1 + next().unsigned_abs() as usize % n0 };
             let mut block = vec![0i32; n0 * n0];
             let most = [3, 40, 600][round % 3];
             for slot in block.iter_mut().take(rows * n0) {
                 if next() % 3 == 0 {
                     *slot = next() % (most + 1) - most / 2;
+                }
+                // Rows of their first number alone, too.
+                if round % 11 == 0 {
+                    break;
                 }
             }
             let mut by_the_book = block.clone();

@@ -130,6 +130,14 @@ fn filter_edge<T: Sample>(
     }
 }
 
+/// The blocks of a superblock that are filtered.
+type Cells<'a> = [[Option<&'a Mi>; 8]; 8];
+
+/// Row `r` of `cells`.
+fn row_of<'c, 'a>(cells: &'c Cells<'a>, r: usize) -> &'c [Option<&'a Mi>] {
+    cells.get(r).map_or(&[], |row| row.as_slice())
+}
+
 /// The superblock loop filter process (8.8.2) for both passes of `plane` of the superblock
 /// at (`row`, `col`), in 8x8 blocks.
 fn superblock<T: Sample>(
@@ -137,6 +145,7 @@ fn superblock<T: Sample>(
     picture: &mut Picture<T>,
     plane: usize,
     [row, col]: [usize; 2],
+    cells: &Cells<'_>,
 ) {
     let sub = picture.sub;
     let bit_depth = picture.bit_depth;
@@ -152,15 +161,28 @@ fn superblock<T: Sample>(
             for half in 0..2 {
                 for cx in 0..8 >> sx {
                     let (mi_row, mi_col) = (row + (cy << sy), col + (cx << sx));
-                    let Some(mi) = f.grid.get(mi_row, mi_col) else {
+                    let Some(mi) = row_of(cells, cy << sy).get(cx << sx).copied().flatten() else {
                         continue;
                     };
-                    if mi.level == 0 {
+                    // Nothing to filter, or no edge within the block's 8 samples.
+                    let tx = if plane > 0 {
+                        uv_tx_size(usize::from(mi.size), mi.tx_size, sub)
+                    } else {
+                        mi.tx_size
+                    };
+                    let whole = mi.is_inter() && mi.skip || tx > 0;
+                    if mi.level == 0 || (half == 1 && whole) {
                         continue;
                     }
                     // In pass 0 the two edges of a block follow one another; in pass 1 the
                     // first edges of the row of blocks come before the second ones.
-                    let halves = if pass == 0 { 0..2 } else { half..half + 1 };
+                    let halves = if pass == 1 {
+                        half..half + 1
+                    } else if whole {
+                        0..1
+                    } else {
+                        0..2
+                    };
                     if pass == 0 && half == 1 {
                         continue;
                     }
@@ -206,8 +228,17 @@ fn superblock<T: Sample>(
 pub(crate) fn filter_rows<T: Sample>(f: Frame<'_>, picture: &mut Picture<T>, rows: (usize, usize)) {
     for row in (rows.0 * 8..(rows.1 * 8).min(f.grid.rows)).step_by(8) {
         for col in (0..f.grid.cols).step_by(8) {
+            let mut cells: Cells<'_> = [[None; 8]; 8];
+            for (r, cells) in cells.iter_mut().enumerate() {
+                for (c, cell) in cells.iter_mut().enumerate() {
+                    *cell = f.grid.get(row + r, col + c).filter(|mi| mi.level > 0);
+                }
+            }
+            if cells.as_flattened().iter().all(Option::is_none) {
+                continue;
+            }
             for plane in 0..3 {
-                superblock(f, picture, plane, [row, col]);
+                superblock(f, picture, plane, [row, col], &cells);
             }
         }
     }
