@@ -50,6 +50,13 @@ impl Block<'_> {
     }
 }
 
+/// Whether `best`, the best way found to code a block, is from another picture and leaves no
+/// levels: no other way is tried then, nor the block's quarters.
+fn settled(best: &Trial) -> bool {
+    let inter = !matches!(best.cu.pred, Pred::Intra { .. });
+    best.cost != u64::MAX && inter && best.cu.cbf == [0; 3]
+}
+
 impl<T: Sample> Coding<'_, T> {
     fn env(&self) -> Env {
         Env {
@@ -140,7 +147,7 @@ impl<T: Sample> Coding<'_, T> {
             self.whole(&block, pair);
             whole = pair[0].cost;
         }
-        let skipped = inside && matches!(pair[0].cu.pred, Pred::Skip { .. });
+        let skipped = inside && settled(&pair[0]);
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);
             if let Some(deeper) = flag {
@@ -173,8 +180,7 @@ impl<T: Sample> Coding<'_, T> {
         if kind != Kind::I {
             self.inter(block, pair);
         }
-        let skipped = matches!(pair[0].cu.pred, Pred::Skip { .. }) && pair[0].cost != u64::MAX;
-        if block.log2 <= 5 && !skipped {
+        if block.log2 <= 5 && !settled(&pair[0]) {
             self.intra(block, pair);
         }
     }

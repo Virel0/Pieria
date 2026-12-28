@@ -51,6 +51,7 @@ impl<T: Sample> Coding<'_, T> {
                 }
             }
         };
+        let key = self.pic.header.kind == crate::params::Kind::I;
         for mode in [PLANAR, DC, 2, 6, 10, 14, 18, 22, 26, 30, 34] {
             consider(mode, &mut best);
         }
@@ -64,7 +65,8 @@ impl<T: Sample> Coding<'_, T> {
                 consider((around + step).min(34), &mut best);
             }
         }
-        for (cost, mode) in best {
+        // In full: the best two in a key picture, and the best where there are other ways.
+        for (cost, mode) in best.into_iter().take(if key { FULL } else { 1 }) {
             if cost != u64::MAX {
                 self.intra_trial(block, mode, [&edge, &smooth], pair);
             }
