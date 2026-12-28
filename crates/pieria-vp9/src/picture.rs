@@ -174,8 +174,28 @@ impl<T: Sample> Plane<T> {
         }
     }
 
-    /// The sample at (`x`, `y`); 0 outside the plane.
+    /// The rows from `y` on, each from `x`.
     #[inline]
+    pub(crate) fn lines(&self, x: usize, y: usize) -> impl Iterator<Item = &[T]> {
+        let from = self.place(x, y).unwrap_or(usize::MAX);
+        let rest = self.data.get(from..).unwrap_or_default();
+        rest.chunks(self.stride.max(1))
+    }
+
+    /// A plane of its own in `buffer`, no row handed on.
+    #[cfg(test)]
+    pub(crate) fn of(buffer: Vec<T>, stride: usize) -> Self {
+        Self {
+            rows: buffer.len() / stride,
+            data: Rest::from(buffer),
+            stride,
+            kept_row: usize::MAX,
+            ..Self::default()
+        }
+    }
+
+    /// The sample at (`x`, `y`); 0 outside the plane.
+    #[cfg(test)]
     pub(crate) fn get(&self, x: usize, y: usize) -> T {
         self.row(x, y, 1).first().copied().unwrap_or_default()
     }
