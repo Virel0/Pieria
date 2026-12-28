@@ -61,3 +61,8 @@ pub fn along(at: Set, n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
 pub fn apart(at: Set, a: &[u8], b: &[u8]) -> u32 {
     simd::apart(at.0, a, b)
 }
+
+/// The forward transform with the instructions of `at`.
+pub fn forward_at(at: Set, n: usize, block: &mut [i16], scratch: &mut [i16]) {
+    simd::forward(at.0, n, 8, block, scratch);
+}

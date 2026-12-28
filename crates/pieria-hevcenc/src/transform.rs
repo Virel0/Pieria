@@ -10,10 +10,6 @@ use crate::simd;
 use crate::tables::matrix::DCT;
 use crate::tables::{LEVEL_SCALE, QUANT_SCALE};
 
-/// Whether the forward transform's first pass sums products column by column, as x86-64's
-/// instructions for sums of products make worth while, or adds whole lines.
-const DOTS: bool = cfg!(target_arch = "x86_64");
-
 /// The matrix as 16-bit numbers: products of two of those, summed, are what processors'
 /// vector instructions do best.
 static WIDE: [[i16; 32]; 32] = wide();
@@ -63,15 +59,6 @@ fn rounded<const N: usize>(sums: &[i32; N], shift: u32, to: &mut [i16; N]) {
 #[inline(always)]
 fn forward_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     let log2 = N.ilog2();
-    if DOTS {
-        // Columns as lines, so that both passes are sums of products along lines.
-        let at = simd::level();
-        turn::<N>(block, scratch);
-        simd::along(at, N, log2 + depth - 9, scratch, block);
-        turn::<N>(block, scratch);
-        simd::along(at, N, log2 + 6, scratch, block);
-        return;
-    }
     let (lines, between) = (block.as_chunks_mut::<N>().0, scratch.as_chunks_mut::<N>().0);
     // Each line of the result is the lines of the block, each times one number.
     for (to, function) in between.iter_mut().zip(basis::<N>()) {
@@ -83,16 +70,6 @@ fn forward_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16])
     }
     for (to, from) in lines.iter_mut().zip(between.iter()) {
         along_line(log2 + 6, from, to);
-    }
-}
-
-/// The lines of `from`, `N` of `N`, as the columns of `to`.
-#[inline(always)]
-fn turn<const N: usize>(from: &[i16], to: &mut [i16]) {
-    for (x, line) in to.as_chunks_mut::<N>().0.iter_mut().enumerate().take(N) {
-        for (t, &f) in line.iter_mut().zip(from.iter().skip(x).step_by(N)) {
-            *t = f;
-        }
     }
 }
 
@@ -110,6 +87,7 @@ fn along_line<const N: usize>(shift: u32, from: &[i16; N], to: &mut [i16; N]) {
 
 /// Each of the `n` lines of `n` of `from` through the forward transform into `to`: 4 to 32,
 /// rounding by `shift` bits, 1 to 16.
+#[cfg(any(test, feature = "kernels"))]
 pub(crate) fn along_twin(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     fn lines<const N: usize>(shift: u32, from: &[i16], to: &mut [i16]) {
         let pairs = to
@@ -176,6 +154,12 @@ fn inverse_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16])
 
 /// The forward transform of the residual `block` of `depth` bits, `n` lines of `n`, in place.
 pub(crate) fn forward(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    simd::forward(simd::level(), n, depth, block, scratch);
+}
+
+/// [`forward`] in plain Rust.
+#[inline(always)]
+pub(crate) fn forward_twin(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     match n {
         4 => forward_n::<4>(depth, block, scratch),
         8 => forward_n::<8>(depth, block, scratch),
@@ -192,6 +176,16 @@ pub(crate) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i1
         8 => inverse_n::<8>(depth, block, scratch),
         16 => inverse_n::<16>(depth, block, scratch),
         _ => inverse_n::<32>(depth, block, scratch),
+    }
+}
+
+/// The `n` lines of `n` of `from` as the columns of `to`.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn turn(n: usize, from: &[i16], to: &mut [i16]) {
+    for (x, line) in to.chunks_exact_mut(n).enumerate().take(n) {
+        for (t, &f) in line.iter_mut().zip(from.iter().skip(x).step_by(n)) {
+            *t = f;
+        }
     }
 }
 

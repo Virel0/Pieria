@@ -157,6 +157,30 @@ pub(crate) fn satd(residual: &[i16], n: usize, narrow: bool) -> u32 {
     (sum + 2) >> 2
 }
 
+/// The largest sum of the magnitudes of the Hadamard transform of any 8x8 block of
+/// `residual`, `n` across: how much a prediction leaves where it leaves the most. A quarter of
+/// it, as [`satd`] counts.
+pub(crate) fn worst(residual: &[i16], n: usize, narrow: bool) -> u32 {
+    let at = simd::level();
+    let mut most = 0u32;
+    for band in residual.chunks_exact(8 * n).take(n / 8) {
+        for x in (0..n).step_by(8) {
+            let mut block = [[0i16; 8]; 8];
+            for (to, line) in block.iter_mut().zip(band.chunks_exact(n)) {
+                if let Some(from) = line.get(x..).and_then(<[i16]>::first_chunk::<8>) {
+                    *to = *from;
+                }
+            }
+            most = most.max(if narrow {
+                simd::hadamard(at, &block)
+            } else {
+                hadamard_twin(&block)
+            });
+        }
+    }
+    (most + 2) >> 2
+}
+
 /// [`satd`] of one block of 4x4.
 fn satd4(residual: &[i16]) -> u32 {
     let mut block = [[0i32; 4]; 4];

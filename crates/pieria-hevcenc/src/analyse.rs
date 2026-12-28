@@ -148,7 +148,10 @@ impl<T: Sample> Coding<'_, T> {
             self.whole(&block, pair);
             whole = pair[0].cost;
         }
-        let skipped = inside && settled(&pair[0]);
+        // Where even the worst 8x8 part of a prediction from another picture leaves under a
+        // fifth of a quantiser's step a sample, the block's quarters aren't tried.
+        let calm = u64::from(pair[0].worst) * 256 < 32 * self.pic.lambda.motion;
+        let skipped = inside && (settled(&pair[0]) || calm);
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);
             if let Some(deeper) = flag {

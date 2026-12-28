@@ -105,6 +105,13 @@ fn main() -> io::Result<()> {
                 kernels::along(at, n, 4, black_box(&from), &mut to);
             })?;
         }
+        for n in [8, 16, 32] {
+            let mut block = vec![0i16; n * n];
+            time(&format!("forward {n} {at:?}"), || {
+                block.copy_from_slice(from.get(..n * n).unwrap_or_default());
+                kernels::forward_at(at, n, black_box(&mut block), &mut to);
+            })?;
+        }
         time(&format!("apart 64 {at:?}"), || {
             black_box(kernels::apart(at, black_box(first), second));
         })?;

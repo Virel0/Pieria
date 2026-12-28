@@ -80,6 +80,7 @@ pub(crate) fn hadamard(at: Level, block: &[[i16; 8]; 8]) -> u32 {
 
 /// [`transform::along_twin`] with the instructions of `at`: each of the `n` lines of `n` of
 /// `from` through the forward transform into `to`, rounding by `shift` bits.
+#[cfg(any(test, feature = "kernels"))]
 #[inline(always)]
 pub(crate) fn along(at: Level, n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     match at.0 {
@@ -97,6 +98,23 @@ pub(crate) fn apart(at: Level, a: &[u8], b: &[u8]) -> u32 {
         #[cfg(target_arch = "x86_64")]
         Kind::Vector => vector::apart(a, b),
         _ => pixels::apart_twin(a, b),
+    }
+}
+
+/// [`transform::forward_twin`] with the instructions of `at`: on x86-64 the block's columns
+/// are made lines, so that both passes are [`along`] lines, and made columns again.
+#[inline(always)]
+pub(crate) fn forward(at: Level, n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if n >= 8 => {
+            let log2 = n.ilog2();
+            transform::turn(n, block, scratch);
+            vector::along(n, log2 + depth - 9, scratch, block);
+            transform::turn(n, block, scratch);
+            vector::along(n, log2 + 6, scratch, block);
+        }
+        _ => transform::forward_twin(n, depth, block, scratch),
     }
 }
 

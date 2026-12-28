@@ -114,6 +114,7 @@ impl<T: Sample> Coding<'_, T> {
                 *c = u8::from(coded);
             }
         }
+        trial.worst = u32::MAX;
         trial.cu = Cu {
             log2: block.log2 as u8,
             pred: Pred::Intra { luma: mode, chroma },

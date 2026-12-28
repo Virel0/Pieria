@@ -7,7 +7,7 @@ use crate::cu::{Cell, Cu, Motion, Mv, Pred};
 use crate::inter::{From, Reach, one, two};
 use crate::mvpred::{merge, predictors};
 use crate::params::{Kind, MERGE_MOST};
-use crate::pixels::{residual, satd};
+use crate::pixels::{residual, satd, worst};
 use crate::sample::Sample;
 use crate::trial::{Trial, quantisers, transform_block};
 
@@ -58,6 +58,16 @@ impl<T: Sample> Coding<'_, T> {
         let depth = self.pic.shape.depth;
         let [luma_q, chroma_q] = quantisers(self.pic.header.qp, depth, false);
         let trial = &mut pair[1];
+        if let (Some(source), Some(pred)) = (self.pic.source.planes.first(), trial.recon.first()) {
+            let s = &mut self.row.scratch;
+            residual(
+                source.lines_from(at[0], at[1]),
+                pred,
+                n,
+                &mut s.work.residual,
+            );
+            trial.worst = worst(&s.work.residual, n, depth == 8);
+        }
         let mut cbf = [0u8; 3];
         let units: &[[usize; 2]] = if n == 64 {
             &[[0, 0], [1, 0], [0, 1], [1, 1]]
@@ -151,6 +161,11 @@ impl<T: Sample> Coding<'_, T> {
             if !self.with_levels(block, Pred::Merge { index: index as u8 }, motion, pair) {
                 // A neighbour's motion leaves nothing to code: no vector is searched for.
                 return;
+            }
+            // The skipped unit has the same prediction.
+            let [first, second] = pair;
+            if first.cu.pred == (Pred::Skip { index: index as u8 }) {
+                first.worst = second.worst;
             }
         }
         let Some((pred, motion)) = self.searched(block, &candidates, &reach) else {

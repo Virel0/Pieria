@@ -102,3 +102,27 @@ fn the_forward_transforms_lines_are_the_twins() {
         }
     }
 }
+
+#[test]
+fn the_forward_transform_is_the_twins() {
+    let mut noise = Noise(11);
+    for round in 0..rounds() / 10 {
+        let n = [4, 8, 16, 32][round % 4];
+        let (depth, most) = [(8, 255), (10, 1023)][round / 4 % 2];
+        let residual: Vec<i16> = (0..n * n)
+            .map(|_| match round % 3 {
+                0 => most - 2 * most * (noise.next() & 1) as i16,
+                _ => (noise.next() % (2 * most as u32 + 1)) as i16 - most,
+            })
+            .collect();
+        let all: Vec<Vec<i16>> = sets()
+            .into_iter()
+            .map(|at| {
+                let (mut block, mut scratch) = (residual.clone(), vec![0; n * n]);
+                forward(at, n, depth, &mut block, &mut scratch);
+                block
+            })
+            .collect();
+        assert!(all.windows(2).all(|w| w[0] == w[1]), "{n} at {depth} bits");
+    }
+}
