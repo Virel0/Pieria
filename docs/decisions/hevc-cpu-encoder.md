@@ -266,7 +266,8 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   0.9892, 0.9929 and 0.9953, within 1 % of its rate and with a quarter of its memory. At 0.25 to
   0.8 Mbit/s on two harder clips it is 0.1 to 0.2 dB behind. On a low-power x86-64
   machine with 4 threads (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`) it takes
-  0.67 to 0.84 times libx265's wall time at a constant quantiser and 1280x544.
+  0.68 to 0.81 times libx265's wall time at a constant quantiser and 1280x544, and 0.94 to
+  0.97 times to a bit rate, so the speed rule is met on those jobs, the last ones barely.
 - **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
@@ -279,8 +280,8 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   The shared control's settings measured for H.264. The look ahead on all threads
   and shared with `pieria-h264enc`, with runs of B pictures by content and start vectors for
   the searches. The `medium` job with HDR colour description and mastering messages, and the
-  command line. Speed at high rates, where a low-power machine is only 2 % ahead of libx265:
-  the look ahead's sums of differences first, which are still plain Rust.
+  command line. Speed to a bit rate, where a low-power machine is only 3 to 6 % ahead of
+  libx265.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
 apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own

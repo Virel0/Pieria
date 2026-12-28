@@ -37,6 +37,23 @@ session as the later one at 10 bits only:
 
 The 10-bit clip on aarch64 has 24 pictures and other low bits than the one on x86-64.
 
+## With the later quality work
+
+The figures above are of streams from before the rate control followed what later pictures are
+predicted from. With that, and the look ahead's search on the same vector code for absolute
+differences, on the same machine in one session: the fastest of three runs in turn, before of
+one. All builds write the same bytes.
+
+| Job | Before | After | libx265 | Wall |
+|---|---|---|---|---:|
+| 330 s, 28 and CRF 26 | 2.53 s, 9.8 s, 29 MiB | 1.48 s, 5.8 s, 29 MiB | 2.17 s, 7.5 s, 242 MiB | 0.68 x |
+| 560 s, 28 and CRF 26 | 4.02 s, 15.8 s, 28 MiB | 2.47 s, 9.7 s, 28 MiB | 3.05 s, 10.9 s, 239 MiB | 0.81 x |
+| 560 s, 4 Mbit/s | 5.94 s, 23.1 s, 47 MiB | 3.78 s, 14.6 s, 47 MiB | 4.02 s, 14.4 s, 241 MiB | 0.94 x |
+| 560 s at 1920x816, 8 Mbit/s | 13.33 s, 51.9 s, 98 MiB | 8.32 s, 32.6 s, 97 MiB | 8.57 s, 32.8 s, 393 MiB | 0.97 x |
+
+The look ahead's part of that is 5 to 6 % of the wall time: 8.88 s without it at 1920x816, which
+is 4 % over libx265.
+
 ## What each step took on x86-64
 
 Wall time at quantiser 28 and at 1920x816 to 8 Mbit/s:
@@ -77,8 +94,9 @@ before. Squared differences gained nothing at 8x8, so blocks under 16 go through
 
 ## What is left
 
-Shares of the processor time on the same machine, by samples every millisecond: 16,785 of the
-excerpt from 560 s at 4 Mbit/s and 23,998 at 1920x816 and 8 Mbit/s.
+Shares of the processor time on the same machine before the look ahead's search changed, by
+samples every millisecond: 16,785 of the excerpt from 560 s at 4 Mbit/s and 23,998 at 1920x816
+and 8 Mbit/s.
 
 | | 4 Mbit/s | 8 Mbit/s |
 |---|---:|---:|
