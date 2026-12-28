@@ -1,0 +1,75 @@
+file h264-aac.wmv
+format_name=asf
+start_time=0.059000
+duration=0.880000
+bit_rate=124618
+index=0|codec_name=h264|width=64|height=48|sample_aspect_ratio=1:1|r_frame_rate=25/1|avg_frame_rate=25/1|duration=0.880000|bit_rate=N/A
+index=1|codec_name=aac|sample_rate=48000|channels=2|r_frame_rate=0/0|avg_frame_rate=0/0|duration=0.880000|bit_rate=48000
+file h264-from-mp4.wmv
+format_name=asf
+start_time=N/A
+duration=0.480000
+bit_rate=64316
+index=0|codec_name=h264|width=64|height=48|sample_aspect_ratio=1:1|r_frame_rate=25/1|avg_frame_rate=25/1|duration=0.480000|bit_rate=N/A
+file wmv2-wmav2.wmv
+format_name=asf
+start_time=0.000000
+duration=1.302000
+bit_rate=116540
+index=0|codec_name=wmv2|width=64|height=48|sample_aspect_ratio=4:3|r_frame_rate=24000/1001|avg_frame_rate=24000/1001|duration=1.256000|bit_rate=N/A
+index=1|codec_name=wmav2|sample_rate=44100|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=1.256000|bit_rate=32000
+file wmv1-mp3-ac3.wmv
+format_name=asf
+start_time=0.000000
+duration=0.546000
+bit_rate=204293
+index=0|codec_name=wmv1|width=64|height=48|sample_aspect_ratio=1:1|r_frame_rate=30000/1001|avg_frame_rate=30000/1001|duration=0.523000|bit_rate=N/A
+index=1|codec_name=mp3|sample_rate=48000|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=0.523000|bit_rate=32000
+index=2|codec_name=ac3|sample_rate=48000|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=0.523000|bit_rate=64000
+file mjpeg-pcm.wmv
+format_name=asf
+start_time=0.000000
+duration=0.600000
+bit_rate=224760
+index=0|codec_name=mjpeg|width=32|height=24|sample_aspect_ratio=1:1|r_frame_rate=5/1|avg_frame_rate=0/0|duration=0.600000|bit_rate=N/A
+index=1|codec_name=pcm_s16le|sample_rate=8000|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=0.600000|bit_rate=128000
+file msmpeg4-wmav1.wmv
+format_name=asf
+start_time=0.000000
+duration=0.492000
+bit_rate=116439
+index=0|codec_name=msmpeg4v3|width=64|height=48|sample_aspect_ratio=1:1|r_frame_rate=15/1|avg_frame_rate=15/1|duration=0.446000|bit_rate=N/A
+index=1|codec_name=wmav1|sample_rate=22050|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=0.446000|bit_rate=32000
+file mp3.wma
+format_name=asf
+start_time=0.000000
+duration=0.625000
+bit_rate=47436
+index=0|codec_name=mp3|sample_rate=44100|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=0.625000|bit_rate=32000
+file vc1-main.wmv
+format_name=asf
+start_time=0.000000
+duration=0.400000
+bit_rate=74300
+index=0|codec_name=wmv3|width=176|height=144|sample_aspect_ratio=N/A|r_frame_rate=25/1|avg_frame_rate=25/1|duration=0.400000|bit_rate=N/A
+file vc1-advanced.wmv
+format_name=asf
+start_time=N/A
+duration=0.200000
+bit_rate=153840
+index=0|codec_name=vc1|width=176|height=144|sample_aspect_ratio=12:11|r_frame_rate=50/1|avg_frame_rate=0/0|duration=0.200000|bit_rate=N/A
+file pipe.wmv
+format_name=asf
+start_time=0.000000
+duration=N/A
+bit_rate=N/A
+index=0|codec_name=msmpeg4v3|width=64|height=48|sample_aspect_ratio=1:1|r_frame_rate=15/1|avg_frame_rate=15/1|duration=N/A|bit_rate=N/A
+index=1|codec_name=wmav1|sample_rate=22050|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=N/A|bit_rate=32000
+file truncated.wmv
+format_name=asf
+start_time=0.000000
+duration=N/A
+bit_rate=N/A
+index=0|codec_name=wmv1|width=64|height=48|sample_aspect_ratio=1:1|r_frame_rate=30000/1001|avg_frame_rate=30000/1001|duration=N/A|bit_rate=N/A
+index=1|codec_name=mp3|sample_rate=48000|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=N/A|bit_rate=32000
+index=2|codec_name=ac3|sample_rate=48000|channels=1|r_frame_rate=0/0|avg_frame_rate=0/0|duration=N/A|bit_rate=64000

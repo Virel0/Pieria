@@ -90,7 +90,7 @@ pub fn bitmap_info(data: &[u8], at: u64) -> Result<BitmapInfo, Error> {
 
 /// Reads a `WAVEFORMATEX` from a format chunk's data, which starts at byte `at`: 14 bytes at
 /// least (`WAVEFORMAT`), with `wBitsPerSample` and `cbSize` where the chunk is long enough.
-pub(crate) fn wave_format(data: &[u8], at: u64) -> Result<WaveFormat, Error> {
+pub fn wave_format(data: &[u8], at: u64) -> Result<WaveFormat, Error> {
     let mut f = Fields::new(data, at);
     let mut format_tag = f.u16()?;
     let channels = f.u16()?;

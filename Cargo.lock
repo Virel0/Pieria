@@ -256,6 +256,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-asf"
+version = "0.0.0"
+dependencies = [
+ "pieria-avi",
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-ass"
 version = "0.0.0"
 dependencies = [
