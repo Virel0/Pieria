@@ -102,14 +102,3 @@ pub(crate) fn row<T: Fallback>(table: &[T], i: usize) -> &T {
 pub(crate) fn pair<T: Copy>(pair: &[T; 2], i: usize) -> T {
     if i == 0 { pair[0] } else { pair[1] }
 }
-
-/// Adds one to entry `k` of row `j` of table `i` of `counts`, if it has one.
-#[inline(always)]
-pub(crate) fn bump_in<const N: usize, const M: usize>(
-    counts: &mut [[[u32; N]; M]],
-    [i, j, k]: [usize; 3],
-) {
-    if let Some(table) = counts.get_mut(i) {
-        bump_at(table, j, k);
-    }
-}

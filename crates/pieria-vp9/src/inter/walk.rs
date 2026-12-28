@@ -1,87 +1,46 @@
 //! How the vector code goes over a block of samples of 8 bits to filter it one way
 //! ([`super::taps`]): the same walk for every kind of register, which only makes the sums
-//! ([`Sums`]).
+//! ([`Sums`], [`Down`]).
 //!
 //! Across a row, the samples of all eight taps of sixteen places lie in 23 bytes, found
-//! once. Down the columns, a strip of sixteen columns is walked from the top: each row of
-//! it is found once and stays at hand for the eight places below that it is a tap of.
+//! once. Down the columns, a strip of columns is walked from the top: each row of it is
+//! read once, joined with the one above it once, and what that makes stays in registers for the
+//! four places below that it holds two taps of.
 
 use super::taps::{Block, plain_row};
 
-/// What makes the filtered samples from the samples of each tap.
-pub(crate) trait Sums: Copy {
-    /// Sixteen places, from sixteen samples of each tap.
-    fn sixteen(self, from: [&[u8; 16]; 8]) -> [u8; 16];
-    /// Eight places.
-    fn eight(self, from: [&[u8; 8]; 8]) -> [u8; 8];
-}
-
-/// The `N` bytes of `from` from `at` on; `at + N` is within it wherever this is called.
-#[inline(always)]
-fn part<const N: usize, const M: usize>(from: &[u8; M], at: usize) -> &[u8; N] {
-    const { assert!(N <= M) };
-    from.get(at..)
-        .and_then(|rest| rest.first_chunk())
-        .unwrap_or(&[0; N])
-}
-
-/// A row filtered across: each place's taps are the samples from it on.
-#[inline(always)]
-fn across<S: Sums>(sums: S, row: &[u8], taps: &[i16; 8], out: &mut [u8]) {
-    let mut x = 0;
-    for to in out.as_chunks_mut::<16>().0 {
-        let Some(all) = row.get(x..).and_then(|r| r.first_chunk::<23>()) else {
-            break;
-        };
-        *to = sums.sixteen(std::array::from_fn(|k| part(all, k)));
-        x += 16;
-    }
-    while let Some(to) = out.get_mut(x..).filter(|to| !to.is_empty()) {
-        let Some(all) = row.get(x..).and_then(|r| r.first_chunk::<15>()) else {
-            // The row ends within the samples: one place at a time.
-            plain_row(row.get(x..).unwrap_or_default(), 1, taps, to);
-            return;
-        };
-        let made = sums.eight(std::array::from_fn(|k| part(all, k)));
-        match to.first_chunk_mut() {
-            Some(to) => *to = made,
-            None => to.iter_mut().zip(made).for_each(|(to, s)| *to = s),
-        }
-        x += 8;
-    }
-}
-
-/// The rows of a strip of `N` columns from column `x` of a block, each found once.
-struct Strip<'a, const N: usize> {
-    src: &'a [u8],
-    stride: usize,
-    x: usize,
-}
-
-impl<'a, const N: usize> Strip<'a, N> {
+/// What makes the filtered samples of a row from the samples of each tap.
+pub(crate) trait Sums: Down<8> {
+    /// Sixteen places across: a place's taps are the samples from it on.
+    fn sixteen(self, from: &[u8; 23]) -> [u8; 16];
+    /// Eight places across; the last sample of `from` is a tap of none.
+    fn eight(self, from: &[u8; 16]) -> [u8; 8];
+    /// Filters the sixteen columns of `block` from column `x` down with [`down`], if there
+    /// are registers for that many at once; says whether it did.
     #[inline(always)]
-    fn row(&self, y: usize) -> Option<&'a [u8; N]> {
-        self.src.get(y * self.stride + self.x..)?.first_chunk()
-    }
-
-    /// The rows the first row's places are filtered from.
-    #[inline(always)]
-    fn first(&self) -> Option<[&'a [u8; N]; 8]> {
-        Some([
-            self.row(0)?,
-            self.row(1)?,
-            self.row(2)?,
-            self.row(3)?,
-            self.row(4)?,
-            self.row(5)?,
-            self.row(6)?,
-            self.row(7)?,
-        ])
+    fn sixteen_down(self, _: &mut Block<'_, u8>, _: usize) -> bool {
+        false
     }
 }
 
-/// The rows from `y` on of the columns from `x` on of `block`, `wide` of them or as many as
-/// the block has, filtered down a place at a time: where the samples end within a strip.
+/// What makes the filtered samples of a strip of `N` columns from its rows.
+pub(crate) trait Down<const N: usize>: Copy {
+    /// A row of the strip.
+    type Row: Copy;
+    /// Two rows, one below the other, as two taps are multiplied with them.
+    type Two: Copy;
+    /// Reads a row.
+    fn row(self, from: &[u8; N]) -> Self::Row;
+    /// Joins a row with the one below it.
+    fn two(self, above: Self::Row, below: Self::Row) -> Self::Two;
+    /// A row's places, from the eight rows that are its taps, by twos.
+    fn made(self, rows: [Self::Two; 4]) -> [u8; N];
+}
+
+/// Filters `block` a place at a time, from column `x` of row `y` on, and the rows below from
+/// `x` on, `wide` columns or as many as there are: blocks of widths no frame has, and those whose
+/// samples end within the registers' reach.
+#[cold]
 fn plainly(block: &mut Block<'_, u8>, [x, y]: [usize; 2], wide: usize) {
     let rows = block.out.chunks_mut(block.out_stride.max(1));
     for (y, out) in rows.enumerate().take(block.size[1]).skip(y) {
@@ -97,45 +56,103 @@ fn plainly(block: &mut Block<'_, u8>, [x, y]: [usize; 2], wide: usize) {
     }
 }
 
-/// A strip of `N` columns of `block` from column `x`, filtered down: `made` makes a row's
-/// places from the eight rows that are its taps.
+/// Filters the first `W` columns of `block` across, `W` being 4 or 8: says how many rows it
+/// did before the samples ended.
 #[inline(always)]
-fn down<const N: usize>(
+fn narrow<S: Sums, const W: usize>(sums: S, block: &mut Block<'_, u8>) -> usize {
+    let rows = block.src.chunks(block.src_stride.max(1));
+    let outs = block.out.chunks_mut(block.out_stride.max(1));
+    let mut done = 0;
+    for (from, out) in rows.zip(outs).take(block.size[1]) {
+        let mut held = [0; 16];
+        let from = if let Some(all) = from.first_chunk::<16>() {
+            all
+        } else if let Some(all) = from.get(..W + 7) {
+            held.iter_mut().zip(all).for_each(|(to, &s)| *to = s);
+            &held
+        } else {
+            break;
+        };
+        let (Some(to), Some(made)) = (
+            out.first_chunk_mut::<W>(),
+            sums.eight(from).first_chunk().copied(),
+        ) else {
+            break;
+        };
+        *to = made;
+        done += 1;
+    }
+    done
+}
+
+/// Filters `block`, of a multiple of sixteen columns, across: says how many rows it did
+/// before the samples ended.
+#[inline(always)]
+fn wide<S: Sums>(sums: S, block: &mut Block<'_, u8>) -> usize {
+    let [w, h] = block.size;
+    let outs = block.out.chunks_mut(block.out_stride.max(1));
+    for (y, out) in outs.take(h).enumerate() {
+        let from = block.src.get(y * block.src_stride..);
+        let from = from.and_then(|from| from.get(..w + 7));
+        let (Some(from), Some(out)) = (from, out.get_mut(..w)) else {
+            return y;
+        };
+        for (k, to) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            if let Some(all) = from.get(16 * k..).and_then(|from| from.first_chunk()) {
+                *to = sums.sixteen(all);
+            }
+        }
+    }
+    h
+}
+
+/// Filters `W` columns of `block` from column `x` down with `sums`, a strip of `N`, which
+/// may be more, at once: two rows a step, as every other row's taps come in the same twos.
+#[inline(always)]
+pub(crate) fn down<S: Down<N>, const N: usize, const W: usize>(
+    sums: S,
     block: &mut Block<'_, u8>,
     x: usize,
-    made: impl Fn([&[u8; N]; 8]) -> [u8; N],
 ) {
-    let [w, h] = block.size;
-    let strip = Strip::<N> {
-        src: block.src,
-        stride: block.step,
-        x,
+    let from = block.src.get(x..).unwrap_or_default();
+    let mut rows = from.chunks(block.step.max(1));
+    let mut row = || Some(sums.row(rows.next()?.first_chunk()?));
+    let first = || {
+        let (a, b, c, d) = (row()?, row()?, row()?, row()?);
+        let (e, f, g) = (row()?, row()?, row()?);
+        let even = [sums.two(a, b), sums.two(c, d), sums.two(e, f)];
+        let odd = [sums.two(b, c), sums.two(d, e), sums.two(f, g)];
+        Some((even, odd, g, row))
     };
-    let Some(mut rows) = strip.first() else {
-        return plainly(block, [x, 0], N);
+    let Some((mut even, mut odd, mut last, mut row)) = first() else {
+        return plainly(block, [x, 0], W);
     };
-    for y in 0..h {
-        let to = block
-            .out
-            .get_mut(y * block.out_stride + x..)
-            .unwrap_or_default();
-        let new = made(rows);
-        match to.first_chunk_mut::<N>() {
-            Some(to) if x + N <= w => *to = new,
-            _ => to
-                .iter_mut()
-                .zip(new)
-                .take(w - x)
-                .for_each(|(to, s)| *to = s),
+    let to = block.out.get_mut(x..).unwrap_or_default();
+    let mut outs = to.chunks_mut(block.out_stride.max(1)).take(block.size[1]);
+    let mut done = 0;
+    let give = |to: &mut [u8], made: [u8; N]| {
+        if let (Some(to), Some(made)) = (to.first_chunk_mut::<W>(), made.first_chunk()) {
+            *to = *made;
         }
-        if y + 1 == h {
-            break;
-        }
-        let [_, a, b, c, d, e, f, g] = rows;
-        let Some(next) = strip.row(y + 8) else {
-            return plainly(block, [x, y + 1], N);
+    };
+    while let Some(to) = outs.next() {
+        let Some(next) = row() else {
+            return plainly(block, [x, done], W);
         };
-        rows = [a, b, c, d, e, f, g, next];
+        let two = sums.two(last, next);
+        give(to, sums.made([even[0], even[1], even[2], two]));
+        even = [even[1], even[2], two];
+        let Some(to) = outs.next() else {
+            return;
+        };
+        let Some(after) = row() else {
+            return plainly(block, [x, done + 1], W);
+        };
+        let two = sums.two(next, after);
+        give(to, sums.made([odd[0], odd[1], odd[2], two]));
+        odd = [odd[1], odd[2], two];
+        last = after;
+        done += 2;
     }
 }
 
@@ -144,26 +161,28 @@ fn down<const N: usize>(
 pub(crate) fn walk<S: Sums>(sums: S, mut block: Block<'_, u8>) {
     let [w, h] = block.size;
     if block.step == 1 {
-        let rows = block.out.chunks_mut(block.out_stride.max(1));
-        for (y, out) in rows.take(h).enumerate() {
-            let row = block.src.get(y * block.src_stride..).unwrap_or_default();
-            let wide = w.min(out.len());
-            across(
-                sums,
-                row,
-                block.taps,
-                out.get_mut(..wide).unwrap_or_default(),
-            );
+        let done = match w {
+            4 => narrow::<S, 4>(sums, &mut block),
+            8 => narrow::<S, 8>(sums, &mut block),
+            _ if w.is_multiple_of(16) => wide(sums, &mut block),
+            _ => 0,
+        };
+        if done < h {
+            plainly(&mut block, [0, done], w);
         }
         return;
     }
     let mut x = 0;
-    while x + 16 <= w {
-        down::<16>(&mut block, x, |rows| sums.sixteen(rows));
+    while x + 16 <= w && sums.sixteen_down(&mut block, x) {
         x += 16;
     }
-    while x < w {
-        down::<8>(&mut block, x, |rows| sums.eight(rows));
+    while x + 8 <= w {
+        down::<S, 8, 8>(sums, &mut block, x);
         x += 8;
+    }
+    if x + 4 == w {
+        down::<S, 8, 4>(sums, &mut block, x);
+    } else if x < w {
+        plainly(&mut block, [x, 0], w - x);
     }
 }

@@ -28,14 +28,18 @@ for it but for what is below.
 - **`trickplay`** decodes only the key frames it shows, each alone, filtered as they are for
   every other job. **`black-frames`** decodes every frame of its window: a VP9 frame leaves
   probabilities, motion vectors and a segmentation map to the next one even where no later
-  picture is predicted from it, so none is left out.
+  picture is predicted from it, so none is left out. The one picture a second it measures is the
+  only one read out (`Decoder::set_wanted`, as VA-API's decoders have it), and where its grey is
+  the luma alone, which is where the file's own colour description names no matrix or full range
+  (`black-frames.md`), the decoder leaves the chroma out (`Decoder::set_luma_only`): no luma
+  sample of VP9 depends on a chroma one, so the shares are the same.
 - **`transcode`** settles the encoder before decoding starts, as after the other decoders on the
   processor, and processes the pictures where `transcode.md` says for what no GPU decodes: by the
   VA-API driver that encodes them where it does all that's asked for, and else on the processor
   or the encoder's Vulkan device. A stream Intel's VA-API driver decodes is resized and brought to
   another bit depth there for a VA-API encoder; one that asks for more (tone mapping, burned-in
   subtitles), or for another encoder, goes to the processor, as VA-API's decoders do no more.
-- **Threads:** `pieria_vp9::default_threads`, one more than the processors and at most 6, or
+- **Threads:** `pieria_vp9::default_threads`, one more than the processors and at most 8, or
   `--threads` in `trickplay` and `black-frames`.
 
 Why: VP9 was the one codec of a library's files that a server without the right GPU could make no
@@ -44,10 +48,11 @@ timing, read-ahead, scaling and grey stay the ones checked for the other decoder
 for a driver seen to decode it exactly, not for any GPU, because `auto` already refused every
 other driver, and a refusal is all the processor's decoder replaces.
 
-It isn't as fast as ffmpeg (`docs/benchmarks/2026-12-28-vp9-jobs.md`): previews take a sixteenth of
-its time, but the credits search 1.19 and 1.86 times it, on an aarch64 machine and a low-power
-x86-64 one, and a transcode to 720 lines of H.264 1.35 and 1.07 times. A host that must not lose
-time can still leave the last two to ffmpeg where no GPU decodes VP9.
+Against ffmpeg (`docs/benchmarks/2026-12-28-vp9-cpu-faster.md`), previews take a sixteenth of its
+time or less, on an aarch64 machine and on a low-power x86-64 one. The credits search takes 0.83
+and 0.99 times it, but 1.31 on x86-64 for a file that names a colour matrix, and a transcode to 720
+lines of H.264 1.10 and 0.98 times. A host that must not lose time can still leave those last two
+cases to ffmpeg where no GPU decodes VP9.
 
 Checked: every frame of 36 committed streams at 8 and 10 bits through the shared interface has
 libvpx's checksum, on 1 and 3 threads. Formats, counts, orders and tags equal those of the GPU

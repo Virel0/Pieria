@@ -273,8 +273,8 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// Has VA-API's decoders read out only the pictures `wanted` asks for, as it's asked just
-    /// before each; the others read out every picture, the processor's having them in memory.
+    /// Has VA-API's decoders, and VP9's on the processor, read out only the pictures `wanted` asks
+    /// for, as it's asked just before each; the others read out every picture.
     pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
         match self {
             Self::VaH264(d) => d.set_wanted(Some(Box::new(wanted))),
@@ -288,9 +288,17 @@ impl<'a> Decoder<'a> {
             | Self::Vp9(_)
             | Self::Nvdec(_)
             | Self::NvVc1(_)
-            | Self::NvVp9(_)
-            | Self::Cpu(_) => {}
+            | Self::NvVp9(_) => {}
+            Self::Cpu(d) => d.set_wanted(wanted),
             Self::Hosted(d) => d.inner_mut().set_wanted(wanted),
+        }
+    }
+
+    /// Has the processor's VP9 decoder leave the chroma of its pictures out, mid-grey; the others
+    /// decode it all the same.
+    pub(crate) fn set_luma_only(&mut self) {
+        if let Self::Cpu(d) = self {
+            d.set_luma_only();
         }
     }
 

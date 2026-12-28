@@ -245,6 +245,76 @@ fn every_thread_count_gives_the_same_frames_in_the_same_order() {
     }
 }
 
+/// The bit depth, luma samples and chroma samples of each frame handed on, decoding on `threads`
+/// threads as `set` says.
+fn samples(
+    chunks: &[&[u8]],
+    threads: usize,
+    set: impl FnOnce(&mut Decoder),
+) -> Vec<(u8, Vec<u8>, Vec<u8>)> {
+    decode_threaded(Threads::new(threads), Limits::default(), |decoder| {
+        set(decoder);
+        let mut frames = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            let bytes = if f.bit_depth > 8 { 2 } else { 1 };
+            let luma = f.size[0] as usize * f.size[1] as usize * bytes;
+            let (luma, chroma) = f.data.split_at(luma.min(f.data.len()));
+            frames.push((f.bit_depth, luma.to_vec(), chroma.to_vec()));
+            Ok(())
+        };
+        for chunk in chunks {
+            decoder.push(chunk, &mut sink).unwrap();
+        }
+        decoder.finish(&mut sink).unwrap();
+        frames
+    })
+    .unwrap()
+}
+
+#[test]
+fn luma_alone_is_the_same_and_its_chroma_grey() {
+    for path in streams() {
+        let data = std::fs::read(&path).unwrap();
+        let chunks = chunks(&data);
+        let mut whole = samples(&chunks, 1, |_| {});
+        for (depth, _, chroma) in &mut whole {
+            let grey: &[u8] = if *depth > 8 { &[0, 0x80] } else { &[0x80] };
+            for s in chroma.chunks_exact_mut(grey.len()) {
+                s.copy_from_slice(grey);
+            }
+        }
+        for threads in [1, 3] {
+            let luma = samples(&chunks, threads, |d| d.set_luma_only(true));
+            assert!(luma == whole, "{path:?} on {threads} threads");
+        }
+    }
+}
+
+#[test]
+fn frames_not_wanted_come_without_samples_and_the_others_as_they_are() {
+    let data = std::fs::read(folder().join("noise.ivf")).unwrap();
+    let chunks = chunks(&data);
+    let whole = samples(&chunks, 1, |_| {});
+    assert!(whole.len() > 3);
+    for threads in [1, 3] {
+        let some = samples(&chunks, threads, |d| {
+            let mut n = 0;
+            d.set_wanted(move || {
+                n += 1;
+                n % 3 == 0
+            });
+        });
+        assert_eq!(some.len(), whole.len());
+        for (i, (some, whole)) in some.iter().zip(&whole).enumerate() {
+            if i % 3 == 2 {
+                assert!(some == whole, "frame {i} on {threads} threads");
+            } else {
+                assert!(some.1.is_empty() && some.2.is_empty(), "frame {i}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_decoder_on_threads_stops_at_a_refusal_and_at_a_failing_sink() {
     let data = std::fs::read(folder().join("four-four-four.ivf")).unwrap();

@@ -106,7 +106,7 @@ fn narrow<V: Lanes>(has: V::Has, v: &[V; 16], hev: V, bit_depth: u32) -> [V; 4] 
 /// The wide filter process (8.8.5.3) with `N` samples each side of the middle one: the
 /// `2 * N` samples around the edge filtered, from `p` of `N - 1`.
 #[inline(always)]
-fn wide<V: Lanes, const N: usize>(has: V::Has, v: &[V; 16], log2_size: u32) -> [V; 14] {
+pub(super) fn wide<V: Lanes, const N: usize>(has: V::Has, v: &[V; 16], log2_size: u32) -> [V; 14] {
     let zero = V::splat(has, 0);
     let at = |k: isize| {
         let k = k.clamp(-(N as isize) - 1, N as isize);

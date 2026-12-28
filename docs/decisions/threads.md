@@ -50,8 +50,9 @@ afterwards. Threads are used in two ways:
   painted a row of superblocks apart from another, by one worker or by several, each waiting
   for the row above and for the lines its vectors reach (`av1-cpu-decoder.md`).
   VP9's frames go in two steps as well, since a frame's symbols depend on those of the frame
-  before: the calling thread reads them, a tile column to a thread, and a worker reconstructs
-  and filters the frame, handing each row of superblocks on once it is final
+  before: the calling thread reads them, a tile column to a thread, or a worker does, a row behind
+  the frame before, where all it needs of that is its motion vectors; and another worker
+  reconstructs and filters the frame, handing each row of superblocks on once it is final
   (`vp9-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
@@ -106,7 +107,7 @@ it always has. A host picks one of two counts, or its own:
   it on the processor (`hevc-cpu-path.md`).
   `pieria_av1dec::default_threads` gives AV1's count by the same rule, but at most 12
   (`av1-cpu-decoder.md`), wherever those same commands decode it on the processor
-  (`av1-cpu-path.md`). `pieria_vp9::default_threads` gives VP9's, at most 6
+  (`av1-cpu-path.md`). `pieria_vp9::default_threads` gives VP9's, at most 8
   (`vp9-cpu-decoder.md`), where no GPU decodes it (`vp9-cpu-path.md`).
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the

@@ -254,6 +254,9 @@ fn feed_all(
         let w = asked.borrow();
         w.next().is_none_or(|t| wanted(t, &w))
     });
+    if opened.luma_only {
+        decoder.set_luma_only();
+    }
     // The decoders on GPUs keep their own buffers, so the ends of groups of pictures are left
     // out only for the processor's, whose buffer this follows.
     let tail = (opened.codec == Codec::H264

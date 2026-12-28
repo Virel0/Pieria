@@ -78,6 +78,8 @@ pub(crate) struct Opened {
     /// Whether it is H.264 of a kind only the processor decodes
     /// ([`crate::gpu_decode::cpu::deep`]).
     pub(crate) deep: bool,
+    /// Whether nothing asks for the pictures' chroma, which a decoder may then leave out.
+    pub(crate) luma_only: bool,
 }
 
 /// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
@@ -190,6 +192,7 @@ pub(crate) fn open_video(
         elementary,
         hevc_top_layer,
         deep,
+        luma_only: false,
     })
 }
 

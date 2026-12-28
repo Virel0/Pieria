@@ -1,7 +1,9 @@
 //! Frames reconstructed on worker threads (`docs/decisions/threads.md`), several at once:
-//! the calling thread reads each frame's headers and symbols, keeps the reference slots and
-//! hands on the frames shown, in order; the workers reconstruct and filter the frames, each
-//! waiting only for the rows of the frames it predicts from.
+//! the calling thread reads each frame's headers, keeps the reference slots and hands on the
+//! frames shown, in order; the workers reconstruct and filter the frames, each waiting only
+//! for the rows of the frames it predicts from. The workers read the frames' symbols too, one
+//! a frame, where the frame after needn't wait for all of them ([`super::coded`]); the
+//! calling thread reads the others', each tile column on a thread of its own.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -9,18 +11,18 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use pieria_core::{Error, Limits, Threads};
 
 use super::Decoder;
-use super::job::Job;
+use super::job::{Job, Work};
 
 /// The most workers [`default_threads`] gives.
-const MOST_WORKERS: usize = 6;
+const MOST_WORKERS: usize = 8;
 
 /// How many threads to decode on where the host gives no count of its own: one more than
 /// the processors this process may run on (`std::thread::available_parallelism`), at most
-/// 6, and one alone on one processor, which starts no thread. A worker waits for the rows
+/// 8, and one alone on one processor, which starts no thread. A worker waits for the rows
 /// of the frames its frame is predicted from, and its processor sits idle meanwhile; a
 /// worker more takes that time. A frame can follow the one it is predicted from two or
-/// three rows of superblocks behind, so past a few workers more of them only hold more
-/// frames (`docs/benchmarks/2026-12-28-vp9-cpu-decoder.md`).
+/// three rows of superblocks behind, so past a few workers more of them mostly hold more
+/// frames (`docs/benchmarks/2026-12-28-vp9-cpu-faster.md`).
 pub fn default_threads() -> Threads {
     let processors = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     if processors < 2 {
@@ -29,12 +31,16 @@ pub fn default_threads() -> Threads {
     Threads::new(processors.saturating_add(1).min(MOST_WORKERS))
 }
 
-/// The frames waiting for a worker, in decoding order.
+/// The work waiting for a worker: frames in decoding order, the reading of a frame's symbols
+/// before its reconstruction. Whatever a worker waits for is so done by one that took its work
+/// before, or by the next to take any.
 #[derive(Default)]
 struct Waiting {
-    jobs: VecDeque<Job>,
-    /// How many frames workers are reconstructing.
+    jobs: VecDeque<Work>,
+    /// How many pieces of work workers are at.
     running: usize,
+    /// How many frames aren't reconstructed yet.
+    frames: usize,
     /// Whether no more will come.
     closed: bool,
 }
@@ -51,15 +57,29 @@ impl Queue {
     /// Adds a frame once fewer than `most` are waiting or being reconstructed.
     pub(crate) fn push(&self, job: Job, most: usize) {
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        while waiting.jobs.len() + waiting.running >= most && !waiting.closed {
+        while waiting.frames >= most && !waiting.closed {
             waiting = self
                 .changed
                 .wait(waiting)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        waiting.jobs.push_back(job);
+        let (read, rebuild) = job.split();
+        waiting.jobs.extend(read);
+        waiting.jobs.push_back(rebuild);
+        waiting.frames += 1;
         drop(waiting);
         self.changed.notify_all();
+    }
+
+    /// Waits until every frame given is reconstructed.
+    pub(crate) fn wait(&self) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        while !waiting.jobs.is_empty() || waiting.running > 0 {
+            waiting = self
+                .changed
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// A worker: reconstructs frames as they come, until no more will.
@@ -81,7 +101,7 @@ impl Queue {
             waiting.running += 1;
             drop(waiting);
             // Counted as finished however the work ends.
-            let _running = Running(self);
+            let _running = Running(self, matches!(job, Work::Rebuild(_)));
             job.run();
         }
     }
@@ -95,8 +115,8 @@ impl Queue {
     }
 }
 
-/// A frame a worker is reconstructing.
-struct Running<'a>(&'a Queue);
+/// A piece of work a worker is at, and whether a frame is reconstructed with it.
+struct Running<'a>(&'a Queue, bool);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
@@ -106,6 +126,7 @@ impl Drop for Running<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         waiting.running -= 1;
+        waiting.frames -= usize::from(self.1);
         drop(waiting);
         self.0.changed.notify_all();
     }

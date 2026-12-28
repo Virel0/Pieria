@@ -16,11 +16,21 @@ pub(crate) struct Tape {
 }
 
 impl Tape {
-    /// Starts a row of superblocks; refused once the tape is larger than `limits` allow.
-    pub(crate) fn start_row(&mut self, limits: &Limits) -> Result<(), Error> {
+    /// Refused once the tape is larger than `limits` allow.
+    pub(crate) fn within(&self, limits: &Limits) -> Result<(), Error> {
         let bytes = self.eobs.len() * 2 + self.coefs.len() * 4 + self.rows.len() * 16;
-        limits.allocation(bytes as u64, 0)?;
+        limits.allocation(bytes as u64, 0).map(|_| ())
+    }
+
+    /// Starts a row of superblocks.
+    pub(crate) fn start_row(&mut self) {
         self.rows.push([self.eobs.len(), self.coefs.len()]);
-        Ok(())
+    }
+
+    /// Takes the rows off.
+    pub(crate) fn clear(&mut self) {
+        self.eobs.clear();
+        self.coefs.clear();
+        self.rows.clear();
     }
 }

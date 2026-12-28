@@ -2,6 +2,7 @@
 //! enough that a block reaching past the frame's edge is written whole, and the frame as
 //! others read it ([`Shared`]), a row of superblocks at a time as each is final.
 
+mod sample;
 pub(crate) mod shared;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,110 +10,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits};
 
-use crate::inter::taps::Block;
-use crate::simd::Lanes;
+pub(crate) use sample::Sample;
 use shared::Rest;
-
-/// A sample: a byte at 8 bits, two above.
-pub(crate) trait Sample:
-    Copy + Default + PartialEq + Send + Sync + std::fmt::Debug + 'static
-{
-    /// Its value.
-    fn get(self) -> i32;
-    /// The sample of `value`, which is within the bit depth.
-    fn of(value: i32) -> Self;
-    /// Adds a row of samples of `bit_depth` bits to `out` as a picture handed on holds
-    /// them: bytes, or two bytes each, little endian, in the top bits.
-    fn write(row: &[Self], bit_depth: u32, out: &mut Vec<u8>);
-    /// The first eight samples of `row` as lanes; zeros where it ends.
-    fn lanes<V: Lanes>(has: V::Has, row: &[Self]) -> V;
-    /// Writes lanes to `row`, as far as it goes.
-    fn give<V: Lanes>(lanes: V, row: &mut [Self]);
-    /// An interpolation filter (8.5.2.4) over a block, one way.
-    #[inline]
-    fn eight_tap(block: Block<'_, Self>, max: i32) {
-        crate::inter::taps::by_rows(block, max);
-    }
-}
-
-/// The first eight of `row`, zeros where it ends.
-#[inline(always)]
-pub(crate) fn first_eight<T: Copy + Default>(row: &[T]) -> [T; 8] {
-    if let Some(all) = row.first_chunk() {
-        return *all;
-    }
-    let mut some = [T::default(); 8];
-    some.iter_mut().zip(row).for_each(|(to, &s)| *to = s);
-    some
-}
-
-/// Writes `from` to `row`, as far as it goes.
-#[inline(always)]
-pub(crate) fn put_eight<T: Copy>(row: &mut [T], from: [T; 8]) {
-    if let Some(all) = row.first_chunk_mut() {
-        *all = from;
-    } else {
-        row.iter_mut().zip(from).for_each(|(to, s)| *to = s);
-    }
-}
-
-impl Sample for u8 {
-    #[inline(always)]
-    fn get(self) -> i32 {
-        i32::from(self)
-    }
-
-    #[inline(always)]
-    fn of(value: i32) -> Self {
-        value as u8
-    }
-
-    fn write(row: &[Self], _: u32, out: &mut Vec<u8>) {
-        out.extend_from_slice(row);
-    }
-
-    #[inline(always)]
-    fn lanes<V: Lanes>(has: V::Has, row: &[Self]) -> V {
-        V::from_bytes(has, &first_eight(row))
-    }
-
-    #[inline(always)]
-    fn give<V: Lanes>(lanes: V, row: &mut [Self]) {
-        put_eight(row, lanes.bytes());
-    }
-
-    #[inline]
-    fn eight_tap(block: Block<'_, Self>, _: i32) {
-        crate::simd::eight_tap(block);
-    }
-}
-
-impl Sample for u16 {
-    #[inline(always)]
-    fn get(self) -> i32 {
-        i32::from(self)
-    }
-
-    #[inline(always)]
-    fn of(value: i32) -> Self {
-        value as u16
-    }
-
-    fn write(row: &[Self], bit_depth: u32, out: &mut Vec<u8>) {
-        let up = 16u32.saturating_sub(bit_depth);
-        out.extend(row.iter().flat_map(|&s| (s << up).to_le_bytes()));
-    }
-
-    #[inline(always)]
-    fn lanes<V: Lanes>(has: V::Has, row: &[Self]) -> V {
-        V::from_words(has, &first_eight(row))
-    }
-
-    #[inline(always)]
-    fn give<V: Lanes>(lanes: V, row: &mut [Self]) {
-        put_eight(row, lanes.words());
-    }
-}
 
 /// How many rows above a row of superblocks its loop filter may read and change: what
 /// stays with the thread decoding a frame when the rest of the row above is handed on.
@@ -162,8 +61,28 @@ impl<T: Sample> Plane<T> {
         }
     }
 
-    /// The sample at (`x`, `y`); 0 outside the plane.
+    /// The rows from `y` on, each from `x`.
     #[inline]
+    pub(crate) fn lines(&self, x: usize, y: usize) -> impl Iterator<Item = &[T]> {
+        let from = self.place(x, y).unwrap_or(usize::MAX);
+        let rest = self.data.get(from..).unwrap_or_default();
+        rest.chunks(self.stride.max(1))
+    }
+
+    /// A plane of its own in `buffer`, no row handed on.
+    #[cfg(test)]
+    pub(crate) fn of(buffer: Vec<T>, stride: usize) -> Self {
+        Self {
+            rows: buffer.len() / stride,
+            data: Rest::from(buffer),
+            stride,
+            kept_row: usize::MAX,
+            ..Self::default()
+        }
+    }
+
+    /// The sample at (`x`, `y`); 0 outside the plane.
+    #[cfg(test)]
     pub(crate) fn get(&self, x: usize, y: usize) -> T {
         self.row(x, y, 1).first().copied().unwrap_or_default()
     }
@@ -202,6 +121,8 @@ pub(crate) struct Picture<T> {
     pub(crate) sub: [usize; 2],
     /// `BitDepth`.
     pub(crate) bit_depth: u32,
+    /// How many of its planes are decoded: the luma plane alone, or all three.
+    pub(crate) decoded: usize,
 }
 
 impl<T: Sample> Picture<T> {
@@ -227,6 +148,7 @@ impl<T: Sample> Picture<T> {
             planes: [plane(luma, a), plane(u, b), plane(v, c)],
             sub: shared.sub,
             bit_depth: shared.bit_depth,
+            decoded: if shared.luma_only { 1 } else { 3 },
         }
     }
 
@@ -339,6 +261,8 @@ pub(crate) struct Shared<T> {
     pub(crate) sub: [usize; 2],
     /// `BitDepth`.
     pub(crate) bit_depth: u32,
+    /// Whether it is its luma plane alone, those of chroma having no row.
+    pub(crate) luma_only: bool,
     /// How many rows of superblocks the frame has.
     bands: usize,
     /// The rows not final, until the thread that decodes the frame takes them.
@@ -354,9 +278,21 @@ pub(crate) struct Shared<T> {
 }
 
 impl<T: Sample> Shared<T> {
-    /// A frame of `size` with no row final yet, its planes reaching to whole superblocks,
-    /// within `limits`, in buffers from `pool`.
+    /// A frame of `size` with every plane.
+    #[cfg(test)]
     pub(crate) fn new(
+        size: [usize; 2],
+        sub: [usize; 2],
+        bit_depth: u32,
+        from: (&Limits, &Pool<T>),
+    ) -> Result<Self, Error> {
+        Self::holding(false, size, sub, bit_depth, from)
+    }
+
+    /// A frame of `size` with no row final yet, its planes reaching to whole superblocks,
+    /// within `limits`, in buffers from `pool`; those of chroma have no row if it is `luma_only`.
+    pub(crate) fn holding(
+        luma_only: bool,
         size: [usize; 2],
         sub: [usize; 2],
         bit_depth: u32,
@@ -367,8 +303,8 @@ impl<T: Sample> Shared<T> {
             .saturating_mul(h as u64)
             .saturating_mul(size_of::<T>() as u64);
         limits.allocation(bytes, 0)?;
-        let plane = |stride: usize, band: usize| {
-            let (plane, rest) = shared::split(pool.take(stride * band * (h / 64)));
+        let plane = |stride: usize, band: usize, bands: usize| {
+            let (plane, rest) = shared::split(pool.take(stride * band * bands));
             let done = Done {
                 plane,
                 stride,
@@ -376,13 +312,15 @@ impl<T: Sample> Shared<T> {
             };
             (done, rest)
         };
-        let chroma = || plane(w >> sub[0], 64 >> sub[1]);
-        let ((luma, a), (u, b), (v, c)) = (plane(w, 64), chroma(), chroma());
+        let held = if luma_only { 0 } else { h / 64 };
+        let chroma = || plane(w >> sub[0], 64 >> sub[1], held);
+        let ((luma, a), (u, b), (v, c)) = (plane(w, 64, h / 64), chroma(), chroma());
         Ok(Self {
             planes: [luma, u, v],
             size,
             sub,
             bit_depth,
+            luma_only,
             bands: h / 64,
             unwritten: Mutex::new(Some([a, b, c])),
             done: Mutex::new(0),

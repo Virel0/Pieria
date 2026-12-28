@@ -5,11 +5,14 @@
 //! of it.
 
 use crate::inter::taps::{self, Block};
+use crate::loopfilter::bytes::{Side, Strength as Eight};
 use crate::loopfilter::lanes::{self, LINES};
 use crate::loopfilter::lines::{self, Strength};
+use crate::loopfilter::{Pair, filter_bytes};
 use crate::simd::{self, Job, Lanes, Work};
 use crate::tables::filters::SUBPEL_FILTERS;
 use crate::transform::{Inverse, InverseAdd, book};
+use crate::util::{at, put};
 
 /// Filters lanes of whichever kind runs it.
 struct Filter<'a> {
@@ -61,6 +64,85 @@ pub fn loop_filter(
         for (lane, value) in worded.iter_mut().zip(one) {
             if let Some(slot) = lane.get_mut(line) {
                 *slot = value as i16;
+            }
+        }
+    }
+    [vector, plain, worded]
+}
+
+/// Filters two edges in line, on lanes of whichever kind runs it.
+struct Edges<'a> {
+    data: &'a mut [u8],
+    pair: Pair<'a>,
+}
+
+impl Job for Edges<'_> {
+    #[inline(always)]
+    fn run<V: Lanes>(self, has: V::Has) {
+        filter_bytes::<V>(has, self.data, SQUARE, self.pair);
+    }
+}
+
+/// The width and height of the samples of [`edges`].
+pub const SQUARE: usize = 24;
+
+/// The loop filter (8.8.5) across two edges in line of eight places each, over the middle
+/// 16 by 16 of `samples`, which are [`SQUARE`] a row: along a row of samples or down a column
+/// of them, each edge with filters of its own that reach as far as its number of `reaches` says
+/// (0 for no filter, then 4, 8 and 16 samples) and its own limits. With the vector
+/// instructions the processor has, in plain Rust, then as the specification words it, a
+/// place at a time.
+pub fn edges(
+    samples: &[u8; SQUARE * SQUARE],
+    along: bool,
+    reaches: [u8; 2],
+    limits: [[u8; 3]; 2],
+) -> [Vec<u8>; 3] {
+    let k = limits.map(|[limit, blimit, thresh]| Eight {
+        limit: [limit; 8],
+        blimit: [blimit; 8],
+        thresh: [thresh; 8],
+    });
+    let [first, second] = &k;
+    let side = |k, reach| Side { k, reach };
+    // The middle's first `q0`, and the steps across the edge and along it.
+    let (place, across, next) = if along {
+        (12 * SQUARE + 4, SQUARE, 1)
+    } else {
+        (4 * SQUARE + 12, 1, SQUARE)
+    };
+    let pair = Pair {
+        place,
+        along,
+        sides: [side(first, reaches[0]), side(second, reaches[1])],
+    };
+    let (mut vector, mut plain) = (samples.to_vec(), samples.to_vec());
+    let mut worded = samples.to_vec();
+    simd::run(Edges {
+        data: &mut vector,
+        pair,
+    });
+    simd::twin(Edges {
+        data: &mut plain,
+        pair,
+    });
+    for (edge, (reach, [limit, blimit, thresh])) in reaches.into_iter().zip(limits).enumerate() {
+        let k = Strength {
+            limit: i32::from(limit),
+            blimit: i32::from(blimit),
+            thresh: i32::from(thresh),
+            bit_depth: 8,
+        };
+        let places = if reach > 0 { 8 } else { 0 };
+        for line in edge * 8..edge * 8 + places {
+            let from = place + line * next - 8 * across;
+            let mut one = [0; 16];
+            for (i, slot) in one.iter_mut().enumerate() {
+                *slot = i32::from(at(&worded, from + i * across));
+            }
+            lines::filter(&mut one, reach - 1, k);
+            for (i, value) in one.into_iter().enumerate() {
+                put(&mut worded, from + i * across, value as u8);
             }
         }
     }

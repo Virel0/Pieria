@@ -159,7 +159,9 @@ impl Measuring {
 /// their own while the next are decoded.
 fn measure(o: &Options) -> Result<Report, Failure> {
     let limits = Limits::default();
-    let opened = open_video(&o.input, o.stream, &limits)?;
+    let mut opened = open_video(&o.input, o.stream, &limits)?;
+    opened.luma_only = !needs_chroma(opened.matrix, opened.full_range);
+    let opened = opened;
     let height = crate::trickplay::picture_height(o.width, opened.size);
     let h264 = deep::settled(o.api, GpuCodec::H264, None, opened.deep);
     let measuring = Measuring {

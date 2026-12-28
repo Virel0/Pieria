@@ -187,6 +187,21 @@ fn window<'a, T: Sample>(
     }
 }
 
+/// Copies `h` rows of `W` samples: of a width known when compiled, a row is a few registers
+/// and no call.
+fn copy_rows<T: Sample, const W: usize>(
+    src: Rows<'_, T>,
+    (dst, stride): (&mut [T], usize),
+    h: usize,
+) {
+    for (y, line) in dst.chunks_mut(stride.max(1)).take(h).enumerate() {
+        let from = src.row(0, y).first_chunk::<W>();
+        if let (Some(line), Some(from)) = (line.first_chunk_mut(), from) {
+            *line = *from;
+        }
+    }
+}
+
 /// The block inter prediction process (8.5.2.4) from a reference frame of the frame's
 /// size: the filters left out at a whole sample, where each is its middle tap alone.
 fn unscaled<T: Sample>(
@@ -224,10 +239,13 @@ fn unscaled<T: Sample>(
     };
     match (fx > 0, fy > 0) {
         (false, false) => {
-            for (y, line) in dst.chunks_mut(out.stride.max(1)).take(h).enumerate() {
-                if let (Some(line), Some(from)) = (line.get_mut(..w), src.row(0, y).get(..w)) {
-                    line.copy_from_slice(from);
-                }
+            let to = (dst, out.stride);
+            match w {
+                4 => copy_rows::<T, 4>(src, to, h),
+                8 => copy_rows::<T, 8>(src, to, h),
+                16 => copy_rows::<T, 16>(src, to, h),
+                32 => copy_rows::<T, 32>(src, to, h),
+                _ => copy_rows::<T, 64>(src, to, h),
             }
         }
         (true, false) => one_way(

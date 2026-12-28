@@ -26,10 +26,26 @@ pub(crate) struct Recon<'a, T: Sample> {
     pub(crate) refs: [Option<(&'a Shared<T>, Scale)>; 3],
     /// `get_dc_quant( plane )` and `get_ac_quant( plane )` by segment, for luma and chroma.
     pub(crate) quant: [[[i32; 2]; 2]; 8],
-    pub(crate) scratch: Scratch<T>,
-    /// `Dequant`, and the second prediction of a block predicted from two frames.
-    pub(crate) block: Vec<i32>,
-    pub(crate) second: Vec<T>,
+    pub(crate) buffers: &'a mut Buffers<T>,
+}
+
+/// A reconstruction's buffers.
+pub(crate) struct Buffers<T> {
+    scratch: Scratch<T>,
+    /// `Dequant`, all zeros between transform blocks.
+    block: Vec<i32>,
+    /// The second prediction of a block predicted from two frames.
+    second: Vec<T>,
+}
+
+impl<T: Sample> Default for Buffers<T> {
+    fn default() -> Self {
+        Self {
+            scratch: Scratch::default(),
+            block: vec![0; 1024],
+            second: vec![T::default(); 4096],
+        }
+    }
 }
 
 /// `get_dc_quant` and `get_ac_quant` (8.6.1) for every segment of the frame `h`.
@@ -57,6 +73,13 @@ struct Cursor<'t> {
 }
 
 impl<'t> Cursor<'t> {
+    /// Passes over the next `n` transform blocks.
+    fn pass(&mut self, n: usize) {
+        for _ in 0..n {
+            self.next();
+        }
+    }
+
     /// The coefficients of the next transform block.
     fn next(&mut self) -> &'t [i32] {
         let Some((&eob, rest)) = self.eobs.split_first() else {
@@ -84,20 +107,16 @@ struct Transform {
 }
 
 impl<T: Sample> Recon<'_, T> {
-    /// A reconstruction's buffers.
-    pub(crate) fn buffers() -> (Scratch<T>, Vec<i32>, Vec<T>) {
-        (Scratch::default(), vec![0; 1024], vec![T::default(); 4096])
-    }
-
-    /// Reconstructs row `sb_row` of superblocks of the tile column `column` into `cur`.
+    /// Reconstructs row `sb_row` of superblocks of the tile column `column` into `cur`, its
+    /// coefficients row `taped` of `tape`.
     pub(crate) fn row(
         &mut self,
         cur: &mut Picture<T>,
         column: &Column,
-        tape: &Tape,
+        (tape, taped): (&Tape, usize),
         sb_row: usize,
     ) {
-        let [eobs, coefs] = at(&tape.rows, sb_row);
+        let [eobs, coefs] = at(&tape.rows, taped);
         let mut cursor = Cursor {
             eobs: tape.eobs.get(eobs..).unwrap_or_default(),
             coefs: tape.coefs.get(coefs..).unwrap_or_default(),
@@ -170,6 +189,16 @@ impl<T: Sample> Recon<'_, T> {
             let [w4, h4] = plane_4x4(size, plane, sub);
             let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
             let (base_x, base_y) = ((c * 8) >> sx, (r * 8) >> sy);
+            let (max_x, max_y) = ((self.grid.cols * 8) >> sx, (self.grid.rows * 8) >> sy);
+            if plane >= cur.decoded {
+                if !mi.skip {
+                    // The transform blocks that start in the frame are on the tape.
+                    let across = w4.min((max_x - base_x).div_ceil(4)).div_ceil(step);
+                    let down = h4.min((max_y - base_y).div_ceil(4)).div_ceil(step);
+                    cursor.pass(across * down);
+                }
+                continue;
+            }
             if inter && size < BLOCK_8X8 {
                 for y in 0..h4 {
                     for x in 0..w4 {
@@ -188,7 +217,6 @@ impl<T: Sample> Recon<'_, T> {
                     0,
                 );
             }
-            let (max_x, max_y) = ((self.grid.cols * 8) >> sx, (self.grid.rows * 8) >> sy);
             let mut block_idx = 0;
             for y in (0..h4).step_by(step) {
                 for x in (0..w4).step_by(step) {
@@ -241,7 +269,7 @@ impl<T: Sample> Recon<'_, T> {
     /// `coefs`, in scan order.
     fn reconstruct(&mut self, cur: &mut Picture<T>, b: Transform, coefs: &[i32]) {
         let n = 4usize << b.tx;
-        let Some(block) = self.block.get_mut(..n * n) else {
+        let Some(block) = self.buffers.block.get_mut(..n * n) else {
             return;
         };
         // The block is all zeros between transform blocks.
@@ -281,14 +309,14 @@ impl<T: Sample> Recon<'_, T> {
             });
             // The transform left the coefficients where they were.
             for &pos in scan.iter().take(coefs.len()) {
-                if let Some(slot) = self.block.get_mut(usize::from(pos)) {
+                if let Some(slot) = self.buffers.block.get_mut(usize::from(pos)) {
                     *slot = 0;
                 }
             }
             return;
         }
         transform::inverse(job, cur.bit_depth);
-        let Some(block) = self.block.get_mut(..n * n) else {
+        let Some(block) = self.buffers.block.get_mut(..n * n) else {
             return;
         };
         for (out, residual) in samples.rows_mut(b.x, b.y).zip(block.chunks_exact(n)) {
@@ -362,7 +390,7 @@ impl<T: Sample> Recon<'_, T> {
             let (dst, dst_stride) = if list == 0 {
                 (&mut *out, stride)
             } else {
-                (self.second.get_mut(..w * h).unwrap_or_default(), w)
+                (self.buffers.second.get_mut(..w * h).unwrap_or_default(), w)
             };
             let reference = (pair(&mi.ref_frame, list) - 1).max(0) as usize;
             let found = self.refs.get(reference).copied().flatten();
@@ -396,14 +424,14 @@ impl<T: Sample> Recon<'_, T> {
                 last,
                 start,
                 shape,
-                &mut self.scratch,
+                &mut self.buffers.scratch,
                 (dst, dst_stride),
             );
         }
         if compound {
             let lines = out
                 .chunks_mut(stride.max(1))
-                .zip(self.second.chunks_exact(w))
+                .zip(self.buffers.second.chunks_exact(w))
                 .take(h);
             for (line, second) in lines {
                 for (a, &b) in line.iter_mut().zip(second) {
