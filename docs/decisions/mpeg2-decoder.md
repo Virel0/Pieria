@@ -80,8 +80,8 @@ Update 2026-12-28
 
 `pieria-mpeg2` decodes MPEG-1 video too, from the differences H.262 lists in its clause D.9 and
 what `docs/observations/mpeg1.md` says was checked against ffmpeg. A sequence header with no
-extension after it starts MPEG-1. Its slices may run over several rows, so its pictures decode on one
-thread. D-pictures, which hold only previews and which H.262 leaves out, are refused as unsupported. So is
+extension after it starts MPEG-1. Its slices may run over several rows. A picture where one may
+decodes on one thread; where each row has its own slice, as ffmpeg writes them, the rows go to the
+threads as MPEG-2's do. D-pictures, which hold only previews and which H.262 leaves out, are refused as unsupported. So is
 MPEG-1 within an MPEG-2 stream, and all of it where the decoder's work is for a GPU. Why: The files are
-small (352 x 240 on a Video CD) and rare, so another crate or threads for them would be code without
-a gain, and a decoder for MPEG-2 has everything else they need.
+small (352 x 240 on a Video CD) and rare, so another crate for them would be code without a gain, and a decoder for MPEG-2 has everything else they need.

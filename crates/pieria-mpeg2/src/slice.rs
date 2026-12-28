@@ -1,11 +1,13 @@
 //! A macroblock row's slices (H.262 6.2.4): each slice's header, then its macroblocks, with the
 //! skipped ones between them (7.6.6). Slices are independent of each other, and a slice stays
-//! within its row (6.1.2), so each row can be decoded apart from the others.
+//! within its row (6.1.2), so each row can be decoded apart from the others. So can MPEG-1's where
+//! each row has its own ([`mpeg1::apart`]).
 
 use crate::bits::Bits;
 use crate::block::Corrupt;
 use crate::frame::{Out, RowInfo};
 use crate::macroblock::{self, Ctx, State};
+use crate::mpeg1;
 use crate::reconstruct::{blocks, prediction};
 use crate::tables::{INTRA, MB_ESCAPE, TABLES};
 
@@ -71,6 +73,9 @@ fn slice(
     let mut st = State::new(scale_code, ctx.p);
     let mut previous: Option<usize> = None;
     loop {
+        if ctx.p.mpeg1.is_some() {
+            mpeg1::stuffing(&mut bits);
+        }
         let increment = address_increment(&mut bits, ctx.p.mb_width)?;
         let address = match previous {
             None => increment - 1,

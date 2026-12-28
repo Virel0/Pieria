@@ -1,11 +1,11 @@
 //! MPEG-1 video's slices (H.262, D.9.5). One starts anywhere in a row and may run on over the rows
-//! after it, up to a whole picture, so a picture's slices decode one after another rather than row
-//! by row; and codes that only stuff may come before a macroblock (D.9.2). The rest of what differs
+//! after it, up to a whole picture, so a picture's slices decode one after another here, unless each
+//! row has its own ([`apart`]), as encoders mostly write them; and codes that only stuff may come before a macroblock (D.9.2). The rest of what differs
 //! from MPEG-2 is in the coefficients (`block.rs`), the vectors (`macroblock.rs`) and the headers.
 
 use crate::bits::Bits;
 use crate::block::Corrupt;
-use crate::frame::{Planes, RowInfo};
+use crate::frame::{Params, Planes, RowInfo};
 use crate::macroblock::{self, Ctx, State};
 use crate::reconstruct::{blocks, prediction};
 use crate::slice::{address_increment, header, mark};
@@ -13,6 +13,25 @@ use crate::tables::INTRA;
 
 /// `macroblock_stuffing`, 11 bits.
 const STUFFING: u32 = 0b000_0000_1111;
+
+/// Passes over the stuffing before a macroblock.
+pub(crate) fn stuffing(bits: &mut Bits<'_>) {
+    while bits.peek(11) == STUFFING {
+        bits.skip(11);
+    }
+}
+
+/// Whether each row of a picture has one slice, from its first macroblock on, so that none has
+/// to run on into another row and the rows decode apart, as MPEG-2's do.
+pub(crate) fn apart(p: &Params, slices: &[(usize, usize, usize)], data: &[u8]) -> bool {
+    let whole = |(row, &(at, start, end)): (usize, &(usize, usize, usize))| {
+        let mut bits = Bits::new(data.get(start..end).unwrap_or_default());
+        let begins = header(&mut bits, false).is_ok();
+        stuffing(&mut bits);
+        at == row && begins && address_increment(&mut bits, p.mb_width).is_ok_and(|n| n == 1)
+    };
+    slices.len() == p.mb_rows && slices.iter().enumerate().all(whole)
+}
 
 /// Decodes a picture's `slices`, each the row it starts in and where its bytes are in `data`, into
 /// `planes`, noting in `rows` what each macroblock got.
@@ -51,9 +70,7 @@ fn slice(
     let mut before = row * width;
     let mut first = true;
     loop {
-        while bits.peek(11) == STUFFING {
-            bits.skip(11);
-        }
+        stuffing(&mut bits);
         let increment = address_increment(&mut bits, width * ctx.p.mb_rows)?;
         let address = before + increment - usize::from(first);
         if address >= width * ctx.p.mb_rows {

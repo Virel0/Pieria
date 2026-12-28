@@ -9,6 +9,7 @@ use pieria_core::Error;
 
 use crate::frame::{Params, Planes, Refs, RowInfo};
 use crate::macroblock::Ctx;
+use crate::mpeg1;
 use crate::picture::SliceRef;
 use crate::slice;
 use crate::tables::TABLES;
@@ -43,10 +44,11 @@ pub(crate) fn rows(
     planes: &mut Planes,
     rows: &mut [RowInfo],
 ) -> Result<(), Error> {
-    let mpeg1 = pic.params.mpeg1.is_some();
     let order = by_row(pic.params, pic.slices, pic.data);
+    // Whether slices may run on over rows, as MPEG-1's may.
+    let running = pic.params.mpeg1.is_some() && !mpeg1::apart(pic.params, &order, pic.data);
     if let Some((w, meanwhile)) = workers {
-        if !mpeg1 {
+        if !running {
             return threaded(w, pic, &order, (planes, rows), meanwhile);
         }
         meanwhile();
@@ -61,8 +63,8 @@ pub(crate) fn rows(
         },
         t: &TABLES,
     };
-    if mpeg1 {
-        crate::mpeg1::rows(&ctx, &order, pic.data, planes, rows);
+    if running {
+        mpeg1::rows(&ctx, &order, pic.data, planes, rows);
         return Ok(());
     }
     let mut next = order.iter().peekable();
