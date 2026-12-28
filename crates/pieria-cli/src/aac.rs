@@ -18,6 +18,7 @@ use pieria_fmp4::Tag;
 use pieria_probe::speakers::LFE1;
 use pieria_resample::Resampler;
 
+use crate::cut::whole;
 use crate::input::open_audio;
 use crate::m4a::M4a;
 #[cfg(test)]
@@ -154,6 +155,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         });
     if let Some(why) = refused {
         return Err(why);
+    }
+    if decoded.is_ok() {
+        whole(&source, &limits)?;
     }
     let finished = decoded.and_then(|_| {
         job.ok_or(Error::Unsupported {

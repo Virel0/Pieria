@@ -5,6 +5,8 @@
 use pieria_core::{Error, Limits, Source};
 use pieria_mp4::{Movie, Sample, SampleSizes, Track};
 
+use crate::keyframes::whole_fragments;
+
 /// The most distinct sample durations kept per track; a frame rate needs only the commonest.
 const MAX_DURATIONS: usize = 64;
 
@@ -73,7 +75,7 @@ pub(super) fn timings<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Vec<Timing>, Error> {
     let mut out: Vec<Timing> = movie.tracks.iter().map(tables).collect::<Result<_, _>>()?;
-    for f in pieria_mp4::fragments(source, movie, limits) {
+    for f in whole_fragments(source, movie, limits) {
         let f = f?;
         let Some(t) = movie
             .tracks

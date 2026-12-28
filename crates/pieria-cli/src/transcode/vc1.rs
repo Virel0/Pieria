@@ -12,6 +12,7 @@ use pieria_headers::vc1::{PictureType, Profile};
 use pieria_remux::{Elementary, each_packet};
 
 use super::video::Input;
+use crate::cut::Cut;
 use crate::gpu_decode::nvdec::Api;
 use crate::{Failure, failure};
 
@@ -168,7 +169,7 @@ pub(crate) fn delayed(input: &Input<'_>, limits: &Limits) -> Result<Option<bool>
     let mut scan = Scan { watch, read: 0 };
     let mut said = None;
     let (source, file) = (input.source, input.file);
-    each_packet(source, file, &input.tracks, input.start, limits, |packet| {
+    let ended = each_packet(source, file, &input.tracks, input.start, limits, |packet| {
         let units = elementary.units(&packet.data);
         let flow = match units {
             Ok(units) => scan.frame(&units, packet.pts),
@@ -181,8 +182,9 @@ pub(crate) fn delayed(input: &Input<'_>, limits: &Limits) -> Result<Option<bool>
             }
             ControlFlow::Continue(()) => ControlFlow::Continue(()),
         })
-    })
-    .map_err(failure)?;
+    });
+    let ended = Cut::default().ends(source, file, ended, limits);
+    ended.map_err(failure)?;
     Ok(said)
 }
 

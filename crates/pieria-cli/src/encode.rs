@@ -15,6 +15,7 @@ use pieria_downmix::{Downmix, Layout as DownmixLayout, Levels};
 use pieria_probe::speakers::LFE1;
 use pieria_resample::Resampler;
 
+use crate::cut::whole;
 use crate::input::open_audio;
 use crate::m4a::M4a;
 #[cfg(test)]
@@ -145,6 +146,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
             Ok(ControlFlow::Continue(()))
         },
     );
+    if decoded.is_ok() {
+        whole(&file, &limits)?;
+    }
     let finished = decoded.and_then(|_| {
         job.ok_or(Error::Unsupported {
             at: 0,

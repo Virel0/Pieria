@@ -5,9 +5,10 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use pieria_core::Error;
 use pieria_remux::Chunk;
 
-use crate::Failure;
+use crate::{Failure, failure};
 
 /// The segment files and the list of finished ones.
 pub(crate) struct Output<'a> {
@@ -102,6 +103,20 @@ impl<'a> Output<'a> {
 
     pub(crate) fn finish(mut self) -> Result<(), Failure> {
         self.close(None)?;
+        self.write_list(true)
+    }
+
+    /// [`finish`](Self::finish) where the file ends early, at byte `at`: the last segment is as
+    /// long as its video. Refused where the file holds nothing of the segments asked for.
+    pub(crate) fn finish_cut(mut self, at: u64) -> Result<(), Failure> {
+        if self.current.is_none() && self.lengths.is_empty() {
+            return Err(failure(Error::Truncated { at }));
+        }
+        let length = self
+            .current
+            .as_ref()
+            .map(|&(n, _, end)| end - self.starts.get(n).copied().unwrap_or(0.0));
+        self.close(length)?;
         self.write_list(true)
     }
 

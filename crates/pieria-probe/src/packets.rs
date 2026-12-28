@@ -11,7 +11,7 @@
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
-use crate::keyframes::{HEAD, on_movie, pick};
+use crate::keyframes::{HEAD, held_by, on_movie, pick, whole_fragments};
 use crate::report::{Container, Details, SCHEMA};
 use crate::{Codec, Stream};
 
@@ -159,13 +159,16 @@ fn matroska<S: Source + ?Sized>(
                 .map(|c| c.cluster_at)
         });
         let mut reading = Reading::new(*interval, ahead(&Container::Matroska, s), true, *limits);
-        pieria_mkv::each_frame(source, &mkv, &[s.id], from, limits, |f| {
+        let ended = pieria_mkv::each_frame(source, &mkv, &[s.id], from, limits, |f| {
             reading.push(Raw {
                 pts: Some(f.timestamp.saturating_mul(scale)),
                 dts: None,
                 key: f.keyframe,
             })
-        })?;
+        });
+        if mkv.cut_short(source, &ended).is_none() {
+            ended?;
+        }
         reading.finish()?;
         readings.push(reading);
     }
@@ -198,9 +201,10 @@ fn mp4<S: Source + ?Sized>(
     };
     // The sample tables are in memory: walking them to the start reads nothing from the file.
     // Fragments are listed once, their headers read, not their samples' data.
+    let held = held_by(source);
     let mut fragmented = Vec::new();
     if movie.fragmented {
-        for f in pieria_mp4::fragments(source, &movie, limits) {
+        for f in whole_fragments(source, &movie, limits) {
             let f = f?;
             if u64::from(f.track) == s.id {
                 let held = u64::try_from(fragmented.len()).unwrap_or(u64::MAX);
@@ -214,7 +218,9 @@ fn mp4<S: Source + ?Sized>(
         let mut reading = Reading::new(*interval, 0, true, *limits);
         let mut stopped = false;
         for sample in pieria_mp4::samples(&track.sample_tables)? {
-            if reading.push(raw(&sample?))?.is_break() {
+            let sample = sample?;
+            // The tables of a file cut short list what it no longer holds.
+            if held(sample.offset, sample.size) && reading.push(raw(&sample))?.is_break() {
                 stopped = true;
                 break;
             }

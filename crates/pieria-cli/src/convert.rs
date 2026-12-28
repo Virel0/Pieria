@@ -14,6 +14,7 @@ use pieria_core::{Error, Limits, Threads};
 use pieria_downmix::{Layout, Levels};
 use pieria_fmp4::{AudioCodec, SampleEntry, Tag, TrackSetup};
 
+use crate::cut::whole;
 use crate::input::open_audio;
 use crate::m4a::M4a;
 use crate::{Failure, USAGE, failure};
@@ -81,6 +82,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         },
     )
     .map_err(failure)?;
+    if job.failed.is_none() {
+        whole(&source, &limits)?;
+    }
     job.finish(&options.tags)
 }
 

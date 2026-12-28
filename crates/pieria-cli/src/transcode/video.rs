@@ -20,11 +20,12 @@ use std::rc::Rc;
 use pieria_core::Limits;
 use pieria_core::pipeline::{self, Batch, Drain};
 use pieria_gpu::decode::{Codec, Frame};
-use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
+use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet, whole};
 
 use super::placement::DecodedOn;
 use super::shapes::{Shape, Shapes};
 use super::vc1::Watch;
+use crate::cut::Cut;
 use crate::gpu_decode::burn::{Script, Times};
 use crate::gpu_decode::container::Presented;
 use crate::gpu_decode::decoder::{Decoder, Following};
@@ -181,9 +182,22 @@ impl run::Backend for Watched<'_, '_, '_> {
 /// Where a decoder hands its pictures.
 type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
 
-/// Decodes `input` with `decoder`, processed as `processing` says, handing each picture to
-/// `out`; gives the pictures put out.
+/// [`decode_to`] the file's end, a file cut short failing.
+#[cfg(test)]
 pub(crate) fn decode<'f>(
+    input: &Input<'_>,
+    decoder: &mut Decoder<'_>,
+    processing: &Processing<'_>,
+    to: (&mut Out<'_>, &'f mut OnDevice<'f>),
+) -> Result<u64, Failure> {
+    decode_to(None, input, decoder, processing, to)
+}
+
+/// Decodes `input` with `decoder`, processed as `processing` says, handing each picture to
+/// `out`; gives the pictures put out. A file cut short is decoded as far as it goes where `cut`
+/// is there to note it, and fails otherwise.
+pub(crate) fn decode_to<'f>(
+    cut: Option<&Cut>,
     input: &Input<'_>,
     decoder: &mut Decoder<'_>,
     processing: &Processing<'_>,
@@ -205,7 +219,8 @@ pub(crate) fn decode<'f>(
         weigh: |p: &Packet| p.data.len(),
     };
     let read = |feed: &mut pipeline::Feed<'_, Packet>| {
-        each_packet(
+        let mut stopped = false;
+        let ended = each_packet(
             input.source,
             input.file,
             &input.tracks,
@@ -215,10 +230,16 @@ pub(crate) fn decode<'f>(
                 Ok(if feed.send(packet) {
                     ControlFlow::Continue(())
                 } else {
+                    stopped = true;
                     ControlFlow::Break(())
                 })
             },
-        )
+        );
+        match cut {
+            Some(cut) => cut.ends(input.source, input.file, ended, &limits),
+            None if stopped => ended,
+            None => ended.and_then(|()| whole(input.source, input.file, &limits)),
+        }
     };
     pipeline::read_ahead(batch, read, |packets| {
         let mut units = Units {

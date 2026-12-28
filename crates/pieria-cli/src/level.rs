@@ -143,7 +143,7 @@ pub(crate) struct Sound {
 
 /// Decodes the first audio stream, folds it to channels AAC holds where it must, resamples it
 /// to the rate asked for, applies the gain and the limiter, and encodes it.
-fn encode<S: pieria_core::Source + Sync + ?Sized>(
+fn encode<S: pieria_core::Source + Sync>(
     source: &S,
     o: &Options,
     limits: &Limits,
@@ -170,6 +170,7 @@ fn encode<S: pieria_core::Source + Sync + ?Sized>(
         return Err(why);
     }
     decoded.map_err(failure)?;
+    crate::cut::whole(source, limits)?;
     job.ok_or_else(|| failure(unsupported("a movie without sound")))?
         .finish(o)
         .map_err(failure)

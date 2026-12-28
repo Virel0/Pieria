@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod atom;
+mod cut;
 mod entry;
 mod fragments;
 mod gapless;

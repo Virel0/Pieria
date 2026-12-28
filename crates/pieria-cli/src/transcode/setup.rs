@@ -17,6 +17,7 @@ use super::audio::{self, Become, Copying, Queue, Run};
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::options::{Format, Options};
 use super::unsupported;
+use crate::cut::Cut;
 use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::process::Container;
 use crate::{Failure, failure};
@@ -134,6 +135,9 @@ pub(crate) fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Scrip
     };
     let limits = Limits::default();
     let mut script = Script::read_stream(file, streams, o.fonts.as_ref(), &limits)?;
+    if o.format().whole() {
+        crate::cut::whole(&crate::open(file)?, &limits)?;
+    }
     script.offset_ns = offset_ns.unwrap_or(0);
     Ok(Some(script))
 }
@@ -322,6 +326,9 @@ pub(crate) struct Plan {
     pub(crate) last: Option<usize>,
     pub(crate) gop: u32,
     pub(crate) every: Option<i64>,
+    /// Where the source turned out to be cut short: the segments end there. None for a whole
+    /// file, which fails instead, as it would pass for complete.
+    pub(crate) cut: Option<Cut>,
 }
 
 /// The run's segments: those `--starts` gives, or for a whole file one at the first picture
@@ -344,6 +351,7 @@ pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
             last: Some(o.starts.len() - 1),
             gop: gop(&o.starts, o.from, frame_rate).min(most),
             every: None,
+            cut: Some(Cut::default()),
         };
     }
     Plan {
@@ -353,6 +361,7 @@ pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
         last: None,
         gop: gop(&[0, WHOLE_KEYFRAMES_NS], 0, frame_rate).min(most),
         every: Some(WHOLE_KEYFRAMES_NS),
+        cut: None,
     }
 }
 

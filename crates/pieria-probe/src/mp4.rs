@@ -4,7 +4,7 @@
 //! The atoms a sample description carries besides a codec's own (`colr`, `pasp`, `fiel`) are
 //! read as Apple's QuickTime File Format documents them.
 
-use pieria_core::{Error, Limits, Source, read_exact_at};
+use pieria_core::{Error, Limits, Source};
 use pieria_headers::{aac, av1, config, dolby_vision, esds};
 use pieria_mp4::{Entry, EntryKind, Movie, Track};
 
@@ -14,15 +14,8 @@ use crate::report::{
 };
 use crate::{Codec, audio, bit_rates, hdr10_plus, video};
 use atoms::{colr, fiel, pasp, vpcc, with_vpcc};
+use first::{first_sample, first_samples, sample_start};
 use timing::Timing;
-
-/// The most bytes of a first sample read, for the codecs that describe themselves only in
-/// their frames. A first frame of any of them fits well within it.
-const MAX_SAMPLE: u32 = 1 << 20;
-
-/// The most bytes of an H.264 or HEVC track's first sample read for its SEI messages, which
-/// come before its picture's data.
-const SAMPLE_START: u32 = 64 * 1024;
 
 /// Describes the MP4 or QuickTime file in `source`, within `limits`.
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
@@ -193,64 +186,6 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
         Codec::Vp9 => true,
         _ => false,
     }
-}
-
-/// The track's first `count` samples from its sample tables, each of a sensible size. A
-/// fragmented track's fragments aren't read for this.
-fn first_samples<S: Source + ?Sized>(
-    source: &S,
-    t: &Track,
-    count: usize,
-    limits: &Limits,
-) -> Result<Vec<Vec<u8>>, Error> {
-    let mut out = Vec::new();
-    for sample in pieria_mp4::samples(&t.sample_tables)?.take(count) {
-        let sample = sample?;
-        if sample.size == 0 || sample.size > MAX_SAMPLE {
-            break;
-        }
-        let mut data = vec![0; limits.allocation(u64::from(sample.size), sample.offset)?];
-        read_exact_at(source, sample.offset, &mut data)?;
-        out.push(data);
-    }
-    Ok(out)
-}
-
-/// The track's first sample, from its tables or its first fragment, if it has one of a
-/// sensible size.
-fn first_sample<S: Source + ?Sized>(
-    source: &S,
-    timing: &Timing,
-    limits: &Limits,
-) -> Result<Option<Vec<u8>>, Error> {
-    let Some((offset, size)) = timing.first else {
-        return Ok(None);
-    };
-    if size == 0 || size > MAX_SAMPLE {
-        return Ok(None);
-    }
-    let mut data = vec![0; limits.allocation(u64::from(size), offset)?];
-    read_exact_at(source, offset, &mut data)?;
-    Ok(Some(data))
-}
-
-/// The first [`SAMPLE_START`] bytes of the track's first sample, from its tables or its first
-/// fragment, or all of it if it's shorter.
-fn sample_start<S: Source + ?Sized>(
-    source: &S,
-    timing: &Timing,
-    limits: &Limits,
-) -> Result<Option<Vec<u8>>, Error> {
-    let Some((offset, size)) = timing.first else {
-        return Ok(None);
-    };
-    let size = size.min(SAMPLE_START);
-    if size == 0 {
-        return Ok(None);
-    }
-    let mut data = vec![0; limits.allocation(u64::from(size), offset)?];
-    read_exact_at(source, offset, &mut data)?;
-    Ok(Some(data))
 }
 
 fn stream(
@@ -489,6 +424,7 @@ fn frame_rate(t: &Track, timing: &Timing) -> Option<(u64, u64)> {
 
 mod atoms;
 mod chapters;
+mod first;
 #[cfg(test)]
 mod tests;
 mod timing;

@@ -77,6 +77,7 @@ mod aac;
 mod audio_check;
 mod black_frames;
 mod convert;
+mod cut;
 mod decode;
 mod encode;
 mod fonts;

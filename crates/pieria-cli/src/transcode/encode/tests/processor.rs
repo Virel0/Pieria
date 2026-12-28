@@ -88,6 +88,7 @@ fn encode(
         gop,
         colour: None,
         last: Some(last),
+        cut: None,
         output: Box::new(kept.clone()),
         audio: None,
         settled: None,

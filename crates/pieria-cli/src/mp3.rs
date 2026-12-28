@@ -16,6 +16,7 @@ use pieria_mp3::Encoder;
 use pieria_mp3::encoder::{Rate, Settings};
 use pieria_resample::Resampler;
 
+use crate::cut::whole;
 use crate::input::open_audio;
 #[cfg(test)]
 use crate::open;
@@ -137,6 +138,9 @@ fn convert(o: &Options, source: &File, created: File) -> Result<(), Failure> {
         });
     if let Some(why) = refused {
         return Err(why);
+    }
+    if decoded.is_ok() {
+        whole(source, &limits)?;
     }
     let finished = decoded.and_then(|_| {
         job.ok_or(Error::Unsupported {

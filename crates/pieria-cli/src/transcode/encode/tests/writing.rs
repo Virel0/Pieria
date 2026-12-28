@@ -74,6 +74,7 @@ fn encode_beside(fails: usize, encoder_fails: usize) -> (Result<Encoded, Failure
         gop: 100,
         colour: None,
         last: Some(2),
+        cut: None,
         output: Box::new(Waiting { started, fails }),
         audio: None,
         settled: None,

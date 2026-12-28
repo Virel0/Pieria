@@ -23,6 +23,7 @@ use super::audio::Queue;
 use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
 use super::output::Output;
 use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
+use crate::cut::Cut;
 use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
 use give::give;
@@ -96,6 +97,9 @@ pub(crate) struct Encoding<'a> {
     /// The last segment's number, which the run must reach: a host waits for every segment of
     /// a list it gave; none for a whole file.
     pub(crate) last: Option<usize>,
+    /// Where the source is noted as cut short, before its pictures end: the last segment isn't
+    /// reached then.
+    pub(crate) cut: Option<&'a Cut>,
     /// Where the segments go.
     pub(crate) output: Box<dyn Output + 'a>,
     pub(crate) audio: Option<Queue>,
@@ -308,17 +312,34 @@ fn encode_all(
     })
 }
 
+/// The last segment's number, where the run must reach one.
+#[derive(Clone, Copy)]
+struct Last<'a> {
+    number: Option<usize>,
+    /// Where the source is noted as cut short.
+    cut: Option<&'a Cut>,
+}
+
+impl Last<'_> {
+    /// Whether pictures that ended in segment `number` went as far as they must: to the last
+    /// one, or to the end of a source cut short.
+    fn reached(self, number: Option<usize>) -> bool {
+        self.number.is_none_or(|last| number == Some(last))
+            || self.cut.is_some_and(|cut| cut.at().is_some())
+    }
+}
+
 /// Runs `encode` with a thread beside it that writes the parts it hands on, up to the segment
 /// numbered, the audio starting at `first_ns`.
 fn written(
     mut writing: Writing<'_>,
     first_ns: i64,
-    encode: impl FnOnce(Option<usize>, &SyncSender<Part>) -> Result<(), Failure>,
+    encode: impl FnOnce(Last<'_>, &SyncSender<Part>) -> Result<(), Failure>,
 ) -> Result<Encoded, Failure> {
     if let Some(queue) = &mut writing.audio {
         queue.start(first_ns)?;
     }
-    let last = writing.last;
+    let (last, cut) = (writing.last, writing.cut);
     thread::scope(|scope| {
         // Nothing waits between the two: one part is written while the next is encoded, so what's
         // held in memory is two parts at most.
@@ -331,7 +352,7 @@ fn written(
                 Ok(writing)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let encoded = encode(last, &parts);
+        let encoded = encode(Last { number: last, cut }, &parts);
         drop(parts);
         // What was encoded last is written now. A part that couldn't be comes before whatever
         // the encoder met after it.
@@ -346,7 +367,7 @@ fn written(
 fn encode_parts(
     encoder: &mut dyn VideoEncoder,
     (first, shape): (Decoded, &Shape),
-    last: Option<usize>,
+    last: Last<'_>,
     (receive, back): (&Receiver<Fed>, &Sender<Vec<u8>>),
     parts: &SyncSender<Part>,
 ) -> Result<(), Failure> {
@@ -374,7 +395,7 @@ fn encode_parts(
             return Ok(());
         }
     }
-    if last.is_some_and(|last| number != Some(last)) {
+    if !last.reached(number) {
         return Err(missing());
     }
     Ok(())

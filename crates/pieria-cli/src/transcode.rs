@@ -135,7 +135,7 @@ pub(crate) mod options;
 mod order;
 mod output;
 mod placement;
-mod reading;
+pub(crate) mod reading;
 pub(crate) mod setup;
 mod shapes;
 mod source;
@@ -184,6 +184,9 @@ struct Summary {
     pictures: u64,
     video_bytes: u64,
     audio_frames: u64,
+    /// The byte a source cut short ends at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut_short_at: Option<u64>,
     wall_seconds: f64,
 }
 
@@ -260,6 +263,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
             aspect,
             colour: colour(tagged(&input, details).as_ref(), &processing),
             last: plan.last,
+            cut: plan.cut.as_ref(),
             output: Box::new(Noted {
                 output: output(o, (source, &read), stream.id, &plan)?,
                 written: &written,
@@ -288,6 +292,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         pictures: encoded.pictures,
         video_bytes: encoded.video_bytes,
         audio_frames: encoded.audio_frames,
+        cut_short_at: (plan.cut.as_ref()).and_then(|c| c.tell(source, &file, &limits)),
         wall_seconds: started.elapsed().as_secs_f64(),
     })
 }
@@ -388,7 +393,10 @@ fn decode_and_encode(
     decoder: &mut Decoder<'_>,
     (mut encoding, sound): (Encoding<'_>, Option<&Sound>),
 ) -> Result<Encoded, Failure> {
-    let run = audio::Run::of(&plan.starts, plan.from);
+    let run = audio::Run {
+        whole: plan.cut.is_none(),
+        ..audio::Run::of(&plan.starts, plan.from)
+    };
     let (pictures, receive) =
         mpsc::sync_channel::<Fed>(if lends { LENT_AHEAD } else { PICTURES_AHEAD });
     let (back, returned) = mpsc::channel::<Vec<u8>>();
@@ -457,7 +465,11 @@ fn decode_and_encode(
             // The encoder may have stopped already; its failure is given below.
             let _ = tell.send(on);
         };
-        let decoded = video::decode(input, decoder, processing, (&mut out, &mut on_device));
+        let to = (
+            &mut out as &mut video::Out<'_>,
+            &mut on_device as &mut video::OnDevice<'_>,
+        );
+        let decoded = video::decode_to(plan.cut.as_ref(), input, decoder, processing, to);
         // Only a decode that finished says so: otherwise the encoder writes nothing more.
         if decoded.is_ok() {
             // The encoder may have stopped already; its failure is given below.

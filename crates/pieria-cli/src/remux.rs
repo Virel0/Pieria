@@ -41,13 +41,14 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pieria_core::{Error, Limits, Threads, pipeline};
+use pieria_core::{Error, Limits, Threads};
 use pieria_probe::{Details, Report};
 use pieria_remux::{
     Chunk, Chunker, Clock, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, audio_samples,
     clocks,
 };
 
+use crate::cut::Cut;
 use crate::transcode::audio::Wanted;
 use crate::{Failure, failure, open};
 
@@ -55,18 +56,13 @@ mod audio;
 mod converted;
 pub(crate) mod matroska;
 pub(crate) mod output;
+mod reading;
 pub(crate) mod segment;
 mod transport;
 
 use converted::{Converted, Given, decoded_at};
 use output::{Output, write_atomically, write_failure};
-
-/// How many packets, and how many of their bytes, the reading thread hands over at a time: up to
-/// a few seconds of a film's frames. Handing them over one at a time wakes a thread per packet,
-/// which cost more than reading apart saved; `docs/benchmarks/2026-12-05-remux.md` has the
-/// timings.
-const BATCH_PACKETS: usize = 256;
-const BATCH_BYTES: usize = 1 << 20;
+use reading::{on_one_thread, read_ahead};
 
 /// [`Options::video`] when no `--video` is given.
 pub(crate) const NO_VIDEO: usize = usize::MAX;
@@ -252,6 +248,7 @@ fn beside_video(
             write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
         }
         let (segmenter, chunker) = transport::placing(file, (starts, o.from), clocks);
+        let cut = &Cut::default();
         let copy = Copy {
             to_81,
             out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
@@ -260,63 +257,21 @@ fn beside_video(
             muxer,
             converted,
             video_clock: clocks.0,
+            cut,
         };
         let read = |each: &mut dyn FnMut(Packet) -> bool| {
             let copied = (&tracks, &streams);
-            transport::read((source, file), copied, (fmp4, start), limits, each)
+            let ended = transport::read((source, file), copied, (fmp4, start), limits, each);
+            cut.ends(source, file, ended, limits)
         };
         if o.threads.get() > 1 {
-            read_ahead(copy, read)
+            read_ahead(copy, read)?;
         } else {
-            on_one_thread(copy, read)
+            on_one_thread(copy, read)?;
         }
+        cut.tell(source, file, limits);
+        Ok(())
     })
-}
-
-/// Reads the packets and copies them on the calling thread.
-fn on_one_thread(
-    mut copy: Copy<'_>,
-    read: impl FnOnce(&mut dyn FnMut(Packet) -> bool) -> Result<(), Error>,
-) -> Result<(), Failure> {
-    let mut failed: Option<Failure> = None;
-    read(
-        &mut |packet| match copy.packet(packet, &mut pieria_core::buffers::give) {
-            Ok(()) => true,
-            Err(f) => {
-                failed = Some(f);
-                false
-            }
-        },
-    )
-    .map_err(failure)?;
-    if let Some(f) = failed {
-        return Err(f);
-    }
-    copy.finish(&mut pieria_core::buffers::give)
-}
-
-/// Reads the packets on a thread of its own while the calling thread copies them, so reading
-/// and writing overlap; the frames' buffers go back to the reading thread for reuse.
-fn read_ahead(
-    mut copy: Copy<'_>,
-    read: impl FnOnce(&mut dyn FnMut(Packet) -> bool) -> Result<(), Error> + Send,
-) -> Result<(), Failure> {
-    let batch = pipeline::Batch {
-        items: BATCH_PACKETS,
-        bytes: BATCH_BYTES,
-        weigh: |p: &Packet| p.data.len(),
-    };
-    pipeline::read_ahead(
-        batch,
-        |feed| read(&mut |packet| feed.send(packet)),
-        |packets| {
-            while let Some(packet) = packets.next() {
-                copy.packet(packet.map_err(failure)?, &mut |b| packets.give(b))?;
-            }
-            copy.finish(&mut |b| packets.give(b))
-        },
-    )
-    .map_err(failure)?
 }
 
 /// A copy under way: where each packet goes, and what writes it there.
@@ -330,6 +285,8 @@ struct Copy<'a> {
     /// The audio, where it's converted: the packets read are then the video's only.
     converted: Option<Converted>,
     video_clock: Clock,
+    /// Where the file turned out to be cut short, once it's read.
+    cut: &'a Cut,
 }
 
 impl Copy<'_> {
@@ -382,7 +339,11 @@ impl Copy<'_> {
         let chunks = self.chunker.finish();
         self.write(chunks, give)?;
         // Hosts list every segment from the starts and wait for each file: one that would be
-        // missing fails the copy rather than leaving them waiting.
+        // missing fails the copy rather than leaving them waiting. Not where the file ends before
+        // them: the finished list says which there are, as ffmpeg's does.
+        if let Some(at) = self.cut.at() {
+            return self.out.finish_cut(at);
+        }
         if !self.segmenter.reached_last() {
             return Err(failure(Error::Invalid {
                 at: 0,

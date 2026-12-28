@@ -126,7 +126,7 @@ fn encode(
 ) -> Result<(), Failure> {
     let mut job = Job::of(wanted, (run, zero_ns));
     let mut block = |audio: &Audio<'_>, speakers: &[u32]| job.block(audio, speakers, send);
-    decoded(name, (wanted.stream, zero_ns), &mut block)?;
+    decoded(name, (wanted.stream, zero_ns), run.whole, &mut block)?;
     job.finish(send).map(|_| ())
 }
 
@@ -135,10 +135,11 @@ type Take<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Failure
 
 /// Hands `block` stream `stream` of the file named `name`, whose first sample is shown at
 /// `zero_ns`, decoded from its start, each block where the file says it's shown ([`timeline`]);
-/// stops where it breaks off or fails.
+/// stops where it breaks off or fails. A file cut short fails if it's to be `whole`.
 fn decoded(
     name: &OsString,
     (stream, zero_ns): (usize, i64),
+    whole: bool,
     block: &mut Take<'_>,
 ) -> Result<(), Failure> {
     let source = open(name)?;
@@ -163,7 +164,7 @@ fn decoded(
     if let Some(f) = refused {
         return Err(f);
     }
-    ended.map_err(failure)?;
+    end::or_cut(&source, ended, whole)?;
     if !stopped {
         let _ = timeline.finish(&mut |audio| block(audio, &fed))?;
     }
@@ -220,6 +221,7 @@ impl<'w> Job<'w> {
             from_ns,
             later_ns: None,
             run_in: start::RUN_IN,
+            whole: false,
         };
         Self::of(wanted, (run, zero_ns))
     }

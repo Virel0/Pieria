@@ -216,7 +216,8 @@ Pieria already has, with no codec of its own:
   starts 1,024 samples before the audio, so fMP4 with audio needs `--offset-ms` of 1,000 or
   more (Melete gives 10,000) and is refused below that (status 2), before anything is written.
   A segment no picture falls in fails the run (status 5), as `remux` fails one, since the host
-  waits for every segment its starts name. A segment is written only once it's whole: the
+  waits for every segment its starts name; one past the end of a file cut short is left out
+  (`docs/decisions/files-cut-short.md`). A segment is written only once it's whole: the
   decoding side says when the stream has ended, and where it stops without saying so (a read
   or decode error) the segment it was in is neither written nor listed, and the list isn't
   ended. Starts further than 2^53 ns (about 104 days) from zero are refused with status 2: segment
