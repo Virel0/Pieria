@@ -4,12 +4,15 @@
 use super::Coding;
 use crate::cu::Mv;
 use crate::inter::{From, Reach, one};
-use crate::pixels::{residual, sad, satd};
+use crate::pixels::{residual, sad_within, satd};
 use crate::plane::PAD;
 use crate::sample::Sample;
 
 /// How often the hexagon may move.
 const MOVES: usize = 24;
+
+/// The places of the hexagon around the best.
+const HEXAGON: [[i32; 2]; 6] = [[2, 0], [-2, 0], [1, 2], [-1, 2], [1, -2], [-1, -2]];
 
 /// Roughly the bits of a vector's difference `d` from its predictor (7.3.8.9).
 pub(super) fn vector_bits(d: [i32; 2]) -> u32 {
@@ -112,34 +115,47 @@ impl<T: Sample> Coding<'_, T> {
         // Whole samples within reach.
         let least = reach.least.map(|v| (i32::from(v) + 3) >> 2);
         let most = reach.most.map(|v| i32::from(v) >> 2);
-        let whole = |[mx, my]: [i32; 2]| -> u64 {
+        // The cost of a vector, or any past `best` if it is past it.
+        let whole = |[mx, my]: [i32; 2], best: u64| -> u64 {
             if mx < least[0] || mx > most[0] || my < least[1] || my > most[1] {
                 return u64::MAX;
             }
-            let first = (PAD as i32 + at[0] as i32 + mx).max(0) as usize;
-            let lines = (0..n).map(|j| {
-                let line = reference.line(0, at[1] as isize + my as isize + j as isize);
-                line.get(first..).unwrap_or_default()
-            });
-            let sum = sad(source.lines_from(at[0], at[1]).take(n), lines, n);
             let d = [
                 4 * mx - i32::from(predictor[0]),
                 4 * my - i32::from(predictor[1]),
             ];
-            lambda.search(sum, vector_bits(d))
+            let bits = vector_bits(d);
+            let most = best.saturating_sub(lambda.search(0, bits)) >> 8;
+            let first = (PAD as i32 + at[0] as i32 + mx).max(0) as usize;
+            let (mut sum, mut y) = (0, 0);
+            while y < n && u64::from(sum) <= most {
+                let from = at[1] as isize + my as isize + y as isize;
+                let (lines, stride, count) = reference.run(0, from, n - y);
+                let lines = lines.get(first..).unwrap_or_default().chunks(stride);
+                let source = source.lines_from(at[0], at[1] + y).take(count);
+                sum += sad_within(source, lines, n, most - u64::from(sum));
+                y += count;
+            }
+            lambda.search(sum, bits)
         };
         let mut best = ([0i32; 2], u64::MAX);
         for start in starts.iter().chain([&[0; 2]]) {
             let mv = reach.clamp(*start).map(|v| (i32::from(v) + 2) >> 2);
-            let cost = whole(mv);
+            let cost = whole(mv, best.1);
             if cost < best.1 {
                 best = (mv, cost);
             }
         }
+        // How the hexagon last moved: half its places were tried around the one before.
+        let mut moved = [0; 2];
         for _ in 0..MOVES {
             let ([x, y], before) = best;
-            for [dx, dy] in [[2, 0], [-2, 0], [1, 2], [-1, 2], [1, -2], [-1, -2]] {
-                let cost = whole([x + dx, y + dy]);
+            for [dx, dy] in HEXAGON {
+                let from_last = [dx + moved[0], dy + moved[1]];
+                if moved != [0; 2] && (from_last == [0; 2] || HEXAGON.contains(&from_last)) {
+                    continue;
+                }
+                let cost = whole([x + dx, y + dy], best.1);
                 if cost < best.1 {
                     best = ([x + dx, y + dy], cost);
                 }
@@ -147,6 +163,7 @@ impl<T: Sample> Coding<'_, T> {
             if best.1 == before {
                 break;
             }
+            moved = [best.0[0] - x, best.0[1] - y];
         }
         let [x, y] = best.0;
         for [dx, dy] in [
@@ -159,7 +176,7 @@ impl<T: Sample> Coding<'_, T> {
             [1, -1],
             [-1, -1],
         ] {
-            let cost = whole([x + dx, y + dy]);
+            let cost = whole([x + dx, y + dy], best.1);
             if cost < best.1 {
                 best = ([x + dx, y + dy], cost);
             }
@@ -251,6 +268,18 @@ impl<T: Sample> Coding<'_, T> {
         };
         for (phase, plane) in s.around.iter_mut().enumerate() {
             if !planes.contains(&phase) {
+                continue;
+            }
+            if phase == 0 {
+                // The reference's own samples.
+                let first = (PAD as i32 + at[0] as i32 + whole[0] - 1).max(0) as usize;
+                let top = at[1] as isize + whole[1] as isize - 1;
+                for (y, to) in plane.chunks_exact_mut(n + 2).take(n + 2).enumerate() {
+                    let line = reference.line(0, top + y as isize);
+                    for (t, &v) in to.iter_mut().zip(line.get(first..).unwrap_or_default()) {
+                        *t = Into::<u32>::into(v) as u16;
+                    }
+                }
                 continue;
             }
             let part = [phase as i32 & 1, phase as i32 >> 1];

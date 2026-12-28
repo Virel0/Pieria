@@ -44,6 +44,32 @@ impl<'a, T: Sample> Reference<'a, T> {
         plane.map_or(&[][..], |plane| plane.line((y & ((1 << log2) - 1)) + 1))
     }
 
+    /// Plane `p` from line `y` on as far as its lines follow each other there, with their
+    /// distance and how many they are: up to `n`, or one above and below the picture, where
+    /// [`Reference::line`] repeats the nearest.
+    #[inline(always)]
+    pub(crate) fn run(&self, p: usize, y: isize, n: usize) -> (&'a [T], usize, usize) {
+        let (lines, log2) = if p == 0 {
+            (self.lines, self.ctu_log2)
+        } else {
+            (self.lines / 2, self.ctu_log2 - 1)
+        };
+        let inside = y.clamp(0, lines as isize - 1) as usize;
+        let within = inside & ((1 << log2) - 1);
+        let count = if inside as isize == y {
+            n.min((1 << log2) - within).min(lines - inside)
+        } else {
+            1
+        };
+        let strip = self.strips.get(inside >> log2).and_then(OnceLock::get);
+        strip
+            .and_then(|s| s.planes.get(p))
+            .map_or((&[], 1, count), |plane| {
+                let from = plane.data.get((within + 1) * plane.stride..);
+                (from.unwrap_or_default(), plane.stride, count)
+            })
+    }
+
     /// The motion of its block at luma sample (`x`, `y`), a multiple of 16 each: none for an
     /// intra block.
     pub(crate) fn motion(&self, [x, y]: [usize; 2]) -> Motion {
@@ -225,13 +251,18 @@ impl<T: Sample> From<'_, T> {
         let first = (pad + x as isize + isize::from(mv[0] >> bits) - 3).max(0) as usize;
         let top = y as isize + isize::from(mv[1] >> bits) - 3;
         // The lines the filters read, looked up once.
-        let lines: [&[T]; 73] = std::array::from_fn(|k| {
-            if k >= height + 7 {
-                return &[][..];
+        let mut lines: [&[T]; 73] = [&[]; 73];
+        let mut rest = lines.get_mut(..height + 7).unwrap_or_default();
+        let mut y = top;
+        while !rest.is_empty() {
+            let (data, stride, count) = self.reference.run(self.plane, y, rest.len());
+            let (now, after) = rest.split_at_mut(count.min(rest.len()));
+            let data = data.get(first..).unwrap_or_default();
+            for (line, from) in now.iter_mut().zip(data.chunks(stride)) {
+                *line = from;
             }
-            let line = self.reference.line(self.plane, top + k as isize);
-            line.get(first..).unwrap_or_default()
-        });
+            (rest, y) = (after, y + count as isize);
+        }
         let (early, late) = (self.depth - 8, 14 - self.depth);
         let (across_taps, down_taps) = (taps(fx), taps(fy));
         let out = out.get_mut(..width * height).unwrap_or_default();
