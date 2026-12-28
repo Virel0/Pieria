@@ -67,6 +67,9 @@ shows a gain, and only under these rules:
   only whole 64-byte cache lines are stored this way, since one stored in part goes to memory
   in parts; and a picture's samples begin at a multiple of 64 bytes, so that the blocks it is
   written in are whole cache lines.
+  Decided 2026-12-27: the frames `pieria-av1dec` hands on are written so too, the whole cache
+  lines of each row, with a fence for the luma and one for the chroma
+  (`docs/benchmarks/2026-12-27-av1-cpu-cdef-windows.md`).
 - **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
   registers, the function for the instructions may be the twin itself, inlined into a
   `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor
