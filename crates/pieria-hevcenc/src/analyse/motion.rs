@@ -167,25 +167,56 @@ impl<T: Sample> Coding<'_, T> {
         if best.1 == u64::MAX {
             return ([0; 2], u64::MAX);
         }
+        self.fraction((at, n), list, predictor, reach, best.0)
+    }
+
+    /// The vector within a sample of the block's place `whole` samples away that costs the
+    /// least, and its cost.
+    fn fraction(
+        &mut self,
+        (at, n): ([usize; 2], usize),
+        list: usize,
+        predictor: Mv,
+        reach: &Reach,
+        best: [i32; 2],
+    ) -> (Mv, u64) {
+        let lambda = self.pic.lambda;
         // Half samples by the stream's own filters around the best place, then quarter
-        // samples as the means of their neighbours, which is near what the filters give.
-        self.around(at, n, list, best.0);
-        let whole: Mv = best.0.map(|v| (4 * v) as i16);
+        // samples as the means of their neighbours, which is near what the filters give. The
+        // plane half a sample both ways costs the most, and is made only if a half sample
+        // across or down does better than the whole one: the two between it and the middle's
+        // other neighbours are tried then, and the quarter samples around the best.
+        self.around(at, n, list, best, 0..3);
+        let whole: Mv = best.map(|v| (4 * v) as i16);
         let mut found = ([0i16; 2], u64::MAX);
-        for step in [2i16, 1] {
-            let [x, y] = found.0;
-            for [dx, dy] in NEAR {
-                let part = [x + dx * step, y + dy * step];
-                let to = [whole[0] + part[0], whole[1] + part[1]];
-                if (step == 1 && dx == 0 && dy == 0) || !reach.holds(to) {
-                    continue;
-                }
-                let left = self.left_around(at, n, part);
+        let try_at = |this: &mut Self, part: Mv, found: &mut (Mv, u64)| {
+            let to = [whole[0] + part[0], whole[1] + part[1]];
+            if reach.holds(to) {
+                let left = this.left_around(at, n, part);
                 let now = lambda.search(left, vector_bits(apart(to, predictor)));
                 if now < found.1 {
-                    found = (part, now);
+                    *found = (part, now);
                 }
             }
+        };
+        for part in [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]] {
+            try_at(self, part, &mut found);
+        }
+        let [x, y] = found.0;
+        if [x, y] != [0, 0] {
+            self.around(at, n, list, best, 3..4);
+            let corners = if x != 0 {
+                [[x, 2], [x, -2]]
+            } else {
+                [[2, y], [-2, y]]
+            };
+            for part in corners {
+                try_at(self, part, &mut found);
+            }
+        }
+        let [x, y] = found.0;
+        for [dx, dy] in NEAR.into_iter().skip(1) {
+            try_at(self, [x + dx, y + dy], &mut found);
         }
         if found.1 == u64::MAX {
             return ([0; 2], u64::MAX);
@@ -194,9 +225,17 @@ impl<T: Sample> Coding<'_, T> {
         (mv, found.1)
     }
 
-    /// Fills the scratch planes with the reference picture's samples around the block of `n`
-    /// samples at `at` moved by `whole` samples, at whole and half samples.
-    fn around(&mut self, at: [usize; 2], n: usize, list: usize, whole: [i32; 2]) {
+    /// Fills those of the scratch planes that `planes` names with the reference picture's
+    /// samples around the block of `n` samples at `at` moved by `whole` samples, at whole and
+    /// half samples.
+    fn around(
+        &mut self,
+        at: [usize; 2],
+        n: usize,
+        list: usize,
+        whole: [i32; 2],
+        planes: std::ops::Range<usize>,
+    ) {
         let depth = self.pic.shape.depth;
         let Some(reference) = self.refs.get(list).copied().flatten() else {
             return;
@@ -211,6 +250,9 @@ impl<T: Sample> Coding<'_, T> {
             return;
         };
         for (phase, plane) in s.around.iter_mut().enumerate() {
+            if !planes.contains(&phase) {
+                continue;
+            }
             let part = [phase as i32 & 1, phase as i32 >> 1];
             let mv = [
                 (4 * (whole[0] - 1) + 2 * part[0]) as i16,
