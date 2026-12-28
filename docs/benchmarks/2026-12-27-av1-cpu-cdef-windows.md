@@ -1,6 +1,6 @@
 # AV1 decoding on the processor, CDEF's windows and NEON lanes, 2026-12-27
 
-`pieria-av1dec` before and after five steps, against ffmpeg's AV1 decoding (which is dav1d),
+`pieria-av1dec` before and after six steps, against ffmpeg's AV1 decoding (which is dav1d),
 on the two machines and the two streams of `2026-12-27-av1-cpu-motion-and-neon.md`, whose
 decoder is "before" here. That note left the 8-bit stream, seven of ten of whose 8x8 blocks
 go through CDEF, at 1.38 times ffmpeg's wall time on x86-64 and 1.24 times on aarch64.
@@ -23,6 +23,8 @@ What changed:
    half of the 8-bit stream's filtered blocks are such.
 4. **The inverse transforms on NEON lanes**, the two lane types that x86-64 had in SSE4.1.
 5. **A frame handed on written past the caches** on x86-64, a register at a time.
+6. **A row of a block of 16-bit samples written in one piece.** Step 1 had left it to a loop
+   over samples whose count the compiler didn't know.
 
 Steps 2 and 5 change what x86-64 runs, step 4 what aarch64 runs, the others both.
 
@@ -35,10 +37,13 @@ least wall time, the least processor time and the largest peak memory of the run
 both decoders give the same bytes for both streams; on aarch64 the checksum of every frame is
 the one from before the steps.
 
+The steps were timed one by one on 2026-12-27, and the tables of results come from runs of
+the last build early on 2026-12-28.
+
 - **x86-64:** low-power, four cores, SSE4.2 and no AVX, a glibc build, load average below 1,
   three runs each.
 - **aarch64:** desktop-class, sixteen cores, seven runs each, with other work on the machine
-  at a load average of 5 to 7.
+  at a load average of 8 to 16.
 
 ## Results
 
@@ -46,15 +51,18 @@ x86-64, wall time, processor time and peak memory:
 
 | | Before | After | ffmpeg |
 |---|---|---|---|
-| 10 bits | 3.62 s, 13.06 s, 101 MiB | 3.41 s, 12.50 s, 100 MiB | 3.59 s, 10.06 s, 180 MiB |
-| 8 bits | 4.78 s, 17.43 s, 62 MiB | 4.21 s, 15.51 s, 63 MiB | 3.47 s, 10.74 s, 115 MiB |
+| 10 bits | 3.58 s, 13.04 s, 101 MiB | 3.36 s, 12.41 s, 100 MiB | 3.59 s, 10.05 s, 188 MiB |
+| 8 bits | 4.81 s, 17.42 s, 63 MiB | 4.20 s, 15.49 s, 64 MiB | 3.45 s, 10.68 s, 125 MiB |
 
 aarch64:
 
 | | Before | After | ffmpeg |
 |---|---|---|---|
-| 10 bits | 0.54 s, 3.27 s, 130 MiB | 0.55 s, 3.25 s, 133 MiB | 0.57 s, 2.78 s, 177 MiB |
-| 8 bits | 0.63 s, 4.90 s, 84 MiB | 0.54 s, 4.16 s, 86 MiB | 0.50 s, 3.43 s, 110 MiB |
+| 10 bits | 0.55 s, 3.28 s, 148 MiB | 0.54 s, 3.20 s, 144 MiB | 0.57 s, 2.71 s, 178 MiB |
+| 8 bits | 0.63 s, 4.86 s, 84 MiB | 0.54 s, 4.14 s, 87 MiB | 0.50 s, 3.36 s, 110 MiB |
+
+Twenty more runs of the 10-bit stream, timed to the millisecond, gave 0.551 s before and
+0.544 s after at the least, and 0.556 s and 0.548 s in the middle.
 
 aarch64 on one thread, the processor's cycles and instructions: Pieria through a program that
 pushes each unit to the decoder and drops the frames, ffmpeg with `-threads 1`, the least of
@@ -62,8 +70,8 @@ three runs each:
 
 | | Before | After | ffmpeg |
 |---|---|---|---|
-| 10 bits | 9.98 G, 48.9 G | 9.88 G, 47.4 G | 6.80 G, 22.8 G |
-| 8 bits | 16.31 G, 95.5 G | 13.94 G, 76.4 G | 9.20 G, 39.6 G |
+| 10 bits | 10.08 G, 48.9 G | 9.84 G, 46.5 G | 7.06 G, 22.8 G |
+| 8 bits | 16.74 G, 95.5 G | 13.89 G, 76.5 G | 9.04 G, 39.6 G |
 
 ## Each step
 
@@ -76,6 +84,7 @@ On x86-64, the wall time of the build before a step and of the one after it, by 
 | Two windows a plane, only the parts filtered | 4.46 s to 4.38 s | 3.65 s to 3.57 s |
 | Luma across and down | 4.43 s to 4.25 s | 3.59 s to 3.61 s |
 | Frames past the caches | 4.29 s to 4.20 s | 3.63 s to 3.43 s |
+| Rows of 16-bit blocks in one piece | 4.20 s to 4.20 s | 3.42 s to 3.36 s |
 
 The first row's windows were one for every 64 samples of a line, kept from one line to the
 next. The 10-bit stream, few of whose blocks are filtered, took longer with them: it copied
@@ -88,9 +97,12 @@ On aarch64, one thread, the cycles of the build before a step and of the one aft
 | The windows | 16.68 G to 16.15 G | 10.41 G to 10.68 G |
 | Luma across and down | 15.72 G to 15.33 G | |
 | The transforms' lanes | 15.94 G to 14.48 G | 10.32 G to 10.03 G |
+| Rows of 16-bit blocks in one piece | | 9.75 G to 9.43 G |
 
-The windows cost the 10-bit stream 2 to 3 % of its cycles on aarch64, for a reason not found:
-the instructions are as many as before. The lanes took it back.
+The windows cost the 10-bit stream 2 to 3 % of its cycles on aarch64, and as much of its
+wall time at the default thread count, 0.550 s to 0.565 s over twenty runs. With them a
+block of 16-bit samples went to the plane a sample at a time: the last step writes its rows
+whole again.
 
 CDEF on aarch64 now takes some 2,300 instructions for an 8x8 block with its chroma, where it
 took 3,100.
@@ -138,15 +150,15 @@ filter 7 %, intra prediction, symbols, loop restoration and reading blocks 4 to 
 
 ## What this says
 
-The 10-bit stream meets the rule on both machines with room: 0.95 of ffmpeg's wall time on
-x86-64, where it was 1.01 in these runs, and 0.96 on aarch64, in 56 % and 75 % of its memory.
-On aarch64 its wall time is within what the runs differ by of what it was.
+The 10-bit stream meets the rule on both machines with room: 0.94 of ffmpeg's wall time on
+x86-64, where it was 1.00 in these runs, and 0.95 on aarch64, where it was 0.96, in 53 % and
+81 % of its memory.
 
-The 8-bit stream doesn't yet: 1.21 times ffmpeg's wall time on x86-64, down from 1.38, and
+The 8-bit stream doesn't yet: 1.22 times ffmpeg's wall time on x86-64, down from 1.39, and
 1.08 times on aarch64, down from 1.26. Memory is within ffmpeg's on both.
 
-No stage holds the difference any more. The processor time is 1.44 times ffmpeg's on x86-64
-and 1.21 times on aarch64, and CDEF, the largest stage, is a quarter to a third of it. Its
+No stage holds the difference any more. The processor time is 1.45 times ffmpeg's on x86-64
+and 1.23 times on aarch64, and CDEF, the largest stage, is a quarter to a third of it. Its
 byte filters run some thirteen instructions for a tap of sixteen samples on x86-64, which is
 what their arithmetic takes there, and a shorter way to them changed nothing. What is left
 is spread over the transforms, the symbols, the interpolation and loop filters and loop
