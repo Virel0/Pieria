@@ -2,7 +2,10 @@
 //! and kept for the frames predicted from it, and the frames shown handed on.
 
 pub(crate) mod frame;
+mod job;
+mod threaded;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use pieria_core::{Error, Limits};
@@ -11,9 +14,11 @@ use pieria_headers::vp9::{self as headers, MOST_SLOTS, Stream};
 use crate::error::DecodeError;
 use crate::grid::Grid;
 use crate::output::{self, Frame, Stats};
-use crate::picture::Picture;
+use crate::picture::Shared;
 use crate::probs::Probs;
 use crate::tools::{Tool, Tools};
+use threaded::Workers;
+pub use threaded::{decode_threaded, default_threads};
 
 /// Where a decoded frame goes: a sink taking each frame in output order.
 pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
@@ -22,9 +27,9 @@ pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
 #[derive(Debug)]
 pub(crate) enum Stored {
     /// At 8 bits.
-    Low(Picture<u8>),
+    Low(Shared<u8>),
     /// At 10 or 12 bits.
-    High(Picture<u16>),
+    High(Shared<u16>),
 }
 
 /// What the frame decoded last leaves for the next one's headers and symbols (7.2, 7.2.6,
@@ -72,6 +77,10 @@ pub struct Decoder {
     out: Vec<u8>,
     stats: Stats,
     tools: Tools,
+    /// The frames shown that aren't handed on yet, each with its chunk's tag, in order.
+    pending: VecDeque<(Arc<Stored>, Option<u64>)>,
+    /// The worker threads, if frames are reconstructed on several.
+    workers: Option<Workers>,
 }
 
 impl std::fmt::Debug for Decoder {
@@ -101,6 +110,8 @@ impl Decoder {
             out: Vec::new(),
             stats: Stats::default(),
             tools: Tools::default(),
+            pending: VecDeque::new(),
+            workers: None,
         }
     }
 
@@ -168,33 +179,64 @@ impl Decoder {
         Ok(())
     }
 
-    /// Hands the frame in `slot` on.
+    /// Ends the stream, handing on the frames worker threads are still reconstructing. On
+    /// one thread every frame shown has been handed on already.
+    pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
+        self.deliver(sink, 0)
+    }
+
+    /// Queues the frame in `slot` to be handed on, and hands on what is ready.
     fn show(&mut self, slot: usize, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         let Some(stored) = self.slots.get(slot).cloned().flatten() else {
             return Ok(());
         };
-        let (size, bit_depth) = match &*stored {
-            Stored::Low(picture) => {
-                output::write(picture, &mut self.out);
-                (picture.size, picture.bit_depth)
+        self.pending.push_back((stored, self.tag));
+        // As many frames may wait as workers may hold, so that none waits for the sink.
+        let most = self.workers.as_ref().map_or(0, |w| w.most);
+        self.deliver(sink, most)
+    }
+
+    /// Hands on the frames shown that are finished, in order, and waits for those beyond
+    /// the first `keep`.
+    fn deliver(&mut self, sink: &mut Sink<'_>, keep: usize) -> Result<(), DecodeError> {
+        while let Some((stored, tag)) = self.pending.front() {
+            let done = match &**stored {
+                Stored::Low(picture) => picture.is_done(),
+                Stored::High(picture) => picture.is_done(),
+            };
+            if !done && self.pending.len() <= keep {
+                break;
             }
-            Stored::High(picture) => {
-                output::write(picture, &mut self.out);
-                (picture.size, picture.bit_depth)
-            }
-        };
-        let frame = Frame {
-            size: size.map(|s| s as u32),
-            bit_depth: bit_depth as u8,
-            data: &self.out,
-            order: self.shown,
-            tag: self.tag,
-        };
-        self.shown += 1;
-        self.stats.frames += 1;
-        sink(&frame).map_err(|e| {
-            self.failed = Some(e.kind());
-            DecodeError::Write(e.kind())
-        })
+            let (size, bit_depth) = match &**stored {
+                Stored::Low(picture) => {
+                    picture.wait(usize::MAX - 1);
+                    output::write(picture, &mut self.out);
+                    (picture.size, picture.bit_depth)
+                }
+                Stored::High(picture) => {
+                    picture.wait(usize::MAX - 1);
+                    output::write(picture, &mut self.out);
+                    (picture.size, picture.bit_depth)
+                }
+            };
+            let frame = Frame {
+                size: size.map(|s| s as u32),
+                bit_depth: bit_depth as u8,
+                data: &self.out,
+                order: self.shown,
+                tag: *tag,
+            };
+            self.shown += 1;
+            self.stats.frames += 1;
+            self.pending.pop_front();
+            sink(&frame).map_err(|e| {
+                self.failed = Some(e.kind());
+                DecodeError::Write(e.kind())
+            })?;
+        }
+        Ok(())
     }
 }

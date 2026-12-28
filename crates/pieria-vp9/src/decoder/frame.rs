@@ -7,16 +7,14 @@ use std::sync::Arc;
 use pieria_core::{Error, Limits};
 use pieria_headers::vp9::{Decode, FrameHeader, SWITCHABLE, filter_levels};
 
+use super::job::Job;
 use super::{Decoder, Last, Stored};
 use crate::adapt::{Adapted, adapt_coefs, adapt_modes};
 use crate::boolean::{Bits, BoolDecoder};
 use crate::compressed::{self, TX_MODE_SELECT};
 use crate::grid::{Grid, tile_offset};
-use crate::inter::Scale;
-use crate::loopfilter;
-use crate::picture::{Picture, Sample};
+use crate::picture::{Sample, Shared};
 use crate::probs::{Counts, Probs};
-use crate::recon::{Recon, quantizers};
 use crate::tape::Tape;
 use crate::tile::{Above, Block, FrameCtx, Left, Tile};
 use crate::tools::Tool;
@@ -24,33 +22,33 @@ use crate::tools::Tool;
 /// A kind of sample a frame is kept in.
 pub(crate) trait Kept: Sample {
     /// The picture of `stored`, if it is of this kind.
-    fn picture(stored: &Stored) -> Option<&Picture<Self>>;
+    fn picture(stored: &Stored) -> Option<&Shared<Self>>;
     /// `picture`, to keep.
-    fn store(picture: Picture<Self>) -> Stored;
+    fn store(picture: Shared<Self>) -> Stored;
 }
 
 impl Kept for u8 {
-    fn picture(stored: &Stored) -> Option<&Picture<Self>> {
+    fn picture(stored: &Stored) -> Option<&Shared<Self>> {
         match stored {
             Stored::Low(picture) => Some(picture),
             Stored::High(_) => None,
         }
     }
 
-    fn store(picture: Picture<Self>) -> Stored {
+    fn store(picture: Shared<Self>) -> Stored {
         Stored::Low(picture)
     }
 }
 
 impl Kept for u16 {
-    fn picture(stored: &Stored) -> Option<&Picture<Self>> {
+    fn picture(stored: &Stored) -> Option<&Shared<Self>> {
         match stored {
             Stored::High(picture) => Some(picture),
             Stored::Low(_) => None,
         }
     }
 
-    fn store(picture: Picture<Self>) -> Stored {
+    fn store(picture: Shared<Self>) -> Stored {
         Stored::High(picture)
     }
 }
@@ -102,52 +100,138 @@ impl<'a> Source for FromData<'a> {
     }
 }
 
+/// What reading a tile column gives: what read each of its tiles, to take back, what was
+/// counted, and how many tiles ran past their data.
+type Column<D> = Result<(Vec<Option<D>>, Box<Counts>, u64), Error>;
+
+/// Reads the tiles of one tile column, one for each tile row, from top to bottom.
+fn read_column<D: Bits>(
+    f: &FrameCtx<'_>,
+    cells: &mut crate::grid::Column,
+    tiles: Vec<Option<D>>,
+    limits: &Limits,
+) -> (Tape, Column<D>) {
+    let rows_log2 = u32::from(f.hdr.tile_rows_log2);
+    let mut counts = Box::<Counts>::default();
+    let mut tape = Tape::default();
+    let mut above = Above::new(cells.end - cells.start, f.sub_x);
+    let mut done = Vec::new();
+    let mut overrun = 0;
+    let mut failed = None;
+    for (tile_row, d) in tiles.into_iter().enumerate() {
+        let (Some(d), None) = (d, &failed) else {
+            done.push(None);
+            continue;
+        };
+        let rows = (
+            tile_offset(tile_row, f.mi_rows, rows_log2),
+            tile_offset(tile_row + 1, f.mi_rows, rows_log2),
+        );
+        let mut tile = Tile {
+            f,
+            d,
+            cells: &mut *cells,
+            counts: &mut counts,
+            tape: &mut tape,
+            above: &mut above,
+            left: Left::default(),
+            b: Block::default(),
+            limits,
+            cache: Default::default(),
+        };
+        match tile.decode(rows) {
+            Ok(past) => overrun += u64::from(past),
+            Err(e) => failed = Some(e),
+        }
+        done.push(Some(tile.d));
+    }
+    let result = match failed {
+        Some(e) => Err(e),
+        None => Ok((done, counts, overrun)),
+    };
+    (tape, result)
+}
+
 /// `decode_tiles( )` (6.4): the tape of each tile column, and what was counted. The tiles
-/// whose symbols ran past their data are added to `overrun`.
+/// whose symbols ran past their data are added to `overrun`. With `threads`, each tile
+/// column is read on a thread of its own, as nothing a tile reads lies in another column.
 fn read_tiles<S: Source>(
     f: &FrameCtx<'_>,
     grid: &mut Grid,
     source: &mut S,
     limits: &Limits,
-    overrun: &mut u64,
-) -> Result<(Vec<Tape>, Box<Counts>), Error> {
+    (overrun, threads): (&mut u64, bool),
+) -> Result<(Vec<Tape>, Box<Counts>), Error>
+where
+    S::Bits: Send,
+{
     let rows_log2 = u32::from(f.hdr.tile_rows_log2);
-    let mut counts = Box::<Counts>::default();
-    let mut tapes = vec![Tape::default(); grid.columns.len()];
-    let widths = grid.columns.iter().map(|c| c.end - c.start);
-    let mut aboves: Vec<Above> = widths.map(|w| Above::new(w, f.sub_x)).collect();
     let tile_rows = 1usize << rows_log2;
     let tile_cols = grid.columns.len();
+    // What reads each tile, by column: the tiles come a row of them after another.
+    let mut tiles: Vec<Vec<Option<S::Bits>>> = (0..tile_cols).map(|_| Vec::new()).collect();
     for tile_row in 0..tile_rows {
-        let rows = (
-            tile_offset(tile_row, f.mi_rows, rows_log2),
-            tile_offset(tile_row + 1, f.mi_rows, rows_log2),
-        );
-        let columns = grid.columns.iter_mut().zip(&mut tapes).zip(&mut aboves);
-        for (i, ((cells, tape), above)) in columns.enumerate() {
+        let none = tile_offset(tile_row, f.mi_rows, rows_log2)
+            == tile_offset(tile_row + 1, f.mi_rows, rows_log2);
+        for (i, (cells, tiles)) in grid.columns.iter().zip(&mut tiles).enumerate() {
             let last = tile_row == tile_rows - 1 && i == tile_cols - 1;
-            let empty = rows.0 == rows.1 || cells.start == cells.end;
-            let Some(d) = source.tile(last, empty)? else {
-                continue;
-            };
-            let mut tile = Tile {
-                f,
-                d,
-                cells,
-                counts: &mut counts,
-                tape,
-                above,
-                left: Left::default(),
-                b: Block::default(),
-                limits,
-                cache: Default::default(),
-            };
-            let read = tile.decode(rows);
-            source.finish(tile.d);
-            *overrun += u64::from(read?);
+            tiles.push(source.tile(last, none || cells.start == cells.end)?);
         }
     }
-    Ok((tapes, counts))
+    let columns = grid.columns.iter_mut().zip(tiles);
+    let read: Vec<(Tape, Column<S::Bits>)> = if threads && tile_cols > 1 {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            let mut here = Vec::new();
+            for (cells, tiles) in columns {
+                let work = move || read_column(f, cells, tiles, limits);
+                // The first column on this thread, and any whose thread doesn't start.
+                if handles.is_empty() && here.is_empty() {
+                    here.push(work());
+                    continue;
+                }
+                handles.push(std::thread::Builder::new().spawn_scoped(scope, work));
+            }
+            let joined = handles
+                .into_iter()
+                .map(|handle| match handle.map(|h| h.join()) {
+                    Ok(Ok(read)) => read,
+                    _ => (Tape::default(), Err(Error::Thread)),
+                });
+            here.into_iter().chain(joined).collect()
+        })
+    } else {
+        columns
+            .map(|(cells, tiles)| read_column(f, cells, tiles, limits))
+            .collect()
+    };
+    let mut counts = Box::<Counts>::default();
+    let mut tapes = Vec::new();
+    let mut done = Vec::new();
+    let mut failed = None;
+    for (tape, column) in read {
+        tapes.push(tape);
+        match column {
+            Ok((bits, counted, past)) => {
+                counts.add(&counted);
+                *overrun += past;
+                done.push(bits.into_iter());
+            }
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    // Each tile's reader goes back in the order the tiles came in.
+    for _ in 0..tile_rows {
+        for column in &mut done {
+            if let Some(Some(bits)) = column.next() {
+                source.finish(bits);
+            }
+        }
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => Ok((tapes, counts)),
+    }
 }
 
 impl Decoder {
@@ -179,7 +263,7 @@ impl Decoder {
         });
         let stored = self.decode_from(source, h, held)?;
         if let Some(slot) = self.slots.get_mut(usize::from(place.slot)) {
-            *slot = Some(Arc::new(stored));
+            *slot = Some(stored);
         }
         Ok(())
     }
@@ -240,7 +324,10 @@ impl Decoder {
         source: &mut S,
         h: &FrameHeader,
         held: [Option<Arc<Stored>>; 3],
-    ) -> Result<Stored, Error> {
+    ) -> Result<Arc<Stored>, Error>
+    where
+        S::Bits: Send,
+    {
         if h.color.bit_depth == 8 {
             self.decode_as::<u8, S>(source, h, held)
         } else {
@@ -254,7 +341,10 @@ impl Decoder {
         source: &mut S,
         h: &FrameHeader,
         held: [Option<Arc<Stored>>; 3],
-    ) -> Result<Stored, Error> {
+    ) -> Result<Arc<Stored>, Error>
+    where
+        S::Bits: Send,
+    {
         let same = self.set_up(h)?;
         let size = h.size.map(|s| s as usize);
         let [mi_cols, mi_rows] = h.mi_size().map(|s| s as usize);
@@ -293,7 +383,8 @@ impl Decoder {
             &self.limits,
         )?;
         let overrun = &mut self.stats.overrun_tiles;
-        let (tapes, counts) = read_tiles(&f, &mut grid, source, &self.limits, overrun)?;
+        let threads = (overrun, self.workers.is_some());
+        let (tapes, counts) = read_tiles(&f, &mut grid, source, &self.limits, threads)?;
         let lossless = f.lossless;
         self.tools.hit_if(f.prev.is_some(), Tool::PreviousMvs);
         self.refresh(h, probs, &counts, modes.tx_mode);
@@ -304,43 +395,32 @@ impl Decoder {
                 }
             }
         }
-        let mut cur = Picture::<T>::new(size, [1, 1], u32::from(h.color.bit_depth), &self.limits)?;
-        let (scratch, block, second) = Recon::<T>::buffers();
-        let mut recon = Recon {
-            grid: &grid,
-            lossless,
-            refs: std::array::from_fn(|i| {
-                let picture = T::picture(held.get(i)?.as_deref().filter(|_| !h.intra())?)?;
-                Some((picture, Scale::between(size, picture.size)?))
-            }),
-            quant: quantizers(h),
-            scratch,
-            block,
-            second,
-        };
-        let scaled = recon
-            .refs
-            .map(|r| r.is_some_and(|(picture, _)| picture.size != size));
+        let depth = u32::from(h.color.bit_depth);
+        let out = Arc::new(T::store(Shared::new(size, [1, 1], depth, &self.limits)?));
+        let sizes = held
+            .each_ref()
+            .map(|r| r.as_deref().and_then(T::picture).map(|p| p.size));
+        let scaled = sizes.map(|s| s.is_some_and(|s| s != size) && !h.intra());
         self.tools.blocks(h, &grid, scaled);
-        let sb_rows = mi_rows.div_ceil(8);
-        for sb_row in 0..sb_rows {
-            for (column, tape) in grid.columns.iter().zip(&tapes) {
-                recon.row(&mut cur, column, tape, sb_row);
-            }
-        }
-        if h.loop_filter.level != 0 {
-            let frame = loopfilter::Frame {
-                grid: &grid,
-                sharpness: h.loop_filter.sharpness,
-            };
-            loopfilter::filter_rows(frame, &mut cur, (0, sb_rows));
+        let grid = Arc::new(grid);
+        let job = Job {
+            h: h.clone(),
+            grid: Arc::clone(&grid),
+            tapes,
+            held,
+            out: Arc::clone(&out),
+            lossless,
+        };
+        match &self.workers {
+            Some(workers) => workers.queue.push(job, workers.most),
+            None => job.run(),
         }
         self.last = Last {
             size: Some(h.size),
             shown: h.show_frame,
             key: h.key_frame,
-            grid: Some(Arc::new(grid)),
+            grid: Some(grid),
         };
-        Ok(T::store(cur))
+        Ok(out)
     }
 }

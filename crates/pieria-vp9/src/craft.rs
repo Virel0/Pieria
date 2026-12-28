@@ -37,32 +37,28 @@ impl Source for Chosen {
     type Bits = Chooser;
 
     fn compressed(&mut self) -> Result<Self::Bits, Error> {
-        Ok(self.fresh())
+        Ok(self.fresh(None))
     }
 
     fn tile(&mut self, _last: bool, empty: bool) -> Result<Option<Self::Bits>, Error> {
-        if empty {
-            // Its marker bit and padding alone.
-            self.tiles.push(vec![0]);
-            return Ok(None);
-        }
-        Ok(Some(self.fresh()))
+        // A tile without blocks is its marker bit and padding alone.
+        self.tiles.push(vec![0]);
+        Ok((!empty).then(|| self.fresh(Some(self.tiles.len() - 1))))
     }
 
     fn finish(&mut self, bits: Self::Bits) {
-        let bytes = bits.enc.finish();
-        if self.compressed.is_none() {
-            self.compressed = Some(bytes);
-        } else {
-            self.tiles.push(bytes);
+        match bits.tile {
+            Some(tile) => self.tiles[tile] = bits.enc.finish(),
+            None => self.compressed = Some(bits.enc.finish()),
         }
     }
 }
 
 impl Chosen {
-    fn fresh(&mut self) -> Chooser {
+    /// What chooses the symbols of tile `tile`, or of the compressed header.
+    fn fresh(&mut self, tile: Option<usize>) -> Chooser {
         let seed = u64::from(self.rng.below(u32::MAX)) << 20 | 0x9E37;
-        Chooser::new(Rng(seed), self.taste)
+        Chooser::new(Rng(seed), self.taste, tile)
     }
 }
 
@@ -199,7 +195,6 @@ impl Crafter {
             panic!("the frame written doesn't read");
         };
         assert_eq!(read.size, h.size);
-        let stored = Arc::new(stored);
         for (i, slot) in self.refs.iter_mut().enumerate() {
             if h.refresh_frame_flags & (1 << i) != 0 {
                 *slot = Some(Arc::clone(&stored));

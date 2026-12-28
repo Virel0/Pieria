@@ -6,7 +6,7 @@ use pieria_headers::vp9::{FrameHeader, segment_qindex};
 use crate::grid::{Column, Grid, Mi};
 use crate::inter::{self, Bounds, Scale, Scratch, Shape};
 use crate::intra::{self, Edges};
-use crate::picture::{Picture, Sample};
+use crate::picture::{Picture, Sample, Shared};
 use crate::tables::quant::{AC_QLOOKUP, DC_QLOOKUP};
 use crate::tables::sizes as t;
 use crate::tape::Tape;
@@ -22,7 +22,7 @@ pub(crate) struct Recon<'a, T: Sample> {
     pub(crate) lossless: bool,
     /// The frames `LAST_FRAME` to `ALTREF_FRAME` name, each with its scale; none where the
     /// frame may not be predicted from.
-    pub(crate) refs: [Option<(&'a Picture<T>, Scale)>; 3],
+    pub(crate) refs: [Option<(&'a Shared<T>, Scale)>; 3],
     /// `get_dc_quant( plane )` and `get_ac_quant( plane )` by segment, for luma and chroma.
     pub(crate) quant: [[[i32; 2]; 2]; 8],
     pub(crate) scratch: Scratch<T>,
@@ -332,9 +332,7 @@ impl<T: Sample> Recon<'_, T> {
             return;
         };
         let stride = out.stride;
-        let Some(out) = out.data.get_mut(at[1] * stride + at[0]..) else {
-            return;
-        };
+        let out = out.rest_mut(at[0], at[1]);
         for list in 0..1 + usize::from(compound) {
             // The second prediction goes beside the first, to be averaged with it.
             let (dst, dst_stride) = if list == 0 {
@@ -362,6 +360,13 @@ impl<T: Sample> Recon<'_, T> {
                 bit_depth: depth,
             };
             let last = inter::last_of(picture, plane);
+            // The last row of the reference the block reads, which another thread may
+            // still be decoding.
+            let whole = start.step_y == 16 && start.y & 15 == 0;
+            let taps = if whole { 0 } else { 5 };
+            let bottom = ((start.y + start.step_y * (h as i64 - 1)) >> 4) + taps;
+            let bottom = (bottom.max(0) as usize).min(last[1]);
+            picture.wait(bottom / samples.rows.max(1));
             inter::block(
                 samples,
                 last,

@@ -213,7 +213,9 @@ fn superblock<T: Sample>(
                             continue;
                         };
                         let k = strength(mi.level, f.sharpness, bit_depth);
-                        let at = (y >> sy) * stride + (x >> sx);
+                        let Some(at) = samples.place(x >> sx, y >> sy) else {
+                            continue;
+                        };
                         let steps = if pass == 0 { [1, stride] } else { [stride, 1] };
                         filter_edge(samples, at, steps, edge.len, size, k);
                     }

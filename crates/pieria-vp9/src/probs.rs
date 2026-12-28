@@ -154,3 +154,58 @@ pub(crate) struct Counts {
     pub(crate) token: [CoefCounts<3>; 4],
     pub(crate) more_coefs: [CoefCounts<2>; 4],
 }
+
+/// Counts that add up, entry by entry.
+trait Total {
+    fn add(&mut self, other: &Self);
+}
+
+impl Total for u32 {
+    fn add(&mut self, other: &Self) {
+        *self = self.wrapping_add(*other);
+    }
+}
+
+impl<T: Total, const N: usize> Total for [T; N] {
+    fn add(&mut self, other: &Self) {
+        for (a, b) in self.iter_mut().zip(other) {
+            a.add(b);
+        }
+    }
+}
+
+impl Total for MvCounts {
+    fn add(&mut self, o: &Self) {
+        self.sign.add(&o.sign);
+        self.class.add(&o.class);
+        self.class0_bit.add(&o.class0_bit);
+        self.bits.add(&o.bits);
+        self.class0_fr.add(&o.class0_fr);
+        self.fr.add(&o.fr);
+        self.class0_hp.add(&o.class0_hp);
+        self.hp.add(&o.hp);
+    }
+}
+
+impl Counts {
+    /// Adds the counts of another tile column.
+    pub(crate) fn add(&mut self, o: &Self) {
+        self.intra_mode.add(&o.intra_mode);
+        self.uv_mode.add(&o.uv_mode);
+        self.partition.add(&o.partition);
+        self.interp_filter.add(&o.interp_filter);
+        self.inter_mode.add(&o.inter_mode);
+        self.tx8.add(&o.tx8);
+        self.tx16.add(&o.tx16);
+        self.tx32.add(&o.tx32);
+        self.is_inter.add(&o.is_inter);
+        self.comp_mode.add(&o.comp_mode);
+        self.single_ref.add(&o.single_ref);
+        self.comp_ref.add(&o.comp_ref);
+        self.skip.add(&o.skip);
+        self.mv_joint.add(&o.mv_joint);
+        self.mv.add(&o.mv);
+        self.token.add(&o.token);
+        self.more_coefs.add(&o.more_coefs);
+    }
+}

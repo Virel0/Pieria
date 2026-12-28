@@ -1,7 +1,7 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::picture::{Picture, Sample};
+use crate::picture::{Sample, Shared};
 
 /// A decoded frame, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -39,7 +39,7 @@ pub struct Stats {
 }
 
 /// Writes `picture` to `out` as NV12, or as its 16-bit kind above 8 bits.
-pub(crate) fn write<T: Sample>(picture: &Picture<T>, out: &mut Vec<u8>) {
+pub(crate) fn write<T: Sample>(picture: &Shared<T>, out: &mut Vec<u8>) {
     out.clear();
     let [w, h] = picture.plane_size(0);
     let [cw, ch] = picture.plane_size(1);

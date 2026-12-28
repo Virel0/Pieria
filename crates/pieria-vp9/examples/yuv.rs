@@ -10,26 +10,23 @@
     reason = "a tool the tests' scripts run on files they have just made, which may stop at the first surprise"
 )]
 
-use std::io::Write;
+use std::io::{Read, Write};
 
-use pieria_core::Limits;
-use pieria_vp9::{Decoder, Frame};
+use pieria_core::{Limits, Threads};
+use pieria_vp9::{Frame, decode_threaded, default_threads};
 
 type Failure = Box<dyn std::error::Error>;
 
-/// The chunks of an IVF file.
-fn chunks(data: &[u8]) -> Result<Vec<&[u8]>, Failure> {
-    if !data.starts_with(b"DKIF") {
-        return Err("not an IVF file".into());
+/// The next chunk of an IVF file, into `chunk`: false at the file's end.
+fn next_chunk(file: &mut impl Read, chunk: &mut Vec<u8>) -> Result<bool, Failure> {
+    let mut header = [0; 12];
+    if file.read_exact(&mut header).is_err() {
+        return Ok(false);
     }
-    let mut at = usize::from(u16::from_le_bytes([data[6], data[7]]));
-    let mut out = Vec::new();
-    while at + 12 <= data.len() {
-        let size = u32::from_le_bytes(data[at..at + 4].try_into()?) as usize;
-        out.push(&data[at + 12..at + 12 + size]);
-        at += 12 + size;
-    }
-    Ok(out)
+    let size = u32::from_le_bytes(header[..4].try_into()?) as usize;
+    chunk.resize(size, 0);
+    file.read_exact(chunk)?;
+    Ok(true)
 }
 
 /// A frame's samples as planes: NV12 or its 16-bit kind taken apart.
@@ -57,17 +54,18 @@ fn planar(frame: &Frame<'_>) -> Vec<u8> {
 
 fn main() -> Result<(), Failure> {
     let args: Vec<String> = std::env::args().collect();
-    let data = std::fs::read(&args[1])?;
+    let mut file = std::io::BufReader::new(std::fs::File::open(&args[1])?);
+    let mut header = [0; 32];
+    file.read_exact(&mut header)?;
+    if !header.starts_with(b"DKIF") {
+        return Err("not an IVF file".into());
+    }
     let to = if args[2] == "none" {
         "/dev/null"
     } else {
         &args[2]
     };
     let mut out = std::io::BufWriter::new(std::fs::File::create(to)?);
-    let mut decoder = Decoder::new(&Limits {
-        max_allocation: 1 << 30,
-        ..Limits::default()
-    });
     let sizes = args.get(3).is_some_and(|a| a == "sizes");
     let mut sink = |frame: &Frame<'_>| {
         if sizes {
@@ -82,18 +80,28 @@ fn main() -> Result<(), Failure> {
         }
         out.write_all(&planar(frame))
     };
-    for chunk in chunks(&data)? {
-        if let Err(e) = decoder.push(chunk, &mut sink) {
-            eprintln!("refused: {e}");
-            break;
+    let limits = Limits {
+        max_allocation: 1 << 30,
+        ..Limits::default()
+    };
+    // The threads to decode on: PIERIA_THREADS, or as many as the decoder would choose.
+    let threads = std::env::var("PIERIA_THREADS")
+        .map_or(default_threads(), |n| Threads::new(n.parse().unwrap()));
+    let mut chunk = Vec::new();
+    decode_threaded(threads, limits, |decoder| {
+        while next_chunk(&mut file, &mut chunk).unwrap() {
+            if let Err(e) = decoder.push(&chunk, &mut sink) {
+                eprintln!("refused: {e}");
+                break;
+            }
         }
-    }
-    drop(sink);
-    eprintln!("{:?}", decoder.stats());
-    if args.len() > 3 && !sizes {
-        for &tool in pieria_vp9::Tool::ALL {
-            eprintln!("tool {tool:?} {}", decoder.tool_count(tool));
+        let _ = decoder.finish(&mut sink);
+        eprintln!("{:?}", decoder.stats());
+        if args.len() > 3 && !sizes {
+            for &tool in pieria_vp9::Tool::ALL {
+                eprintln!("tool {tool:?} {}", decoder.tool_count(tool));
+            }
         }
-    }
+    })?;
     Ok(())
 }

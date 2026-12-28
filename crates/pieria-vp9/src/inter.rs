@@ -1,7 +1,7 @@
 //! The inter prediction process (8.5.2): a block's motion vector clamped and scaled to its
 //! reference frame, and the block interpolated from that frame's samples.
 
-use crate::picture::{Picture, Plane, Sample};
+use crate::picture::{Bands, Sample, Shared};
 use crate::tables::filters::SUBPEL_FILTERS;
 use crate::util::{clip3, pair, row};
 
@@ -183,9 +183,10 @@ fn down<T: Sample>(
 
 /// The samples a block reads of `plane`, whose last sample is at `last`: `wide` by `high`
 /// from (`x0`, `y0`), which may lie outside the plane, where the nearest sample of it
-/// stands. They are the plane's own where the plane holds them all, a copy otherwise.
+/// stands. They are the plane's own where one row of superblocks of it holds them all, a
+/// copy otherwise.
 fn window<'a, T: Sample>(
-    plane: &'a Plane<T>,
+    plane: &'a Bands<T>,
     last: [usize; 2],
     [x0, y0]: [i64; 2],
     [wide, high]: [usize; 2],
@@ -196,11 +197,13 @@ fn window<'a, T: Sample>(
         && x0 as usize + wide <= last[0] + 1
         && y0 as usize + high <= last[1] + 1;
     if inside {
-        let data = plane.data.get(y0 as usize * plane.stride + x0 as usize..);
-        return Rows {
-            data: data.unwrap_or_default(),
-            stride: plane.stride,
-        };
+        let (data, rows) = plane.from(x0 as usize, y0 as usize);
+        if rows >= high {
+            return Rows {
+                data,
+                stride: plane.stride,
+            };
+        }
     }
     let copy = copy.get_mut(..wide * high).unwrap_or_default();
     for (r, out) in copy.chunks_exact_mut(wide.max(1)).enumerate() {
@@ -227,7 +230,7 @@ fn window<'a, T: Sample>(
 /// The block inter prediction process (8.5.2.4) from a reference frame of the frame's
 /// size: the filters left out at a whole sample, where each is its middle tap alone.
 fn unscaled<T: Sample>(
-    plane: &Plane<T>,
+    plane: &Bands<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -314,7 +317,7 @@ fn unscaled<T: Sample>(
 /// The block inter prediction process (8.5.2.4) as the specification words it, for a
 /// reference frame of any size.
 fn scaled<T: Sample>(
-    plane: &Plane<T>,
+    plane: &Bands<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -371,7 +374,7 @@ fn scaled<T: Sample>(
 /// `plane` of the reference frame, whose last sample is at `last`, into the rows of `dst`,
 /// `stride` apart.
 pub(crate) fn block<T: Sample>(
-    plane: &Plane<T>,
+    plane: &Bands<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -387,6 +390,6 @@ pub(crate) fn block<T: Sample>(
 }
 
 /// The last sample of `plane` of `picture`: `lastX` and `lastY`.
-pub(crate) fn last_of<T: Sample>(picture: &Picture<T>, plane: usize) -> [usize; 2] {
+pub(crate) fn last_of<T: Sample>(picture: &Shared<T>, plane: usize) -> [usize; 2] {
     picture.plane_size(plane).map(|s| s.saturating_sub(1))
 }

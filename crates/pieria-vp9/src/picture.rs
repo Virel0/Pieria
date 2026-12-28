@@ -1,5 +1,9 @@
-//! A frame's samples: one [`Plane`] for each colour plane, held large enough that a block
-//! reaching past the frame's edge is written whole ([`Picture`]).
+//! A frame's samples: the rows a frame being decoded works on ([`Picture`]), held wide
+//! enough that a block reaching past the frame's edge is written whole, and the frame as
+//! others read it ([`Shared`]), a row of superblocks at a time as each is final.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use pieria_core::{Error, Limits};
 
@@ -49,34 +53,30 @@ impl Sample for u16 {
     }
 }
 
-/// One colour plane: rows of `stride` samples.
+/// Some rows of a colour plane, `stride` samples each: the rows a frame being decoded is
+/// working on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plane<T> {
     pub(crate) data: Vec<T>,
     pub(crate) stride: usize,
-    /// How many rows it holds.
-    pub(crate) rows: usize,
+    /// The first row it holds.
+    pub(crate) first: usize,
 }
 
 impl<T: Sample> Plane<T> {
-    /// A plane of `stride` by `rows` samples, all 0, within `limits`.
-    fn new(stride: usize, rows: usize, limits: &Limits) -> Result<Self, Error> {
-        let bytes = (stride as u64)
-            .saturating_mul(rows as u64)
-            .saturating_mul(size_of::<T>() as u64);
-        let count = limits.allocation(bytes, 0)? / size_of::<T>();
-        Ok(Self {
-            data: vec![T::default(); count],
-            stride,
-            rows,
-        })
+    /// Where the sample at (`x`, `y`) is in `data`, if the plane holds its row.
+    #[inline]
+    pub(crate) fn place(&self, x: usize, y: usize) -> Option<usize> {
+        Some(y.checked_sub(self.first)? * self.stride + x)
     }
 
     /// `len` samples of row `y` from `x`; fewer, or none, where the plane ends.
     #[inline]
     pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[T] {
-        let at = y * self.stride + x;
-        let end = (at + len).min((y + 1) * self.stride);
+        let Some(at) = self.place(x, y) else {
+            return &[];
+        };
+        let end = (at + len).min(at - x + self.stride);
         self.data.get(at..end).unwrap_or_default()
     }
 
@@ -86,18 +86,26 @@ impl<T: Sample> Plane<T> {
         self.row(x, y, 1).first().copied().unwrap_or_default()
     }
 
+    /// The samples from (`x`, `y`) on, to write.
+    #[inline]
+    pub(crate) fn rest_mut(&mut self, x: usize, y: usize) -> &mut [T] {
+        let at = self.place(x, y).unwrap_or(usize::MAX);
+        self.data.get_mut(at..).unwrap_or_default()
+    }
+
     /// The rows from `y` on, each from `x`, to write.
     #[inline]
     pub(crate) fn rows_mut(&mut self, x: usize, y: usize) -> impl Iterator<Item = &mut [T]> {
         let stride = self.stride.max(1);
-        let from = (y * stride).min(self.data.len());
-        let rest = self.data.get_mut(from..).unwrap_or_default();
+        let rest = self.rest_mut(0, y);
         rest.chunks_exact_mut(stride)
             .map(move |row| row.get_mut(x..).unwrap_or_default())
     }
 }
 
-/// A frame: its three planes, and what a reference slot keeps of it (8.10).
+/// The rows of a frame being decoded that aren't final yet: a few rows of superblocks of
+/// each plane, which move down the frame as its first ones are finished and handed to the
+/// frame's [`Shared`] picture.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Picture<T> {
     pub(crate) planes: [Plane<T>; 3],
@@ -109,8 +117,98 @@ pub(crate) struct Picture<T> {
     pub(crate) bit_depth: u32,
 }
 
+/// How many rows of superblocks a frame being decoded works on at once: the one being
+/// reconstructed, the one above it, which is filtered next, and the one above that, whose
+/// last lines that filter changes.
+pub(crate) const BANDS: usize = 3;
+
 impl<T: Sample> Picture<T> {
-    /// A frame of `size`, its planes reaching to whole superblocks, within `limits`.
+    /// The working rows of a frame like `shared`, at its top.
+    pub(crate) fn over(shared: &Shared<T>) -> Self {
+        let plane = |bands: &Bands<T>| Plane {
+            data: vec![T::default(); bands.stride * bands.rows * BANDS],
+            stride: bands.stride,
+            first: 0,
+        };
+        let [luma, u, v] = &shared.planes;
+        Self {
+            planes: [plane(luma), plane(u), plane(v)],
+            size: shared.size,
+            sub: shared.sub,
+            bit_depth: shared.bit_depth,
+        }
+    }
+
+    /// Hands the first row of superblocks held to `shared` as its row `band`, final, and
+    /// moves on by one.
+    pub(crate) fn publish(&mut self, shared: &Shared<T>, band: usize) {
+        let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+        let both = self.planes.iter_mut().zip(&shared.planes);
+        for (done, (plane, bands)) in planes.iter_mut().zip(both) {
+            let len = bands.stride * bands.rows;
+            *done = plane.data.get(..len).unwrap_or_default().to_vec();
+            plane.data.copy_within(len.., 0);
+            plane.first += bands.rows;
+        }
+        shared.publish(band, planes);
+    }
+}
+
+/// The rows of superblocks of one plane of a finished frame, or of one being decoded as
+/// far as they are final.
+#[derive(Debug, Default)]
+pub(crate) struct Bands<T> {
+    bands: Vec<OnceLock<Vec<T>>>,
+    pub(crate) stride: usize,
+    /// How many rows of samples one holds.
+    pub(crate) rows: usize,
+}
+
+impl<T: Sample> Bands<T> {
+    /// The samples of row `y` from `x` to the row's end, and how many rows from `y` on lie
+    /// in the same run of memory; nothing where the row isn't final yet.
+    #[inline]
+    pub(crate) fn from(&self, x: usize, y: usize) -> (&[T], usize) {
+        let rows = self.rows.max(1);
+        let band = self.bands.get(y / rows).and_then(OnceLock::get);
+        let at = (y % rows) * self.stride + x;
+        (
+            band.and_then(|b| b.get(at..)).unwrap_or_default(),
+            rows - y % rows,
+        )
+    }
+
+    /// `len` samples of row `y` from `x`; fewer, or none, where the plane ends.
+    #[inline]
+    pub(crate) fn row(&self, x: usize, y: usize, len: usize) -> &[T] {
+        let (from, _) = self.from(x, y);
+        from.get(..len.min(self.stride.saturating_sub(x)))
+            .unwrap_or_default()
+    }
+}
+
+/// A frame as the frames predicted from it and the output read it: each row of
+/// superblocks set once, when it is final, so that a frame decoded on another thread can
+/// predict from the rows above while the rows below are still being decoded.
+#[derive(Debug, Default)]
+pub(crate) struct Shared<T> {
+    pub(crate) planes: [Bands<T>; 3],
+    /// `FrameWidth` and `FrameHeight`.
+    pub(crate) size: [usize; 2],
+    /// `subsampling_x` and `subsampling_y`, as shifts.
+    pub(crate) sub: [usize; 2],
+    /// `BitDepth`.
+    pub(crate) bit_depth: u32,
+    /// How many rows of superblocks are final, and what wakes those waiting for more.
+    done: Mutex<usize>,
+    more: Condvar,
+    /// The same count, to read without the lock: most rows asked for are final already.
+    seen: AtomicUsize,
+}
+
+impl<T: Sample> Shared<T> {
+    /// A frame of `size` with no row final yet, its planes reaching to whole superblocks,
+    /// within `limits`.
     pub(crate) fn new(
         size: [usize; 2],
         sub: [usize; 2],
@@ -118,13 +216,75 @@ impl<T: Sample> Picture<T> {
         limits: &Limits,
     ) -> Result<Self, Error> {
         let [w, h] = size.map(|s| s.next_multiple_of(64));
-        let chroma = || Plane::new(w >> sub[0], h >> sub[1], limits);
+        let bytes = (w as u64)
+            .saturating_mul(h as u64)
+            .saturating_mul(size_of::<T>() as u64);
+        limits.allocation(bytes, 0)?;
+        let count = h / 64;
+        let bands = |stride: usize, rows: usize| Bands {
+            bands: (0..count).map(|_| OnceLock::new()).collect(),
+            stride,
+            rows,
+        };
+        let chroma = || bands(w >> sub[0], 64 >> sub[1]);
         Ok(Self {
-            planes: [Plane::new(w, h, limits)?, chroma()?, chroma()?],
+            planes: [bands(w, 64), chroma(), chroma()],
             size,
             sub,
             bit_depth,
+            done: Mutex::new(0),
+            more: Condvar::new(),
+            seen: AtomicUsize::new(0),
         })
+    }
+
+    /// How many rows of superblocks the frame has.
+    pub(crate) fn bands(&self) -> usize {
+        self.planes[0].bands.len()
+    }
+
+    /// Sets row `band` of superblocks, which is the next one, to `planes`.
+    pub(crate) fn publish(&self, band: usize, planes: [Vec<T>; 3]) {
+        for (bands, plane) in self.planes.iter().zip(planes) {
+            if let Some(slot) = bands.bands.get(band) {
+                // Set once: a second row for the same place is dropped.
+                let _ = slot.set(plane);
+            }
+        }
+        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        *done = (*done).max(band + 1);
+        self.seen.store(*done, Ordering::Release);
+        self.more.notify_all();
+    }
+
+    /// Sets every row not final yet to zeros: what a frame that stopped short leaves.
+    pub(crate) fn finish(&self) {
+        let from = *self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        for band in from..self.bands() {
+            let zeros = self
+                .planes
+                .each_ref()
+                .map(|p| vec![T::default(); p.stride * p.rows]);
+            self.publish(band, zeros);
+        }
+    }
+
+    /// Waits until row `band` of superblocks is final, or the last one where the frame has
+    /// fewer.
+    pub(crate) fn wait(&self, band: usize) {
+        let needed = (band + 1).min(self.bands());
+        if self.seen.load(Ordering::Acquire) >= needed {
+            return;
+        }
+        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        while *done < needed {
+            done = self.more.wait(done).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Whether every row is final.
+    pub(crate) fn is_done(&self) -> bool {
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) >= self.bands()
     }
 
     /// The width and height of `plane` as the frame shows it.

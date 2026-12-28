@@ -512,7 +512,11 @@ pub(crate) fn inverse<N: Num>(
         // One row: each column is its first number alone.
         let (first, rest) = block.split_at_mut(n0);
         for slot in first.iter_mut() {
-            *slot = N::of(*slot).mul(COS64_LOOKUP[16]).round(14).round(round).get();
+            *slot = N::of(*slot)
+                .mul(COS64_LOOKUP[16])
+                .round(14)
+                .round(round)
+                .get();
         }
         for row in rest.chunks_exact_mut(n0) {
             row.copy_from_slice(first);
@@ -555,7 +559,11 @@ mod tests {
             let lossless = n == 2 && round % 5 == 0;
             let tx_type = if n == 5 { 0 } else { (round / 4 % 4) as u8 };
             // Few coefficients, or many small ones, as far down as `rows` rows.
-            let rows = if round % 7 == 0 { 1 } else { 1 + next().unsigned_abs() as usize % n0 };
+            let rows = if round % 7 == 0 {
+                1
+            } else {
+                1 + next().unsigned_abs() as usize % n0
+            };
             let mut block = vec![0i32; n0 * n0];
             let most = [3, 40, 600][round % 3];
             for slot in block.iter_mut().take(rows * n0) {

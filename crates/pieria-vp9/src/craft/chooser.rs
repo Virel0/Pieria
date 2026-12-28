@@ -47,6 +47,8 @@ impl Default for Taste {
 #[derive(Debug)]
 pub(crate) struct Chooser {
     pub(crate) enc: BoolEncoder,
+    /// Which tile's symbols it chooses; none for a compressed header's.
+    pub(crate) tile: Option<usize>,
     rng: Rng,
     taste: Taste,
     what: What,
@@ -57,9 +59,10 @@ pub(crate) struct Chooser {
 }
 
 impl Chooser {
-    pub(crate) fn new(rng: Rng, taste: Taste) -> Self {
+    pub(crate) fn new(rng: Rng, taste: Taste, tile: Option<usize>) -> Self {
         Self {
             enc: BoolEncoder::default(),
+            tile,
             rng,
             taste,
             what: What::Other,

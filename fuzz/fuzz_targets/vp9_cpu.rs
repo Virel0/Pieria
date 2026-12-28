@@ -5,15 +5,16 @@
 //! more frames come out than the stream showed; and a refusal stops the stream, as it stops
 //! a decoder. Small limits keep each frame's planes, grid and coefficients small, so the
 //! memory a stream can take is bounded by them times the nine frames the decoder keeps.
-//! Decoding the same bytes twice gives the same frames and the same stats.
+//! Decoding the same bytes twice gives the same frames and the same stats, and so does
+//! decoding them on worker threads.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use pieria_core::Limits;
-use pieria_vp9::{Decoder, Frame, Stats};
+use pieria_core::{Limits, Threads};
+use pieria_vp9::{Decoder, Frame, Stats, decode_threaded};
 
 /// The chunks of `data`.
 fn chunks(data: &[u8]) -> Vec<&[u8]> {
@@ -40,13 +41,18 @@ fn chunks(data: &[u8]) -> Vec<&[u8]> {
 
 /// What decoding `data` gave: each frame's size and a hash of its samples, the stats, and
 /// whether the stream was refused.
-fn decode(data: &[u8]) -> (Vec<([u32; 2], u64)>, Stats, bool) {
+fn decode(data: &[u8], threads: usize) -> (Vec<([u32; 2], u64)>, Stats, bool) {
     let limits = Limits {
         max_allocation: 1 << 20,
         max_elements: 1 << 16,
         ..Limits::default()
     };
-    let mut d = Decoder::new(&limits);
+    let threads = Threads::new(threads);
+    decode_threaded(threads, limits, |d| decode_with(d, data)).expect("threads start and end")
+}
+
+/// [`decode`] with the decoder `d`.
+fn decode_with(d: &mut Decoder, data: &[u8]) -> (Vec<([u32; 2], u64)>, Stats, bool) {
     let mut frames = Vec::new();
     let mut sink = |f: &Frame<'_>| {
         let (w, h) = (f.size[0] as usize, f.size[1] as usize);
@@ -65,13 +71,25 @@ fn decode(data: &[u8]) -> (Vec<([u32; 2], u64)>, Stats, bool) {
             break;
         }
     }
+    if !refused {
+        let _ = d.finish(&mut sink);
+    }
     let stats = d.stats();
-    assert_eq!(stats.frames, frames.len() as u64);
+    if !refused {
+        assert_eq!(stats.frames, frames.len() as u64);
+    }
     (frames, stats, refused)
 }
 
 fuzz_target!(|data: &[u8]| {
-    let once = decode(data);
-    let again = decode(data);
+    let once = decode(data, 1);
+    let again = decode(data, 1);
     assert_eq!(once, again);
+    // On worker threads a refusal may leave frames shown before it unfinished; a stream
+    // that isn't refused gives the same frames.
+    let threaded = decode(data, 3);
+    assert_eq!(once.2, threaded.2);
+    if !once.2 {
+        assert_eq!(once, threaded);
+    }
 });

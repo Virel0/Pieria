@@ -14,8 +14,8 @@
 use std::path::{Path, PathBuf};
 
 use pieria_bits::crc32_ieee;
-use pieria_core::{Error, Limits};
-use pieria_vp9::{DecodeError, Decoder, Frame, Stats, Tool};
+use pieria_core::{Error, Limits, Threads};
+use pieria_vp9::{DecodeError, Decoder, Frame, Stats, Tool, decode_threaded};
 
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files")
@@ -205,4 +205,68 @@ fn an_unreadable_frame_drops_those_predicted_from_it() {
     for len in 0..chunks[0].len().min(200) {
         let _ = decode(&[&chunks[0][..len], chunks[1]], &Limits::default());
     }
+}
+
+/// A frame handed on: its CRC-32, size, tag and number.
+type Shown = (u32, [u32; 2], Option<u64>, i32);
+
+/// Each frame handed on and the stats, decoding on `threads` threads.
+fn on_threads(chunks: &[&[u8]], threads: usize) -> (Vec<Shown>, Stats) {
+    decode_threaded(Threads::new(threads), Limits::default(), |decoder| {
+        let mut frames = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            frames.push((crc32_ieee(f.data), f.size, f.tag, f.order));
+            Ok(())
+        };
+        for (i, chunk) in chunks.iter().enumerate() {
+            decoder.set_tag(Some(i as u64));
+            decoder.push(chunk, &mut sink).unwrap();
+        }
+        decoder.finish(&mut sink).unwrap();
+        (frames, decoder.stats())
+    })
+    .unwrap()
+}
+
+#[test]
+fn every_thread_count_gives_the_same_frames_in_the_same_order() {
+    for path in streams() {
+        let data = std::fs::read(&path).unwrap();
+        let chunks = chunks(&data);
+        let one = on_threads(&chunks, 1);
+        assert!(!one.0.is_empty(), "{path:?}");
+        for threads in [2, 5] {
+            assert_eq!(
+                on_threads(&chunks, threads),
+                one,
+                "{path:?} on {threads} threads"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_decoder_on_threads_stops_at_a_refusal_and_at_a_failing_sink() {
+    let data = std::fs::read(folder().join("four-four-four.ivf")).unwrap();
+    let refused = decode_threaded(Threads::new(3), Limits::default(), |decoder| {
+        decoder.push(chunks(&data)[0], &mut |_: &Frame<'_>| Ok(()))
+    });
+    assert!(matches!(
+        refused,
+        Ok(Err(DecodeError::Stream(Error::Unsupported { .. })))
+    ));
+    let data = std::fs::read(folder().join("noise.ivf")).unwrap();
+    let failed = decode_threaded(Threads::new(3), Limits::default(), |decoder| {
+        let mut sink = |_: &Frame<'_>| Err(std::io::ErrorKind::BrokenPipe.into());
+        let mut results = Vec::new();
+        for chunk in chunks(&data) {
+            results.push(decoder.push(chunk, &mut sink));
+        }
+        results.push(decoder.finish(&mut sink));
+        results
+    })
+    .unwrap();
+    let wanted = Err(DecodeError::Write(std::io::ErrorKind::BrokenPipe));
+    assert!(failed.contains(&wanted));
+    assert_eq!(failed.last(), Some(&wanted));
 }
