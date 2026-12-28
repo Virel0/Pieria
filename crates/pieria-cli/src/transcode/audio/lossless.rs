@@ -6,7 +6,7 @@
 //! Frame k holds the samples from `k × 4,096` after the first segment's start. A run from a later
 //! segment starts on that grid, and a frame depends on nothing but its samples and, in FLAC, its
 //! number, so its frames are the full run's byte for byte. It starts reading near its segment where
-//! the source and its container allow it (`lossless/near.rs`). Where the audio is compressed, whose
+//! the source and its container allow it ([`super::near`]). Where the audio is compressed, whose
 //! gain follows what came before, the compressor gets a run-in as AAC's encoder does
 //! ([`super::start::RUN_IN`]).
 //!
@@ -26,20 +26,17 @@ use pieria_fmp4::{SampleEntry, TrackSetup};
 use pieria_remux::Carried;
 
 use super::super::hls::ticks;
+use super::near::{self, Take};
 use super::start::RUN_IN;
-use super::{
-    AudioFrame, AudioSetup, Become, Described, Kept, Message, Run, Wanted, decoded, shape,
-};
+use super::{AudioFrame, AudioSetup, Become, Described, Kept, Message, Run, Wanted, shape};
 use crate::convert::compressing::Compressing;
 use crate::convert::mixing::{self, Mixing};
 use crate::convert::samples::{Shape, convert};
 use crate::{Failure, failure};
 
 mod frames;
-mod near;
 
 use frames::{Encoder, Samples, encode_frame};
-use near::Near;
 
 /// The samples a frame holds.
 pub(super) const FRAME: u32 = 4096;
@@ -55,29 +52,10 @@ pub(super) fn encode(
     (run, zero_ns): (Run, i64),
     send: &SyncSender<Message>,
 ) -> Result<(), Failure> {
-    let near = match run.later_ns {
-        Some(_) => Near::find(name, wanted, (run, zero_ns))?,
-        None => None,
-    };
     encode_blocks(wanted, (run, zero_ns), send, |block| {
-        // Where nothing near the segment decodes in time, from the start.
-        if let Some(near) = &near
-            && near.decoded(name, wanted.stream, block)?
-        {
-            return Ok(());
-        }
-        decoded(
-            name,
-            (wanted.stream, zero_ns),
-            run.whole,
-            &mut |audio, speakers| block(audio, speakers, None),
-        )
+        near::read(name, wanted, (run, zero_ns), block)
     })
 }
-
-/// What takes decoded blocks: each with the speakers its channels feed and, for the first where
-/// decoding didn't start with the stream, its first sample's number in it.
-type Take<'a> = dyn FnMut(&Audio<'_>, &[u32], Option<u64>) -> Result<ControlFlow<()>, Failure> + 'a;
 
 /// Encodes the blocks `read` hands on, as [`encode`] says.
 fn encode_blocks(
@@ -119,6 +97,11 @@ fn encode_blocks(
         (Some(f), _) => Err(f),
         (None, encoded) => encoded.and_then(|sent| sent).map_err(failure),
     }
+}
+
+/// The first sample at the source's `rate` that `run` keeps for `wanted`.
+pub(super) fn cut(wanted: &Wanted, (run, zero_ns): (Run, i64), rate: u32) -> u64 {
+    Start::of(run, zero_ns, (rate, run_in(wanted))).cut
 }
 
 /// Where a run cuts its audio, in samples at the source's rate.

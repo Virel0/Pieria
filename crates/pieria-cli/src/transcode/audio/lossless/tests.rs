@@ -4,6 +4,7 @@ use pieria_probe::speakers::{L, R};
 
 use pieria_core::audio::Block;
 
+use super::near::Near;
 use super::*;
 
 const MS: i64 = 1_000_000;

@@ -3,8 +3,8 @@
 //! rate AAC has where it has another, and encoded to AAC LC, on a thread of its own; or encoded
 //! without loss to FLAC or ALAC ([`lossless`]), or copied as it is ([`copying`]).
 //!
-//! The stream is decoded from its start, as `pieria-audio` decodes, and the samples before the
-//! first segment's start dropped. Its first sample is shown at its time zero: the timestamp of
+//! The stream is decoded from its start, as `pieria-audio` decodes, or for a later segment from near
+//! it where that's possible ([`near`]), and the samples before the first segment's start dropped. Its first sample is shown at its time zero: the timestamp of
 //! a Matroska track's first block, the start of an MP4 file's presentation, an AVI stream's
 //! `dwStart`, or a transport stream's first presentation time. The later times are followed too ([`timeline`]). Frame k of the
 //! encoder is then shown at that sample's time plus `k × 1,024` samples, less the encoder's
@@ -42,6 +42,7 @@ const FRAMES_AHEAD: usize = 128;
 mod copying;
 mod end;
 mod lossless;
+mod near;
 mod queue;
 mod setup;
 mod start;
@@ -125,8 +126,10 @@ fn encode(
     send: &SyncSender<Message>,
 ) -> Result<(), Failure> {
     let mut job = Job::of(wanted, (run, zero_ns));
-    let mut block = |audio: &Audio<'_>, speakers: &[u32]| job.block(audio, speakers, send);
-    decoded(name, (wanted.stream, zero_ns), run.whole, &mut block)?;
+    near::read(name, wanted, (run, zero_ns), &mut |audio, speakers, at| {
+        job.seen = at.unwrap_or(job.seen);
+        job.block(audio, speakers, send)
+    })?;
     job.finish(send).map(|_| ())
 }
 

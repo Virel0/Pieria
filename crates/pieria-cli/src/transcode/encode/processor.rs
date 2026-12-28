@@ -76,7 +76,7 @@ pub(super) fn encode_all(
 ) -> Result<Encoded, Failure> {
     let settings = settings(&encoding.wanted, shape)?;
     let by = ("cpu", "processor".to_owned());
-    let writing = Writing::start(encoding, by, (shape, REORDERED))?;
+    let writing = Writing::new(encoding, by, (shape, REORDERED));
     written(writing, first.ns, |last, parts| {
         let mut cut = Cut::new(parts, shape.gop);
         // The run's own failure comes inside: the encoder's are all it can end with itself.

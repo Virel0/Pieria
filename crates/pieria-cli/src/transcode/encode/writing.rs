@@ -4,7 +4,7 @@
 use super::{Encoded, Encoding, frame_ns};
 use crate::cut::Cut;
 use crate::transcode::audio::Queue;
-use crate::transcode::encoders::{self, Shape};
+use crate::transcode::encoders::Shape;
 use crate::transcode::hls::{Picture as Shown, Segment, VideoSetup};
 use crate::transcode::order;
 use crate::transcode::output::Output;
@@ -28,8 +28,9 @@ pub(super) struct Part {
 /// The segments being written, and what's been written so far.
 pub(super) struct Writing<'a> {
     output: Box<dyn Output + 'a>,
-    pub(super) audio: Option<Queue>,
-    codec: encoders::VideoCodec,
+    audio: Option<Queue>,
+    video: VideoSetup,
+    delay: i64,
     pub(super) last: Option<usize>,
     pub(super) cut: Option<&'a Cut>,
     frame_ns: i64,
@@ -38,37 +39,34 @@ pub(super) struct Writing<'a> {
 }
 
 impl<'a> Writing<'a> {
-    /// Sets the segments up for the pictures of `shape` that the encoder of interface `api` on
-    /// `device` makes, waiting for the audio's setup; to show them in order, a decoder holds back
-    /// `reordered` at most.
-    pub(super) fn start(
+    /// The segments of the pictures of `shape` that the encoder of interface `api` on `device`
+    /// makes; to show them in order, a decoder holds back `reordered` at most.
+    pub(super) fn new(
         encoding: Encoding<'a>,
         (api, device): (&'static str, String),
         (shape, reordered): (&Shape, usize),
-    ) -> Result<Self, Failure> {
+    ) -> Self {
         let Encoding {
             wanted,
             frame_rate,
             colour,
             last,
             cut,
-            mut output,
-            mut audio,
+            output,
+            audio,
             ..
         } = encoding;
-        let audio_setup = audio.as_mut().map(Queue::setup).transpose()?;
         let video = VideoSetup {
             codec: wanted.codec,
             size: shape.size,
             colour,
             aspect: shape.aspect,
         };
-        output.set_streams(video, audio_setup);
-        output.set_delay(order::delay(reordered, frame_ns(frame_rate)));
-        Ok(Self {
+        Self {
             output,
             audio,
-            codec: wanted.codec,
+            video,
+            delay: order::delay(reordered, frame_ns(frame_rate)),
             last,
             cut,
             frame_ns: frame_ns(frame_rate),
@@ -80,7 +78,19 @@ impl<'a> Writing<'a> {
                 depth: shape.depth,
                 ..Encoded::default()
             },
-        })
+        }
+    }
+
+    /// Sets the segments up, waiting for the audio's setup and, in a later run whose first picture is
+    /// shown at `first_ns`, for the audio before it.
+    pub(super) fn start(&mut self, first_ns: i64) -> Result<(), Failure> {
+        let audio_setup = self.audio.as_mut().map(Queue::setup).transpose()?;
+        self.output.set_streams(self.video, audio_setup);
+        self.output.set_delay(self.delay);
+        match &mut self.audio {
+            Some(queue) => queue.start(first_ns),
+            None => Ok(()),
+        }
     }
 
     /// Writes `part`, with the audio shown before the next picture's time (or all that's left,
@@ -93,7 +103,7 @@ impl<'a> Writing<'a> {
             next_ns,
             ends,
         } = part;
-        let samples = units::samples(self.codec, &bytes, &mut self.sets).map_err(failure)?;
+        let samples = units::samples(self.video.codec, &bytes, &mut self.sets).map_err(failure)?;
         // The samples are copies: a segment isn't held in memory twice while it's written.
         drop(bytes);
         if samples.len() != times.len() {

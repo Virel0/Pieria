@@ -66,7 +66,7 @@ pub(crate) fn track(number: u64, kind: TrackKind, codec_id: &str, private: &[u8]
     }
 }
 
-fn frame(track: u64, timestamp: i64, duration: Option<u64>, data: Vec<u8>) -> Frame {
+pub(crate) fn frame(track: u64, timestamp: i64, duration: Option<u64>, data: Vec<u8>) -> Frame {
     Frame {
         track,
         timestamp,
