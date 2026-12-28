@@ -94,7 +94,7 @@ pub(crate) enum What {
 
 /// Where a frame's symbols come from: the boolean decoder, or in tests a writer that chooses
 /// each bit and codes it.
-pub(crate) trait Bits {
+pub(crate) trait Bits: Clone {
     /// `read_bool( p )` (9.2.2).
     fn read(&mut self, p: u8) -> bool;
 
@@ -132,18 +132,22 @@ pub(crate) trait Bits {
 impl Bits for BoolDecoder<'_> {
     #[inline(always)]
     fn read(&mut self, p: u8) -> bool {
-        let split = 1 + (((self.range - 1) * u32::from(p)) >> 8);
-        let big = u64::from(split) << 56;
-        let bit = self.value >= big;
-        if bit {
-            self.range -= split;
-            self.value -= big;
+        // Each read waits for the range the one before left, so the way from range to
+        // range is kept short. `split` is 1 + (((range - 1) * p) >> 8), with the 1 and the
+        // `- p` in one number that doesn't wait for the range; it is compared with the top
+        // of `value`, which is `BoolValue`; and a range is never past 8 bits, so its
+        // leading zeros as a byte are the shift.
+        let p = u32::from(p);
+        let split = (self.range * p + (256 - p)) >> 8;
+        let bit = (self.value >> 56) as u32 >= split;
+        let (range, taken) = if bit {
+            (self.range - split, u64::from(split) << 56)
         } else {
-            self.range = split;
-        }
-        let shift = self.range.leading_zeros().saturating_sub(24);
-        self.range <<= shift;
-        self.value <<= shift;
+            (split, 0)
+        };
+        let shift = (range as u8).leading_zeros();
+        self.range = range << shift;
+        self.value = (self.value - taken) << shift;
         self.bits -= shift as i32;
         if self.bits < 0 {
             self.fill();

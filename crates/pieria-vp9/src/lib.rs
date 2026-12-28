@@ -13,7 +13,7 @@
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): each
 //! frame's planes, grids and coefficients are allocations within them.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod adapt;
 mod boolean;
@@ -30,6 +30,8 @@ mod output;
 mod picture;
 mod probs;
 mod recon;
+#[allow(unsafe_code)]
+mod simd;
 mod tables;
 mod tape;
 mod tile;

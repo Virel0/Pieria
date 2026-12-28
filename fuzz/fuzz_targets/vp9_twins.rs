@@ -1,9 +1,11 @@
 //! Runs the quick loops of `pieria-vp9` beside the specification's wording of them on any
-//! bytes and checks they agree: the loop filter that takes eight lines of an edge at once
-//! against the one that takes a line, at every filter size, strength and bit depth; and the
-//! inverse transforms written as straight-line code, in 32 and in 64 bits, against the
+//! bytes and checks they agree: the loop filter that takes eight lines of an edge at once,
+//! in vector registers and in arrays, against the one that takes a line, at every filter size, strength and bit depth; and the
+//! inverse transforms written as straight-line code, in registers of four numbers of 32
+//! bits, in arrays of four and in 64 bits, against the
 //! butterflies of the specification, for every size and type, with coefficients as large as
-//! a conformant stream's.
+//! a conformant stream's; and the interpolation filters over a block of samples of 8 bits,
+//! across and down, with every filter's taps.
 
 #![no_main]
 
@@ -14,23 +16,40 @@ fuzz_target!(|data: &[u8]| {
     let Some((&[kind, a, b, c], rest)) = data.split_first_chunk::<4>() else {
         return;
     };
-    if kind & 1 == 0 {
+    if kind % 3 == 2 {
+        // A block of up to 16 by 16 filtered across or down, from rows 24 apart or, as
+        // between the two filters of a block, from rows that end where the block does.
+        let size = [1 + usize::from(a & 15), 1 + usize::from(a >> 4)];
+        let tight = b & 128 != 0;
+        let stride = if tight { size[0] } else { 24 };
+        let mut src: Vec<u8> = rest.to_vec();
+        let step = if b & 1 == 0 { 1 } else { stride };
+        let (rows, past) = if step == 1 { (size[1], 7) } else { (size[1] + 7, 0) };
+        src.resize(if tight { stride * rows + past } else { stride * 24 }, c);
+        let taps = [usize::from(b >> 1) & 3, usize::from(b >> 3) & 15];
+        let [vector, plain, worded] = twins::eight_tap((&src, stride), step, taps, size);
+        assert_eq!(vector, plain);
+        assert_eq!(plain, worded);
+        return;
+    }
+    if kind % 3 == 0 {
         let bit_depth = [8, 10, 12][usize::from(a % 3)];
         let max = (1i32 << bit_depth) - 1;
-        let mut samples = [[0i32; 8]; 16];
+        let mut samples = [[0i16; 8]; 16];
         let mut bytes = rest.iter().copied().chain(std::iter::repeat(0));
         for lane in &mut samples {
             for slot in lane.iter_mut() {
                 let wide = i32::from(bytes.next().unwrap_or(0)) << (bit_depth - 8);
-                *slot = (wide | i32::from(c & 3)).min(max);
+                *slot = (wide | i32::from(c & 3)).min(max) as i16;
             }
         }
         let size = (a / 3) % 3;
         let lvl = i32::from(b & 63);
         let limit = 1 + i32::from(c >> 2) % 63;
         let strength = [limit, 2 * (lvl + 2) + limit, lvl >> 4];
-        let [quick, worded] = twins::loop_filter(samples, size, strength, bit_depth);
-        assert_eq!(quick, worded);
+        let [vector, plain, worded] = twins::loop_filter(samples, size, strength, bit_depth);
+        assert_eq!(vector, plain);
+        assert_eq!(plain, worded);
         return;
     }
     let n = 2 + usize::from(a & 3);
@@ -46,9 +65,18 @@ fuzz_target!(|data: &[u8]| {
         *slot = value % most;
     }
     let energy: i64 = block.iter().map(|&v| i64::from(v.abs())).sum();
-    let [narrow, wide, worded] = twins::transform(&block, n, tx_type, lossless, rows);
+    let mut dst = vec![c; n0 * n0];
+    dst.iter_mut().zip(rest.iter().rev()).for_each(|(to, &s)| *to = s);
+    let shape = (n, tx_type, lossless, rows);
+    let [added, plainly, as_worded] = twins::transform_add(&block, shape, &dst);
+    assert_eq!(added, plainly);
+    if energy < 1 << 13 {
+        assert_eq!(plainly, as_worded);
+    }
+    let [vector, plain, wide, worded] = twins::transform(&block, n, tx_type, lossless, rows);
+    assert_eq!(vector, plain);
     assert_eq!(wide, worded);
     if energy < 1 << 13 {
-        assert_eq!(narrow, worded);
+        assert_eq!(plain, worded);
     }
 });

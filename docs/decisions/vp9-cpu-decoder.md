@@ -5,7 +5,7 @@ VP9 files and transcode them. It reuses `pieria-headers` for superframes, the un
 header and the reference slots (`gpu-vp9-decode.md`). It was built to be right on one thread in
 safe Rust first; its inner loops were then made quicker, and its frames are reconstructed on
 worker threads. It isn't yet as fast as ffmpeg's decoder, so the command line's jobs don't take
-it yet (`docs/benchmarks/2026-12-28-vp9-cpu-decoder.md`).
+it yet (`docs/benchmarks/2026-12-28-vp9-cpu-in-place.md`).
 
 - **Scope:** profiles 0 and 2, 4:2:0 at 8, 10 and 12 bits. The compressed header with every
   change to the probabilities, the four frame contexts with each way of resetting them, and the
@@ -32,12 +32,23 @@ it yet (`docs/benchmarks/2026-12-28-vp9-cpu-decoder.md`).
   samples, so the first step of the next frame can run while the second of this one does.
 - **Threads** (`threads.md`): the calling thread reads the stream; `decode_threaded` gives a
   decoder whose frames are reconstructed on worker threads, several at once, with the same
-  frames in the same order. A frame's samples are handed to a shared picture a row of
-  superblocks at a time, each set once when it is final, which is after the row below it is
-  reconstructed and the filter of that row has run over its last lines; a frame predicted
-  from it waits only for the rows its blocks read. The tile columns of a frame are read on a
-  thread each, as nothing a tile reads lies in another column. No `unsafe` is used: a row
-  that is final is copied out of the few rows a worker holds.
+  frames in the same order. A frame is reconstructed in place in three whole planes that the
+  frames predicted from it read (decided 2026-12-28; before, a worker held two rows of
+  superblocks of its own and copied each finished row out). Each plane is split once into two
+  ends (`picture/shared.rs`, the module `pieria-h264` has, whose reasons are in
+  `h264-shared-planes.md`): the thread decoding the frame reads and writes the rows not
+  handed on, and hands rows on from the top; every other thread reads only rows handed on.
+  The rule for when: a row of superblocks is handed on once it is filtered, bar its last
+  eight rows of samples, which the filter of the row below may read and change; they go with
+  that row, and the last row of superblocks goes whole. The filter runs over a row as soon as
+  the row is reconstructed, and the row's last line is kept aside as it was, for the row
+  below to be predicted from. A frame predicted from it waits only for the rows its blocks
+  read. A frame that stops short hands on what is left as zeros. Planes come from a pool the
+  decoder keeps and go back to it with the frame, as they were: a frame writes every sample
+  that is read later, since prediction reads a reference only up to its last sample. The
+  tile columns of a frame are read on a thread each, all at once, as nothing a tile reads
+  lies in another column. That module is the threads' one `unsafe`; its tests and the
+  picture's run under Miri.
 - **Where streams start, and damage:** decoding starts at a key frame or, as 8.2 allows, at an
   intra-only frame, with the frame contexts as a reset leaves them; frames before are passed
   over and counted. A frame whose headers can't be read is dropped with every frame after it
@@ -48,11 +59,35 @@ it yet (`docs/benchmarks/2026-12-28-vp9-cpu-decoder.md`).
   kept and the tile counted (`Stats::overrun_tiles`).
 - **Hostile input:** a frame's planes, grid and tapes are allocations within `Limits`; every
   loop is bounded by the frame's blocks; coefficients and motion vectors past what a
-  conformant stream holds wrap or are clamped, so nothing overflows; the crate forbids
-  `unsafe`. The `vp9_cpu` fuzz target checks that nothing panics or hangs, that every frame is
+  conformant stream holds wrap or are clamped, so nothing overflows; `unsafe` is allowed in
+  the `simd` module and in `picture/shared.rs` alone. The `vp9_cpu` fuzz target checks that nothing panics or hangs, that every frame is
   a whole picture of its size, and that decoding the same bytes twice, and on worker threads,
-  gives the same frames; the `vp9_twins` target runs the quick loop filter and transforms
-  beside the specification's wording of them and checks they agree.
+  gives the same frames; the `vp9_twins` target runs the loop filter, the transforms and the
+  interpolation filters in registers, in arrays and as the specification words them, and
+  checks they agree.
+- **Vector code** (`simd.md`): the loop filter and the inverse transforms at 8 bits a sample
+  are each written once over a trait of lanes of 16 bits, which NEON registers, SSE4.1
+  registers and plain arrays implement; the arrays are the twins. A lane type holds the value
+  that only asking the processor makes, and each kernel runs inside one function compiled
+  for the instructions. Sixteen bits are enough at 8 bits a sample: the transforms' numbers
+  fit them by 8.7.1.1, and their products with cosines are widened and rounded back. A
+  transform goes from the coefficients to the plane without leaving the registers: rows are
+  turned into columns within them, and the result is added to the samples where they lie.
+  The loop filter is compiled apart for each filter size, so the sixteen lanes of an edge
+  stay in registers. The interpolation filters at 8 bits take sixteen samples at a time in
+  bytes: the walk over a block is written once (`inter/walk.rs`), finding each row of
+  samples once, and each kind of register only makes the sums, in 16 bits that wrap, as the
+  twin does a place at a time. Samples above 8 bits take the transforms in 64 bits and the
+  filters in rows the compiler vectorizes; their loop filter runs on the same lanes. Each
+  kernel is kept because it measured faster on both architectures
+  (`docs/benchmarks/2026-12-28-vp9-cpu-speed.md`, `2026-12-28-vp9-cpu-in-place.md`). Miri
+  can't run the NEON lanes (it has no shift by a register, `vshlq_s16`), so the kernels'
+  tests run under it for x86-64 with SSE4.1, as `pieria-av1dec`'s do, a few rounds each.
+- **Symbols.** Reading coefficients waits on the boolean decoder: each read needs the range
+  the one before left. The way from range to range is kept short (one multiply-add and a
+  shift for the split, a compare with the top byte of the value, the range's leading zeros
+  as a byte for the shift), a run of zero coefficients is a loop of its own, and the places
+  a coefficient's context comes from are worked out for each scan at build time.
 - **Tables** are copied from the specification's text by a script that stands beside them
   (`src/tables/extract.py`): the scans, the conversion tables, the default and fixed
   probabilities, the Pareto table, the filters and the quantizer steps at all three bit
@@ -78,10 +113,12 @@ it yet (`docs/benchmarks/2026-12-28-vp9-cpu-decoder.md`).
 Why: VP9 is the codec of much of the web's video and of many files in a library, and it was the
 one codec a server without a usable GPU couldn't decode with Pieria. Reading a frame's symbols
 apart from reconstructing it costs a pass over a tape, and buys the one way VP9 frames can be
-decoded at once when the probabilities adapt, which most streams' do. Sharing rows that are set
-once keeps the threads in safe Rust at the cost of one copy of each row; whether a shared plane
-written in place (`h264-shared-planes.md`) is worth its `unsafe` here is for a measurement to
-say once the inner loops are faster. Keeping a frame whose tile overruns follows the
+decoded at once when the probabilities adapt, which most streams' do. Rows set once and copied
+out kept the threads in safe Rust at first; decoding in place in shared planes was allowed
+if it measured as a gain on one thread and at the default threads, and it did on both
+machines (6.16 s to 5.7 s and 1.38 s to 1.17 s on aarch64, 18.0 s to 16.5 s and 5.45 s to
+4.94 s on x86-64, in less memory): the copies went, and so did the window every block that
+crossed from one row of superblocks to the next was copied into. Keeping a frame whose tile overruns follows the
 specification's own decoder and the reference pictures; dropping it would lose 104 of the 108
 frames of the test vector that does it.
 

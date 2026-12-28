@@ -35,7 +35,7 @@ impl BitWriter {
 
 /// The boolean encoder: the interval `[low, low + range)` narrowed by each bit, the bits of
 /// `low` that can no longer change written out.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct BoolEncoder {
     out: Vec<u8>,
     /// The bits of `low` not written yet, `kept` of them.

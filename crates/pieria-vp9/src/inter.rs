@@ -1,7 +1,12 @@
 //! The inter prediction process (8.5.2): a block's motion vector clamped and scaled to its
 //! reference frame, and the block interpolated from that frame's samples.
 
-use crate::picture::{Bands, Sample, Shared};
+pub(crate) mod taps;
+pub(crate) mod walk;
+
+use taps::Block;
+
+use crate::picture::{Done, Sample, Shared};
 use crate::tables::filters::SUBPEL_FILTERS;
 use crate::util::{clip3, pair, row};
 
@@ -110,8 +115,6 @@ pub(crate) struct Scratch<T> {
     window: Vec<T>,
     /// `intermediate`.
     mid: Vec<T>,
-    /// The sums of a row being filtered down.
-    sums: Vec<i32>,
 }
 
 impl<T: Sample> Default for Scratch<T> {
@@ -119,7 +122,6 @@ impl<T: Sample> Default for Scratch<T> {
         Self {
             window: vec![T::default(); (64 * 5 + 8) * MOST_ROWS],
             mid: vec![T::default(); 64 * MOST_ROWS],
-            sums: vec![0; 64],
         }
     }
 }
@@ -139,54 +141,12 @@ impl<'a, T> Rows<'a, T> {
     }
 }
 
-/// Filters `out.len()` samples across from `src`, whose first sample is the one three to
-/// the left of the first to make.
-#[inline]
-fn across<T: Sample>(src: &[T], taps: &[i16; 8], max: i32, out: &mut [T]) {
-    for (out, window) in out.iter_mut().zip(src.windows(8)) {
-        let sum: i32 = window
-            .iter()
-            .zip(taps)
-            .map(|(&s, &t)| s.get() * i32::from(t))
-            .sum();
-        *out = T::of(((sum + 64) >> 7).clamp(0, max));
-    }
-}
-
-/// Filters a row of `out.len()` samples down from the eight rows of `src` from row `y`
-/// and column `x`.
-#[inline]
-fn down<T: Sample>(
-    src: Rows<'_, T>,
-    [x, y]: [usize; 2],
-    taps: &[i16; 8],
-    max: i32,
-    sums: &mut [i32],
-    out: &mut [T],
-) {
-    let Some(sums) = sums.get_mut(..out.len()) else {
-        return;
-    };
-    sums.fill(64);
-    for (k, &tap) in taps.iter().enumerate() {
-        if tap == 0 {
-            continue;
-        }
-        for (sum, &s) in sums.iter_mut().zip(src.row(x, y + k)) {
-            *sum += s.get() * i32::from(tap);
-        }
-    }
-    for (out, &sum) in out.iter_mut().zip(sums.iter()) {
-        *out = T::of((sum >> 7).clamp(0, max));
-    }
-}
-
 /// The samples a block reads of `plane`, whose last sample is at `last`: `wide` by `high`
 /// from (`x0`, `y0`), which may lie outside the plane, where the nearest sample of it
-/// stands. They are the plane's own where one row of superblocks of it holds them all, a
+/// stands. They are the plane's own where it holds them all and they are final, a
 /// copy otherwise.
 fn window<'a, T: Sample>(
-    plane: &'a Bands<T>,
+    plane: &'a Done<T>,
     last: [usize; 2],
     [x0, y0]: [i64; 2],
     [wide, high]: [usize; 2],
@@ -197,8 +157,8 @@ fn window<'a, T: Sample>(
         && x0 as usize + wide <= last[0] + 1
         && y0 as usize + high <= last[1] + 1;
     if inside {
-        let (data, rows) = plane.from(x0 as usize, y0 as usize);
-        if rows >= high {
+        let data = plane.rest(x0 as usize, y0 as usize);
+        if data.len() >= (high.max(1) - 1) * plane.stride + wide {
             return Rows {
                 data,
                 stride: plane.stride,
@@ -230,7 +190,7 @@ fn window<'a, T: Sample>(
 /// The block inter prediction process (8.5.2.4) from a reference frame of the frame's
 /// size: the filters left out at a whole sample, where each is its middle tap alone.
 fn unscaled<T: Sample>(
-    plane: &Bands<T>,
+    plane: &Done<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -248,68 +208,56 @@ fn unscaled<T: Sample>(
         w + if fx > 0 { 7 } else { 0 },
         h + if fy > 0 { 7 } else { 0 },
     ];
-    let Scratch {
-        window: copy,
-        mid,
-        sums,
-    } = scratch;
+    let Scratch { window: copy, mid } = scratch;
     let src = window(plane, last, origin, size, copy);
-    let lines = dst.chunks_mut(out.stride.max(1)).take(h);
+    let one_way = |from: (&[T], usize), step: usize, taps, to: (&mut [T], usize), size| {
+        let block = Block {
+            src: from.0,
+            src_stride: from.1,
+            step,
+            taps,
+            out: to.0,
+            out_stride: to.1,
+            size,
+        };
+        T::eight_tap(block, max);
+    };
     match (fx > 0, fy > 0) {
         (false, false) => {
-            for (y, line) in lines.enumerate() {
+            for (y, line) in dst.chunks_mut(out.stride.max(1)).take(h).enumerate() {
                 if let (Some(line), Some(from)) = (line.get_mut(..w), src.row(0, y).get(..w)) {
                     line.copy_from_slice(from);
                 }
             }
         }
-        (true, false) => {
-            let taps = row(filters, fx);
-            for (y, line) in lines.enumerate() {
-                across(
-                    src.row(0, y),
-                    taps,
-                    max,
-                    line.get_mut(..w).unwrap_or_default(),
-                );
-            }
-        }
+        (true, false) => one_way(
+            (src.data, src.stride),
+            1,
+            row(filters, fx),
+            (dst, out.stride),
+            [w, h],
+        ),
         (false, true) => {
-            let taps = row(filters, fy);
-            for (y, line) in lines.enumerate() {
-                down(
-                    src,
-                    [0, y],
-                    taps,
-                    max,
-                    sums,
-                    line.get_mut(..w).unwrap_or_default(),
-                );
-            }
+            one_way(
+                (src.data, src.stride),
+                src.stride,
+                row(filters, fy),
+                (dst, out.stride),
+                [w, h],
+            );
         }
         (true, true) => {
             let Some(mid) = mid.get_mut(..w * (h + 7)) else {
                 return;
             };
-            let taps = row(filters, fx);
-            for (y, line) in mid.chunks_exact_mut(w).enumerate() {
-                across(src.row(0, y), taps, max, line);
-            }
-            let mid = Rows {
-                data: &*mid,
-                stride: w,
-            };
-            let taps = row(filters, fy);
-            for (y, line) in lines.enumerate() {
-                down(
-                    mid,
-                    [0, y],
-                    taps,
-                    max,
-                    sums,
-                    line.get_mut(..w).unwrap_or_default(),
-                );
-            }
+            one_way(
+                (src.data, src.stride),
+                1,
+                row(filters, fx),
+                (&mut *mid, w),
+                [w, h + 7],
+            );
+            one_way((&*mid, w), w, row(filters, fy), (dst, out.stride), [w, h]);
         }
     }
 }
@@ -317,7 +265,7 @@ fn unscaled<T: Sample>(
 /// The block inter prediction process (8.5.2.4) as the specification words it, for a
 /// reference frame of any size.
 fn scaled<T: Sample>(
-    plane: &Bands<T>,
+    plane: &Done<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,
@@ -374,7 +322,7 @@ fn scaled<T: Sample>(
 /// `plane` of the reference frame, whose last sample is at `last`, into the rows of `dst`,
 /// `stride` apart.
 pub(crate) fn block<T: Sample>(
-    plane: &Bands<T>,
+    plane: &Done<T>,
     last: [usize; 2],
     at: Start,
     shape: Shape,

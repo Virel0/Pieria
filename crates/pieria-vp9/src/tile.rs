@@ -55,6 +55,9 @@ pub(crate) struct FrameCtx<'a> {
     pub(crate) prev_segments: &'a [u8],
     /// `LvlLookup` (8.8.1).
     pub(crate) levels: [[[u8; 2]; 4]; 8],
+    /// Whether the probabilities adapt after the frame (6.1.2), so that its coefficients'
+    /// symbols need counting; the others' are counted always, there being few.
+    pub(crate) counting: bool,
 }
 
 impl FrameCtx<'_> {

@@ -44,7 +44,7 @@ impl Default for Taste {
 }
 
 /// Chooses symbols and codes them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Chooser {
     pub(crate) enc: BoolEncoder,
     /// Which tile's symbols it chooses; none for a compressed header's.

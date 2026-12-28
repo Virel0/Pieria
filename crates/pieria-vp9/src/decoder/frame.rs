@@ -8,12 +8,12 @@ use pieria_core::{Error, Limits};
 use pieria_headers::vp9::{Decode, FrameHeader, SWITCHABLE, filter_levels};
 
 use super::job::Job;
-use super::{Decoder, Last, Stored};
+use super::{Decoder, Last, Pools, Stored};
 use crate::adapt::{Adapted, adapt_coefs, adapt_modes};
 use crate::boolean::{Bits, BoolDecoder};
 use crate::compressed::{self, TX_MODE_SELECT};
 use crate::grid::{Grid, tile_offset};
-use crate::picture::{Sample, Shared};
+use crate::picture::{Pool, Sample, Shared};
 use crate::probs::{Counts, Probs};
 use crate::tape::Tape;
 use crate::tile::{Above, Block, FrameCtx, Left, Tile};
@@ -25,6 +25,8 @@ pub(crate) trait Kept: Sample {
     fn picture(stored: &Stored) -> Option<&Shared<Self>>;
     /// `picture`, to keep.
     fn store(picture: Shared<Self>) -> Stored;
+    /// The pool of buffers of this kind of sample.
+    fn pool(pools: &Pools) -> &Pool<Self>;
 }
 
 impl Kept for u8 {
@@ -38,6 +40,10 @@ impl Kept for u8 {
     fn store(picture: Shared<Self>) -> Stored {
         Stored::Low(picture)
     }
+
+    fn pool(pools: &Pools) -> &Pool<Self> {
+        &pools.bytes
+    }
 }
 
 impl Kept for u16 {
@@ -50,6 +56,10 @@ impl Kept for u16 {
 
     fn store(picture: Shared<Self>) -> Stored {
         Stored::High(picture)
+    }
+
+    fn pool(pools: &Pools) -> &Pool<Self> {
+        &pools.words
     }
 }
 
@@ -181,17 +191,16 @@ where
     let columns = grid.columns.iter_mut().zip(tiles);
     let read: Vec<(Tape, Column<S::Bits>)> = if threads && tile_cols > 1 {
         std::thread::scope(|scope| {
+            // The first column on this thread, once the others' threads are started, so
+            // that all of them are read at once.
+            let mut columns = columns;
+            let first = columns.next();
             let mut handles = Vec::new();
-            let mut here = Vec::new();
             for (cells, tiles) in columns {
                 let work = move || read_column(f, cells, tiles, limits);
-                // The first column on this thread, and any whose thread doesn't start.
-                if handles.is_empty() && here.is_empty() {
-                    here.push(work());
-                    continue;
-                }
                 handles.push(std::thread::Builder::new().spawn_scoped(scope, work));
             }
+            let here = first.map(|(cells, tiles)| read_column(f, cells, tiles, limits));
             let joined = handles
                 .into_iter()
                 .map(|handle| match handle.map(|h| h.join()) {
@@ -376,6 +385,7 @@ impl Decoder {
                 .filter(|g| g.rows == mi_rows && g.cols == mi_cols),
             prev_segments: &self.segments,
             levels: std::array::from_fn(|segment| filter_levels(h, segment)),
+            counting: !h.error_resilient_mode && !h.frame_parallel_decoding_mode,
         };
         let mut grid = Grid::new(
             [mi_cols, mi_rows],
@@ -396,7 +406,9 @@ impl Decoder {
             }
         }
         let depth = u32::from(h.color.bit_depth);
-        let out = Arc::new(T::store(Shared::new(size, [1, 1], depth, &self.limits)?));
+        let pool = T::pool(&self.pools);
+        let shared = Shared::new(size, [1, 1], depth, (&self.limits, pool))?;
+        let out = Arc::new(T::store(shared));
         let sizes = held
             .each_ref()
             .map(|r| r.as_deref().and_then(T::picture).map(|p| p.size));

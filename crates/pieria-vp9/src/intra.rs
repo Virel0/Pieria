@@ -61,7 +61,8 @@ fn around<T: Sample>(plane: &Plane<T>, [x, y]: [usize; 2], size: usize, e: &Edge
         } else {
             size
         };
-        let row = plane.row(0, y - 1, e.max_x + 1);
+        let row = plane.unfiltered(y - 1);
+        let row = row.get(..=e.max_x).unwrap_or(row);
         let last = row.last().copied().unwrap_or_default();
         for (i, slot) in around.above.iter_mut().skip(1).take(wide).enumerate() {
             *slot = row.get(x + i).copied().unwrap_or(last).get();
@@ -71,7 +72,7 @@ fn around<T: Sample>(plane: &Plane<T>, [x, y]: [usize; 2], size: usize, e: &Edge
             *slot = end;
         }
         around.above[0] = if e.have_left {
-            plane.get(x - 1, y - 1).get()
+            row.get(x - 1).copied().unwrap_or_default().get()
         } else {
             base + 1
         };

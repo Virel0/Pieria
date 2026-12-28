@@ -14,7 +14,7 @@ use pieria_headers::vp9::{self as headers, MOST_SLOTS, Stream};
 use crate::error::DecodeError;
 use crate::grid::Grid;
 use crate::output::{self, Frame, Stats};
-use crate::picture::Shared;
+use crate::picture::{Pool, Shared};
 use crate::probs::Probs;
 use crate::tools::{Tool, Tools};
 use threaded::Workers;
@@ -30,6 +30,13 @@ pub(crate) enum Stored {
     Low(Shared<u8>),
     /// At 10 or 12 bits.
     High(Shared<u16>),
+}
+
+/// The buffers frames' planes are kept in, of each kind of sample.
+#[derive(Debug, Default)]
+pub(crate) struct Pools {
+    bytes: Pool<u8>,
+    words: Pool<u16>,
 }
 
 /// What the frame decoded last leaves for the next one's headers and symbols (7.2, 7.2.6,
@@ -81,6 +88,7 @@ pub struct Decoder {
     pending: VecDeque<(Arc<Stored>, Option<u64>)>,
     /// The worker threads, if frames are reconstructed on several.
     workers: Option<Workers>,
+    pools: Pools,
 }
 
 impl std::fmt::Debug for Decoder {
@@ -112,6 +120,7 @@ impl Decoder {
             tools: Tools::default(),
             pending: VecDeque::new(),
             workers: None,
+            pools: Pools::default(),
         }
     }
 
@@ -212,12 +221,12 @@ impl Decoder {
             }
             let (size, bit_depth) = match &**stored {
                 Stored::Low(picture) => {
-                    picture.wait(usize::MAX - 1);
+                    picture.wait(usize::MAX, 1);
                     output::write(picture, &mut self.out);
                     (picture.size, picture.bit_depth)
                 }
                 Stored::High(picture) => {
-                    picture.wait(usize::MAX - 1);
+                    picture.wait(usize::MAX, 1);
                     output::write(picture, &mut self.out);
                     (picture.size, picture.bit_depth)
                 }
