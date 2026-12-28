@@ -9,60 +9,131 @@
 use crate::tables::matrix::DCT;
 use crate::tables::{LEVEL_SCALE, QUANT_SCALE};
 
-/// One line through the transform: `x` to `out`, both `n` long.
-#[inline(always)]
-fn line(n: usize, forward: bool, x: &[i32; 32], out: &mut [i32; 32]) {
-    let rows = DCT.iter().step_by(32 / n);
-    if forward {
-        for (to, row) in out.iter_mut().zip(rows) {
-            *to = row
-                .iter()
-                .zip(x)
-                .take(n)
-                .map(|(&m, &v)| i32::from(m) * v)
-                .sum();
+/// The matrix as 16-bit numbers: products of two of those, summed, are what processors'
+/// vector instructions do best.
+static WIDE: [[i16; 32]; 32] = wide();
+
+#[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+const fn wide() -> [[i16; 32]; 32] {
+    let mut out = [[0; 32]; 32];
+    let mut k = 0;
+    while k < 32 {
+        let mut i = 0;
+        while i < 32 {
+            out[k][i] = DCT[k][i] as i16;
+            i += 1;
         }
-        return;
+        k += 1;
     }
-    *out = [0; 32];
-    for (row, &v) in rows.zip(x).take(n) {
-        if v != 0 {
-            for (to, &m) in out.iter_mut().zip(row).take(n) {
-                *to += i32::from(m) * v;
+    out
+}
+
+/// The basis functions of the transform of `N` points, each cut to its `N` values.
+#[inline(always)]
+fn basis<const N: usize>() -> impl Iterator<Item = &'static [i16; N]> {
+    WIDE.iter()
+        .step_by(32 / N)
+        .filter_map(|line| line.first_chunk::<N>())
+}
+
+/// `sums` plus `line` times `by`.
+#[inline(always)]
+fn add_scaled<const N: usize>(sums: &mut [i32; N], line: &[i16; N], by: i16) {
+    for (s, &v) in sums.iter_mut().zip(line) {
+        *s += i32::from(v) * i32::from(by);
+    }
+}
+
+/// `sums` rounded by `shift` bits into `to`, within 16 bits.
+#[inline(always)]
+fn rounded<const N: usize>(sums: &[i32; N], shift: u32, to: &mut [i16; N]) {
+    let round = 1 << (shift - 1);
+    for (t, &s) in to.iter_mut().zip(sums) {
+        *t = ((s + round) >> shift).clamp(-32768, 32767) as i16;
+    }
+}
+
+/// The forward transform of a block of `N` lines of `N`: down its columns, then along its
+/// lines, in place.
+#[inline(always)]
+fn forward_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    let log2 = N.ilog2();
+    let (lines, between) = (block.as_chunks_mut::<N>().0, scratch.as_chunks_mut::<N>().0);
+    // Each line of the result is the lines of the block, each times one number.
+    for (to, function) in between.iter_mut().zip(basis::<N>()) {
+        let mut sums = [0i32; N];
+        for (line, &by) in lines.iter().zip(function) {
+            add_scaled(&mut sums, line, by);
+        }
+        rounded(&sums, log2 + depth - 9, to);
+    }
+    let (shift, round) = (log2 + 6, 1 << (log2 + 5));
+    for (to, from) in lines.iter_mut().zip(between.iter()) {
+        for (t, function) in to.iter_mut().zip(basis::<N>()) {
+            let products = function.iter().zip(from);
+            let sum: i32 = products.map(|(&m, &v)| i32::from(m) * i32::from(v)).sum();
+            *t = ((sum + round) >> shift).clamp(-32768, 32767) as i16;
+        }
+    }
+}
+
+/// The inverse transform (8.6.4.2) of a block of `N` lines of `N`: down its columns, then
+/// along its lines, in place. Lines and columns of zeros, which most blocks end in, are passed
+/// over.
+#[inline(always)]
+fn inverse_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    let (lines, between) = (block.as_chunks_mut::<N>().0, scratch.as_chunks_mut::<N>().0);
+    // How many lines hold coefficients, and how many columns.
+    let filled = |line: &&[i16; N]| line.iter().any(|&c| c != 0);
+    let used = lines
+        .iter()
+        .take(N)
+        .rposition(|l| filled(&l))
+        .map_or(0, |last| last + 1);
+    let width = |line: &[i16; N]| {
+        line.iter()
+            .rposition(|&c| c != 0)
+            .map_or(0, |last| last + 1)
+    };
+    let across = lines.iter().take(used).map(width).max().unwrap_or(0);
+    for (y, to) in between.iter_mut().enumerate().take(N) {
+        let mut sums = [0i32; N];
+        for (line, function) in lines.iter().zip(basis::<N>()).take(used) {
+            let by = function.get(y).copied().unwrap_or(0);
+            add_scaled(&mut sums, line, by);
+        }
+        rounded(&sums, 7, to);
+    }
+    for (to, from) in lines.iter_mut().zip(between.iter()).take(N) {
+        let mut sums = [0i32; N];
+        for (&by, function) in from.iter().zip(basis::<N>()).take(across) {
+            if by != 0 {
+                add_scaled(&mut sums, function, by);
             }
         }
+        rounded(&sums, 20 - depth, to);
     }
 }
 
-/// Transforms each column of `from` into a line of `to`, rounding by `shift` bits.
-#[inline(always)]
-fn columns(n: usize, forward: bool, shift: u32, from: &[i16], to: &mut [i16]) {
-    let round = 1 << (shift - 1);
-    let (mut x, mut out) = ([0; 32], [0; 32]);
-    for (i, to) in to.chunks_exact_mut(n).take(n).enumerate() {
-        let column = from.iter().skip(i).step_by(n);
-        for (v, &f) in x.iter_mut().zip(column) {
-            *v = i32::from(f);
-        }
-        line(n, forward, &x, &mut out);
-        for (t, &o) in to.iter_mut().zip(&out) {
-            *t = ((o + round) >> shift).clamp(-32768, 32767) as i16;
-        }
-    }
-}
-
-/// The forward transform of the residual `block` of `depth` bits, in place.
+/// The forward transform of the residual `block` of `depth` bits, `n` lines of `n`, in place.
 pub(crate) fn forward(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
-    let log2 = n.ilog2();
-    columns(n, true, log2 + depth - 9, block, scratch);
-    columns(n, true, log2 + 6, scratch, block);
+    match n {
+        4 => forward_n::<4>(depth, block, scratch),
+        8 => forward_n::<8>(depth, block, scratch),
+        16 => forward_n::<16>(depth, block, scratch),
+        _ => forward_n::<32>(depth, block, scratch),
+    }
 }
 
 /// The inverse transform (8.6.4.2) of the coefficients `block` to a residual of `depth` bits,
 /// in place.
 pub(crate) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
-    columns(n, false, 7, block, scratch);
-    columns(n, false, 20 - depth, scratch, block);
+    match n {
+        4 => inverse_n::<4>(depth, block, scratch),
+        8 => inverse_n::<8>(depth, block, scratch),
+        16 => inverse_n::<16>(depth, block, scratch),
+        _ => inverse_n::<32>(depth, block, scratch),
+    }
 }
 
 /// A quantiser for blocks of one size: `QpY` or `QpC` plus the offset of the bit depth, and
