@@ -1,6 +1,6 @@
 //! Saying what a file really is, for a host to look at before it keeps one: what its bytes are,
 //! whether that fits its name, whether a media file is all there, what in one belongs to none
-//! of its streams, and what its attachments are.
+//! of its streams, what its attachments are, and what a text subtitle holds besides its text.
 //!
 //! [`identify`] reports facts and decides nothing (`docs/decisions/identify.md`): it knows no
 //! malware and calls nothing safe. It takes the containers Pieria reads from
@@ -19,6 +19,7 @@ mod stray;
 #[cfg(test)]
 mod testing;
 mod text;
+mod timed;
 mod whole;
 mod zip;
 
@@ -26,7 +27,9 @@ use pieria_core::{Error, Limits, Source};
 use pieria_probe::{Codec, probe};
 
 pub use kind::{Group, Kind};
-pub use report::{Attached, Block, Depth, Empty, Place, Report, SCHEMA, StreamEnd, Whole};
+pub use report::{
+    Attached, Block, Command, Depth, Empty, Place, Report, SCHEMA, StreamEnd, Stretch, Text, Whole,
+};
 
 use part::Part;
 use stray::Stray;
@@ -76,6 +79,8 @@ pub fn identify<S: Source + ?Sized>(
         // What a download has yet to fill in is often what the probe needed.
         empty = Some(Stray::new(source, 0, depth, limits).empty()?);
     }
+    let claimed = named.and_then(kind::claimed);
+    let text = timed::text(source, kind, claimed, depth)?;
     let (problem, unsupported) = match error {
         Some(e @ Error::Unsupported { .. }) => (None, Some(e.to_string())),
         e => (e.map(|e| e.to_string()), None),
@@ -86,7 +91,7 @@ pub fn identify<S: Source + ?Sized>(
         size,
         kind,
         group: kind.group(),
-        extension_group: named.and_then(kind::claimed),
+        extension_group: claimed,
         extension_fits: named.and_then(|e| kind.fits(e)),
         extension,
         problem,
@@ -95,6 +100,7 @@ pub fn identify<S: Source + ?Sized>(
         unaccounted,
         empty,
         attachments,
+        text,
     })
 }
 

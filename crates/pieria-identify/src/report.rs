@@ -54,6 +54,53 @@ pub struct Report {
     /// The files attached to a media file and its cover pictures, in `pieria probe`'s order, the
     /// first thousand of them; `None` where they couldn't be read.
     pub attachments: Option<Vec<Attached>>,
+    /// What the lines of a text subtitle file hold; `None` for other files.
+    pub text: Option<Text>,
+}
+
+/// What the lines of a text subtitle file hold, or of another text named as one. Lines are
+/// counted from 1, and each list stops at a thousand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Text {
+    /// How many of the file's bytes were read, from its start.
+    pub read: u64,
+    /// How many lines they hold.
+    pub lines: u64,
+    /// How many lines are neither timed text nor another part of the format, such as a header or
+    /// a comment.
+    pub untimed: u64,
+    /// The first of those.
+    pub first_untimed: Option<u64>,
+    /// How many lines hold the fonts and pictures an ASS script carries as text. They aren't
+    /// looked into.
+    pub attached: u64,
+    /// Lines that show more than a thousand characters.
+    pub long: Vec<Stretch>,
+    /// Data written as letters and digits (base64 or hexadecimal), 256 characters or more.
+    pub encoded: Vec<Stretch>,
+    /// Commands for a system's shell, from a short list of common ones.
+    pub commands: Vec<Command>,
+}
+
+/// Some of a text's characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Stretch {
+    /// The line they start on.
+    pub line: u64,
+    /// How many there are.
+    pub length: u64,
+}
+
+/// A command in a text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Command {
+    /// Its line.
+    pub line: u64,
+    /// Which of the listed ones it is.
+    pub command: String,
 }
 
 /// A file attached to a media file, or a cover picture: what it is next to what it claims to be.

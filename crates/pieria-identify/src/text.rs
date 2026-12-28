@@ -1,5 +1,7 @@
 //! Telling text from other bytes, and what a text is by how it starts.
 
+use std::borrow::Cow;
+
 use pieria_subs::Format;
 
 use crate::kind::Kind;
@@ -76,15 +78,20 @@ fn markup(text: &str) -> Kind {
     Kind::Text
 }
 
-/// `head` as text: UTF-16 after its byte-order mark, UTF-8, or another encoding that keeps
-/// ASCII, whose other characters are replaced. `None` where it holds bytes text doesn't.
-fn decode(head: &[u8]) -> Option<String> {
-    let text = match head {
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => String::from_utf8_lossy(head).into_owned(),
-    };
+/// `data` as text: UTF-16 after its byte-order mark, UTF-8, or another encoding that keeps
+/// ASCII, whose other characters are replaced.
+pub(crate) fn lossy(data: &[u8]) -> Cow<'_, str> {
+    match data {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes).into(),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes).into(),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest),
+        _ => String::from_utf8_lossy(data),
+    }
+}
+
+/// `head` as [`lossy`] text; `None` where it holds bytes text doesn't.
+fn decode(head: &[u8]) -> Option<Cow<'_, str>> {
+    let text = lossy(head);
     let control = |c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C');
     if text.is_empty() || text.contains(control) {
         return None;

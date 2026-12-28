@@ -37,6 +37,15 @@ wasn't or couldn't be checked.
   MP3 or MP4 file, up to 1,000: the type each claims, what its first bytes say it is, and whether
   the two agree (`type_fits`) and its name's extension does (`extension_fits`). Any font fits any
   font's type, since writers mix them up. A type not known here gives `null`.
+- **Subtitle text.** `text` is there for a SubRip, WebVTT, ASS or SSA file, and for another text named
+  as a subtitle. It counts the lines outside any cue, header or comment (`untimed`), and lists the
+  lines that show more than 1,000 characters (`long`), base64 or hexadecimal of 256 characters or
+  more on one line or over several (`encoded`), and commands (`commands`). The commands are a
+  short list of common ones, matched as written, so another or a disguised one isn't named, and
+  a film can quote one. Text after a blank line in a SubRip cue is the cue's up to ten lines, as
+  players show it. Fonts and pictures in an ASS script are counted (`attached`) and not looked
+  into. The first 4 MiB are read, or 32 MiB with `--full`. Subtitles inside a media file aren't
+  looked at.
 - **How much is read.** By default the start and the end, which `read` gives as `start_and_end`; with
   `--full`, everything. Raw audio files whose length only their frames tell are read whole in both,
   as `probe` reads them.

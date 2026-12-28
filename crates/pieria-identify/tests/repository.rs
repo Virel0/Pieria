@@ -60,6 +60,20 @@ fn raised(r: &Report) -> Vec<String> {
             ));
         }
     }
+    if let Some(t) = &r.text {
+        if t.untimed > 0 {
+            out.push(format!("has {} lines outside any cue", t.untimed));
+        }
+        for l in &t.long {
+            out.push(format!("has a long line, {}", l.line));
+        }
+        for e in &t.encoded {
+            out.push(format!("has data on line {}", e.line));
+        }
+        for c in &t.commands {
+            out.push(format!("has {} on line {}", c.command, c.line));
+        }
+    }
     for e in r.empty.iter().flatten() {
         out.push(format!("has {e:?}"));
     }

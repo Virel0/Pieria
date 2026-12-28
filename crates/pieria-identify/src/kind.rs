@@ -407,6 +407,10 @@ pub(crate) fn claimed(extension: &str) -> Option<Group> {
     if COMICS.contains(&extension) {
         return Some(Group::Comic);
     }
+    // Subtitles come under this name too, but it promises no more than text.
+    if extension == "txt" {
+        return Some(Group::Text);
+    }
     KINDS
         .iter()
         .find(|(_, _, extensions)| extensions.contains(&extension))
@@ -460,6 +464,7 @@ mod tests {
         assert_eq!(claimed("m2ts"), Some(Group::Media));
         assert_eq!(claimed("cbr"), Some(Group::Comic));
         assert_eq!(claimed("exe"), Some(Group::Program));
+        assert_eq!(claimed("txt"), Some(Group::Text));
         assert_eq!(claimed("part"), None);
     }
 }
