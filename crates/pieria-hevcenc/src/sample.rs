@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use crate::inter::{across_twin, down_twin};
-use crate::pixels::apart_twin;
+use crate::pixels::{Lines, apart_twin, sad_twin};
 use crate::simd::{self, Level};
 
 /// What samples are kept as.
@@ -21,6 +21,10 @@ pub(crate) trait Sample:
     fn write(self, depth: u32, out: &mut Vec<u8>);
     /// The sum of the absolute differences of two lines, as long as the shorter.
     fn apart(at: Level, a: &[Self], b: &[Self]) -> u32;
+    /// [`sad_twin`]: the sum of the absolute differences of two blocks, or any past `most`.
+    fn sad(at: Level, a: Lines<'_, Self>, b: Lines<'_, Self>, size: [usize; 2], most: u64) -> u32;
+    /// [`crate::pixels::left_twin`]: what the mean of two predictions leaves, after a Hadamard transform.
+    fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2];
     /// [`across_twin`], for samples of `shift` bits more than 8.
     fn across(lines: &[&[Self]], taps: &[i32; 8], shift: u32, width: usize, out: &mut [i16]);
     /// [`down_twin`], likewise.
@@ -48,6 +52,16 @@ impl Sample for u8 {
     #[inline(always)]
     fn apart(at: Level, a: &[Self], b: &[Self]) -> u32 {
         simd::apart(at, a, b)
+    }
+
+    #[inline(always)]
+    fn sad(at: Level, a: Lines<'_, Self>, b: Lines<'_, Self>, size: [usize; 2], most: u64) -> u32 {
+        simd::sad(at, a, b, size, most)
+    }
+
+    #[inline(always)]
+    fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
+        simd::left_bytes(at, source, means, n)
     }
 
     #[inline(always)]
@@ -85,6 +99,16 @@ impl Sample for u16 {
     #[inline(always)]
     fn apart(_at: Level, a: &[Self], b: &[Self]) -> u32 {
         apart_twin(a, b)
+    }
+
+    #[inline(always)]
+    fn sad(_at: Level, a: Lines<'_, Self>, b: Lines<'_, Self>, size: [usize; 2], most: u64) -> u32 {
+        sad_twin(a, b, size, most)
+    }
+
+    #[inline(always)]
+    fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
+        simd::left_words(at, source, means, n)
     }
 
     #[inline(always)]

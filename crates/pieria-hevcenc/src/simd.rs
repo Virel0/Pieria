@@ -18,6 +18,7 @@
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
 //!   ([`down`]), and down again ([`down_again`]) of 16-bit numbers, on x86-64.
 
+use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
 use crate::{inter, pixels, transform};
 
@@ -73,7 +74,7 @@ pub(crate) fn sets() -> Vec<Level> {
 }
 
 /// [`pixels::hadamard_twin`] with the instructions of `at`: the sum of the magnitudes of the
-/// Hadamard transform of `block`, whose numbers are differences of samples of 8 bits.
+/// Hadamard transform of `block`, whose numbers are differences of samples of up to 10 bits.
 #[inline(always)]
 pub(crate) fn hadamard(at: Level, block: &[[i16; 8]; 8]) -> u32 {
     match at.0 {
@@ -132,6 +133,53 @@ pub(crate) fn levels(
         #[cfg(target_arch = "x86_64")]
         Kind::Vector => vector::forward(n, depth, Some(step), block, scratch),
         _ => transform::levels_twin((n, depth), step, block, scratch),
+    }
+}
+
+/// [`pixels::sad_twin`] of samples of 8 bits with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sad(
+    at: Level,
+    a: Lines<'_, u8>,
+    b: Lines<'_, u8>,
+    size: [usize; 2],
+    most: u64,
+) -> u32 {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if matches!(size[0], 8 | 16 | 32 | 64) => vector::sad(a, b, size, most),
+        _ => pixels::sad_twin(a, b, size, most),
+    }
+}
+
+/// [`pixels::left_twin`] of samples of 8 bits with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn left_bytes(
+    at: Level,
+    source: Lines<'_, u8>,
+    means: [Lines<'_, u16>; 2],
+    n: usize,
+) -> [u32; 2] {
+    match at.0 {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::left_bytes(source, means, n),
+        _ => pixels::left_twin(source, means, n),
+    }
+}
+
+/// [`pixels::left_twin`] of samples of up to 10 bits in two bytes with the instructions of
+/// `at`.
+#[inline(always)]
+pub(crate) fn left_words(
+    at: Level,
+    source: Lines<'_, u16>,
+    means: [Lines<'_, u16>; 2],
+    n: usize,
+) -> [u32; 2] {
+    match at.0 {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::left_words(source, means, n),
+        _ => pixels::left_twin(source, means, n),
     }
 }
 

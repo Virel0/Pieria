@@ -3,6 +3,42 @@
 use crate::sample::Sample;
 use crate::simd;
 
+/// Lines of samples: the first starts the slice, and each starts `stride` samples after the one
+/// before.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lines<'a, T> {
+    /// The samples.
+    pub(crate) data: &'a [T],
+    /// How far apart the lines are, over 0.
+    pub(crate) stride: usize,
+}
+
+impl<'a, T> Lines<'a, T> {
+    /// The lines from sample `x` of line `y` on.
+    #[inline(always)]
+    pub(crate) fn from(data: &'a [T], stride: usize, [x, y]: [usize; 2]) -> Self {
+        let data = data.get(y * stride + x..).unwrap_or_default();
+        Self { data, stride }
+    }
+
+    /// Each line, up to the start of the next or to the last sample there is.
+    #[inline(always)]
+    pub(crate) fn iter(self) -> impl Iterator<Item = &'a [T]> {
+        self.data.chunks(self.stride)
+    }
+
+    /// The first `n` samples of each of the eight lines from line `y` on, by eights: none of a
+    /// line that isn't there.
+    #[inline(always)]
+    pub(crate) fn eight(self, y: usize, n: usize) -> [&'a [[T; 8]]; 8] {
+        std::array::from_fn(|k| {
+            let from = (y + k) * self.stride;
+            let line = self.data.get(from..from + n).unwrap_or_default();
+            line.as_chunks().0
+        })
+    }
+}
+
 /// The sum of absolute differences of two blocks `width` across, given as their lines.
 #[cfg(any(test, feature = "kernels"))]
 #[inline(always)]
@@ -35,6 +71,18 @@ pub(crate) fn sad_within<'a, T: Sample>(
         }
     }
     sum
+}
+
+/// The sum of the absolute differences of the blocks `n` across and `high` down that `a` and `b`
+/// start with, or any sum past `most` if it is past it.
+#[inline(always)]
+pub(crate) fn sad_twin<T: Sample>(
+    a: Lines<'_, T>,
+    b: Lines<'_, T>,
+    [n, high]: [usize; 2],
+    most: u64,
+) -> u32 {
+    sad_within(a.iter().take(high), b.iter(), n, most)
 }
 
 /// The sum of the absolute differences of two lines, as long as the shorter.
@@ -148,16 +196,12 @@ pub(crate) fn hadamard_twin(block: &[[i16; 8]; 8]) -> u32 {
     hadamard_sum(block.map(|line| line.map(i32::from)))
 }
 
-/// The sum of the absolute values of the Hadamard transforms of the 8x8 blocks of `residual`,
-/// `n` across with `n` at least 8, or of its one 4x4 block: what a prediction leaves, as a
-/// transform would see it. `narrow` says that the residual is of samples of 8 bits, whose sums
-/// 16 bits hold.
-pub(crate) fn satd(residual: &[i16], n: usize, narrow: bool) -> u32 {
-    if n < 8 {
-        return satd4(residual);
-    }
+/// The sum of the magnitudes of the Hadamard transforms of the 8x8 blocks of `residual`, `n`
+/// across with `n` at least 8, and the largest block's. `narrow` says that the residual is of
+/// samples of up to 10 bits, for whose sums 16 bits do.
+fn sums(residual: &[i16], n: usize, narrow: bool) -> [u32; 2] {
     let at = simd::level();
-    let mut sum = 0u32;
+    let (mut sum, mut most) = (0u32, 0u32);
     for band in residual.chunks_exact(8 * n).take(n / 8) {
         for x in (0..n).step_by(8) {
             let mut block = [[0i16; 8]; 8];
@@ -166,41 +210,62 @@ pub(crate) fn satd(residual: &[i16], n: usize, narrow: bool) -> u32 {
                     *to = *from;
                 }
             }
-            sum += if narrow {
+            let part = if narrow {
                 simd::hadamard(at, &block)
             } else {
                 hadamard_twin(&block)
             };
+            (sum, most) = (sum + part, most.max(part));
         }
     }
+    [sum, most]
+}
+
+/// The sum of the absolute values of the Hadamard transforms of the 8x8 blocks of `residual`,
+/// `n` across with `n` at least 8, or of its one 4x4 block: what a prediction leaves, as a
+/// transform would see it. `narrow` is as [`sums`] has it.
+#[cfg(any(test, feature = "kernels"))]
+pub(crate) fn satd(residual: &[i16], n: usize, narrow: bool) -> u32 {
+    if n < 8 {
+        return satd4(residual);
+    }
+    let [sum, _] = sums(residual, n, narrow);
     (sum + 2) >> 2
 }
 
-/// The largest sum of the magnitudes of the Hadamard transform of any 8x8 block of
-/// `residual`, `n` across: how much a prediction leaves where it leaves the most. A quarter of
-/// it, as [`satd`] counts.
-pub(crate) fn worst(residual: &[i16], n: usize, narrow: bool) -> u32 {
-    let at = simd::level();
-    let mut most = 0u32;
-    for band in residual.chunks_exact(8 * n).take(n / 8) {
-        for x in (0..n).step_by(8) {
-            let mut block = [[0i16; 8]; 8];
-            for (to, line) in block.iter_mut().zip(band.chunks_exact(n)) {
-                if let Some(from) = line.get(x..).and_then(<[i16]>::first_chunk::<8>) {
-                    *to = *from;
-                }
-            }
-            most = most.max(if narrow {
-                simd::hadamard(at, &block)
-            } else {
-                hadamard_twin(&block)
-            });
+/// What a prediction leaves of the block of `n` samples that `source` starts with, after a
+/// Hadamard transform of each 8x8: a quarter of the magnitudes' sum, and of the largest 8x8's.
+/// The prediction is the mean of the blocks that `means` start with, rounded up. `n` is a
+/// multiple of 8 up to 64.
+#[inline(always)]
+pub(crate) fn left<T: Sample>(
+    source: Lines<'_, T>,
+    means: [Lines<'_, u16>; 2],
+    n: usize,
+) -> [u32; 2] {
+    T::left(simd::level(), source, means, n).map(|sum| (sum + 2) >> 2)
+}
+
+/// [`left`]'s sums, in plain Rust but for the transforms.
+#[inline(always)]
+pub(crate) fn left_twin<T: Sample>(
+    source: Lines<'_, T>,
+    [a, b]: [Lines<'_, u16>; 2],
+    n: usize,
+) -> [u32; 2] {
+    let mut residual = [0i16; 64 * 64];
+    let means = a.iter().zip(b.iter());
+    let lines = residual.chunks_exact_mut(n).zip(source.iter().zip(means));
+    for (out, (source, (a, b))) in lines.take(n) {
+        for ((o, &s), (&a, &b)) in out.iter_mut().zip(source).zip(a.iter().zip(b)) {
+            *o = (Into::<i32>::into(s) - i32::from((a + b + 1) >> 1)) as i16;
         }
     }
-    (most + 2) >> 2
+    sums(residual.get(..n * n).unwrap_or_default(), n, true)
 }
 
 /// [`satd`] of one block of 4x4.
+#[cfg(any(test, feature = "kernels"))]
 fn satd4(residual: &[i16]) -> u32 {
     let mut block = [[0i32; 4]; 4];
     let across = |[a, b, c, d]: [i32; 4]| {

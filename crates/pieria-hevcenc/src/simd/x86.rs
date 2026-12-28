@@ -1,16 +1,18 @@
 //! x86-64: SSE4.1, checked for at run time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128,
-    _mm_cvtsi128_si32, _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16,
-    _mm_movemask_epi8, _mm_or_si128, _mm_packs_epi32, _mm_sad_epu8, _mm_set_epi8, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_sra_epi32,
-    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
-    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
+    _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_movemask_epi8,
+    _mm_or_si128, _mm_packs_epi32, _mm_sad_epu8, _mm_set_epi8, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_sra_epi32, _mm_storel_epi64,
+    _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
+use crate::pixels::Lines;
 use crate::transform::{Scale, Step, matrix};
 
+mod blocks;
 mod interp;
 mod inverse;
 mod quantise;
@@ -43,6 +45,24 @@ pub(super) fn along(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
 #[inline(always)]
 pub(super) fn apart(a: &[u8], b: &[u8]) -> u32 {
     checked!(apart_sse41(a, b))
+}
+
+/// [`crate::pixels::sad_twin`] on x86-64, for blocks 8, 16, 32 or 64 across.
+#[inline(always)]
+pub(super) fn sad(a: Lines<'_, u8>, b: Lines<'_, u8>, size: [usize; 2], most: u64) -> u32 {
+    checked!(blocks::sad(a, b, size, most))
+}
+
+/// [`crate::pixels::left_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn left_bytes(source: Lines<'_, u8>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
+    checked!(blocks::left_bytes(source, means, n))
+}
+
+/// [`crate::pixels::left_twin`] on x86-64, for samples of two bytes.
+#[inline(always)]
+pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
+    checked!(blocks::left_words(source, means, n))
 }
 
 /// [`crate::inter::across_twin`] on x86-64, for bytes.
@@ -125,17 +145,6 @@ fn total(v: __m128i) -> i32 {
     ))
 }
 
-/// The Hadamard transform of eight lines, lane by lane.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn down([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
-    let both = |a, b| (_mm_add_epi16(a, b), _mm_sub_epi16(a, b));
-    let ((a, e), (b, f), (c, g), (d, h)) = (both(a, e), both(b, f), both(c, g), both(d, h));
-    let ((a, c), (b, d), (e, g), (f, h)) = (both(a, c), both(b, d), both(e, g), both(f, h));
-    let ((a, b), (c, d), (e, f), (g, h)) = (both(a, b), both(c, d), both(e, f), both(g, h));
-    [a, b, c, d, e, f, g, h]
-}
-
 /// Lines for columns.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -149,22 +158,11 @@ fn turned([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
     [a, e, c, g, b, f, d, h]
 }
 
-/// Differences of samples of 8 bits come to at most 16320 a lane, so 16 bits hold every step,
-/// and two lines' magnitudes added.
+/// [`blocks::hadamard`] of a block.
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn hadamard_sse41(block: &[[i16; 8]; 8]) -> u32 {
-    // SAFETY: each array holds the 16 bytes read.
-    let lines = block
-        .each_ref()
-        .map(|line| unsafe { _mm_loadu_si128(line.as_ptr().cast()) });
-    let ones = _mm_set1_epi16(1);
-    let mut sum = _mm_setzero_si128();
-    for pair in down(turned(down(lines))).as_chunks::<2>().0 {
-        let both = _mm_add_epi16(_mm_abs_epi16(pair[0]), _mm_abs_epi16(pair[1]));
-        sum = _mm_add_epi32(sum, _mm_madd_epi16(both, ones));
-    }
-    total(sum) as u32
+    blocks::hadamard(block.each_ref().map(|line| load(line)))
 }
 
 /// The sums of the first half of `line` and the second half backwards into the first of

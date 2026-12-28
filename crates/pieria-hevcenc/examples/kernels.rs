@@ -65,6 +65,25 @@ fn blocks() -> io::Result<()> {
     Ok(())
 }
 
+/// Sums over blocks with each instruction set.
+fn sums() -> io::Result<()> {
+    for n in [8, 16, 32, 64] {
+        let (source, other) = (samples(11, n * n), samples(12, (n + 2) * (n + 2)));
+        let plane: Vec<u16> = other.iter().map(|&v| u16::from(v)).collect();
+        for at in kernels::sets() {
+            time(&format!("left {n} {at:?}"), || {
+                let means = [&plane[..], plane.get(1..).unwrap_or_default()];
+                black_box(kernels::left(at, black_box(&source), means, n + 2, n));
+            })?;
+            time(&format!("sad block {n} {at:?}"), || {
+                let blocks = [black_box(&source[..]), &other];
+                black_box(kernels::sad_block(at, blocks, [n, n + 2], [n, n], u64::MAX));
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Levels of a residual and the way back, with each instruction set.
 fn levels() -> io::Result<()> {
     let bytes = samples(7, 4096);
@@ -169,6 +188,7 @@ fn main() -> io::Result<()> {
             })?;
         }
     }
+    sums()?;
     levels()?;
     blocks()?;
     let block: [[i16; 8]; 8] =

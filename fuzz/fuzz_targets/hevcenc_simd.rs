@@ -1,7 +1,8 @@
 //! Runs pieria-hevcenc's vector code and its twins in plain Rust on any bytes and checks they
 //! agree, bit for bit: the Hadamard sum of 8x8 differences of samples, the sum of absolute
 //! differences of two lines of any length, the forward transform along the lines of blocks of 4
-//! to 32 at any rounding, a residual's levels at any quantiser, the way back from any levels, and
+//! to 32 at any rounding, a residual's levels at any quantiser, the way back from any levels, what
+//! predictions leave of blocks, and
 //! interpolation of blocks of any width up to 66 with each filter of
 //! the specification, across, down, and down again of any numbers.
 
@@ -37,13 +38,13 @@ fn transforms(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
     let depth = if how & 4 == 0 { 8 } else { 10 };
     let mut number = || i16::from_le_bytes([sample(), sample()]);
     let mut scratch = vec![0; n * n];
-    if what % 6 == 4 {
-        let qp = u32::from(how >> 3) * 2 + u32::from(what / 6 % 2);
+    if what % 8 == 4 {
+        let qp = u32::from(how >> 3) * 2 + u32::from(what / 8 % 2);
         let scale = [26214, 23302, 20560, 18396, 16384, 14564][qp as usize % 6];
         let bits = 14 + qp / 6 + 15 - depth - n.ilog2();
-        let add = ([171u64, 341][usize::from(what / 12 % 2)] << bits) >> 10;
+        let add = ([171u64, 341][usize::from(what / 16 % 2)] << bits) >> 10;
         // Up to the samples' largest difference, or closer to zero.
-        let most = ((1i16 << depth) - 1) >> (what / 24 % 10);
+        let most = ((1i16 << depth) - 1) >> (what / 32);
         let residual: Vec<i16> = (0..n * n).map(|_| number() % (most + 1)).collect();
         let levels = |at: Set, scratch: &mut Vec<i16>| {
             let mut block = residual.clone();
@@ -66,7 +67,7 @@ fn transforms(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
         }
         return;
     }
-    let (wide, high) = (1 + usize::from(what / 6) % n, 1 + usize::from(how >> 3) % n);
+    let (wide, high) = (1 + usize::from(what / 8) % n, 1 + usize::from(how >> 3) % n);
     let block: Vec<i16> = (0..n * n)
         .map(|i| {
             if i % n < wide && i / n < high {
@@ -87,6 +88,30 @@ fn transforms(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
     });
 }
 
+/// What the mean of two predictions leaves of a block, and sums of absolute differences.
+fn blocks(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
+    let n = 8usize << (how & 3);
+    let wide = n + usize::from(how >> 2 & 7);
+    if what % 8 == 6 {
+        let high = 1 + usize::from(what >> 3);
+        let a: Vec<u8> = (0..n * high).map(|_| sample()).collect();
+        let b: Vec<u8> = (0..wide * high).map(|_| sample()).collect();
+        let most = (how >> 5 != 0).then(|| u64::from(sample()) << (how >> 5));
+        let most = most.unwrap_or(u64::MAX);
+        same(|at| kernels::sad_block(at, [&a, &b], [n, wide], [n, high], most));
+        return;
+    }
+    let mut words = |count: usize| -> Vec<u16> {
+        let word = |_| u16::from_le_bytes([sample(), sample()]) & 1023;
+        (0..count).map(word).collect()
+    };
+    let (source, a, b) = (words(n * n), words(wide * n), words(wide * n));
+    same(|at| kernels::left_deep(at, &source, [&a, &b], wide, n));
+    let source: Vec<u8> = source.iter().map(|&v| v as u8).collect();
+    let [a, b] = [a, b].map(|v| v.iter().map(|&v| v & 255).collect::<Vec<u16>>());
+    same(|at| kernels::left(at, &source, [&a, &b], wide, n));
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&[what, how], body)) = data.split_first_chunk::<2>() else {
         return;
@@ -96,7 +121,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut bytes = body.iter().copied().cycle();
     let mut sample = || bytes.next().unwrap_or(0);
-    match what % 6 {
+    match what % 8 {
         0 => {
             // Differences of samples of 8 bits, as the kernel is for.
             let block = [(); 8].map(|_| [(); 8].map(|_| i16::from(sample()) - i16::from(sample())));
@@ -133,6 +158,7 @@ fuzz_target!(|data: &[u8]| {
             });
         }
         4 | 5 => transforms(what, how, sample),
+        6 | 7 => blocks(what, how, sample),
         _ => {
             let n = 4usize << (how & 3);
             let shift = 1 + u32::from(how >> 2 & 15);

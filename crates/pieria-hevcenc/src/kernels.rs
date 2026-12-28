@@ -62,6 +62,54 @@ pub fn apart(at: Set, a: &[u8], b: &[u8]) -> u32 {
     simd::apart(at.0, a, b)
 }
 
+/// What the mean of the predictions `a` and `b`, lines of `stride`, leaves of the block of `n`
+/// samples of 8 bits that `source` starts with, lines of `n`: the sum of the magnitudes of the
+/// Hadamard transforms of its blocks of 8x8, and the largest of those.
+pub fn left(at: Set, source: &[u8], [a, b]: [&[u16]; 2], stride: usize, n: usize) -> [u32; 2] {
+    let means = [a, b].map(|v| pixels::Lines { data: v, stride });
+    let source = pixels::Lines {
+        data: source,
+        stride: n,
+    };
+    simd::left_bytes(at.0, source, means, n)
+}
+
+/// The same of samples of up to 10 bits.
+pub fn left_deep(
+    at: Set,
+    source: &[u16],
+    [a, b]: [&[u16]; 2],
+    stride: usize,
+    n: usize,
+) -> [u32; 2] {
+    let means = [a, b].map(|v| pixels::Lines { data: v, stride });
+    let source = pixels::Lines {
+        data: source,
+        stride: n,
+    };
+    simd::left_words(at.0, source, means, n)
+}
+
+/// The sum of the absolute differences of two blocks `n` across and `high` down, in lines of
+/// `strides`, or any sum past `most`.
+pub fn sad_block(
+    at: Set,
+    [a, b]: [&[u8]; 2],
+    strides: [usize; 2],
+    size: [usize; 2],
+    most: u64,
+) -> u32 {
+    let a = pixels::Lines {
+        data: a,
+        stride: strides[0],
+    };
+    let b = pixels::Lines {
+        data: b,
+        stride: strides[1],
+    };
+    simd::sad(at.0, a, b, size, most)
+}
+
 /// The forward transform with the instructions of `at`.
 pub fn forward_at(at: Set, n: usize, block: &mut [i16], scratch: &mut [i16]) {
     simd::forward(at.0, n, 8, block, scratch);
