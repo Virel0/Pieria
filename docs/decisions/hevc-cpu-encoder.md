@@ -1,0 +1,130 @@
+Decision: Pieria encodes H.265 on the processor too, as servers without a usable GPU are asked
+for H.265, with an encoder of its own, the crate `pieria-hevcenc`, written from ITU-T H.265 and
+published papers. Its first milestone codes I, P and B pictures of 8 and 10 bits at a constant
+quantiser; bit-rate control, speed, the job that shrinks files and the command line follow, in
+that order. The host apps keep ffmpeg until it passes the speed rule. Finer choices follow.
+
+- **The jobs to match** are ffmpeg's libx265 at `-preset veryfast` to a target bit rate with a
+  cap and a buffer, key pictures forced at given segment starts, at 720 and 1080 lines and 8
+  bits; and `-preset medium -crf 20` for shrinking files, 10-bit HDR kept as it is. The goal is
+  no more wall time and no more memory than that at the same bits and quality
+  (`speed-and-memory.md`), at default threads, on aarch64 and on low-power x86-64 with SSE4.1 and
+  no AVX. So the Main and Main 10 profiles are there from the start.
+- **Sources:** ITU-T H.265 (01/2026), which `pieria-hevc` decodes by, and papers that describe
+  methods rather than a code base, each named where it is used: Sullivan and Wiegand 1998 and
+  Wiegand et al. 2003 (choosing modes by distortion plus λ times bits, and λ by the quantiser),
+  Sullivan and Sun 2005 (dead-zone rounding), Zhu, Lin and Chau 2002 (hexagon search),
+  Meenderinck et al. 2009 (the wave of rows), Marpe, Schwarz and Wiegand 2003 (what the states
+  of the arithmetic coder stand for, from which a bin's cost comes), Shannon 1948 (that cost)
+  and Bjøntegaard 2001 (comparing encoders). No source of x265, HM, libde265, FFmpeg, Kvazaar,
+  SVT-HEVC, x264 or any other encoder or decoder is read, nor descriptions of their code. ffmpeg
+  and libx265 are run as black boxes, to check streams and to compare with.
+- **Tools used:** coding tree blocks of 64; coding units of 8 to 64, each one prediction block;
+  transform blocks of 4 to 32, split no further than a unit of 64 forces; all 35 intra modes
+  with strong smoothing, chroma in luma's mode; merge with three candidates and skip; vectors of
+  its own at quarter samples from one picture a list, or the mean of both lists; CABAC; the
+  deblocking filter at its default strength; wavefronts, so each row of coding tree blocks is a
+  substream of its own.
+- **Not used yet,** each to be measured before it is taken or left: sample adaptive offset, sign
+  data hiding, vectors from the picture before in time, rectangular and asymmetric prediction
+  blocks, intra blocks of 4, transform trees, transform skip, weighted prediction, more than one
+  reference picture a list, quantisers that differ within a picture, and levels chosen by rate
+  and distortion. Scaling lists, PCM, tiles, slices and long-term pictures aren't planned: no
+  job asks for them. Odd sizes are refused, as 4:2:0 cropping goes by two samples.
+- **Coding tree blocks of 64:** against libx265 at the same SSIM, four film excerpts took 2.5 %
+  fewer bits with them, 2.2 % more with blocks of 32 and 19.7 % more with blocks of 16. They took
+  a tenth more time than those of 32. A picture has fewer rows with them, so fewer can be coded
+  at once: 9 at 544 lines.
+- **B pictures: up to three in a row, the middle one a reference for the others,** as in
+  `pieria-h264enc`. Against libx265 the four excerpts took 22.6 % more bits with none, 7.1 % with
+  one, 6.5 % with two and 2.2 % with three, measured with coding tree blocks of 32. Until a look
+  ahead chooses the runs, every run is as long as the setting allows and ends before a key
+  picture. Key pictures are coded 3 steps finer than P pictures, the middle B picture 2 coarser
+  and the others 3: not measured yet.
+- **Intra units stay in predicted pictures:** without them the excerpts took 54 % more bits than
+  libx265, and with them 2.5 % fewer. Film grain makes a flat intra prediction cheaper than
+  another picture's grain. Where a picture
+  has other ways to predict a unit, eleven modes and the likeliest three are compared by their
+  Hadamard sums, the best is refined by two modes and then one, and one is coded in full; a key
+  picture codes two in full. One instead of two there saved 7 % of the instructions for 0.6 % more
+  bits; fewer modes compared saved 6 % more for 2.9 %, which wasn't taken.
+- **A unit is coded the way that costs the least** in squared error plus λ times its bits, where
+  the bits are counted by writing the unit's own syntax to a counter that moves the context
+  variables as the coder would, so a row's counts and its stream never part: a debug build
+  checks that they end each coding tree block alike. A block is tried whole, then as its four
+  quarters while they cost less. A unit predicted from another picture that leaves no levels is
+  taken as settled: no intra mode and no quarters are tried, and where a merged prediction
+  leaves none no vector is searched for. That saved about a quarter of the time for 0.5 % more
+  bits.
+  Stopping at every skipped unit saved another fifth for 4.3 %, and leaving units of 8 out of
+  predicted pictures a fifth for 6.2 %: neither was taken.
+- **Vectors are searched** from the neighbours' and the merge candidates' at whole samples, by a
+  hexagon that moves while it finds better, then on planes at whole and half samples made once
+  by the stream's own filters around the best place, quarter samples being the means of their
+  neighbours there. That took 30 % less time than reading each of sixteen places through the
+  filters, for 0.3 % more bits. A grid of 63 far starting places saved 1.5 % of one excerpt's bytes and
+  none of another's, so the search isn't what the excerpts lack.
+- **Threads: a wave of rows down each picture and across pictures,** as in `pieria-h264enc`. A
+  row codes a coding tree block once the row above is two ahead, as wavefronts need, and starts
+  once the pictures it is predicted from are filtered one row past its own, which bounds how far
+  down a vector may point: at least 56 samples. A row that can't go on is left for whichever
+  thread finds it ready. Up to six pictures are in work at once. Nothing a thread decides
+  depends on how far another has come, so the bytes are the same on any number of threads, and
+  on aarch64 and x86-64.
+- **The deblocking filter runs as rows finish:** a row's own edges on its thread, and the edge to
+  the row above in order, by whichever thread brings the row. A reconstructed row is kept as a
+  strip of its own with its sides repeated, so no `unsafe` is needed to read one picture while
+  another is written.
+- **Shared with `pieria-h264enc`,** in the crate `pieria-videnc`: the bit writer with its
+  Exp-Golomb codes and emulation prevention bytes, and the chain that does rows' work in order.
+  The H.264 encoder's stored checksums hold with them. Its rate control, look ahead, row flow
+  and sources are not shared yet, and can't be moved as they are: the look ahead reads its
+  source a macroblock of 16 at a time through that crate's own vector code, its sources are 8-bit
+  NV12, and the flow is written around its pictures and rows. The rate control depends only on a
+  picture's role, its size and the coarsest quantiser, and moves to `pieria-videnc` first, when
+  this encoder gets its bit-rate control; the look ahead follows with the kernels it needs, read
+  through a trait for blocks of samples instead of macroblocks, and at 10 bits fed the samples'
+  high 8 bits. Tables from the specification that `pieria-hevc` also holds (the transform
+  matrix, the context variables' first values, the scans) are copied: the decoder's are private,
+  and a crate for both is the cleaner end.
+- **Hostile input:** sizes, bit depths, rates and counts a caller gives are checked, a picture
+  must fit `pieria_core::Limits`' largest allocation and a level of annex A, and a frame of
+  another size is refused. The `hevc_encode` fuzz target codes small pictures from any bytes
+  with any settings, decodes them with `pieria-hevc` and compares every picture and the bytes
+  of two thread counts.
+- **Exactness is checked** by reconstructing every picture in the encoder and comparing it, byte
+  for byte, with what `pieria-hevc` decodes, and with ffmpeg's decoder through checksums that
+  `tests/files/make.sh` records: 25 streams over sizes from 16x16 to 208x136, both bit depths,
+  quantisers 0 to 51, six kinds of content, forced key pictures and every count of B pictures,
+  and streams long enough for the order count to start over.
+- **Samples are bytes at 8 bits and two bytes at 10,** in the pictures to encode and the
+  reconstructed ones, by one generic code; predictions, residuals and levels are 16 bits wide
+  for both. A picture comes in as NV12 or P010 and is copied once, to planes of the coded size.
+- **Memory** is the pictures in work, at most six with the pictures they are predicted from: for
+  each its planes, its rows' strips and, while a row is coded, that row's buffers. It came to 43
+  to 56 MiB at 1280x544 and 100 MiB at 1920x816, on 12 threads.
+- **Not guarded:** a level's limit on a picture's bits, which a constant quantiser can't promise.
+- **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder.md`): on four film excerpts
+  at 1280x544 it takes 0.8 % fewer bits than libx265 `veryfast` at the same SSIM, between 17.6 %
+  fewer and 22.1 % more, with about a seventh of its memory. It takes 0.9 to 2.0 times the wall
+  time on aarch64 with 12 threads, and 3.5 to 4.5 times on a low-power x86-64 machine with 4, so
+  the speed rule isn't met.
+- **What comes next,** in order. Bit-rate control: the rate control moved to `pieria-videnc` and
+  given this encoder's factors, quantiser deltas in the stream, the look ahead for runs, scene
+  cuts and costs; the hard part is a look ahead both encoders can read, and holding a cap
+  within a picture when rows are coded apart. Speed: vector code with safe twins for the
+  Hadamard sums, the sums of differences, the transforms and the interpolation filters, which
+  took about 70 % of the time in a profile; a look-ahead vector to start searches from; fewer trials at the sizes
+  that seldom win; and waking only the threads that have work, as twelve threads do 6.5 times
+  one's work now. The hard part is the low-power machine, which is 4 times off with no vector
+  code beyond the compiler's. Then the tools above that pay, sample adaptive offset and
+  vectors from the picture before first; the `medium` job with a constant-quality mode, HDR
+  colour description and mastering messages; and the command line.
+
+Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
+apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own
+keeps Pieria's code its own and under one licence. Starting from an encoder whose every picture
+is known to be what decoders make, with choices measured one at a time, lets the work on bit
+rate and speed be checked against unchanged bytes and a known rate-distortion curve.
+
+Date: 2026-12-28

@@ -328,7 +328,7 @@ impl<T: Sample> Core<'_, T> {
             order: after_order,
             kept: past
                 .map(|p| Kept {
-                    delta: p.header.order - after_order,
+                    delta: p.header.order.wrapping_sub(after_order),
                     used: true,
                 })
                 .into_iter()
@@ -341,7 +341,7 @@ impl<T: Sample> Core<'_, T> {
             return;
         };
         let middle = (group.len() == 3).then(|| group.remove(1));
-        let delta = |p: &Arc<Picture<T>>, order: i32| p.header.order - order;
+        let delta = |p: &Arc<Picture<T>>, order: i32| p.header.order.wrapping_sub(order);
         let middle = middle.map(|waiting| {
             let at = order(waiting.number, key);
             let kept = [&before, &after].map(|p| Kept {

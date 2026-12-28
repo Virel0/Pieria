@@ -372,7 +372,11 @@ impl Header {
         for side in [before.collect::<Vec<_>>(), after.collect()] {
             let mut last = 0;
             for kept in side {
-                w.ue((kept.delta - last).unsigned_abs() - 1);
+                w.ue(kept
+                    .delta
+                    .wrapping_sub(last)
+                    .unsigned_abs()
+                    .saturating_sub(1));
                 w.flag(kept.used);
                 last = kept.delta;
             }

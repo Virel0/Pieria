@@ -121,7 +121,8 @@ fn candidate(lists: &Lists, list: usize, neighbour: Option<Motion>, exact: bool)
             return Some(mv);
         }
         if !exact {
-            return Some(scaled(mv, lists.order - order, lists.order - target));
+            let apart = |from: i32| lists.order.wrapping_sub(from);
+            return Some(scaled(mv, apart(order), apart(target)));
         }
     }
     None
