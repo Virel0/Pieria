@@ -78,3 +78,62 @@ fn a_row_of_any_length_is_copied() {
         assert_eq!(to, from[..len]);
     }
 }
+
+#[test]
+fn the_mean_of_two_blocks_taken_whole_is_that_of_their_predictions() {
+    let limits = Limits::default();
+    let mut references = [0, 1].map(|_| Plane::new(64, 64, 0, &limits).unwrap());
+    for (k, reference) in references.iter_mut().enumerate() {
+        for (i, s) in reference.data.iter_mut().enumerate() {
+            // Both ends of 10 bits often, side by side and one above the other.
+            *s = match (i * (7919 + 2 * k) + k) % 5 {
+                0 => 0,
+                1 => 1023,
+                _ => (i * (104_729 + 6 * k) % 1024) as u16,
+            };
+        }
+    }
+    let rounding = Rounding::new(true);
+    for (w, h) in [(2, 2), (4, 8), (8, 4), (12, 3), (16, 16), (32, 8), (64, 64)] {
+        for start in [0i64, 1, 7] {
+            let g = Geometry {
+                x: 0,
+                y: 0,
+                w,
+                h,
+                sub_x: 0,
+                sub_y: 0,
+                last_x: 63,
+                last_y: 63,
+            };
+            let at = Scaled {
+                start_x: (start.min(64 - w as i64) << 10) + 32,
+                start_y: (start.min(64 - h as i64) << 10) + 32,
+                step_x: 1024,
+                step_y: 1024,
+            };
+            let mut work = Work::default();
+            let preds = references.each_ref().map(|reference| {
+                let mut pred = vec![0; w * h];
+                predict_block(reference, &g, &at, [0, 0], rounding, &mut work, &mut pred);
+                pred
+            });
+            let [first, second] = references
+                .each_ref()
+                .map(|reference| whole(reference.lines(), &g, &at).unwrap());
+            let mut got = vec![0u16; w * h];
+            for (to, (first, second)) in got.chunks_mut(w).zip(first.zip(second)) {
+                mean_row(to, first, second);
+            }
+            // 7.11.3.1: `Round2( preds[ 0 ] + preds[ 1 ], 1 + InterPostRound )`, held to the
+            // bit depth; each prediction here is less the bias.
+            let bias = 2 * rounding.bias;
+            let shift = 1 + rounding.post;
+            for (i, &got) in got.iter().enumerate() {
+                let sum = i32::from(preds[0][i]) + i32::from(preds[1][i]) + bias;
+                let want = ((sum + (1 << (shift - 1))) >> shift).clamp(0, 1023);
+                assert_eq!(i32::from(got), want, "{w}x{h} from {start}, sample {i}");
+            }
+        }
+    }
+}

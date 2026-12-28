@@ -171,6 +171,16 @@ superres and film grain.
     reference that is so both ways, and has nothing blended in, is copied row by row. A block
     whose samples all lie within the reference is read where it is, and only one that reaches
     past an edge is copied, with the edge repeated.
+  - Decided 2026-12-27: a compound whose two predictions are both the reference's samples as
+    they are, weighing the same, is written as the mean of those samples, halves rounded up,
+    straight from the two references: each prediction would be the samples times 16 less the
+    bias, and their mean comes to that. A test compares it with the two predictions joined
+    as 7.11.3.1 lists it.
+  - Decided 2026-12-27: the motion field keeps one vector for an 8x8 block, the one projected
+    there, and how far its own reference frame was. The specification's seven, one for each
+    reference frame, are that vector scaled by a distance, and are worked out for the frame
+    a block asks about: a frame's field is a seventh of the memory, written once
+    (`docs/benchmarks/2026-12-27-av1-cpu-motion-and-neon.md`).
 - **Vector code** (`src/simd`, under `simd.md`'s rules) is kept to the loops where a benchmark
   showed a gain over plain Rust (`docs/benchmarks/2026-12-23-av1-cpu-vector.md`): the CDEF
   filter in NEON and SSE4.1, and the interpolation filters and the two passes of the Wiener
@@ -183,8 +193,19 @@ superres and film grain.
   a row's samples and give them back themselves, bytes widened and narrowed in the register
   where they went through an array of 16-bit numbers
   (`docs/benchmarks/2026-12-24-av1-cpu-edges.md`).
+  Decided 2026-12-27: aarch64 has the interpolation filters, the CDEF filter of bytes, the
+  costs of CDEF's directions and the loop filter's lanes in NEON as well, as each took less
+  time than what the compiler made of its twin
+  (`docs/benchmarks/2026-12-27-av1-cpu-motion-and-neon.md`). The Wiener filter's passes stay
+  the compiler's there, where a NEON kernel was no faster, and so do the inverse transforms,
+  which haven't been tried. A pass of the Wiener filter multiplies the two lines of a tap
+  as one sum with SSE4.1; where two of its numbers don't fit 16 bits together, as after a
+  pass across samples of 10 bits, it says what to take off one of them.
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
+    A load of fewer numbers than a register holds copies them to an array first, in a
+    function kept out of line: within the loading function the compiler made one call of the
+    copy for whole registers too.
     No row of a plane is reached through a pointer. A symbol is too little to ask the
     processor for, so the loop over a block's levels is compiled as a whole for each kind of
     processor and asks once; what it reads symbols with is the value that only asking makes.

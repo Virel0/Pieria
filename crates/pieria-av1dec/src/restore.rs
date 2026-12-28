@@ -289,6 +289,7 @@ fn wiener_block<'a, T: Sample>(
         shift: ROUND0,
         low: -offset as i16,
         high: (limit - offset) as i16,
+        bias: 0,
     };
     for (row, window) in work.rows.iter_mut().zip(&work.window).take(work.h + 6) {
         let lines = from_fn(|t| window.get(t..t + BLOCK).unwrap_or_default());
@@ -299,6 +300,7 @@ fn wiener_block<'a, T: Sample>(
         shift: ROUND1,
         low: 0,
         high: (1 << depth) - 1,
+        bias: if depth > 8 { 1 << 14 } else { 0 },
     };
     let mut out = [0; BLOCK];
     for (r, to) in to.enumerate().take(work.h) {

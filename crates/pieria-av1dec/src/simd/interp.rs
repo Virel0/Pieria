@@ -56,6 +56,13 @@ impl Source for u8 {
                 super::x86::interp::bytes::<FIRST, N>(data, shape, taps, last, out);
             };
         }
+        #[cfg(target_arch = "aarch64")]
+        if super::aarch64::has_neon() {
+            // SAFETY: the function needs NEON, which the processor was just said to have.
+            return unsafe {
+                super::aarch64::interp::bytes::<FIRST, N>(data, shape, taps, last, out);
+            };
+        }
         bytes_twin::<FIRST, N>(data, shape, taps, last, out);
     }
 }
@@ -102,6 +109,13 @@ fn words<T: Word, const FIRST: usize, const N: usize>(
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe {
             super::x86::interp::words::<T, FIRST, N>(data, shape, taps, last, out);
+        };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if super::aarch64::has_neon() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe {
+            super::aarch64::interp::words::<T, FIRST, N>(data, shape, taps, last, out);
         };
     }
     words_twin::<T, FIRST, N>(data, shape, taps, last, out);

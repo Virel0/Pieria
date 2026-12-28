@@ -2,12 +2,13 @@
 //! (`docs/decisions/simd.md`). In every other loop, and in these on the other architecture,
 //! what the compiler makes of plain Rust laid out in rows of a known length was as fast.
 //!
-//! - **The CDEF filter** ([`cdef`]), in 16-bit lanes: NEON, and SSE4.1 on x86-64, where
-//!   samples held in bytes have a filter of their own and the costs of the directions are
-//!   summed so too.
-//! - **The loop filter** ([`deblock`]), at eight places of an edge: SSE4.1.
-//! - **The interpolation filters** ([`interp`]): SSE4.1. The compiler doesn't find the
-//!   instructions that multiply pairs of numbers and add the two products.
+//! - **The CDEF filter** ([`cdef`]), in 16-bit lanes: NEON and SSE4.1. Samples held in bytes
+//!   have a filter of their own in both, the costs of the directions are summed so too, and a
+//!   row of the window joins what it keeps in a register.
+//! - **The loop filter** ([`deblock`]), at eight places of an edge: NEON and SSE4.1.
+//! - **The interpolation filters** ([`interp`]): SSE4.1, as the compiler doesn't find the
+//!   instructions that multiply pairs of numbers and add the two products; and NEON, where a
+//!   product widens as it joins its sum.
 //! - **The passes of the Wiener filter** ([`rows`]): SSE4.1, for the same reason.
 //! - **Reading a symbol of four** ([`symbols`]): NEON, and SSE4.1 on x86-64.
 //! - **The inverse transforms** ([`transform`]): SSE4.1.

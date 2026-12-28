@@ -38,6 +38,7 @@ fn the_wiener_filter_is_its_twin() {
                 shift: 3,
                 low: -offset,
                 high: ((1i32 << (depth + 5)) - 1 - i32::from(offset)) as i16,
+                bias: 0,
             };
             let lines: [&[u16]; 7] = std::array::from_fn(|t| &words[t..t + len]);
             let (mut got, mut want) = (vec![0; len], vec![0; len]);
@@ -54,6 +55,7 @@ fn the_wiener_filter_is_its_twin() {
                 shift: 11,
                 low: 0,
                 high: (1 << depth) - 1,
+                bias: if depth > 8 { 1 << 14 } else { 0 },
             };
             let lines: [&[i16]; 7] = std::array::from_fn(|t| &mids[t * len..][..len]);
             seven_taps(lines, down, &mut got);

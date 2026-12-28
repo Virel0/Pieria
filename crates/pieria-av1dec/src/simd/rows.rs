@@ -9,6 +9,12 @@ pub(crate) struct Wiener {
     pub(crate) shift: u32,
     pub(crate) low: i16,
     pub(crate) high: i16,
+    /// What is taken off one of two of the lines' numbers so that their sum fits 16 bits: 0
+    /// where the sum of any two does, as of samples, or of what a pass across leaves of
+    /// samples of 8 bits. Of samples of 10 bits it leaves numbers from -8,192 to 24,575, and
+    /// this is 16,384. The taps are the same either side of the middle one, so the vector
+    /// code multiplies such sums.
+    pub(crate) bias: i16,
 }
 
 /// Filters each of `out` from the numbers at its place in the seven `lines`, which are as long
@@ -38,7 +44,16 @@ pub(crate) fn seven_taps_twin<T: super::interp::Word>(
     for (out, (outer, inner)) in out.iter_mut().zip(outer.zip(inner)) {
         let ((&s0, &s6), (&s1, &s5)) = outer;
         let ((&s2, &s4), &s3) = inner;
-        let pair = |s: T, t: T| -> i32 { s.into() + t.into() };
+        let pair = |s: T, t: T| -> i32 {
+            let fits = i16::try_from(s.into() - i32::from(by.bias) + t.into()).is_ok();
+            debug_assert!(
+                fits,
+                "{by:?} doesn't hold for {} and {}",
+                s.into(),
+                t.into()
+            );
+            s.into() + t.into()
+        };
         let sum = a * pair(s0, s6) + b * pair(s1, s5) + c * pair(s2, s4) + d * s3.into();
         *out = ((sum + round) >> by.shift).max(low).min(high) as i16;
     }

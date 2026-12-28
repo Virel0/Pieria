@@ -1,4 +1,5 @@
-//! The loop filter's sample filtering (7.14.6) at eight places along an edge, with SSE4.1. The
+//! The loop filter's sample filtering (7.14.6) at eight places along an edge, with SSE4.1 or
+//! NEON. The
 //! steps are those of `deblock/lines.rs`, which run on any
 //! [`Eight`](crate::deblock::lines::Eight); here are the lanes. The twin is the same steps on
 //! arrays of eight.
@@ -11,6 +12,11 @@ pub(crate) fn run<J: Job>(job: J) {
     if let Some(has) = super::x86::Sse41::ask() {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe { super::x86::deblock::run(job, has) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = super::aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { super::aarch64::deblock::run(job, has) };
     }
     twin(job);
 }

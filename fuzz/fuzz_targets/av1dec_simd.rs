@@ -148,6 +148,9 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(vector, twin);
             let [vector, twin] = twins::joined([head[1], head[2]], &block.window[0]);
             assert_eq!(vector, twin);
+            let row = [(); 16].map(|()| number() as u16);
+            let [vector, twin] = twins::joined_words([number() as u16, number() as u16], &row);
+            assert_eq!(vector, twin);
         }
         _ => {
             let depth = if head[1] & 1 == 0 { 8 } else { 10 };
