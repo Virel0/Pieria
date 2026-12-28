@@ -103,9 +103,12 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
 - **Memory** is the pictures in work, at most six with the pictures they are predicted from: for
   each its planes, its rows' strips and, while a row is coded, that row's buffers. It came to 43
   to 56 MiB at 1280x544 and 100 MiB at 1920x816, on 12 threads.
-- **Known weakness:** without key pictures, quality falls over a long run of skipped units: a made
-  clip of 600 pictures of 64x48 went from 36 to 31 dB at quantiser 32. The film excerpts, of 48
-  pictures, don't show it. Its cause isn't found yet.
+- **Quality falls a little over a long run without key pictures,** as a constant quantiser has
+  it: a made clip of 600 pictures of 64x48 at quantiser 32 went from 36.4 dB to 33.2 over its last
+  hundred pictures, and libx265 at the same constant quantiser from 38.9 to 36.0. The key picture
+  is coded finer than what follows, and each picture keeps what the one before lost wherever
+  mending it costs more than it gains. No fault was found; the jobs have a key picture every six
+  seconds.
 - **Not guarded:** a level's limit on a picture's bits, which a constant quantiser can't promise.
 - **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder.md`): on four film excerpts
   at 1280x544 it takes 0.8 % fewer bits than libx265 `veryfast` at the same SSIM, between 17.6 %
