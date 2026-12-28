@@ -21,7 +21,7 @@ fn the_fast_transforms_are_the_book_s() {
         seed ^= seed << 17;
         (seed >> 33) as i32
     };
-    for round in 0..400 {
+    for round in 0..if cfg!(miri) { 16 } else { 400 } {
         let n = 2 + round % 4;
         let n0 = 1usize << n;
         let lossless = n == 2 && round % 5 == 0;
@@ -109,7 +109,7 @@ fn the_transform_in_registers_adds_what_the_book_s_does() {
         seed ^= seed << 17;
         (seed >> 33) as i32
     };
-    for round in 0..600 {
+    for round in 0..if cfg!(miri) { 24 } else { 600 } {
         let n = 2 + round % 4;
         let n0 = 1usize << n;
         let lossless = n == 2 && round % 5 == 0;

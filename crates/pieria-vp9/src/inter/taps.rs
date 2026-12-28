@@ -161,7 +161,7 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 33) as usize
         };
-        for round in 0..2000 {
+        for round in 0..if cfg!(miri) { 16 } else { 2000 } {
             // Flat, extreme and noisy samples by turns.
             let stride = 80;
             let src: Vec<u8> = (0..stride * 80)
@@ -206,7 +206,7 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 33) as usize
         };
-        for round in 0..2000 {
+        for round in 0..if cfg!(miri) { 16 } else { 2000 } {
             let size = [
                 [4, 8, 16, 32, 64][next() % 5],
                 [4, 8, 16, 32, 64][next() % 5],

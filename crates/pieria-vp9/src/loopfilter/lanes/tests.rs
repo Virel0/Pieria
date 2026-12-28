@@ -50,7 +50,9 @@ impl Job for Filter<'_> {
 fn eight_lines_at_once_are_the_lines_one_by_one() {
     let mut seed = 0x1234_5678_9ABC_DEF1;
     let mut used = [0usize; 4];
-    for round in 0..6000 {
+    // Under the interpreter a few rounds: it checks the memory the code touches, not the
+    // arithmetic, which the full run checks.
+    for round in 0..if cfg!(miri) { 24 } else { 6000 } {
         let bit_depth = [8, 10, 12][round % 3];
         let lvl = (round * 7 % 64) as i32;
         let k = Strength {
@@ -81,7 +83,7 @@ fn eight_lines_at_once_are_the_lines_one_by_one() {
         }
     }
     // Lines left alone, and each of the three filters.
-    assert!(used.iter().all(|&n| n > 500), "{used:?}");
+    assert!(cfg!(miri) || used.iter().all(|&n| n > 500), "{used:?}");
 }
 
 #[test]
