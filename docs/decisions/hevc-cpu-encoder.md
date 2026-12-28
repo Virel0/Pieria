@@ -80,32 +80,38 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   taken whole though it leaves much in places. Held to a quarter and an eighth of that average
   it took 16 % more bits and more instructions than coding in full, as nothing then stops the
   searches early. A measure that looks at a block's worst part is what it lacks.
-- **The transforms** add whole lines times one 16-bit number down the columns and sum 16-bit
-  products along the lines, in plain Rust that compilers turn into vector code, and pass over
-  lines and columns of zeros: a fifth fewer instructions on aarch64 and 15 % less time on
-  x86-64, for the same bytes. The functions read the same from both ends but for a sign, so
-  sums and differences of the outer and inner numbers do with half the products. Along the
-  forward transform's lines that took 7 % more instructions on aarch64, and is done with
-  SSE4.1 only.
+- **The transforms** pass over what is zero: lines and columns of zeros, and on the way forward
+  the blocks and lines whose differences are too small to leave a level. The squares of a
+  block's differences bound every coefficient (Cauchy and Schwarz), as a line's magnitudes times
+  the matrix's largest number bound what the line gives; most blocks of a predicted picture end
+  there. The functions read the same from both ends but for a sign, so sums and differences of
+  the outer and inner numbers do with half the products, and again for the even ones. In plain
+  Rust they add whole lines times one 16-bit number down the columns and sum 16-bit products
+  along the lines. With SSE4.1 both ways go eight columns at a time as sums of products of
+  16-bit numbers added in pairs, and the forward one ends in levels: 3 to 4 times as fast as
+  before on whole blocks. NEON for them hasn't been tried.
 - **Inner loops are plain Rust shaped for the compiler's vector code, and timed one by one**
   by the `kernels` example. Interpolation down a block sums its eight lines place by place;
   predictions are rounded, averaged and added within 16 bits and levels worked out in 32, as
   x86-64's baseline instructions have no minimum, maximum or product for wider lanes. NEON
   written by hand for interpolation, a line at a time, lost to these.
 - **Vector code by hand** (`simd.md`), each with a twin, a test and a place in the
-  `hevcenc_simd` fuzz target, only where the benchmark showed a gain: Hadamard sums of 8x8
-  differences in 16-bit lanes with NEON and SSE4.1 (2.5 and 6 times the twin's speed), and on
-  x86-64 sums of absolute differences by 16 bytes, the forward transform as sums of products
-  added in pairs (3 times) and interpolation. The same code compiled a second time for SSE4.1
-  gained the transforms nothing, and summing a block's differences inside one such function no
-  more than line by line.
+  `hevcenc_simd` fuzz target, only where the benchmark showed a gain. With NEON and SSE4.1: what
+  a prediction leaves of a block, from the samples to the sums of its 8x8 Hadamard transforms
+  without writing the residual out; the sample adaptive offset of samples of 8 bits, sixteen at
+  a time in bytes; blocks' lines for their columns; and a sub-block's levels in the scan's
+  order. With SSE4.1 alone: the transforms with quantising and scaling, sums of absolute
+  differences a block at a time, squared differences in blocks of 16 and up (at 8 they gained
+  nothing), and interpolation. A Hadamard transform's last step is left out, as the magnitudes
+  of a sum and a difference together are twice the larger of the two.
 - **Interpolation on x86-64 takes a whole block,** in strips of eight columns, or of four for
   the second of two filters, each down every line before the next: bytes times bytes added in
   pairs across, and down with each line laid beside the next once. That is 4 to 10 times the
   twin's speed on blocks of 8 to 64, and 17 to 21 % less time to encode. An earlier trial a line
   at a time was recorded as losing by three times, but the benchmark had let the compiler know
   the filter's taps, which an encoder's don't; timed again without that, the twin takes 273 ns
-  for a line of 64 and not 33. Samples of 10 bits still go through the twin.
+  for a line of 64 and not 33. Samples of 10 bits go the same way as sums of 32 bits, at 3 to 9
+  times the twin's speed.
 - **A block's quarters aren't tried where its worst part is predicted well:** where the 8x8
   samples that a prediction from another picture leaves most of leave under a fifth of a
   quantiser's step a sample after a Hadamard transform. That saved 7 % of the instructions for
@@ -257,11 +263,10 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   takes 4.6 % fewer bits than libx265 `veryfast` at the same SSIM, with about a seventh of its
   memory. To a rate (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-steady.md`), a minute of film
   at 1920x816 and 2, 4 and 8 Mbit/s came out at SSIM 0.9902, 0.9933 and 0.9956 against libx265's
-  0.9892, 0.9929 and 0.9953, within 1 % of its rate and with a quarter of its memory, in 1.2 to 1.7
-  times its processor time on aarch64. At 0.25 to 0.8 Mbit/s on two harder clips it is 0.1 to
-  0.2 dB behind. On a low-power x86-64
-  machine with 4 threads it takes 1.1 to 1.5 times libx265's wall time, so the speed rule isn't
-  met there.
+  0.9892, 0.9929 and 0.9953, within 1 % of its rate and with a quarter of its memory. At 0.25 to
+  0.8 Mbit/s on two harder clips it is 0.1 to 0.2 dB behind. On a low-power x86-64
+  machine with 4 threads (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`) it takes
+  0.67 to 0.84 times libx265's wall time at a constant quantiser and 1280x544.
 - **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
@@ -274,8 +279,8 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   The shared control's settings measured for H.264. The look ahead on all threads
   and shared with `pieria-h264enc`, with runs of B pictures by content and start vectors for
   the searches. The `medium` job with HDR colour description and mastering messages, and the
-  command line. Speed at high rates, where it takes twice libx265's processor time: the
-  forward transform on x86-64 first, then interpolation of 10-bit samples.
+  command line. Speed at high rates, where a low-power machine is only 2 % ahead of libx265:
+  the look ahead's sums of differences first, which are still plain Rust.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
 apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own
