@@ -172,7 +172,7 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
                                           [--subtitle-offset SECONDS]]
-       pieria transcode-source --video N --starts NS,NS,... [--from SEGMENT]
+       pieria transcode-source [--batch-reads] --video N --starts NS,NS,... [--from SEGMENT]
                         --codec h264|h265|av1 [--audio N --audio-codec copy] [...]
        pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
                         --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
