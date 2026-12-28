@@ -222,7 +222,7 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   for both. A picture comes in as NV12 or P010 and is copied once, to planes of the coded size.
 - **Memory** is the pictures in work, at most six with the pictures they are predicted from: for
   each its planes, its rows' strips and, while a row is coded, that row's buffers. It came to 43
-  to 56 MiB at 1280x544 and 100 MiB at 1920x816, on 12 threads.
+  to 57 MiB at 1280x544 and 100 MiB at 1920x816, on 12 threads.
 - **Quality falls a little over a long run without key pictures,** as a constant quantiser has
   it: a made clip of 600 pictures of 64x48 at quantiser 32 went from 36.4 dB to 33.2 over its last
   hundred pictures, and libx265 at the same constant quantiser from 38.9 to 36.0. The key picture
@@ -230,23 +230,23 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   mending it costs more than it gains. No fault was found; the jobs have a key picture every six
   seconds.
 - **Not guarded:** a level's limit on a picture's bits, which a constant quantiser can't promise.
-- **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-hold.md`): at a constant
-  quantiser, on four film excerpts at 1280x544 it takes 2.6 % more bits than libx265 `veryfast`
-  at the same SSIM, with about a seventh of its memory; on aarch64 with 12 threads it takes 0.4
-  to 1.1 times the wall time, and on a low-power x86-64 machine with 4 it takes 1.4 to 1.9
-  times, so the speed rule isn't met there. To a rate, a minute of film at 1920x816 and 2, 4 and
-  8 Mbit/s comes out at SSIM 0.9872, 0.9919 and 0.9947 against libx265's 0.9892, 0.9929 and
-  0.9953, in 1.1 to 1.6 times its wall time on aarch64 and a quarter of its memory, 3 to 7 %
-  short of its rate.
-- **The excerpt from 700 seconds is a quarter worse than libx265 because of a scene cut** at its
+- **Where it stands:** at a constant quantiser
+  (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-tools.md`), on four film excerpts at 1280x544 it
+  takes 4.6 % fewer bits than libx265 `veryfast` at the same SSIM, with about a seventh of its
+  memory; on aarch64 with 12 threads it takes 0.6 to 1.1 times the wall time, and on a low-power
+  x86-64 machine with 4 it takes 1.1 to 1.6 times, so the speed rule isn't met there. To a rate
+  (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-hold.md`), before sample adaptive offset and
+  vectors from other pictures' motion, a minute of film at 1920x816 and 2, 4 and 8 Mbit/s came
+  out at SSIM 0.9872, 0.9919 and 0.9947 against libx265's 0.9892, 0.9929 and 0.9953, in 1.1 to
+  1.6 times its wall time on aarch64 and a quarter of its memory, 3 to 7 % short of its rate.
+- **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
   5.7 % more bits with its scene cuts off, 12.5 % more without its finer quantisers for what
   later pictures are predicted from, 4.9 % more without sample adaptive offset and 1.3 % more
   without vectors from the picture before; on the excerpt from 330 seconds those are 1.9, 7.8,
   5.1 and 3.0 %, and weighted prediction changes nothing on either. So scene cuts and quality
-  for what others are predicted from come with the look ahead, and sample adaptive offset is
-  the first tool after it.
+  for what others are predicted from come with the look ahead.
 - **What comes next,** in order. The rate within 2 % where the target is also the most a
   decoder takes in, which is the shared control's to mend, measured for both encoders. A
   constant-quality mode with a cap. Quality where it pays: what later pictures are predicted
@@ -254,8 +254,8 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   a picture by where its bits go instead of by its first rows. The look ahead on all threads
   and shared with `pieria-h264enc`, with runs of B pictures by content and start vectors for
   the searches. The `medium` job with HDR colour description and mastering messages, and the
-  command line. Sample adaptive offset, vectors from the picture before and whole-block
-  interpolation on x86-64 are being done beside this.
+  command line. Speed on x86-64: the search at whole samples and the transforms, then
+  interpolation of 10-bit samples.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
 apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own
