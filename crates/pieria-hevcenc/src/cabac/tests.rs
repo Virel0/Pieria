@@ -202,3 +202,18 @@ fn bins_kept_are_written_as_they_came() {
     assert_eq!(again.contexts, coder.contexts);
     assert_eq!(again.terminate(true), coder.terminate(true));
 }
+
+#[test]
+fn a_counted_bin_costs_and_moves_on_as_the_tables_say() {
+    for state in 0..128u8 {
+        let (_, most, least) = step(state, 0);
+        for bin in [false, true] {
+            let mut counter = Counter::new(initial(Kind::I, 26).map(|_| state));
+            counter.decision(0, bin);
+            let other = usize::from(bin != (state & 1 == 1));
+            let cost = COST[usize::from(state >> 1)][other];
+            assert_eq!(counter.bits, u64::from(cost), "{state}");
+            assert_eq!(counter.contexts[0], [most, least][other], "{state}");
+        }
+    }
+}

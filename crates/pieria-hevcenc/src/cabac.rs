@@ -155,6 +155,25 @@ impl Bins for Coder {
     }
 }
 
+/// What a bin does to a counter, by its context variable and its value: what it costs in
+/// [`BIT`]s, shifted up by 8, and the variable after it.
+static COUNTED: [[u32; 2]; 128] = counted();
+
+#[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+const fn counted() -> [[u32; 2]; 128] {
+    let mut out = [[0; 2]; 128];
+    let mut state = 0;
+    while state < 128 {
+        let (s, mps) = (state >> 1, state & 1);
+        let down = (NEXT_LPS[s] as usize) << 1 | if s == 0 { 1 - mps } else { mps };
+        let up = (if s < 62 { s + 1 } else { s }) << 1 | mps;
+        out[state][mps] = COST[s][0] << 8 | up as u32;
+        out[state][1 - mps] = COST[s][1] << 8 | down as u32;
+        state += 1;
+    }
+    out
+}
+
 /// Counts the bits that bins would take, by what each costs in its context's state, which it
 /// moves on as the coder would.
 #[derive(Debug, Clone)]
@@ -178,14 +197,11 @@ impl Bins for Counter {
         let Some(state) = self.contexts.get_mut(at) else {
             return;
         };
-        let (_, most, least) = step(*state, 0);
-        let other = bin != (*state & 1 == 1);
-        let costs = COST
-            .get(usize::from(*state >> 1))
-            .copied()
-            .unwrap_or_default();
-        self.bits += u64::from(if other { costs[1] } else { costs[0] });
-        *state = if other { least } else { most };
+        let bins = COUNTED.get(usize::from(*state)).copied();
+        let [zero, one] = bins.unwrap_or_default();
+        let after = if bin { one } else { zero };
+        self.bits += u64::from(after >> 8);
+        *state = after as u8;
     }
 
     #[inline(always)]
