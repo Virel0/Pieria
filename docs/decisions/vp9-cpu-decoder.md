@@ -4,8 +4,8 @@ no other decoder's or encoder's code read, so servers with no usable GPU can mak
 VP9 files and transcode them. It reuses `pieria-headers` for superframes, the uncompressed
 header and the reference slots (`gpu-vp9-decode.md`). It was built to be right on one thread in
 safe Rust first; its inner loops were then made quicker, and its frames are reconstructed on
-worker threads. It isn't yet as fast as ffmpeg's decoder
-(`docs/benchmarks/2026-12-28-vp9-cpu-in-place.md`); the command line's jobs take it where no GPU
+worker threads. Decoding takes 0.90 times ffmpeg's wall time on aarch64 and 1.17 times on a small
+x86-64 machine (`docs/benchmarks/2026-12-28-vp9-cpu-faster.md`); the command line's jobs take it where no GPU
 decodes VP9 (`vp9-cpu-path.md`).
 
 - **Scope:** profiles 0 and 2, 4:2:0 at 8, 10 and 12 bits. The compressed header with every
@@ -75,29 +75,34 @@ decodes VP9 (`vp9-cpu-path.md`).
   gives the same frames; the `vp9_twins` target runs the loop filter, the transforms and the
   interpolation filters in registers, in arrays and as the specification words them, and
   checks they agree.
-- **Vector code** (`simd.md`): the loop filter and the inverse transforms at 8 bits a sample
-  are each written once over a trait of lanes of 16 bits, which NEON registers, SSE4.1
+- **Vector code** (`simd.md`): the inverse transforms at 8 bits a sample and the loop filter
+  above 8 are each written once over a trait of lanes of 16 bits, which NEON registers, SSE4.1
   registers and plain arrays implement; the arrays are the twins. A lane type holds the value
-  that only asking the processor makes, and each kernel runs inside one function compiled
-  for the instructions. Sixteen bits are enough at 8 bits a sample: the transforms' numbers
-  fit them by 8.7.1.1, and their products with cosines are widened and rounded back. A
-  transform goes from the coefficients to the plane without leaving the registers: rows are
-  turned into columns within them, and the result is added to the samples where they lie.
-  The loop filter is compiled apart for each filter size, so the sixteen lanes of an edge
-  stay in registers. The interpolation filters at 8 bits take sixteen samples at a time in
-  bytes: the walk over a block is written once (`inter/walk.rs`), finding each row of
-  samples once, and each kind of register only makes the sums, in 16 bits that wrap, as the
-  twin does a place at a time. Samples above 8 bits take the transforms in 64 bits and the
-  filters in rows the compiler vectorizes; their loop filter runs on the same lanes. Each
-  kernel is kept because it measured faster on both architectures
-  (`docs/benchmarks/2026-12-28-vp9-cpu-speed.md`, `2026-12-28-vp9-cpu-in-place.md`). Miri
-  can't run the NEON lanes (it has no shift by a register, `vshlq_s16`), so the kernels'
-  tests run under it for x86-64 with SSE4.1, as `pieria-av1dec`'s do, a few rounds each.
+  that only asking the processor makes, and each kernel runs inside one function compiled for
+  the instructions. Sixteen bits are enough at 8 bits a sample: the transforms' numbers fit them
+  by 8.7.1.1, and their products with cosines are widened and rounded back. A transform goes
+  from the coefficients to the plane without leaving the registers: rows are turned into columns
+  within them, and the result is added to the samples where they lie. The loop filter is
+  compiled apart for each filter size, so the lanes of an edge stay in registers. At 8 bits it
+  works in bytes, over a trait of its own (`simd/bytes.rs`): sixteen places along an edge at
+  once, eight each of two blocks whose levels and sizes may differ, with only the sums of the
+  wide filters in 16 bits. The rows it reads and writes are checked once for a whole edge
+  (`simd/window.rs`). The interpolation filters at 8 bits take sixteen samples at a time in
+  bytes: the walk over a block is written once (`inter/walk.rs`), finding each row of samples
+  once, and each kind of register only makes the sums, in 16 bits that wrap, as the twin does a
+  place at a time. Samples above 8 bits take the transforms in 64 bits and the filters in rows
+  the compiler vectorizes; their loop filter runs on the same lanes. Each kernel is kept because
+  it measured faster on both architectures (`docs/benchmarks/2026-12-28-vp9-cpu-speed.md`,
+  `2026-12-28-vp9-cpu-in-place.md`, `2026-12-28-vp9-cpu-faster.md`). The kernels' tests run
+  under Miri, a few rounds each, for x86-64 with SSE4.1 and for aarch64. Miri has no
+  `vshlq_s16`, so the lanes shift one number at a time there, and no `vqmovn_u16`, so the
+  interpolation's test runs for x86-64 alone.
 - **Symbols.** Reading coefficients waits on the boolean decoder: each read needs the range
   the one before left. The way from range to range is kept short (one multiply-add and a
   shift for the split, a compare with the top byte of the value, the range's leading zeros
-  as a byte for the shift), a run of zero coefficients is a loop of its own, and the places
-  a coefficient's context comes from are worked out for each scan at build time.
+  as a byte for the shift), a run of zero coefficients is a loop of its own, and what reading a coefficient needs of its
+  place (the place, those its context comes from, its band) is one entry of eight bytes in a
+  table worked out for each scan at build time.
 - **Tables** are copied from the specification's text by a script that stands beside them
   (`src/tables/extract.py`): the scans, the conversion tables, the default and fixed
   probabilities, the Pareto table, the filters and the quantizer steps at all three bit
