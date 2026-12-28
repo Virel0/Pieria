@@ -4,11 +4,13 @@ use std::arch::aarch64::{
     int16x8_t, uint16x8_t, vabsq_s16, vaddq_s16, vaddvq_u32, vdupq_n_s16, vdupq_n_u32, vld1_u8,
     vld1q_s16, vld1q_u16, vmaxq_s16, vmovl_u8, vpadalq_u16, vreinterpretq_s16_s64,
     vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s32, vreinterpretq_u16_s16,
-    vrhaddq_u16, vsubq_s16, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32,
-    vtrn2q_s64,
+    vrhaddq_u16, vst1q_u16, vsubq_s16, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16,
+    vtrn2q_s32, vtrn2q_s64,
 };
 
 use crate::pixels::Lines;
+
+mod offsets;
 
 /// Calls a function compiled for NEON.
 macro_rules! neon {
@@ -46,6 +48,24 @@ pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: 
     neon!(left(source, means, n))
 }
 
+/// [`crate::sao::sorted_twin`] on aarch64, for bytes.
+#[inline(always)]
+pub(super) fn sorted(source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {
+    neon!(offsets::sorted(source, line, sides))
+}
+
+/// [`crate::sao::offset_twin`] on aarch64, for bytes.
+#[inline(always)]
+pub(super) fn offset(line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]) {
+    neon!(offsets::offset(line, sides, by, out));
+}
+
+/// [`crate::pixels::turn_twin`] on aarch64, for blocks of 8, 16 and 32.
+#[inline(always)]
+pub(super) fn turn(n: usize, block: &mut [u16]) {
+    neon!(turn_by(n, block));
+}
+
 /// The first two of the three steps of the Hadamard transform of eight lines, lane by lane: what
 /// is left is the sum and the difference of each two that follow each other.
 #[inline]
@@ -77,6 +97,47 @@ fn turned([a, b, c, d, e, f, g, h]: [int16x8_t; 8]) -> [int16x8_t; 8] {
     };
     let ((a, e), (b, f), (c, g), (d, h)) = (eights(a, e), eights(b, f), eights(c, g), eights(d, h));
     [a, b, c, d, e, f, g, h]
+}
+
+/// The block 8 across that starts at `at` in a block `n` across.
+#[inline]
+#[target_feature(enable = "neon")]
+fn square(block: &[u16], n: usize, at: usize) -> [int16x8_t; 8] {
+    std::array::from_fn(
+        |k| match block.get(at + k * n..).and_then(<[u16]>::first_chunk) {
+            Some(line) => vreinterpretq_s16_u16(words(line)),
+            None => vdupq_n_s16(0),
+        },
+    )
+}
+
+/// Writes one back.
+#[inline]
+#[target_feature(enable = "neon")]
+fn set_square(block: &mut [u16], n: usize, at: usize, lines: [int16x8_t; 8]) {
+    for (k, line) in lines.into_iter().enumerate() {
+        if let Some(to) = block
+            .get_mut(at + k * n..)
+            .and_then(<[u16]>::first_chunk_mut::<8>)
+        {
+            // SAFETY: the array takes the 16 bytes written.
+            unsafe { vst1q_u16(to.as_mut_ptr(), vreinterpretq_u16_s16(line)) };
+        }
+    }
+}
+
+/// Lines for columns, each two blocks of 8x8 across the diagonal from each other at a time.
+#[inline]
+#[target_feature(enable = "neon")]
+fn turn_by(n: usize, block: &mut [u16]) {
+    for y in (0..n).step_by(8) {
+        for x in (0..=y).step_by(8) {
+            let (low, high) = (x * n + y, y * n + x);
+            let (a, b) = (square(block, n, low), square(block, n, high));
+            set_square(block, n, low, turned(b));
+            set_square(block, n, high, turned(a));
+        }
+    }
 }
 
 /// [`hadamard`] of a block.
@@ -133,9 +194,11 @@ fn left_by<S: Copy>(
     n: usize,
     sample: impl Fn(&[S; 8]) -> uint16x8_t,
 ) -> [u32; 2] {
+    let one = a.same(b);
     let (mut sum, mut most) = (0, 0);
     for y in (0..n).step_by(8) {
-        let (source, a, b) = (source.eight(y, n), a.eight(y, n), b.eight(y, n));
+        let (source, a) = (source.eight(y, n), a.eight(y, n));
+        let b = if one { a } else { b.eight(y, n) };
         for x in 0..n / 8 {
             let mut lines = [vdupq_n_s16(0); 8];
             let from = source.iter().zip(a.iter().zip(&b));

@@ -268,6 +268,51 @@ fn blocks_sums_of_differences_are_the_twins() {
     }
 }
 
+#[test]
+fn sample_offsets_are_the_twins() {
+    let mut noise = Noise(41);
+    for round in 0..rounds() {
+        let count = 1 + noise.next() as usize % 64;
+        // Few values, so that neighbours are often alike, the range's ends, or any.
+        let few = [0, 1, 2, 127, 128, 129, 254, 255];
+        let mut line = || -> Vec<u8> {
+            let value = |v: u32| match round % 3 {
+                0 => few[v as usize % 8],
+                1 => 100 + (v % 3) as u8,
+                _ => v as u8,
+            };
+            (0..count).map(|_| value(noise.next())).collect()
+        };
+        let [source, here, a, b] = [line(), line(), line(), line()];
+        let by = [(); 4].map(|()| noise.next() as i8);
+        for at in sets() {
+            let sums = sorted(at, &source, &here, [&a, &b]);
+            assert_eq!(sums, sao::sorted_twin(&source, &here, [&a, &b]), "{at:?}");
+            let (mut out, mut wanted) = (vec![7; count], vec![7; count]);
+            offset(at, &here, [&a, &b], by, &mut out);
+            sao::offset_twin(&here, [&a, &b], by, 8, &mut wanted);
+            assert_eq!(out, wanted, "{count} by {by:?}, {at:?}");
+        }
+    }
+}
+
+#[test]
+fn lines_turned_are_columns() {
+    let mut noise = Noise(43);
+    for n in [4, 8, 16, 32] {
+        // And nothing past the block.
+        let from = samples(&mut noise, n * n + 5, 10);
+        for at in sets() {
+            let mut block = from.clone();
+            turn(at, n, &mut block);
+            for (i, &v) in block.iter().enumerate() {
+                let place = if i < n * n { i % n * n + i / n } else { i };
+                assert_eq!(v, from[place], "{i} of {n}, {at:?}");
+            }
+        }
+    }
+}
+
 /// A residual of `n` lines of `n`: noise within `most`, or that in some lines or columns, or a
 /// slope.
 fn residual(noise: &mut Noise, n: usize, most: i32) -> Vec<i16> {

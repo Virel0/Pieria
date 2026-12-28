@@ -8,19 +8,23 @@
 //! checking at run time that the processor has them, and loads of whole arrays. The functions
 //! take arrays, slices and integers, never pointers.
 //!
-//! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples of 8 bits, in 16-bit lanes,
-//!   a line to a register: down the columns, turned, and down again.
+//! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples, in 16-bit lanes, a line to
+//!   a register: down the columns, turned, and down again. What a prediction leaves of a whole
+//!   block goes from the samples to the sums in registers ([`left_bytes`], [`left_words`]).
 //! - **A residual's levels** ([`levels`]) and the way back ([`scale`], [`inverse`]), on x86-64:
 //!   the transforms eight columns at a time, as sums of products of 16-bit numbers added in
 //!   pairs, without the blocks, lines and columns that can't hold levels.
-//! - **Sums of absolute differences** ([`apart`]) of bytes, on x86-64, whose baseline
-//!   instructions the compiler's vector code is held to.
+//! - **Sums of absolute differences** ([`apart`]) of bytes, a line or a block ([`sad`]) at a
+//!   time, on x86-64, whose baseline instructions the compiler's vector code is held to.
+//! - **Sample adaptive offset** of lines of bytes: sorting them ([`sorted`]) and adding the
+//!   offsets ([`offset`]).
+//! - **Lines for columns** ([`turn`]) of a square block, eight by eight.
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
 //!   ([`down`]), and down again ([`down_again`]) of 16-bit numbers, on x86-64.
 
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
-use crate::{inter, pixels, transform};
+use crate::{inter, pixels, sao, transform};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -180,6 +184,36 @@ pub(crate) fn left_words(
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::left_words(source, means, n),
         _ => pixels::left_twin(source, means, n),
+    }
+}
+
+/// [`sao::sorted_twin`] of samples of 8 bits with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sorted(at: Level, source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {
+    match at.0 {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::sorted(source, line, sides),
+        Kind::Scalar => sao::sorted_twin(source, line, sides),
+    }
+}
+
+/// [`sao::offset_twin`] of samples of 8 bits with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn offset(at: Level, line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]) {
+    match at.0 {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::offset(line, sides, by, out),
+        Kind::Scalar => sao::offset_twin(line, sides, by, 8, out),
+    }
+}
+
+/// [`pixels::turn_twin`] with the instructions of `at`: lines for columns.
+#[inline(always)]
+pub(crate) fn turn(at: Level, n: usize, block: &mut [u16]) {
+    match at.0 {
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector if n >= 8 => vector::turn(n, block),
+        _ => pixels::turn_twin(n, block),
     }
 }
 

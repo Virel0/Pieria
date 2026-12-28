@@ -15,6 +15,7 @@ use crate::transform::{Scale, Step, matrix};
 mod blocks;
 mod interp;
 mod inverse;
+mod offsets;
 mod quantise;
 mod transform;
 
@@ -63,6 +64,24 @@ pub(super) fn left_bytes(source: Lines<'_, u8>, means: [Lines<'_, u16>; 2], n: u
 #[inline(always)]
 pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
     checked!(blocks::left_words(source, means, n))
+}
+
+/// [`crate::sao::sorted_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn sorted(source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {
+    checked!(offsets::sorted(source, line, sides))
+}
+
+/// [`crate::sao::offset_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn offset(line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]) {
+    checked!(offsets::offset(line, sides, by, out));
+}
+
+/// [`crate::pixels::turn_twin`] on x86-64, for blocks of 8, 16 and 32.
+#[inline(always)]
+pub(super) fn turn(n: usize, block: &mut [u16]) {
+    checked!(turn_by(n, block));
 }
 
 /// [`crate::inter::across_twin`] on x86-64, for bytes.
@@ -156,6 +175,47 @@ fn turned([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
     let eights = |a, b| (_mm_unpacklo_epi64(a, b), _mm_unpackhi_epi64(a, b));
     let ((a, e), (c, g), (b, f), (d, h)) = (eights(a, e), eights(c, g), eights(b, f), eights(d, h));
     [a, e, c, g, b, f, d, h]
+}
+
+/// The block 8 across that starts at `at` in a block `n` across.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn square(block: &[u16], n: usize, at: usize) -> [__m128i; 8] {
+    std::array::from_fn(
+        |k| match block.get(at + k * n..).and_then(<[u16]>::first_chunk) {
+            Some(line) => blocks::words(line),
+            None => _mm_setzero_si128(),
+        },
+    )
+}
+
+/// Writes one back.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn set_square(block: &mut [u16], n: usize, at: usize, lines: [__m128i; 8]) {
+    for (k, line) in lines.into_iter().enumerate() {
+        if let Some(to) = block
+            .get_mut(at + k * n..)
+            .and_then(<[u16]>::first_chunk_mut::<8>)
+        {
+            // SAFETY: the array takes the 16 bytes written.
+            unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), line) };
+        }
+    }
+}
+
+/// Lines for columns, each two blocks of 8x8 across the diagonal from each other at a time.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn turn_by(n: usize, block: &mut [u16]) {
+    for y in (0..n).step_by(8) {
+        for x in (0..=y).step_by(8) {
+            let (low, high) = (x * n + y, y * n + x);
+            let (a, b) = (square(block, n, low), square(block, n, high));
+            set_square(block, n, low, turned(b));
+            set_square(block, n, high, turned(a));
+        }
+    }
 }
 
 /// [`blocks::hadamard`] of a block.

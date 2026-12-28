@@ -31,11 +31,18 @@ impl<'a, T> Lines<'a, T> {
     /// line that isn't there.
     #[inline(always)]
     pub(crate) fn eight(self, y: usize, n: usize) -> [&'a [[T; 8]]; 8] {
-        std::array::from_fn(|k| {
-            let from = (y + k) * self.stride;
-            let line = self.data.get(from..from + n).unwrap_or_default();
+        let mut rest = self.data.get(y * self.stride..).unwrap_or_default();
+        std::array::from_fn(|_| {
+            let line = rest.get(..n).unwrap_or_default();
+            rest = rest.get(self.stride..).unwrap_or_default();
             line.as_chunks().0
         })
+    }
+
+    /// Whether these are the lines of `other`: the very same ones, not just alike.
+    #[inline(always)]
+    pub(crate) fn same(self, other: Self) -> bool {
+        std::ptr::eq(self.data, other.data) && self.stride == other.stride
     }
 }
 
@@ -262,6 +269,20 @@ pub(crate) fn left_twin<T: Sample>(
         }
     }
     sums(residual.get(..n * n).unwrap_or_default(), n, true)
+}
+
+/// Lines for columns of the block of `n` samples that `block` holds.
+pub(crate) fn turn_twin(n: usize, block: &mut [u16]) {
+    for y in 1..n {
+        for x in 0..y {
+            let (low, high) = (x * n + y, y * n + x);
+            if let Some((first, second)) = block.split_at_mut_checked(high)
+                && let (Some(a), Some(b)) = (first.get_mut(low), second.first_mut())
+            {
+                std::mem::swap(a, b);
+            }
+        }
+    }
 }
 
 /// [`satd`] of one block of 4x4.

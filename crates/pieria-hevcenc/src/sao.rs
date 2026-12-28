@@ -14,6 +14,7 @@ use crate::trial::Lambda;
 mod lines;
 
 use lines::{AHEAD, Reach, Sum, Sums};
+pub(crate) use lines::{offset_twin, sorted_twin};
 
 /// What a plane's block adds to its samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

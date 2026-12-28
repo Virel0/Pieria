@@ -22,7 +22,7 @@ fn bytes(from: &[u8; 8]) -> __m128i {
 /// Eight samples of two bytes.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn words(from: &[u16; 8]) -> __m128i {
+pub(super) fn words(from: &[u16; 8]) -> __m128i {
     // SAFETY: the array holds the 16 bytes read.
     unsafe { _mm_loadu_si128(from.as_ptr().cast()) }
 }
@@ -82,9 +82,11 @@ fn left<S: Copy>(
     n: usize,
     sample: impl Fn(&[S; 8]) -> __m128i,
 ) -> [u32; 2] {
+    let one = a.same(b);
     let (mut sum, mut most) = (0, 0);
     for y in (0..n).step_by(8) {
-        let (source, a, b) = (source.eight(y, n), a.eight(y, n), b.eight(y, n));
+        let (source, a) = (source.eight(y, n), a.eight(y, n));
+        let b = if one { a } else { b.eight(y, n) };
         for x in 0..n / 8 {
             let mut lines = [_mm_setzero_si128(); 8];
             for (to, (source, (a, b))) in lines.iter_mut().zip(source.iter().zip(a.iter().zip(&b)))

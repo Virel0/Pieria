@@ -84,6 +84,27 @@ fn sums() -> io::Result<()> {
     Ok(())
 }
 
+/// The sample adaptive offset of a line and turning blocks with each instruction set.
+fn lines() -> io::Result<()> {
+    let [source, line, a, b] = [21, 22, 23, 24].map(|seed| samples(seed, 64));
+    let mut out = [0; 64];
+    for at in kernels::sets() {
+        time(&format!("sorted 64 {at:?}"), || {
+            black_box(kernels::sorted(at, black_box(&source), &line, [&a, &b]));
+        })?;
+        time(&format!("offset 64 {at:?}"), || {
+            kernels::offset(at, black_box(&line), [&a, &b], [3, 1, -1, -3], &mut out);
+        })?;
+        for n in [8, 16, 32] {
+            let mut block = vec![1u16; n * n];
+            time(&format!("turn {n} {at:?}"), || {
+                kernels::turn(at, n, black_box(&mut block));
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Levels of a residual and the way back, with each instruction set.
 fn levels() -> io::Result<()> {
     let bytes = samples(7, 4096);
@@ -189,6 +210,7 @@ fn main() -> io::Result<()> {
         }
     }
     sums()?;
+    lines()?;
     levels()?;
     blocks()?;
     let block: [[i16; 8]; 8] =

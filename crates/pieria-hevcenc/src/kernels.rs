@@ -110,6 +110,22 @@ pub fn sad_block(
     simd::sad(at.0, a, b, size, most)
 }
 
+/// How many samples of `line`, up to 64, there are in each category of the sample adaptive
+/// offset, and how much `source` is above them, given their neighbours on two sides.
+pub fn sorted(at: Set, source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {
+    simd::sorted(at.0, source, line, sides)
+}
+
+/// The samples of `line`, up to 64, with their categories' offsets.
+pub fn offset(at: Set, line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]) {
+    simd::offset(at.0, line, sides, by, out);
+}
+
+/// Lines for columns of a block of `n` lines of `n`.
+pub fn turn(at: Set, n: usize, block: &mut [u16]) {
+    simd::turn(at.0, n, block);
+}
+
 /// The forward transform with the instructions of `at`.
 pub fn forward_at(at: Set, n: usize, block: &mut [i16], scratch: &mut [i16]) {
     simd::forward(at.0, n, 8, block, scratch);
