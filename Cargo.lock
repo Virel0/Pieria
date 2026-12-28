@@ -359,6 +359,7 @@ dependencies = [
  "pieria-h264enc",
  "pieria-headers",
  "pieria-hevc",
+ "pieria-hevcenc",
  "pieria-jpeg",
  "pieria-loudness",
  "pieria-mkv",

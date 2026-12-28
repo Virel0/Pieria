@@ -50,5 +50,5 @@ mod transform;
 pub mod twins;
 
 pub use encoder::{Coded, Encoder, Frame, Settings, default_threads, encode};
+pub use pieria_videnc::picture::{Chroma, Shared};
 pub use pieria_videnc::rate::Rate;
-pub use source::{Chroma, Shared};

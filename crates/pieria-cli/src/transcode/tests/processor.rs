@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use super::super::gpu_tests::{file, source_times};
 use super::*;
 
+mod hevc;
 mod streams;
 
 const PYRAMID: &str = "h264-pyramid-176x144.mkv";

@@ -1,4 +1,4 @@
-Decision: Pictures decoded on the processor for the processor's H.264 encoder are scaled and
+Decision: Pictures decoded on the processor for the processor's encoders are scaled and
 changed from 10 bits to 8 there too, by a crate of their own, `pieria-scale`, so that a server
 without a GPU can convert video. It changes their matrix and tone-maps them as well, and subtitles
 are laid over them there.
@@ -12,6 +12,12 @@ are laid over them there.
   floats, on noise at seven pairs of sizes, both depths, ranges and filters: no sample is further
   than one from it, and 349 of 158,952 (0.2 %) are one away. Integers let the vector code be held
   to its twin byte for byte.
+- **10 bits for the H.265 encoder** (Decided 2026-12-28, `Scaler::deep`): the samples of 14 bits that a
+  change of matrix starts from are rounded to 10 and put out as P010, from 8 bits too. Their vector
+  code was there already. Only where colours are kept: a change of matrix and tone mapping put
+  out 8 bits, and are refused (status 4) at 10 without a GPU. Subtitles are laid over them in
+  the same integers as over 8 bits (`Burned::deep`). `gpu-decode` and GPU encoders still
+  get only 8 bits from the processor.
 - **Another matrix** (`--matrix`) takes chroma at the places of luma samples too, as the shader
   does: every luma sample put out is made of luma and chroma filtered to its own place, with 14 bits
   left each. A change of matrix keeps greys, so chroma is made of chroma alone. Against the shader's
@@ -102,9 +108,8 @@ are laid over them there.
   code. Against the shader's maths in 64-bit floats, over noise at five sizes, odd ones too, with
   overlapping, faded, clear and cut-off bitmaps, in SDR, PQ and HLG, no sample is further than one
   from it and 94 of 412,560 are one away.
-- **What still takes a GPU, or is refused:** Dolby Vision profile 5 without tone mapping.
-  Deinterlacing is done nowhere yet, on a GPU or off. H.265 or 10-bit output would take an encoder
-  of its own.
+- **What still takes a GPU, or is refused:** Dolby Vision profile 5 without tone mapping, and other
+  colours at 10 bits. Deinterlacing is done nowhere yet, on a GPU or off.
 
 Why: scaling and 10 to 8 bits are what most of a host's conversions ask for, and HDR sources can't be
 shown on SDR screens without tone mapping.

@@ -50,3 +50,4 @@ mod trial;
 mod worth;
 
 pub use encoder::{Cap, Coded, Encoder, Frame, Rate, Settings, default_threads, encode};
+pub use pieria_videnc::picture::{Chroma, Shared};

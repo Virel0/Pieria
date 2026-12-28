@@ -13,7 +13,7 @@ use crate::gpu_decode::process::Wanted;
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice::{self, Route};
 use crate::transcode::encode;
-use crate::transcode::encoders::{Choice, Shape, VideoCodec};
+use crate::transcode::encoders::{Choice, Shape};
 use crate::transcode::options::Options;
 use crate::transcode::placement::Placement;
 
@@ -109,9 +109,9 @@ pub(crate) fn vp9_api(
 }
 
 /// [`decoding`], but on the processor as with `--api cpu` where `auto` finds no GPU for it: where
-/// pictures are processed and the machine has no GPU interface to decode through, for H.264 at 8
-/// bits with the encoder left to choose or the processor's, as it may then do all a GPU would; and,
-/// whatever encodes, where there are GPUs and none decodes the codec ([`no_gpu_decodes`]).
+/// pictures are processed and the machine has no GPU interface to decode through, for what the
+/// processor encodes ([`encode::processor::encodes`]) with the encoder left to choose or the
+/// processor's, as it may then do all a GPU would; and, whatever encodes, where there are GPUs and none decodes the codec ([`no_gpu_decodes`]).
 pub(crate) fn decoding_anywhere(
     o: &Options,
     processing: &Wanted,
@@ -122,7 +122,7 @@ pub(crate) fn decoding_anywhere(
     let present = |i| cpu::present(i, &limits);
     let vulkan = |codec| vaapi::vulkan_offers(codec, &limits);
     let encodes = matches!(o.encoder.choice, Choice::Auto | Choice::Cpu)
-        && (o.encoder.codec, depth) == (VideoCodec::H264, 8);
+        && encode::processor::encodes(o.encoder.codec, depth);
     let mut o = o.clone();
     if o.api == Api::Auto
         && (processing.any()

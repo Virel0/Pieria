@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use pieria_core::{Error, Limits, Threads};
 
+use pieria_videnc::picture::{Chroma, Shared};
 use pieria_videnc::rate::Load;
 
 use crate::control::Steer;
@@ -12,7 +13,7 @@ use crate::flow::Flow;
 use crate::look::{Half, Look};
 use crate::params::Shape;
 use crate::picture::Picture;
-use crate::plane::Source;
+use crate::plane::{Colours, Lines, Source};
 use crate::sample::Sample;
 use crate::tables::MAX_QP;
 
@@ -57,6 +58,11 @@ pub struct Cap {
     /// The bits a decoder holds.
     pub buffer: u64,
 }
+
+const OTHER_SIZE: Error = Error::Invalid {
+    at: 0,
+    what: "a picture of another size than the encoder's",
+};
 
 /// What is encoded, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +282,24 @@ impl Encoder<'_> {
         }
     }
 
+    /// As [`Encoder::push`] of a picture all in one buffer: `samples` are its luma, `width` of
+    /// them a line, and its Cb and Cr as `chroma` says.
+    pub fn push_packed(&mut self, samples: &[u8], chroma: Chroma, key: bool) -> Result<(), Error> {
+        match &mut self.inner {
+            Inner::Eight(core) => core.push_packed(samples, chroma, key),
+            Inner::Ten(core) => core.push_packed(samples, chroma, key),
+        }
+    }
+
+    /// As [`Encoder::push`] of a picture of 8 bits that something else holds: it is read before
+    /// this returns.
+    pub fn push_shared(&mut self, picture: &dyn Shared, key: bool) -> Result<(), Error> {
+        match &mut self.inner {
+            Inner::Eight(core) => core.push_shared(picture, key),
+            Inner::Ten(_) => Err(OTHER_SIZE),
+        }
+    }
+
     /// The next picture encoded, if one is ready.
     pub fn take(&mut self) -> Option<Coded> {
         match &mut self.inner {
@@ -299,14 +323,44 @@ impl<T: Sample> Core<'_, T> {
         let [width, height] = self.shape.size;
         let luma = width * height * T::BYTES;
         if frame.y.len() != luma || frame.uv.len() != luma / 2 {
-            return Err(Error::Invalid {
-                at: 0,
-                what: "a picture of another size than the encoder's",
-            });
+            return Err(OTHER_SIZE);
         }
+        self.encode(Source::new(&self.shape, frame.y, frame.uv), key)
+    }
+
+    fn push_packed(&mut self, samples: &[u8], chroma: Chroma, key: bool) -> Result<(), Error> {
+        let line = self.shape.size[0] * T::BYTES;
+        let luma = line * self.shape.size[1];
+        let (y, uv) = samples.split_at_checked(luma).unwrap_or_default();
+        if chroma == Chroma::Pairs || uv.len() != luma / 2 {
+            return self.push(&Frame { y, uv }, key);
+        }
+        let (cb, cr) = uv.split_at(uv.len() / 2);
+        let lines = |bytes, stride| Lines { bytes, stride };
+        let planes = [cb, cr].map(|plane| lines(plane, line / 2));
+        let source = Source::read(&self.shape, lines(y, line), Colours::Planes(planes));
+        self.encode(source, key)
+    }
+
+    fn push_shared(&mut self, picture: &dyn Shared, key: bool) -> Result<(), Error> {
+        let [width, height] = self.shape.size;
+        let plane = |plane| {
+            let (bytes, stride) = picture.plane(plane);
+            Lines { bytes, stride }
+        };
+        let (y, chroma) = (plane(0), [plane(1), plane(2)]);
+        let whole = y.whole(width, height) && chroma.iter().all(|c| c.whole(width / 2, height / 2));
+        if !whole {
+            return Err(OTHER_SIZE);
+        }
+        let source = Source::read(&self.shape, y, Colours::Planes(chroma));
+        self.encode(source, key)
+    }
+
+    /// Takes a picture of the encoder's size.
+    fn encode(&mut self, source: Source<T>, key: bool) -> Result<(), Error> {
         let number = self.pushed;
         self.pushed += 1;
-        let source = Source::new(&self.shape, frame.y, frame.uv);
         let look = Look::new(
             &source,
             self.shape.depth,

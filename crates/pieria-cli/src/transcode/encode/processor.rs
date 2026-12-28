@@ -1,4 +1,4 @@
-//! Encoding H.264 on the processor with `pieria-h264enc`: one encoder for the whole run, which
+//! Encoding H.264 and H.265 on the processor ([`codecs`]): one encoder for the whole run, which
 //! never stops at a segment's end. A segment's first picture is asked for as a key picture, and
 //! what comes out is cut there: the encoder's pictures come in coding order, B pictures after the
 //! one shown after them, and none is predicted across a key picture, so all of a segment's come
@@ -7,63 +7,31 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 
-use pieria_core::{Error, Limits, Threads};
-use pieria_gpu::encode::RateControl;
-use pieria_h264enc::{Coded, Encoder, Rate, Settings, default_threads, encode};
+use pieria_core::{Error, Threads};
 
 use super::give::read;
 use super::writing::{Part, Writing};
 use super::{Decoded, Encoded, Encoding, Fed, OTHER_SHAPE, missing, take, written};
-use crate::transcode::encoders::{Choice, Shape, VideoCodec, Wanted, rate_control};
+use crate::transcode::encoders::{Choice, Shape, Wanted};
 use crate::{Failure, failure};
+pub(crate) use codecs::encodes;
+use codecs::{Coded, Codes, REORDERED, Settings};
 
-/// The most B pictures in a row, and how many pictures a decoder then holds back at most to show
-/// them in order: the middle one of three is coded before the two beside it.
-const BETWEEN: u8 = 3;
-const REORDERED: usize = 2;
+mod codecs;
 
-/// Whether `--encoder auto` may take the processor where no GPU's encoder is usable: for H.264
-/// at 8 bits, unless `--device` names a GPU.
+/// Whether `--encoder auto` may take the processor where no GPU's encoder is usable: for what it
+/// encodes, unless `--device` names a GPU.
 pub(super) fn stands_in(wanted: &Wanted, shape: &Shape) -> bool {
-    wanted.choice == Choice::Auto && wanted.device.is_none() && encodes(wanted, shape)
-}
-
-fn encodes(wanted: &Wanted, shape: &Shape) -> bool {
-    wanted.codec == VideoCodec::H264 && shape.depth == 8
+    wanted.choice == Choice::Auto && wanted.device.is_none() && encodes(wanted.codec, shape.depth)
 }
 
 /// Refuses (status 4) what the encoder doesn't take: by starting one, which codes nothing.
 pub(crate) fn check(wanted: &Wanted, shape: &Shape) -> Result<(), Failure> {
-    let settings = settings(wanted, shape)?;
-    encode(settings, Threads::ONE, &Limits::default(), |_| Ok(()))
-        .map_err(|e| Failure::new(4, format!("H.264 on the processor: {e}")))
-}
-
-/// The encoder's settings: a bit rate's cap and buffer as the GPU encoders are given them, the
-/// rate itself for CBR and twice it for VBR, and two seconds of the rate.
-fn settings(wanted: &Wanted, shape: &Shape) -> Result<Settings, Failure> {
-    if !encodes(wanted, shape) {
-        return Err(Failure::new(4, "the processor encodes H.264 at 8 bits"));
-    }
-    let bits = |target: u64, times: u64| Rate::Bits {
-        target,
-        most: target.saturating_mul(times),
-        buffer: target.saturating_mul(2),
-    };
-    let [width, height] = shape.size;
-    Ok(Settings {
-        width,
-        height,
-        frame_rate: shape.frame_rate.into(),
-        rate: match rate_control(wanted, shape) {
-            RateControl::ConstantQp(qp) => Rate::Quantiser(qp),
-            RateControl::Cbr(rate) => bits(rate, 1),
-            RateControl::Vbr(rate) => bits(rate, 2),
-        },
-        between: BETWEEN,
-        reconstruction: false,
-        sample_aspect_ratio: shape.aspect,
-    })
+    let settings = Settings::new(wanted, shape)?;
+    let refused = |e| Failure::new(4, format!("{} on the processor: {e}", settings.name()));
+    settings
+        .run(Some(Threads::ONE), |_| Ok(()))
+        .map_err(refused)
 }
 
 /// Encodes `first` and the pictures after it, of `shape`, as [`super::encode_all`] does through a
@@ -74,13 +42,13 @@ pub(super) fn encode_all(
     receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
-    let settings = settings(&encoding.wanted, shape)?;
+    let settings = Settings::new(&encoding.wanted, shape)?;
     let by = ("cpu", "processor".to_owned());
     let writing = Writing::new(encoding, by, (shape, REORDERED));
     written(writing, first.ns, |last, parts| {
         let mut cut = Cut::new(parts, shape.gop);
         // The run's own failure comes inside: the encoder's are all it can end with itself.
-        encode(settings, default_threads(), &Limits::default(), |encoder| {
+        let encoded = settings.run(None, |encoder| {
             let fed = match feed(encoder, (first, shape), (receive, back), &mut cut) {
                 Ok(()) => {
                     cut.close(None, true);
@@ -93,8 +61,8 @@ pub(super) fn encode_all(
             encoder.finish()?;
             let taken = cut.take(encoder);
             Ok(fed.and(taken))
-        })
-        .map_err(failure)??;
+        });
+        encoded.map_err(failure)??;
         let ended = cut.stopped || last.reached(cut.last);
         ended.then_some(()).ok_or_else(missing)
     })
@@ -120,7 +88,7 @@ impl From<Failure> for Halt {
 
 /// Gives `encoder` `first` and every picture after it, handing on each part that is whole.
 fn feed(
-    encoder: &mut Encoder<'_>,
+    encoder: &mut dyn Codes,
     (first, shape): (Decoded, &Shape),
     (receive, back): (&Receiver<Fed>, &Sender<Vec<u8>>),
     cut: &mut Cut<'_>,
@@ -134,10 +102,7 @@ fn feed(
         let mut why = None;
         read(&mut p, &mut why)
             .map_err(|e| why.unwrap_or_else(|| Failure::new(5, e.to_string())))?;
-        if let Some(shared) = p.shared {
-            encoder.push_shared(shared, key)?;
-        } else {
-            let room = encoder.push_owned(p.data, p.chroma, key)?;
+        if let Some(room) = encoder.push(p, key)? {
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(room);
         }
@@ -228,7 +193,7 @@ impl<'a> Cut<'a> {
     }
 
     /// Takes what `encoder` has done, and hands on the parts that are whole.
-    fn take(&mut self, encoder: &mut Encoder<'_>) -> Result<(), Failure> {
+    fn take(&mut self, encoder: &mut dyn Codes) -> Result<(), Failure> {
         while let Some(coded) = encoder.take() {
             self.picture(coded)?;
             self.hand_on();

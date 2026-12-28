@@ -261,11 +261,13 @@ Pieria already has, with no codec of its own:
   over every picture at a segment's end (`flush`), which it can only without lookahead. Another
   encoder joins by implementing the interface; the command and its outputs don't change. A
   segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
-- **Encoding on the processor** (Decided 2026-12-26): `--encoder cpu` encodes H.264 at 8 bits with
-  `pieria-h264enc` (`h264-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
+- **Encoding on the processor** (Decided 2026-12-26, for H.265 2026-12-28): `--encoder cpu` encodes
+  H.264 at 8 bits with `pieria-h264enc` (`h264-cpu-encoder.md`) and H.265 at 8 and 10 with
+  `pieria-hevcenc` (`hevc-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
   encoder is usable: after decoding on the processor where none opens for the settings, and after a
   GPU's decoding where that GPU has none that does and no other GPU lists one. It never takes it
-  where `--device` names a GPU, nor for H.265 or 10-bit output, which stay refused (status 4).
+  where `--device` names a GPU. AV1, and settings the encoder doesn't take, are refused (status 4)
+  before anything is written. Everything below holds for both encoders.
   - `--bitrate` with `cbr` caps the stream at the rate itself and with `vbr` at twice that, as the
     GPU encoders are asked, over a decoder's buffer of two seconds of the rate, which is what a
     host asks libx264 for with `-maxrate` and `-bufsize`. A host that caps at the rate itself
@@ -279,7 +281,8 @@ Pieria already has, with no codec of its own:
     place fails the run. The rate and the buffer then hold over the whole run, not only within a
     segment.
   - **A later run (`--from`) makes the same cuts,** with the same pictures at the same times and the
-    same parameter sets, so its segments play after another run's. At a bit rate its bytes differ, as
+    same parameter sets, so its segments play after another run's. H.265's B pictures may be put
+    elsewhere between the others. At a bit rate its bytes differ, as
     it can't know what the pictures before it cost, and so does what is in a decoder's buffer where
     the two runs meet. As with every encoder's later run, a transport stream's continuity counters
     start over there: ffmpeg notes a corrupt packet and shows every picture.
@@ -310,11 +313,12 @@ Pieria already has, with no codec of its own:
       fragment that names one after its first, so in fMP4 it is stored as any other picture.
     - One MP4 file's offsets are moved on until none is below zero, and its edit list makes up for
       it, as ffmpeg writes one. Matroska's blocks carry the time shown alone.
-  - **Scaling, 10 to 8 bits, another matrix and burned-in subtitles** are done on the processor where it decoded
-    (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. Tone mapping goes to
+  - **Scaling, another bit depth, another matrix and burned-in subtitles** are done on the processor where it decoded
+    (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. At 10 bits it keeps
+    colours, so `--matrix` and `--tonemap` with `--depth 10` take a Vulkan GPU. Tone mapping goes to
     the first Vulkan GPU, with everything else asked for, and without one is done on the processor
     too. A machine with no GPU interface decodes on the processor under `auto` though pictures are
-    processed, for H.264 output at 8 bits.
+    processed, for what the processor encodes.
   - **Threads:** the decoder takes its own number, as many as the processors that are free, and the
     encoder one for each processor, and the system shares the processors among them. On four cores
     that keeps them 98 % busy, and no other split was faster: a decoder on two to eight threads took

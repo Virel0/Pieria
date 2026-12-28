@@ -181,8 +181,8 @@ fn placements(
 /// before decoding starts (`placement`'s rules): the first GPU that lists encoding of the codec
 /// at `shape`'s depth, or the one `--device` numbers, whose encoder opens for `shape`; none is
 /// status 4. Vulkan Video encodes H.264 at 8 bits here, and VA-API H.264 (its High profile) and
-/// H.265 (Main and Main 10), as [`encoders::open`] opens them. H.264 at 8 bits goes to the
-/// processor where no GPU takes it ([`processor::stands_in`]).
+/// H.265 (Main and Main 10), as [`encoders::open`] opens them. Where no GPU takes it, what the
+/// processor encodes goes there ([`processor::stands_in`]).
 pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placement, Failure> {
     let (vulkan, nodes, encodes) = listed(wanted, shape.depth);
     let mut gpu: Option<Gpu> = None;

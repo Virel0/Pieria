@@ -53,7 +53,7 @@ pub(crate) enum Choice {
     Vulkan,
     Vaapi,
     Nvenc,
-    /// The processor, for H.264 at 8 bits.
+    /// The processor, for H.264 at 8 bits and H.265 at 8 or 10.
     Cpu,
 }
 
