@@ -126,15 +126,45 @@ fn pareto(prob: u8, entry: usize) -> u8 {
     ((u16::from(low) + u16::from(high)) >> 1) as u8
 }
 
-/// Where a transform block is: its plane, its place in 4x4 blocks of the plane, its size
-/// and `TxType`.
+/// The transform blocks of a plane of a block.
 #[derive(Debug, Clone, Copy)]
-struct Place {
+struct Blocks {
     plane: usize,
-    x4: usize,
-    y4: usize,
+    /// Its width and height, and how much of each is in the frame, in 4x4 blocks.
+    size: [usize; 2],
+    held: [usize; 2],
+    /// Where its contexts start, above it and to its left.
+    start: [usize; 2],
+    /// `txSz`.
     tx: usize,
-    tx_type: u8,
+}
+
+/// Sets the `n` entries of `contexts` from `from` to 0.
+#[inline(always)]
+fn clear(contexts: &mut [u8], from: usize, n: usize) {
+    let of = contexts.get_mut(from..from + n);
+    of.unwrap_or_default().iter_mut().for_each(|c| *c = 0);
+}
+
+/// Whether any of the `N` entries of `contexts` from `from` isn't 0.
+#[inline(always)]
+fn any<const N: usize>(contexts: &[u8], from: usize) -> bool {
+    let of = contexts.get(from..).and_then(|of| of.first_chunk::<N>());
+    of.is_some_and(|of| *of != [0; N])
+}
+
+/// Sets the `N` entries of `contexts` from `from` to `value`, those past the first `held` to 0:
+/// no block of the frame lies there.
+#[inline(always)]
+fn mark<const N: usize>(contexts: &mut [u8], from: usize, value: u8, held: usize) {
+    let of = contexts.get_mut(from..);
+    let Some(of) = of.and_then(|of| of.first_chunk_mut::<N>()) else {
+        return;
+    };
+    *of = [value; N];
+    if held < N {
+        of.iter_mut().skip(held).for_each(|c| *c = 0);
+    }
 }
 
 impl<D: Bits> Tile<'_, D> {
@@ -146,79 +176,104 @@ impl<D: Bits> Tile<'_, D> {
         let mi = self.b.mi;
         let uv_tx = uv_tx_size(self.b.size, mi.tx_size, sub);
         for plane in 0..3 {
-            let tx = usize::from(if plane > 0 { uv_tx } else { mi.tx_size });
-            let step = 1 << tx;
             let [w4, h4] = plane_4x4(self.b.size, plane, sub);
-            let (sx, sy) = if plane > 0 { (sub[0], sub[1]) } else { (0, 0) };
+            let [sx, sy] = if plane > 0 { sub } else { [0, 0] };
             let (base_x, base_y) = ((self.b.col * 2) >> sx, (self.b.row * 2) >> sy);
-            let (max_x, max_y) = ((f.mi_cols * 2) >> sx, (f.mi_rows * 2) >> sy);
-            let first = (self.cells.start * 2) >> sx;
-            let mut block_idx = 0;
-            for y in (0..h4).step_by(step) {
-                for x in (0..w4).step_by(step) {
-                    let (x4, y4) = (base_x + x, base_y + y);
-                    let mut nonzero = false;
-                    if x4 < max_x && y4 < max_y && !mi.skip {
-                        let mode = if self.b.size < BLOCK_8X8 {
-                            at(&mi.sub_modes, block_idx)
-                        } else {
-                            mi.y_mode
-                        };
-                        let mode = if mi.is_inter() { 10 } else { mode };
-                        let tx_type = tx_type_of(plane, tx, f.lossless, mode);
-                        let place = Place {
-                            plane,
-                            x4,
-                            y4,
-                            tx,
-                            tx_type,
-                        };
-                        nonzero = self.tokens(place, [max_x, max_y]);
-                    }
-                    if let Some(above) = self.above.nonzero.get_mut(plane) {
-                        Self::set(above, x4 - first, step, u8::from(nonzero));
-                    }
-                    let mask = (16 >> sy) - 1;
-                    if let Some(left) = self.left.nonzero.get_mut(plane) {
-                        Self::set(left, y4 & mask, step, u8::from(nonzero));
-                    }
-                    block_idx += 1;
-                }
+            // Where the block's contexts start.
+            let start = [
+                base_x - ((self.cells.start * 2) >> sx),
+                base_y & ((16 >> sy) - 1),
+            ];
+            if mi.skip {
+                let [above, left] = self.nonzero(plane);
+                clear(above, start[0], w4);
+                clear(left, start[1], h4);
+                continue;
+            }
+            // How many of the block's 4x4 blocks across and down are in the frame.
+            let held = [
+                ((f.mi_cols * 2) >> sx).saturating_sub(base_x),
+                ((f.mi_rows * 2) >> sy).saturating_sub(base_y),
+            ];
+            let tx = usize::from(if plane > 0 { uv_tx } else { mi.tx_size });
+            let whole = Blocks {
+                plane,
+                size: [w4, h4],
+                held,
+                start,
+                tx,
+            };
+            match tx {
+                0 => self.blocks::<1>(whole),
+                1 => self.blocks::<2>(whole),
+                2 => self.blocks::<4>(whole),
+                _ => self.blocks::<8>(whole),
             }
         }
     }
 
-    /// The context of a transform block's first coefficient (9.3.2): whether the blocks
-    /// above it and to its left had coefficients.
-    fn first_ctx(&self, at: Place, [max_x, max_y]: [usize; 2]) -> usize {
-        let sx = if at.plane > 0 { self.f.sub_x } else { 0 };
-        let sy = if at.plane > 0 { self.f.sub_y } else { 0 };
-        let first = (self.cells.start * 2) >> sx;
-        let wide = (1usize << at.tx).min(max_x - at.x4);
-        let high = (1usize << at.tx).min(max_y - at.y4);
-        let above = row_of(&self.above.nonzero, at.plane);
-        let above = above.iter().skip(at.x4 - first).take(wide);
-        let left = row(&self.left.nonzero, at.plane).iter();
-        let left = left.skip(at.y4 & ((16 >> sy) - 1)).take(high);
-        usize::from(above.fold(0, |all, &a| all | a)) + usize::from(left.fold(0, |all, &l| all | l))
+    /// `AboveNonzeroContext` and `LeftNonzeroContext` of `plane`.
+    #[inline(always)]
+    fn nonzero(&mut self, plane: usize) -> [&mut [u8]; 2] {
+        let above = self.above.nonzero.get_mut(plane);
+        let left = self.left.nonzero.get_mut(plane);
+        [
+            above.map_or(&mut [], Vec::as_mut_slice),
+            left.map_or(&mut [], |left| left.as_mut_slice()),
+        ]
     }
 
-    /// `tokens( plane, startX, startY, txSz, blockIdx )` (6.4.24): whether any coefficient
-    /// was read.
-    fn tokens(&mut self, b: Place, max: [usize; 2]) -> bool {
-        let (plane_type, inter) = (usize::from(b.plane > 0), usize::from(self.b.mi.is_inter()));
-        let probs = row(row(row(&self.f.probs.coef, b.tx), plane_type), inter);
-        let mut ctx = self.first_ctx(b, max);
+    /// The residual of a plane of a block, its transform blocks `STEP` 4x4 blocks wide.
+    fn blocks<const STEP: usize>(&mut self, b: Blocks) {
+        let mi = self.b.mi;
+        let [w4, h4] = b.size;
+        let mut block_idx = 0;
+        for y in (0..h4).step_by(STEP) {
+            for x in (0..w4).step_by(STEP) {
+                let mode = if self.b.size < BLOCK_8X8 {
+                    at(&mi.sub_modes, block_idx)
+                } else {
+                    mi.y_mode
+                };
+                block_idx += 1;
+                let (above_at, left_at) = (b.start[0] + x, b.start[1] + y);
+                let [above, left] = self.nonzero(b.plane);
+                if x >= b.held[0] || y >= b.held[1] {
+                    clear(above, above_at, STEP);
+                    clear(left, left_at, STEP);
+                    continue;
+                }
+                // The context of the block's first coefficient (9.3.2): whether the blocks above
+                // it and to its left had coefficients. What lies past the frame's edge
+                // is held as 0, so it says nothing here.
+                let ctx = usize::from(any::<STEP>(above, above_at))
+                    + usize::from(any::<STEP>(left, left_at));
+                let mode = if mi.is_inter() { 10 } else { mode };
+                let tx_type = tx_type_of(b.plane, b.tx, self.f.lossless, mode);
+                let nonzero = u8::from(self.tokens([b.plane, b.tx], tx_type, ctx));
+                let [above, left] = self.nonzero(b.plane);
+                mark::<STEP>(above, above_at, nonzero, b.held[0] - x);
+                mark::<STEP>(left, left_at, nonzero, b.held[1] - y);
+            }
+        }
+    }
+
+    /// `tokens( plane, startX, startY, txSz, blockIdx )` (6.4.24) for a block of size `tx` in
+    /// `plane`, of `tx_type`, whose first coefficient has the context `ctx`: whether any
+    /// coefficient was read.
+    fn tokens(&mut self, [plane, tx]: [usize; 2], tx_type: u8, mut ctx: usize) -> bool {
+        let (plane_type, inter) = (usize::from(plane > 0), usize::from(self.b.mi.is_inter()));
+        let probs = row(row(row(&self.f.probs.coef, tx), plane_type), inter);
         let (depth, counting) = (self.f.bit_depth, self.f.counting);
-        let at3 = [b.tx, plane_type, inter];
+        let at3 = [tx, plane_type, inter];
         let (Some(more_counts), Some(token_counts)) = (
             in3(&mut self.counts.more_coefs, at3),
             in3(&mut self.counts.token, at3),
         ) else {
             return false;
         };
-        let scan = scan_of(b.tx, b.tx_type);
-        let bands: &[u8] = if b.tx == 0 {
+        let scan = scan_of(tx, tx_type);
+        let bands: &[u8] = if tx == 0 {
             &t::COEFBAND_4X4
         } else {
             &t::COEFBAND_8X8PLUS
@@ -229,7 +284,7 @@ impl<D: Bits> Tile<'_, D> {
         let classes = &mut *self.cache.0;
         // Each place of the scan with its band, the places its context comes from, and
         // where its coefficient goes.
-        let places = scan.iter().zip(bands).zip(beside_of(b.tx, b.tx_type));
+        let places = scan.iter().zip(bands).zip(beside_of(tx, tx_type));
         let mut places = places.zip(read.iter_mut());
         let mut c = 0u16;
         let mut next = places.next();
@@ -316,11 +371,6 @@ fn token(d: &mut impl Bits, p: [u8; 3], depth: u32) -> (i32, u8) {
         coef = -coef;
     }
     (coef, token)
-}
-
-/// `AboveNonzeroContext` of `plane`.
-fn row_of(nonzero: &[Vec<u8>; 3], plane: usize) -> &[u8] {
-    nonzero.get(plane).map_or(&[], Vec::as_slice)
 }
 
 /// The table at `at` of `tables`.
