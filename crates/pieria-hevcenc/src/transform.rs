@@ -111,3 +111,6 @@ impl Quantiser {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -115,7 +115,7 @@ fn the_stream_does_not_depend_on_the_threads() {
         ("pan", 10, &[3]),
         ("cuts", 8, &[12]),
     ] {
-        let s = settings([144, 112], depth, 30, 3);
+        let s = settings([136, 200], depth, 30, 3);
         let one = check(kind, s, 6, 1, 8);
         for &threads in counts {
             assert!(one == check(kind, s, 6, threads, 8), "{kind} on {threads}");

@@ -110,7 +110,7 @@ impl Shape {
             size: size.map(|s| s as usize),
             coded: coded.map(|s| s as usize),
             depth: u32::from(depth),
-            ctu_log2: 5,
+            ctu_log2: 6,
             rate,
             between,
             aspect: None,

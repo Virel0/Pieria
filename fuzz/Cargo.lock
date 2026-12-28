@@ -460,6 +460,7 @@ dependencies = [
  "pieria-h264enc",
  "pieria-headers",
  "pieria-hevc",
+ "pieria-hevcenc",
  "pieria-inflate",
  "pieria-jpeg",
  "pieria-loudness",
@@ -508,6 +509,7 @@ name = "pieria-h264enc"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-videnc",
 ]
 
 [[package]]
@@ -524,6 +526,14 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
+]
+
+[[package]]
+name = "pieria-hevcenc"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-videnc",
 ]
 
 [[package]]
@@ -716,6 +726,10 @@ dependencies = [
  "pieria-headers",
  "pieria-mpeg2",
 ]
+
+[[package]]
+name = "pieria-videnc"
+version = "0.0.0"
 
 [[package]]
 name = "pieria-vorbis"

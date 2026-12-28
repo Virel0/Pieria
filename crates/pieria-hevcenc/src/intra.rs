@@ -276,3 +276,6 @@ pub(crate) fn likely(left: u8, above: u8) -> [u8; 3] {
         [left, 2 + (left + 29) % 32, 2 + (left - 1) % 32]
     }
 }
+
+#[cfg(test)]
+mod tests;
