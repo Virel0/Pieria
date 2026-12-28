@@ -88,6 +88,23 @@ pub(crate) fn processed_device(
         .ok_or_else(|| Failure::new(4, UNPROCESSED))
 }
 
+/// The device `transcode` decodes `codec` on through `api`, settled for `asked` (`--api`):
+/// [`processed_device`]'s, or for VP9 that `auto` has VA-API process the render node [`here`]
+/// names, as another driver may decode it too.
+pub(crate) fn settled_device(
+    (asked, api): (Api, Api),
+    codec: Codec,
+    device: Option<usize>,
+    limits: &Limits,
+) -> Result<Option<usize>, Failure> {
+    if (asked, api, codec) == (Api::Auto, Api::Vaapi, Codec::Vp9)
+        && let Some(Route::Vaapi(node)) = here(limits)
+    {
+        return Ok(Some(node));
+    }
+    processed_device((asked, api), codec, device, &|| exact_vulkan(limits))
+}
+
 /// The device `device` numbers if `exact` lists it, or with none the first `exact` lists.
 fn vulkan_device(device: Option<usize>, exact: &[bool]) -> Option<usize> {
     match device {

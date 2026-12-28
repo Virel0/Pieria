@@ -70,6 +70,13 @@ pub(crate) fn vaapi_processes(codec: Codec) -> bool {
     offers(codec, true)
 }
 
+/// Whether the driver of the render node numbered `node` processes video.
+pub(crate) fn node_processes(node: usize) -> bool {
+    let devices = pieria_vaapi::capabilities().devices;
+    let does = |d: &Device| d.profiles.iter().any(processes_video);
+    devices.get(node).is_some_and(does)
+}
+
 /// Whether pictures of `codec` are decoded and processed through VA-API with `auto`: where they
 /// would be decoded through it unprocessed ([`chosen`]), the driver processes video, and `wanted`
 /// asks for no more than another size or bit depth, which leaves colours as they are. The shader

@@ -151,7 +151,7 @@ impl<'a> Decoder<'a> {
     }
     /// Has Vulkan Video's decoders process each picture as `p` says, and the pictures of a decoder
     /// that hands them on in host memory processed on their way out ([`Hosted`]); VA-API's H.264,
-    /// H.265 and MPEG-2 decoders change size and bit depth ([`vaapi::process`]); the others refuse.
+    /// H.265, VP9 and MPEG-2 decoders change size and bit depth ([`vaapi::process`]); the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         let more = || {
             let why = "VA-API changes only pictures' size and bit depth";
@@ -172,17 +172,17 @@ impl<'a> Decoder<'a> {
             Self::VaH265(d) => vaapi::process(&p)
                 .map(|p| d.set_process(p))
                 .ok_or_else(more),
+            Self::VaVp9(d) => vaapi::process(&p)
+                .map(|p| d.set_process(p))
+                .ok_or_else(more),
             Self::VaMpeg2(d) => vaapi::process(&p)
                 .map(|p| d.set_process(p))
                 .ok_or_else(more),
-            Self::VaVc1(_)
-            | Self::VaVp9(_)
-            | Self::Nvdec(_)
-            | Self::NvVc1(_)
-            | Self::NvVp9(_)
-            | Self::Cpu(_) => Err(DecodeError::Unsupported(
-                "only Vulkan Video's decoders and NVDEC's process pictures".to_owned(),
-            )),
+            Self::VaVc1(_) | Self::Nvdec(_) | Self::NvVc1(_) | Self::NvVp9(_) | Self::Cpu(_) => {
+                Err(DecodeError::Unsupported(
+                    "only Vulkan Video's decoders and NVDEC's process pictures".to_owned(),
+                ))
+            }
         }
     }
     /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture, and NVDEC's
@@ -314,6 +314,7 @@ impl<'a> Decoder<'a> {
         match self {
             Self::VaH264(d) => d.set_lending(spare, Box::new(to)),
             Self::VaH265(d) => d.set_lending(spare, Box::new(to)),
+            Self::VaVp9(d) => d.set_lending(spare, Box::new(to)),
             Self::VaMpeg2(d) => d.set_lending(spare, Box::new(to)),
             Self::Hosted(d) => return d.set_lending(spare, Box::new(to)),
             _ => return false,

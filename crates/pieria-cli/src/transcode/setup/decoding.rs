@@ -61,7 +61,9 @@ pub(crate) fn decoding(
         (Api::Auto, Codec::Mpeg2) => Api::Cpu,
         (Api::Auto, Codec::H264) if cpu::deep::probed(details) => Api::Cpu,
         (Api::Auto, Codec::Vp9) if o.encoder.device.is_none() => {
-            vp9_api(processing, vp9_choice::here(&Limits::default()))
+            let encoder = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
+            let resizes = |node| encoder && vaapi::plain(processing) && vaapi::node_processes(node);
+            vp9_api(processing, vp9_choice::here(&Limits::default()), &resizes)
         }
         (Api::Auto, Codec::Vc1) => {
             let present = pieria_nvenc::nvdec::present;
@@ -90,12 +92,18 @@ pub(crate) fn decoding(
 }
 
 /// The interface VP9 is decoded through under `auto` with no `--device`, `here` being the one a
-/// GPU decodes it exactly through on this machine: that one, but for pictures processed only
-/// Vulkan Video; the processor where that leaves none.
-pub(crate) fn vp9_api(processing: &Wanted, here: Option<Route>) -> Api {
+/// GPU decodes it exactly through on this machine: that one, but for pictures processed VA-API
+/// only where its driver on that render node `resizes` them as asked, for an encoder that may take
+/// them there; the processor where that leaves none.
+pub(crate) fn vp9_api(
+    processing: &Wanted,
+    here: Option<Route>,
+    resizes: &dyn Fn(usize) -> bool,
+) -> Api {
     match here {
         Some(_) if !processing.any() => Api::Auto,
         Some(Route::Vulkan(_)) => Api::Vulkan,
+        Some(Route::Vaapi(node)) if resizes(node) => Api::Vaapi,
         Some(Route::Vaapi(_)) | None => Api::Cpu,
     }
 }

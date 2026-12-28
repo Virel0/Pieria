@@ -32,8 +32,9 @@ for it but for what is below.
 - **`transcode`** settles the encoder before decoding starts, as after the other decoders on the
   processor, and processes the pictures where `transcode.md` says for what no GPU decodes: by the
   VA-API driver that encodes them where it does all that's asked for, and else on the processor
-  or the encoder's Vulkan device. A stream a GPU decodes through VA-API but can't process there as
-  asked (tone mapping, burned-in subtitles) goes to the processor as well.
+  or the encoder's Vulkan device. A stream Intel's VA-API driver decodes is resized and brought to
+  another bit depth there for a VA-API encoder; one that asks for more (tone mapping, burned-in
+  subtitles), or for another encoder, goes to the processor, as VA-API's decoders do no more.
 - **Threads:** `pieria_vp9::default_threads`, one more than the processors and at most 6, or
   `--threads` in `trickplay` and `black-frames`.
 

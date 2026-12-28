@@ -33,13 +33,20 @@ fn goes_to_the_processor_where_no_gpu_decodes_it_or_does_what_is_asked() {
         scale: Some([128, 72]),
         ..Wanted::default()
     };
+    // Of two render nodes, the second one's driver resizes pictures.
+    let resizes = |node| node == 1;
     for (here, unprocessed, processed) in [
         (Some(Route::Vulkan(1)), Api::Auto, Api::Vulkan),
         (Some(Route::Vaapi(0)), Api::Auto, Api::Cpu),
+        (Some(Route::Vaapi(1)), Api::Auto, Api::Vaapi),
         (None, Api::Cpu, Api::Cpu),
     ] {
-        assert_eq!(setup::vp9_api(&plain, here), unprocessed, "{here:?}");
-        assert_eq!(setup::vp9_api(&small, here), processed, "{here:?}");
+        let api = |processing| setup::vp9_api(processing, here, &resizes);
+        assert_eq!(
+            (api(&plain), api(&small)),
+            (unprocessed, processed),
+            "{here:?}"
+        );
     }
 }
 

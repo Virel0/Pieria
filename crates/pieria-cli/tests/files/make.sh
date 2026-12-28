@@ -108,6 +108,8 @@ ffmpeg -hide_banner -loglevel error -c:v libdav1d -export_side_data film_grain \
 ffmpeg $quiet -i "$gpu/vp9-altref-256x144.ivf" -c copy vp9-altref-256x144.webm
 # shellcheck disable=SC2086
 ffmpeg $quiet -i "$gpu/vp9-altref-256x144.ivf" -c copy vp9-altref-256x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/vp9-ten-bit-256x144.ivf" -c copy vp9-ten-bit-256x144.webm
 headers=../../../pieria-headers/tests/files/vp9
 for name in four-four-four twelve-bit; do
   # shellcheck disable=SC2086
