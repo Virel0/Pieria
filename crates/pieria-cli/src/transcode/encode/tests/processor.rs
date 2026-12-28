@@ -92,6 +92,7 @@ fn encode(
         output: Box::new(kept.clone()),
         audio: None,
         settled: None,
+        expected: (SIZE, 8),
     };
     let (send, receive) = mpsc::channel();
     let mut pictures = placed.iter().enumerate().map(|(n, &segment)| Decoded {

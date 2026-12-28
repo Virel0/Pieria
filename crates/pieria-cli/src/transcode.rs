@@ -271,6 +271,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
             }),
             audio: None,
             settled,
+            expected: (size, depth),
         })
     };
     let run = |lending: &Cell<bool>| {

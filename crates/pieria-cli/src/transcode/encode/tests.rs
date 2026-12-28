@@ -134,6 +134,7 @@ fn encode(
         output: Box::new(hls),
         audio,
         settled: None,
+        expected: (SIZE, 8),
     };
     let shape = Shape {
         aspect: None,
@@ -493,6 +494,7 @@ fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, P
         output: Box::new(recorder.clone()),
         audio: None,
         settled: None,
+        expected: (SIZE, 8),
     };
     let shape = Shape {
         aspect: None,
@@ -680,6 +682,7 @@ fn with_audio(
             output: Box::new(hls),
             audio: Some(queue),
             settled: None,
+            expected: (SIZE, 8),
         };
         encode_all(&mut fake, (first, &shape), encoding, &receive, &back)
     });

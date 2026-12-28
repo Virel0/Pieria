@@ -93,6 +93,7 @@ fn encode_into(
         output,
         audio,
         settled: None,
+        expected: (SIZE, 8),
     };
     let fake = Fake {
         sets: parameter_sets(),
