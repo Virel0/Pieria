@@ -19,6 +19,7 @@ mod fft;
 mod floor;
 mod floor0;
 mod imdct;
+mod lengths;
 pub mod ogg;
 mod residue;
 mod setup;
@@ -34,4 +35,5 @@ pub use decoder::{Decoder, split_xiph};
 pub use fft::Fft;
 /// The inverse MDCT Vorbis I defines, which AAC's decoder shares (`pieria-aac`).
 pub use imdct::{Imdct, Work as ImdctWork};
+pub use lengths::PacketLengths;
 pub use pieria_core::audio::FloatBlock;

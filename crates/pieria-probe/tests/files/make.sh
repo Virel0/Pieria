@@ -364,7 +364,11 @@ for target in opus:libopus ogg:vorbis oga:flac; do
   ffmpeg $quiet -i "start.${target%:*}" -c copy -output_ts_offset 2 "start-offset.${target%:*}"
 done
 rm start.ogg start.oga
-for name in start.opus start-offset.opus start-offset.ogg start-offset.oga; do
+# Vorbis of long and short blocks moved the same way, on more than one page.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i ../../../pieria-vorbis/tests/files/stereo-clicks.ogg -c copy -output_ts_offset 2 \
+  -page_duration 100000 start-blocks.ogg
+for name in start.opus start-offset.opus start-offset.ogg start-offset.oga start-blocks.ogg; do
   echo "$name,$(ffprobe -v error -show_entries format=start_time -of csv=p=0 "$name")"
 done > start-ffprobe.txt
 # Parameter sets in the stream only: H.264 with its sequence and picture parameter sets before
