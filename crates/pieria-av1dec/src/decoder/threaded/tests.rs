@@ -339,30 +339,38 @@ fn a_frame_waits_for_the_segments_it_takes_from_another() {
 
 #[test]
 fn frames_still_decoding_as_the_workers_stop_are_not_handed_on() {
+    let streams = committed();
     let mut late = 0;
-    for (name, units) in committed() {
-        let (want, ..) = decode(&units, 1, |_, _| {});
-        for threads in [2, 3, 5, 8] {
-            let mut kept = Decoder::new(&Limits::default());
-            let frames = std::cell::RefCell::new(Vec::new());
-            let mut sink = |f: &Frame<'_>| {
-                frames.borrow_mut().push((f.size, f.data.to_vec()));
-                Ok(())
-            };
-            decode_threaded(Threads::new(threads), Limits::default(), |d| {
-                for unit in &units {
-                    d.push(unit, &mut sink).unwrap();
-                }
-                std::mem::swap(d, &mut kept);
-            })
-            .unwrap();
-            let before = frames.borrow().len();
-            let ended = kept.finish(&mut sink);
-            let got = frames.borrow();
-            late += got.len() - before;
-            assert!(got[..] == want[..got.len()], "{name}, {threads} threads");
-            let thread = Err(DecodeError::Stream(Error::Thread));
-            assert!(ended == thread || got.len() == want.len(), "{name}");
+    // Whether a frame is still decoding then is up to the machine: a busy one may have finished
+    // them all, so go round until one was. Every round checks every frame.
+    for _ in 0..50 {
+        for (name, units) in &streams {
+            let (want, ..) = decode(units, 1, |_, _| {});
+            for threads in [2, 3, 5, 8] {
+                let mut kept = Decoder::new(&Limits::default());
+                let frames = std::cell::RefCell::new(Vec::new());
+                let mut sink = |f: &Frame<'_>| {
+                    frames.borrow_mut().push((f.size, f.data.to_vec()));
+                    Ok(())
+                };
+                decode_threaded(Threads::new(threads), Limits::default(), |d| {
+                    for unit in units {
+                        d.push(unit, &mut sink).unwrap();
+                    }
+                    std::mem::swap(d, &mut kept);
+                })
+                .unwrap();
+                let before = frames.borrow().len();
+                let ended = kept.finish(&mut sink);
+                let got = frames.borrow();
+                late += got.len() - before;
+                assert!(got[..] == want[..got.len()], "{name}, {threads} threads");
+                let thread = Err(DecodeError::Stream(Error::Thread));
+                assert!(ended == thread || got.len() == want.len(), "{name}");
+            }
+        }
+        if late > 0 {
+            break;
         }
     }
     assert!(late > 0);

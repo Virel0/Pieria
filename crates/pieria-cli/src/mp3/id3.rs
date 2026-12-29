@@ -185,20 +185,22 @@ mod tests {
 
     #[test]
     fn many_names_take_time_in_proportion() {
-        // Four times the names take about four times as long (searching the list, 16 times).
+        // Eight times the names take about eight times as long, where searching the list would
+        // take 64 times. The bound sits between, so a busy machine slowing one side still can't
+        // pass a search.
         let twice = |n: usize| -> Vec<(String, String)> {
             (0..2 * n)
                 .map(|i| (format!("name{}", i % n), i.to_string()))
                 .collect()
         };
-        let (small, large) = (twice(10_000), twice(40_000));
+        let (small, large) = (twice(10_000), twice(80_000));
         let ratio = shortest(|| drop(tag(&large))).as_secs_f64()
             / shortest(|| drop(tag(&small))).as_secs_f64();
-        assert!(ratio < 8.0, "{ratio}");
+        assert!(ratio < 32.0, "{ratio}");
     }
-    /// The shortest of three runs of `f`.
+    /// The shortest of five runs of `f`.
     fn shortest(mut f: impl FnMut()) -> std::time::Duration {
-        (0..3)
+        (0..5)
             .map(|_| {
                 let started = std::time::Instant::now();
                 f();
