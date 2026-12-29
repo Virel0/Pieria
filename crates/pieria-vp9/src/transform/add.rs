@@ -1,7 +1,7 @@
-//! The inverse transforms for samples of 8 bits, from the coefficients to the plane without
+//! The inverse transforms whose numbers 16 bits hold, from the coefficients to the plane without
 //! leaving the registers: rows and columns eight to a register, turned within registers
 //! between the passes, and the result added to the samples where they lie. The arithmetic
-//! is [`super::fast`]'s, in the 16 bits a conformant stream's numbers fit.
+//! is [`super::fast`]'s.
 
 use super::Inverse;
 use super::fast::{Kind, alone, pass};
@@ -10,7 +10,7 @@ use crate::picture::Sample;
 use crate::simd::Lanes;
 use crate::util::at;
 
-/// The 2D inverse transform (8.7.2) of `job` at 8 bits a sample, added to the samples of
+/// The 2D inverse transform (8.7.2) of `job`, added to the samples of
 /// `dst`, rows `stride` apart, each held to `max` (8.6.2): eight rows or columns to a
 /// register, rows turned into columns within registers, and the samples read and written
 /// there too. The block's numbers are left as they were.

@@ -1,7 +1,7 @@
 //! The inverse transforms the decoder runs: the butterflies of 8.7.1 as [`super::book`]
 //! words them, written so that the compiler knows each one's places and angle and makes
-//! straight-line code of them, and over a kind of number: 32 bits at 8 bits a sample, where
-//! every product of a conformant stream fits, and 64 bits above.
+//! straight-line code of them, and over a kind of number ([`Num`]), which
+//! [`super::reach`] chooses for each block.
 
 use super::num::Num;
 use crate::tables::filters::COS64_LOOKUP;

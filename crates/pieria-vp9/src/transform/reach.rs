@@ -2,7 +2,7 @@
 //! every product it adds, is a sum of what goes in, each times a weight between -1 and 1 (a test
 //! works the weights out for every kind and size; products count in units of their 14 bits of
 //! fraction). So no number of either pass is above the sum of the block's coefficients, signs
-//! dropped, but for the rounding, which the same test bounds at [`ROUNDING`]. That sum says
+//! dropped, but for the rounding, which the same test bounds. That sum says
 //! before the transform runs which kind of number holds all of it.
 
 /// Below this sum the numbers stay within 16 bits and their products within 32, as at 8 bits
