@@ -1,6 +1,6 @@
 use super::*;
 use crate::h264::build::{poc_type_0, sps, sps_fields};
-use crate::h264::slice::blank;
+use crate::h264::slice::{ListModification, blank};
 use crate::h264::usability::{BitstreamRestriction, Vui};
 
 /// A sequence with `refs` reference frames, a buffer of `frames` (as the VUI's
@@ -391,6 +391,36 @@ fn a_stream_may_start_at_a_picture_that_isnt_idr() {
     run.end();
     run.flush();
     assert_eq!(run.out, [6, 10]);
+}
+
+#[test]
+fn a_stream_started_midway_may_name_the_pictures_before_it() {
+    let mut run = Run::new(sequence(3, 4, false));
+    run.picture(&frame('I', 5, 10, true));
+    // Frame 6 unmarks frame 4 (picture number 6 - 1 - 1), from before the start.
+    run.picture(&with_ops(
+        frame('P', 6, 16, true),
+        &[Mmco::UnmarkShortTerm(1), Mmco::UnmarkLongTerm(0)],
+    ));
+    assert_eq!(run.marked(), [(5, SHORT, SHORT), (6, SHORT, SHORT)]);
+    // Frame 7 predicts from frame 4, then from frame 6.
+    let mut p = frame('P', 7, 20, true);
+    p.num_ref_idx_l0_active_minus1 = 1;
+    p.modifications_l0 = vec![ListModification::Subtract(2), ListModification::Add(1)];
+    p.ref_pic_list_modification_l0 = true;
+    run.begin(&p);
+    let l0 = run.dpb.lists(&p).unwrap().l0;
+    assert!(l0[0].is_none() && l0[1].is_some(), "{l0:?}");
+    run.end();
+    // From an IDR picture on, nothing is missing.
+    run.picture(&frame('D', 0, 0, true));
+    run.begin(&with_ops(
+        frame('P', 1, 4, true),
+        &[Mmco::UnmarkShortTerm(5)],
+    ));
+    assert!(run.dpb.end_picture().is_err());
+    run.flush();
+    assert_eq!(run.out, [10, 16, 20, 0]);
 }
 
 #[test]

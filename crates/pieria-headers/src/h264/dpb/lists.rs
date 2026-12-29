@@ -18,7 +18,8 @@ impl Dpb {
     ///
     /// Refused: no picture begun, a slice of another picture (its frame number, structure or
     /// IDR flag differs), and a modification naming a picture that isn't a reference as it says,
-    /// or is a frame inferred for a gap.
+    /// or is a frame inferred for a gap. In a stream that started midway, one naming a picture
+    /// that isn't there puts "no reference picture" in its place instead.
     pub fn lists(&self, slice: &SliceHeader) -> Result<RefLists, Error> {
         let current = self
             .current
@@ -198,28 +199,29 @@ impl Dpb {
                 return Err(invalid("more list modifications than references"));
             }
             let key = named(step, &mut predicted, n);
-            let pic = self
-                .find(n, key.0, key.1)
-                .filter(|p| self.store(p.slot).is_some_and(|s| !s.non_existing))
-                .ok_or(invalid("a list modification naming no stored reference"))?;
+            let pic = self.find(n, key.0, key.1);
+            let inferred = pic.is_some_and(|p| self.store(p.slot).is_none_or(|s| s.non_existing));
+            if inferred || (pic.is_none() && !self.midway) {
+                return Err(invalid("a list modification naming no stored reference"));
+            }
             self.place(&mut list, index, pic, key, n);
         }
         list.truncate(active);
         Ok(list)
     }
 
-    /// Puts `pic`, whose number is `key`, at `index` of a list one longer than the slice's
+    /// Puts `pic`, whose number is `key` whether or not it's there, at `index` of a list one longer than the slice's
     /// active references, the entries from there moving down and a later copy of it dropped
     /// (8-37 and 8-38).
     fn place(
         &self,
         list: &mut Vec<Option<Pic>>,
         index: usize,
-        pic: Pic,
+        pic: Option<Pic>,
         key: (bool, i64),
         n: &Numbering,
     ) {
-        list.insert(index, Some(pic));
+        list.insert(index, pic);
         list.pop();
         let mut kept = index + 1;
         for at in index + 1..list.len() {

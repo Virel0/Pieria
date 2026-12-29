@@ -192,22 +192,22 @@ impl Dpb {
     }
 
     /// One memory management control operation (8.2.5.4), `this` being the picture just
-    /// decoded. Gives whether it marked that picture long-term (operation 6).
+    /// decoded. Gives whether it marked that picture long-term (operation 6). In a stream that
+    /// started midway, one unmarking a picture that isn't there names one from before the start,
+    /// and does nothing.
     fn operation(&mut self, op: Mmco, n: &Numbering, this: Pic) -> Result<bool, Error> {
         let short = |d: u32| n.current() - i64::from(d) - 1;
         match op {
-            Mmco::UnmarkShortTerm(d) => {
-                let pic = self
-                    .find(n, false, short(d))
-                    .ok_or(invalid("operation 1 naming no short-term reference"))?;
-                self.set_marking(pic, None);
-            }
-            Mmco::UnmarkLongTerm(number) => {
-                let pic = self
-                    .find(n, true, i64::from(number))
-                    .ok_or(invalid("operation 2 naming no long-term reference"))?;
-                self.set_marking(pic, None);
-            }
+            Mmco::UnmarkShortTerm(d) => match self.find(n, false, short(d)) {
+                Some(pic) => self.set_marking(pic, None),
+                None if self.midway => {}
+                None => return Err(invalid("operation 1 naming no short-term reference")),
+            },
+            Mmco::UnmarkLongTerm(number) => match self.find(n, true, i64::from(number)) {
+                Some(pic) => self.set_marking(pic, None),
+                None if self.midway => {}
+                None => return Err(invalid("operation 2 naming no long-term reference")),
+            },
             Mmco::ShortTermToLongTerm(d, idx) => {
                 self.long_term_index(idx)?;
                 let pic = self

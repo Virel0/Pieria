@@ -173,7 +173,7 @@ impl Current {
 ///
 /// A stream may start at a picture that isn't IDR, as broadcasts do at a recovery point: the
 /// pictures before it are missing, so lists may hold "no reference picture" where they would
-/// be. Nothing it holds grows with the stream: at most [`MOST_SLOTS`] pictures and lists of
+/// be, and until the next IDR picture, operations unmarking them do nothing. Nothing it holds grows with the stream: at most [`MOST_SLOTS`] pictures and lists of
 /// 32. A call that fails leaves the buffer as it was before it, and a picture whose end fails
 /// is dropped, neither stored nor output.
 #[derive(Debug, Clone, Default)]
@@ -187,6 +187,9 @@ pub struct Dpb {
     /// `MaxLongTermFrameIdx`: None is "no long-term frame indices".
     max_long_term_frame_idx: Option<u32>,
     current: Option<Current>,
+    /// Whether the stream started at a picture that isn't IDR and has had none since: the
+    /// pictures before its start are missing, and it may still name them.
+    midway: bool,
     /// The slot of the last picture, when it was a first field, which the next may pair with.
     first_field: Option<usize>,
     /// The most frames the buffer holds, below its sequence's size, as a decoder asked
@@ -240,6 +243,11 @@ impl Dpb {
             self.finish_first_field(&mut output);
         }
         self.first_field = None;
+        if slice.idr {
+            self.midway = false;
+        } else if self.prev_ref_frame_num.is_none() && self.stored().next().is_none() {
+            self.midway = true;
+        }
         self.activate(slice, params, &mut output)?;
         if paired.is_none()
             && !slice.idr
@@ -351,8 +359,8 @@ impl Dpb {
     /// longer needed, and stores it (C.4.4 and C.4.5), giving the pictures put out, in order.
     ///
     /// Refused, and the picture dropped: no picture begun; memory management operations
-    /// naming pictures that aren't stored as they say, or long-term indices past the most the
-    /// stream allows; more reference frames than `max_num_ref_frames`; a buffer too full of
+    /// naming pictures that aren't stored as they say (but for ones before the stream's start),
+    /// or long-term indices past the most the stream allows; more reference frames than `max_num_ref_frames`; a buffer too full of
     /// reference pictures to store it.
     pub fn end_picture(&mut self) -> Result<Vec<Output>, Error> {
         let Some(current) = self.current.take() else {
@@ -377,6 +385,7 @@ impl Dpb {
             self.mark(current)?;
         }
         let resets = current.resets();
+        self.midway &= !resets;
         if resets && let Some(store) = self.store_mut(current.slot) {
             store.frame_num = 0;
             store.set_order(field, current.order.after_reset());
