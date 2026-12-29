@@ -268,12 +268,6 @@ impl<'a> From<&'a mut pieria_mpeg4::Decoder> for Engine<'a> {
     }
 }
 
-impl<'a> From<&'a mut pieria_vp8::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_vp8::Decoder) -> Self {
-        Self::Vp8(Vp8::new(decoder))
-    }
-}
-
 impl<'a> From<&'a mut pieria_vp9::Decoder> for Engine<'a> {
     fn from(decoder: &'a mut pieria_vp9::Decoder) -> Self {
         Self::Vp9(Box::new(Vp9::new(decoder)))
@@ -310,11 +304,7 @@ impl<'a> CpuDecoder<'a> {
         match &mut self.engine {
             Engine::H264(d, _) => d.set_in_place(true),
             Engine::H265(d, _) => d.set_in_place(true),
-            Engine::Av1(_)
-            | Engine::Mpeg2(_)
-            | Engine::Mpeg4(_)
-            | Engine::Vp8(_)
-            | Engine::Vp9(_) => return,
+            _ => return,
         }
         self.in_place = true;
     }

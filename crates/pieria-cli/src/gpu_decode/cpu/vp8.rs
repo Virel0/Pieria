@@ -4,7 +4,7 @@
 use pieria_gpu::decode::{Codec, Format, Stats};
 use pieria_vp8::{DecodeError, Decoder};
 
-use super::{frame, stopped, unwritten};
+use super::{Engine, frame, stopped, unwritten};
 use crate::gpu_decode::Sink;
 use crate::gpu_decode::run::Stopped;
 
@@ -13,6 +13,12 @@ pub(crate) struct Vp8<'a> {
     decoder: &'a mut Decoder,
     /// The first frame's format, once it's out.
     format: Option<Format>,
+}
+
+impl<'a> From<&'a mut Decoder> for Engine<'a> {
+    fn from(decoder: &'a mut Decoder) -> Self {
+        Self::Vp8(Vp8::new(decoder))
+    }
 }
 
 impl<'a> Vp8<'a> {

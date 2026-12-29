@@ -1,11 +1,16 @@
 //! The loops that vector instructions take over (`docs/decisions/simd.md`): interpolation, the
 //! inverse transform and the loop filter, each beside its twin in plain Rust. The kernels are written
-//! once ([`kernels`]) over the few instructions a file for each architecture names.
+//! once ([`interpolation`], [`residue`], [`edges`]) over the few instructions a file for each
+//! architecture names.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-mod kernels;
+mod edges;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod interpolation;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod residue;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 mod window;
 #[cfg(target_arch = "x86_64")]
@@ -63,14 +68,14 @@ pub(crate) struct Block<'a> {
 /// line has the samples [`read`] says.
 pub(crate) fn interpolate(block: Block<'_>, ways: [bool; 2]) {
     either!(
-        kernels::interpolate(block, ways),
+        interpolation::interpolate(block, ways),
         interpolate_twin(block, ways)
     )
 }
 
 /// [`interpolate`] for two blocks of one size, at most 8 samples wide, and by the same filters.
 pub(crate) fn interpolate_two(blocks: [Block<'_>; 2], ways: [bool; 2]) {
-    either!(kernels::interpolate_two(blocks, ways), {
+    either!(interpolation::interpolate_two(blocks, ways), {
         for block in blocks {
             interpolate_twin(block, ways);
         }
@@ -125,7 +130,7 @@ pub(crate) fn interpolate_twin(block: Block<'_>, [across, down]: [bool; 2]) {
 /// other.
 pub(crate) fn add_two(blocks: &[[i16; 16]; 2], plane: &mut [u8], at: usize, stride: usize) {
     either!(
-        kernels::add_two(blocks, plane, at, stride),
+        residue::add_two(blocks, plane, at, stride),
         add_two_twin(blocks, plane, at, stride)
     )
 }
@@ -139,7 +144,7 @@ pub(crate) fn add_two_twin(blocks: &[[i16; 16]; 2], plane: &mut [u8], at: usize,
 /// The same for one block.
 pub(crate) fn add_one(block: &[i16; 16], plane: &mut [u8], at: usize, stride: usize) {
     either!(
-        kernels::add_one(block, plane, at, stride),
+        residue::add_one(block, plane, at, stride),
         transform::add(block, plane, at, stride)
     )
 }
@@ -148,7 +153,7 @@ pub(crate) fn add_one(block: &[i16; 16], plane: &mut [u8], at: usize, stride: us
 /// `firsts`, aren't 0.
 pub(crate) fn add_firsts_4(firsts: &[i16; 4], plane: &mut [u8], at: usize, stride: usize) {
     either!(
-        kernels::add_firsts_4(firsts, plane, at, stride),
+        residue::add_firsts_4(firsts, plane, at, stride),
         transform::add_firsts(firsts, plane, at, stride)
     )
 }
@@ -156,7 +161,7 @@ pub(crate) fn add_firsts_4(firsts: &[i16; 4], plane: &mut [u8], at: usize, strid
 /// The same for two blocks.
 pub(crate) fn add_firsts_2(firsts: &[i16; 2], plane: &mut [u8], at: usize, stride: usize) {
     either!(
-        kernels::add_firsts_2(firsts, plane, at, stride),
+        residue::add_firsts_2(firsts, plane, at, stride),
         transform::add_firsts(firsts, plane, at, stride)
     )
 }
@@ -187,14 +192,14 @@ impl EdgeLimits {
 /// The normal filter along the level edge of the luma above the 16 samples of `plane` from `at` on.
 pub(crate) fn level_16(plane: &mut [u8], at: usize, stride: usize, k: &EdgeLimits) {
     either!(
-        kernels::level_16(plane, at, stride, k),
+        edges::level_16(plane, at, stride, k),
         loopfilter::edge(plane, at, (stride, 1), 16, k)
     )
 }
 
 /// The same for the 8 samples of each of the planes of chroma.
 pub(crate) fn level_8([u, v]: [&mut [u8]; 2], at: usize, stride: usize, k: &EdgeLimits) {
-    either!(kernels::level_8([u, v], at, stride, k), {
+    either!(edges::level_8([u, v], at, stride, k), {
         loopfilter::edge(u, at, (stride, 1), 8, k);
         loopfilter::edge(v, at, (stride, 1), 8, k);
     })
@@ -205,7 +210,7 @@ pub(crate) fn upright_16(plane: &mut [u8], at: usize, stride: usize, k: &EdgeLim
     either!(
         {
             let (parts, ats) = halves(plane, at, stride);
-            kernels::upright(parts, ats, stride, k)
+            edges::upright(parts, ats, stride, k)
         },
         loopfilter::edge(plane, at, (1, stride), 16, k)
     )
@@ -213,7 +218,7 @@ pub(crate) fn upright_16(plane: &mut [u8], at: usize, stride: usize, k: &EdgeLim
 
 /// The same for the 8 samples of each of the planes of chroma.
 pub(crate) fn upright_8([u, v]: [&mut [u8]; 2], at: usize, stride: usize, k: &EdgeLimits) {
-    either!(kernels::upright([u, v], [at; 2], stride, k), {
+    either!(edges::upright([u, v], [at; 2], stride, k), {
         loopfilter::edge(u, at, (1, stride), 8, k);
         loopfilter::edge(v, at, (1, stride), 8, k);
     })
@@ -222,7 +227,7 @@ pub(crate) fn upright_8([u, v]: [&mut [u8]; 2], at: usize, stride: usize, k: &Ed
 /// The simple filter along a level edge, as [`level_16`].
 pub(crate) fn simple_level(plane: &mut [u8], at: usize, stride: usize, limit: u8) {
     either!(
-        kernels::simple_level(plane, at, stride, limit),
+        edges::simple_level(plane, at, stride, limit),
         loopfilter::simple_edge(plane, at, (stride, 1), limit)
     )
 }
@@ -232,7 +237,7 @@ pub(crate) fn simple_upright(plane: &mut [u8], at: usize, stride: usize, limit: 
     either!(
         {
             let (parts, ats) = halves(plane, at, stride);
-            kernels::simple_upright(parts, ats, stride, limit)
+            edges::simple_upright(parts, ats, stride, limit)
         },
         loopfilter::simple_edge(plane, at, (1, stride), limit)
     )
