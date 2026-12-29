@@ -154,7 +154,10 @@ pub(crate) fn open_decoder<'g>(
         Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(device, limits))),
         Codec::Vc1 => return Err(Failure::new(4, "Vulkan Video doesn't decode VC-1").into()),
         // Always decoded on the processor (`cpu::chosen`).
-        Codec::Mpeg2 => return Err(Failure::new(4, "Vulkan Video doesn't decode MPEG-2").into()),
+        Codec::Mpeg2 | Codec::Mpeg4 => {
+            let what = "Vulkan Video doesn't decode MPEG-2 or MPEG-4 Part 2";
+            return Err(Failure::new(4, what).into());
+        }
         Codec::Vp9 => Decoder::Vp9(Box::new(gpu.vp9_decoder(device, limits))),
     })
 }

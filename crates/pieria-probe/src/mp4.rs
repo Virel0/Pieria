@@ -336,6 +336,13 @@ pub fn entry_colour(e: &Entry) -> Option<Colour> {
     with_vpcc(e.atom(b"colr").and_then(colr), vpcc(e))
 }
 
+/// The setup data an entry's `esds` holds, if any.
+fn setup(e: &Entry) -> Vec<u8> {
+    e.atom(b"esds")
+        .and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info)
+        .unwrap_or_default()
+}
+
 fn video_details(
     codec: &Codec,
     t: &Track,
@@ -352,12 +359,9 @@ fn video_details(
             video::vp9(frame, entry_colour(e)).or_else(|| vpcc(e).as_ref().map(video::vp9_config))
         }
         Codec::Mpeg1Video | Codec::Mpeg2Video => {
-            let setup = e
-                .atom(b"esds")
-                .and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info)
-                .unwrap_or_default();
-            video::mpeg2(&[setup.as_slice(), frame.unwrap_or_default()].concat())
+            video::mpeg2(&[setup(e).as_slice(), frame.unwrap_or_default()].concat())
         }
+        Codec::Mpeg4Part2 => video::mpeg4(&setup(e)),
         _ => None,
     }
     .unwrap_or_default();

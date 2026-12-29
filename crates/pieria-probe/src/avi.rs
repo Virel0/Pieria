@@ -221,6 +221,9 @@ fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u
         Codec::Mpeg1Video | Codec::Mpeg2Video => {
             video::mpeg2(&[b.extra.as_slice(), frame.unwrap_or_default()].concat())
         }
+        Codec::Mpeg4Part2 => {
+            video::mpeg4(&b.extra).or_else(|| video::mpeg4(frame.unwrap_or_default()))
+        }
         _ => None,
     }
     .unwrap_or_default();

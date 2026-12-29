@@ -10,7 +10,7 @@ Pieria already has, with no codec of its own:
   bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
   `hevc-cpu-path.md`, `av1-cpu-path.md`), VP9 there where no GPU decodes it (`vp9-cpu-path.md`), MPEG-2 there unless
-  VA-API encodes and decodes it, and
+  VA-API encodes and decodes it, MPEG-4 Part 2 always there (`mpeg4-part2-decoder.md`), and
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
   always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
@@ -216,10 +216,10 @@ Pieria already has, with no codec of its own:
 - **A picture size, pixel shape or bit depth that changes** part way (Decided 2026-12-25) stops the
   run with status 4 on every encoder; the segments before it stand. The size and shape are the
   source's, read from the headers each picture is coded under, as scaled pictures all come out of one
-  size. The shape is compared only where the container doesn't give one, and for H.264, H.265 and
-  MPEG-2; VC-1's headers aren't followed.
-- **AVI**: H.264 and H.265, with the presentation times `pieria remux` works out for a copy, as
-  AVI stores none, and the parameter sets from the stream's setup data or its first keyframe.
+  size. The shape is compared only where the container doesn't give one, and for H.264, H.265, MPEG-2 and
+  MPEG-4 Part 2; VC-1's headers aren't followed.
+- **AVI**: H.264, H.265 and MPEG-4 Part 2, with the presentation times worked out as `avi-copy.md`
+  says, as AVI stores none, and the headers from the stream's setup data or its first keyframe.
   Its audio becomes AAC, FLAC or ALAC, or is copied, as from Matroska. Decided 2026-12-25: it
   starts at its stream's `dwStart`, and later sound is placed by the count of samples or frames
   (`audio-decoding.md`), as AVI gives no times: frames that don't decode leave silence for as
@@ -463,12 +463,12 @@ Pieria already has, with no codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
-transport streams, program streams and AVI, video other than H.264 and H.265 in transport streams
-and AVI but for MPEG-2 in transport streams, video other than MPEG-1 and MPEG-2 in program streams,
-MPEG-1 or MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-1, MPEG-2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+transport streams, program streams and AVI, video other than H.264, H.265 and MPEG-2 in transport streams, and
+other than H.264, H.265 and MPEG-4 Part 2 in AVI, video other than MPEG-1 and MPEG-2 in program streams,
+MPEG-1 or MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder or under
-`auto` (for MPEG-2 and 10-bit H.264, where the encoder's GPU isn't a Vulkan device; another size or
+`auto` (for MPEG-2, MPEG-4 Part 2 and 10-bit H.264, where the encoder's GPU isn't a Vulkan device; another size or
 bit depth of other H.264 and of H.265 only needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport or program stream, Matroska output from

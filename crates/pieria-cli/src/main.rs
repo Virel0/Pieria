@@ -39,11 +39,11 @@
 //! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
 //! into JPEG sheets (see [`trickplay`]), and `pieria black-frames FILE` measures how much of each
 //! second's picture is black over a window of a video (see [`black_frames`]); both decode on a
-//! GPU, or MPEG-2, where asked or without a GPU H.264, H.265 and AV1, and where no GPU decodes
+//! GPU, or MPEG-2 and MPEG-4 Part 2, where asked or without a GPU H.264, H.265 and AV1, and where no GPU decodes
 //! it VP9, on the processor ([`stills`]).
 //!
 //! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim`, `nmr`, and
-//! `trickplay` and `black-frames` on MPEG-2, work on as many threads as the machine has cores
+//! `trickplay` and `black-frames` on MPEG-2 and MPEG-4 Part 2, work on as many threads as the machine has cores
 //! free when they start (`Threads::free`), so a job takes every core of an idle machine and fewer
 //! when other work is running; `loudness` takes at most 4, as its measuring bounds it. Where the
 //! system doesn't report free processors (no `/proc`), `Threads::free` gives what the processor

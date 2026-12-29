@@ -1,14 +1,14 @@
 //! A video stream's keyframes, where a copy can start, with the times they're shown. AVI stores
 //! no presentation times: an H.264 keyframe that isn't IDR, or an HEVC one that may have leading
-//! pictures (any but IDR and BLA pictures without them), may be shown after frames decoded
-//! later, so its time is worked out from the order counts of the frames after it
-//! ([`FrameOrder`]); any other keyframe is shown at its decode time.
+//! pictures (any but IDR and BLA pictures without them), or an MPEG-4 Part 2 one, may be shown after
+//! frames decoded later, so its time is worked out from the frames after it ([`FrameOrder`]); any
+//! other keyframe is shown at its decode time.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
-use pieria_headers::nal;
+use pieria_headers::{mpeg4, nal};
 
 use crate::{
-    Avi, Entry, Format, FrameOrder, Index, Timeline, VideoCodec, is_keyframe, video_codec,
+    Avi, Entry, Format, FrameOrder, Index, Timeline, Unpacker, VideoCodec, is_keyframe, video_codec,
 };
 
 /// How much of a frame to read to find its first slice header: past the parameter sets and SEI
@@ -52,7 +52,7 @@ pub fn keyframes<S: Source + ?Sized>(
     };
     let ordered = match &s.format {
         Format::Video(b) => match video_codec(b.compression) {
-            codec @ (VideoCodec::H264 | VideoCodec::Hevc) => Some(codec),
+            codec @ (VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::Mpeg4Part2) => Some(codec),
             _ => None,
         },
         _ => None,
@@ -106,7 +106,8 @@ pub fn keyframes<S: Source + ?Sized>(
 /// data: the stream's setup data when it holds every kind (H.264's sequence and picture
 /// parameter sets, HEVC's video ones too); else the start of its first keyframe, up to its
 /// first slice, where encoders that write no setup data put them; else the setup data as it is.
-/// A copy and the keyframes listed start from the same sets.
+/// For MPEG-4 Part 2, the setup data where it holds the layer's header, else the headers before the
+/// first keyframe's picture. A copy and the keyframes listed start from the same sets.
 pub fn parameter_sets<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
@@ -124,6 +125,21 @@ pub fn parameter_sets<S: Source + ?Sized>(
         return Ok(Vec::new());
     };
     let codec = video_codec(b.compression);
+    let first = || {
+        let mut entries = entries.iter();
+        entries.find(|e| e.size > 0 && e.keyframe != Some(false))
+    };
+    if codec == VideoCodec::Mpeg4Part2 {
+        let mut setup = b.extra.clone();
+        if mpeg4::find_layer(&setup).is_none()
+            && let Some(e) = first()
+        {
+            setup = prefix(source, e, codec, limits)?;
+            let picture = mpeg4::pictures(&setup).next();
+            setup.truncate(picture.map_or(0, |(at, _)| at));
+        }
+        return Ok(setup);
+    }
     let kinds: &[u8] = match codec {
         VideoCodec::Hevc => &[32, 33, 34],
         _ => &[7, 8],
@@ -140,17 +156,14 @@ pub fn parameter_sets<S: Source + ?Sized>(
     if kinds.iter().all(|&k| has(k)) {
         return Ok(b.extra.clone());
     }
-    match entries
-        .iter()
-        .find(|e| e.size > 0 && e.keyframe != Some(false))
-    {
+    match first() {
         Some(e) => prefix(source, e, codec, limits),
         None => Ok(b.extra.clone()),
     }
 }
 
-/// The start of a frame's data, enough to reach its first slice header: HEVC's for HEVC, else
-/// H.264's.
+/// The start of a frame's data, enough to reach its first slice header, or MPEG-4 Part 2's picture:
+/// HEVC's for HEVC, else H.264's.
 fn prefix<S: Source + ?Sized>(
     source: &S,
     e: &Entry,
@@ -162,6 +175,7 @@ fn prefix<S: Source + ?Sized>(
     read_exact_at(source, e.offset, &mut data)?;
     let sliced = match codec {
         VideoCodec::Hevc => hevc_first_slice(&data).is_some(),
+        VideoCodec::Mpeg4Part2 => mpeg4::pictures(&data).next().is_some(),
         _ => first_slice(&data).is_some(),
     };
     if u64::from(e.size) > PREFIX && !sliced {
@@ -193,13 +207,19 @@ fn hevc_first_slice(data: &[u8]) -> Option<u8> {
 }
 
 /// Whether the frame of `codec` starting with `data` is shown before every frame decoded after
-/// it: an H.264 IDR picture, or an HEVC IDR or BLA picture without leading pictures.
+/// it: an H.264 IDR picture, or an HEVC IDR or BLA picture without leading pictures. MPEG-4 Part 2's
+/// frames don't say.
 fn shown_when_decoded(codec: VideoCodec, data: &[u8]) -> bool {
     match codec {
         VideoCodec::Hevc => matches!(hevc_first_slice(data), Some(BLA_N_LP | IDR_N_LP)),
+        VideoCodec::Mpeg4Part2 => false,
         _ => starts_idr(data),
     }
 }
+
+/// The most frames read to find when an MPEG-4 Part 2 keyframe is shown: past the B-frames any
+/// encoder puts between two references.
+const MOST_BETWEEN: usize = 32;
 
 /// When the first of `frames` (each with its decode time) is shown, by the order counts of the
 /// frames from it on, as a copy starting at it puts them out; None if it isn't out within the
@@ -217,18 +237,33 @@ fn shown_at<S: Source + ?Sized>(
     let Some(mut order) = FrameOrder::new(codec, setup, *limits) else {
         return Ok(None);
     };
-    let most = order.window().saturating_mul(2).saturating_add(2);
+    let mut packed = (codec == VideoCodec::Mpeg4Part2).then(|| Unpacker::new(setup));
+    let most = match packed {
+        // All the B-frames shown before it come first, and the stream doesn't say how many.
+        Some(_) => MOST_BETWEEN,
+        None => order.window().saturating_mul(2).saturating_add(2),
+    };
     for &(e, decode) in frames.iter().take(most) {
-        let data = prefix(source, e, codec, limits)?;
-        if let Some(&(_, at)) = order.push(decode, &data).iter().find(|(d, _)| *d == first) {
+        let shown = match &mut packed {
+            None => order.push(decode, &prefix(source, e, codec, limits)?),
+            // Its frames may lie anywhere in it.
+            Some(p) => {
+                let chunk = p.take(decode, crate::read_chunk(source, e, limits)?, false);
+                let frames = chunk.iter();
+                frames.flat_map(|f| order.push(f.decode, &f.data)).collect()
+            }
+        };
+        if let Some(&(_, at)) = shown.iter().find(|(d, _)| *d == first) {
             return Ok(Some(at));
         }
     }
-    Ok(order
-        .finish()
+    let rest = packed.as_mut().map(Unpacker::finish).unwrap_or_default();
+    let mut shown: Vec<(u64, u64)> = rest
         .iter()
-        .find(|(d, _)| *d == first)
-        .map(|&(_, at)| at))
+        .flat_map(|f| order.push(f.decode, &f.data))
+        .collect();
+    shown.extend(order.finish());
+    Ok(shown.iter().find(|(d, _)| *d == first).map(|&(_, at)| at))
 }
 
 #[cfg(test)]

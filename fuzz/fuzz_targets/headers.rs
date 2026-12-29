@@ -5,8 +5,8 @@
 //! units; builds MP4's dac3, dec3, dOps, dfLa and esds boxes from them, each of which must read
 //! back as what it was built from; splits them into NAL units, by start codes and by length
 //! prefixes, read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
-//! are read; writes an HEVC configuration record from the units, which must read back as what
-//! it was written from; and reads them as an SEI payload and an AV1 metadata OBU for HDR light.
+//! are read; reads them as MPEG-4 Part 2's headers and pictures; writes an HEVC configuration
+//! record from the units, which must read back as what it was written from; and reads them as an SEI payload and an AV1 metadata OBU for HDR light.
 //! Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
 
@@ -16,7 +16,7 @@ use libfuzzer_sys::fuzz_target;
 use pieria_fmp4::setup;
 use pieria_headers::{
     aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hdr, hevc,
-    lpcm_bluray, mpeg2, nal, opus, truehd, vorbis, vp9,
+    lpcm_bluray, mpeg2, mpeg4, nal, opus, truehd, vorbis, vp9,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -24,6 +24,10 @@ fuzz_target!(|data: &[u8]| {
     let _ = hdr::av1_light(5, data);
     for kind in [*b"mdcv", *b"clli", *b"SmDm", *b"CoLL"] {
         let _ = hdr::mp4_light(kind, data);
+    }
+    let layer = mpeg4::find_layer(data);
+    for (at, _) in mpeg4::pictures(data) {
+        let _ = layer.is_some_and(|l| l.coded(&data[at..]));
     }
     if let Ok(c) = vp9::parse_vp_config(data) {
         assert!(c.profile <= 3 && matches!(c.bit_depth, 8 | 10 | 12));

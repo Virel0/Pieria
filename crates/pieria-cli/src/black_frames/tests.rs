@@ -70,8 +70,13 @@ fn ffmpeg_windows(name: &str) -> Vec<(String, String, Vec<Second>)> {
 #[test]
 fn measures_the_frames_ffmpeg_measures() {
     // Each frame's black share names it, so equal values mean the same frames were measured.
-    for name in ["mpeg2-share-96x64.mkv", "mpeg2-share-96x64.ts"] {
-        for (start, length, want) in ffmpeg_windows("mpeg2-share-96x64.blackframe") {
+    for (name, like) in [
+        ("mpeg2-share-96x64.mkv", "mpeg2-share-96x64"),
+        ("mpeg2-share-96x64.ts", "mpeg2-share-96x64"),
+        ("mpeg4-share-96x64.mkv", "mpeg4-share-96x64"),
+        ("mpeg4-share-96x64.avi", "mpeg4-share-96x64"),
+    ] {
+        for (start, length, want) in ffmpeg_windows(&format!("{like}.blackframe")) {
             let mut command = vec![file(name)];
             command.extend(args(&format!("--start {start} --length {length}")));
             let report = measure(&options(&command).unwrap()).unwrap();

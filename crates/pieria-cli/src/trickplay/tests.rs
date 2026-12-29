@@ -95,6 +95,36 @@ fn takes_the_keyframes_ffmpeg_takes_and_tiles_them() {
 }
 
 #[test]
+fn takes_an_avi_files_keyframes_where_they_are_shown() {
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-avi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 2 --columns 4 --rows 2",
+    ))
+    .unwrap();
+    o.dir = dir.clone();
+    // ffprobe: every sixth frame of 0.2 s is a keyframe, and the last. The AVI file's chunks are packed as DivX packs them.
+    for name in ["mpeg4-share-96x64.mkv", "mpeg4-share-96x64.avi"] {
+        o.input = file(name);
+        let index = make(&o).unwrap();
+        assert_eq!(index.times, [0.0, 2.4, 4.8, 7.2, 9.6, 11.8], "{name}");
+        assert_eq!((index.sheets, index.decoder), (1, "cpu"), "{name}");
+        // Frame n's top 7n mod 100 percent is black, and the rest white.
+        let sheet = std::fs::read(dir.join("0.jpg")).unwrap();
+        let back = pieria_jpeg::check::decode(&sheet).unwrap();
+        for (n, frame) in [0, 12, 24, 36, 48, 59].into_iter().enumerate() {
+            let column = n % 4 * 48 + 24;
+            let black = (0..32)
+                .filter(|y| back.planes[0][(n / 4 * 32 + y) * 192 + column] < 128)
+                .count();
+            let want = 7 * frame % 100 * 32 / 100;
+            assert!(black.abs_diff(want) <= 1, "{name}: {n}: {black} rows");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn makes_a_program_streams_previews_as_the_transport_streams() {
     let name = "mpeg2-keys-96x64.ts";
     let path = as_program_stream(name, "trickplay");

@@ -57,7 +57,7 @@ enum Split {
         dropped: &'static [u8],
     },
     /// The frame, whole, unless it has no bytes: an AV1 temporal unit, a VP9 frame or
-    /// superframe, or an MPEG-2 frame.
+    /// superframe, or an MPEG-2 or MPEG-4 Part 2 frame.
     Av1,
     /// Units after start codes (VC-1's Advanced profile, annex E, and transport streams' H.264
     /// and HEVC), less those of the types listed (HEVC's).
@@ -81,9 +81,8 @@ fn unsupported(what: &'static str) -> Error {
 
 impl Elementary {
     /// The video stream `stream` (of the probe's report of `file`) as its elementary stream.
-    /// Refused: a stream that isn't H.264, HEVC, AV1, VC-1 or VP9 video, VC-1 other than in
-    /// Matroska, a Dolby Vision track without a
-    /// base layer to show alone, an H.264 or HEVC track without a configuration record that
+    /// Refused: video in a codec Pieria doesn't decode, VC-1 other than in Matroska, a Dolby Vision
+    /// track without a base layer to show alone, an H.264 or HEVC track without a configuration record that
     /// reads, an AV1 track whose record doesn't read, an MP4 track with more than one sample
     /// description, and a track of an AVI file, whose parameter sets [`Elementary::read`] reads.
     /// Units of no bytes in the record are left out.
@@ -170,9 +169,10 @@ impl Elementary {
             // are; VP9 has no setup data a decoder needs.
             Codec::Vp9 => (Split::Av1, Vec::new()),
             Codec::Mpeg1Video | Codec::Mpeg2Video => mpeg2(file, id)?,
+            Codec::Mpeg4Part2 => mpeg4(file, id)?,
             _ => {
                 return Err(unsupported(
-                    "decoding video other than H.264, HEVC, AV1, VC-1, VP9, MPEG-1 or MPEG-2",
+                    "decoding video other than H.264, HEVC, AV1, VC-1, VP9, MPEG-1, MPEG-2 or MPEG-4 Part 2",
                 ));
             }
         };
@@ -186,8 +186,8 @@ impl Elementary {
     }
 
     /// [`Elementary::new`] for any file: an AVI file's parameter sets are read from `source`,
-    /// its H.264 or HEVC stream's own setup data or its first keyframe. Other video in AVI is
-    /// refused.
+    /// its H.264, HEVC or MPEG-4 Part 2 stream's own setup data or its first keyframe. Other video in
+    /// AVI is refused.
     pub fn read<S: Source + ?Sized>(
         source: &S,
         file: &File<'_>,
@@ -200,13 +200,21 @@ impl Elementary {
         let hevc = match stream.codec {
             Codec::H264 => false,
             Codec::Hevc => true,
+            Codec::Mpeg4Part2 => false,
             _ => {
                 return Err(unsupported(
-                    "decoding video other than H.264 or HEVC from AVI",
+                    "decoding video other than H.264, HEVC or MPEG-4 Part 2 from AVI",
                 ));
             }
         };
         let sets = crate::input::avi::parameter_sets(source, avi, index, stream.id, limits)?;
+        if stream.codec == Codec::Mpeg4Part2 {
+            return Ok(Self {
+                split: Split::Av1,
+                config: Some(sets).filter(|s| !s.is_empty()).into_iter().collect(),
+                tick: tick(file, stream.id)?,
+            });
+        }
         // Sets read from the first keyframe come with the start of its first slice, which is its
         // frame's to give.
         let is_set = |unit: &&[u8]| {
@@ -299,6 +307,31 @@ fn mpeg2(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
     let track = mkv.tracks.iter().find(|t| t.number == id);
     let header = track.map(|t| t.codec_private.clone());
     Ok((Split::Av1, header.into_iter().collect()))
+}
+
+/// How MPEG-4 Part 2 track `id` of a Matroska or MP4 file is split, and the headers before its
+/// first picture: Matroska's private data, after the `BITMAPINFOHEADER` of a track made from AVI, or the
+/// setup data of MP4's `esds`. A file whose frames hold them needs none here.
+fn mpeg4(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
+    let stored = crate::ts::config(file, id, b"esds").unwrap_or_default();
+    let config = match file {
+        File::Matroska(mkv) => {
+            let track = mkv.tracks.iter().find(|t| t.number == id);
+            track
+                .and_then(crate::input::vfw::vfw_mpeg4)
+                .unwrap_or(stored)
+        }
+        File::Mp4(_) if stored.is_empty() => stored,
+        File::Mp4(_) => pieria_headers::esds::parse_esds(&stored)?
+            .decoder_specific_info
+            .unwrap_or_default(),
+        File::Avi(..) | File::Ts(_) | File::Ps(_) => {
+            return Err(unsupported(
+                "decoding MPEG-4 Part 2 from a transport or program stream",
+            ));
+        }
+    };
+    Ok((Split::Av1, vec![config]))
 }
 
 /// HEVC `units` but those of the types in `dropped`.

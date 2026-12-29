@@ -377,6 +377,7 @@ dependencies = [
  "pieria-mp3",
  "pieria-mp4",
  "pieria-mpeg2",
+ "pieria-mpeg4",
  "pieria-nvenc",
  "pieria-opus",
  "pieria-probe",

@@ -27,6 +27,17 @@ ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,
 # shellcheck disable=SC2086
 ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 
+# The same frames as MPEG-4 Part 2 in Matroska and AVI, packed there as DivX packs them. AVI stores no
+# times, and those ffmpeg gives its frames are one late, so the Matroska file's windows are the
+# answers for both.
+for name in mpeg4-share-96x64.mkv share.tmp.avi; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
+    -c:v mpeg4 -q:v 4 -g 5 -bf 2 $name
+done
+python3 ../pack_mpeg4.py share.tmp.avi mpeg4-share-96x64.avi 5
+rm share.tmp.avi
+
 # The same frames as H.264 in Matroska, an IDR picture every 5 frames with two B-frames between
 # references: what `black-frames` measures when H.264 is decoded on the processor.
 # shellcheck disable=SC2086
@@ -192,6 +203,7 @@ blackframe_windows() {
   done
 }
 blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
+blackframe_all mpeg4-share-96x64.mkv > mpeg4-share-96x64.blackframe
 blackframe_all h264-share-96x64.mkv > h264-share-96x64.blackframe
 blackframe_all h264-share-10bit-96x64.mkv > h264-share-10bit-96x64.blackframe
 blackframe_all hevc-share-96x64.mkv > hevc-share-96x64.blackframe

@@ -1,5 +1,5 @@
 //! The decoders: a GPU's, through whichever interface takes the stream, or Pieria's H.264,
-//! H.265, AV1 and VP9 decoders on the processor behind the same interface; and Pieria's MPEG-2 decoder
+//! H.265, AV1, VP9 and MPEG-4 Part 2 decoders on the processor behind the same interface; and Pieria's MPEG-2 decoder
 //! on the processor.
 
 use std::cell::RefCell;

@@ -36,6 +36,8 @@
 //!   specification isn't free.
 //! - [`mpeg2`]: MPEG-2 video's sequence header and extensions, learned by observation, as
 //!   ITU-T H.262 is available only behind an account.
+//! - [`mpeg4`]: MPEG-4 Part 2 video's layer header and its pictures' types, learned by observation,
+//!   as its specification isn't free.
 //! - [`vc1`]: VC-1's Advanced profile sequence and entry-point headers, and the Simple and Main
 //!   profiles' sequence metadata (SMPTE ST 421:2013, clause 6 and annexes E, J and L).
 //! - [`vp9`]: VP9 superframes, frame headers, the reference slots and what else persists from
@@ -62,6 +64,7 @@ pub mod latm;
 pub mod lpcm_bluray;
 pub mod lpcm_dvd;
 pub mod mpeg2;
+pub mod mpeg4;
 pub mod nal;
 pub mod opus;
 #[cfg(test)]

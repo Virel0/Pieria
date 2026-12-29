@@ -31,6 +31,7 @@ pub(super) fn summary(
             Codec::Vc1 => "vc1",
             Codec::Vp9 => "vp9",
             Codec::Mpeg2 => "mpeg2",
+            Codec::Mpeg4 => "mpeg4",
         },
         profile_idc: format.profile_idc,
         level_idc: format.level_idc,

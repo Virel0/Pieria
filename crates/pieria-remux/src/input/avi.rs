@@ -2,14 +2,18 @@
 //! presentation times, so H.264's and HEVC's come from their picture order counts
 //! ([`FrameOrder`]): a frame is shown at one of the stream's decode times, and decoded at the
 //! presentation time the frames held back put it at, as for Matroska ([`DecodeTimes`]), so none
-//! is shown before it's decoded. Other video is shown when it's decoded.
+//! is shown before it's decoded. MPEG-4 Part 2's come from its frames' types in the same way, once
+//! chunks that hold several are taken apart ([`Unpacker`]). Other video is shown when it's decoded.
 //! Times are in each stream's ticks of `dwScale / dwRate` seconds, on a clock of `dwRate` ticks
 //! a second.
 
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
-use pieria_avi::{Avi, Format, FrameOrder, Index, Stream, VideoCodec, each_chunk, video_codec};
+use pieria_avi::{
+    Avi, Chunk, Format, FrameOrder, Index, Stream, Unpacked, Unpacker, VideoCodec, each_chunk,
+    video_codec,
+};
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{config, hevc, nal};
 
@@ -60,8 +64,8 @@ fn unit_type(codec: VideoCodec, first: u8) -> u8 {
     }
 }
 
-/// H.264 or HEVC stream `id`'s parameter sets, as Annex B data: its setup data's, else its
-/// first keyframe's, as [`pieria_avi::parameter_sets`] gives them to the keyframes listed too.
+/// H.264 or HEVC stream `id`'s parameter sets, as Annex B data, or MPEG-4 Part 2's headers: its
+/// setup data's, else its first keyframe's, as [`pieria_avi::parameter_sets`] gives them to the keyframes listed too.
 pub(crate) fn parameter_sets<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
@@ -220,6 +224,16 @@ struct Held {
 }
 
 impl Held {
+    /// Holds a frame until its presentation time is known.
+    fn wait(&mut self, decode: u64, keyframe: bool, data: Vec<u8>) {
+        self.frames.push_back(Waiting {
+            decode,
+            pts: None,
+            keyframe,
+            data,
+        });
+    }
+
     /// Notes the presentation times `ready` gives, and hands on the frames from the first in
     /// decode order whose times are known, as soon as their decode times are.
     fn send(
@@ -292,8 +306,60 @@ impl Held {
     }
 }
 
+/// A video stream whose frames may be shown in another order than they're stored.
+struct Ordered {
+    order: FrameOrder,
+    /// For MPEG-4 Part 2, what takes its chunks apart.
+    packed: Option<Unpacker>,
+}
+
+impl Ordered {
+    /// Holds the frames of the chunk `c`, and hands on those whose presentation times are known.
+    fn take(
+        &mut self,
+        c: Chunk,
+        held: &mut Held,
+        each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<ControlFlow<()>, Error> {
+        let Some(packed) = &mut self.packed else {
+            let ready = self.order.push(c.time, &c.data);
+            held.wait(c.time, c.keyframe, length_prefixed(&nal::annex_b(&c.data)));
+            pieria_core::buffers::give(c.data);
+            return held.send(ready, each);
+        };
+        let frames = packed.take(c.time, c.data, c.keyframe);
+        self.hold(frames, held, each)
+    }
+
+    /// The frames left to unpack at the stream's end, likewise.
+    fn unpacked(
+        &mut self,
+        held: &mut Held,
+        each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<ControlFlow<()>, Error> {
+        let frames = self.packed.as_mut().map(Unpacker::finish);
+        self.hold(frames.unwrap_or_default(), held, each)
+    }
+
+    fn hold(
+        &mut self,
+        frames: Vec<Unpacked>,
+        held: &mut Held,
+        each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<ControlFlow<()>, Error> {
+        for f in frames {
+            let ready = self.order.push(f.decode, &f.data);
+            held.wait(f.decode, f.keyframe, f.data);
+            if held.send(ready, each)?.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+}
+
 /// Calls `each` with every frame of `tracks`, from the file's start or from `start`, until the
-/// file ends or `each` says to stop; H.264 and HEVC frames a few frames late, once their
+/// file ends or `each` says to stop; H.264, HEVC and MPEG-4 Part 2 frames a few frames late, once their
 /// presentation times are known, in decode order. A copy from a keyframe leaves out frames shown
 /// before it, and takes the audio shown from the keyframe on, some of which may be stored before
 /// it.
@@ -313,15 +379,16 @@ pub(super) fn each<S: Source + ?Sized>(
     let audio_scale = u64::from(scale(audio));
     let mut order = match (tracks.video, video.and_then(|n| avi.streams.get(n))) {
         (Some(id), Some(s)) => match codec(s) {
-            Some(c @ (VideoCodec::H264 | VideoCodec::Hevc)) => {
+            Some(c @ (VideoCodec::H264 | VideoCodec::Hevc | VideoCodec::Mpeg4Part2)) => {
                 let sets = parameter_sets(source, avi, index, id, limits)?;
-                FrameOrder::new(c, &sets, *limits)
+                let packed = (c == VideoCodec::Mpeg4Part2).then(|| Unpacker::new(&sets));
+                FrameOrder::new(c, &sets, *limits).map(|order| Ordered { order, packed })
             }
             _ => None,
         },
         _ => None,
     };
-    let window = order.as_ref().map_or(0, |o| o.window() as u32);
+    let window = order.as_ref().map_or(0, |o| o.order.window() as u32);
     let ticks = u64::from(scale(video));
     let mut held = Held {
         frames: VecDeque::new(),
@@ -350,22 +417,13 @@ pub(super) fn each<S: Source + ?Sized>(
             pieria_core::buffers::give(c.data);
             ControlFlow::Continue(())
         } else if Some(c.stream) == video {
-            let (ready, data) = match order.as_mut() {
-                Some(o) => {
-                    let ready = o.push(c.time, &c.data);
-                    let converted = length_prefixed(&nal::annex_b(&c.data));
-                    pieria_core::buffers::give(c.data);
-                    (ready, converted)
+            match order.as_mut() {
+                Some(o) => o.take(c, &mut held, each)?,
+                None => {
+                    held.wait(c.time, c.keyframe, c.data);
+                    held.send(vec![(c.time, c.time)], each)?
                 }
-                None => (vec![(c.time, c.time)], c.data),
-            };
-            held.frames.push_back(Waiting {
-                decode: c.time,
-                pts: None,
-                keyframe: c.keyframe,
-                data,
-            });
-            held.send(ready, each)?
+            }
         } else {
             let at = i64::try_from(c.time.saturating_mul(audio_scale)).unwrap_or(i64::MAX);
             each(Packet {
@@ -383,7 +441,15 @@ pub(super) fn each<S: Source + ?Sized>(
     if stopped {
         return Ok(());
     }
-    let rest = order.as_mut().map(FrameOrder::finish).unwrap_or_default();
+    let rest = match order.as_mut() {
+        Some(o) => {
+            if o.unpacked(&mut held, each)?.is_break() {
+                return Ok(());
+            }
+            o.order.finish()
+        }
+        None => Vec::new(),
+    };
     held.finish(rest, each).map(drop)
 }
 

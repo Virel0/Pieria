@@ -1,7 +1,8 @@
 //! A file's video stream read a coded frame at a time, in decode order, with each frame's
 //! presentation time in nanoseconds on the file's timeline and whether it's a keyframe: from
-//! Matroska, MP4, or a transport or program stream, from the start or from a keyframe at or before a time.
+//! Matroska, MP4, AVI ([`avi`]), or a transport or program stream, from the start or from a keyframe at or before a time.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::ops::ControlFlow;
 
@@ -9,12 +10,16 @@ use pieria_core::{Error, Limits};
 use pieria_mkv::Matroska;
 use pieria_mp4::Movie;
 use pieria_probe::{Container, Details, Stream};
-use pieria_remux::Elementary;
+use pieria_remux::{Elementary, Shown, ShownOrder};
 use pieria_ts::TransportStream;
 use pieria_ts::ps::{Picture, ProgramStream, each_picture, each_picture_from};
 
 use crate::gpu_decode::cpu::deep;
 use crate::{Failure, failure, open};
+
+mod avi;
+
+use avi::AviVideo;
 
 /// The codecs stills are decoded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +29,7 @@ pub(crate) enum Codec {
     Av1,
     Vp9,
     Mpeg2,
+    Mpeg4,
 }
 
 /// One coded frame, as the container stores it.
@@ -41,6 +47,7 @@ enum Kind {
     Matroska(Box<Matroska>),
     /// The movie, and the video track's edit list shift in its ticks.
     Mp4(Box<Movie>, i64),
+    Avi(Box<AviVideo>),
     /// The stream, the video's PID, and its first presentation time in 90 kHz ticks.
     Ts(Box<TransportStream>, u16, u64),
     /// The stream, and the video's number in it.
@@ -68,8 +75,7 @@ pub(crate) struct Opened {
     pub(crate) full_range: bool,
     /// The colour matrix the probe found (ITU-T H.273's numbers), if any.
     pub(crate) matrix: Option<u8>,
-    /// For H.264, H.265, AV1 and VP9 from Matroska or MP4: their units as the decoder takes
-    /// them.
+    /// For all but MPEG-2 from Matroska, MP4 or AVI: their units as the decoder takes them.
     pub(crate) elementary: Option<Elementary>,
     /// For H.265 from Matroska or MP4, the highest temporal sub-layer the sequence parameter
     /// sets in its configuration allow (the largest `sps_max_sub_layers_minus1`); none where
@@ -90,9 +96,28 @@ const TS_TYPES: [(u8, Codec); 4] = [
     (0x24, Codec::H265),
 ];
 
+/// The codec of stills from video the probe names `named`; others are refused (status 4).
+fn codec(named: &pieria_probe::Codec) -> Result<Codec, Failure> {
+    Ok(match named {
+        pieria_probe::Codec::H264 => Codec::H264,
+        pieria_probe::Codec::Hevc => Codec::H265,
+        pieria_probe::Codec::Av1 => Codec::Av1,
+        pieria_probe::Codec::Vp9 => Codec::Vp9,
+        // One decoder takes both.
+        pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
+        pieria_probe::Codec::Mpeg4Part2 => Codec::Mpeg4,
+        _ => {
+            return Err(Failure::new(
+                4,
+                "stills come from H.264, H.265, AV1, VP9, MPEG-1, MPEG-2 and MPEG-4 Part 2 video",
+            ));
+        }
+    })
+}
+
 /// Opens the file named `path` for its video stream at `wanted` in the probe's report, or its
 /// first. Refused (status 4): a stream that isn't video, a codec stills aren't decoded from,
-/// and a container other than Matroska, MP4, or a transport or program stream.
+/// and a container other than Matroska, MP4, AVI, or a transport or program stream.
 pub(crate) fn open_video(
     path: &std::ffi::OsString,
     wanted: Option<usize>,
@@ -110,20 +135,7 @@ pub(crate) fn open_video(
     let Details::Video(video) = &stream.details else {
         return Err(Failure::new(4, "the file has no such video stream"));
     };
-    let codec = match stream.codec {
-        pieria_probe::Codec::H264 => Codec::H264,
-        pieria_probe::Codec::Hevc => Codec::H265,
-        pieria_probe::Codec::Av1 => Codec::Av1,
-        pieria_probe::Codec::Vp9 => Codec::Vp9,
-        // One decoder takes both.
-        pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
-        _ => {
-            return Err(Failure::new(
-                4,
-                "stills come from H.264, H.265, AV1, VP9, MPEG-1 and MPEG-2 video",
-            ));
-        }
-    };
+    let codec = codec(&stream.codec)?;
     let start_ns = report.start_ns.unwrap_or(0);
     let (kind, origin_ns) = match report.container {
         Container::Matroska | Container::WebM => {
@@ -136,6 +148,10 @@ pub(crate) fn open_video(
             let track = track.ok_or(Failure::new(5, "the movie has no such track"))?;
             let shift = pieria_remux::edit_shift(&movie, track).map_err(failure)?;
             (Kind::Mp4(Box::new(movie), shift), start_ns)
+        }
+        Container::Avi => {
+            let avi = AviVideo::read(&file, stream.id, limits).map_err(failure)?;
+            (Kind::Avi(Box::new(avi)), start_ns)
         }
         Container::MpegTs => {
             let ts = pieria_ts::read(&file, limits).map_err(failure)?;
@@ -150,7 +166,7 @@ pub(crate) fn open_video(
         _ => {
             return Err(Failure::new(
                 4,
-                "stills come from Matroska, MP4, transport and program streams",
+                "stills come from Matroska, MP4, AVI, transport and program streams",
             ));
         }
     };
@@ -158,11 +174,12 @@ pub(crate) fn open_video(
         (_, Codec::Mpeg2) | (Kind::Ts(..) | Kind::Ps(..), _) => None,
         (Kind::Matroska(mkv), _) => Some(pieria_remux::File::Matroska(mkv)),
         (Kind::Mp4(movie, _), _) => Some(pieria_remux::File::Mp4(movie)),
+        (Kind::Avi(avi), _) => Some(avi.file()),
     }
-    .map(|f| Elementary::new(&f, &stream))
+    .map(|f| Elementary::read(&file, &f, &stream, limits))
     .transpose()
     .map_err(failure)?;
-    if codec == Codec::Mpeg2 && matches!(kind, Kind::Mp4(..)) {
+    if codec == Codec::Mpeg2 && matches!(kind, Kind::Mp4(..) | Kind::Avi(_)) {
         return Err(Failure::new(
             4,
             "stills come from MPEG-1 and MPEG-2 in Matroska, transport and program streams",
@@ -211,7 +228,7 @@ fn own_colour(
         _ if codec != Codec::Vp9 => return video.colour,
         Kind::Matroska(mkv) => pieria_remux::File::Matroska(mkv),
         Kind::Mp4(movie, _) => pieria_remux::File::Mp4(movie),
-        Kind::Ts(..) | Kind::Ps(..) => return video.colour,
+        Kind::Avi(_) | Kind::Ts(..) | Kind::Ps(..) => return video.colour,
     };
     crate::gpu_decode::process::Container::of(&file, stream.id).colour
 }
@@ -305,13 +322,13 @@ impl Opened {
                 .find(|t| t.number == self.stream.id)
                 .map(|t| t.codec_private.clone())
                 .unwrap_or_default(),
-            Kind::Mp4(..) | Kind::Ts(..) | Kind::Ps(..) => Vec::new(),
+            Kind::Mp4(..) | Kind::Avi(_) | Kind::Ts(..) | Kind::Ps(..) => Vec::new(),
         }
     }
 
     /// Calls `each` with every frame, in decode order, from the file's start or, with `from_ns`,
     /// from a keyframe the index places at or before that time (Matroska's cues, MP4's sync
-    /// samples; a program stream's clock stands in for one, and a transport stream has none and
+    /// samples, AVI's marked frames; a program stream's clock stands in for one, and a transport stream has none and
     /// is read from its start), until the file ends
     /// or `each` says to stop.
     pub(crate) fn each_frame(
@@ -323,6 +340,7 @@ impl Opened {
         match &self.kind {
             Kind::Matroska(mkv) => self.matroska(mkv, from_ns, limits, each),
             Kind::Mp4(movie, shift) => self.mp4(movie, *shift, from_ns, limits, each),
+            Kind::Avi(avi) => avi.each_frame(&self.file, from_ns, limits, each),
             Kind::Ts(ts, pid, first) => self.ts(ts, *pid, *first, limits, each),
             Kind::Ps(ps, id) => self.ps(ps, *id, from_ns, limits, each),
         }
@@ -352,13 +370,33 @@ impl Opened {
                 .max(),
             None => None,
         };
+        let mut order = ShownOrder::new(mkv.tracks.iter().find(|t| t.number == id));
+        let stopped = Cell::new(false);
+        let mut hand = |shown: Vec<Shown>| {
+            for f in shown {
+                let coded = Coded {
+                    pts_ns: Some(scaled_ns(f.pts, (scale, 1_000_000_000))),
+                    keyframe: f.keyframe,
+                    data: f.data,
+                };
+                if each(coded)?.is_break() {
+                    stopped.set(true);
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        };
         pieria_mkv::each_frame(&self.file, mkv, &[id], from, limits, |f| {
-            each(Coded {
-                pts_ns: Some(scaled_ns(f.timestamp, (scale, 1_000_000_000))),
+            hand(order.take(Shown {
+                pts: f.timestamp,
                 keyframe: f.keyframe,
                 data: f.data,
-            })
-        })
+            }))
+        })?;
+        if !stopped.get() {
+            let _ = hand(order.finish())?;
+        }
+        Ok(())
     }
 
     fn mp4(
@@ -404,7 +442,7 @@ impl Opened {
                 Codec::H264 => pieria_headers::h264::starts_keyframe(&p.data),
                 Codec::H265 => pieria_headers::hevc::starts_keyframe(&p.data),
                 Codec::Mpeg2 => pieria_headers::mpeg2::starts_keyframe(&p.data),
-                Codec::Av1 | Codec::Vp9 => false,
+                Codec::Av1 | Codec::Vp9 | Codec::Mpeg4 => false,
             };
             each(Coded {
                 pts_ns: p.pts.map(|pts| ticks_ns(first) + clock_ns(first, pts)),

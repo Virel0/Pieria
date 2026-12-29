@@ -1,7 +1,8 @@
-//! When each frame of an H.264 or HEVC stream is shown, for a container that stores only the
-//! order frames are decoded in, as AVI does: from each picture's order count (ITU-T H.264,
+//! When each frame of an H.264, HEVC or MPEG-4 Part 2 stream is shown, for a container that stores
+//! only the order frames are decoded in, as AVI does: from each picture's order count (ITU-T H.264,
 //! clause 8.2.1; H.265, clause 8.3.1), with the frames output as the decoded picture buffer's
-//! "bumping" puts them out (H.264, clause C.4.5.3; H.265, C.5.2).
+//! "bumping" puts them out (H.264, clause C.4.5.3; H.265, C.5.2), or MPEG-4 Part 2's from each
+//! picture's type.
 //!
 //! A frame's presentation time is one of the stream's own decode times: the shown frames take
 //! the decode times in turn, the first shown the earliest. Frames are held until as many more
@@ -21,8 +22,10 @@ use pieria_headers::nal;
 use crate::VideoCodec;
 
 mod hevc;
+mod mpeg4;
 
 pub use hevc::HevcOrder;
+pub use mpeg4::{Mpeg4Order, Unpacked, Unpacker};
 
 /// NAL unit types (table 7-1): slices, and the parameter sets.
 const SLICE: u8 = 1;
@@ -76,7 +79,7 @@ struct Held {
 }
 
 /// The frames held for their presentation times, and the decode times they may take: what
-/// H.264's and HEVC's orders share.
+/// the orders share.
 #[derive(Debug, Default)]
 struct Reorder {
     held: Vec<Held>,
@@ -137,13 +140,16 @@ impl Reorder {
     }
 }
 
-/// Works out an H.264 or HEVC stream's presentation times, a frame at a time in decode order.
+/// Works out an H.264, HEVC or MPEG-4 Part 2 stream's presentation times, a frame at a time in
+/// decode order.
 #[derive(Debug)]
 pub enum FrameOrder {
     /// H.264's.
     H264(H264Order),
     /// HEVC's.
     Hevc(HevcOrder),
+    /// MPEG-4 Part 2's, whose chunks an [`Unpacker`] has taken apart.
+    Mpeg4Part2(Mpeg4Order),
 }
 
 impl FrameOrder {
@@ -154,6 +160,7 @@ impl FrameOrder {
         match codec {
             VideoCodec::H264 => Some(Self::H264(H264Order::new(setup, limits))),
             VideoCodec::Hevc => Some(Self::Hevc(HevcOrder::new(setup, limits))),
+            VideoCodec::Mpeg4Part2 => Some(Self::Mpeg4Part2(Mpeg4Order::default())),
             _ => None,
         }
     }
@@ -163,14 +170,17 @@ impl FrameOrder {
         match self {
             Self::H264(o) => o.window(),
             Self::Hevc(o) => o.window(),
+            Self::Mpeg4Part2(o) => o.window(),
         }
     }
 
-    /// Takes the next frame in decode order, as [`H264Order::push`] and [`HevcOrder::push`] do.
+    /// Takes the next frame in decode order, as [`H264Order::push`], [`HevcOrder::push`] and
+    /// [`Mpeg4Order::push`] do.
     pub fn push(&mut self, decode: u64, frame: &[u8]) -> Vec<(u64, u64)> {
         match self {
             Self::H264(o) => o.push(decode, frame),
             Self::Hevc(o) => o.push(decode, frame),
+            Self::Mpeg4Part2(o) => o.push(decode, frame),
         }
     }
 
@@ -179,6 +189,7 @@ impl FrameOrder {
         match self {
             Self::H264(o) => o.finish(),
             Self::Hevc(o) => o.finish(),
+            Self::Mpeg4Part2(o) => o.finish(),
         }
     }
 }
