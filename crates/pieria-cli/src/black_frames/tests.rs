@@ -90,6 +90,20 @@ fn measures_the_frames_ffmpeg_measures() {
 }
 
 #[test]
+fn measures_vp8_as_ffmpeg_does() {
+    for (start, length, want) in ffmpeg_windows("vp8-share-96x64.blackframe") {
+        let mut command = vec![file("vp8-share-96x64.webm")];
+        command.extend(args(&format!("--start {start} --length {length}")));
+        let report = measure(&options(&command).unwrap()).unwrap();
+        assert_eq!(report.frames, want, "from {start} for {length}");
+        assert_eq!(
+            (report.width, report.height, report.decoder),
+            (160, 106, "cpu")
+        );
+    }
+}
+
+#[test]
 fn measures_a_program_stream_as_the_transport_stream() {
     let path = as_program_stream("mpeg2-share-96x64.ts", "black-frames");
     let reports: Vec<_> = ffmpeg_windows("mpeg2-share-96x64.blackframe")

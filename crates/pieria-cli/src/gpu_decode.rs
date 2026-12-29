@@ -1,7 +1,7 @@
 //! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec|cpu]`: decodes an
 //! H.264 or H.265 Annex B byte stream, an AV1 stream, or the H.264, H.265 or AV1 video of a
 //! Matroska or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC, or H.264,
-//! H.265, AV1 or VP9 on the processor, and writes the pictures in output order, cropped as the stream
+//! H.265, AV1, VP8 or VP9 on the processor, and writes the pictures in output order, cropped as the stream
 //! says, then prints a summary as one line of JSON, which names the interface that finished
 //! (`api`).
 //!
@@ -14,14 +14,14 @@
 //! stream decoded: the one `--video-stream N` names, numbered as `pieria probe` lists streams,
 //! or its first ([`container`]). H.264 and H.265 go to the decoder as their elementary streams,
 //! the configuration record's parameter sets first, AV1 as temporal units after its record's
-//! OBUs, VP9 a frame or superframe at a time, and VC-1 from Matroska as
+//! OBUs, VP8 a frame and VP9 a frame or superframe at a time, and VC-1 from Matroska as
 //! `pieria_remux::Elementary` lays it out. Of Dolby Vision, the base layer is decoded alone;
 //! profile 5, which has none to
 //! show alone, is refused (exit status 4), unless the `dolby-vision-5` feature is built and
 //! `--dolby-vision 5` asks for it to be turned into HDR10 (`gpu_decode::dovi`). Otherwise the input
 //! is an elementary stream: AV1 when named `*.obu` or `*.av1` (OBUs in the low overhead bitstream
 //! format) or `*.ivf` (IVF), or when it begins as one of those does ([`av1::container`]), and
-//! VP9 when it is IVF whose header names VP9 (`VP90`); H.265
+//! VP8 or VP9 when it is IVF whose header names it (`VP80`, `VP90`); H.265
 //! when named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named `*.h264`, `*.264`, `*.avc`
 //! or `*.jsv`, VC-1's Advanced profile (annex E's start codes) when named `*.vc1`, and otherwise
 //! as its first unit says ([`codec_of`]). AV1 frames are written as
@@ -53,7 +53,8 @@
 //! exactly through ([`vp9_choice`]), NVIDIA's Vulkan Video driver, or else with no `--device`
 //! Intel's VA-API driver (docs/decisions/gpu-vp9-decode.md), and where neither is here is decoded
 //! on the processor by `pieria-vp9`, on at most 12 threads (docs/decisions/vp9-cpu-path.md), or
-//! with `--device` refused (status 4); any other stream goes through Vulkan Video, and
+//! with `--device` refused (status 4); VP8 always is, by `pieria-vp8`, and any interface but
+//! `cpu` refuses it (docs/decisions/vp8-decoder.md); any other stream goes through Vulkan Video, and
 //! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
 //! before any frame is written, or stops partway because the driver failed: the stream is
 //! decoded again from its start and the frames already written are passed over, counted in
@@ -364,6 +365,7 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
     };
     let first = units.next_unit().map_err(read_failure)?;
     let codec = match &units {
+        Input::Av1(units) if units.vp8 => Codec::Vp8,
         Input::Av1(units) if units.vp9 => Codec::Vp9,
         Input::Av1(_) => Codec::Av1,
         Input::Nal(_) => codec_of(name, first.as_deref()),

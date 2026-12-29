@@ -101,7 +101,7 @@ pub(crate) fn choose(
         .ok_or(Failure::new(4, "the file has no such video stream"))?;
     let codec = decoded(&stream.codec).ok_or(Failure::new(
         4,
-        "gpu-decode decodes H.264, H.265, AV1, VC-1 and VP9 video",
+        "gpu-decode decodes H.264, H.265, AV1, VC-1, VP8 and VP9 video",
     ))?;
     // The probe's colour for VP9 is its frames' with the container's beside it: VP9's own
     // readers take the container's alone, as they read the frames themselves. VC-1's is the
@@ -143,6 +143,7 @@ fn decoded(codec: &pieria_probe::Codec) -> Option<Codec> {
         pieria_probe::Codec::Hevc => Some(Codec::H265),
         pieria_probe::Codec::Av1 => Some(Codec::Av1),
         pieria_probe::Codec::Vc1 => Some(Codec::Vc1),
+        pieria_probe::Codec::Vp8 => Some(Codec::Vp8),
         pieria_probe::Codec::Vp9 => Some(Codec::Vp9),
         _ => None,
     }

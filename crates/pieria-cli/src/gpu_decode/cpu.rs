@@ -1,8 +1,8 @@
 //! H.264, H.265, AV1 and VP9 decoded on the processor by `pieria-h264`, `pieria-hevc`,
-//! `pieria-av1dec` and `pieria-vp9`, MPEG-2 by `pieria-mpeg2` ([`mpeg2`]) and MPEG-4 Part 2 by
+//! `pieria-av1dec` and `pieria-vp9`, VP8 by `pieria-vp8` ([`vp8`]), MPEG-2 by `pieria-mpeg2` ([`mpeg2`]) and MPEG-4 Part 2 by
 //! `pieria-mpeg4` ([`mpeg4`]), behind the interface the GPU decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
 //! `auto` where the machine has no GPU interface at all ([`chosen`]), and on every machine
-//! H.264 of the kinds no GPU takes ([`deep`]), MPEG-2 wherever VA-API doesn't take it, and MPEG-4 Part 2; VP9
+//! H.264 of the kinds no GPU takes ([`deep`]), MPEG-2 wherever VA-API doesn't take it, MPEG-4 Part 2 and VP8; VP9
 //! with `auto` where no GPU decodes it ([`super::vp9_choice::here`]);
 //! `transcode` sends it more (docs/decisions/transcode.md,
 //! docs/decisions/h264-cpu-path.md, docs/decisions/hevc-cpu-path.md,
@@ -29,6 +29,7 @@ pub(crate) mod held;
 pub(crate) mod mpeg2;
 mod mpeg4;
 mod sets;
+mod vp8;
 mod vp9;
 
 use av1::Av1;
@@ -36,6 +37,7 @@ use held::{HeldSink, frame, of_hevc, of_one_depth};
 use mpeg2::Mpeg2;
 use mpeg4::Mpeg4;
 pub(crate) use sets::Sets;
+use vp8::Vp8;
 use vp9::Vp9;
 
 /// What the summary names as the device decoding on the processor.
@@ -43,6 +45,9 @@ const DEVICE: &str = "processor";
 
 /// Why no GPU's interface takes MPEG-4 Part 2.
 pub(crate) const NO_GPU_MPEG4: &str = "MPEG-4 Part 2 is decoded on the processor only";
+
+/// Why no GPU's interface takes VP8: some decode it, but none is driven for it here.
+pub(crate) const NO_GPU_VP8: &str = "VP8 is decoded on the processor only";
 
 /// A GPU interface `auto` looks for before it decodes on the processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +75,9 @@ pub(crate) fn chosen(
 ) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Cpu, Codec::H264 | Codec::H265 | Codec::Av1 | Codec::Vp9) => Ok(true),
-        (Api::Auto | Api::Cpu, Codec::Mpeg2 | Codec::Mpeg4) => Ok(true),
+        (Api::Auto | Api::Cpu, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8) => Ok(true),
         (_, Codec::Mpeg4) => Err(Failure::new(4, NO_GPU_MPEG4)),
+        (_, Codec::Vp8) => Err(Failure::new(4, NO_GPU_VP8)),
         (Api::Vaapi, Codec::Mpeg2) => Err(Failure::new(4, super::vaapi::NO_MPEG2)),
         (_, Codec::Mpeg2) => Err(Failure::new(
             4,
@@ -93,7 +99,7 @@ pub(crate) fn chosen(
 fn undecoded() -> Failure {
     Failure::new(
         4,
-        "--api cpu decodes only H.264, H.265, AV1 and VP9 (and MPEG-2 and MPEG-4 Part 2 for stills and transcode) so far",
+        "--api cpu decodes only H.264, H.265, AV1, VP8 and VP9 (and MPEG-2 and MPEG-4 Part 2 for stills and transcode) so far",
     )
 }
 
@@ -193,6 +199,12 @@ pub(crate) fn with_decoder_at<R>(
                 body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
             })
         }
+        Codec::Vp8 => {
+            let threads = threads.unwrap_or_else(pieria_vp8::default_threads);
+            pieria_vp8::decode_threaded(threads, *limits, |d| {
+                body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
+            })
+        }
         Codec::Vp9 => {
             let threads = threads.unwrap_or_else(pieria_vp9::default_threads);
             pieria_vp9::decode_threaded(threads, *limits, |d| {
@@ -222,6 +234,7 @@ pub(crate) enum Engine<'a> {
     Av1(Box<Av1<'a>>),
     Mpeg2(Box<Mpeg2<'a>>),
     Mpeg4(Box<Mpeg4<'a>>),
+    Vp8(Vp8<'a>),
     Vp9(Box<Vp9<'a>>),
 }
 
@@ -255,6 +268,12 @@ impl<'a> From<&'a mut pieria_mpeg4::Decoder> for Engine<'a> {
     }
 }
 
+impl<'a> From<&'a mut pieria_vp8::Decoder> for Engine<'a> {
+    fn from(decoder: &'a mut pieria_vp8::Decoder) -> Self {
+        Self::Vp8(Vp8::new(decoder))
+    }
+}
+
 impl<'a> From<&'a mut pieria_vp9::Decoder> for Engine<'a> {
     fn from(decoder: &'a mut pieria_vp9::Decoder) -> Self {
         Self::Vp9(Box::new(Vp9::new(decoder)))
@@ -262,7 +281,7 @@ impl<'a> From<&'a mut pieria_vp9::Decoder> for Engine<'a> {
 }
 
 /// A decoder of Pieria's on the processor, as the GPU decoders are used: it takes NAL units, or
-/// AV1's temporal units, VP9's chunks, or MPEG-2 or MPEG-4 Part 2 a frame of the file's at a time, hands on NV12 or P010 frames
+/// AV1's temporal units, VP8's and VP9's chunks, or MPEG-2 or MPEG-4 Part 2 a frame of the file's at a time, hands on NV12 or P010 frames
 /// in output order with their tags, and describes the stream by the first picture's sequence, as a GPU session is opened for it.
 pub(crate) struct CpuDecoder<'a> {
     engine: Engine<'a>,
@@ -291,16 +310,21 @@ impl<'a> CpuDecoder<'a> {
         match &mut self.engine {
             Engine::H264(d, _) => d.set_in_place(true),
             Engine::H265(d, _) => d.set_in_place(true),
-            Engine::Av1(_) | Engine::Mpeg2(_) | Engine::Mpeg4(_) | Engine::Vp9(_) => return,
+            Engine::Av1(_)
+            | Engine::Mpeg2(_)
+            | Engine::Mpeg4(_)
+            | Engine::Vp8(_)
+            | Engine::Vp9(_) => return,
         }
         self.in_place = true;
     }
 
-    /// Has VP9's, AV1's and MPEG-4 Part 2's frames read out only where `wanted`, asked just before each is handed on,
+    /// Has VP8's, VP9's, AV1's and MPEG-4 Part 2's frames read out only where `wanted`, asked just before each is handed on,
     /// says so: the others come with no samples (`data` empty), as VA-API's do. The other codecs' come
     /// whole all the same.
     pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
         match &mut self.engine {
+            Engine::Vp8(d) => d.set_wanted(wanted),
             Engine::Vp9(d) => d.set_wanted(wanted),
             Engine::Av1(d) => d.set_wanted(Box::new(wanted)),
             Engine::Mpeg4(d) => d.set_wanted(Box::new(wanted)),
@@ -308,10 +332,12 @@ impl<'a> CpuDecoder<'a> {
         }
     }
 
-    /// Leaves VP9's chroma out, mid-grey; other codecs' is decoded all the same.
+    /// Leaves VP8's and VP9's chroma out, mid-grey; other codecs' is decoded all the same.
     pub(crate) fn set_luma_only(&mut self) {
-        if let Engine::Vp9(d) = &mut self.engine {
-            d.set_luma_only();
+        match &mut self.engine {
+            Engine::Vp8(d) => d.set_luma_only(),
+            Engine::Vp9(d) => d.set_luma_only(),
+            _ => {}
         }
     }
 
@@ -349,6 +375,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::Av1(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg2(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg4(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
+            Engine::Vp8(d) => d.push(nal, &mut |f| sink(f, None))?,
             Engine::Vp9(d) => d.push(nal, &mut |f| sink(f, None))?,
         }
         Ok(())
@@ -363,6 +390,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::Av1(d) => d.finish(&mut |f| sink(f, None))?,
             Engine::Mpeg2(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg4(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
+            Engine::Vp8(d) => d.finish(&mut |f| sink(f, None))?,
             Engine::Vp9(d) => d.finish(&mut |f| sink(f, None))?,
         }
         Ok(())
@@ -374,6 +402,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::Av1(d) => d.format(),
             Engine::Mpeg2(d) => d.format(),
             Engine::Mpeg4(d) => d.format(),
+            Engine::Vp8(d) => d.format(),
             Engine::Vp9(d) => d.format(),
             Engine::H264(..) | Engine::H265(..) => self.format,
         }
@@ -409,6 +438,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::Av1(d) => d.stats(),
             Engine::Mpeg2(d) => d.stats(),
             Engine::Mpeg4(d) => d.stats(),
+            Engine::Vp8(d) => d.stats(),
             Engine::Vp9(d) => d.stats(),
         }
     }
@@ -431,6 +461,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::Av1(d) => d.set_tag(tag),
             Engine::Mpeg2(d) => d.set_tag(tag),
             Engine::Mpeg4(d) => d.set_tag(tag),
+            Engine::Vp8(d) => d.set_tag(tag),
             Engine::Vp9(d) => d.set_tag(tag),
         }
     }

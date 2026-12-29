@@ -86,6 +86,8 @@ pub enum Codec {
     Mpeg2,
     /// MPEG-4 Part 2 video (DivX's and Xvid's), which only `pieria-mpeg4` decodes, on the processor.
     Mpeg4,
+    /// VP8, which only `pieria-vp8` decodes, on the processor.
+    Vp8,
 }
 
 /// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened

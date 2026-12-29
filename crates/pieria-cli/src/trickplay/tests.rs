@@ -125,6 +125,34 @@ fn takes_an_avi_files_keyframes_where_they_are_shown() {
 }
 
 #[test]
+fn takes_vp8s_keyframes() {
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-vp8-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 2 --columns 4 --rows 2",
+    ))
+    .unwrap();
+    o.input = file("vp8-share-96x64.webm");
+    o.dir = dir.clone();
+    let index = make(&o).unwrap();
+    assert_eq!(index.times, ffmpeg_times("vp8-share-96x64.webm"));
+    assert_eq!((index.sheets, index.decoder), (1, "cpu"));
+    // Frame n's top 7n mod 100 percent is black, and the rest white; a key frame is every fifth,
+    // and every other one is taken.
+    let sheet = std::fs::read(dir.join("0.jpg")).unwrap();
+    let back = pieria_jpeg::check::decode(&sheet).unwrap();
+    for n in 0..6 {
+        let column = n % 4 * 48 + 24;
+        let black = (0..32)
+            .filter(|y| back.planes[0][(n / 4 * 32 + y) * 192 + column] < 128)
+            .count();
+        let want = 7 * (10 * n) % 100 * 32 / 100;
+        assert!(black.abs_diff(want) <= 1, "{n}: {black} rows");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn makes_a_program_streams_previews_as_the_transport_streams() {
     let name = "mpeg2-keys-96x64.ts";
     let path = as_program_stream(name, "trickplay");

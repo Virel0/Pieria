@@ -1,11 +1,11 @@
 //! Decoding the frames a plan picks — keyframes only, or every frame of a window — on a GPU
-//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, MPEG-4 Part 2, H.264, H.265 and AV1 with `--api cpu`
+//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, MPEG-4 Part 2, VP8, H.264, H.265 and AV1 with `--api cpu`
 //! or where the machine has no GPU interface, and VP9 where no GPU decodes it), handing on each picture with its time.
 //!
 //! Decoders put pictures out in presentation order without their times, so the times come from
 //! the frames fed: each picture takes the earliest time of the frames fed and not yet shown. A
 //! frame the decoder leaves out (H.265's RASL pictures and MPEG-2's open-GOP B-pictures where
-//! decoding starts, AV1's and VP9's frames before a key frame, pictures dropped as unreadable) takes its
+//! decoding starts, AV1's, VP8's and VP9's frames before a key frame, pictures dropped as unreadable) takes its
 //! time out with it: one shown before the first keyframe fed, as those are, or else its own.
 
 use std::cell::{Cell, RefCell};
@@ -222,14 +222,14 @@ fn fewer(codec: GpuCodec, plan: Plan) -> Option<Threads> {
 }
 
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
-/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 and MPEG-4 Part 2 always, H.264,
+/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2, MPEG-4 Part 2 and VP8 always, H.264,
 /// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]), and wherever
 /// `api` leaves the choice to Pieria H.264 of more than 8 bits ([`deep`]) and VP9 no GPU decodes
 /// ([`crate::gpu_decode::vp9_choice::here`]). Without
 /// `threads`, MPEG-2 and MPEG-4 Part 2 take the processors free and the others what their decoders take by default
 /// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`,
-/// `pieria_av1dec::default_threads`, `pieria_vp9::default_threads`), H.264 at most [`most_h264`]
-/// and VP9 [`MOST_VP9`].
+/// `pieria_av1dec::default_threads`, `pieria_vp8::default_threads`,
+/// `pieria_vp9::default_threads`), H.264 at most [`most_h264`] and VP9 [`MOST_VP9`].
 /// Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
 /// Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
@@ -249,6 +249,7 @@ pub(crate) fn decode(
         Codec::H264 => GpuCodec::H264,
         Codec::H265 => GpuCodec::H265,
         Codec::Av1 => GpuCodec::Av1,
+        Codec::Vp8 => GpuCodec::Vp8,
         Codec::Vp9 => GpuCodec::Vp9,
         Codec::Mpeg4 => GpuCodec::Mpeg4,
     };
@@ -281,7 +282,7 @@ pub(crate) fn decode(
 /// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
 /// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
 /// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9), and MPEG-4 Part 2's. AV1's are told by the
-/// stream so far ([`Skipping`]); VP9's frames all leave something to the next one.
+/// stream so far ([`Skipping`]); VP8's and VP9's frames all may leave something to the next one.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),
@@ -322,7 +323,7 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
                     .iter()
                     .all(|&(kind, layer)| matches!(kind, 0 | 2 | 4 | 6 | 8) && layer == Some(top))
         }
-        Codec::Av1 | Codec::Vp9 => false,
+        Codec::Av1 | Codec::Vp8 | Codec::Vp9 => false,
     }
 }
 

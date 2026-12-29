@@ -114,7 +114,7 @@ pub(super) fn beside_nvenc(
         Codec::H264 => !cpu::deep::probed(details),
         Codec::Av1 | Codec::H265 | Codec::Vp9 => true,
         // VC-1's Advanced profile goes there anyway.
-        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => false,
+        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 => false,
     };
     let whole = details.chroma.is_none_or(|c| c == Chroma::Yuv420);
     if o.api != Api::Auto || o.encoder.device.is_some() || !decodes || !whole {

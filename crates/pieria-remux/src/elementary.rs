@@ -165,14 +165,14 @@ impl Elementary {
                 (Split::Av1, config)
             }
             Codec::Vc1 => vc1::layout(file, id)?,
-            // Each frame is a VP9 frame or superframe, handed on whole as AV1's temporal units
-            // are; VP9 has no setup data a decoder needs.
-            Codec::Vp9 => (Split::Av1, Vec::new()),
+            // Each frame is a VP8 frame, or a VP9 frame or superframe, handed on whole as AV1's
+            // temporal units are; neither has setup data a decoder needs.
+            Codec::Vp8 | Codec::Vp9 => (Split::Av1, Vec::new()),
             Codec::Mpeg1Video | Codec::Mpeg2Video => mpeg2(file, id)?,
             Codec::Mpeg4Part2 => mpeg4(file, id)?,
             _ => {
                 return Err(unsupported(
-                    "decoding video other than H.264, HEVC, AV1, VC-1, VP9, MPEG-1, MPEG-2 or MPEG-4 Part 2",
+                    "decoding video other than H.264, HEVC, AV1, VC-1, VP8, VP9, MPEG-1, MPEG-2 or MPEG-4 Part 2",
                 ));
             }
         };

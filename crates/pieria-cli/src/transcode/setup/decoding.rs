@@ -58,7 +58,7 @@ pub(crate) fn decoding(
         encode::processor::check(&o.encoder, &shape)?;
     }
     let api = match (o.api, codec) {
-        (Api::Auto, Codec::Mpeg2 | Codec::Mpeg4) => Api::Cpu,
+        (Api::Auto, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8) => Api::Cpu,
         (Api::Auto, Codec::H264) if cpu::deep::probed(details) => Api::Cpu,
         (Api::Auto, Codec::Vp9) if o.encoder.device.is_none() => {
             let encoder = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
@@ -150,7 +150,7 @@ pub(crate) fn no_gpu_decodes(
         // VA-API's decoder isn't written yet, so what a driver lists changes nothing.
         Codec::Av1 => false,
         // Settled in [`decoding`].
-        Codec::Vc1 | Codec::Vp9 | Codec::Mpeg2 | Codec::Mpeg4 => return false,
+        Codec::Vc1 | Codec::Vp8 | Codec::Vp9 | Codec::Mpeg2 | Codec::Mpeg4 => return false,
     };
     device.is_none() && !vulkan_offers(codec) && !(through_vaapi && vaapi_offers(codec))
 }
@@ -236,14 +236,14 @@ pub(crate) fn place(
 }
 
 /// Whether `auto` settled on the processor (`api`) for a stream only because no GPU here decodes
-/// its codec: MPEG-2, MPEG-4 Part 2 and the H.264 no GPU takes ([`cpu::deep`]) go there on every machine.
+/// its codec: MPEG-2, MPEG-4 Part 2, VP8 and the H.264 no GPU takes ([`cpu::deep`]) go there on every machine.
 pub(crate) fn undecoded(
     o: &Options,
     (codec, details): (Codec, &pieria_probe::Video),
     api: Api,
 ) -> bool {
     let always = match codec {
-        Codec::Mpeg2 | Codec::Mpeg4 => true,
+        Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 => true,
         Codec::H264 => cpu::deep::probed(details),
         _ => false,
     };
