@@ -31,7 +31,8 @@ channels. It is ported from the maker's decoder (`ported-decoders.md`).
   3.98 on. Older headers don't say how long the frames are.
 - **No vector instructions by hand**: the filters are nearly all of the work at the higher levels.
   Written over arrays of sixteen, the compiler turns them into vector code, on a 64-bit Arm
-  processor faster than the maker's own.
+  processor faster than the maker's own. At every level a file decodes in less time than ffmpeg takes
+  (`docs/benchmarks/2026-12-29-monkeys-audio.md`).
 
 Why: The format is lossless, so there's one right answer for every file, and the test files check
 it: 55 of them, in every level, bit depth and layout the maker's encoder takes, and older versions
