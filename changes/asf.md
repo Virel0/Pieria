@@ -1,6 +1,6 @@
 ### Added
 
-- `pieria-asf` reads ASF files (`.wmv`, `.wma`, `.asf`) the header, the index, and each stream's
+- `pieria-asf` reads ASF files (`.wmv`, `.wma`, `.asf`): the header, the index, and each stream's
   frames with their times and keyframe flags. It reads the packet layouts ffmpeg writes and those that
   rewritten files showed ffprobe reading, and passes over header objects it doesn't know. Encrypted
   files aren't recognised as such.

@@ -36,6 +36,8 @@ struct Part {
     frame: Frame,
     /// Parts that came before one they follow, by where in the frame they go.
     early: BTreeMap<u32, Vec<u8>>,
+    /// How many bytes those hold.
+    waiting: u64,
 }
 
 /// How each of an audio stream's frames is stored, where its bytes aren't in their order: `rows`
@@ -194,17 +196,22 @@ fn take(
             size,
             frame: start(time),
             early: BTreeMap::new(),
+            waiting: 0,
         });
     }
     let Some(held) = part else {
         return Ok(None);
     };
     let have = held.frame.data.len() as u64;
-    let end = u64::from(payload.offset).saturating_add(payload.data.len() as u64);
+    let size = payload.data.len() as u64;
+    let end = u64::from(payload.offset).saturating_add(size);
+    // Parts that don't overlap are together no larger than their frame, whatever a file says.
+    let room = held.waiting.saturating_add(have).saturating_add(size) <= held.size.into();
     let belongs = held.number == payload.frame
         && payload.whole.is_none_or(|(size, _)| size == held.size)
         && have <= payload.offset.into()
         && end <= held.size.into()
+        && room
         && !held.early.contains_key(&payload.offset);
     if !belongs {
         *part = None;
@@ -215,7 +222,8 @@ fn take(
         while let Some(data) = next_part(held) {
             held.frame.data.extend_from_slice(&data);
         }
-    } else {
+    } else if size > 0 {
+        held.waiting += size;
         held.early.insert(payload.offset, payload.data.to_vec());
     }
     if held.frame.data.len() as u64 != u64::from(held.size) {
@@ -228,7 +236,9 @@ fn take(
 /// The part that goes where `held`'s data ends, if it came already.
 fn next_part(held: &mut Part) -> Option<Vec<u8>> {
     let have = u32::try_from(held.frame.data.len()).ok()?;
-    held.early.remove(&have)
+    let part = held.early.remove(&have)?;
+    held.waiting = held.waiting.saturating_sub(part.len() as u64);
+    Some(part)
 }
 
 #[cfg(test)]

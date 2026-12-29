@@ -72,6 +72,25 @@ fn a_frame_missing_a_part_is_left_out() {
 }
 
 #[test]
+fn parts_that_overlap_are_never_held_past_their_frames_size() {
+    // Three parts of a frame of 8 bytes, none following the one before, that hold 9 with it.
+    let packets: [&[Payload<'_>]; 3] = [
+        &[(1, 0, 0, 8, 40, b"a")],
+        &[(1, 0, 2, 8, 40, b"cdef"), (1, 0, 3, 8, 40, b"defg")],
+        &[(1, 0, 1, 8, 40, b"b"), (1, 1, 0, 1, 80, b"h")],
+    ];
+    let found = frames(&packets, &[0], 0);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].data, b"h");
+    // Parts of nothing take no room, and don't stand in a later one's way.
+    let packets: [&[Payload<'_>]; 2] = [
+        &[(1, 0, 0, 3, 40, b"a"), (1, 0, 2, 3, 40, b"")],
+        &[(1, 0, 2, 3, 40, b"c"), (1, 0, 1, 3, 40, b"b")],
+    ];
+    assert_eq!(frames(&packets, &[0], 0)[0].data, b"abc");
+}
+
+#[test]
 fn a_file_cut_short_gives_the_frames_it_holds() {
     let packets = [
         packet(&[(1, 0, 0, 1, 0, b"a")]),
