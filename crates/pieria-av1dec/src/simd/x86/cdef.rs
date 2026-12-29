@@ -14,7 +14,7 @@ use std::arch::x86_64::{
     _mm_unpacklo_epi8, _mm_xor_si128,
 };
 
-use super::super::cdef::{Block, Out, REACH, Rows, SIDE, Taps, Window, samples};
+use super::super::cdef::{Block, Out, REACH, ROWS, Rows, SIDE, Taps, Window, samples};
 use super::{load, load_words, store, transposed};
 
 /// Four samples as a number.
@@ -266,6 +266,43 @@ pub(in super::super) fn filter_bytes<
     sec: &Taps<2>,
     out: [&mut Out<'_, u8>; N],
 ) {
+    let there = const { &[[0; SIDE]; ROWS] };
+    filter_all::<W, PRI, SEC, N, false>(windows, there, x, height, pri, sec, out);
+}
+
+/// [`super::super::cdef::filter_bytes_among`] with SSE4.1, for taps that [`fit`].
+#[target_feature(enable = "sse4.1")]
+pub(in super::super) fn filter_bytes_among<const W: usize, const PRI: bool, const SEC: bool>(
+    window: &Window<u8>,
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    filter_all::<W, PRI, SEC, 1, true>([window], there, x, height, pri, sec, [out]);
+}
+
+/// [`filter_bytes`], and [`filter_bytes_among`] if `AMONG`: `there` has 255 in the place of each
+/// sample that is there, and 0 in that of any other, around its first block.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn filter_all<
+    const W: usize,
+    const PRI: bool,
+    const SEC: bool,
+    const N: usize,
+    const AMONG: bool,
+>(
+    windows: [&Window<u8>; N],
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: [&mut Out<'_, u8>; N],
+) {
     let (pri_by, sec_by) = (fading(pri), fading(sec));
     let by_turns = |[a, b]: [i16; 2]| _mm_set1_epi16(a | b << 8);
     let (pri_weights, sec_weights) = (by_turns(pri.weights), by_turns(sec.weights));
@@ -275,16 +312,27 @@ pub(in super::super) fn filter_bytes<
         let both = |place: isize| [moved(window, x, place), moved(window, x, -place)];
         let pri_from: Places<'_, 1> = pri.places.map(|places| places.map(both));
         let sec_from: Places<'_, 2> = sec.places.map(|places| places.map(both));
+        let both = |place: isize| [moved(there, REACH, place), moved(there, REACH, -place)];
+        let pri_there: Places<'_, 1> = pri.places.map(|places| places.map(both));
+        let sec_there: Places<'_, 2> = sec.places.map(|places| places.map(both));
         for i in 0..(height / rows).min(W / 2) {
             let x = sixteen::<W>(block, i);
             let (mut max, mut min) = (x, x);
             let mut sums = [_mm_setzero_si128(); 2];
             macro_rules! take {
-                ($from:expr, $by:expr, $weights:expr) => {
+                ($from:expr, $there:expr, $by:expr, $weights:expr) => {
                     let mut parts = [_mm_setzero_si128(); 2];
-                    for (part, places) in parts.iter_mut().zip($from) {
-                        for from in places.as_flattened() {
-                            let p = sixteen::<W>(from, i);
+                    for (part, (places, there)) in parts.iter_mut().zip($from.iter().zip($there)) {
+                        for (from, there) in places.as_flattened().iter().zip(there.as_flattened())
+                        {
+                            let mut p = sixteen::<W>(from, i);
+                            if AMONG {
+                                // `x` for a sample that isn't there: their difference is 0,
+                                // and neither limit moves.
+                                let apart = _mm_xor_si128(p, x);
+                                let apart = _mm_and_si128(apart, sixteen::<W>(there, i));
+                                p = _mm_xor_si128(x, apart);
+                            }
                             *part = _mm_add_epi8(*part, constrained_bytes(p, x, $by));
                             if PRI && SEC {
                                 max = _mm_max_epi8(max, p);
@@ -298,10 +346,10 @@ pub(in super::super) fn filter_bytes<
                 };
             }
             if PRI {
-                take!(&pri_from, pri_by, pri_weights);
+                take!(&pri_from, &pri_there, pri_by, pri_weights);
             }
             if SEC {
-                take!(&sec_from, sec_by, sec_weights);
+                take!(&sec_from, &sec_there, sec_by, sec_weights);
             }
             let [low, high] = sums.map(|sum| {
                 let sum = _mm_add_epi16(sum, _mm_srai_epi16::<15>(sum));

@@ -170,6 +170,74 @@ pub(crate) fn filter_bytes_of_two<const W: usize, const PRI: bool, const SEC: bo
     }
 }
 
+/// [`filter_bytes_at`] for a block some of whose neighbours aren't there: `there` has 255 in
+/// the place of each sample that is, and 0 in the others', around its first block.
+pub(crate) fn filter_bytes_among<const W: usize, const PRI: bool, const SEC: bool>(
+    window: &Window<u8>,
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe {
+            super::x86::cdef::filter_bytes_among::<W, PRI, SEC>(
+                window, there, x, height, pri, sec, out,
+            )
+        };
+    }
+    filter_bytes_among_twin::<W, PRI, SEC>(window, there, x, height, pri, sec, out);
+}
+
+/// [`filter_bytes_among`] by [`filter`].
+pub(crate) fn filter_bytes_among_twin<const W: usize, const PRI: bool, const SEC: bool>(
+    window: &Window<u8>,
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    let mut lines = [[ABSENT; SIDE]; ROWS];
+    for (to, (from, there)) in lines.iter_mut().zip(window.iter().zip(there)) {
+        let from = from.get(x.saturating_sub(REACH)..).unwrap_or_default();
+        for (to, (&s, &there)) in to.iter_mut().zip(from.iter().zip(there)) {
+            if there != 0 {
+                *to = u16::from(s ^ HELD);
+            }
+        }
+    }
+    let block = Block {
+        lines: lines.as_flattened(),
+        stride: SIDE,
+        from: REACH * SIDE + REACH,
+        height,
+    };
+    put_words::<W, PRI, SEC>(&block, pri, sec, out);
+}
+
+/// Filters `block` by [`filter`] into `out`.
+#[inline(always)]
+fn put_words<const W: usize, const PRI: bool, const SEC: bool>(
+    block: &Block<'_>,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    let mut words = [[0; 8]; 8];
+    filter::<W, PRI, SEC>(block, pri, sec, &mut words);
+    for (i, row) in words.iter().enumerate().take(block.height) {
+        if let Some(row) = row.first_chunk::<W>() {
+            out.put(i, row.map(|v| v as u8));
+        }
+    }
+}
+
 /// [`filter_bytes_at`] by [`filter`].
 pub(crate) fn filter_bytes_at_twin<const W: usize, const PRI: bool, const SEC: bool>(
     window: &Window<u8>,
@@ -186,13 +254,7 @@ pub(crate) fn filter_bytes_at_twin<const W: usize, const PRI: bool, const SEC: b
         from: REACH * SIDE + x,
         height,
     };
-    let mut words = [[0; 8]; 8];
-    filter::<W, PRI, SEC>(&block, pri, sec, &mut words);
-    for (i, row) in words.iter().enumerate().take(height) {
-        if let Some(row) = row.first_chunk::<W>() {
-            out.put(i, row.map(|v| v as u8));
-        }
-    }
+    put_words::<W, PRI, SEC>(&block, pri, sec, out);
 }
 
 /// [`filter_bytes_at`] for the first block of `window`, into the first samples of the rows of

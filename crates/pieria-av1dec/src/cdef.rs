@@ -14,7 +14,7 @@ use crate::picture::{Either, Picture};
 use crate::plane::{Cell, Grid, Plane, Sample};
 use crate::simd::cdef::{
     self, ABSENT, Block, Out, REACH, ROWS, SIDE, Taps, Window, costs, cross_bytes, filter,
-    filter_bytes_at, filter_bytes_of_two, picked,
+    filter_bytes_among, filter_bytes_at, filter_bytes_of_two, picked,
 };
 use crate::tools::{Tool, Tools};
 use crate::util::at;
@@ -69,6 +69,19 @@ fn block_of<T: Sample>(window: &Window<T>, x: usize) -> [[T; 8]; 8] {
     samples
 }
 
+/// The samples there are around a window's first block, if it is one of `part`'s that has some
+/// of the frame `inside` says where: 255 in the place of each, 0 in every other.
+fn around(part: &Part, inside: [bool; 4]) -> Window<u8> {
+    let [w, h] = part.block;
+    let [left, right, up, down] = inside.map(|inside| if inside { REACH } else { 0 });
+    let mut there = [[0; SIDE]; ROWS];
+    for row in there.iter_mut().take(REACH + h + down).skip(REACH - up) {
+        let row = row.iter_mut().take(REACH + w + right);
+        row.skip(REACH - left).for_each(|there| *there = 255);
+    }
+    there
+}
+
 /// Runs `$filter::<W, PRI, SEC>` for a block `$w` samples wide by the taps `$pri` and `$sec`,
 /// whose strengths aren't both 0.
 macro_rules! by_kind {
@@ -107,20 +120,27 @@ fn block<T: Sample>(
         return;
     };
     let either = (T::window(window), T::either_mut(&mut *rows));
-    if let ((Either::Bytes(window), Either::Bytes(rows)), true) = (either, whole && across == w) {
-        let mut out = Out { rows, pitch };
-        return by_kind!(
-            filter_bytes_at,
-            w,
-            pri,
-            sec,
-            window,
-            col,
-            h,
-            pri,
-            sec,
-            &mut out
-        );
+    if let ((Either::Bytes(window), Either::Bytes(rows)), true) = (either, across == w) {
+        let out = &mut Out { rows, pitch };
+        if whole {
+            by_kind!(filter_bytes_at, w, pri, sec, window, col, h, pri, sec, out);
+        } else {
+            let there = &around(part, inside);
+            by_kind!(
+                filter_bytes_among,
+                w,
+                pri,
+                sec,
+                window,
+                there,
+                col,
+                h,
+                pri,
+                sec,
+                out
+            );
+        }
+        return;
     }
     let mut lines;
     let from = if let (Either::Words(window), true) = (T::window(window), whole) {

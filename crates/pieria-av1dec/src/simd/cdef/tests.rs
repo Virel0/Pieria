@@ -211,6 +211,59 @@ fn a_block_of_each_of_two_windows_is_filtered_as_by_itself() {
 }
 
 #[test]
+fn a_block_among_samples_that_aren_t_there_is_the_twin_s() {
+    fn both<const W: usize, const PRI: bool, const SEC: bool>(
+        [window, there]: [&Window<u8>; 2],
+        [x, height]: [usize; 2],
+        pri: &Taps<1>,
+        sec: &Taps<2>,
+    ) {
+        let pitch = 8;
+        let (mut got, mut want) = ([0; 64], [0; 64]);
+        let rows = &mut got[..];
+        let mut out = Out { rows, pitch };
+        filter_bytes_among::<W, PRI, SEC>(window, there, x, height, pri, sec, &mut out);
+        let rows = &mut want[..];
+        let mut out = Out { rows, pitch };
+        filter_bytes_among_twin::<W, PRI, SEC>(window, there, x, height, pri, sec, &mut out);
+        assert_eq!(got, want, "{W} by {height}, {pri:?} {sec:?}, {there:?}");
+    }
+    let mut random = Random(0x510e_527f_ade6_82d1);
+    for round in 0..if cfg!(miri) { 12 } else { 4000 } {
+        let most = [2, 40, 256][round % 3];
+        let window = [(); ROWS].map(|()| [(); SIDE].map(|()| random.below(most) as u8));
+        // Any of them may be missing but the block's own.
+        let mut there = [(); ROWS].map(|()| [(); SIDE].map(|()| 255 * random.below(2) as u8));
+        let own = there.iter_mut().skip(REACH).take(8);
+        own.for_each(|row| row[REACH..REACH + 8].fill(255));
+        let mut place =
+            || (random.below(5) as isize - 2) * SIDE as isize + random.below(5) as isize - 2;
+        let [a, b, c, d, e, f] = [(); 6].map(|()| place());
+        let pri = Taps {
+            places: [[a], [b]],
+            weights: [[4, 2], [3, 3]][round & 1],
+            strength: random.below(16) as u16,
+            shift: random.below(6) as u32,
+        };
+        let sec = Taps {
+            places: [[c, d], [e, f]],
+            weights: [2, 1],
+            strength: random.below(5) as u16,
+            shift: random.below(6) as u32,
+        };
+        let (windows, x) = ([&window, &there], REACH + 8 * random.below(8) as usize);
+        both::<8, true, true>(windows, [x, 8], &pri, &sec);
+        both::<8, true, false>(windows, [x, 8], &pri, &sec);
+        both::<8, false, true>(windows, [x, 8], &pri, &sec);
+        for height in [4, 8] {
+            both::<4, true, true>(windows, [x, height], &pri, &sec);
+            both::<4, true, false>(windows, [x, height], &pri, &sec);
+            both::<4, false, true>(windows, [x, height], &pri, &sec);
+        }
+    }
+}
+
+#[test]
 fn the_costs_of_a_block_s_directions_are_the_twin_s() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     let rounds = if cfg!(miri) { 12 } else { 4000 };
