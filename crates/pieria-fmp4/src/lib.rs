@@ -40,7 +40,7 @@ mod whole;
 
 pub use entry::{AudioCodec, DolbyVision, ExtraBox, SampleEntry, VideoCodec};
 pub use fragment::{Sample, TrackRun, fragment, fragment_into};
-pub use init::{TrackSetup, init_segment};
+pub use init::{TrackSetup, init_segment, init_segment_shown};
 pub use movie::{Samples, Tag, audio_file_type, audio_movie};
 pub use whole::{MOVIE_TIMESCALE, WholeTrack, file_type, whole_movie};
 

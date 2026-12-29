@@ -12,7 +12,7 @@
 use pieria_core::Error;
 
 use crate::boxes::Writer;
-use crate::init::{TrackSetup, check, movie_header, trak};
+use crate::init::{MATRIX, TrackSetup, check, movie_header, trak};
 
 /// The most bytes of samples in one chunk, as ffmpeg's muxer gathers them.
 const CHUNK: u64 = 1 << 20;
@@ -94,7 +94,9 @@ pub fn audio_movie(
             track.timescale,
             duration - skip,
         )?;
-        trak(w, track, duration, skip, |w| tables(w, samples, data_at))?;
+        trak(w, (track, &MATRIX), duration, skip, |w| {
+            tables(w, samples, data_at)
+        })?;
         if tags.is_empty() {
             return Ok(());
         }

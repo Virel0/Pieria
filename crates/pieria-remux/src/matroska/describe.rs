@@ -11,7 +11,7 @@
 use pieria_core::Error;
 use pieria_headers::{aac, esds, opus};
 use pieria_mkv::{Audio, BlockAddition, Interlacing, Projection, Track, TrackKind, Video};
-use pieria_mp4::Entry;
+use pieria_mp4::{Entry, Orientation};
 use pieria_probe::{Codec, Details, Stream};
 
 use super::colour::colour;
@@ -29,8 +29,8 @@ pub(super) struct Source<'a> {
     pub stream: &'a Stream,
     /// How long its samples last: its tables', with its fragments' after them.
     pub times: &'a [pieria_mp4::TimeRun],
-    /// The rotation its display matrix makes, in degrees.
-    pub rotation: i32,
+    /// How its display matrix turns its pictures, by quarters.
+    pub shown: Option<Orientation>,
     /// The first bytes of its first sample, for MPEG audio's layer.
     pub first: &'a [u8],
     /// Where the media shown starts, in its ticks, by its edit list or gapless note.
@@ -207,16 +207,29 @@ fn video(
         },
         colour: colour(entry, v.colour.as_ref()),
         stereo_mode: 0,
-        projection: (s.rotation != 0).then(|| Projection {
-            kind: 0,
-            private: Vec::new(),
-            yaw: 0.0,
-            pitch: 0.0,
-            roll: f64::from(s.rotation),
-        }),
+        projection: s.shown.and_then(projection),
     });
     track.block_additions = dolby_vision(entry);
     Ok(())
+}
+
+/// How a track's pictures are turned, as a projection, in ffmpeg's terms
+/// (`docs/observations/display-matrix.md`): its roll, after half a turn of yaw where they're
+/// mirrored, which flips them left to right and not top to bottom. None where nothing is.
+fn projection(shown: Orientation) -> Option<Projection> {
+    let roll = match (shown.rotation, shown.mirrored) {
+        (0, false) => return None,
+        (rotation, false) => rotation,
+        (rotation @ 1.., true) => rotation - 180,
+        (rotation, true) => rotation + 180,
+    };
+    Some(Projection {
+        kind: 0,
+        private: Vec::new(),
+        yaw: if shown.mirrored { 180.0 } else { 0.0 },
+        pitch: 0.0,
+        roll: f64::from(roll),
+    })
 }
 
 /// The Dolby Vision configuration records of a sample description, as block addition mappings

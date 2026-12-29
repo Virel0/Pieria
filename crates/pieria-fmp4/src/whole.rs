@@ -10,7 +10,7 @@ use pieria_core::Error;
 
 use crate::boxes::Writer;
 use crate::entry::{SampleEntry, VideoCodec};
-use crate::init::{EditPlan, TrackSetup, check, movie_header, trak_in};
+use crate::init::{EditPlan, MATRIX, TrackSetup, check, movie_header, trak_in};
 
 /// The movie's time scale, as ffmpeg's `mp4` muxer writes it.
 pub const MOVIE_TIMESCALE: u32 = 1000;
@@ -130,9 +130,14 @@ pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
     w.boxed(b"moov", |w| {
         movie_header(w, &setups, MOVIE_TIMESCALE, longest)?;
         for t in tracks {
-            trak_in(w, t.setup, t.duration(), t.edit(), MOVIE_TIMESCALE, |w| {
-                tables(w, t)
-            })?;
+            trak_in(
+                w,
+                (t.setup, &MATRIX),
+                t.duration(),
+                t.edit(),
+                MOVIE_TIMESCALE,
+                |w| tables(w, t),
+            )?;
         }
         Ok(())
     })?;

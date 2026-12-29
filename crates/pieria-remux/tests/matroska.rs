@@ -346,3 +346,38 @@ fn fragments_are_interleaved_by_time_whatever_order_the_file_holds_them_in() {
     by_time.sort_unstable();
     assert!(by_time.windows(2).all(|w| w[0].1 <= w[1].1), "{by_time:?}");
 }
+
+#[test]
+fn turned_and_mirrored_pictures_get_the_projection_ffmpeg_gives_them() {
+    // Yaw and roll as ffmpeg's copies of the same files hold them.
+    for (name, want) in [
+        ("0", None),
+        ("90", Some((0.0, 90.0))),
+        ("180", Some((0.0, 180.0))),
+        ("270", Some((0.0, -90.0))),
+        ("mirrored0", Some((180.0, 0.0))),
+        ("mirrored90", Some((180.0, -90.0))),
+        ("mirrored180", Some((180.0, 180.0))),
+        ("mirrored270", Some((180.0, 90.0))),
+        ("movie90", Some((0.0, 90.0))),
+        ("movie-and-90", Some((0.0, 180.0))),
+    ] {
+        let name = format!("../pieria-probe/tests/files/turned-{name}.mp4");
+        let (_, mkv, _) = copied(&name, None);
+        let video = mkv.tracks[0].video.as_ref().unwrap();
+        let projection = video.projection.as_ref();
+        assert_eq!(projection.map(|p| (p.yaw, p.roll)), want, "{name}");
+    }
+}
+
+#[test]
+fn an_angle_between_quarter_turns_is_refused() {
+    let limits = Limits::default();
+    let data = std::fs::read(path("../pieria-probe/tests/files/turned-45.mp4")).unwrap();
+    let report = pieria_probe::probe(&data[..], &limits).unwrap();
+    let movie = pieria_mp4::read(&data[..], &limits).unwrap();
+    let out = Cursor::new(Vec::new());
+    let made = to_matroska(&data[..], &File::Mp4(&movie), &report, &[0], out, &limits);
+    let refused = matches!(made, Err(WriteError::Input(Error::Unsupported { .. })));
+    assert!(refused);
+}
