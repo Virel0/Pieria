@@ -95,7 +95,8 @@ On both machines, Pieria's figure first.
 **Both undershoot the rate on this clip, and Pieria by more at 10 bits.** Asked for 1.5 Mbit/s at 544
 lines, Pieria spent 1.38 on the 8-bit clip and libx265 1.41. On the HDR10 clip Pieria spent 1.16 and
 libx265 1.34, so there Pieria was asked for 26 % more to spend the same bytes. Most of the gap is
-between seconds 12 and 18.
+between seconds 12 and 18. That was a limit on how fine quantisers go, which is gone
+(`2026-12-28-hevc-cpu-encoder-easy.md`).
 
 ## What was checked
 

@@ -1,6 +1,8 @@
 //! What a stream is like, and its parameter sets and slice segment headers (ITU-T H.265, 7.3.2
 //! and 7.3.6, annexes A and E).
 
+mod quantisers;
+
 use crate::tone::Weight;
 use pieria_core::{Error, Limits};
 use pieria_videnc::bits::{BitWriter, escaped, unit};
@@ -63,6 +65,8 @@ pub(crate) struct Shape {
     /// chosen by their cost with a sign hidden among them, fades, more merge candidates, a vector
     /// for each unit of 8 and fewer ways left untried.
     pub(crate) thorough: bool,
+    /// The finest quantiser of a block, with [`Shape::offset`].
+    pub(crate) finest: u8,
     /// `general_level_idc`.
     level: u8,
 }
@@ -148,6 +152,7 @@ impl Shape {
             described: Described::default(),
             deltas: false,
             thorough: false,
+            finest: 6 * (depth - 8),
             level,
         })
     }
@@ -374,7 +379,7 @@ pub(crate) struct Header {
     /// The pictures a decoder keeps, nearest first.
     pub(crate) kept: Vec<Kept>,
     /// `SliceQpY`.
-    pub(crate) qp: u8,
+    pub(crate) qp: i8,
     /// [`Shape::thorough`].
     pub(crate) thorough: bool,
     /// The weights of what a P picture is predicted from, plane by plane, if it is a fade.

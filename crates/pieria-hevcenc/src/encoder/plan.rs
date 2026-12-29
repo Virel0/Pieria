@@ -209,7 +209,7 @@ impl<T: Sample> Core<'_, T> {
         let (qp, bits, expected) = self
             .steer
             .quantiser(load(&waiting.look, role, shift), &after);
-        header.qp = qp;
+        header.qp = (i32::from(qp) - i32::from(self.shape.offset())) as i8;
         let (coding, most) = (&self.coding, self.most);
         let in_work = || coding.iter().filter(|p| !(p.coded() && p.whole())).count();
         self.work_until(|| in_work() < most)?;

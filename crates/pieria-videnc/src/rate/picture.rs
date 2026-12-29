@@ -26,3 +26,14 @@ pub struct Size {
     /// What they were estimated at.
     pub estimate: u64,
 }
+
+/// A picture's quantiser, and what the row coding it is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quantiser {
+    /// The quantiser, past the finest one of [`super::Tuning::below`].
+    pub qp: u8,
+    /// The bits the picture may take at most, whatever the model says.
+    pub most: u64,
+    /// What the model says it takes, 0 at a constant quantiser.
+    pub expected: u64,
+}

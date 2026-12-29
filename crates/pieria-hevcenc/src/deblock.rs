@@ -62,7 +62,7 @@ fn moves_apart(lists: &Lists, a: &Motion, b: &Motion) -> bool {
 struct Edge {
     /// `bS`.
     strength: u8,
-    /// The mean of the two sides' luma quantisers.
+    /// The mean of the two sides' luma quantisers, `QpY`.
     qp: i32,
     /// The samples' bits.
     depth: u32,
@@ -78,7 +78,7 @@ impl Edge {
         let strength = strength(lists, p, q);
         (strength > 0).then_some(Self {
             strength,
-            qp: (i32::from(p.qp) + i32::from(q.qp) + 1) >> 1,
+            qp: ((i32::from(p.qp) + i32::from(q.qp) + 1) >> 1) - 6 * (depth as i32 - 8),
             depth,
         })
     }

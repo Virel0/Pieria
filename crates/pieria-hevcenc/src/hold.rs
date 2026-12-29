@@ -10,7 +10,6 @@ use crate::analyse::Hold;
 use crate::picture::Picture;
 use crate::row::Row;
 use crate::sample::Sample;
-use crate::tables::MAX_QP;
 
 /// How many steps past the coarsest quantiser a block must be wanted before it goes without
 /// levels.
@@ -26,7 +25,7 @@ pub(crate) const REACH: u8 = 25;
 /// How coding tree block `column` of `row`, row `r` of `pic`, is quantised.
 pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row<T>) -> Hold {
     let mut hold = Hold {
-        qp: pic.header.qp,
+        qp: pic.qp(),
         before: row.before,
         said: false,
         bare: false,
@@ -37,6 +36,7 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     if !hold.deltas {
         return hold;
     }
+    let (finest, coarsest) = (pic.shape.finest, pic.shape.coarsest());
     // Finer where later pictures are predicted from the block, or it is smooth.
     let across = (pic.shape.coded[0] / 16).div_ceil(4).max(1);
     let steps = pic
@@ -44,10 +44,11 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
         .get(r * across + column)
         .filter(|_| column < across);
     let steps = steps.copied().unwrap_or(0);
-    hold.qp = hold.qp.saturating_add_signed(steps).min(MAX_QP);
+    let own = hold.qp.saturating_add_signed(steps);
+    hold.qp = own.clamp(finest, coarsest);
     if pic.most == u64::MAX {
         let least = hold.before.saturating_sub(REACH);
-        let most = hold.before.saturating_add(REACH).min(MAX_QP);
+        let most = hold.before.saturating_add(REACH).min(coarsest);
         hold.qp = hold.qp.clamp(least, most);
         return hold;
     }
@@ -89,18 +90,18 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     let mut taking = took * u128::from(rest);
     let may = left * by;
     let mut steps = 0u8;
-    while taking > may && steps <= MAX_QP + PAST {
+    while taking > may && steps <= coarsest + PAST {
         taking = taking * 7 / 8;
         steps += 1;
     }
     hold.extra = steps;
     let wanted = hold.qp.saturating_add(steps);
-    hold.bare = wanted > MAX_QP + PAST || left == 0;
+    hold.bare = wanted > coarsest + PAST || left == 0;
     let (least, most) = (
         hold.before.saturating_sub(REACH),
         hold.before.saturating_add(REACH),
     );
-    hold.qp = wanted.min(MAX_QP).clamp(least, most.min(MAX_QP));
+    hold.qp = wanted.min(coarsest).clamp(least, most.min(coarsest));
     hold
 }
 

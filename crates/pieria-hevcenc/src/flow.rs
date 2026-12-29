@@ -14,7 +14,6 @@ use crate::hold;
 use crate::picture::Picture;
 use crate::row::Row;
 use crate::sample::Sample;
-use crate::tables::MAX_QP;
 use crate::tables::contexts::initial;
 use crate::trial::Lambda;
 
@@ -96,7 +95,7 @@ impl<T: Sample> Job<T> {
             let saved = above.and_then(|a| a.below.get(1)).and_then(|b| b.get());
             let contexts = saved.map_or_else(fresh, |b| b.contexts);
             let mut row = Box::new(Row::new(&pic.shape, r, contexts));
-            row.before = pic.header.qp;
+            row.before = pic.qp();
             row
         });
         let refs = [0, 1].map(|l| self.refs.get(l).and_then(|p| p.as_deref()));
@@ -127,10 +126,11 @@ impl<T: Sample> Job<T> {
                 row: &mut row,
                 ready,
                 hold,
-                lambda: Lambda::new(hold.qp, pic.shape.depth),
+                lambda: Lambda::new(hold.qp),
                 price: Lambda::new(
-                    pic.header.qp.saturating_add(hold.extra).min(MAX_QP),
-                    pic.shape.depth,
+                    pic.qp()
+                        .saturating_add(hold.extra)
+                        .min(pic.shape.coarsest()),
                 ),
             };
             let whole = hold.qp;

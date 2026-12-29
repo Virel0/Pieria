@@ -216,8 +216,7 @@ pub fn encode<R>(
     if let Some(Cap { most, buffer }) = held {
         shape.hold(most, buffer)?;
     }
-    shape.deltas = !matches!(settings.rate, Rate::Quantiser(_));
-    shape.thorough = matches!(settings.rate, Rate::Quality { .. });
+    shape.steer(settings.rate);
     let shape = Arc::new(shape);
     if settings.bit_depth == 8 {
         run::<u8, R>(settings, shape, threads, |core| {
@@ -262,6 +261,7 @@ fn run<T: Sample, R>(
             }
         }
         let time = f64::from(shape.rate[1]) / f64::from(shape.rate[0]);
+        let offset = shape.offset();
         let core = Core {
             flow: &flow,
             settings,
@@ -273,7 +273,7 @@ fn run<T: Sample, R>(
             pushed: 0,
             newest_key: false,
             seen: None,
-            steer: Steer::new(settings.rate, time),
+            steer: Steer::new(settings.rate, time, offset),
             pending: VecDeque::new(),
             coarser: 0.0,
             most,

@@ -52,7 +52,7 @@ impl Control {
             None => (ahead - known).max(0.0),
         };
         let rest = (ahead - known - stay).max(0.0);
-        finest(|base| {
+        self.finest(|base| {
             let [sum, each] = self.scene(load, after, base);
             let usual = self.stream.as_ref().map(|s| s.usually(base, ahead));
             sum + stay * each + rest * usual.unwrap_or(0.0) <= bits
@@ -64,7 +64,7 @@ impl Control {
     pub(super) fn sustained(&self, load: &Load, after: &[Load], left: f64, each: f64) -> f64 {
         let known = 1.0 + after.len() as f64;
         let stay = (self.tuning.stay / self.time - known).max(0.0);
-        finest(|base| {
+        self.finest(|base| {
             let [sum, more] = self.scene(load, after, base);
             sum + stay * more - (known + stay) * each <= left
         })
@@ -84,20 +84,20 @@ impl Control {
         let each = known * (2.0 - share) / 2.0 + self.usually(base) * share / 2.0;
         [sum, each]
     }
-}
 
-/// The finest quantiser that is `enough`, as all past it are, or the coarsest.
-fn finest(enough: impl Fn(f64) -> bool) -> f64 {
-    let (mut least, mut most) = (0.0, f64::from(MAX_QP));
-    for _ in 0..8 {
-        let middle = (least + most) / 2.0;
-        if enough(middle) {
-            most = middle;
-        } else {
-            least = middle;
+    /// The finest quantiser that is `enough`, as all past it are, or the coarsest.
+    fn finest(&self, enough: impl Fn(f64) -> bool) -> f64 {
+        let (mut least, mut most) = (-f64::from(self.tuning.below), f64::from(MAX_QP));
+        for _ in 0..8 {
+            let middle = (least + most) / 2.0;
+            if enough(middle) {
+                most = middle;
+            } else {
+                least = middle;
+            }
         }
+        most
     }
-    most
 }
 
 #[cfg(test)]

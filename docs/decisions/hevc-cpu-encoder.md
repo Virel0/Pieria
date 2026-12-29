@@ -231,6 +231,19 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   others a third as wrong and twice as many bits allowed beside the model, noise after a still
   scene ran the buffer 1 % of its size empty, so that was tightened. Whether the settings do as
   well for H.264 isn't measured.
+- **A rate has quantisers under 10, and under 0 at 10 bits.** The control never gave P pictures one
+  finer than 10, and none went under 0, though at 10 bits H.265 has them down to -12. Dark or
+  still scenes then take fewer bits than they are given, the buffer fills up, and the rest is
+  lost. HDR10 comes to that soonest, as PQ gives a scene less contrast: 23 % of 1.5 Mbit/s went
+  unspent at 544 lines, and 52 % of 3. Blocks' quantisers are kept with `QpBdOffset` added, from
+  0, and the finest depends on the buffer: 10 where it holds a second of the rate, as before, and
+  all there are from two seconds; `pieria transcode` gives two, or four where it lets the rate double.
+  Finer ones than 10 come half a step a picture, once they have been asked for on end for three
+  quarters of the buffer's seconds with four tenths of it held, and a key picture may only be as fine as the pictures before it. Taken at once they
+  spent what the hard scene after a fade needed, at a loss of 0.8 dB of SSIM on one excerpt, and
+  with a buffer of one second they still lost 3 dB on two, so that has none. Constant quantisers
+  and qualities, and `pieria-h264enc`, give the bytes they gave
+  (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-easy.md`).
 - **Pictures and blocks are coded by what later pictures owe them,** held to a rate, as in
   `pieria-h264enc`: how much of what a 16x16 block loses is lost again in the eight pictures
   that wait, along the look ahead's vectors and through the B pictures between, by the
@@ -244,7 +257,8 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   theory asks for three, and within a scene that is about right. Over a film it gave still scenes
   bits that gained little SSIM and kept them from moving ones: 30 seconds of animation in HDR10
   took 6.5 % more bits than libx265 `medium` and with two steps takes 0.7 % fewer. Excerpts of
-  one scene hadn't shown it, and one that fades lost by it. To a bit rate, where the control holds
+  one scene hadn't shown it, and one that fades lost by it. Three steps in the fade alone didn't
+  win that back: it took 0.9 % more bits, and 5 % more with four. To a bit rate, where the control holds
   every stretch to the rate, three steps are better.
 - **To a constant quality** (`Rate::Quality`), for the job that shrinks files, whose bar is
   libx265's `medium` preset. That has more time to spend than `veryfast`, so this mode has

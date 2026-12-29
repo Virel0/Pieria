@@ -15,7 +15,7 @@ use crate::tables::MAX_QP;
 /// How the shared rate control goes about this encoder's pictures. Set by SSIM over the bits spent
 /// on minutes of film and animation at 0.25 to 2.5 Mbit/s
 /// (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-steady.md`).
-fn tuning() -> Tuning {
+fn tuning(below: u8) -> Tuning {
     Tuning {
         codec: 0.5,
         kept: 0.9,
@@ -26,6 +26,8 @@ fn tuning() -> Tuning {
         saved: Some(0.7),
         surprise: Some(0.5),
         keys_once: true,
+        finest: -f64::from(below),
+        below,
     }
 }
 
@@ -71,13 +73,21 @@ pub(crate) fn load(look: &Look, role: Role, shift: f64) -> Load {
 pub(crate) struct Steer<T> {
     rate: Rate,
     control: Control,
+    /// What a block's quantiser is past the control's.
+    offset: u8,
     /// The pictures whose sizes the control hasn't heard, in coding order.
     sizes: VecDeque<Arc<Picture<T>>>,
 }
 
 impl<T: Sample> Steer<T> {
-    /// For pictures shown `time` seconds each.
-    pub(crate) fn new(rate: Rate, time: f64) -> Self {
+    /// For pictures shown `time` seconds each, of samples whose quantisers go `offset` steps under
+    /// 0. Those are used where a rate asks for them.
+    pub(crate) fn new(rate: Rate, time: f64, offset: u8) -> Self {
+        let below = if matches!(rate, Rate::Bits { .. }) {
+            offset
+        } else {
+            0
+        };
         let shared = match rate {
             Rate::Quantiser(qp) => rate::Rate::Quantiser(qp),
             // The base of a quality is given with each picture.
@@ -102,7 +112,8 @@ impl<T: Sample> Steer<T> {
         };
         Self {
             rate,
-            control: Control::new(shared, time).tuned(tuning()),
+            control: Control::new(shared, time).tuned(tuning(below)),
+            offset: offset - below,
             sizes: VecDeque::new(),
         }
     }
@@ -133,8 +144,8 @@ impl<T: Sample> Steer<T> {
         }
     }
 
-    /// The quantiser of the next picture coded, `load`, with what is known to follow it, and
-    /// the most bits it may take, and those it is taken to take.
+    /// The quantiser of the next picture coded, `load`, with what is known to follow it, as
+    /// blocks have theirs, and the most bits it may take, and those it is taken to take.
     pub(crate) fn quantiser(&mut self, load: Load, after: &[Load]) -> (u8, u64, u64) {
         let qp = match self.rate {
             // Key pictures a little finer, B pictures coarser.
@@ -147,14 +158,18 @@ impl<T: Sample> Steer<T> {
             Rate::Quality { quality, .. } => {
                 let Quantiser { qp, most, expected } =
                     self.control.at_quality(base(quality), load, after);
-                return (qp, most, expected);
+                return (qp + self.offset, most, expected);
             }
             Rate::Bits { .. } => {
                 let quantiser = self.control.next(load, after);
-                return (quantiser.qp, quantiser.most, quantiser.expected);
+                return (
+                    quantiser.qp + self.offset,
+                    quantiser.most,
+                    quantiser.expected,
+                );
             }
         };
-        (qp, u64::MAX, 0)
+        (qp + self.offset, u64::MAX, 0)
     }
 
     /// Notes that `picture` was given its quantiser and is being coded.
