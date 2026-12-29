@@ -5,63 +5,57 @@ use super::*;
 use crate::nvdec::h264::parameters;
 
 #[test]
-fn a_frame_inferred_for_a_gap_stays_the_picture_before_it() {
+fn a_slot_holds_a_picture_once_one_is_decoded_there() {
     let mut places = Places::new();
-    assert_eq!(places.of(0), None);
-    assert_eq!(places.decoded(0, 3), Some(0));
-    // Two frames missing after slot 0's, the second standing for the first.
-    places.stand_in(0, 1);
-    places.stand_in(1, 2);
-    assert_eq!([0, 1, 2].map(|s| places.of(s)), [Some(0); 3]);
+    assert_eq!(places.of(1), None);
     assert_eq!(places.decoded(1, 3), Some(1));
-    // Slot 2 still needs surface 0, so slot 0's next picture goes elsewhere.
-    assert_eq!(places.decoded(0, 3), Some(2));
-    assert_eq!([0, 1, 2].map(|s| places.of(s)), [Some(2), Some(1), Some(0)]);
-    // And slot 2's own is slot 0's now.
-    assert_eq!(places.decoded(2, 3), Some(0));
-    assert_eq!(places.of(17), None);
+    assert_eq!([0, 1, 2].map(|s| places.of(s)), [None, Some(1), None]);
+    // The decoder has three surfaces.
+    assert_eq!(places.decoded(3, 3), None);
+    assert_eq!((places.of(3), places.of(17)), (None, None));
     assert_eq!(places.decoded(17, 3), None);
 }
 
-/// With one reference there are two slots. After a lost picture the next one is decoded into the slot
-/// of the picture before the gap, which it refers to through the inferred frame's.
+/// NVDEC failed a picture whose stored frames named one surface several times.
 #[test]
-fn a_picture_after_a_gap_does_not_overwrite_the_one_it_refers_to() {
-    let mut places = Places::new();
-    places.decoded(1, 2);
-    places.stand_in(1, 0);
-    assert_eq!(places.decoded(1, 2), Some(0));
-    assert_eq!(places.of(0), Some(1));
-}
-
-#[test]
-fn every_reference_after_a_lost_picture_has_a_surface() {
-    let data = include_bytes!("../../../tests/files/h264-lost-176x144.h264");
-    let mut stream = Stream::new(&Limits::default());
-    let mut steps = Vec::new();
-    for nal in annex_b(data) {
-        stream.push(nal, &mut steps).unwrap();
-    }
-    stream.finish(&mut steps);
-    let (mut places, mut decoded, mut lost) = (Places::new(), 0, 0);
-    for step in steps {
-        match step {
-            Step::Decode(job) => {
-                let surface = places.decoded(job.slot, job.format.slots).unwrap();
-                for r in &parameters(&job, &places).unwrap().dpb[..job.references.len()] {
-                    assert_eq!(r.not_existing, 0);
-                    assert_ne!(r.pic_idx, i32::from(surface));
-                }
-                decoded += 1;
-            }
-            Step::Conceal { from, to } => {
-                places.stand_in(from, to);
-                lost += 1;
-            }
-            Step::Output { slot, .. } => assert!(places.of(slot).is_some()),
+fn every_reference_after_lost_pictures_has_a_surface_of_its_own() {
+    let several = include_bytes!("../../../../pieria-vaapi/tests/files/h264-gaps-176x144.h264");
+    let one = include_bytes!("../../../tests/files/h264-lost-176x144.h264");
+    for (data, pictures) in [(&several[..], (9, 3)), (&one[..], (11, 1))] {
+        let mut stream = Stream::new(&Limits::default());
+        let mut steps = Vec::new();
+        for nal in annex_b(data) {
+            stream.push(nal, &mut steps).unwrap();
         }
+        stream.finish(&mut steps);
+        let (mut places, mut inferred, mut counts) = (Places::new(), Vec::new(), (0, 0));
+        for step in steps {
+            match step {
+                Step::Decode(job) => {
+                    let slots = job.format.slots;
+                    for (from, to) in inferred.drain(..) {
+                        assert!(from != to && places.of(from).is_some());
+                        assert!(job.repeating(from, &places).is_ok());
+                        assert_eq!(places.decoded(to, slots), Some(to));
+                        counts.1 += 1;
+                    }
+                    let p = parameters(&job, &places).unwrap();
+                    let used = &p.dpb[..job.references.len()];
+                    let mut surfaces: Vec<i32> = used.iter().map(|r| r.pic_idx).collect();
+                    surfaces.push(i32::from(job.slot));
+                    surfaces.sort_unstable();
+                    surfaces.dedup();
+                    assert_eq!(surfaces.len(), used.len() + 1);
+                    assert!(used.iter().all(|r| r.not_existing == 0));
+                    assert_eq!(places.decoded(job.slot, slots), Some(job.slot));
+                    counts.0 += 1;
+                }
+                Step::Conceal { from, to } => inferred.push((from, to)),
+                Step::Output { slot, .. } => assert!(places.of(slot).is_some()),
+            }
+        }
+        assert_eq!(counts, pictures);
     }
-    assert_eq!((decoded, lost), (11, 1));
 }
 
 #[test]

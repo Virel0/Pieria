@@ -45,6 +45,9 @@ pub trait Unit {
     fn data(&self) -> (&[u8], &[u32]);
     /// What NVDEC takes for it.
     fn picture(&self, places: &Places) -> Result<Picture, Error>;
+    /// What NVDEC takes for a picture of this sequence that repeats the one in slot `from`, and that
+    /// picture's data: one slice after its start code. Only where [`Step::Conceal`] comes.
+    fn repeating(&self, from: u8, places: &Places) -> Result<(Picture, Vec<u8>), Error>;
 }
 
 /// One picture for NVDEC, besides its data.
@@ -54,39 +57,27 @@ pub struct Picture {
     pub(crate) intra: bool,
 }
 
-/// The surface that holds each slot's picture. A frame inferred for a gap in `frame_num` has no
-/// samples: its slot shares the surface of the picture that stands in for it, so a slot's surface
-/// isn't always its own number's.
+/// Which slots hold a picture, each on the surface of its own number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Places([Option<u8>; MOST_SLOTS]);
+pub struct Places([bool; MOST_SLOTS]);
 
 impl Places {
     pub(crate) fn new() -> Self {
-        Self([None; MOST_SLOTS])
+        Self([false; MOST_SLOTS])
     }
 
     /// The surface that holds the picture of `slot`, or none where nothing does.
     pub(crate) fn of(&self, slot: u8) -> Option<u8> {
-        self.0.get(usize::from(slot)).copied().flatten()
+        let held = self.0.get(usize::from(slot)).copied().unwrap_or(false);
+        held.then_some(slot)
     }
 
-    /// Has the picture of `from` stand in for the frame inferred in `to`.
-    fn stand_in(&mut self, from: u8, to: u8) {
-        let at = self.of(from);
-        if let Some(place) = self.0.get_mut(usize::from(to)) {
-            *place = at;
-        }
-    }
-
-    /// The surface to decode a new picture of `slot` into, of a decoder's `surfaces`: the slot's own
-    /// number's, or the first free one where another slot still needs that. One is always free, as the
-    /// slots are no more than the surfaces and the others hold at most one each.
+    /// The surface to decode a new picture of `slot` into, of a decoder's `surfaces`, or none where
+    /// it has no such one.
     pub(crate) fn decoded(&mut self, slot: u8, surfaces: u8) -> Option<u8> {
-        *self.0.get_mut(usize::from(slot))? = None;
-        let free = |surface: &u8| *surface < surfaces && !self.0.contains(&Some(*surface));
-        let at = std::iter::once(slot).chain(0..surfaces).find(free);
-        *self.0.get_mut(usize::from(slot))? = at;
-        at
+        let held = self.0.get_mut(usize::from(slot))?;
+        *held = slot < surfaces;
+        held.then_some(slot)
     }
 }
 
@@ -104,6 +95,9 @@ pub struct UnitDecoder<F: Front> {
     limits: Limits,
     stream: F,
     steps: Vec<Step<F::Job>>,
+    /// The frames inferred before the next picture to decode: the slot of the picture that stands in
+    /// for each, and its own.
+    inferred: Vec<[u8; 2]>,
     session: Option<Session>,
     setup: Duration,
     broken: bool,
@@ -118,6 +112,7 @@ impl<F: Front> UnitDecoder<F> {
             limits: *limits,
             stream: F::new(limits),
             steps: Vec::new(),
+            inferred: Vec::new(),
             session: None,
             setup: Duration::ZERO,
             broken: false,
@@ -211,11 +206,7 @@ impl<F: Front> UnitDecoder<F> {
                     let decoded = (&mut s.nvdec, &mut s.unchecked);
                     self.handing.hand_on(decoded, &due, None, sink)?;
                 }
-                Step::Conceal { from, to } => {
-                    if let Some(s) = self.session.as_mut() {
-                        s.places.stand_in(from, to);
-                    }
-                }
+                Step::Conceal { from, to } => self.inferred.push([from, to]),
             }
         }
         Ok(())
@@ -232,7 +223,7 @@ impl<F: Front> UnitDecoder<F> {
                 self.session.insert(session)
             }
         };
-        session.decode(job)
+        session.decode(job, &std::mem::take(&mut self.inferred))
     }
 }
 
@@ -281,7 +272,8 @@ impl Session {
         })
     }
 
-    fn decode<J: Unit>(&mut self, job: &J) -> Result<(), Error> {
+    /// Decodes `job`, first giving each of the frames `inferred` the picture that stands in for it.
+    fn decode<J: Unit>(&mut self, job: &J, inferred: &[[u8; 2]]) -> Result<(), Error> {
         if !fits(&self.format, job.format()) {
             return Err(unsupported(
                 "a later sequence of another size, bit depth or window, or of more pictures (NVDEC \
@@ -289,28 +281,40 @@ impl Session {
                     .to_owned(),
             ));
         }
+        for &[from, to] in inferred {
+            let (picture, data) = job.repeating(from, &self.places)?;
+            self.submit(to, picture, (&data, &[0]))?;
+        }
+        self.submit(job.slot(), job.picture(&self.places)?, job.data())
+    }
+
+    /// Hands NVDEC the `picture` of `slot`: its `bitstream`, and where each slice is in it.
+    fn submit(
+        &mut self,
+        slot: u8,
+        picture: Picture,
+        (bitstream, offsets): (&[u8], &[u32]),
+    ) -> Result<(), Error> {
         let slot = self
             .places
-            .decoded(job.slot(), self.format.slots)
+            .decoded(slot, self.format.slots)
             .ok_or(Error::Driver(
                 "a picture of a slot the decoder doesn't have",
             ))?;
-        let p = job.picture(&self.places)?;
         // A surface about to be decoded into again has the status of its last decode read
         // first.
         if self.unchecked.contains(&slot) {
             check_statuses(&mut self.nvdec, &mut self.unchecked, true)?;
         }
-        let (bitstream, offsets) = job.data();
         self.nvdec.decode(&Submission {
             slot,
             macroblocks: self.format.coded_extent.map(|s| s.div_ceil(16)),
-            reference: p.reference,
-            intra: p.intra,
+            reference: picture.reference,
+            intra: picture.intra,
             bitstream,
             slices: u32::try_from(offsets.len()).map_err(|_| Error::Driver("too many slices"))?,
             offsets,
-            codec: p.codec,
+            codec: picture.codec,
         })?;
         self.unchecked.push(slot);
         Ok(())

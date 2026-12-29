@@ -9,6 +9,8 @@ use crate::Error;
 use crate::ffi::cuvid::{self, H264_DPB, H264DpbEntry, H264PicParams};
 use crate::sys::Params;
 
+mod unchanged;
+
 /// The zig-zag scan of a 4x4 block, as raster positions (ITU-T H.264 table 8-13 and figure
 /// 8-8): scaling lists are coded in this order, and NVDEC takes them in raster order.
 const ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
@@ -65,10 +67,20 @@ impl Unit for Job {
             intra: self.slices.iter().all(|s| s.header.kind() == SliceKind::I),
         })
     }
+
+    fn repeating(&self, from: u8, places: &Places) -> Result<(Picture, Vec<u8>), Error> {
+        let (codec, data) = unchanged::unchanged(self, from, places)?;
+        let picture = Picture {
+            codec: Params::H264(Box::new(codec)),
+            reference: true,
+            intra: false,
+        };
+        Ok((picture, data))
+    }
 }
 
-/// A stored frame. One inferred for a gap in `frame_num` is the picture that stands in for it, and
-/// doesn't exist where there was none before it.
+/// A stored frame. One inferred for a gap in `frame_num` doesn't exist where no picture came before it
+/// to stand in for it.
 fn entry(r: &SlotReference, places: &Places) -> H264DpbEntry {
     let at = places.of(r.slot);
     H264DpbEntry {
@@ -79,6 +91,13 @@ fn entry(r: &SlotReference, places: &Places) -> H264DpbEntry {
         used_for_reference: 3,
         field_order_cnt: r.info.order,
     }
+}
+
+/// Makes the picture that repeats `job`'s own, as for a frame missing after it, without a GPU.
+pub(super) fn check_repeating(job: &Job) -> Result<(), Error> {
+    let mut places = Places::new();
+    places.decoded(job.slot, job.format.slots);
+    job.repeating(job.slot, &places).map(|_| ())
 }
 
 /// Checks `job` against NVDEC's surfaces and gives its parameters, without a GPU.

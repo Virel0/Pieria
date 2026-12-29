@@ -18,8 +18,12 @@ bits. Kept on the GPU, their pictures equal those read out.
 - **Previews are the same.** `pieria trickplay` gives byte for byte the same files through NVDEC and
   through Vulkan Video for the three long clips.
 - **NVDEC reads the slice headers itself**, so Pieria gives it no reference lists or weights for H.264.
-- **Streams with lost pictures weren't run on the GPU.** `STREAMS` leaves them out; a test of their own
-  has them (`stands_in_for_lost_pictures_as_ffmpeg_does`). Which surfaces NVDEC would be given for them
-  is checked without a GPU.
+- **One surface can't stand for several stored frames.** On 2026-12-29 two H.264 streams with pictures
+  lost ran on the GPU, each frame inferred for the gap named with the surface of the picture before it.
+  With one reference frame all 11 pictures were exact. With five, where a picture's stored frames named
+  one surface up to five times, NVDEC gave status 9 (an error it concealed). So each inferred frame now
+  has a surface of its own, into which NVDEC decodes a P picture whose macroblocks are all skipped: the
+  picture before it, sample for sample. Pieria's own H.264 decoder and ffmpeg's both decode that picture
+  so; it has yet to run on the GPU.
 
 The health check before and after each batch found nothing.

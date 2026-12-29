@@ -53,7 +53,8 @@ pub fn check_vc1(job: &pieria_gpu::decode::vc1::Job) -> Result<(), Error> {
 /// GPU, for the fuzz targets.
 #[doc(hidden)]
 pub fn check_h264(job: &pieria_gpu::decode::Job) -> Result<(), Error> {
-    units::check(job)
+    units::check(job)?;
+    h264::check_repeating(job)
 }
 
 /// Checks an H.265 picture likewise.

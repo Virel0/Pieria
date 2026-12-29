@@ -66,10 +66,12 @@ can then stay on the GPU for NVENC, which Vulkan Video's can't without memory sh
 - **One format a decoder.** A later sequence of another size, window or bit depth, or that holds more
   pictures, is refused with status 4, as Vulkan Video's and VA-API's decoders refuse it.
 - **A window that starts inside the picture** is copied from where it starts.
-- **Frames missing from an H.264 stream** (a gap in `frame_num`) have no surface, and NVDEC has no
-  call that copies one. Where one is referred to, NVDEC is given the surface of the picture before it,
-  the picture Vulkan Video's decoder copies there. A new picture never goes to a surface a slot still
-  needs that way, so a slot's surface isn't always its own number's.
+- **Frames missing from an H.264 stream** (a gap in `frame_num`) get a copy of the picture before them,
+  as in Vulkan Video's decoder. NVDEC has no call that copies a surface, and fails a picture whose
+  stored frames share one (`docs/observations/nvdec-h264-h265-decode.md`), so it decodes a P picture
+  with every macroblock skipped into the missing frame's surface. Pieria writes that picture, a few
+  bytes, and it reaches the driver only after a gap. Every slot's picture is on the surface of its own
+  number.
 - **Structures** `CUVIDH264PICPARAMS`, `CUVIDH264DPBENTRY` and `CUVIDHEVCPICPARAMS` come from the same
   header, checked the same way. Laying them out is part of the `h264_decode` and `hevc_decode` fuzz
   targets, for every picture the front ends give.

@@ -59,8 +59,8 @@ impl Unit for Job {
         (&self.bitstream, &self.slice_offsets)
     }
 
-    /// The front end infers no frames, naming a stored picture for each missing one itself, so each
-    /// slot's picture is on the surface of its own number.
+    /// The front end infers no frames, naming a stored picture for each missing one itself, so every slot
+    /// it names holds one.
     fn picture(&self, _: &Places) -> Result<Picture, Error> {
         Ok(Picture {
             codec: Params::Hevc(Box::new(parameters(self)?)),
@@ -71,6 +71,10 @@ impl Unit for Job {
                 .iter()
                 .all(|s| s.header.slice_type == SliceType::I),
         })
+    }
+
+    fn repeating(&self, _: u8, _: &Places) -> Result<(Picture, Vec<u8>), Error> {
+        Err(Error::Driver("an H.265 frame inferred"))
     }
 }
 

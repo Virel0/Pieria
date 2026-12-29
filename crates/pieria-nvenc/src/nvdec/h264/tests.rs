@@ -5,17 +5,25 @@ use pieria_headers::nal::annex_b;
 use super::*;
 use crate::nvdec::units::check;
 
-/// Each picture to decode in a stream of another crate's tests, `pieria-gpu`'s or
-/// `pieria-vaapi`'s.
-fn jobs(name: &str) -> Vec<Job> {
+/// A stream of these tests, `pieria-gpu`'s or `pieria-vaapi`'s.
+pub(super) fn stream(name: &str) -> Vec<u8> {
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let data = ["pieria-gpu", "pieria-vaapi"]
+    ["pieria-gpu", "pieria-vaapi", "pieria-nvenc"]
         .iter()
         .find_map(|c| std::fs::read(crates.join(c).join("tests/files").join(name)).ok())
-        .unwrap();
+        .unwrap()
+}
+
+/// Each picture to decode in the stream `name`.
+pub(super) fn jobs(name: &str) -> Vec<Job> {
+    jobs_of(&annex_b(&stream(name)))
+}
+
+/// Each picture to decode in the NAL units `units`.
+pub(super) fn jobs_of(units: &[&[u8]]) -> Vec<Job> {
     let mut stream = Stream::new(&Limits::default());
     let mut steps = Vec::new();
-    for nal in annex_b(&data) {
+    for nal in units {
         stream.push(nal, &mut steps).unwrap();
     }
     stream.finish(&mut steps);

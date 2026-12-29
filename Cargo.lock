@@ -617,6 +617,7 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-gpu",
+ "pieria-h264",
  "pieria-headers",
 ]
 
