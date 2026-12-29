@@ -1,6 +1,6 @@
 //! The kinds of number the inverse transforms work in ([`Num`]): one number of 32 bits,
-//! or of 64 for a block whose products may not fit 32 ([`super::reach`]); or eight numbers of 16 bits in the lanes of a register or of an array,
-//! each a row or a column of its own.
+//! or of 64 for a block whose products may not fit 32 ([`super::reach`]); or eight numbers of
+//! 16 bits in the lanes of a register or of an array, each a row or a column of its own.
 //!
 //! Sixteen bits hold every number the transforms keep at 8 bits a sample (8.7.1.1), and above
 //! that for a block whose coefficients add up to little enough ([`super::reach`]); the

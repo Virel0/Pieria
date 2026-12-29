@@ -217,7 +217,8 @@ pub(crate) trait Work {
     fn run<N: Num>(self, has: N::Has);
 }
 
-/// Runs `work`, for the tests, on registers of eight numbers if the processor has them, on arrays otherwise.
+/// Runs `work`, for the tests, on registers of eight numbers if the processor has them, on arrays
+/// otherwise.
 #[cfg(any(test, feature = "twins"))]
 pub(crate) fn work<W: Work>(work: W) {
     #[cfg(target_arch = "x86_64")]

@@ -135,8 +135,8 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    /// Reads every row of the frame, each sent to `to` as it is read. Every row is read even if no one takes them, as the frame after
-    /// needs their motion vectors.
+    /// Reads every row of the frame, each sent to `to` as it is read. Every row is read even if no
+    /// one takes them, as the frame after needs their motion vectors.
     pub(super) fn run(&self, to: &SyncSender<Row>) {
         let mut reading = self.coded.read(&self.h, &self.grid);
         for sb_row in 0..self.grid.rows.div_ceil(8) {
