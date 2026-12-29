@@ -21,16 +21,14 @@ use pieria_nvenc::{Error, GpuPicture};
 
 /// Every stream: its name, its pictures' size and bit depth. Between them they use B pictures as
 /// references, macroblock pairs of fields, CAVLC, scaling lists, weights, several slices, open
-/// groups of pictures, frames missing from the stream and a window inside the picture.
-const STREAMS: [(&str, [u32; 2], u8); 17] = [
+/// groups of pictures and a window inside the picture.
+const STREAMS: [(&str, [u32; 2], u8); 15] = [
     ("high-176x144.h264", [176, 144], 8),
     ("pyramid-176x144.h264", [176, 144], 8),
     ("mbaff-176x144.h264", [176, 144], 8),
     ("h264-baseline-174x142.h264", [174, 142], 8),
     ("h264-cavlc-176x144.h264", [176, 144], 8),
     ("h264-cqm-176x144.h264", [176, 144], 8),
-    ("h264-gaps-176x144.h264", [176, 144], 8),
-    ("h264-lost-176x144.h264", [176, 144], 8),
     ("h264-window-160x128.h264", [160, 128], 8),
     ("hevc-pyramid-176x144.h265", [176, 144], 8),
     ("hevc-cut-176x144.h265", [176, 144], 8),
@@ -41,6 +39,10 @@ const STREAMS: [(&str, [u32; 2], u8); 17] = [
     ("hevc-escape-176x144.h265", [176, 144], 8),
     ("hevc-main10-176x144.h265", [176, 144], 10),
 ];
+
+/// H.264 streams with pictures missing, for which others stand in: several with five references, and
+/// one with a single reference.
+const LOST: [&str; 2] = ["h264-gaps-176x144.h264", "h264-lost-176x144.h264"];
 
 /// A test file: this crate's (`tests/files/make.sh`), or else `pieria-gpu`'s or `pieria-vaapi`'s.
 fn test_file(name: &str) -> PathBuf {
@@ -96,13 +98,11 @@ fn decoding_without_nvidias_driver_says_it_is_unavailable() {
     }
 }
 
-/// Each stream's pictures must be those ffmpeg's own decoder puts out, bit for bit, in its order:
-/// 8-bit streams as NV12, 10-bit ones as P010.
-#[test]
-#[ignore = "needs an NVIDIA GPU and driver"]
-fn decodes_every_picture_as_ffmpeg_does() {
+/// Checks that the pictures of each stream of `names` are those ffmpeg's own decoder puts out, bit for
+/// bit, in its order: 8-bit streams as NV12, 10-bit ones as P010.
+fn assert_as_ffmpeg(names: &[&'static str]) {
     let mut wrong = Vec::new();
-    for (name, _, _) in STREAMS {
+    for &name in names {
         let (stem, _) = name.rsplit_once('.').unwrap();
         let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{stem}.crc")))
             .unwrap()
@@ -115,6 +115,19 @@ fn decodes_every_picture_as_ffmpeg_does() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#x?}");
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn decodes_every_picture_as_ffmpeg_does() {
+    assert_as_ffmpeg(&STREAMS.map(|(name, _, _)| name));
+}
+
+/// Run apart from the others, as these streams aren't whole.
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn stands_in_for_lost_pictures_as_ffmpeg_does() {
+    assert_as_ffmpeg(&LOST);
 }
 
 /// H.265 below 144x144, NVDEC's smallest, is refused before any of it reaches the driver.
