@@ -182,13 +182,13 @@ pub(crate) fn with_decoder_at<R>(
             })
         }
         Codec::Mpeg2 => {
-            let threads = threads.unwrap_or_else(Threads::free);
+            let threads = threads.unwrap_or_else(free_threads);
             pieria_mpeg2::decode_threaded(threads, *limits, |d| {
                 body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
             })
         }
         Codec::Mpeg4 => {
-            let threads = threads.unwrap_or_else(Threads::free);
+            let threads = threads.unwrap_or_else(free_threads);
             pieria_mpeg4::decode_threaded(threads, *limits, |d| {
                 body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
             })
@@ -202,6 +202,16 @@ pub(crate) fn with_decoder_at<R>(
         Codec::Vc1 => return Err(undecoded().into()),
     };
     ran.map_err(|e| Stopped::from(crate::failure(e)))?
+}
+
+/// How many threads MPEG-2 and MPEG-4 Part 2 decode on where the caller gives no count: the
+/// processors free, or where the system doesn't report them (no `/proc`), what the processor offers
+/// up to 8 (`docs/benchmarks/2026-12-28-stills-threads.md`).
+pub(crate) fn free_threads() -> Threads {
+    if cfg!(target_os = "linux") {
+        return Threads::free();
+    }
+    Threads::new(std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
 }
 
 /// One of Pieria's decoders on the processor, with what its stream has said of its format.
