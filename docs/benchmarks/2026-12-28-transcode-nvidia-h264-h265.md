@@ -44,3 +44,14 @@ scaled or narrowed elsewhere. 10-bit H.265 to 8-bit H.264 at a constant QP of 12
 either way: 53.95 dB (luma PSNR, first 200 pictures) kept on the GPU, 53.98 dB through the shader. How
 near the scaled ones are was measured for AV1 and VP9 (`2026-12-28-transcode-nvidia-kept.md`), not again
 here.
+
+## A late segment through VA-API
+
+The whole comparison (`2026-12-27-whole-comparison.md`) had the last segment after a seek at 0.91 s
+against ffmpeg's 0.81 on a low-power x86-64 machine with an Intel GPU. The same job on the same clip, H.264
+to 720 rows at 3 Mbit/s, wall time as the median of seven runs, in two batches:
+
+| Sound | Pieria | ffmpeg |
+|---|---|---|
+| to AAC | 0.75 and 0.75 s | 0.79 and 0.81 s |
+| none (one batch) | 0.76 s | 0.81 s |
