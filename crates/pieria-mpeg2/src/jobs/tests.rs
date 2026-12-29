@@ -100,6 +100,7 @@ impl Gpu {
             mb_rows: s.mb_rows(job.coding.structure),
             second_field: job.second_field,
             extended_rows: s.height > 2800,
+            mpeg1: None,
         };
         let held = |slot: Option<u8>| match slot {
             // A P-field with no frame before refers to its own.

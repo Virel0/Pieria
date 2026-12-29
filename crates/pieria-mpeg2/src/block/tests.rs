@@ -20,6 +20,7 @@ fn setup(weights: &[u8; 64], scale: i32) -> Setup<'_> {
         scan: &SCAN[0],
         weights,
         scale,
+        mpeg1: false,
     }
 }
 

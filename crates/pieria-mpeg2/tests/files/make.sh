@@ -36,14 +36,18 @@ encode alternate 64x48 9 -g 6 -bf 2 -q:v 3 -qmax 28 -alternate_scan 1 -intra_vlc
   -inter_matrix 20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,24,24,24,24,24,24,20,20,24,24,24,24,24,24,20,20,24,24,28,28,28,28,20,20,24,24,28,28,28,28,20,20,24,24,28,28,32,32,20,20,24,24,28,28,32,32
 encode yuv422 64x48 9 -g 6 -bf 2 -q:v 6 -pix_fmt yuv422p -vf setfield=bff -flags +ilme+ildct
 encode odd 50x38 9 -g 6 -bf 2 -q:v 6
-for name in progressive interlaced alternate yuv422 odd; do
+# MPEG-1, and at its finest, whose levels take escapes of both lengths.
+encode mpeg1 64x48 9 -g 6 -bf 2 -q:v 6 -c:v mpeg1video -f mpeg1video
+encode mpeg1-escapes 64x48 5 -g 4 -bf 1 -q:v 1 -qmin 1 -vf noise=alls=60:all_seed=1 \
+  -c:v mpeg1video -f mpeg1video
+for name in progressive interlaced alternate yuv422 odd mpeg1 mpeg1-escapes; do
   crc "$name" -idct faani
 done
 
-# The test writer's streams (field pictures, dual-prime and 16 x 8 prediction), and odd.m2v with
+# The test writer's streams (field pictures, dual-prime and 16 x 8 prediction, MPEG-1's slices), and odd.m2v with
 # its sequence headers set to 49 x 37, as ffmpeg's encoder makes only even sizes.
 (cd ../.. && cargo test --release --lib -- --ignored write_synthetic_streams)
-for name in fields fields-422; do
+for name in fields fields-422 mpeg1-slices; do
   crc "$name"
 done
 crc odd-49x37 -idct faani

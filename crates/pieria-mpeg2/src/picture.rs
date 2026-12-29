@@ -40,6 +40,8 @@ pub(crate) struct Pending {
     pub(crate) kind: PictureType,
     pub(crate) tag: Option<u64>,
     pub(crate) coding: Option<Coding>,
+    /// [`Params::mpeg1`].
+    pub(crate) mpeg1: Option<[bool; 2]>,
     pub(crate) slices: Vec<SliceRef>,
 }
 
@@ -50,6 +52,7 @@ impl Pending {
             kind,
             tag,
             coding: None,
+            mpeg1: None,
             slices: Vec::new(),
         }
     }
@@ -283,7 +286,8 @@ impl Decoder {
             mb_width: s.coded_width() as usize / 16,
             mb_rows,
             second_field: second,
-            extended_rows: s.height > 2800,
+            extended_rows: s.height > 2800 && !s.mpeg1,
+            mpeg1: pending.mpeg1,
         };
         let mut rows = std::mem::take(&mut self.frames.rows);
         let ready = std::mem::take(&mut self.frames.ready);
@@ -393,6 +397,7 @@ impl Decoder {
                 mb_rows: s.mb_rows(structure),
                 second_field: false,
                 extended_rows: false,
+                mpeg1: None,
             };
             if self.jobs.is_some() {
                 b.meta.concealed += self.conceal_field(b.meta.kind, coding, planes.slot);

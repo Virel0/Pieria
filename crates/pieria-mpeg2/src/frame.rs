@@ -79,6 +79,8 @@ pub(crate) struct Params {
     pub(crate) second_field: bool,
     /// Whether slices carry `slice_vertical_position_extension` (frames over 2800 lines).
     pub(crate) extended_rows: bool,
+    /// For MPEG-1 video, whether its forward and backward vectors are in whole samples.
+    pub(crate) mpeg1: Option<[bool; 2]>,
 }
 
 impl Params {

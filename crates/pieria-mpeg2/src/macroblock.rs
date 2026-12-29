@@ -90,6 +90,7 @@ pub(crate) fn header(bits: &mut Bits<'_>, ctx: &Ctx<'_>, st: &mut State) -> Resu
     let mut vectors = Vectors::default();
     let cmv = intra && p.coding.concealment_motion_vectors;
     vectors_of(bits, ctx, st, kind, motion, cmv, &mut vectors)?;
+    whole_samples(p, &mut vectors);
     if cmv {
         bits.skip(1); // marker bit
     }
@@ -175,6 +176,17 @@ fn vectors_of(
     Ok(())
 }
 
+/// Puts MPEG-1's vectors that are in whole samples in half ones, as the prediction takes them; the
+/// predictors stay as coded (D.9.7).
+fn whole_samples(p: &Params, vectors: &mut Vectors) {
+    let [first, ..] = &mut vectors.v;
+    for (v, full) in first.iter_mut().zip(p.mpeg1.unwrap_or_default()) {
+        if full {
+            *v = v.map(|c| 2 * c);
+        }
+    }
+}
+
 /// The coded blocks from `coded_block_pattern` (6.3.17.4): bit i for block i.
 fn pattern(bits: &mut Bits<'_>, t: &Tables, chroma: ChromaFormat) -> Result<u16, Corrupt> {
     let cbp = u16::from(t.pattern.read(bits).ok_or(Corrupt)?);
@@ -213,6 +225,7 @@ pub(crate) fn skipped(ctx: &Ctx<'_>, st: &mut State) -> Result<Mb, Corrupt> {
                 return Err(Corrupt);
             }
             vectors.v[0] = st.pmv[0];
+            whole_samples(p, &mut vectors);
             st.previous & (FORWARD | BACKWARD)
         }
     };
@@ -223,4 +236,38 @@ pub(crate) fn skipped(ctx: &Ctx<'_>, st: &mut State) -> Result<Mb, Corrupt> {
         vectors,
         coded: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::headers::{Coding, Matrices, Structure};
+    use crate::tables::TABLES;
+
+    /// A skipped macroblock moves as the one before it did, whose vectors were in whole samples.
+    #[test]
+    fn a_skipped_mpeg1_macroblock_moves_by_whole_samples_too() {
+        let p = Params {
+            kind: PictureType::B,
+            coding: Coding::concealing(Structure::Frame),
+            chroma: ChromaFormat::Yuv420,
+            matrices: Matrices::default(),
+            mb_width: 2,
+            mb_rows: 2,
+            second_field: false,
+            extended_rows: false,
+            mpeg1: Some([true, false]),
+        };
+        let ctx = Ctx {
+            p: &p,
+            refs: Refs::default(),
+            t: &TABLES,
+        };
+        let mut st = State::new(1, &p);
+        st.previous = FORWARD | BACKWARD;
+        st.pmv = [[[3, -2], [5, 7]]; 2];
+        let mb = skipped(&ctx, &mut st).unwrap();
+        assert_eq!(mb.vectors.v[0], [[6, -4], [5, 7]]);
+        assert_eq!(st.pmv[0], [[3, -2], [5, 7]], "kept as coded");
+    }
 }

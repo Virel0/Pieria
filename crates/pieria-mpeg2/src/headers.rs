@@ -35,8 +35,10 @@ pub struct Sequence {
     pub width: u32,
     /// `vertical_size`: the height of the frames' displayable part, in lines.
     pub height: u32,
+    /// Whether this is MPEG-1 video: a sequence header without MPEG-2's extension after it.
+    pub mpeg1: bool,
     /// `aspect_ratio_information` (Table 6-3): 1 square samples, 2 a 3:4 display, 3 9:16,
-    /// 4 1:2.21.
+    /// 4 1:2.21. In MPEG-1 video a sample's shape (D.9.8).
     pub aspect_ratio: u8,
     /// `frame_rate_code` (Table 6-4).
     pub frame_rate_code: u8,
@@ -70,6 +72,25 @@ const FRAME_RATES: [(u32, u32); 8] = [
     (60, 1),
 ];
 
+/// MPEG-1's sample shapes for aspect codes 1 to 14, as ffprobe gives them
+/// (`docs/observations/mpeg1.md`).
+const MPEG1_ASPECTS: [(u32, u32); 14] = [
+    (1, 1),
+    (49, 33),
+    (64, 45),
+    (239, 182),
+    (36, 29),
+    (32, 27),
+    (169, 151),
+    (178, 163),
+    (54, 53),
+    (196, 201),
+    (187, 200),
+    (200, 219),
+    (127, 147),
+    (134, 161),
+];
+
 impl Sequence {
     /// The frame rate as a fraction, from the code and its extension; `None` for a reserved
     /// code.
@@ -84,6 +105,10 @@ impl Sequence {
     /// display extension gives, or the picture's size without one (6.3.3); `None` for a
     /// reserved code.
     pub fn sample_aspect_ratio(&self) -> Option<(u32, u32)> {
+        if self.mpeg1 {
+            let index = usize::from(self.aspect_ratio).checked_sub(1)?;
+            return MPEG1_ASPECTS.get(index).copied();
+        }
         let (w, h) = self.display_size.unwrap_or((self.width, self.height));
         let (w, h) = (u64::from(w), u64::from(h));
         // SAR = DAR * height / width, where the table gives height ÷ width of the display.
@@ -202,6 +227,7 @@ pub(crate) fn sequence_header(body: &[u8], at: u64) -> Result<(Sequence, Matrice
     let sequence = Sequence {
         width,
         height,
+        mpeg1: false,
         aspect_ratio,
         frame_rate_code,
         frame_rate_extension: (0, 0),
@@ -293,6 +319,35 @@ pub(crate) fn picture_header(body: &[u8], at: u64) -> Result<(u16, PictureType),
     };
     whole(&b, at)?;
     Ok((temporal_reference, kind))
+}
+
+/// What an MPEG-1 picture header says after the coding type, as the coding extension that would
+/// say the same of an MPEG-2 picture (D.9.14), and whether its forward and backward vectors are
+/// in whole samples (`full_pel_forward_vector` and its twin, D.9.7).
+pub(crate) fn mpeg1_coding(
+    body: &[u8],
+    kind: PictureType,
+    at: u64,
+) -> Result<(Coding, [bool; 2]), Error> {
+    let mut b = Bits::new(body);
+    b.skip(10 + 3 + 16); // temporal reference, coding type, VBV delay
+    let mut coding = Coding {
+        frame_pred_frame_dct: true,
+        progressive_frame: true,
+        ..Coding::concealing(Structure::Frame)
+    };
+    let mut full_pel = [false; 2];
+    let directions = match kind {
+        PictureType::I => 0,
+        PictureType::P => 1,
+        PictureType::B => 2,
+    };
+    for (full, f_code) in full_pel.iter_mut().zip(&mut coding.f_code).take(directions) {
+        *full = b.bit();
+        *f_code = [b.read(3) as u8; 2];
+    }
+    whole(&b, at)?;
+    Ok((coding, full_pel))
 }
 
 /// Which part of a frame a picture codes (Table 6-14).

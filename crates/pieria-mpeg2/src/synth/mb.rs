@@ -35,7 +35,7 @@ impl Region {
 
 /// Whether vector `v` keeps one prediction inside both luma and chroma: the block at (`x`, `y`)
 /// in a plane of `lines` luma lines (a frame's or a field's), `w` × `h` luma samples.
-fn fits(st: &Stream, x: i32, y: i32, w: i32, h: i32, lines: i32, v: [i32; 2]) -> bool {
+pub(super) fn fits(st: &Stream, x: i32, y: i32, w: i32, h: i32, lines: i32, v: [i32; 2]) -> bool {
     let pw = (st.mb_width * 16) as i32;
     let luma = Region {
         x,
@@ -62,7 +62,7 @@ fn fits(st: &Stream, x: i32, y: i32, w: i32, h: i32, lines: i32, v: [i32; 2]) ->
 }
 
 /// Writes a motion vector component for `target`, predicted from `prediction` (7.6.3.1).
-fn component(st: &mut Stream, prediction: i32, target: i32) {
+pub(super) fn component(st: &mut Stream, prediction: i32, target: i32) {
     let delta = target - prediction;
     let f = 1 << (F_CODE - 1);
     if delta == 0 {

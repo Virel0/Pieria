@@ -9,6 +9,7 @@ use crate::tables::{self, INTRA, MbType};
 
 mod blocks;
 mod mb;
+mod mpeg1;
 
 /// Bits written most significant first.
 #[derive(Default)]

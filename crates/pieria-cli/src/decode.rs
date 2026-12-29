@@ -1,4 +1,4 @@
-//! `pieria decode IN -o OUT [--threads N]`: decodes MPEG-2 or H.264 video on the processor to
+//! `pieria decode IN -o OUT [--threads N]`: decodes MPEG-1, MPEG-2 or H.264 video on the processor to
 //! raw pictures in display order, then prints a summary as one line of JSON.
 //!
 //! An input named `*.h264`, `*.264`, `*.avc` or `*.jsv`, or whose first start code leads to an
@@ -6,10 +6,11 @@
 //! the Constrained Baseline, Baseline, Main and High profiles at 4:2:0 and 8 bits, in frames,
 //! MBAFF frames and field pictures (a frame's fields written woven as one frame); anything else
 //! exits with status 4. Its frames are written once each, in output
-//! order, as raw planes; YUV4MPEG2 output is refused for it. The rest of this text is MPEG-2's.
+//! order, as raw planes; YUV4MPEG2 output is refused for it. The rest of this text is MPEG-1's and
+//! MPEG-2's.
 //!
-//! The input is an MPEG-2 video elementary stream, or a transport stream whose first MPEG-2
-//! video stream (stream type 2) is decoded. The output is each frame's displayed part, its Y,
+//! The input is a video elementary stream of either, or a transport stream whose first such
+//! stream (stream type 1 or 2) is decoded. The output is each frame's displayed part, its Y,
 //! Cb and Cr planes one after another, 8 bits a sample, 4:2:0 or 4:2:2 as the stream codes it;
 //! an output named `*.y4m` gets a YUV4MPEG2 stream instead, its header giving the size, frame
 //! rate, field order, sample aspect ratio and chroma siting, and, where the stream describes
@@ -42,8 +43,8 @@ use y4m::Output;
 /// How much of an elementary stream is read at a time.
 const CHUNK: usize = 1 << 20;
 
-/// The transport stream type of MPEG-2 video (ITU-T H.222.0, table 2-34).
-const MPEG2_VIDEO: u8 = 0x02;
+/// The transport stream types of MPEG-1 and MPEG-2 video (ITU-T H.222.0, table 2-34).
+const MPEG_VIDEO: [u8; 2] = [0x01, 0x02];
 
 /// What the command was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +144,8 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     .map_err(failure)?;
     result?;
     output.finish()?;
-    let s = sequence.ok_or_else(|| Failure::new(5, "no MPEG-2 video sequence in the input"))?;
+    let s = sequence
+        .ok_or_else(|| Failure::new(5, "no MPEG-1 or MPEG-2 video sequence in the input"))?;
     Ok(summary(&s, stats, output.written(), threads, started))
 }
 
@@ -164,7 +166,7 @@ fn elementary(mut file: &File, d: &mut Decoder, output: &mut Output) -> Result<(
     output.check()
 }
 
-/// Decodes the first MPEG-2 video stream of a transport stream.
+/// Decodes the first MPEG-1 or MPEG-2 video stream of a transport stream.
 fn transport_stream(
     file: &File,
     ts: &pieria_ts::TransportStream,
@@ -176,9 +178,14 @@ fn transport_stream(
         .programs
         .iter()
         .flat_map(|p| p.streams.iter())
-        .find(|s| s.stream_type == MPEG2_VIDEO)
+        .find(|s| MPEG_VIDEO.contains(&s.stream_type))
         .map(|s| s.pid)
-        .ok_or_else(|| Failure::new(4, "no MPEG-2 video stream in the transport stream"))?;
+        .ok_or_else(|| {
+            Failure::new(
+                4,
+                "no MPEG-1 or MPEG-2 video stream in the transport stream",
+            )
+        })?;
     let mut stopped = None;
     pieria_ts::each_payload(file, ts, pid, limits, |payload| {
         let pushed = d.push(&payload.data, &mut |p| output.frame(p));
@@ -207,7 +214,7 @@ fn summary(
     started: Instant,
 ) -> Summary {
     Summary {
-        codec: "mpeg2video",
+        codec: if s.mpeg1 { "mpeg1video" } else { "mpeg2video" },
         profile_and_level: s.profile_and_level,
         width: s.width,
         height: s.height,

@@ -370,6 +370,7 @@ pub(crate) fn blocks(
             scan,
             weights,
             scale,
+            mpeg1: p.mpeg1.is_some(),
         };
         st.block.clear();
         if intra {

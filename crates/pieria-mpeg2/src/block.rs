@@ -141,6 +141,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) weights: &'a [u8; 64],
     /// `quantiser_scale`.
     pub(crate) scale: i32,
+    /// Whether the block is MPEG-1 video's, whose escapes and mismatch control differ.
+    pub(crate) mpeg1: bool,
 }
 
 /// What an intra block's DC coefficient is read with (7.2.1, 7.4.1).
@@ -188,8 +190,12 @@ pub(crate) fn intra(
         out.list(0);
     }
     out.quant(s);
-    coefficients(bits, table, 1, true, &mut parity, out)?;
-    mismatch(parity, out);
+    if s.mpeg1 {
+        coefficients::<true>(bits, table, 1, true, &mut parity, out)?;
+    } else {
+        coefficients::<false>(bits, table, 1, true, &mut parity, out)?;
+        mismatch(parity, out);
+    }
     out.note();
     Ok(())
 }
@@ -212,12 +218,20 @@ pub(crate) fn non_intra(
             parity,
             count: out.count,
         };
-        put(0, level, false, &mut notes, out);
+        if s.mpeg1 {
+            put::<true>(0, level, false, &mut notes, out);
+        } else {
+            put::<false>(0, level, false, &mut notes, out);
+        }
         (parity, out.count) = (notes.parity, notes.count);
         n = 1;
     }
-    coefficients(bits, table, n, false, &mut parity, out)?;
-    mismatch(parity, out);
+    if s.mpeg1 {
+        coefficients::<true>(bits, table, n, false, &mut parity, out)?;
+    } else {
+        coefficients::<false>(bits, table, n, false, &mut parity, out)?;
+        mismatch(parity, out);
+    }
     out.note();
     Ok(())
 }
@@ -225,7 +239,7 @@ pub(crate) fn non_intra(
 /// Reads coefficients from place `n` of the scan to End of block (7.2.2.4), each scaled and
 /// saturated as it lands (7.4.2, 7.4.3), `parity` keeping the sum's lowest bit. The reader and
 /// what the block notes are kept in locals while it runs, and put back however it ends.
-fn coefficients(
+fn coefficients<const MPEG1: bool>(
     bits: &mut Bits<'_>,
     table: &Coefs,
     n: usize,
@@ -238,7 +252,7 @@ fn coefficients(
         parity: *parity,
         count: out.count,
     };
-    let result = read_coefficients(&mut r, table, n, intra, &mut notes, out);
+    let result = read_coefficients::<MPEG1>(&mut r, table, n, intra, &mut notes, out);
     r.finish(bits);
     *parity = notes.parity;
     out.count = notes.count;
@@ -254,7 +268,7 @@ struct Notes {
 
 /// [`coefficients`]' loop.
 #[inline(always)]
-fn read_coefficients(
+fn read_coefficients<const MPEG1: bool>(
     bits: &mut Window<'_>,
     table: &Coefs,
     mut n: usize,
@@ -286,8 +300,12 @@ fn read_coefficients(
                 // Table B.16: a 6-bit run and a 12-bit signed level, 0 and -2048 not allowed.
                 bits.skip(len);
                 let run = bits.read(6) as usize;
-                let level = ((bits.read(12) << 20) as i32) >> 20;
-                if level == 0 || level == -2048 {
+                let level = if MPEG1 {
+                    mpeg1_level(bits)
+                } else {
+                    ((bits.read(12) << 20) as i32) >> 20
+                };
+                if level == 0 || level == if MPEG1 { -256 } else { -2048 } {
                     return Err(Corrupt);
                 }
                 (run, level)
@@ -297,19 +315,35 @@ fn read_coefficients(
         if n > 63 {
             return Err(Corrupt);
         }
-        put(n, level, intra, notes, out);
+        put::<MPEG1>(n, level, intra, notes, out);
         n += 1;
     }
 }
 
+/// The level after an escape's run in MPEG-1 video (D.9.3), its layout as observed
+/// (`docs/observations/mpeg1.md`): 8 signed bits, or where those hold 0 or -128, 8 more for a
+/// level from 1 to 255 or from -256 to -1.
+fn mpeg1_level(bits: &mut Window<'_>) -> i32 {
+    match ((bits.read(8) << 24) as i32) >> 24 {
+        0 => bits.read(8) as i32,
+        -128 => bits.read(8) as i32 - 256,
+        level => level,
+    }
+}
+
 /// Scales a coefficient at place `n` of the scan and puts it in the block (7.4.2.3, 7.4.3), by
-/// the block's [`Quant`]: `(2 * level + k) * W * quantiser_scale / 32`, saturated.
+/// the block's [`Quant`]: `(2 * level + k) * W * quantiser_scale / 32`, saturated. MPEG-1's
+/// mismatch control first takes one off an even value's magnitude (D.9.1).
 #[inline(always)]
-fn put(n: usize, level: i32, intra: bool, notes: &mut Notes, out: &mut Block) {
+fn put<const MPEG1: bool>(n: usize, level: i32, intra: bool, notes: &mut Notes, out: &mut Block) {
     let at = out.quant.at.get(n).copied().unwrap_or(0);
     let scale = out.quant.scale.get(n).copied().unwrap_or(0);
     let k = if intra { 0 } else { level.signum() };
-    let f = (((2 * level + k) * scale) / 32).clamp(-2048, 2047);
+    let mut f = ((2 * level + k) * scale) / 32;
+    if MPEG1 && f & 1 == 0 {
+        f -= f.signum();
+    }
+    let f = f.clamp(-2048, 2047);
     notes.parity ^= f;
     if let Some(c) = out.f.get_mut(usize::from(at)) {
         *c = f;

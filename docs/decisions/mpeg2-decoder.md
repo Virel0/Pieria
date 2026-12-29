@@ -4,7 +4,7 @@ account), with no other decoder's code read. It decodes Main profile and the 4:2
 every level: 4:2:0 and 4:2:2, progressive and interlaced sequences, frame and field pictures,
 frame, field, dual-prime and 16 × 8 prediction, both scans, both quantiser scales, downloaded
 weighting matrices, every intra DC precision, skipped macroblocks and concealment motion vectors.
-It refuses MPEG-1 video, 4:4:4 and the scalable extensions as unsupported, and passes over
+It refuses 4:4:4 and the scalable extensions as unsupported, and passes over
 picture types and extensions H.262 reserves. Its inverse DCT is Annex A's exact transform
 (`mpeg2-idct.md`).
 
@@ -75,3 +75,13 @@ start mid-stream or carry damage. Decoding rows in parallel needs no change to t
 reading and keeps one thread in charge of everything shared.
 
 Date: 2026-12-10
+
+Update 2026-12-28
+
+`pieria-mpeg2` decodes MPEG-1 video too, from the differences H.262 lists in its clause D.9 and
+what `docs/observations/mpeg1.md` says was checked against ffmpeg. A sequence header with no
+extension after it starts MPEG-1. Its slices may run over several rows. A picture where one may
+decodes on one thread; where each row has its own slice, as ffmpeg writes them, the rows go to the
+threads as MPEG-2's do. D-pictures, which hold only previews and which H.262 leaves out, are refused as unsupported. So is
+MPEG-1 within an MPEG-2 stream, and all of it where the decoder's work is for a GPU. Why: The files are
+small (352 x 240 on a Video CD) and rare, so another crate for them would be code without a gain, and a decoder for MPEG-2 has everything else they need.
