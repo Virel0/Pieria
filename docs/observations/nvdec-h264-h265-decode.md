@@ -30,7 +30,8 @@ bits. Kept on the GPU, their pictures equal those read out.
   undefined, and the other GPU routes differ from ffmpeg there too (`vaapi-decode.md`).
 - **An H.265 list may name one picture twice.** Where a picture is missing the front end names the nearest
   one decoded instead (`gpu-hevc-decode.md`), at times twice in a list. A stream of 23 pictures, its second
-  dropped, decoded without an error. Six pictures after the loss differ from the processor's decoder, which
-  has mid-grey there; the GPU's are the nearer to the whole stream's, by 2 to 10 dB. The rest are the same.
+  dropped, decoded without an error. Six pictures after the loss differed from those of the processor's
+  decoder as it was then, with mid-grey for the lost one; the GPU's were the nearer to the whole
+  stream's, by 2 to 10 dB. The rest were the same.
 
 The health check before and after each batch found nothing.
