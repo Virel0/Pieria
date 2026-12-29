@@ -470,3 +470,16 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=32x32:rate=4:duration=6" -f lavfi -itso
 ffmpeg $quiet -f lavfi -i "$ramp" -c:a pcm_s16le pcm-ramp.avi
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$glide" -c:a libmp3lame -b:a 32k mp3-glide.avi
+
+# Vorbis from ffmpeg's own encoder in Matroska, with a CodecDelay of the 1,024 samples its first
+# packet stands for. delays.txt holds ffmpeg's decode of it: its name and 47 of the first channel's
+# samples, one in 234.
+make vorbis-delay.mka 0.5 22050 stereo "$stereo" -c:a vorbis -strict -2 -bitexact
+python3 - vorbis-delay.mka 2 > delays.txt <<'PY'
+import array, subprocess, sys
+for name, channels in zip(sys.argv[1::2], map(int, sys.argv[2::2])):
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", name, "-f", "f32le", "-"],
+                         capture_output=True, check=True).stdout
+    first = array.array("f", out)[::channels]
+    print(name, *("%.9g" % first[i * 234] for i in range(47)))
+PY

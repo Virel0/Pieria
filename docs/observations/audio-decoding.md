@@ -87,6 +87,16 @@ a few thousand samples in, where ffmpeg dropped 1,024 or 3,072 samples more, and
 ffmpeg rounded up to a multiple of 1,024 samples from the media's start. ffmpeg's own files have
 neither edit.
 
+## Vorbis in Matroska
+
+A Vorbis stream's first packet decodes to nothing: a decoder gives sound from the second on, a
+quarter of both blocks. ffmpeg's own Vorbis encoder writes a CodecDelay of 1,024 samples, which
+is what that first packet stands for, and ffmpeg 9.0.2 drops nothing more: 4 s at 48 kHz decode
+to 192,000 samples, the first of which plays at time 0. So the first packet's length, half its
+block, is taken off the delay before samples are dropped. A copy of libvorbis's stream has no
+CodecDelay, and its sound starts as much later than the first block's time as that packet lasts
+(132 samples into the track for a first block of 256, by the times `ashowinfo` prints).
+
 ## Transport streams and raw streams
 
 ffmpeg cuts nothing in a transport stream or a raw AC-3, E-AC-3, DTS or AAC (ADTS) stream: every frame
