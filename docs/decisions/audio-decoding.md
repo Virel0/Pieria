@@ -102,7 +102,8 @@ stream's last page cut to end at its granule position as counted from the page b
 the first audio page's granule position ignored; a transport stream's trims aren't applied, as
 ffmpeg doesn't apply them. A
 frame that doesn't decode is stepped over, as ffmpeg steps over it: a container's packet whole,
-a raw stream's one byte at a time until a frame decodes; a stream in which no frame decodes is
+a raw stream's one byte at a time until a frame decodes, also where a damaged frame reads past
+its own end near the end of the stream; a stream in which no frame decodes is
 an error, and what Pieria doesn't decode stops the stream as unsupported. In a raw stream a
 frame that looks unsupported is stepped over too (but not TrueHD's, whose checks rule out a false
 sync: `truehd.md`), as the scan for the next frame meets false

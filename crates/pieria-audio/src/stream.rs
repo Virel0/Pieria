@@ -117,7 +117,10 @@ impl ByteStream {
                     }
                 }
                 Err(e) if frames.exact() => return Err(e),
-                Err(Error::Truncated { .. }) if end && !frames.checked() => {
+                // A damaged frame may read past its own end too, with others after it.
+                Err(Error::Truncated { .. })
+                    if end && !frames.checked() && !whole(frames, rest) =>
+                {
                     return Ok(ControlFlow::Continue(()));
                 }
                 // Checked frames that look cut short are stepped over a byte at a time like any
@@ -136,6 +139,12 @@ impl ByteStream {
             }
         }
     }
+}
+
+/// Whether the frame `data` starts with is there to its end, by its header.
+fn whole(frames: &Frames, data: &[u8]) -> bool {
+    let length = frames.framing().and_then(|f| f.length(data));
+    length.is_some_and(|length| length <= data.len())
 }
 
 #[cfg(test)]
