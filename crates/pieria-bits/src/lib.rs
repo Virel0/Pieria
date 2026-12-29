@@ -7,5 +7,5 @@
 mod crc;
 mod reader;
 
-pub use crc::{crc32_ieee, crc32_mpeg2, crc32_ogg};
+pub use crc::{crc32_ieee, crc32_ieee_after, crc32_mpeg2, crc32_ogg};
 pub use reader::BitReader;

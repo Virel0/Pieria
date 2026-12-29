@@ -61,3 +61,21 @@ fn oggs_crc_eight_bytes_at_a_time_matches_a_byte_at_a_time() {
         }
     }
 }
+
+#[test]
+fn the_ieee_crc_in_pieces_and_eight_bytes_at_a_time_matches_a_byte_at_a_time() {
+    let data: Vec<u8> = (0..1000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let bytewise = |data: &[u8]| {
+        !data.iter().fold(u32::MAX, |crc, &byte| {
+            (crc >> 8) ^ IEEE[usize::from((crc as u8) ^ byte)]
+        })
+    };
+    for len in [0, 1, 7, 8, 9, 15, 16, 17, 100, 1000] {
+        assert_eq!(crc32_ieee(&data[..len]), bytewise(&data[..len]), "{len}");
+        let (first, second) = data[..len].split_at(len / 3);
+        let pieces = crc32_ieee_after(crc32_ieee(first), second);
+        assert_eq!(pieces, bytewise(&data[..len]), "{len}");
+    }
+}
