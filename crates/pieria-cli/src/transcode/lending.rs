@@ -142,7 +142,7 @@ pub(super) fn nvdec_first<T>(
 /// NVDEC's pictures aren't of the size said, before anything was `written`, runs it once more with its
 /// pictures copied; where one fails that
 /// too, with nothing written still, it's status 4, as where a driver refuses.
-fn lent_or_copied<T>(
+pub(super) fn lent_or_copied<T>(
     written: &AtomicBool,
     run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
