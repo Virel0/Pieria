@@ -264,15 +264,15 @@ fn sequence(data: &[u8]) -> Option<(Codec, video::Facts)> {
         return Some((codec, video::mpeg2(data).unwrap_or_default()));
     }
     let units = nal::annex_b(data);
-    let of = |matches: fn(u8) -> bool, read: fn(&[u8]) -> Option<video::Facts>| {
+    let hevc = || {
         units
             .iter()
-            .filter(|u| u.first().is_some_and(|&b| matches(b)))
-            .find_map(|u| read(u))
+            .filter(|u| u.first().is_some_and(|&b| b >> 1 & 0x3F == 33))
+            .find_map(|u| video::hevc_sps(u))
     };
-    of(|b| b & 0x1F == 7, video::h264_sps)
+    video::h264_units(units.iter().copied())
         .map(|f| (Codec::H264, f))
-        .or_else(|| of(|b| b >> 1 & 0x3F == 33, video::hevc_sps).map(|f| (Codec::Hevc, f)))
+        .or_else(|| hevc().map(|f| (Codec::Hevc, f)))
 }
 
 #[cfg(test)]

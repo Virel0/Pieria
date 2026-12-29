@@ -213,3 +213,16 @@ fn mpeg_1_video_in_every_container_that_takes_it() {
     let r = report("pieria-probe", "mpeg1.ts");
     assert_eq!(video(&r, 0).sample_aspect_ratio, Some((178, 163)));
 }
+
+#[test]
+fn film_coded_as_if_interlaced_is_not() {
+    // ffprobe -show_frames: interlaced_frame 0 for every frame of the first two, 1 for the third's.
+    for (name, interlaced) in [
+        ("film-in-fields.mp4", false),
+        ("film-in-fields.ts", false),
+        ("rates-fields.ts", true),
+    ] {
+        let r = report("pieria-probe", name);
+        assert_eq!(video(&r, 0).interlaced, Some(interlaced), "{name}");
+    }
+}

@@ -30,22 +30,33 @@ pub(crate) struct Facts {
 /// length of the record's size.
 pub(crate) fn h264(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
     let c = config::parse_avc_config(record).ok()?;
-    if let Some(sps) = c.sps.first() {
-        return h264_sps(sps);
+    let first = length_prefixed(frame.unwrap_or_default(), usize::from(c.nal_length_size));
+    let sets = c.sps.iter().chain(&c.pps).map(Vec::as_slice);
+    let facts = h264_units(sets.chain(first));
+    if !c.sps.is_empty() {
+        return facts;
     }
-    let from_frame = frame.and_then(|f| {
-        length_prefixed(f, usize::from(c.nal_length_size))
-            .find(|u| u.first().is_some_and(|b| b & 0x1F == 7))
-            .and_then(h264_sps)
-    });
     Some(Facts {
         parameter_sets_in_stream_only: true,
-        ..from_frame.unwrap_or_default()
+        ..facts.unwrap_or_default()
+    })
+}
+
+/// The NAL units an H.264 stream starts with: its first sequence parameter set, and whether its
+/// first picture is shown as fields, where the set leaves that open.
+pub(crate) fn h264_units<'a>(units: impl Iterator<Item = &'a [u8]> + Clone) -> Option<Facts> {
+    let facts = units
+        .clone()
+        .filter(|u| u.first().is_some_and(|b| b & 0x1F == 7))
+        .find_map(h264_sps)?;
+    Some(Facts {
+        interlaced: h264::shown_as_fields(units).or(facts.interlaced),
+        ..facts
     })
 }
 
 /// An H.264 sequence parameter set: a whole NAL unit with its header.
-pub(crate) fn h264_sps(nal: &[u8]) -> Option<Facts> {
+fn h264_sps(nal: &[u8]) -> Option<Facts> {
     let sps = h264::parse_sps(nal).ok()?;
     let constrained = sps.constraint_flags & 0x40 != 0;
     Some(Facts {
@@ -90,7 +101,7 @@ pub(crate) fn hevc(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
 
 /// The NAL units in `data`, each after a big-endian length of `size` bytes, as far as the
 /// lengths lead.
-pub(crate) fn length_prefixed(data: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn length_prefixed(data: &[u8], size: usize) -> impl Iterator<Item = &[u8]> + Clone {
     let mut rest = data;
     std::iter::from_fn(move || {
         let (length, after) = rest

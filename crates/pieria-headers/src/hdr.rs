@@ -106,21 +106,8 @@ fn content_light(data: &[u8]) -> Option<ContentLight> {
 /// the two too short for its syntax, is left out; messages after a cut one are not read.
 pub fn sei_light(payload: &[u8]) -> HdrLight {
     let data = rbsp(payload);
-    let mut rest = data.as_slice();
     let mut light = HdrLight::default();
-    while let Some(&first) = rest.first() {
-        if first == 0x80 && rest.len() == 1 {
-            break; // the RBSP's trailing bits
-        }
-        let Some((kind, after)) = sei_number(rest) else {
-            break;
-        };
-        let Some((size, after)) = sei_number(after) else {
-            break;
-        };
-        let Some(message) = usize::try_from(size).ok().and_then(|s| after.get(..s)) else {
-            break;
-        };
+    for (kind, message) in sei_messages(&data) {
         match kind {
             MASTERING_DISPLAY => {
                 if let Some(m) = mastering(message, |max, min| (max.into(), min.into())) {
@@ -131,9 +118,24 @@ pub fn sei_light(payload: &[u8]) -> HdrLight {
             USER_DATA_REGISTERED => light.hdr10_plus |= is_hdr10_plus(message),
             _ => {}
         }
-        rest = after.get(message.len()..).unwrap_or(&[]);
     }
     light
+}
+
+/// The SEI messages in `data`, an SEI NAL unit's payload without its emulation prevention bytes:
+/// each one's type and bytes, up to its end or the first message cut short.
+pub(crate) fn sei_messages(data: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        if rest == [0x80] {
+            return None; // the RBSP's trailing bits
+        }
+        let (kind, after) = sei_number(rest)?;
+        let (size, after) = sei_number(after)?;
+        let (message, after) = after.split_at_checked(usize::try_from(size).ok()?)?;
+        rest = after;
+        Some((kind, message))
+    })
 }
 
 /// An SEI message's type or size: bytes of 255, each adding 255, then a last byte added. At

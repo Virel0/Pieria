@@ -1084,3 +1084,11 @@ done
 ffmpeg $quiet -f lavfi -i testsrc2=size=64x48:rate=25:duration=0.4 \
   -f lavfi -i sine=f=440:d=1.2:r=48000 -c:v libx264 -preset ultrafast -crf 40 -c:a aac -b:a 32k \
   -bitexact sound-past-video.ts
+# Film coded as a sequence that may hold fields, which says nothing of it (MP4), and in its picture
+# timing messages that its frames are whole (MPEG-TS).
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=25:d=0.2 -c:v libx264 -preset ultrafast -crf 45 \
+  -x264-params fake-interlaced=1 film-in-fields.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=25:d=0.2 -c:v libx264 -preset ultrafast -crf 45 \
+  -x264-params fake-interlaced=1:pic-struct=1 film-in-fields.ts

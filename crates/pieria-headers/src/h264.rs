@@ -14,6 +14,7 @@ mod dpb;
 mod poc;
 mod pps;
 mod scaling;
+mod shown;
 mod slice;
 mod sps;
 mod usability;
@@ -25,6 +26,7 @@ pub use dpb::{
 pub use poc::{PicOrderCnt, PicOrderCntState};
 pub use pps::{Pps, SliceGroupMap, SliceGroups, parse_picture, picture_ids};
 pub use scaling::{ScalingLists, ScalingMatrix};
+pub use shown::shown_as_fields;
 pub use slice::{
     ListModification, Mmco, PredWeight, PredWeightTable, RefPicMarking, SliceHeader, SliceKind,
     parse_slice_header, slice_pps_id,

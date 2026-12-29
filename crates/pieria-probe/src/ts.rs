@@ -430,10 +430,7 @@ fn frame_size(frame: &ac3::SyncFrame) -> usize {
 fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) -> Video {
     let units = nal::annex_b(first);
     let facts = match codec {
-        Codec::H264 => units
-            .iter()
-            .find(|u| u.first().is_some_and(|b| b & 0x1F == 7))
-            .and_then(|u| video::h264_sps(u)),
+        Codec::H264 => video::h264_units(units.iter().copied()),
         Codec::Hevc => units
             .iter()
             .find(|u| u.first().is_some_and(|b| (b >> 1) & 0x3F == 33))
