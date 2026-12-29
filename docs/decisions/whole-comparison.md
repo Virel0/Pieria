@@ -33,3 +33,15 @@ Nothing showed what a host would gain or lose by switching, and nothing noticed 
 no measurement at all.
 
 Date: 2026-12-27
+
+Update 2026-12-28
+
+**Every night** `.github/workflows/compare.yml` runs the processor's jobs on main, on a film ffmpeg
+makes there, so nothing is downloaded but Ubuntu's ffmpeg. `bench/compare_history.py` holds each
+job's share of ffmpeg's time and memory against the median of the last seven runs. A job more than
+a fifth above it, by at least 0.05 s or 8 MiB, or one that was right and no longer is, is measured
+once more, and fails the run if it's so again. It's a notice, not a gate: no pull request waits for
+it. Shares are compared because hosted machines differ from night to night and both programs take
+turns on the same one. A slowdown that stays becomes the usual share after four nights, so a failed
+run has to be looked at. The ratios themselves come from other hardware and a synthetic film, so
+the targets are still judged on real films and the machines of the notes in `docs/benchmarks/`.
