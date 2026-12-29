@@ -174,12 +174,18 @@ fn with_edges<'a, T: Sample>(
     let held = (last_x + 1 - x.max(0)).clamp(0, (stride - before) as i64) as usize;
     for i in 0..(g.h + MORE) as i64 {
         let y = (y + i).clamp(0, g.last_y as i64) as usize;
-        let ends: [u16; 2] = [0, g.last_x].map(|x| reference.get(x, y).into());
-        let [first, last] = ends;
-        edge.extend(repeat_n(first, before));
+        // The samples at the reference's ends lie far from the block: they are only read for
+        // a row that goes past them.
+        let end = |x: usize| -> u16 { reference.get(x, y).into() };
+        if before > 0 {
+            edge.extend(repeat_n(end(0), before));
+        }
         let row = reference.row(x.max(0) as usize, y, held);
         edge.extend(row.iter().map(|&s| Into::<u16>::into(s)));
-        edge.resize((i as usize + 1) * stride, last);
+        let whole = (i as usize + 1) * stride;
+        if edge.len() < whole {
+            edge.resize(whole, end(g.last_x));
+        }
     }
     From {
         data: edge,
@@ -234,14 +240,37 @@ fn scaled_block<T: Sample>(
     }
 }
 
+/// Writes a row of a block, `of` the numbers `first` and `second` have at each sample. Rows as
+/// long as a block's come in pieces of a known length, which a register or a few hold.
+#[inline(always)]
+fn put_row<T: Sample>(to: &mut [T], [first, second]: [&[i16]; 2], of: impl Fn(i16, i16) -> T) {
+    /// `N` samples at a time.
+    #[inline(always)]
+    fn pieces<T: Sample, const N: usize>(
+        to: &mut [T],
+        [first, second]: [&[i16]; 2],
+        of: impl Fn(i16, i16) -> T,
+    ) {
+        let from = first.as_chunks::<N>().0.iter();
+        let from = from.zip(second.as_chunks::<N>().0);
+        for (to, (a, b)) in to.as_chunks_mut::<N>().0.iter_mut().zip(from) {
+            *to = std::array::from_fn(|i| of(at(a, i), at(b, i)));
+        }
+    }
+    match to.len() {
+        len if len % 16 == 0 => pieces::<T, 16>(to, [first, second], of),
+        len if len % 8 == 0 => pieces::<T, 8>(to, [first, second], of),
+        len if len % 4 == 0 => pieces::<T, 4>(to, [first, second], of),
+        _ => pieces::<T, 1>(to, [first, second], of),
+    }
+}
+
 /// Writes the one prediction `pred` of the block `call` describes, each sample held to the
 /// bit depth.
 fn put_single<T: Sample>(to: &mut Picture<T>, call: &InterCall, pred: &[i16]) {
     let max = (1 << to.bit_depth) - 1;
     for (to, p) in to.block(call).zip(pred.chunks_exact(call.w)) {
-        for (to, &p) in to.iter_mut().zip(p) {
-            *to = T::narrow(p.max(0).min(max));
-        }
+        put_row(to, [p, p], |p, _| T::narrow(p.max(0).min(max)));
     }
 }
 
@@ -261,21 +290,21 @@ fn put_pair<T: Sample>(
         // notice of, and the bias given back. What saturates is past any sample.
         let start = (rounding.bias + ((1 << rounding.post) >> 1)) as i16;
         for (to, (p0, p1)) in rows {
-            for ((to, &a), &b) in to.iter_mut().zip(p0).zip(p1) {
+            put_row(to, [p0, p1], |a, b| {
                 let half = (a & b) + ((a ^ b) >> 1);
                 let mean = half.saturating_add(start) >> rounding.post;
-                *to = T::narrow(mean.max(0).min(max));
-            }
+                T::narrow(mean.max(0).min(max))
+            });
         }
         return;
     }
     let shift = 4 + rounding.post;
     let start = ((1 << shift) >> 1) + 16 * rounding.bias;
     for (to, (p0, p1)) in rows {
-        for ((to, &a), &b) in to.iter_mut().zip(p0).zip(p1) {
+        put_row(to, [p0, p1], |a, b| {
             let sum = fwd * i32::from(a) + back * i32::from(b) + start;
-            *to = T::new((sum >> shift).max(0).min(max.into()));
-        }
+            T::new((sum >> shift).max(0).min(max.into()))
+        });
     }
 }
 
