@@ -70,6 +70,11 @@ superres and film grain.
   and frame height, as NV12 at 8 bits and as P010 at 10, with its number among the frames
   shown, the size the stream asks it to be shown at, and the tag of the unit that showed it
   (`Decoder::set_tag`). A monochrome frame's chroma is mid-grey.
+  Decided 2026-12-28: a caller may be asked before each frame is handed on whether it wants
+  its samples (`Decoder::set_wanted`), as the VA-API decoders ask; a frame it passes over
+  comes with its size and order and no samples, and isn't written out. The credits search
+  measures one frame a second, and writing every frame was 13 % of its time on a 10-bit
+  stream (`docs/benchmarks/2026-12-28-av1-cpu-loops.md`).
 - **Damage:** a temporal unit whose OBUs or headers can't be read is dropped whole and
   counted, as `pieria-headers` reads a unit whole or not at all. A tile whose symbols run past
   its data is concealed whole, from the same place in the frame decoded before where that has
@@ -214,6 +219,18 @@ superres and film grain.
   weighed on x86-64 by two factors of 16 bits whose product is the weight. A frame handed
   on is written a register at a time on x86-64, whole cache lines of it past the caches
   (`simd.md`).
+  Decided 2026-12-28 (`docs/benchmarks/2026-12-28-av1-cpu-loops.md`), after reading what
+  the compiler made of the loops with the most samples on each machine:
+  a pass of the Wiener filter on x86-64 takes the whole eights that all its seven lines
+  have through one loop with one count, as asking each line at each eight took as long as
+  the sums. The NEON interpolation of bytes takes them as signed, 128 less each, so that one
+  widening multiply-add serves a tap of either sign: the compiler had made a product, its
+  negation and a choice between them of a tap held without its sign. The steps of the
+  transforms of 16 points and more are written out for each entry by a macro, so that an
+  entry's angle, cosine and places are numbers in the code where a loop worked them out
+  for every row or column; with debug assertions they stay loops, as an unoptimized build
+  gives each copy its own part of the stack. And a block's residual is added to rows the
+  plane gives in order.
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
     A store past the caches is one of the second kind, made where the array's place is a
