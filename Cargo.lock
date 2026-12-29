@@ -526,6 +526,7 @@ dependencies = [
 name = "pieria-identify"
 version = "0.0.0"
 dependencies = [
+ "pieria-asf",
  "pieria-avi",
  "pieria-core",
  "pieria-flac",

@@ -10,6 +10,7 @@ use pieria_identify::{Depth, Group, Report, identify};
 /// Files made for tests of what is raised here, and what their reports truly say.
 const MEANT: &[(&str, &str)] = &[
     ("truncated.avi", "is cut short"),
+    ("truncated.wmv", "is cut short"),
     // Pictures for twelve seconds, sound for one.
     ("mpeg2-keys-96x64.mkv", "stream 1 stops early"),
     ("mpeg2-keys-96x64.ts", "stream 1 stops early"),

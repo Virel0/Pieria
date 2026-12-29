@@ -8,6 +8,7 @@ use pieria_probe::{Container, Details, Report};
 use crate::report::{Depth, StreamEnd, Whole};
 use crate::stray::Stray;
 
+mod asf;
 mod audio;
 mod chunks;
 mod framed;
@@ -43,6 +44,7 @@ pub(crate) fn whole<S: Source + ?Sized>(
         Container::Matroska | Container::WebM => matroska::whole(source, depth, limits, stray)?,
         Container::Mp4 | Container::QuickTime => indexed::mp4(source, limits, stray)?,
         Container::Avi => indexed::avi(source, limits, stray)?,
+        Container::Asf => asf::whole(source, depth, limits, stray)?,
         Container::Wave | Container::Aiff => audio::riff(source, limits, stray)?,
         Container::Flac => audio::flac(source, limits, stray)?,
         Container::WavPack => audio::wavpack(source, depth, stray)?,
