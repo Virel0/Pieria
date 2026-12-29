@@ -1,6 +1,7 @@
 Decision: Decided 2026-12-10 (owner): release builds of the workspace use link-time optimization
 across every crate (`lto = "fat"`) and one code generation unit per crate (`codegen-units = 1`),
-set in the workspace's `[profile.release]`. Debug and test builds keep Cargo's defaults.
+set in the workspace's `[profile.release]`. Debug builds keep Cargo's defaults, and so did test
+builds until 2026-12-29 (below).
 
 With that, MPEG-2 decoding on one thread is accepted as it stands against ffmpeg's `-threads 1`,
 though its wall time is still longer: 1.05 times ffmpeg's for 1080i on the desktop-class aarch64
@@ -32,3 +33,10 @@ exception past Vorbis and Opus, and an output thread would make `--threads 1` me
 thread, both for a gap that comes mostly from ffmpeg's extra threads.
 
 Date: 2026-12-10
+
+Decided 2026-12-29: tests are built with light optimization (`opt-level = 1` in the workspace's
+`[profile.test]`), because the encoders' tests had grown to most of a check run's time, and a run
+on a slower machine passed the 45-minute limit. Without it, the tests of `pieria-av1enc`,
+`pieria-hevcenc` and `pieria-h264enc` took 626 s on a 16-core aarch64 machine; with it, 43 s, and
+building every test takes 120 s there instead of 31 s. Overflow checks and debug assertions stay
+on, as the test profile has them whatever its optimization, so the tests check what they did.
