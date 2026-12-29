@@ -278,6 +278,27 @@ for name in mpeg4-96x64 mpeg4-dropped-96x64; do
     -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
 
+# VP8 in WebM with frames that are never shown, which libvpx makes in a second pass, and a second key
+# frame half way, beside Vorbis; and with a layer of alpha, which WebM keeps beside each frame and nothing here reads. The CRC-32s are of
+# libvpx's decoder, which leaves the alpha out too.
+for pass in 1 2; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=25 -f lavfi -i sine=440:sample_rate=48000:duration=1.6 \
+    -frames:v 40 -c:v libvpx -g 20 -keyint_min 20 -b:v 60k -cpu-used 0 -auto-alt-ref 1 -lag-in-frames 25 \
+    -pass $pass -passlogfile vp8.tmp -c:a vorbis -strict -2 -ac 2 -b:a 32k -fflags +bitexact \
+    vp8-vorbis-96x64.webm
+done
+rm vp8.tmp-0.log
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=25 -frames:v 6 \
+  -vf "format=yuva420p,geq=lum='p(X\,Y)':cb='p(X\,Y)':cr='p(X\,Y)':a='4*X\-N'" \
+  -c:v libvpx -b:v 60k -auto-alt-ref 0 -fflags +bitexact vp8-alpha-96x64.webm
+for name in vp8-vorbis-96x64 vp8-alpha-96x64; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -c:v libvpx -i "$name.webm" -map 0:v -fps_mode passthrough -pix_fmt nv12 -f framehash -hash crc32 - |
+    awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done
+
 # Two sequences joined, with B pictures and other colour in each (matrix, transfer, range and
 # where chroma sits), so the first one's last pictures wait to be put out when the second one's
 # parameter sets come. The H.265 one is HDR: PQ whose SEI messages give its light, then HLG without.

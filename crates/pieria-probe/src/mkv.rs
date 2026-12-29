@@ -265,6 +265,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
             video::mpeg4(&t.codec_private).or_else(|| video::mpeg4(frame.unwrap_or_default()))
         }
         Codec::Vc1 => video::vc1_bitmap(&t.codec_private),
+        Codec::Vp8 => Some(video::vp8(frame)),
         Codec::Vp9 => video::vp9(frame, container_colour),
         _ => None,
     }

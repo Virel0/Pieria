@@ -2,7 +2,9 @@
 //! HEVC configuration record, AV1's, MPEG-2's or VC-1's sequence header, VC-1's `STRUCT_C`, or
 //! VP9's first key frame.
 
-use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, mpeg4, vc1, vp9};
+use pieria_headers::{
+    Colour as HeaderColour, av1, config, h264, hevc, mpeg2, mpeg4, vc1, vp8, vp9,
+};
 
 use crate::Codec;
 use crate::report::{Chroma, Colour};
@@ -179,6 +181,22 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
         parameter_sets_in_stream_only: in_stream_only,
         reorder_frames: None,
     })
+}
+
+/// What VP8 always is, 4:2:0 at 8 bits, and from its first frame, if it reads and is a key frame,
+/// the version of the format it's in as its profile, and its size (RFC 6386, 9.1). The colour is the
+/// container's.
+pub(crate) fn vp8(frame: Option<&[u8]>) -> Facts {
+    let tag = frame.and_then(|f| vp8::FrameTag::read(f).ok());
+    let size = tag.and_then(|t| t.size);
+    Facts {
+        width: size.map(|s| s.width),
+        height: size.map(|s| s.height),
+        profile: size.and(tag).map(|t| t.version.into()),
+        bit_depth: Some(8),
+        chroma: Some(Chroma::Yuv420),
+        ..Facts::default()
+    }
 }
 
 /// VP9's first key frame, in `frame`, a frame or superframe as a container stores it: its

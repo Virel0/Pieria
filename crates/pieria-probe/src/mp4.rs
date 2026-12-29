@@ -194,8 +194,8 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
                 .ok()
                 .is_none_or(|c| !matches!(av1::find_sequence_header(&c.config_obus), Ok(Some(_))))
         }),
-        // VP9's bit depth and colour are in its key frames.
-        Codec::Vp9 => true,
+        // VP9's bit depth and colour are in its key frames, and VP8's version.
+        Codec::Vp8 | Codec::Vp9 => true,
         _ => false,
     }
 }
@@ -362,6 +362,7 @@ fn video_details(
         Codec::H264 => video::h264(record(b"avcC"), frame),
         Codec::Hevc => video::hevc(record(b"hvcC"), frame),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
+        Codec::Vp8 => Some(video::vp8(frame)),
         Codec::Vp9 => {
             video::vp9(frame, entry_colour(e)).or_else(|| vpcc(e).as_ref().map(video::vp9_config))
         }
