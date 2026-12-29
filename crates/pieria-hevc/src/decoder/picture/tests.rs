@@ -159,6 +159,83 @@ fn references_made_up_share_one_grey_picture() {
 }
 
 #[test]
+fn what_stands_for_a_lost_picture() {
+    // Decoded pictures 0, 4 and 8, then one referring to some of them and to others never sent.
+    let limits = Limits::default();
+    let bytes = stream(&Config::default());
+    let units = annex_b(&bytes);
+    let mut sps = parse_sequence(units[1], &limits).unwrap();
+    for s in &mut sps.sub_layer_ordering {
+        s.max_dec_pic_buffering_minus1 = 5;
+    }
+    let pps = Arc::new(parse_picture(units[2], &sps).unwrap());
+    let sps = Arc::new(sps);
+    let idr = parse_slice_header(units[3], &sps, &pps, None, &limits).unwrap();
+    let entries = |deltas: &[i32]| -> Vec<RpsEntry> {
+        deltas
+            .iter()
+            .map(|&delta_poc| RpsEntry {
+                delta_poc,
+                used_by_curr_pic: true,
+            })
+            .collect()
+    };
+    let referring = |lsb: u32, negative: &[i32], positive: &[i32]| {
+        let mut h = idr.clone();
+        h.nal.nal_unit_type = NalHeader::TRAIL_R;
+        h.slice_type = SliceType::P;
+        h.slice_pic_order_cnt_lsb = lsb;
+        h.num_ref_idx_l0_active_minus1 = (negative.len() + positive.len() - 1) as u8;
+        h.short_term_ref_pic_set = Some(ShortTermRps {
+            negative: entries(negative),
+            positive: entries(positive),
+            ..ShortTermRps::default()
+        });
+        h
+    };
+    // The order counts its list then names, and whether each picture is the one it says.
+    let named = |lsb, negative: &[i32], positive: &[i32]| -> Vec<i32> {
+        let mut d = Decoder::new(&limits);
+        let mut sink = |_: &Frame<'_>| Ok(());
+        for h in [
+            idr.clone(),
+            referring(4, &[-4], &[]),
+            referring(8, &[-4, -8], &[]),
+        ] {
+            d.begin_picture(sps.clone(), pps.clone(), &h, &mut sink)
+                .unwrap();
+            d.end_picture(&mut sink).unwrap();
+        }
+        let header = referring(lsb, negative, positive);
+        d.begin_picture(sps.clone(), pps.clone(), &header, &mut sink)
+            .unwrap();
+        let current = d.current.take().unwrap();
+        let refs = d.references(&current, &header).unwrap();
+        assert_eq!(d.stats().missing_references, 1);
+        assert_eq!(
+            refs.no_backward,
+            refs.lists[0].iter().all(|p| p.poc <= lsb as i32)
+        );
+        let entries = refs.entries[0].iter().zip(&refs.lists[0]);
+        entries
+            .map(|(e, picture)| {
+                assert_eq!(e.poc, picture.poc);
+                e.poc
+            })
+            .collect()
+    };
+    // Picture 5's list names 3, which is lost, 0, and 8: 8 is nearer than 0.
+    assert_eq!(named(5, &[-2, -5], &[3]), [8, 0, 8]);
+    // 4 and 8 are as near to picture 6 as each other: the earlier stands for 3.
+    assert_eq!(named(6, &[-2, -3], &[2]), [4, 4, 8]);
+    // 4 is nearest to picture 5 but isn't among its references.
+    assert_eq!(named(5, &[-1, -2], &[]), [4, 4]);
+    assert_eq!(named(5, &[-2, -5], &[]), [0, 0]);
+    // With no reference left, the last picture decoded stands for it.
+    assert_eq!(named(5, &[-2], &[]), [8]);
+}
+
+#[test]
 fn a_slice_kept_for_a_worker_holds_no_more_than_is_counted() {
     // A header's lists may take many times the bits that sent them, an entry point up to 32
     // for one: what `Job::held` doesn't count mustn't be kept.

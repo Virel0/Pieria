@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pieria_headers::hevc::{Pps, SliceHeader, Sps};
+use pieria_headers::hevc::{Pps, Reference, SliceHeader, Sps};
 
 use super::checks::supported;
 use super::job::{Job, Kept, Piece, Place, Slice};
@@ -24,6 +24,8 @@ pub(super) struct Pending {
     /// The slice its next dependent segment belongs to.
     slice: Option<Arc<Slice>>,
     picture: Arc<Picture>,
+    /// What stands for the pictures it refers to that aren't there.
+    stand_in: Option<(Arc<Picture>, RefEntry)>,
     /// What each of its slices leaves for later pictures.
     slices: Vec<SliceInfo>,
     /// How many segments it has, and those kept for a worker.
@@ -135,6 +137,7 @@ impl Decoder {
         self.current = Some(Pending {
             shared,
             slice: None,
+            stand_in: self.stand_in(&begun.references, &picture),
             picture,
             slices: Vec::new(),
             count: 0,
@@ -143,6 +146,39 @@ impl Decoder {
             tag: self.tag,
         });
         Ok(())
+    }
+
+    /// What stands for the pictures `picture` refers to that aren't there: of `references`, the
+    /// decoded one nearest it in output order, the earlier of two as near; with none, the last
+    /// picture decoded.
+    fn stand_in(
+        &self,
+        references: &[Reference],
+        picture: &Picture,
+    ) -> Option<(Arc<Picture>, RefEntry)> {
+        let nearest = references
+            .iter()
+            .filter(|r| !r.generated)
+            .filter_map(|r| {
+                let stored = self.stores.get(usize::from(r.slot))?.as_ref()?;
+                stored.picture.is_like(picture).then_some((stored, r))
+            })
+            .min_by_key(|(_, r)| (r.poc.abs_diff(picture.poc), r.poc));
+        if let Some((stored, r)) = nearest {
+            let described = RefEntry {
+                poc: r.poc,
+                long_term: r.long_term,
+                slot: r.slot,
+            };
+            return Some((Arc::clone(&stored.picture), described));
+        }
+        let last = self.last.as_ref().filter(|l| l.is_like(picture))?;
+        let described = RefEntry {
+            poc: last.poc,
+            long_term: false,
+            slot: u8::MAX,
+        };
+        Some((Arc::clone(last), described))
     }
 
     /// Empties `slot`, whose picture never came to be.
@@ -230,7 +266,7 @@ impl Decoder {
     }
 
     /// The pictures the slice whose header is `header` predicts from; None if its lists
-    /// can't be made. A picture that isn't there is stood for by a grey one.
+    /// can't be made. `current`'s stand-in takes the place of a picture that isn't there.
     fn references(&mut self, current: &Pending, header: &SliceHeader) -> Option<Refs> {
         let lists = self.dpb.lists(header).ok()?;
         let layout = &current.shared.layout;
@@ -261,14 +297,9 @@ impl Decoder {
                     }
                     None => {
                         missing = true;
-                        // Its stand-in counts as picture 0 here.
-                        refs.no_backward &= 0 <= poc;
-                        let described = RefEntry {
-                            poc,
-                            long_term: false,
-                            slot: u8::MAX,
-                        };
-                        (self.grey(layout, depth)?, described)
+                        let (picture, described) = current.stand_in.clone()?;
+                        refs.no_backward &= described.poc <= poc;
+                        (picture, described)
                     }
                 };
                 refs.lists.get_mut(list)?.push(picture);
@@ -289,7 +320,7 @@ impl Decoder {
         Some(refs)
     }
 
-    /// The grey picture standing for missing references of pictures of `layout`'s size.
+    /// The grey picture for the references 8.3.3 makes up for pictures of `layout`'s size.
     fn grey(&mut self, layout: &Layout, depth: u32) -> Option<Arc<Picture>> {
         if let Some(g) = &self.grey
             && g.fits(layout.width, layout.height, depth)

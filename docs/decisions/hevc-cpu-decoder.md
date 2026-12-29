@@ -33,8 +33,10 @@ came after it, and the video jobs of the command line take it (`hevc-cpu-path.md
   a coding tree block another one decoded; dependent segments after it wait for the next
   independent one. Every block no segment decoded is copied from the same place in the last
   picture decoded (mid-grey without one) and counted. A reference picture that isn't there (a
-  stream starting mid-way, a lost picture) is stood for by a mid-grey picture, as H.265 makes
-  up the pictures a CRA picture's leading pictures would need (8.3.3), and counted.
+  lost picture) is stood for by the decoded reference nearest the current picture in output order,
+  the earlier of two as near, and counted, as on the GPU (`gpu-hevc-decode.md`); where no
+  reference is left, by the last picture decoded. The pictures 8.3.3 makes up at a CRA picture
+  are mid-grey, as H.265 has them. (Decided 2026-12-29; see the end.)
 - **Hostile input:** every picture's planes and grids are allocations within `Limits`, as is
   the layout of its tiles; a picture keeps at most one slice for each coding tree block. Every
   loop is bounded by the picture's blocks or a fixed count, the arithmetic decoder gives zeros
@@ -138,8 +140,8 @@ came after it, and the video jobs of the command line take it (`hevc-cpu-path.md
     of slice data waiting for workers. A picture keeps at most one slice segment for each of
     its coding tree blocks and one more, which only a stream that isn't valid passes.
     What a slice's header only told its references and weights with isn't kept, as its lists
-    may take many times the bits that sent them, and one grey picture stands for every reference
-    that isn't there.
+    may take many times the bits that sent them, and one grey picture serves for every
+    reference 8.3.3 makes up.
   - **The grids hold two rows,** as the planes do: the motion and coding choices of blocks above
     them go to the finished picture or nowhere.
   - Wavefronts and tiles aren't decoded in parallel within a picture: at the default count
@@ -160,3 +162,10 @@ Pieria's code its own, as for H.264, and a decoder that is right before it is fa
 later stages something to be compared with bit for bit.
 
 Date: 2026-12-23
+
+Decided 2026-12-29: the nearest decoded reference stands for a lost picture. Until then a mid-grey
+one did, which showed as grey blocks up to the next clean start. With the second picture of a
+24-picture stream lost, the six pictures it touches were 15.2 to 27.8 dB from the whole stream's with
+grey and are 19.5 to 38.1 dB from them now, and all 23 are NVDEC's byte for byte. With one picture lost
+of a stream of P pictures with a single reference, the pictures up to the next IDR picture went
+from 12 to 23 dB.

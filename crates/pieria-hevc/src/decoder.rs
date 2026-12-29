@@ -70,7 +70,7 @@ struct Shared {
 /// unsupported (`Error::Unsupported`) as the first picture needing them begins. A stream may start
 /// anywhere: slice segments before the parameter sets they name are skipped, as are the
 /// pictures H.265 leaves out where decoding starts, and a reference picture that isn't there
-/// is stood for by a grey one, which is counted. Only the base layer is decoded.
+/// is stood for by the nearest decoded one, which is counted. Only the base layer is decoded.
 ///
 /// Once the sink fails, the decoder is finished: every later `push` and `finish` gives the
 /// sink's error again and does nothing, and the stats stay as they were when it failed, on any
@@ -98,8 +98,8 @@ pub struct Decoder {
     shared: Option<Shared>,
     /// The last picture decoded, which lost blocks are concealed from.
     last: Option<Arc<Picture>>,
-    /// A mid-grey picture that stands for the references that aren't there, one for them all:
-    /// a stream can name very many, which pictures waiting for a worker would keep.
+    /// A mid-grey picture for the references 8.3.3 makes up, one for them all: a stream can
+    /// name very many, which pictures waiting for a worker would keep.
     grey: Option<Arc<Picture>>,
     /// What decodes pictures on the calling thread, with no workers.
     worker: Worker,
