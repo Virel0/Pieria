@@ -116,7 +116,7 @@ fn forward_n<const N: usize, const H: usize>(
 /// One line through the forward transform: the sums of `from`'s products with each basis
 /// function, rounded by `shift` bits into `to`, within 16 bits.
 #[inline(always)]
-fn along_line<const N: usize>(shift: u32, from: &[i16; N], to: &mut [i16; N]) {
+pub(crate) fn along_line<const N: usize>(shift: u32, from: &[i16; N], to: &mut [i16; N]) {
     let round = 1 << (shift - 1);
     for (t, function) in to.iter_mut().zip(basis::<N>()) {
         let products = function.iter().zip(from);

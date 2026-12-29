@@ -9,9 +9,11 @@ use std::arch::aarch64::{
 };
 
 use crate::pixels::Lines;
+use crate::transform::Step;
 
 mod levels;
 mod offsets;
+mod transform;
 
 /// Calls a function compiled for NEON.
 macro_rules! neon {
@@ -47,6 +49,23 @@ pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: 
         left_by(source, means, n, |eight| words(eight))
     }
     neon!(left(source, means, n))
+}
+
+/// [`crate::transform::forward_twin`] on aarch64, for blocks of 8, 16 and 32, or with `step`
+/// [`crate::transform::levels_twin`].
+#[inline(always)]
+pub(super) fn forward(
+    n: usize,
+    depth: u32,
+    step: Option<&Step>,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    match n {
+        8 => neon!(transform::forward::<8>(depth, step, block, scratch)),
+        16 => neon!(transform::forward::<16>(depth, step, block, scratch)),
+        _ => neon!(transform::forward::<32>(depth, step, block, scratch)),
+    }
 }
 
 /// [`crate::sao::sorted_twin`] on aarch64, for bytes.

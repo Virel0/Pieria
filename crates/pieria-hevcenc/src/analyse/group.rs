@@ -1,5 +1,5 @@
-//! A quantiser for each block of 16 (quantisation groups, ITU-T H.265, 8.6.1), as a thorough
-//! stream has them: finer where later pictures are predicted from the block and where it is
+//! A quantiser for each block of 16 (quantisation groups, ITU-T H.265, 8.6.1), but in streams
+//! with one quantiser: finer where later pictures are predicted from the block and where it is
 //! smooth.
 //!
 //! Ways to code a block are weighed against its quarters, which may have other quantisers. So

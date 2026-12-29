@@ -10,269 +10,125 @@
 //!
 //! Costs are in 1024ths of the square of a 256th of the quantiser's step.
 
-use crate::cabac::Contexts;
 use crate::scan::{positions, sub_blocks};
 use crate::simd;
-use crate::syntax::residual::{last_place, remaining_bits, significance};
+use crate::syntax::residual::significance;
 use crate::tables::contexts::ctx;
-use crate::tables::engine::COST;
 
-/// A whole bit, in the units of [`COST`].
-const ONE: u32 = 32768;
+mod price;
 
-/// What `bits` of those cost at `price` each.
-#[inline(always)]
-fn paid(bits: u32, price: i64) -> i64 {
-    i64::from(bits) * price
-}
-
-/// The price of a 32768th of a bit: nine tenths of the Lagrangian of a unit's modes, 0.85 *
-/// 2^(-8/3) of the square of a step, and that where the plane's quantiser is one and two steps
-/// finer than luma's.
-const PRICES: [i64; 3] = [247, 311, 392];
-
-/// The binary point of costs against squares of 256ths of a step.
-const POINT: u32 = 10;
+#[cfg(test)]
+use price::POINT;
+pub(crate) use price::Weigh;
+use price::{Greater, State, There, error, paid};
 
 /// How far apart the first and the last level of a sub-block are when a sign is hidden.
 const APART: usize = 4;
 
-/// What the levels of a block are chosen by.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Weigh<'c> {
-    /// The contexts as the unit finds them.
-    contexts: &'c Contexts,
-    /// 1 for a chroma block.
-    chroma: usize,
-    /// The block's scan.
-    scan: usize,
-    /// The context of the block's coded flag.
-    flag: usize,
-    /// The price of a 32768th of a bit.
-    price: i64,
+/// The places of the bits of `places`, from the last down.
+#[inline(always)]
+fn down(mut places: u32) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let last = places.checked_ilog2()?;
+        places ^= 1 << last;
+        Some(last as usize & 15)
+    })
 }
 
-impl<'c> Weigh<'c> {
-    /// For blocks of plane `p`, whose quantiser is `finer` steps finer than luma's, with their
-    /// coded flag in context `flag`, scanned by `scan`.
-    pub(crate) fn new(
-        contexts: &'c Contexts,
-        (p, finer): (usize, i32),
-        scan: usize,
-        flag: usize,
-    ) -> Self {
-        let price = PRICES.get(finer.rem_euclid(3) as usize);
-        Self {
-            contexts,
-            chroma: usize::from(p > 0),
-            scan,
-            flag,
-            price: price.copied().unwrap_or(0) << finer.div_euclid(3).clamp(0, 8),
-        }
-    }
-
-    /// What a bin of 0 and one of 1 take in context `at`.
-    #[inline(always)]
-    fn bins(&self, at: usize) -> [u32; 2] {
-        let state = self.contexts.get(at).copied().unwrap_or(0);
-        let [likely, other] = COST
-            .get(usize::from(state >> 1))
-            .copied()
-            .unwrap_or_default();
-        if state & 1 == 0 {
-            [likely, other]
-        } else {
-            [other, likely]
-        }
-    }
-
-    /// The bits that say the last level is at `last`, across and down.
-    fn last(&self, log2: u32, mut last: [u32; 2]) -> u32 {
-        if self.scan == 2 {
-            last.swap(0, 1);
-        }
-        let mut bits = 0;
-        for (base, at) in [ctx::LAST_X, ctx::LAST_Y].into_iter().zip(last) {
-            let (prefix, [offset, shift], more) = last_place(log2, self.chroma > 0, at);
-            let context = |v: u32| base + (offset + (v >> shift)) as usize;
-            bits += (0..prefix).map(|v| self.bins(context(v))[1]).sum::<u32>();
-            if prefix < 2 * log2 - 1 {
-                bits += self.bins(context(prefix))[0];
-            }
-            bits += ONE * more;
-        }
-        bits
-    }
-}
-
-/// What the levels before one in its sub-block leave for it.
-#[derive(Debug, Clone, Copy)]
-struct State {
-    /// `greater1Ctx`.
-    ctx1: u8,
-    /// How many there were, and whether one was greater than 1.
-    seen: u8,
-    greater: bool,
-    /// `cRiceParam`.
-    rice: u8,
-}
-
-impl State {
-    const FIRST: Self = Self {
-        ctx1: 1,
-        seen: 0,
-        greater: false,
-        rice: 0,
-    };
-
-    /// The least level that sends a remainder.
-    #[inline(always)]
-    fn least(&self) -> u32 {
-        match (self.seen >= 8, self.greater) {
-            (true, _) => 1,
-            (_, true) => 2,
-            _ => 3,
-        }
-    }
-
-    /// The same after `level`, 1 or more.
-    #[inline(always)]
-    fn after(mut self, level: u32) -> Self {
-        if level >= self.least() && level > 3 << self.rice {
-            self.rice = (self.rice + 1).min(4);
-        }
-        if self.seen < 8 {
-            self.seen += 1;
-            if level > 1 {
-                (self.ctx1, self.greater) = (0, true);
-            } else if self.ctx1 > 0 {
-                self.ctx1 = (self.ctx1 + 1).min(3);
-            }
-        }
-        self
-    }
-}
-
-/// A sub-block's coefficients and the levels chosen for them, in the scan's order.
+/// The levels chosen for a sub-block, in the scan's order, and what they were chosen by. Only
+/// the places of coefficients count: elsewhere it holds what another sub-block left.
 #[derive(Debug, Clone, Copy)]
 struct Sub {
-    levels: [u32; 16],
-    /// The coefficients' magnitudes in 256ths of a step, and a bit for each that is negative.
-    steps: [u32; 16],
+    /// A bit for each coefficient that isn't zero, and for each that is negative.
+    sig: u32,
     negative: u32,
-    /// What it takes to say that there is no level, and that there is.
-    there: [[u32; 2]; 16],
+    levels: [u32; 16],
+    /// The coefficients' magnitudes in 256ths of a step.
+    steps: [u32; 16],
     states: [State; 16],
-    greater: Greater,
-}
-
-/// What it takes to say that a level isn't or is greater than 1, by [`State::ctx1`], and than 2.
-#[derive(Debug, Clone, Copy)]
-struct Greater([[u32; 2]; 4], [u32; 2]);
-
-impl Greater {
-    /// The bits of `level`, 1 or more, past the flag that it is there.
-    #[inline(always)]
-    fn bits(&self, state: &State, level: u32) -> u32 {
-        let least = state.least();
-        let mut bits = ONE;
-        if least > 1 {
-            let [no, yes] = self
-                .0
-                .get(usize::from(state.ctx1))
-                .copied()
-                .unwrap_or_default();
-            bits += if level > 1 { yes } else { no };
-            if least > 2 && level > 1 {
-                let [no, yes] = self.1;
-                bits += if level > 2 { yes } else { no };
-            }
-        }
-        if level >= least {
-            bits += ONE * remaining_bits(level - least, state.rice.into());
-        }
-        bits
-    }
-
-    /// The level of a coefficient of `steps` that costs least, and what it costs.
-    #[inline(always)]
-    fn pick(&self, state: &State, steps: u32, there: [u32; 2], price: i64) -> (u32, i64) {
-        let cost = |level| error(steps, level) + paid(there[1] + self.bits(state, level), price);
-        let nearest = ((steps + 128) >> 8).clamp(1, 32766);
-        let mut best = (nearest, cost(nearest));
-        if nearest > 1 {
-            let less = cost(nearest - 1);
-            if less < best.1 {
-                best = (nearest - 1, less);
-            }
-        }
-        // None at all costs no more than that where the coefficient is small.
-        if nearest <= 2 && paid(there[0], price) <= best.1 {
-            best = (0, paid(there[0], price));
-        }
-        best
-    }
-}
-
-/// The squares that level `level` leaves of a coefficient of `steps`, less what none does.
-#[inline(always)]
-fn error(steps: u32, level: u32) -> i64 {
-    let level = i64::from(level) << 8;
-    (level * (level - 2 * i64::from(steps))) << POINT
+    /// Which of [`Choice::there`] and of [`Choice::greater`] say what flags take.
+    flags: [usize; 2],
 }
 
 impl Sub {
-    /// What `level` costs in place `n`, a bit's price being `price`.
-    fn cost(&self, n: usize, level: u32, price: i64) -> i64 {
-        let (Some(&steps), Some(there), Some(state)) =
-            (self.steps.get(n), self.there.get(n), self.states.get(n))
-        else {
-            return 0;
-        };
-        if level == 0 {
-            return paid(there[0], price);
-        }
-        error(steps, level) + paid(there[1] + self.greater.bits(state, level), price)
-    }
+    const NONE: Self = Self {
+        sig: 0,
+        negative: 0,
+        levels: [0; 16],
+        steps: [0; 16],
+        states: [State::FIRST; 16],
+        flags: [0; 2],
+    };
 
-    /// Makes the parity of the levels, of which `end` count, that of the first one's sign, where
-    /// that is hidden: by one more or less in the place where it costs least.
-    fn hide(&mut self, end: usize, price: i64) {
-        let there = |l: &u32| *l != 0;
-        let first = self.levels.iter().position(there).unwrap_or(0);
-        let last = self.levels.iter().rposition(there).unwrap_or(0);
-        let odd = self.levels.iter().sum::<u32>() & 1;
+    /// The change to the levels of the first `end` places that makes their parity that of the
+    /// first one's sign, where that is hidden: one more or less in the place where it costs
+    /// least.
+    fn hide(&self, end: usize, by: &Choice<'_>) -> Option<(usize, u32)> {
+        let level = |n: usize| self.levels.get(n).copied().unwrap_or(0);
+        let held = self.sig & ((1 << end) - 1);
+        let (mut there, mut sum) = (0u32, 0);
+        for n in down(held) {
+            there |= u32::from(level(n) != 0) << n;
+            sum += level(n);
+        }
+        let (first, last) = (there.trailing_zeros() as usize, there.checked_ilog2()?);
+        let (last, odd) = (last as usize, sum & 1);
         if last - first < APART || odd == self.negative >> first & 1 {
-            return;
+            return None;
         }
+        let (flags, greater) = by.flags(self.flags)?;
+        let price = by.weigh.price;
         let mut best = (i64::MAX, 0, 0);
-        for (n, (&level, &steps)) in self.levels.iter().zip(&self.steps).enumerate().take(end) {
-            let now = self.cost(n, level, price);
-            let mut consider = |to: u32| {
-                let more = self.cost(n, to, price) - now;
-                if more < best.0 {
-                    best = (more, n, to);
-                }
+        // The first of the places that cost the least.
+        for n in down(held) {
+            let (Some(&steps), Some(state), Some(flags)) =
+                (self.steps.get(n), self.states.get(n), flags.each.get(n))
+            else {
+                continue;
             };
-            // A new first level has a sign of its own, which the new parity must be.
-            let right = n > first || self.negative >> n & 1 != odd;
-            if level > 0 || (steps > 0 && right) {
-                consider(level + 1);
-            }
+            let cost = |level: u32| {
+                if level == 0 {
+                    return paid(flags[0], price);
+                }
+                error(steps, level) + paid(flags[1] + greater.bits(state, level), price)
+            };
+            let level = level(n);
+            let now = cost(level);
             // The first and the last stay where they are.
-            if level > 1 || (level == 1 && n != first && n != last) {
-                consider(level - 1);
+            let less = level > 1 || (level == 1 && n != first && n != last);
+            // A new first level has a sign of its own, which the new parity must be.
+            let more = level > 0 || (steps > 0 && (n > first || self.negative >> n & 1 != odd));
+            for (to, may) in [(level.wrapping_sub(1), less), (level + 1, more)] {
+                if may {
+                    let more = cost(to) - now;
+                    if more <= best.0 {
+                        best = (more, n, to);
+                    }
+                }
             }
         }
-        if let Some(level) = self.levels.get_mut(best.1) {
-            *level = best.2;
-        }
+        Some((best.1, best.2))
     }
 
-    /// Writes the levels to the lines of `block`, `wide` across, from `first` on.
-    fn put(&self, block: &mut [i16], (first, wide): (usize, usize), scan: usize) {
-        for (n, (&level, [x, y])) in self.levels.iter().zip(positions(scan)).enumerate() {
-            if let Some(to) = block.get_mut(first + usize::from(*y) * wide + usize::from(*x)) {
+    /// Writes the levels of the first `end` places, but for `change`, to the lines of `block`,
+    /// `wide` across, from `first` on, where the coefficients are.
+    fn put(
+        &self,
+        end: usize,
+        change: Option<(usize, u32)>,
+        block: &mut [i16],
+        (first, wide): (usize, usize),
+        scan: usize,
+    ) {
+        let places = positions(scan);
+        for n in down(self.sig) {
+            let level = match change {
+                Some((at, level)) if at == n => level,
+                _ if n < end => self.levels.get(n).copied().unwrap_or(0),
+                _ => 0,
+            };
+            let [x, y] = places.get(n).copied().unwrap_or_default().map(usize::from);
+            if let Some(to) = block.get_mut(first + y * wide + x) {
                 let level = level as i16;
                 *to = if self.negative >> n & 1 != 0 {
                     -level
@@ -285,13 +141,13 @@ impl Sub {
 }
 
 /// The best place found for the last level.
+#[derive(Debug, Clone, Copy)]
 struct End {
     /// What the block costs ended there, less what it does up to its last coefficient.
     cost: i64,
-    /// Which sub-block that is and which of its levels, and the sub-block.
+    /// Which sub-block that is and which of its levels.
     sub: usize,
     place: usize,
-    chosen: Sub,
 }
 
 /// What is chosen so far.
@@ -308,19 +164,54 @@ struct Choice<'c> {
     ctx1: u8,
     /// For each line of sub-blocks, a bit for each one coded.
     coded: [u16; 9],
+    /// What flags take, worked out when first asked for: by which sub-blocks beside one are
+    /// coded, the block's first sub-block's last; and by the set of contexts of levels.
+    there: [Option<There>; 8],
+    greater: [Option<Greater>; 4],
 }
 
 impl Choice<'_> {
-    /// Chooses the levels of sub-block `i` at `at`, whose coefficients in the scan's order are
-    /// `coefficients`, `sig` saying which aren't zero, scaled by `scale` to steps; `begun` says
-    /// whether there were any before. Returns the sub-block, or nothing if it goes without.
+    /// What flags take, by a sub-block's [`Sub::flags`], if they were worked out.
+    #[inline(always)]
+    fn flags(&self, [there, greater]: [usize; 2]) -> Option<(&There, &Greater)> {
+        let there = self.there.get(there)?.as_ref()?;
+        Some((there, self.greater.get(greater)?.as_ref()?))
+    }
+
+    /// Works out what the flags of sub-block `i`, those beside it being coded as `near` says,
+    /// take, if they aren't known yet, and says which they are.
+    #[inline(always)]
+    fn know(&mut self, i: usize, near: usize) -> [usize; 2] {
+        let weigh = self.weigh;
+        let place = near + if i == 0 { 4 } else { 0 };
+        if let Some(slot @ None) = self.there.get_mut(place) {
+            let contexts = significance(weigh.chroma, self.log2, weigh.scan, near, i);
+            *slot = Some(There::new(contexts.map(|at| weigh.bins(at))));
+        }
+        let set = usize::from(i > 0 && weigh.chroma == 0) * 2 + usize::from(self.ctx1 == 0);
+        if let Some(slot @ None) = self.greater.get_mut(set) {
+            let first = ctx::GREATER1 + set * 4 + 16 * weigh.chroma;
+            *slot = Some(Greater(
+                [0, 1, 2, 3].map(|n| weigh.bins(first + n)),
+                weigh.bins(ctx::GREATER2 + set + 4 * weigh.chroma),
+            ));
+        }
+        [place, set]
+    }
+
+    /// Chooses the levels of sub-block `i` at `at` into `sub`, whose coefficients in the scan's
+    /// order are `coefficients`, `sig` saying which aren't zero, scaled by `scale` to steps;
+    /// `begun` says whether there were any before. Says whether the sub-block has levels, and
+    /// whether the best end is in it now.
+    #[inline(always)]
     fn sub(
         &mut self,
         (i, at): (usize, [usize; 2]),
         (coefficients, sig): (&[i16; 16], u32),
         (scale, bits): (u32, u32),
         begun: bool,
-    ) -> Option<Sub> {
+        sub: &mut Sub,
+    ) -> [bool; 2] {
         let (weigh, price) = (self.weigh, self.weigh.price);
         let [x, y] = at;
         let row = self.coded.get(y).copied().unwrap_or(0);
@@ -333,91 +224,80 @@ impl Choice<'_> {
         };
         if sig == 0 && i > 0 {
             self.sum += paid(flags[0], price);
-            return None;
+            return [false; 2];
         }
-        let set = usize::from(i > 0 && weigh.chroma == 0) * 2 + usize::from(self.ctx1 == 0);
-        let greater1 = ctx::GREATER1 + set * 4 + 16 * weigh.chroma;
-        let mut sub = Sub {
-            levels: [0; 16],
-            steps: [0; 16],
-            negative: 0,
-            there: [[0; 2]; 16],
-            states: [State::FIRST; 16],
-            greater: Greater(
-                [0, 1, 2, 3].map(|n| weigh.bins(greater1 + n)),
-                weigh.bins(ctx::GREATER2 + set + 4 * weigh.chroma),
-            ),
+        sub.flags = self.know(i, near);
+        (sub.sig, sub.negative) = (sig, 0);
+        let Some((there, greater)) = self.flags(sub.flags) else {
+            return [false; 2];
         };
         let mut state = State::FIRST;
         let mut own = paid(flags[1], price);
         let mut end: Option<(i64, usize)> = None;
-        let from = if begun {
+        let mut ending = self.ending;
+        // The place after which all is counted.
+        let mut from = if begun {
             16
         } else {
-            32 - sig.leading_zeros() as usize
+            sig.checked_ilog2().map_or(0, |last| last as usize + 1)
         };
-        let contexts = significance(weigh.chroma, self.log2, weigh.scan, near, i);
-        let places = coefficients.iter().zip(contexts).zip(&mut sub.there);
-        for (n, ((&c, context), there)) in places.enumerate().take(from).rev() {
-            *there = weigh.bins(context);
-            if let Some(slot) = sub.states.get_mut(n) {
-                *slot = state;
-            }
-            if c == 0 {
-                own += paid(there[0], price);
-                continue;
-            }
+        for n in down(sig) {
+            own += paid(there.without(n + 1, from), price);
+            from = n;
+            let c = coefficients.get(n).copied().unwrap_or(0);
+            let flags = there.each.get(n).copied().unwrap_or_default();
             let magnitude = u64::from(c.unsigned_abs());
             let steps = ((magnitude * u64::from(scale)) >> (bits - 8)) as u32;
+            let (level, cost) = greater.pick(&state, steps, flags, price);
             sub.negative |= u32::from(c < 0) << n;
-            if let Some(slot) = sub.steps.get_mut(n) {
-                *slot = steps;
+            if let (Some(a), Some(b), Some(c)) = (
+                sub.steps.get_mut(n),
+                sub.states.get_mut(n),
+                sub.levels.get_mut(n),
+            ) {
+                (*a, *b, *c) = (steps, state, level);
             }
-            let (level, cost) = sub.greater.pick(&state, steps, *there, price);
             own += cost;
             if level == 0 {
                 continue;
             }
-            if let Some(slot) = sub.levels.get_mut(n) {
-                *slot = level;
-            }
-            if self.ending {
+            if ending {
                 // Ended here, nothing before it is sent, nor that it is there.
-                let without = cost - paid(there[1], price) - own;
+                let without = cost - paid(flags[1], price) - own;
                 if end.is_none_or(|(least, _)| without < least) {
                     end = Some((without, n));
                 }
-                self.ending = level == 1;
+                ending = level == 1;
             }
             state = state.after(level);
         }
+        own += paid(there.without(0, from), price);
+        self.ending = ending;
         if state.seen > 0 {
             self.ctx1 = state.ctx1;
         }
         if i > 0 && (state.seen == 0 || own > paid(flags[0], price)) {
             self.sum += paid(flags[0], price);
             self.ending |= end.is_some();
-            return None;
+            return [false; 2];
         }
         if let Some(row) = self.coded.get_mut(y) {
             *row |= 1 << x;
         }
-        if let Some((without, place)) = end {
+        let best = end.is_some_and(|(without, place)| {
             let within = positions(weigh.scan).get(place).copied();
             let [px, py] = within.unwrap_or_default().map(u32::from);
             let last = [4 * x as u32 + px, 4 * y as u32 + py];
             let cost = without - self.sum + paid(weigh.last(self.log2, last), price);
-            if self.end.as_ref().is_none_or(|end| cost < end.cost) {
-                self.end = Some(End {
-                    cost,
-                    sub: i,
-                    place,
-                    chosen: sub,
-                });
+            let best = self.end.is_none_or(|end| cost < end.cost);
+            if best {
+                let sub = i;
+                self.end = Some(End { cost, sub, place });
             }
-        }
+            best
+        });
         self.sum += own;
-        Some(sub)
+        [true, best]
     }
 }
 
@@ -446,7 +326,13 @@ pub(crate) fn choose(weigh: Weigh<'_>, log2: u32, scale: (u32, u32), block: &mut
         ending: true,
         ctx1: 1,
         coded: [0; 9],
+        there: [None; 8],
+        greater: [None; 4],
     };
+    // The sub-block at work, and the one that the best end is in.
+    let mut both = [Sub::NONE; 2];
+    let [now, kept] = &mut both;
+    let (mut now, mut kept) = (now, kept);
     let level = simd::level();
     let mut begun = false;
     for (i, at) in subs.iter().enumerate().rev() {
@@ -461,35 +347,31 @@ pub(crate) fn choose(weigh: Weigh<'_>, log2: u32, scale: (u32, u32), block: &mut
         if sig == 0 && !begun {
             continue;
         }
-        let chosen = choice.sub((i, at), (&coefficients, sig), scale, begun);
+        let [any, best] = choice.sub((i, at), (&coefficients, sig), scale, begun, now);
         begun = true;
-        match chosen {
-            Some(mut sub) => {
-                sub.hide(16, weigh.price);
-                sub.put(block, first(at), weigh.scan);
-            }
-            None if sig != 0 => clear(block, first(at)),
-            None => {}
+        if any {
+            now.put(16, now.hide(16, &choice), block, first(at), weigh.scan);
+        } else if sig != 0 {
+            clear(block, first(at));
+        }
+        if best {
+            std::mem::swap(&mut now, &mut kept);
         }
     }
     let [without, with] = weigh.bins(weigh.flag);
-    let end = choice.end.take();
     let worth = |end: &End| {
         end.cost + choice.sum + paid(with, weigh.price) - paid(without, weigh.price) < 0
     };
-    let Some(mut end) = end.filter(worth) else {
+    let Some(end) = choice.end.filter(worth) else {
         return false;
     };
     // What comes after the last level goes, and its sub-block hides a sign of what is left.
     for at in subs.iter().skip(end.sub + 1) {
         clear(block, first(at.map(usize::from)));
     }
-    let past = end.chosen.levels.iter_mut().skip(end.place + 1);
-    past.for_each(|level| *level = 0);
-    end.chosen.hide(end.place + 1, weigh.price);
     if let Some(at) = subs.get(end.sub) {
-        let at = first(at.map(usize::from));
-        end.chosen.put(block, at, weigh.scan);
+        let (at, end) = (first(at.map(usize::from)), end.place + 1);
+        kept.put(end, kept.hide(end, &choice), block, at, weigh.scan);
     }
     true
 }

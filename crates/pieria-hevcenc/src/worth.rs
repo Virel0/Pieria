@@ -25,15 +25,19 @@ const SAMPLES: f32 = 64.0;
 const RUN: usize = 4;
 
 /// The steps for each doubling of what a coding tree block's parts are worth against the
-/// picture's others, and of the picture's worth against what is usual: as `pieria-h264enc` has
-/// them.
+/// picture's others, as `pieria-h264enc` has them, and of the picture's worth against what is
+/// usual where it is held to a bit rate, and the most it differs from that.
 const OWN: f64 = 1.0;
-const ALL: f64 = 2.0;
+const ALL: f64 = 3.0;
+const FAR_HELD: f64 = 6.0;
 
-/// The same where blocks of 16 have a quantiser each: nearly what the theory asks for, three
-/// steps for each doubling, and the most a picture and a block differ from what is usual.
+/// The same where blocks of 16 have a quantiser each, and the most a picture and a block differ
+/// from what is usual. The theory asks for three steps for each doubling, which is best for key
+/// pictures. P pictures get less: with three, a still scene took far more bits for the SSIM it
+/// gained than a moving one beside it would have.
 const OWN_BLOCK: f64 = 2.0;
-const ALL_BLOCKS: f64 = 3.0;
+const ALL_KEY: f64 = 3.0;
+const ALL_P: f64 = 2.0;
 const FAR_PICTURE: f64 = 10.0;
 const FAR_BLOCK: f64 = 8.0;
 
@@ -64,13 +68,17 @@ impl Worth {
     /// How many steps coarser a `key` picture, or a P picture, is to be than they are usually.
     pub(crate) fn coarser(&self, key: bool) -> f64 {
         let usual = if key { USUAL_KEY } else { USUAL };
-        (ALL * (usual - self.all)).clamp(-4.0, 4.0)
+        (ALL * (usual - self.all)).clamp(-FAR_HELD, FAR_HELD)
     }
 
-    /// The same where blocks of 16 have a quantiser each.
+    /// The same at a constant quality.
     pub(crate) fn coarser_by_all(&self, key: bool) -> f64 {
-        let usual = if key { USUAL_KEY } else { USUAL };
-        (ALL_BLOCKS * (usual - self.all)).clamp(-FAR_PICTURE, FAR_PICTURE)
+        let (usual, steps) = if key {
+            (USUAL_KEY, ALL_KEY)
+        } else {
+            (USUAL, ALL_P)
+        };
+        (steps * (usual - self.all)).clamp(-FAR_PICTURE, FAR_PICTURE)
     }
 
     /// The steps each block of 16 is coded coarser than its picture, of which `look` is known,

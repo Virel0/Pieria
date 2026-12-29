@@ -11,9 +11,9 @@
 //! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples, in 16-bit lanes, a line to
 //!   a register: down the columns, turned, and down again. What a prediction leaves of a whole
 //!   block goes from the samples to the sums in registers ([`left_bytes`], [`left_words`]).
-//! - **A residual's levels** ([`levels`]) and the way back ([`scale`], [`inverse`]), on x86-64:
-//!   the transforms eight columns at a time, as sums of products of 16-bit numbers added in
-//!   pairs, without the blocks, lines and columns that can't hold levels.
+//! - **A residual's levels** ([`levels`]): the transforms eight columns at a time, as sums of
+//!   products of 16-bit numbers, without the blocks, lines and columns that can't hold levels.
+//! - **The way back** ([`scale`], [`inverse`]), on x86-64, by the same sums.
 //! - **Sums of absolute differences** ([`apart`]) of bytes, a line or a block ([`sad`]) at a
 //!   time, on x86-64, whose baseline instructions the compiler's vector code is held to.
 //! - **Sample adaptive offset** of lines of bytes: sorting them ([`sorted`]) and adding the
@@ -122,6 +122,8 @@ pub(crate) fn forward(at: Level, n: usize, depth: u32, block: &mut [i16], scratc
     match at.0 {
         #[cfg(target_arch = "x86_64")]
         Kind::Vector => _ = vector::forward(n, depth, None, block, scratch),
+        #[cfg(target_arch = "aarch64")]
+        Kind::Vector if n >= 8 => _ = vector::forward(n, depth, None, block, scratch),
         _ => transform::forward_twin(n, depth, block, scratch),
     }
 }
@@ -139,6 +141,8 @@ pub(crate) fn levels(
     match at.0 {
         #[cfg(target_arch = "x86_64")]
         Kind::Vector => vector::forward(n, depth, Some(step), block, scratch),
+        #[cfg(target_arch = "aarch64")]
+        Kind::Vector if n >= 8 => vector::forward(n, depth, Some(step), block, scratch),
         _ => transform::levels_twin((n, depth), step, block, scratch),
     }
 }
