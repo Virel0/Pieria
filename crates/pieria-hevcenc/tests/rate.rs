@@ -254,3 +254,30 @@ fn a_key_picture_amid_a_scene_is_as_good_as_the_pictures_around_it() {
     assert!(coded.iter().any(|c| c.key && c.number == 24));
     assert!(2 * after < 3 * before, "{before} {after}");
 }
+
+#[test]
+fn a_rate_is_spent_on_easy_pictures_too() {
+    // A pan at an eighth of its contrast, as dark pictures of HDR10 are. With 10 for the rate
+    // control's finest quantiser these took 0.48 and 0.31 of their rates.
+    let size = [176, 144];
+    for (depth, target) in [(8, 100_000), (10, 100_000)] {
+        let mut raw = moving("pan", size, depth, 200);
+        if depth == 8 {
+            raw.iter_mut().for_each(|v| *v = 60 + *v / 8);
+        } else {
+            for v in raw.as_chunks_mut::<2>().0 {
+                let ten = u16::from_le_bytes(*v) >> 6;
+                *v = ((240 + ten / 8) << 6).to_le_bytes();
+            }
+        }
+        let s = settings(size, depth, [target, target, 2 * target]);
+        let coded = encoded(s, 100, 4, &raw).unwrap();
+        let bits: usize = coded.iter().map(|c| 8 * c.data.len()).sum();
+        let share = bits as f64 / (8 * target) as f64;
+        assert!((0.85..1.15).contains(&share), "{depth} bits: {share}");
+        let least = least_held(&coded, [target, 2 * target], 25.0);
+        assert!(least >= 0.0, "{depth} bits: {least} bits short");
+        let (stream, frames) = joined(&coded);
+        assert!(decoded(&stream) == frames, "{depth} bits");
+    }
+}

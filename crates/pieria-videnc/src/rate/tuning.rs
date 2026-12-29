@@ -1,5 +1,7 @@
 //! What of the rate control an encoder may set for itself.
 
+use super::fine::FINE;
+
 /// How a [`super::Control`] goes about a bit rate. [`Tuning::default`] is what `pieria-h264enc`
 /// was measured best with.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,6 +34,11 @@ pub struct Tuning {
     /// Whether a key picture seen ahead counts once in what a scene needs at the least, and not
     /// as often as the pictures around it.
     pub keys_once: bool,
+    /// The finest quantiser P pictures get: what it leaves of the rate isn't spent.
+    pub finest: f64,
+    /// How many steps under 0 a codec's quantisers go, as H.265's do by six for each bit a sample
+    /// has past 8. [`super::Quantiser::qp`] counts from there where a rate is asked for.
+    pub below: u8,
 }
 
 impl Default for Tuning {
@@ -46,6 +53,8 @@ impl Default for Tuning {
             saved: None,
             surprise: None,
             keys_once: false,
+            finest: FINE,
+            below: 0,
         }
     }
 }
@@ -125,5 +134,41 @@ mod tests {
         });
         let dear = Load { cost: 1e9, ..p(1) };
         assert!(control.next(dear, &[]).most <= 1_350_000);
+    }
+
+    /// The quantisers of 250 pictures so easy that nothing spends the rate on them, less those
+    /// under 0 there are.
+    fn easy(finest: f64, below: u8) -> Vec<i32> {
+        let mut control = control(Tuning {
+            finest,
+            below,
+            ..Tuning::default()
+        });
+        let all = (0..250).map(|n| {
+            let given = control.next(Load { cost: 10.0, ..p(n) }, &[]);
+            control.done(Size {
+                bits: given.expected,
+                estimate: given.expected,
+            });
+            i32::from(given.qp) - i32::from(below)
+        });
+        all.collect()
+    }
+
+    #[test]
+    fn easy_pictures_come_to_the_finest_quantiser_in_time() {
+        let usual = easy(FINE, 0);
+        assert!(usual[1..].iter().all(|&qp| qp == 10), "{usual:?}");
+        for (finest, below) in [(0.0, 0), (-12.0, 12)] {
+            let all = easy(finest, below);
+            // Not in the first second, then by a step a picture at most, and all the way.
+            assert_eq!(all[..25], usual[..25]);
+            assert!(
+                all[1..]
+                    .windows(2)
+                    .all(|w| (0..=1).contains(&(w[0] - w[1])))
+            );
+            assert_eq!(all.last(), Some(&(finest as i32)), "{all:?}");
+        }
     }
 }

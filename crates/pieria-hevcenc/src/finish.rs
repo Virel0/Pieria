@@ -79,7 +79,7 @@ impl<T: Sample> Finish<T> {
             if pic.header.offset() {
                 let near = [offsets.last().copied(), self.offsets.get(column).copied()];
                 let contexts = coder.contexts;
-                let qp = row.quantised.get(column).copied().unwrap_or(pic.header.qp);
+                let qp = row.quantised.get(column).copied().unwrap_or(pic.qp());
                 let at = (column, (self.taken <= may).then_some(qp));
                 let (own, bits) = around.choose(&row.strip, at, &near, &contexts, &mut coder);
                 self.taken += bits;

@@ -15,7 +15,7 @@ use crate::hold::REACH;
 use crate::pixels::Lines;
 use crate::sample::Sample;
 use crate::simd;
-use crate::tables::{MAX_QP, chroma_qp};
+use crate::tables::chroma_qp;
 use crate::trial::Lambda;
 
 /// Blocks have weights and steps for each 16 samples across and down.
@@ -82,11 +82,12 @@ impl<T: Sample> Coding<'_, T> {
         let sum: i32 = places.map(|[i, j]| self.fine([at[0] + i, at[1] + j])).sum();
         let all = 64 * (count * count) as i32;
         let steps = (sum + all / 2).div_euclid(all);
-        let wanted = i32::from(self.pic.header.qp) + i32::from(self.hold.extra) + steps;
+        let wanted = i32::from(self.pic.qp()) + i32::from(self.hold.extra) + steps;
         let (before, reach) = (i32::from(self.hold.before), i32::from(REACH));
-        let qp = wanted.clamp(0, i32::from(MAX_QP));
+        let shape = &self.pic.shape;
+        let qp = wanted.clamp(shape.finest.into(), shape.coarsest().into());
         self.hold.qp = qp.clamp(before - reach, before + reach) as u8;
-        self.lambda = Lambda::new(self.hold.qp, self.pic.shape.depth);
+        self.lambda = Lambda::new(self.hold.qp);
     }
 
     /// The squared error of those of `recon`, a block's three planes of `n` luma samples across,
@@ -139,7 +140,7 @@ impl<T: Sample> Coding<'_, T> {
         scan: usize,
         flag: usize,
     ) -> Option<Weigh<'c>> {
-        let qp = i32::from(self.hold.qp);
+        let qp = i32::from(self.hold.qp) - i32::from(self.pic.shape.offset());
         let finer = if p > 0 { qp - chroma_qp(qp) } else { 0 };
         let thorough = self.pic.shape.thorough;
         thorough.then(|| Weigh::new(contexts, (p, finer), scan, flag))

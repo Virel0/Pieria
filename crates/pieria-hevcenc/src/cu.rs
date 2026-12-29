@@ -68,7 +68,7 @@ pub(crate) struct Cu {
     pub(crate) motion: Motion,
     /// For luma, Cb and Cr, a bit for each transform unit with levels.
     pub(crate) cbf: [u8; 3],
-    /// Its luma quantiser.
+    /// Its luma quantiser, with [`crate::params::Shape::offset`].
     pub(crate) qp: u8,
     /// How far that is from the one before, if the unit is the one to say so for its coding
     /// tree block: the first with levels (7.3.8.14).
@@ -98,7 +98,7 @@ pub(crate) struct Cell {
     pub(crate) skip: bool,
     /// Whether their transform unit has luma levels.
     pub(crate) coded: bool,
-    /// Their luma quantiser.
+    /// Their luma quantiser, as [`Cu::qp`].
     pub(crate) qp: u8,
     /// Their motion.
     pub(crate) motion: Motion,

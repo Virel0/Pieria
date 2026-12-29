@@ -27,14 +27,14 @@ pub(crate) struct Lambda {
 }
 
 impl Lambda {
-    /// The prices at quantiser `qp` for samples of `depth` bits: `0.85 * 2^((qp - 12) / 3)`
-    /// for modes (Sullivan and Wiegand 1998; Wiegand et al. 2003) and its square root for
-    /// vectors, at 8 bits; a sample of more bits counts as its step does.
-    pub(crate) fn new(qp: u8, depth: u32) -> Self {
+    /// The prices at quantiser `qp`: `0.85 * 2^((qp - 12) / 3)` for modes (Sullivan and Wiegand
+    /// 1998; Wiegand et al. 2003) and its square root for vectors. As `qp` has the offset of the
+    /// samples' bits, a sample of more than 8 counts as its step does.
+    pub(crate) fn new(qp: u8) -> Self {
         // 0.85 * 256 * 2^(k / 3) and its root's 256-fold, 2^(k / 6) apart.
         const MODE: [u64; 3] = [218, 274, 345];
         const MOTION: [u64; 6] = [236, 265, 297, 334, 375, 420];
-        let steps = i32::from(qp) + 6 * (depth as i32 - 8) - 12;
+        let steps = i32::from(qp) - 12;
         let scaled = |table: &[u64], by: i32| {
             let base = table
                 .get(steps.rem_euclid(by) as usize)
@@ -164,14 +164,16 @@ impl Scratch {
     }
 }
 
-/// The quantisers of a picture's planes at luma quantiser `qp`, for samples of `depth` bits;
+/// The quantisers of a picture's planes at luma quantiser `qp`, with the offset of samples of
+/// `depth` bits;
 /// `intra` blocks round a third of a step up and others a sixth, as dead-zone quantisers do
 /// (Sullivan and Sun 2005).
 pub(crate) fn quantisers(qp: u8, depth: u32, intra: bool) -> [Quantiser; 2] {
-    let offset = 6 * (depth - 8);
+    let offset = 6 * (depth as i32 - 8);
+    let qp = i32::from(qp);
     let round = if intra { 341 } else { 171 };
-    [i32::from(qp), chroma_qp(i32::from(qp))].map(|qp| Quantiser {
-        qp: qp.max(0) as u32 + offset,
+    [qp, chroma_qp(qp - offset) + offset].map(|qp| Quantiser {
+        qp: qp.max(0) as u32,
         depth,
         round,
         bare: false,

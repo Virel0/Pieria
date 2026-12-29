@@ -15,6 +15,7 @@
 //! additions, multiplications and divisions, which every machine rounds alike.
 
 mod ahead;
+mod fine;
 mod model;
 mod picture;
 mod scenes;
@@ -23,12 +24,13 @@ mod tuning;
 
 use std::collections::VecDeque;
 
+use fine::Fine;
 use model::{FACTORS, OFFSETS, free, of, place, power, times};
 use scenes::Scenes;
 use stream::Stream;
 
 pub use model::distortion;
-pub use picture::{MAX_QP, Role, Size};
+pub use picture::{MAX_QP, Quantiser, Role, Size};
 pub use tuning::Tuning;
 
 /// How many pictures before one the last size is that its quantiser depends on. It is no fewer
@@ -67,9 +69,6 @@ const SHARED: f64 = 0.75;
 /// most times an estimate that is.
 const SHORT: f64 = 0.9;
 const MOST_SHORT: f64 = 2.0;
-
-/// The finest quantiser: past it a coarser one looks the same.
-const FINEST: f64 = 10.0;
 
 /// The most the quantiser changes from a picture to the next, unless the buffer runs low, and
 /// the most while something new is on for less than [`LAG`] pictures and [`SOON`].
@@ -126,17 +125,6 @@ impl Load {
     }
 }
 
-/// A picture's quantiser, and what the row coding it is held to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quantiser {
-    /// The quantiser.
-    pub qp: u8,
-    /// The bits the picture may take at most, whatever the model says.
-    pub most: u64,
-    /// What the model says it takes, 0 at a constant quantiser.
-    pub expected: u64,
-}
-
 /// What the model has learnt of a role: weighted sums of bits, and of costs at the quantisers
 /// they were coded at.
 #[derive(Debug, Clone, Copy)]
@@ -175,6 +163,7 @@ pub struct Control {
     weights: f64,
     /// How many times its estimate a picture lately took, 1 or more.
     short: f64,
+    fine: Fine,
     tuning: Tuning,
     /// Pictures given a quantiser since something new came.
     since: usize,
@@ -202,6 +191,7 @@ impl Control {
             keys: 0.0,
             weights: 0.0,
             short: 1.0,
+            fine: Fine::new(rate),
             tuning: Tuning::default(),
             since: 0,
             scenes: Scenes::default(),
@@ -388,7 +378,8 @@ impl Control {
             None => {
                 let full = (held - FULL * buffer).min(-debt).max(0.0);
                 let bits = target * self.tuning.ahead - debt + LOST * full;
-                self.towards(&load, after, bits, sustained)
+                let base = self.towards(&load, after, [bits, sustained, held / buffer]);
+                base.max(self.fine.finest(self.tuning.finest))
             }
         };
         let need = self.need(&load, after, most * self.time);
@@ -407,8 +398,10 @@ impl Control {
         } else {
             of(&OFFSETS, load.role)
         };
-        let qp = (base + offset + 0.5).clamp(0.0, f64::from(MAX_QP)) as u8;
-        let own = self.bits(&load, f64::from(qp));
+        let below = f64::from(self.tuning.below);
+        let steps = (base + offset + 0.5 + below).clamp(0.0, f64::from(MAX_QP) + below) as u8;
+        let qp = f64::from(steps) - below;
+        let own = self.bits(&load, qp);
         // With no room if all goes wrong, it is held near the model. A key picture may have more of
         // what is left, as others are predicted from it and the next one is far.
         let part = if load.role == Role::Key { 2.0 } else { 5.0 };
@@ -421,29 +414,34 @@ impl Control {
         };
         self.flying.push_back(Flying {
             load,
-            qp: f64::from(qp),
+            qp,
             most: allowed,
             past: None,
         });
         Quantiser {
-            qp,
+            qp: steps,
             most: (allowed / self.short) as u64,
             expected: own as u64,
         }
     }
 
     /// P pictures' quantiser at which this picture and those that follow take `bits`, or that at
-    /// which the scene is `sustained` if it is coarser, as far from the last as it may be.
-    fn towards(&mut self, load: &Load, after: &[Load], bits: f64, sustained: f64) -> f64 {
+    /// which the scene is `sustained` if it is coarser, as far from the last as it may be
+    /// with `held` of the buffer held.
+    fn towards(&mut self, load: &Load, after: &[Load], [bits, sustained, held]: [f64; 3]) -> f64 {
         let wanted = self.wanted(load, after, bits);
-        let mut base = self.scenes.towards(wanted, load.new, self.time);
-        base = base.max(sustained);
+        let wanted = self.scenes.towards(wanted, load.new, self.time);
+        let mut base = wanted.max(sustained);
         if let Some(before) = self.base.filter(|_| load.role != Role::Key) {
             let soon = self.since < LAG + SOON;
             let change = if soon { CHANGE_SOON } else { CHANGE };
-            base = base.clamp(before - change, before + change);
+            let finest = self.fine.after(before, base, held, self.time);
+            base = base.clamp(finest.max(before - change), before + change);
         }
-        base.clamp(FINEST, f64::from(MAX_QP))
+        if load.role == Role::Key {
+            base = base.max(fine::of_key(self.base));
+        }
+        base.min(f64::from(MAX_QP))
     }
 
     /// The bits a picture before takes on average with P pictures' quantiser at `base`: the less of

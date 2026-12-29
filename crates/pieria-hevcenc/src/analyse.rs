@@ -44,8 +44,8 @@ pub(crate) struct Coding<'a, T> {
 /// How a coding tree block is quantised.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Hold {
-    /// Its luma quantiser, which its first unit with levels says: or that of the block of 16, or
-    /// the larger unit, now coded.
+    /// Its luma quantiser, with [`crate::params::Shape::offset`], which its first unit with levels
+    /// says: or that of the block of 16, or the larger unit, now coded.
     pub(crate) qp: u8,
     /// The quantiser of the units before that one: the block before's, or the slice's.
     pub(crate) before: u8,

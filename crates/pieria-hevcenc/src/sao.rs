@@ -208,7 +208,7 @@ impl<T: Sample> Around<'_, T> {
         let price = Price {
             // A bit at a quarter of its price elsewhere, as what is saved here is saved in the
             // pictures predicted from this one too.
-            bit: Lambda::new(qp, depth).mode as i64 / 4,
+            bit: Lambda::new(qp).mode as i64 / 4,
             most: largest(depth),
         };
         let mut sums = [Sums::default(); 3];

@@ -113,6 +113,11 @@ impl<T: Sample> Picture<T> {
         }
     }
 
+    /// The picture's quantiser as its blocks have theirs, with [`Shape::offset`].
+    pub(crate) fn qp(&self) -> u8 {
+        self.header.qp.saturating_add_unsigned(self.shape.offset()) as u8
+    }
+
     /// The picture as one to predict from.
     pub(crate) fn reference(&self) -> Reference<'_, T> {
         Reference {
