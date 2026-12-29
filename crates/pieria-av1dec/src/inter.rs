@@ -172,12 +172,14 @@ fn with_edges<'a, T: Sample>(
 ) -> From<'a, u16> {
     let stride = g.w + MORE;
     edge.clear();
-    let last_x = g.last_x as i64;
+    let [last_x, last_y] = [g.last_x, g.last_y].map(|last| last as i64);
     // How many samples lie left of the reference, and how many of those after it are in it.
     let before = (-x).clamp(0, stride as i64) as usize;
     let held = (last_x + 1 - x.max(0)).clamp(0, (stride - before) as i64) as usize;
+    let from = y.clamp(0, last_y) as usize * reference.width + x.clamp(0, last_x) as usize;
+    ahead::rows(reference.data, [from, held], reference.width, g.h + MORE);
     for i in 0..(g.h + MORE) as i64 {
-        let y = (y + i).clamp(0, g.last_y as i64) as usize;
+        let y = (y + i).clamp(0, last_y) as usize;
         // The samples at the reference's ends lie far from the block: they are only read for
         // a row that goes past them.
         let end = |x: usize| -> u16 { reference.get(x, y).into() };
