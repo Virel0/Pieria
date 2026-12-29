@@ -7,4 +7,6 @@
 - `pieria-hevcenc`: encoding to a bit rate with a decoder's most and buffer, a key picture
   where a new scene starts, and quantisers that follow what later pictures are predicted from
   and a block's detail.
+- `pieria-hevcenc`: vector code for the transforms, comparing blocks, the sample adaptive offset
+  and interpolation, which cuts the time to encode by a third or more on x86-64 without AVX.
 - `pieria-videnc`: what the video encoders on the processor share, the rate control among it.

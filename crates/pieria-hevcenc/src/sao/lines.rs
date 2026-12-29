@@ -3,6 +3,7 @@
 
 use super::Plan;
 use crate::sample::Sample;
+use crate::simd;
 
 /// How many samples come before the picture's first in the lines given.
 pub(super) const AHEAD: usize = 1;
@@ -68,12 +69,12 @@ fn compared<T: Sample>(around: [&[T]; 3], reach: Reach, class: u8) -> Option<Com
     })
 }
 
-/// How each sample of `c` stands to its neighbours: how many it is above, less how many it
+/// How each sample of `line` stands to its neighbours: how many it is above, less how many it
 /// is under.
 #[inline(always)]
-fn stands<T: Sample>(c: &Compared<'_, T>, out: &mut [i16; MOST]) {
-    let sides = c.sides[0].iter().zip(c.sides[1]);
-    for (o, (&v, (&a, &b))) in out.iter_mut().zip(c.line.iter().zip(sides)) {
+fn stands<T: Sample>(line: &[T], sides: [&[T]; 2], out: &mut [i16; MOST]) {
+    let sides = sides[0].iter().zip(sides[1]);
+    for (o, (&v, (&a, &b))) in out.iter_mut().zip(line.iter().zip(sides)) {
         let v = Into::<i32>::into(v) as i16;
         let sign = |other: T| {
             let other = Into::<i32>::into(other) as i16;
@@ -86,35 +87,60 @@ fn stands<T: Sample>(c: &Compared<'_, T>, out: &mut [i16; MOST]) {
 /// How the samples of each category stand to their neighbours, as [`stands`] says.
 const KINDS: [i16; 4] = [-2, -1, 1, 2];
 
-/// Adds a line's samples to `sums`, `source` being the picture's line.
-pub(super) fn sum<T: Sample>(sums: &mut Sums, source: &[T], around: [&[T]; 3], reach: Reach) {
-    let mut apart = [0i16; MOST];
-    let line = around[1].get(reach.from + AHEAD..reach.to + AHEAD);
-    let (Some(line), Some(source)) = (line, source.get(reach.from..reach.to)) else {
-        return;
-    };
+/// How many samples of `line`, up to 64, each category has, and how much `source` is above
+/// them, added up. `sides` has each sample's neighbour on one side and on the other.
+pub(crate) fn sorted_twin<T: Sample>(source: &[T], line: &[T], sides: [&[T]; 2]) -> [[i32; 2]; 4] {
+    let (mut stand, mut apart) = ([0i16; MOST], [0i16; MOST]);
+    stands(line, sides, &mut stand);
     for (a, (&s, &v)) in apart.iter_mut().zip(source.iter().zip(line)) {
         *a = (Into::<i32>::into(s) - Into::<i32>::into(v)) as i16;
     }
+    let stand = stand.get(..line.len()).unwrap_or_default();
+    KINDS.map(|kind| {
+        let (mut count, mut above) = (0i16, 0i32);
+        for (&s, &a) in stand.iter().zip(&apart) {
+            let mask = -i16::from(s == kind);
+            count -= mask;
+            above += i32::from(a & mask);
+        }
+        [i32::from(count), above]
+    })
+}
+
+/// Writes the samples of `line`, up to 64, to `out`, each with its category's offset of `by`,
+/// held within `depth` bits.
+pub(crate) fn offset_twin<T: Sample>(
+    line: &[T],
+    sides: [&[T]; 2],
+    by: [i8; 4],
+    depth: u32,
+    out: &mut [T],
+) {
+    let most = ((1i32 << depth) - 1) as i16;
+    let mut stand = [0i16; MOST];
+    stands(line, sides, &mut stand);
+    let [a, b, d, e] = by.map(i16::from);
+    for ((o, &v), &s) in out.iter_mut().zip(line).zip(&stand) {
+        let pick = |kind: i16, by: i16| -i16::from(s == kind) & by;
+        let by = pick(-2, a) | pick(-1, b) | pick(1, d) | pick(2, e);
+        let v = Into::<i32>::into(v) as i16;
+        *o = T::of(i32::from((v + by).clamp(0, most)));
+    }
+}
+
+/// Adds a line's samples to `sums`, `source` being the picture's line.
+pub(super) fn sum<T: Sample>(sums: &mut Sums, source: &[T], around: [&[T]; 3], reach: Reach) {
+    let at = simd::level();
     for (class, sums) in sums.iter_mut().enumerate() {
         let Some(c) = compared(around, reach, class as u8) else {
             continue;
         };
-        let mut stand = [0i16; MOST];
-        stands(&c, &mut stand);
-        let count = c.line.len();
-        let apart = apart.get(c.from - reach.from..).unwrap_or_default();
-        let (Some(stand), Some(apart)) = (stand.get(..count), apart.get(..count)) else {
+        let Some(source) = source.get(c.from..c.from + c.line.len()) else {
             continue;
         };
-        for (sum, kind) in sums.iter_mut().zip(KINDS) {
-            let (mut count, mut above) = (0i16, 0i32);
-            for (&s, &a) in stand.iter().zip(apart) {
-                let mask = -i16::from(s == kind);
-                count -= mask;
-                above += i32::from(a & mask);
-            }
-            sum.count += i32::from(count);
+        let line = T::sorted(at, source, c.line, c.sides);
+        for (sum, [count, above]) in sums.iter_mut().zip(line) {
+            sum.count += count;
             sum.above += above;
         }
     }
@@ -133,15 +159,7 @@ pub(super) fn add<T: Sample>(
     let Some(c) = compared else {
         return;
     };
-    let most = ((1i32 << depth) - 1) as i16;
-    let mut stand = [0i16; MOST];
-    stands(&c, &mut stand);
-    let [a, b, d, e] = plan.by.map(i16::from);
-    let out = out.get_mut(c.from..).unwrap_or_default();
-    for ((o, &v), &s) in out.iter_mut().zip(c.line).zip(&stand) {
-        let pick = |kind: i16, by: i16| -i16::from(s == kind) & by;
-        let by = pick(-2, a) | pick(-1, b) | pick(1, d) | pick(2, e);
-        let v = Into::<i32>::into(v) as i16;
-        *o = T::of(i32::from((v + by).clamp(0, most)));
+    if let Some(out) = out.get_mut(c.from..c.from + c.line.len()) {
+        T::offset(simd::level(), c.line, c.sides, plan.by, depth, out);
     }
 }

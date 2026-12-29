@@ -4,10 +4,10 @@
 //! of four if it is no wider, each down every line before the next.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16,
-    _mm_maddubs_epi16, _mm_packs_epi32, _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8,
-    _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi32, _mm_srai_epi32, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_blend_epi16, _mm_loadl_epi64, _mm_loadu_si128,
+    _mm_madd_epi16, _mm_maddubs_epi16, _mm_packs_epi32, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi32, _mm_srai_epi32,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 
 /// The first columns of the strips a block `width` across is taken in, `strip` columns each.
@@ -192,33 +192,63 @@ fn down_strip<const SHORT: bool>(
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub(super) fn down_again(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
-    let pairs = word_pairs(*taps);
-    if short(taps) {
-        let from = from.get(2 * width..).unwrap_or_default();
-        for x in strips(width, 4) {
-            again_strip::<true>(from, &pairs, x, width, out);
-        }
-    } else {
-        for x in strips(width, 4) {
-            again_strip::<false>(from, &pairs, x, width, out);
-        }
+    for x in strips(width, 4) {
+        let line = |k: usize| {
+            let four = from.get(k * width + x..).and_then(<[i16]>::first_chunk);
+            four.map_or(_mm_setzero_si128(), |four| load4(four))
+        };
+        // The 16 bits above the lowest six, as the twin cuts them.
+        words_down::<10>(line, taps, x, width, out);
     }
 }
 
-/// The strip of [`down_again`] of four columns from `x` on, as [`down_strip`] goes.
+/// [`crate::inter::down_twin`] of samples of 10 bits, likewise.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn again_strip<const SHORT: bool>(
-    from: &[i16],
+pub(super) fn down_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    for x in strips(width, 4) {
+        let line = |k: usize| {
+            let line = lines.get(k).and_then(|line| line.get(x..));
+            let four = line.and_then(<[u16]>::first_chunk::<4>);
+            // SAFETY: the array holds the 8 bytes read.
+            four.map_or(_mm_setzero_si128(), |four| unsafe {
+                _mm_loadl_epi64(four.as_ptr().cast())
+            })
+        };
+        words_down::<14>(line, taps, x, width, out);
+    }
+}
+
+/// Four columns of 16-bit numbers through a filter down, into `out` from column `x` on.
+/// `line` gives those of each line from the first the filter reads. Of each sum the lowest
+/// 16 - `LEFT` bits are cut off, and the 16 above them kept.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn words_down<const LEFT: i32>(
+    line: impl Fn(usize) -> __m128i,
+    taps: &[i32; 8],
+    x: usize,
+    width: usize,
+    out: &mut [i16],
+) {
+    let pairs = word_pairs(*taps);
+    if short(taps) {
+        words_strip::<true, LEFT>(line, &pairs, x, width, out);
+    } else {
+        words_strip::<false, LEFT>(line, &pairs, x, width, out);
+    }
+}
+
+/// [`words_down`], as [`down_strip`] goes.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn words_strip<const SHORT: bool, const LEFT: i32>(
+    line: impl Fn(usize) -> __m128i,
     &[a, b, c, d]: &[__m128i; 4],
     x: usize,
     width: usize,
     out: &mut [i16],
 ) {
-    let load = |line: &[i16]| {
-        let four = line.get(x..).and_then(<[i16]>::first_chunk::<4>);
-        four.map_or(_mm_setzero_si128(), |four| load4(four))
-    };
     let sum = |[p, q, r]: Before, s| {
         let sum = if SHORT {
             _mm_add_epi32(_mm_madd_epi16(r, b), _mm_madd_epi16(s, c))
@@ -228,30 +258,30 @@ fn again_strip<const SHORT: bool>(
                 _mm_add_epi32(_mm_madd_epi16(r, c), _mm_madd_epi16(s, d)),
             )
         };
-        // The 16 bits above the lowest six, as the twin cuts them.
-        _mm_srai_epi32::<16>(_mm_slli_epi32::<10>(sum))
+        _mm_srai_epi32::<16>(_mm_slli_epi32::<LEFT>(sum))
     };
     let zero = _mm_setzero_si128();
     let (mut these, mut others, mut last) = ([zero; 3], [zero; 3], zero);
-    let before = if SHORT { 3 } else { 7 } * width;
-    let (first, rest) = from.split_at(before.min(from.len()));
-    for line in first.chunks_exact(width) {
-        let new = load(line);
+    // The outer lines of a short filter aren't read.
+    let before = if SHORT { 2..5 } else { 0..7 };
+    let mut next = before.end;
+    for k in before {
+        let new = line(k);
         let [_, q, r] = these;
         (these, others) = (others, [q, r, _mm_unpacklo_epi16(last, new)]);
         last = new;
     }
-    let lines = rest.chunks_exact(2 * width);
-    for (out, two) in out.chunks_exact_mut(2 * width).zip(lines) {
-        let ((upper, lower), (first, second)) = (out.split_at_mut(width), two.split_at(width));
-        let new = load(first);
+    for out in out.chunks_exact_mut(2 * width) {
+        let (upper, lower) = out.split_at_mut(width);
+        let new = line(next);
         let pair = _mm_unpacklo_epi16(last, new);
         let one = sum(these, pair);
         these = [these[1], these[2], pair];
-        last = load(second);
+        last = line(next + 1);
         let pair = _mm_unpacklo_epi16(new, last);
         let both = _mm_packs_epi32(one, sum(others, pair));
         others = [others[1], others[2], pair];
+        next += 2;
         let four = |line: &mut [i16], v| {
             if let Some(out) = line.get_mut(x..).and_then(<[i16]>::first_chunk_mut::<4>) {
                 // SAFETY: the array takes the 8 bytes written.
@@ -260,5 +290,63 @@ fn again_strip<const SHORT: bool>(
         };
         four(upper, both);
         four(lower, _mm_unpackhi_epi64(both, both));
+    }
+}
+
+/// [`crate::inter::across_twin`] of samples of 10 bits, for blocks 4 or at least 8 across.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+pub(super) fn across_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    if short(taps) {
+        across_words::<true>(lines, taps, width, out);
+    } else {
+        across_words::<false>(lines, taps, width, out);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn across_words<const SHORT: bool>(
+    lines: &[&[u16]],
+    taps: &[i32; 8],
+    width: usize,
+    out: &mut [i16],
+) {
+    let [a, b, c, d] = word_pairs(*taps);
+    for (line, out) in lines.iter().zip(out.chunks_exact_mut(width)) {
+        if line.len() < width.max(8) + 7 {
+            // The last strip's registers would read past the line's end.
+            crate::inter::across(line, taps, 2, out);
+            continue;
+        }
+        for x in strips(width, 8) {
+            let from = line.get(x..).and_then(<[u16]>::first_chunk::<15>);
+            let (Some(from), Some(out)) = (from, out.get_mut(x..)) else {
+                continue;
+            };
+            let eight = |k: usize| {
+                let eight = from.get(k..).and_then(<[u16]>::first_chunk::<8>);
+                // SAFETY: the array holds the 16 bytes read.
+                eight.map_or(_mm_setzero_si128(), |v| unsafe {
+                    _mm_loadu_si128(v.as_ptr().cast())
+                })
+            };
+            // The sums of every other place from `k` on: each pair of samples is two taps'.
+            let sums = |k: usize| {
+                let (q, r) = (
+                    _mm_madd_epi16(eight(k + 2), b),
+                    _mm_madd_epi16(eight(k + 4), c),
+                );
+                let sum = _mm_add_epi32(q, r);
+                if SHORT {
+                    return sum;
+                }
+                let (p, s) = (_mm_madd_epi16(eight(k), a), _mm_madd_epi16(eight(k + 6), d));
+                _mm_add_epi32(sum, _mm_add_epi32(p, s))
+            };
+            let even = _mm_srai_epi32::<2>(sums(0));
+            let odd = _mm_slli_epi32::<14>(sums(1));
+            store(_mm_blend_epi16::<0b1010_1010>(even, odd), out);
+        }
     }
 }

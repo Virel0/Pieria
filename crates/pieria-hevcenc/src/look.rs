@@ -11,8 +11,10 @@
 use std::sync::Arc;
 
 use crate::params::Shape;
+use crate::pixels::Lines;
 use crate::plane::Source;
 use crate::sample::Sample;
+use crate::simd;
 
 /// Blocks at half size are 8 samples across: 16 of the picture's.
 const BLOCK: usize = 8;
@@ -83,28 +85,38 @@ impl Half {
         }
     }
 
-    /// The lines of the block at (`x`, `y`), if it lies within the picture.
-    fn block(&self, x: isize, y: isize) -> Option<impl Iterator<Item = &[u8]>> {
+    /// The block at (`x`, `y`), if it lies within the picture.
+    fn place(&self, x: isize, y: isize) -> Option<Lines<'_, u8>> {
         let inside = x >= 0 && y >= 0;
         let (x, y) = (x as usize, y as usize);
         if !inside || x + BLOCK > self.wide || y + BLOCK > self.high {
             return None;
         }
-        let lines = self.samples.chunks_exact(self.wide).skip(y).take(BLOCK);
-        Some(lines.map(move |line| line.get(x..x + BLOCK).unwrap_or_default()))
+        Some(Lines::from(&self.samples, self.wide, [x, y]))
+    }
+
+    /// The lines of the block at (`x`, `y`), if it lies within the picture.
+    fn block(&self, x: isize, y: isize) -> Option<impl Iterator<Item = &[u8]>> {
+        self.place(x, y).map(lines)
     }
 }
 
-/// The squares, and the absolute values, of the differences of two blocks.
-fn apart<'a>(a: impl Iterator<Item = &'a [u8]>, b: impl Iterator<Item = &'a [u8]>) -> (u32, u32) {
-    let mut sums = (0, 0);
+/// The lines of a block.
+fn lines(block: Lines<'_, u8>) -> impl Iterator<Item = &[u8]> {
+    let lines = block.iter().take(BLOCK);
+    lines.map(|line| line.get(..BLOCK).unwrap_or_default())
+}
+
+/// The squares of the differences of two blocks.
+fn squares<'a>(a: impl Iterator<Item = &'a [u8]>, b: impl Iterator<Item = &'a [u8]>) -> u32 {
+    let mut sum = 0;
     for (a, b) in a.zip(b) {
         for (&a, &b) in a.iter().zip(b) {
             let d = u32::from(a.abs_diff(b));
-            sums = (sums.0 + d * d, sums.1 + d);
+            sum += d * d;
         }
     }
-    sums
+    sum
 }
 
 /// What a picture costs to predict, as the rate control takes it.
@@ -304,17 +316,17 @@ impl Half {
             .map(|&v| u32::from(v))
             .sum();
         let mean = [((sum + 32) >> 6) as u8; BLOCK];
-        let flat = apart(lines.iter().copied(), std::iter::repeat_n(&mean[..], BLOCK)).0;
+        let flat = squares(lines.iter().copied(), std::iter::repeat_n(&mean[..], BLOCK));
         // The line above and the column to the left, where there are any.
         let above = self.block(x, y - 1).and_then(|mut b| b.next());
         let down = above.map_or(u32::MAX, |above| {
-            apart(lines.iter().copied(), std::iter::repeat_n(above, BLOCK)).0
+            squares(lines.iter().copied(), std::iter::repeat_n(above, BLOCK))
         });
         let across = self.block(x - 1, y).map_or(u32::MAX, |left| {
             let mut sum = 0;
             for (line, left) in lines.iter().zip(left) {
                 let from = [left.first().copied().unwrap_or(0); BLOCK];
-                sum += apart(std::iter::once(*line), std::iter::once(&from[..])).0;
+                sum += squares(std::iter::once(*line), std::iter::once(&from[..]));
             }
             sum
         });
@@ -324,29 +336,32 @@ impl Half {
     /// The squares that the block at `at` leaves predicted from `before`, and how far from
     /// its own place: searched from there and from `start` by steps of two samples, then one.
     fn from(&self, before: &Self, [x, y]: [isize; 2], start: [i16; 2]) -> (u32, [i16; 2]) {
-        let Some(block) = self.block(x, y) else {
+        let Some(block) = self.place(x, y) else {
             return (u32::MAX, [0; 2]);
         };
-        let lines: Vec<&[u8]> = block.collect();
-        let at = |[dx, dy]: [isize; 2]| {
-            let within = dx.abs() <= REACH && dy.abs() <= REACH;
-            let other = before.block(x + dx, y + dy).filter(|_| within);
-            other.map(|other| apart(lines.iter().copied(), other))
+        let level = simd::level();
+        // Where the best block is, its absolute differences, and the block.
+        let mut best = ([0isize; 2], u32::MAX, None);
+        let look = |to: [isize; 2], best: &mut ([isize; 2], u32, Option<_>)| {
+            if to.iter().any(|v| v.abs() > REACH) {
+                return;
+            }
+            if let Some(other) = before.place(x + to[0], y + to[1]) {
+                let sum = simd::sad(level, block, other, [BLOCK; 2], u64::from(best.1));
+                if sum < best.1 {
+                    *best = (to, sum, Some(other));
+                }
+            }
         };
-        let mut best = ([0isize; 2], at([0; 2]).unwrap_or((u32::MAX, u32::MAX)));
-        let start = start.map(isize::from);
-        if let Some(sums) = at(start).filter(|s| s.1 < best.1.1) {
-            best = (start, sums);
-        }
+        look([0; 2], &mut best);
+        look(start.map(isize::from), &mut best);
         for step in [2isize, 2, 2, 1, 1] {
             let [cx, cy] = best.0;
             for [dx, dy] in [[step, 0], [-step, 0], [0, step], [0, -step]] {
-                let to = [cx + dx, cy + dy];
-                if let Some(sums) = at(to).filter(|s| s.1 < best.1.1) {
-                    best = (to, sums);
-                }
+                look([cx + dx, cy + dy], &mut best);
             }
         }
-        (best.1.0, best.0.map(|v| v as i16))
+        let left = best.2.map(|other| squares(lines(block), lines(other)));
+        (left.unwrap_or(u32::MAX), best.0.map(|v| v as i16))
     }
 }

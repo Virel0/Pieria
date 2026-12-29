@@ -1,5 +1,6 @@
 //! Intra prediction (ITU-T H.265, 8.4.4.2): a block from the samples to its left and above.
 
+use crate::simd;
 use crate::tables::{ANGLES, INVERSE_ANGLES};
 
 /// The planar mode.
@@ -198,8 +199,17 @@ impl Edge {
         };
         // `ref`, with room for 32 samples before its first.
         let mut reference = [0u16; 32 + 2 * 32 + 1];
-        for (k, v) in reference.iter_mut().skip(32).take(2 * n + 1).enumerate() {
-            *v = along(k) as u16;
+        let side = if down {
+            SIDE..=SIDE + 2 * n
+        } else {
+            SIDE - 2 * n..=SIDE
+        };
+        let side = self.line.get(side).unwrap_or_default();
+        let to = reference.get_mut(32..).unwrap_or_default().iter_mut();
+        if down {
+            to.zip(side).for_each(|(v, &s)| *v = s);
+        } else {
+            to.zip(side.iter().rev()).for_each(|(v, &s)| *v = s);
         }
         let last = (n as i32 * angle) >> 5;
         if angle < 0 && last < -1 {
@@ -215,9 +225,7 @@ impl Edge {
             }
         }
         // Line `a` of the modes that go down; the others' columns, turned into lines after.
-        let mut turned = [0u16; 32 * 32];
-        let lines = if down { &mut *out } else { &mut turned[..] };
-        for (a, line) in lines.chunks_exact_mut(n).take(n).enumerate() {
+        for (a, line) in out.chunks_exact_mut(n).take(n).enumerate() {
             let along = (a as i32 + 1) * angle;
             let part = (along & 31) as u16;
             let first = (33 + (along >> 5)) as usize;
@@ -235,11 +243,7 @@ impl Edge {
             }
         }
         if !down {
-            for (b, line) in out.chunks_exact_mut(n).take(n).enumerate() {
-                for (v, &from) in line.iter_mut().zip(turned.iter().skip(b).step_by(n)) {
-                    *v = from;
-                }
-            }
+            simd::turn(simd::level(), n, out);
         }
         let Some(depth) = smooth.filter(|_| angle == 0) else {
             return;

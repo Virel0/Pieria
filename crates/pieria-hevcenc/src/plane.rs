@@ -3,6 +3,7 @@
 
 use crate::cu::Motion;
 use crate::params::Shape;
+use crate::pixels::Lines;
 use crate::sample::Sample;
 
 /// Luma samples kept to each side of a reconstructed row, repeating its ends, for vectors
@@ -41,6 +42,12 @@ impl<T: Sample> Plane<T> {
         self.data
             .get_mut(from..from + self.stride)
             .unwrap_or_default()
+    }
+
+    /// The block that starts at (`x`, `y`).
+    #[inline(always)]
+    pub(crate) fn block(&self, at: [usize; 2]) -> Lines<'_, T> {
+        Lines::from(&self.data, self.stride, at)
     }
 
     /// The lines from `y` on, each from sample `x` on.

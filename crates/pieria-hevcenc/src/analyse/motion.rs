@@ -4,9 +4,10 @@
 use super::Coding;
 use crate::cu::Mv;
 use crate::inter::{From, Reach, one};
-use crate::pixels::{residual, sad_within, satd};
+use crate::pixels::{Lines, left};
 use crate::plane::PAD;
 use crate::sample::Sample;
+use crate::simd;
 
 /// How often the hexagon may move.
 const MOVES: usize = 24;
@@ -54,13 +55,8 @@ impl<T: Sample> Coding<'_, T> {
         };
         from.predict(at, mv, [n, n], &mut s.lines, fine);
         one(fine, depth, &mut s.block);
-        residual(
-            source.lines_from(at[0], at[1]),
-            &s.block,
-            n,
-            &mut s.work.residual,
-        );
-        satd(&s.work.residual, n, depth == 8)
+        let block = Lines::from(&s.block, n, [0; 2]);
+        left(source.block(at), [block; 2], n)[0]
     }
 
     /// A vector into list `list` for the block of `n` samples at `at`. Units of 32 and 64 are
@@ -115,6 +111,7 @@ impl<T: Sample> Coding<'_, T> {
         // Whole samples within reach.
         let least = reach.least.map(|v| (i32::from(v) + 3) >> 2);
         let most = reach.most.map(|v| i32::from(v) >> 2);
+        let level = simd::level();
         // The cost of a vector, or any past `best` if it is past it.
         let whole = |[mx, my]: [i32; 2], best: u64| -> u64 {
             if mx < least[0] || mx > most[0] || my < least[1] || my > most[1] {
@@ -131,9 +128,9 @@ impl<T: Sample> Coding<'_, T> {
             while y < n && u64::from(sum) <= most {
                 let from = at[1] as isize + my as isize + y as isize;
                 let (lines, stride, count) = reference.run(0, from, n - y);
-                let lines = lines.get(first..).unwrap_or_default().chunks(stride);
-                let source = source.lines_from(at[0], at[1] + y).take(count);
-                sum += sad_within(source, lines, n, most - u64::from(sum));
+                let lines = Lines::from(lines, stride, [first, 0]);
+                let source = source.block([at[0], at[1] + y]);
+                sum += T::sad(level, source, lines, [n, count], most - u64::from(sum));
                 y += count;
             }
             lambda.search(sum, bits)
@@ -206,7 +203,7 @@ impl<T: Sample> Coding<'_, T> {
         self.around(at, n, list, best, 0..3);
         let whole: Mv = best.map(|v| (4 * v) as i16);
         let mut found = ([0i16; 2], u64::MAX);
-        let try_at = |this: &mut Self, part: Mv, found: &mut (Mv, u64)| {
+        let try_at = |this: &Self, part: Mv, found: &mut (Mv, u64)| {
             let to = [whole[0] + part[0], whole[1] + part[1]];
             if reach.holds(to) {
                 let left = this.left_around(at, n, part);
@@ -295,21 +292,16 @@ impl<T: Sample> Coding<'_, T> {
     /// What the luma prediction of the block of `n` samples at `at` leaves, by the scratch
     /// planes at `part` quarter samples from their middle, each within 3, after a Hadamard
     /// transform.
-    fn left_around(&mut self, at: [usize; 2], n: usize, part: Mv) -> u32 {
+    fn left_around(&self, at: [usize; 2], n: usize, part: Mv) -> u32 {
         let Some(source) = self.pic.source.planes.first() else {
             return u32::MAX;
         };
-        let s = &mut self.row.scratch;
+        let around = &self.row.scratch.around;
         // The block at an even place, in quarter samples from the planes' first sample.
         let lines = |[x, y]: [i16; 2]| {
             let phase = usize::from(x & 2 != 0) | usize::from(y & 2 != 0) << 1;
-            let plane = s.around.get(phase).map_or(&[][..], |p| &p[..]);
-            let (x, y) = ((x >> 2) as usize, (y >> 2) as usize);
-            plane
-                .chunks_exact(n + 2)
-                .skip(y)
-                .take(n)
-                .map(move |line| line.get(x..x + n).unwrap_or_default())
+            let plane = around.get(phase).map_or(&[][..], |p| &p[..]);
+            Lines::from(plane, n + 2, [(x >> 2) as usize, (y >> 2) as usize])
         };
         let [x, y] = [part[0] + 4, part[1] + 4];
         let (odd_x, odd_y) = (x & 1 != 0, y & 1 != 0);
@@ -320,18 +312,7 @@ impl<T: Sample> Coding<'_, T> {
             (false, true) => ([x, y - 1], [x, y + 1]),
             (true, true) => ([x + 1, y - 1], [x - 1, y + 1]),
         };
-        for ((to, a), b) in s.block.chunks_exact_mut(n).zip(lines(a)).zip(lines(b)) {
-            for ((t, &a), &b) in to.iter_mut().zip(a).zip(b) {
-                *t = (a + b + 1) >> 1;
-            }
-        }
-        residual(
-            source.lines_from(at[0], at[1]),
-            &s.block,
-            n,
-            &mut s.work.residual,
-        );
-        satd(&s.work.residual, n, self.pic.shape.depth == 8)
+        left(source.block(at), [lines(a), lines(b)], n)[0]
     }
 }
 

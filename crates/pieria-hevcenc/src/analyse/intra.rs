@@ -4,7 +4,7 @@
 use super::{Block, Coding};
 use crate::cu::{Cu, Motion, Pred};
 use crate::intra::{DC, Edge, PLANAR, chroma_mode};
-use crate::pixels::{residual, satd};
+use crate::pixels::{Lines, left};
 use crate::sample::Sample;
 use crate::trial::{Trial, transform_block};
 
@@ -31,10 +31,9 @@ impl<T: Sample> Coding<'_, T> {
                 &edge
             };
             from.predict(mode, (true, depth), &mut work.block);
-            let lines = source.lines_from(at[0], at[1]);
-            residual(lines, &work.block, n, &mut work.work.residual);
+            let block = Lines::from(&work.block, n, [0; 2]);
             let bits = if likely.contains(&mode) { 2 } else { 6 };
-            lambda.search(satd(&work.work.residual, n, depth == 8), bits)
+            lambda.search(left(source.block(at), [block; 2], n)[0], bits)
         };
         // The best few: the cost, then the mode.
         let mut best = [(u64::MAX, DC); FULL];

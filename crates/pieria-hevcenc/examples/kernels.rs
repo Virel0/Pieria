@@ -48,6 +48,8 @@ fn blocks() -> io::Result<()> {
             let lines: Vec<&[u8]> = bytes.chunks_exact(long).collect();
             let words = bytes.iter().map(|&v| i16::from(v) * 60 - 7000);
             let words: Vec<i16> = words.take(width * (width + 7)).collect();
+            let deep: Vec<u16> = bytes.iter().map(|&v| u16::from(v) * 4).collect();
+            let deep: Vec<&[u16]> = deep.chunks_exact(long).collect();
             let mut out = vec![0i16; width * width];
             for at in kernels::sets() {
                 time(&format!("{name} across {width}x{width} {at:?}"), || {
@@ -56,10 +58,121 @@ fn blocks() -> io::Result<()> {
                 time(&format!("{name} down {width}x{width} {at:?}"), || {
                     kernels::down_block(at, black_box(&lines), black_box(&taps), width, &mut out);
                 })?;
+                time(
+                    &format!("{name} deep across {width}x{width} {at:?}"),
+                    || {
+                        kernels::across_deep(
+                            at,
+                            black_box(&deep),
+                            black_box(&taps),
+                            width,
+                            &mut out,
+                        );
+                    },
+                )?;
+                time(&format!("{name} deep down {width}x{width} {at:?}"), || {
+                    kernels::down_deep(at, black_box(&deep), black_box(&taps), width, &mut out);
+                })?;
                 time(&format!("{name} down again {width}x{width} {at:?}"), || {
                     kernels::down_again(at, black_box(&words), black_box(&taps), width, &mut out);
                 })?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Sums over blocks with each instruction set.
+fn sums() -> io::Result<()> {
+    for n in [8, 16, 32, 64] {
+        let (source, other) = (samples(11, n * n), samples(12, (n + 2) * (n + 2)));
+        let plane: Vec<u16> = other.iter().map(|&v| u16::from(v)).collect();
+        for at in kernels::sets() {
+            time(&format!("left {n} {at:?}"), || {
+                let means = [&plane[..], plane.get(1..).unwrap_or_default()];
+                black_box(kernels::left(at, black_box(&source), means, n + 2, n));
+            })?;
+            time(&format!("squares {n} {at:?}"), || {
+                black_box(kernels::squares(at, black_box(&source), &plane, n));
+            })?;
+            time(&format!("sad block {n} {at:?}"), || {
+                let blocks = [black_box(&source[..]), &other];
+                black_box(kernels::sad_block(at, blocks, [n, n + 2], [n, n], u64::MAX));
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// The sample adaptive offset of a line and turning blocks with each instruction set.
+fn lines() -> io::Result<()> {
+    let [source, line, a, b] = [21, 22, 23, 24].map(|seed| samples(seed, 64));
+    let mut out = [0; 64];
+    for at in kernels::sets() {
+        time(&format!("sorted 64 {at:?}"), || {
+            black_box(kernels::sorted(at, black_box(&source), &line, [&a, &b]));
+        })?;
+        time(&format!("offset 64 {at:?}"), || {
+            kernels::offset(at, black_box(&line), [&a, &b], [3, 1, -1, -3], &mut out);
+        })?;
+        let sub = [[3, -1, 1, 0], [1, 0, 0, 0], [-1, 0, 0, 0], [0; 4]];
+        time(&format!("gathered {at:?}"), || {
+            black_box(kernels::gathered(at, black_box(sub.each_ref()), 0));
+        })?;
+        for n in [8, 16, 32] {
+            let mut block = vec![1u16; n * n];
+            time(&format!("turn {n} {at:?}"), || {
+                kernels::turn(at, n, black_box(&mut block));
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Levels of a residual and the way back, with each instruction set.
+fn levels() -> io::Result<()> {
+    let bytes = samples(7, 4096);
+    for n in [4, 8, 16, 32] {
+        // Noise of about 2 and 6 a sample, at quantiser 28.
+        for spread in [8, 24] {
+            let noise = bytes
+                .iter()
+                .map(|&v| i16::from(v % spread) - i16::from(spread) / 2);
+            let residual: Vec<i16> = noise.take(n * n).collect();
+            let bits = 14 + 4 + 7 - n.ilog2();
+            let (mut block, mut scratch) = (residual.clone(), vec![0i16; n * n]);
+            for at in kernels::sets() {
+                time(&format!("levels {n} of {spread} {at:?}"), || {
+                    block.copy_from_slice(&residual);
+                    let step = [16384, (171 << bits) >> 10, bits];
+                    black_box(kernels::levels(
+                        at,
+                        (n, 8),
+                        step,
+                        black_box(&mut block),
+                        &mut scratch,
+                    ));
+                })?;
+            }
+        }
+        for corner in [1, 2, 4, n] {
+            let coefficients: Vec<i16> = (0..n * n)
+                .map(|i| i16::from(i % n < corner && i / n < corner) * 50)
+                .collect();
+            let (mut block, mut scratch) = (coefficients.clone(), vec![0i16; n * n]);
+            for at in kernels::sets() {
+                time(&format!("inverse {n} of {corner} {at:?}"), || {
+                    block.copy_from_slice(&coefficients);
+                    kernels::inverse_at(at, (n, 8), black_box(&mut block), &mut scratch);
+                })?;
+            }
+        }
+        let mut block = vec![0i16; n * n];
+        for at in kernels::sets() {
+            time(&format!("scale {n} {at:?}"), || {
+                block.fill(1);
+                kernels::scale(at, (64, 0, 4), black_box(&mut block));
+            })?;
         }
     }
     Ok(())
@@ -120,6 +233,9 @@ fn main() -> io::Result<()> {
             })?;
         }
     }
+    sums()?;
+    lines()?;
+    levels()?;
     blocks()?;
     let block: [[i16; 8]; 8] =
         std::array::from_fn(|y| std::array::from_fn(|x| ((x * 37 + y * 91) % 511) as i16 - 255));

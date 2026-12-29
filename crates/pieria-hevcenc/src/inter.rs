@@ -246,14 +246,41 @@ impl<T: Sample> From<'_, T> {
                 [0, 0, a, b, c, d, 0, 0]
             }
         };
-        let pad = Strip::<T>::pad(self.plane) as isize;
+        let taps = [(fx != 0).then(|| taps(fx)), (fy != 0).then(|| taps(fy))];
         // The first sample the filters read, in a line with its padding, and the first line.
-        let first = (pad + x as isize + isize::from(mv[0] >> bits) - 3).max(0) as usize;
-        let top = y as isize + isize::from(mv[1] >> bits) - 3;
-        // The lines the filters read, looked up once.
-        let mut lines: [&[T]; 73] = [&[]; 73];
-        let mut rest = lines.get_mut(..height + 7).unwrap_or_default();
-        let mut y = top;
+        let before = |f: usize| if f == 0 { 0 } else { 3 };
+        let pad = Strip::<T>::pad(self.plane) as isize;
+        let first = pad + x as isize + isize::from(mv[0] >> bits) - before(fx);
+        let place = (
+            first.max(0) as usize,
+            y as isize + isize::from(mv[1] >> bits) - before(fy),
+        );
+        let out = out.get_mut(..width * height).unwrap_or_default();
+        // As many lines as the filters read, or somewhat more.
+        match height + if fy == 0 { 0 } else { 7 } {
+            ..=16 => self.filter::<16>(place, taps, width, scratch, out),
+            17..=32 => self.filter::<32>(place, taps, width, scratch, out),
+            _ => self.filter::<73>(place, taps, width, scratch, out),
+        }
+    }
+
+    /// The block `width` across that the filters `taps`, across and down, make of the samples
+    /// from `first` of line `top` on, at 14 bits, into `out`, as many lines as it holds. They
+    /// read up to `LINES` lines.
+    #[inline]
+    fn filter<const LINES: usize>(
+        &self,
+        (first, top): (usize, isize),
+        taps: [Option<[i32; 8]>; 2],
+        width: usize,
+        scratch: &mut Vec<i16>,
+        out: &mut [i16],
+    ) {
+        // The lines, looked up once.
+        let count = out.len() / width + taps[1].map_or(0, |_| 7);
+        let mut lines: [&[T]; LINES] = [&[]; LINES];
+        let lines = lines.get_mut(..count).unwrap_or_default();
+        let (mut rest, mut y) = (&mut *lines, top);
         while !rest.is_empty() {
             let (data, stride, count) = self.reference.run(self.plane, y, rest.len());
             let (now, after) = rest.split_at_mut(count.min(rest.len()));
@@ -263,31 +290,21 @@ impl<T: Sample> From<'_, T> {
             }
             (rest, y) = (after, y + count as isize);
         }
-        let (early, late) = (self.depth - 8, 14 - self.depth);
-        let (across_taps, down_taps) = (taps(fx), taps(fy));
-        let out = out.get_mut(..width * height).unwrap_or_default();
-        match (fx, fy) {
-            (0, 0) => {
-                for (from, out) in lines.iter().skip(3).zip(out.chunks_exact_mut(width)) {
-                    let from = from.get(3..).unwrap_or_default();
-                    for (o, &v) in out.iter_mut().zip(from) {
+        let late = 14 - self.depth;
+        match taps {
+            [None, None] => {
+                for (from, out) in lines.iter().zip(out.chunks_exact_mut(width)) {
+                    for (o, &v) in out.iter_mut().zip(*from) {
                         *o = (Into::<i32>::into(v) << late) as i16;
                     }
                 }
             }
-            (_, 0) => {
-                let lines = lines.get(3..).unwrap_or_default();
-                T::across(lines, &across_taps, early, width, out);
-            }
-            (0, _) => {
-                let lines = lines.map(|line| line.get(3..).unwrap_or_default());
-                let lines = lines.get(..height + 7).unwrap_or_default();
-                T::down(lines, &down_taps, early, width, out);
-            }
-            _ => {
-                scratch.resize(width * (height + 7), 0);
-                T::across(&lines, &across_taps, early, width, scratch);
-                simd::down_again(simd::level(), scratch, &down_taps, width, out);
+            [Some(across), None] => T::across(lines, &across, width, out),
+            [None, Some(down)] => T::down(lines, &down, width, out),
+            [Some(across), Some(down)] => {
+                scratch.resize(width * count, 0);
+                T::across(lines, &across, width, scratch);
+                simd::down_again(simd::level(), scratch, &down, width, out);
             }
         }
     }

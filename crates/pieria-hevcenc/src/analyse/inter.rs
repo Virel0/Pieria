@@ -7,7 +7,7 @@ use crate::cu::{Cell, Cu, Motion, Mv, Pred};
 use crate::inter::{From, Reach, one, two};
 use crate::mvpred::{Past, merge, predictors};
 use crate::params::{Kind, MERGE_MOST, PAST_LIST};
-use crate::pixels::{residual, satd, worst};
+use crate::pixels::{Lines, left};
 use crate::sample::Sample;
 use crate::trial::{Trial, transform_block};
 
@@ -73,18 +73,11 @@ impl<T: Sample> Coding<'_, T> {
     /// units of up to 32 samples, and says which have levels.
     fn levels(&mut self, block: &Block<'_>, pair: &mut [Trial; 2]) -> [u8; 3] {
         let (at, n) = (block.at, block.n());
-        let depth = self.pic.shape.depth;
         let [luma_q, chroma_q] = self.quantisers(false);
         let trial = &mut pair[1];
         if let (Some(source), Some(pred)) = (self.pic.source.planes.first(), trial.recon.first()) {
-            let s = &mut self.row.scratch;
-            residual(
-                source.lines_from(at[0], at[1]),
-                pred,
-                n,
-                &mut s.work.residual,
-            );
-            trial.worst = worst(&s.work.residual, n, depth == 8);
+            let pred = Lines::from(pred, n, [0; 2]);
+            trial.worst = left(source.block(at), [pred; 2], n)[1];
         }
         let mut cbf = [0u8; 3];
         let units: &[[usize; 2]] = if n == 64 {
@@ -176,7 +169,12 @@ impl<T: Sample> Coding<'_, T> {
         if let Some(index) = best {
             // The same prediction with levels.
             let [skipped, trial] = pair;
-            trial.recon.clone_from(&skipped.recon);
+            for (p, (to, from)) in trial.recon.iter_mut().zip(&skipped.recon).enumerate() {
+                let count = if p == 0 { n * n } else { n * n / 4 };
+                if let (Some(to), Some(from)) = (to.get_mut(..count), from.get(..count)) {
+                    to.copy_from_slice(from);
+                }
+            }
             let motion = skipped.cu.motion;
             if !self.with_levels(block, Pred::Merge { index: index as u8 }, motion, pair) {
                 // A neighbour's motion leaves nothing to code: no vector is searched for.
@@ -327,13 +325,8 @@ impl<T: Sample> Coding<'_, T> {
         let Some(source) = self.pic.source.planes.first() else {
             return u32::MAX;
         };
-        residual(
-            source.lines_from(at[0], at[1]),
-            &s.block,
-            n,
-            &mut s.work.residual,
-        );
-        satd(&s.work.residual, n, depth == 8)
+        let block = Lines::from(&s.block, n, [0; 2]);
+        left(source.block(at), [block; 2], n)[0]
     }
 }
 

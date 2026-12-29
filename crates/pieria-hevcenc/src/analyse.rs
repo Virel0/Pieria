@@ -7,9 +7,10 @@ use crate::cu::{Cell, Cu, Pred};
 use crate::inter::Reference;
 use crate::params::{Kind, MERGE_MOST, MIN_LOG2};
 use crate::picture::Picture;
-use crate::pixels::squares;
+use crate::pixels::Lines;
 use crate::row::{Row, place};
 use crate::sample::Sample;
+use crate::simd;
 use crate::syntax::{self, Env, Levels};
 use crate::transform::Quantiser;
 use crate::trial::{Lambda, Trial, quantisers};
@@ -264,8 +265,9 @@ impl<T: Sample> Coding<'_, T> {
         let mut sum = 0;
         for (p, (plane, recon)) in self.pic.source.planes.iter().zip(recon).enumerate() {
             let shift = usize::from(p > 0);
-            let lines = plane.lines_from(at[0] >> shift, at[1] >> shift);
-            sum += squares(lines, recon, n >> shift);
+            let (lines, n) = (plane.block(at.map(|v| v >> shift)), n >> shift);
+            let recon = Lines::from(recon, n, [0; 2]);
+            sum += T::squares(simd::level(), lines, recon, n);
         }
         sum
     }

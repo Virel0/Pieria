@@ -12,7 +12,7 @@ use crate::tables::{LEVEL_SCALE, QUANT_SCALE};
 
 /// The matrix as 16-bit numbers: products of two of those, summed, are what processors'
 /// vector instructions do best.
-static WIDE: [[i16; 32]; 32] = wide();
+pub(crate) static WIDE: [[i16; 32]; 32] = wide();
 
 #[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
 const fn wide() -> [[i16; 32]; 32] {
@@ -57,10 +57,27 @@ fn rounded<const N: usize>(sums: &[i32; N], shift: u32, to: &mut [i16; N]) {
 /// The forward transform of a block of `N` lines of `N`: down its columns, then along its
 /// lines, in place. `H` is half of `N`. The basis functions read the same from both ends, the
 /// odd ones but for their sign, so down the columns half the products do, with the sums and the
-/// differences of the block's outer lines and the ones within them.
+/// differences of the block's outer lines and the ones within them. With `step` a block that
+/// can't leave a level isn't transformed, which comes back as `false`, and the lines that can't
+/// become zeros.
 #[inline(always)]
-fn forward_n<const N: usize, const H: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
-    let log2 = N.ilog2();
+fn forward_n<const N: usize, const H: usize>(
+    depth: u32,
+    step: Option<&Step>,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    let shifts = forward_shifts(N, depth);
+    let limits = step.map(|step| step.limits::<N>(depth));
+    if let Some(limits) = limits {
+        let squares = block
+            .iter()
+            .take(N * N)
+            .map(|&v| i32::from(v) * i32::from(v));
+        if u64::from(squares.sum::<i32>() as u32) <= limits.block {
+            return false;
+        }
+    }
     let (lines, between) = (block.as_chunks_mut::<N>().0, scratch.as_chunks_mut::<N>().0);
     let mut folded = [[[0i16; N]; H]; 2];
     let [sums, differences] = &mut folded;
@@ -78,11 +95,21 @@ fn forward_n<const N: usize, const H: usize>(depth: u32, block: &mut [i16], scra
         for (line, &by) in half.iter().zip(function) {
             add_scaled(&mut sums, line, by);
         }
-        rounded(&sums, log2 + depth - 9, to);
+        rounded(&sums, shifts[0], to);
     }
     for (to, from) in lines.iter_mut().zip(between.iter()) {
-        along_line(log2 + 6, from, to);
+        let magnitudes = || {
+            from.iter()
+                .map(|v| u32::from(v.unsigned_abs()))
+                .sum::<u32>()
+        };
+        if limits.is_some_and(|limits| magnitudes() <= limits.line) {
+            to.fill(0);
+        } else {
+            along_line(shifts[1], from, to);
+        }
     }
+    true
 }
 
 /// One line through the forward transform: the sums of `from`'s products with each basis
@@ -185,25 +212,50 @@ fn inverse_n<const N: usize, const H: usize>(depth: u32, block: &mut [i16], scra
     }
 }
 
+/// How many bits the sums of the forward transform of `n` points are rounded by, down the
+/// columns of a residual of `depth` bits and along the lines.
+#[inline(always)]
+pub(crate) fn forward_shifts(n: usize, depth: u32) -> [u32; 2] {
+    [n.ilog2() + depth - 9, n.ilog2() + 6]
+}
+
 /// The forward transform of the residual `block` of `depth` bits, `n` lines of `n`, in place.
+#[cfg(any(test, feature = "kernels"))]
 pub(crate) fn forward(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     simd::forward(simd::level(), n, depth, block, scratch);
 }
 
-/// [`forward`] in plain Rust.
+/// The forward transform, or with `step` what of it may leave levels, by [`forward_n`].
 #[inline(always)]
-pub(crate) fn forward_twin(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+fn forward_by(
+    (n, depth): (usize, u32),
+    step: Option<&Step>,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
     match n {
-        4 => forward_n::<4, 2>(depth, block, scratch),
-        8 => forward_n::<8, 4>(depth, block, scratch),
-        16 => forward_n::<16, 8>(depth, block, scratch),
-        _ => forward_n::<32, 16>(depth, block, scratch),
+        4 => forward_n::<4, 2>(depth, step, block, scratch),
+        8 => forward_n::<8, 4>(depth, step, block, scratch),
+        16 => forward_n::<16, 8>(depth, step, block, scratch),
+        _ => forward_n::<32, 16>(depth, step, block, scratch),
     }
+}
+
+/// [`forward`] in plain Rust.
+#[cfg(any(test, feature = "kernels"))]
+pub(crate) fn forward_twin(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    forward_by((n, depth), None, block, scratch);
 }
 
 /// The inverse transform (8.6.4.2) of the coefficients `block` to a residual of `depth` bits,
 /// in place.
 pub(crate) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    simd::inverse(simd::level(), n, depth, block, scratch);
+}
+
+/// [`inverse`] in plain Rust.
+#[inline(always)]
+pub(crate) fn inverse_twin(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     match n {
         4 => inverse_n::<4, 2>(depth, block, scratch),
         8 => inverse_n::<8, 4>(depth, block, scratch),
@@ -212,12 +264,115 @@ pub(crate) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i1
     }
 }
 
-/// The `n` lines of `n` of `from` as the columns of `to`.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn turn(n: usize, from: &[i16], to: &mut [i16]) {
-    for (x, line) in to.chunks_exact_mut(n).enumerate().take(n) {
-        for (t, &f) in line.iter_mut().zip(from.iter().skip(x).step_by(n)) {
-            *t = f;
+/// How coefficients of one size of block become levels: a level is the magnitude times `scale`
+/// plus `add`, shifted down by `bits`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Step {
+    /// Under 2^15.
+    pub(crate) scale: u32,
+    /// Under half of `1 << bits`.
+    pub(crate) add: u32,
+    /// Up to 28.
+    pub(crate) bits: u32,
+}
+
+/// Up to what a residual, or what the forward transform's first pass makes of it, can leave no
+/// level: the transform's sums can't come to more than its numbers allow.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// The sum of a block's squares.
+    pub(crate) block: u64,
+    /// The sum of the magnitudes of a line after the first pass, under 65,535.
+    pub(crate) line: u32,
+}
+
+impl Step {
+    /// The smallest magnitude that comes to a level.
+    #[inline(always)]
+    pub(crate) fn least(&self) -> u32 {
+        ((1 << self.bits) - self.add).div_ceil(self.scale)
+    }
+
+    /// The limits for blocks of `N` lines of `N`, of `depth` bits.
+    #[inline(always)]
+    pub(crate) fn limits<const N: usize>(&self, depth: u32) -> Limits {
+        let [first, second] = forward_shifts(N, depth);
+        // The most a sum of the second pass may be to stay under the least coefficient that
+        // counts once it is rounded.
+        let most = (u64::from(self.least()) << second) - (1 << (second - 1)) - 1;
+        // No basis function has a number past 90, nor a length (the root of its squares' sum)
+        // past `length`. A sum of products is at most the magnitudes' sum times the one, and
+        // at most the product of the lengths. A line's length after the first pass is at most
+        // `length` times the block's, shifted down, plus what rounding adds: half of each of
+        // `N` numbers.
+        let (length, rounding) = match N {
+            4 => (128, 1),
+            8 => (182, 2),
+            16 => (257, 2),
+            _ => (363, 3),
+        };
+        // In 256ths, so that the divisions lose little.
+        let line = ((most << 8) / length).saturating_sub(rounding << 8);
+        let block = (line << first) / length;
+        Limits {
+            block: (block * block) >> 16,
+            line: (most / 90).min(65_534) as u32,
+        }
+    }
+}
+
+/// The levels by `step` of the residual `block` of `depth` bits, `n` lines of `n`, in place,
+/// and whether there are any: if not, `block` holds nothing of use.
+#[inline(always)]
+pub(crate) fn levels_twin(
+    (n, depth): (usize, u32),
+    step: &Step,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    forward_by((n, depth), Some(step), block, scratch)
+        && step.twin(block.get_mut(..n * n).unwrap_or_default())
+}
+
+impl Step {
+    /// Quantises coefficients in place, and says whether any level is left.
+    #[inline(always)]
+    pub(crate) fn twin(&self, block: &mut [i16]) -> bool {
+        let mut any = 0;
+        for c in block {
+            // Within 32 bits: a magnitude of 16 bits times a scale of 15, and under half a step.
+            let level = (u32::from(c.unsigned_abs()) * self.scale + self.add) >> self.bits;
+            let level = level.min(32767) as i16;
+            *c = if *c < 0 { -level } else { level };
+            any |= level;
+        }
+        any != 0
+    }
+}
+
+/// How levels are scaled back to coefficients (8.6.3): times `by`, then shifted down or up.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Scale {
+    /// Up to 72.
+    pub(crate) by: i32,
+    /// Up to 7, after half of it is added to round.
+    pub(crate) down: u32,
+    pub(crate) up: u32,
+}
+
+impl Scale {
+    /// What is added before the shift down.
+    #[inline(always)]
+    pub(crate) fn round(&self) -> i32 {
+        (1 << self.down) >> 1
+    }
+
+    /// Scales levels in place.
+    #[inline(always)]
+    pub(crate) fn twin(&self, block: &mut [i16]) {
+        for c in block {
+            let value = ((i32::from(*c) * self.by + self.round()) >> self.down) << self.up;
+            *c = value.clamp(-32768, 32767) as i16;
         }
     }
 }
@@ -237,44 +392,48 @@ pub(crate) struct Quantiser {
 }
 
 impl Quantiser {
-    /// Quantises the coefficients `block` in place, and says whether any level is left.
-    pub(crate) fn quantise(&self, n: usize, block: &mut [i16]) -> bool {
-        let scale = QUANT_SCALE
-            .get((self.qp % 6) as usize)
-            .copied()
-            .unwrap_or(0);
-        if self.bare {
-            block.iter_mut().take(n * n).for_each(|c| *c = 0);
-            return false;
-        }
+    /// How it makes levels of blocks `n` across.
+    #[inline(always)]
+    pub(crate) fn step(&self, n: usize) -> Step {
+        let scale = QUANT_SCALE.get((self.qp % 6) as usize).copied();
         let bits = 14 + self.qp / 6 + 15 - self.depth - n.ilog2();
-        // Within 32 bits: a magnitude of 15 bits times a scale of 15, and under half a step.
-        let (scale, add) = (scale as u32, ((self.round << bits) >> 10) as u32);
-        let mut any = 0;
-        for c in block.iter_mut().take(n * n) {
-            let level = (u32::from(c.unsigned_abs()) * scale + add) >> bits;
-            let level = level.min(32767) as i16;
-            *c = if *c < 0 { -level } else { level };
-            any |= level;
+        Step {
+            scale: scale.unwrap_or(1) as u32,
+            add: ((self.round << bits) >> 10) as u32,
+            bits,
         }
-        any != 0
+    }
+
+    /// Quantises the coefficients `block` in place, and says whether any level is left.
+    #[cfg(test)]
+    pub(crate) fn quantise(&self, n: usize, block: &mut [i16]) -> bool {
+        self.step(n)
+            .twin(block.get_mut(..n * n).unwrap_or_default())
+    }
+
+    /// The levels of the residual `block`, `n` lines of `n`, in place, and whether there are
+    /// any: if not, `block` holds nothing of use.
+    pub(crate) fn levels(&self, n: usize, block: &mut [i16], scratch: &mut [i16]) -> bool {
+        let at = simd::level();
+        !self.bare && simd::levels(at, (n, self.depth), &self.step(n), block, scratch)
     }
 
     /// Scales the levels `block` back to coefficients (8.6.3), in place.
     pub(crate) fn scale(&self, n: usize, block: &mut [i16]) {
-        let scale = LEVEL_SCALE
-            .get((self.qp % 6) as usize)
-            .copied()
-            .unwrap_or(0);
-        // The step is `16 * scale << qp / 6` and the sum is shifted down: together a shift one
+        let by = LEVEL_SCALE.get((self.qp % 6) as usize).copied();
+        // The step is `16 * by << qp / 6` and the sum is shifted down: together a shift one
         // way or the other, and either keeps within 32 bits.
         let up = 4 + (self.qp / 6) as i32 - (self.depth + n.ilog2() - 5) as i32;
-        let (up, down) = (up.max(0) as u32, (-up).max(0) as u32);
-        let round = (1 << down) >> 1;
-        for c in block.iter_mut().take(n * n) {
-            let value = ((i32::from(*c) * scale + round) >> down) << up;
-            *c = value.clamp(-32768, 32767) as i16;
-        }
+        let scale = Scale {
+            by: by.unwrap_or(0),
+            down: (-up).max(0) as u32,
+            up: up.max(0) as u32,
+        };
+        simd::scale(
+            simd::level(),
+            &scale,
+            block.get_mut(..n * n).unwrap_or_default(),
+        );
     }
 }
 

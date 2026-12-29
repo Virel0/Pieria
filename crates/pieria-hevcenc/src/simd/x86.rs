@@ -1,17 +1,24 @@
 //! x86-64: SSE4.1, checked for at run time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128,
-    _mm_cvtsi128_si32, _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16,
-    _mm_movemask_epi8, _mm_or_si128, _mm_packs_epi32, _mm_sad_epu8, _mm_set_epi8, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_sra_epi32,
-    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
-    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128, _mm_cvtsi128_si32,
+    _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_movemask_epi8,
+    _mm_or_si128, _mm_packs_epi32, _mm_sad_epu8, _mm_set_epi8, _mm_set1_epi16, _mm_set1_epi32,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_sra_epi32, _mm_storel_epi64,
+    _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
-use crate::transform::matrix;
+use crate::pixels::Lines;
+use crate::transform::{Scale, Step, matrix};
 
+mod blocks;
 mod interp;
+mod inverse;
+mod levels;
+mod offsets;
+mod quantise;
+mod transform;
 
 /// Calls a function compiled for SSE4.1.
 macro_rules! checked {
@@ -30,6 +37,7 @@ pub(super) fn hadamard(block: &[[i16; 8]; 8]) -> u32 {
 }
 
 /// [`crate::transform::along_twin`] on x86-64, for lines of 8, 16 and 32.
+#[cfg(any(test, feature = "kernels"))]
 #[inline(always)]
 pub(super) fn along(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     checked!(along_sse41(n, shift, from, to));
@@ -41,10 +49,70 @@ pub(super) fn apart(a: &[u8], b: &[u8]) -> u32 {
     checked!(apart_sse41(a, b))
 }
 
+/// [`crate::pixels::sad_twin`] on x86-64, for blocks 8, 16, 32 or 64 across.
+#[inline(always)]
+pub(super) fn sad(a: Lines<'_, u8>, b: Lines<'_, u8>, size: [usize; 2], most: u64) -> u32 {
+    checked!(blocks::sad(a, b, size, most))
+}
+
+/// [`crate::pixels::left_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn left_bytes(source: Lines<'_, u8>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
+    checked!(blocks::left_bytes(source, means, n))
+}
+
+/// [`crate::pixels::left_twin`] on x86-64, for samples of two bytes.
+#[inline(always)]
+pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
+    checked!(blocks::left_words(source, means, n))
+}
+
+/// [`crate::sao::sorted_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn sorted(source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {
+    checked!(offsets::sorted(source, line, sides))
+}
+
+/// [`crate::sao::offset_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn offset(line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out: &mut [u8]) {
+    checked!(offsets::offset(line, sides, by, out));
+}
+
+/// [`crate::pixels::squares_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn squares(from: Lines<'_, u8>, other: Lines<'_, u16>, n: usize) -> u64 {
+    checked!(blocks::squares(from, other, n))
+}
+
+/// [`crate::scan::gathered_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn gathered(lines: [&[i16; 4]; 4], scan: usize) -> ([i16; 16], u32) {
+    checked!(levels::gathered(lines, scan))
+}
+
+/// [`crate::pixels::turn_twin`] on x86-64, for blocks of 8, 16 and 32.
+#[inline(always)]
+pub(super) fn turn(n: usize, block: &mut [u16]) {
+    checked!(turn_by(n, block));
+}
+
 /// [`crate::inter::across_twin`] on x86-64, for bytes.
 #[inline(always)]
 pub(super) fn across(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     checked!(interp::across(lines, taps, width, out));
+}
+
+/// [`crate::inter::across_twin`] on x86-64, for samples of 10 bits.
+#[inline(always)]
+pub(super) fn across_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::across_deep(lines, taps, width, out));
+}
+
+/// [`crate::inter::down_twin`] on x86-64, for samples of 10 bits.
+#[inline(always)]
+pub(super) fn down_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::down_deep(lines, taps, width, out));
 }
 
 /// [`crate::inter::down_twin`] on x86-64, for bytes.
@@ -59,6 +127,57 @@ pub(super) fn down_again(from: &[i16], taps: &[i32; 8], width: usize, out: &mut 
     checked!(interp::down_again(from, taps, width, out));
 }
 
+/// [`crate::transform::forward_twin`] on x86-64, and with `step` [`crate::transform::Quantiser`]'s
+/// levels.
+#[inline(always)]
+pub(super) fn forward(
+    n: usize,
+    depth: u32,
+    step: Option<&Step>,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    match (n, block.first_chunk_mut()) {
+        (4, Some(block)) => checked!(transform::forward_4(depth, step, block)),
+        (8, _) => checked!(transform::forward::<8>(depth, step, block, scratch)),
+        (16, _) => checked!(transform::forward::<16>(depth, step, block, scratch)),
+        _ => checked!(transform::forward::<32>(depth, step, block, scratch)),
+    }
+}
+
+/// [`crate::transform::inverse_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    match (n, block.first_chunk_mut()) {
+        (4, Some(block)) => checked!(inverse::inverse_4(depth, block)),
+        (8, _) => checked!(inverse::inverse::<8>(depth, block, scratch)),
+        (16, _) => checked!(inverse::inverse::<16>(depth, block, scratch)),
+        _ => checked!(inverse::inverse::<32>(depth, block, scratch)),
+    }
+}
+
+/// [`crate::transform::Scale::twin`] on x86-64, for whole eights.
+#[inline(always)]
+pub(super) fn scale(scale: &Scale, block: &mut [i16]) {
+    checked!(quantise::scale(scale, block));
+}
+
+/// The eight numbers of an array.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load(from: &[i16; 8]) -> __m128i {
+    // SAFETY: the array holds the 16 bytes read.
+    unsafe { _mm_loadu_si128(from.as_ptr().cast()) }
+}
+
+/// Writes eight numbers to an array.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn store(v: __m128i, to: &mut [i16; 8]) {
+    // SAFETY: the array takes the 16 bytes written.
+    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), v) };
+}
+
 /// The four 32-bit lanes of `v` added up.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -68,17 +187,6 @@ fn total(v: __m128i) -> i32 {
         halves,
         _mm_shuffle_epi32(halves, 0b00_00_00_01),
     ))
-}
-
-/// The Hadamard transform of eight lines, lane by lane.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn down([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
-    let both = |a, b| (_mm_add_epi16(a, b), _mm_sub_epi16(a, b));
-    let ((a, e), (b, f), (c, g), (d, h)) = (both(a, e), both(b, f), both(c, g), both(d, h));
-    let ((a, c), (b, d), (e, g), (f, h)) = (both(a, c), both(b, d), both(e, g), both(f, h));
-    let ((a, b), (c, d), (e, f), (g, h)) = (both(a, b), both(c, d), both(e, f), both(g, h));
-    [a, b, c, d, e, f, g, h]
 }
 
 /// Lines for columns.
@@ -94,22 +202,52 @@ fn turned([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
     [a, e, c, g, b, f, d, h]
 }
 
-/// Differences of samples of 8 bits come to at most 16320 a lane, so 16 bits hold every step,
-/// and two lines' magnitudes added.
+/// The block 8 across that starts at `at` in a block `n` across.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn square(block: &[u16], n: usize, at: usize) -> [__m128i; 8] {
+    std::array::from_fn(
+        |k| match block.get(at + k * n..).and_then(<[u16]>::first_chunk) {
+            Some(line) => blocks::words(line),
+            None => _mm_setzero_si128(),
+        },
+    )
+}
+
+/// Writes one back.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn set_square(block: &mut [u16], n: usize, at: usize, lines: [__m128i; 8]) {
+    for (k, line) in lines.into_iter().enumerate() {
+        if let Some(to) = block
+            .get_mut(at + k * n..)
+            .and_then(<[u16]>::first_chunk_mut::<8>)
+        {
+            // SAFETY: the array takes the 16 bytes written.
+            unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), line) };
+        }
+    }
+}
+
+/// Lines for columns, each two blocks of 8x8 across the diagonal from each other at a time.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn turn_by(n: usize, block: &mut [u16]) {
+    for y in (0..n).step_by(8) {
+        for x in (0..=y).step_by(8) {
+            let (low, high) = (x * n + y, y * n + x);
+            let (a, b) = (square(block, n, low), square(block, n, high));
+            set_square(block, n, low, turned(b));
+            set_square(block, n, high, turned(a));
+        }
+    }
+}
+
+/// [`blocks::hadamard`] of a block.
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn hadamard_sse41(block: &[[i16; 8]; 8]) -> u32 {
-    // SAFETY: each array holds the 16 bytes read.
-    let lines = block
-        .each_ref()
-        .map(|line| unsafe { _mm_loadu_si128(line.as_ptr().cast()) });
-    let ones = _mm_set1_epi16(1);
-    let mut sum = _mm_setzero_si128();
-    for pair in down(turned(down(lines))).as_chunks::<2>().0 {
-        let both = _mm_add_epi16(_mm_abs_epi16(pair[0]), _mm_abs_epi16(pair[1]));
-        sum = _mm_add_epi32(sum, _mm_madd_epi16(both, ones));
-    }
-    total(sum) as u32
+    blocks::hadamard(block.each_ref().map(|line| load(line)))
 }
 
 /// The sums of the first half of `line` and the second half backwards into the first of
@@ -150,48 +288,54 @@ fn fold(line: &[i16], folded: &mut [[i16; 16]; 2]) -> bool {
     _mm_movemask_epi8(past) & 0xAAAA == 0
 }
 
-/// Each line's products with a basis function are added in pairs into 32 bits, which the
+/// [`along_line`] for each of the `n` lines of `from`.
+#[cfg(any(test, feature = "kernels"))]
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+    let lines = from.chunks_exact(n).zip(to.chunks_exact_mut(n));
+    for (from, to) in lines.take(n) {
+        along_line(n, shift, from, to);
+    }
+}
+
+/// A line's products with each basis function are added in pairs into 32 bits, which the
 /// transforms' numbers stay within; four functions' sums are brought into one register,
 /// rounded, and packed into 16 bits, which clamps them as the twin does. The functions read
 /// the same from both ends, every second one but for its sign: half the products do for a line
 /// of 16 or 32 that [`fold`]s.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+fn along_line(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     let round = _mm_set1_epi32(1 << (shift - 1));
     let by = _mm_cvtsi32_si128(shift as i32);
-    // SAFETY: each array holds the 16 bytes read.
-    let load = |eight: &[i16; 8]| unsafe { _mm_loadu_si128(eight.as_ptr().cast()) };
-    let lines = from.chunks_exact(n).zip(to.chunks_exact_mut(n)).take(n);
-    for (from, to) in lines {
-        let mut functions = matrix(n);
-        let mut folded = [[0; 16]; 2];
-        let [even, odd] = if n >= 16 && fold(from, &mut folded) {
-            folded
-                .each_ref()
-                .map(|half| half.get(..n / 2).unwrap_or_default())
-        } else {
-            [from, from]
+    let mut functions = matrix(n);
+    let mut folded = [[0; 16]; 2];
+    let [even, odd] = if n >= 16 && fold(from, &mut folded) {
+        folded
+            .each_ref()
+            .map(|half| half.get(..n / 2).unwrap_or_default())
+    } else {
+        [from, from]
+    };
+    for to in to.as_chunks_mut::<4>().0 {
+        let mut sum = |from: &[i16]| {
+            let function = functions.next().map_or(&[][..], |f| &f[..]);
+            let pairs = from
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(function.as_chunks::<8>().0);
+            pairs.fold(_mm_setzero_si128(), |sum, (a, b)| {
+                _mm_add_epi32(sum, _mm_madd_epi16(load(a), load(b)))
+            })
         };
-        for to in to.as_chunks_mut::<4>().0 {
-            let mut sum = |from: &[i16]| {
-                let function = functions.next().map_or(&[][..], |f| &f[..]);
-                let pairs = from
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(function.as_chunks::<8>().0);
-                pairs.fold(_mm_setzero_si128(), |sum, (a, b)| {
-                    _mm_add_epi32(sum, _mm_madd_epi16(load(a), load(b)))
-                })
-            };
-            let (a, b, c, d) = (sum(even), sum(odd), sum(even), sum(odd));
-            let all = _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
-            let all = _mm_sra_epi32(_mm_add_epi32(all, round), by);
-            let packed = _mm_packs_epi32(all, all);
-            // SAFETY: the array takes the 8 bytes written.
-            unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), packed) };
-        }
+        let (a, b, c, d) = (sum(even), sum(odd), sum(even), sum(odd));
+        let all = _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
+        let all = _mm_sra_epi32(_mm_add_epi32(all, round), by);
+        let packed = _mm_packs_epi32(all, all);
+        // SAFETY: the array takes the 8 bytes written.
+        unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), packed) };
     }
 }
 
