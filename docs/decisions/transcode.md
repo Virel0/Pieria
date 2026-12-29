@@ -88,8 +88,9 @@ Pieria already has, with no codec of its own:
 - **Beside NVENC, `auto` has NVDEC decode first.** Decided 2026-12-28: with `--encoder nvenc`, no
   `--api` and no `--device`, AV1, H.264, H.265 and VP9 in 4:2:0 are decoded through NVDEC where their
   pictures can stay on the GPU as above. It takes less time than Vulkan Video decoding for NVENC does, and
-  half its memory or less. Where NVDEC refuses the stream or fails before anything is written, the run
-  starts again as `auto` settles it otherwise; after that a failure is the run's, as on every route.
+  half to two thirds of its memory. Where NVDEC refuses the stream or fails before anything is written,
+  the run starts again as `auto` settles it otherwise, which cost 0.4 s where measured; after that a
+  failure is the run's, as on every route.
   A single late segment takes longer than through Vulkan Video (0.65 s against 0.54 s measured), still
   less than ffmpeg. Whatever needs the shader keeps its route, as nothing is won there, and so does a run
   with `--device`, which numbers Vulkan's devices under `auto`.

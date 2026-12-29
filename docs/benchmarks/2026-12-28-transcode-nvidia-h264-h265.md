@@ -55,3 +55,19 @@ to 720 rows at 3 Mbit/s, wall time as the median of seven runs, in two batches:
 |---|---|---|
 | to AAC | 0.75 and 0.75 s | 0.79 and 0.81 s |
 | none (one batch) | 0.76 s | 0.81 s |
+
+## What `auto` does
+
+`--encoder nvenc` without `--api` on the same NVIDIA GPU, to 720 rows, one run each. With `auto` the
+files are byte for byte those of `--api nvdec`.
+
+| Clip | `auto` | `--api vulkan` |
+|---|---|---|
+| H.264 (the first run) | NVDEC, 0.98 s, 156 MB | 1.05 s, 320 MB |
+| 10-bit H.265 | NVDEC, 0.89 s, 156 MB | 1.05 s, 333 MB |
+| AV1 | NVDEC, 0.90 s, 155 MB | 1.05 s, 333 MB |
+| VP9 | NVDEC, 0.90 s, 211 MB | 1.05 s, 320 MB |
+| H.264 to 240 rows, smaller than NVDEC's scaler is used for | Vulkan Video, 0.85 s | 0.79 s |
+| H.265 of 176x136, below NVDEC's smallest | Vulkan Video after NVDEC refused it, 0.99 s | 0.55 s |
+
+In the last two the files are those of `--api vulkan`.
