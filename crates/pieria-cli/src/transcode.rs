@@ -154,7 +154,7 @@ mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed, Lent};
 use encoders::Choice;
-use lending::{Lending, Lends, beside_nvenc, copied, lend, lent_or_copied, nvdec_first, on_nvidia};
+use lending::{Lending, Lends, beside_nvenc, lend, lent_unless, nvdec_first, on_nvidia};
 use options::{Format, Options};
 use output::{Noted, Output};
 use placement::Placement;
@@ -287,20 +287,14 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
     let (decoded, encoded) = nvdec_first(
         &written,
         beside_nvenc(o, video, &processing, of).filter(|_| !turned),
-        |kept| {
-            let on = ((Api::Nvdec, None), None);
-            run(on, (&Cell::new(true), Some(kept)))
-        },
+        |kept| run(((Api::Nvdec, None), None), (&Cell::new(true), Some(kept))),
         || {
             let shape = (depth, frame_rate, plan.gop);
             let settled = decoding_anywhere(o, &shown_as, (codec, shown), shape)?;
             let kept = on_nvidia(o, (settled.0, codec), &processing, of);
             let on = (settled, place(o, &processing, video, (settled, bits))?);
             let run = |lending: &Cell<bool>| run(on, (lending, kept));
-            match turned {
-                true => copied(&written, run),
-                false => lent_or_copied(&written, run),
-            }
+            lent_unless(turned, &written, run)
         },
     )?;
     let mut summary = summary(o, decoded, encoded, started);

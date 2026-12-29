@@ -142,7 +142,7 @@ pub(super) fn nvdec_first<T>(
 /// NVDEC's pictures aren't of the size said, before anything was `written`, runs it once more with its
 /// pictures copied; where one fails that
 /// too, with nothing written still, it's status 4, as where a driver refuses.
-pub(super) fn lent_or_copied<T>(
+fn lent_or_copied<T>(
     written: &AtomicBool,
     run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
@@ -154,9 +154,21 @@ pub(super) fn lent_or_copied<T>(
     }
 }
 
+/// [`lent_or_copied`], or [`copied`] where `host` says the pictures must pass through host memory.
+pub(super) fn lent_unless<T>(
+    host: bool,
+    written: &AtomicBool,
+    run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    match host {
+        true => copied(written, run),
+        false => lent_or_copied(written, run),
+    }
+}
+
 /// Runs `run`, its pictures copied to host memory. A driver that fails before anything is written is
 /// status 4.
-pub(super) fn copied<T>(
+fn copied<T>(
     written: &AtomicBool,
     run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
