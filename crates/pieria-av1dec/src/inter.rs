@@ -13,6 +13,7 @@ use crate::finished::Finished;
 use crate::painter::Painter;
 use crate::picture::{Image, ImageView, Picture, of_either};
 use crate::plane::{Lines, Sample};
+use crate::simd::ahead;
 use crate::tape::Plan;
 use crate::tools::Tool;
 use crate::util::{at, round2};
@@ -133,6 +134,9 @@ pub(crate) fn predict_block<'a, T: Sample>(
     let first = [at.start_x, at.start_y].map(|start| (start >> SCALE_SUBPEL_BITS) - BEFORE as i64);
     let size = [g.w, g.h];
     if let Some(from) = inside(reference, g, first) {
+        // The first rows are read at once.
+        let at = from.at + 2 * from.stride;
+        ahead::rows(from.data, [at, g.w + MORE], from.stride, g.h + MORE - 2);
         filter::block(from, size, taps, rounding, &mut work.mids, pred);
     } else {
         let from = with_edges(reference, g, first, &mut work.edge);

@@ -11,7 +11,7 @@ use crate::consts::{MAX_LOOP_FILTER, imode, refs};
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::Picture;
 use crate::plane::{Grid, Plane, Sample};
-use crate::simd::deblock as simd;
+use crate::simd::{ahead, deblock as simd};
 use crate::tools::{Tool, Tools};
 use crate::util::{at, put};
 use edges::{Edge, Edges, Line};
@@ -110,6 +110,7 @@ impl<T: Sample> Job for Vertical<'_, T> {
         let Some(first) = lines[0] else { return };
         let cols = first.edges.cols();
         // The next place of each line where an edge may be. The frame's own isn't filtered.
+        let mut asked = 0;
         let mut next = [1, if lines[1].is_some() { 1 } else { cols }];
         loop {
             let col = next[0].min(next[1]);
@@ -125,6 +126,12 @@ impl<T: Sample> Job for Vertical<'_, T> {
                 }
             }
             let place = [col * 4, first.y];
+            if col / 16 != asked {
+                asked = col / 16;
+                if let Some((rows, stride)) = to.from((asked + 1) * 64, first.y) {
+                    ahead::rows(rows, [0, 1], stride, 8);
+                }
+            }
             let [a, b] = found;
             let level = |edge: Option<Edge>| edge.map_or(0, |edge| edge.level);
             match (a, b) {

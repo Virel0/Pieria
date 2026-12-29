@@ -10,7 +10,8 @@ pub(super) mod symbols;
 pub(super) mod transform;
 
 use std::arch::x86_64::{
-    __m128i, _mm_loadu_si128, _mm_storeu_si128, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    __m128i, _MM_HINT_T0, _mm_loadu_si128, _mm_prefetch, _mm_storeu_si128, _mm_unpackhi_epi16,
+    _mm_unpacklo_epi16,
 };
 
 use super::interp::Word;
@@ -36,6 +37,17 @@ mod asked {
     }
 }
 pub(super) use asked::Sse41;
+
+/// Asks for the cache line that holds the start of `sample`.
+#[inline(always)]
+pub(super) fn ahead<T>(sample: &T) {
+    // Miri has no caches to fill.
+    if !cfg!(miri) {
+        // SAFETY: the instruction only asks for the line `sample` is in, which is there to
+        // read, and is one every x86-64 processor has.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(std::ptr::from_ref(sample).cast()) };
+    }
+}
 
 /// Eight samples in the lanes of a register.
 #[inline]

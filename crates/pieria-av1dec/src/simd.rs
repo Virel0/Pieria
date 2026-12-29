@@ -25,6 +25,7 @@
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+pub(crate) mod ahead;
 pub(crate) mod cdef;
 pub(crate) mod deblock;
 pub(crate) mod interp;

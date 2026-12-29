@@ -6,6 +6,7 @@ use crate::frame::Mi;
 use crate::painter::Painter;
 use crate::picture::{Either, ImageView, Picture};
 use crate::plane::{Lines, Sample};
+use crate::simd::ahead;
 use crate::tape::Plan;
 use crate::util::at;
 
@@ -26,6 +27,10 @@ fn whole<'a, T: Sample>(
     let within = x + g.w <= (g.last_x + 1).min(reference.width)
         && y + g.h <= (g.last_y + 1).min(reference.height);
     let from = reference.data.get(y * reference.width + x..)?;
+    if within {
+        // The first row is read at once.
+        ahead::rows(from, [reference.width, g.w], reference.width, g.h - 1);
+    }
     within.then(|| from.chunks(reference.width))
 }
 
