@@ -142,8 +142,13 @@ fn weaker(head: &[u8]) -> Option<Kind> {
         // A presentation time, a decode time, then the first segment: a composition.
         [b'P', b'G', ..] => (*head.get(10)? == 0x16).then_some(Kind::Pgs),
         [0, 0, 1, 0x0F | 0xB3, ..] => Some(Kind::VideoStream),
+        // MPEG-4 video: a sequence of objects, a layer, or an object and its layer. 0x27 also
+        // starts an H.264 parameter set.
+        [0, 0, 1, 0xB0 | 0x20..=0x2F, ..] | [0, 0, 1, ..=0x1F, 0, 0, 1, 0x20..=0x2F, ..] => {
+            Some(Kind::VideoStream)
+        }
         // An H.264 or H.265 parameter set after a start code of three bytes.
-        [0, 0, 1, 0x40 | 0x42 | 0x46 | 0x67 | 0x27 | 0x09, ..] => Some(Kind::VideoStream),
+        [0, 0, 1, 0x40 | 0x42 | 0x46 | 0x67 | 0x09, ..] => Some(Kind::VideoStream),
         _ => base_media(head),
     }
 }

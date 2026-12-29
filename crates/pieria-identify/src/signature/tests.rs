@@ -61,6 +61,15 @@ fn archives_and_images_of_disks() {
 }
 
 #[test]
+fn mpeg4_video_without_a_container() {
+    assert_eq!(of(b"\0\0\x01\xB0\xF5\0\0\x01\xB5"), Kind::VideoStream);
+    assert_eq!(of(b"\0\0\x01\x20\x08\xC8\x8D\x88"), Kind::VideoStream);
+    assert_eq!(of(b"\0\0\x01\0\0\0\x01\x20\0"), Kind::VideoStream);
+    // An icon starts as an object does, but no layer comes after it.
+    assert_eq!(of(b"\0\0\x01\0\x01\0\x20\x20\0\0\x01\0"), Kind::Unknown);
+}
+
+#[test]
 fn pictures_books_and_fonts() {
     assert_eq!(of(b"\xFF\xD8\xFF\xE0\0\x10JFIF"), Kind::Jpeg);
     assert_eq!(of(b"RIFF\x10\0\0\0WEBPVP8 "), Kind::WebP);
