@@ -99,3 +99,15 @@ shows as the file they were packed from. Told so, it still loses frames where a 
 ffmpeg's times for MPEG-4 Part 2 in AVI put a B-frame at its own chunk's place and a reference frame at the
 next reference's, a frame later throughout than Pieria's, which start at 0: where three frames were
 dropped, both show the frame before them for as long.
+
+## Tags
+
+ffmpeg writes a file's tags as an `INFO` list after its headers, a chunk of text each, ending at a zero
+byte. ffprobe, over ffmpeg's own file and ones put together with 36 codes and odd texts:
+
+- names `IART` artist, `ICMT` comment, `ICOP` copyright, `ICRD` date, `IGNR` genre, `ILNG` language,
+  `INAM` title, `IPRD` product, `IPRT` and `ITRK` track, `ISBJ` subject, `ISFT` software, `ISMP` timecode
+  and `ITCH` encoded_by, and gives any other by its code;
+- takes a code in lower case for the same one, the last of two with the same name, and an empty text;
+- drops the spaces around a text, and passes on bytes that aren't UTF-8 as they are. Pieria reads such a
+  text as Latin-1.

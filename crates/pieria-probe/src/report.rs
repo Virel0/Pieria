@@ -47,7 +47,8 @@ pub struct Report {
     /// segment's title and the tags about the whole file, named as ffmpeg names them (a tag in
     /// a language as `name-fre`, one nested in another as `parent/name`). Where two names
     /// differ only in letter case, the later one's value is kept. An Ogg file's are its first
-    /// stream's comments, which ffprobe lists under that stream. Other files give none.
+    /// stream's comments, which ffprobe lists under that stream. An AVI file's are the texts of its
+    /// `INFO` list. Other files give none.
     #[cfg_attr(feature = "serde", serde(default))]
     pub tags: BTreeMap<String, String>,
 }

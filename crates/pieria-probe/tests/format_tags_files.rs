@@ -132,3 +132,17 @@ fn names_matroska_tags_in_languages_as_ffprobe_does() {
     assert_eq!(tags["synopsis"], "Synopsis");
     assert!(!tags.contains_key("synopsis-fr"));
 }
+
+#[test]
+fn gives_an_avi_files_texts_as_ffprobe_names_them() {
+    let ffprobe = include_str!("files/tags-avi-ffprobe.txt");
+    let expected: BTreeMap<_, _> = ffprobe
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        // The encoder's name.
+        .filter(|(name, _)| *name != "software")
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    assert_eq!(expected.len(), 9);
+    assert_eq!(report("pieria-probe", "tags.avi").tags, expected);
+}
