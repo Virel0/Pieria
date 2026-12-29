@@ -21,14 +21,15 @@ use pieria_nvenc::{Error, GpuPicture};
 
 /// Every stream: its name, its pictures' size and bit depth. Between them they use B pictures as
 /// references, macroblock pairs of fields, CAVLC, scaling lists, weights, several slices, open
-/// groups of pictures and a window inside the picture.
-const STREAMS: [(&str, [u32; 2], u8); 14] = [
+/// groups of pictures, frames missing from the stream and a window inside the picture.
+const STREAMS: [(&str, [u32; 2], u8); 16] = [
     ("high-176x144.h264", [176, 144], 8),
     ("pyramid-176x144.h264", [176, 144], 8),
     ("mbaff-176x144.h264", [176, 144], 8),
     ("h264-baseline-174x142.h264", [174, 142], 8),
     ("h264-cavlc-176x144.h264", [176, 144], 8),
     ("h264-cqm-176x144.h264", [176, 144], 8),
+    ("h264-gaps-176x144.h264", [176, 144], 8),
     ("h264-window-160x128.h264", [160, 128], 8),
     ("hevc-pyramid-176x144.h265", [176, 144], 8),
     ("hevc-cut-176x144.h265", [176, 144], 8),
@@ -36,6 +37,7 @@ const STREAMS: [(&str, [u32; 2], u8); 14] = [
     ("hevc-scaling-176x144.h265", [176, 144], 8),
     ("hevc-slices-176x144.h265", [176, 144], 8),
     ("hevc-crop-174x142.h265", [174, 142], 8),
+    ("hevc-escape-176x144.h265", [176, 144], 8),
     ("hevc-main10-176x144.h265", [176, 144], 10),
 ];
 

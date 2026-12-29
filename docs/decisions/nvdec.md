@@ -57,6 +57,22 @@ VC-1 is decoded through NVDEC too, when `--api nvdec` asks, and in `pieria trans
 of the temporal unit that shows them, as VC-1's and VP9's pictures carry theirs, which
 `pieria transcode` times them by.
 
+**H.264 and H.265** (Decided 2026-12-28). NVDEC decodes them too, only where `--api nvdec` asks: the
+routing above stands, and `auto` still never gives them to it. They are here because their pictures
+can then stay on the GPU for NVENC, which Vulkan Video's can't without memory shared between the two.
+
+- **What is decoded:** what the Vulkan path's front ends take, 4:2:0 at 8 bits, and H.265 at 10 bits.
+  The front ends are the same (`pieria_gpu::decode`); NVDEC reads the slice headers itself.
+- **One format a decoder.** A later sequence of another size, window or bit depth, or that holds more
+  pictures, is refused with status 4, as Vulkan Video's and VA-API's decoders refuse it.
+- **A window that starts inside the picture** is copied from where it starts.
+- **Frames missing from an H.264 stream** (a gap in `frame_num`) have no surface, and NVDEC has no
+  call that copies one. Where one is referred to, NVDEC is given the surface of the picture before it,
+  the picture Vulkan Video's decoder copies there.
+- **Structures** `CUVIDH264PICPARAMS`, `CUVIDH264DPBENTRY` and `CUVIDHEVCPICPARAMS` come from the same
+  header, checked the same way. Laying them out is part of the `h264_decode` and `hevc_decode` fuzz
+  targets, for every picture the front ends give.
+
 **Pictures left on the GPU** (Decided 2026-12-28). A decoder can hand its pictures on as
 `GpuPicture`s in CUDA memory instead of copying each to host memory (`set_lending`), and NVENC takes
 them by a copy on the GPU (`Encoder::push_decoded`). `transcode.md` says when it's used.
