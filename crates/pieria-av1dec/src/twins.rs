@@ -82,11 +82,14 @@ pub fn cdef(block: &Cdef<'_>, wide: bool, primary: bool, secondary: bool) -> [Ve
     }
 }
 
-/// A block of bytes for the CDEF filter, with every sample around it in the frame.
+/// A block of bytes for the CDEF filter.
 #[derive(Debug, Clone)]
 pub struct CdefBytes {
     /// The samples: the block's first is the third of the third row.
     pub window: [[u8; 16]; 12],
+    /// Which of them are in the frame when some aren't, a bit for each sample of a row, the
+    /// first the lowest. The block's own all are.
+    pub there: [u16; 12],
     /// How far the neighbours lie on one side, down and across, 2 at most either way: the
     /// primary taps' two, then the secondary ones'.
     pub places: [[isize; 2]; 6],
@@ -98,7 +101,8 @@ pub struct CdefBytes {
     pub shifts: [u32; 2],
 }
 
-/// Filters the block with one strength or both, 8 samples a row and 8 rows, or 4 and 4 or 8.
+/// Filters the block with one strength or both, 8 samples a row and 8 rows, or 4 and 4 or 8:
+/// with every sample around it in the frame, then with those that are.
 pub fn cdef_bytes(
     block: &CdefBytes,
     [w, h]: [usize; 2],
@@ -130,12 +134,30 @@ pub fn cdef_bytes(
             strength: c.strengths[1],
             shift: c.shifts[1],
         };
+        let mut there = [[0; cdef::SIDE]; 12];
+        for (i, (to, bits)) in there.iter_mut().zip(c.there).enumerate() {
+            for (j, to) in to.iter_mut().enumerate().take(16) {
+                let own = (2..10).contains(&i) && (2..10).contains(&j);
+                *to = if own || bits >> j & 1 != 0 { 255 } else { 0 };
+            }
+        }
         let mut out = [[[0; 8]; 8]; 2];
         let [vector, twin] = &mut out;
         cdef::filter_bytes::<W, PRI, SEC>(&window, height, &pri, &sec, vector);
         cdef::filter_bytes_twin::<W, PRI, SEC>(&window, height, &pri, &sec, twin);
-        out.map(|rows| {
-            let rows = rows.iter().take(height);
+        let mut among = [[[0; 8]; 8]; 2];
+        let [vector, twin] = among.each_mut().map(|rows| cdef::Out {
+            rows: rows.as_flattened_mut(),
+            pitch: 8,
+        });
+        let (mut vector, mut twin) = (vector, twin);
+        let (x, w, t) = (cdef::REACH, &window, &there);
+        cdef::filter_bytes_among::<W, PRI, SEC>(w, t, x, height, &pri, &sec, &mut vector);
+        cdef::filter_bytes_among_twin::<W, PRI, SEC>(w, t, x, height, &pri, &sec, &mut twin);
+        let [vector, twin] = out;
+        let [vector_among, twin_among] = among;
+        [[vector, vector_among], [twin, twin_among]].map(|both| {
+            let rows = both.iter().flat_map(|rows| rows.iter().take(height));
             rows.flat_map(|row| row.iter().take(W).copied()).collect()
         })
     }

@@ -4,7 +4,7 @@
 //! filter across left, at every size, filter and position, from data that ends with the last
 //! number read; both passes of the Wiener filter; symbols of four read one after another with the
 //! same CDF; the inverse transforms of every size and type; the CDEF filter over a block of
-//! bytes, over blocks side by side and the costs of its directions; the rows of a picture
+//! bytes, with and without absent neighbours, over blocks side by side and the costs of its directions; the rows of a picture
 //! written out; and the loop filter at eight places of an edge.
 
 #![no_main]
@@ -133,6 +133,7 @@ fuzz_target!(|data: &[u8]| {
             let place = |v: u8| [isize::from(v % 5) - 2, isize::from(v / 5 % 5) - 2];
             let block = CdefBytes {
                 window: [(); 12].map(|()| [(); 16].map(|()| number() as u8)),
+                there: [(); 12].map(|()| number() as u16),
                 places: [1, 2, 3, 4, 5, 6].map(|i| place(head[i])),
                 weights: if head[7] & 1 == 0 { [4, 2] } else { [3, 3] },
                 strengths: [u16::from(head[8] % 16), u16::from(head[9] % 5)],
