@@ -68,7 +68,8 @@ can then stay on the GPU for NVENC, which Vulkan Video's can't without memory sh
 - **A window that starts inside the picture** is copied from where it starts.
 - **Frames missing from an H.264 stream** (a gap in `frame_num`) have no surface, and NVDEC has no
   call that copies one. Where one is referred to, NVDEC is given the surface of the picture before it,
-  the picture Vulkan Video's decoder copies there.
+  the picture Vulkan Video's decoder copies there. A new picture never goes to a surface a slot still
+  needs that way, so a slot's surface isn't always its own number's.
 - **Structures** `CUVIDH264PICPARAMS`, `CUVIDH264DPBENTRY` and `CUVIDHEVCPICPARAMS` come from the same
   header, checked the same way. Laying them out is part of the `h264_decode` and `hevc_decode` fuzz
   targets, for every picture the front ends give.

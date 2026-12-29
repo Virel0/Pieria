@@ -53,7 +53,7 @@ Pieria already has, with no codec of its own:
   and the run makes the segments a run from the start makes, at the cost of one more group of
   pictures decoded and left out. VC-1 through VA-API keeps each frame's own timestamp.
   Known limits: burned-in subtitles' times on such a later run weren't checked; and NVDEC's
-  first AV1 or VP9 picture is processed before its device's name is known, so the Vulkan
+  first AV1 or VP9 picture, and H.265's where none is reordered, is processed before its device's name is known, so the Vulkan
   device is then the only NVIDIA one, and a machine with two NVIDIA GPUs is refused processing
   for those codecs (VC-1's first picture is put out after its decoder is open).
 - **NVDEC's pictures are processed on the same GPU's Vulkan device.** NVDEC copies each picture

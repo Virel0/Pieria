@@ -68,7 +68,7 @@ impl Unit for Job {
 }
 
 /// A stored frame. One inferred for a gap in `frame_num` is the picture that stands in for it, and
-/// doesn't exist where none does any more.
+/// doesn't exist where there was none before it.
 fn entry(r: &SlotReference, places: &Places) -> H264DpbEntry {
     let at = places.of(r.slot);
     H264DpbEntry {

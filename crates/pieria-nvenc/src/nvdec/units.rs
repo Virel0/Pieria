@@ -54,8 +54,9 @@ pub struct Picture {
     pub(crate) intra: bool,
 }
 
-/// The surface that holds each slot's picture: its own number's, but for a frame inferred for a gap
-/// in `frame_num`, which has no samples and is stood in for by another's.
+/// The surface that holds each slot's picture. A frame inferred for a gap in `frame_num` has no
+/// samples: its slot shares the surface of the picture that stands in for it, so a slot's surface
+/// isn't always its own number's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Places([Option<u8>; MOST_SLOTS]);
 
@@ -72,21 +73,20 @@ impl Places {
     /// Has the picture of `from` stand in for the frame inferred in `to`.
     fn stand_in(&mut self, from: u8, to: u8) {
         let at = self.of(from);
-        // The frame before in `to` is gone, but its surface still holds it for those it stands in for.
         if let Some(place) = self.0.get_mut(usize::from(to)) {
             *place = at;
         }
     }
 
-    /// Has `slot`'s surface hold its own picture, which it's decoded into: what it stood in for before
-    /// has nothing now.
-    pub(crate) fn decoded(&mut self, slot: u8) {
-        for place in self.0.iter_mut().filter(|p| **p == Some(slot)) {
-            *place = None;
-        }
-        if let Some(place) = self.0.get_mut(usize::from(slot)) {
-            *place = Some(slot);
-        }
+    /// The surface to decode a new picture of `slot` into, of a decoder's `surfaces`: the slot's own
+    /// number's, or the first free one where another slot still needs that. One is always free, as the
+    /// slots are no more than the surfaces and the others hold at most one each.
+    pub(crate) fn decoded(&mut self, slot: u8, surfaces: u8) -> Option<u8> {
+        *self.0.get_mut(usize::from(slot))? = None;
+        let free = |surface: &u8| *surface < surfaces && !self.0.contains(&Some(*surface));
+        let at = std::iter::once(slot).chain(0..surfaces).find(free);
+        *self.0.get_mut(usize::from(slot))? = at;
+        at
     }
 }
 
@@ -196,9 +196,13 @@ impl<F: Front> UnitDecoder<F> {
                     let Some(s) = self.session.as_mut() else {
                         continue;
                     };
+                    let surface = s
+                        .places
+                        .of(slot)
+                        .ok_or(Error::Driver("a picture to put out that no surface holds"))?;
                     let [x, y, w, h] = s.format.crop;
                     let due = Due {
-                        slot,
+                        slot: surface,
                         origin: [x, y],
                         size: [w, h],
                         order,
@@ -285,8 +289,12 @@ impl Session {
                     .to_owned(),
             ));
         }
-        let slot = job.slot();
-        self.places.decoded(slot);
+        let slot = self
+            .places
+            .decoded(job.slot(), self.format.slots)
+            .ok_or(Error::Driver(
+                "a picture of a slot the decoder doesn't have",
+            ))?;
         let p = job.picture(&self.places)?;
         // A surface about to be decoded into again has the status of its last decode read
         // first.
@@ -312,7 +320,10 @@ impl Session {
 /// Checks `job` against NVDEC's surfaces, each slot's picture its own, as the driver's call would.
 pub(super) fn check<J: Unit>(job: &J) -> Result<(), Error> {
     let mut places = Places::new();
-    (0..job.format().slots).for_each(|slot| places.decoded(slot));
+    let slots = job.format().slots;
+    for slot in 0..slots {
+        places.decoded(slot, slots);
+    }
     let (bitstream, offsets) = job.data();
     let slices = u32::try_from(offsets.len()).map_err(|_| Error::Driver("too many slices"))?;
     if !super::starts_inside(offsets, slices, bitstream.len()) {

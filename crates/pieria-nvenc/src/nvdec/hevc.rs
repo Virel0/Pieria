@@ -59,6 +59,8 @@ impl Unit for Job {
         (&self.bitstream, &self.slice_offsets)
     }
 
+    /// The front end infers no frames, naming a stored picture for each missing one itself, so each
+    /// slot's picture is on the surface of its own number.
     fn picture(&self, _: &Places) -> Result<Picture, Error> {
         Ok(Picture {
             codec: Params::Hevc(Box::new(parameters(self)?)),

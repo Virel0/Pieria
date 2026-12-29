@@ -29,9 +29,9 @@ fn jobs(name: &str) -> Vec<Job> {
 /// `job`'s parameters where every slot holds its own picture but `missing`, which holds none.
 fn laid_out(job: &Job, missing: &[u8]) -> H264PicParams {
     let mut places = Places::new();
-    (0..job.format.slots)
-        .filter(|s| !missing.contains(s))
-        .for_each(|s| places.decoded(s));
+    for slot in (0..job.format.slots).filter(|s| !missing.contains(s)) {
+        assert_eq!(places.decoded(slot, job.format.slots), Some(slot));
+    }
     parameters(job, &places).unwrap()
 }
 

@@ -45,3 +45,14 @@ ffmpeg -hide_banner -loglevel error -y -bitexact -i ../../../pieria-gpu/tests/fi
   -c copy -bsf:v h264_metadata=crop_left=8:crop_right=8:crop_top=4:crop_bottom=12 h264-window-160x128.h264
 ffmpeg -hide_banner -loglevel error -i h264-window-160x128.h264 -fps_mode passthrough \
   -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > h264-window-160x128.crc
+
+# One reference and no B pictures, picture 6 dropped: the picture after the gap in frame_num goes into
+# the slot of the picture that stands in for the missing one, which it refers to.
+ffmpeg -hide_banner -loglevel error -y -bitexact -f lavfi -i testsrc2=size=176x144:rate=24 \
+  -frames:v 12 -pix_fmt yuv420p -c:v libx264 -threads 1 -x264-params ref=1:bframes=0:slices=1 \
+  -bsf:v 'filter_units=remove_types=6' whole.h264
+ffmpeg -hide_banner -loglevel error -y -bitexact -i whole.h264 -c copy \
+  -bsf:v "noise=drop='eq(n\,6)'" h264-lost-176x144.h264
+rm whole.h264
+ffmpeg -hide_banner -loglevel error -i h264-lost-176x144.h264 -fps_mode passthrough \
+  -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > h264-lost-176x144.crc
