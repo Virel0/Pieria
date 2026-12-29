@@ -53,3 +53,15 @@ fn every_window_of_a_small_plane_reads_and_writes_within_it() {
         }
     }
 }
+
+#[test]
+fn a_window_of_wider_samples_counts_in_samples() {
+    let mut p: Vec<u16> = (0..100).map(|i| 1000 + i).collect();
+    assert!(Window::<8, 4, u16>::over(&mut p, 33, 20).is_none());
+    let mut w = Window::<8, 4, u16>::over(&mut p, 32, 20).unwrap();
+    assert_eq!(w.row(3), [1092, 1093, 1094, 1095, 1096, 1097, 1098, 1099]);
+    assert_eq!(w.row(4), [0; 8]);
+    w.put(1, 6, [7, 8]);
+    w.put(1, 7, [9, 9]);
+    assert_eq!(p[57..61], [1057, 7, 8, 1060]);
+}

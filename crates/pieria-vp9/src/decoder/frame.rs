@@ -426,6 +426,7 @@ impl Decoder {
                 coded: Box::new(coded),
                 grid,
                 scaled,
+                rows: self.pools.rows.clone(),
             }))
         } else {
             let size = [mi_rows, mi_cols];

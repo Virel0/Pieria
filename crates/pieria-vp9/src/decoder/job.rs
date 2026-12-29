@@ -3,12 +3,12 @@
 //! frames predicted from it needn't wait for the whole of it.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use pieria_headers::vp9::FrameHeader;
 
 use super::Stored;
-use super::coded::{Reader, Row};
+use super::coded::{Reader, Row, Rows};
 use super::frame::Kept;
 use crate::grid::Grid;
 use crate::inter::Scale;
@@ -23,15 +23,15 @@ pub(crate) enum Symbols {
     Read(Grid, Vec<Tape>),
     /// To be read on this thread, a row before it is reconstructed.
     Unread(Box<Reader>),
-    /// Coming from the thread that reads them, a row at a time; the rows go back to it, for their
-    /// buffers.
-    Coming(Receiver<Row>, Sender<Row>),
+    /// Coming from the thread that reads them, a row at a time, and where the rows go once they
+    /// are reconstructed.
+    Coming(Receiver<Row>, Rows),
 }
 
 /// What a worker does.
 pub(crate) enum Work {
     /// Reads a frame's symbols.
-    Read(Box<Reader>, SyncSender<Row>, Receiver<Row>),
+    Read(Box<Reader>, SyncSender<Row>),
     /// Reconstructs a frame.
     Rebuild(Box<Job>),
 }
@@ -40,7 +40,7 @@ impl Work {
     /// Does it.
     pub(crate) fn run(self) {
         match self {
-            Self::Read(reader, to, back) => reader.run(&to, &back),
+            Self::Read(reader, to) => reader.run(&to),
             Self::Rebuild(job) => job.run(),
         }
     }
@@ -68,10 +68,9 @@ impl Job {
             return (None, Work::Rebuild(Box::new(self)));
         };
         let (to, coming) = sync_channel(AHEAD);
-        let (give, back) = channel();
-        let symbols = Symbols::Coming(coming, give);
+        let symbols = Symbols::Coming(coming, reader.rows.clone());
         let rebuild = Work::Rebuild(Box::new(Self { symbols, ..self }));
-        (Some(Work::Read(reader, to, back)), rebuild)
+        (Some(Work::Read(reader, to)), rebuild)
     }
 }
 
@@ -121,16 +120,17 @@ impl Job {
             }
             Symbols::Unread(reader) => {
                 let mut reading = reader.coded.read(&reader.h, &reader.grid);
-                let mut read = Row::like(&reader.grid);
+                let mut read = reader.rows.take(&reader.grid);
                 for row in rows {
                     reader.row(&mut reading, &mut read, row);
                     frame.row(&read.grid, (&read.tapes, 0), row);
                 }
+                reader.rows.give(read);
             }
-            Symbols::Coming(coming, back) => {
+            Symbols::Coming(coming, free) => {
                 for (row, read) in rows.zip(coming) {
                     frame.row(&read.grid, (&read.tapes, 0), row);
-                    let _ = back.send(read);
+                    free.give(read);
                 }
             }
         }

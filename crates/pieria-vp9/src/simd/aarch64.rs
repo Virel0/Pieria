@@ -1,19 +1,22 @@
 //! aarch64: NEON, which every aarch64 processor has; checked for at run time all the same.
 
 use std::arch::aarch64::{
-    int16x8_t, int32x4_t, vaddq_s16, vaddq_s32, vandq_s16, vbslq_s16, vcgtq_s16, vcombine_s16,
-    vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_u8, vld1q_s32, vld1q_u16, vmaxq_s16, vmaxvq_u16,
-    vminq_s16, vminvq_u16, vmlal_high_n_s16, vmlal_n_s16, vmovl_high_s16, vmovl_s16, vmovl_u8,
-    vmovn_s32, vmovn_u16, vmull_high_n_s16, vmull_n_s16, vorrq_s16, vreinterpretq_s16_u16,
-    vreinterpretq_s16_u64, vreinterpretq_u16_s16, vreinterpretq_u32_s16, vreinterpretq_u64_u32,
-    vshlq_s16, vshlq_u16, vshrn_high_n_s32, vshrn_n_s32, vst1_u8, vst1q_s32, vst1q_u16, vsubq_s16,
-    vsubq_s32, vtrn1q_s16, vtrn1q_u32, vtrn1q_u64, vtrn2q_s16, vtrn2q_u32, vtrn2q_u64,
+    int16x8_t, int32x4_t, vabsq_s16, vaddq_s16, vaddq_s32, vandq_s16, vbslq_s16, vcgtq_s16,
+    vcombine_s16, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_u8, vld1q_s32, vld1q_u16, vmaxq_s16,
+    vmaxvq_u16, vminq_s16, vminvq_u16, vmlal_high_n_s16, vmlal_n_s16, vmovl_high_s16, vmovl_s16,
+    vmovl_u8, vmovn_s32, vmovn_u16, vmull_high_n_s16, vmull_n_s16, vorrq_s16,
+    vreinterpretq_s16_u16, vreinterpretq_s16_u64, vreinterpretq_u16_s16, vreinterpretq_u32_s16,
+    vreinterpretq_u64_u32, vshlq_s16, vshlq_u16, vshrn_high_n_s32, vshrn_n_s32, vst1_u8, vst1q_s32,
+    vst1q_u16, vsubq_s16, vsubq_s32, vtrn1q_s16, vtrn1q_u32, vtrn1q_u64, vtrn2q_s16, vtrn2q_u32,
+    vtrn2q_u64,
 };
 
 pub(crate) mod bytes;
 pub(crate) mod taps;
 
-use super::{Both, Job, Lanes, Work};
+#[cfg(any(test, feature = "twins"))]
+use super::Work;
+use super::{Both, Job, Lanes};
 use crate::transform::num::Num;
 
 /// That the processor has NEON: nothing but asking it ([`Neon::ask`]) makes one, as the
@@ -113,6 +116,12 @@ impl Lanes for Words {
     fn minus(self, other: Self) -> Self {
         // SAFETY: as in `splat`.
         Self(unsafe { vsubq_s16(self.0, other.0) }, self.1)
+    }
+
+    #[inline(always)]
+    fn apart(self, other: Self) -> Self {
+        // SAFETY: as in `splat`.
+        Self(unsafe { vabsq_s16(self.minus(other).0) }, self.1)
     }
 
     #[inline(always)]
@@ -225,6 +234,7 @@ impl Lanes for Words {
 }
 
 /// [`super::work`].
+#[cfg(any(test, feature = "twins"))]
 #[target_feature(enable = "neon")]
 pub(super) fn work<W: Work>(work: W, has: Neon) {
     work.run::<Words>(has);

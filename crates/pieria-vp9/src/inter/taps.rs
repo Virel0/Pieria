@@ -1,7 +1,7 @@
 //! The interpolation filters' sums (8.5.2.4): each sample made from eight, one for each tap,
-//! as the specification words it ([`worded`]), and for samples of 8 bits in the 16 bits
-//! the vector code adds them in ([`plain`]; [`super::walk`] has the vector code's way over
-//! a block).
+//! as the specification words it ([`worded`]), and as the vector code adds them: for samples of
+//! 8 bits in 16 bits ([`plain`]), for those above in 32 ([`by_rows`]). [`super::walk`] has the
+//! vector code's way over a block.
 //!
 //! The sum of eight samples of 8 bits times their taps runs from about -14,000 to 46,500,
 //! more than 16 bits hold with a sign; started 16,384 up it stays within 16 bits without
@@ -46,8 +46,9 @@ pub(crate) fn worded<T: Sample>(block: Block<'_, T>, max: i32) {
     }
 }
 
-/// The same sums a row at a time, each tap's products added over the row, which a compiler
-/// turns into vector instructions of 32 bits: what samples above 8 bits are filtered with.
+/// The same sums a row at a time, each tap's products added over the row in 32 bits: the
+/// twin of the vector code for samples above 8 bits, which a compiler turns into vector
+/// instructions too, though slower ones.
 pub(crate) fn by_rows<T: Sample>(block: Block<'_, T>, max: i32) {
     let [w, h] = block.size;
     let mut sums = [0i32; 64];
@@ -93,6 +94,20 @@ pub(crate) fn plain_row(row: &[u8], step: usize, taps: &[i16; 8], out: &mut [u8]
             sum = sum.wrapping_add(sample.wrapping_mul(tap as u16));
         }
         *out = (sum >> 7).saturating_sub(128).min(255) as u8;
+    }
+}
+
+/// One row of the sums for samples above 8 bits, a place at a time: `out`, held to `max`,
+/// from the samples of `row` `step` apart.
+#[inline]
+pub(crate) fn wide_row(row: &[u16], step: usize, taps: &[i16; 8], max: i32, out: &mut [u16]) {
+    for (x, out) in out.iter_mut().enumerate() {
+        let mut sum = 64;
+        for (k, &tap) in taps.iter().enumerate() {
+            let sample = row.get(x + k * step).copied().unwrap_or(0);
+            sum += i32::from(sample) * i32::from(tap);
+        }
+        *out = (sum >> 7).clamp(0, max) as u16;
     }
 }
 
@@ -233,6 +248,52 @@ mod tests {
             worded(block(&mut wanted), 255);
             crate::simd::eight_tap(block(&mut vector));
             super::plain(block(&mut plain));
+            assert_eq!(vector, plain, "round {round}: {size:?}, step {step}");
+            assert_eq!(plain, wanted, "round {round}: {size:?}, step {step}");
+        }
+    }
+
+    #[test]
+    fn samples_above_8_bits_are_filtered_as_worded() {
+        // Rows that end with the block and rows much wider, at 10 and 12 bits, every sample
+        // of the block's surroundings left alone.
+        let mut seed = 0x71DE_5A3B_1E5D_0A7Cu64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as usize
+        };
+        for round in 0..if cfg!(miri) { 16 } else { 4000 } {
+            let max = [1023, 4095][next() % 2];
+            let size = [
+                [4, 8, 16, 32, 64, 5][next() % 6],
+                [4, 8, 16, 32, 64, 3][next() % 6],
+            ];
+            let stride = size[0] + [0, 16][next() % 2];
+            let step = [1, stride][round % 2];
+            let rows = size[1] + if step == 1 { 0 } else { 7 };
+            let short = if step == 1 { 7 } else { 0 };
+            let src: Vec<u16> = (0..stride * rows + short)
+                .map(|_| [0, max, next() as u16 & max, 512][(next() % 4) & (round / 2 % 4)])
+                .collect();
+            let taps = &SUBPEL_FILTERS[next() % 4][next() % 16];
+            let out_stride = size[0] + 40;
+            let block = |out| Block {
+                src: &src,
+                src_stride: stride,
+                step,
+                taps,
+                out,
+                out_stride,
+                size,
+            };
+            let len = out_stride * size[1];
+            let (mut wanted, mut vector, mut plain) =
+                (vec![7u16; len], vec![7u16; len], vec![7u16; len]);
+            worded(block(&mut wanted), i32::from(max));
+            crate::simd::eight_tap_wide(block(&mut vector), i32::from(max));
+            super::by_rows(block(&mut plain), i32::from(max));
             assert_eq!(vector, plain, "round {round}: {size:?}, step {step}");
             assert_eq!(plain, wanted, "round {round}: {size:?}, step {step}");
         }

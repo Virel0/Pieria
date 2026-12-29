@@ -29,6 +29,8 @@ pub(crate) trait Lanes: Copy {
     fn plus(self, other: Self) -> Self;
     /// The differences, wrapping.
     fn minus(self, other: Self) -> Self;
+    /// How far apart each two are, as signed numbers no more than 32,767 apart.
+    fn apart(self, other: Self) -> Self;
     /// The larger of each two, as signed numbers.
     fn larger(self, other: Self) -> Self;
     /// The smaller of each two, as signed numbers.
@@ -79,6 +81,11 @@ impl Lanes for [i16; 8] {
     #[inline(always)]
     fn minus(self, other: Self) -> Self {
         zip(self, other, i16::wrapping_sub)
+    }
+
+    #[inline(always)]
+    fn apart(self, other: Self) -> Self {
+        zip(self, other, |a, b| a.wrapping_sub(b).wrapping_abs())
     }
 
     #[inline(always)]
@@ -210,7 +217,9 @@ pub(crate) trait Work {
     fn run<N: Num>(self, has: N::Has);
 }
 
-/// Runs `work` on registers of eight numbers if the processor has them, on arrays otherwise.
+/// Runs `work`, for the tests, on registers of eight numbers if the processor has them, on arrays
+/// otherwise.
+#[cfg(any(test, feature = "twins"))]
 pub(crate) fn work<W: Work>(work: W) {
     #[cfg(target_arch = "x86_64")]
     if let Some(has) = x86::Sse41::ask() {
@@ -226,6 +235,7 @@ pub(crate) fn work<W: Work>(work: W) {
 }
 
 /// [`work`] in plain Rust.
+#[cfg(any(test, feature = "twins"))]
 pub(crate) fn work_twin<W: Work>(work: W) {
     work.run::<[i16; 8]>(());
 }
@@ -275,4 +285,22 @@ pub(crate) fn eight_tap(block: Block<'_, u8>) {
         return unsafe { aarch64::taps::run(block, has) };
     }
     taps::plain(block);
+}
+
+/// The interpolation filters' sums for a block of samples above 8 bits, of 15 bits at most,
+/// held to `max` ([`crate::inter::taps`]), eight places at once where the processor has the
+/// instructions.
+#[inline]
+pub(crate) fn eight_tap_wide(block: Block<'_, u16>, max: i32) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(has) = x86::Sse41::ask() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { x86::taps::wide::run(block, max, has) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { aarch64::taps::wide::run(block, max, has) };
+    }
+    taps::by_rows(block, max);
 }

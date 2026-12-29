@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 
 use pieria_core::{Error, Limits};
 
-use crate::util::at;
+use crate::tile::BLOCK_8X8;
+use crate::util::{at, put};
 
 /// A motion vector: its row, then its column, in eighths of a sample.
 pub(crate) type Mv = [i16; 2];
@@ -35,9 +36,14 @@ pub(crate) struct Mi {
     pub(crate) ref_frame: [i8; 2],
     /// `SubModes`, of an intra block.
     pub(crate) sub_modes: [u8; 4],
-    /// `SubMvs`, by 4x4 block then by reference list; the last is `Mvs`.
-    pub(crate) mv: [[Mv; 2]; 4],
+    /// `Mvs`: the motion vectors of its last 4x4 block, by reference list. Those of the others
+    /// are its [`SubMvs`].
+    pub(crate) mv: [Mv; 2],
 }
+
+/// `SubMvs` of a block smaller than 8 by 8, by 4x4 block then by reference list. They are kept apart
+/// from [`Mi`], as few blocks need them.
+pub(crate) type SubMvs = [[Mv; 2]; 4];
 
 impl Mi {
     /// Whether the block is predicted from another frame.
@@ -53,7 +59,7 @@ impl Mi {
     pub(crate) fn moved(&self) -> Moved {
         Moved {
             ref_frame: self.ref_frame,
-            mv: self.mv[3],
+            mv: self.mv,
         }
     }
 }
@@ -122,8 +128,20 @@ pub(crate) struct Column {
     /// The row of blocks `cells` start with: 0, or that of the row of superblocks held.
     first: usize,
     cells: Vec<Mi>,
-    /// The [`ABOVE`] rows of blocks above those, if they aren't the frame's first.
-    above: Vec<Mi>,
+    /// The motion vectors of the blocks of `cells` smaller than 8 by 8; of the others, whatever was
+    /// there.
+    split: Vec<SubMvs>,
+    /// The rows of blocks above those, if they aren't the frame's first.
+    above: Rows,
+}
+
+/// The last rows of blocks of a row of superblocks, by which the one below is read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Rows {
+    /// [`ABOVE`] rows of blocks.
+    cells: Vec<Mi>,
+    /// The motion vectors of the last row's blocks smaller than 8 by 8.
+    split: Vec<SubMvs>,
 }
 
 /// How many rows of blocks above a row of superblocks its symbols are read by: motion vectors are
@@ -142,35 +160,66 @@ impl Column {
             Some(row) => self.cells.get(row * width + col - self.start),
             None => {
                 let row = (row + ABOVE).checked_sub(self.first)?;
-                self.above.get(row * width + col - self.start)
+                self.above.cells.get(row * width + col - self.start)
             }
         }
     }
 
+    /// The motion vectors of the 4x4 blocks of `mi`, which [`Column::get`] gave for (`row`, `col`):
+    /// of a block of the rows held, or of the row above them.
+    #[inline]
+    pub(crate) fn sub_mvs(&self, row: usize, col: usize, mi: &Mi) -> SubMvs {
+        if usize::from(mi.size) >= BLOCK_8X8 {
+            return [mi.mv; 4];
+        }
+        let Some(x) = col.checked_sub(self.start) else {
+            return [mi.mv; 4];
+        };
+        let found = match row.checked_sub(self.first) {
+            Some(row) => self.split.get(row * (self.end - self.start) + x),
+            None => self.above.split.get(x),
+        };
+        found.copied().unwrap_or([mi.mv; 4])
+    }
+
     /// Copies the rows of blocks the row of superblocks below is read by into `below`.
-    pub(crate) fn keep_last(&self, below: &mut Vec<Mi>) {
+    pub(crate) fn keep_last(&self, below: &mut Rows) {
         let width = self.end - self.start;
         let from = self.cells.len().saturating_sub(ABOVE * width);
-        below.clear();
-        below.extend_from_slice(self.cells.get(from..).unwrap_or_default());
+        below.cells.clear();
+        let last = self.cells.get(from..).unwrap_or_default();
+        below.cells.extend_from_slice(last);
+        let from = self.split.len().saturating_sub(width);
+        below.split.clear();
+        let last = self.split.get(from..).unwrap_or_default();
+        below.split.extend_from_slice(last);
     }
 
     /// Makes room for the row of superblocks `sb_row`, whose rows above are `above`.
-    pub(crate) fn start_row(&mut self, sb_row: usize, above: &mut Vec<Mi>) {
+    pub(crate) fn start_row(&mut self, sb_row: usize, above: &mut Rows) {
         self.first = sb_row * 8;
         self.cells.fill(Mi::default());
         std::mem::swap(&mut self.above, above);
     }
 
-    /// Writes `mi` to the `w` by `h` blocks from (`row`, `col`), as far as the column holds
-    /// them.
-    pub(crate) fn fill(&mut self, row: usize, col: usize, [w, h]: [usize; 2], mi: &Mi) {
+    /// Writes `mi`, whose 4x4 blocks have the motion vectors `sub`, to the `w` by `h` blocks from
+    /// (`row`, `col`), as far as the column holds them.
+    pub(crate) fn fill(
+        &mut self,
+        [row, col]: [usize; 2],
+        [w, h]: [usize; 2],
+        mi: &Mi,
+        sub: &SubMvs,
+    ) {
         let width = self.end - self.start;
         let Some(x) = col.checked_sub(self.start) else {
             return;
         };
         let w = w.min(width.saturating_sub(x));
         let row = row.saturating_sub(self.first);
+        if usize::from(mi.size) < BLOCK_8X8 && w > 0 {
+            put(&mut self.split, row * width + x, *sub);
+        }
         for cells in self.cells.chunks_exact_mut(width.max(1)).skip(row).take(h) {
             if let Some(cells) = cells.get_mut(x..x + w) {
                 cells.fill(*mi);
@@ -207,7 +256,7 @@ impl Grid {
     ) -> Result<Self, Error> {
         let bytes = (held as u64)
             .saturating_mul(cols as u64)
-            .saturating_mul(size_of::<Mi>() as u64);
+            .saturating_mul((size_of::<Mi>() + size_of::<SubMvs>()) as u64);
         limits.allocation(bytes, 0)?;
         let mut of_sb = vec![0u8; cols.div_ceil(8)];
         let mut columns = Vec::new();
@@ -222,7 +271,8 @@ impl Grid {
                 end,
                 first: 0,
                 cells: vec![Mi::default(); held * (end - start)],
-                above: Vec::new(),
+                split: vec![SubMvs::default(); held * (end - start)],
+                above: Rows::default(),
             });
         }
         Ok(Self {
@@ -231,6 +281,14 @@ impl Grid {
             columns,
             of_sb,
         })
+    }
+
+    /// Whether `other` has its size, its tile columns and as many rows held.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        let held = |c: &Column| (c.start, c.end, c.cells.len());
+        let columns = self.columns.iter().map(held);
+        [self.rows, self.cols] == [other.rows, other.cols]
+            && columns.eq(other.columns.iter().map(held))
     }
 
     /// Every block held.

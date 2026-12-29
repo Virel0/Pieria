@@ -11,13 +11,16 @@ use std::arch::x86_64::{
 };
 
 use super::Sse41;
-use crate::inter::taps::{Block, START, plain};
-use crate::inter::walk::{Down, Sums, walk};
+use crate::inter::taps::{Block, START, plain, plain_row};
+use crate::inter::walk::{Down, Places, Sums, walk};
 
-/// The taps of a filter, two to each 16 bits, the first of them in the low byte. The last
-/// field says the processor has SSE4.1, which every function here needs.
+pub(crate) mod wide;
+
+/// The taps of a filter, two to each 16 bits, the first of them in the low byte. The next
+/// field says the processor has SSE4.1, which every function here needs, and the last holds the
+/// taps as they came.
 #[derive(Clone, Copy)]
-struct Taps([__m128i; 4], Sse41);
+struct Taps([__m128i; 4], Sse41, [i16; 8]);
 
 /// The samples the sums stand for: `Round2`, less what the sums started above, held to a
 /// byte. Two registers of eight sums give sixteen samples.
@@ -56,7 +59,7 @@ fn half(v: __m128i) -> [u8; 8] {
 /// want them, so the places come in two registers, the even ones and the odd ones.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn sixteen(Taps(taps, _): Taps, from: &[u8; 23]) -> [u8; 16] {
+fn sixteen(Taps(taps, ..): Taps, from: &[u8; 23]) -> [u8; 16] {
     let even = sums(
         taps,
         [
@@ -93,7 +96,7 @@ fn part<const K: usize>(from: &[u8; 23]) -> &[u8; 16] {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn eight(Taps(taps, _): Taps, from: &[u8; 16]) -> [u8; 8] {
+fn eight(Taps(taps, ..): Taps, from: &[u8; 16]) -> [u8; 8] {
     let all = load(from);
     let twos = _mm_setr_epi8(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8);
     let (s0, s2) = (all, _mm_srli_si128::<2>(all));
@@ -108,6 +111,14 @@ fn eight(Taps(taps, _): Taps, from: &[u8; 16]) -> [u8; 8] {
         ],
     );
     half(finish(sums, sums))
+}
+
+impl Places for Taps {
+    type Sample = u8;
+
+    fn plain_row(self, row: &[u8], step: usize, out: &mut [u8]) {
+        plain_row(row, step, &self.2, out);
+    }
 }
 
 impl Sums for Taps {
@@ -172,5 +183,5 @@ pub(crate) fn run(block: Block<'_, u8>, has: Sse41) {
         pair(t[4], t[5]),
         pair(t[6], t[7]),
     ];
-    walk(Taps(pairs, has), block);
+    walk(Taps(pairs, has, *t), block);
 }

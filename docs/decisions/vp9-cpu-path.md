@@ -26,9 +26,10 @@ for it but for what is below.
 - **Where it differs from the GPU path:** decoding also starts at an intra-only frame, which the
   GPU path passes over up to the next key frame.
 - **`trickplay`** decodes only the key frames it shows, each alone, filtered as they are for
-  every other job. **`black-frames`** decodes every frame of its window: a VP9 frame leaves
-  probabilities, motion vectors and a segmentation map to the next one even where no later
-  picture is predicted from it, so none is left out. The one picture a second it measures is the
+  every other job. **`black-frames`** leaves out the frames between the last one
+  it measures and the next key frame (decided 2026-12-28, `black-frames.md`), and decodes every
+  other: a VP9 frame leaves probabilities, motion vectors and a segmentation map to the next one
+  even where no later picture is predicted from it. The one picture a second it measures is the
   only one read out (`Decoder::set_wanted`, as VA-API's decoders have it), and where its grey is
   the luma alone, which is where the file's own colour description names no matrix or full range
   (`black-frames.md`), the decoder leaves the chroma out (`Decoder::set_luma_only`): no luma
@@ -48,11 +49,12 @@ timing, read-ahead, scaling and grey stay the ones checked for the other decoder
 for a driver seen to decode it exactly, not for any GPU, because `auto` already refused every
 other driver, and a refusal is all the processor's decoder replaces.
 
-Against ffmpeg (`docs/benchmarks/2026-12-28-vp9-cpu-faster.md`), previews take a sixteenth of its
-time or less, on an aarch64 machine and on a low-power x86-64 one. The credits search takes 0.83
-and 0.99 times it, but 1.31 on x86-64 for a file that names a colour matrix, and a transcode to 720
-lines of H.264 1.10 and 0.98 times. A host that must not lose time can still leave those last two
-cases to ffmpeg where no GPU decodes VP9.
+Against ffmpeg (`docs/benchmarks/2026-12-28-vp9-cpu-ten-bits.md`), the credits search takes 0.76
+times its wall time on a low-power x86-64 machine, at 8 and at 10 bits, but 1.03 for a file that
+names a colour matrix, and a transcode to 720 lines of H.264 0.95 times. Previews take a sixteenth of
+its time or less there and on an aarch64 machine (`2026-12-28-vp9-cpu-faster.md`). A plain decode
+still takes 1.03 times ffmpeg's at 8 bits and 1.11 at 10 there. A host that must not lose time can
+leave a search of files that name a matrix to ffmpeg where no GPU decodes VP9.
 
 Checked: every frame of 36 committed streams at 8 and 10 bits through the shared interface has
 libvpx's checksum, on 1 and 3 threads. Formats, counts, orders and tags equal those of the GPU

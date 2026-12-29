@@ -14,13 +14,15 @@ use std::arch::aarch64::{
 };
 
 use super::Neon;
-use crate::inter::taps::{Block, START, plain};
-use crate::inter::walk::{Down, Sums, down, walk};
+use crate::inter::taps::{Block, START, plain, plain_row};
+use crate::inter::walk::{Down, Places, Sums, down, walk};
 
-/// The taps of a filter, and what the sums start at. The last field says the processor
-/// has NEON, which every function here needs.
+pub(crate) mod wide;
+
+/// The taps of a filter, and what the sums start at. The next field says the processor
+/// has NEON, which every function here needs, and the last holds the taps as they came.
 #[derive(Clone, Copy)]
-struct Taps([int8x8_t; 8], int16x8_t, Neon);
+struct Taps([int8x8_t; 8], int16x8_t, Neon, [i16; 8]);
 
 /// The samples the sums stand for: `Round2`, less what the sums started above, held to a
 /// byte.
@@ -44,7 +46,7 @@ fn load(from: &[u8; 16]) -> int8x16_t {
 /// wait for the one before.
 #[inline]
 #[target_feature(enable = "neon")]
-fn sums(Taps(taps, start, _): Taps, [a, b, c, d, e, f, g, h]: [int8x8_t; 8]) -> uint8x8_t {
+fn sums(Taps(taps, start, ..): Taps, [a, b, c, d, e, f, g, h]: [int8x8_t; 8]) -> uint8x8_t {
     let [ta, tb, tc, td, te, tf, tg, th] = taps;
     let even = vmlal_s8(vmlal_s8(start, a, ta), c, tc);
     let even = vmlal_s8(vmlal_s8(even, e, te), g, tg);
@@ -73,6 +75,14 @@ fn one(taps: Taps, s: [int8x8_t; 8]) -> [u8; 8] {
     // SAFETY: the array holds the 8 bytes written.
     unsafe { vst1_u8(made.as_mut_ptr(), sums(taps, s)) };
     made
+}
+
+impl Places for Taps {
+    type Sample = u8;
+
+    fn plain_row(self, row: &[u8], step: usize, out: &mut [u8]) {
+        plain_row(row, step, &self.3, out);
+    }
 }
 
 impl Sums for Taps {
@@ -183,5 +193,5 @@ pub(crate) fn run(block: Block<'_, u8>, has: Neon) {
     let sum: i16 = block.taps.iter().sum();
     let start = vdupq_n_s16((START as i16).wrapping_add(sum.wrapping_mul(128)));
     let taps = block.taps.map(|tap| vdup_n_s8(tap as i8));
-    walk(Taps(taps, start, has), block);
+    walk(Taps(taps, start, has, *block.taps), block);
 }

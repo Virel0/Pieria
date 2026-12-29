@@ -1,6 +1,6 @@
-//! The end of an H.264 group of pictures that a window measures nothing in: from the frame
+//! The end of an H.264 or VP9 group of pictures that a window measures nothing in: from the frame
 //! after the last one measured before an IDR picture (or before the stream's end) up to that
-//! picture, every frame is left out, reference frames too, when H.264 is decoded on the
+//! picture, every frame is left out, reference frames too, when the stream is decoded on the
 //! processor. Nothing measured can be decoded from them: an IDR picture marks every picture
 //! before it unused for reference (ITU-T H.264, 8.2.5.1) and, where it doesn't set
 //! `no_output_of_prior_pics_flag`, puts out the pictures still waiting before itself (C.4.4),
@@ -17,12 +17,18 @@
 //! non-IDR frame, so it is left out like any other frame between the last one measured and a
 //! later IDR picture, and kept, with the frames before it, where something after it up to the
 //! IDR picture may be measured.
+//!
+//! A VP9 key frame ends a group as an IDR picture does: it is stored in every reference slot and
+//! resets the probabilities, segmentation and loop filter deltas a frame takes from those before
+//! it (VP9 bitstream specification, 7.2 and 8.2), and no picture waits to be put out past it. The
+//! frames left out before it are chunks that show one frame each and whose headers read.
 
 use pieria_core::Limits;
 use pieria_headers::h264::{
     Pps, RefPicMarking, Sps, parse_picture, parse_sequence, parse_slice_header, picture_ids,
     slice_pps_id,
 };
+use pieria_headers::vp9::{Frame, Stream, frames};
 
 /// NAL unit types (table 7-1).
 const NON_IDR: u8 = 1;
@@ -39,16 +45,17 @@ const HEADER_BYTES: usize = 1024;
 /// What a frame is, for leaving out the end of a group of pictures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// An IDR picture that puts out the pictures waiting before it: nothing after it is
-    /// decoded from a frame before it.
+    /// An IDR picture that puts out the pictures waiting before it, or a VP9 key frame: nothing
+    /// after it is decoded from a frame before it.
     Idr,
-    /// Slices of non-IDR frame pictures and units the decoder passes over: frames that may be
-    /// left out together, up to an IDR picture.
+    /// Slices of non-IDR frame pictures and units the decoder passes over, or a VP9 chunk that
+    /// shows one frame: frames that may be left out together, up to an IDR picture.
     Plain,
     /// A field picture, which pairs with the picture before or after it.
     Field,
     /// Anything else: parameter sets, data partitions, an IDR picture that drops the pictures
-    /// waiting, or slices whose headers don't read.
+    /// waiting, slices whose headers don't read, or a VP9 chunk that doesn't read or doesn't
+    /// show one frame.
     Other,
 }
 
@@ -202,11 +209,42 @@ impl Sets {
     }
 }
 
+/// What VP9 chunk `data`, the next in decoding order after those `stream` read, is.
+fn vp9_class(stream: &mut Stream, data: &[u8]) -> Class {
+    let Ok(coded) = frames(data) else {
+        stream.lose();
+        return Class::Other;
+    };
+    let (mut key, mut shown) = (false, 0);
+    for (n, frame) in coded.into_iter().enumerate() {
+        match stream.frame(frame) {
+            Ok(Some(Frame::Decode { header, .. })) => {
+                key |= n == 0 && header.key_frame;
+                shown += u32::from(header.show_frame);
+            }
+            Ok(Some(Frame::Show { .. })) => shown += 1,
+            Ok(None) | Err(_) => return Class::Other,
+        }
+    }
+    match (shown, key) {
+        (1, true) => Class::Idr,
+        (1, false) => Class::Plain,
+        _ => Class::Other,
+    }
+}
+
+/// What tells a stream's frames apart: its headers so far.
+#[derive(Debug)]
+enum Headers {
+    H264(Sets),
+    Vp9(Box<Stream>),
+}
+
 /// Leaving out the end of each group of pictures, as frames go to the decoder in decoding
 /// order.
 #[derive(Debug)]
 pub(crate) struct Tail {
-    pub(crate) sets: Sets,
+    headers: Headers,
     /// Whether frames are being left out up to the next IDR picture (or the end).
     run: bool,
     /// What the last frame that went by was.
@@ -214,16 +252,38 @@ pub(crate) struct Tail {
 }
 
 impl Tail {
-    /// A stream's start, its configuration's parameter sets `config` taken.
+    /// An H.264 stream's start, its configuration's parameter sets `config` taken.
     pub(crate) fn new(limits: &Limits, config: &[Vec<u8>]) -> Self {
         let mut sets = Sets::new(limits);
         for unit in config {
             sets.take(unit);
         }
+        Self::with(Headers::H264(sets))
+    }
+
+    /// A VP9 stream's start.
+    pub(crate) fn vp9() -> Self {
+        Self::with(Headers::Vp9(Box::default()))
+    }
+
+    fn with(headers: Headers) -> Self {
         Self {
-            sets,
+            headers,
             run: false,
             last: Class::Other,
+        }
+    }
+
+    /// What the next frame read, of `units` (one chunk, for VP9), is. Every frame must be shown
+    /// to it, in decoding order.
+    pub(crate) fn classify(&mut self, units: &[&[u8]]) -> Class {
+        match (&mut self.headers, units) {
+            (Headers::H264(sets), _) => sets.classify(units),
+            (Headers::Vp9(stream), [chunk]) => vp9_class(stream, chunk),
+            (Headers::Vp9(stream), _) => {
+                stream.lose();
+                Class::Other
+            }
         }
     }
 

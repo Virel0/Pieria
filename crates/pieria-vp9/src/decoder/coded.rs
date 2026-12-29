@@ -5,7 +5,7 @@
 //! one's blocks, their motion vectors, comes a row at a time ([`Motion`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits};
@@ -14,7 +14,7 @@ use pieria_headers::vp9::FrameHeader;
 use super::frame::FromData;
 use crate::boolean::BoolDecoder;
 use crate::compressed::Modes;
-use crate::grid::{Grid, Mi, Motion, tile_offset};
+use crate::grid::{Grid, Motion, Rows as LastRows, tile_offset};
 use crate::probs::{Counts, Probs};
 use crate::tape::Tape;
 use crate::tile::tokens::TokenCache;
@@ -101,7 +101,7 @@ impl Coded {
         let columns = grid.columns.iter().map(|cells| Side {
             d: None,
             above: Above::new(cells.end - cells.start, f.sub_x),
-            last: Vec::new(),
+            last: LastRows::default(),
             cache: TokenCache::default(),
         });
         Reading {
@@ -119,7 +119,7 @@ struct Side<'a> {
     d: Option<BoolDecoder<'a>>,
     above: Above,
     /// The blocks of the last row the next one's are read by.
-    last: Vec<Mi>,
+    last: LastRows,
     cache: TokenCache,
 }
 
@@ -130,16 +130,17 @@ pub(crate) struct Reader {
     /// The shape of the frame's grid, holding one row of superblocks.
     pub(super) grid: Grid,
     pub(super) scaled: [bool; 3],
+    /// Where the rows to read into come from.
+    pub(super) rows: Rows,
 }
 
 impl Reader {
-    /// Reads every row of the frame, each sent to `to` as it is read; `back` brings rows whose
-    /// buffers are free again. Every row is read even if no one takes them, as the frame after
-    /// needs their motion vectors.
-    pub(super) fn run(&self, to: &SyncSender<Row>, back: &Receiver<Row>) {
+    /// Reads every row of the frame, each sent to `to` as it is read. Every row is read even if no
+    /// one takes them, as the frame after needs their motion vectors.
+    pub(super) fn run(&self, to: &SyncSender<Row>) {
         let mut reading = self.coded.read(&self.h, &self.grid);
         for sb_row in 0..self.grid.rows.div_ceil(8) {
-            let mut row = back.try_recv().unwrap_or_else(|_| Row::like(&self.grid));
+            let mut row = self.rows.take(&self.grid);
             self.row(&mut reading, &mut row, sb_row);
             let _ = to.send(row);
         }
@@ -156,6 +157,7 @@ impl Reader {
 
 /// A row of superblocks whose symbols are read: its blocks, and the coefficients of each tile
 /// column's.
+#[derive(Debug)]
 pub(crate) struct Row {
     pub(crate) grid: Grid,
     pub(crate) tapes: Vec<Tape>,
@@ -163,10 +165,36 @@ pub(crate) struct Row {
 
 impl Row {
     /// Room for a row, the shape of `grid`, which holds one.
-    pub(super) fn like(grid: &Grid) -> Self {
+    fn like(grid: &Grid) -> Self {
         Self {
             grid: grid.clone(),
             tapes: vec![Tape::default(); grid.columns.len()],
+        }
+    }
+}
+
+/// The most rows kept that no frame needs: about as many as a frame of 1080 lines has.
+const MOST_FREE: usize = 16;
+
+/// Rows no frame needs any more, to read the next ones into: those of any frame, the one used last
+/// first, as it is still in the processor's caches.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rows(Arc<Mutex<Vec<Row>>>);
+
+impl Rows {
+    /// A row the shape of `grid`, which holds one.
+    pub(super) fn take(&self, grid: &Grid) -> Row {
+        let free = self.0.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        // One of a shape no longer asked for goes.
+        let free = free.filter(|row| row.grid.is_like(grid));
+        free.unwrap_or_else(|| Row::like(grid))
+    }
+
+    /// Takes a row back.
+    pub(super) fn give(&self, row: Row) {
+        let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if free.len() < MOST_FREE {
+            free.push(row);
         }
     }
 }
