@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
-use crate::object::{AUDIO, DATA, FILE, HEADER, Id, STREAM, VIDEO, WITH_AUDIO, WITH_VIDEO};
+use crate::object::{AUDIO, DATA, FILE, HEADER, Id, STREAM, VIDEO};
 
 /// The packet size of [`File`]'s files.
 pub(crate) const PACKET: usize = 100;
@@ -36,10 +36,10 @@ pub(crate) fn times(size: u64, ms: u64, flags: u32, packet: (u32, u32)) -> Vec<u
     object(FILE, &b)
 }
 
-/// A stream's object from its two identifiers, setup data, data after that, and number.
-pub(crate) fn stream(ids: (Id, Id), setup: &[u8], after: &[u8], number: u16) -> Vec<u8> {
-    let mut b = [ids.0, ids.1].concat();
-    b.extend([0; 8]);
+/// A stream's object from its kind, setup data, data after that, and number.
+pub(crate) fn stream(kind: Id, setup: &[u8], after: &[u8], number: u16) -> Vec<u8> {
+    let mut b = kind.to_vec();
+    b.extend([0; 24]);
     b.extend((setup.len() as u32).to_le_bytes());
     b.extend((after.len() as u32).to_le_bytes());
     b.extend(number.to_le_bytes());
@@ -63,12 +63,13 @@ pub(crate) fn video(number: u16, code: [u8; 4], extra: &[u8]) -> Vec<u8> {
     b.extend(code);
     b.extend([0; 20]);
     b.extend(extra);
-    stream((VIDEO, WITH_VIDEO), &b, &[], number)
+    stream(VIDEO, &b, &[], number)
 }
 
-/// The bytes after an audio stream's setup data, its frames spread over `spread`.
-pub(crate) fn after(spread: u8) -> [u8; 8] {
-    [spread, 1, 0, 1, 0, 1, 0, 0]
+/// The bytes after an audio stream's setup data, its frames stored as `rows` rows of `row` bytes,
+/// read in columns of `piece`.
+pub(crate) fn after(rows: u8, row: u8, piece: u8) -> [u8; 8] {
+    [rows, row, 0, piece, 0, 1, 0, 0]
 }
 
 /// The setup data of 8 kHz mono audio of the format `tag`.
@@ -80,7 +81,7 @@ pub(crate) fn wave(tag: u16) -> Vec<u8> {
 
 /// An audio stream of 16-bit PCM.
 pub(crate) fn audio(number: u16) -> Vec<u8> {
-    stream((AUDIO, WITH_AUDIO), &wave(1), &after(1), number)
+    stream(AUDIO, &wave(1), &after(1, 1, 1), number)
 }
 
 /// A payload: a stream's number and keyframe bit, its frame's number, where in the frame it goes,

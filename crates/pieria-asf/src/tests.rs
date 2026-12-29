@@ -3,7 +3,7 @@
 use pieria_core::{Error, Limits};
 
 use super::*;
-use crate::testing::{PACKET, audio, data, file, header, times, video};
+use crate::testing::{PACKET, audio, data, file, header, object as object_of, times, video};
 
 fn read_all(bytes: &[u8]) -> Result<Asf, Error> {
     read(bytes, &Limits::default())
@@ -41,28 +41,33 @@ fn a_header_without_the_files_times_is_refused() {
 }
 
 #[test]
-fn packets_of_no_size_or_of_several_are_refused() {
+fn packets_need_a_size_and_a_least_one_under_it() {
     let with = |sizes| [header(&[times(0, 1000, 2, sizes)]), data(&[])].concat();
-    assert!(matches!(
-        read_all(&with((0, 0))),
-        Err(Error::Invalid { .. })
-    ));
-    assert!(matches!(
-        read_all(&with((100, 200))),
-        Err(Error::Unsupported { .. })
-    ));
+    for bad in [(0, 0), (101, 100), (100, 0)] {
+        let found = read_all(&with(bad));
+        assert!(matches!(found, Err(Error::Invalid { .. })), "{bad:?}");
+    }
+    assert!(read_all(&with((0, 100))).is_ok());
 }
 
 #[test]
-fn an_object_before_the_data_is_refused() {
+fn an_object_before_the_data_is_passed_over() {
     let whole = file(&[audio(1)], &[]);
     let at = header(&[times(0, 1000, 2, (PACKET as u32, PACKET as u32)), audio(1)]).len();
-    let mut bytes = whole.clone();
-    bytes[at] ^= 1;
-    assert!(read_all(&whole).is_ok());
+    let with = |object: &[u8]| [&whole[..at], object, &whole[at..]].concat();
+    let found = read_all(&with(&object_of([7; 16], &[0; 9]))).unwrap();
+    assert_eq!(found.streams, read_all(&whole).unwrap().streams);
+    assert_eq!(found.packets_at, at as u64 + 33 + DATA_HEAD);
+    // One smaller than its own head leads nowhere, and without the data there's nothing to read.
+    let mut small = object_of([7; 16], &[]);
+    small[16] = 23;
     assert!(matches!(
-        read_all(&bytes),
-        Err(Error::Unsupported { at: found, .. }) if found == at as u64
+        read_all(&with(&small)),
+        Err(Error::Invalid { at: found, .. }) if found == at as u64
+    ));
+    assert!(matches!(
+        read_all(&whole[..at]),
+        Err(Error::Truncated { .. })
     ));
 }
 

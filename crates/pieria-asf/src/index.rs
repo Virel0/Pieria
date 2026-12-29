@@ -5,7 +5,7 @@ use pieria_core::{Error, Limits, Source};
 
 use crate::Asf;
 use crate::fields::Fields;
-use crate::object::{INDEX, content, object};
+use crate::object::{INDEX, content, find};
 
 /// An index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,10 +40,10 @@ pub fn read_index<S: Source + ?Sized>(
     let Some(end) = asf.packets_end else {
         return Ok(None);
     };
-    let found = match object(source, end) {
-        Ok(found) if found.id == INDEX => found,
-        Ok(_) | Err(Error::Truncated { .. }) => return Ok(None),
-        Err(e) => return Err(e),
+    let found = match find(source, INDEX, end, limits) {
+        // The file ended first, or goes on with something that isn't an object.
+        Err(Error::Truncated { .. } | Error::Invalid { .. }) => return Ok(None),
+        found => found?,
     };
     let bytes = content(source, &found, limits)?;
     let mut f = Fields::new(&bytes, found.content_at());

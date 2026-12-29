@@ -34,13 +34,9 @@ pub(crate) const TAGS: Id = id(0x40a4d0d2_07e3d211_97f000a0_c95ea850);
 pub(crate) const CHAPTERS: Id = id(0x01cd87f4_51a9cf11_8ee600c0_0c205365);
 /// In the header: one stream.
 pub(crate) const STREAM: Id = id(0x9107dcb7_b7a9cf11_8ee600c0_0c205365);
-/// In the header: the codecs' names as text, which nothing here needs.
-pub(crate) const CODEC_NAMES: Id = id(0x4052d186_1d31d011_a3a400a0_c90348f6);
 
 /// Among the objects of [`MORE`]: the languages streams name by their place.
 pub(crate) const LANGUAGES: Id = id(0xa946437c_e0effc4b_b229393e_de415c85);
-/// Among them, in files with several audio streams: ffprobe answers the same whatever it holds.
-pub(crate) const SEVERAL_SOUNDS: Id = id(0x405a46d1_795a3843_b71be36b_8fd6c249);
 /// Among them: a stream's bit rate and language.
 pub(crate) const STREAM_DETAILS: Id = id(0xcba5e614_72c63243_8399a969_52065b5a);
 /// Among them: named values of a stream, such as its pixels' shape.
@@ -50,10 +46,6 @@ pub(crate) const STREAM_VALUES: Id = id(0xeacbf8c5_af5b7748_8467aa8c_44fa4cca);
 pub(crate) const VIDEO: Id = id(0xc0ef19bc_4d5bcf11_a8fd0080_5f5c442b);
 /// In a stream's object: that it's audio.
 pub(crate) const AUDIO: Id = id(0x409e69f8_4d5bcf11_a8fd0080_5f5c442b);
-/// The second identifier in every audio stream's object.
-pub(crate) const WITH_AUDIO: Id = id(0x50cdc3bf_8f61cf11_8bb200aa_00b4e220);
-/// The second identifier in every video stream's.
-pub(crate) const WITH_VIDEO: Id = id(0x0057fb20_555bcf11_a8fd0080_5f5c442b);
 
 /// The size of an object's identifier and size.
 pub(crate) const HEAD: u64 = 24;
@@ -91,6 +83,29 @@ pub(crate) fn object<S: Source + ?Sized>(source: &S, at: u64) -> Result<Object, 
         at,
         size: f.u64()?,
     })
+}
+
+/// The first object of kind `id` from `at` on, those of other kinds passed over by their size, as
+/// many of them as `limits` allow.
+pub(crate) fn find<S: Source + ?Sized>(
+    source: &S,
+    id: Id,
+    mut at: u64,
+    limits: &Limits,
+) -> Result<Object, Error> {
+    let mut passed = 0;
+    loop {
+        let found = object(source, at)?;
+        if found.id == id {
+            return Ok(found);
+        }
+        if found.size < HEAD {
+            return Err(too_short(at));
+        }
+        passed += 1;
+        limits.elements(passed, at)?;
+        at = found.end();
+    }
 }
 
 /// The content of `object`, read whole within `limits`.

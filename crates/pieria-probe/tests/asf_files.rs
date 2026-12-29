@@ -87,7 +87,7 @@ fn codec(name: &str) -> Codec {
 #[test]
 fn every_file_is_described_as_ffprobe_describes_it() {
     let files = expected();
-    assert_eq!(files.len(), 11);
+    assert_eq!(files.len(), 16);
     for (name, format, streams) in files {
         let r = report("pieria-asf", &name);
         assert_eq!(r.container, Container::Asf);

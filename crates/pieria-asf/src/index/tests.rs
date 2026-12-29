@@ -36,6 +36,10 @@ fn an_entry_a_second_from_before_the_preroll() {
     assert_eq!(found.packet_before(1900), 9);
     // Past the last entry, its packet.
     assert_eq!(found.packet_before(u64::MAX), 9);
+    // Another object before it is passed over.
+    let bytes = [object_of([7; 16], &[0; 40]), index(10_000_000, 1, &[3])].concat();
+    let after = read(&bytes, &Limits::default()).unwrap().unwrap();
+    assert_eq!(after.packet_before(0), 3);
 }
 
 #[test]

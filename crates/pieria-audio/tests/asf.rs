@@ -49,6 +49,8 @@ fn blocks_follow_on_from_the_first_ones_time() {
         ("wmv1-mp3-ac3.wmv", 2, 864, 24_576),
         ("mjpeg-pcm.wmv", 1, 0, 4800),
         ("mp3.wma", 0, 0, 27_648),
+        ("several.wma", 0, 0, 27_648),
+        ("spread.wma", 0, 864, 24_576),
     ] {
         let blocks = placed(name, stream);
         let mut next = start;

@@ -1,14 +1,17 @@
 //! The header object: the file's times and packet size, its streams, tags and chapters, each in an
-//! object of its own (`docs/observations/asf.md`). An object, a kind of stream or a form of either
-//! that wasn't seen is refused, since it may change what the rest means, as protection would.
+//! object of its own (`docs/observations/asf.md`). An object of any other kind is passed over by its
+//! size, as ffprobe passes over it. A stream of another kind than video or audio is refused, and so
+//! is one whose number has bits above its low 7 set: ffmpeg never sets them, and what they'd say of
+//! its data isn't known.
 
 use pieria_avi::{BitmapInfo, WaveFormat, bitmap_info, wave_format};
 use pieria_core::{Error, Limits};
 
 use crate::fields::Fields;
+use crate::frames::Spread;
 use crate::object::{
-    AUDIO, CHAPTERS, CODEC_NAMES, FILE, LANGUAGES, MORE, SEVERAL_SOUNDS, STREAM, STREAM_DETAILS,
-    STREAM_VALUES, TAGS, TITLES, VIDEO, WITH_AUDIO, WITH_VIDEO, each_object,
+    AUDIO, CHAPTERS, FILE, LANGUAGES, MORE, STREAM, STREAM_DETAILS, STREAM_VALUES, TAGS, TITLES,
+    VIDEO, each_object,
 };
 
 /// The most streams a file can number: a payload gives a stream's number 7 bits.
@@ -29,8 +32,11 @@ pub struct FileInfo {
     pub preroll_ms: u32,
     /// Whether the size and play time were never written, as in a file written to a pipe.
     pub unfinished: bool,
-    /// The size of every data packet.
+    /// The size of a data packet that doesn't say its own, and the most one that does can say.
     pub packet_size: u32,
+    /// The least a data packet takes, what follows a smaller one up to it unused: the same as
+    /// [`FileInfo::packet_size`] in a file whose packets all have one size.
+    pub least_packet_size: u32,
 }
 
 impl FileInfo {
@@ -71,6 +77,8 @@ pub struct Stream {
     pub bit_rate: Option<u32>,
     /// The shape of each of its pixels, width to height, if the file says.
     pub pixel_aspect: Option<(u32, u32)>,
+    /// How its frames' bytes are stored, for audio whose aren't in their order.
+    pub(crate) spread: Option<Spread>,
 }
 
 /// One chapter.
@@ -129,11 +137,7 @@ pub(crate) fn parse(bytes: &[u8], at: u64, limits: &Limits) -> Result<Header, Er
         TAGS => h.tags(f, limits),
         CHAPTERS => h.chapters(f, limits),
         STREAM => h.stream(f),
-        CODEC_NAMES => Ok(()),
-        _ => Err(unseen(
-            f.position(),
-            "an ASF header object of a kind not seen",
-        )),
+        _ => Ok(()),
     })?;
     h.settle();
     Ok(h)
@@ -141,6 +145,11 @@ pub(crate) fn parse(bytes: &[u8], at: u64, limits: &Limits) -> Result<Header, Er
 
 fn unseen(at: u64, what: &'static str) -> Error {
     Error::Unsupported { at, what }
+}
+
+/// A size as a number of bytes to take, more than there are where it doesn't fit.
+fn sized(size: u32) -> usize {
+    usize::try_from(size).unwrap_or(usize::MAX)
 }
 
 fn file(mut f: Fields<'_>) -> Result<FileInfo, Error> {
@@ -155,8 +164,11 @@ fn file(mut f: Fields<'_>) -> Result<FileInfo, Error> {
     let preroll = f.u64()?;
     let flags = f.u32()?;
     let (least, most) = (f.u32()?, f.u32()?);
-    if least != most {
-        return Err(unseen(at, "ASF data packets of different sizes"));
+    if most == 0 || least > most {
+        return Err(Error::Invalid {
+            at,
+            what: "ASF data packets of no size, or whose least size is over the most",
+        });
     }
     Ok(FileInfo {
         size,
@@ -166,7 +178,8 @@ fn file(mut f: Fields<'_>) -> Result<FileInfo, Error> {
             what: "an ASF preroll past 32 bits of milliseconds",
         })?,
         unfinished: flags & 1 != 0,
-        packet_size: least,
+        packet_size: most,
+        least_packet_size: least,
     })
 }
 
@@ -177,11 +190,7 @@ impl Header {
             LANGUAGES => self.languages(f),
             STREAM_DETAILS => self.details(f),
             STREAM_VALUES => self.values(f, limits),
-            SEVERAL_SOUNDS => Ok(()),
-            _ => Err(unseen(
-                f.position(),
-                "an ASF header object of a kind not seen",
-            )),
+            _ => Ok(()),
         }
     }
 
@@ -193,23 +202,34 @@ impl Header {
         Ok(())
     }
 
+    /// A stream's bit rate and language, then two lists passed over and objects, among which the
+    /// stream's own can be.
     fn details(&mut self, mut f: Fields<'_>) -> Result<(), Error> {
-        let at = f.position();
         f.take(16)?;
         let bit_rate = f.u32()?;
         f.take(28)?;
         let (number, language) = (f.u16()?, f.u16()?);
         f.take(8)?;
-        // Counts of what would follow: always none.
-        if f.u32()? != 0 {
-            return Err(unseen(at, "ASF stream details with parts not seen"));
+        let (first, second) = (f.u16()?, f.u16()?);
+        for _ in 0..first {
+            f.take(2)?;
+            let size = f.u16()?;
+            f.take(size.into())?;
+        }
+        for _ in 0..second {
+            f.take(18)?;
+            let size = f.u32()?;
+            f.take(sized(size))?;
         }
         self.details.push(Details {
             number,
             bit_rate,
             language,
         });
-        Ok(())
+        each_object(f, |id, f| match id {
+            STREAM => self.stream(f),
+            _ => Ok(()),
+        })
     }
 
     /// A stream's named values, of which its pixels' shape is taken.
@@ -220,10 +240,7 @@ impl Header {
             let number = f.u16()?;
             let (name, kind, size) = (f.u16()?, f.u16()?, f.u32()?);
             let name = f.text(name.into())?;
-            let mut value = Fields::new(
-                f.take(usize::try_from(size).unwrap_or(usize::MAX))?,
-                f.position(),
-            );
+            let mut value = Fields::new(f.take(sized(size))?, f.position());
             let side = match name.as_str() {
                 "AspectRatioX" => Side::Width,
                 "AspectRatioY" => Side::Height,
@@ -275,19 +292,19 @@ impl Header {
     }
 
     fn chapters(&mut self, mut f: Fields<'_>, limits: &Limits) -> Result<(), Error> {
-        let at = f.position();
         f.take(16)?;
         let count = f.u32()?;
-        if f.u32()? != 0 {
-            return Err(unseen(at, "an ASF chapter list of a form not seen"));
-        }
+        // Two bytes and a text, by its size, neither of which ffprobe gives.
+        f.take(2)?;
+        let size = f.u16()?;
+        f.take(size.into())?;
         for n in 0..count {
             limits.elements(u64::from(n) + 1, f.position())?;
             // ffprobe answers the same whatever these and the ten bytes after the time hold.
             f.take(8)?;
             let start = f.u64()?;
             f.take(10)?;
-            let characters = usize::try_from(f.u32()?).unwrap_or(usize::MAX);
+            let characters = sized(f.u32()?);
             let title = f.text(characters.saturating_mul(2))?;
             self.chapters.push(Chapter { start, title });
         }
@@ -296,16 +313,16 @@ impl Header {
 
     fn stream(&mut self, mut f: Fields<'_>) -> Result<(), Error> {
         let at = f.position();
-        let (kind, second) = (f.array()?, f.array()?);
-        f.take(8)?;
+        let kind = f.array()?;
+        // A second identifier, and 8 bytes: ffprobe answers the same without them.
+        f.take(24)?;
         let (setup, after) = (f.u32()?, f.u32()?);
         let number = f.u16()?;
         f.take(4)?;
-        let sized = |size: u32| usize::try_from(size).unwrap_or(usize::MAX);
         let mut setup = Fields::new(f.take(sized(setup))?, f.position());
-        let after = f.take(sized(after))?;
+        let mut after = Fields::new(f.take(sized(after))?, f.position());
         if number == 0 || number > MAX_NUMBER {
-            return Err(unseen(at, "an ASF stream numbered outside 1 to 127"));
+            return Err(unseen(at, "an ASF stream whose number isn't 1 to 127"));
         }
         let number = u8::try_from(number).unwrap_or(0);
         if self.streams.iter().any(|s| s.number == number) {
@@ -314,8 +331,9 @@ impl Header {
                 what: "two ASF streams of the same number",
             });
         }
-        let format = match (kind, second) {
-            (VIDEO, WITH_VIDEO) => {
+        let mut spread = None;
+        let format = match kind {
+            VIDEO => {
                 // The size again, a number that's always 2, and the size of what follows.
                 setup.take(11)?;
                 let at = setup.position();
@@ -325,13 +343,16 @@ impl Header {
                 let bytes = bytes.get(..sized(size)).unwrap_or(bytes);
                 Format::Video(bitmap_info(bytes, at)?)
             }
-            // How many frames each frame's data is spread over: always 1.
-            (AUDIO, WITH_AUDIO) if after.first() == Some(&1) => {
+            AUDIO => {
+                let stored = Spread {
+                    rows: after.u8()?,
+                    row: after.u16()?,
+                    piece: after.u16()?,
+                };
+                // One row, as ffmpeg writes, is in its order.
+                spread = Some(stored).filter(|s| s.rows > 1);
                 let at = setup.position();
                 Format::Audio(wave_format(setup.rest(), at)?)
-            }
-            (AUDIO, WITH_AUDIO) => {
-                return Err(unseen(at, "ASF audio spread over several frames"));
             }
             _ => return Err(unseen(at, "an ASF stream of a kind not seen")),
         };
@@ -341,6 +362,7 @@ impl Header {
             language: None,
             bit_rate: None,
             pixel_aspect: None,
+            spread,
         });
         Ok(())
     }

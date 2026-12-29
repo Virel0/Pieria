@@ -1,30 +1,31 @@
-//! A data packet, laid out as every one ffmpeg wrote was (`docs/observations/asf.md`): three bytes
-//! that are always the same, one saying how the packet starts and ends, another that's always the
-//! same, how many bytes at the end are unused, two times, then the payloads, each a whole frame of
-//! a stream or a part of one. Packets of other layouts are refused: ffmpeg wrote none to learn them
-//! from.
+//! A data packet: perhaps a start, a byte of bits saying which fields follow and how wide they
+//! are, one doing the same for the payloads' fields, the fields, then the payloads, each a whole
+//! frame of a stream, a part of one, or several small ones (`docs/observations/asf.md`). ffmpeg
+//! writes a few of the layouts; the others were learned by writing its packets again with other
+//! bits and widths until ffprobe gave the same frames. A layout it didn't is refused.
 
 use pieria_core::Error;
 
 use crate::fields::Fields;
 
-/// The three bytes every packet starts with.
-const START: [u8; 3] = [0x82, 0, 0];
+/// The bit of a packet's first byte that says it's a start, not yet the layout; how many bytes
+/// follow it, in its low bits; and those of its bits with which ffprobe reads no packet.
+const START: u8 = 0x80;
+const START_SIZE: u8 = 0x0F;
+const START_UNSEEN: u8 = 0x60;
 
-/// The bits of the byte after them: whether the packet counts its payloads, and whether the
-/// number of unused bytes at its end takes one byte or two.
+/// The layout's bit that says the packet counts its payloads.
 const COUNTED: u8 = 0x01;
-const UNUSED_U8: u8 = 0x08;
-const UNUSED_U16: u8 = 0x10;
 
-/// The byte after that, the same in every packet.
-const SECOND: u8 = 0x5D;
+/// The most bytes a packet's fields before its payloads take: a start of 16, the two bytes of bits,
+/// three fields of 4, the 6 nobody reads and a count.
+pub(crate) const HEAD_MOST: u32 = 16 + 2 + 3 * 4 + 6 + 1;
 
-/// What a payload count's top 2 bits were in every packet.
-const COUNT_TOP: u8 = 0x80;
+/// How many bytes of a payload a frame's size and time take, any others after them not needed.
+const OF_FRAME: u32 = 8;
 
-/// The byte before a frame's size and time in every payload: how many bytes those take.
-const OF_FRAME: u8 = 8;
+/// A payload whose time is where its offset would be, holding several frames.
+const SEVERAL: u32 = 1;
 
 /// A frame of a stream, or a part of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,90 +34,181 @@ pub(crate) struct Payload<'a> {
     pub number: u8,
     /// Whether the frame is a keyframe.
     pub keyframe: bool,
-    /// The frame's own number, going round after 255.
-    pub frame: u8,
+    /// The frame's own number, going round after the most its field holds.
+    pub frame: u32,
     /// Where in the frame the data goes.
     pub offset: u32,
-    /// The whole frame's size.
-    pub size: u32,
-    /// The frame's time in milliseconds, the preroll included.
-    pub time: u32,
+    /// The whole frame's size and its time in milliseconds, the preroll included; a part after
+    /// the first can leave them out.
+    pub whole: Option<(u32, u32)>,
     /// The data.
     pub data: &'a [u8],
 }
 
-/// Whether `packet` starts as a data packet does.
-pub(crate) fn starts(packet: &[u8]) -> bool {
-    packet.starts_with(&START)
+/// A data packet's fields before its payloads.
+#[derive(Debug, Clone)]
+pub(crate) struct Head<'a> {
+    /// How many bytes the packet takes.
+    pub size: u32,
+    /// How many of them, at its end, are unused.
+    unused: u32,
+    /// The byte that gives the widths of the payloads' fields.
+    widths: u8,
+    /// How many payloads it has and the width of their data's size, where it counts them.
+    counted: Option<(u8, u8)>,
+    /// Where the packet is in the file.
+    at: u64,
+    /// What follows these fields.
+    rest: Fields<'a>,
 }
 
-/// The payloads of the data packet `packet`, found at byte `at`.
-pub(crate) fn payloads(packet: &[u8], at: u64) -> Result<Vec<Payload<'_>>, Error> {
-    let mut f = Fields::new(packet, at);
-    let unseen = Error::Unsupported {
+fn unseen(at: u64) -> Error {
+    Error::Unsupported {
         at,
         what: "an ASF data packet of a layout not seen",
-    };
-    let (start, layout, second) = (f.array()?, f.u8()?, f.u8()?);
-    if start != START || second != SECOND {
-        return Err(unseen);
     }
-    let unused = match layout & !COUNTED {
-        0 => 0,
-        UNUSED_U8 => u16::from(f.u8()?),
-        // Seen only beside a count.
-        UNUSED_U16 if layout & COUNTED != 0 => f.u16()?,
-        _ => return Err(unseen),
-    };
-    // A time and a duration, which ffprobe answers the same without.
-    f.take(6)?;
-    let count = if layout & COUNTED != 0 {
-        let count = f.u8()?;
-        if count & !0x3F != COUNT_TOP {
-            return Err(unseen);
+}
+
+/// The field whose width is given by the low 2 bits of `width`: none, which stands for 0, or 1, 2
+/// or 4 bytes.
+fn field(f: &mut Fields<'_>, width: u8) -> Result<u32, Error> {
+    match width & 3 {
+        0 => Ok(0),
+        1 => f.u8().map(u32::from),
+        2 => f.u16().map(u32::from),
+        _ => f.u32(),
+    }
+}
+
+/// Reads the start of the data packet `bytes`, found at byte `at`. It takes `most` bytes unless
+/// it says how many.
+pub(crate) fn head(bytes: &[u8], at: u64, most: u32) -> Result<Head<'_>, Error> {
+    let mut f = Fields::new(bytes, at);
+    let mut layout = f.u8()?;
+    if layout & START != 0 {
+        if layout & START_UNSEEN != 0 {
+            return Err(unseen(at));
         }
-        Some(count & 0x3F)
+        f.take(usize::from(layout & START_SIZE))?;
+        layout = f.u8()?;
+    }
+    let widths = f.u8()?;
+    let size = match layout >> 5 & 3 {
+        0 => most,
+        width => field(&mut f, width)?,
+    };
+    if size == 0 || size > most {
+        return Err(Error::Invalid {
+            at,
+            what: "an ASF data packet of no size, or larger than the file's largest",
+        });
+    }
+    // A field ffprobe answers the same without.
+    field(&mut f, layout >> 1)?;
+    let unused = field(&mut f, layout >> 3)?;
+    // A time and a duration, likewise.
+    f.take(6)?;
+    let counted = if layout & COUNTED != 0 {
+        let count = f.u8()?;
+        if count >> 6 == 0 {
+            return Err(unseen(at));
+        }
+        Some((count & 0x3F, count >> 6))
     } else {
         None
     };
-    let at = f.position();
-    let rest = f.rest();
-    let used = rest.len().checked_sub(unused.into());
-    let used = used.and_then(|n| rest.get(..n)).ok_or(Error::Invalid {
+    Ok(Head {
+        size,
+        unused,
+        widths,
+        counted,
         at,
-        what: "an ASF data packet with more unused bytes than it has",
-    })?;
-    let mut f = Fields::new(used, at);
-    (0..count.unwrap_or(1))
-        .map(|_| payload(&mut f, count.is_some()))
-        .collect()
+        rest: f,
+    })
 }
 
-/// Reads one payload, whose data runs to the end of `f` where it isn't `sized`.
-fn payload<'a>(f: &mut Fields<'a>, sized: bool) -> Result<Payload<'a>, Error> {
-    let at = f.position();
-    let (stream, frame, offset) = (f.u8()?, f.u8()?, f.u32()?);
-    if f.u8()? != OF_FRAME {
-        return Err(Error::Unsupported {
+impl<'a> Head<'a> {
+    /// The packet's payloads.
+    pub(crate) fn payloads(&self) -> Result<Vec<Payload<'a>>, Error> {
+        let at = self.rest.position();
+        let bytes = self.rest.clone().rest();
+        // What's left of the packet's size after its head and its unused bytes.
+        let used = u64::from(self.size)
+            .checked_sub(at.saturating_sub(self.at))
+            .and_then(|n| n.checked_sub(self.unused.into()))
+            .and_then(|n| bytes.get(..usize::try_from(n).ok()?))
+            .ok_or(Error::Invalid {
+                at,
+                what: "an ASF data packet with more unused bytes than it has",
+            })?;
+        let mut f = Fields::new(used, at);
+        let mut out = Vec::new();
+        for _ in 0..self.counted.map_or(1, |(count, _)| count) {
+            self.payload(&mut f, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// Reads one payload into `out`: a frame, a part of one or several.
+    fn payload(&self, f: &mut Fields<'a>, out: &mut Vec<Payload<'a>>) -> Result<(), Error> {
+        let at = f.position();
+        let stream = f.u8()?;
+        let frame = field(f, self.widths >> 4)?;
+        let offset = field(f, self.widths >> 2)?;
+        let extra = field(f, self.widths)?;
+        let unseen = Error::Unsupported {
             at,
             what: "an ASF payload of a layout not seen",
-        });
+        };
+        let (whole, step) = match extra {
+            // Without a size, a part has to follow the one that gives it.
+            0 if offset > 0 && self.widths & 3 != 0 => (None, 0),
+            SEVERAL => (None, f.u8()?),
+            OF_FRAME.. => {
+                let whole = (f.u32()?, f.u32()?);
+                f.take(usize::try_from(extra - OF_FRAME).unwrap_or(usize::MAX))?;
+                (Some(whole), 0)
+            }
+            _ => return Err(unseen),
+        };
+        // Alone, its data runs to the unused bytes.
+        let length = match self.counted {
+            Some((_, width)) => usize::try_from(field(f, width)?).unwrap_or(usize::MAX),
+            None => f.clone().rest().len(),
+        };
+        let at = f.position();
+        let data = f.take(length)?;
+        let payload = Payload {
+            number: stream & 0x7F,
+            keyframe: stream & 0x80 != 0,
+            frame,
+            offset,
+            whole,
+            data,
+        };
+        if extra != SEVERAL {
+            out.push(payload);
+            return Ok(());
+        }
+        // Whole frames, each after a byte for its size, `step` milliseconds apart from the time
+        // in the offset's place. One of no size ends them.
+        let mut f = Fields::new(data, at);
+        let mut time = offset;
+        while !f.clone().rest().is_empty() {
+            let size = f.u8()?;
+            if size == 0 {
+                break;
+            }
+            out.push(Payload {
+                offset: 0,
+                whole: Some((size.into(), time)),
+                data: f.take(size.into())?,
+                ..payload
+            });
+            time = time.saturating_add(step.into());
+        }
+        Ok(())
     }
-    let (size, time) = (f.u32()?, f.u32()?);
-    let length = if sized {
-        usize::from(f.u16()?)
-    } else {
-        f.clone().rest().len()
-    };
-    Ok(Payload {
-        number: stream & 0x7F,
-        keyframe: stream & 0x80 != 0,
-        frame,
-        offset,
-        size,
-        time,
-        data: f.take(length)?,
-    })
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes the ASF files the tests read, with ffmpeg's ASF writer run as a black box: test pictures
-# and tones, about a second or less, nothing from a real library. One is then cut short. Beside
-# them, what ffprobe says of each: expected.txt lists every packet (its stream, its decode time in
+# and tones, about a second or less, nothing from a real library. One is then cut short, and
+# rewrite.py lays some out otherwise. Beside them, what ffprobe says of each: expected.txt lists every packet (its stream, its decode time in
 # milliseconds, its size, the place of the data packet it starts in and whether it's a keyframe),
 # expected-shown.txt when its decoder shows each H.264 keyframe, and expected-probe.txt the file
 # and its streams. Run it from this folder; the files are committed, so this is only needed to
@@ -88,11 +88,15 @@ data = open('wmv1-mp3-ac3.wmv', 'rb').read()
 open('truncated.wmv', 'wb').write(data[:len(data) * 3 // 5])
 PY
 
+# Some of them again, laid out as ffmpeg doesn't.
+python3 rewrite.py
+
 : > expected.txt
 : > expected-shown.txt
 : > expected-probe.txt
 for f in h264-aac.wmv h264-from-mp4.wmv wmv2-wmav2.wmv wmv1-mp3-ac3.wmv mjpeg-pcm.wmv \
-  msmpeg4-wmav1.wmv mp3.wma vc1-main.wmv vc1-advanced.wmv pipe.wmv truncated.wmv; do
+  msmpeg4-wmav1.wmv mp3.wma vc1-main.wmv vc1-advanced.wmv pipe.wmv truncated.wmv \
+  objects.wmv widths.wmv alone.wmv several.wma spread.wma; do
   echo "file $f" >> expected.txt
   ffprobe -v error -show_entries packet=stream_index,dts,size,pos,flags -of csv=p=0 "$f" |
     awk -F, '{ print $1, $2, $3, $4, ($5 ~ /K/) ? "K" : "-" }' >> expected.txt

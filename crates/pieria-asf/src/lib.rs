@@ -1,13 +1,13 @@
-//! Reading ASF files (`.wmv`, `.wma`, `.asf`), as ffmpeg writes them.
+//! Reading ASF files (`.wmv`, `.wma`, `.asf`), as ffmpeg writes them and as ffprobe reads others.
 //!
 //! No specification of ASF is free to use, so the layout was learned from files ffmpeg made and
 //! from what ffprobe says of them and of copies changed by hand, both run as black boxes:
-//! `docs/observations/asf.md` records each field with the experiment that shows it. What ffmpeg
-//! was never seen to write is refused as unsupported, not guessed at.
+//! `docs/observations/asf.md` records each field with the experiment that shows it. What no
+//! experiment made clear is refused as unsupported, not guessed at.
 //!
 //! [`read`] reads the header whole, within the [`Limits`]: the file's times, its streams and
 //! what's said of them, its tags and chapters. [`each_frame`] puts the frames of chosen streams
-//! together from the data packets, all of one size, that follow. [`read_index`] reads the index
+//! together from the data packets that follow. [`read_index`] reads the index
 //! after them, and [`keyframes`] lists a video stream's keyframes with the times they're shown.
 
 #![forbid(unsafe_code)]
@@ -29,7 +29,7 @@ pub use header::{Chapter, FileInfo, Format, Stream};
 pub use index::{Index, read_index};
 pub use keyframes::{Keyframe, keyframes};
 
-use object::{DATA, HEADER, content, object};
+use object::{DATA, HEADER, content, find, object};
 
 /// The size of the data object before its first packet: its head, an identifier, how many packets
 /// follow, and two bytes.
@@ -72,19 +72,7 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Asf, Erro
         at: 0,
         what: "an ASF header without the file's times and packet size",
     })?;
-    if file.packet_size == 0 {
-        return Err(Error::Invalid {
-            at: 0,
-            what: "an ASF file with data packets of no size",
-        });
-    }
-    let data = object(source, head.end())?;
-    if data.id != DATA {
-        return Err(Error::Unsupported {
-            at: data.at,
-            what: "an ASF object of a kind not seen before the data",
-        });
-    }
+    let data = find(source, DATA, head.end(), limits)?;
     Ok(Asf {
         file,
         streams: found.streams,

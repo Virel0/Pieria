@@ -34,7 +34,7 @@ fuzz_target!(|data: &[u8]| {
     let read_whole = each_frame(data, &asf, &wanted, 0, &limits, |f| {
         assert!(wanted.contains(&f.stream));
         assert!(!f.data.is_empty());
-        assert!(f.offset + u64::from(asf.file.packet_size) <= data.len() as u64);
+        assert!(f.offset < data.len() as u64);
         held += f.data.len();
         frames.insert((f.stream, f.offset, f.time));
         Ok(ControlFlow::Continue(()))

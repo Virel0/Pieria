@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 use pieria_asf::{Asf, each_frame, keyframes, read, read_index};
 use pieria_core::Limits;
 
-const FILES: [&str; 10] = [
+const FILES: [&str; 15] = [
     "h264-aac.wmv",
     "h264-from-mp4.wmv",
     "wmv2-wmav2.wmv",
@@ -24,6 +24,11 @@ const FILES: [&str; 10] = [
     "vc1-main.wmv",
     "vc1-advanced.wmv",
     "pipe.wmv",
+    "objects.wmv",
+    "widths.wmv",
+    "alone.wmv",
+    "several.wma",
+    "spread.wma",
 ];
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -77,6 +82,45 @@ fn every_frame_matches_ffprobes_packet_in_every_file() {
     }
 }
 
+/// The data of each frame of stream `stream` of the file.
+fn data_of(name: &str, stream: usize) -> Vec<Vec<u8>> {
+    let (data, asf) = open(name);
+    let mut out = Vec::new();
+    each_frame(
+        data.as_slice(),
+        &asf,
+        &[stream],
+        0,
+        &Limits::default(),
+        |f| {
+            out.push(f.data);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn a_file_laid_out_otherwise_holds_the_same_data() {
+    // The stream described inside its details comes first of objects.wmv's.
+    for (name, stream, from, its) in [
+        ("objects.wmv", 0, "wmv1-mp3-ac3.wmv", 1),
+        ("objects.wmv", 1, "wmv1-mp3-ac3.wmv", 2),
+        ("objects.wmv", 2, "wmv1-mp3-ac3.wmv", 0),
+        ("widths.wmv", 0, "msmpeg4-wmav1.wmv", 0),
+        ("widths.wmv", 1, "msmpeg4-wmav1.wmv", 1),
+        ("alone.wmv", 0, "msmpeg4-wmav1.wmv", 0),
+        ("alone.wmv", 1, "msmpeg4-wmav1.wmv", 1),
+        ("several.wma", 0, "mp3.wma", 0),
+        ("spread.wma", 0, "wmv1-mp3-ac3.wmv", 2),
+    ] {
+        let found = data_of(name, stream);
+        assert!(!found.is_empty(), "{name}");
+        assert_eq!(found, data_of(from, its), "{name} stream {stream}");
+    }
+}
+
 #[test]
 fn a_file_cut_short_gives_the_frames_of_its_whole_packets() {
     let size = bytes("truncated.wmv").len() as u64;
@@ -124,6 +168,13 @@ fn the_index_leads_to_the_keyframe_before_a_time() {
         // The first keyframe itself is decoded after the file starts.
         assert!(key.decode <= ms || *key == keys[0], "{ms}");
     }
+    // Objects before it are passed over.
+    let (data, asf) = open("objects.wmv");
+    assert!(
+        read_index(data.as_slice(), &asf, &limits)
+            .unwrap()
+            .is_some()
+    );
     // Sound alone gets none, and a file written to a pipe doesn't say where its own is.
     for name in ["mp3.wma", "pipe.wmv"] {
         let (data, asf) = open(name);
