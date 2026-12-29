@@ -1,0 +1,4 @@
+h264-aac.wmv 80 400 720
+h264-from-mp4.wmv 80 320
+wmv2-wmav2.wmv 46 547 1047
+wmv1-mp3-ac3.wmv 23 357

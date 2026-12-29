@@ -17,6 +17,7 @@ libfuzzer-sys = "=0.4.13"
 pieria-aac = { path = "../crates/pieria-aac" }
 pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
+pieria-asf = { path = "../crates/pieria-asf" }
 pieria-ass = { path = "../crates/pieria-ass" }
 pieria-audio = { path = "../crates/pieria-audio" }
 pieria-av1dec = { path = "../crates/pieria-av1dec", features = ["twins"] }
@@ -565,6 +566,13 @@ bench = false
 [[bin]]
 name = "silence"
 path = "fuzz_targets/silence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "asf"
+path = "fuzz_targets/asf.rs"
 test = false
 doc = false
 bench = false

@@ -243,6 +243,12 @@ fn where_units_stop_is_found() {
     let want = [(Place::Between, at, 100_000, Kind::Unknown)];
     assert_eq!(found(&full(&between)), want);
 
+    let asf = committed("pieria-asf/tests/files/h264-aac.wmv");
+    let at = asf.len() as u64;
+    assert_eq!(both(&asf), []);
+    let after = [&asf[..], &more].concat();
+    assert_eq!(both(&after), [(Place::After, at, 3_000_000, Kind::Unknown)]);
+
     let flac = committed("pieria-flac/tests/files/level-0.flac");
     let at = flac.len() as u64;
     let after = [&flac[..], &more].concat();

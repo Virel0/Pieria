@@ -45,8 +45,8 @@ pub struct KeyframeList {
 pub struct Keyframe {
     /// When it's shown, in nanoseconds on the file's timeline.
     pub pts_ns: i64,
-    /// When it's decoded, where the container stores it: MP4, transport and program streams, not
-    /// Matroska.
+    /// When it's decoded, where the container stores it: MP4, ASF, transport and program
+    /// streams, not Matroska or AVI.
     pub dts_ns: Option<i64>,
 }
 
@@ -55,7 +55,8 @@ pub struct Keyframe {
 /// has none for the stream; MP4's from its sync samples, fragments included; a transport
 /// stream's from its random access points and a program stream's MPEG-2 video's from its
 /// I-pictures, which take a walk of the whole file; AVI's from its
-/// index, or its frames' data where the index doesn't say.
+/// index, or its frames' data where the index doesn't say; ASF's from a walk of the whole file,
+/// as its index doesn't name every one.
 pub fn keyframes<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
@@ -74,6 +75,7 @@ pub fn keyframes<S: Source + ?Sized>(
         // Theora, Ogg's only video, isn't described as video.
         Container::Ogg => return Err(not_video()),
         Container::Avi => avi(source, s.id, limits)?,
+        Container::Asf => asf(source, s.id, limits)?,
         // Files of one audio stream: never video.
         Container::Flac
         | Container::Wave
@@ -116,6 +118,20 @@ fn avi<S: Source + ?Sized>(source: &S, id: u64, limits: &Limits) -> Result<Vec<K
                 pts_ns: i64::try_from(ns).ok()?,
                 dts_ns: None,
             })
+        })
+        .collect())
+}
+
+/// An ASF stream's keyframes, shown as `pieria_asf::keyframes` works out.
+fn asf<S: Source + ?Sized>(source: &S, id: u64, limits: &Limits) -> Result<Vec<Keyframe>, Error> {
+    let file = pieria_asf::read(source, limits)?;
+    let place = file.streams.iter().position(|s| u64::from(s.number) == id);
+    let place = place.ok_or(not_video())?;
+    Ok(pieria_asf::keyframes(source, &file, place, limits)?
+        .iter()
+        .map(|k| Keyframe {
+            pts_ns: k.time.saturating_mul(1_000_000),
+            dts_ns: Some(k.decode.saturating_mul(1_000_000)),
         })
         .collect())
 }

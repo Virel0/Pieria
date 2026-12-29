@@ -428,6 +428,7 @@ pub(crate) fn of_container(container: Container) -> Kind {
         Container::MpegPs => Kind::MpegPs,
         Container::Ogg => Kind::Ogg,
         Container::Avi => Kind::Avi,
+        Container::Asf => Kind::Asf,
         Container::Flac => Kind::Flac,
         Container::Wave => Kind::Wave,
         Container::Aiff => Kind::Aiff,

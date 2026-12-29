@@ -71,6 +71,12 @@ pub fn frames_in_chunk(data: &[u8]) -> usize {
     vop_types(data).count()
 }
 
+/// Whether the MPEG-4 Part 2 data `data` holds a bidirectional frame: one shown before a frame
+/// that's decoded ahead of it.
+pub fn holds_b_frame(data: &[u8]) -> bool {
+    vop_types(data).any(|t| t == 2)
+}
+
 /// The coding type of each MPEG-4 Part 2 frame in `data`, in order.
 fn vop_types(data: &[u8]) -> impl Iterator<Item = u8> + '_ {
     data.windows(5)

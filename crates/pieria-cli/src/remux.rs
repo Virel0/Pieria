@@ -176,6 +176,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             index = pieria_avi::read_index(&source, &avi, &limits).map_err(failure)?;
             File::Avi(&avi, &index)
         }
+        pieria_probe::Container::Asf => return Err(unsupported("copying from an ASF file")),
         pieria_probe::Container::Flac
         | pieria_probe::Container::Wave
         | pieria_probe::Container::Aiff

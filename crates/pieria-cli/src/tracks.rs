@@ -77,6 +77,10 @@ pub(crate) fn read_limited<S: Source + ?Sized>(
             at: 0,
             what: "text subtitles in an AVI file",
         }),
+        Container::Asf => Err(Error::Unsupported {
+            at: 0,
+            what: "text subtitles in an ASF file",
+        }),
         Container::Flac
         | Container::Wave
         | Container::Aiff

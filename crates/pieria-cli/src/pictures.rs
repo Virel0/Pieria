@@ -215,6 +215,10 @@ pub(crate) fn run(path: &OsString, stream: Option<usize>, dir: &OsString) -> Res
             at: 0,
             what: "picture subtitles in an AVI file",
         })),
+        Container::Asf => Err(failure(Error::Unsupported {
+            at: 0,
+            what: "picture subtitles in an ASF file",
+        })),
         Container::Flac
         | Container::Wave
         | Container::Aiff

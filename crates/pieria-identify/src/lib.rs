@@ -172,7 +172,7 @@ fn find<S: Source + ?Sized>(
         // The probe reads none of these.
         let foreign = matches!(
             signed,
-            Kind::Mp4Segment | Kind::VideoStream | Kind::Asf | Kind::Flv | Kind::Ivf
+            Kind::Mp4Segment | Kind::VideoStream | Kind::Flv | Kind::Ivf
         );
         return Ok(Found::other(signed, (!foreign).then_some(error)));
     }

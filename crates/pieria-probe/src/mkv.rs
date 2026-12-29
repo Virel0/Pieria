@@ -394,7 +394,7 @@ pub(crate) fn bit_rate(size: Option<u64>, duration_ns: Option<u64>) -> Option<u6
 
 /// The standard video frame rates. A frame duration in whole nanoseconds, as Matroska stores
 /// it, can't give these exactly.
-const STANDARD_RATES: [(u64, u64); 14] = [
+pub(crate) const STANDARD_RATES: [(u64, u64); 14] = [
     (12, 1),
     (15, 1),
     (24_000, 1001),

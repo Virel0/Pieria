@@ -256,6 +256,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-asf"
+version = "0.0.0"
+dependencies = [
+ "pieria-avi",
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-ass"
 version = "0.0.0"
 dependencies = [
@@ -276,6 +285,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-asf",
  "pieria-avi",
  "pieria-bits",
  "pieria-core",
@@ -516,6 +526,7 @@ dependencies = [
 name = "pieria-identify"
 version = "0.0.0"
 dependencies = [
+ "pieria-asf",
  "pieria-avi",
  "pieria-core",
  "pieria-flac",
@@ -636,6 +647,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-aac",
  "pieria-alac",
+ "pieria-asf",
  "pieria-avi",
  "pieria-core",
  "pieria-headers",

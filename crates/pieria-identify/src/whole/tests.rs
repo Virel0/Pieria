@@ -91,6 +91,25 @@ fn an_index_says_what_a_cut_file_lost() {
     );
 }
 
+#[test]
+fn an_asf_file_says_how_large_it_is() {
+    let asf = committed("pieria-asf/tests/files/h264-aac.wmv");
+    for w in [quick(&asf), full(&asf)].map(whole_of) {
+        assert_eq!(w.cut_short, Some(false));
+        assert_eq!(w.expected_size, Some(asf.len() as u64));
+        assert_eq!(w.duration_fits, Some(true));
+        assert_eq!(reach(&w), [Some(true); 2]);
+        assert!(w.streams.iter().all(|s| s.end_ns.is_some()));
+    }
+    let half = whole_of(quick(&asf[..asf.len() / 2]));
+    assert_eq!(half.cut_short, Some(true));
+    assert_eq!(half.expected_size, Some(asf.len() as u64));
+    // One written to a pipe can't say.
+    let w = whole_of(quick(&committed("pieria-asf/tests/files/pipe.wmv")));
+    assert_eq!((w.cut_short, w.expected_size), (None, None));
+    assert_eq!(w.duration_ns, None);
+}
+
 /// Files of units after one another end inside one where they're cut, or don't say.
 #[test]
 fn a_last_unit_that_isnt_whole_is_a_cut() {
