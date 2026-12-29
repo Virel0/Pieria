@@ -10,6 +10,7 @@
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod aarch64;
 pub(crate) mod bytes;
+pub(crate) mod stream;
 pub(crate) mod window;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;

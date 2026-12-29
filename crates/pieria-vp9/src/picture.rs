@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits};
 
-pub(crate) use sample::Sample;
+pub(crate) use sample::{Either, Sample};
 use shared::Rest;
 
 /// How many rows above a row of superblocks its loop filter may read and change: what

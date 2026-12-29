@@ -11,6 +11,7 @@ use std::arch::x86_64::{
 };
 
 pub(crate) mod bytes;
+pub(super) mod stream;
 pub(crate) mod taps;
 
 #[cfg(any(test, feature = "twins"))]

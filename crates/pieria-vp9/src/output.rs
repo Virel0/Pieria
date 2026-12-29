@@ -1,7 +1,8 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::picture::{Sample, Shared};
+use crate::picture::{Done, Sample, Shared};
+use crate::simd::stream::{Rows, paired, plain};
 
 /// A decoded frame, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -53,25 +54,32 @@ pub(crate) fn hand_on<T: Sample>(
     (picture.size, picture.bit_depth)
 }
 
-/// Writes `picture` to `out` as NV12, or as its 16-bit kind above 8 bits.
+/// Writes `picture` over `out` as NV12, or as its 16-bit kind above 8 bits.
 pub(crate) fn write<T: Sample>(picture: &Shared<T>, out: &mut Vec<u8>) {
-    let [w, h] = picture.plane_size(0);
-    let [cw, ch] = picture.plane_size(1);
-    out.reserve((w * h + 2 * cw * ch) * size_of::<T>());
+    let ([w, h], [cw, ch]) = (picture.plane_size(0), picture.plane_size(1));
+    let each = size_of::<T>();
+    out.resize((w * h + 2 * cw * ch) * each, 0);
+    let luma_bytes = (w * h * each).min(out.len());
+    let (to_luma, to_chroma) = out.split_at_mut(luma_bytes);
+    let up = if each > 1 {
+        16u32.saturating_sub(picture.bit_depth)
+    } else {
+        0
+    };
+    let of = |plane: &Done<T>, width: usize, rows: usize| Rows {
+        stride: plane.stride,
+        width,
+        rows,
+        up,
+    };
     let [luma, u, v] = &picture.planes;
-    for y in 0..h {
-        T::write(luma.row(0, y, w), picture.bit_depth, out);
-    }
-    let mut pairs = vec![T::of(1 << (picture.bit_depth - 1)); 2 * cw];
+    plain(luma.rest(0, 0), of(luma, w, h), to_luma);
     if picture.luma_only {
-        (0..ch).for_each(|_| T::write(&pairs, picture.bit_depth, out));
+        // Mid-grey: the top bit of each sample.
+        let grey = if each > 1 { [0, 0x80] } else { [0x80; 2] };
+        let samples = to_chroma.as_chunks_mut().0.iter_mut();
+        samples.for_each(|sample| *sample = grey);
         return;
     }
-    for y in 0..ch {
-        let both = u.row(0, y, cw).iter().zip(v.row(0, y, cw));
-        for (pair, (&u, &v)) in pairs.as_chunks_mut::<2>().0.iter_mut().zip(both) {
-            *pair = [u, v];
-        }
-        T::write(&pairs, picture.bit_depth, out);
-    }
+    paired(u.rest(0, 0), v.rest(0, 0), of(u, cw, ch), to_chroma);
 }

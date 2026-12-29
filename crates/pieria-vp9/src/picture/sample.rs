@@ -5,6 +5,13 @@ use crate::inter::taps::Block;
 use crate::loopfilter::{self, Pair};
 use crate::simd::Lanes;
 
+/// Something of samples of a byte or of samples of two.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Either<B, W> {
+    Bytes(B),
+    Words(W),
+}
+
 /// A sample: a byte at 8 bits, two above.
 pub(crate) trait Sample:
     Copy + Default + PartialEq + Send + Sync + std::fmt::Debug + 'static
@@ -13,9 +20,8 @@ pub(crate) trait Sample:
     fn get(self) -> i32;
     /// The sample of `value`, which is within the bit depth.
     fn of(value: i32) -> Self;
-    /// Adds a row of samples of `bit_depth` bits to `out` as a picture handed on holds
-    /// them: bytes, or two bytes each, little endian, in the top bits.
-    fn write(row: &[Self], bit_depth: u32, out: &mut Vec<u8>);
+    /// The samples `row`, whichever they are.
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]>;
     /// The first eight samples of `row` as lanes; zeros where it ends.
     fn lanes<V: Lanes>(has: V::Has, row: &[Self]) -> V;
     /// Writes lanes to `row`, as far as it goes.
@@ -58,8 +64,9 @@ impl Sample for u8 {
         value as u8
     }
 
-    fn write(row: &[Self], _: u32, out: &mut Vec<u8>) {
-        out.extend_from_slice(row);
+    #[inline(always)]
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]> {
+        Either::Bytes(row)
     }
 
     #[inline(always)]
@@ -95,18 +102,9 @@ impl Sample for u16 {
         value as u16
     }
 
-    fn write(row: &[Self], bit_depth: u32, out: &mut Vec<u8>) {
-        let up = 16u32.saturating_sub(bit_depth);
-        // Sixteen at a time, so that the compiler can use whole registers.
-        let (parts, rest) = row.as_chunks::<16>();
-        for part in parts {
-            let mut bytes = [0; 32];
-            for (to, &s) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(part) {
-                *to = (s << up).to_le_bytes();
-            }
-            out.extend_from_slice(&bytes);
-        }
-        out.extend(rest.iter().flat_map(|&s| (s << up).to_le_bytes()));
+    #[inline(always)]
+    fn either(row: &[Self]) -> Either<&[u8], &[u16]> {
+        Either::Words(row)
     }
 
     #[inline(always)]
