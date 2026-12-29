@@ -37,13 +37,16 @@ pub(crate) struct Job {
 /// for it for ever.
 struct Finish<'a> {
     frame: &'a Frame,
-    segments: &'a Segments,
+    /// The map of segments the frame gives, if it does: another's may still be on its way.
+    segments: Option<&'a Segments>,
     rest: Unfinished,
 }
 
 impl Drop for Finish<'_> {
     fn drop(&mut self) {
-        self.segments.progress.reach(usize::MAX);
+        if let Some(segments) = self.segments {
+            segments.progress.reach(usize::MAX);
+        }
         self.frame.finish(&mut self.rest);
     }
 }
@@ -53,7 +56,7 @@ impl Job {
     pub(crate) fn run(self) {
         let mut finish = Finish {
             frame: &self.frame,
-            segments: &self.segments,
+            segments: self.h.segment_probs.is_some().then_some(&*self.segments),
             rest: self.rest,
         };
         let part = |at: &Range<usize>| self.data.get(at.clone()).unwrap_or_default();

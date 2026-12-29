@@ -174,3 +174,6 @@ pub fn decode_threaded<R>(
         joined.then_some(result).ok_or(Error::Thread)
     })
 }
+
+#[cfg(test)]
+mod tests;
