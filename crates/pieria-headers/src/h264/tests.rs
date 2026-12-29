@@ -72,3 +72,27 @@ fn probes_what_it_can_of_values_a_decoder_refuses() {
     }
     assert_eq!(parse_sps(&main_1080p(32, 0, 2, 4)).unwrap().id, 32);
 }
+
+#[test]
+fn no_frames_are_held_back_where_the_set_says_so_without_a_restriction() {
+    use crate::test_bits::{nal, ue};
+    // 64x48, no VUI: a profile, its constraint flags, the order count's fields.
+    let set = |profile: u64, flags: u64, order: &[(u64, u32)]| {
+        let mut f = vec![(profile, 8), (flags, 8), (10, 8), ue(0)];
+        if profile >= 100 {
+            f.extend([ue(1), ue(0), ue(0), (0, 1), (0, 1)]);
+        }
+        f.push(ue(0));
+        f.extend(order);
+        f.extend([ue(1), (0, 1), ue(3), ue(2), (1, 1), (1, 1), (0, 1), (0, 1)]);
+        let s = parse_sps(&nal(0x67, &f)).unwrap();
+        assert_eq!((s.width, s.height), (64, 48));
+        s.max_num_reorder_frames
+    };
+    let lsb = [ue(0), ue(2)];
+    assert_eq!(set(77, 0, &lsb), None);
+    assert_eq!(set(77, 0, &[ue(2)]), Some(0), "output in decoding order");
+    assert_eq!(set(100, 0, &lsb), None);
+    assert_eq!(set(100, 0x10, &lsb), Some(0), "High 4:2:0 Intra");
+    assert_eq!(set(77, 0x10, &lsb), None, "the flag is level 1b's here");
+}

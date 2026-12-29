@@ -70,8 +70,9 @@ interlacing come from its sequence header, as observed (`docs/observations/mpeg2
 MPEG-1
 video's come from the same header, which has no extension after it (`docs/observations/mpeg1.md`). Video's reorder count, the frames its decoder holds back, comes
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
-and from MPEG-2's low delay flag as observed; H.264 without the restriction leaves it unknown,
-where ffprobe gives a count ffmpeg works out by decoding.
+and from MPEG-2's low delay flag as observed. H.264 without the restriction has none where the
+profile is all-intra (E.2.1) or the order count follows decoding (type 2, 8.2.1.3); else it's
+unknown, where ffprobe gives a count ffmpeg works out by decoding.
 A video stream's parameter sets are in the stream only where its configuration record holds
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the
