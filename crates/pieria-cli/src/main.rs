@@ -3,7 +3,8 @@
 //!
 //! `pieria probe FILE` prints the file's [`Report`](pieria_probe::Report) as one line of JSON,
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
-//! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
+//! back into the same types. `pieria identify FILE [--full]` says what a file really is (see
+//! [`identify`]). `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
 //! `segment-source`, `init-source`, `fragment-source`, `transcode-source` and `subtitles-source` ask the host
@@ -84,6 +85,7 @@ mod fonts;
 mod gpu;
 mod gpu_decode;
 mod gpu_encode;
+mod identify;
 mod input;
 mod level;
 mod loudness;
@@ -114,6 +116,7 @@ use std::process::ExitCode;
 use pieria_core::{Error, Limits};
 
 const USAGE: &str = "usage: pieria probe FILE
+       pieria identify FILE [--full]
        pieria keyframes FILE [STREAM]
        pieria packets FILE [STREAM] [--intervals START%END,...]
        pieria probe-source
@@ -261,6 +264,7 @@ fn index(stream: &OsString) -> Result<usize, Failure> {
 fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
+        [command, rest @ ..] if command == "identify" => identify::run(rest),
         [command, rest @ .., option]
             if command.to_str().is_some_and(|v| v.ends_with("-source"))
                 && matches!(

@@ -360,6 +360,7 @@ dependencies = [
  "pieria-headers",
  "pieria-hevc",
  "pieria-hevcenc",
+ "pieria-identify",
  "pieria-jpeg",
  "pieria-loudness",
  "pieria-mkv",
@@ -509,6 +510,25 @@ dependencies = [
  "pieria-headers",
  "pieria-hevc",
  "pieria-videnc",
+]
+
+[[package]]
+name = "pieria-identify"
+version = "0.0.0"
+dependencies = [
+ "pieria-avi",
+ "pieria-core",
+ "pieria-flac",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp3",
+ "pieria-mp4",
+ "pieria-ogg",
+ "pieria-probe",
+ "pieria-subs",
+ "pieria-ts",
+ "pieria-wavpack",
+ "serde",
 ]
 
 [[package]]

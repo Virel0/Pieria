@@ -13,6 +13,7 @@ to Pieria in Melete is [tracked here](https://github.com/Virel0/Pieria/issues/47
 For example, `pieria probe FILE` prints a JSON report of the file and its streams.
 `pieria keyframes FILE` lists the seek points for its first video stream. The
 [probe crate](crates/pieria-probe/) exposes the same information to Rust callers.
+`pieria identify FILE` says what a file really is, whatever its name.
 
 - No network code, no telemetry, no logging: the app using Pieria hands it the bytes and decides
   what to show ([`SECURITY.md`](SECURITY.md)).

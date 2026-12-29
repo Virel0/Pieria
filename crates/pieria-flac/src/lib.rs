@@ -26,6 +26,7 @@ mod encoder;
 mod file;
 mod frame;
 mod header;
+mod last;
 mod md5;
 mod ogg;
 mod parallel;
@@ -45,6 +46,7 @@ pub use encoder::{
 };
 pub use file::{Decoded, FlacFile, Md5Check, Metadata, each_block, read};
 pub use frame::{Block, FrameDecoder};
+pub use last::{LastFrame, last_frame};
 pub use md5::{BlockMd5, Md5};
 pub use ogg::each_ogg_block;
 pub use parallel::each_block_threaded;

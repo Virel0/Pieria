@@ -1,21 +1,26 @@
 //! A music file's pictures, such as its front cover, which ffprobe lists as video streams
 //! marked `attached_pic`: a FLAC file's picture blocks (RFC 9639, 8.8), an MP3 file's ID3v2
-//! picture frames, and an MP4 file's `covr` items. Only their media type, description and size
-//! are read, not the pictures.
+//! picture frames, and an MP4 file's `covr` items. Their media type, description and size are
+//! read, and the first bytes of each, not the pictures.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
 use super::{id3, read_up_to};
 
+/// How many of a picture's bytes are kept.
+pub(crate) const HEAD: usize = 4096;
+
 /// One picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Picture {
+pub struct Picture {
     /// Its media type, such as `image/jpeg`.
     pub media_type: String,
     /// What it shows, as the file describes it; often empty.
     pub description: String,
     /// The picture's size in bytes.
     pub size: u64,
+    /// Its first bytes, up to 4 KiB of them, by which its format can be told.
+    pub head: Vec<u8>,
 }
 
 /// FLAC's picture block type.
@@ -41,8 +46,9 @@ pub(crate) fn attachments<S: Source + ?Sized>(
         .collect())
 }
 
-/// The pictures of the music file in `source`, in the file's order, within `limits`.
-fn pictures<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<Picture>, Error> {
+/// The pictures of the FLAC, MP3 or MP4 file in `source`, in the file's order, within `limits`: as
+/// many as the report's attachments, which are these. Other files give none.
+pub fn pictures<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<Picture>, Error> {
     let mut head = [0u8; 12];
     let got = read_up_to(source, 0, &mut head)?;
     let head = head.get(..got).unwrap_or_default();
@@ -80,6 +86,7 @@ fn pictures<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<Pictu
                     media_type: media_type.to_owned(),
                     description: String::new(),
                     size: u64::try_from(item.data.len()).ok()?,
+                    head: item.data.get(..HEAD).unwrap_or(&item.data).to_vec(),
                 })
             })
             .collect());
@@ -155,12 +162,17 @@ fn flac_picture<S: Source + ?Sized>(
         return Ok(None);
     }
     let size = u64::from(u32::from_be_bytes(size));
-    if next.saturating_add(4).saturating_add(size) > end {
+    let start = next.saturating_add(4);
+    if start.saturating_add(size) > end {
         return Ok(None);
     }
+    let mut head = vec![0; usize::try_from(size).unwrap_or(HEAD).min(HEAD)];
+    let held = read_up_to(source, start, &mut head)?;
+    head.truncate(held);
     Ok(Some(Picture {
         media_type,
         description,
         size,
+        head,
     }))
 }

@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, aac_encode, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, ass, audio, audio_threads, av1, av1_cpu, av1_decode, av1_encode, av1_simd, av1dec_simd, av1dec_threads, avi, bit_reader, burn_in, compress, core, dolby_vision_rpu, downmix, dts, dts_fixed, dts_lbr, dts_lossless, dts_twins, dvb, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_cpu, h264_decode, h264_deep, h264_deep_simd, h264_encode, h264_simd, h264enc_simd, headers, hevc, hevc_cpu, hevc_decode, hevc_encode, hevc_simd, hevcenc_simd, inflate, jpeg_encode, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, mpeg2, mpeg2_twins, nvdec_av1, nvenc, ogg, opus_celt, opus_containers, opus_encode, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, pgs, probe, program_stream, ps, quality, remux, resample, sbr, scale, silence, subs, tags, transport_video, truehd, ts, vaapi, vaapi_decode, vc1, vc1_decode, vobsub, vorbis, vorbis_twins, vp9_cpu, vp9_twins, vp9_decode, wavpack]
+        target: [aac, aac_encode, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, ass, audio, audio_threads, av1, av1_cpu, av1_decode, av1_encode, av1_simd, av1dec_simd, av1dec_threads, avi, bit_reader, burn_in, compress, core, dolby_vision_rpu, downmix, dts, dts_fixed, dts_lbr, dts_lossless, dts_twins, dvb, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_cpu, h264_decode, h264_deep, h264_deep_simd, h264_encode, h264_simd, h264enc_simd, headers, hevc, hevc_cpu, hevc_decode, hevc_encode, hevc_simd, hevcenc_simd, identify, inflate, jpeg_encode, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, mpeg2, mpeg2_twins, nvdec_av1, nvenc, ogg, opus_celt, opus_containers, opus_encode, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, pgs, probe, program_stream, ps, quality, remux, resample, sbr, scale, silence, subs, tags, transport_video, truehd, ts, vaapi, vaapi_decode, vc1, vc1_decode, vobsub, vorbis, vorbis_twins, vp9_cpu, vp9_twins, vp9_decode, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,6 +65,7 @@ jobs:
       - name: Seed the corpus with the test files
         # Targets with test files start from them, so they reach deep into real data at once.
         # The probe has none of its own, so it starts from the files of the crates it reads with, and
+        # so does the identify target, with the subtitle crate's files;
         # the audio target from the AVI crate's files too;
         # the FLAC and ALAC encoders start from their crates' files, read as PCM, for long
         # inputs at once; the Opus containers target from the audio tests' Opus files, the H.264
@@ -76,7 +77,7 @@ jobs:
         # target from the command's transport and program streams and the transport stream crate's
         # program streams.
         # The H.264 and H.265 encoders start from the quality crate's raw frames.
-        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "h264_deep", "headers", "hevc", "hevc_cpu", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vorbis", "wavpack", "h264_encode", "hevc_encode", "vaapi_decode", "vp9_cpu"]'), matrix.target)
+        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "av1", "av1_cpu", "av1_decode", "av1dec_threads", "avi", "ac3", "dts", "flac", "flac_encode", "dts_fixed", "dts_lossless", "h264", "h264_cpu", "h264_decode", "h264_deep", "headers", "hevc", "hevc_cpu", "hevc_decode", "identify", "inflate", "latm", "mkv", "mp3", "mp4", "mpeg2", "nvdec_av1", "ogg", "opus_containers", "pcm", "probe", "program_stream", "remux", "subs", "transport_video", "truehd", "ts", "vorbis", "wavpack", "h264_encode", "hevc_encode", "vaapi_decode", "vp9_cpu"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -90,6 +91,10 @@ jobs:
               -o -name '*.mp3' -o -name '*.mp2' -o -name '*.flac' -o -name '*.wav' -o -name '*.aiff' \
               -o -name '*.aifc' -o -name '*.wv' -o -name '*.vob' -o -name '*.mpg' \) \
               -exec cp {} fuzz/corpus/probe/ \;
+          elif [ "$TARGET" = identify ]; then
+            find crates/pieria-mkv/tests/files crates/pieria-mp4/tests/files crates/pieria-ts/tests/files crates/pieria-audio/tests/files \
+              crates/pieria-avi/tests/files crates/pieria-subs/tests/files -type f \
+              ! -name '*.sh' ! -name '*.swift' ! -name '*.py' -exec cp {} fuzz/corpus/identify/ \;
           elif [ "$TARGET" = audio ]; then
             find crates/pieria-audio/tests/files crates/pieria-avi/tests/files -type f \
               ! -name '*.sh' ! -name '*.swift' ! -name '*.py' -exec cp {} fuzz/corpus/audio/ \;

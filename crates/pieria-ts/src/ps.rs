@@ -113,6 +113,12 @@ pub fn starts(start: [u8; 4]) -> bool {
     start == [0, 0, 1, units::PACK]
 }
 
+/// How many bytes the pack header, or where another unit has just ended (`in_step`) any header
+/// or packet, that `data` starts with takes by its own word; `None` where none starts.
+pub fn unit_len(data: &[u8], in_step: bool) -> Option<usize> {
+    units::length(data, in_step)
+}
+
 /// Reads the program stream in `source`, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<ProgramStream, Error> {
     let mut start = [0; 5];

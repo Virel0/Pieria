@@ -1,5 +1,7 @@
 //! An ID3v2 tag's pictures.
 
+use crate::tags::pictures::HEAD;
+
 use super::{extended_header, first_text, frame, frame_data, resync, syncsafe};
 
 /// The pictures of a whole ID3v2 tag: its `APIC` frames (ID3v2.3 and 2.4: a text encoding, a
@@ -64,10 +66,11 @@ fn picture(data: &[u8], short: bool) -> Option<crate::tags::pictures::Picture> {
     };
     let text = [&[encoding][..], rest.get(..end)?].concat();
     let description = first_text(&text).unwrap_or_default();
-    let size = u64::try_from(rest.len().checked_sub(end)?).ok()?;
+    let data = rest.get(end..)?;
     Some(crate::tags::pictures::Picture {
         media_type,
         description,
-        size,
+        size: u64::try_from(data.len()).ok()?,
+        head: data.get(..HEAD).unwrap_or(data).to_vec(),
     })
 }

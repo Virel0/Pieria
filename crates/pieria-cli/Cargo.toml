@@ -33,6 +33,7 @@ pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
 pieria-hevc = { path = "../pieria-hevc" }
 pieria-hevcenc = { path = "../pieria-hevcenc" }
+pieria-identify = { path = "../pieria-identify", features = ["serde"] }
 pieria-jpeg = { path = "../pieria-jpeg" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }

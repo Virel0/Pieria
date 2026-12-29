@@ -1,0 +1,31 @@
+[package]
+name = "pieria-identify"
+description = "Saying what a file really is, whether it's whole, and what in it doesn't belong."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+pieria-avi = { path = "../pieria-avi" }
+pieria-flac = { path = "../pieria-flac" }
+pieria-headers = { path = "../pieria-headers" }
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp3 = { path = "../pieria-mp3" }
+pieria-mp4 = { path = "../pieria-mp4" }
+pieria-ogg = { path = "../pieria-ogg" }
+pieria-probe = { path = "../pieria-probe" }
+pieria-subs = { path = "../pieria-subs" }
+pieria-ts = { path = "../pieria-ts" }
+pieria-wavpack = { path = "../pieria-wavpack" }
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+
+[features]
+# Serialize and Deserialize on the report's types, for the command line's JSON.
+serde = ["dep:serde", "pieria-probe/serde"]
+
+[lints]
+workspace = true

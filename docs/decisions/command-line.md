@@ -126,6 +126,9 @@ H.264, H.265 and AV1 on the processor (`h264-cpu-path.md`, `hevc-cpu-path.md`,
 worth listening to in a file's sound: brief mutes, sudden steps, short loops, sustained peaks,
 and gaps or overlaps in the timeline (`audio-check.md`).
 
+`pieria identify FILE [--full]` prints what a file really is and whether that fits its name, for
+any file that can be read (`identify.md`).
+
 `pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264 [--qp N | --bitrate B
 [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset p1..p7]
 [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N] [--aq] [--frames N]` encodes

@@ -24,6 +24,13 @@ pub struct Attachment {
     data_at: u64,
 }
 
+impl Attachment {
+    /// Where its bytes start in the file.
+    pub fn data_at(&self) -> u64 {
+        self.data_at
+    }
+}
+
 /// Reads `attachment`'s bytes from `source`, within `limits`.
 pub fn read_attachment<S: Source + ?Sized>(
     source: &S,
