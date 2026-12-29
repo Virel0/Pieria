@@ -6,12 +6,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pieria_gpu::decode::Codec;
+use pieria_probe::Chroma;
 
 use super::LENT_AHEAD;
 use super::encode::Lent;
 use super::encoders::Choice;
 use super::options::Options;
 use crate::Failure;
+use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::Api;
 use crate::gpu_decode::process::Wanted;
@@ -96,6 +98,46 @@ pub(super) fn on_nvidia(
     (both && *processing == nvdecs && fits).then_some(kept)
 }
 
+/// How NVDEC's pictures stay on the GPU where `auto` has it decode beside NVENC, the encoder asked for;
+/// none where the run goes as `auto` settles it otherwise.
+///
+/// It does so for the 4:2:0 `video` of codecs it was seen to decode exactly, on CUDA's first device,
+/// NVENC's too, only where the pictures stay there ([`on_nvidia`]): through host memory Vulkan Video's are as
+/// fast. Not with a `--device`, which under `auto` numbers Vulkan's.
+pub(super) fn beside_nvenc(
+    o: &Options,
+    (codec, details): (Codec, &pieria_probe::Video),
+    processing: &Wanted,
+    of: ([u32; 2], Option<u8>, bool),
+) -> Option<Kept> {
+    let decodes = match codec {
+        Codec::H264 => !cpu::deep::probed(details),
+        Codec::Av1 | Codec::H265 | Codec::Vp9 => true,
+        // VC-1's Advanced profile goes there anyway.
+        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => false,
+    };
+    let whole = details.chroma.is_none_or(|c| c == Chroma::Yuv420);
+    if o.api != Api::Auto || o.encoder.device.is_some() || !decodes || !whole {
+        return None;
+    }
+    on_nvidia(o, (Api::Nvdec, codec), processing, of)
+}
+
+/// Runs `nvdec` where its pictures are `kept`, and `otherwise` where they aren't, or where it was refused
+/// or failed before anything was `written`.
+pub(super) fn nvdec_first<T>(
+    written: &AtomicBool,
+    kept: Option<Kept>,
+    nvdec: impl FnOnce(Kept) -> Result<T, Failure>,
+    otherwise: impl FnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    match kept.map(nvdec) {
+        Some(Err(f)) if matches!(f.code, 4 | 5) && !written.load(Ordering::Relaxed) => otherwise(),
+        Some(ran) => ran,
+        None => otherwise(),
+    }
+}
+
 /// Runs `run`, its pictures lent on the GPU where they can be. Where a VA-API driver fails that, or
 /// NVDEC's pictures aren't of the size said, before anything was `written`, runs it once more with its
 /// pictures copied; where one fails that
@@ -152,10 +194,11 @@ mod tests {
     use pieria_gpu::picture::{Filter, Matrix};
     use pieria_nvenc::Error;
 
-    use super::{Kept, copied, lent_or_copied, on_nvidia};
+    use super::{Kept, beside_nvenc, copied, lent_or_copied, nvdec_first, on_nvidia};
     use crate::Failure;
     use crate::gpu_decode::nvdec::Api;
     use crate::gpu_decode::process::Wanted;
+    use crate::transcode::gpu_tests::file;
     use crate::transcode::options::{Options, options};
 
     const FULL: [u32; 2] = [1920, 818];
@@ -261,6 +304,87 @@ mod tests {
             [true, false].map(|limited| of_ten_bits(10, limited)),
             [true; 2]
         );
+    }
+
+    /// Whether `auto` has NVDEC decode the test file `name` for `encoder` with `extra` options.
+    fn beside(name: &str, encoder: &str, extra: &[&str], processing: &Wanted) -> bool {
+        let limits = pieria_core::Limits::default();
+        let source = crate::open(&file(name)).unwrap();
+        let report = pieria_probe::probe(&source, &limits).unwrap();
+        let (stream, codec) = crate::transcode::video_stream(&report, 0).unwrap();
+        let pieria_probe::Details::Video(details) = &stream.details else {
+            panic!("no video in {name}");
+        };
+        let mut o = asked(encoder);
+        o.api = Api::Auto;
+        for option in extra {
+            match *option {
+                "vulkan" => o.api = Api::Vulkan,
+                "device" => o.encoder.device = Some(0),
+                other => panic!("{other}"),
+            }
+        }
+        let of = ([details.width, details.height], details.bit_depth, true);
+        beside_nvenc(&o, (codec, details), processing, of).is_some()
+    }
+
+    #[test]
+    fn auto_has_nvdec_decode_beside_nvenc_what_can_stay_on_the_gpu() {
+        let nothing = Wanted::default();
+        let h264 = "h264-pyramid-176x144.mkv";
+        for name in [
+            h264,
+            "hevc-main10-176x144.mkv",
+            "av1-access-256x144.webm",
+            "vp9-altref-256x144.webm",
+        ] {
+            assert!(beside(name, "nvenc", &[], &nothing), "{name}");
+            for encoder in ["auto", "vulkan", "vaapi", "cpu"] {
+                assert!(!beside(name, encoder, &[], &nothing), "{name}, {encoder}");
+            }
+        }
+        // Where another interface or a device is named, and for what goes through host memory anyway.
+        assert!(!beside(h264, "nvenc", &["vulkan"], &nothing));
+        assert!(!beside(h264, "nvenc", &["device"], &nothing));
+        let burned = Wanted {
+            burn: true,
+            ..nothing
+        };
+        assert!(!beside(h264, "nvenc", &[], &burned));
+        // What NVDEC doesn't decode.
+        assert!(!beside(
+            "mpeg2-interlaced-176x144.mkv",
+            "nvenc",
+            &[],
+            &nothing
+        ));
+    }
+
+    #[test]
+    fn a_run_nvdec_stops_before_anything_is_written_goes_the_other_way() {
+        let own = Kept {
+            of: FULL,
+            size: None,
+            depth: None,
+        };
+        let ran = |kept, code, written: bool| {
+            let written = AtomicBool::new(written);
+            let nvdec = |_| match code {
+                0 => Ok("nvdec"),
+                code => Err(Failure::new(code, "stopped")),
+            };
+            nvdec_first(&written, kept, nvdec, || Ok("vulkan")).map_err(|f| f.code)
+        };
+        assert_eq!(ran(Some(own), 0, true), Ok("nvdec"));
+        assert_eq!(ran(None, 0, false), Ok("vulkan"));
+        for code in [4, 5] {
+            assert_eq!(ran(Some(own), code, false), Ok("vulkan"));
+            assert_eq!(ran(Some(own), code, true), Err(code));
+        }
+        // The output's own failure, or an unreadable file, would only come again.
+        for code in [1, 3] {
+            assert_eq!(ran(Some(own), code, false), Err(code));
+        }
     }
 
     #[test]

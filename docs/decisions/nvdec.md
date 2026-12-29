@@ -50,16 +50,17 @@ picture parameters, as it fills Vulkan's. `libnvcuvid.so.1` is loaded at run tim
   (`h264-cpu-path.md`, `hevc-cpu-path.md`, `av1-cpu-path.md`) use one interface only.
   H.264 and H.265 go through
   Vulkan Video, or through VA-API where `auto` chooses it before decoding starts (gpu-vaapi.md);
-  NVDEC never takes them over.
+  NVDEC never takes them over there.
 
 VC-1 is decoded through NVDEC too, when `--api nvdec` asks, and in `pieria transcode` under
 `auto` for its Advanced profile (`gpu-vc1-decode.md`, `transcode.md`). AV1 frames carry the tag
 of the temporal unit that shows them, as VC-1's and VP9's pictures carry theirs, which
 `pieria transcode` times them by.
 
-**H.264 and H.265** (Decided 2026-12-28). NVDEC decodes them too, only where `--api nvdec` asks: the
-routing above stands, and `auto` still never gives them to it. They are here because their pictures
-can then stay on the GPU for NVENC, which Vulkan Video's can't without memory shared between the two.
+**H.264 and H.265** (Decided 2026-12-28). NVDEC decodes them too, where `--api nvdec` asks and in
+`pieria transcode` beside NVENC (`transcode.md`); for `gpu-decode` the routing above stands. Their
+pictures can then stay on the GPU for NVENC, which Vulkan Video's can't without memory shared between
+the two.
 
 - **What is decoded:** what the Vulkan path's front ends take, 4:2:0 at 8 bits, and H.265 at 10 bits.
   The front ends are the same (`pieria_gpu::decode`); NVDEC reads the slice headers itself.
