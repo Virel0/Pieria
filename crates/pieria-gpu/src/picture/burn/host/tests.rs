@@ -87,6 +87,31 @@ fn bitmaps_are_laid_over_as_the_shader_does() {
 }
 
 #[test]
+fn bitmaps_are_laid_over_ten_bits_as_the_shader_does() {
+    for hdr in [None, Some(Transfer::Pq), Some(Transfer::Hlg)] {
+        for size in [[48, 32], [47, 31], [130, 6]] {
+            let layout = Layout {
+                bit_depth: 10,
+                ..layout(size)
+            };
+            let mut burned = Burned::deep(&layout, TV_601, hdr).unwrap();
+            for seed in 0..12 {
+                let bitmaps = bitmaps(size, seed);
+                let mut made = noise(&layout, seed);
+                let exact = composite_onto(&layout, TV_601, hdr, &made, &bitmaps);
+                burned.burn(&mut made, bitmaps).unwrap();
+                let most = largest_difference(&layout, &exact, &made);
+                assert!(
+                    most.iter().all(|&by| by <= 1),
+                    "{hdr:?} {size:?} {seed}: {most:?}"
+                );
+            }
+        }
+    }
+    assert!(Burned::deep(&layout([4, 4]), TV_601, None).is_err());
+}
+
+#[test]
 fn only_what_bitmaps_reach_is_worked_out_and_kept_while_they_stay() {
     let size = [64, 48];
     let text = |x, y, alpha: u8| Bitmap {

@@ -111,9 +111,9 @@ pub(crate) struct Encoding<'a> {
 }
 
 /// Encodes the pictures `receive` brings, giving their buffers back on `back`, into `encoding`'s
-/// segments; with `--encoder auto`, on the GPU `decoded_on` says decoded them.
+/// segments, `described` in H.265's; with `--encoder auto`, on the GPU `decoded_on` says decoded.
 pub(crate) fn run(
-    encoding: Encoding<'_>,
+    (encoding, described): (Encoding<'_>, super::Described),
     (receive, decoded_on): (&Receiver<Fed>, &Receiver<DecodedOn>),
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
@@ -126,7 +126,7 @@ pub(crate) fn run(
     }
     let placements = placements(&encoding, decoded_on);
     if matches!(placements.as_deref(), Ok([Placement::Processor])) {
-        return processor::encode_all((first, &shape), encoding, receive, back);
+        return processor::encode_all((first, (&shape, described)), encoding, receive, back);
     }
     let tried = placements.as_deref().unwrap_or_default().to_vec();
     let mut gpu: Option<Gpu> = None;
@@ -142,7 +142,7 @@ pub(crate) fn run(
                 && !placement::elsewhere(&tried, &listed(&wanted, shape.depth).2) =>
         {
             processor::check(&wanted, &shape)?;
-            return processor::encode_all((first, &shape), encoding, receive, back);
+            return processor::encode_all((first, (&shape, described)), encoding, receive, back);
         }
         Err(f) => return Err(f),
     };
@@ -181,8 +181,8 @@ fn placements(
 /// before decoding starts (`placement`'s rules): the first GPU that lists encoding of the codec
 /// at `shape`'s depth, or the one `--device` numbers, whose encoder opens for `shape`; none is
 /// status 4. Vulkan Video encodes H.264 at 8 bits here, and VA-API H.264 (its High profile) and
-/// H.265 (Main and Main 10), as [`encoders::open`] opens them. H.264 at 8 bits goes to the
-/// processor where no GPU takes it ([`processor::stands_in`]).
+/// H.265 (Main and Main 10), as [`encoders::open`] opens them. Where no GPU takes it, what the
+/// processor encodes goes there ([`processor::stands_in`]).
 pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placement, Failure> {
     let (vulkan, nodes, encodes) = listed(wanted, shape.depth);
     let mut gpu: Option<Gpu> = None;

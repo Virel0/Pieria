@@ -2,7 +2,7 @@
 import compare_checks as check
 from compare_jobs import Job, hls, nullable
 
-HD, FULL = 3_000_000, 6_000_000
+LOW, HD, FULL = 1_500_000, 3_000_000, 6_000_000
 HABLE = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
          "zscale=t=bt709:m=bt709:r=tv")
 CUDA_TONEMAP = "tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0"
@@ -77,10 +77,20 @@ def on_the_processor():
               together=2)
     yield job("one MP4 file", "h264.mkv", HD, {"height": 720, "whole": "mp4"},
               {"filters": [small, flat], "whole": "mp4"})
+
+    def x265():
+        return {"fmp4": True, "encoder": ["-c:v", "libx265", "-preset", "veryfast", "-x265-params",
+                                          "log-level=error", "-tag:v", "hvc1"]}
+
     yield job("to H.265", "h264.mkv", HD, {"height": 720, "codec": "h265"},
-              {"filters": [small, flat], "fmp4": True,
-               "encoder": ["-c:v", "libx265", "-preset", "veryfast", "-x265-params",
-                           "log-level=error", "-tag:v", "hvc1"]})
+              {"filters": [small, flat], **x265()})
+    yield job("to H.265, 544 lines", "h264.mkv", LOW, {"height": 544, "codec": "h265"},
+              {"filters": ["scale=-2:544", flat], **x265()})
+    yield job("to H.265 at its own size", "h264.mkv", HD, {"codec": "h265"},
+              {"filters": [flat], **x265()})
+    yield job("HDR10 to H.265, 544 lines, kept HDR10", "hdr10.mkv", LOW,
+              {"height": 544, "codec": "h265"},
+              {"filters": ["scale=-2:544", "format=yuv420p10le"], **x265()})
 
 
 def on_a_gpu():

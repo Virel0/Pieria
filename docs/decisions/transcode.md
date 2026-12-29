@@ -261,16 +261,27 @@ Pieria already has, with no codec of its own:
   over every picture at a segment's end (`flush`), which it can only without lookahead. Another
   encoder joins by implementing the interface; the command and its outputs don't change. A
   segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
-- **Encoding on the processor** (Decided 2026-12-26): `--encoder cpu` encodes H.264 at 8 bits with
-  `pieria-h264enc` (`h264-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
+- **Encoding on the processor** (Decided 2026-12-26, for H.265 2026-12-28): `--encoder cpu` encodes
+  H.264 at 8 bits with `pieria-h264enc` (`h264-cpu-encoder.md`) and H.265 at 8 and 10 with
+  `pieria-hevcenc` (`hevc-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
   encoder is usable: after decoding on the processor where none opens for the settings, and after a
   GPU's decoding where that GPU has none that does and no other GPU lists one. It never takes it
-  where `--device` names a GPU, nor for H.265 or 10-bit output, which stay refused (status 4).
+  where `--device` names a GPU. AV1, and settings the encoder doesn't take, are refused (status 4)
+  before anything is written. Everything below holds for both encoders.
   - `--bitrate` with `cbr` caps the stream at the rate itself and with `vbr` at twice that, as the
     GPU encoders are asked, over a decoder's buffer of two seconds of the rate, which is what a
     host asks libx264 for with `-maxrate` and `-bufsize`. A host that caps at the rate itself
     (`-maxrate` the rate, `-bufsize` twice it) wants `cbr`: `vbr` holds only the average to the
     rate, and hard parts may take twice that. `--qp` is P pictures' quantiser.
+  - `--quality` codes H.265 to a constant quality without a cap, for the job that shrinks files.
+    It needs `--encoder cpu` and `--codec h265`: no other encoder here has such a mode, and `auto`
+    would take a GPU's. It takes more time than a rate does for the same pictures.
+  - **A whole file's key pictures are at most six seconds apart, counted from the last one** (Decided
+    2026-12-28, for H.265). Its encoder starts a new scene with a key picture, except at a constant
+    quantiser. Asking for one every six seconds on the clock besides gave a film clip 13 where 10
+    do, and cost it 1.7 % of its bytes at 8 bits and 2.5 % at 10. Segments keep their starts, as the
+    host's playlist names them. H.264's encoder doesn't say where it made one, so its files stay on
+    the clock.
   - **One encoder runs the whole job.** Ending it with each segment, as the GPU encoders' calls end,
     would empty it: twelve pictures wait in its look ahead, and its threads work down several
     pictures at once. A segment's first picture is asked for as a key picture instead, and the
@@ -279,10 +290,20 @@ Pieria already has, with no codec of its own:
     place fails the run. The rate and the buffer then hold over the whole run, not only within a
     segment.
   - **A later run (`--from`) makes the same cuts,** with the same pictures at the same times and the
-    same parameter sets, so its segments play after another run's. At a bit rate its bytes differ, as
+    same parameter sets, so its segments play after another run's. H.265's B pictures may be put
+    elsewhere between the others. At a bit rate its bytes differ, as
     it can't know what the pictures before it cost, and so does what is in a decoder's buffer where
     the two runs meet. As with every encoder's later run, a transport stream's continuity counters
     start over there: ffmpeg notes a corrupt packet and shows every picture.
+  - **An H.265 stream says what its pictures are** (`setup/described.rs`), at every key picture: in
+    its VUI the colour codes and range the output's container is given, and where chroma lies when
+    the source says other than left; and while the pictures stay PQ or HLG, the mastering display
+    and the content light level (MaxCLL and MaxFALL) as SEI messages. They come from the source's
+    first keyframe (SEI, or AV1's metadata), else its container (`mdcv`, `clli`, `SmDm`, `CoLL`,
+    Matroska's `MasteringMetadata`), read from the file's start whatever segment the run begins with,
+    so every run writes the same. Tone-mapped pictures say BT.709 and no light. A display with a
+    value missing is left out. H.264's encoder and the GPUs' say none of this in the stream itself;
+    there the container alone has the colours.
   - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In segments,
     each picture is decoded at the time shown in its turn, less a delay that holds for the whole
     run: the two pictures a decoder holds back, at the stream's frame rate, and a millisecond for
@@ -310,11 +331,12 @@ Pieria already has, with no codec of its own:
       fragment that names one after its first, so in fMP4 it is stored as any other picture.
     - One MP4 file's offsets are moved on until none is below zero, and its edit list makes up for
       it, as ffmpeg writes one. Matroska's blocks carry the time shown alone.
-  - **Scaling, 10 to 8 bits, another matrix and burned-in subtitles** are done on the processor where it decoded
-    (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. Tone mapping goes to
+  - **Scaling, another bit depth, another matrix and burned-in subtitles** are done on the processor where it decoded
+    (`processor-scaling.md`), so `--api cpu` takes them beside `--encoder cpu`. At 10 bits it keeps
+    colours, so `--matrix` and `--tonemap` with `--depth 10` take a Vulkan GPU. Tone mapping goes to
     the first Vulkan GPU, with everything else asked for, and without one is done on the processor
     too. A machine with no GPU interface decodes on the processor under `auto` though pictures are
-    processed, for H.264 output at 8 bits.
+    processed, for what the processor encodes.
   - **Threads:** the decoder takes its own number, as many as the processors that are free, and the
     encoder one for each processor, and the system shares the processors among them. On four cores
     that keeps them 98 % busy, and no other split was faster: a decoder on two to eight threads took
@@ -453,7 +475,7 @@ copied audio the output's container can't carry or from a transport or program s
 other than Matroska, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within audio that becomes AAC (a run from a later segment decodes it from the
-stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1
+stream's start), the HDR mastering display and light level in the outputs' containers and in the streams of GPUs' encoders, NVENC's AV1, and AV1
 in MPEG-TS (refused, status 2).
 
 Why: Melete's transcode is the largest ffmpeg job left, and every part of it already exists in

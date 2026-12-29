@@ -10,7 +10,7 @@
 //! Vulkan device that isn't the processor's (lavapipe's, say) before any render node, as `auto`
 //! tries Vulkan Video before VA-API, and the first that opens an encoder for the settings is
 //! taken ([`first_taken`]). This is settled before decoding starts: none is status 4, but for
-//! H.264 at 8 bits, which then goes to the processor's encoder. That one is taken after a GPU's
+//! H.264 at 8 bits and H.265 at 8 or 10, which then go to the processor's encoder. That one is taken after a GPU's
 //! decoding too, where the GPU has no encoder that takes the settings and no other GPU lists one
 //! ([`elsewhere`]).
 //!
@@ -254,7 +254,7 @@ pub(crate) const NO_SHADER: &str =
 /// Why it stops before processing on a GPU for the processor's encoder, which only pictures that the
 /// processor can't process itself need.
 pub(crate) const ONLY_SCALES: &str = "no Vulkan device found for processing that is done on a GPU \
-     alone: Dolby Vision profile 5 without tone mapping";
+     alone: Dolby Vision profile 5 without tone mapping, or --matrix or --tonemap at 10 bits";
 
 #[cfg(test)]
 mod tests;

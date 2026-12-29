@@ -1,8 +1,8 @@
 Decision: Pieria encodes H.265 on the processor too, as servers without a usable GPU are asked
 for H.265, with an encoder of its own, the crate `pieria-hevcenc`, written from ITU-T H.265 and
 published papers. Its first milestone codes I, P and B pictures of 8 and 10 bits at a constant
-quantiser; bit-rate control, speed, the job that shrinks files and the command line follow, in
-that order. The host apps keep ffmpeg until it passes the speed rule. Finer choices follow.
+quantiser, and bit-rate control and `pieria transcode` came next; speed and the job that shrinks
+files follow. The host apps keep ffmpeg until it passes the speed rule. Finer choices follow.
 
 - **The jobs to match** are ffmpeg's libx265 at `-preset veryfast` to a target bit rate with a
   cap and a buffer, key pictures forced at given segment starts, at 720 and 1080 lines and 8
@@ -265,7 +265,7 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
 - **Hostile input:** sizes, bit depths, rates and counts a caller gives are checked, a picture
   must fit `pieria_core::Limits`' largest allocation and a level of annex A, and a frame of
   another size is refused. The `hevc_encode` fuzz target codes small pictures from any bytes
-  with any settings, decodes them with `pieria-hevc` and compares every picture and the bytes
+  with any settings and descriptions, decodes them with `pieria-hevc` and compares every picture and the bytes
   of two thread counts.
 - **Exactness is checked** by reconstructing every picture in the encoder and comparing it, byte
   for byte, with what `pieria-hevc` decodes, and with ffmpeg's decoder through checksums that
@@ -285,6 +285,13 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   is coded finer than what follows, and each picture keeps what the one before lost wherever
   mending it costs more than it gains. No fault was found; the jobs have a key picture every six
   seconds.
+- **The level** is the lowest of the main tier (tables A.8 and A.9) that has the picture's size and
+  rate and, held to a bit rate or a cap, takes in its most bits a second and holds its buffer. Past level 6.2
+  the settings are refused.
+- **What the samples stand for** is said where the caller gives it (`Encoder::describe`): colour
+  codes, range and chroma's place in the VUI (E.2.1), and HDR10's mastering display and content light
+  level as prefix SEI messages (D.2.28 and D.2.35) after the parameter sets of every key picture.
+  It changes no picture, and a stream given nothing is byte for byte what it was.
 - **Not guarded:** a level's limit on a picture's bits, which a constant quantiser can't promise.
 - **Where it stands:** at a constant quality
   (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-quality.md`) it takes 11.2 % fewer bits than
@@ -300,7 +307,8 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   0.8 Mbit/s on two harder clips it is 0.1 to 0.2 dB behind. On a low-power x86-64
   machine with 4 threads (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`) it takes
   0.68 to 0.81 times libx265's wall time at a constant quantiser and 1280x544, and 0.94 to
-  0.97 times to a bit rate, so the speed rule is met on those jobs, the last ones barely.
+  0.97 times to a bit rate, so the speed rule is met on those jobs, the last ones barely. The whole
+  job through `pieria transcode` is in `docs/benchmarks/2026-12-28-hevc-transcode.md`.
 - **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
@@ -314,8 +322,7 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   vectors and quantisers by blocks of 16 first.
   The shared control's settings measured for H.264. The look ahead on all threads
   and shared with `pieria-h264enc`, with runs of B pictures by content. A second reference
-  picture and transform trees. The `medium` job with HDR colour description and mastering
-  messages, and the command line. Speed to a bit rate, where a low-power machine is only 3 to
+  picture and transform trees. The `medium` job. Speed to a bit rate, where a low-power machine is only 3 to
   6 % ahead of libx265.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the

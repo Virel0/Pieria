@@ -1,86 +1,78 @@
-//! Encoding H.264 on the processor with `pieria-h264enc`: one encoder for the whole run, which
+//! Encoding H.264 and H.265 on the processor ([`codecs`]): one encoder for the whole run, which
 //! never stops at a segment's end. A segment's first picture is asked for as a key picture, and
 //! what comes out is cut there: the encoder's pictures come in coding order, B pictures after the
 //! one shown after them, and none is predicted across a key picture, so all of a segment's come
 //! before the next one's first.
+//!
+//! A whole file has no segments to start: a key picture is asked for only where the last one, a
+//! new scene's own among them, is as far back as they may be.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 
-use pieria_core::{Error, Limits, Threads};
-use pieria_gpu::encode::RateControl;
-use pieria_h264enc::{Coded, Encoder, Rate, Settings, default_threads, encode};
+use pieria_core::{Error, Threads};
+use pieria_hevcenc::Described;
 
 use super::give::read;
 use super::writing::{Part, Writing};
 use super::{Decoded, Encoded, Encoding, Fed, OTHER_SHAPE, missing, take, written};
-use crate::transcode::encoders::{Choice, Shape, VideoCodec, Wanted, rate_control};
+use crate::transcode::encoders::{Choice, Shape, Wanted};
+use crate::transcode::setup::WHOLE_KEYFRAMES_NS;
 use crate::{Failure, failure};
+pub(crate) use codecs::encodes;
+use codecs::{Coded, Codes, REORDERED, Settings};
 
-/// The most B pictures in a row, and how many pictures a decoder then holds back at most to show
-/// them in order: the middle one of three is coded before the two beside it.
-const BETWEEN: u8 = 3;
-const REORDERED: usize = 2;
+mod codecs;
 
-/// Whether `--encoder auto` may take the processor where no GPU's encoder is usable: for H.264
-/// at 8 bits, unless `--device` names a GPU.
+/// Whether `--encoder auto` may take the processor where no GPU's encoder is usable: for what it
+/// encodes, unless `--device` names a GPU.
 pub(super) fn stands_in(wanted: &Wanted, shape: &Shape) -> bool {
-    wanted.choice == Choice::Auto && wanted.device.is_none() && encodes(wanted, shape)
-}
-
-fn encodes(wanted: &Wanted, shape: &Shape) -> bool {
-    wanted.codec == VideoCodec::H264 && shape.depth == 8
+    wanted.choice == Choice::Auto && wanted.device.is_none() && encodes(wanted.codec, shape.depth)
 }
 
 /// Refuses (status 4) what the encoder doesn't take: by starting one, which codes nothing.
 pub(crate) fn check(wanted: &Wanted, shape: &Shape) -> Result<(), Failure> {
-    let settings = settings(wanted, shape)?;
-    encode(settings, Threads::ONE, &Limits::default(), |_| Ok(()))
-        .map_err(|e| Failure::new(4, format!("H.264 on the processor: {e}")))
+    let settings = Settings::new(wanted, shape)?;
+    let refused = |e| Failure::new(4, format!("{} on the processor: {e}", settings.name()));
+    settings
+        .run(Some(Threads::ONE), |_| Ok(()))
+        .map_err(refused)
 }
 
-/// The encoder's settings: a bit rate's cap and buffer as the GPU encoders are given them, the
-/// rate itself for CBR and twice it for VBR, and two seconds of the rate.
-fn settings(wanted: &Wanted, shape: &Shape) -> Result<Settings, Failure> {
-    if !encodes(wanted, shape) {
-        return Err(Failure::new(4, "the processor encodes H.264 at 8 bits"));
+/// The pictures' shape, and what an H.265 stream says of them.
+pub(super) struct Given<'a>(&'a Shape, Described);
+
+impl<'a> From<&'a Shape> for Given<'a> {
+    /// Pictures the stream says nothing of.
+    fn from(shape: &'a Shape) -> Self {
+        Self(shape, Described::default())
     }
-    let bits = |target: u64, times: u64| Rate::Bits {
-        target,
-        most: target.saturating_mul(times),
-        buffer: target.saturating_mul(2),
-    };
-    let [width, height] = shape.size;
-    Ok(Settings {
-        width,
-        height,
-        frame_rate: shape.frame_rate.into(),
-        rate: match rate_control(wanted, shape) {
-            RateControl::ConstantQp(qp) => Rate::Quantiser(qp),
-            RateControl::Cbr(rate) => bits(rate, 1),
-            RateControl::Vbr(rate) => bits(rate, 2),
-        },
-        between: BETWEEN,
-        reconstruction: false,
-        sample_aspect_ratio: shape.aspect,
-    })
 }
 
-/// Encodes `first` and the pictures after it, of `shape`, as [`super::encode_all`] does through a
+impl<'a> From<(&'a Shape, Described)> for Given<'a> {
+    fn from((shape, described): (&'a Shape, Described)) -> Self {
+        Self(shape, described)
+    }
+}
+
+/// Encodes `first` and the pictures after it, as `given`, as [`super::encode_all`] does through a
 /// GPU's encoder.
-pub(super) fn encode_all(
-    (first, shape): (Decoded, &Shape),
+pub(super) fn encode_all<'a>(
+    (first, given): (Decoded, impl Into<Given<'a>>),
     encoding: Encoding<'_>,
     receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
-    let settings = settings(&encoding.wanted, shape)?;
+    let Given(shape, described) = given.into();
+    let mut settings = Settings::new(&encoding.wanted, shape)?;
+    settings.describe(described);
     let by = ("cpu", "processor".to_owned());
+    let whole = encoding.last.is_none();
     let writing = Writing::new(encoding, by, (shape, REORDERED));
     written(writing, first.ns, |last, parts| {
-        let mut cut = Cut::new(parts, shape.gop);
+        let mut cut = Cut::new(parts, shape.gop, whole);
         // The run's own failure comes inside: the encoder's are all it can end with itself.
-        encode(settings, default_threads(), &Limits::default(), |encoder| {
+        let encoded = settings.run(None, |encoder| {
             let fed = match feed(encoder, (first, shape), (receive, back), &mut cut) {
                 Ok(()) => {
                     cut.close(None, true);
@@ -93,8 +85,8 @@ pub(super) fn encode_all(
             encoder.finish()?;
             let taken = cut.take(encoder);
             Ok(fed.and(taken))
-        })
-        .map_err(failure)??;
+        });
+        encoded.map_err(failure)??;
         let ended = cut.stopped || last.reached(cut.last);
         ended.then_some(()).ok_or_else(missing)
     })
@@ -120,7 +112,7 @@ impl From<Failure> for Halt {
 
 /// Gives `encoder` `first` and every picture after it, handing on each part that is whole.
 fn feed(
-    encoder: &mut Encoder<'_>,
+    encoder: &mut dyn Codes,
     (first, shape): (Decoded, &Shape),
     (receive, back): (&Receiver<Fed>, &Sender<Vec<u8>>),
     cut: &mut Cut<'_>,
@@ -130,17 +122,18 @@ fn feed(
         if p.size != shape.size || p.depth != shape.depth {
             return Err(Failure::new(5, OTHER_SHAPE).into());
         }
-        let key = cut.place(p.segment, p.ns)?;
+        let (segment, ns) = (p.segment, p.ns);
+        cut.follows(segment, ns)?;
+        let mut key = cut.starts(segment, ns);
         let mut why = None;
         read(&mut p, &mut why)
             .map_err(|e| why.unwrap_or_else(|| Failure::new(5, e.to_string())))?;
-        if let Some(shared) = p.shared {
-            encoder.push_shared(shared, key)?;
-        } else {
-            let room = encoder.push_owned(p.data, p.chroma, key)?;
+        if let Some(room) = encoder.push(p, key)? {
             // The decoding side may be gone; then the buffer is simply freed.
             let _ = back.send(room);
         }
+        key |= cut.whole && encoder.keyed();
+        cut.place((segment, ns), key);
         cut.take(encoder)?;
         if cut.stopped {
             return Ok(());
@@ -170,7 +163,11 @@ struct Cut<'a> {
     parts: &'a SyncSender<Part>,
     /// The most pictures in a part, so that what's held in memory is bounded.
     most: usize,
+    /// Whether the parts are a whole file's, which start with its key pictures wherever they are.
+    whole: bool,
     open: VecDeque<Open>,
+    /// The parts begun.
+    begun: usize,
     /// The pictures placed, and the last one's segment.
     placed: u64,
     last: Option<usize>,
@@ -179,44 +176,64 @@ struct Cut<'a> {
 }
 
 impl<'a> Cut<'a> {
-    fn new(parts: &'a SyncSender<Part>, most: u32) -> Self {
+    fn new(parts: &'a SyncSender<Part>, most: u32, whole: bool) -> Self {
         Self {
             parts,
             most: most.max(1) as usize,
+            whole,
             open: VecDeque::new(),
+            begun: 0,
             placed: 0,
             last: None,
             stopped: false,
         }
     }
 
-    /// Places the next picture, shown at `ns`, in `segment`: whether it starts a part, and so is
-    /// to be a key picture. Fails where it leaves a segment out.
-    fn place(&mut self, segment: usize, ns: i64) -> Result<bool, Failure> {
-        let same = self.last == Some(segment);
-        if !same && self.last.is_some_and(|last| segment != last + 1) {
+    /// Whether `segment`, that of the next picture, shown at `ns`, is the last one's or the one
+    /// after it: fails where it leaves a segment out.
+    fn follows(&mut self, segment: usize, ns: i64) -> Result<(), Failure> {
+        if self
+            .last
+            .is_some_and(|last| ![last, last + 1].contains(&segment))
+        {
             self.close(Some(ns), true);
             return Err(missing());
         }
-        let room = self.open.back().is_some_and(|p| p.shown.len() < self.most);
-        let starts = !(same && room);
+        Ok(())
+    }
+
+    /// Whether the next picture, shown at `ns` in `segment`, has to start a part, and so is to be a
+    /// key picture.
+    fn starts(&self, segment: usize, ns: i64) -> bool {
+        let Some(part) = self.open.back().filter(|p| p.shown.len() < self.most) else {
+            return true;
+        };
+        if !self.whole {
+            return self.last != Some(segment);
+        }
+        let first = part.shown.first().copied().unwrap_or(ns);
+        ns.saturating_sub(first) >= WHOLE_KEYFRAMES_NS
+    }
+
+    /// Places the next picture, shown at `ns` in `segment`: first in a part if it `starts` one.
+    fn place(&mut self, (segment, ns): (usize, i64), starts: bool) {
         if starts {
-            self.close(Some(ns), !same);
+            self.close(Some(ns), self.whole || self.last != Some(segment));
             self.open.push_back(Open {
-                segment,
+                segment: if self.whole { self.begun } else { segment },
                 first: self.placed,
                 shown: Vec::new(),
                 bytes: Vec::new(),
                 coded: Vec::new(),
                 closed: None,
             });
+            self.begun += 1;
         }
         self.last = Some(segment);
         self.placed += 1;
         if let Some(part) = self.open.back_mut() {
             part.shown.push(ns);
         }
-        Ok(starts)
     }
 
     /// Notes that the last part has all its pictures: the next one is shown at `next_ns`, if one
@@ -228,7 +245,7 @@ impl<'a> Cut<'a> {
     }
 
     /// Takes what `encoder` has done, and hands on the parts that are whole.
-    fn take(&mut self, encoder: &mut Encoder<'_>) -> Result<(), Failure> {
+    fn take(&mut self, encoder: &mut dyn Codes) -> Result<(), Failure> {
         while let Some(coded) = encoder.take() {
             self.picture(coded)?;
             self.hand_on();

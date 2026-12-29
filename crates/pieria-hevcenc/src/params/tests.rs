@@ -47,6 +47,21 @@ fn levels_hold_the_usual_sizes() {
 }
 
 #[test]
+fn levels_hold_the_bits_a_decoder_takes() {
+    let level = |size, most, buffer| {
+        let mut shape = shape(size, 10, [24, 1], 3).unwrap();
+        shape.hold(most, buffer).map(|()| shape.level)
+    };
+    assert_eq!(level([1280, 544], 1_000_000, 2_000_000).unwrap(), 93);
+    assert_eq!(level([1280, 544], 5_000_000, 10_000_000).unwrap(), 93);
+    assert_eq!(level([1280, 544], 5_000_000, 10_000_001).unwrap(), 120);
+    assert_eq!(level([1920, 1080], 20_000_000, 1).unwrap(), 123);
+    assert_eq!(level([1920, 1080], 240_000_000, 240_000_000).unwrap(), 186);
+    assert!(level([1920, 1080], 240_000_001, 1).is_err());
+    assert!(level([64, 64], 1, 240_000_001).is_err());
+}
+
+#[test]
 fn a_slice_header_counts_its_rows_bytes_as_they_are_stored() {
     let header = Header {
         kind: Kind::B,

@@ -75,43 +75,87 @@ pub(crate) struct Source<T> {
     pub(crate) planes: [Plane<T>; 3],
 }
 
+/// Lines of a picture given, each `stride` bytes after the one before.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Given<'a> {
+    /// The samples, as [`Sample::read`] takes them.
+    pub(crate) bytes: &'a [u8],
+    /// The bytes from a line to the next.
+    pub(crate) stride: usize,
+}
+
+impl<'a> Given<'a> {
+    /// Its lines of `bytes` each.
+    fn of(self, bytes: usize) -> impl Iterator<Item = &'a [u8]> {
+        self.bytes
+            .chunks(self.stride.max(1))
+            .map(move |line| line.get(..bytes).unwrap_or_default())
+    }
+
+    /// Whether it has `count` lines of `bytes` each.
+    pub(crate) fn whole(self, bytes: usize, count: usize) -> bool {
+        self.stride >= bytes
+            && self.bytes.len() >= (count.max(1) - 1).saturating_mul(self.stride) + bytes
+    }
+}
+
+/// The Cb and Cr of a picture given.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Colours<'a> {
+    /// In turns.
+    Pairs(Given<'a>),
+    /// Each alone.
+    Planes([Given<'a>; 2]),
+}
+
 impl<T: Sample> Source<T> {
     /// The picture of luma `y` and chroma `uv`, Cb and Cr in turn, as NV12 or P010 hold them
     /// at `shape`'s size, which they are checked to have.
     pub(crate) fn new(shape: &Shape, y: &[u8], uv: &[u8]) -> Self {
+        let stride = shape.size[0] * T::BYTES;
+        let lines = |bytes| Given { bytes, stride };
+        Self::read(shape, lines(y), Colours::Pairs(lines(uv)))
+    }
+
+    /// The picture of `luma` and `chroma`, which are checked to hold `shape`'s size.
+    pub(crate) fn read(shape: &Shape, luma: Given<'_>, chroma: Colours<'_>) -> Self {
         let [width, height] = shape.size;
         let [wide, high] = shape.coded;
+        let half = [width / 2, height / 2];
         let mut planes = [
             Plane::new(wide, high),
             Plane::new(wide / 2, high / 2),
             Plane::new(wide / 2, high / 2),
         ];
-        let [luma, cb, cr] = &mut planes;
         let read = |from: &[u8]| T::read(from, shape.depth);
-        for (to, from) in luma
-            .data
-            .chunks_exact_mut(wide)
-            .zip(y.chunks_exact(width * T::BYTES))
-        {
-            for (t, f) in to.iter_mut().zip(from.chunks_exact(T::BYTES)) {
-                *t = read(f);
+        let alone = |to: &mut Plane<T>, from: Given<'_>, [width, height]: [usize; 2]| {
+            let lines = to.data.chunks_exact_mut(to.stride).take(height);
+            for (to, from) in lines.zip(from.of(width * T::BYTES)) {
+                for (t, f) in to.iter_mut().zip(from.chunks_exact(T::BYTES)) {
+                    *t = read(f);
+                }
+            }
+        };
+        let [y, cb, cr] = &mut planes;
+        alone(y, luma, shape.size);
+        match chroma {
+            Colours::Planes([b, r]) => {
+                alone(cb, b, half);
+                alone(cr, r, half);
+            }
+            Colours::Pairs(pairs) => {
+                let lines = (cb.data.chunks_exact_mut(wide / 2))
+                    .zip(cr.data.chunks_exact_mut(wide / 2))
+                    .take(height / 2);
+                for ((b, r), from) in lines.zip(pairs.of(width * T::BYTES)) {
+                    for ((b, r), f) in b.iter_mut().zip(r).zip(from.chunks_exact(2 * T::BYTES)) {
+                        *b = read(f);
+                        *r = read(f.get(T::BYTES..).unwrap_or_default());
+                    }
+                }
             }
         }
-        let lines = cb
-            .data
-            .chunks_exact_mut(wide / 2)
-            .zip(cr.data.chunks_exact_mut(wide / 2));
-        for ((b, r), from) in lines.zip(uv.chunks_exact(width * T::BYTES)) {
-            for ((b, r), f) in b.iter_mut().zip(r).zip(from.chunks_exact(2 * T::BYTES)) {
-                *b = read(f);
-                *r = read(f.get(T::BYTES..).unwrap_or_default());
-            }
-        }
-        for (plane, [width, height]) in planes.iter_mut().zip([
-            [width, height],
-            [width / 2, height / 2],
-            [width / 2, height / 2],
-        ]) {
+        for (plane, [width, height]) in planes.iter_mut().zip([shape.size, half, half]) {
             extend(plane, width, height);
         }
         Self { planes }

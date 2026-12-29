@@ -5,6 +5,8 @@ use crate::tone::Weight;
 use pieria_core::{Error, Limits};
 use pieria_videnc::bits::{BitWriter, escaped, unit};
 
+use crate::described::Described;
+
 /// The smallest coding block's size, which the coded picture's sides are multiples of.
 pub(crate) const MIN_LOG2: u32 = 3;
 
@@ -52,6 +54,8 @@ pub(crate) struct Shape {
     pub(crate) between: usize,
     /// The pixels' shape.
     pub(crate) aspect: Option<[u16; 2]>,
+    /// What the stream says of the samples.
+    pub(crate) described: Described,
     /// Whether coding tree blocks may say their own quantisers, as a stream held to a rate
     /// needs.
     pub(crate) deltas: bool,
@@ -63,21 +67,24 @@ pub(crate) struct Shape {
     level: u8,
 }
 
-/// The levels' limits (table A.8): `general_level_idc`, `MaxLumaPs` and `MaxLumaSr`.
-const LEVELS: [(u8, u64, u64); 13] = [
-    (30, 36_864, 552_960),
-    (60, 122_880, 3_686_400),
-    (63, 245_760, 7_372_800),
-    (90, 552_960, 16_588_800),
-    (93, 983_040, 33_177_600),
-    (120, 2_228_224, 66_846_720),
-    (123, 2_228_224, 133_693_440),
-    (150, 8_912_896, 267_386_880),
-    (153, 8_912_896, 534_773_760),
-    (156, 8_912_896, 1_069_547_520),
-    (180, 35_651_584, 1_069_547_520),
-    (183, 35_651_584, 2_139_095_040),
-    (186, 35_651_584, 4_278_190_080),
+/// A level's `general_level_idc` and its limits (tables A.8 and A.9): `MaxLumaPs`, `MaxLumaSr`, and
+/// the main tier's `MaxBR` and `MaxCPB` in thousands of bits, as they are for both profiles.
+type Level = (u8, [u64; 4]);
+
+const LEVELS: [Level; 13] = [
+    (30, [36_864, 552_960, 128, 350]),
+    (60, [122_880, 3_686_400, 1_500, 1_500]),
+    (63, [245_760, 7_372_800, 3_000, 3_000]),
+    (90, [552_960, 16_588_800, 6_000, 6_000]),
+    (93, [983_040, 33_177_600, 10_000, 10_000]),
+    (120, [2_228_224, 66_846_720, 12_000, 12_000]),
+    (123, [2_228_224, 133_693_440, 20_000, 20_000]),
+    (150, [8_912_896, 267_386_880, 25_000, 25_000]),
+    (153, [8_912_896, 534_773_760, 40_000, 40_000]),
+    (156, [8_912_896, 1_069_547_520, 60_000, 60_000]),
+    (180, [35_651_584, 1_069_547_520, 60_000, 60_000]),
+    (183, [35_651_584, 2_139_095_040, 120_000, 120_000]),
+    (186, [35_651_584, 4_278_190_080, 240_000, 240_000]),
 ];
 
 impl Shape {
@@ -123,10 +130,10 @@ impl Shape {
         // Samples a second, rounded up.
         let a_second = (samples * u64::from(rate[0])).div_ceil(u64::from(rate[1]));
         let side = u64::from(coded[0].max(coded[1]));
-        let holds = |&&(_, most, most_a_second): &&(u8, u64, u64)| {
+        let holds = |&&(_, [most, most_a_second, ..]): &&Level| {
             samples <= most && a_second <= most_a_second && side * side <= 8 * most
         };
-        let Some(&(level, ..)) = LEVELS.iter().find(holds) else {
+        let Some(&(level, _)) = LEVELS.iter().find(holds) else {
             return Err(too_much);
         };
         limits.allocation(samples * 2 * u64::from(depth.div_ceil(8)), 0)?;
@@ -138,6 +145,7 @@ impl Shape {
             rate,
             between,
             aspect: None,
+            described: Described::default(),
             deltas: false,
             thorough: false,
             level,
@@ -147,6 +155,22 @@ impl Shape {
     /// The binary logarithm of the size of the blocks that have a quantiser each.
     pub(crate) fn group_log2(&self) -> u32 {
         if self.thorough { 4 } else { self.ctu_log2 }
+    }
+
+    /// Raises the level to one whose decoders take in `most` bits a second and hold `buffer` bits,
+    /// if there is one in the main tier.
+    pub(crate) fn hold(&mut self, most: u64, buffer: u64) -> Result<(), Error> {
+        let holds = |&&(level, [_, _, rate, held]): &&Level| {
+            level >= self.level && most <= 1000 * rate && buffer <= 1000 * held
+        };
+        let Some(&(level, _)) = LEVELS.iter().find(holds) else {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "more bits a second, or held, than level 6.2 has in the main tier",
+            });
+        };
+        self.level = level;
+        Ok(())
     }
 
     /// How many coding tree blocks a picture has across.
@@ -189,12 +213,14 @@ impl Shape {
         w.u(8, u32::from(self.level));
     }
 
-    /// The video, sequence and picture parameter sets as NAL units of the byte stream format.
+    /// The video, sequence and picture parameter sets as NAL units of the byte stream format, and
+    /// the SEI messages after them.
     pub(crate) fn parameter_sets(&self) -> Vec<u8> {
         let mut out = Vec::new();
         unit(&mut out, &[32 << 1, 1], &self.video());
         unit(&mut out, &[33 << 1, 1], &self.sequence());
         unit(&mut out, &[34 << 1, 1], &self.picture());
+        self.described.messages(&mut out);
         out
     }
 
@@ -266,7 +292,7 @@ impl Shape {
         w.trailing()
     }
 
-    /// `vui_parameters( )` (E.2.1): the pixels' shape and the frame rate.
+    /// `vui_parameters( )` (E.2.1): the pixels' shape, what the samples stand for and the frame rate.
     fn usability(&self, w: &mut BitWriter) {
         w.flag(self.aspect.is_some());
         if let Some([across, down]) = self.aspect {
@@ -274,9 +300,11 @@ impl Shape {
             w.u(16, u32::from(across));
             w.u(16, u32::from(down));
         }
-        // No overscan, video signal type, chroma location, neutral chroma, fields, frame
-        // field information or default display window.
-        w.u(7, 0);
+        // No overscan.
+        w.flag(false);
+        self.described.signal(w);
+        // No neutral chroma, fields, frame field information or default display window.
+        w.u(4, 0);
         w.flag(true);
         w.u(32, self.rate[1]);
         w.u(32, self.rate[0]);

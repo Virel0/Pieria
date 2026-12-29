@@ -42,8 +42,12 @@ impl Wanted {
     }
 
     /// Whether the processor does all that was asked for too (`super::hosted`): another size, bit
-    /// depth or matrix, tone mapping, and subtitles; of Dolby Vision profile 5 only with tone mapping.
+    /// depth or matrix, tone mapping, and subtitles; but no other colours at 10 bits, and of Dolby
+    /// Vision profile 5 only what is tone-mapped.
     pub(crate) fn on_processor(&self) -> bool {
+        if self.depth == Some(10) && (self.tonemap.is_some() || self.matrix.is_some()) {
+            return false;
+        }
         #[cfg(feature = "dolby-vision-5")]
         if self.dolby_vision {
             return self.tonemap.is_some();
@@ -59,7 +63,7 @@ impl Wanted {
         if self.dolby_vision {
             return self.on_processor();
         }
-        self.tonemap.is_none()
+        self.tonemap.is_none() && self.on_processor()
     }
 
     /// Refuses (exit status 4) what doesn't go together, whatever the stream.

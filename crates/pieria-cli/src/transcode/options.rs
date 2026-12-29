@@ -93,6 +93,7 @@ impl Options {
 struct Given {
     codec: Option<VideoCodec>,
     qp: Option<u8>,
+    quality: Option<u8>,
     bitrate: Option<u64>,
     cbr: Option<bool>,
     choice: Option<Choice>,
@@ -129,6 +130,7 @@ pub(super) fn parse(file: &OsString, dir: &OsString, flags: &[OsString]) -> Opti
             codec: VideoCodec::H264,
             choice: Choice::Auto,
             rate_control: Some(RateControl::ConstantQp(DEFAULT_QP)),
+            quality: None,
             quality_level: 0,
             preset: DEFAULT_PRESET,
             device: None,
@@ -170,6 +172,7 @@ fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<
         "--format" => o.format = Some(format(value)?),
         "--codec" => g.codec = Some(codec(value)?),
         "--qp" => g.qp = Some(value.parse().ok()?),
+        "--quality" => g.quality = Some(value.parse().ok().filter(|q| *q <= 51)?),
         "--bitrate" => g.bitrate = Some(bits_per_second(value)?),
         "--rate-control" => g.cbr = Some(cbr(value)?),
         "--encoder" => g.choice = Some(Choice::named(value)?),
@@ -236,6 +239,14 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         (None, None, None) => Some(RateControl::ConstantQp(DEFAULT_QP)),
     };
     o.encoder.choice = g.choice.unwrap_or(Choice::Auto);
+    // A constant quality is the processor's H.265 encoder's alone, named: `auto` would take a GPU's.
+    if g.quality.is_some() {
+        let its = (o.encoder.codec, o.encoder.choice) == (VideoCodec::H265, Choice::Cpu);
+        if !its || g.qp.is_some() || g.bitrate.is_some() {
+            return None;
+        }
+        o.encoder.quality = g.quality;
+    }
     o.encoder.quality_level = g.quality_level;
     o.encoder.preset = g.preset.unwrap_or(DEFAULT_PRESET);
     o.encoder.device = g.device;

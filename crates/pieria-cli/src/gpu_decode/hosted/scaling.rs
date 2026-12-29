@@ -1,5 +1,5 @@
-//! Pictures decoded on the processor, scaled, changed from 10 bits to 8, given another matrix and
-//! tone-mapped there by `pieria-scale`, and subtitles laid over them, for an encoder that is there
+//! Pictures decoded on the processor, scaled, changed from one bit depth to another, given another
+//! matrix and tone-mapped there by `pieria-scale`, and subtitles laid over them, for an encoder that is there
 //! too.
 
 use pieria_core::{Limits, Threads};
@@ -69,8 +69,8 @@ impl Scaling<'_> {
 
     /// Hands `frame` to `sink` as `settings` say, `bitmaps` laid over it as `process` does, or as it
     /// is where neither changes anything. What the
-    /// scaler doesn't do is refused (status 4): anything but 8 bits put out, or another range unless
-    /// tone-mapped. A frame `held` where the decoder has it is read there, a row at a time.
+    /// scaler doesn't do is refused (status 4): 10 bits put out but for the processor's encoder with
+    /// colours kept, or another range unless tone-mapped. A frame `held` where the decoder has it is read there, a row at a time.
     pub(super) fn picture(
         &mut self,
         (frame, held): Given<'_>,
@@ -79,8 +79,9 @@ impl Scaling<'_> {
         (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),
     ) -> Result<(), Stopped> {
         let written = |e: std::io::Error| Stopped::from(failure(DecodeError::Write(e.kind())));
+        let encoded_here = buffers.is_some_and(|b| !b.whole);
         // Subtitles are laid over pairs.
-        let planes = buffers.is_some_and(|b| !b.whole) && bitmaps.is_empty();
+        let planes = encoded_here && bitmaps.is_empty();
         let mut chroma = Chroma::Pairs;
         if !self.reshaped((frame, held), settings)? {
             let kept = settings.input == settings.output && settings.colour == Colour::Keep;
@@ -98,6 +99,9 @@ impl Scaling<'_> {
                     }
                 }
             } else {
+                if settings.output.bit_depth > 8 && !encoded_here {
+                    return Err(refused());
+                }
                 let scaler = scaler_for(&mut self.scaler, settings, &self.limits)?;
                 if scaler.set_planes(planes) {
                     chroma = Chroma::Planes;
@@ -133,7 +137,10 @@ impl Scaling<'_> {
             _ => {
                 let Settings { output, colour, .. } = settings;
                 let hdr = process.burn_in_hdr;
-                let burned = Burned::new(output, *colour, coding, hdr);
+                let burned = match (output.bit_depth, colour) {
+                    (10, Colour::Keep) => Burned::deep(output, coding, hdr),
+                    _ => Burned::new(output, *colour, coding, hdr),
+                };
                 (burned.map_err(failure)?, *settings, *process)
             }
         };
@@ -207,6 +214,13 @@ fn scaler_for<'s>(
     Ok(&mut held.insert((made, *settings)).0)
 }
 
+/// What another encoder than the processor's, or none, isn't given.
+fn refused() -> Stopped {
+    let why = "the processor puts out 8 bits, or 10 for its own encoder where colours are kept, in \
+               the pictures' own range unless tone-mapped";
+    failure(DecodeError::Unsupported(why.to_owned())).into()
+}
+
 /// The scaler that does what `settings` say.
 fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
     let Settings {
@@ -215,15 +229,12 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         filter,
         colour,
     } = *settings;
-    let refused = || {
-        let why = "the processor puts out 8 bits, in the pictures' own range unless tone-mapped";
-        Stopped::from(failure(DecodeError::Unsupported(why.to_owned())))
-    };
     let full_range = match colour {
         Colour::ToneMap { .. } => false,
         _ => input.full_range,
     };
-    if output.bit_depth != 8 || output.full_range != full_range {
+    let deep = output.bit_depth == 10 && colour == Colour::Keep;
+    if !(deep || output.bit_depth == 8) || output.full_range != full_range {
         return Err(refused());
     }
     let coefficients = |matrix: Matrix| {
@@ -270,8 +281,11 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         max_allocation: limits.max_allocation.max(given),
         ..*limits
     };
-    let threads = Threads::default();
-    Ok(Scaler::threaded(&settings, threads, limits).map_err(crate::failure)?)
+    let made = match deep {
+        true => Scaler::deep(&settings, limits),
+        false => Scaler::threaded(&settings, Threads::default(), limits),
+    };
+    Ok(made.map_err(crate::failure)?)
 }
 
 #[cfg(test)]

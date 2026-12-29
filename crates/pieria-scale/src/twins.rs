@@ -10,3 +10,10 @@ pub fn scalers(settings: &Settings, limits: &Limits) -> Result<Vec<Scaler>, Erro
     let sets = simd::sets().into_iter();
     sets.map(|at| Scaler::at(at, settings, limits)).collect()
 }
+
+/// The same of [`Scaler::deep`].
+pub fn deep_scalers(settings: &Settings, limits: &Limits) -> Result<Vec<Scaler>, Error> {
+    let sets = simd::sets().into_iter();
+    sets.map(|at| Scaler::deep_at(at, settings, limits))
+        .collect()
+}

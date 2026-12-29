@@ -2,7 +2,8 @@
 //! a filter and a change of colours the first bytes choose, some of them refused: nothing panics,
 //! a picture comes out whole, the vector code gives its twins' bytes, as does every count of
 //! threads and the picture read a row at a time, and where colours are kept samples here and there
-//! are as near as integers allow to the filters' sums in 64-bit floats.
+//! are as near as integers allow to the filters' sums in 64-bit floats, put out with 8 bits and
+//! with 10.
 
 #![no_main]
 
@@ -88,6 +89,8 @@ fuzz_target!(|data: &[u8]| {
     let Some(out) = first.filter(|_| settings.colour == Colour::Keep) else {
         return;
     };
+    let deep = deep(&settings, &picture);
+    assert_eq!(deep.len(), out.len());
     // The corners, the middle, and places the bytes choose.
     let some = bytes.iter().take(4).map(|&b| usize::from(b) * 997);
     for at in [0, out.len() / 2, out.len() - 1].into_iter().chain(some) {
@@ -97,8 +100,33 @@ fuzz_target!(|data: &[u8]| {
             (got - exact).abs() < 1.25,
             "{at}: {got} for {exact}, {settings:?}"
         );
+        // The same of 10 bits, in steps of 8, but where 8 end.
+        let chroma = at >= (output[0] * output[1]) as usize;
+        let got = match (settings.full_range, chroma) {
+            (false, _) => f64::from(deep[at]) / 4.0,
+            (true, false) => f64::from(deep[at]) * 255.0 / 1023.0,
+            (true, true) => (f64::from(deep[at]) - 512.0) * 255.0 / 1023.0 + 128.0,
+        };
+        assert!(
+            (got - exact).abs() < 0.75 || exact <= 0.0 || exact >= 255.0,
+            "{at}: {got} of 10 bits for {exact}, {settings:?}"
+        );
     }
 });
+
+/// The samples of `picture` put out with 10 bits, by the vector code as by its twins.
+fn deep(settings: &Settings, picture: &[u8]) -> Vec<u16> {
+    let scalers = twins::deep_scalers(settings, &Limits::default()).unwrap();
+    let mut made = scalers.into_iter().map(|mut scaler| {
+        let mut out = Vec::new();
+        assert!(scaler.picture(picture, &mut out).is_ok());
+        out
+    });
+    let first = made.next().unwrap();
+    assert!(made.all(|out| out == first), "{settings:?}");
+    let samples = first.as_chunks::<2>().0.iter();
+    samples.map(|&s| u16::from_le_bytes(s) >> 6).collect()
+}
 
 /// A picture given a row at a time.
 struct ByRow<'a>(&'a Settings, &'a [u8]);

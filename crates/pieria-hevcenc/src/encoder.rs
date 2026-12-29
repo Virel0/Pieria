@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use pieria_core::{Error, Limits, Threads};
 
+use pieria_videnc::picture::{Chroma, Shared};
 use pieria_videnc::rate::Load;
 
 use crate::control::Steer;
+use crate::described::Described;
 use crate::flow::Flow;
 use crate::look::{Half, Look};
 use crate::params::Shape;
 use crate::picture::Picture;
-use crate::plane::Source;
+use crate::plane::{Colours, Given, Source};
 use crate::sample::Sample;
 use crate::tables::MAX_QP;
 
@@ -57,6 +59,11 @@ pub struct Cap {
     /// The bits a decoder holds.
     pub buffer: u64,
 }
+
+const OTHER_SIZE: Error = Error::Invalid {
+    at: 0,
+    what: "a picture of another size than the encoder's",
+};
 
 /// What is encoded, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +150,8 @@ struct Core<'f, T> {
     key: u64,
     /// Pictures pushed.
     pushed: u64,
+    /// Whether the last of them is to be a key picture.
+    newest_key: bool,
     /// The last one at half size.
     seen: Option<Arc<Half>>,
     /// The quantisers.
@@ -199,6 +208,14 @@ pub fn encode<R>(
         });
     }
     shape.aspect = settings.sample_aspect_ratio;
+    let held = match settings.rate {
+        Rate::Bits { most, buffer, .. } => Some(Cap { most, buffer }),
+        Rate::Quality { cap, .. } => cap,
+        Rate::Quantiser(_) => None,
+    };
+    if let Some(Cap { most, buffer }) = held {
+        shape.hold(most, buffer)?;
+    }
     shape.deltas = !matches!(settings.rate, Rate::Quantiser(_));
     shape.thorough = matches!(settings.rate, Rate::Quality { .. });
     let shape = Arc::new(shape);
@@ -254,6 +271,7 @@ fn run<T: Sample, R>(
             anchor: None,
             key: 0,
             pushed: 0,
+            newest_key: false,
             seen: None,
             steer: Steer::new(settings.rate, time),
             pending: VecDeque::new(),
@@ -267,12 +285,56 @@ fn run<T: Sample, R>(
 }
 
 impl Encoder<'_> {
+    /// Has the stream say what `described` does of its pictures, all of them: before the first one.
+    /// Without this it says nothing.
+    pub fn describe(&mut self, described: Described) -> Result<(), Error> {
+        described.check()?;
+        let (shape, pushed) = match &mut self.inner {
+            Inner::Eight(core) => (&mut core.shape, core.pushed),
+            Inner::Ten(core) => (&mut core.shape, core.pushed),
+        };
+        if pushed > 0 {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a description after the first picture",
+            });
+        }
+        Arc::make_mut(shape).described = described;
+        Ok(())
+    }
+
     /// Takes `frame` as the next picture, an IDR picture if `key`: the first one is one anyway.
     /// Fails if it isn't of the encoder's size.
     pub fn push(&mut self, frame: &Frame<'_>, key: bool) -> Result<(), Error> {
         match &mut self.inner {
             Inner::Eight(core) => core.push(frame, key),
             Inner::Ten(core) => core.push(frame, key),
+        }
+    }
+
+    /// As [`Encoder::push`] of a picture all in one buffer: `samples` are its luma, `width` of
+    /// them a line, and its Cb and Cr as `chroma` says.
+    pub fn push_packed(&mut self, samples: &[u8], chroma: Chroma, key: bool) -> Result<(), Error> {
+        match &mut self.inner {
+            Inner::Eight(core) => core.push_packed(samples, chroma, key),
+            Inner::Ten(core) => core.push_packed(samples, chroma, key),
+        }
+    }
+
+    /// As [`Encoder::push`] of a picture of 8 bits that something else holds: it is read before
+    /// this returns.
+    pub fn push_shared(&mut self, picture: &dyn Shared, key: bool) -> Result<(), Error> {
+        match &mut self.inner {
+            Inner::Eight(core) => core.push_shared(picture, key),
+            Inner::Ten(_) => Err(OTHER_SIZE),
+        }
+    }
+
+    /// Whether the last picture given is a key picture, asked for or as a new scene starts with it.
+    pub fn key(&self) -> bool {
+        match &self.inner {
+            Inner::Eight(core) => core.newest_key,
+            Inner::Ten(core) => core.newest_key,
         }
     }
 
@@ -299,14 +361,44 @@ impl<T: Sample> Core<'_, T> {
         let [width, height] = self.shape.size;
         let luma = width * height * T::BYTES;
         if frame.y.len() != luma || frame.uv.len() != luma / 2 {
-            return Err(Error::Invalid {
-                at: 0,
-                what: "a picture of another size than the encoder's",
-            });
+            return Err(OTHER_SIZE);
         }
+        self.encode(Source::new(&self.shape, frame.y, frame.uv), key)
+    }
+
+    fn push_packed(&mut self, samples: &[u8], chroma: Chroma, key: bool) -> Result<(), Error> {
+        let line = self.shape.size[0] * T::BYTES;
+        let luma = line * self.shape.size[1];
+        let (y, uv) = samples.split_at_checked(luma).unwrap_or_default();
+        if chroma == Chroma::Pairs || uv.len() != luma / 2 {
+            return self.push(&Frame { y, uv }, key);
+        }
+        let (cb, cr) = uv.split_at(uv.len() / 2);
+        let lines = |bytes, stride| Given { bytes, stride };
+        let planes = [cb, cr].map(|plane| lines(plane, line / 2));
+        let source = Source::read(&self.shape, lines(y, line), Colours::Planes(planes));
+        self.encode(source, key)
+    }
+
+    fn push_shared(&mut self, picture: &dyn Shared, key: bool) -> Result<(), Error> {
+        let [width, height] = self.shape.size;
+        let plane = |plane| {
+            let (bytes, stride) = picture.plane(plane);
+            Given { bytes, stride }
+        };
+        let (y, chroma) = (plane(0), [plane(1), plane(2)]);
+        let whole = y.whole(width, height) && chroma.iter().all(|c| c.whole(width / 2, height / 2));
+        if !whole {
+            return Err(OTHER_SIZE);
+        }
+        let source = Source::read(&self.shape, y, Colours::Planes(chroma));
+        self.encode(source, key)
+    }
+
+    /// Takes a picture of the encoder's size.
+    fn encode(&mut self, source: Source<T>, key: bool) -> Result<(), Error> {
         let number = self.pushed;
         self.pushed += 1;
-        let source = Source::new(&self.shape, frame.y, frame.uv);
         let look = Look::new(
             &source,
             self.shape.depth,
@@ -318,9 +410,10 @@ impl<T: Sample> Core<'_, T> {
         // constant quantiser only the pictures asked for are key pictures, which the tests
         // and their recorded streams hold to.
         let cut = look.new && !matches!(self.settings.rate, Rate::Quantiser(_));
+        self.newest_key = key || number == 0 || cut;
         self.waiting.push_back(Waiting {
             source,
-            key: key || number == 0 || cut,
+            key: self.newest_key,
             look,
             number,
         });

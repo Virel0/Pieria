@@ -4,11 +4,12 @@
 use std::sync::Arc;
 
 use pieria_core::Error;
+use pieria_videnc::picture::{Chroma, Shared};
 
 use super::{Encoder, Frame};
 use crate::look::Look;
 use crate::plan::Waiting;
-use crate::source::{Chroma, Shared, Source};
+use crate::source::Source;
 
 const OTHER_SIZE: Error = Error::Invalid {
     at: 0,
