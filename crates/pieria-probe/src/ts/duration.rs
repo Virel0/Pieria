@@ -72,9 +72,9 @@ pub(crate) fn last_frame(codec: &Codec, details: &Details, own: &[&Payload]) -> 
 }
 
 /// From the earliest stream's first presentation time to where the latest one's last packet
-/// ends. A video packet holds one frame, so where there's video, its streams give the end, each
-/// its last time plus its packet duration. Without video, each audio stream's last time plus
-/// what [`last_frame`] gives it, as ffprobe counts it, or else its packet duration.
+/// ends: a video stream's last time plus its packet duration, as its packets hold one frame, and an
+/// audio stream's plus what [`last_frame`] gives it, as ffprobe counts it. Where there's video,
+/// other streams don't count; without it, they do with their packet duration.
 pub(super) fn duration_ns(
     listed: &[&TsStream],
     payloads: &[Payload],
@@ -87,13 +87,13 @@ pub(super) fn duration_ns(
         .any(|s| video.contains(&s.pid) && s.last_pts.is_some());
     let end = listed
         .iter()
-        .filter(|s| !has_video || video.contains(&s.pid))
         .filter_map(|s| {
             let own: Vec<&Payload> = payloads.iter().filter(|p| p.pid == s.pid).collect();
             let last = s.last_pts?;
             let after = match last_frames.iter().find(|(pid, _)| *pid == s.pid) {
-                Some((_, ticks)) if !has_video => *ticks,
-                _ => packet_duration(&own).unwrap_or(0),
+                Some((_, ticks)) => *ticks,
+                None if has_video && !video.contains(&s.pid) => return None,
+                None => packet_duration(&own).unwrap_or(0),
             };
             Some(((last.wrapping_sub(start)) & CLOCK_MASK) + after)
         })

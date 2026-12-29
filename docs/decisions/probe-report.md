@@ -90,7 +90,8 @@ level is never reported: ffmpeg writes one that leaves the frame rate out, and f
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
-presentation time to where its last video packet ends; that was within 20 ms of ffprobe's in 26
+presentation time to where its last video packet ends, or in a transport stream its last sound
+where that ends later (`docs/observations/ts-durations.md`); that was within 20 ms of ffprobe's in 26
 of 27 files checked, and 42 ms in one whose only stream, AV1, isn't named. Without video, it
 ends where ffprobe ends it (`docs/observations/ts-durations.md`): each audio stream's last PES
 packet's time plus one frame for AAC (in ADTS and LATM), AC-3 and MPEG audio, plus the packet

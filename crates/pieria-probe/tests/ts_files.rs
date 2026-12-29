@@ -129,6 +129,15 @@ fn frames_shown_before_the_first_packets_dont_end_the_stream() {
 }
 
 #[test]
+fn sound_past_the_video_counts() {
+    // ffprobe: duration 1.109333; the video's 0.4, the sound's 1.109333.
+    let r = report("pieria-probe", "sound-past-video.ts");
+    assert_eq!(r.duration_ns, Some(1_109_333_333));
+    let each: Vec<_> = r.streams.iter().map(|s| s.duration_ns).collect();
+    assert_eq!(each, [Some(400_000_000), Some(1_109_333_333)]);
+}
+
+#[test]
 fn mpeg_audio_gets_its_rate_and_channels_from_its_frames() {
     // A transport stream's tables say neither; ffprobe reads both from the frame header.
     use Codec::{Mp2, Mp3};
