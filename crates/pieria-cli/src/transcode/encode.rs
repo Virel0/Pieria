@@ -17,7 +17,6 @@ use std::thread;
 use pieria_core::{Error, Limits};
 use pieria_gpu::Gpu;
 use pieria_h264enc::{Chroma, Shared};
-use pieria_vaapi::Picture;
 
 use super::audio::Queue;
 use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
@@ -26,6 +25,7 @@ use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
 use crate::cut::Cut;
 use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
+pub(crate) use give::Lent;
 use give::give;
 use writing::{Part, Writing};
 
@@ -39,8 +39,8 @@ pub(crate) struct Decoded {
     /// The picture where its decoder on the processor has it, for an encoder there; `data` is empty
     /// then.
     pub(crate) shared: Option<Arc<dyn Shared>>,
-    /// The picture still in the decoder's surface on the GPU, where the decoder lends them.
-    pub(crate) lent: Option<Picture>,
+    /// The picture still on the GPU, where the decoder lends them.
+    pub(crate) lent: Option<Lent>,
     pub(crate) size: [u32; 2],
     /// 8 or 10.
     pub(crate) depth: u8,
@@ -130,7 +130,7 @@ pub(crate) fn run(
     }
     let tried = placements.as_deref().unwrap_or_default().to_vec();
     let mut gpu: Option<Gpu> = None;
-    let (wanted, lent) = (encoding.wanted, first.lent.as_ref());
+    let (wanted, lent) = (encoding.wanted, first.lent.as_ref().and_then(Lent::vaapi));
     let opened = placements.and_then(|p| encoders::open(&mut gpu, &wanted, (&shape, lent), &p));
     let mut encoder = match opened {
         Ok(encoder) => encoder,

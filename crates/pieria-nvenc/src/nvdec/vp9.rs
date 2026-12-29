@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::decode::vp9::{Job, SLOTS, Stream, Vp9Step};
-use pieria_gpu::decode::{DecodeError, Format, Frame, Stats, Step};
+use pieria_gpu::decode::{DecodeError, Format, Stats, Step};
 
-use super::{Sink, check_statuses, unsupported};
+use super::handing::{Due, Handing};
+use super::{Lending, Sink, check_statuses, unsupported};
 use crate::Error;
 use crate::ffi::cuvid::{self, VP9_FRAME_BITS, VP9_SEGMENT_BITS, Vp9PicParams, pack, pack_byte};
 use crate::sys::{Nvdec, Params, Submission};
@@ -29,14 +30,13 @@ struct Session {
 
 /// Decodes VP9 on an NVIDIA GPU through NVDEC: profile 0, and profile 2 at 10 bits.
 pub struct Vp9Decoder {
-    device: u32,
     limits: Limits,
     stream: Stream,
     steps: Vec<Vp9Step>,
     session: Option<Session>,
     setup: Duration,
     broken: bool,
-    picture: Vec<u8>,
+    handing: Handing,
 }
 
 impl Vp9Decoder {
@@ -44,15 +44,19 @@ impl Vp9Decoder {
     /// frame comes.
     pub fn new(device: u32, limits: &Limits) -> Self {
         Self {
-            device,
             limits: *limits,
             stream: Stream::new(limits),
             steps: Vec::new(),
             session: None,
             setup: Duration::ZERO,
             broken: false,
-            picture: Vec::new(),
+            handing: Handing::new(device),
         }
+    }
+
+    /// Keeps pictures on the GPU as `lending` says; to be called before the first is decoded.
+    pub fn set_lending(&mut self, lending: Lending) {
+        self.handing.lend(lending);
     }
 
     /// The device's name, once the decoder is open.
@@ -95,7 +99,7 @@ impl Vp9Decoder {
         self.guarded(|d| {
             d.run(sink)?;
             match d.session.as_mut() {
-                Some(s) => check_statuses(&mut s.nvdec, &mut s.unchecked, s.size, true),
+                Some(s) => check_statuses(&mut s.nvdec, &mut s.unchecked, true),
                 None => Ok(()),
             }
         })
@@ -119,15 +123,14 @@ impl Vp9Decoder {
                     let Some(s) = self.session.as_mut() else {
                         continue;
                     };
-                    s.nvdec.read(slot, s.size, &mut self.picture)?;
-                    check_statuses(&mut s.nvdec, &mut s.unchecked, s.size, false)?;
-                    let frame = Frame {
+                    let due = Due {
+                        slot,
                         size: s.size,
-                        data: &self.picture,
                         order,
                         tag,
                     };
-                    sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
+                    let decoded = (&mut s.nvdec, &mut s.unchecked);
+                    self.handing.hand_on(decoded, &due, None, sink)?;
                 }
                 Step::Conceal { .. } => {
                     return Err(DecodeError::Internal("a concealment step in VP9").into());
@@ -143,13 +146,13 @@ impl Vp9Decoder {
     fn decode(&mut self, job: &Job) -> Result<(), Error> {
         let stale = reopens(self.session.as_ref().map(|s| (s.size, &s.format)), job);
         if stale && let Some(mut old) = self.session.take() {
-            check_statuses(&mut old.nvdec, &mut old.unchecked, old.size, true)?;
+            check_statuses(&mut old.nvdec, &mut old.unchecked, true)?;
         }
         let session = match self.session.as_mut() {
             Some(session) => session,
             None => {
                 let started = Instant::now();
-                let session = Session::open(self.device, job, &self.limits)?;
+                let session = Session::open(&self.handing, job, &self.limits)?;
                 self.setup += started.elapsed();
                 self.session.insert(session)
             }
@@ -159,10 +162,10 @@ impl Vp9Decoder {
 }
 
 impl Session {
-    /// Opens NVDEC on `device` for the stream of `job`, its first frame, refusing a format or
+    /// Opens NVDEC on `handing`'s device for the stream of `job`, its first frame, refusing a format or
     /// size NVDEC doesn't decode there before creating the decoder.
-    fn open(device: u32, job: &Job, limits: &Limits) -> Result<Self, Error> {
-        let mut nvdec = Nvdec::open(device)?;
+    fn open(handing: &Handing, job: &Job, limits: &Limits) -> Result<Self, Error> {
+        let mut nvdec = Nvdec::open(handing.device)?;
         let depth = job.format.bit_depth;
         let caps = nvdec
             .caps(cuvid::CODEC_VP9, depth)?
@@ -184,7 +187,8 @@ impl Session {
                 "a {w}x{h} frame is below NVDEC's smallest here, {min_w}x{min_h}"
             )));
         }
-        nvdec.create(cuvid::CODEC_VP9, depth, surface, SLOTS)?;
+        let target = handing.target((size, depth), limits)?;
+        nvdec.create(cuvid::CODEC_VP9, depth, (surface, SLOTS), target)?;
         Ok(Self {
             nvdec,
             format: Format {
@@ -214,7 +218,7 @@ impl Session {
         // A surface about to be decoded into again has the status of its last decode read
         // first.
         if self.unchecked.contains(&job.slot) {
-            check_statuses(&mut self.nvdec, &mut self.unchecked, self.size, true)?;
+            check_statuses(&mut self.nvdec, &mut self.unchecked, true)?;
         }
         self.nvdec.decode(&Submission {
             slot: job.slot,

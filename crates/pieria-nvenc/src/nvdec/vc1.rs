@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::decode::vc1::{Job, SLOTS, Stream, Vc1Step, range_map};
-use pieria_gpu::decode::{DecodeError, Format, Frame, Stats, Step};
+use pieria_gpu::decode::{DecodeError, Format, Stats, Step};
 use pieria_headers::vc1::{FrameCoding, PictureType};
 
-use super::{Sink, check_statuses, unsupported};
+use super::handing::{Due, Handing, Mapping};
+use super::{Lending, Sink, check_statuses, unsupported};
 use crate::Error;
 use crate::ffi::cuvid::{self, Vc1PicParams};
 use crate::sys::{Nvdec, Params, Submission};
@@ -32,14 +33,13 @@ struct Session {
 
 /// Decodes VC-1 on an NVIDIA GPU through NVDEC.
 pub struct Vc1Decoder {
-    device: u32,
     limits: Limits,
     stream: Stream,
     steps: Vec<Vc1Step>,
     session: Option<Session>,
     setup: Duration,
     broken: bool,
-    picture: Vec<u8>,
+    handing: Handing,
 }
 
 impl Vc1Decoder {
@@ -47,15 +47,19 @@ impl Vc1Decoder {
     /// picture comes.
     pub fn new(device: u32, limits: &Limits) -> Self {
         Self {
-            device,
             limits: *limits,
             stream: Stream::new(limits),
             steps: Vec::new(),
             session: None,
             setup: Duration::ZERO,
             broken: false,
-            picture: Vec::new(),
+            handing: Handing::new(device),
         }
+    }
+
+    /// Keeps pictures on the GPU as `lending` says; to be called before the first is decoded.
+    pub fn set_lending(&mut self, lending: Lending) {
+        self.handing.lend(lending);
     }
 
     /// The device's name, once the decoder is open.
@@ -105,7 +109,7 @@ impl Vc1Decoder {
             d.stream.finish(&mut d.steps)?;
             d.run(sink)?;
             match d.session.as_mut() {
-                Some(s) => check_statuses(&mut s.nvdec, &mut s.unchecked, s.size, true),
+                Some(s) => check_statuses(&mut s.nvdec, &mut s.unchecked, true),
                 None => Ok(()),
             }
         })
@@ -129,18 +133,19 @@ impl Vc1Decoder {
                     let Some(s) = self.session.as_mut() else {
                         continue;
                     };
-                    s.nvdec.read(slot, s.size, &mut self.picture)?;
-                    check_statuses(&mut s.nvdec, &mut s.unchecked, s.size, false)?;
-                    if let Some(Some(map)) = s.maps.get(usize::from(slot)) {
-                        range_map(&mut self.picture, s.size, *map);
-                    }
-                    let frame = Frame {
+                    let due = Due {
+                        slot,
                         size: s.size,
-                        data: &self.picture,
                         order,
                         tag,
                     };
-                    sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
+                    let map = s.maps.get(usize::from(slot)).copied().flatten();
+                    let mapping = |picture: &mut Vec<u8>, size| {
+                        range_map(picture, size, map.unwrap_or_default());
+                    };
+                    let mapping = map.map(|_| &mapping as Mapping<'_>);
+                    let decoded = (&mut s.nvdec, &mut s.unchecked);
+                    self.handing.hand_on(decoded, &due, mapping, sink)?;
                 }
                 Step::Conceal { .. } => {
                     return Err(DecodeError::Internal("a concealment step in VC-1").into());
@@ -156,7 +161,7 @@ impl Vc1Decoder {
             Some(session) => session,
             None => {
                 let started = Instant::now();
-                let session = Session::open(self.device, job, &self.limits)?;
+                let session = Session::open(&self.handing, job, &self.limits)?;
                 self.setup = started.elapsed();
                 self.session.insert(session)
             }
@@ -166,10 +171,10 @@ impl Vc1Decoder {
 }
 
 impl Session {
-    /// Opens NVDEC on `device` for the stream of `job`, its first picture, refusing a size
+    /// Opens NVDEC on `handing`'s device for the stream of `job`, its first picture, refusing a size
     /// NVDEC doesn't decode there before creating the decoder.
-    fn open(device: u32, job: &Job, limits: &Limits) -> Result<Self, Error> {
-        let mut nvdec = Nvdec::open(device)?;
+    fn open(handing: &Handing, job: &Job, limits: &Limits) -> Result<Self, Error> {
+        let mut nvdec = Nvdec::open(handing.device)?;
         let caps = nvdec
             .caps(cuvid::CODEC_VC1, 8)?
             .filter(|c| c.output)
@@ -190,7 +195,8 @@ impl Session {
                 "a {w}x{h} picture is below NVDEC's smallest here, {min_w}x{min_h}"
             )));
         }
-        nvdec.create(cuvid::CODEC_VC1, 8, surface, SLOTS)?;
+        let target = handing.target((size, 8), limits)?;
+        nvdec.create(cuvid::CODEC_VC1, 8, (surface, SLOTS), target)?;
         Ok(Self {
             nvdec,
             format: Format {
@@ -216,7 +222,7 @@ impl Session {
         // A surface about to be decoded into again has the status of its last decode read
         // first.
         if self.unchecked.contains(&job.slot) {
-            check_statuses(&mut self.nvdec, &mut self.unchecked, self.size, true)?;
+            check_statuses(&mut self.nvdec, &mut self.unchecked, true)?;
         }
         self.nvdec.decode(&Submission {
             slot: job.slot,

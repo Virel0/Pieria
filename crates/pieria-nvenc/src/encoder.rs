@@ -12,7 +12,7 @@ use crate::annex_b::{
     check_hevc_parameter_sets, check_hevc_picture, check_parameter_sets, check_picture,
 };
 use crate::av1::{Units, check_sequence_header};
-use crate::{Codec, Error, Settings};
+use crate::{Codec, Error, GpuPicture, Settings};
 
 /// What the encoding loop asks of a GPU encoder. Pictures go into numbered slots, from 0 to
 /// [`Settings::slots`] less one; a slot stays busy from [`Hardware::upload`] until
@@ -23,12 +23,26 @@ pub trait Hardware {
     fn parameter_sets(&self) -> &[u8];
     /// Copies an NV12 or P010 picture into `slot`.
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), Error>;
+    /// Copies a picture decoded on the same device into `slot`, on the GPU; hardware that can't
+    /// refuses.
+    fn copy(&mut self, slot: usize, picture: &GpuPicture) -> Result<(), Error> {
+        let _ = (slot, picture);
+        Err(Error::Settings(
+            "a picture on the GPU, which this encoder can't take",
+        ))
+    }
     /// Encodes the picture in `slot`, as an IDR picture if `idr`; with `None`, says the stream
     /// has ended. The answer says which pictures submitted can now be taken.
     fn submit(&mut self, slot: Option<(usize, bool)>) -> Result<Submitted, Error>;
     /// Appends the encoded picture from `slot` to `out`, refusing one over `max` bytes, and
     /// frees the slot.
     fn take(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), Error>;
+}
+
+/// Where a picture to encode lies.
+enum Input<'a> {
+    Host(&'a [u8]),
+    Gpu(&'a GpuPicture),
 }
 
 /// What submitting a picture came to.
@@ -128,26 +142,38 @@ impl<H: Hardware> Encoder<H> {
     /// appending to `out` the pictures the encoder has finished. After a failure, every later
     /// call fails.
     pub fn push(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
-        if picture.len() != self.frame_bytes {
-            return Err(Error::Settings("a picture of the wrong size"));
-        }
-        if self.ended {
-            return Err(Error::Settings("a picture after the end of the stream"));
-        }
-        self.guard(|encoder| encoder.push_picture(picture, false, out))
+        self.push_host(picture, false, out)
     }
 
     /// As [`Encoder::push`], but the picture starts a segment whatever [`Settings::gop`] says:
     /// it's an IDR picture after the parameter sets, and nothing after it refers to a picture
     /// before it. For segments whose lengths vary, as HLS segments cut at given times do.
     pub fn push_idr(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
+        self.push_host(picture, true, out)
+    }
+
+    /// As [`Encoder::push`], or as [`Encoder::push_idr`] if `idr`, but of a picture decoded on the
+    /// device that encodes, which never leaves it.
+    pub fn push_decoded(
+        &mut self,
+        picture: &GpuPicture,
+        idr: bool,
+        out: &mut Vec<Packet>,
+    ) -> Result<(), Error> {
+        if self.ended {
+            return Err(Error::Settings("a picture after the end of the stream"));
+        }
+        self.guard(|encoder| encoder.push_picture(&Input::Gpu(picture), idr, out))
+    }
+
+    fn push_host(&mut self, picture: &[u8], idr: bool, out: &mut Vec<Packet>) -> Result<(), Error> {
         if picture.len() != self.frame_bytes {
             return Err(Error::Settings("a picture of the wrong size"));
         }
         if self.ended {
             return Err(Error::Settings("a picture after the end of the stream"));
         }
-        self.guard(|encoder| encoder.push_picture(picture, true, out))
+        self.guard(|encoder| encoder.push_picture(&Input::Host(picture), idr, out))
     }
 
     /// Appends to `out` every picture submitted so far, without ending the stream: for a caller
@@ -162,7 +188,7 @@ impl<H: Hardware> Encoder<H> {
 
     fn push_picture(
         &mut self,
-        picture: &[u8],
+        picture: &Input<'_>,
         force_idr: bool,
         out: &mut Vec<Packet>,
     ) -> Result<(), Error> {
@@ -172,7 +198,10 @@ impl<H: Hardware> Encoder<H> {
         }
         let index = self.submitted;
         let slot = slot_of(index, slots);
-        self.hardware.upload(slot, picture)?;
+        match picture {
+            Input::Host(picture) => self.hardware.upload(slot, picture)?,
+            Input::Gpu(picture) => self.hardware.copy(slot, picture)?,
+        }
         let idr = force_idr || self.settings.starts_segment(index);
         self.pending.push_back((index, idr));
         self.submitted += 1;

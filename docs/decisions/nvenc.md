@@ -6,9 +6,9 @@ the Rust file; only what Pieria uses is translated, and the structures' sizes an
 checked at build time. Nothing else from that repository is read or used: its loader and CUDA
 headers are FFmpeg contributors' code. Pieria loads `libcuda.so.1` and `libnvidia-encode.so.1`
 itself at run time with `libloading` 0.9 (`ash` brings 0.8 for Vulkan), refuses drivers whose
-NVENC is older than 12.1, and declares the ten CUDA driver calls it makes (initialise, find the
-first device, create, destroy, push and pop a context, allocate, free and copy pitched memory) from NVIDIA's
-public CUDA Driver API reference. Every call into either library is in one module, each `unsafe`
+NVENC is older than 12.1, and declares the CUDA driver calls it makes (initialise, find the first
+device, create, destroy, push and pop a context, allocate, free and copy pitched memory, wait for
+what was queued, and load and run a program) from NVIDIA's public CUDA Driver API reference. Every call into either library is in one module, each `unsafe`
 block saying what makes it sound, and everything made through them is freed on every path. The
 session's CUDA context is current only around Pieria's own calls, so other sessions and a host's
 own CUDA context on the same thread are left as they were.
@@ -40,6 +40,10 @@ The CUDA context is made with `CU_CTX_SCHED_BLOCKING_SYNC` (Decided 2026-12-27).
 driver chose to keep the encoding thread busy while it waited for a picture: 240 seconds of video to
 720 lines took 5.94 s of processor time, and take 1.14 s with it, in the same time and to the same
 bytes (`docs/benchmarks/2026-12-27-nvidia-start.md`).
+
+NVENC and NVDEC share one CUDA context a device, and the last of them to go destroys it (Decided
+2026-12-28), so pictures NVDEC leaves on the GPU are copied into NVENC's memory there
+(`nvdec.md`, "Pictures left on the GPU").
 
 `transcode` with `--encoder nvenc` opens the encoder while the decoder starts, for the size and depth
 the options and the file say, and again if the first picture has another (Decided 2026-12-27).

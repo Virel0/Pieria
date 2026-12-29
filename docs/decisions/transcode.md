@@ -76,6 +76,14 @@ Pieria already has, with no codec of its own:
   exported and imported through CUDA calls not declared here, new `unsafe` in two crates; the
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
+- **For NVENC, NVDEC's pictures stay on the GPU.** Decided 2026-12-28: with `--api nvdec` and
+  `--encoder nvenc`, AV1 and VP9 pictures aren't copied to host memory where nothing is done to them,
+  or only what NVDEC and one small program of Pieria's do there: a smaller size, to 1080 rows' 480
+  at the least, and 8 bits of 10. Everything else (tone mapping, a matrix, subtitles, a filter
+  named, a larger or much smaller size, an odd one, fewer bits of full-range video) goes through the
+  shader as above, and so does VC-1, whose pictures haven't been checked on this path. It is
+  ffmpeg's time or less in two thirds of its memory or less
+  (`docs/benchmarks/2026-12-28-transcode-nvidia-kept.md`); `nvdec.md` says how.
 - **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is
   decoded by `pieria-mpeg2` on the processor, or under `--api auto` through VA-API beside a VA-API encoder
   (Decided 2026-12-25, below); `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is

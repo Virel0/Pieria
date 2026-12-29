@@ -57,6 +57,33 @@ VC-1 is decoded through NVDEC too, when `--api nvdec` asks, and in `pieria trans
 of the temporal unit that shows them, as VC-1's and VP9's pictures carry theirs, which
 `pieria transcode` times them by.
 
+**Pictures left on the GPU** (Decided 2026-12-28). A decoder can hand its pictures on as
+`GpuPicture`s in CUDA memory instead of copying each to host memory (`set_lending`), and NVENC takes
+them by a copy on the GPU (`Encoder::push_decoded`). `transcode.md` says when it's used.
+
+- **One context.** Both use one CUDA context a device, shared, since memory belongs to a context. It
+  is destroyed, and NVIDIA's libraries closed, when the last encoder, decoder or picture goes.
+- **A copy, not NVDEC's surface.** Each picture is copied from the mapped surface to memory of its
+  own, and the copy waited for before the surface is given back: a surface mapped longer would
+  hold up decoding, and NVDEC allows few at once. The memory is used again once its picture is
+  dropped, so a run takes as many as are in use together: `transcode` decodes two ahead of the
+  encoder. One picture's size is checked against the limits; how many are held is up to the host.
+- **Smaller sizes are NVDEC's to make.** Its scaler puts surfaces out at the size asked for at no
+  measured cost. It is nearer the source than ffmpeg's `scale_cuda` at every size to 1/2.25, as near
+  as Pieria's shader to about half the size, and worse than it past that, so 1/2.25 (1080 rows
+  to 480) is the limit.
+- **10 bits to 8 are a program's.** NVDEC was seen not to put 10-bit AV1 out as NV12
+  (`docs/observations/nvdec-kept-pictures.md`). The program is short PTX, NVIDIA's documented
+  assembly language, written for Pieria and translated by the driver; it needs no NVIDIA compiler
+  to build, and rounds each sample as the shader does. Full-range video, and video whose range
+  isn't known, aren't given to it, as in the full range 1023 of 10 bits is 255 of 8, which a shift doesn't give.
+- **Sizes a container gets wrong.** What is done on the GPU is chosen by the size the file gives. The
+  decoder checks its first frame against that, and `transcode` starts again through host memory
+  where they differ, before anything is written.
+- **What is checked:** a picture's size and depth against the encoder's, its context against the
+  encoder's, every address and row pitch CUDA gives, and every status. The program writes only
+  inside the size it is told, which is the size the memory was allocated for.
+
 Why: NVIDIA's Vulkan driver (580) fails inter frames of AV1 streams of eight tiles or more that
 don't use `use_ref_frame_mvs`, and Pieria's Vulkan decoder stops there (gpu-av1-decode.md);
 NVDEC decodes those streams on the same GPU, every frame as libdav1d does. Vulkan Video stays

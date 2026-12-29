@@ -43,7 +43,7 @@ pub use codec::Codec;
 pub use encoder::{Encoder, Hardware, Packet, Submitted, nv12_from_yuv420p};
 pub use error::Error;
 pub use settings::{RateControl, Settings, Tuning};
-pub use sys::Nvidia;
+pub use sys::{GpuPicture, Nvidia};
 
 /// Encodes pictures on NVIDIA's NVENC: an [`Encoder`] driving an [`Nvidia`] session.
 pub struct NvidiaEncoder(Encoder<sys::Session>);
@@ -68,6 +68,16 @@ impl NvidiaEncoder {
     /// As [`Encoder::push_idr`].
     pub fn push_idr(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
         self.0.push_idr(picture, out)
+    }
+
+    /// As [`Encoder::push_decoded`].
+    pub fn push_decoded(
+        &mut self,
+        picture: &GpuPicture,
+        idr: bool,
+        out: &mut Vec<Packet>,
+    ) -> Result<(), Error> {
+        self.0.push_decoded(picture, idr, out)
     }
 
     /// As [`Encoder::flush`].
@@ -101,7 +111,8 @@ pub fn open(settings: Settings, device: u32, limits: &Limits) -> Result<NvidiaEn
 
 /// Opens an NVENC session for `settings` in `codec` on the CUDA device numbered `device` from
 /// 0, ready to take pictures of [`Codec::frame_bytes`] bytes. A GPU whose NVENC doesn't encode
-/// the codec gives [`Error::NoCodec`].
+/// the codec gives [`Error::NoCodec`]. An NVDEC decoder open on the same device shares its CUDA context,
+/// so that [`NvidiaEncoder::push_decoded`] takes its pictures where they lie.
 pub fn open_codec(
     codec: Codec,
     settings: Settings,
