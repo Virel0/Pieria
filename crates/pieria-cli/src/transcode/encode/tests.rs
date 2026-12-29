@@ -15,6 +15,7 @@ use crate::transcode::video::Cuts;
 
 mod codecs;
 mod processor;
+mod saying;
 mod writing;
 
 const MS: i64 = 1_000_000;

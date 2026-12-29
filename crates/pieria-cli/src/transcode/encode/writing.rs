@@ -8,7 +8,8 @@ use crate::transcode::encoders::Shape;
 use crate::transcode::hls::{Picture as Shown, Segment, VideoSetup};
 use crate::transcode::order;
 use crate::transcode::output::Output;
-use crate::transcode::units::{self, ParameterSets};
+use crate::transcode::setup::Described;
+use crate::transcode::units::{self, ParameterSets, Saying};
 use crate::{Failure, failure};
 
 /// A part of a segment, as one call of the encoder put it out.
@@ -25,6 +26,23 @@ pub(super) struct Part {
     pub(super) ends: bool,
 }
 
+/// The last segment's number, where the run must reach one.
+#[derive(Clone, Copy)]
+pub(super) struct Last<'a> {
+    pub(super) number: Option<usize>,
+    /// Where the source is noted as cut short.
+    pub(super) cut: Option<&'a Cut>,
+}
+
+impl Last<'_> {
+    /// Whether pictures that ended in segment `number` went as far as they must: to the last
+    /// one, or to the end of a source cut short.
+    pub(super) fn reached(self, number: Option<usize>) -> bool {
+        self.number.is_none_or(|last| number == Some(last))
+            || self.cut.is_some_and(|cut| cut.at().is_some())
+    }
+}
+
 /// The segments being written, and what's been written so far.
 pub(super) struct Writing<'a> {
     output: Box<dyn Output + 'a>,
@@ -35,6 +53,9 @@ pub(super) struct Writing<'a> {
     pub(super) cut: Option<&'a Cut>,
     frame_ns: i64,
     sets: ParameterSets,
+    described: Described,
+    /// What the encoder's units are made to say of it.
+    saying: Option<Saying>,
     done: Encoded,
 }
 
@@ -71,6 +92,8 @@ impl<'a> Writing<'a> {
             cut,
             frame_ns: frame_ns(frame_rate),
             sets: ParameterSets::default(),
+            described: Described::default(),
+            saying: None,
             done: Encoded {
                 api,
                 device,
@@ -81,12 +104,22 @@ impl<'a> Writing<'a> {
         }
     }
 
+    /// The same, of pictures `described`, `saying` what the encoder's units don't.
+    pub(super) fn describing(self, described: Described, saying: Option<Saying>) -> Self {
+        Self {
+            described,
+            saying,
+            ..self
+        }
+    }
+
     /// Sets the segments up, waiting for the audio's setup and, in a later run whose first picture is
     /// shown at `first_ns`, for the audio before it.
     pub(super) fn start(&mut self, first_ns: i64) -> Result<(), Failure> {
         let audio_setup = self.audio.as_mut().map(Queue::setup).transpose()?;
         self.output.set_streams(self.video, audio_setup);
         self.output.set_delay(self.delay);
+        self.output.set_described(self.described);
         match &mut self.audio {
             Some(queue) => queue.start(first_ns),
             None => Ok(()),
@@ -103,7 +136,12 @@ impl<'a> Writing<'a> {
             next_ns,
             ends,
         } = part;
-        let samples = units::samples(self.video.codec, &bytes, &mut self.sets).map_err(failure)?;
+        let codec = self.video.codec;
+        let samples = match &self.saying {
+            Some(saying) => units::samples_saying(codec, &bytes, &mut self.sets, Some(saying)),
+            None => units::samples(codec, &bytes, &mut self.sets),
+        };
+        let samples = samples.map_err(failure)?;
         // The samples are copies: a segment isn't held in memory twice while it's written.
         drop(bytes);
         if samples.len() != times.len() {

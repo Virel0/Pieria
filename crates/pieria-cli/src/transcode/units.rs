@@ -18,6 +18,10 @@ use pieria_headers::{config, nal};
 
 use super::encoders::VideoCodec;
 
+mod saying;
+
+pub(crate) use saying::Saying;
+
 /// One encoded picture, as a container stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sample {
@@ -125,6 +129,16 @@ pub(crate) fn samples(
     annex_b: &[u8],
     sets: &mut ParameterSets,
 ) -> Result<Vec<Sample>, Error> {
+    samples_saying(codec, annex_b, sets, None)
+}
+
+/// [`samples`], the sequence parameter sets and key pictures saying what `saying` does besides.
+pub(crate) fn samples_saying(
+    codec: VideoCodec,
+    annex_b: &[u8],
+    sets: &mut ParameterSets,
+    saying: Option<&Saying>,
+) -> Result<Vec<Sample>, Error> {
     if codec == VideoCodec::Av1 {
         return av1_samples(annex_b, sets);
     }
@@ -141,6 +155,9 @@ pub(crate) fn samples(
             Unit::Slice { .. } | Unit::Other => None,
         };
         if let Some(slot) = slot {
+            let said = saying.filter(|_| kind == Unit::Sps);
+            let said = said.and_then(|s| s.sequence(codec, data));
+            let data = said.as_deref().unwrap_or(data);
             let another = kind == Unit::Pps && slot.as_ref().is_some_and(|first| first != data);
             if another && codec == VideoCodec::H265 {
                 if opening && out.is_empty() {
@@ -160,6 +177,9 @@ pub(crate) fn samples(
                     keyframe: idr,
                 };
                 for u in leading.drain(..) {
+                    push(&mut sample.data, u);
+                }
+                for u in saying.filter(|_| idr).iter().flat_map(|s| s.messages()) {
                     push(&mut sample.data, u);
                 }
                 push(&mut sample.data, data);

@@ -1,5 +1,4 @@
-//! What a stream encoded on the processor says of its pictures: their colours, where chroma
-//! lies and, where they stay HDR, the light of HDR10, as the source says it.
+//! What the output says of its pictures: their colours, where chroma lies and, where they stay HDR, the light of HDR10, as the source says it.
 
 use std::ops::ControlFlow;
 
@@ -12,8 +11,6 @@ use pieria_remux::{Elementary, File};
 
 use super::tagged;
 use crate::gpu_decode::process::{Stream, Wanted};
-use crate::transcode::encoders::{Choice, VideoCodec};
-use crate::transcode::options::Options;
 use crate::transcode::video::Input;
 
 /// The most packets read for what a stream says of itself: its first keyframe is among them, but
@@ -24,23 +21,16 @@ const MOST_PACKETS: usize = 16;
 const PQ: u8 = 16;
 const HLG: u8 = 18;
 
-/// What the output says of the pictures `o` asks for of `input`, processed as `processing` asks:
-/// their colours, for its container ([`super::colour`]), and what a stream of the processor's
-/// encoders says itself, which is read only where there may be one.
+/// What the output says of the pictures of `input`, processed as `processing` asks: their colours,
+/// for its container ([`super::colour`]), and what the stream says itself, whichever encoder it is
+/// from, with the light its container gives too.
 pub(crate) fn said(
-    o: &Options,
     input: &Input<'_>,
     details: &pieria_probe::Video,
     processing: &Wanted,
 ) -> (Option<([u8; 3], bool)>, Described) {
     let colour = super::colour(tagged(input, details).as_ref(), processing);
-    let described = match (o.encoder.codec, o.encoder.choice) {
-        (VideoCodec::H264 | VideoCodec::H265, Choice::Auto | Choice::Cpu) => {
-            described(input, details, processing, colour)
-        }
-        _ => Described::default(),
-    };
-    (colour, described)
+    (colour, described(input, details, processing, colour))
 }
 
 /// What the output says where the pictures of `input` are processed as `processing` asks and their

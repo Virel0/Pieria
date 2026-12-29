@@ -40,6 +40,16 @@ pub struct Mastering {
     pub luminance: [u32; 2],
 }
 
+impl Mastering {
+    /// The payload of its SEI message (D.2.28).
+    pub fn payload(&self) -> Vec<u8> {
+        let places = self.primaries.into_iter().chain([self.white]).flatten();
+        let mut payload: Vec<u8> = places.flat_map(u16::to_be_bytes).collect();
+        payload.extend(self.luminance.into_iter().flat_map(u32::to_be_bytes));
+        payload
+    }
+}
+
 impl Described {
     /// What the sequence parameter set says of it.
     fn of_samples(&self) -> Signal {
@@ -66,23 +76,11 @@ impl Described {
         self.of_samples().write(w);
     }
 
-    /// Adds to `out` a NAL unit for each SEI message, which a key picture has after its parameter
-    /// sets: each holds until the next one's (D.3.28, D.3.35).
-    pub(crate) fn messages(&self, out: &mut Vec<u8>) {
+    /// Adds to `out` a NAL unit for each SEI message, after a start code, which a key picture has
+    /// after its parameter sets: each holds until the next one's (D.3.28, D.3.35).
+    pub fn messages(&self, out: &mut Vec<u8>) {
         if let Some(display) = self.mastering {
-            let mut payload = Vec::with_capacity(24);
-            for value in display
-                .primaries
-                .into_iter()
-                .chain([display.white])
-                .flatten()
-            {
-                payload.extend_from_slice(&value.to_be_bytes());
-            }
-            for value in display.luminance {
-                payload.extend_from_slice(&value.to_be_bytes());
-            }
-            message(out, MASTERING_DISPLAY, &payload);
+            message(out, MASTERING_DISPLAY, &display.payload());
         }
         if let Some(light) = self.content_light {
             message(

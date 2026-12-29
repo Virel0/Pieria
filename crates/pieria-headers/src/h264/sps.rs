@@ -7,7 +7,7 @@ use pieria_core::{Error, Limits};
 use super::scaling::{self, ScalingLists, ScalingMatrix};
 use super::usability::{self, Vui};
 use crate::nal::rbsp;
-use crate::{byte, invalid, small};
+use crate::{SignalPlace, byte, invalid, small};
 
 /// The NAL unit type of a sequence parameter set.
 const SPS: u8 = 7;
@@ -197,6 +197,18 @@ pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
 
 /// Reads the sequence parameter set in `nal`, its values checked or not as `ranges` says.
 pub(crate) fn read(nal: &[u8], limits: &Limits, ranges: Ranges) -> Result<Sps, Error> {
+    placed(nal, limits, ranges).map(|(s, _)| s)
+}
+
+/// Where the sequence parameter set in `nal`, a whole NAL unit with its one-byte header, says what
+/// its samples stand for.
+pub fn signal_place(nal: &[u8], limits: &Limits) -> Result<SignalPlace, Error> {
+    let (_, present) = placed(nal, limits, Ranges::Checked)?;
+    SignalPlace::of(&rbsp(nal.get(1..).unwrap_or_default()), present)
+}
+
+/// [`read`], with the place of `vui_parameters_present_flag`, in bits after the header.
+fn placed(nal: &[u8], limits: &Limits, ranges: Ranges) -> Result<(Sps, u64), Error> {
     let (&header, payload) = nal.split_first().ok_or(Error::Truncated { at: 0 })?;
     if header & 0x1F != SPS {
         return Err(invalid("a NAL unit that isn't a sequence parameter set"));
@@ -267,10 +279,11 @@ pub(crate) fn read(nal: &[u8], limits: &Limits, ranges: Ranges) -> Result<Sps, E
         chroma,
         crop,
     )?;
+    let present = r.position();
     if r.read_bit()? {
         s.vui = Some(usability::read(&mut r)?);
     }
-    Ok(s)
+    Ok((s, present))
 }
 
 /// The high profiles' chroma format, bit depths, lossless flag and scaling matrix.

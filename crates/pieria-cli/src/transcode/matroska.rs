@@ -21,9 +21,11 @@ use pieria_scale::Turn;
 use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup};
+use super::light;
 use super::mp4::beside;
 use super::order;
 use super::output::{Leftovers, Output};
+use super::setup::Described;
 use super::units::ParameterSets;
 use crate::remux::output::write_failure;
 use crate::{Failure, failure};
@@ -49,6 +51,8 @@ pub(crate) struct MkvFile<'a> {
     pictures_path: PathBuf,
     stored: Vec<Stored>,
     video: Option<VideoSetup>,
+    /// What the pictures' samples stand for.
+    described: Described,
     record: Option<Vec<u8>>,
     /// How the pictures were turned, if they were.
     turn: Option<Turn>,
@@ -77,6 +81,7 @@ impl<'a> MkvFile<'a> {
             pictures_path,
             stored: Vec::new(),
             video: None,
+            described: Described::default(),
             record: None,
             turn: None,
             leftovers,
@@ -157,6 +162,9 @@ impl<'a> MkvFile<'a> {
                     max_fall: None,
                     mastering: None,
                 });
+            }
+            if let Some(colour) = v.colour.as_mut() {
+                light::fill(colour, &self.described);
             }
         }
         let mut tracks = vec![encoded];
@@ -299,6 +307,10 @@ impl Pictures<'_> {
 impl Output for MkvFile<'_> {
     fn set_streams(&mut self, video: VideoSetup, _audio: Option<AudioSetup>) {
         self.video = Some(video);
+    }
+
+    fn set_described(&mut self, described: Described) {
+        self.described = described;
     }
 
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {

@@ -22,12 +22,13 @@ use super::audio::Queue;
 use super::encoders::{self, Choice, Room, Shape, VideoCodec, VideoEncoder, Wanted};
 use super::output::Output;
 use super::placement::{self, DecodedOn, Encodes, Placement, Seen, Shader};
+use super::units::Saying;
 use crate::cut::Cut;
 use crate::gpu_decode::hosted::NVIDIA;
 use crate::{Failure, failure};
 pub(crate) use give::Lent;
 use give::give;
-use writing::{Part, Writing};
+use writing::{Last, Part, Writing};
 
 /// A decoded picture on its way to the encoder.
 #[derive(Debug)]
@@ -111,7 +112,7 @@ pub(crate) struct Encoding<'a> {
 }
 
 /// Encodes the pictures `receive` brings, giving their buffers back on `back`, into `encoding`'s
-/// segments, `described` in H.265's; with `--encoder auto`, on the GPU `decoded_on` says decoded.
+/// segments, whose pictures are `described`; with `--encoder auto`, on the GPU `decoded_on` says decoded.
 pub(crate) fn run(
     (encoding, described): (Encoding<'_>, super::Described),
     (receive, decoded_on): (&Receiver<Fed>, &Receiver<DecodedOn>),
@@ -122,7 +123,8 @@ pub(crate) fn run(
         .ok_or_else(|| Failure::new(5, "no picture falls in the segments asked for"))?;
     let shape = encoding.shape((first.size, first.depth));
     if let Some((_, mut encoder)) = early.filter(|(opened, _)| *opened == shape) {
-        return encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back);
+        let first = (first, (&shape, described));
+        return encode_all(encoder.as_mut(), first, encoding, receive, back);
     }
     let placements = placements(&encoding, decoded_on);
     if matches!(placements.as_deref(), Ok([Placement::Processor])) {
@@ -146,7 +148,8 @@ pub(crate) fn run(
         }
         Err(f) => return Err(f),
     };
-    encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
+    let first = (first, (&shape, described));
+    encode_all(encoder.as_mut(), first, encoding, receive, back)
 }
 
 /// The encoders to try: the one settled before decoding, the one named, or with `--encoder auto`
@@ -297,36 +300,22 @@ fn nodes_encoding(codec: VideoCodec, depth: u8, nodes: &[Seen]) -> Vec<bool> {
         .collect()
 }
 
-/// Encodes `first` and the pictures after it with `encoder`, opened for `shape`.
-fn encode_all(
+/// Encodes `first` and the pictures after it with `encoder`, opened for the shape `given`, its
+/// stream made to say what else is.
+fn encode_all<'a>(
     encoder: &mut dyn VideoEncoder,
-    (first, shape): (Decoded, &Shape),
+    (first, given): (Decoded, impl Into<processor::Given<'a>>),
     encoding: Encoding<'_>,
     receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
+    let processor::Given(shape, described) = given.into();
     let by = (encoder.api(), encoder.device());
-    let writing = Writing::new(encoding, by, (shape, 0));
+    let saying = Saying::of(encoding.wanted.codec, &described);
+    let writing = Writing::new(encoding, by, (shape, 0)).describing(described, saying);
     written(writing, first.ns, |last, parts| {
         encode_parts(encoder, (first, shape), last, (receive, back), parts)
     })
-}
-
-/// The last segment's number, where the run must reach one.
-#[derive(Clone, Copy)]
-struct Last<'a> {
-    number: Option<usize>,
-    /// Where the source is noted as cut short.
-    cut: Option<&'a Cut>,
-}
-
-impl Last<'_> {
-    /// Whether pictures that ended in segment `number` went as far as they must: to the last
-    /// one, or to the end of a source cut short.
-    fn reached(self, number: Option<usize>) -> bool {
-        self.number.is_none_or(|last| number == Some(last))
-            || self.cut.is_some_and(|cut| cut.at().is_some())
-    }
 }
 
 /// Runs `encode` with a thread beside it that writes the parts it hands on, up to the segment

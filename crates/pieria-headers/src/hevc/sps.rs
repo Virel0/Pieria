@@ -10,7 +10,7 @@ use super::scaling::{self, ScalingLists};
 use super::unit::{NalHeader, base_layer, nal_header};
 use super::usability::{self, Vui};
 use crate::nal::rbsp;
-use crate::{invalid, small};
+use crate::{SignalPlace, invalid, small};
 
 mod parts;
 
@@ -224,7 +224,15 @@ const NOT_SPS: &str = "a NAL unit that isn't a sequence parameter set";
 /// requires, and the 3D and screen content coding extensions.
 pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
     let (_, data) = base_layer(nal, |t| t == NalHeader::SPS, NOT_SPS)?;
-    read(&data, limits, Ranges::Checked)
+    read(&data, limits, Ranges::Checked).map(|(s, _)| s)
+}
+
+/// Where the sequence parameter set in `nal`, a whole NAL unit of the base layer with its two-byte
+/// header, says what its samples stand for.
+pub fn signal_place(nal: &[u8], limits: &Limits) -> Result<SignalPlace, Error> {
+    let (_, data) = base_layer(nal, |t| t == NalHeader::SPS, NOT_SPS)?;
+    let (_, present) = read(&data, limits, Ranges::Checked)?;
+    SignalPlace::of(&data, present)
 }
 
 /// Reads the sequence parameter set in `nal` for a probe: values outside their ranges are
@@ -234,11 +242,12 @@ pub(crate) fn read_unchecked(nal: &[u8]) -> Result<Sps, Error> {
         return Err(invalid(NOT_SPS));
     }
     let data = rbsp(nal.get(2..).unwrap_or(&[]));
-    read(&data, &Limits::default(), Ranges::Unchecked)
+    read(&data, &Limits::default(), Ranges::Unchecked).map(|(s, _)| s)
 }
 
-/// Reads an SPS's RBSP, its values checked or not as `ranges` says.
-fn read(data: &[u8], limits: &Limits, ranges: Ranges) -> Result<Sps, Error> {
+/// Reads an SPS's RBSP, its values checked or not as `ranges` says, with the place of its
+/// `vui_parameters_present_flag` in bits.
+fn read(data: &[u8], limits: &Limits, ranges: Ranges) -> Result<(Sps, u64), Error> {
     let mut r = BitReader::new(data);
     let sps_video_parameter_set_id = u8::try_from(r.read_bits(4)?).unwrap_or(0);
     let sub_layers = u8::try_from(r.read_bits(3)?).unwrap_or(0);
@@ -279,12 +288,13 @@ fn read(data: &[u8], limits: &Limits, ranges: Ranges) -> Result<Sps, Error> {
     if ranges == Ranges::Checked {
         limits.elements(width.saturating_mul(height), 0)?;
     }
+    let present = r.position();
     if r.read_bit()? {
         s.vui = Some(usability::read(&mut r, sub_layers, ranges)?);
     }
     match (extensions(&mut r, &mut s), ranges) {
-        (Err(_), Ranges::Unchecked) => Ok(s),
-        (result, _) => result.map(|()| s),
+        (Err(_), Ranges::Unchecked) => Ok((s, present)),
+        (result, _) => result.map(|()| (s, present)),
     }
 }
 
