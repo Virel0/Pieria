@@ -95,7 +95,8 @@ pub(crate) fn sin128(angle: i32) -> i32 {
 ///
 /// With debug assertions it is a loop all the same: a build that optimizes nothing gives
 /// every copy of the body its own part of the stack, and a transform of 64 points with all
-/// its steps written out doesn't fit a thread's.
+/// its steps written out doesn't fit a thread's. Nor are the transforms put into one another
+/// there, for the same reason.
 macro_rules! each {
     ($i:ident < 2 => $body:expr) => { each!(@ $i [0, 1] $body) };
     ($i:ident < 4 => $body:expr) => { each!(@ $i [0, 1, 2, 3] $body) };
@@ -216,19 +217,15 @@ fn h<V: Lanes>(t: &mut [V], a: usize, bb: usize, flip: bool, held: Held) {
     put(t, bb, y);
 }
 
-/// The inverse DCT of `N` points in place; with `HALF` the second half of `t` is zero.
-/// `half` runs the DCT of the even entries, and `odd` the steps of the odd ones, `M` being
-/// half of `N`.
+/// The even entries of `t` and the odd ones, permuted, for the inverse DCT of `N` points: that
+/// of `M` points, half as many, runs over the even ones, and steps of their own over the odd
+/// ones, before [`joined`]. With `HALF` in what runs them the second half of `t` is zero.
+///
+/// The functions between are called by name: one handed over as a value is compiled apart from
+/// the function that asks for the instructions, and every one of them in it is a call.
 #[inline(always)]
-fn dct<V: Lanes, const N: usize, const M: usize, const BITS: u32>(
-    t: &mut [V],
-    held: Held,
-    half: impl Fn(&mut [V], Held),
-    odd: impl Fn(&mut [V; M], Held),
-) {
-    let Some(&any) = t.first() else {
-        return;
-    };
+fn apart<V: Lanes, const M: usize, const BITS: u32>(t: &[V]) -> Option<([V; M], [V; M])> {
+    let &any = t.first()?;
     let entry = |i: usize| t.get(i).copied().unwrap_or(any);
     let (mut evens, mut odds) = ([any; M], [any; M]);
     each!(i < 32 => {
@@ -238,13 +235,18 @@ fn dct<V: Lanes, const N: usize, const M: usize, const BITS: u32>(
             put(&mut odds, i, entry(2 * Reversed::<M, BITS>::of(i) + 1));
         }
     });
-    half(&mut evens, held);
-    odd(&mut odds, held);
+    Some((evens, odds))
+}
+
+/// The last steps of the inverse DCT of `2 * M` points: what the two halves of [`apart`] came
+/// to, joined in `t`.
+#[inline(always)]
+fn joined<V: Lanes, const M: usize>(t: &mut [V], evens: &[V; M], odds: &[V; M], held: Held) {
     each!(i < 32 => {
         if let (Some(&even), Some(&o)) = (evens.get(i), M.checked_sub(i + 1).and_then(|k| odds.get(k))) {
             let (x, y) = even.sum_difference(o, held);
             put(t, i, x);
-            put(t, N - 1 - i, y);
+            put(t, 2 * M - 1 - i, y);
         }
     });
 }
@@ -265,7 +267,7 @@ fn dct4<V: Lanes, const HALF: bool>(t: &mut [V], held: Held) {
 }
 
 /// The steps of the odd entries of [`dct8`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct8_odd<V: Lanes, const HALF: bool>(t: &mut [V; 4], held: Held) {
     b_half::<V, HALF>(t, (0, 3), 56, false, true);
     b_half::<V, HALF>(t, (1, 2), 24, false, false);
@@ -274,13 +276,18 @@ fn dct8_odd<V: Lanes, const HALF: bool>(t: &mut [V; 4], held: Held) {
     b(t, 2, 1, 32, true);
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct8<V: Lanes, const HALF: bool>(t: &mut [V], held: Held) {
-    dct::<V, 8, 4, 2>(t, held, dct4::<V, HALF>, dct8_odd::<V, HALF>);
+    let Some((mut evens, mut odds)) = apart::<V, 4, 2>(t) else {
+        return;
+    };
+    dct4::<V, HALF>(&mut evens, held);
+    dct8_odd::<V, HALF>(&mut odds, held);
+    joined(t, &evens, &odds, held);
 }
 
 /// The steps of the odd entries of [`dct16`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct16_odd<V: Lanes, const HALF: bool>(t: &mut [V; 8], held: Held) {
     each!(i < 4 => {
         let angle = 12 + ((Reversed::<4, 2>::of(3 - i) as i32) << 4);
@@ -302,13 +309,18 @@ fn dct16_odd<V: Lanes, const HALF: bool>(t: &mut [V; 8], held: Held) {
     });
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct16<V: Lanes, const HALF: bool>(t: &mut [V], held: Held) {
-    dct::<V, 16, 8, 3>(t, held, dct8::<V, HALF>, dct16_odd::<V, HALF>);
+    let Some((mut evens, mut odds)) = apart::<V, 8, 3>(t) else {
+        return;
+    };
+    dct8::<V, HALF>(&mut evens, held);
+    dct16_odd::<V, HALF>(&mut odds, held);
+    joined(t, &evens, &odds, held);
 }
 
 /// The steps of the odd entries of [`dct32`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct32_odd<V: Lanes, const HALF: bool>(t: &mut [V; 16], held: Held) {
     each!(i < 8 => {
         let angle = 6 + ((Reversed::<8, 3>::of(7 - i) as i32) << 3);
@@ -341,13 +353,18 @@ fn dct32_odd<V: Lanes, const HALF: bool>(t: &mut [V; 16], held: Held) {
     });
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct32<V: Lanes, const HALF: bool>(t: &mut [V], held: Held) {
-    dct::<V, 32, 16, 4>(t, held, dct16::<V, HALF>, dct32_odd::<V, HALF>);
+    let Some((mut evens, mut odds)) = apart::<V, 16, 4>(t) else {
+        return;
+    };
+    dct16::<V, HALF>(&mut evens, held);
+    dct32_odd::<V, HALF>(&mut odds, held);
+    joined(t, &evens, &odds, held);
 }
 
 /// The steps of the odd entries of [`dct64`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct64_odd<V: Lanes>(t: &mut [V; 32], held: Held) {
     each!(i < 16 => {
         let angle = 63 - 4 * Reversed::<16, 4>::of(i) as i32;
@@ -391,9 +408,14 @@ fn dct64_odd<V: Lanes>(t: &mut [V; 32], held: Held) {
 }
 
 /// The inverse DCT of 64 points, whose second half is always zero.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dct64<V: Lanes>(t: &mut [V], held: Held) {
-    dct::<V, 64, 32, 5>(t, held, dct32::<V, true>, dct64_odd::<V>);
+    let Some((mut evens, mut odds)) = apart::<V, 32, 5>(t) else {
+        return;
+    };
+    dct32::<V, true>(&mut evens, held);
+    dct64_odd::<V>(&mut odds, held);
+    joined(t, &evens, &odds, held);
 }
 
 /// Which one-dimensional transform a pass runs.

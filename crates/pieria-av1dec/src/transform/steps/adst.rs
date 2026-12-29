@@ -13,21 +13,16 @@ fn adst_from(n: u32, i: usize) -> usize {
     place >> (4 - n)
 }
 
-/// The inverse ADST input array permutation process and the first rotations, then `steps`,
-/// then the output permutation process, for `N`, `1 << n`, points.
+/// The inverse ADST input array permutation process and the first rotations for `N` points:
+/// what the steps between run over, before [`permuted`].
 #[inline(always)]
-fn adst<V: Lanes, const N: usize, const HALF: bool>(
-    t: &mut [V],
-    n: u32,
+fn begun<V: Lanes, const N: usize, const HALF: bool>(
+    t: &[V],
     first: i32,
     step: i32,
-    held: Held,
-    steps: impl Fn(&mut [V; N], Held),
-) {
-    let Some(&(mut u)) = t.first_chunk::<N>() else {
-        return;
-    };
-    let from = u;
+) -> Option<[V; N]> {
+    let from = *t.first_chunk::<N>()?;
+    let mut u = from;
     each!(i < 16 => {
         if i < N {
             let from = from.get(if i & 1 == 1 { i - 1 } else { N - i - 1 });
@@ -40,7 +35,12 @@ fn adst<V: Lanes, const N: usize, const HALF: bool>(
             b_half::<V, HALF>(&mut u, (2 * i, 2 * i + 1), angle, true, 4 * i >= N);
         }
     });
-    steps(&mut u, held);
+    Some(u)
+}
+
+/// The inverse ADST output array permutation process for `N`, `1 << n`, points: `u` to `t`.
+#[inline(always)]
+fn permuted<V: Lanes, const N: usize>(t: &mut [V], n: u32, u: &[V; N]) {
     each!(i < 16 => {
         if let (true, Some(&v)) = (i < N, u.get(adst_from(n, i))) {
             put(t, i, if i & 1 == 1 { v.negated() } else { v });
@@ -49,7 +49,7 @@ fn adst<V: Lanes, const N: usize, const HALF: bool>(
 }
 
 /// The steps of [`adst8`] between its permutations.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn adst8_steps<V: Lanes>(t: &mut [V; 8], held: Held) {
     each!(i < 4 => {
         h(t, i, 4 + i, false, held);
@@ -67,13 +67,16 @@ fn adst8_steps<V: Lanes>(t: &mut [V; 8], held: Held) {
     });
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn adst8<V: Lanes, const HALF: bool>(t: &mut [V], held: Held) {
-    adst::<V, 8, HALF>(t, 3, 60, 16, held, adst8_steps);
+    if let Some(mut u) = begun::<V, 8, HALF>(t, 60, 16) {
+        adst8_steps(&mut u, held);
+        permuted(t, 3, &u);
+    }
 }
 
 /// The steps of [`adst16`] between its permutations.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn adst16_steps<V: Lanes>(t: &mut [V; 16], held: Held) {
     each!(i < 8 => {
         h(t, i, 8 + i, false, held);
@@ -103,7 +106,10 @@ fn adst16_steps<V: Lanes>(t: &mut [V; 16], held: Held) {
     });
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn adst16<V: Lanes, const HALF: bool>(t: &mut [V], held: Held) {
-    adst::<V, 16, HALF>(t, 4, 62, 8, held, adst16_steps);
+    if let Some(mut u) = begun::<V, 16, HALF>(t, 62, 8) {
+        adst16_steps(&mut u, held);
+        permuted(t, 4, &u);
+    }
 }
