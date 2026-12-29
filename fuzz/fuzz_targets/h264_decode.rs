@@ -5,7 +5,8 @@
 //! distinct slot below the count and none in the picture's own; its slices each follow a start
 //! code, at offsets that rise and lie inside its bitstream, which stays within the limits; a
 //! filled frame and the picture it is filled from are in distinct slots; and a slot is read out
-//! only once something was decoded into it. A refusal stops the stream, as it stops a decoder.
+//! only once something was decoded into it; and NVDEC's parameters can be laid out for every
+//! picture. A refusal stops the stream, as it stops a decoder.
 
 #![no_main]
 
@@ -43,6 +44,7 @@ fn check(steps: &[Step], decoded: &mut [bool; 17], limits: &Limits) {
         match step {
             Step::Decode(job) => {
                 check_job(job, limits);
+                pieria_nvenc::nvdec::check_h264(job).unwrap();
                 decoded[usize::from(job.slot)] = true;
             }
             Step::Conceal { from, to } => {

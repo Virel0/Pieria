@@ -125,6 +125,7 @@ impl Vp9Decoder {
                     };
                     let due = Due {
                         slot,
+                        origin: [0, 0],
                         size: s.size,
                         order,
                         tag,
@@ -187,7 +188,7 @@ impl Session {
                 "a {w}x{h} frame is below NVDEC's smallest here, {min_w}x{min_h}"
             )));
         }
-        let target = handing.target((size, depth), limits)?;
+        let target = handing.target((([0, 0], size), depth), limits)?;
         nvdec.create(cuvid::CODEC_VP9, depth, (surface, SLOTS), target)?;
         Ok(Self {
             nvdec,

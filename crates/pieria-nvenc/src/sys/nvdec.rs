@@ -15,11 +15,11 @@ use pieria_core::Limits;
 use super::context::Context;
 use super::load::{Cuvid, load};
 use super::picture::{GpuPicture, Pool, Shape};
+use super::submission::Submission;
 use super::{CUDA_LIBRARY, MAX_PITCH, cuda_ok};
 use crate::Error;
 use crate::ffi::cuda;
-use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams, Vc1PicParams, Vp9PicParams};
-use crate::nvdec::{starts_inside, tiles_inside};
+use crate::ffi::cuvid::{self, PicParams};
 
 const CUVID_LIBRARY: &str = "libnvcuvid.so.1";
 
@@ -39,35 +39,11 @@ pub(crate) struct Caps {
     pub(crate) output: bool,
 }
 
-/// One picture for [`Nvdec::decode`], as `CUVIDPICPARAMS` takes it.
-pub(crate) struct Submission<'a> {
-    /// The surface to decode into, also the picture's index.
-    pub(crate) slot: u8,
-    /// The frame's width and height in macroblocks (`PicWidthInMbs`, `FrameHeightInMbs`).
-    pub(crate) macroblocks: [u32; 2],
-    /// Whether it is kept as a reference, and whether it is intra coded.
-    pub(crate) reference: bool,
-    pub(crate) intra: bool,
-    /// Its bitstream, and where each slice lies in it: for AV1's tiles, `slices` entries of
-    /// two offsets each (the first byte and the byte after the last); for VC-1's slices, one
-    /// each (the first byte).
-    pub(crate) bitstream: &'a [u8],
-    pub(crate) slices: u32,
-    pub(crate) offsets: &'a [u32],
-    pub(crate) codec: Params,
-}
-
-/// The codec's picture parameters.
-pub(crate) enum Params {
-    Av1(Box<Av1PicParams>),
-    Vc1(Vc1PicParams),
-    Vp9(Box<Vp9PicParams>),
-}
-
 /// How a decoder puts its pictures out where they stay on the GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Target {
-    /// How much of its surfaces is shown, from their top left corner: even.
+    /// Where in its surfaces what is shown starts, and how much is: even.
+    pub(crate) origin: [u32; 2],
     pub(crate) shown: [u32; 2],
     /// The size NVDEC scales that to: even.
     pub(crate) size: [u32; 2],
@@ -182,7 +158,7 @@ impl Nvdec {
             return Err(Error::Driver("a decoder created twice or at an odd size"));
         }
         let output = target.map_or(size, |(t, _)| t.size);
-        let shown = target.map_or(size, |(t, _)| t.shown);
+        let shown = target.map_or(([0; 2], size), |(t, _)| (t.origin, t.shown));
         let ten_bit = bit_depth > 8;
         if let Some((target, limits)) = target {
             let shape = Shape {
@@ -239,26 +215,11 @@ impl Nvdec {
 
     /// Hands one picture to the decoder, which decodes it while the caller goes on.
     pub(crate) fn decode(&mut self, picture: &Submission<'_>) -> Result<(), Error> {
-        let length = picture.bitstream.len();
-        let inside = match picture.codec {
-            Params::Av1(_) => tiles_inside(picture.offsets, picture.slices, length),
-            Params::Vc1(_) | Params::Vp9(_) => {
-                starts_inside(picture.offsets, picture.slices, length)
-            }
-        };
-        if self.decoder.is_null() || picture.slot >= self.surfaces || !inside {
+        if self.decoder.is_null() || picture.slot >= self.surfaces || !picture.inside() {
             return Err(Error::Driver("a picture outside the decoder or its data"));
         }
         let length = u32::try_from(picture.bitstream.len())
             .map_err(|_| Error::Driver("a picture's data past 4 GiB"))?;
-        let mut codec = CodecSpecific {
-            reserved: [0; 1024],
-        };
-        match &picture.codec {
-            Params::Av1(av1) => codec.av1 = **av1,
-            Params::Vc1(vc1) => codec.vc1 = *vc1,
-            Params::Vp9(vp9) => codec.vp9 = **vp9,
-        }
         let [w, h] = picture
             .macroblocks
             .map(|m| i32::try_from(m).unwrap_or(i32::MAX));
@@ -276,12 +237,12 @@ impl Nvdec {
             ref_pic_flag: i32::from(picture.reference),
             intra_pic_flag: i32::from(picture.intra),
             reserved: [0; 30],
-            codec_specific: codec,
+            codec_specific: picture.codec.specific(),
         };
         let _current = self.context.make_current()?;
         // SAFETY: a created decoder and a live CUVIDPICPARAMS whose bitstream pointer and length
         // are a live slice's, and whose offsets are inside it, `slices` pairs (AV1) or
-        // `slices` single offsets (VC-1, VP9), both living until
+        // `slices` single offsets (the others), both living until
         // the call returns, which reads the data before it does; the surface index is below the
         // decoder's surfaces.
         cuda_ok(
@@ -312,17 +273,18 @@ impl Nvdec {
         Ok(Some(status.decode_status))
     }
 
-    /// Copies the picture in `slot`, `size` from its top left corner, into `out` as NV12 or
+    /// Copies the picture in `slot`, `size` from the even `origin`, into `out` as NV12 or
     /// P010 without padding (chroma rounded up for odd sizes), waiting for its decode.
     pub(crate) fn read(
         &mut self,
         slot: u8,
-        size: [u32; 2],
+        (origin, size): ([u32; 2], [u32; 2]),
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
+        let [x, y] = origin.map(|s| s as usize);
         let [w, h] = size.map(|s| s as usize);
         let [sw, sh] = self.output.map(|s| s as usize);
-        if self.decoder.is_null() || slot >= self.surfaces || w > sw || h > sh || w == 0 {
+        if self.decoder.is_null() || slot >= self.surfaces || x + w > sw || y + h > sh || w == 0 {
             return Err(Error::Driver("a picture read from outside the surfaces"));
         }
         let (luma_row, chroma_row) = (w * self.sample_bytes, w.div_ceil(2) * 2 * self.sample_bytes);
@@ -331,7 +293,9 @@ impl Nvdec {
         out.resize(luma_row * h + chroma_row * chroma_rows, 0);
         let _current = self.context.make_current()?;
         let (device, pitch) = self.map(slot)?;
-        let copied = self.copy(device, pitch, [luma_row, chroma_row], [h, chroma_rows], out);
+        let at = [x * self.sample_bytes, y];
+        let rows = [h, chroma_rows];
+        let copied = self.copy(device, pitch, at, [luma_row, chroma_row], rows, out);
         self.unmap(device, copied)
     }
 
@@ -405,30 +369,31 @@ impl Nvdec {
     }
 
     /// Copies `rows` rows of `row` bytes of a mapped surface's luma, then chroma, planes into
-    /// `out`, which holds exactly that.
+    /// `out`, which holds exactly that, from the byte and row `at` of the luma's, which are even.
     fn copy(
         &self,
         device: u64,
         pitch: usize,
+        [left, top]: [usize; 2],
         row: [usize; 2],
         rows: [usize; 2],
         out: &mut [u8],
     ) -> Result<(), Error> {
         let surface_rows = self.output[1] as usize;
-        if device == 0 || pitch < row[0].max(row[1]) || pitch > MAX_PITCH {
+        if device == 0 || pitch < left + row[0].max(row[1]) || pitch > MAX_PITCH {
             return Err(NO_SURFACE);
         }
         let luma_bytes = row[0] * rows[0];
         let planes = [
-            (0, row[0], rows[0], 0),
-            (surface_rows, row[1], rows[1], luma_bytes),
+            (top, row[0], rows[0], 0),
+            (surface_rows + top / 2, row[1], rows[1], luma_bytes),
         ];
         for (src_y, width, height, at) in planes {
             let dst = out
                 .get_mut(at..at + width * height)
                 .ok_or(Error::Driver("a plane outside its picture"))?;
             let copy = cuda::Memcpy2D {
-                src_x_in_bytes: 0,
+                src_x_in_bytes: left,
                 src_y,
                 src_memory_type: cuda::MEMORYTYPE_DEVICE,
                 src_host: ptr::null(),
@@ -445,9 +410,9 @@ impl Nvdec {
                 width_in_bytes: width,
                 height,
             };
-            // SAFETY: the source is the mapped surface: `height` rows of `width` bytes from row
-            // `src_y`, within its luma plane of `surface_rows` rows or the chroma plane of half
-            // that after it, each row inside its pitch; the destination is `dst`, exactly
+            // SAFETY: the source is the mapped surface: `height` rows of `width` bytes from byte `left`
+            // of row `src_y`, within its luma plane of `surface_rows` rows (`read` checks) or the
+            // chroma plane of half that after it, each row inside its pitch; the destination is `dst`, exactly
             // `width` x `height` bytes, live and not otherwise borrowed during the copy.
             let code = unsafe { (self.context.cuda().memcpy_2d)(&copy) };
             cuda_ok(code, "cuMemcpy2D")?;
@@ -456,16 +421,20 @@ impl Nvdec {
     }
 }
 
-/// The `display_area` for `shown` of surfaces of `size`: all zero, which means all, unless it's less.
-fn area(shown: [u32; 2], size: [u32; 2]) -> Result<cuvid::Rect, Error> {
-    if shown == size {
+/// The `display_area` for `shown` from `origin` of surfaces of `size`: all zero, which means all, unless
+/// it's less.
+fn area((origin, shown): ([u32; 2], [u32; 2]), size: [u32; 2]) -> Result<cuvid::Rect, Error> {
+    if shown == size && origin == [0, 0] {
         return Ok(cuvid::Rect::default());
     }
-    let inside = shown.iter().zip(size).all(|(&s, of)| s > 0 && s <= of);
-    match shown.map(i16::try_from) {
-        [Ok(right), Ok(bottom)] if inside => Ok(cuvid::Rect {
-            left: 0,
-            top: 0,
+    let ([x, y], [w, h]) = (origin, shown);
+    let end = [x.saturating_add(w), y.saturating_add(h)];
+    let inside = w > 0 && h > 0 && end.iter().zip(size).all(|(&e, of)| e <= of);
+    let [right, bottom] = end.map(i16::try_from);
+    match (i16::try_from(x), i16::try_from(y), right, bottom) {
+        (Ok(left), Ok(top), Ok(right), Ok(bottom)) if inside => Ok(cuvid::Rect {
+            left,
+            top,
             right,
             bottom,
         }),
@@ -491,11 +460,17 @@ mod tests {
 
     #[test]
     fn what_is_shown_is_the_whole_surface_or_less() {
-        let of = |shown, size| area(shown, size).map(|r| [r.left, r.top, r.right, r.bottom]);
+        let from = |origin, shown, size| {
+            area((origin, shown), size).map(|r| [r.left, r.top, r.right, r.bottom])
+        };
+        let of = |shown, size| from([0, 0], shown, size);
         assert_eq!(of([1920, 818], [1920, 818]), Ok([0; 4]));
         assert_eq!(of([254, 142], [256, 144]), Ok([0, 0, 254, 142]));
         assert!(of([258, 144], [256, 144]).is_err());
         assert!(of([0, 144], [256, 144]).is_err());
         assert!(of([40_000, 144], [50_000, 144]).is_err());
+        // A window inside them.
+        assert_eq!(from([8, 4], [240, 136], [256, 144]), Ok([8, 4, 248, 140]));
+        assert!(from([18, 4], [240, 136], [256, 144]).is_err());
     }
 }

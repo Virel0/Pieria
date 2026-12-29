@@ -32,8 +32,8 @@
 //! takes, or no device offers it.
 //!
 //! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`], [`cpu::chosen`]):
-//! `vulkan` alone, `vaapi` alone for H.264, H.265, VC-1 and VP9, `nvdec` alone for AV1, VC-1
-//! and VP9 on the CUDA device `--device` numbers (0 by default), or `cpu` alone for H.264,
+//! `vulkan` alone, `vaapi` alone for H.264, H.265, VC-1 and VP9, `nvdec` alone for AV1, H.264,
+//! H.265, VC-1 and VP9 on the CUDA device `--device` numbers (0 by default), or `cpu` alone for H.264,
 //! H.265 and AV1, decoded by `pieria-h264`, `pieria-hevc` and `pieria-av1dec` on one thread more
 //! than the processors offered, at most 16 (12 for AV1),
 //! whatever GPUs the machine has (`--device` isn't used; another codec is

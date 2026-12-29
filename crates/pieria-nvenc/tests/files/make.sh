@@ -37,3 +37,11 @@ for profile in main main10; do
     -frames:v 2 -pix_fmt "$format" -c:v libx265 -preset ultrafast -crf 40 \
     -x265-params log-level=error:info=0:bframes=0:keyint=2 "hevc-$profile-64x48.h265"
 done
+
+# An H.264 stream whose window starts inside its pictures: `pieria-gpu`'s pyramid stream with 8
+# samples cut on the left, 4 at the top, 8 on the right and 12 at the bottom, 160x128. Its .crc
+# holds the CRC-32 of each picture ffmpeg's own decoder puts out, as NV12, in output order.
+ffmpeg -hide_banner -loglevel error -y -bitexact -i ../../../pieria-gpu/tests/files/pyramid-176x144.h264 \
+  -c copy -bsf:v h264_metadata=crop_left=8:crop_right=8:crop_top=4:crop_bottom=12 h264-window-160x128.h264
+ffmpeg -hide_banner -loglevel error -i h264-window-160x128.h264 -fps_mode passthrough \
+  -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > h264-window-160x128.crc

@@ -1,6 +1,6 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
 //! through, Vulkan Video, VA-API (H.264, H.265, VC-1 and VP9, [`super::vaapi`]), NVIDIA's NVDEC
-//! (AV1, VC-1 and VP9) or the processor (H.264, H.265 and AV1, and VP9 under `auto`,
+//! (AV1, H.264, H.265, VC-1 and VP9) or the processor (H.264, H.265 and AV1, and VP9 under `auto`,
 //! [`super::cpu`]).
 
 use std::cell::OnceCell;
@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
-use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder, Vp9Decoder};
+use pieria_nvenc::nvdec::{Av1Decoder, H264Decoder, HevcDecoder, Vc1Decoder, Vp9Decoder};
 use pieria_vaapi::Vaapi;
 
 use super::cpu;
@@ -50,20 +50,20 @@ impl Api {
 /// Whether a stream of `codec` is decoded through NVDEC, as `api` asks; refuses NVDEC for a
 /// codec it doesn't decode in Pieria. Pieria's own choice is Vulkan Video first: NVDEC takes an
 /// AV1 stream over only where Vulkan Video can't decode it or stops partway
-/// (docs/decisions/nvdec.md), and decodes VC-1 only when asked for
+/// (docs/decisions/nvdec.md), and decodes H.264, H.265 and VC-1 only when asked for
 /// (docs/decisions/gpu-vc1-decode.md).
 pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
-        (Api::Nvdec, Codec::Av1 | Codec::Vc1 | Codec::Vp9) => Ok(true),
-        (Api::Nvdec, _) => Err(Failure::new(
+        (Api::Nvdec, Codec::Mpeg2 | Codec::Mpeg4) => Err(Failure::new(
             4,
-            "NVDEC decodes only AV1, VC-1 and VP9 in Pieria so far",
+            "NVDEC decodes only AV1, H.264, H.265, VC-1 and VP9 in Pieria so far",
         )),
+        (Api::Nvdec, _) => Ok(true),
         (Api::Auto | Api::Vulkan | Api::Vaapi | Api::Cpu, _) => Ok(false),
     }
 }
 
-/// An NVDEC decoder of `codec` (AV1, VC-1 or VP9) on the CUDA device numbered `device` (0 if none
+/// An NVDEC decoder of `codec` (AV1, H.264, H.265, VC-1 or VP9) on the CUDA device numbered `device` (0 if none
 /// is named).
 pub(crate) fn decoder(
     codec: Codec,
@@ -75,6 +75,8 @@ pub(crate) fn decoder(
     match codec {
         Codec::Vc1 => Ok(Decoder::NvVc1(Box::new(Vc1Decoder::new(device, limits)))),
         Codec::Vp9 => Ok(Decoder::NvVp9(Box::new(Vp9Decoder::new(device, limits)))),
+        Codec::H264 => Ok(Decoder::NvH264(Box::new(H264Decoder::new(device, limits)))),
+        Codec::H265 => Ok(Decoder::NvH265(Box::new(HevcDecoder::new(device, limits)))),
         _ => Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits)))),
     }
 }
