@@ -68,6 +68,15 @@ pub(crate) fn interpolate(block: Block<'_>, ways: [bool; 2]) {
     )
 }
 
+/// [`interpolate`] for two blocks of one size, at most 8 samples wide, and by the same filters.
+pub(crate) fn interpolate_two(blocks: [Block<'_>; 2], ways: [bool; 2]) {
+    either!(kernels::interpolate_two(blocks, ways), {
+        for block in blocks {
+            interpolate_twin(block, ways);
+        }
+    })
+}
+
 /// A sample between those of `six`.
 fn between(six: impl Iterator<Item = u8>, taps: &[i16; 6]) -> u8 {
     let sum: i32 = six

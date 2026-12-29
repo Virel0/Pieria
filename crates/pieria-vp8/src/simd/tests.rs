@@ -34,22 +34,47 @@ fn interpolation_is_the_twin_s() {
         let ways = [i & 1 != 0, i & 2 != 0];
         let part = [0; 2].map(|_| filters[rng.below(7) as usize + 1]);
         let size = [[4, 4], [8, 8], [16, 16], [8, 4], [16, 8]][i % 5];
-        let (at, to_at) = (2 * 32 + 2 + rng.below(8) as usize, rng.below(4) as usize);
+        let at = [2 * 32 + 2 + rng.below(8) as usize, rng.below(4) as usize];
         let (mut vector, mut twin) = (vec![1; 20 * 16], vec![1; 20 * 16]);
-        let block = |to| Block {
-            src: &src,
-            at,
-            stride: 32,
-            across: &part[0],
-            down: &part[1],
-            to,
-            to_at,
-            to_stride: 20,
-            size,
-        };
-        interpolate(block(&mut vector), ways);
-        interpolate_twin(block(&mut twin), ways);
+        interpolate(block(&src, &mut vector, at, &part, size), ways);
+        interpolate_twin(block(&src, &mut twin, at, &part, size), ways);
         assert_eq!(vector, twin, "{ways:?} {part:?} {size:?}");
+        if size[0] > 8 {
+            continue;
+        }
+        // The same block and another at once.
+        let other = samples(&mut rng, 32 * 24);
+        let (mut again, mut second, mut second_twin) =
+            (vec![1; 20 * 16], vec![1; 20 * 16], vec![1; 20 * 16]);
+        let two = [
+            block(&src, &mut again, at, &part, size),
+            block(&other, &mut second, at, &part, size),
+        ];
+        interpolate_two(two, ways);
+        interpolate_twin(block(&other, &mut second_twin, at, &part, size), ways);
+        assert_eq!(again, twin, "the first of two: {ways:?} {part:?} {size:?}");
+        assert_eq!(second, second_twin, "{ways:?} {part:?} {size:?}");
+    }
+}
+
+/// A block of lines 32 apart in `src` for lines 20 apart in `to`.
+fn block<'a>(
+    src: &'a [u8],
+    to: &'a mut [u8],
+    [at, to_at]: [usize; 2],
+    [across, down]: &'a [[i16; 6]; 2],
+    size: [usize; 2],
+) -> Block<'a> {
+    Block {
+        src,
+        at,
+        stride: 32,
+        across,
+        down,
+        to,
+        to_at,
+        to_stride: 20,
+        size,
     }
 }
 

@@ -14,26 +14,37 @@ pub const SIDE: usize = 32;
 /// A plane.
 pub type Plane = [u8; SIDE * SIDE];
 
-/// Interpolates a block of `size` from `src`, moved by `part` eighths, into an even plane.
-pub fn interpolate(src: &Plane, two: bool, part: [u8; 2], size: [usize; 2]) -> [Vec<u8>; 2] {
+/// Interpolates a block of `size` from each of `srcs`, moved by `part` eighths, into an even plane, one
+/// below the other: together where they are at most 8 samples wide.
+pub fn interpolate(srcs: &[Plane; 2], two: bool, part: [u8; 2], size: [usize; 2]) -> [Vec<u8>; 2] {
     let taps = if two { &TWO_TAPS } else { &SIX_TAPS };
     let ways = part.map(|part| part % 8 != 0);
     let [across, down] = part.map(|part| taps.get(usize::from(part % 8)).unwrap_or(&[0; 6]));
-    [simd::interpolate, simd::interpolate_twin].map(|run| {
-        let mut to = vec![0; SIDE * SIDE];
-        let block = Block {
+    [true, false].map(|vector| {
+        let mut both = vec![0; 2 * SIDE * SIDE];
+        let (a, b) = both.split_at_mut(SIDE * SIDE);
+        let block = |src, to| Block {
             src,
             at: 2 * SIDE + 2,
             stride: SIDE,
             across,
             down,
-            to: &mut to,
+            to,
             to_at: 1,
             to_stride: SIDE,
             size,
         };
-        run(block, ways);
-        to
+        let [first, second] = [block(&srcs[0], a), block(&srcs[1], b)];
+        if !vector {
+            simd::interpolate_twin(first, ways);
+            simd::interpolate_twin(second, ways);
+        } else if size[0] > 8 {
+            simd::interpolate(first, ways);
+            simd::interpolate(second, ways);
+        } else {
+            simd::interpolate_two([first, second], ways);
+        }
+        both
     })
 }
 

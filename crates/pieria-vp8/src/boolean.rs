@@ -5,6 +5,22 @@
 //! data, those compared with the split in its top 8, so that the data is fetched several bytes at
 //! once. Past the end of the data the bits are zeros.
 
+/// By how many bits a range is shifted to be 128 or more, for processors that count leading zeros
+/// slowly.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "worked out at compile time, where an index past the table stops the build"
+)]
+static SHIFTS: [u8; 256] = {
+    let mut shifts = [0; 256];
+    let mut range = 1;
+    while range < 256 {
+        shifts[range] = (range as u8).leading_zeros() as u8;
+        range += 1;
+    }
+    shifts
+};
+
 /// The boolean decoder over one partition.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BoolDecoder<'a> {
@@ -53,8 +69,29 @@ impl<'a> BoolDecoder<'a> {
         }
     }
 
+    /// Shifts the range back to 128 or more, and as many bits in.
+    #[inline(always)]
+    fn renew(&mut self) {
+        // A range is never past 8 bits.
+        let range = self.range as u8;
+        let shift = if cfg!(target_arch = "x86_64") {
+            SHIFTS.get(usize::from(range)).copied().unwrap_or(0)
+        } else {
+            range.leading_zeros() as u8
+        };
+        self.range <<= shift;
+        self.value <<= shift;
+        self.bits -= i32::from(shift);
+        if self.bits < 0 {
+            // In a copy, so that the decoder itself can stay in registers.
+            let mut filled = self.clone();
+            filled.fill();
+            *self = filled;
+        }
+    }
+
     /// Takes whole bytes of the data until `value` holds 56 bits at least.
-    #[inline]
+    #[inline(never)]
     fn fill(&mut self) {
         if let Some(eight) = self.data.first_chunk::<8>() {
             // `bits + 8` of `value` are in use: the bytes that fit below them.
@@ -155,24 +192,22 @@ impl Bits for BoolDecoder<'_> {
     #[inline(always)]
     fn read(&mut self, p: u8) -> bool {
         // `split` is 1 + (((range - 1) * p) >> 8), with the 1 and the `- p` in one number that
-        // doesn't wait for the range; a range is never past 8 bits, so its leading zeros as a byte
-        // are the shift.
+        // doesn't wait for the range.
         let p = u32::from(p);
         let split = (self.range * p + (256 - p)) >> 8;
-        let bit = (self.value >> 56) as u32 >= split;
-        let (range, taken) = if bit {
-            (self.range - split, u64::from(split) << 56)
+        let high = u64::from(split) << 56;
+        // Each way to its end by itself, so that what is read next needn't wait for the comparison
+        // where the processor guesses its result.
+        if self.value < high {
+            self.range = split;
+            self.renew();
+            false
         } else {
-            (split, 0)
-        };
-        let shift = (range as u8).leading_zeros();
-        self.range = range << shift;
-        self.value = (self.value - taken) << shift;
-        self.bits -= shift as i32;
-        if self.bits < 0 {
-            self.fill();
+            self.range -= split;
+            self.value -= high;
+            self.renew();
+            true
         }
-        bit
     }
 
     fn overrun(&self) -> bool {

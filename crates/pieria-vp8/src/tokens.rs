@@ -215,6 +215,18 @@ impl Coefs {
         any | (some != 0)
     }
 
+    /// Takes out the coefficients of the last macroblock: four blocks at a time, and only those that had
+    /// some.
+    pub(crate) fn clear(&mut self) {
+        for (i, four) in self.blocks.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if self.some >> (4 * i) & 15 != 0 {
+                *four = [[0; 16]; 4];
+            }
+        }
+        self.firsts = [0; 16];
+        self.some = 0;
+    }
+
     /// Notes a macroblock without coefficients.
     pub(crate) fn skip((above, left): (&mut Edge, &mut Edge), second_order: bool) {
         above.clear(second_order);

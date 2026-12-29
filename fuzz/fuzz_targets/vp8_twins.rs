@@ -22,11 +22,12 @@ fuzz_target!(|data: &[u8]| {
     match kind % 3 {
         0 => {
             let size = [[4, 4], [8, 8], [16, 16], [8, 4], [16, 8]][usize::from(b % 5)];
-            let [vector, twin] = twins::interpolate(&plane(), kind & 64 != 0, [a, a >> 3], size);
+            let planes = [plane(), plane()];
+            let [vector, twin] = twins::interpolate(&planes, kind & 64 != 0, [a, a >> 3], size);
             assert_eq!(vector, twin);
         }
         1 => {
-            let mut words = rest.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]]));
+            let mut words = rest.as_chunks().0.iter().map(|&w| i16::from_le_bytes(w));
             let mut block = || [0; 16].map(|_: i16| words.next().unwrap_or(0));
             let blocks = [block(), block()];
             let [vector, twin] = twins::add(&plane(), &blocks, a);

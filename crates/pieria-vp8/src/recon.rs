@@ -123,13 +123,8 @@ impl<'a> Recon<'a> {
                 }
                 self.residue::<2>((plane, at[0] * 8), blocks, &firsts, coefs.more >> bit);
             }
-            blocks.fill([0; 16]);
         }
-        if coefs.some & 0xFFFF != 0 {
-            coefs.blocks.iter_mut().take(16).for_each(|b| *b = [0; 16]);
-        }
-        coefs.firsts = [0; 16];
-        coefs.some = 0;
+        coefs.clear();
     }
 
     /// Adds the residue of a macroblock to `plane`, where it begins at `x`: `N` blocks to a row, whose
@@ -281,37 +276,28 @@ impl<'a> Recon<'a> {
         let at = [column * 16, row * 16];
         match modes.prediction {
             Prediction::Whole(mv) => {
-                self.block(from, 0, (at, [0, 0], 16), mv);
+                self.luma_block(from, (at, [0, 0], 16), mv);
                 let mv = self.chroma_mv([mv; 4]);
-                for plane in self.chroma_planes() {
-                    self.block(from, plane, (at.map(|a| a / 2), [0, 0], 8), mv);
-                }
+                self.chroma_blocks(from, (at.map(|a| a / 2), [0, 0], 8), mv);
                 return;
             }
             Prediction::Quarters => {
                 for (i, x, y) in [(0, 0, 0), (2, 8, 0), (8, 0, 8), (10, 8, 8)] {
                     let mv = modes.mvs.get(i).copied().unwrap_or_default();
-                    self.block(from, 0, (at, [x, y], 8), mv);
+                    self.luma_block(from, (at, [x, y], 8), mv);
                 }
             }
             _ => {
                 for (i, &mv) in modes.mvs.iter().enumerate() {
-                    self.block(from, 0, (at, [i % 4 * 4, i / 4 * 4], 4), mv);
+                    self.luma_block(from, (at, [i % 4 * 4, i / 4 * 4], 4), mv);
                 }
             }
         }
         for (i, x, y) in [(0, 0, 0), (2, 4, 0), (8, 0, 4), (10, 4, 4)] {
             let four = [i, i + 1, i + 4, i + 5];
             let mv = self.chroma_mv(four.map(|i| modes.mvs.get(i).copied().unwrap_or_default()));
-            for plane in self.chroma_planes() {
-                self.block(from, plane, (at.map(|a| a / 2), [x, y], 4), mv);
-            }
+            self.chroma_blocks(from, (at.map(|a| a / 2), [x, y], 4), mv);
         }
-    }
-
-    /// The planes of chroma reconstructed.
-    fn chroma_planes(&self) -> std::ops::Range<usize> {
-        1..if self.chroma { 3 } else { 1 }
     }
 
     /// The vector of a block of chroma, in eighths of its samples, from those of the four blocks of
@@ -329,44 +315,61 @@ impl<'a> Recon<'a> {
         }
     }
 
-    /// Predicts the square block of a plane, `size` wide, that lies at `offset` in the macroblock
-    /// whose samples begin at `mb`, by `mv`: in quarters of a sample for the luma, eighths for the
-    /// chroma.
-    fn block(
-        &mut self,
-        from: &Frame,
-        plane: usize,
-        (mb, offset, size): ([usize; 2], [usize; 2], usize),
-        mv: Mv,
-    ) {
-        let bits = if plane == 0 { 2 } else { 3 };
-        let place = |i: usize, v: i16| {
-            let at = if i == 0 {
-                mb[0] + offset[0]
-            } else {
-                mb[1] + offset[1]
-            };
-            let v = isize::from(v);
-            let part = (v & ((1 << bits) - 1)) << (3 - bits);
-            (at as isize + (v >> bits), part as usize)
-        };
-        let ((x, across), (y, down)) = (place(0, mv.col), place(1, mv.row));
-        // The last line its filter reads, and how many of luma that takes.
-        let lines = (y + (size + 3) as isize).max(1) as usize;
-        from.wait(if plane == 0 { lines } else { 2 * lines });
-        let stride = self.frame.stride(plane);
-        let base = self.base.get(plane).copied().unwrap_or(0);
-        let Some(samples) = self.rest.get_mut(plane) else {
-            return;
-        };
+    /// Predicts a square block of luma by `mv`, in quarters of a sample.
+    fn luma_block(&mut self, from: &Frame, place: Place, mv: Mv) {
+        let (source, last) = source(place, mv, 2);
+        from.wait(last);
+        let stride = self.frame.stride(0);
+        let at = self.base[0] + place.1[1] * stride + place.0[0] + place.1[0];
         let to = To {
-            plane: samples,
-            at: base + offset[1] * stride + mb[0] + offset[0],
+            plane: &mut self.rest[0],
+            at,
             stride,
-            size: [size; 2],
+            size: [place.2; 2],
         };
-        let whole = [x, y];
-        let part = [across, down];
-        inter::predict(&from.view(plane), From8 { whole, part }, self.two_taps, to);
+        inter::predict(&from.view(0), source, self.two_taps, to);
     }
+
+    /// Predicts a square block of each plane of chroma, if they are reconstructed, by `mv`, in eighths
+    /// of a sample.
+    fn chroma_blocks(&mut self, from: &Frame, place: Place, mv: Mv) {
+        if !self.chroma {
+            return;
+        }
+        let (source, last) = source(place, mv, 3);
+        from.wait(2 * last);
+        let stride = self.frame.stride(1);
+        let at = place.1[1] * stride + place.0[0] + place.1[0];
+        let ([_, u, v], [_, base_u, base_v]) = (&mut *self.rest, self.base);
+        let to = [(u, base_u), (v, base_v)].map(|(plane, base)| To {
+            plane,
+            at: base + at,
+            stride,
+            size: [place.2; 2],
+        });
+        let views = [&from.view(1), &from.view(2)];
+        inter::predict_two(views, source, self.two_taps, to);
+    }
+}
+
+/// A square block of a plane: where its macroblock's samples begin, across and down, where it lies
+/// in those, and its width.
+type Place = ([usize; 2], [usize; 2], usize);
+
+/// Where the block at a `place` comes from by `mv`, of whose bits the last `bits` are fractions of a
+/// sample; and how many lines of the plane its filter reads up to.
+#[inline(always)]
+fn source((mb, offset, size): Place, mv: Mv, bits: u32) -> (From8, usize) {
+    let part = |at: usize, v: i16| {
+        let v = isize::from(v);
+        let part = (v & ((1 << bits) - 1)) << (3 - bits);
+        (at as isize + (v >> bits), part as usize)
+    };
+    let (x, across) = part(mb[0] + offset[0], mv.col);
+    let (y, down) = part(mb[1] + offset[1], mv.row);
+    let from = From8 {
+        whole: [x, y],
+        part: [across, down],
+    };
+    (from, (y + (size + 3) as isize).max(1) as usize)
 }
