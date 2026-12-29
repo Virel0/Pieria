@@ -38,10 +38,9 @@ impl<T: Sample> Coding<'_, T> {
     /// leaves, after a Hadamard transform.
     pub(super) fn left_by(&mut self, at: [usize; 2], n: usize, list: usize, mv: Mv) -> u32 {
         let depth = self.pic.shape.depth;
-        let (Some(reference), Some(source)) = (
-            self.refs.get(list).copied().flatten(),
-            self.pic.source.planes.first(),
-        ) else {
+        let (Some(reference), Some(source)) =
+            (self.refs.get(list).copied().flatten(), self.pic.sought())
+        else {
             return u32::MAX;
         };
         let from = From {
@@ -62,7 +61,7 @@ impl<T: Sample> Coding<'_, T> {
     /// A vector into list `list` for the block of `n` samples at `at`. Units of 32 and 64 are
     /// searched for themselves. Each block of 16 of a coding tree block is searched once, when
     /// a unit of 16 or of 8 in it first asks, and both take that vector: searching every unit
-    /// of 8 took an eighth more instructions for 1.4 % fewer bits.
+    /// of 8 took an eighth more instructions for 1.4 % fewer bits, which a thorough stream does.
     pub(super) fn vector_for(
         &mut self,
         (at, n): ([usize; 2], usize),
@@ -73,7 +72,8 @@ impl<T: Sample> Coding<'_, T> {
     ) -> Mv {
         let [wide, high] = self.pic.shape.coded;
         let block = at.map(|v| v & !15);
-        if n > 16 || block[0] + 16 > wide || block[1] + 16 > high {
+        let own = n > 16 || (n == 8 && self.pic.shape.thorough);
+        if own || block[0] + 16 > wide || block[1] + 16 > high {
             return self.search((at, n), list, predictor, starts, reach).0;
         }
         let within = (1usize << self.pic.shape.ctu_log2) - 1;
@@ -101,13 +101,12 @@ impl<T: Sample> Coding<'_, T> {
         starts: &[Mv],
         reach: &Reach,
     ) -> (Mv, u64) {
-        let (Some(reference), Some(source)) = (
-            self.refs.get(list).copied().flatten(),
-            self.pic.source.planes.first(),
-        ) else {
+        let (Some(reference), Some(source)) =
+            (self.refs.get(list).copied().flatten(), self.pic.sought())
+        else {
             return ([0; 2], u64::MAX);
         };
-        let lambda = self.lambda;
+        let lambda = self.lambda.faded(self.pic.header.weights);
         // Whole samples within reach.
         let least = reach.least.map(|v| (i32::from(v) + 3) >> 2);
         let most = reach.most.map(|v| i32::from(v) >> 2);
@@ -194,7 +193,7 @@ impl<T: Sample> Coding<'_, T> {
         reach: &Reach,
         best: [i32; 2],
     ) -> (Mv, u64) {
-        let lambda = self.lambda;
+        let lambda = self.lambda.faded(self.pic.header.weights);
         // Half samples by the stream's own filters around the best place, then quarter
         // samples as the means of their neighbours, which is near what the filters give. The
         // plane half a sample both ways costs the most, and is made only if a half sample
@@ -293,7 +292,7 @@ impl<T: Sample> Coding<'_, T> {
     /// planes at `part` quarter samples from their middle, each within 3, after a Hadamard
     /// transform.
     fn left_around(&self, at: [usize; 2], n: usize, part: Mv) -> u32 {
-        let Some(source) = self.pic.source.planes.first() else {
+        let Some(source) = self.pic.sought() else {
             return u32::MAX;
         };
         let around = &self.row.scratch.around;

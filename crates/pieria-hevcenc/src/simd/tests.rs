@@ -217,16 +217,18 @@ fn levels_are_the_whole_transforms() {
         // About as much as leaves a few levels, or none, or any.
         let near = (1 << (quantiser.qp / 6).min(9)) * [1, 2, 4, 1000][round / 16 % 4];
         let block = residual(&mut noise, n, near.clamp(1, (1 << depth) - 1));
-        let step = quantiser.step(n);
-        let mut whole = block.clone();
-        let mut scratch = vec![0; n * n];
-        transform::forward_twin(n, depth, &mut whole, &mut scratch);
-        let any = step.twin(&mut whole);
-        for at in sets() {
-            let mut ours = block.clone();
-            let left = levels(at, (n, depth), &step, &mut ours, &mut scratch);
-            assert_eq!(left, any, "{n} at {quantiser:?}, {at:?}");
-            assert!(!any || ours == whole, "{n} at {quantiser:?}, {at:?}");
+        // As levels, and as the coefficients that levels are chosen for.
+        for step in [quantiser.step(n), quantiser.coefficients(n).0] {
+            let mut whole = block.clone();
+            let mut scratch = vec![0; n * n];
+            transform::forward_twin(n, depth, &mut whole, &mut scratch);
+            let any = step.twin(&mut whole);
+            for at in sets() {
+                let mut ours = block.clone();
+                let left = levels(at, (n, depth), &step, &mut ours, &mut scratch);
+                assert_eq!(left, any, "{n} at {quantiser:?}, {at:?}");
+                assert!(!any || ours == whole, "{n} at {quantiser:?}, {at:?}");
+            }
         }
     }
 }

@@ -23,10 +23,11 @@ mod tuning;
 
 use std::collections::VecDeque;
 
-use model::{FACTORS, OFFSETS, of, place, power, times};
+use model::{FACTORS, OFFSETS, free, of, place, power, times};
 use scenes::Scenes;
 use stream::Stream;
 
+pub use model::distortion;
 pub use picture::{MAX_QP, Role, Size};
 pub use tuning::Tuning;
 
@@ -222,15 +223,14 @@ impl Control {
         }
     }
 
-    /// About the mean square of what the P pictures coded now lose: a twelfth of the square of the
-    /// quantiser's step, which is 0.625 at 0 and doubles every six.
+    /// About the mean square of what the P pictures coded now lose, by [`distortion`].
     pub fn distortion(&self) -> f32 {
         let qp = match self.rate {
             Rate::Quantiser(qp) => f64::from(qp),
             // Before the first picture there is no better to go by.
             Rate::Bits { .. } => self.base.unwrap_or(26.0),
         };
-        (0.625 * 0.625 / 12.0 * power(qp / 3.0)) as f32
+        distortion(qp)
     }
 
     /// How many sizes may be missing when the next picture is given its quantiser.
@@ -325,14 +325,25 @@ impl Control {
     /// The quantiser of the next picture coded, `load`, the ones `after` it being what is known
     /// to follow.
     pub fn next(&mut self, load: Load, after: &[Load]) -> Quantiser {
+        self.held_to(None, load, after)
+    }
+
+    /// The quantiser of the next picture coded at a constant quality: what follows for `load` from
+    /// `base`, P pictures' own, or with a control to [`Rate::Bits`] a coarser one where the buffer
+    /// asks for it, the rates then being ceilings alone.
+    pub fn at_quality(&mut self, base: f64, load: Load, after: &[Load]) -> Quantiser {
+        self.held_to(Some(base), load, after)
+    }
+
+    /// The quantiser of the next picture held to a bit rate, P pictures' being `quality` or coarser
+    /// if there is one, and what the rate asks for if not.
+    fn held_to(&mut self, quality: Option<f64>, load: Load, after: &[Load]) -> Quantiser {
         let (target, most, buffer) = match self.rate {
             Rate::Quantiser(qp) => {
-                let qp = (f64::from(qp) + of(&OFFSETS, load.role)).clamp(0.0, f64::from(MAX_QP));
-                return Quantiser {
-                    qp: qp as u8,
-                    most: u64::MAX,
-                    expected: 0,
-                };
+                return free(match quality {
+                    Some(base) => base + load.offset() + 0.5,
+                    None => f64::from(qp) + of(&OFFSETS, load.role),
+                });
             }
             Rate::Bits {
                 target,
@@ -370,21 +381,16 @@ impl Control {
             Some(left) => debt.max(left * buffer - held - (most - target) * self.tuning.ahead),
             None => debt,
         };
-        let full = (held - FULL * buffer).min(-debt).max(0.0);
-        let mut base = self.wanted(
-            &load,
-            after,
-            target * self.tuning.ahead - debt + LOST * full,
-        );
-        base = self.scenes.towards(base, load.new, self.time);
         let owed = (OWED * target - debt).max(0.0);
-        base = base.max(self.sustained(&load, after, owed, target * self.time));
-        if let Some(before) = self.base.filter(|_| load.role != Role::Key) {
-            let soon = self.since < LAG + SOON;
-            let change = if soon { CHANGE_SOON } else { CHANGE };
-            base = base.clamp(before - change, before + change);
-        }
-        base = base.clamp(FINEST, f64::from(MAX_QP));
+        let sustained = self.sustained(&load, after, owed, target * self.time);
+        let mut base = match quality {
+            Some(quality) => quality.max(sustained).min(f64::from(MAX_QP)),
+            None => {
+                let full = (held - FULL * buffer).min(-debt).max(0.0);
+                let bits = target * self.tuning.ahead - debt + LOST * full;
+                self.towards(&load, after, bits, sustained)
+            }
+        };
         let need = self.need(&load, after, most * self.time);
         if held - LEFT * buffer < need.0 {
             base = f64::from(MAX_QP);
@@ -424,6 +430,20 @@ impl Control {
             most: (allowed / self.short) as u64,
             expected: own as u64,
         }
+    }
+
+    /// P pictures' quantiser at which this picture and those that follow take `bits`, or that at
+    /// which the scene is `sustained` if it is coarser, as far from the last as it may be.
+    fn towards(&mut self, load: &Load, after: &[Load], bits: f64, sustained: f64) -> f64 {
+        let wanted = self.wanted(load, after, bits);
+        let mut base = self.scenes.towards(wanted, load.new, self.time);
+        base = base.max(sustained);
+        if let Some(before) = self.base.filter(|_| load.role != Role::Key) {
+            let soon = self.since < LAG + SOON;
+            let change = if soon { CHANGE_SOON } else { CHANGE };
+            base = base.clamp(before - change, before + change);
+        }
+        base.clamp(FINEST, f64::from(MAX_QP))
     }
 
     /// The bits a picture before takes on average with P pictures' quantiser at `base`: the less of
@@ -548,6 +568,68 @@ mod tests {
             coarse: 0.0,
             new: false,
             shift: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_quality_is_kept_where_the_buffer_has_room_and_no_finer() {
+        // The quantisers and bits of 500 pictures at the base 24, of `scale` times the usual cost.
+        let all = |rate, scale: f64| {
+            let mut control = Control::new(rate, 0.04);
+            let mut waiting = VecDeque::new();
+            let mut out = Vec::new();
+            for n in 0..500 {
+                while waiting.len() > control.lag() {
+                    let bits = waiting.pop_front().unwrap();
+                    control.done(Size {
+                        bits,
+                        estimate: bits,
+                    });
+                }
+                let load = Load {
+                    cost: scale * p(n).cost,
+                    ..p(n)
+                };
+                let given = control.at_quality(24.0, load, &[]);
+                let qp = f64::from(given.qp);
+                let bits = load.cost * of(&FACTORS, load.role) * times(load.role, qp);
+                let bits = bits.min(given.most as f64);
+                waiting.push_back(bits as u64);
+                out.push((given.qp, bits));
+            }
+            out
+        };
+        // Alone a picture has its role's offset and its own shift, to the nearest step.
+        let mut free = Control::new(Rate::Quantiser(0), 0.04);
+        for (role, shift, qp) in [
+            (Role::Key, 0.0, 20),
+            (Role::P, 0.4, 24),
+            (Role::P, 0.6, 25),
+            (Role::B { reference: true }, 0.0, 27),
+            (Role::B { reference: false }, -40.0, 0),
+            (Role::P, 40.0, 51),
+        ] {
+            let load = Load {
+                role,
+                shift,
+                ..p(1)
+            };
+            let given = free.at_quality(24.0, load, &[]);
+            assert_eq!((given.qp, given.most), (qp, u64::MAX), "{role:?} {shift}");
+        }
+        // Easy pictures take what the quality asks for, though there is room for more.
+        let easy = all(RATE, 0.05);
+        let finest = easy[1..].iter().map(|&(qp, _)| qp).min();
+        let coarsest = easy[1..].iter().map(|&(qp, _)| qp).max();
+        assert_eq!((finest, coarsest), (Some(24), Some(24)));
+        // Hard ones are held to what comes in, by coarser quantisers.
+        let hard = all(RATE, 4.0);
+        assert!(hard[1..].iter().all(|&(qp, _)| qp > 24));
+        let mut held = 1_800_000.0;
+        for (_, bits) in hard {
+            held -= bits;
+            assert!(held >= 0.0, "{held}");
+            held = f64::min(held + 40_000.0, 2_000_000.0);
         }
     }
 

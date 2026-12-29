@@ -159,7 +159,30 @@ pub fn levels(
     block: &mut [i16],
     scratch: &mut [i16],
 ) -> bool {
-    let step = transform::Step { scale, add, bits };
+    let step = transform::Step {
+        scale,
+        add,
+        bits,
+        kept: None,
+    };
+    simd::levels(at.0, (n, depth), &step, block, scratch)
+}
+
+/// The coefficients of a residual `n` across of samples of `depth` bits, those under `least`
+/// zeros, and whether there are any others.
+pub fn coefficients(
+    at: Set,
+    (n, depth): (usize, u32),
+    least: u32,
+    block: &mut [i16],
+    scratch: &mut [i16],
+) -> bool {
+    let step = transform::Step {
+        scale: 1,
+        add: 0,
+        bits: 0,
+        kept: Some(least),
+    };
     simd::levels(at.0, (n, depth), &step, block, scratch)
 }
 

@@ -1,5 +1,5 @@
 //! Encodes any bytes as a few small pictures with `pieria-hevcenc`, at a size, bit depth,
-//! quantiser or bit rate, frame rate and count of B pictures the first bytes choose, with key
+//! quantiser, quality or bit rate, frame rate and count of B pictures the first bytes choose, with key
 //! pictures where they say, and decodes the stream with Pieria's own decoder: nothing panics, the decoder finds
 //! nothing wrong, its frames are the encoder's reconstruction, pictures asked for as key ones
 //! are, and coding the frames again on 2 to 5 threads gives the same bytes. Each picture is its
@@ -12,7 +12,7 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::{Error, Limits, Threads};
 use pieria_headers::nal::annex_b;
 use pieria_hevc::Decoder;
-use pieria_hevcenc::{Coded, Frame, Rate, Settings, encode};
+use pieria_hevcenc::{Cap, Coded, Frame, Rate, Settings, encode};
 
 /// Every frame of `raw` coded on `threads` threads, key where `keys` has a bit.
 fn encoded(
@@ -44,9 +44,11 @@ fuzz_target!(|data: &[u8]| {
     // The top bit of `qp`: ten bits a sample.
     let ten = qp & 0x80 != 0;
     // The other seven bits: a quantiser, or from 52 on a bit rate, with a cap of up to twice
-    // it and a buffer of one to eight pictures of that.
+    // it and a buffer of one to eight pictures of that. With bit 7 of `step`, a quantiser is a
+    // quality, and a bit rate is the cap of one that bits 4 to 6 choose.
     let (num, den) = (1 + u32::from(keys) * 1000, 1001);
     let rate = match qp & 0x7F {
+        quality @ 0..52 if step & 0x80 != 0 => Rate::Quality { quality, cap: None },
         qp @ 0..52 => Rate::Quantiser(qp),
         high => {
             let each = 20 * u64::from(high - 51).pow(2);
@@ -54,7 +56,12 @@ fuzz_target!(|data: &[u8]| {
             let most = target * (1 + u64::from(step & 1));
             let pictures = 1 + u64::from(step >> 1 & 7);
             let buffer = pictures * (most * u64::from(den) / u64::from(num) + 1);
-            Rate::Bits { target, most, buffer }
+            if step & 0x80 != 0 {
+                let cap = Some(Cap { most, buffer });
+                Rate::Quality { quality: (step >> 4 & 7) * 7, cap }
+            } else {
+                Rate::Bits { target, most, buffer }
+            }
         }
     };
     let settings = Settings {
@@ -98,8 +105,8 @@ fuzz_target!(|data: &[u8]| {
     let coded = encoded(settings, 1, keys, &raw).unwrap();
     assert_eq!(coded.len(), raw.len());
     let asked = |n: u64| n == 0 || keys >> (n % 8) & 1 == 1;
-    // Held to a rate, new scenes start with key pictures too.
-    let held = matches!(rate, Rate::Bits { .. });
+    // But at a constant quantiser, new scenes start with key pictures too.
+    let held = !matches!(rate, Rate::Quantiser(_));
     assert!(coded.iter().all(|c| c.key == asked(c.number) || (c.key && held)));
     let threads = 2 + usize::from(form >> 2 & 3);
     assert!(encoded(settings, threads, keys, &raw).unwrap() == coded);

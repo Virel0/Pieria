@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use pieria_videnc::chain::Chain;
 
+use crate::cu::Mv;
 use crate::finish::Finish;
 use crate::inter::Reference;
 use crate::mvpred::Lists;
 use crate::params::{Header, Shape};
-use crate::plane::{Source, Strip};
+use crate::plane::{Plane, Source, Strip};
 use crate::row::{Below, Row};
 use crate::sample::Sample;
+use crate::tone::Tone;
 
 /// What a picture's threads share of one of its rows.
 #[derive(Debug)]
@@ -48,6 +50,14 @@ pub(crate) struct Picture<T> {
     /// How many steps coarser than the picture each coding tree block of 64 is coded, line by
     /// line as the look ahead has them, if any is.
     pub(crate) steps: Vec<i8>,
+    /// What fades to later pictures are found by.
+    pub(crate) tone: Option<Tone>,
+    /// In a fade, luma without it, which vectors are searched for by.
+    pub(crate) sought: Option<Plane<T>>,
+    /// The vectors into each list to start searching from, for each block of 16, if there are any.
+    pub(crate) starts: [Vec<Mv>; 2],
+    /// How much coarser each block of 16 is coded, in 64ths of a step.
+    pub(crate) fine: Vec<i16>,
     /// For each row of coding tree blocks, what the look ahead has its first ones cost
     /// together, from none to all of them: empty if the picture isn't held to any bits.
     pub(crate) costs: Vec<Vec<u64>>,
@@ -82,6 +92,10 @@ impl<T: Sample> Picture<T> {
             most: u64::MAX,
             expected: 0,
             steps: Vec::new(),
+            fine: Vec::new(),
+            starts: [Vec::new(), Vec::new()],
+            tone: None,
+            sought: None,
             costs: Vec::new(),
             rows: (0..rows)
                 .map(|_| Shared {
@@ -107,6 +121,11 @@ impl<T: Sample> Picture<T> {
             lines: self.shape.coded[1],
             lists: self.lists,
         }
+    }
+
+    /// The luma that vectors are searched for by.
+    pub(crate) fn sought(&self) -> Option<&Plane<T>> {
+        self.sought.as_ref().or(self.source.planes.first())
     }
 
     /// Whether every row's part of the stream is there.

@@ -36,6 +36,26 @@ pub enum Rate {
         /// The bits a decoder holds.
         buffer: u64,
     },
+    /// To a constant quality, in as few bits as it takes: slower than the others for the same
+    /// pictures, and smaller. Pictures and parts of them are coded finer the more is predicted
+    /// from them.
+    Quality {
+        /// How coarsely, 0 to 51: by SSIM about what a constant rate factor of the same number
+        /// comes to in other encoders of H.265.
+        quality: u8,
+        /// What a decoder takes in and holds, if the stream is to stay within it: pictures are
+        /// coded coarser where the quality asks for more.
+        cap: Option<Cap>,
+    },
+}
+
+/// What a stream coded to a quality is held to: as for [`Rate::Bits`], neither being 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cap {
+    /// The most a second a decoder takes in.
+    pub most: u64,
+    /// The bits a decoder holds.
+    pub buffer: u64,
 }
 
 /// What is encoded, and how.
@@ -159,13 +179,18 @@ pub fn encode<R>(
     let size = [settings.width, settings.height];
     let between = usize::from(settings.between);
     let mut shape = Shape::new(size, settings.bit_depth, [num, den], between, limits)?;
+    let past = |bits: u64| !(1..=1 << 40).contains(&bits);
     let wrong = match settings.rate {
         Rate::Quantiser(qp) => qp > MAX_QP,
+        Rate::Quality { quality, cap } => {
+            let wrong = |cap: Cap| past(cap.most) || past(cap.buffer);
+            quality > MAX_QP || cap.is_some_and(wrong)
+        }
         Rate::Bits {
             target,
             most,
             buffer,
-        } => target == 0 || most < target || buffer == 0 || most > 1 << 40 || buffer > 1 << 40,
+        } => target == 0 || most < target || past(most) || past(buffer),
     };
     if wrong || settings.sample_aspect_ratio.is_some_and(|r| r.contains(&0)) {
         return Err(Error::Invalid {
@@ -174,7 +199,8 @@ pub fn encode<R>(
         });
     }
     shape.aspect = settings.sample_aspect_ratio;
-    shape.deltas = matches!(settings.rate, Rate::Bits { .. });
+    shape.deltas = !matches!(settings.rate, Rate::Quantiser(_));
+    shape.thorough = matches!(settings.rate, Rate::Quality { .. });
     let shape = Arc::new(shape);
     if settings.bit_depth == 8 {
         run::<u8, R>(settings, shape, threads, |core| {
@@ -281,12 +307,17 @@ impl<T: Sample> Core<'_, T> {
         let number = self.pushed;
         self.pushed += 1;
         let source = Source::new(&self.shape, frame.y, frame.uv);
-        let look = Look::new(&source, self.shape.depth, self.seen.as_deref());
+        let look = Look::new(
+            &source,
+            self.shape.depth,
+            self.seen.as_deref(),
+            self.shape.thorough,
+        );
         self.seen = Some(Arc::clone(&look.half));
-        // A new scene starts with a key picture where the stream is held to a rate. At a
+        // A new scene starts with a key picture but at a constant quantiser. At a
         // constant quantiser only the pictures asked for are key pictures, which the tests
         // and their recorded streams hold to.
-        let cut = look.new && matches!(self.settings.rate, Rate::Bits { .. });
+        let cut = look.new && !matches!(self.settings.rate, Rate::Quantiser(_));
         self.waiting.push_back(Waiting {
             source,
             key: key || number == 0 || cut,
@@ -346,7 +377,11 @@ impl<T: Sample> Core<'_, T> {
             // Held to a rate, a run waits for the pictures it is weighed against, and a key
             // picture too: one coded with none of them known had the control take what follows
             // for more like it.
-            let ahead = if self.shape.deltas { plan::AHEAD } else { 0 };
+            let ahead = if self.shape.deltas {
+                plan::ahead(self.shape.thorough)
+            } else {
+                0
+            };
             if first.key {
                 if self.waiting.len() < 1 + ahead && !end {
                     return Ok(());

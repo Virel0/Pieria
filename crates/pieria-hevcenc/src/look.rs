@@ -15,6 +15,7 @@ use crate::pixels::Lines;
 use crate::plane::Source;
 use crate::sample::Sample;
 use crate::simd;
+use crate::tone::{Spread, faded, spread};
 
 /// Blocks at half size are 8 samples across: 16 of the picture's.
 const BLOCK: usize = 8;
@@ -50,6 +51,10 @@ pub(crate) struct Half {
     high: usize,
     /// What it cost to predict from itself, and from the picture before it.
     costs: [u64; 2],
+    /// The mean and the deviation of its samples.
+    pub(crate) spread: Spread,
+    /// Each whole block's samples added up, line by line.
+    pub(crate) means: Vec<u16>,
 }
 
 impl Half {
@@ -60,6 +65,8 @@ impl Half {
                 wide: 0,
                 high: 0,
                 costs: [0; 2],
+                spread: [0.0; 2],
+                means: Vec::new(),
             };
         };
         let (wide, high) = (luma.stride / 2, luma.data.len() / luma.stride.max(1) / 2);
@@ -82,6 +89,41 @@ impl Half {
             wide,
             high,
             costs: [0; 2],
+            spread: [0.0; 2],
+            means: Vec::new(),
+        }
+    }
+
+    /// Notes what a fade is found by, [`Half::spread`] and [`Half::means`], of whole blocks.
+    fn measure(&mut self) {
+        let across = self.wide / BLOCK;
+        let (mut sum, mut squares) = (0u64, 0u64);
+        for lines in self.samples.chunks_exact((self.wide * BLOCK).max(1)) {
+            let mut means = vec![0u16; across];
+            for line in lines.chunks_exact(self.wide) {
+                for (mean, eight) in means.iter_mut().zip(line.as_chunks::<BLOCK>().0) {
+                    *mean += eight.iter().map(|&v| u16::from(v)).sum::<u16>();
+                    let of = eight.iter().map(|&v| u32::from(v) * u32::from(v));
+                    squares += u64::from(of.sum::<u32>());
+                }
+            }
+            sum += means.iter().map(|&v| u64::from(v)).sum::<u64>();
+            self.means.extend(means);
+        }
+        self.spread = spread(sum, squares, self.means.len() * BLOCK * BLOCK);
+    }
+
+    /// The picture's samples at other contrast and brightness, times `by` plus `add`.
+    fn faded(&self, [by, add]: [f64; 2]) -> Self {
+        let table: [u8; 256] = std::array::from_fn(|v| {
+            let v = v as f64 * by + add;
+            (v + 0.5).clamp(0.0, 255.0) as u8
+        });
+        let of = |&v: &u8| table.get(usize::from(v)).copied().unwrap_or(v);
+        Self {
+            samples: self.samples.iter().map(of).collect(),
+            means: Vec::new(),
+            ..*self
         }
     }
 
@@ -157,7 +199,7 @@ struct Part {
     /// How much detail it has: the mean of the logarithms of its four 8x8 blocks' variances,
     /// in 64ths.
     detail: i32,
-    /// Where in that picture it is predicted from, in samples at half size from its place.
+    /// Where in that picture it is predicted from, in half samples at half size from its place.
     moved: [i16; 2],
 }
 
@@ -168,8 +210,8 @@ impl Look {
         (across, self.parts.len() / across)
     }
 
-    /// Where in the picture before block `at` is predicted from, in samples at half size from
-    /// its place, and the squares that leaves, or [`NOTHING`].
+    /// Where in the picture before block `at` is predicted from, in half samples at half
+    /// size from its place, and the squares that leaves, or [`NOTHING`].
     pub(crate) fn moved(&self, at: usize) -> ([i16; 2], u32) {
         let part = self.parts.get(at);
         part.map_or(([0; 2], NOTHING), |part| (part.moved, part.squares))
@@ -215,9 +257,23 @@ impl Look {
         sums
     }
 
-    /// Looks at `source`, of samples of `depth` bits, which follows `before`.
-    pub(crate) fn new<T: Sample>(source: &Source<T>, depth: u32, before: Option<&Half>) -> Self {
+    /// Looks at `source`, of samples of `depth` bits, which follows `before`: `thorough`ly, so
+    /// that fades are seen for what they are and vectors have half samples.
+    pub(crate) fn new<T: Sample>(
+        source: &Source<T>,
+        depth: u32,
+        before: Option<&Half>,
+        thorough: bool,
+    ) -> Self {
         let mut half = Half::new(source, depth);
+        if thorough {
+            half.measure();
+        }
+        // In a fade, the picture before as it would be at this one's brightness.
+        let toned = before
+            .filter(|_| thorough)
+            .and_then(|b| faded(b, &half).map(|by| b.faded(by)));
+        let before = toned.as_ref().or(before);
         let mut costs = Costs::default();
         let (mut blocks, mut still) = (0u64, [0i16; 2]);
         let mut parts = Vec::new();
@@ -231,6 +287,10 @@ impl Look {
                     None => (u32::MAX, [0; 2]),
                 };
                 still = moved;
+                let (inter, moved) = match before {
+                    Some(before) if thorough => half.finer(before, [x, y], (inter, moved)),
+                    _ => (inter, moved.map(|v| 2 * v)),
+                };
                 let squares = if inter <= intra { inter } else { NOTHING };
                 let inter = inter.min(intra);
                 parts.push(Part {
@@ -331,6 +391,68 @@ impl Half {
             sum
         });
         flat.min(down).min(across)
+    }
+
+    /// What is best around `best`, what [`Half::from`] gives for the block at (`x`, `y`), in half
+    /// samples: means of two or four neighbours.
+    fn finer(&self, before: &Self, [x, y]: [isize; 2], best: (u32, [i16; 2])) -> (u32, [i16; 2]) {
+        const WIDE: usize = BLOCK + 2;
+        let (mut least, [mx, my]) = best;
+        let mut moved = [2 * mx, 2 * my];
+        let [left, top] = [x + isize::from(mx) - 1, y + isize::from(my) - 1];
+        let inside = left >= 0
+            && top >= 0
+            && left as usize + WIDE <= before.wide
+            && top as usize + WIDE <= before.high;
+        let Some(block) = self.place(x, y).filter(|_| inside) else {
+            return (least, moved);
+        };
+        // The samples around the best place, and one more to each side.
+        let around = Lines::from(&before.samples, before.wide, [left as usize, top as usize]);
+        let mut near = [[0u16; WIDE]; WIDE];
+        for (to, from) in near.iter_mut().flatten().zip(
+            around
+                .iter()
+                .take(WIDE)
+                .flat_map(|line| line.get(..WIDE).unwrap_or_default()),
+        ) {
+            *to = u16::from(*from);
+        }
+        for (dx, dy) in [
+            (0, -1),
+            (-1, 0),
+            (1, 0),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ] {
+            let first = |d: i16| if d < 0 { 0 } else { 1 };
+            let (ax, bx) = (first(dx), first(dx) + usize::from(dx != 0));
+            let rows = near.iter().skip(first(dy));
+            let pairs = rows.clone().zip(rows.skip(usize::from(dy != 0)));
+            let mut sum = 0;
+            for (line, (a, b)) in lines(block).zip(pairs) {
+                let part = |row: &[u16; WIDE], x: usize| -> [u16; BLOCK] {
+                    let part = row.get(x..).and_then(|part| part.first_chunk());
+                    part.copied().unwrap_or_default()
+                };
+                let four = [part(a, ax), part(a, bx), part(b, ax), part(b, bx)];
+                for (n, &v) in line.iter().enumerate().take(BLOCK) {
+                    let mean: u16 = four
+                        .iter()
+                        .map(|part| part.get(n).copied().unwrap_or(0))
+                        .sum();
+                    let d = i32::from(v) - i32::from((mean + 2) >> 2);
+                    sum += (d * d) as u32;
+                }
+            }
+            if sum < least {
+                (least, moved) = (sum, [2 * mx + dx, 2 * my + dy]);
+            }
+        }
+        (least, moved)
     }
 
     /// The squares that the block at `at` leaves predicted from `before`, and how far from

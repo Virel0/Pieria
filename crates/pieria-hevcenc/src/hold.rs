@@ -21,7 +21,7 @@ const PAST: u8 = 0;
 const MODEL: u64 = 8;
 
 /// The most a quantiser may differ from the one before it (7.4.9.14), for 8 bits.
-const REACH: u8 = 25;
+pub(crate) const REACH: u8 = 25;
 
 /// How coding tree block `column` of `row`, row `r` of `pic`, is quantised.
 pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row<T>) -> Hold {
@@ -31,8 +31,10 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
         said: false,
         bare: false,
         deltas: pic.shape.deltas,
+        last: row.before,
+        extra: 0,
     };
-    if !hold.deltas || pic.most == u64::MAX {
+    if !hold.deltas {
         return hold;
     }
     // Finer where later pictures are predicted from the block, or it is smooth.
@@ -43,6 +45,12 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
         .filter(|_| column < across);
     let steps = steps.copied().unwrap_or(0);
     hold.qp = hold.qp.saturating_add_signed(steps).min(MAX_QP);
+    if pic.most == u64::MAX {
+        let least = hold.before.saturating_sub(REACH);
+        let most = hold.before.saturating_add(REACH).min(MAX_QP);
+        hold.qp = hold.qp.clamp(least, most);
+        return hold;
+    }
     let columns = pic.shape.columns();
     // What the look ahead has the first `count` blocks of row `row` cost.
     let cost = |row: usize, count: usize| {
@@ -85,6 +93,7 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
         taking = taking * 7 / 8;
         steps += 1;
     }
+    hold.extra = steps;
     let wanted = hold.qp.saturating_add(steps);
     hold.bare = wanted > MAX_QP + PAST || left == 0;
     let (least, most) = (
@@ -120,6 +129,8 @@ mod tests {
             order: 0,
             kept: Vec::new(),
             qp: 30,
+            thorough: false,
+            weights: None,
         };
         let lists = Lists {
             kind: Kind::I,

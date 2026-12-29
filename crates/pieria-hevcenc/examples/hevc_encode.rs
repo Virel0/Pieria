@@ -2,8 +2,9 @@
 //! `hevc_encode IN WIDTH HEIGHT FPS QUANTISER OUT [THREADS [EVERY [BETWEEN [BITS [RECON]]]]]`.
 //! IN is raw `nv12`, or `p010le` for BITS of 10, as ffmpeg's `-f rawvideo` writes them, or `-`
 //! for the standard input, and OUT a byte stream (`.hevc`). FPS is a number or a fraction such
-//! as `30000/1001`. QUANTISER is a quantiser, 0 to 51, or `TARGET:MOST:BUFFER`, two rates in bits
-//! a second and a decoder's buffer in bits. THREADS is `default`, as the library chooses, if not
+//! as `30000/1001`. QUANTISER is a quantiser, 0 to 51; `TARGET:MOST:BUFFER`, two rates in bits
+//! a second and a decoder's buffer in bits; or `cQUALITY`, a constant quality of 0 to 51, or
+//! `cQUALITY:MOST:BUFFER`, the same within a cap. THREADS is `default`, as the library chooses, if not
 //! given; every count writes the same stream. EVERY asks for a key picture every so many
 //! pictures, 0, the default,
 //! only at the start. BETWEEN is the most B pictures in a row, 3 if not given. RECON gets the
@@ -14,10 +15,22 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 
 use pieria_core::{Limits, Threads};
-use pieria_hevcenc::{Coded, Frame, Rate, Settings, default_threads, encode};
+use pieria_hevcenc::{Cap, Coded, Frame, Rate, Settings, default_threads, encode};
 
 /// The rate `quality` stands for.
 fn rate(quality: &str) -> Result<Rate, Box<dyn std::error::Error>> {
+    if let Some(q) = quality.strip_prefix('c') {
+        let mut parts = q.split(':');
+        let quality = parts.next().unwrap_or("").parse()?;
+        let cap = match (parts.next(), parts.next()) {
+            (Some(most), Some(buffer)) => Some(Cap {
+                most: most.parse()?,
+                buffer: buffer.parse()?,
+            }),
+            _ => None,
+        };
+        return Ok(Rate::Quality { quality, cap });
+    }
     let numbers: Result<Vec<u64>, _> = quality.split(':').map(str::parse).collect();
     match numbers?.as_slice() {
         [qp] => Ok(Rate::Quantiser((*qp).try_into()?)),

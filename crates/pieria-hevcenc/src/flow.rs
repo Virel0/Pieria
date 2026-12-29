@@ -14,6 +14,7 @@ use crate::hold;
 use crate::picture::Picture;
 use crate::row::Row;
 use crate::sample::Sample;
+use crate::tables::MAX_QP;
 use crate::tables::contexts::initial;
 use crate::trial::Lambda;
 
@@ -127,11 +128,16 @@ impl<T: Sample> Job<T> {
                 ready,
                 hold,
                 lambda: Lambda::new(hold.qp, pic.shape.depth),
+                price: Lambda::new(
+                    pic.header.qp.saturating_add(hold.extra).min(MAX_QP),
+                    pic.shape.depth,
+                ),
             };
+            let whole = hold.qp;
             coding.tree_block(column);
             let hold = coding.hold;
-            row.before = if hold.said { hold.qp } else { hold.before };
-            row.quantised.push(hold.qp);
+            row.before = hold.last;
+            row.quantised.push(whole);
             if let Some(slot) = shared.below.get(column) {
                 // The slot is this row's to fill, once.
                 let _ = slot.set(row.leave(column));

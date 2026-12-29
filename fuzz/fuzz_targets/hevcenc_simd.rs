@@ -53,6 +53,12 @@ fn transforms(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
             kernels::levels(at, (n, depth), step, &mut block, scratch).then_some(block)
         };
         same(|at| levels(at, &mut vec![0; n * n]));
+        // The coefficients that levels are chosen for, from six tenths of a step on.
+        let least = (3u64 << bits).div_ceil(5 * u64::from(scale)) as u32;
+        same(|at| {
+            let (mut block, mut scratch) = (residual.clone(), vec![0; n * n]);
+            kernels::coefficients(at, (n, depth), least, &mut block, &mut scratch).then_some(block)
+        });
         // And what a transform of every line, quantised after it, leaves.
         let mut whole = residual.clone();
         kernels::forward_at(kernels::sets()[0], n, &mut whole, &mut scratch);

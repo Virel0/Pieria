@@ -6,6 +6,7 @@
 //! coefficients where the quantiser of 8.6.3 expects them: `2^(15 - depth - log2(n))` times an
 //! orthonormal transform's.
 
+use crate::choose::{Weigh, choose};
 use crate::simd;
 use crate::tables::matrix::DCT;
 use crate::tables::{LEVEL_SCALE, QUANT_SCALE};
@@ -274,6 +275,9 @@ pub(crate) struct Step {
     pub(crate) add: u32,
     /// Up to 28.
     pub(crate) bits: u32,
+    /// Where coefficients stay as they are, the smallest magnitude that does, the ones below it
+    /// becoming zeros; the rest is as for a level for each unit of them.
+    pub(crate) kept: Option<u32>,
 }
 
 /// Up to what a residual, or what the forward transform's first pass makes of it, can leave no
@@ -290,6 +294,9 @@ impl Step {
     /// The smallest magnitude that comes to a level.
     #[inline(always)]
     pub(crate) fn least(&self) -> u32 {
+        if let Some(least) = self.kept {
+            return least;
+        }
         ((1 << self.bits) - self.add).div_ceil(self.scale)
     }
 
@@ -338,6 +345,18 @@ impl Step {
     /// Quantises coefficients in place, and says whether any level is left.
     #[inline(always)]
     pub(crate) fn twin(&self, block: &mut [i16]) -> bool {
+        if let Some(least) = self.kept {
+            let least = least.min(32767) as i16;
+            let mut any = 0;
+            for c in block {
+                // Without the one number that has no opposite.
+                let v = (*c).max(-32767);
+                let stays = i16::from(v.abs() >= least);
+                *c = v & -stays;
+                any |= stays;
+            }
+            return any != 0;
+        }
         let mut any = 0;
         for c in block {
             // Within 32 bits: a magnitude of 16 bits times a scale of 15, and under half a step.
@@ -401,7 +420,23 @@ impl Quantiser {
             scale: scale.unwrap_or(1) as u32,
             add: ((self.round << bits) >> 10) as u32,
             bits,
+            kept: None,
         }
+    }
+
+    /// What leaves the coefficients of a block of `n` lines that levels are chosen for as they
+    /// are, but for those under six tenths of a step, whose levels would cost more than they
+    /// mend; and the scale and the shift that make them steps.
+    pub(crate) fn coefficients(&self, n: usize) -> (Step, (u32, u32)) {
+        let Step { scale, bits, .. } = self.step(n);
+        let least = (3u64 << bits).div_ceil(5 * u64::from(scale)) as u32;
+        let kept = Step {
+            scale: 1,
+            add: 0,
+            bits: 0,
+            kept: Some(least),
+        };
+        (kept, (scale, bits))
     }
 
     /// Quantises the coefficients `block` in place, and says whether any level is left.
@@ -416,6 +451,19 @@ impl Quantiser {
     pub(crate) fn levels(&self, n: usize, block: &mut [i16], scratch: &mut [i16]) -> bool {
         let at = simd::level();
         !self.bare && simd::levels(at, (n, self.depth), &self.step(n), block, scratch)
+    }
+
+    /// The same with levels chosen by what they cost, as `weigh` has it.
+    pub(crate) fn chosen(
+        &self,
+        n: usize,
+        block: &mut [i16],
+        scratch: &mut [i16],
+        weigh: Weigh<'_>,
+    ) -> bool {
+        let (step, scale) = self.coefficients(n);
+        let any = !self.bare && simd::levels(simd::level(), (n, self.depth), &step, block, scratch);
+        any && choose(weigh, n.ilog2(), scale, block)
     }
 
     /// Scales the levels `block` back to coefficients (8.6.3), in place.

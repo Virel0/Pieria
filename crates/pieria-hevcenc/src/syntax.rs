@@ -19,6 +19,8 @@ pub(crate) struct Env {
     pub(crate) ctu_log2: u32,
     /// `MaxNumMergeCand`.
     pub(crate) merge_most: u8,
+    /// Whether signs are hidden.
+    pub(crate) hide: bool,
 }
 
 /// What a coding unit's bins depend on beside itself.
@@ -92,7 +94,7 @@ pub(crate) fn unit<B: Bins>(b: &mut B, env: &Env, near: &Near, cu: &Cu, levels: 
             }
         }
     }
-    transform_tree(b, cu, levels);
+    transform_tree(b, env, cu, levels);
 }
 
 /// `merge_idx`.
@@ -164,7 +166,7 @@ fn exp_golomb_1<B: Bins>(b: &mut B, mut value: u32) {
 
 /// `transform_tree( )` (7.3.8.8) with no more splits than sizes force: a unit of 64 holds four
 /// transform units, and others one.
-fn transform_tree<B: Bins>(b: &mut B, cu: &Cu, levels: &Levels<'_>) {
+fn transform_tree<B: Bins>(b: &mut B, env: &Env, cu: &Cu, levels: &Levels<'_>) {
     let intra = matches!(cu.pred, Pred::Intra { .. });
     let [y, cb, cr] = cu.cbf;
     b.decision(ctx::CBF_CHROMA, cb != 0);
@@ -178,7 +180,7 @@ fn transform_tree<B: Bins>(b: &mut B, cu: &Cu, levels: &Levels<'_>) {
         if [y, cb, cr] != [0; 3] {
             quantiser_delta(b, &mut delta);
         }
-        transform_unit(b, cu, [y, cb, cr].map(|c| c != 0), (log2, 0), levels);
+        transform_unit(b, env, cu, [y, cb, cr].map(|c| c != 0), (log2, 0), levels);
         return;
     }
     for unit in 0..4 {
@@ -193,7 +195,7 @@ fn transform_tree<B: Bins>(b: &mut B, cu: &Cu, levels: &Levels<'_>) {
         if has != [false; 3] {
             quantiser_delta(b, &mut delta);
         }
-        transform_unit(b, cu, has, (5, unit), levels);
+        transform_unit(b, env, cu, has, (5, unit), levels);
     }
 }
 
@@ -229,6 +231,7 @@ fn quantiser_delta<B: Bins>(b: &mut B, delta: &mut Option<i8>) {
 /// planes `has` hold levels.
 fn transform_unit<B: Bins>(
     b: &mut B,
+    env: &Env,
     cu: &Cu,
     has: [bool; 3],
     (log2, unit): (u32, usize),
@@ -244,6 +247,7 @@ fn transform_unit<B: Bins>(
             log2,
             chroma: false,
             scan: scan_of(luma.filter(|_| log2 == 3)),
+            hide: env.hide,
         };
         residual(b, &block);
     }
@@ -254,6 +258,7 @@ fn transform_unit<B: Bins>(
                 log2: log2 - 1,
                 chroma: true,
                 scan: scan_of(chroma.filter(|_| log2 == 3)),
+                hide: env.hide,
             };
             residual(b, &block);
         }

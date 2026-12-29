@@ -6,10 +6,15 @@ use crate::cu::{Cu, Motion, Pred};
 use crate::intra::{DC, Edge, PLANAR, chroma_mode};
 use crate::pixels::{Lines, left};
 use crate::sample::Sample;
+use crate::syntax::scan_of;
+use crate::tables::contexts::ctx;
 use crate::trial::{Trial, transform_block};
 
 /// How many modes are tried in full.
 const FULL: usize = 2;
+
+/// How many eighths of the best way's cost the first intra mode may take for a second to be tried.
+const NEAR: u64 = 9;
 
 impl<T: Sample> Coding<'_, T> {
     /// Tries `block` as an intra unit, and leaves it first in `pair` if it costs the least.
@@ -64,10 +69,26 @@ impl<T: Sample> Coding<'_, T> {
                 consider((around + step).min(34), &mut best);
             }
         }
-        // In full: the best two in a key picture, and the best where there are other ways.
-        for (cost, mode) in best.into_iter().take(if key { FULL } else { 1 }) {
+        // In full: the best two in a key picture or a thorough stream, and else the best.
+        // None is where the best leaves far more than the prediction from another picture.
+        if self.pic.shape.thorough && !key && pair[0].cost != u64::MAX {
+            let other = lambda.search(pair[0].left, 4);
+            if best[0].0 > other.saturating_mul(3) / 2 {
+                return;
+            }
+        }
+        for (cost, mode) in best.into_iter().take(if key || self.pic.shape.thorough {
+            FULL
+        } else {
+            1
+        }) {
             if cost != u64::MAX {
                 self.intra_trial(block, mode, [&edge, &smooth], pair);
+            }
+            // In a predicted picture a second mode is for where the first is near the best.
+            let won = matches!(pair[0].cu.pred, Pred::Intra { .. });
+            if !key && !won && 8 * (pair[1].cost >> 8) > NEAR * (pair[0].cost >> 8) {
+                break;
             }
         }
     }
@@ -107,13 +128,26 @@ impl<T: Sample> Coding<'_, T> {
             }
             let quantiser = if p == 0 { &luma_q } else { &chroma_q };
             let lines = source.lines_from(at[0], at[1]);
+            let own = if p == 0 {
+                mode
+            } else {
+                chroma_mode(mode, chroma)
+            };
+            let scan = scan_of((block.log2 == 3).then_some(own));
+            let flag = if p == 0 {
+                ctx::CBF_LUMA + 1
+            } else {
+                ctx::CBF_CHROMA
+            };
+            let weigh = self.weigh(block.contexts, p, scan, flag);
             let work = &mut self.row.scratch.work;
-            let coded = transform_block(lines, n, quantiser, recon, levels, work);
+            let coded = transform_block(lines, n, quantiser, recon, levels, work, weigh);
             if let Some(c) = cbf.get_mut(p) {
                 *c = u8::from(coded);
             }
         }
         trial.worst = u32::MAX;
+        trial.left = u32::MAX;
         trial.cu = Cu {
             log2: block.log2 as u8,
             pred: Pred::Intra { luma: mode, chroma },
