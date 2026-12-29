@@ -3,13 +3,15 @@
 use std::arch::x86_64::{
     __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128,
     _mm_cvtsi128_si32, _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16,
-    _mm_packs_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128,
-    _mm_shuffle_epi32, _mm_sra_epi32, _mm_storel_epi64, _mm_sub_epi16, _mm_unpackhi_epi16,
-    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64,
+    _mm_movemask_epi8, _mm_or_si128, _mm_packs_epi32, _mm_sad_epu8, _mm_set_epi8, _mm_set1_epi16,
+    _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_sra_epi32,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
+    _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
 };
 
 use crate::transform::matrix;
+
+mod interp;
 
 /// Calls a function compiled for SSE4.1.
 macro_rules! checked {
@@ -37,6 +39,24 @@ pub(super) fn along(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
 #[inline(always)]
 pub(super) fn apart(a: &[u8], b: &[u8]) -> u32 {
     checked!(apart_sse41(a, b))
+}
+
+/// [`crate::inter::across_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn across(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::across(lines, taps, width, out));
+}
+
+/// [`crate::inter::down_twin`] on x86-64, for bytes.
+#[inline(always)]
+pub(super) fn down_bytes(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::down(lines, taps, width, out));
+}
+
+/// [`crate::inter::again_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn down_again(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    checked!(interp::down_again(from, taps, width, out));
 }
 
 /// The four 32-bit lanes of `v` added up.
@@ -92,9 +112,49 @@ fn hadamard_sse41(block: &[[i16; 8]; 8]) -> u32 {
     total(sum) as u32
 }
 
+/// The sums of the first half of `line` and the second half backwards into the first of
+/// `folded`, and their differences into the other, if 16 bits hold any that two numbers of the
+/// line can make. Says whether they do.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn fold(line: &[i16], folded: &mut [[i16; 16]; 2]) -> bool {
+    let eights = line.as_chunks::<8>().0;
+    let backwards = _mm_set_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    // Added to a number from -2^14 up to 2^14, this leaves it from 0 up to 2^15.
+    let middle = _mm_set1_epi16(1 << 14);
+    let mut past = _mm_setzero_si128();
+    let [sums, differences] = folded;
+    let to = sums
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(differences.as_chunks_mut::<8>().0);
+    let from = eights.iter().zip(eights.iter().rev());
+    for ((sum, difference), (a, b)) in to.zip(from).take(eights.len() / 2) {
+        // SAFETY: each array holds the 16 bytes read.
+        let (a, b) = unsafe {
+            (
+                _mm_loadu_si128(a.as_ptr().cast()),
+                _mm_loadu_si128(b.as_ptr().cast()),
+            )
+        };
+        past = _mm_or_si128(past, _mm_add_epi16(a, middle));
+        past = _mm_or_si128(past, _mm_add_epi16(b, middle));
+        let b = _mm_shuffle_epi8(b, backwards);
+        // SAFETY: each array takes the 16 bytes written.
+        unsafe {
+            _mm_storeu_si128(sum.as_mut_ptr().cast(), _mm_add_epi16(a, b));
+            _mm_storeu_si128(difference.as_mut_ptr().cast(), _mm_sub_epi16(a, b));
+        }
+    }
+    _mm_movemask_epi8(past) & 0xAAAA == 0
+}
+
 /// Each line's products with a basis function are added in pairs into 32 bits, which the
 /// transforms' numbers stay within; four functions' sums are brought into one register,
-/// rounded, and packed into 16 bits, which clamps them as the twin does.
+/// rounded, and packed into 16 bits, which clamps them as the twin does. The functions read
+/// the same from both ends, every second one but for its sign: half the products do for a line
+/// of 16 or 32 that [`fold`]s.
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
@@ -105,8 +165,16 @@ fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
     let lines = from.chunks_exact(n).zip(to.chunks_exact_mut(n)).take(n);
     for (from, to) in lines {
         let mut functions = matrix(n);
+        let mut folded = [[0; 16]; 2];
+        let [even, odd] = if n >= 16 && fold(from, &mut folded) {
+            folded
+                .each_ref()
+                .map(|half| half.get(..n / 2).unwrap_or_default())
+        } else {
+            [from, from]
+        };
         for to in to.as_chunks_mut::<4>().0 {
-            let mut sum = || {
+            let mut sum = |from: &[i16]| {
                 let function = functions.next().map_or(&[][..], |f| &f[..]);
                 let pairs = from
                     .as_chunks::<8>()
@@ -117,7 +185,7 @@ fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
                     _mm_add_epi32(sum, _mm_madd_epi16(load(a), load(b)))
                 })
             };
-            let (a, b, c, d) = (sum(), sum(), sum(), sum());
+            let (a, b, c, d) = (sum(even), sum(odd), sum(even), sum(odd));
             let all = _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
             let all = _mm_sra_epi32(_mm_add_epi32(all, round), by);
             let packed = _mm_packs_epi32(all, all);

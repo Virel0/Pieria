@@ -9,12 +9,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use pieria_videnc::chain::lock;
 
 use crate::analyse::Coding;
-use crate::cabac::Coder;
 use crate::deblock;
 use crate::hold;
 use crate::picture::Picture;
-use crate::plane::Strip;
-use crate::row::{Below, Row};
+use crate::row::Row;
 use crate::sample::Sample;
 use crate::tables::contexts::initial;
 use crate::trial::Lambda;
@@ -96,7 +94,7 @@ impl<T: Sample> Job<T> {
             let fresh = || initial(pic.header.kind, i32::from(pic.header.qp));
             let saved = above.and_then(|a| a.below.get(1)).and_then(|b| b.get());
             let contexts = saved.map_or_else(fresh, |b| b.contexts);
-            let mut row = Box::new(Row::new(&pic.shape, r, Coder::new(contexts)));
+            let mut row = Box::new(Row::new(&pic.shape, r, contexts));
             row.before = pic.header.qp;
             row
         });
@@ -133,56 +131,22 @@ impl<T: Sample> Job<T> {
             coding.tree_block(column);
             let hold = coding.hold;
             row.before = if hold.said { hold.qp } else { hold.before };
-            let bits = row.coder.bits();
-            let ends_row = column + 1 == columns;
-            let ends_picture = ends_row && r + 1 == pic.rows.len();
-            let mut bytes = row.coder.terminate(ends_picture);
-            if ends_row && !ends_picture {
-                bytes = row.coder.terminate(true);
-            }
+            row.quantised.push(hold.qp);
             if let Some(slot) = shared.below.get(column) {
                 // The slot is this row's to fill, once.
-                let _ = slot.set(Below {
-                    bits,
-                    ..row.leave(column)
-                });
+                let _ = slot.set(row.leave(column));
             }
             row.column += 1;
-            if let Some(bytes) = bytes {
-                let _ = shared.bytes.set(bytes);
-                pic.uncoded.fetch_sub(1, Ordering::AcqRel);
-            }
             shared.done.fetch_add(1, Ordering::AcqRel);
             wake();
         }
-        self.filter(r, row);
-        wake();
-    }
-
-    /// Filters the finished row `r`, and hands it on to be filtered across its upper edge
-    /// once the row above has been.
-    fn filter(&self, r: usize, mut row: Box<Row<T>>) {
-        let pic = &*self.picture;
         deblock::within(&mut row, &pic.lists);
-        let last = pic.rows.len() - 1;
-        let publish = |number: usize, mut strip: Strip<T>| {
-            strip.pad_out();
-            if let Some(slot) = pic.strips.get(number) {
-                let _ = slot.set(strip);
-            }
-            pic.filtered.fetch_add(1, Ordering::AcqRel);
-        };
-        pic.filter.push(r, row, |number, mut row, before| {
-            if let Some(mut above) = before.take() {
-                deblock::between(&mut above.strip, &mut row, &pic.lists);
-                publish(number - 1, above.strip);
-            }
-            if number == last {
-                publish(number, row.strip);
-            } else {
-                *before = Some(row);
-            }
-        });
+        if pic.header.reference {
+            row.keep_motion();
+        }
+        pic.finish
+            .push(r, row, |number, row, finish| finish.row(pic, number, row));
+        wake();
     }
 }
 

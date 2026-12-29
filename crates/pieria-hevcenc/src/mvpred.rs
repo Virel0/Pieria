@@ -1,9 +1,9 @@
 //! The motion a block may take from its neighbours (ITU-T H.265, 8.5.3.2.2 to 8.5.3.2.7): the
-//! merge candidates, and the predictors of a vector of its own. Each list holds one picture,
-//! and no vector is taken from another picture's.
+//! merge candidates, and the predictors of a vector of its own; and from the motion of another
+//! picture in time (8.5.3.2.8 and 8.5.3.2.9). Each list holds one picture.
 
 use crate::cu::{Cell, Motion, Mv};
-use crate::params::Kind;
+use crate::params::{Kind, PAST_LIST};
 
 /// The pictures a slice is predicted from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,61 @@ pub(crate) struct Lists {
     pub(crate) refs: [i32; 2],
 }
 
+/// The picture whose motion predicts a slice's (`ColPic`).
+pub(crate) struct Past<'a> {
+    /// The pictures it was predicted from itself.
+    pub(crate) lists: Lists,
+    /// The motion of its block at a luma sample whose place is a multiple of 16.
+    pub(crate) motion: &'a dyn Fn([usize; 2]) -> Motion,
+    /// The pictures' size.
+    pub(crate) size: [usize; 2],
+    /// The coding tree blocks' size.
+    pub(crate) ctu_log2: u32,
+}
+
+impl Past<'_> {
+    /// The vector into the picture list `list` of `lists` holds (8.5.3.2.8) for the block of
+    /// `n` samples at (`x`, `y`): that of the block past its lower right corner, unless that
+    /// is in another row of coding tree blocks, or else of the one in its middle, scaled to
+    /// the distance.
+    pub(crate) fn vector(
+        &self,
+        lists: &Lists,
+        list: usize,
+        [x, y]: [usize; 2],
+        n: usize,
+    ) -> Option<Mv> {
+        let at = |x: usize, y: usize| self.scaled(lists, list, (self.motion)([x & !15, y & !15]));
+        let [wide, high] = self.size;
+        let near = y >> self.ctu_log2 == (y + n) >> self.ctu_log2 && y + n < high && x + n < wide;
+        let corner = near.then(|| at(x + n, y + n)).flatten();
+        corner.or_else(|| at(x + n / 2, y + n / 2))
+    }
+
+    /// The vector of `motion`, of a block of this picture, that stands for one into list
+    /// `list` of `lists` (8.5.3.2.9).
+    fn scaled(&self, lists: &Lists, list: usize, motion: Motion) -> Option<Mv> {
+        // Where the block has two and any picture of the slice's comes after it, that of the
+        // list this picture isn't in.
+        let backward = lists.kind == Kind::B && lists.refs.iter().any(|&r| r > lists.order);
+        let from = match [0, 1].map(|l| motion.uses(l)) {
+            [false, false] => return None,
+            [true, false] => 0,
+            [false, true] => 1,
+            [true, true] if backward => 1 - PAST_LIST,
+            [true, true] => list,
+        };
+        let (mv, order) = (motion.mv.get(from)?, self.lists.refs.get(from)?);
+        let apart = self.lists.order.wrapping_sub(*order);
+        let to = lists.order.wrapping_sub(*lists.refs.get(list)?);
+        Some(if apart == to {
+            *mv
+        } else {
+            scaled(*mv, apart, to)
+        })
+    }
+}
+
 /// The motion of the block that holds luma sample (`x`, `y`), if it is coded already and
 /// predicted from another picture.
 fn motion(cell: &impl Fn(isize, isize) -> Cell, x: isize, y: isize) -> Option<Motion> {
@@ -24,10 +79,12 @@ fn motion(cell: &impl Fn(isize, isize) -> Cell, x: isize, y: isize) -> Option<Mo
 }
 
 /// The merge candidates (8.5.3.2.2) of the block of `n` samples at (`x`, `y`): `most` of
-/// them. `cell` gives what is known of the block at a luma sample.
+/// them. `cell` gives what is known of the block at a luma sample, and `past` a vector from
+/// another picture's motion for a list, [`Past::vector`].
 pub(crate) fn merge(
     lists: &Lists,
     cell: &impl Fn(isize, isize) -> Cell,
+    past: &impl Fn(usize) -> Option<Mv>,
     [x, y]: [usize; 2],
     n: usize,
     most: usize,
@@ -43,6 +100,16 @@ pub(crate) fn merge(
         Some(*m) != a1 && Some(*m) != above && four.iter().flatten().count() < 4
     });
     let mut out: Vec<Motion> = four.into_iter().chain([b2]).flatten().collect();
+    if out.len() < most {
+        let b = lists.kind == Kind::B;
+        let both = [past(0), if b { past(1) } else { None }];
+        if both != [None; 2] {
+            out.push(Motion {
+                mv: both.map(Option::unwrap_or_default),
+                refs: both.map(|mv| if mv.is_some() { 0 } else { -1 }),
+            });
+        }
+    }
     let original = out.len();
     if lists.kind == Kind::B && original > 1 && original < most {
         combine(lists, &mut out, original, most);
@@ -129,10 +196,11 @@ fn candidate(lists: &Lists, list: usize, neighbour: Option<Motion>, exact: bool)
 }
 
 /// The two predictors (8.5.3.2.6) of a vector into list `list` of the block of `n` samples at
-/// (`x`, `y`).
+/// (`x`, `y`), `cell` and `past` being as [`merge`] takes them.
 pub(crate) fn predictors(
     lists: &Lists,
     cell: &impl Fn(isize, isize) -> Cell,
+    past: &impl Fn(usize) -> Option<Mv>,
     [x, y]: [usize; 2],
     n: usize,
     list: usize,
@@ -157,11 +225,15 @@ pub(crate) fn predictors(
         b = first(&above, false);
     }
     let mut out = [[0; 2]; 2];
-    let mut found = [a, b.filter(|b| a != Some(*b))].into_iter().flatten();
-    for to in &mut out {
-        if let Some(mv) = found.next() {
-            *to = mv;
-        }
+    let b = b.filter(|b| a != Some(*b));
+    let last = if a.is_none() || b.is_none() {
+        past(list)
+    } else {
+        None
+    };
+    let found = [a, b, last].into_iter().flatten();
+    for (to, mv) in out.iter_mut().zip(found) {
+        *to = mv;
     }
     out
 }

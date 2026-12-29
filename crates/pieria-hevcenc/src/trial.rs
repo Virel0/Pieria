@@ -80,6 +80,8 @@ pub(crate) struct Trial {
     pub(crate) worst: u32,
     /// The context variables after it.
     pub(crate) contexts: Contexts,
+    /// The bits of its syntax, in [`crate::cabac::BIT`]s.
+    pub(crate) bits: u64,
 }
 
 impl Trial {
@@ -91,6 +93,7 @@ impl Trial {
             cost: u64::MAX,
             worst: u32::MAX,
             contexts: [0; CONTEXTS],
+            bits: 0,
         }
     }
 }

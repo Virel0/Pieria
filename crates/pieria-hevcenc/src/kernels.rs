@@ -66,3 +66,19 @@ pub fn apart(at: Set, a: &[u8], b: &[u8]) -> u32 {
 pub fn forward_at(at: Set, n: usize, block: &mut [i16], scratch: &mut [i16]) {
     simd::forward(at.0, n, 8, block, scratch);
 }
+
+/// A block of lines of samples through an interpolation filter across, each line of `out`
+/// `width` numbers.
+pub fn across_block(at: Set, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    simd::across(at.0, lines, taps, width, out);
+}
+
+/// The same down, a line from each eight of `lines`.
+pub fn down_block(at: Set, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    simd::down(at.0, lines, taps, width, out);
+}
+
+/// The same down of what [`across_block`] left in `from`.
+pub fn down_again(at: Set, from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    simd::down_again(at.0, from, taps, width, out);
+}

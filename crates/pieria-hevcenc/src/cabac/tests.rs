@@ -177,3 +177,43 @@ fn a_counter_moves_its_contexts_as_the_coder_does() {
         "{counted} for {written}"
     );
 }
+
+#[test]
+fn bins_kept_are_written_as_they_came() {
+    let contexts = initial(Kind::B, 35);
+    let (mut coder, mut kept) = (Coder::new(contexts), Kept::default());
+    fn bins(b: &mut impl Bins, block: u32) {
+        for i in 0..900 {
+            let v = (i * i + block).wrapping_mul(40_503) >> 3 & 0xFFFF;
+            match i % 3 {
+                0 => b.decision(v as usize % 154, v & 256 != 0),
+                1 => b.bypass(v & 1 != 0),
+                _ => b.bypass_bits(v >> (16 - i % 17), i % 17),
+            }
+        }
+    }
+    for block in 0..3 {
+        bins(&mut coder, block);
+        bins(&mut kept, block);
+        kept.end();
+    }
+    let mut again = Coder::new(contexts);
+    (0..3).for_each(|block| kept.give(block, &mut again));
+    assert_eq!(again.contexts, coder.contexts);
+    assert_eq!(again.terminate(true), coder.terminate(true));
+}
+
+#[test]
+fn a_counted_bin_costs_and_moves_on_as_the_tables_say() {
+    for state in 0..128u8 {
+        let (_, most, least) = step(state, 0);
+        for bin in [false, true] {
+            let mut counter = Counter::new(initial(Kind::I, 26).map(|_| state));
+            counter.decision(0, bin);
+            let other = usize::from(bin != (state & 1 == 1));
+            let cost = COST[usize::from(state >> 1)][other];
+            assert_eq!(counter.bits, u64::from(cost), "{state}");
+            assert_eq!(counter.contexts[0], [most, least][other], "{state}");
+        }
+    }
+}

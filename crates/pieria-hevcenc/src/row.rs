@@ -1,7 +1,7 @@
 //! A row of coding tree blocks as one thread codes it: its samples, what is known of its
 //! blocks, and its part of the stream.
 
-use crate::cabac::Coder;
+use crate::cabac::{BIT, Contexts, Kept};
 use crate::cu::{Cell, Cu};
 use crate::intra::{DC, Edge, likely};
 use crate::params::Shape;
@@ -18,8 +18,8 @@ pub(crate) struct Below<T> {
     /// What is known of its last line of blocks.
     pub(crate) cells: Vec<Cell>,
     /// The context variables after it.
-    pub(crate) contexts: crate::cabac::Contexts,
-    /// The bits of the row up to its end.
+    pub(crate) contexts: Contexts,
+    /// The bits of the row up to its end, as [`Row::bits`] has them.
     pub(crate) bits: u64,
 }
 
@@ -43,11 +43,18 @@ pub(crate) struct Row<T> {
     pub(crate) cus: [Cu; 64],
     /// The coding tree block's levels: each plane's by unit in coding order.
     pub(crate) levels: [Vec<i16>; 3],
-    /// The stream's coder.
-    pub(crate) coder: Coder,
+    /// The context variables before the next coding tree block, but for those of sample
+    /// adaptive offset, which stay as the row's stream starts with them.
+    pub(crate) contexts: Contexts,
+    /// The bins of those coded.
+    pub(crate) bins: Kept,
+    /// What those bins cost by the count that chose them, in [`BIT`]s.
+    pub(crate) counted: u64,
+    /// The luma quantiser each of those was given.
+    pub(crate) quantised: Vec<u8>,
     /// Buffers for trying ways to code a unit.
     pub(crate) scratch: Scratch,
-    /// The row's part of the stream so far.
+    /// What the stream's pictures share.
     pub(crate) shape: std::sync::Arc<Shape>,
 }
 
@@ -62,8 +69,8 @@ pub(crate) fn place(x: usize, y: usize) -> usize {
 }
 
 impl<T: Sample> Row<T> {
-    /// Row `number` of a picture of `shape`, its coder starting with `contexts`.
-    pub(crate) fn new(shape: &std::sync::Arc<Shape>, number: usize, coder: Coder) -> Self {
+    /// Row `number` of a picture of `shape`, starting with `contexts`.
+    pub(crate) fn new(shape: &std::sync::Arc<Shape>, number: usize, contexts: Contexts) -> Self {
         let wide = shape.coded[0] / 8;
         let ctu = 1usize << shape.ctu_log2;
         Self {
@@ -79,10 +86,19 @@ impl<T: Sample> Row<T> {
                 vec![0; ctu * ctu / 4],
                 vec![0; ctu * ctu / 4],
             ],
-            coder,
+            contexts,
+            bins: Kept::default(),
+            counted: 0,
+            quantised: Vec::with_capacity(shape.columns()),
             scratch: Scratch::new(),
             shape: std::sync::Arc::clone(shape),
         }
+    }
+
+    /// The bits of the row so far, as counted: the arithmetic coder comes later, when the row's
+    /// offsets are known, which aren't in the count.
+    pub(crate) fn bits(&self) -> u64 {
+        self.counted / BIT
     }
 
     /// The row's first line of luma.
@@ -137,7 +153,7 @@ impl<T: Sample> Row<T> {
         }
     }
 
-    /// What the row leaves of its coding tree block `column`, with the coder's `contexts`.
+    /// What the row leaves of its coding tree block `column`, with the context variables after it.
     pub(crate) fn leave(&self, column: usize) -> Below<T> {
         let ctu = 1usize << self.shape.ctu_log2;
         let x = column * ctu;
@@ -159,9 +175,20 @@ impl<T: Sample> Row<T> {
         Below {
             lines,
             cells: cells.map(|x| self.cell(x as isize, last)).collect(),
-            contexts: self.coder.contexts,
-            bits: 0,
+            contexts: self.contexts,
+            bits: self.bits(),
         }
+    }
+
+    /// Keeps the row's motion with its samples, once all of it is coded.
+    pub(crate) fn keep_motion(&mut self) {
+        let [wide, high] = self.shape.coded;
+        let bottom = (self.top() + (1 << self.shape.ctu_log2)).min(high);
+        let places = (self.top()..bottom).step_by(16);
+        let places = places.flat_map(|y| (0..wide).step_by(16).map(move |x| (x, y)));
+        self.strip.motion = places
+            .map(|(x, y)| self.cell(x as isize, y as isize).motion)
+            .collect();
     }
 
     /// How many of the blocks to the left of and above the block at (`x`, `y`) are split

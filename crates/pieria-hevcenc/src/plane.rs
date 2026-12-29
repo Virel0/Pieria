@@ -1,6 +1,7 @@
 //! Samples in lines: a picture to encode, and a row of coding tree blocks as it is
 //! reconstructed.
 
+use crate::cu::Motion;
 use crate::params::Shape;
 use crate::sample::Sample;
 
@@ -133,11 +134,14 @@ fn extend<T: Sample>(plane: &mut Plane<T>, width: usize, height: usize) {
 
 /// A row of coding tree blocks as it is reconstructed: for each plane the row's lines after
 /// the last line of the row above, each with [`PAD`] samples (half as many of chroma) before
-/// and after the picture's.
+/// and after the picture's; and its motion.
 #[derive(Debug, Clone)]
 pub(crate) struct Strip<T> {
     /// Luma, Cb and Cr.
     pub(crate) planes: [Plane<T>; 3],
+    /// The motion of the block at the first of each 16x16 samples, line by line, for later
+    /// pictures to predict theirs from: none for an intra block.
+    pub(crate) motion: Vec<Motion>,
 }
 
 impl<T: Sample> Strip<T> {
@@ -150,6 +154,7 @@ impl<T: Sample> Strip<T> {
                 Plane::new(wide / 2 + PAD, high / 2 + 1),
                 Plane::new(wide / 2 + PAD, high / 2 + 1),
             ],
+            motion: Vec::new(),
         }
     }
 
@@ -157,6 +162,16 @@ impl<T: Sample> Strip<T> {
     #[inline(always)]
     pub(crate) fn pad(p: usize) -> usize {
         if p == 0 { PAD } else { PAD / 2 }
+    }
+
+    /// Takes the last line of the row `above`, deblocked, in place of what it was before.
+    pub(crate) fn follow(&mut self, above: &Self) {
+        for (plane, above) in self.planes.iter_mut().zip(&above.planes) {
+            let last = above.data.chunks_exact(above.stride).last();
+            if let (Some(last), Some(to)) = (last, plane.data.get_mut(..above.stride)) {
+                to.copy_from_slice(last);
+            }
+        }
     }
 
     /// Repeats each line's first and last picture samples through its padding.

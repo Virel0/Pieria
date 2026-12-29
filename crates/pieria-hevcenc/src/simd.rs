@@ -13,8 +13,10 @@
 //! - **The forward transform along lines** ([`along`]), as sums of products of 16-bit numbers
 //!   added in pairs, four results at a time, and **sums of absolute differences** ([`apart`])
 //!   of bytes, on x86-64, whose baseline instructions the compiler's vector code is held to.
+//! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
+//!   ([`down`]), and down again ([`down_again`]) of 16-bit numbers, on x86-64.
 
-use crate::{pixels, transform};
+use crate::{inter, pixels, transform};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -115,6 +117,46 @@ pub(crate) fn forward(at: Level, n: usize, depth: u32, block: &mut [i16], scratc
             vector::along(n, log2 + 6, scratch, block);
         }
         _ => transform::forward_twin(n, depth, block, scratch),
+    }
+}
+
+/// Whether the interpolation kernels take a block `width` across: they go by eight columns, or
+/// by four.
+#[cfg(target_arch = "x86_64")]
+fn taken(width: usize, out: &[i16]) -> bool {
+    (width >= 8 || width == 4) && (out.len() / width).is_multiple_of(2)
+}
+
+/// [`inter::across_twin`] of samples of 8 bits with the instructions of `at`: each of `lines`
+/// through the filter `taps` into a line of `out`, `width` across.
+#[inline(always)]
+pub(crate) fn across(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if width >= 8 || width == 4 => vector::across(lines, taps, width, out),
+        _ => inter::across_twin(lines, taps, 0, width, out),
+    }
+}
+
+/// [`inter::down_twin`] of samples of 8 bits with the instructions of `at`: a line of `out`,
+/// `width` across, from each eight of `lines` through the filter `taps`.
+#[inline(always)]
+pub(crate) fn down(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if taken(width, out) => vector::down_bytes(lines, taps, width, out),
+        _ => inter::down_twin(lines, taps, 0, width, out),
+    }
+}
+
+/// [`inter::again_twin`] with the instructions of `at`: a line of `out`, `width` across, from
+/// each eight of the lines of `from`, which another filter left.
+#[inline(always)]
+pub(crate) fn down_again(at: Level, from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector if taken(width, out) => vector::down_again(from, taps, width, out),
+        _ => inter::again_twin(from, taps, width, out),
     }
 }
 

@@ -16,19 +16,18 @@ threads, the load average at 8 to 16 from other work, so the times are provision
 | | now | -2.3 % | 30 % | 0.99128 | 14.8 s, 167 s, 93 MiB |
 | | libx265 | +0.0 % | 45 % | 0.99234 | 17.4 s, 84 s, 506 MiB |
 | 1920x816, 2 Mbit/s | before | -6.1 % | 15 % | 0.98730 | 20.0 s, 223 s, 123 MiB |
-| | now | -6.4 % | 29 % | 0.98732 | 24.5 s, 252 s, 174 MiB |
+| | now | -7.3 % | 29 % | 0.98715 | 20.1 s, 212 s, 167 MiB |
 | | libx265 | +0.1 % | 41 % | 0.98916 | 17.9 s, 153 s, 673 MiB |
 | 1920x816, 4 Mbit/s | before | -3.1 % | 21 % | 0.99199 | 32.6 s, 372 s, 128 MiB |
-| | now | -3.2 % | 29 % | 0.99179 | 31.9 s, 357 s, 173 MiB |
+| | now | -3.4 % | 31 % | 0.99189 | 28.2 s, 313 s, 171 MiB |
 | | libx265 | -0.1 % | 46 % | 0.99289 | 21.4 s, 187 s, 671 MiB |
 | 1920x816, 8 Mbit/s | before | -2.3 % | 20 % | 0.99475 | 41.3 s, 480 s, 122 MiB |
-| | now | -2.3 % | 24 % | 0.99459 | 43.2 s, 476 s, 168 MiB |
+| | now | -2.6 % | 26 % | 0.99466 | 39.7 s, 448 s, 171 MiB |
 | | libx265 | -0.2 % | 50 % | 0.99529 | 24.8 s, 220 s, 664 MiB |
 
-The rows at 1920x816 are of two steps finer for each doubling of a block's worth, up to six;
-the rows at 1280x544 are of one step up to four, as the encoder has it now, but for their
-processor time and memory, which are the other build's. Memory is higher by the eight pictures
-that wait to be weighed against.
+Every row marked now is of the encoder as it is, a step finer for each doubling of a block's
+worth, up to four, but for the processor time and memory at 1280x544, which are of the build
+with two steps. Memory is higher by the eight pictures that wait to be weighed against.
 
 On a low-power x86-64 machine with 4 cores, the machine reserved, two seconds of film at
 1280x544 and 1 Mbit/s took Pieria 3.24 and 4.25 s with 47 MiB, and libx265 2.25 and 2.81 s with
@@ -63,3 +62,24 @@ The minute at 1280x544, each line with the hold, the eight pictures' wait and th
 The hold by itself cost the minute 0.2 dB of SSIM at 2.5 Mbit/s (0.99149 to 0.99110) and
 nothing at 1 Mbit/s. Capping a picture at three quarters of the buffer's worst case changed
 twenty seconds of film by 0.00002 of SSIM and none of the clips above.
+
+## Where the rate goes short
+
+The minute at 1280x544 and 1 Mbit/s, by the buffer model: 97 of its 1440 pictures came while the
+buffer was full, and 2.2 Mbit of the 60 that came in were lost there, 3.7 % of the rate. The
+seconds that spent least, 430 to 570 kbit, each followed a key picture at a scene cut, and the
+last three seconds, a quiet scene, spent 740.
+
+The shared control steered to leave less of the buffer full than the nine tenths it starts with,
+tried here and not kept, as the bits it added bought no quality:
+
+| Share of the buffer aimed at | 1 Mbit/s: rate, SSIM | 2.5 Mbit/s: rate, SSIM |
+|---|---|---|
+| 0.9, as it is | -6.2 %, 0.98258 | -2.3 %, 0.99128 |
+| 0.6 | -5.1 %, 0.98214 | -1.3 %, 0.99122 |
+| 0.4 | -4.0 %, 0.98216 | -0.7 %, 0.99115 |
+| 0.2 | -3.3 %, 0.98223 | -0.4 %, 0.99114 |
+| none | -2.7 %, 0.98229 | -0.1 %, 0.99072 |
+| half a buffer owed besides | -1.2 %, 0.98199 | +1.0 %, 0.99029 |
+
+The buffer's least stayed at 19 to 27 % in all of them.

@@ -22,6 +22,19 @@ fn sums_of_differences_are_what_they_say() {
     assert_eq!(pred, [1023, 0, 499]);
 }
 
+#[test]
+fn a_sum_past_the_most_is_past_it_and_any_other_whole() {
+    let a: Vec<u8> = (0..32 * 32).map(|i| (i * 7 % 251) as u8).collect();
+    let b: Vec<u8> = (0..32 * 32).map(|i| (i * 11 % 241) as u8).collect();
+    let whole = sad(a.chunks(32), b.chunks(32), 32);
+    for most in (0..2 * u64::from(whole)).step_by(997) {
+        let sum = sad_within(a.chunks(32), b.chunks(32), 32, most);
+        assert!(sum == whole || (sum < whole && u64::from(sum) > most));
+    }
+    let exact = u64::from(whole);
+    assert_eq!(sad_within(a.chunks(32), b.chunks(32), 32, exact), whole);
+}
+
 /// The Hadamard transform of 8x8 as its matrix says: entry (i, j) is 1 or -1 by the bits i and
 /// j share.
 fn plain(block: &[i16], n: usize, x0: usize, y0: usize) -> u32 {

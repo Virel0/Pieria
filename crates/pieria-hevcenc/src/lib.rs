@@ -6,8 +6,8 @@
 //! coding order. An IDR picture comes where one is asked for; the others are P pictures with up
 //! to three B pictures between them. [`Settings::rate`] is a constant quantiser. Main and
 //! Main 10 profiles: coding units of 8 to 64 samples, every intra mode, merged and searched
-//! motion at quarter samples from one picture a list, transforms of 4 to 32, and the deblocking
-//! filter.
+//! motion at quarter samples from one picture a list, transforms of 4 to 32, the deblocking
+//! filter and sample adaptive offset.
 //!
 //! Threads code rows of coding tree blocks in a wave down each picture and across pictures.
 //! The stream is the same for any number of them.
@@ -20,6 +20,7 @@ mod control;
 mod cu;
 mod deblock;
 mod encoder;
+mod finish;
 mod flow;
 mod hold;
 mod inter;
@@ -35,6 +36,7 @@ mod pixels;
 mod plane;
 mod row;
 mod sample;
+mod sao;
 mod scan;
 #[allow(unsafe_code)]
 mod simd;

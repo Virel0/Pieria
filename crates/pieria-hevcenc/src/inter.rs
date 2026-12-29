@@ -3,9 +3,11 @@
 
 use std::sync::OnceLock;
 
-use crate::cu::Mv;
+use crate::cu::{Motion, Mv};
+use crate::mvpred::Lists;
 use crate::plane::Strip;
 use crate::sample::Sample;
+use crate::simd;
 use crate::tables::{CHROMA_TAPS, LUMA_TAPS};
 
 /// How far past a block's sides its prediction reads, and a little more, so that chroma's
@@ -22,6 +24,8 @@ pub(crate) struct Reference<'a, T> {
     pub(crate) ctu_log2: u32,
     /// The picture's lines of luma.
     pub(crate) lines: usize,
+    /// The pictures it was predicted from itself.
+    pub(crate) lists: Lists,
 }
 
 impl<'a, T: Sample> Reference<'a, T> {
@@ -38,6 +42,45 @@ impl<'a, T: Sample> Reference<'a, T> {
         let strip = self.strips.get(y >> log2).and_then(OnceLock::get);
         let plane = strip.and_then(|s| s.planes.get(p));
         plane.map_or(&[][..], |plane| plane.line((y & ((1 << log2) - 1)) + 1))
+    }
+
+    /// Plane `p` from line `y` on as far as its lines follow each other there, with their
+    /// distance and how many they are: up to `n`, or one above and below the picture, where
+    /// [`Reference::line`] repeats the nearest.
+    #[inline(always)]
+    pub(crate) fn run(&self, p: usize, y: isize, n: usize) -> (&'a [T], usize, usize) {
+        let (lines, log2) = if p == 0 {
+            (self.lines, self.ctu_log2)
+        } else {
+            (self.lines / 2, self.ctu_log2 - 1)
+        };
+        let inside = y.clamp(0, lines as isize - 1) as usize;
+        let within = inside & ((1 << log2) - 1);
+        let count = if inside as isize == y {
+            n.min((1 << log2) - within).min(lines - inside)
+        } else {
+            1
+        };
+        let strip = self.strips.get(inside >> log2).and_then(OnceLock::get);
+        strip
+            .and_then(|s| s.planes.get(p))
+            .map_or((&[], 1, count), |plane| {
+                let from = plane.data.get((within + 1) * plane.stride..);
+                (from.unwrap_or_default(), plane.stride, count)
+            })
+    }
+
+    /// The motion of its block at luma sample (`x`, `y`), a multiple of 16 each: none for an
+    /// intra block.
+    pub(crate) fn motion(&self, [x, y]: [usize; 2]) -> Motion {
+        let strip = self.strips.get(y >> self.ctu_log2).and_then(OnceLock::get);
+        let line = (y & ((1 << self.ctu_log2) - 1)) / 16;
+        let motion = strip.and_then(|strip| {
+            // Lines as long as the picture has blocks of 16 across, the last one in part.
+            let wide = strip.planes.first()?.stride - 2 * crate::plane::PAD;
+            strip.motion.get(line * wide.div_ceil(16) + x / 16)
+        });
+        motion.copied().unwrap_or(Motion::NONE)
     }
 }
 
@@ -126,6 +169,45 @@ pub(crate) fn down<V: Copy + Into<i32>>(
     }
 }
 
+/// A block through a filter across: each line of `out`, `width` samples, by [`across`].
+#[inline(always)]
+pub(crate) fn across_twin<V: Copy + Into<i32>>(
+    lines: &[&[V]],
+    taps: &[i32; 8],
+    shift: u32,
+    width: usize,
+    out: &mut [i16],
+) {
+    for (line, out) in lines.iter().zip(out.chunks_exact_mut(width)) {
+        across(line, taps, shift, out);
+    }
+}
+
+/// A block through a filter down: each line of `out`, `width` samples, by [`down`] from eight
+/// of `lines`, starting at its own.
+#[inline(always)]
+pub(crate) fn down_twin<V: Copy + Into<i32>>(
+    lines: &[&[V]],
+    taps: &[i32; 8],
+    shift: u32,
+    width: usize,
+    out: &mut [i16],
+) {
+    for (lines, out) in lines.array_windows::<8>().zip(out.chunks_exact_mut(width)) {
+        down(lines, taps, shift, out);
+    }
+}
+
+/// The same of the lines another filter left in `from`, `width` numbers each.
+#[inline(always)]
+pub(crate) fn again_twin(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    for (j, out) in out.chunks_exact_mut(width).enumerate() {
+        let line = |k: usize| from.get((j + k) * width..(j + k + 1) * width);
+        let lines: [&[i16]; 8] = std::array::from_fn(|k| line(k).unwrap_or_default());
+        down(&lines, taps, 6, out);
+    }
+}
+
 /// What a block is predicted with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct From<'a, T> {
@@ -169,74 +251,76 @@ impl<T: Sample> From<'_, T> {
         let first = (pad + x as isize + isize::from(mv[0] >> bits) - 3).max(0) as usize;
         let top = y as isize + isize::from(mv[1] >> bits) - 3;
         // The lines the filters read, looked up once.
-        let lines: [&[T]; 73] = std::array::from_fn(|k| {
-            if k >= height + 7 {
-                return &[][..];
+        let mut lines: [&[T]; 73] = [&[]; 73];
+        let mut rest = lines.get_mut(..height + 7).unwrap_or_default();
+        let mut y = top;
+        while !rest.is_empty() {
+            let (data, stride, count) = self.reference.run(self.plane, y, rest.len());
+            let (now, after) = rest.split_at_mut(count.min(rest.len()));
+            let data = data.get(first..).unwrap_or_default();
+            for (line, from) in now.iter_mut().zip(data.chunks(stride)) {
+                *line = from;
             }
-            let line = self.reference.line(self.plane, top + k as isize);
-            line.get(first..).unwrap_or_default()
-        });
-        let line = |k: usize| lines.get(k).copied().unwrap_or_default();
+            (rest, y) = (after, y + count as isize);
+        }
         let (early, late) = (self.depth - 8, 14 - self.depth);
         let (across_taps, down_taps) = (taps(fx), taps(fy));
-        let outs = out.chunks_exact_mut(width).take(height).enumerate();
+        let out = out.get_mut(..width * height).unwrap_or_default();
         match (fx, fy) {
             (0, 0) => {
-                for (j, out) in outs {
-                    let from = line(j + 3).get(3..).unwrap_or_default();
+                for (from, out) in lines.iter().skip(3).zip(out.chunks_exact_mut(width)) {
+                    let from = from.get(3..).unwrap_or_default();
                     for (o, &v) in out.iter_mut().zip(from) {
                         *o = (Into::<i32>::into(v) << late) as i16;
                     }
                 }
             }
             (_, 0) => {
-                for (j, out) in outs {
-                    across(line(j + 3), &across_taps, early, out);
-                }
+                let lines = lines.get(3..).unwrap_or_default();
+                T::across(lines, &across_taps, early, width, out);
             }
             (0, _) => {
-                for (j, out) in outs {
-                    let lines: [&[T]; 8] =
-                        std::array::from_fn(|k| line(j + k).get(3..).unwrap_or_default());
-                    down(&lines, &down_taps, early, out);
-                }
+                let lines = lines.map(|line| line.get(3..).unwrap_or_default());
+                let lines = lines.get(..height + 7).unwrap_or_default();
+                T::down(lines, &down_taps, early, width, out);
             }
             _ => {
                 scratch.resize(width * (height + 7), 0);
-                for (j, to) in scratch.chunks_exact_mut(width).enumerate().take(height + 7) {
-                    across(line(j), &across_taps, early, to);
-                }
-                for (j, out) in outs {
-                    let lines: [&[i16]; 8] = std::array::from_fn(|k| {
-                        scratch
-                            .get((j + k) * width..(j + k + 1) * width)
-                            .unwrap_or_default()
-                    });
-                    down(&lines, &down_taps, 6, out);
-                }
+                T::across(&lines, &across_taps, early, width, scratch);
+                simd::down_again(simd::level(), scratch, &down_taps, width, out);
             }
         }
     }
 }
 
+/// The middle of what predictions at 14 bits reach. Filtered both ways one can come to 33,247,
+/// which 16 bits don't hold, and wraps there; none is below -16,880. So this much off, wrapping
+/// again, gives each exactly.
+const MIDDLE: i16 = 1 << 13;
+
 /// The samples of `depth` bits of a block predicted from one picture, `from` at 14 bits
 /// (8.5.3.3.4.2).
 pub(crate) fn one(from: &[i16], depth: u32, out: &mut [u16]) {
-    // Within 16 bits: a prediction at 14 bits is under 24512 either way.
-    let shift = 14 - depth;
-    let (round, most) = (1i16 << (shift - 1), ((1i32 << depth) - 1) as i16);
+    // Within 16 bits: a sum past them saturates, and is clipped all the same.
+    let (shift, most) = (14 - depth, ((1i32 << depth) - 1) as i16);
+    let round = MIDDLE + (1 << (shift - 1));
     for (o, &v) in out.iter_mut().zip(from) {
-        *o = (v.saturating_add(round) >> shift).clamp(0, most) as u16;
+        let sum = v.wrapping_sub(MIDDLE).saturating_add(round);
+        *o = (sum >> shift).clamp(0, most) as u16;
     }
 }
 
 /// The samples of a block predicted from two pictures: the mean of `a` and `b`.
 pub(crate) fn two(a: &[i16], b: &[i16], depth: u32, out: &mut [u16]) {
-    // Within 16 bits: half the sum first, which rounds the same as the whole sum does.
-    let shift = 14 - depth;
-    let (round, most) = (1i16 << (shift - 1), ((1i32 << depth) - 1) as i16);
+    let (shift, most) = (15 - depth, ((1i32 << depth) - 1) as i16);
+    let round = 2 * MIDDLE + (1 << (shift - 1));
     for (o, (&a, &b)) in out.iter_mut().zip(a.iter().zip(b)) {
-        let half = (a >> 1) + (b >> 1) + (a & b & 1);
-        *o = (half.saturating_add(round) >> shift).clamp(0, most) as u16;
+        let sum = a
+            .wrapping_sub(MIDDLE)
+            .saturating_add(b.wrapping_sub(MIDDLE));
+        *o = (sum.saturating_add(round) >> shift).clamp(0, most) as u16;
     }
 }
+
+#[cfg(test)]
+mod tests;

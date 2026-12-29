@@ -5,8 +5,8 @@ use super::motion::{apart, vector_bits};
 use super::{Block, Coding};
 use crate::cu::{Cell, Cu, Motion, Mv, Pred};
 use crate::inter::{From, Reach, one, two};
-use crate::mvpred::{merge, predictors};
-use crate::params::{Kind, MERGE_MOST};
+use crate::mvpred::{Past, merge, predictors};
+use crate::params::{Kind, MERGE_MOST, PAST_LIST};
 use crate::pixels::{residual, satd, worst};
 use crate::sample::Sample;
 use crate::trial::{Trial, transform_block};
@@ -49,6 +49,24 @@ impl<T: Sample> Coding<'_, T> {
                 _ => one(second, depth, recon),
             }
         }
+    }
+
+    /// The vector into list `list` for the block of `n` luma samples at `at` that another
+    /// picture's motion gives.
+    fn past(&self, list: usize, at: [usize; 2], n: usize) -> Option<Mv> {
+        let from = if self.pic.lists.kind == Kind::B {
+            PAST_LIST
+        } else {
+            0
+        };
+        let reference = self.refs.get(from).copied().flatten()?;
+        let past = Past {
+            lists: reference.lists,
+            motion: &|at| reference.motion(at),
+            size: self.pic.shape.coded,
+            ctu_log2: self.pic.shape.ctu_log2,
+        };
+        past.vector(&self.pic.lists, list, at, n)
     }
 
     /// Codes what the prediction in the trial second in `pair` leaves of `block`, as transform
@@ -132,7 +150,8 @@ impl<T: Sample> Coding<'_, T> {
         let candidates = {
             let row = &*self.row;
             let cell = |x: isize, y: isize| -> Cell { row.cell(x, y) };
-            merge(&lists, &cell, at, n, usize::from(MERGE_MOST))
+            let past = |list: usize| self.past(list, at, n);
+            merge(&lists, &cell, &past, at, n, usize::from(MERGE_MOST))
         };
         // Each candidate that differs from those before it, skipped; the best one's index.
         let mut best = None;
@@ -220,7 +239,8 @@ impl<T: Sample> Coding<'_, T> {
             let two = {
                 let row = &*self.row;
                 let cell = |x: isize, y: isize| -> Cell { row.cell(x, y) };
-                predictors(&lists, &cell, at, n, list)
+                let past = |list: usize| self.past(list, at, n);
+                predictors(&lists, &cell, &past, at, n, list)
             };
             let [first, second] = two;
             let mut starts: Vec<Mv> = two.to_vec();

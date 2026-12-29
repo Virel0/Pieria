@@ -4,19 +4,37 @@ use crate::sample::Sample;
 use crate::simd;
 
 /// The sum of absolute differences of two blocks `width` across, given as their lines.
+#[cfg(any(test, feature = "kernels"))]
 #[inline(always)]
 pub(crate) fn sad<'a, T: Sample>(
     a: impl Iterator<Item = &'a [T]>,
     b: impl Iterator<Item = &'a [T]>,
     width: usize,
 ) -> u32 {
+    sad_within(a, b, width, u64::MAX)
+}
+
+/// The sum of absolute differences of two blocks `width` across, given as their lines, or any
+/// sum past `most` if it is past it.
+#[inline(always)]
+pub(crate) fn sad_within<'a, T: Sample>(
+    a: impl Iterator<Item = &'a [T]>,
+    b: impl Iterator<Item = &'a [T]>,
+    width: usize,
+    most: u64,
+) -> u32 {
     let at = simd::level();
-    a.zip(b)
-        .map(|(a, b)| {
-            let (a, b) = (a.get(..width), b.get(..width));
-            a.zip(b).map_or(0, |(a, b)| T::apart(at, a, b))
-        })
-        .sum()
+    let mut sum = 0;
+    for (y, (a, b)) in a.zip(b).enumerate() {
+        if let (Some(a), Some(b)) = (a.get(..width), b.get(..width)) {
+            sum += T::apart(at, a, b);
+        }
+        // Asked every eight lines, as asking takes time too.
+        if y % 8 == 7 && u64::from(sum) > most {
+            break;
+        }
+    }
+    sum
 }
 
 /// The sum of the absolute differences of two lines, as long as the shorter.

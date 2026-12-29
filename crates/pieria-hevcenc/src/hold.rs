@@ -40,7 +40,7 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
     let finer = finer.copied().unwrap_or(0);
     hold.qp = hold.qp.saturating_sub(finer);
     let columns = pic.shape.columns();
-    let (mut bits, mut done) = (row.coder.bits(), column as u64);
+    let (mut bits, mut done) = (row.bits(), column as u64);
     for up in 1..=r {
         let known = (column + up + 1).min(columns);
         let last = pic

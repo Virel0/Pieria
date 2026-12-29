@@ -55,15 +55,27 @@ fn rounded<const N: usize>(sums: &[i32; N], shift: u32, to: &mut [i16; N]) {
 }
 
 /// The forward transform of a block of `N` lines of `N`: down its columns, then along its
-/// lines, in place.
+/// lines, in place. `H` is half of `N`. The basis functions read the same from both ends, the
+/// odd ones but for their sign, so down the columns half the products do, with the sums and the
+/// differences of the block's outer lines and the ones within them.
 #[inline(always)]
-fn forward_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+fn forward_n<const N: usize, const H: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     let log2 = N.ilog2();
     let (lines, between) = (block.as_chunks_mut::<N>().0, scratch.as_chunks_mut::<N>().0);
-    // Each line of the result is the lines of the block, each times one number.
-    for (to, function) in between.iter_mut().zip(basis::<N>()) {
+    let mut folded = [[[0i16; N]; H]; 2];
+    let [sums, differences] = &mut folded;
+    let pairs = lines.iter().zip(lines.iter().take(N).rev());
+    for ((s, d), (a, b)) in sums.iter_mut().zip(differences).zip(pairs) {
+        for ((s, d), (&a, &b)) in s.iter_mut().zip(d).zip(a.iter().zip(b)) {
+            // A residual has far fewer bits than would overflow.
+            (*s, *d) = (a.wrapping_add(b), a.wrapping_sub(b));
+        }
+    }
+    // Each line of the result is those lines, each times one number.
+    let halves = folded.iter().cycle();
+    for ((to, function), half) in between.iter_mut().zip(basis::<N>()).zip(halves) {
         let mut sums = [0i32; N];
-        for (line, &by) in lines.iter().zip(function) {
+        for (line, &by) in half.iter().zip(function) {
             add_scaled(&mut sums, line, by);
         }
         rounded(&sums, log2 + depth - 9, to);
@@ -115,10 +127,10 @@ pub(crate) fn matrix(n: usize) -> impl Iterator<Item = &'static [i16; 32]> {
 }
 
 /// The inverse transform (8.6.4.2) of a block of `N` lines of `N`: down its columns, then
-/// along its lines, in place. Lines and columns of zeros, which most blocks end in, are passed
-/// over.
+/// along its lines, in place, `H` half of `N`. Lines and columns of zeros, which most blocks
+/// end in, are passed over.
 #[inline(always)]
-fn inverse_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+fn inverse_n<const N: usize, const H: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     let (lines, between) = (block.as_chunks_mut::<N>().0, scratch.as_chunks_mut::<N>().0);
     // How many lines hold coefficients, and how many columns.
     let filled = |line: &&[i16; N]| line.iter().any(|&c| c != 0);
@@ -133,20 +145,41 @@ fn inverse_n<const N: usize>(depth: u32, block: &mut [i16], scratch: &mut [i16])
             .map_or(0, |last| last + 1)
     };
     let across = lines.iter().take(used).map(width).max().unwrap_or(0);
-    for (y, to) in between.iter_mut().enumerate().take(N) {
-        let mut sums = [0i32; N];
-        for (line, function) in lines.iter().zip(basis::<N>()).take(used) {
+    // The basis functions read the same from both ends, the odd ones but for their sign: the
+    // even ones' sum plus the odd ones' is the first half, and less them the other, backwards.
+    for y in 0..H {
+        let mut halves = [[0i32; N]; 2];
+        for (k, (line, function)) in lines.iter().zip(basis::<N>()).take(used).enumerate() {
             let by = function.get(y).copied().unwrap_or(0);
-            add_scaled(&mut sums, line, by);
+            if let Some(half) = halves.get_mut(k & 1) {
+                add_scaled(half, line, by);
+            }
         }
-        rounded(&sums, 7, to);
+        let [even, odd] = halves;
+        for (y, sign) in [(y, 1), (N - 1 - y, -1)] {
+            let mut sums = even;
+            for (s, o) in sums.iter_mut().zip(odd) {
+                *s += sign * o;
+            }
+            if let Some(to) = between.get_mut(y) {
+                rounded(&sums, 7, to);
+            }
+        }
     }
     for (to, from) in lines.iter_mut().zip(between.iter()).take(N) {
-        let mut sums = [0i32; N];
-        for (&by, function) in from.iter().zip(basis::<N>()).take(across) {
-            if by != 0 {
-                add_scaled(&mut sums, function, by);
+        let mut halves = [[0i32; H]; 2];
+        for (k, (&by, function)) in from.iter().zip(basis::<N>()).take(across).enumerate() {
+            if let (Some(half), Some(function)) = (halves.get_mut(k & 1), function.first_chunk()) {
+                add_scaled::<H>(half, function, by);
             }
+        }
+        let [even, odd] = halves;
+        let mut sums = [0i32; N];
+        for (s, (e, o)) in sums.iter_mut().zip(even.iter().zip(odd)) {
+            *s = e + o;
+        }
+        for (s, (e, o)) in sums.iter_mut().rev().zip(even.iter().zip(odd)) {
+            *s = e - o;
         }
         rounded(&sums, 20 - depth, to);
     }
@@ -161,10 +194,10 @@ pub(crate) fn forward(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i1
 #[inline(always)]
 pub(crate) fn forward_twin(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     match n {
-        4 => forward_n::<4>(depth, block, scratch),
-        8 => forward_n::<8>(depth, block, scratch),
-        16 => forward_n::<16>(depth, block, scratch),
-        _ => forward_n::<32>(depth, block, scratch),
+        4 => forward_n::<4, 2>(depth, block, scratch),
+        8 => forward_n::<8, 4>(depth, block, scratch),
+        16 => forward_n::<16, 8>(depth, block, scratch),
+        _ => forward_n::<32, 16>(depth, block, scratch),
     }
 }
 
@@ -172,10 +205,10 @@ pub(crate) fn forward_twin(n: usize, depth: u32, block: &mut [i16], scratch: &mu
 /// in place.
 pub(crate) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     match n {
-        4 => inverse_n::<4>(depth, block, scratch),
-        8 => inverse_n::<8>(depth, block, scratch),
-        16 => inverse_n::<16>(depth, block, scratch),
-        _ => inverse_n::<32>(depth, block, scratch),
+        4 => inverse_n::<4, 2>(depth, block, scratch),
+        8 => inverse_n::<8, 4>(depth, block, scratch),
+        16 => inverse_n::<16, 8>(depth, block, scratch),
+        _ => inverse_n::<32, 16>(depth, block, scratch),
     }
 }
 
@@ -233,11 +266,13 @@ impl Quantiser {
             .get((self.qp % 6) as usize)
             .copied()
             .unwrap_or(0);
-        let scale = i64::from(16 * scale) << (self.qp / 6);
-        let shift = self.depth + n.ilog2() - 5;
-        let round = 1 << (shift - 1);
+        // The step is `16 * scale << qp / 6` and the sum is shifted down: together a shift one
+        // way or the other, and either keeps within 32 bits.
+        let up = 4 + (self.qp / 6) as i32 - (self.depth + n.ilog2() - 5) as i32;
+        let (up, down) = (up.max(0) as u32, (-up).max(0) as u32);
+        let round = (1 << down) >> 1;
         for c in block.iter_mut().take(n * n) {
-            let value = (i64::from(*c) * scale + round) >> shift;
+            let value = ((i32::from(*c) * scale + round) >> down) << up;
             *c = value.clamp(-32768, 32767) as i16;
         }
     }
