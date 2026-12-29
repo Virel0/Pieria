@@ -40,9 +40,14 @@ const STREAMS: [(&str, [u32; 2], u8); 15] = [
     ("hevc-main10-176x144.h265", [176, 144], 10),
 ];
 
-/// H.264 streams with pictures missing, for which others stand in: several with five references, and
-/// one with a single reference.
-const LOST: [&str; 2] = ["h264-gaps-176x144.h264", "h264-lost-176x144.h264"];
+/// H.264 streams with pictures missing, for which the one before them stands in, and the pictures they
+/// decode to. With a single reference those are ffmpeg's. With five they're ffmpeg's of the stream with
+/// the missing pictures written out (`tests/files/fill-gap.py`): of the stream as it is, ffmpeg's differ
+/// by a few samples after the gap, where H.264 leaves them undefined (`docs/decisions/gpu-vaapi.md`).
+const LOST: [(&str, &str); 2] = [
+    ("h264-gaps-176x144.h264", "h264-gaps-filled-176x144.crc"),
+    ("h264-lost-176x144.h264", "h264-lost-176x144.crc"),
+];
 
 /// A test file: this crate's (`tests/files/make.sh`), or else `pieria-gpu`'s or `pieria-vaapi`'s.
 fn test_file(name: &str) -> PathBuf {
@@ -98,13 +103,12 @@ fn decoding_without_nvidias_driver_says_it_is_unavailable() {
     }
 }
 
-/// Checks that the pictures of each stream of `names` are those ffmpeg's own decoder puts out, bit for
-/// bit, in its order: 8-bit streams as NV12, 10-bit ones as P010.
-fn assert_as_ffmpeg(names: &[&'static str]) {
+/// Checks that the pictures of each stream are those whose checksums its other file holds, ffmpeg's own
+/// decoder's, bit for bit, in its order: 8-bit streams as NV12, 10-bit ones as P010.
+fn assert_as_ffmpeg(streams: &[(&str, &str)]) {
     let mut wrong = Vec::new();
-    for &name in names {
-        let (stem, _) = name.rsplit_once('.').unwrap();
-        let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{stem}.crc")))
+    for &(name, checksums) in streams {
+        let expected: Vec<u32> = std::fs::read_to_string(test_file(checksums))
             .unwrap()
             .lines()
             .map(|line| u32::from_str_radix(line, 16).unwrap())
@@ -120,13 +124,19 @@ fn assert_as_ffmpeg(names: &[&'static str]) {
 #[test]
 #[ignore = "needs an NVIDIA GPU and driver"]
 fn decodes_every_picture_as_ffmpeg_does() {
-    assert_as_ffmpeg(&STREAMS.map(|(name, _, _)| name));
+    let checksums = STREAMS.map(|(name, _, _)| format!("{}.crc", name.rsplit_once('.').unwrap().0));
+    let streams: Vec<(&str, &str)> = STREAMS
+        .iter()
+        .zip(&checksums)
+        .map(|((name, _, _), checksums)| (*name, checksums.as_str()))
+        .collect();
+    assert_as_ffmpeg(&streams);
 }
 
 /// Run apart from the others, as these streams aren't whole.
 #[test]
 #[ignore = "needs an NVIDIA GPU and driver"]
-fn stands_in_for_lost_pictures_as_ffmpeg_does() {
+fn repeats_the_picture_before_lost_ones() {
     assert_as_ffmpeg(&LOST);
 }
 

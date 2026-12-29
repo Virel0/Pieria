@@ -20,10 +20,17 @@ bits. Kept on the GPU, their pictures equal those read out.
 - **NVDEC reads the slice headers itself**, so Pieria gives it no reference lists or weights for H.264.
 - **One surface can't stand for several stored frames.** On 2026-12-29 two H.264 streams with pictures
   lost ran on the GPU, each frame inferred for the gap named with the surface of the picture before it.
-  With one reference frame all 11 pictures were exact. With five, where a picture's stored frames named
+  With one reference frame all 11 pictures were ffmpeg's. With five, where a picture's stored frames named
   one surface up to five times, NVDEC gave status 9 (an error it concealed). So each inferred frame now
   has a surface of its own, into which NVDEC decodes a P picture whose macroblocks are all skipped: the
-  picture before it, sample for sample. Pieria's own H.264 decoder and ffmpeg's both decode that picture
-  so; it has yet to run on the GPU.
+  picture before it, sample for sample.
+- **Decoded so, both streams come out exact.** The second's pictures after the gap are ffmpeg's of the same
+  stream with the three missing pictures written out (`tests/files/fill-gap.py`). ffmpeg's of the stream
+  as it is differ from them in 48 to 102 of 38,016 samples, by 8 at most: H.264 leaves those pictures
+  undefined, and the other GPU routes differ from ffmpeg there too (`vaapi-decode.md`).
+- **An H.265 list may name one picture twice.** Where a picture is missing the front end names the nearest
+  one decoded instead (`gpu-hevc-decode.md`), at times twice in a list. A stream of 23 pictures, its second
+  dropped, decoded without an error. Six pictures after the loss differ from the processor's decoder, which
+  has mid-grey there; the GPU's are the nearer to the whole stream's, by 2 to 10 dB. The rest are the same.
 
 The health check before and after each batch found nothing.

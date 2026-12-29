@@ -56,3 +56,11 @@ ffmpeg -hide_banner -loglevel error -y -bitexact -i whole.h264 -c copy \
 rm whole.h264
 ffmpeg -hide_banner -loglevel error -i h264-lost-176x144.h264 -fps_mode passthrough \
   -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > h264-lost-176x144.crc
+
+# What `pieria-vaapi`'s h264-gaps-176x144 decodes to where each picture missing after its fourth is the
+# one before it: ffmpeg's pictures of the stream with those three written out, without them. ffmpeg's
+# own of the stream as it is differ by a few samples from the fifth on, which H.264 leaves undefined.
+python3 fill-gap.py ../../../pieria-vaapi/tests/files/h264-gaps-176x144.h264 filled.h264
+ffmpeg -hide_banner -loglevel error -i filled.h264 -fps_mode passthrough -pix_fmt nv12 \
+  -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' | sed 5,7d > h264-gaps-filled-176x144.crc
+rm filled.h264
