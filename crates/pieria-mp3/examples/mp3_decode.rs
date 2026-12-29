@@ -1,5 +1,5 @@
 //! Decodes a raw MP3 file's frames to `f32le` on standard output, interleaved, without gapless
-//! trimming: `cargo run --example decode -- FILE > out.raw`.
+//! trimming: `cargo run --example mp3_decode -- FILE > out.raw`.
 
 use std::io::Write;
 

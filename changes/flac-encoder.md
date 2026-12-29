@@ -5,7 +5,7 @@
   container, with fixed and linear predictors, stereo decorrelation, wasted bits and partitioned
   Rice coding, at levels 0 to 8 (5 by default). `file_header` writes a file's STREAMINFO, tags
   and padding, `codec_private` a container track's setup, and `finish` the final STREAMINFO
-  with the MD5 of the audio. Its `encode` example turns raw PCM into a FLAC file.
+  with the MD5 of the audio. Its `flac_encode` example turns raw PCM into a FLAC file.
 
 ### Changed
 

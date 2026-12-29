@@ -1,8 +1,8 @@
 //! Decodes the first ALAC track of an MP4 or Matroska file to `s32le` on standard output,
 //! interleaved, each sample shifted up to 32 bits as ffmpeg's `-f s32le` gives it, without
-//! cutting to an edit list: `cargo run --release --example decode -- FILE [threads N] > out.raw`.
-//! Frames decode on as many threads as `Threads::default` gives, or `N`, while a thread of its
-//! own reads them.
+//! cutting to an edit list:
+//! `cargo run --release --example alac_decode -- FILE [threads N] > out.raw`. Frames decode on as
+//! many threads as `Threads::default` gives, or `N`, while a thread of its own reads them.
 
 use std::io::Write;
 use std::ops::ControlFlow;
