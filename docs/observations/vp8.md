@@ -9,11 +9,13 @@ ffmpeg (`-c:v vp8` and `-c:v libvpx`).
 ## Streams and counts
 
 - **The official test vectors:** all 872 pictures of the 18 streams match their MD5s.
-- **Crafted:** 300 streams of random but valid symbols from the crate's test writer: every
-  macroblock mode, split vectors, both loop filters, segments, several partitions, sign biases,
-  golden and alternate copies, hidden frames and new sizes at key frames. 296 are the same as
-  libvpx's decoder gives. The other four hold vectors far outside the frame or coefficients that
-  overflow, and there Pieria agrees with ffmpeg's decoder. 20 of the streams are kept as tests.
+- **Crafted:** streams of random but valid symbols from the crate's test writer: every macroblock
+  mode, split vectors, both loop filters, segments, several partitions, sign biases, golden and
+  alternate copies, hidden frames and new sizes at key frames. Of 300 streams of 12 frames, 296 are the
+  same as libvpx's decoder gives, on one thread and on five. The other four hold vectors far outside
+  the frame or coefficients that overflow. Without segments and copies, where the two decoders
+  differ from each other (below), 1,000 of 1,000 are the same as ffmpeg's decoder gives. 20 streams are
+  kept as tests.
 - **Encoder-made:** libvpx's encoder through ffmpeg in one and two passes, good and realtime,
   one to eight partitions, versions 0 to 3, sizes down to 1x1 and odd ones.
 
@@ -31,7 +33,8 @@ ffmpeg (`-c:v vp8` and `-c:v libvpx`).
 - **Both copies at once.** Where a frame copies golden to alternate and alternate to golden,
   libvpx makes the alternate copy first and the golden frame then takes the new alternate one.
   ffmpeg's decoder swaps them. Pieria does as libvpx does.
-- **A copy flag of 3** is reserved, and is read as no copy.
+- **A copy flag of 3** is reserved, and is read as no copy. libvpx hands on fewer frames of a stream that
+  has one.
 
 ## Where the text is wrong
 
