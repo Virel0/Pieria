@@ -62,6 +62,8 @@ pub enum Codec {
     WavPack,
     /// Monkey's Audio.
     Ape,
+    /// Musepack.
+    Musepack,
     /// Uncompressed PCM.
     Pcm,
     /// SubRip text subtitles.

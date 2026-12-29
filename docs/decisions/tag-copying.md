@@ -3,7 +3,8 @@ Melete's `-map_metadata 0` has ffmpeg copy them, for every target (`flac`, `alac
 tags given with `--tag` follow them and win for the same name. `pieria_probe::tags::read` reads
 them, named as ffmpeg's demuxers name them (`docs/observations/tag-copying.md`): Vorbis comments
 of FLAC files and of an Ogg file's first stream (Vorbis, Opus or FLAC), the ID3v2 tag at an MP3
-file's start (versions 2.2, 2.3 and 2.4, written from id3.org's documents), the APE tag at a Monkey's Audio file's end
+file's start (versions 2.2, 2.3 and 2.4, written from id3.org's documents), the APE tag at a Monkey's Audio
+or Musepack file's end
 (`docs/observations/ape-tags.md`), and an MP4 file's
 metadata items (`pieria_mp4::items`, Apple's QuickTime File Format), each with ffmpeg's renamings
 and quirks as observed: repeated Vorbis names joined by `;`, ID3v2.3's year and day as one date,

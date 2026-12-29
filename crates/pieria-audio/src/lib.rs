@@ -28,6 +28,7 @@
 //!   hybrid Matroska tracks with the correction blocks their blocks carry, and both lossy where
 //!   there's no correction.
 //! - **Monkey's Audio** (`pieria-ape`): its own files, from version 3.93 on.
+//! - **Musepack** (`pieria-mpc`): its own files, of stream versions 7 and 8.
 //! - **TrueHD** (`pieria-truehd`): raw, and in Matroska, MP4 and Blu-ray transport streams
 //!   (beside the AC-3 stream that shares its packets); its presentation of up to eight
 //!   channels, the bed of a stream with Dolby Atmos.
@@ -172,6 +173,7 @@ fn choose<S: Source + ?Sized>(
             Native::Aac => Codec::Aac,
             Native::WavPack => Codec::WavPack,
             Native::Ape => Codec::Ape,
+            Native::Musepack => Codec::Musepack,
             Native::TrueHd => Codec::TrueHd,
         };
         return Ok((Chosen::Native(native), codec));
@@ -205,6 +207,7 @@ fn choose<S: Source + ?Sized>(
         | Codec::Alac
         | Codec::WavPack
         | Codec::Ape
+        | Codec::Musepack
         | Codec::TrueHd => true,
         // DTS is left to the frames: the core's extensions, lossless audio and DTS Express
         // (LBR alone) decode where `pieria_dts` decodes them, and a frame with what it doesn't
@@ -300,6 +303,7 @@ impl Chosen {
             | Container::Aiff
             | Container::WavPack
             | Container::Ape
+            | Container::Musepack
             | Container::Mp3
             | Container::Adts
             | Container::Ac3

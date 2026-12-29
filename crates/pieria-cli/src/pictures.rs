@@ -224,6 +224,7 @@ pub(crate) fn run(path: &OsString, stream: Option<usize>, dir: &OsString) -> Res
         | Container::Aiff
         | Container::WavPack
         | Container::Ape
+        | Container::Musepack
         | Container::Mp3
         | Container::Adts
         | Container::Ac3

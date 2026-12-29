@@ -26,6 +26,8 @@ to do; the differences that remain are listed after them.
 - **Ogg:** the last granule position over the rate; for Opus that counts the pre-skip in.
 - **AVI:** the stream header's length in its ticks.
 - **FLAC, WAV, AIFF, WavPack, Monkey's Audio and TrueHD files:** the file's duration.
+- **Musepack files:** the file's duration in whole packets, rounded down, a frame of 1152 samples
+  each in stream version 7 and mostly 64 frames in version 8, so a file of 3.0 s has 1.67 s.
 
 ## Where Pieria differs
 
