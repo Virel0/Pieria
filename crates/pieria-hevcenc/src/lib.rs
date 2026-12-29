@@ -12,7 +12,7 @@
 //! Threads code rows of coding tree blocks in a wave down each picture and across pictures.
 //! The stream is the same for any number of them.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod analyse;
 mod cabac;
@@ -22,6 +22,9 @@ mod encoder;
 mod flow;
 mod inter;
 mod intra;
+#[cfg(feature = "kernels")]
+#[doc(hidden)]
+pub mod kernels;
 mod mvpred;
 mod params;
 mod picture;
@@ -30,6 +33,8 @@ mod plane;
 mod row;
 mod sample;
 mod scan;
+#[allow(unsafe_code)]
+mod simd;
 mod syntax;
 mod tables;
 mod transform;

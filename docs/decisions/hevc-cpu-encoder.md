@@ -64,6 +64,45 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
   neighbours there. That took 30 % less time than reading each of sixteen places through the
   filters, for 0.3 % more bits. A grid of 63 far starting places saved 1.5 % of one excerpt's bytes and
   none of another's, so the search isn't what the excerpts lack.
+- **A block of 16 is searched once** for its units of 16 and of 8, when one first asks: a unit of
+  8 with a search of its own took an eighth more instructions for 1.4 % fewer bits. Units of 32
+  and 64 are searched for themselves; giving them their corners' vectors saved 4 % more for
+  2.1 %, which wasn't taken. A P picture's vector isn't predicted a second time for its exact
+  cost, as there is nothing to weigh it against.
+- **Choosing by Hadamard sums before coding in full was tried and left out.** In predicted
+  pictures a first pass chose each block's way and whether to split it by what luma predictions
+  leave after a Hadamard transform, with the picture's own samples for the ones not
+  reconstructed yet, and a second pass coded the units chosen once. It ran in a third of the
+  instructions and took 75 % more bits: a merged block of 64 that leaves little on average was
+  taken whole though it leaves much in places. Held to a quarter and an eighth of that average
+  it took 16 % more bits and more instructions than coding in full, as nothing then stops the
+  searches early. A measure that looks at a block's worst part is what it lacks.
+- **The transforms** add whole lines times one 16-bit number down the columns and sum 16-bit
+  products along the lines, in plain Rust that compilers turn into vector code, and pass over
+  lines and columns of zeros: a fifth fewer instructions on aarch64 and 15 % less time on
+  x86-64, for the same bytes.
+- **Inner loops are plain Rust shaped for the compiler's vector code, and timed one by one**
+  by the `kernels` example. Interpolation down a block sums its eight lines place by place;
+  predictions are rounded, averaged and added within 16 bits and levels worked out in 32, as
+  x86-64's baseline instructions have no minimum, maximum or product for wider lanes. Kernels
+  written by hand for interpolation lost to these by 2 to 3 times on both machines.
+- **Vector code by hand** (`simd.md`), each with a twin, a test and a place in the
+  `hevcenc_simd` fuzz target, only where the benchmark showed a gain: Hadamard sums of 8x8
+  differences in 16-bit lanes with NEON and SSE4.1 (2.5 and 6 times the twin's speed), and on
+  x86-64 sums of absolute differences by 16 bytes and the forward transform as sums of
+  products added in pairs (3 times). The same code compiled a second time for SSE4.1 gained
+  the transforms nothing, and summing a block's differences inside one such function no more
+  than line by line.
+- **A block's quarters aren't tried where its worst part is predicted well:** where the 8x8
+  samples that a prediction from another picture leaves most of leave under a fifth of a
+  quantiser's step a sample after a Hadamard transform. That saved 7 % of the instructions for
+  1.2 % more bits; half as high again a threshold 13 % for 2.7 %, twice 19 % for 4.7 %. The same
+  measure used to leave out the intra mode cost 7 % of bits for 9 % of instructions, and to
+  leave out the vector search 2.7 % for 9 %; coding the intra mode in full only where its
+  Hadamard cost is under the inter one's saved 3.6 % for 0.6 %. None of the three was taken.
+- **The plane half a sample both ways is made only when needed:** the fractional search tries
+  half samples across and down first, and makes the costliest of its four planes only if one
+  does better than the whole sample. 4 % fewer instructions for 0.8 % more bits.
 - **Threads: a wave of rows down each picture and across pictures,** as in `pieria-h264enc`. A
   row codes a coding tree block once the row above is two ahead, as wavefronts need, and starts
   once the pictures it is predicted from are filtered one row past its own, which bounds how far
@@ -103,29 +142,29 @@ that order. The host apps keep ffmpeg until it passes the speed rule. Finer choi
 - **Memory** is the pictures in work, at most six with the pictures they are predicted from: for
   each its planes, its rows' strips and, while a row is coded, that row's buffers. It came to 43
   to 56 MiB at 1280x544 and 100 MiB at 1920x816, on 12 threads.
-- **Known weakness:** without key pictures, quality falls over a long run of skipped units: a made
-  clip of 600 pictures of 64x48 went from 36 to 31 dB at quantiser 32. The film excerpts, of 48
-  pictures, don't show it. Its cause isn't found yet.
+- **Quality falls a little over a long run without key pictures,** as a constant quantiser has
+  it: a made clip of 600 pictures of 64x48 at quantiser 32 went from 36.4 dB to 33.2 over its last
+  hundred pictures, and libx265 at the same constant quantiser from 38.9 to 36.0. The key picture
+  is coded finer than what follows, and each picture keeps what the one before lost wherever
+  mending it costs more than it gains. No fault was found; the jobs have a key picture every six
+  seconds.
 - **Not guarded:** a level's limit on a picture's bits, which a constant quantiser can't promise.
-- **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder.md`): on four film excerpts
-  at 1280x544 it takes 0.8 % fewer bits than libx265 `veryfast` at the same SSIM, between 17.6 %
-  fewer and 22.1 % more, with about a seventh of its memory. It takes 0.9 to 2.0 times the wall
-  time on aarch64 with 12 threads, and 3.5 to 4.5 times on a low-power x86-64 machine with 4, so
-  the speed rule isn't met.
+- **Where it stands** (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-kernels.md`): on four film
+  excerpts at 1280x544 it takes 2.6 % more bits than libx265 `veryfast` at the same SSIM, between
+  16.5 % fewer and 24.9 % more, with about a seventh of its memory. On aarch64 with 12 threads
+  it takes 0.4 to 1.1 times the wall time, and 1.4 times at 1920x816; on a low-power x86-64
+  machine with 4 it takes 1.4 to 1.9 times, so the speed rule isn't met there. What makes the
+  excerpt from 700 seconds a quarter worse than the others hasn't been looked for.
 - **What comes next,** in order. Bit-rate control: the rate control moved to `pieria-videnc` and
   given this encoder's factors, quantiser deltas in the stream, the look ahead for runs, scene
   cuts and costs; the hard part is a look ahead both encoders can read, and holding a cap
-  within a picture when rows are coded apart. Speed: vector code with safe twins for the
-  Hadamard sums, the sums of differences, the transforms and the interpolation filters, which
-  took about 70 % of the time in a profile; a look-ahead vector to start searches from; fewer trials at the sizes
-  that seldom win; and waking only the threads that have work, as twelve threads do 6.5 times
-  one's work now. `pieria-h264enc` codes the same excerpt in a thirtieth of the instructions,
-  and libx265 in a fifth, so most of the way is in trying less: this encoder codes up to five
-  ways in full for every unit at four sizes, where a Hadamard sum could choose among them
-  first. The hard part is the low-power machine, which is 4 times off with no vector
-  code beyond the compiler's. Then the tools above that pay, sample adaptive offset and
-  vectors from the picture before first; the `medium` job with a constant-quality mode, HDR
-  colour description and mastering messages; and the command line.
+  within a picture when rows are coded apart. Speed on x86-64, where a third of the time is
+  still interpolation: the second pass of a block filtered both ways is three times slower
+  there than the first, and no step tried since gained 3 %; a look-ahead vector to start
+  searches from; and fewer sizes tried, which the bits allow little of now. Then the tools
+  above that pay, sample adaptive offset and vectors from the picture before first; the
+  `medium` job with a constant-quality mode, HDR colour description and mastering messages;
+  and the command line.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
 apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own

@@ -7,7 +7,7 @@ use crate::cu::{Cell, Cu, Motion, Mv, Pred};
 use crate::inter::{From, Reach, one, two};
 use crate::mvpred::{merge, predictors};
 use crate::params::{Kind, MERGE_MOST};
-use crate::pixels::{residual, satd};
+use crate::pixels::{residual, satd, worst};
 use crate::sample::Sample;
 use crate::trial::{Trial, quantisers, transform_block};
 
@@ -58,6 +58,16 @@ impl<T: Sample> Coding<'_, T> {
         let depth = self.pic.shape.depth;
         let [luma_q, chroma_q] = quantisers(self.pic.header.qp, depth, false);
         let trial = &mut pair[1];
+        if let (Some(source), Some(pred)) = (self.pic.source.planes.first(), trial.recon.first()) {
+            let s = &mut self.row.scratch;
+            residual(
+                source.lines_from(at[0], at[1]),
+                pred,
+                n,
+                &mut s.work.residual,
+            );
+            trial.worst = worst(&s.work.residual, n, depth == 8);
+        }
         let mut cbf = [0u8; 3];
         let units: &[[usize; 2]] = if n == 64 {
             &[[0, 0], [1, 0], [0, 1], [1, 1]]
@@ -152,6 +162,11 @@ impl<T: Sample> Coding<'_, T> {
                 // A neighbour's motion leaves nothing to code: no vector is searched for.
                 return;
             }
+            // The skipped unit has the same prediction.
+            let [first, second] = pair;
+            if first.cu.pred == (Pred::Skip { index: index as u8 }) {
+                first.worst = second.worst;
+            }
         }
         let Some((pred, motion)) = self.searched(block, &candidates, &reach) else {
             return;
@@ -209,9 +224,14 @@ impl<T: Sample> Coding<'_, T> {
             let mut starts: Vec<Mv> = two.to_vec();
             let used = candidates.iter().filter(|m| m.uses(list));
             starts.extend(used.filter_map(|m| m.mv.get(list)));
-            let (mv, _) = self.search((at, n), list, first, &starts, reach);
-            let left = self.left_by(at, n, list, mv);
-            if left == u32::MAX {
+            let mv = self.vector_for((at, n), list, first, &starts, reach);
+            // With one list there is nothing to weigh the vector against.
+            let left = if count == 1 {
+                0
+            } else {
+                self.left_by(at, n, list, mv)
+            };
+            if left == u32::MAX || self.refs.get(list).copied().flatten().is_none() {
                 continue;
             }
             let bits = two.map(|p| vector_bits(apart(mv, p)));
@@ -291,7 +311,7 @@ impl<T: Sample> Coding<'_, T> {
             n,
             &mut s.work.residual,
         );
-        satd(&s.work.residual, n)
+        satd(&s.work.residual, n, depth == 8)
     }
 }
 

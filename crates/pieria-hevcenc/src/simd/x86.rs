@@ -1,0 +1,168 @@
+//! x86-64: SSE4.1, checked for at run time.
+
+use std::arch::x86_64::{
+    __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128,
+    _mm_cvtsi128_si32, _mm_hadd_epi32, _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16,
+    _mm_packs_epi32, _mm_sad_epu8, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128,
+    _mm_shuffle_epi32, _mm_sra_epi32, _mm_storel_epi64, _mm_sub_epi16, _mm_unpackhi_epi16,
+    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64,
+};
+
+use crate::transform::matrix;
+
+/// Calls a function compiled for SSE4.1.
+macro_rules! checked {
+    ($call:expr) => {
+        // SAFETY: `super` calls this only when matching a `Level` of SSE4.1, which only
+        // `super::level` and `super::sets` make, after `is_x86_feature_detected!("sse4.1")`
+        // said the processor has it; the function called needs nothing else.
+        unsafe { $call }
+    };
+}
+
+/// [`crate::pixels::hadamard_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn hadamard(block: &[[i16; 8]; 8]) -> u32 {
+    checked!(hadamard_sse41(block))
+}
+
+/// [`crate::transform::along_twin`] on x86-64, for lines of 8, 16 and 32.
+#[inline(always)]
+pub(super) fn along(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+    checked!(along_sse41(n, shift, from, to));
+}
+
+/// [`crate::pixels::apart_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn apart(a: &[u8], b: &[u8]) -> u32 {
+    checked!(apart_sse41(a, b))
+}
+
+/// The four 32-bit lanes of `v` added up.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn total(v: __m128i) -> i32 {
+    let halves = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0b00_00_11_10));
+    _mm_cvtsi128_si32(_mm_add_epi32(
+        halves,
+        _mm_shuffle_epi32(halves, 0b00_00_00_01),
+    ))
+}
+
+/// The Hadamard transform of eight lines, lane by lane.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn down([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
+    let both = |a, b| (_mm_add_epi16(a, b), _mm_sub_epi16(a, b));
+    let ((a, e), (b, f), (c, g), (d, h)) = (both(a, e), both(b, f), both(c, g), both(d, h));
+    let ((a, c), (b, d), (e, g), (f, h)) = (both(a, c), both(b, d), both(e, g), both(f, h));
+    let ((a, b), (c, d), (e, f), (g, h)) = (both(a, b), both(c, d), both(e, f), both(g, h));
+    [a, b, c, d, e, f, g, h]
+}
+
+/// Lines for columns.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn turned([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> [__m128i; 8] {
+    let pairs = |a, b| (_mm_unpacklo_epi16(a, b), _mm_unpackhi_epi16(a, b));
+    let ((a, b), (c, d), (e, f), (g, h)) = (pairs(a, b), pairs(c, d), pairs(e, f), pairs(g, h));
+    let fours = |a, b| (_mm_unpacklo_epi32(a, b), _mm_unpackhi_epi32(a, b));
+    let ((a, c), (b, d), (e, g), (f, h)) = (fours(a, c), fours(b, d), fours(e, g), fours(f, h));
+    let eights = |a, b| (_mm_unpacklo_epi64(a, b), _mm_unpackhi_epi64(a, b));
+    let ((a, e), (c, g), (b, f), (d, h)) = (eights(a, e), eights(c, g), eights(b, f), eights(d, h));
+    [a, e, c, g, b, f, d, h]
+}
+
+/// Differences of samples of 8 bits come to at most 16320 a lane, so 16 bits hold every step,
+/// and two lines' magnitudes added.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn hadamard_sse41(block: &[[i16; 8]; 8]) -> u32 {
+    // SAFETY: each array holds the 16 bytes read.
+    let lines = block
+        .each_ref()
+        .map(|line| unsafe { _mm_loadu_si128(line.as_ptr().cast()) });
+    let ones = _mm_set1_epi16(1);
+    let mut sum = _mm_setzero_si128();
+    for pair in down(turned(down(lines))).as_chunks::<2>().0 {
+        let both = _mm_add_epi16(_mm_abs_epi16(pair[0]), _mm_abs_epi16(pair[1]));
+        sum = _mm_add_epi32(sum, _mm_madd_epi16(both, ones));
+    }
+    total(sum) as u32
+}
+
+/// Each line's products with a basis function are added in pairs into 32 bits, which the
+/// transforms' numbers stay within; four functions' sums are brought into one register,
+/// rounded, and packed into 16 bits, which clamps them as the twin does.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn along_sse41(n: usize, shift: u32, from: &[i16], to: &mut [i16]) {
+    let round = _mm_set1_epi32(1 << (shift - 1));
+    let by = _mm_cvtsi32_si128(shift as i32);
+    // SAFETY: each array holds the 16 bytes read.
+    let load = |eight: &[i16; 8]| unsafe { _mm_loadu_si128(eight.as_ptr().cast()) };
+    let lines = from.chunks_exact(n).zip(to.chunks_exact_mut(n)).take(n);
+    for (from, to) in lines {
+        let mut functions = matrix(n);
+        for to in to.as_chunks_mut::<4>().0 {
+            let mut sum = || {
+                let function = functions.next().map_or(&[][..], |f| &f[..]);
+                let pairs = from
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(function.as_chunks::<8>().0);
+                pairs.fold(_mm_setzero_si128(), |sum, (a, b)| {
+                    _mm_add_epi32(sum, _mm_madd_epi16(load(a), load(b)))
+                })
+            };
+            let (a, b, c, d) = (sum(), sum(), sum(), sum());
+            let all = _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
+            let all = _mm_sra_epi32(_mm_add_epi32(all, round), by);
+            let packed = _mm_packs_epi32(all, all);
+            // SAFETY: the array takes the 8 bytes written.
+            unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), packed) };
+        }
+    }
+}
+
+/// Sixteen bytes at a time, then eight, then one by one.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn apart_sse41(a: &[u8], b: &[u8]) -> u32 {
+    let count = a.len().min(b.len());
+    let (Some(a), Some(b)) = (a.get(..count), b.get(..count)) else {
+        return 0;
+    };
+    let ((a16, a_rest), (b16, b_rest)) = (a.as_chunks::<16>(), b.as_chunks::<16>());
+    let mut sum = _mm_setzero_si128();
+    for (a, b) in a16.iter().zip(b16) {
+        // SAFETY: each array holds the 16 bytes read.
+        let (a, b) = unsafe {
+            (
+                _mm_loadu_si128(a.as_ptr().cast()),
+                _mm_loadu_si128(b.as_ptr().cast()),
+            )
+        };
+        sum = _mm_add_epi64(sum, _mm_sad_epu8(a, b));
+    }
+    let ((a8, a_rest), (b8, b_rest)) = (a_rest.as_chunks::<8>(), b_rest.as_chunks::<8>());
+    for (a, b) in a8.iter().zip(b8) {
+        // SAFETY: each array holds the 8 bytes read.
+        let (a, b) = unsafe {
+            (
+                _mm_loadl_epi64(a.as_ptr().cast()),
+                _mm_loadl_epi64(b.as_ptr().cast()),
+            )
+        };
+        sum = _mm_add_epi64(sum, _mm_sad_epu8(a, b));
+    }
+    let both = _mm_add_epi64(sum, _mm_unpackhi_epi64(sum, sum));
+    let rest: u32 = a_rest
+        .iter()
+        .zip(b_rest)
+        .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+        .sum();
+    _mm_cvtsi128_si32(both) as u32 + rest
+}

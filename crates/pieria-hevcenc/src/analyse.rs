@@ -71,6 +71,7 @@ impl<T: Sample> Coding<'_, T> {
     pub(crate) fn tree_block(&mut self, column: usize) {
         let log2 = self.pic.shape.ctu_log2;
         let at = [column << log2, self.row.top()];
+        self.row.scratch.field = [[None; 16]; 2];
         let mut trials = std::mem::take(&mut self.row.scratch.trials);
         let mut contexts = self.row.coder.contexts;
         self.decide(at, log2, &mut contexts, &mut trials);
@@ -147,7 +148,10 @@ impl<T: Sample> Coding<'_, T> {
             self.whole(&block, pair);
             whole = pair[0].cost;
         }
-        let skipped = inside && settled(&pair[0]);
+        // Where even the worst 8x8 part of a prediction from another picture leaves under a
+        // fifth of a quantiser's step a sample, the block's quarters aren't tried.
+        let calm = u64::from(pair[0].worst) * 256 < 32 * self.pic.lambda.motion;
+        let skipped = inside && (settled(&pair[0]) || calm);
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);
             if let Some(deeper) = flag {

@@ -75,6 +75,9 @@ pub(crate) struct Trial {
     pub(crate) levels: [Vec<i16>; 3],
     /// What it costs.
     pub(crate) cost: u64,
+    /// What its luma prediction leaves of the 8x8 samples it predicts worst, after a Hadamard
+    /// transform, if it is predicted from another picture; the most there is if not.
+    pub(crate) worst: u32,
     /// The context variables after it.
     pub(crate) contexts: Contexts,
 }
@@ -86,6 +89,7 @@ impl Trial {
             recon: [vec![0; MOST], vec![0; MOST / 4], vec![0; MOST / 4]],
             levels: [vec![0; MOST], vec![0; MOST / 4], vec![0; MOST / 4]],
             cost: u64::MAX,
+            worst: u32::MAX,
             contexts: [0; CONTEXTS],
         }
     }
@@ -117,6 +121,9 @@ pub(crate) struct Scratch {
     /// to one after: those at whole samples, then those half a sample to the right, half a
     /// sample down, and both.
     pub(crate) around: [Vec<u16>; 4],
+    /// The vectors searched for the coding tree block's blocks of 16, line by line, into each
+    /// list: none where no unit asked yet.
+    pub(crate) field: [[Option<[i16; 2]>; 16]; 2],
 }
 
 impl Scratch {
@@ -132,6 +139,7 @@ impl Scratch {
             lines: Vec::with_capacity(66 * 73),
             block: vec![0; MOST],
             around: std::array::from_fn(|_| vec![0; AROUND]),
+            field: [[None; 16]; 2],
         }
     }
 }
