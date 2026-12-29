@@ -13,8 +13,8 @@ for it but for what is below.
   are asked once a run (`vp9_choice::here`), and before decoding starts: a GPU that fails part way
   never hands the stream over. With `--device`, which numbers Vulkan's devices, a device that
   isn't one of those is refused as before.
-- **`--api cpu` still refuses VP9** with status 4, in all four commands. Lifting that is a line in
-  `cpu::chosen`; it is left for a change of its own.
+- **`--api cpu` takes VP9** in all four commands (Decided 2026-12-28), whatever GPUs the machine
+  has, as it takes the other three codecs. It ended with status 4 at first.
 - **Output** is the GPU path's: NV12 at 8 bits and P010 at 10, each frame at its own size, in the
   order shown, with the tag of the chunk that showed it. Hidden frames in superframes, frames
   shown again, segments and frames of another size part way come out as the decoder's own tests

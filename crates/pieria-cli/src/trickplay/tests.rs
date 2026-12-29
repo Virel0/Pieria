@@ -426,13 +426,17 @@ fn takes_the_keyframes_ffmpeg_takes_from_h264_on_the_processor() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(made.times, ffmpeg_times("h264-cut-96x64.mp4"));
     assert_eq!(made.decoder, "cpu");
-    // Another codec isn't decoded on the processor.
-    let mut o = options(&args("x x --width 48 --api cpu")).unwrap();
-    o.input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/files/vp9-altref-256x144.webm")
-        .into_os_string();
-    o.dir = std::env::temp_dir();
-    assert_eq!(make(&o).map(|_| ()).map_err(|f| f.code), Err(4));
+    // VP9 is decoded there too.
+    let mut o = options(&args("x x --width 48 --interval 2 --api cpu")).unwrap();
+    o.input = file("vp9-share-256x144.webm");
+    o.dir = own_folder("vp9-cpu");
+    let made = make(&o).unwrap();
+    std::fs::remove_dir_all(&o.dir).unwrap();
+    let want = ffmpeg_times("vp9-share-256x144.webm");
+    assert_eq!(made.times.len(), want.len());
+    let near = |(got, want): (&f64, &f64)| (got - want).abs() < 1e-6;
+    assert!(made.times.iter().zip(&want).all(near));
+    assert_eq!(made.decoder, "cpu");
 }
 
 #[test]

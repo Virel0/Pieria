@@ -104,6 +104,19 @@ fn encodes_every_picture_once_scaled_and_tone_mapped_too() {
 }
 
 #[test]
+fn api_cpu_decodes_vp9_whatever_gpus_there_are() {
+    for extra in ["", "--height 72"] {
+        let flags = format!("--api cpu --format mp4 --qp 30 {extra}");
+        let (out, done) = run("vp9-altref-256x144.webm", &flags);
+        let s = done.unwrap();
+        assert_eq!((s.decode_api, s.encode_api), ("cpu", "cpu"), "{extra}");
+        let times = source_times("vp9-altref-256x144.webm");
+        assert_eq!(s.pictures, times.len() as u64, "{extra}");
+        let _ = std::fs::remove_file(out);
+    }
+}
+
+#[test]
 fn a_later_run_makes_the_later_segments_pictures() {
     if on_a_gpu() {
         return;

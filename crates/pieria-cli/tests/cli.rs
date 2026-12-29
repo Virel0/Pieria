@@ -893,7 +893,6 @@ fn transcodes_vp9_through_the_interface_gpu_decode_would_choose() {
             &["--api", "auto", "--device", "99", "--height", "72"][..],
             VP9_UNPROCESSED,
         ),
-        (&["--api", "cpu"][..], "--api cpu decodes only H.264"),
     ] {
         let dir = scratch("vp9-transcode-refused");
         let mut args = vec!["transcode".as_ref(), path.as_os_str(), dir.as_os_str()];

@@ -152,15 +152,15 @@ fn measures_the_frames_ffmpeg_measures_from_h264_on_the_processor() {
             );
         }
     }
-    // Another codec isn't decoded on the processor.
-    let mut command = vec![
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/files/vp9-altref-256x144.webm")
-            .into_os_string(),
-    ];
-    command.extend(args("--api cpu"));
-    let refused = measure(&options(&command).unwrap()).map(|_| ());
-    assert_eq!(refused.map_err(|f| f.code), Err(4));
+    // VP9 is decoded there too.
+    for (start, length, want) in ffmpeg_windows("vp9-share-256x144.blackframe") {
+        let mut command = vec![file("vp9-share-256x144.webm")];
+        let flags = format!("--start {start} --length {length} --api cpu");
+        command.extend(args(&flags));
+        let report = measure(&options(&command).unwrap()).unwrap();
+        assert_eq!(report.frames, want, "from {start} for {length}");
+        assert_eq!(report.decoder, "cpu");
+    }
 }
 
 #[test]
