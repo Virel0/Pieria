@@ -37,8 +37,9 @@ fn only_nvdec_named_goes_through_nvdec_first() {
     }
     for codec in [Codec::H264, Codec::H265] {
         assert_eq!(nvdec::chosen(Api::Auto, codec).ok(), Some(false));
-        assert!(nvdec::chosen(Api::Nvdec, codec).is_err());
+        assert_eq!(nvdec::chosen(Api::Nvdec, codec).ok(), Some(true));
     }
+    assert!(nvdec::chosen(Api::Nvdec, Codec::Mpeg2).is_err());
     assert_eq!(nvdec::chosen(Api::Nvdec, Codec::Vc1).ok(), Some(true));
     assert_eq!(nvdec::chosen(Api::Auto, Codec::Vc1).ok(), Some(false));
 }
