@@ -107,14 +107,22 @@ pub(super) fn lent_or_copied<T>(
     let clean = || !written.load(Ordering::Relaxed);
     let lending = Cell::new(true);
     match run(&lending) {
-        Err(f) if f.driver && lending.get() && clean() => {
-            run(&Cell::new(false)).map_err(|f| match f.driver && clean() {
-                true => Failure::new(4, f.message),
-                false => f,
-            })
-        }
+        Err(f) if f.driver && lending.get() && clean() => copied(written, run),
         ran => ran,
     }
+}
+
+/// Runs `run`, its pictures copied to host memory. A driver that fails before anything is written is
+/// status 4.
+pub(super) fn copied<T>(
+    written: &AtomicBool,
+    run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let clean = || !written.load(Ordering::Relaxed);
+    run(&Cell::new(false)).map_err(|f| match f.driver && clean() {
+        true => Failure::new(4, f.message),
+        false => f,
+    })
 }
 
 /// Has `decoder` lend its pictures as `lends` says: where each is, right before its frame comes.
@@ -136,6 +144,7 @@ pub(super) fn lend(decoder: &mut Decoder<'_>, lends: Lends) -> Rc<Cell<Option<Le
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::ffi::OsString;
     use std::sync::atomic::AtomicBool;
 
@@ -143,7 +152,8 @@ mod tests {
     use pieria_gpu::picture::{Filter, Matrix};
     use pieria_nvenc::Error;
 
-    use super::{Kept, lent_or_copied, on_nvidia};
+    use super::{Kept, copied, lent_or_copied, on_nvidia};
+    use crate::Failure;
     use crate::gpu_decode::nvdec::Api;
     use crate::gpu_decode::process::Wanted;
     use crate::transcode::options::{Options, options};
@@ -262,5 +272,21 @@ mod tests {
             false => Ok("copied"),
         });
         assert_eq!(ran, Ok("copied"));
+    }
+
+    #[test]
+    fn a_run_that_copies_lends_nothing_and_goes_once() {
+        let runs = Cell::new(0);
+        let fails = |written: bool| {
+            let written = AtomicBool::new(written);
+            let ran = copied(&written, |lending| -> Result<(), Failure> {
+                assert!(!lending.get());
+                runs.set(runs.get() + 1);
+                Err(Failure::new(5, "vaSyncSurface failed").by_driver(true))
+            });
+            ran.map_err(|f| f.code)
+        };
+        assert_eq!((fails(false), fails(true)), (Err(4), Err(5)));
+        assert_eq!(runs.get(), 2);
     }
 }

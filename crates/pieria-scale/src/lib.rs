@@ -21,6 +21,7 @@ mod plane;
 mod simd;
 mod taps;
 mod tone;
+mod turn;
 #[cfg(feature = "twins")]
 #[doc(hidden)]
 pub mod twins;
@@ -32,6 +33,7 @@ pub use colour::{Colour, Matrix, Transfer};
 use plane::{Plane, Scratch, Source};
 use simd::Level;
 pub use tone::Coding;
+pub use turn::Turn;
 
 /// The largest width or height a picture may have, in samples, as the picture shader's.
 pub const MAX_SIDE: u32 = 16_384;

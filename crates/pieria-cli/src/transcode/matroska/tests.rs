@@ -233,3 +233,49 @@ fn a_shape_of_the_narrowest_pixels_still_has_a_display_size() {
     drop(out);
     let _ = std::fs::remove_file(crate::transcode::mp4::beside(&path, ".pictures.part"));
 }
+
+#[test]
+fn pictures_turned_already_are_shown_as_theyre_stored() {
+    let subtitle = ass_track("S_TEXT/ASS", SCRIPT, 0);
+    let source_path = saved("transcode-turned.mkv", &matroska(Some(0), &subtitle, &[]));
+    let source = std::fs::File::open(&*source_path).unwrap();
+    let mut mkv = pieria_mkv::read(&source, &Limits::default()).unwrap();
+    let shown = mkv.tracks[0].video.as_mut().unwrap();
+    (shown.display_width, shown.display_height) = (Some(192), Some(144));
+    let projection = pieria_mkv::Projection {
+        kind: 0,
+        private: Vec::new(),
+        yaw: 0.0,
+        pitch: 0.0,
+        roll: 90.0,
+    };
+    shown.projection = Some(projection.clone());
+    let folder = std::env::temp_dir();
+    let path = folder.join(format!(
+        "pieria-transcode-turned-{}.mkv",
+        std::process::id()
+    ));
+    let video = VideoSetup {
+        aspect: Some([3, 4]),
+        codec: VideoCodec::H264,
+        size: [144, 176],
+        colour: None,
+    };
+    let written = |turn| {
+        let out = MkvFile::create((&source, &mkv), 1, &path)
+            .unwrap()
+            .turned(turn);
+        let v = out.tracks(video, vec![1]).unwrap()[0]
+            .video
+            .clone()
+            .unwrap();
+        ((v.display_width, v.display_height), v.projection)
+    };
+    let turned = written(Turn::new(90, false));
+    assert_eq!(turned, ((Some(144), Some(192)), None));
+    // Half a turn leaves the sides as they are.
+    let half = written(Turn::new(180, false));
+    assert_eq!(half, ((Some(192), Some(144)), None));
+    // A projection that isn't a turn stays.
+    assert_eq!(written(None).1, Some(projection));
+}

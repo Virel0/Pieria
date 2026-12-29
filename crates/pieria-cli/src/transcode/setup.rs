@@ -10,6 +10,7 @@ use pieria_core::Limits;
 use pieria_headers::vp9;
 use pieria_probe::{Details, Report};
 use pieria_remux::{File, Start, Tracks};
+use pieria_scale::Turn;
 
 use pieria_gpu::decode::Codec;
 
@@ -331,6 +332,15 @@ pub(crate) struct Plan {
     /// Where the source turned out to be cut short: the segments end there. None for a whole
     /// file, which fails instead, as it would pass for complete.
     pub(crate) cut: Option<Cut>,
+    /// How the pictures are turned to be shown upright, if they are ([`super::turning`]).
+    pub(crate) turn: Option<Turn>,
+}
+
+impl Plan {
+    /// The same, its pictures turned by `turn`.
+    pub(crate) fn turned(self, turn: Option<Turn>) -> Self {
+        Self { turn, ..self }
+    }
 }
 
 /// The run's segments: those `--starts` gives, or for a whole file one at the first picture
@@ -355,6 +365,7 @@ pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
             gop: gop(&o.starts, o.from, frame_rate).min(most),
             every: None,
             cut: Some(Cut::default()),
+            turn: None,
         };
     }
     Plan {
@@ -365,6 +376,7 @@ pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
         gop: gop(&[0, WHOLE_KEYFRAMES_NS], 0, frame_rate).min(most),
         every: Some(WHOLE_KEYFRAMES_NS),
         cut: None,
+        turn: None,
     }
 }
 

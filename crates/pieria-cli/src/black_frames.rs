@@ -260,7 +260,8 @@ fn choose(
                 shown.view.planes()
             } else {
                 shown.view.luma_planes()
-            },
+            }
+            .turned(opened.turn),
             matrix,
         });
         Ok(())

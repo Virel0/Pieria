@@ -8,7 +8,8 @@ last frame less than `n + ½` seconds in (the one before where none is), from th
 second up to the last frame's end rounded, less one. The frame is resized to `--width` (160) by
 an even height, with ffmpeg's default cubic, turned to full-range grey as ffmpeg's
 `format=gray` turns it, and `pblack` is the share of samples below `--threshold` (32) in whole
-percent, rounded down. Decided 2026-12-13: the flags (`pblack` of 80 or more, Melete's cut-off)
+percent, rounded down. Decided 2026-12-29: a frame its file's display matrix turns is turned before
+it's measured, as ffmpeg turns it (`picture-turning.md`). Decided 2026-12-13: the flags (`pblack` of 80 or more, Melete's cut-off)
 must be ffmpeg's, so the grey follows ffmpeg's as observed: luma widened for untagged and
 BT.601 frames, and for frames tagged with another matrix (BT.709, BT.2020, SMPTE 240M, FCC)
 R'G'B' from that matrix at the frame's size, weighed with BT.601's luma weights, resized, then

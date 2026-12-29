@@ -62,7 +62,9 @@
 //! **Pictures.** `--scale WxH`, `--filter`, `--matrix` and `--tonemap` are `gpu-decode`'s;
 //! `--height H` scales to that height and the width ffmpeg's `scale=-2:H` gives (the nearest
 //! even number to the width that keeps the shape); pictures of an odd width or height, which no
-//! encoder here takes, are scaled to the even one below without either. The pictures are encoded at `--depth` bits,
+//! encoder here takes, are scaled to the even one below without either. Pictures the file says to
+//! show turned by quarter turns or mirrored are encoded upright, and every size asked for is the
+//! upright picture's ([`turning`]); other angles are status 4. The pictures are encoded at `--depth` bits,
 //! by default 8 for H.264 and for tone-mapped pictures, else the source's. `--subtitles` burns
 //! subtitles in as `gpu-decode` does, timed from the video stream's first picture. In builds with
 //! `dolby-vision-5`, `--dolby-vision 5` takes profile 5 as `gpu-decode` does.
@@ -144,18 +146,21 @@ mod source;
 #[cfg(test)]
 use source::transcode;
 pub(crate) use source::{host, run};
+mod summary;
+pub(crate) mod turning;
 mod units;
 mod vc1;
 mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed, Lent};
 use encoders::Choice;
-use lending::{Lending, Lends, lend, lent_or_copied, on_nvidia};
+use lending::{Lending, Lends, copied, lend, lent_or_copied, on_nvidia};
 use options::{Format, Options};
 use output::{Noted, Output};
 use placement::Placement;
 use reading::{Read, start};
 use setup::*;
+use summary::summary;
 
 /// Pictures decoded ahead of the encoder.
 const PICTURES_AHEAD: usize = 4;
@@ -218,16 +223,18 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
-    let asked = (o.height).map(|h| [even_width(details.width, details.height, h), h]);
-    processing.scale = asked.or(processing.scale).or(shown_even(details));
+    let upright = turning::Upright::of(details)?;
+    let shown = &upright.video;
+    let asked = (o.height).map(|h| [even_width(shown.width, shown.height, h), h]);
+    processing.scale = asked.or(processing.scale).or(shown_even(shown));
     // Pictures processed anyway keep that depth where the source's changes midway.
     if bits != Some(depth) || processing.any() {
         processing.depth = Some(depth);
     }
-    let size = processing.scale.unwrap_or([details.width, details.height]);
-    let aspect = aspect::written((&file, stream.id), details, size);
+    let size = processing.scale.unwrap_or([shown.width, shown.height]);
+    let aspect = upright.aspect((&file, stream.id), size);
     options::check_api(o, &processing)?;
-    let script = script(o, start.as_ref().map(|s| s.1))?;
+    let script = upright.drawn(script(o, start.as_ref().map(|s| s.1))?);
     let input = video::Input {
         source,
         file: &file,
@@ -237,13 +244,14 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         start: start.map(|s| s.0),
     };
     let frame_rate = frame_rate(details.frame_rate);
-    let plan = plan(o, frame_rate);
+    let plan = plan(o, frame_rate).turned(upright.turn);
     let settled = decoding_anywhere(
         o,
         &processing,
-        (codec, details),
+        (codec, shown),
         (depth, frame_rate, plan.gop),
     )?;
+    let processing = upright.of_coded(&processing);
     let whole = [details.width, details.height];
     let limited = details.colour.as_ref().and_then(|c| c.full_range) == Some(false);
     let of = (whole, bits, limited);
@@ -282,36 +290,14 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         let encoding = (encoding(settled.1)?, described);
         run_threads(o, to, (&input, &processed), encoding, sound.as_ref())
     };
-    let (decoded, encoded) = lent_or_copied(&written, run)?;
+    // Pictures are turned in host memory, so none to be turned is left on a GPU.
+    let (decoded, encoded) = match plan.turn {
+        Some(_) => copied(&written, run)?,
+        None => lent_or_copied(&written, run)?,
+    };
     let mut summary = summary(o, decoded, encoded, started);
     summary.cut_short_at = (plan.cut.as_ref()).and_then(|c| c.tell(source, &file, &limits));
     Ok(summary)
-}
-
-/// What a run says it did, of a source that wasn't cut short.
-fn summary(
-    o: &Options,
-    (decode_api, decoder): (&'static str, String),
-    encoded: Encoded,
-    started: Instant,
-) -> Summary {
-    Summary {
-        decode_api,
-        decoder,
-        encode_api: encoded.api,
-        encoder: encoded.device,
-        codec: o.encoder.codec.name(),
-        format: o.format().name(),
-        width: encoded.size[0],
-        height: encoded.size[1],
-        bit_depth: encoded.depth,
-        segments: encoded.segments,
-        pictures: encoded.pictures,
-        video_bytes: encoded.video_bytes,
-        audio_frames: encoded.audio_frames,
-        cut_short_at: None,
-        wall_seconds: started.elapsed().as_secs_f64(),
-    }
 }
 
 /// Where the run writes, as `--format` says: one MP4 or Matroska file (Matroska from Matroska
@@ -325,7 +311,8 @@ fn output<'a>(
     Ok(match (o.format(), read) {
         (Format::Mp4, _) => Box::new(mp4::Mp4File::create(&o.dir)?),
         (Format::Mkv, Read::Matroska(mkv)) => {
-            Box::new(matroska::MkvFile::create((source, mkv), video, &o.dir)?)
+            let file = matroska::MkvFile::create((source, mkv), video, &o.dir)?;
+            Box::new(file.turned(plan.turn))
         }
         (Format::Mkv, _) => {
             return Err(unsupported("Matroska output from other than Matroska"));
@@ -423,6 +410,7 @@ fn decode_and_encode(
         let clocked = reading::clocked(input.file);
         let cuts = cuts(plan).within(video::shown(input.file, input.stream.id));
         let mut cutting = cutting::Cutting::new(cuts, clocked);
+        let mut turner = turning::Turner::new(plan.turn);
         let mut stopped = false;
         let source = Cell::new(None);
         let seen = |shape| source.set(shape);
@@ -456,6 +444,7 @@ fn decode_and_encode(
                 ns,
                 segment,
             };
+            let picture = turner.upright(picture, &returned);
             pictures.send(Fed::Picture(picture)).map_err(|_| {
                 stopped = true;
                 std::io::Error::other("the encoder stopped")

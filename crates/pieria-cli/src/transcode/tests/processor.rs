@@ -8,6 +8,7 @@ use super::*;
 
 mod hevc;
 mod streams;
+mod turned;
 
 const PYRAMID: &str = "h264-pyramid-176x144.mkv";
 const STARTS: &str = "--starts 0,400000000,700000000";

@@ -325,3 +325,17 @@ fn measures_the_frames_ffmpeg_measures_from_vp9_on_the_processor_where_no_gpu_de
         }
     }
 }
+
+#[test]
+fn measures_a_turned_files_pictures_upright_as_ffmpeg_does() {
+    for (start, length, want) in ffmpeg_windows("h264-share-turned-96x64.blackframe") {
+        let mut command = vec![file("h264-share-turned-96x64.mkv")];
+        command.extend(args(&format!(
+            "--start {start} --length {length} --api cpu"
+        )));
+        let report = measure(&options(&command).unwrap()).unwrap();
+        // 64 by 96, scaled to 160 across.
+        assert_eq!((report.width, report.height), (160, 240));
+        assert_eq!(report.frames, want, "from {start} for {length}");
+    }
+}

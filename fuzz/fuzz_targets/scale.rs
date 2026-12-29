@@ -3,18 +3,20 @@
 //! a picture comes out whole, the vector code gives its twins' bytes, as does every count of
 //! threads and the picture read a row at a time, and where colours are kept samples here and there
 //! are as near as integers allow to the filters' sums in 64-bit floats, put out with 8 bits and
-//! with 10.
+//! with 10. The bytes are turned as a plane too, by each quarter and mirrored: every sample comes
+//! where a turn worked out a sample at a time puts it, and the turn that undoes it gives them back.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::{Limits, Threads};
-use pieria_scale::{Colour, Filter, Matrix, Rows, Scaler, Settings, Transfer, twins};
+use pieria_scale::{Colour, Filter, Matrix, Rows, Scaler, Settings, Transfer, Turn, twins};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[w, h, to_w, to_h, form, sited], bytes)) = data.split_first_chunk::<6>() else {
         return;
     };
+    turned([w, h], (form, sited), bytes);
     let output = [to_w, to_h].map(u32::from);
     // Widths up to 1,020, and as often one near the output's.
     let wide = u32::from(w) * if form & 1 == 0 { 1 } else { 4 };
@@ -113,6 +115,52 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 });
+
+/// Turns `bytes` as a plane `w` wide and at most `h` high, lines `gap` samples apart, of samples
+/// of 1, 2 or 4 bytes.
+fn turned([w, h]: [u8; 2], (form, gap): (u8, u8), bytes: &[u8]) {
+    match form >> 3 & 3 {
+        0 => turned_plane::<1>([w, h], (form, gap), bytes),
+        1 => turned_plane::<4>([w, h], (form, gap), bytes),
+        _ => turned_plane::<2>([w, h], (form, gap), bytes),
+    }
+}
+
+fn turned_plane<const N: usize>([w, h]: [u8; 2], (form, gap): (u8, u8), bytes: &[u8]) {
+    let samples = bytes.as_chunks::<N>().0;
+    let (w, stride) = (usize::from(w), usize::from(w) + usize::from(gap % 5));
+    if w == 0 || samples.len() < w {
+        return;
+    }
+    let h = usize::from(h).min((samples.len() - w) / stride + 1);
+    let (rotation, mirrored) = ([0, 90, 180, -90][usize::from(form & 3)], form & 4 != 0);
+    let turn = Turn::new(rotation, mirrored).unwrap();
+    let mut out = vec![0; w * h * N];
+    turn.plane::<N>((bytes, stride), [w, h], &mut out);
+    let [wide, high] = turn.sides([w, h]);
+    let placed = out.as_chunks::<N>().0;
+    for (at, sample) in placed.iter().enumerate() {
+        // Counterclockwise by a quarter, the last column becomes the first row.
+        let (x, y) = (at % wide, at / wide);
+        let (x, y) = match rotation {
+            0 => (x, y),
+            90 => (w - 1 - y, x),
+            180 => (w - 1 - x, h - 1 - y),
+            _ => (y, h - 1 - x),
+        };
+        let y = if mirrored { h - 1 - y } else { y };
+        assert_eq!(*sample, samples[y * stride + x]);
+    }
+    let mut again = vec![0; out.len()];
+    turn.back()
+        .plane::<N>((&out, wide), [wide, high], &mut again);
+    let again = again.as_chunks::<N>().0.chunks(w);
+    assert!(
+        again
+            .enumerate()
+            .all(|(y, line)| line == &samples[y * stride..][..w])
+    );
+}
 
 /// The samples of `picture` put out with 10 bits, by the vector code as by its twins.
 fn deep(settings: &Settings, picture: &[u8]) -> Vec<u16> {

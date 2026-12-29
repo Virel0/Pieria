@@ -12,7 +12,8 @@ full range, and tiles it into sheets of `--columns` by `--rows` (10 by 10), writ
 Melete's index as JSON: `width`, `height`, `columns`, `rows`, `sheets`, `times` (seconds, counted
 as `showinfo` counts them: from the file's start, or a transport stream's video start), and the
 `decoder` used. Pictures shown before the file's start, which an MP4 edit list leaves out, are
-never taken. Status 5 means no keyframe could be decoded, as Melete refuses ffmpeg's previews
+never taken. Decided 2026-12-29: previews are upright, and their sizes those of the upright picture,
+where the file's display matrix turns it (`picture-turning.md`). Status 5 means no keyframe could be decoded, as Melete refuses ffmpeg's previews
 then; status 2, sheets over 65535 pixels a side (JPEG's most) or whose planes would take more than
 128 MiB, refused before anything is decoded. The cap is the sheets' own, not
 `Limits::max_allocation` (64 MiB, which is for what a
