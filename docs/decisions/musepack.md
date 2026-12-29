@@ -28,7 +28,8 @@ one or two channels. It is ported from the makers' decoder, `libmpcdec` (`ported
   whole packets (`docs/observations/stream-durations.md`).
 - **Cut short**: `pieria identify` steps through the packets to the one that ends the file, or,
   with `--full`, through a version 7 file's frames.
-- **One thread**: five minutes of sound take a fraction of a second.
+- **One thread**: five minutes of sound take under half a second on a low-power processor
+  (`docs/benchmarks/2026-12-29-musepack.md`).
 
 Why: Music libraries hold both versions, and `libmpcdec` is the only full account of either. The
 test files compare every 61st sample with what it gives. Those of version 8 are from the makers'
