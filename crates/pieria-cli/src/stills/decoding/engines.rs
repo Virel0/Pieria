@@ -205,25 +205,8 @@ fn window(plan: Plan, want: &Want, limits: &Limits) -> Option<Window> {
     })
 }
 
-/// The most threads H.264 is decoded on where the host gives no count: each holds pictures, and
-/// past these the memory grows more than the time shrinks (`docs/decisions/threads.md`).
-/// Keyframes alone come one at a time, seconds apart.
-const MOST_KEYFRAMES: usize = 4;
-const MOST_WINDOW: usize = 12;
-
-/// The threads to decode what `plan` picks on where the host gives no count, if not the
-/// decoder's own default.
-fn fewer(codec: GpuCodec, plan: Plan) -> Option<Threads> {
-    let most = match (codec, plan) {
-        (GpuCodec::H264, Plan::Window { .. }) => MOST_WINDOW,
-        (GpuCodec::H264, _) => MOST_KEYFRAMES,
-        _ => return None,
-    };
-    Some(Threads::new(pieria_h264::default_threads().get().min(most)))
-}
-
 /// Decodes on a GPU through `api`, or H.264, H.265, AV1 and VP9 on the processor on `threads` (if
-/// none, as [`fewer`] says, or their decoders' default) where [`with_decoder`] says so, counting the
+/// none, their decoders' default) where [`with_decoder`] says so, counting the
 /// pictures shown in `shown`.
 pub(super) fn gpu(
     opened: &Opened,
@@ -233,7 +216,6 @@ pub(super) fn gpu(
     (want, each): (&Want, &mut Each<'_>),
     shown: &mut u64,
 ) -> Result<&'static str, Stopped> {
-    let threads = threads.or_else(|| fewer(codec, plan));
     with_decoder((api, codec, None), (threads, limits), |decoder| {
         feed_all(opened, plan, decoder, limits, (want, each), shown)
     })

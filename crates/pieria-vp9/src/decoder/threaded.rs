@@ -14,17 +14,21 @@ use super::Decoder;
 use super::job::{Job, Work};
 
 /// The most workers [`default_threads`] gives.
-const MOST_WORKERS: usize = 8;
+const MOST_WORKERS: usize = 12;
 
 /// How many threads to decode on where the host gives no count of its own: one more than
 /// the processors this process may run on (`std::thread::available_parallelism`), at most
-/// 8, and one alone on one processor, which starts no thread. A worker waits for the rows
+/// 12, and one alone on one processor, which starts no thread. A worker waits for the rows
 /// of the frames its frame is predicted from, and its processor sits idle meanwhile; a
 /// worker more takes that time. A frame can follow the one it is predicted from two or
-/// three rows of superblocks behind, so past a few workers more of them mostly hold more
-/// frames (`docs/benchmarks/2026-12-28-vp9-cpu-faster.md`).
+/// three rows of superblocks behind. Each worker holds a frame, and past 12 those of 4K take more
+/// memory than ffmpeg (`docs/benchmarks/2026-12-29-vp9-cpu-threads.md`).
 pub fn default_threads() -> Threads {
-    let processors = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    threads_on(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
+}
+
+/// [`default_threads`] on so many `processors`.
+fn threads_on(processors: usize) -> Threads {
     if processors < 2 {
         return Threads::ONE;
     }
@@ -183,4 +187,15 @@ pub fn decode_threaded<R>(
         let joined = workers.into_iter().all(|w| w.join().is_ok());
         joined.then_some(result).ok_or(Error::Thread)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::threads_on;
+
+    #[test]
+    fn a_thread_more_than_the_processors_up_to_twelve() {
+        let counts = [0, 1, 2, 4, 11, 12, 64].map(|processors| threads_on(processors).get());
+        assert_eq!(counts, [1, 1, 3, 5, 12, 12, 12]);
+    }
 }

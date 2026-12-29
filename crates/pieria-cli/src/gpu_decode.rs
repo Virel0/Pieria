@@ -52,7 +52,7 @@
 //! to decode
 //! exactly through ([`vp9_choice`]), NVIDIA's Vulkan Video driver, or else with no `--device`
 //! Intel's VA-API driver (docs/decisions/gpu-vp9-decode.md), and where neither is here is decoded
-//! on the processor by `pieria-vp9`, on at most 8 threads (docs/decisions/vp9-cpu-path.md), or
+//! on the processor by `pieria-vp9`, on at most 12 threads (docs/decisions/vp9-cpu-path.md), or
 //! with `--device` refused (status 4); any other stream goes through Vulkan Video, and
 //! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
 //! before any frame is written, or stops partway because the driver failed: the stream is
