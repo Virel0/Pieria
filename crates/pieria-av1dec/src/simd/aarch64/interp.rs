@@ -4,10 +4,10 @@
 //! tap and half of a register; plain Rust widens the samples first and multiplies after.
 
 use std::arch::aarch64::{
-    int16x8_t, int32x4_t, uint8x16_t, uint16x8_t, vcombine_s16, vdupq_n_s16, vdupq_n_s32,
-    vdupq_n_u8, vdupq_n_u16, vget_low_s16, vget_low_u8, vld1q_s16, vld1q_u8, vmlal_high_n_s16,
-    vmlal_high_u8, vmlal_n_s16, vmlal_u8, vmlsl_high_u8, vmlsl_u8, vmovn_s32,
-    vreinterpretq_s16_u16, vshlq_s16, vshlq_s32, vst1q_s16, vsubq_s16,
+    int8x16_t, int16x8_t, int32x4_t, uint8x16_t, vcombine_s16, vdupq_n_s8, vdupq_n_s16,
+    vdupq_n_s32, vdupq_n_u8, veorq_u8, vget_low_s8, vget_low_s16, vgetq_lane_s16, vld1q_s16,
+    vld1q_u8, vmlal_high_n_s16, vmlal_high_s8, vmlal_n_s16, vmlal_s8, vmovn_s32,
+    vreinterpretq_s8_u8, vshlq_s16, vshlq_s32, vst1_s16, vst1q_s16, vsubq_s16,
 };
 use std::array::from_fn;
 
@@ -65,19 +65,35 @@ fn load_bytes(from: &[u8]) -> uint8x16_t {
     unsafe { vld1q_u8(some.as_ptr()) }
 }
 
-/// The first lanes of a register into `to`, eight at most.
+/// The first lanes of a register into `to`, eight at most. A row of a block four or two
+/// across goes in one piece, as one of eight does: copied lane by lane it was a call for
+/// every row of the smallest blocks.
 #[inline]
 #[target_feature(enable = "neon")]
 fn store_some(to: &mut [i16], v: int16x8_t) {
-    let mut lanes = [0i16; 8];
     if let Some(all) = to.first_chunk_mut::<8>() {
         // SAFETY: the array holds the 16 bytes written.
         unsafe { vst1q_s16(all.as_mut_ptr(), v) }
+    } else if let Ok(four) = <&mut [i16; 4]>::try_from(&mut *to) {
+        // SAFETY: the array holds the 8 bytes written.
+        unsafe { vst1_s16(four.as_mut_ptr(), vget_low_s16(v)) }
+    } else if let Ok(two) = <&mut [i16; 2]>::try_from(&mut *to) {
+        *two = [vgetq_lane_s16::<0>(v), vgetq_lane_s16::<1>(v)];
     } else {
-        // SAFETY: the array holds the 16 bytes written.
-        unsafe { vst1q_s16(lanes.as_mut_ptr(), v) }
-        to.iter_mut().zip(lanes).for_each(|(to, v)| *to = v);
+        store_rest(to, v);
     }
+}
+
+/// [`store_some`] to a count of numbers that no block's row has. Kept out of line, as
+/// [`padded`] is.
+#[cold]
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn store_rest(to: &mut [i16], v: int16x8_t) {
+    let mut lanes = [0i16; 8];
+    // SAFETY: the array holds the 16 bytes written.
+    unsafe { vst1q_s16(lanes.as_mut_ptr(), v) }
+    to.iter_mut().zip(lanes).for_each(|(to, v)| *to = v);
 }
 
 /// Lets go the first of `rows` and takes `newest` as the last, each going through a register
@@ -167,15 +183,25 @@ pub(in super::super) fn words<T: Word, const FIRST: usize, const N: usize>(
     }
 }
 
-/// Sums of bytes times halved taps in 16 bits, and what ends them. A tap that takes away is
-/// held as what it takes, as the bytes have no sign.
+/// Sums of bytes times halved taps in 16 bits, and what ends them. The bytes are taken as
+/// signed ones, 128 less each, so that one instruction multiplies them by a tap of either
+/// sign and adds; what that takes from a sum, 128 times the taps' sum, is in what the sums
+/// start from. A sum on its way may pass 16 bits, which wraps and comes back: whole, it lies
+/// between -7,140 and 23,460 and the rounding.
 #[derive(Clone, Copy)]
 struct Narrow<const N: usize> {
-    taps: [(uint8x16_t, bool); N],
-    start: uint16x8_t,
+    taps: [int8x16_t; N],
+    start: int16x8_t,
     /// The shift, as a count to the left.
     shift: int16x8_t,
     bias: int16x8_t,
+}
+
+/// Sixteen bytes as signed ones, 128 less each.
+#[inline]
+#[target_feature(enable = "neon")]
+fn signed(bytes: uint8x16_t) -> int8x16_t {
+    vreinterpretq_s8_u8(veorq_u8(bytes, vdupq_n_u8(0x80)))
 }
 
 impl<const N: usize> Narrow<N> {
@@ -183,12 +209,11 @@ impl<const N: usize> Narrow<N> {
     #[target_feature(enable = "neon")]
     fn new<const FIRST: usize>(taps: &[i16; 8], last: Last) -> Self {
         let shift = last.shift - 1;
+        let taps: [i16; N] = from_fn(|k| at(taps, FIRST + k) >> 1);
+        let back = 128 * taps.iter().sum::<i16>();
         Self {
-            taps: from_fn(|k| {
-                let tap = at(taps, FIRST + k) >> 1;
-                (vdupq_n_u8(tap.unsigned_abs() as u8), tap < 0)
-            }),
-            start: vdupq_n_u16((1 << shift) >> 1),
+            taps: taps.map(|tap| vdupq_n_s8(tap as i8)),
+            start: vdupq_n_s16(((1 << shift) >> 1) + back),
             shift: vdupq_n_s16(-(shift as i16)),
             bias: vdupq_n_s16(last.bias as i16),
         }
@@ -198,26 +223,18 @@ impl<const N: usize> Narrow<N> {
     /// sixteen, and the last eight if `all`.
     #[inline]
     #[target_feature(enable = "neon")]
-    fn sums(self, rows: &[uint8x16_t; N], all: bool) -> [int16x8_t; 2] {
-        let end = |sum| vsubq_s16(vshlq_s16(vreinterpretq_s16_u16(sum), self.shift), self.bias);
+    fn sums(self, rows: &[int8x16_t; N], all: bool) -> [int16x8_t; 2] {
+        let end = |sum| vsubq_s16(vshlq_s16(sum, self.shift), self.bias);
         let mut low = self.start;
-        for (&row, (tap, less)) in rows.iter().zip(self.taps) {
-            low = if less {
-                vmlsl_u8(low, vget_low_u8(row), vget_low_u8(tap))
-            } else {
-                vmlal_u8(low, vget_low_u8(row), vget_low_u8(tap))
-            };
+        for (&row, tap) in rows.iter().zip(self.taps) {
+            low = vmlal_s8(low, vget_low_s8(row), vget_low_s8(tap));
         }
         if !all {
             return [end(low); 2];
         }
         let mut high = self.start;
-        for (&row, (tap, less)) in rows.iter().zip(self.taps) {
-            high = if less {
-                vmlsl_high_u8(high, row, tap)
-            } else {
-                vmlal_high_u8(high, row, tap)
-            };
+        for (&row, tap) in rows.iter().zip(self.taps) {
+            high = vmlal_high_s8(high, row, tap);
         }
         [end(low), end(high)]
     }
@@ -252,7 +269,8 @@ pub(in super::super) fn bytes<const FIRST: usize, const N: usize>(
             for (x, out) in out.chunks_mut(16).enumerate() {
                 let mut some = [0; 32];
                 let near = window(row.get(x * 16..).unwrap_or_default(), &mut some);
-                let rows: [_; N] = from_fn(|k| load_bytes(near.get(k..).unwrap_or_default()));
+                let rows: [_; N] =
+                    from_fn(|k| signed(load_bytes(near.get(k..).unwrap_or_default())));
                 store_both(out, narrow.sums(&rows, all));
             }
         }
@@ -260,8 +278,12 @@ pub(in super::super) fn bytes<const FIRST: usize, const N: usize>(
     }
     // Down the columns, as [`words`].
     for x in (0..shape.w).step_by(16) {
-        let row = |y: usize| load_bytes(start.get(y * shape.stride + x..).unwrap_or_default());
-        let mut rows: [_; N] = from_fn(|k| k.checked_sub(1).map_or(vdupq_n_u8(0), row));
+        let row = |y: usize| {
+            signed(load_bytes(
+                start.get(y * shape.stride + x..).unwrap_or_default(),
+            ))
+        };
+        let mut rows: [_; N] = from_fn(|k| k.checked_sub(1).map_or(vdupq_n_s8(0), row));
         for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
             held(&mut rows, row(y + N - 1));
             let out = out.get_mut(x..).unwrap_or_default();
