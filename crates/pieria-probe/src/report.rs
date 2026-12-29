@@ -173,6 +173,18 @@ pub struct Video {
     pub height: u32,
     /// The shape of each sample, width to height, if the stream or file says.
     pub sample_aspect_ratio: Option<(u32, u32)>,
+    /// How far the file says to turn the pictures counterclockwise to show them, in whole degrees,
+    /// as ffprobe's `rotation`: from an MP4 or QuickTime file's display matrix, or a Matroska
+    /// track's projection. A phone's upright recording has -90, one held upside down -180.
+    /// `None` where the file asks for nothing. `width` and `height` are the pictures' before
+    /// they're turned.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub rotation: Option<i32>,
+    /// Whether the pictures are shown as a mirror image: flipped top to bottom, then turned by
+    /// `rotation`. ffprobe shows it only in the display matrix it prints, giving a picture
+    /// flipped left to right a `rotation` of -180.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mirrored: bool,
     /// The base frame rate, frames per second as a fraction, if the file or stream says: the
     /// rate of its commonest frame duration (Matroska's `DefaultDuration`, an MP4 track's
     /// commonest sample duration, the commonest gap between a transport stream's first

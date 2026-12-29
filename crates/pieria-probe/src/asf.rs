@@ -252,6 +252,8 @@ fn video_details(codec: &Codec, s: &AsfStream, b: &BitmapInfo, start: &Start) ->
         height: facts.height.or(pixels(b.height)).unwrap_or(0),
         // The file's own shape goes before the codec's, as ffprobe has it.
         sample_aspect_ratio: aspect.or(facts.sample_aspect_ratio),
+        rotation: None,
+        mirrored: false,
         frame_rate: frame_rate.or(facts.frame_rate.map(|(n, d)| snap(n, d))),
         average_frame_rate: frame_rate.filter(|_| steady == Some(true)),
         profile: facts.profile,

@@ -239,6 +239,8 @@ fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u
         height: facts.height.or(pixels(b.height)).unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio.or(container_aspect
             .and_then(|(x, y)| Some((u32::try_from(x).ok()?, u32::try_from(y).ok()?)))),
+        rotation: None,
+        mirrored: false,
         frame_rate: (s.rate > 0 && s.scale > 0)
             .then(|| reduce(u64::from(s.rate), u64::from(s.scale)))
             .or(facts.frame_rate),

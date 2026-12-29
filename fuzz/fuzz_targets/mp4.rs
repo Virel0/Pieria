@@ -4,7 +4,8 @@
 //! track's samples, and each fragment sample belongs to a track the movie has, numbered on from
 //! that track's last. Reading every sample's data gives each the size its tables or fragment
 //! say, from the tracks asked for. Each track's display matrix reads, one for each track with
-//! the movie's IDs, and a rotation is a quarter turn or two. Its user data's chapter list, if it
+//! the movie's IDs, and a rotation is a quarter turn or two; with the movie's matrix applied too,
+//! each is of a track it has, and turns by half a turn at most. Its user data's chapter list, if it
 //! has one, reads, no larger than the file.
 
 #![no_main]
@@ -13,7 +14,7 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use std::ops::ControlFlow;
 
-use pieria_mp4::{each_sample, fragments, keyframes, matrices, read, samples};
+use pieria_mp4::{displayed, each_sample, fragments, keyframes, matrices, read, samples};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(movie) = read(data, &Limits::default()) else {
@@ -31,6 +32,15 @@ fuzz_target!(|data: &[u8]| {
             .filter_map(|m| m.rotation())
             .all(|r| [0, 90, 180, -90].contains(&r))
     );
+    // So do those with the movie's applied, though a damaged movie header may end the search.
+    if let Ok(shown) = displayed(data, &Limits::default()) {
+        assert!(shown.iter().all(|m| ids.contains(&m.track)));
+        for m in shown {
+            let _ = m.quarter_turn();
+            let degrees = m.orientation().map_or(0, |o| o.rotation);
+            assert!((-180..=180).contains(&degrees));
+        }
+    }
     // Track names and roles read for the tracks the movie has.
     let labels = pieria_mp4::labels(data, &Limits::default()).expect("a movie that reads has them");
     assert!(

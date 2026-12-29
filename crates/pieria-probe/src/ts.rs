@@ -473,6 +473,8 @@ pub(crate) fn video_from(codec: &Codec, facts: &video::Facts, first: &[u8]) -> V
         width: facts.width.unwrap_or(0),
         height: facts.height.unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio,
+        rotation: None,
+        mirrored: false,
         frame_rate: facts.frame_rate.map(|(n, d)| snap(n, d)),
         average_frame_rate: None,
         profile: facts.profile,
