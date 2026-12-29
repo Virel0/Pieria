@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use common::{encoded, moving};
 use pieria_core::{Error, Limits, Threads};
-use pieria_h264enc::{Chroma, Frame, Rate, Settings, Shared, encode};
+use pieria_h264enc::{Chroma, Frame, Rate, Settings, Shared, Signal, encode, encode_described};
 use pieria_headers::h264::parse_sequence;
 use pieria_headers::nal::annex_b;
 
@@ -319,4 +319,23 @@ fn pictures_shared_are_coded_as_copies_and_let_go_of() {
         assert!(coded.unwrap() == want, "{threads} threads");
         assert!(pictures.iter().all(|p| Arc::strong_count(p) == 1));
     }
+}
+
+#[test]
+fn colours_the_stream_has_no_place_for_are_refused() {
+    let start = |colour, siting| {
+        let signal = Signal {
+            colour,
+            full_range: false,
+            siting,
+        };
+        encode_described(SETTINGS, signal, Threads::ONE, &Limits::default(), |_| {
+            Ok(())
+        })
+    };
+    assert_eq!(start(Some([1, 1, 1]), Some(5)), Ok(()));
+    let refused = |r| matches!(r, Err(Error::Invalid { .. }));
+    // R'G'B', which 4:2:0 isn't, and a sixth place for chroma.
+    assert!(refused(start(Some([1, 1, 0]), None)));
+    assert!(refused(start(None, Some(6))));
 }

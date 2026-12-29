@@ -49,6 +49,8 @@ Since then:
 - What an edit list cuts from an MP4 was shown again when the file was transcoded into one file: 98
   pictures became 186 for a clip cut without encoding, the first 3.6 seconds without sound. A cut at
   the end, which no file here has, was shown too.
+- H.264 from the processor's encoder didn't say what its colours are, so full-range video and BT.709
+  at small sizes were shown wrong from a transport stream (SSIM 0.948 against 0.991).
 
 ## Open
 
@@ -60,25 +62,21 @@ By how much a viewer would notice:
 2. **Copies of an MP4 cut at its start** place the pictures by the edit's exact time and keep the
    sound before it; ffmpeg starts at the nearest picture, 33 ms apart in the test file, and drops
    that sound. Variants `film-h264.mp4`, `film-hevc.mp4`, `h264-edit-cut.mp4`, `h264-negative.mp4`.
-3. **H.264 from the processor's encoder doesn't say what its colours are**, as `transcode.md` says,
-   and a transport stream has nowhere else to say it. HDR kept as HDR, full-range video and BT.709
-   at small sizes are then shown with wrong colours or levels. MP4 has them in its `colr` box, but
-   not full range alone. Variants `h264-full-range.mkv` (SSIM 0.948 against 0.991), `h264-bt709.mkv`.
-4. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
+3. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
    in the last reference picture, which shows where things move. 47 of 96 pictures differ, at a PSNR
    of 25 dB. Variant `h264-damaged.mkv`; H.264 and MPEG-2 in the other damaged files differ less.
-5. **Sound copied from a point after a gap in a Matroska file** is 4 packets short and up to 1.09 s
+4. **Sound copied from a point after a gap in a Matroska file** is 4 packets short and up to 1.09 s
    off the copy from the start, as its times are counted on across the gap. Variant `h264-gap.mkv`,
    job `copy after a seek`.
-6. **HE-AACv2 is mono after a seek** until the next parametric stereo header, up to about a second in
+5. **HE-AACv2 is mono after a seek** until the next parametric stereo header, up to about a second in
    the test file. Variant `heaacv2.m4a`, job `sound from 1.7 s`.
-7. **Interlacing is told from the sequence header alone:** progressive film in H.264 coded as
+6. **Interlacing is told from the sequence header alone:** progressive film in H.264 coded as
    interlaced is reported interlaced, and may be deinterlaced for nothing. ffprobe looks at the
    pictures. Variant `h264-fake-interlaced.mkv`.
-8. **Files cut short** lose their last, partial frame of MP3, AC-3 or MPEG-4 Part 2, which ffmpeg
+7. **Files cut short** lose their last, partial frame of MP3, AC-3 or MPEG-4 Part 2, which ffmpeg
    decodes in part: 26 to 40 ms. A cut fragmented MP4 is reported as long as what it holds, 2.7 s,
    where ffprobe gives the length its header states, 4.1 s.
-9. **Small ones:** copying an M4A file into Matroska leaves its cover out; the probe doesn't give an
+8. **Small ones:** copying an M4A file into Matroska leaves its cover out; the probe doesn't give an
    AVI file's title; sound from a program stream cut midway starts one AC-3 frame earlier; damaged MP3
    decodes the same, but its loud errors are clipped otherwise by the encoders.
 

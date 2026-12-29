@@ -108,3 +108,30 @@ fn a_bit_depth_that_changes_midway_goes_on_where_pictures_are_processed() {
         let _ = std::fs::remove_file(out);
     }
 }
+
+#[test]
+fn an_h264_stream_says_its_colours_itself() {
+    // A transport stream has nowhere else for them.
+    for (input, extra, codes, full) in [
+        ("vp9-bt709-full-colr-256x144.mp4", "", [1, 1, 1], true),
+        ("hevc-hlg-128x96.mkv", "", [9, 18, 9], false),
+        ("hevc-hlg-128x96.mkv", " --tonemap sdr", [1, 1, 1], false),
+    ] {
+        let extra = format!("--starts 0 --format ts --qp 30{extra}");
+        let (dir, done) = run(
+            &format!("says{}{full}{}", codes[1], input.len()),
+            input,
+            &extra,
+        );
+        done.unwrap();
+        let first = &segment(&dir, 0)[0];
+        let set = first.units.iter().find(|u| u[0] & 0x1F == 7).unwrap();
+        let colour = pieria_headers::h264::parse_sps(set)
+            .unwrap()
+            .colour
+            .unwrap();
+        let said = [colour.primaries, colour.transfer, colour.matrix];
+        assert_eq!((said, colour.full_range), (codes, full), "{input}{extra}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

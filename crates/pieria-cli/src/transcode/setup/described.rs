@@ -1,4 +1,4 @@
-//! What an H.265 stream encoded on the processor says of its pictures: their colours, where chroma
+//! What a stream encoded on the processor says of its pictures: their colours, where chroma
 //! lies and, where they stay HDR, the light of HDR10, as the source says it.
 
 use std::ops::ControlFlow;
@@ -25,8 +25,8 @@ const PQ: u8 = 16;
 const HLG: u8 = 18;
 
 /// What the output says of the pictures `o` asks for of `input`, processed as `processing` asks:
-/// their colours, for its container ([`super::colour`]), and what an H.265 stream of the processor's
-/// encoder says itself, which is read only where there may be one.
+/// their colours, for its container ([`super::colour`]), and what a stream of the processor's
+/// encoders says itself, which is read only where there may be one.
 pub(crate) fn said(
     o: &Options,
     input: &Input<'_>,
@@ -35,7 +35,7 @@ pub(crate) fn said(
 ) -> (Option<([u8; 3], bool)>, Described) {
     let colour = super::colour(tagged(input, details).as_ref(), processing);
     let described = match (o.encoder.codec, o.encoder.choice) {
-        (VideoCodec::H265, Choice::Auto | Choice::Cpu) => {
+        (VideoCodec::H264 | VideoCodec::H265, Choice::Auto | Choice::Cpu) => {
             described(input, details, processing, colour)
         }
         _ => Described::default(),

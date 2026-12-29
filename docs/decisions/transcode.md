@@ -304,15 +304,17 @@ Pieria already has, with no codec of its own:
     it can't know what the pictures before it cost, and so does what is in a decoder's buffer where
     the two runs meet. As with every encoder's later run, a transport stream's continuity counters
     start over there: ffmpeg notes a corrupt packet and shows every picture.
-  - **An H.265 stream says what its pictures are** (`setup/described.rs`), at every key picture: in
+  - **A stream says what its pictures are** (`setup/described.rs`), at every key picture: in
     its VUI the colour codes and range the output's container is given, and where chroma lies when
     the source says other than left; and while the pictures stay PQ or HLG, the mastering display
     and the content light level (MaxCLL and MaxFALL) as SEI messages. They come from the source's
     first keyframe (SEI, or AV1's metadata), else its container (`mdcv`, `clli`, `SmDm`, `CoLL`,
     Matroska's `MasteringMetadata`), read from the file's start whatever segment the run begins with,
     so every run writes the same. Tone-mapped pictures say BT.709 and no light. A display with a
-    value missing is left out. H.264's encoder and the GPUs' say none of this in the stream itself;
-    there the container alone has the colours.
+    value missing is left out. H.264's says the colours, range and chroma's place too (Decided
+    2026-12-29): a transport stream has nowhere else for them, and MP4 none for the range alone, so
+    full-range and HLG pictures were shown wrong. At 8 bits it says nothing of HDR10. The GPUs'
+    encoders say none of this in the stream itself; there the container alone has the colours.
   - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In segments,
     each picture is decoded at the time shown in its turn, less a delay that holds for the whole
     run: the two pictures a decoder holds back, at the stream's frame rate, and a millisecond for
