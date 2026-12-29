@@ -6,8 +6,9 @@
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_and_si128, _mm_andnot_si128, _mm_cmpgt_epi16, _mm_cvtepu8_epi16,
-    _mm_loadl_epi64, _mm_max_epi16, _mm_min_epi16, _mm_movemask_epi8, _mm_packus_epi16,
-    _mm_set1_epi16, _mm_srai_epi16, _mm_storel_epi64, _mm_sub_epi16,
+    _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_max_epi16, _mm_min_epi16, _mm_movemask_epi8,
+    _mm_packus_epi16, _mm_set1_epi16, _mm_srai_epi16, _mm_storel_epi64, _mm_sub_epi16,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi32,
 };
 
 use super::{Sse41, load, store, transposed};
@@ -30,6 +31,15 @@ fn store_bytes(to: &mut [u8; 8], v: __m128i) {
     let low = _mm_and_si128(v, _mm_set1_epi16(0xFF));
     // SAFETY: the array holds the 8 bytes written, and the store needs no alignment.
     unsafe { _mm_storel_epi64(to.as_mut_ptr().cast(), _mm_packus_epi16(low, low)) }
+}
+
+/// `a` in the lower four lanes and `b` in the upper.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn halves(a: u16, b: u16) -> __m128i {
+    let both = _mm_cvtsi32_si128((u32::from(a) | u32::from(b) << 16) as i32);
+    let pairs = _mm_unpacklo_epi16(both, both);
+    _mm_unpacklo_epi32(pairs, pairs)
 }
 
 /// [`super::super::deblock::run`].
@@ -117,6 +127,12 @@ impl Eight for Words {
     fn load(has: Sse41, from: &[u16; 8]) -> Self {
         // SAFETY: as in `splat`.
         Self(unsafe { load(from) }, has)
+    }
+
+    #[inline(always)]
+    fn halves(has: Sse41, a: u16, b: u16) -> Self {
+        // SAFETY: as in `splat`.
+        Self(unsafe { halves(a, b) }, has)
     }
 
     #[inline(always)]

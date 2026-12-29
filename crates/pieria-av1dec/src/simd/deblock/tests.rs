@@ -102,3 +102,22 @@ fn samples_are_taken_from_rows_and_given_back_as_the_twin_does() {
         }
     }
 }
+
+/// Two levels' values in the halves of a register.
+struct Halves<'a>(u16, u16, &'a mut [u16; 8]);
+
+impl crate::deblock::lines::Job for Halves<'_> {
+    #[inline(always)]
+    fn run<V: crate::deblock::lines::Eight>(self, has: V::Has) {
+        *self.2 = V::halves(has, self.0, self.1).store();
+    }
+}
+
+#[test]
+fn each_half_of_the_places_takes_its_own_value() {
+    for (a, b) in [(0, 0), (1, 2), (0x8000, 0x7FFF), (0xFFFF, 0), (0, 0xFFFF)] {
+        let mut got = [0; 8];
+        super::run(Halves(a, b, &mut got));
+        assert_eq!(got, [a, a, a, a, b, b, b, b]);
+    }
+}

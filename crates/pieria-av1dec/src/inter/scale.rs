@@ -64,6 +64,10 @@ impl FrameCtx<'_> {
         ];
         [0, 1].map(|i| {
             let (reference, own) = (at(&size, i) as i64, at(&frame, i).max(1));
+            if reference == own {
+                // As most are, which spares the division.
+                return 1 << REF_SCALE_SHIFT;
+            }
             ((reference << REF_SCALE_SHIFT) + own / 2) / own
         })
     }

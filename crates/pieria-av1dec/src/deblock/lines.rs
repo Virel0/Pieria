@@ -45,6 +45,11 @@ pub(crate) trait Lanes: Copy {
 pub(crate) trait Eight: Lanes {
     /// The samples `from`.
     fn load(has: Self::Has, from: &[u16; 8]) -> Self;
+    /// `a` at the first four places and `b` at the others.
+    #[inline(always)]
+    fn halves(has: Self::Has, a: u16, b: u16) -> Self {
+        Self::load(has, &[a, a, a, a, b, b, b, b])
+    }
     /// The samples held.
     fn store(self) -> [u16; 8];
     /// The first eight samples of `row`, those past its end 0.

@@ -91,7 +91,7 @@ impl<'a> Edges<'a> {
         let [a, b] = levels.map(|level| at(self.strengths, level));
         let both = |of: fn(Strength) -> i32| {
             let [a, b] = [a, b].map(|s| (of(s) << up) as u16);
-            V::load(has, &[a, a, a, a, b, b, b, b])
+            V::halves(has, a, b)
         };
         Limits {
             limit: both(|s| s.limit),
