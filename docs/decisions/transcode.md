@@ -452,7 +452,12 @@ Pieria already has, with no codec of its own:
   pipeline, a new segment (and IDR picture) at the first picture 6 s or more after the last
   one's first, as Melete forces keyframes, counted from the pictures themselves: a long still
   picture leaves no segment empty, and whatever the file says of its length (or doesn't) makes
-  no difference. MP4, Melete's offline copies, is one file with its movie box before the
+  no difference. An MP4 source's edit list does (Decided 2026-12-29): one file shows only the
+  first edit that shows media, as `pieria-audio` decodes only that and ffmpeg does both, because
+  a clip cut without encoding holds pictures back to the keyframe before the cut, and they were
+  shown again without sound. Sound copied beside it ends with the edit too, and keeps what comes
+  before it for the output's own edit list to skip. Segments don't take the edit's end: their
+  starts are the host's. MP4, Melete's offline copies, is one file with its movie box before the
   samples, as ffmpeg's `+faststart` writes it (`pieria-fmp4`'s whole-file writer): the
   samples go to a file beside OUT as they're encoded, a chunk of video and one of audio per
   part; at the end the movie box is worked out until its size settles (offsets moving to 64

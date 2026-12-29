@@ -49,6 +49,8 @@ pub(crate) struct Cuts {
     /// For a whole file: a segment starts at the first picture this long after the last
     /// segment's first, whatever the starts say (none are given).
     every: Option<(i64, i64)>,
+    /// For a whole file: the times it shows, if its edit list cuts any off ([`shown`]).
+    shown: Option<(i64, i64)>,
 }
 
 impl Cuts {
@@ -59,6 +61,7 @@ impl Cuts {
             current: from,
             started: false,
             every: None,
+            shown: None,
         }
     }
 
@@ -71,14 +74,25 @@ impl Cuts {
             current: 0,
             started: false,
             every: Some((interval_ns, 0)),
+            shown: None,
         }
+    }
+
+    /// The same, with the pictures of a whole file outside `shown` left out: from its first time up
+    /// to its second. Segments given starts keep theirs, which the host made its playlist from.
+    pub(crate) fn within(self, shown: Option<(i64, i64)>) -> Self {
+        Self { shown, ..self }
     }
 
     /// The segment a picture shown at `ns` falls in: the last that starts at or before it, and
     /// never one before the last picture's. None for a picture before the first segment's
-    /// start that comes before any picture placed: those are left out.
+    /// start that comes before any picture placed, or one a whole file doesn't show: those are left
+    /// out.
     pub(crate) fn place(&mut self, ns: i64) -> Option<usize> {
         if let Some((interval, since)) = self.every.as_mut() {
+            if self.shown.is_some_and(|(from, to)| ns < from || ns >= to) {
+                return None;
+            }
             if !self.started {
                 (self.started, *since) = (true, ns);
             } else if ns.saturating_sub(*since) >= *interval {
@@ -101,6 +115,30 @@ impl Cuts {
         self.current += later;
         Some(self.current)
     }
+}
+
+/// When an MP4 file shows what the edit list of its track `id` keeps, in nanoseconds: from the start
+/// of the first edit with media up to its end, as `pieria-audio` decodes sound. The media outside
+/// it, such as what comes between a keyframe and where a file was cut without encoding, isn't to be
+/// shown. None without one.
+pub(crate) fn shown(file: &File<'_>, id: u64) -> Option<(i64, i64)> {
+    let File::Mp4(movie) = file else {
+        return None;
+    };
+    let track = movie.tracks.iter().find(|t| u64::from(t.id) == id)?;
+    let edit = track.edits.iter().find(|e| e.media_time.is_some())?;
+    let media = i64::try_from(edit.media_time?).ok()?;
+    let from = (pieria_remux::edit_shift(movie, track).ok()?).saturating_add(media);
+    let ticks = u128::from(edit.duration) * u128::from(track.timescale)
+        / u128::from(movie.timescale.max(1));
+    let tick = (1, u64::from(track.timescale));
+    let to = match i64::try_from(ticks) {
+        // Written before its length was known (`docs/observations/mp4-fragments.md`).
+        Ok(0) if movie.fragmented => i64::MAX,
+        Ok(ticks) => nanoseconds(from.saturating_add(ticks), tick),
+        Err(_) => i64::MAX,
+    };
+    Some((nanoseconds(from, tick), to))
 }
 
 /// The video stream to decode, read from `file`.

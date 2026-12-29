@@ -421,7 +421,8 @@ fn decode_and_encode(
         let buffers = Rc::new(Buffers::new(whole));
         decoder.set_buffers(Rc::clone(&buffers));
         let clocked = reading::clocked(input.file);
-        let mut cutting = cutting::Cutting::new(cuts(plan), clocked);
+        let cuts = cuts(plan).within(video::shown(input.file, input.stream.id));
+        let mut cutting = cutting::Cutting::new(cuts, clocked);
         let mut stopped = false;
         let source = Cell::new(None);
         let seen = |shape| source.set(shape);
