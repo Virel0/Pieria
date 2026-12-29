@@ -60,3 +60,10 @@ gigabyte files. A length of one part, for a file of several, would put its end a
 place for playback and resuming, so the difference from ffprobe is kept.
 
 Date: 2026-12-24
+
+Update 2026-12-28
+
+MPEG-1's system streams are read too, their packs and packets laid out as observed in ffmpeg's files
+(`docs/observations/mpeg1.md`), not from the paid standard, as `mp3-and-aac-sources.md` says for other
+formats. Each pack and packet says by its first bits which kind it is. Why: `.mpg` files from before
+DVD, and ffmpeg's own by default, are these.

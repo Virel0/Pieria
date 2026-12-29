@@ -166,7 +166,12 @@ fn object_type(e: &Entry) -> Option<u8> {
 fn needs_frame(codec: &Codec, e: &Entry) -> bool {
     match codec {
         // AC-3's and E-AC-3's bit rates are in their frames.
-        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
+        Codec::Ac3
+        | Codec::Eac3
+        | Codec::Dts
+        | Codec::TrueHd
+        | Codec::Mpeg1Video
+        | Codec::Mpeg2Video => true,
         // A record with no parameter sets leaves them to the first frame.
         Codec::H264 => e
             .atom(b"avcC")
@@ -346,7 +351,7 @@ fn video_details(
         Codec::Vp9 => {
             video::vp9(frame, entry_colour(e)).or_else(|| vpcc(e).as_ref().map(video::vp9_config))
         }
-        Codec::Mpeg2Video => {
+        Codec::Mpeg1Video | Codec::Mpeg2Video => {
             let setup = e
                 .atom(b"esds")
                 .and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info)

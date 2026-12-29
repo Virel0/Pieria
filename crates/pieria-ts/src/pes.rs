@@ -14,17 +14,16 @@ pub(crate) fn timestamps(payload: &[u8]) -> (Option<u64>, Option<u64>) {
     if NO_HEADER.contains(&stream_id) {
         return (None, None);
     }
-    let field = |at: usize| {
-        payload
-            .get(at..at + 5)
-            .and_then(|b| <[u8; 5]>::try_from(b).ok())
-            .map(time)
-    };
     match flags >> 6 {
-        0b10 => (field(9), None),
-        0b11 => (field(9), field(14)),
+        0b10 => (time_at(payload, 9), None),
+        0b11 => (time_at(payload, 9), time_at(payload, 14)),
         _ => (None, None),
     }
+}
+
+/// The time in the five bytes of `data` from `at` on.
+pub(crate) fn time_at(data: &[u8], at: usize) -> Option<u64> {
+    Some(time(*data.get(at..)?.first_chunk::<5>()?))
 }
 
 /// Where the elementary stream's data starts in the PES packet starting `payload`, and the

@@ -59,7 +59,7 @@ extensions as setup data, so the first frame is read for the picture.
 I-picture and flagged as a keyframe, 2 in every P-picture, across the encodes' 39 pictures
 compared. A transport stream's keyframes are its I-pictures, where its packets don't mark them.
 
-## Not read
+## MPEG-1
 
 MPEG-1 video has the same sequence header without the extensions, but its aspect code is a pixel
-shape, not a picture's: ffmpeg wrote codes 2, 8 and 14 for what it was asked, so it isn't read.
+shape, not a picture's: `mpeg1.md`.

@@ -274,7 +274,7 @@ fn ts<S: Source + ?Sized>(
     let is_key = |data: &[u8]| match codec {
         Codec::H264 => h264::starts_keyframe(data),
         Codec::Hevc => hevc::starts_keyframe(data),
-        Codec::Mpeg2Video => mpeg2::starts_keyframe(data),
+        Codec::Mpeg1Video | Codec::Mpeg2Video => mpeg2::starts_keyframe(data),
         Codec::Vc1 => vc1::starts_keyframe(data),
         _ => false,
     };
@@ -292,7 +292,7 @@ fn ts<S: Source + ?Sized>(
     )
 }
 
-/// A program stream's keyframes: its MPEG-2 video's I-pictures, each at its packet's times or,
+/// A program stream's keyframes: its MPEG-1 or MPEG-2 video's I-pictures, each at its packet's times or,
 /// where its packet gives none, the time counted from the frames shown before it.
 fn ps<S: Source + ?Sized>(
     source: &S,
@@ -300,10 +300,10 @@ fn ps<S: Source + ?Sized>(
     codec: &Codec,
     limits: &Limits,
 ) -> Result<Vec<Keyframe>, Error> {
-    if *codec != Codec::Mpeg2Video {
+    if !matches!(codec, Codec::Mpeg1Video | Codec::Mpeg2Video) {
         return Err(Error::Unsupported {
             at: 0,
-            what: "keyframes of video other than MPEG-2 in a program stream",
+            what: "keyframes of video other than MPEG-1 and MPEG-2 in a program stream",
         });
     }
     let ps = pieria_ts::ps::read(source, limits)?;

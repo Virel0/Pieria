@@ -1,21 +1,25 @@
-//! MPEG-2 video's sequence header and the extensions after it, and whether its first picture
-//! is progressive. ITU-T H.262, which defines them, is available only behind an ITU account,
+//! MPEG-1 and MPEG-2 video's sequence header and the extensions after it, and whether its first
+//! picture is progressive. ITU-T H.262, which defines them, is available only behind an ITU account,
 //! so the fields were learned by observation: `docs/observations/mpeg2-video.md` says how each
-//! was confirmed. Codes not observed give nothing rather than a guess.
+//! was confirmed, and `docs/observations/mpeg1.md` how MPEG-1's differ. Codes not observed give nothing rather than a guess.
 
 use pieria_bits::BitReader;
 use pieria_core::Error;
 
 use crate::invalid;
 
-/// What an MPEG-2 video stream's sequence header and extensions say.
+/// What an MPEG-1 or MPEG-2 video stream's sequence header and extensions say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mpeg2Sequence {
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
-    /// The aspect code as written: 1 square pixels, 2 a 4:3 picture, 3 16:9, 4 2.21:1.
+    /// Whether this is MPEG-1 video, whose sequence header has no extension right after it as
+    /// MPEG-2's does; None where the data ends before that's told.
+    pub mpeg1: Option<bool>,
+    /// The aspect code as written: 1 square pixels, 2 a 4:3 picture, 3 16:9, 4 2.21:1; in MPEG-1
+    /// a pixel's shape instead.
     pub aspect_code: u8,
     /// Frames per second as a fraction, for the rate codes observed.
     pub frame_rate: Option<(u32, u32)>,
@@ -37,6 +41,10 @@ pub struct Mpeg2Sequence {
 impl Mpeg2Sequence {
     /// The shape of a pixel, from the aspect code and the size.
     pub fn sample_aspect_ratio(&self) -> Option<(u32, u32)> {
+        if self.mpeg1 == Some(true) {
+            let index = usize::from(self.aspect_code).checked_sub(1)?;
+            return MPEG1_ASPECTS.get(index).copied();
+        }
         let (w, h) = (u64::from(self.width), u64::from(self.height));
         let (num, den) = match self.aspect_code {
             1 => return Some((1, 1)),
@@ -49,9 +57,12 @@ impl Mpeg2Sequence {
         Some((u32::try_from(num / g).ok()?, u32::try_from(den / g).ok()?))
     }
 
-    /// Whether the video is interlaced: not when the sequence is progressive, yes when neither
+    /// Whether the video is interlaced: never in MPEG-1, not when the sequence is progressive, yes when neither
     /// it nor its first picture is, and unknown otherwise.
     pub fn interlaced(&self) -> Option<bool> {
+        if self.mpeg1 == Some(true) {
+            return Some(false);
+        }
         match (self.progressive_sequence?, self.progressive_frame) {
             (true, _) => Some(false),
             (false, Some(false)) => Some(true),
@@ -79,6 +90,25 @@ const FRAME_RATES: [(u32, u32); 8] = [
     (60, 1),
 ];
 
+/// MPEG-1's pixel shapes for aspect codes 1 to 14, as ffprobe gives them
+/// (`docs/observations/mpeg1.md`).
+const MPEG1_ASPECTS: [(u32, u32); 14] = [
+    (1, 1),
+    (49, 33),
+    (64, 45),
+    (239, 182),
+    (36, 29),
+    (32, 27),
+    (169, 151),
+    (178, 163),
+    (54, 53),
+    (196, 201),
+    (187, 200),
+    (200, 219),
+    (127, 147),
+    (134, 161),
+];
+
 const SEQUENCE_HEADER: u8 = 0xB3;
 const EXTENSION: u8 = 0xB5;
 const PICTURE: u8 = 0x00;
@@ -104,6 +134,7 @@ pub fn find_sequence(data: &[u8]) -> Result<Option<Mpeg2Sequence>, Error> {
     // first counts, so a repeated one can't scale the frame rate again.
     let mut extended = false;
     for (code, at) in codes {
+        s.mpeg1.get_or_insert(code != EXTENSION);
         let body = data.get(at..).unwrap_or_default();
         match code {
             PICTURE => after_picture = true,
@@ -145,6 +176,7 @@ fn sequence_header(body: &[u8]) -> Result<Mpeg2Sequence, Error> {
     Ok(Mpeg2Sequence {
         width,
         height,
+        mpeg1: None,
         aspect_code,
         frame_rate,
         profile_and_level: None,

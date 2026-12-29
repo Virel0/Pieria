@@ -4,6 +4,7 @@
 
 use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, vc1, vp9};
 
+use crate::Codec;
 use crate::report::{Chroma, Colour};
 
 /// What a video codec's headers say.
@@ -215,9 +216,9 @@ fn vp9_format(profile: u8, bit_depth: u8, subsampling: Option<[bool; 2]>) -> Fac
     }
 }
 
-/// MPEG-2 video's sequence header and extensions, and its first picture's coding extension,
+/// MPEG-1 or MPEG-2 video's sequence header and extensions, and its first picture's coding extension,
 /// wherever `data` has them: a transport stream's first packet, or Matroska's or MP4's setup
-/// data followed by the first frame. MPEG-2 has no range flag, so the range isn't told.
+/// data followed by the first frame. Neither has a range flag, so the range isn't told.
 pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
     let s = mpeg2::find_sequence(data).ok()??;
     let pl = s.profile_and_level;
@@ -233,6 +234,8 @@ pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
         level: pl.map(|p| u32::from(p & 0x0F)),
         bit_depth: None,
         chroma: match s.chroma_format {
+            // All MPEG-1 has.
+            _ if s.mpeg1 == Some(true) => Some(Chroma::Yuv420),
             Some(1) => Some(Chroma::Yuv420),
             Some(2) => Some(Chroma::Yuv422),
             _ => None,
@@ -245,9 +248,22 @@ pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
         }),
         interlaced: s.interlaced(),
         parameter_sets_in_stream_only: false,
-        // Every encode observed had low delay clear and ffprobe's one frame held back.
-        reorder_frames: (s.low_delay == Some(false)).then_some(1),
+        // Every encode observed had low delay clear, or was MPEG-1, and ffprobe's one frame held
+        // back.
+        reorder_frames: (s.low_delay == Some(false) || s.mpeg1 == Some(true)).then_some(1),
     })
+}
+
+/// MPEG-1 or MPEG-2 video, as the sequence header in `data` says; `named` where it doesn't, as
+/// containers' codes and stream types for one are put on the other too
+/// (`docs/observations/mpeg1.md`).
+pub(crate) fn mpeg_video(named: Codec, data: &[u8]) -> Codec {
+    let sequence = mpeg2::find_sequence(data).ok().flatten();
+    match sequence.and_then(|s| s.mpeg1) {
+        Some(true) => Codec::Mpeg1Video,
+        Some(false) => Codec::Mpeg2Video,
+        None => named,
+    }
 }
 
 /// Whether a `BITMAPINFOHEADER`'s compression code names VC-1, as Microsoft registers the codes:

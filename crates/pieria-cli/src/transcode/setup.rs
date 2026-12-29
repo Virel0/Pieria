@@ -405,10 +405,11 @@ pub(crate) fn video_stream(
         pieria_probe::Codec::Av1 => Codec::Av1,
         pieria_probe::Codec::Vc1 => Codec::Vc1,
         pieria_probe::Codec::Vp9 => Codec::Vp9,
-        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
+        // One decoder takes both; VA-API is only given MPEG-2, by its profile.
+        pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
         _ => {
             return Err(unsupported(
-                "transcoding video other than H.264, H.265, AV1, VC-1, VP9 or MPEG-2",
+                "transcoding video other than H.264, H.265, AV1, VC-1, VP9, MPEG-1 or MPEG-2",
             ));
         }
     };

@@ -118,3 +118,24 @@ fn applies_only_the_first_sequence_extension() {
     );
     assert_eq!(sequence(&header, PICTURE).frame_rate, Some((75, 5)));
 }
+
+#[test]
+fn reads_mpeg_1s_header_whose_aspect_code_is_a_pixels_shape() {
+    // ffmpeg's encode of 64x48 at 30000/1001 for pixels of 12:11: code 8, 178:163 to ffprobe.
+    let header = "000001b304003084ffffe018";
+    let group = "000001b800080040";
+    let s = sequence(header, &format!("{group}00000100000ffff8"));
+    assert_eq!((s.width, s.height), (64, 48));
+    assert_eq!((s.mpeg1, s.frame_rate), (Some(true), Some((30_000, 1001))));
+    assert_eq!(s.sample_aspect_ratio(), Some((178, 163)));
+    assert_eq!((s.interlaced(), s.profile_and_level), (Some(false), None));
+    // The same with MPEG-2's extension after it, a code of no shape there; and with nothing after.
+    let s = sequence(&format!("{header}000001b5148a00010000"), PICTURE);
+    assert_eq!((s.mpeg1, s.sample_aspect_ratio()), (Some(false), None));
+    assert_eq!(sequence(header, "").mpeg1, None);
+    // Codes 0 and 15 have no shape.
+    for code in ["0", "f"] {
+        let s = sequence(&format!("000001b3040030{code}4ffffe018"), group);
+        assert_eq!((s.mpeg1, s.sample_aspect_ratio()), (Some(true), None));
+    }
+}

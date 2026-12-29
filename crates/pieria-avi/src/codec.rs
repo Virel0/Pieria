@@ -17,7 +17,8 @@ pub enum VideoCodec {
     Hevc,
     /// MPEG-4 Part 2 (DivX, Xvid and others).
     Mpeg4Part2,
-    /// MPEG-2 video.
+    /// MPEG-2 video, or MPEG-1, which its own data tells apart: files name either with any of the
+    /// codes.
     Mpeg2,
     /// Motion JPEG: every frame a picture of its own.
     Mjpeg,
@@ -34,7 +35,7 @@ pub fn video_codec(code: [u8; 4]) -> VideoCodec {
         b"HEVC" | b"H265" | b"HEV1" | b"HVC1" => VideoCodec::Hevc,
         b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"3IV2" | b"M4S2" | b"MP4S" | b"XVIX"
         | b"BLZ0" | b"DXGM" | b"RMP4" | b"SEDG" | b"UMP4" => VideoCodec::Mpeg4Part2,
-        b"MPG2" | b"MPEG" => VideoCodec::Mpeg2,
+        b"MPG2" | b"MPEG" | b"MPG1" | b"PIM1" => VideoCodec::Mpeg2,
         b"MJPG" | b"DMB1" | b"LJPG" | b"JPGL" => VideoCodec::Mjpeg,
         [0, 0, 0, 0] => VideoCodec::Uncompressed,
         _ => VideoCodec::Other,

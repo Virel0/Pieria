@@ -11,8 +11,8 @@
 //! where the clock starts again, as in program streams joined end to end
 //! ([`ProgramStream::time`]).
 //!
-//! Scrambled streams, as copy-protected DVDs have, are refused, and so are MPEG-1 system
-//! streams, whose layout a paid standard defines.
+//! MPEG-1's system streams, whose packs and packets have headers of their own, are read as observed
+//! (`docs/observations/mpeg1.md`). Scrambled streams, as copy-protected DVDs have, are refused.
 
 use std::ops::ControlFlow;
 
@@ -118,13 +118,8 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<ProgramSt
     let mut start = [0; 5];
     read_exact_at(source, 0, &mut start)?;
     match start {
-        // MPEG-1's packs, as ffmpeg writes them, have 0010 where H.222.0's have 01.
-        [0, 0, 1, units::PACK, b] if b >> 4 == 0b0010 => {
-            return Err(Error::Unsupported {
-                at: 4,
-                what: "an MPEG-1 system stream",
-            });
-        }
+        // MPEG-1's packs have 0010 where H.222.0's have 01.
+        [0, 0, 1, units::PACK, b] if b >> 4 == 0b0010 => {}
         [0, 0, 1, units::PACK, b] if b >> 6 == 0b01 => {}
         _ => {
             return Err(Error::Invalid {

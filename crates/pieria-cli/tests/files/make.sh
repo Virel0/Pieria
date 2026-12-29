@@ -233,6 +233,11 @@ ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f mpegts mpeg2-open-gop-176
 # shellcheck disable=SC2086
 ffmpeg $quiet -i mpeg2-open-gop-176x144.mkv -c copy -f vob mpeg2-open-gop-176x144.vob
 
+# And MPEG-1's, of pieria-ts's file, as mpeg2 gives the others.
+ffmpeg -hide_banner -loglevel error -idct faani -i ../../../pieria-ts/tests/files/mpeg1-video.mpg \
+  -map 0:v -fps_mode passthrough -pix_fmt nv12 -f framehash -hash crc32 - \
+  | awk -F', *' '!/^#/ { print $NF }' > mpeg1-video.crc
+
 # MPEG-2 coded as field pictures, which ffmpeg's encoder can't make: pieria-mpeg2's test stream,
 # whose DC-only blocks give every inverse DCT the same samples. A Matroska block and a transport
 # stream's PES packet hold both fields of a frame; split_fields.py gives each field its own packet.

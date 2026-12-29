@@ -32,6 +32,10 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         };
         let frames = first_chunks(source, &index, place, count, limits)?;
         let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        let codec = match codec {
+            Codec::Mpeg2Video => video::mpeg_video(codec, &with_setup(s, &frames)),
+            _ => codec,
+        };
         let mut stream = stream(place, s, codec, &frames);
         stream.duration_ns = index
             .streams
@@ -60,6 +64,15 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         // Read for the whole file once its container is known.
         tags: std::collections::BTreeMap::new(),
     })
+}
+
+/// A video stream's setup data and first frame together.
+fn with_setup(s: &AviStream, frames: &[&[u8]]) -> Vec<u8> {
+    let setup = match &s.format {
+        Format::Video(b) => b.extra.as_slice(),
+        _ => &[],
+    };
+    [setup, frames.first().copied().unwrap_or_default()].concat()
 }
 
 /// The data of the first `count` chunks of stream `place` holding any.
@@ -195,7 +208,7 @@ fn parameter_set(codec: &Codec, extra: &[u8], frame: Option<&[u8]>) -> Option<vi
 fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u8]>) -> Video {
     let facts = match codec {
         Codec::H264 | Codec::Hevc => parameter_set(codec, &b.extra, frame),
-        Codec::Mpeg2Video => {
+        Codec::Mpeg1Video | Codec::Mpeg2Video => {
             video::mpeg2(&[b.extra.as_slice(), frame.unwrap_or_default()].concat())
         }
         _ => None,
