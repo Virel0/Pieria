@@ -264,8 +264,6 @@ pub fn each_payload_of<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(&Payload, Arrival) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
-    let size = ts.packet_size.max(1);
-    let from = bytes.start / size * size;
     let lane = |&pid: &u16| Lane {
         pid,
         open: None,
@@ -276,7 +274,7 @@ pub fn each_payload_of<S: Source + ?Sized>(
     };
     let mut lanes: Vec<Lane> = pids.iter().map(lane).collect();
     let mut stopped = false;
-    walk(source, Framing::of(ts), from, u64::MAX, |p, at| {
+    walk(source, Framing::of(ts), bytes.start, u64::MAX, |p, at| {
         let Some(lane) = lanes.iter_mut().find(|l| l.pid == p.pid) else {
             return Ok(ControlFlow::Continue(()));
         };

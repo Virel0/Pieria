@@ -1,7 +1,8 @@
 //! Reads any bytes as an MPEG transport stream, then every stream's random access points and
 //! first payloads, every payload of each stream, and from halfway its payloads and first time:
 //! nothing panics, packets are 188 or 192
-//! bytes, every access point lies on a packet boundary inside the data, payloads come from
+//! bytes, every access point lies inside the data where a sync byte is, and at a multiple of the
+//! packets' length if every packet lies at one, payloads come from
 //! listed streams, in file order, each no larger than the data, and those marked as random
 //! access points are among the points. The strict reader of short clips, given the same bytes,
 //! doesn't panic either, and its payloads lie on packet boundaries and hold no more than the data.
@@ -38,6 +39,11 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert!(ts.packet_size == 188 || ts.packet_size == 192);
+    // Where bytes were lost or added the packets after them lie anywhere.
+    let size = ts.packet_size as usize;
+    let synced = |at: usize| data.get(at + ts.prefix as usize) == Some(&0x47);
+    let whole = (0..data.len() / size).all(|n| synced(n * size));
+    let starts = |at: u64| synced(at as usize) && (!whole || at % ts.packet_size == 0);
     if let Ok(payloads) = first_payloads(data, &ts, 2, &limits) {
         let pids: Vec<u16> = ts
             .programs
@@ -53,14 +59,14 @@ fuzz_target!(|data: &[u8]| {
         let _ = each_payload(data, &ts, stream.pid, &limits, |p| {
             assert_eq!(p.pid, stream.pid);
             assert!(last.is_none_or(|at| at < p.offset));
-            assert!(p.offset % ts.packet_size == 0 && p.data.len() <= data.len());
+            assert!(starts(p.offset) && p.data.len() <= data.len());
             last = Some(p.offset);
             Ok(ControlFlow::Continue(()))
         });
         let points = random_access_points(data, &ts, stream.pid, &limits);
         if let Ok(points) = &points {
             for point in points {
-                assert!(point.offset % ts.packet_size == 0);
+                assert!(starts(point.offset));
                 assert!(point.offset < data.len() as u64);
             }
         }
