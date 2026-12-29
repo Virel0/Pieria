@@ -2,10 +2,12 @@
 
 mod idct;
 mod predict;
+mod quarter;
 
 use super::Dest;
 use crate::block::Block;
 use crate::predict::{Target, View};
+use crate::quarter::Quarter;
 
 /// Whether the processor has SSE4.1, every instruction set the functions here are compiled
 /// for.
@@ -31,7 +33,7 @@ pub(super) unsafe fn idct_add(block: &Block, dest: &mut Dest<'_>) -> bool {
 ///
 /// The processor must have SSE4.1, as [`has_sse41`] checks.
 #[inline]
-pub(super) unsafe fn lines<const W: usize>(
+pub(super) unsafe fn lines<const W: usize, const DOWN: bool>(
     src: &View<'_>,
     x: usize,
     y: usize,
@@ -39,7 +41,7 @@ pub(super) unsafe fn lines<const W: usize>(
     t: &mut Target<'_>,
 ) {
     // SAFETY: the caller made sure the processor has SSE4.1, all `width` is compiled for.
-    unsafe { predict::width::<W>(src, x, y, flags, t) }
+    unsafe { predict::width::<W, DOWN>(src, x, y, flags, t) }
 }
 
 /// [`super::lines_pair`] with SSE4.1.
@@ -48,7 +50,7 @@ pub(super) unsafe fn lines<const W: usize>(
 ///
 /// The processor must have SSE4.1, as [`has_sse41`] checks.
 #[inline]
-pub(super) unsafe fn lines_pair(
+pub(super) unsafe fn lines_pair<const DOWN: bool>(
     src: [&View<'_>; 2],
     x: usize,
     y: usize,
@@ -56,5 +58,22 @@ pub(super) unsafe fn lines_pair(
     t: [&mut Target<'_>; 2],
 ) {
     // SAFETY: the caller made sure the processor has SSE4.1, all `width_pair` is compiled for.
-    unsafe { predict::width_pair(src, x, y, flags, t) }
+    unsafe { predict::width_pair::<DOWN>(src, x, y, flags, t) }
+}
+
+/// [`super::quarter`] with SSE4.1.
+///
+/// # Safety
+///
+/// The processor must have SSE4.1, as [`has_sse41`] checks.
+#[inline]
+pub(super) unsafe fn quarter<const W: usize>(
+    src: &View<'_>,
+    at: (usize, usize),
+    by: Quarter,
+    t: &mut Target<'_>,
+) {
+    // SAFETY: the caller made sure the processor has SSE4.1, all `quarter::predict` is compiled
+    // for.
+    unsafe { quarter::predict::<W>(src, at, by, t) }
 }

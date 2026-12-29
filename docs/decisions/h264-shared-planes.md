@@ -50,4 +50,8 @@ Other structural changes were weighed against the same numbers and left for now:
   the next macroblock's) fixes which samples each edge sees, so its stages can't be batched
   across macroblocks without changing the output, and the rest moves the same work around.
 
+Decided 2026-12-28: the two ends of a plane are also a crate of their own, `pieria-planes`, which
+MPEG-4 Part 2's decoder uses. H.264's, H.265's, AV1's and VP9's decoders keep their own copies until each
+moves to it, so that no decoder changes with another's.
+
 Date: 2026-12-26

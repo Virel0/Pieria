@@ -600,6 +600,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-mpeg4"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-mpeg2",
+ "pieria-planes",
+]
+
+[[package]]
 name = "pieria-nvenc"
 version = "0.0.0"
 dependencies = [
@@ -640,6 +649,10 @@ dependencies = [
  "pieria-mp4",
  "pieria-ts",
 ]
+
+[[package]]
+name = "pieria-planes"
+version = "0.0.0"
 
 [[package]]
 name = "pieria-probe"

@@ -79,3 +79,18 @@ fn refuses_runs_past_the_block() {
         Err(Corrupt)
     );
 }
+
+#[test]
+fn the_last_coefficient_flips_the_same_where_a_zero_was_put_there() {
+    for (put, want) in [(0, 1), (1, 0), (2, 3), (-3, -4)] {
+        let coefficients = [(0, 40), (9, -7), (63, put)];
+        let mut flipped = Block::default();
+        flipped.fill(coefficients.into_iter());
+        flipped.flip_last_filled();
+        assert_eq!(flipped.f[63], want);
+        let listed = &flipped.list[..flipped.count];
+        assert_eq!(listed, [0, 9, 63], "{put} put");
+        flipped.clear();
+        assert_eq!(flipped.f, [0; 64]);
+    }
+}

@@ -480,6 +480,7 @@ dependencies = [
  "pieria-mp3",
  "pieria-mp4",
  "pieria-mpeg2",
+ "pieria-mpeg4",
  "pieria-nvenc",
  "pieria-ogg",
  "pieria-opus",
@@ -623,6 +624,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-mpeg4"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-mpeg2",
+ "pieria-planes",
+]
+
+[[package]]
 name = "pieria-nvenc"
 version = "0.0.0"
 dependencies = [
@@ -656,6 +666,10 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
 ]
+
+[[package]]
+name = "pieria-planes"
+version = "0.0.0"
 
 [[package]]
 name = "pieria-probe"

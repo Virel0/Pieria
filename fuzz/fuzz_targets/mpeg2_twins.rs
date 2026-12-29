@@ -2,13 +2,13 @@
 //! agree, bit for bit, and that the inverse DCT's faster ways give the samples of the transform
 //! they replace: a block of coefficients the bytes give (places, values, the order read) added
 //! to a prediction, and predictions from a plane the bytes fill, at places, sizes and
-//! half-sample positions they pick, one block or both chroma blocks at once, inside the plane
-//! or past it. Where the processor lacks the instructions, the twins run twice.
+//! half-sample or quarter-sample positions they pick, halves rounded up or down, one block or both
+//! chroma blocks at once, inside the plane or past it. Where the processor lacks the instructions, the twins run twice.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_mpeg2::twins::{self, Prediction};
+use pieria_mpeg2::twins::{self, Prediction, Quarter};
 
 /// The next byte of `data`, or 0.
 fn byte(data: &mut &[u8]) -> u8 {
@@ -79,11 +79,24 @@ fuzz_target!(|data: &[u8]| {
     let Some((&choice, mut rest)) = data.split_first() else {
         return;
     };
+    let down = choice & 8 != 0;
     match choice % 4 {
         0 | 1 => block(rest, choice % 4 == 1),
         2 => {
             let p = prediction(&mut rest, if choice & 4 == 0 { 8 } else { 16 });
-            let (wide, twin) = twins::predict(&p);
+            let (wide, twin) = if choice & 16 != 0 {
+                let by = Quarter {
+                    right: choice >> 5 & 3,
+                    down: u8::from(p.flags.0) | u8::from(p.flags.1) << 1,
+                    floor: down,
+                    average: p.flags.2,
+                };
+                twins::quarter(&p, by)
+            } else if down {
+                twins::predict_down(&p)
+            } else {
+                twins::predict(&p)
+            };
             assert_eq!(wide, twin, "wide and twin predictions differ");
         }
         _ => {
@@ -97,7 +110,11 @@ fuzz_target!(|data: &[u8]| {
             } else {
                 prediction(&mut rest, 8)
             };
-            let [wide_cb, wide_cr, twin_cb, twin_cr] = twins::predict_pair(&cb, &cr);
+            let [wide_cb, wide_cr, twin_cb, twin_cr] = if down {
+                twins::predict_pair_down(&cb, &cr)
+            } else {
+                twins::predict_pair(&cb, &cr)
+            };
             assert_eq!(
                 (wide_cb, wide_cr),
                 (twin_cb, twin_cr),

@@ -31,8 +31,10 @@ mod macroblock;
 mod motion;
 mod mpeg1;
 mod output;
+pub mod parts;
 mod picture;
 mod predict;
+mod quarter;
 mod reconstruct;
 mod rows;
 #[allow(unsafe_code)]

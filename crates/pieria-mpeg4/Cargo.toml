@@ -1,0 +1,17 @@
+[package]
+name = "pieria-mpeg4"
+description = "Decoding MPEG-4 Part 2 video (DivX, Xvid) to pictures, from observation and H.263."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+pieria-mpeg2 = { path = "../pieria-mpeg2" }
+pieria-planes = { path = "../pieria-planes" }
+
+[lints]
+workspace = true
