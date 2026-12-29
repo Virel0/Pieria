@@ -11,11 +11,13 @@ use pieria_videnc::chain::lock;
 use crate::analyse::Coding;
 use crate::cabac::Coder;
 use crate::deblock;
+use crate::hold;
 use crate::picture::Picture;
 use crate::plane::Strip;
-use crate::row::Row;
+use crate::row::{Below, Row};
 use crate::sample::Sample;
 use crate::tables::contexts::initial;
+use crate::trial::Lambda;
 
 /// A picture to code, and the pictures of its lists.
 #[derive(Debug)]
@@ -94,7 +96,9 @@ impl<T: Sample> Job<T> {
             let fresh = || initial(pic.header.kind, i32::from(pic.header.qp));
             let saved = above.and_then(|a| a.below.get(1)).and_then(|b| b.get());
             let contexts = saved.map_or_else(fresh, |b| b.contexts);
-            Box::new(Row::new(&pic.shape, r, Coder::new(contexts)))
+            let mut row = Box::new(Row::new(&pic.shape, r, Coder::new(contexts)));
+            row.before = pic.header.qp;
+            row
         });
         let refs = [0, 1].map(|l| self.refs.get(l).and_then(|p| p.as_deref()));
         let all = (r + 1 + self.reach()) >= pic.rows.len();
@@ -117,13 +121,19 @@ impl<T: Sample> Job<T> {
                     row.take_above(c, left);
                 }
             }
+            let hold = hold::of(pic, r, column, &row);
             let mut coding = Coding {
                 pic,
                 refs: refs.map(|p| p.map(Picture::reference)),
                 row: &mut row,
                 ready,
+                hold,
+                lambda: Lambda::new(hold.qp, pic.shape.depth),
             };
             coding.tree_block(column);
+            let hold = coding.hold;
+            row.before = if hold.said { hold.qp } else { hold.before };
+            let bits = row.coder.bits();
             let ends_row = column + 1 == columns;
             let ends_picture = ends_row && r + 1 == pic.rows.len();
             let mut bytes = row.coder.terminate(ends_picture);
@@ -132,7 +142,10 @@ impl<T: Sample> Job<T> {
             }
             if let Some(slot) = shared.below.get(column) {
                 // The slot is this row's to fill, once.
-                let _ = slot.set(row.leave(column));
+                let _ = slot.set(Below {
+                    bits,
+                    ..row.leave(column)
+                });
             }
             row.column += 1;
             if let Some(bytes) = bytes {

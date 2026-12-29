@@ -1,6 +1,6 @@
 //! What the rate control's model of a picture's bits starts from, by role.
 
-use crate::params::Role;
+use crate::rate::Role;
 
 /// How much finer the quantiser of key pictures is than P pictures', as every picture until the
 /// next one is predicted from them, and how much coarser that of B pictures: of those others are

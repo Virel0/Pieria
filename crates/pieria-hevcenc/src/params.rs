@@ -41,6 +41,9 @@ pub(crate) struct Shape {
     pub(crate) between: usize,
     /// The pixels' shape.
     pub(crate) aspect: Option<[u16; 2]>,
+    /// Whether coding tree blocks may say their own quantisers, as a stream held to a rate
+    /// needs.
+    pub(crate) deltas: bool,
     /// `general_level_idc`.
     level: u8,
 }
@@ -120,6 +123,7 @@ impl Shape {
             rate,
             between,
             aspect: None,
+            deltas: false,
             level,
         })
     }
@@ -268,8 +272,13 @@ impl Shape {
         w.ue(0);
         w.ue(0);
         w.se(0);
-        // No constrained intra prediction, transform skip or quantiser deltas.
-        w.u(3, 0);
+        // No constrained intra prediction or transform skip; a quantiser delta for each
+        // coding tree block, if any.
+        w.u(2, 0);
+        w.flag(self.deltas);
+        if self.deltas {
+            w.ue(0);
+        }
         w.se(0);
         w.se(0);
         // No slice chroma offsets, weighted prediction, bypass or tiles.

@@ -11,7 +11,6 @@ use crate::params::{Header, Shape};
 use crate::plane::{Source, Strip};
 use crate::row::{Below, Row};
 use crate::sample::Sample;
-use crate::trial::Lambda;
 
 /// What a picture's threads share of one of its rows.
 #[derive(Debug)]
@@ -41,8 +40,11 @@ pub(crate) struct Picture<T> {
     pub(crate) source: Source<T>,
     /// The pictures it is predicted from.
     pub(crate) lists: Lists,
-    /// What bits are worth.
-    pub(crate) lambda: Lambda,
+    /// The most bits it may take, if it is held to any.
+    pub(crate) most: u64,
+    /// How many steps finer than the picture each coding tree block of 64 is coded, line by
+    /// line as the look ahead has them, if any is.
+    pub(crate) finer: Vec<u8>,
     /// Its rows of coding tree blocks.
     pub(crate) rows: Vec<Shared<T>>,
     /// Each row as decoders reconstruct it, once the filters are through with it.
@@ -65,14 +67,14 @@ impl<T: Sample> Picture<T> {
         lists: Lists,
     ) -> Self {
         let (columns, rows) = (shape.columns(), shape.rows());
-        let lambda = Lambda::new(header.qp, shape.depth);
         Self {
             shape: Arc::clone(shape),
             header,
             number,
             source,
             lists,
-            lambda,
+            most: u64::MAX,
+            finer: Vec::new(),
             rows: (0..rows)
                 .map(|_| Shared {
                     below: (0..columns).map(|_| OnceLock::new()).collect(),
@@ -106,6 +108,15 @@ impl<T: Sample> Picture<T> {
     /// Whether every row is reconstructed and filtered.
     pub(crate) fn whole(&self) -> bool {
         self.filtered.load(Ordering::Acquire) == self.rows.len()
+    }
+
+    /// The bits its rows took, once it is [`Picture::coded`].
+    pub(crate) fn bits(&self) -> u64 {
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| row.bytes.get().map_or(0, Vec::len));
+        8 * rows.sum::<usize>() as u64
     }
 
     /// The picture's NAL unit, once it is [`Picture::coded`].

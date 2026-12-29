@@ -39,7 +39,6 @@ mod plan;
 mod plane;
 mod propagate;
 mod quant;
-mod rate;
 mod row;
 #[allow(unsafe_code)]
 mod simd;
@@ -51,5 +50,5 @@ mod transform;
 pub mod twins;
 
 pub use encoder::{Coded, Encoder, Frame, Settings, default_threads, encode};
-pub use rate::Rate;
+pub use pieria_videnc::rate::Rate;
 pub use source::{Chroma, Shared};

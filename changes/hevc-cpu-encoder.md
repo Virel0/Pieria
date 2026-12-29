@@ -3,4 +3,6 @@
 - `pieria-hevcenc`: encoding H.265 on the processor at a constant quantiser, for servers
   without a usable GPU: I, P and B pictures in the Main and Main 10 profiles, on any number of
   threads with the same bytes. The command line doesn't use it yet.
-- `pieria-videnc`: what the video encoders on the processor share.
+- `pieria-hevcenc`: encoding to a bit rate with a decoder's most and buffer, a key picture
+  where a new scene starts.
+- `pieria-videnc`: what the video encoders on the processor share, the rate control among it.

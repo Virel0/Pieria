@@ -170,9 +170,13 @@ fn transform_tree<B: Bins>(b: &mut B, cu: &Cu, levels: &Levels<'_>) {
     b.decision(ctx::CBF_CHROMA, cb != 0);
     b.decision(ctx::CBF_CHROMA, cr != 0);
     let log2 = u32::from(cu.log2);
+    let mut delta = cu.delta;
     if log2 <= 5 {
         if intra || cb != 0 || cr != 0 {
             b.decision(ctx::CBF_LUMA + 1, y != 0);
+        }
+        if [y, cb, cr] != [0; 3] {
+            quantiser_delta(b, &mut delta);
         }
         transform_unit(b, cu, [y, cb, cr].map(|c| c != 0), (log2, 0), levels);
         return;
@@ -186,7 +190,38 @@ fn transform_tree<B: Bins>(b: &mut B, cu: &Cu, levels: &Levels<'_>) {
             b.decision(ctx::CBF_CHROMA + 1, has[2]);
         }
         b.decision(ctx::CBF_LUMA, has[0]);
+        if has != [false; 3] {
+            quantiser_delta(b, &mut delta);
+        }
         transform_unit(b, cu, has, (5, unit), levels);
+    }
+}
+
+/// `cu_qp_delta_abs` and `cu_qp_delta_sign_flag` (7.3.8.14, 9.3.3.10), once, if `delta` holds one:
+/// before the levels of the first transform unit of a coding tree block that has any.
+fn quantiser_delta<B: Bins>(b: &mut B, delta: &mut Option<i8>) {
+    let Some(delta) = delta.take() else {
+        return;
+    };
+    let size = u32::from(delta.unsigned_abs());
+    for bin in 0..size.min(5) {
+        b.decision(ctx::CU_QP_DELTA + usize::from(bin > 0), true);
+    }
+    if size < 5 {
+        b.decision(ctx::CU_QP_DELTA + usize::from(size > 0), false);
+    } else {
+        // The rest as an Exp-Golomb code of order 0.
+        let (mut rest, mut k) = (size - 5, 0);
+        while rest >= 1 << k {
+            b.bypass(true);
+            rest -= 1 << k;
+            k += 1;
+        }
+        b.bypass(false);
+        b.bypass_bits(rest, k);
+    }
+    if size > 0 {
+        b.bypass(delta < 0);
     }
 }
 

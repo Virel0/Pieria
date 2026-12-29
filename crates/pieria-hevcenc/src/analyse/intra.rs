@@ -6,7 +6,7 @@ use crate::cu::{Cu, Motion, Pred};
 use crate::intra::{DC, Edge, PLANAR, chroma_mode};
 use crate::pixels::{residual, satd};
 use crate::sample::Sample;
-use crate::trial::{Trial, quantisers, transform_block};
+use crate::trial::{Trial, transform_block};
 
 /// How many modes are tried in full.
 const FULL: usize = 2;
@@ -22,7 +22,7 @@ impl<T: Sample> Coding<'_, T> {
         let Some(source) = self.pic.source.planes.first() else {
             return;
         };
-        let lambda = self.pic.lambda;
+        let lambda = self.lambda;
         let work = &mut self.row.scratch;
         let mut rough = |mode: u8| -> u64 {
             let from = if Edge::smooths(n, mode) {
@@ -84,7 +84,7 @@ impl<T: Sample> Coding<'_, T> {
     ) {
         let (at, n) = (block.at, block.n());
         let depth = self.pic.shape.depth;
-        let [luma_q, chroma_q] = quantisers(self.pic.header.qp, depth, true);
+        let [luma_q, chroma_q] = self.quantisers(true);
         let chroma = 4;
         let trial = &mut pair[1];
         let mut cbf = [0u8; 3];
@@ -120,6 +120,7 @@ impl<T: Sample> Coding<'_, T> {
             pred: Pred::Intra { luma: mode, chroma },
             motion: Motion::NONE,
             cbf,
+            ..Cu::NONE
         };
         let error = self.error(at, n, &pair[1].recon);
         self.price(block, error, pair);

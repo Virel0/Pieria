@@ -1,7 +1,7 @@
 //! Which quantiser each picture gets: a constant one, or what keeps a stream near a bit rate and
 //! within a decoder's buffer (ITU-T H.264, annex C).
 //!
-//! A picture's bits are modelled as its [`crate::look`]'s cost, times a factor learnt for each
+//! A picture's bits are modelled as its look ahead's cost, times a factor learnt for each
 //! role from the pictures before, falling with the quantiser as [`model::FALLS`] has it. That
 //! starts from the power law in Kamaci, Altunbasak and Mersereau, "Frame bit allocation for the
 //! H.264/AVC video coder via Cauchy-density-based entropy and distortion models" (IEEE
@@ -16,6 +16,7 @@
 
 mod ahead;
 mod model;
+mod picture;
 mod scenes;
 mod stream;
 
@@ -25,14 +26,12 @@ use model::{FACTORS, OFFSETS, of, place, power, times};
 use scenes::Scenes;
 use stream::Stream;
 
-use crate::params::Role;
-use crate::picture::Size;
-use crate::tables::MAX_QP;
+pub use picture::{MAX_QP, Role, Size};
 
 /// How many pictures before one the last size is that its quantiser depends on. It is no fewer
 /// than are ever in work at once, so that no thread waits for a size; but the first ones of
 /// something new, which nothing is known of yet, go by the pictures [`SOON`] before.
-pub(crate) const LAG: usize = 8;
+pub const LAG: usize = 8;
 const SOON: usize = 4;
 
 /// How much a picture's factor counts for less in the next one's of its role, and what the ones
@@ -119,16 +118,17 @@ pub enum Rate {
 
 /// A picture as the model takes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Load {
-    pub(crate) role: Role,
+pub struct Load {
+    /// What it is in its stream.
+    pub role: Role,
     /// Its look's cost: intra for a key picture, else inter.
-    pub(crate) cost: f64,
+    pub cost: f64,
     /// The same as far as it is left at the coarsest quantiser.
-    pub(crate) coarse: f64,
+    pub coarse: f64,
     /// Whether it shows something new, so that the pictures before say nothing of what follows.
-    pub(crate) new: bool,
+    pub new: bool,
     /// How many steps coarser it is to be than its role is.
-    pub(crate) shift: f64,
+    pub shift: f64,
 }
 
 impl Load {
@@ -140,12 +140,13 @@ impl Load {
 
 /// A picture's quantiser, and what the row coding it is held to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Quantiser {
-    pub(crate) qp: u8,
+pub struct Quantiser {
+    /// The quantiser.
+    pub qp: u8,
     /// The bits the picture may take at most, whatever the model says.
-    pub(crate) most: u64,
+    pub most: u64,
     /// What the model says it takes, 0 at a constant quantiser.
-    pub(crate) expected: u64,
+    pub expected: u64,
 }
 
 /// What the model has learnt of a role: weighted sums of bits, and of costs at the quantisers
@@ -169,7 +170,7 @@ struct Flying {
 
 /// The state of the rate control.
 #[derive(Debug)]
-pub(crate) struct Control {
+pub struct Control {
     rate: Rate,
     /// Seconds a picture is shown.
     time: f64,
@@ -186,6 +187,8 @@ pub(crate) struct Control {
     weights: f64,
     /// How many times its estimate a picture lately took, 1 or more.
     short: f64,
+    /// How many times the bits the model starts from a codec's pictures take.
+    codec: f64,
     /// Pictures given a quantiser since something new came.
     since: usize,
     scenes: Scenes,
@@ -196,7 +199,7 @@ pub(crate) struct Control {
 
 impl Control {
     /// Control to `rate` of pictures shown `time` seconds each.
-    pub(crate) fn new(rate: Rate, time: f64) -> Self {
+    pub fn new(rate: Rate, time: f64) -> Self {
         let held = match rate {
             Rate::Quantiser(_) => 0.0,
             Rate::Bits { buffer, .. } => FULL * buffer as f64,
@@ -212,6 +215,7 @@ impl Control {
             keys: 0.0,
             weights: 0.0,
             short: 1.0,
+            codec: 1.0,
             since: 0,
             scenes: Scenes::default(),
             stream: None,
@@ -219,8 +223,17 @@ impl Control {
         }
     }
 
+    /// The same for a codec whose pictures take `times` the bits of H.264's at the same cost
+    /// and quantiser, before the model has learnt what they take.
+    pub fn of_codec(self, times: f64) -> Self {
+        Self {
+            codec: times,
+            ..self
+        }
+    }
+
     /// The same for pictures of `blocks` macroblocks, which are taken to be a film's.
-    pub(crate) fn of_film(self, blocks: usize) -> Self {
+    pub fn of_film(self, blocks: usize) -> Self {
         Self {
             stream: Some(Stream::new(blocks, self.time)),
             ..self
@@ -229,7 +242,7 @@ impl Control {
 
     /// About the mean square of what the P pictures coded now lose: a twelfth of the square of the
     /// quantiser's step, which is 0.625 at 0 and doubles every six.
-    pub(crate) fn distortion(&self) -> f32 {
+    pub fn distortion(&self) -> f32 {
         let qp = match self.rate {
             Rate::Quantiser(qp) => f64::from(qp),
             // Before the first picture there is no better to go by.
@@ -239,7 +252,7 @@ impl Control {
     }
 
     /// How many sizes may be missing when the next picture is given its quantiser.
-    pub(crate) fn lag(&self) -> usize {
+    pub fn lag(&self) -> usize {
         let soon = (SOON..LAG + SOON).contains(&self.since);
         if soon && matches!(self.rate, Rate::Bits { .. }) {
             SOON - 1
@@ -249,7 +262,7 @@ impl Control {
     }
 
     /// Takes the size of the oldest picture not known yet.
-    pub(crate) fn done(&mut self, size: Size) {
+    pub fn done(&mut self, size: Size) {
         let Some(Flying { load, qp, past, .. }) = self.flying.pop_front() else {
             return;
         };
@@ -283,7 +296,7 @@ impl Control {
         let cost = load.cost * times(load.role, qp);
         if let Some(learnt) = self.learnt.get_mut(place(load.role)) {
             let before = learnt.unwrap_or(Learnt {
-                bits: BEGIN * cost * of(&FACTORS, load.role),
+                bits: BEGIN * cost * of(&FACTORS, load.role) * self.codec,
                 cost: BEGIN * cost,
             });
             *learnt = Some(Learnt {
@@ -317,11 +330,11 @@ impl Control {
 
     /// The factor of a role no picture has had: P pictures' in proportion, if they are known.
     fn unlearnt(&self, role: Role) -> f64 {
-        let own = of(&FACTORS, role);
+        let own = of(&FACTORS, role) * self.codec;
         let [_, p, ..] = &self.learnt;
         match p {
             Some(p) if p.cost > 0.0 && role != Role::Key => {
-                own * p.bits / (p.cost * of(&FACTORS, Role::P))
+                own * p.bits / (p.cost * of(&FACTORS, Role::P) * self.codec)
             }
             _ => own,
         }
@@ -329,7 +342,7 @@ impl Control {
 
     /// The quantiser of the next picture coded, `load`, the ones `after` it being what is known
     /// to follow.
-    pub(crate) fn next(&mut self, load: Load, after: &[Load]) -> Quantiser {
+    pub fn next(&mut self, load: Load, after: &[Load]) -> Quantiser {
         let (target, most, buffer) = match self.rate {
             Rate::Quantiser(qp) => {
                 let qp = (f64::from(qp) + of(&OFFSETS, load.role)).clamp(0.0, f64::from(MAX_QP));

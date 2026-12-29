@@ -68,6 +68,11 @@ pub(crate) struct Cu {
     pub(crate) motion: Motion,
     /// For luma, Cb and Cr, a bit for each transform unit with levels.
     pub(crate) cbf: [u8; 3],
+    /// Its luma quantiser.
+    pub(crate) qp: u8,
+    /// How far that is from the one before, if the unit is the one to say so for its coding
+    /// tree block: the first with levels (7.3.8.14).
+    pub(crate) delta: Option<i8>,
 }
 
 impl Cu {
@@ -77,6 +82,8 @@ impl Cu {
         pred: Pred::Intra { luma: 1, chroma: 4 },
         motion: Motion::NONE,
         cbf: [0; 3],
+        qp: 0,
+        delta: None,
     };
 }
 

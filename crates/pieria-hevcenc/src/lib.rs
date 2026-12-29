@@ -16,15 +16,18 @@
 
 mod analyse;
 mod cabac;
+mod control;
 mod cu;
 mod deblock;
 mod encoder;
 mod flow;
+mod hold;
 mod inter;
 mod intra;
 #[cfg(feature = "kernels")]
 #[doc(hidden)]
 pub mod kernels;
+mod look;
 mod mvpred;
 mod params;
 mod picture;

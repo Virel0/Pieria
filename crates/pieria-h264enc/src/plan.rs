@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::look::{Costs, Look};
 use crate::mb::Vector;
 use crate::params::Role;
-use crate::rate::Load;
 use crate::source::Source;
+use pieria_videnc::rate::Load;
 
 /// How many pictures wait before the first ones' places are chosen, if more are to come.
 pub(crate) const AHEAD: usize = 12;

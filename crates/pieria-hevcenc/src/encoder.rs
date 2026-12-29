@@ -5,13 +5,18 @@ use std::sync::Arc;
 
 use pieria_core::{Error, Limits, Threads};
 
-use crate::flow::{Flow, Job};
-use crate::mvpred::Lists;
-use crate::params::{Header, Kept, Kind, Shape};
+use pieria_videnc::rate::Load;
+
+use crate::control::Steer;
+use crate::flow::Flow;
+use crate::look::{Half, Look};
+use crate::params::Shape;
 use crate::picture::Picture;
 use crate::plane::Source;
 use crate::sample::Sample;
 use crate::tables::MAX_QP;
+
+mod plan;
 
 /// How finely pictures are coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +25,17 @@ pub enum Rate {
     /// With one quantiser, 0 to 51, for the pictures that predict others from the past: key
     /// pictures are coded a little finer and B pictures coarser.
     Quantiser(u8),
+    /// To `target` bits a second, for a decoder that takes in `most` bits a second and holds
+    /// `buffer` bits: the stream doesn't run it empty as far as the pictures' sizes can be
+    /// told ahead. None is 0, and `most` is at least `target`.
+    Bits {
+        /// The bits a second to come to.
+        target: u64,
+        /// The most a second a decoder takes in.
+        most: u64,
+        /// The bits a decoder holds.
+        buffer: u64,
+    },
 }
 
 /// What is encoded, and how.
@@ -86,6 +102,7 @@ enum Inner<'f> {
 #[derive(Debug)]
 struct Waiting<T> {
     source: Source<T>,
+    look: Look,
     number: u64,
     key: bool,
 }
@@ -106,6 +123,13 @@ struct Core<'f, T> {
     key: u64,
     /// Pictures pushed.
     pushed: u64,
+    /// The last one at half size.
+    seen: Option<Arc<Half>>,
+    /// The quantisers.
+    steer: Steer<T>,
+    /// The B pictures of the run being started that aren't started yet, as the rate control
+    /// takes them.
+    pending: VecDeque<Load>,
     /// How many may be in work at once.
     most: usize,
 }
@@ -133,14 +157,22 @@ pub fn encode<R>(
     let size = [settings.width, settings.height];
     let between = usize::from(settings.between);
     let mut shape = Shape::new(size, settings.bit_depth, [num, den], between, limits)?;
-    let Rate::Quantiser(qp) = settings.rate;
-    if qp > MAX_QP || settings.sample_aspect_ratio.is_some_and(|r| r.contains(&0)) {
+    let wrong = match settings.rate {
+        Rate::Quantiser(qp) => qp > MAX_QP,
+        Rate::Bits {
+            target,
+            most,
+            buffer,
+        } => target == 0 || most < target || buffer == 0 || most > 1 << 40 || buffer > 1 << 40,
+    };
+    if wrong || settings.sample_aspect_ratio.is_some_and(|r| r.contains(&0)) {
         return Err(Error::Invalid {
             at: 0,
-            what: "a quantiser past 51, or pixels of no width or height",
+            what: "a quantiser past 51, a rate of no bits or past its most, or pixels of no size",
         });
     }
     shape.aspect = settings.sample_aspect_ratio;
+    shape.deltas = matches!(settings.rate, Rate::Bits { .. });
     let shape = Arc::new(shape);
     if settings.bit_depth == 8 {
         run::<u8, R>(settings, shape, threads, |core| {
@@ -184,6 +216,8 @@ fn run<T: Sample, R>(
                 return Err(Error::Thread);
             }
         }
+        let time = f64::from(shape.rate[1]) / f64::from(shape.rate[0]);
+        let blocks = shape.coded[0].div_ceil(16) * shape.coded[1].div_ceil(16);
         let core = Core {
             flow: &flow,
             settings,
@@ -193,6 +227,9 @@ fn run<T: Sample, R>(
             anchor: None,
             key: 0,
             pushed: 0,
+            seen: None,
+            steer: Steer::new(settings.rate, time, blocks),
+            pending: VecDeque::new(),
             most,
         };
         let out = job(core);
@@ -241,10 +278,18 @@ impl<T: Sample> Core<'_, T> {
         }
         let number = self.pushed;
         self.pushed += 1;
+        let source = Source::new(&self.shape, frame.y, frame.uv);
+        let look = Look::new(&source, self.shape.depth, self.seen.as_deref());
+        self.seen = Some(Arc::clone(&look.half));
+        // A new scene starts with a key picture where the stream is held to a rate. At a
+        // constant quantiser only the pictures asked for are key pictures, which the tests
+        // and their recorded streams hold to.
+        let cut = look.new && matches!(self.settings.rate, Rate::Bits { .. });
         self.waiting.push_back(Waiting {
-            source: Source::new(&self.shape, frame.y, frame.uv),
+            source,
+            key: key || number == 0 || cut,
+            look,
             number,
-            key: key || number == 0,
         });
         self.plan(false)
     }
@@ -256,7 +301,7 @@ impl<T: Sample> Core<'_, T> {
     }
 
     /// Codes until `enough` says so.
-    fn work_until(&self, enough: impl Fn() -> bool) -> Result<(), Error> {
+    pub(super) fn work_until(&self, enough: impl Fn() -> bool) -> Result<(), Error> {
         self.flow.work(enough);
         if self.flow.failed() {
             return Err(Error::Thread);
@@ -307,134 +352,12 @@ impl<T: Sample> Core<'_, T> {
             if count < most && until_key.is_none() && !end {
                 return Ok(());
             }
+            // Held to a rate, a run waits for the pictures it is weighed against.
+            let ahead = if self.shape.deltas { plan::AHEAD } else { 0 };
+            if self.waiting.len() < count + ahead && until_key.is_none() && !end {
+                return Ok(());
+            }
             self.group(count)?;
         }
-    }
-
-    /// Codes the next `count` pictures: the last as a key or P picture, and before it the ones
-    /// between as B pictures, the middle one of three first.
-    fn group(&mut self, count: usize) -> Result<(), Error> {
-        let mut group: Vec<Waiting<T>> = self.waiting.drain(..count).collect();
-        let Some(last) = group.pop() else {
-            return Ok(());
-        };
-        let Rate::Quantiser(qp) = self.settings.rate;
-        let before = self.anchor.clone();
-        let order = |number: u64, key: u64| (number - key) as i32;
-        if last.key {
-            self.key = last.number;
-        }
-        let key = self.key;
-        let after_order = order(last.number, key);
-        let past = before.as_ref().filter(|_| !last.key);
-        let header = Header {
-            kind: if last.key { Kind::I } else { Kind::P },
-            key: last.key,
-            reference: true,
-            order: after_order,
-            kept: past
-                .map(|p| Kept {
-                    delta: p.header.order.wrapping_sub(after_order),
-                    used: true,
-                })
-                .into_iter()
-                .collect(),
-            qp: if last.key { qp.saturating_sub(3) } else { qp },
-        };
-        let after = self.start(last, header, [past.cloned(), None])?;
-        self.anchor = Some(Arc::clone(&after));
-        let Some(before) = before else {
-            return Ok(());
-        };
-        let middle = (group.len() == 3).then(|| group.remove(1));
-        let delta = |p: &Arc<Picture<T>>, order: i32| p.header.order.wrapping_sub(order);
-        let middle = middle.map(|waiting| -> Result<_, Error> {
-            let at = order(waiting.number, key);
-            let kept = [&before, &after].map(|p| Kept {
-                delta: delta(p, at),
-                used: true,
-            });
-            let header = Header {
-                kind: Kind::B,
-                key: false,
-                reference: true,
-                order: at,
-                kept: kept.to_vec(),
-                qp: (qp + 2).min(MAX_QP),
-            };
-            self.start(
-                waiting,
-                header,
-                [Some(Arc::clone(&before)), Some(Arc::clone(&after))],
-            )
-        });
-        let middle = middle.transpose()?;
-        for waiting in group {
-            let at = order(waiting.number, key);
-            // The pictures before and after it, nearest first; the far ones are kept only
-            // while pictures to come need them.
-            let mut refs = [Arc::clone(&before), Arc::clone(&after)];
-            let mut kept = Vec::new();
-            match &middle {
-                Some(middle) if middle.header.order > at => {
-                    refs[1] = Arc::clone(middle);
-                    kept.push((&before, true));
-                    kept.push((middle, true));
-                    kept.push((&after, false));
-                }
-                Some(middle) => {
-                    refs[0] = Arc::clone(middle);
-                    kept.push((middle, true));
-                    kept.push((&after, true));
-                }
-                None => {
-                    kept.push((&before, true));
-                    kept.push((&after, true));
-                }
-            }
-            let header = Header {
-                kind: Kind::B,
-                key: false,
-                reference: false,
-                order: at,
-                kept: kept
-                    .into_iter()
-                    .map(|(p, used)| Kept {
-                        delta: delta(p, at),
-                        used,
-                    })
-                    .collect(),
-                qp: (qp + 3).min(MAX_QP),
-            };
-            let [first, second] = refs;
-            self.start(waiting, header, [Some(first), Some(second)])?;
-        }
-        Ok(())
-    }
-
-    /// Hands a picture to the threads, once fewer are in work than may be.
-    fn start(
-        &mut self,
-        waiting: Waiting<T>,
-        header: Header,
-        refs: [Option<Arc<Picture<T>>>; 2],
-    ) -> Result<Arc<Picture<T>>, Error> {
-        let (coding, most) = (&self.coding, self.most);
-        let in_work = || coding.iter().filter(|p| !(p.coded() && p.whole())).count();
-        self.work_until(|| in_work() < most)?;
-        let order = |p: &Option<Arc<Picture<T>>>| p.as_ref().map_or(0, |p| p.header.order);
-        let lists = Lists {
-            kind: header.kind,
-            order: header.order,
-            refs: [order(&refs[0]), order(&refs[1])],
-        };
-        let picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
-        let picture = Arc::new(picture);
-        self.coding.push_back(Arc::clone(&picture));
-        self.flow.add(Job {
-            picture: Arc::clone(&picture),
-            refs,
-        });
-        Ok(picture)
     }
 }

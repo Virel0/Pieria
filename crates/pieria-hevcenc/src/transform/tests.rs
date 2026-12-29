@@ -69,6 +69,7 @@ fn a_residual_comes_back_through_both_transforms() {
                 qp: 0,
                 depth: 8,
                 round: 512,
+                bare: false,
             };
             if depth == 8 {
                 assert!(quantiser.quantise(n, &mut block));
@@ -99,6 +100,7 @@ fn a_level_scales_back_to_within_half_a_step() {
                 qp,
                 depth: 8,
                 round: 512,
+                bare: false,
             };
             // A step is 2^(qp / 6) * 0.625 samples, 2^(15 - 8 - log2(n)) times that here.
             let step = 0.625 * 2f64.powf(f64::from(qp) / 6.0) * f64::from(1 << (7 - n.ilog2()));
@@ -122,6 +124,7 @@ fn rounding_towards_zero_leaves_no_level_under_its_share_of_a_step() {
         qp: 30,
         depth: 8,
         round: 341,
+        bare: false,
     };
     // At 30 a step is 20 samples, and 80 for the coefficients of a block of 32.
     let mut block = vec![0i16; 32 * 32];

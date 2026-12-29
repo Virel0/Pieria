@@ -1,0 +1,215 @@
+//! Streams held to a bit rate: they decode to the encoder's reconstruction on any number of
+//! threads, new scenes start with key pictures, more bits asked for are more bits and less
+//! error, and a decoder's buffer, modelled from the pictures' sizes, doesn't run empty on
+//! pictures the look ahead can tell the cost of.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a test stops at the first surprise"
+)]
+
+mod common;
+
+use common::{decoded, encoded, joined, moving};
+use pieria_core::{Error, Limits, Threads};
+use pieria_hevcenc::{Coded, Rate, Settings, encode};
+
+fn settings(size: [u32; 2], depth: u8, [target, most, buffer]: [u64; 3]) -> Settings {
+    Settings {
+        width: size[0],
+        height: size[1],
+        bit_depth: depth,
+        frame_rate: (25, 1),
+        rate: Rate::Bits {
+            target,
+            most,
+            buffer,
+        },
+        between: 3,
+        reconstruction: true,
+        sample_aspect_ratio: None,
+    }
+}
+
+/// The least a decoder's buffer holds over `coded`, in bits: it takes in `most` bits a second
+/// up to `buffer`, starts nine tenths full, and gives up each picture's bits as it is decoded,
+/// in the order coded (ITU-T H.265, annex C, for a stream of a constant frame rate).
+fn least_held(coded: &[Coded], [most, buffer]: [u64; 2], fps: f64) -> f64 {
+    let (mut held, mut least) = (0.9 * buffer as f64, f64::MAX);
+    for c in coded {
+        held -= 8.0 * c.data.len() as f64;
+        least = least.min(held);
+        held = (held.max(0.0) + most as f64 / fps).min(buffer as f64);
+    }
+    least
+}
+
+#[test]
+fn streams_held_to_a_rate_decode_as_reconstructed_on_any_number_of_threads() {
+    let cases = [
+        ("pan", [96, 64], 8, 40_000),
+        ("cuts", [96, 64], 8, 120_000),
+        ("noise", [64, 48], 8, 30_000),
+        ("parts", [72, 136], 10, 80_000),
+    ];
+    for (kind, size, depth, target) in cases {
+        let s = settings(size, depth, [target, 2 * target, 2 * target]);
+        let raw = moving(kind, size, depth, 14);
+        let coded = encoded(s, 6, 1, &raw).unwrap();
+        assert_eq!(coded.len(), 14);
+        let (stream, frames) = joined(&coded);
+        assert!(
+            decoded(&stream) == frames,
+            "{kind}: Pieria's decoder differs"
+        );
+        for threads in [2, 7] {
+            assert!(
+                encoded(s, 6, threads, &raw).unwrap() == coded,
+                "{kind} on {threads}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_scene_starts_with_a_key_picture() {
+    // `cuts` shows another scene every five pictures.
+    let s = settings([96, 64], 8, [100_000, 100_000, 200_000]);
+    let raw = moving("cuts", [96, 64], 8, 16);
+    let coded = encoded(s, 0, 2, &raw).unwrap();
+    for c in &coded {
+        assert_eq!(c.key, c.number % 5 == 0, "picture {}", c.number);
+    }
+    // A scene that moves on has the one it starts with.
+    let coded = encoded(s, 0, 2, &moving("pan", [96, 64], 8, 12)).unwrap();
+    assert_eq!(coded.iter().filter(|c| c.key).count(), 1);
+}
+
+#[test]
+fn more_bits_asked_for_are_more_bits_and_less_error() {
+    let raw = moving("parts", [176, 144], 8, 24);
+    let mut last = (0, u64::MAX);
+    for target in [60_000, 150_000, 400_000] {
+        let s = settings([176, 144], 8, [target, target, 2 * target]);
+        let coded = encoded(s, 0, 3, &raw).unwrap();
+        let (stream, frames) = joined(&coded);
+        let squares = |(&a, &b): (&u8, &u8)| u64::from(a.abs_diff(b)).pow(2);
+        let error: u64 = raw.iter().zip(&frames.concat()).map(squares).sum();
+        assert!(
+            stream.len() > last.0 && error < last.1,
+            "{target} bits a second"
+        );
+        last = (stream.len(), error);
+        // The buffer of two seconds doesn't run empty.
+        let least = least_held(&coded, [target, 2 * target], 25.0);
+        assert!(least >= 0.0, "{target} bits a second: {least} bits short");
+    }
+}
+
+/// `frames` pictures of 176x144 that are hard on a buffer: `cut` between two scenes every five
+/// pictures, `fade` to black and back, `black`, or `noise`.
+fn hard(kind: &str, depth: u8, frames: i64) -> Vec<u8> {
+    let size = [176, 144];
+    let bytes = if depth > 8 { 2 } else { 1 };
+    let each = 176 * 144 * 3 / 2 * bytes;
+    match kind {
+        "cut" => moving("cuts", size, depth, frames),
+        "noise" => moving("noise", size, depth, frames),
+        "black" => {
+            let dark = moving("still", size, depth, 1);
+            let black: Vec<u8> = dark
+                .iter()
+                .map(|_| if depth > 8 { 4 } else { 16 })
+                .collect();
+            black.repeat(frames as usize)
+        }
+        _ => {
+            // Each picture's samples brought towards nothing, most in the middle of the clip.
+            let mut raw = moving("pan", size, depth, frames);
+            for (f, picture) in raw.chunks_mut(each).enumerate() {
+                let far = (2 * f as i64 - frames).unsigned_abs() as u32;
+                let keep = far * 256 / frames as u32;
+                for sample in picture.chunks_mut(bytes) {
+                    if let [low, high] = sample {
+                        let v = u32::from(u16::from_le_bytes([*low, *high])) * keep / 256;
+                        [*low, *high] = ((v as u16) & 0xFFC0).to_le_bytes();
+                    } else if let [v] = sample {
+                        *v = (u32::from(*v) * keep / 256) as u8;
+                    }
+                }
+            }
+            raw
+        }
+    }
+}
+
+#[test]
+fn a_decoders_buffer_never_runs_empty() {
+    // 100 kbit/s with a buffer of two seconds: far under what noise takes at any quantiser,
+    // and what a new scene every fifth of a second does.
+    let rate = [100_000, 100_000, 200_000];
+    for depth in [8, 10] {
+        for kind in ["cut", "fade", "black", "noise"] {
+            let s = settings([176, 144], depth, rate);
+            let coded = encoded(s, 0, 4, &hard(kind, depth, 30)).unwrap();
+            assert_eq!(coded.len(), 30);
+            let least = least_held(&coded, [rate[1], rate[2]], 25.0);
+            assert!(least >= 0.0, "{kind} at {depth} bits: {least} bits short");
+            let (stream, frames) = joined(&coded);
+            assert!(decoded(&stream) == frames, "{kind} at {depth} bits");
+        }
+        // Noise after a still scene, which the rate control can't tell the bits of from what
+        // came before: without quantisers of their own for the coding tree blocks the buffer
+        // came 40 to 90 kbit short on each of these.
+        let rates = [
+            (8, [400_000, 400_000, 800_000]),
+            (12, [1_000_000, 1_000_000, 500_000]),
+            (4, [300_000, 300_000, 150_000]),
+        ];
+        for (still, rate) in rates {
+            let mut raw = moving("still", [176, 144], depth, still);
+            raw.extend(moving("noise", [176, 144], depth, 30 - still));
+            let coded = encoded(settings([176, 144], depth, rate), 0, 4, &raw).unwrap();
+            let least = least_held(&coded, [rate[1], rate[2]], 25.0);
+            assert!(
+                least >= 0.0,
+                "noise after {still} still at {depth} bits: {least} short"
+            );
+            let (stream, frames) = joined(&coded);
+            assert!(
+                decoded(&stream) == frames,
+                "noise after {still} still at {depth} bits"
+            );
+        }
+    }
+}
+
+#[test]
+fn rates_that_make_no_sense_are_refused() {
+    let limits = Limits::default();
+    for rate in [
+        [0, 1, 1],
+        [2, 1, 1],
+        [1, 1, 0],
+        [1, 1 << 41, 1],
+        [1, 1, 1 << 41],
+    ] {
+        let wrong = encode(
+            settings([64, 48], 8, rate),
+            Threads::new(1),
+            &limits,
+            |_| Ok(()),
+        );
+        assert!(matches!(wrong, Err(Error::Invalid { .. })), "{rate:?}");
+    }
+    encode(
+        settings([64, 48], 8, [1, 1, 1]),
+        Threads::new(1),
+        &limits,
+        |_| Ok(()),
+    )
+    .unwrap();
+}
