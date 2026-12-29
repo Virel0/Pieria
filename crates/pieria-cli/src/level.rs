@@ -113,7 +113,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     }
     let track = video::track(&movie)
         .ok_or_else(|| failure(unsupported("a movie without H.264 or HEVC video")))?;
-    let video = video::read(&movie, track, &limits).map_err(failure)?;
+    let mut video = video::read(&movie, track, &limits).map_err(failure)?;
+    video.matrix = pieria_mp4::displayed(&source, &limits)
+        .map_err(failure)?
+        .into_iter()
+        .find(|m| m.track == track.id)
+        .map(|m| m.values);
     let mut sound = encode(&source, &o, &limits)?;
     // Sound that starts after the picture starts as late in the copy.
     sound.delay = movie
@@ -407,8 +412,8 @@ fn write<S: pieria_core::Source + ?Sized>(
     let ftyp = pieria_fmp4::file_type(&whole(video_setup, video, sound, &durations, &none));
     let moov = settle(2, ftyp.len() as u64 + layout::MDAT_HEADER, |data_at| {
         let chunks = plan.offsets(data_at);
-        pieria_fmp4::whole_movie(&whole(video_setup, video, sound, &durations, &chunks))
-            .map_err(failure)
+        let tracks = whole(video_setup, video, sound, &durations, &chunks);
+        pieria_fmp4::whole_movie_shown(&tracks, video.matrix.as_slice()).map_err(failure)
     })?;
     plan.write(source, &ftyp, &moov, &video.offsets, &sound.data, out)
 }

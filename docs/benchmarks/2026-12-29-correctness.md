@@ -2,7 +2,7 @@
 
 `bench/compare.py` asks how fast; this comparison asks only whether the answers are the same, on
 many small files that differ in the ways files in real libraries do. It found six mistakes, now
-fixed, and rotated video, fixed since; the table is from before that. The differences that stand are below: those explained, and those open.
+fixed. The differences that stand are below: those explained, and those open.
 
 | Files | Variants | Compared | Same | As documented | Not handled | Open |
 |---|---|---|---|---|---|---|

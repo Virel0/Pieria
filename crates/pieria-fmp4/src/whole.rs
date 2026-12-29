@@ -99,6 +99,15 @@ pub fn file_type(tracks: &[WholeTrack<'_>]) -> Vec<u8> {
 /// The movie box of a whole file of `tracks`. The movie lasts as long as its longest track
 /// after its edit's start.
 pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
+    whole_movie_shown(tracks, &[])
+}
+
+/// [`whole_movie`], the pictures of each track shown with the display matrix in its place in
+/// `matrices`, as [`init_segment_shown`](crate::init_segment_shown) takes them.
+pub fn whole_movie_shown(
+    tracks: &[WholeTrack<'_>],
+    matrices: &[[i32; 9]],
+) -> Result<Vec<u8>, Error> {
     let setups: Vec<TrackSetup> = tracks.iter().map(|t| t.setup.clone()).collect();
     check(&setups)?;
     for t in tracks {
@@ -129,10 +138,10 @@ pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
         Writer::with_capacity(1024 + tracks.iter().map(|t| t.sizes.len() * 16).sum::<usize>());
     w.boxed(b"moov", |w| {
         movie_header(w, &setups, MOVIE_TIMESCALE, longest)?;
-        for t in tracks {
+        for (n, t) in tracks.iter().enumerate() {
             trak_in(
                 w,
-                (t.setup, &MATRIX),
+                (t.setup, matrices.get(n).unwrap_or(&MATRIX)),
                 t.duration(),
                 t.edit(),
                 MOVIE_TIMESCALE,
