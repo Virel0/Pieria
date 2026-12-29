@@ -1,10 +1,10 @@
 //! Decodes a WavPack file, or the first WavPack track of a Matroska file, to raw PCM on
 //! standard output, interleaved: integers as `s32le` shifted up to 32 bits, as ffmpeg's
 //! `-f s32le` gives them, and floats as `f32le`:
-//! `cargo run --release --example decode -- FILE [threads N] [correction WVC]`. A WavPack file's
-//! frames decode on as many threads as `Threads::default` gives, or `N`; a Matroska track's on
-//! one. A hybrid file decodes with the correction file `WVC` where given, and a hybrid Matroska
-//! track with the correction blocks its blocks carry.
+//! `cargo run --release --example wavpack_decode -- FILE [threads N] [correction WVC]`. A
+//! WavPack file's frames decode on as many threads as `Threads::default` gives, or `N`; a
+//! Matroska track's on one. A hybrid file decodes with the correction file `WVC` where given, and
+//! a hybrid Matroska track with the correction blocks its blocks carry.
 
 use std::io::Write;
 use std::ops::ControlFlow;
