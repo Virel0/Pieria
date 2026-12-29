@@ -37,8 +37,9 @@ fn first_channel(name: &str) -> Vec<f32> {
 
 #[test]
 fn the_start_that_isnt_heard_is_dropped_once() {
-    // ffmpeg gives as many.
-    let lengths = [("vorbis-delay.mka", 11_072)];
+    // ffmpeg gives as many of the first. Of the second it gives 11,264, whole frames, where the
+    // last one's time, 785 of 1,024, makes the 11,025 that were encoded.
+    let lengths = [("vorbis-delay.mka", 11_072), ("aac-delay-moov.mp4", 11_025)];
     let text = std::fs::read_to_string(path("delays.txt")).unwrap();
     assert_eq!(text.lines().count(), lengths.len());
     for (line, (name, samples)) in text.lines().zip(lengths) {

@@ -472,10 +472,15 @@ ffmpeg $quiet -f lavfi -i "$ramp" -c:a pcm_s16le pcm-ramp.avi
 ffmpeg $quiet -f lavfi -i "$glide" -c:a libmp3lame -b:a 32k mp3-glide.avi
 
 # Vorbis from ffmpeg's own encoder in Matroska, with a CodecDelay of the 1,024 samples its first
-# packet stands for. delays.txt holds ffmpeg's decode of it: its name and 47 of the first channel's
+# packet stands for, and AAC in a fragmented movie written after its first fragment
+# (`delay_moov`), whose edit starts at the encoder's 1,024 samples and lasts 0, as its length
+# isn't known yet. Without the encoder's noise bands: what a decoder fills those with is its own
+# choice. delays.txt holds ffmpeg's decode of each: its name and 47 of the first channel's
 # samples, one in 234.
 make vorbis-delay.mka 0.5 22050 stereo "$stereo" -c:a vorbis -strict -2 -bitexact
-python3 - vorbis-delay.mka 2 > delays.txt <<'PY'
+make aac-delay-moov.mp4 0.5 22050 mono "$(tone 440 0.5)" -c:a aac -b:a 32k \
+  -aac_pns 0 -movflags frag_keyframe+delay_moov -bitexact
+python3 - vorbis-delay.mka 2 aac-delay-moov.mp4 1 > delays.txt <<'PY'
 import array, subprocess, sys
 for name, channels in zip(sys.argv[1::2], map(int, sys.argv[2::2])):
     out = subprocess.run(["ffmpeg", "-v", "error", "-i", name, "-f", "f32le", "-"],

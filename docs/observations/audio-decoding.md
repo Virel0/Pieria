@@ -97,6 +97,14 @@ block, is taken off the delay before samples are dropped. A copy of libvorbis's 
 CodecDelay, and its sound starts as much later than the first block's time as that packet lasts
 (132 samples into the track for a first block of 256, by the times `ashowinfo` prints).
 
+## Movies written after their first fragment
+
+ffmpeg's `delay_moov` writes a fragmented movie's header once the first fragment is known, with
+an edit list of one edit: it starts at the encoder's delay (1,024 for AAC) and lasts 0, as the
+length isn't known yet. ffmpeg reads it as an edit without an end: 0.5 s of AAC at 22.05 kHz
+gives 11,264 samples. Pieria gives 11,025, as it cuts the last frame to its time in the
+fragment, 785 of 1,024.
+
 ## Transport streams and raw streams
 
 ffmpeg cuts nothing in a transport stream or a raw AC-3, E-AC-3, DTS or AAC (ADTS) stream: every frame
