@@ -33,7 +33,8 @@ over 500 lines of code: split it rather than make an exception.
 
 - **From the specifications.** Write each format from its published specification. Never copy
   or adapt FFmpeg's code, or that of any library whose licence isn't on the list below; running
-  ffmpeg as a black box to make test files or compare results is fine.
+  ffmpeg as a black box to make test files or compare results is fine. Two decoders are the
+  exception, ported from their makers' own (`docs/decisions/ported-decoders.md`).
 - **Tests are the spec.** New behaviour comes with tests that fail without it. Fix the code,
   never the check: no skipped tests, changed assertions, new ignores or looser settings unless
   the change is agreed in the pull request.

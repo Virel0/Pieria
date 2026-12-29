@@ -16,6 +16,14 @@ notice in the file it went into (`crates/pieria-checks/tests/licence_notices.rs`
 | `crates/pieria-gpu/src/vulkan/decoder/vp9/ffi.rs` | The Khronos registry's `vulkan_core.h`, `vk_video/vulkan_video_codec_vp9std.h` and `vk_video/vulkan_video_codec_vp9std_decode.h`, Vulkan-Headers tag `vulkan-sdk-1.4.370.0` | Apache-2.0 OR MIT, used under MIT, Copyright 2015-2026 The Khronos Group Inc. |
 | `crates/pieria-gpu/src/vulkan/codec.rs` | The Khronos registry's `vulkan_core.h` (VP9 decoding's and AV1 encoding's profile and capability structures) | Apache-2.0 OR MIT, used under MIT, Copyright 2015-2026 The Khronos Group Inc. |
 
+Decoders ported from their makers' own (`ported-decoders.md`) fill a crate each, which has the
+licence beside it, in full, and names it in its manifest. Every file with ported code says so in its
+first lines, and the check covers all three:
+
+| Ported into | From | Licence |
+|---|---|---|
+| `crates/pieria-ape` | Monkey's Audio's SDK, version 13.74 | 3-clause BSD, Copyright 2000-2027 Matthew T. Ashland (`LICENSE-MONKEYS-AUDIO`) |
+
 Data built into Pieria rather than code keeps its own licence and its text beside it:
 
 | Built into | What | Licence |
@@ -26,7 +34,7 @@ A crate that builds such data in names its licence beside its own (`pieria-ass`:
 `GPL-3.0-or-later AND OFL-1.1`), and `pieria licences` prints the notice.
 
 `pieria licences` also prints the notices of the crates linked into the program, of Rust's standard
-library and what that links, and of the headers above. `release/notices.py` collects them from the
+library and what that links, and of the headers and ported decoders above. `release/notices.py` collects them from the
 files the crates came with into `crates/pieria-cli/src/licences/`; the check fails while they aren't
 those of `Cargo.lock`. Where a crate offers several licences, MIT is taken if it's among them, as
 its notice is short. Crates that only run at build time (procedural macros and what they use) are

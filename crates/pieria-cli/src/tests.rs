@@ -207,6 +207,7 @@ fn prints_the_notices_of_the_libraries_linked_in() {
         "\n- NVIDIA's nvEncodeAPI.h: Copyright (c) 2010-2023 NVIDIA Corporation",
         "\n- libva's headers: Copyright (c) 2007-2009 Intel Corporation",
         "\n- the Khronos registry's Vulkan headers: Copyright 2015-2026 The Khronos Group Inc.",
+        "\n- Monkey's Audio's decoder: Copyright 2000-2027 Matthew T. Ashland.",
         "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF",
     ] {
         assert!(text.contains(notice), "{notice}");
