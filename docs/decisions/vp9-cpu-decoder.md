@@ -4,8 +4,9 @@ no other decoder's or encoder's code read, so servers with no usable GPU can mak
 VP9 files and transcode them. It reuses `pieria-headers` for superframes, the uncompressed
 header and the reference slots (`gpu-vp9-decode.md`). It was built to be right on one thread in
 safe Rust first; its inner loops were then made quicker, and its frames are reconstructed on
-worker threads. Decoding takes 0.90 times ffmpeg's wall time on aarch64 and 1.17 times on a small
-x86-64 machine (`docs/benchmarks/2026-12-28-vp9-cpu-faster.md`); the command line's jobs take it where no GPU
+worker threads. On a small x86-64 machine decoding takes 1.03 times ffmpeg's wall time at 8 bits, 1.11
+at 10 and 1.4 at 12 (`docs/benchmarks/2026-12-28-vp9-cpu-ten-bits.md`, which has aarch64's too); the
+command line's jobs take it where no GPU
 decodes VP9 (`vp9-cpu-path.md`).
 
 - **Scope:** profiles 0 and 2, 4:2:0 at 8, 10 and 12 bits. The compressed header with every
@@ -27,7 +28,7 @@ decodes VP9 (`vp9-cpu-path.md`).
   the top bits), in the order the stream shows them, with the tag of the chunk that showed it
   (`Decoder::set_tag`).
 - **Two steps a frame.** A frame's symbols are read first, into a grid of what each 8x8 block is
-  and a tape of its coefficients for each tile column; then its rows of superblocks are
+  and a tape of its coefficients other than 0 for each tile column; then its rows of superblocks are
   predicted, reconstructed and filtered. The next frame's symbols depend on this frame's
   (the adapted probabilities, the motion vectors and the segmentation map), not on its
   samples, so the first step of the next frame can run while the second of this one does.
@@ -37,7 +38,7 @@ decodes VP9 (`vp9-cpu-path.md`).
   block in the same place. Such a frame's tiles are read on a worker (`decoder/coded.rs`): each row of
   superblocks goes to the worker reconstructing the frame as soon as it is read, and its
   motion vectors to the next frame's reader (`grid::Motion`). At most 17 rows are read ahead, and
-  their buffers go round. One thread does the two steps of each row in turn. Every other frame is
+  their buffers go round, from frame to frame too: up to 16 no frame needs are kept. One thread does the two steps of each row in turn. Every other frame is
   read whole on the calling thread before the next is begun, as it has to be. A row's
   symbols can't outgrow the limits: a frame so wide that one may is refused.
 - **Threads** (`threads.md`): the calling thread reads the stream; `decode_threaded` gives a
@@ -75,12 +76,15 @@ decodes VP9 (`vp9-cpu-path.md`).
   gives the same frames; the `vp9_twins` target runs the loop filter, the transforms and the
   interpolation filters in registers, in arrays and as the specification words them, and
   checks they agree.
-- **Vector code** (`simd.md`): the inverse transforms at 8 bits a sample and the loop filter
-  above 8 are each written once over a trait of lanes of 16 bits, which NEON registers, SSE4.1
+- **Vector code** (`simd.md`): the inverse transforms and the loop filter
+  above 8 bits a sample are each written once over a trait of lanes of 16 bits, which NEON registers, SSE4.1
   registers and plain arrays implement; the arrays are the twins. A lane type holds the value
   that only asking the processor makes, and each kernel runs inside one function compiled for
   the instructions. Sixteen bits are enough at 8 bits a sample: the transforms' numbers fit them
-  by 8.7.1.1, and their products with cosines are widened and rounded back. A transform goes
+  by 8.7.1.1, and their products with cosines are widened and rounded back. Above 8 bits they are for
+  a block whose coefficients, signs dropped, add up to less than 30,000, as no number of a transform
+  passes that sum but by the rounding; below 130,000 a block takes 32 bits and past that 64, a number
+  at a time (`transform/reach.rs`, whose test works the bound out; decided 2026-12-28). A transform goes
   from the coefficients to the plane without leaving the registers: rows are turned into columns
   within them, and the result is added to the samples where they lie. The loop filter is
   compiled apart for each filter size, so the lanes of an edge stay in registers. At 8 bits it
@@ -90,13 +94,14 @@ decodes VP9 (`vp9-cpu-path.md`).
   (`simd/window.rs`). The interpolation filters at 8 bits take sixteen samples at a time in
   bytes: the walk over a block is written once (`inter/walk.rs`), finding each row of samples
   once, and each kind of register only makes the sums, in 16 bits that wrap, as the twin does a
-  place at a time. Samples above 8 bits take the transforms in 64 bits and the filters in rows
-  the compiler vectorizes; their loop filter runs on the same lanes. Each kernel is kept because
+  place at a time. Samples above 8 bits have interpolation kernels of their own (`taps/wide.rs`), with sums of 32
+  bits, and their loop filter reads and writes the plane through the same windows. Each kernel is kept because
   it measured faster on both architectures (`docs/benchmarks/2026-12-28-vp9-cpu-speed.md`,
-  `2026-12-28-vp9-cpu-in-place.md`, `2026-12-28-vp9-cpu-faster.md`). The kernels' tests run
+  `2026-12-28-vp9-cpu-in-place.md`, `2026-12-28-vp9-cpu-faster.md`,
+  `2026-12-28-vp9-cpu-ten-bits.md`). The kernels' tests run
   under Miri, a few rounds each, for x86-64 with SSE4.1 and for aarch64. Miri has no
-  `vshlq_s16`, so the lanes shift one number at a time there, and no `vqmovn_u16`, so the
-  interpolation's test runs for x86-64 alone.
+  `vshlq_s16`, so the lanes shift one number at a time there, and no `vqmovn_u16` or
+  `vqrshrun_n_s32`, so the interpolation's tests run for x86-64 alone.
 - **Symbols.** Reading coefficients waits on the boolean decoder: each read needs the range
   the one before left. The way from range to range is kept short (one multiply-add and a
   shift for the split, a compare with the top byte of the value, the range's leading zeros
