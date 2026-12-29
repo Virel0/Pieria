@@ -113,8 +113,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     }
     let track = video::track(&movie)
         .ok_or_else(|| failure(unsupported("a movie without H.264 or HEVC video")))?;
-    let mut video = video::read(&movie, track, &limits).map_err(failure)?;
-    video.matrix = pieria_mp4::displayed(&source, &limits)
+    let video = video::read(&movie, track, &limits).map_err(failure)?;
+    let matrix = pieria_mp4::displayed(&source, &limits)
         .map_err(failure)?
         .into_iter()
         .find(|m| m.track == track.id)
@@ -128,7 +128,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         .map_or(0, |t| video::leading_empty(t, movie.timescale, o.rate));
     let out = File::create(&o.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
-    write(&source, &video, &sound, out)
+    write(&source, (&video, matrix), &sound, out)
 }
 
 fn unsupported(what: &'static str) -> Error {
@@ -395,10 +395,11 @@ fn shape(audio: &Audio<'_>) -> (u8, u32) {
 }
 
 /// Writes the file: the file type, the movie box, then the samples in the chunks
-/// [`layout::Plan`] lays out, the video's read from the source.
+/// [`layout::Plan`] lays out, the video's read from the source and shown with its display matrix,
+/// if it has one.
 fn write<S: pieria_core::Source + ?Sized>(
     source: &S,
-    video: &video::Video,
+    (video, matrix): (&video::Video, Option<[i32; 9]>),
     sound: &Sound,
     out: File,
 ) -> Result<(), Failure> {
@@ -413,7 +414,7 @@ fn write<S: pieria_core::Source + ?Sized>(
     let moov = settle(2, ftyp.len() as u64 + layout::MDAT_HEADER, |data_at| {
         let chunks = plan.offsets(data_at);
         let tracks = whole(video_setup, video, sound, &durations, &chunks);
-        pieria_fmp4::whole_movie_shown(&tracks, video.matrix.as_slice()).map_err(failure)
+        pieria_fmp4::whole_movie_shown(&tracks, matrix.as_slice()).map_err(failure)
     })?;
     plan.write(source, &ftyp, &moov, &video.offsets, &sound.data, out)
 }

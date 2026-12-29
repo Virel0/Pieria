@@ -1,7 +1,7 @@
 //! The video track a levelled trailer keeps, copied from an MP4 or QuickTime source as it is:
 //! its sample description (H.264's `avcC` or HEVC's `hvcC`, with any `colr`, `pasp` or `btrt`
 //! box beside it), each sample's size, duration, composition offset and sync flag, and its edit
-//! list's start, and its display matrix.
+//! list's start.
 
 use pieria_core::{Error, Limits};
 use pieria_fmp4::{ExtraBox, SampleEntry, TrackSetup, VideoCodec};
@@ -28,8 +28,6 @@ pub(super) struct Video {
     /// The empty edits before the track's first shown one, in its ticks: a picture that starts
     /// late.
     pub(super) delay: u64,
-    /// How its pictures are turned to be shown, where the source says.
-    pub(super) matrix: Option<[i32; 9]>,
 }
 
 /// How long `track`'s edit list shows nothing before it first shows its media, at `rate` ticks a

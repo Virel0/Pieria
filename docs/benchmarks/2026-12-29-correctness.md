@@ -104,7 +104,6 @@ Neither is wrong in these:
   (`docs/decisions/gpu-decode-containers.md`).
 - **Sound asked for from within a gap** starts after it, in both, and is the same to 130 dB. The
   comparison looks for it 0.1 s off. Variant `h264-gap.mkv`, job `sound from 1.7 s`.
-
 - **Files cut short:** Pieria leaves out a last frame that isn't whole, 26 to 40 ms of MP3, AC-3 or
   MPEG-4 Part 2; ffmpeg decodes what's there of it. Pieria gives a cut fragmented MP4 the length of
   what it holds, 2.7 s, and ffprobe the 4.1 s its header states. Sound from a program stream cut midway
