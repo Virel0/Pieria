@@ -2,7 +2,7 @@
 
 `bench/compare.py` asks how fast; this comparison asks only whether the answers are the same, on
 many small files that differ in the ways files in real libraries do. It found six mistakes, now
-fixed. The differences that stand are below: those explained, and those open.
+fixed, and rotated video, fixed since; the table is from before that. The differences that stand are below: those explained, and those open.
 
 | Files | Variants | Compared | Same | As documented | Not handled | Open |
 |---|---|---|---|---|---|---|
@@ -68,12 +68,15 @@ Since then:
 
   Of nine clips of other tests, each damaged in six ways, Pieria is ahead in seven and behind by 0.2 and
   1.0 dB in two; before, it was behind in five, by up to 4.4 dB.
+- Rotated video was transcoded unturned, so a phone's upright video came out on its side, and the
+  probe didn't report a display matrix. Pictures are now turned as ffmpeg turns them
+  (`docs/decisions/picture-turning.md`). Run again, all 48 comparisons of the variants
+  `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv` and `h264-flipped.mov` are the
+  same as ffmpeg's; before, their 8 transcodes from the start weren't.
 
 ## Open
 
-**Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
-transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
-Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
+Nothing the comparison finds in these files is open.
 
 ## Explained here
 
