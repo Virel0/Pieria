@@ -66,6 +66,45 @@ fn the_wiener_filter_is_its_twin() {
 }
 
 #[test]
+fn the_wiener_filter_takes_lines_longer_than_its_row_and_shorter() {
+    let mut random = Random(0xbb67_ae85_84ca_a73b);
+    let by = Wiener {
+        taps: [-5, 8, 46, 30],
+        shift: 3,
+        low: -2048,
+        high: 6143,
+        bias: 0,
+    };
+    for len in 1..=64 {
+        let words: Vec<u16> = numbers(&mut random, 80, 0, 255)
+            .iter()
+            .map(|&v| v as u16)
+            .collect();
+        // As a block's rows lie in the window they are filtered from: each line goes on past
+        // the row.
+        let lines: [&[u16]; 7] = std::array::from_fn(|t| &words[t..t + 64]);
+        let (mut got, mut want) = (vec![0; len], vec![0; len]);
+        seven_taps(lines, by, &mut got);
+        seven_taps_twin(lines, by, &mut want);
+        assert_eq!(got, want, "{len}");
+        // A line that ends within the row's last eight, where the others go on: what the
+        // lines all hold is filtered as the twin does it.
+        let short = len
+            .saturating_sub(1 + len % 3)
+            .max(1)
+            .next_multiple_of(8)
+            .min(64);
+        let mut lines = lines;
+        lines[len % 7] = &words[len % 7..len % 7 + short];
+        let held = short.min(len);
+        let (mut got, mut want) = (vec![0; len], vec![0; len]);
+        seven_taps(lines, by, &mut got);
+        seven_taps_twin(lines, by, &mut want);
+        assert_eq!(got[..held], want[..held], "{len} {short}");
+    }
+}
+
+#[test]
 fn noise_is_scaled_and_rounded_as_listed() {
     let mut random = Random(0x3c6e_f372_fe94_f82b);
     for len in 0..40 {
