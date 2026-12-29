@@ -268,9 +268,15 @@ impl Passes {
                 }
             }
             V::inverse(col_kind, self.log2_h, coefs.rows, &mut t, held);
-            for (i, t) in t.iter().enumerate().take(h) {
-                let i = if up_down { h - 1 - i } else { i };
-                t.add_to(to.row_mut(x + j, y + i, V::COUNT.min(w - j)), max);
+            // The rows the plane holds of the block, in order, each found from the one before
+            // it: asked for one by one, each was looked up in the plane again.
+            let rows = to.rows_mut(x + j, y, V::COUNT.min(w - j), h);
+            let t = t.get(..h).unwrap_or_default();
+            if up_down {
+                rows.zip(t.iter().rev())
+                    .for_each(|(row, t)| t.add_to(row, max));
+            } else {
+                rows.zip(t).for_each(|(row, t)| t.add_to(row, max));
             }
         }
     }

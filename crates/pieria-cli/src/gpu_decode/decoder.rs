@@ -273,8 +273,8 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// Has VA-API's decoders, and VP9's on the processor, read out only the pictures `wanted` asks
-    /// for, as it's asked just before each; the others read out every picture.
+    /// Has VA-API's decoders, and VP9's and AV1's on the processor, read out only the pictures
+    /// `wanted` asks for, as it's asked just before each; the others read out every picture.
     pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
         match self {
             Self::VaH264(d) => d.set_wanted(Some(Box::new(wanted))),

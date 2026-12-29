@@ -274,3 +274,55 @@ fn units_dropped_and_frames_skipped_are_counted_as_the_units_are_pushed() {
         assert_eq!(counted(threads), one, "{threads} threads");
     }
 }
+
+#[test]
+fn a_frame_not_wanted_comes_with_no_samples_and_the_others_whole() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let grained = file("pieria-av1dec/tests/files/svt-grain10.obu");
+    let plain = file("pieria-av1dec/tests/files/svt-inter.obu");
+    for (data, grain) in [(&grained, true), (&grained, false), (&plain, true)] {
+        let units = units(data);
+        for threads in [1, 3] {
+            let decode = |skip: bool| {
+                let body = |d: &mut Decoder| {
+                    d.set_film_grain(grain);
+                    let asked = Rc::new(Cell::new(0u32));
+                    if skip {
+                        let count = Rc::clone(&asked);
+                        d.set_wanted(Some(Box::new(move || {
+                            count.set(count.get() + 1);
+                            count.get().is_multiple_of(3)
+                        })));
+                    }
+                    let mut frames = Vec::new();
+                    let mut sink = |f: &Frame<'_>| {
+                        frames.push((f.data.to_vec(), f.size, f.order, f.tag));
+                        Ok(())
+                    };
+                    for (i, unit) in units.iter().enumerate() {
+                        d.set_tag(Some(i as u64));
+                        d.push(unit, &mut sink).unwrap();
+                    }
+                    d.finish(&mut sink).unwrap();
+                    (frames, asked.get(), d.stats())
+                };
+                decode_threaded(Threads::new(threads), Limits::default(), body).unwrap()
+            };
+            let (all, _, stats) = decode(false);
+            let (some, asked, skipping) = decode(true);
+            assert!(all.len() > 3 && asked as usize == all.len());
+            assert_eq!(skipping, stats);
+            for (k, (whole, got)) in all.iter().zip(&some).enumerate() {
+                assert!(!whole.0.is_empty());
+                let wanted = (k + 1).is_multiple_of(3);
+                let data = if wanted { &whole.0[..] } else { &[][..] };
+                assert_eq!(
+                    (&got.0[..], got.1, got.2, got.3),
+                    (data, whole.1, whole.2, whole.3)
+                );
+            }
+            assert_eq!(all.len(), some.len());
+        }
+    }
+}

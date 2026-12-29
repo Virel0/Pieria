@@ -36,7 +36,8 @@ configuration allows; from the first frame that shows more (an in-band sequence 
 allowing more, or one that doesn't read, or a picture above it), as a later coded video sequence
 can, nothing more is left out, since a picture of the old highest sub-layer may then be referred
 to from above. VA-API's decoders (`set_wanted`) read out only the pictures that may be a
-second's last. A picture they don't read is waited for only before its surface is decoded into
+second's last, and the processor's AV1 decoder writes only those out as NV12 or P010
+(decided 2026-12-28). A picture they don't read is waited for only before its surface is decoded into
 again: waiting for none of them made a VA-API driver fail later waits. A leading picture of an
 open GOP left out before decoding takes a time from before the first keyframe fed, the earliest,
 as one the decoder leaves out does: taking its own instead, while the decoder had already taken

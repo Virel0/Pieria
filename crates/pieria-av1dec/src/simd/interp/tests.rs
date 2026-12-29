@@ -123,3 +123,33 @@ fn large_blocks_filtered_are_the_twins() {
         }
     }
 }
+
+/// The largest sum of bytes a filter makes and the least: 255 under every tap that adds and 0
+/// under the others, and the other way round, for which the sums' lanes must have room.
+#[test]
+fn bytes_at_the_limits_of_a_sum_are_the_twins() {
+    let (stride, w, h) = (40, 16, 2);
+    for (i, taps) in SUBPEL_FILTERS.as_chunks::<8>().0.iter().enumerate() {
+        if cfg!(miri) && i % 13 != 5 {
+            continue;
+        }
+        for most in [true, false] {
+            let under = |tap: i16| if (tap > 0) == most { 255 } else { 0 };
+            for step in [1, stride] {
+                // Each sample lies under the same tap for every sum: the taps go round in
+                // eight samples across, or in eight rows down.
+                let bytes: Vec<u8> = (0..stride * 12)
+                    .map(|at| under(taps[(if step == 1 { at % stride } else { at / stride }) % 8]))
+                    .collect();
+                let shape = Shape { w, stride, step };
+                for (shift, bias) in ONCE {
+                    let last = Last { shift, bias };
+                    let (mut got, mut want) = (vec![0; w * h], vec![0; w * h]);
+                    u8::filter::<0, 8>(&bytes, shape, taps, last, &mut got);
+                    bytes_twin::<0, 8>(&bytes, shape, taps, last, &mut want);
+                    assert_eq!(got, want, "{taps:?} {most} {shape:?} {last:?}");
+                }
+            }
+        }
+    }
+}

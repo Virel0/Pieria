@@ -42,6 +42,9 @@ pub(crate) use tiles::TileSource;
 /// Where a decoded frame goes: a sink taking each frame in output order.
 pub type Sink<'s> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 's;
 
+/// Says whether the samples of the next frame to hand on are wanted ([`Decoder::set_wanted`]).
+pub type Wanted = Box<dyn FnMut() -> bool>;
+
 /// An AV1 stream being decoded on the processor. Give it each temporal unit in order, in the
 /// low overhead bitstream format (as MP4 and Matroska hold their samples), with
 /// [`Decoder::push`], then call [`Decoder::finish`]; the frames the stream shows go to the
@@ -69,6 +72,8 @@ pub struct Decoder {
     shown: i32,
     /// Whether film grain is added to the frames handed on.
     film_grain: bool,
+    /// Asked before each frame is handed on whether its samples are wanted.
+    wanted: Option<Wanted>,
     tools: Tools,
     /// The sink's error, once it failed: the decoder is finished.
     failed: Option<std::io::ErrorKind>,
@@ -115,6 +120,7 @@ impl Decoder {
             tag: None,
             shown: 0,
             film_grain: true,
+            wanted: None,
             tools: Tools::default(),
             failed: None,
             out: Vec::new(),
@@ -149,6 +155,14 @@ impl Decoder {
     /// ones the stream predicts from.
     pub fn set_film_grain(&mut self, apply: bool) {
         self.film_grain = apply;
+    }
+
+    /// Has each frame's samples written only where `wanted`, asked just before the frame is
+    /// handed on, says so: a frame it passes over reaches the sink with its size and order and
+    /// no samples (`data` empty), which saves writing frames the caller won't look at. None,
+    /// as at the start, writes every frame.
+    pub fn set_wanted(&mut self, wanted: Option<Wanted>) {
+        self.wanted = wanted;
     }
 
     /// What the stream held besides its frames, so far.
