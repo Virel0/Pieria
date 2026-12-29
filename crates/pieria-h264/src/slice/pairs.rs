@@ -3,14 +3,13 @@
 //! or inferred from the pairs left of it and above it (7.4.4). A skipped top macroblock is
 //! decoded only once its pair's flag is known, as the note to 7.4.4 asks.
 
-use super::{Slice, SliceKind, forget, skipped};
+use super::{Batch, Slice, SliceKind, forget, skipped};
 use crate::bits::Bits;
 use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
 use crate::layer::macroblock;
 use crate::picture::{Current, Kind, Pairs};
-use crate::recon::Coeffs;
 use crate::rows::Rows;
 use crate::sample::Kept;
 
@@ -84,13 +83,17 @@ fn one<S: Kept>(
 pub(crate) fn cabac<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
-    coeffs: &mut Coeffs,
+    batch: &mut Batch,
     mut bits: Bits<'_>,
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     bits.align();
     let Ok(mut e) = Cabac::<Pairs<S>>::new(bits, s) else {
+        return (0, Err(Corrupt));
+    };
+    // A pair's macroblocks are reconstructed as they are read: none waits.
+    let Some(coeffs) = batch.coeffs() else {
         return (0, Err(Corrupt));
     };
     let mut addr = 2 * first;
@@ -170,12 +173,15 @@ pub(crate) fn cabac<S: Kept>(
 pub(crate) fn cavlc<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
-    coeffs: &mut Coeffs,
+    batch: &mut Batch,
     bits: Bits<'_>,
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     let mut e = Cavlc::<Pairs<S>>::new(bits, s.kind);
+    let Some(coeffs) = batch.coeffs() else {
+        return (0, Err(Corrupt));
+    };
     let mut addr = 2 * first;
     // The flag of the pair being decoded, once known.
     let mut pair: Option<bool> = None;

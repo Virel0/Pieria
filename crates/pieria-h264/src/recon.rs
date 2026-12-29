@@ -47,9 +47,11 @@ fn edges<L: Layout>(
     // A block of this macroblock is there if it comes before this one; only one of another
     // macroblock is searched for.
     let first = ((x & !3) as usize, (y & !3) as usize);
+    // In raster order no macroblock after this one is decoded yet, though its syntax may be
+    // read already ([`crate::slice::Batch`]).
     let searched = |nx, ny| {
         pic.block::<L>(nx, ny, mb, before, s.num)
-            .is_some_and(|(n, _)| usable(n))
+            .is_some_and(|(n, _)| (L::PAIRS || n <= mb) && usable(n))
     };
     // (In an MBAFF frame, where a search is a call; in raster order the search is as short.)
     let inside = |nx, ny| within(first, nx, ny, before).filter(|_| L::PAIRS);
@@ -175,17 +177,19 @@ fn left_in_pairs(
     there
 }
 
-/// Reconstructs macroblock `mb` of type `ty` from its coefficients `c`, then clears them. The
-/// QPs here are `QP'Y` and `QP'C`, with `QpBdOffset` added (7.4.5, 8.5.8), which scaling takes.
+/// Reconstructs macroblock `mb` of type `ty`, read with `QPY` `qp`, from its coefficients `c`,
+/// then clears them. The QPs here are `QP'Y` and `QP'C`, with `QpBdOffset` added (7.4.5,
+/// 8.5.8), which scaling takes.
 pub(crate) fn macroblock<L: Layout>(
     s: &Slice<'_>,
     pic: &mut Current,
     mb: usize,
     (ty, shape): (MbType, Option<Shape>),
+    qp: i32,
     c: &mut Coeffs,
 ) {
     let t8 = pic.mb(mb).transform_8x8;
-    let qp = u8::try_from(s.qp + L::S::QP_BD_OFFSET).unwrap_or(0);
+    let qp = u8::try_from(qp + L::S::QP_BD_OFFSET).unwrap_or(0);
     match ty {
         MbType::INxN if t8 => intra_8x8::<L>(s, pic, mb, c),
         MbType::INxN => intra_4x4::<L>(s, pic, mb, c),

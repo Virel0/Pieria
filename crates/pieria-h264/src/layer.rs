@@ -7,7 +7,7 @@ use crate::mbtype::{self, MbType};
 use crate::picture::{Current, DC_MODES, Kind, Layout, MbInfo, block_xy};
 use crate::recon::{self, Coeffs};
 use crate::sample::Sample;
-use crate::slice::{Slice, SliceKind};
+use crate::slice::{Left, Slice, SliceKind};
 use crate::transform::Scale;
 use crate::{inter, residual};
 
@@ -174,6 +174,22 @@ pub(crate) fn macroblock<E: Entropy>(
     coeffs: &mut Coeffs,
     mb: usize,
 ) -> Result<(), Corrupt> {
+    if let Left::Coded(ty, shape) = read(e, s, pic, coeffs, mb)? {
+        recon::macroblock::<E::L>(s, pic, mb, (ty, shape), s.qp, coeffs);
+    }
+    Ok(())
+}
+
+/// Reads macroblock `mb`, which isn't skipped, its coefficients into `coeffs`, and gives what
+/// is left to do for it: its reconstruction ([`recon::macroblock`]) with the slice's `QPY` as
+/// it stands now, or nothing for I_PCM, whose samples are written.
+pub(crate) fn read<E: Entropy>(
+    e: &mut E,
+    s: &mut Slice<'_>,
+    pic: &mut Current,
+    coeffs: &mut Coeffs,
+    mb: usize,
+) -> Result<Left, Corrupt> {
     pic.enter(mb);
     let mut at = Here {
         mb,
@@ -194,7 +210,8 @@ pub(crate) fn macroblock<E: Entropy>(
         *m = info;
     }
     if ty == MbType::Pcm {
-        return pcm(e, s, pic, mb);
+        pcm(e, s, pic, mb)?;
+        return Ok(Left::Nothing);
     }
     let mut t8 = false;
     let mut chroma_mode = 0;
@@ -250,8 +267,7 @@ pub(crate) fn macroblock<E: Entropy>(
         m.nonzero = coeffs.nonzero();
         m.dc_coded = u8::from(coeffs.dc_coded) | coeffs.chroma_dc_coded << 1;
     }
-    recon::macroblock::<E::L>(s, pic, mb, (ty, shape), coeffs);
-    Ok(())
+    Ok(Left::Coded(ty, shape))
 }
 
 /// `QPY` of a macroblock with `mb_qp_delta` `delta` after one with `QPY` `qp` (7.4.5): it goes
