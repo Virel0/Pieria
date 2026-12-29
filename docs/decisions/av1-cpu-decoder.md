@@ -201,8 +201,23 @@ superres and film grain.
   which haven't been tried. A pass of the Wiener filter multiplies the two lines of a tap
   as one sum with SSE4.1; where two of its numbers don't fit 16 bits together, as after a
   pass across samples of 10 bits, it says what to take off one of them.
+  Decided 2026-12-27, later (`docs/benchmarks/2026-12-27-av1-cpu-cdef-windows.md`): the
+  transforms' two lane types are NEON registers on aarch64, as the compiler kept the plain
+  ones in memory between the steps. CDEF copies the blocks that lie 64 samples across into
+  one window, with the rows and samples around them, and the filters read that and write the
+  plane: a copy for each block, and its result through an array, took a third of CDEF's
+  instructions. Only the parts of a window that filtered blocks reach are copied, as a
+  stream that filters few blocks otherwise copies more than it did. Luma blocks side by side
+  that take the secondary taps of direction 0 alone, as all do where their 64x64 block chose
+  no primary strength, are filtered sixteen samples of a row at a time, each difference
+  between two samples worked out once for both. The costs of a direction's lines are
+  weighed on x86-64 by two factors of 16 bits whose product is the weight. A frame handed
+  on is written a register at a time on x86-64, whole cache lines of it past the caches
+  (`simd.md`).
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
+    A store past the caches is one of the second kind, made where the array's place is a
+    register's.
     A load of fewer numbers than a register holds copies them to an array first, in a
     function kept out of line: within the loading function the compiler made one call of the
     copy for whole registers too.

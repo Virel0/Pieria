@@ -1,8 +1,9 @@
-//! The inverse transforms (7.13) on rows or columns side by side, with SSE4.1. The steps are
-//! those of `transform/steps.rs`, which run on any [`Lanes`]; here are the lanes. The compiler
-//! doesn't find the instructions that multiply pairs of 16-bit numbers and add the two
-//! products, nor the one that rounds a product, and SSE2 alone, which it may use, has none
-//! that multiply or compare numbers of 32 bits.
+//! The inverse transforms (7.13) on rows or columns side by side, with SSE4.1 or NEON. The
+//! steps are those of `transform/steps.rs`, which run on any [`Lanes`]; here are the lanes. On
+//! x86-64 the compiler doesn't find the instructions that multiply pairs of 16-bit numbers and
+//! add the two products, nor the one that rounds a product, and SSE2 alone, which it may use,
+//! has none that multiply or compare numbers of 32 bits. On aarch64 it kept the lanes of
+//! plain arrays in memory between the steps, where a register holds one of these.
 //!
 //! The twins are the lanes in plain Rust, [`Narrow`] and [`Wide`].
 
@@ -23,6 +24,11 @@ pub(crate) fn narrow<J: Job>(job: J) {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe { super::x86::transform::narrow(job, has) };
     }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = super::aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { super::aarch64::transform::narrow(job, has) };
+    }
     job.run::<Narrow>(());
 }
 
@@ -32,6 +38,11 @@ pub(crate) fn wide<J: Job>(job: J) {
     if let Some(has) = super::x86::Sse41::ask() {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe { super::x86::transform::wide(job, has) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(has) = super::aarch64::Neon::ask() {
+        // SAFETY: the function needs NEON, which the processor was just said to have.
+        return unsafe { super::aarch64::transform::wide(job, has) };
     }
     job.run::<Wide>(());
 }

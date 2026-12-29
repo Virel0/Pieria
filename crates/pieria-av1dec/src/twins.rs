@@ -15,6 +15,7 @@ use crate::simd::cdef::{self, Block, Taps};
 use crate::simd::deblock;
 use crate::simd::interp::{self, Last, Shape, Source};
 use crate::simd::rows::{self, Wiener};
+use crate::simd::stream;
 use crate::simd::symbols::{self, Cdf4, Four, Job, Part, Twin};
 use crate::transform::{Coefs, Transform, exists, with_twin};
 
@@ -108,7 +109,14 @@ pub fn cdef_bytes(
         c: &CdefBytes,
         height: usize,
     ) -> [Vec<u8>; 2] {
-        let places = c.places.map(|[down, across]| down * 16 + across);
+        let places = c
+            .places
+            .map(|[down, across]| down * cdef::SIDE as isize + across);
+        // The block as a window's first, with nothing after it.
+        let mut window = [[0; cdef::SIDE]; 12];
+        for (to, from) in window.iter_mut().zip(&c.window) {
+            to.iter_mut().zip(from).for_each(|(to, &s)| *to = s);
+        }
         let [near, far, before, before_far, after, after_far] = places;
         let pri = Taps {
             places: [[near], [far]],
@@ -124,8 +132,8 @@ pub fn cdef_bytes(
         };
         let mut out = [[[0; 8]; 8]; 2];
         let [vector, twin] = &mut out;
-        cdef::filter_bytes::<W, PRI, SEC>(&c.window, height, &pri, &sec, vector);
-        cdef::filter_bytes_twin::<W, PRI, SEC>(&c.window, height, &pri, &sec, twin);
+        cdef::filter_bytes::<W, PRI, SEC>(&window, height, &pri, &sec, vector);
+        cdef::filter_bytes_twin::<W, PRI, SEC>(&window, height, &pri, &sec, twin);
         out.map(|rows| {
             let rows = rows.iter().take(height);
             rows.flat_map(|row| row.iter().take(W).copied()).collect()
@@ -141,33 +149,72 @@ pub fn cdef_bytes(
     }
 }
 
+/// Filters those of eight 8x8 blocks of bytes side by side that `marks` has with the secondary
+/// taps of direction 0 alone, by a strength of 4 at most and its shift: `rows` are their eight
+/// rows of 64 samples with two rows above and below and two samples either side.
+pub fn cdef_cross(rows: &[[u8; 68]; 12], marks: u8, strength: u16, shift: u32) -> [Vec<u8>; 2] {
+    let mut window = [[0; cdef::SIDE]; 12];
+    for (to, from) in window.iter_mut().zip(rows) {
+        to.iter_mut().zip(from).for_each(|(to, &s)| *to = s);
+    }
+    let sec = Taps {
+        places: cdef::CROSS,
+        weights: [2, 1],
+        strength,
+        shift,
+    };
+    let mut out = [vec![0; 64 * 8], vec![0; 64 * 8]];
+    let [vector, twin] = &mut out;
+    let (rows, pitch) = (&mut vector[..], 64);
+    cdef::cross_bytes(&window, marks, &sec, &mut cdef::Out { rows, pitch });
+    let rows = &mut twin[..];
+    cdef::cross_bytes_twin(&window, marks, &sec, &mut cdef::Out { rows, pitch });
+    out
+}
+
 /// The costs of the CDEF direction process for a block of samples of 8 bits, less 128.
 pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
     [cdef::costs(rows), cdef::costs_twin(rows)]
 }
 
-/// A row of samples but for its first two, which are `left`.
-pub fn joined(left: [u8; 2], row: &[u8; 16]) -> [[u8; 16]; 2] {
-    let mut out = [[0; 16]; 2];
-    for to in &mut out {
-        [to[14], to[15]] = left;
+/// Rows of samples written out one after another, then those of two planes by turns: `rows`
+/// rows of `width` samples, which lie `stride` apart in `u` and in `v`, after `start` bytes
+/// that stay as they are. With `up`, each sample is a 16-bit number of 12 bits, written as two
+/// bytes of it times `1 << up`.
+pub fn written(
+    u: &[u8],
+    v: &[u8],
+    [stride, width, rows, start]: [usize; 4],
+    up: Option<u32>,
+) -> [Vec<u8>; 2] {
+    fn run<T: Sample>(u: &[T], v: &[T], rows: stream::Rows, start: usize) -> [Vec<u8>; 2] {
+        let plain = rows.width * rows.rows * size_of::<T>();
+        let mut out = [vec![0; start + 3 * plain], vec![0; start + 3 * plain]];
+        let [vector, twin] = &mut out;
+        let rest = vector.get_mut(start..).unwrap_or_default();
+        let (first, second) = rest.split_at_mut(plain.min(rest.len()));
+        stream::plain(u, rows, first);
+        stream::paired(u, v, rows, second);
+        let rest = twin.get_mut(start..).unwrap_or_default();
+        let (first, second) = rest.split_at_mut(plain.min(rest.len()));
+        stream::plain_twin(u, rows, first);
+        stream::paired_twin(u, v, rows, second);
+        out
     }
-    let [vector, twin] = &mut out;
-    cdef::carry_bytes(std::array::from_mut(vector), 14, row, 16);
-    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
-    out
-}
-
-/// [`joined`] for a row of 16-bit samples.
-pub fn joined_words(left: [u16; 2], row: &[u16; 16]) -> [[u16; 16]; 2] {
-    let mut out = [[0; 16]; 2];
-    for to in &mut out {
-        [to[14], to[15]] = left;
+    let rows = stream::Rows {
+        stride,
+        width,
+        rows,
+        up: up.unwrap_or(0),
+    };
+    if up.is_none() {
+        return run(u, v, rows, start);
     }
-    let [vector, twin] = &mut out;
-    cdef::carry_words(std::array::from_mut(vector), 14, row, 16);
-    cdef::carry_twin(std::array::from_mut(twin), 14, row, 16);
-    out
+    let words = |plane: &[u8]| -> Vec<u16> {
+        let words = plane.iter().map(|&s| (u16::from(s) * 257) & 0xfff);
+        words.collect()
+    };
+    run(&words(u), &words(v), rows, start)
 }
 
 /// What the loop filter leaves of the lines across an edge at eight places, the first eight

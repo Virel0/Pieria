@@ -2,9 +2,11 @@
 
 pub(super) mod cdef;
 pub(super) mod costs;
+pub(super) mod cross;
 pub(super) mod deblock;
 pub(super) mod interp;
 pub(super) mod symbols;
+pub(super) mod transform;
 
 use std::arch::aarch64::{
     int16x8_t, uint16x8_t, vld1q_u16, vreinterpretq_s16_u64, vreinterpretq_u32_s16,
