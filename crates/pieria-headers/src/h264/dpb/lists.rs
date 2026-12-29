@@ -210,9 +210,9 @@ impl Dpb {
         Ok(list)
     }
 
-    /// Puts `pic`, whose number is `key` whether or not it's there, at `index` of a list one longer than the slice's
-    /// active references, the entries from there moving down and a later copy of it dropped
-    /// (8-37 and 8-38).
+    /// Puts `pic`, whose number is `key` whether or not it's there, at `index` of a list one
+    /// longer than the slice's active references, the entries from there moving down and a later
+    /// copy of it dropped (8-37 and 8-38).
     fn place(
         &self,
         list: &mut Vec<Option<Pic>>,

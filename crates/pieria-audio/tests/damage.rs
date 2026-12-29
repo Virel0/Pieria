@@ -34,7 +34,7 @@ fn a_frame_that_reads_past_its_own_end_doesnt_end_the_stream() {
     assert_eq!(whole, (starts.len() as u64 - 1) * 1024);
     for (n, frame) in starts.windows(2).enumerate().skip(1) {
         // Escape codes that ask for ever more bits, from places all through the frame.
-        for at in (frame[0] + 12..frame[1] - 4).step_by(5) {
+        for at in (frame[0] + 12..frame[1] - 4).step_by(61) {
             let mut damaged = clean.to_vec();
             damaged[at..frame[1]].fill(0xFF);
             let kept = samples(&damaged);

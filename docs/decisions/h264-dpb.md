@@ -54,7 +54,8 @@ and gives the pictures put out.
   B-pyramid lost a B picture in four up to the next keyframe, where ffmpeg shows them all.
 - **Errors:** a call that fails leaves the buffer as it was; a picture whose end fails is
   dropped, neither stored nor output. Refused: memory management operations naming pictures
-  that aren't stored as they say (but for those before a stream's start, above), or long-term indices past the most allowed; more reference
+  that aren't stored as they say (but for those before a stream's start, above), or long-term
+  indices past the most allowed; more reference
   frames than `max_num_ref_frames`; a sliding window, or a gap, with only long-term references
   to push out; a picture begun before the last ended.
 - Nothing the buffer holds grows with the stream, so it takes no `Limits`: 17 frame stores,

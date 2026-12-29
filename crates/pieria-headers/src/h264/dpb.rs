@@ -173,9 +173,10 @@ impl Current {
 ///
 /// A stream may start at a picture that isn't IDR, as broadcasts do at a recovery point: the
 /// pictures before it are missing, so lists may hold "no reference picture" where they would
-/// be, and until the next IDR picture, operations unmarking them do nothing. Nothing it holds grows with the stream: at most [`MOST_SLOTS`] pictures and lists of
-/// 32. A call that fails leaves the buffer as it was before it, and a picture whose end fails
-/// is dropped, neither stored nor output.
+/// be, and until the next IDR picture, operations unmarking them do nothing. Nothing it holds
+/// grows with the stream: at most [`MOST_SLOTS`] pictures and lists of 32. A call that fails
+/// leaves the buffer as it was before it, and a picture whose end fails is dropped, neither
+/// stored nor output.
 #[derive(Debug, Clone, Default)]
 pub struct Dpb {
     stores: [Option<Store>; MOST_SLOTS],
@@ -360,8 +361,8 @@ impl Dpb {
     ///
     /// Refused, and the picture dropped: no picture begun; memory management operations
     /// naming pictures that aren't stored as they say (but for ones before the stream's start),
-    /// or long-term indices past the most the stream allows; more reference frames than `max_num_ref_frames`; a buffer too full of
-    /// reference pictures to store it.
+    /// or long-term indices past the most the stream allows; more reference frames than
+    /// `max_num_ref_frames`; a buffer too full of reference pictures to store it.
     pub fn end_picture(&mut self) -> Result<Vec<Output>, Error> {
         let Some(current) = self.current.take() else {
             return Err(invalid("a picture ended without being begun"));
