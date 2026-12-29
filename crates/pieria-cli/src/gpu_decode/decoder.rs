@@ -15,6 +15,7 @@ use pieria_nvenc::nvdec::{
 use pieria_gpu::picture::burn::Overlays;
 
 use super::cpu::CpuDecoder;
+use super::cpu::held::HeldSink;
 use super::hosted::Hosted;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, vaapi};
@@ -108,6 +109,18 @@ impl Backend for Decoder<'_> {
             Self::VaVp9(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaMpeg2(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::Cpu(d) => d.finish(sink),
+        }
+    }
+    fn push_held(&mut self, nal: &[u8], sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        match self {
+            Self::Cpu(d) => d.push_held(nal, sink),
+            _ => self.push(nal, &mut |frame| sink(frame, None)),
+        }
+    }
+    fn finish_held(&mut self, sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        match self {
+            Self::Cpu(d) => d.finish_held(sink),
+            _ => self.finish(&mut |frame| sink(frame, None)),
         }
     }
 }
@@ -325,6 +338,15 @@ impl<'a> Decoder<'a> {
     pub(crate) fn set_luma_only(&mut self) {
         if let Self::Cpu(d) = self {
             d.set_luma_only();
+        }
+    }
+
+    /// Has H.264's and H.265's pictures decoded on the processor, with nothing done to them
+    /// after, come where their decoder holds them ([`Backend::push_held`]), for a sink that
+    /// writes them from there; the others come whole all the same.
+    pub(crate) fn set_held(&mut self) {
+        if let Self::Cpu(d) = self {
+            d.set_in_place();
         }
     }
 

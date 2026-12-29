@@ -9,6 +9,7 @@ use pieria_gpu::decode::{Codec, Format, Frame, Stats};
 use pieria_gpu::picture::Light;
 
 use super::cpu::deep::{self, Ahead};
+use super::cpu::held::Held;
 use super::run::{Output, Stopped};
 use super::{
     Api, Input, Options, burn, container, decoder, nvdec, open_input, process, read_failure, run,
@@ -159,7 +160,11 @@ fn decode_with(
         reading += start.elapsed();
         unit
     };
-    let mut sink = |frame: &Frame<'_>| output.write(frame);
+    // Raw frames are written from where a decoder on the processor holds them.
+    if !output.is_y4m() {
+        decoder.set_held();
+    }
+    let mut sink = |frame: &Frame<'_>, held: Option<&Held<'_>>| output.write(frame, held);
     let (wanted, script) = (&target.options.wanted, target.script);
     let container = process::Container {
         colour: stream.colour,
@@ -169,7 +174,7 @@ fn decode_with(
     let mut following =
         decoder::Following::new(decoder, wanted, codec, script, stream.times, &container);
     let skip = target.skip;
-    let produced = run::feed(
+    let produced = run::feed_held(
         &mut following,
         stream.first,
         &mut timed_next,
