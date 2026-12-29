@@ -78,5 +78,7 @@ it changed. A dash is a step not measured apart.
 ## What is left
 
 - **Processor time** is 1.19 times ffmpeg's at 8 bits and 1.14 at 10.
-- **aarch64** wasn't timed. The steps with bytes less 128, the rows asked for ahead and the mask at
-  the frame's edges are x86-64's alone.
+- **aarch64** takes what it did: on one thread 12.77 thousand million cycles from 12.69 at 8 bits and
+  9.31 from 9.36 at 10, the least of three runs by turns under other load, and as many instructions.
+  The steps with bytes less 128, the rows asked for ahead and the mask at the frame's edges are
+  x86-64's alone.
