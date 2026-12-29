@@ -1,7 +1,7 @@
 Decision: Pieria's licence covers copyright only. It grants no patent licence, and the project
 makes no claim about which patents, if any, cover the formats it reads, decodes or encodes.
 Some of them (among others H.264, HEVC, VC-1, AAC and the DTS extensions) are covered by patents
-in some countries, often licensed through patent pools; others, such as AV1, VP9 and Opus, come
+in some countries, often licensed through patent pools; others, such as AV1, VP8, VP9 and Opus, come
 with royalty-free patent grants from their authors. Whoever builds, ships or uses Pieria is
 responsible for any patent licence their use needs; the README says so under "Patents".
 
