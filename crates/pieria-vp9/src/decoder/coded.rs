@@ -173,8 +173,11 @@ impl Row {
     }
 }
 
+/// The most rows kept that no frame needs: about as many as a frame of 1080 lines has.
+const MOST_FREE: usize = 16;
+
 /// Rows no frame needs any more, to read the next ones into: those of any frame, the one used last
-/// first, as it is still in the processor's caches. There are never more than were in use at once.
+/// first, as it is still in the processor's caches.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Rows(Arc<Mutex<Vec<Row>>>);
 
@@ -190,7 +193,9 @@ impl Rows {
     /// Takes a row back.
     pub(super) fn give(&self, row: Row) {
         let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        free.push(row);
+        if free.len() < MOST_FREE {
+            free.push(row);
+        }
     }
 }
 
