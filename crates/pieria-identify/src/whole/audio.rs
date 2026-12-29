@@ -113,6 +113,33 @@ pub(super) fn wavpack<S: Source + ?Sized>(
     Ok(found)
 }
 
+/// Monkey's Audio: where its header says the frames end, from version 3.98 on.
+pub(super) fn ape<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    stray: &mut Stray<'_, S>,
+) -> Result<Found, Error> {
+    let file = pieria_ape::read(source, limits)?;
+    let Some(end) = file.end else {
+        return Ok(Found::default());
+    };
+    let cut = source.size().map(|size| size < end);
+    if cut == Some(false) {
+        after(source, end, stray)?;
+    }
+    let total = ns(file.info.samples(), file.info.sample_rate.into());
+    Ok(Found {
+        cut_short: cut,
+        duration_ns: total,
+        ends: total
+            .filter(|_| cut == Some(false))
+            .map(|end| (0, end))
+            .into_iter()
+            .collect(),
+        ..Found::default()
+    })
+}
+
 /// MPEG audio: the count of frames in its first one, where its encoder left it, against the
 /// frames there are, where all were stepped through.
 pub(super) fn mpeg<S: Source + ?Sized>(

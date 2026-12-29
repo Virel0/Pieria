@@ -48,6 +48,7 @@ pub(crate) fn whole<S: Source + ?Sized>(
         Container::Wave | Container::Aiff => audio::riff(source, limits, stray)?,
         Container::Flac => audio::flac(source, limits, stray)?,
         Container::WavPack => audio::wavpack(source, depth, stray)?,
+        Container::Ape => audio::ape(source, limits, stray)?,
         Container::Mp3 => audio::mpeg(source, depth, stray)?,
         Container::MpegTs => framed::transport(source, report, depth, limits, stray)?,
         container => match framed::framed(source, container, report, depth, stray)? {

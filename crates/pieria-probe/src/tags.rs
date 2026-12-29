@@ -11,6 +11,7 @@
 //! - **MP4 and M4A files:** the movie's metadata items (`pieria_mp4::items`).
 //! - **ASF files:** the header's titles and named tags (`pieria_asf`).
 //! - **AVI files:** the `INFO` list's texts (`pieria_avi`).
+//! - **Monkey's Audio files:** the APE tag at the end, or without one the ID3v2 tag at the start.
 //!
 //! Other files give none. An encoder's own name isn't a tag (the writer puts its own), nor are
 //! pictures, which ffmpeg reads as streams, nor a channel mask, which it reads as the layout.
@@ -22,6 +23,7 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 pub use chapter_tags::chapters;
 pub use pictures::{Picture, pictures};
 
+mod ape;
 mod asf;
 mod avi;
 mod chapter_tags;
@@ -46,6 +48,12 @@ pub fn read<S: Source + ?Sized>(
     let got = read_up_to(source, 0, &mut head)?;
     let head = head.get(..got).unwrap_or_default();
     let id3 = id3::tag_size(head);
+    if crate::RawFile::sniff(source)? == Some(crate::RawFile::Ape) {
+        let tags = ape::Tag::read(source, limits)?.map(|t| t.texts());
+        if let Some(tags) = tags.filter(|tags| !tags.is_empty()) {
+            return Ok(tags);
+        }
+    }
     if head.starts_with(b"fLaC") {
         return flac(source, 0, limits, vorbis::comments);
     }

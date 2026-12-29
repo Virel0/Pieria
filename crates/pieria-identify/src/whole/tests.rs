@@ -128,6 +128,24 @@ fn a_last_unit_that_isnt_whole_is_a_cut() {
     }
 }
 
+/// Monkey's Audio's header says where the frames end, from version 3.98 on.
+#[test]
+fn a_monkeys_audio_file_says_where_it_ends() {
+    let data = committed("pieria-ape/tests/files/tagged.ape");
+    let w = whole_of(quick(&data));
+    assert_eq!((w.cut_short, w.duration_fits), (Some(false), Some(true)));
+    assert_eq!(w.duration_ns, Some(50_000_000));
+    // The tag's length, which counts its last 32 bytes, is in them.
+    let footer = &data[data.len() - 32..];
+    let tag = u32::from_le_bytes(footer[12..16].try_into().unwrap()) as usize;
+    let whole = &data[..data.len() - tag];
+    assert_eq!(whole_of(quick(whole)).cut_short, Some(false));
+    let cut = whole_of(quick(&whole[..whole.len() - 1]));
+    assert_eq!(cut.cut_short, Some(true));
+    let old = committed("pieria-ape/tests/files/v393-1.ape");
+    assert_eq!(whole_of(quick(&old)).cut_short, None);
+}
+
 #[test]
 fn audio_that_counts_itself_is_counted() {
     let flac = committed("pieria-flac/tests/files/level-0.flac");

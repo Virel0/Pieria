@@ -131,6 +131,9 @@ pub(crate) struct Header {
     /// Where the stored header of the file the audio came from is, and its length.
     pub(crate) stored_at: u64,
     pub(crate) stored: u32,
+    /// Where the frames end, and after them the end stored of the file the audio came from, if
+    /// the header says.
+    pub(crate) end: Option<u64>,
 }
 
 /// Reads `data`'s little-endian numbers one after the other.
@@ -174,14 +177,14 @@ impl Header {
     /// The descriptor and header of version 3.98 and later.
     fn current(data: &[u8], version: u16, at: u64) -> Result<Option<Self>, Error> {
         let mut fields = Fields(data.get(8..).unwrap_or_default());
-        let mut sizes = [0u32; 4];
+        let mut sizes = [0u32; 7];
         for size in &mut sizes {
             let Some(value) = fields.long() else {
                 return Ok(None);
             };
             *size = value;
         }
-        let [descriptor, header, seek, stored] = sizes;
+        let [descriptor, header, seek, stored, low, high, after] = sizes;
         if descriptor < DESCRIPTOR || header < HEADER {
             return Err(Error::Invalid {
                 at,
@@ -197,6 +200,10 @@ impl Header {
             let sample_rate = fields.long()?;
             Some(Level::new(level, at).map(|level| {
                 let seek_at = u64::from(descriptor) + u64::from(header);
+                let stored_at = seek_at + u64::from(seek);
+                let frames_at = stored_at + u64::from(stored);
+                let frames_len = u64::from(high) << 32 | u64::from(low);
+                let end = frames_at.checked_add(frames_len);
                 Self {
                     info: Info {
                         version,
@@ -213,12 +220,13 @@ impl Header {
                     },
                     seek_at,
                     seek_elements: seek / 4,
-                    stored_at: seek_at + u64::from(seek),
+                    stored_at,
                     stored: if flags & flag::PLAIN_WAV == 0 {
                         stored
                     } else {
                         0
                     },
+                    end: end.and_then(|end| end.checked_add(after.into())),
                 }
             }))
         })()
@@ -268,6 +276,7 @@ impl Header {
                 seek_elements,
                 stored_at: end,
                 stored,
+                end: None,
             }))
         })()
         .transpose()

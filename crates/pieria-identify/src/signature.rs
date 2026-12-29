@@ -117,6 +117,8 @@ fn weaker(head: &[u8]) -> Option<Kind> {
             b"WEBP" => Some(Kind::WebP),
             _ => None,
         },
+        // Then the version times a thousand, 3584 to 4095.
+        [b'M', b'A', b'C', b' ' | b'F', _, 0x0E | 0x0F, ..] => Some(Kind::Ape),
         [b'B', b'W', b'6', b'4', ..] if at(8, 4)? == b"WAVE" => Some(Kind::Wave),
         [b'F', b'O', b'R', b'M', ..] if matches!(at(8, 4)?, b"AIFF" | b"AIFC") => Some(Kind::Aiff),
         // Before its version, a universal binary counts its processors, and a class file has a

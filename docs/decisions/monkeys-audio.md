@@ -24,6 +24,11 @@ channels. It is ported from the maker's decoder (`ported-decoders.md`).
   taken, as for a WAV file.
 - **Finding the start and the end**: an ID3v2 tag before the header is stepped over, with zeros
   after it. Tags after the sound aren't looked for, as a frame ends where its samples do.
+- **Tags**: `pieria probe` and `--copy-tags` read the APE tag at the end, named as ffmpeg names it,
+  and its pictures (`docs/observations/ape-tags.md`). A file without one has the tags of an ID3v2
+  tag at its start. An ID3v1 tag alone isn't read, as nothing else reads one yet.
+- **Cut short**: `pieria identify` tells a file that ends before its header says, from version
+  3.98 on. Older headers don't say how long the frames are.
 - **No vector instructions by hand**: the filters are nearly all of the work at the higher levels.
   Written over arrays of sixteen, the compiler turns them into vector code, on a 64-bit Arm
   processor faster than the maker's own.

@@ -25,6 +25,9 @@ pub struct File {
     pub info: Info,
     /// Where each frame starts in the file, in order.
     starts: Vec<u64>,
+    /// Where the frames and what is stored of the original file's end are over, if the header
+    /// says, as it does from version 3.98 on. Tags may follow.
+    pub end: Option<u64>,
     /// The file's length, if the source knows it.
     size: Option<u64>,
 }
@@ -94,6 +97,7 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<File, Err
         seek_elements,
         stored_at,
         stored,
+        end,
     } = Header::parse(head, at)?;
     if seek_elements < info.frames {
         return Err(Error::Invalid {
@@ -109,6 +113,7 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<File, Err
     Ok(File {
         info,
         starts: seek_table(source, at, at + seek_at, info.frames, limits)?,
+        end: end.and_then(|end| end.checked_add(at)),
         size: source.size(),
     })
 }

@@ -5,7 +5,8 @@ by byte. No other detector's source or signature list was read.
 
 **From public descriptions**
 
-- Media: EBML (RFC 8794), Ogg (RFC 3533), FLAC (RFC 9639), WavPack's file format, RIFF and AIFF,
+- Media: EBML (RFC 8794), Ogg (RFC 3533), FLAC (RFC 9639), WavPack's file format, Monkey's Audio
+  (its maker's decoder, `docs/decisions/ported-decoders.md`), RIFF and AIFF,
   Microsoft's ASF specification, Adobe's FLV specification, MPEG start codes (ITU-T H.222.0,
   H.262, H.264, H.265), AV1's temporal delimiter followed by a sequence header (AV1
   specification, 5.3 and 7.5), and what Pieria's own readers of the containers go by.

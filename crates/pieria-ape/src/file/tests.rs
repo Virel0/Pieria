@@ -38,6 +38,7 @@ fn a_frame_is_read_from_the_word_it_starts_in() {
     let file = File {
         info,
         starts: vec![101, 1007],
+        end: None,
         size: Some(1100),
     };
     let limits = Limits::default();

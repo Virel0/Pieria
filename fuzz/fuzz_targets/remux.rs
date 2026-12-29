@@ -98,6 +98,7 @@ fuzz_target!(|data: &[u8]| {
         | Container::Wave
         | Container::Aiff
         | Container::WavPack
+        | Container::Ape
         | Container::Mp3
         | Container::Adts
         | Container::Ac3
@@ -297,6 +298,7 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
         | Container::Wave
         | Container::Aiff
         | Container::WavPack
+        | Container::Ape
         | Container::Mp3
         | Container::Adts
         | Container::Ac3

@@ -1,11 +1,12 @@
 //! A music file's pictures, such as its front cover, which ffprobe lists as video streams
 //! marked `attached_pic`: a FLAC file's picture blocks (RFC 9639, 8.8), an MP3 file's ID3v2
-//! picture frames, and an MP4 file's `covr` items. Their media type, description and size are
-//! read, and the first bytes of each, not the pictures.
+//! picture frames, an MP4 file's `covr` items, and the covers in a Monkey's Audio file's APE
+//! tag. Their media type, description and size are read, and the first bytes of each, not the
+//! pictures.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
-use super::{id3, read_up_to};
+use super::{ape, id3, read_up_to};
 
 /// How many of a picture's bytes are kept.
 pub(crate) const HEAD: usize = 4096;
@@ -46,14 +47,20 @@ pub(crate) fn attachments<S: Source + ?Sized>(
         .collect())
 }
 
-/// The pictures of the FLAC, MP3 or MP4 file in `source`, in the file's order, within `limits`: as
-/// many as the report's attachments, which are these. Other files give none.
+/// The pictures of the FLAC, MP3, MP4 or Monkey's Audio file in `source`, in the file's order,
+/// within `limits`: as many as the report's attachments, which are these. Other files give none.
 pub fn pictures<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<Picture>, Error> {
     let mut head = [0u8; 12];
     let got = read_up_to(source, 0, &mut head)?;
     let head = head.get(..got).unwrap_or_default();
     if head.starts_with(b"fLaC") {
         return flac(source, 0, limits);
+    }
+    if crate::RawFile::sniff(source)? == Some(crate::RawFile::Ape) {
+        let pictures = ape::Tag::read(source, limits)?.map(|t| t.pictures());
+        if let Some(pictures) = pictures.filter(|p| !p.is_empty()) {
+            return Ok(pictures);
+        }
     }
     if let Some(size) = id3::tag_size(head) {
         let mut marker = [0u8; 4];

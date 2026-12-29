@@ -127,8 +127,8 @@ pub(crate) fn alac(config: &pieria_alac::Config) -> Vec<u32> {
 
 pub use pieria_probe::speakers::alac_order;
 
-/// The speakers of a WavPack stream's channels or an AVI file's PCM: its WAV channel mask's, in
-/// the order the mask lists them, as WAV's own are; without a mask, mono's centre and stereo's
+/// The speakers of the channels of a WavPack stream, a Monkey's Audio file or an AVI file's PCM:
+/// its WAV channel mask's, in the order the mask lists them, as WAV's own are; without a mask, mono's centre and stereo's
 /// pair, as the encoder's files give them; unknown otherwise.
 pub(crate) fn wavpack(mask: u32, channels: u8) -> Vec<u32> {
     if let Some(order) = pieria_pcm::wave_order(mask, channels) {

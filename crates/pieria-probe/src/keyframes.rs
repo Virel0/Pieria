@@ -81,6 +81,7 @@ pub fn keyframes<S: Source + ?Sized>(
         | Container::Wave
         | Container::Aiff
         | Container::WavPack
+        | Container::Ape
         | Container::Mp3
         | Container::Adts
         | Container::Ac3

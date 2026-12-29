@@ -1,6 +1,6 @@
 Decision: `pieria-audio` decodes one audio stream of a file with the decoder its codec needs and
 hands it out a planar block at a time, with the speaker each channel feeds. It reads FLAC, WAV,
-RF64, BW64, AIFF, AIFF-C and WavPack files, raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams and MP3, MP2
+RF64, BW64, AIFF, AIFF-C, WavPack and Monkey's Audio (`monkeys-audio.md`) files, raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams and MP3, MP2
 and MP1 files (after an ID3v2 tag; MP3 trimmed as its Xing or Info frame says,
 `docs/observations/mp3-gapless.md`),
 told by their first bytes, and every other file through `pieria_probe`, which names the container
@@ -19,7 +19,7 @@ own, which are dropped (`truehd.md`); and Vorbis, Opus and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
 (a second beside it is refused) and trim Vorbis and Opus by their granule positions; they decode on the
 threads `each_block_threaded` is given, and on the calling thread for `each_block`; WavPack
-files likewise. A stream is
+and Monkey's Audio files likewise. A stream is
 chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever PES packets they were cut into
@@ -120,7 +120,7 @@ mapping families 0 and 1 in Vorbis's order (none for family 255), TrueHD's prese
 channel assignment (its surround pair as the surrounds and its back pair as the rear surrounds,
 as AC-3's names map), ALAC's order
 for its channel count, from Apple's cookie description, where the cookie names no other layout,
-and WavPack's channel mask. PCM in Matroska and
+and the channel mask WavPack and Monkey's Audio files keep. PCM in Matroska and
 QuickTime, and files with no mask, give none (0 per channel).
 
 `each_block_threaded` decodes on a thread of its own and hands copies of the blocks, in batches,

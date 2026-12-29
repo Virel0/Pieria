@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 pieria-aac = { path = "../pieria-aac" }
 pieria-alac = { path = "../pieria-alac" }
+pieria-ape = { path = "../pieria-ape" }
 pieria-asf = { path = "../pieria-asf" }
 pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }

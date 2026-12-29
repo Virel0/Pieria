@@ -89,6 +89,8 @@ pub enum Container {
     Aiff,
     /// A WavPack file (`.wv`).
     WavPack,
+    /// A Monkey's Audio file (`.ape`).
+    Ape,
     /// An MPEG audio file (`.mp3`, `.mp2`): frames of any layer, perhaps after an ID3v2 tag.
     Mp3,
     /// A raw AAC stream in ADTS frames (`.aac`).
