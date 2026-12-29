@@ -189,6 +189,23 @@ fn the_costs_of_a_block_s_directions_are_the_twin_s() {
 }
 
 #[test]
+fn the_direction_found_in_a_window_is_the_twin_s() {
+    let mut random = Random(0xbb67_ae85_84ca_a73b);
+    let rounds = if cfg!(miri) { 12 } else { 4000 };
+    for round in 0..rounds {
+        // Flat windows, whose costs are all as large; ones of two values, some of whose costs
+        // are; and any.
+        let most = [1, 2, 256][round % 3];
+        let base = if most < 3 { random.below(255) as u8 } else { 0 };
+        let window =
+            [(); ROWS].map(|()| [(); SIDE].map(|()| base.wrapping_add(random.below(most) as u8)));
+        let x = random.below(SIDE as u64 - 7) as usize;
+        let want = direction_twin(&window, x);
+        assert_eq!(direction(&window, x), want, "{x} of {window:?}");
+    }
+}
+
+#[test]
 fn blocks_filtered_across_and_down_at_once_are_the_twin_s() {
     let mut random = Random(0x6a09_e667_f3bc_c908);
     let rounds = if cfg!(miri) { 12 } else { 4000 };

@@ -147,6 +147,9 @@ fuzz_target!(|data: &[u8]| {
             let rows = [(); 8].map(|()| [(); 8].map(|()| i16::from(number() as i8)));
             let [vector, twin] = twins::costs(&rows);
             assert_eq!(vector, twin);
+            let rows = [(); 12].map(|()| [(); 80].map(|()| number() as u8));
+            let [vector, twin] = twins::cdef_direction(&rows, usize::from(head[2] % 73));
+            assert_eq!(vector, twin);
             let rows = [(); 12].map(|()| [(); 68].map(|()| number() as u8));
             let (strength, shift) = (u16::from(head[9] % 5), u32::from(head[11] % 9));
             let [vector, twin] = twins::cdef_cross(&rows, head[1], strength, shift);

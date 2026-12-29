@@ -177,6 +177,12 @@ pub fn costs(rows: &[[i16; 8]; 8]) -> [[i32; 8]; 2] {
     [cdef::costs(rows), cdef::costs_twin(rows)]
 }
 
+/// The direction and the variance of the 8x8 block of bytes `x` across `rows`, 72 at most, with
+/// two rows above it and below.
+pub fn cdef_direction(rows: &[[u8; 80]; 12], x: usize) -> [(usize, i32); 2] {
+    [cdef::direction(rows, x), cdef::direction_twin(rows, x)]
+}
+
 /// Rows of samples written out one after another, then those of two planes by turns: `rows`
 /// rows of `width` samples, which lie `stride` apart in `u` and in `v`, after `start` bytes
 /// that stay as they are. With `up`, each sample is a 16-bit number of 12 bits, written as two

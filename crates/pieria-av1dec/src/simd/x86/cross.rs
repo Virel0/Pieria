@@ -95,7 +95,8 @@ pub(in super::super) fn cross(
             let less = _mm_cmpgt_epi8(_mm_setzero_si128(), sum);
             let moved = _mm_add_epi8(_mm_add_epi8(sum, less), _mm_set1_epi8(72));
             let moved = _mm_and_si128(_mm_srli_epi16::<4>(moved), _mm_set1_epi8(15));
-            let filtered = _mm_sub_epi8(_mm_add_epi8(x, moved), _mm_set1_epi8(4));
+            // 4 less again, and 128 more than the window holds.
+            let filtered = _mm_add_epi8(_mm_add_epi8(x, moved), _mm_set1_epi8(124));
             if both & 1 != 0 {
                 out.put_at(r, 16 * pair, _mm_cvtsi128_si64(filtered).to_le_bytes());
             }

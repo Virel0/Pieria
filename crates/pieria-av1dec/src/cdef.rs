@@ -11,10 +11,10 @@ use pieria_core::{Error, Limits};
 
 use crate::frame::{FrameCtx, Mi};
 use crate::picture::{Either, Picture};
-use crate::plane::{Grid, Plane, Sample};
+use crate::plane::{Cell, Grid, Plane, Sample};
 use crate::simd::cdef::{
-    ABSENT, Block, Out, REACH, ROWS, SIDE, Taps, Window, costs, cross_bytes, filter,
-    filter_bytes_at,
+    self, ABSENT, Block, Out, REACH, ROWS, SIDE, Taps, Window, costs, cross_bytes, filter,
+    filter_bytes_at, picked,
 };
 use crate::tools::{Tool, Tools};
 use crate::util::at;
@@ -23,9 +23,9 @@ mod before;
 mod strengths;
 
 use before::{Part, load};
+use strengths::{Ready, Steps, chosen, steps, strengths, taps};
 #[cfg(test)]
-use strengths::fall;
-use strengths::{Steps, Strengths, chosen, steps, strengths, taps};
+use strengths::{Strengths, fall};
 
 /// The CDEF direction process: `yDir` and `var` of an 8x8 luma block of `samples`.
 fn direction_of<T: Sample>(samples: &[[T; 8]; 8], depth: u32) -> (usize, i32) {
@@ -34,12 +34,7 @@ fn direction_of<T: Sample>(samples: &[[T; 8]; 8], depth: u32) -> (usize, i32) {
     for (to, &s) in all.zip(samples.as_flattened()) {
         *to = (Into::<u16>::into(s) >> (depth - 8)) as i16 - 128;
     }
-    let cost = costs(&rows);
-    // The first of the largest, without a branch, which no processor could foretell.
-    let ranked = (0..8).rev().zip(&cost);
-    let best = ranked.fold(0, |best, (i, &c)| best.max(i64::from(c) << 3 | i));
-    let (dir, best) = (7 - (best & 7) as usize, (best >> 3) as i32);
-    (dir, (best - at(&cost, (dir + 4) & 7)) >> 10)
+    picked(&costs(&rows))
 }
 
 /// [`direction_of`] the 8x8 luma block at (`x0`, `y0`).
@@ -67,18 +62,18 @@ pub(crate) fn direction<T: Sample>(
 fn block_of<T: Sample>(window: &Window<T>, x: usize) -> [[T; 8]; 8] {
     let mut samples = [[T::default(); 8]; 8];
     for (to, from) in samples.iter_mut().zip(window.iter().skip(REACH)) {
-        if let Some(from) = from.get(x..).and_then(|from| from.first_chunk()) {
-            *to = *from;
+        if let Some(from) = from.get(x..).and_then(|from| from.first_chunk::<8>()) {
+            *to = from.map(T::held);
         }
     }
     samples
 }
 
-/// Runs `$filter::<W, PRI, SEC>` for a block `$w` samples wide by the strengths `$s`, not both
-/// 0.
+/// Runs `$filter::<W, PRI, SEC>` for a block `$w` samples wide by the taps `$pri` and `$sec`,
+/// whose strengths aren't both 0.
 macro_rules! by_kind {
-    ($filter:ident, $w:expr, $s:expr, $($arg:expr),*) => {
-        match ($w, $s.pri != 0, $s.sec != 0) {
+    ($filter:ident, $w:expr, $pri:expr, $sec:expr, $($arg:expr),*) => {
+        match ($w, $pri.strength != 0, $sec.strength != 0) {
             (8, true, true) => $filter::<8, true, true>($($arg),*),
             (8, true, false) => $filter::<8, true, false>($($arg),*),
             (8, false, _) => $filter::<8, false, true>($($arg),*),
@@ -94,15 +89,14 @@ macro_rules! by_kind {
 pub(crate) const LINES: usize = 8;
 
 /// Filters the block of `plane` whose first sample is `x` across the line `part`, and `col`
-/// across the first block's row of `window`, by the strengths `s`, not both 0, whose taps are
-/// `pri` and `sec`.
+/// across the first block's row of `window`, by the taps `pri` and `sec`, whose strengths
+/// aren't both 0.
 #[inline(never)]
 fn block<T: Sample>(
     window: &Window<T>,
     plane: &mut Plane<T>,
     part: &Part,
     [x, col]: [usize; 2],
-    s: Strengths,
     (pri, sec): &(Taps<1>, Taps<2>),
 ) {
     let ([w, h], [width, height], y) = (part.block, part.size, part.y);
@@ -115,7 +109,18 @@ fn block<T: Sample>(
     let either = (T::window(window), T::either_mut(&mut *rows));
     if let ((Either::Bytes(window), Either::Bytes(rows)), true) = (either, whole && across == w) {
         let mut out = Out { rows, pitch };
-        return by_kind!(filter_bytes_at, w, s, window, col, h, pri, sec, &mut out);
+        return by_kind!(
+            filter_bytes_at,
+            w,
+            pri,
+            sec,
+            window,
+            col,
+            h,
+            pri,
+            sec,
+            &mut out
+        );
     }
     let mut lines;
     let from = if let (Either::Words(window), true) = (T::window(window), whole) {
@@ -127,7 +132,8 @@ fn block<T: Sample>(
         let rows = lines.iter_mut().zip(window).take(REACH + h + down);
         for (to, from) in rows.skip(REACH - up) {
             let to = to.iter_mut().zip(from).take(col + w + right);
-            to.skip(col - left).for_each(|(to, &s)| *to = s.into());
+            to.skip(col - left)
+                .for_each(|(to, &s)| *to = s.held().into());
         }
         &lines
     };
@@ -138,7 +144,7 @@ fn block<T: Sample>(
         height: h,
     };
     let mut out = [[0; 8]; 8];
-    by_kind!(filter, w, s, &block, pri, sec, &mut out);
+    by_kind!(filter, w, pri, sec, &block, pri, sec, &mut out);
     let mut to = Out { rows, pitch };
     for (i, out) in out.iter().enumerate().take(h) {
         // A whole row of the block goes out in one piece.
@@ -168,6 +174,8 @@ pub(crate) struct Cdef<T> {
     /// Which of the eight blocks of every 64 luma samples across are filtered in the line.
     marks: Vec<u8>,
     steps: Steps,
+    /// The taps of the blocks that chose each `cdef_idx`.
+    ready: Vec<Ready>,
     /// The line kept, if any.
     line: Option<usize>,
 }
@@ -179,6 +187,7 @@ impl<T: Sample> Cdef<T> {
             steps: steps(),
             ..Self::default()
         };
+        cdef.ready = (0..8).map(|idx| Ready::new(f, &cdef.steps, idx)).collect();
         let windows = f.mi_cols.div_ceil(16);
         limits.allocation(windows as u64, 0)?;
         cdef.marks = vec![0; windows];
@@ -196,17 +205,29 @@ impl<T: Sample> Cdef<T> {
     /// 64x64 block read a `cdef_idx` and that weren't skipped whole. Whether any is.
     fn mark(&mut self, f: &FrameCtx<'_>, mi: &Grid<Mi>, cdef_idx: &Grid<i8>, r: usize) -> bool {
         self.marks.fill(0);
-        let pairs = mi.row(r).chunks(2).zip(mi.row(r + 1).chunks(2));
+        let kept = mi.kept();
+        // Whether the block a cell belongs to was skipped: most cells are of the same block as
+        // the one before, which is asked once.
+        let first = Cell::default();
+        let (mut last, mut skipped) = (first, kept.get(&first).skip);
+        let mut skip = |cell: &Cell| {
+            if !cell.is_with(&last) {
+                (last, skipped) = (*cell, kept.get(cell).skip);
+            }
+            skipped
+        };
+        let row = |r: usize| mi.row(r).get(..f.mi_cols).unwrap_or_default().chunks(16);
+        let pairs = row(r).zip(row(r + 1));
         let mut any = false;
-        for (i, (above, below)) in pairs.enumerate().take(f.mi_cols.div_ceil(2)) {
-            let cells = above.iter().chain(below);
-            if cdef_idx.get(i / 8, r / 16) < 0 || cells.into_iter().all(|c| mi.kept().get(c).skip) {
+        for (i, (mark, (above, below))) in self.marks.iter_mut().zip(pairs).enumerate() {
+            if cdef_idx.get(i, r / 16) < 0 {
                 continue;
             }
-            if let Some(mark) = self.marks.get_mut(i / 8) {
-                *mark |= 1 << (i % 8);
-                any = true;
+            let blocks = above.chunks(2).zip(below.chunks(2));
+            for (b, (above, below)) in blocks.enumerate() {
+                *mark |= u8::from(!above.iter().chain(below).all(&mut skip)) << b;
             }
+            any |= *mark != 0;
         }
         any
     }
@@ -286,8 +307,9 @@ impl<T: Sample> Cdef<T> {
         marks: u8,
         tools: &mut Tools,
     ) {
-        let chosen = chosen(f, idx);
-        let [[y_pri, _], [uv_pri, _]] = chosen;
+        let Some(ready) = self.ready.get(idx) else {
+            return;
+        };
         let [Some(luma), ..] = self.before.each_ref().map(|before| before.get(i % 2)) else {
             return;
         };
@@ -295,25 +317,24 @@ impl<T: Sample> Cdef<T> {
         for b in (0..8).filter(|b| marks >> b & 1 != 0) {
             tools.hit(Tool::Cdef);
             // The direction and the variance only matter to a primary strength.
-            let found = if y_pri != 0 || uv_pri != 0 {
-                direction_of(&block_of(luma, REACH + b * 8), f.bit_depth)
-            } else {
-                (0, 0)
+            let found = match T::window(luma) {
+                _ if !ready.asks() => (0, 0),
+                Either::Bytes(luma) => cdef::direction(luma, REACH + b * 8),
+                Either::Words(luma) => direction_of(&block_of(luma, REACH + b * 8), f.bit_depth),
             };
-            let [luma, chroma] = strengths(f, chosen, found);
+            let [luma, chroma] = ready.of(&self.steps, found);
             let first = usize::from(together >> b & 1);
-            for (s, planes) in [(luma, first..1), (chroma, 1..f.num_planes)] {
-                if s.pri == 0 && s.sec == 0 {
+            for (taps, planes) in [(luma, first..1), (chroma, 1..f.num_planes)] {
+                let Some(taps) = taps else {
                     continue;
-                }
-                let taps = taps(&self.steps, s);
+                };
                 for plane in planes {
                     let window = self.before.get(plane).and_then(|before| before.get(i % 2));
                     let to = picture.planes.get_mut(plane);
                     let part = at_part(parts, plane);
                     if let (Some(window), Some(to), [w, _]) = (window, to, part.block) {
                         let at = [(i * 8 + b) * w, REACH + b * w];
-                        block(window, to, &part, at, s, &taps);
+                        block(window, to, &part, at, &taps);
                     }
                 }
             }

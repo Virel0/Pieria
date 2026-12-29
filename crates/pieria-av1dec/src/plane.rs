@@ -31,6 +31,8 @@ pub(crate) trait Sample:
     fn window(of: &Window<Self>) -> Either<&Window<u8>, &Window<u16>>;
     /// The pool for planes of it.
     fn pool(pools: &Pools) -> &Pool<Self>;
+    /// The sample as a [`Window`] holds it, and back.
+    fn held(self) -> Self;
     /// The samples `row`, whichever they are.
     fn either(row: &[Self]) -> Either<&[u8], &[u16]>;
     /// [`Sample::either`], to write.
@@ -55,6 +57,11 @@ impl Sample for u8 {
 
     fn pool(pools: &Pools) -> &Pool<Self> {
         &pools.bytes
+    }
+
+    #[inline(always)]
+    fn held(self) -> Self {
+        self ^ crate::simd::cdef::HELD
     }
 
     #[inline(always)]
@@ -86,6 +93,11 @@ impl Sample for u16 {
 
     fn pool(pools: &Pools) -> &Pool<Self> {
         &pools.words
+    }
+
+    #[inline(always)]
+    fn held(self) -> Self {
+        self
     }
 
     #[inline(always)]

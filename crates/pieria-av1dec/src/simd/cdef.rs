@@ -6,6 +6,8 @@
 //!
 //! And the sums and squares of the CDEF direction process (7.15.2), [`costs`].
 
+use crate::util::at;
+
 /// What stands for a sample that isn't in the frame. `constrain( )` gives 0 for its
 /// difference from any sample, whatever the strength; it is larger than any sample as an
 /// unsigned number and smaller as a signed one, so neither limit takes it up; and its
@@ -45,8 +47,18 @@ pub(crate) const ROWS: usize = 12;
 
 /// The blocks of up to 8 rows that lie 64 samples across, among the samples around them: the
 /// first block's first sample is [`REACH`] rows down and samples across. What follows in each
-/// row may be anything.
+/// row may be anything. Bytes are held as [`HELD`] says.
 pub(crate) type Window<T> = [[T; SIDE]; ROWS];
+
+/// What the bytes of a [`Window`] differ by from the samples. On x86-64 they are the samples
+/// less 128, as bytes with a sign: the difference of two of those has instructions for its size
+/// and for its sign, where one of two bytes without takes twice as many. NEON has them for
+/// bytes without a sign.
+pub(crate) const HELD: u8 = if cfg!(target_arch = "x86_64") {
+    0x80
+} else {
+    0
+};
 
 /// Where a block is written: its first sample is the first of `rows`, and its rows start
 /// `pitch` apart.
@@ -120,7 +132,7 @@ pub(crate) fn filter_bytes_at<const W: usize, const PRI: bool, const SEC: bool>(
     out: &mut Out<'_, u8>,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if super::x86::has_sse41() {
+    if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe {
             super::x86::cdef::filter_bytes::<W, PRI, SEC>(window, x, height, pri, sec, out)
@@ -145,7 +157,7 @@ pub(crate) fn filter_bytes_at_twin<const W: usize, const PRI: bool, const SEC: b
     sec: &Taps<2>,
     out: &mut Out<'_, u8>,
 ) {
-    let lines = window.map(|row| row.map(u16::from));
+    let lines = window.map(|row| row.map(|s| u16::from(s ^ HELD)));
     let block = Block {
         lines: lines.as_flattened(),
         stride: SIDE,
@@ -207,7 +219,7 @@ pub(crate) const CROSS: [[isize; 2]; 2] = [[SIDE as isize, 1], [2 * SIDE as isiz
 pub(crate) fn cross_bytes(window: &Window<u8>, marks: u8, sec: &Taps<2>, out: &mut Out<'_, u8>) {
     if sec.places == CROSS && sec.weights == [2, 1] && sec.strength <= 4 {
         #[cfg(target_arch = "x86_64")]
-        if super::x86::has_sse41() {
+        if super::x86::has_sse41() && super::x86::cdef::fit(sec) {
             // SAFETY: the function needs SSE4.1, which the processor was just said to have.
             return unsafe { super::x86::cross::cross(window, marks, sec, out) };
         }
@@ -269,6 +281,46 @@ pub(crate) fn costs(rows: &[[i16; 8]; 8]) -> [i32; 8] {
         return unsafe { super::aarch64::costs::costs(rows) };
     }
     costs_twin(rows)
+}
+
+/// `yDir` of a block and its `var`, from `cost`.
+#[inline(always)]
+pub(crate) fn picked(cost: &[i32; 8]) -> (usize, i32) {
+    // The first of the largest, without a branch, which no processor could foretell.
+    let ranked = (0..8).rev().zip(cost);
+    let best = ranked.fold(0, |best, (i, &c)| best.max(i64::from(c) << 3 | i));
+    let (dir, best) = (7 - (best & 7) as usize, (best >> 3) as i32);
+    (dir, (best - at(cost, (dir + 4) & 7)) >> 10)
+}
+
+/// The CDEF direction process for the 8x8 block of 8-bit samples whose first is `x` across the
+/// first block's row of `window`: `yDir` and `var`.
+#[inline]
+pub(crate) fn direction(window: &Window<u8>, x: usize) -> (usize, i32) {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse41() {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe { super::x86::cdef::direction(window, x) };
+    }
+    picked(&costs(&centred(window, x)))
+}
+
+/// [`direction`] in plain Rust.
+#[cfg(any(test, feature = "twins"))]
+pub(crate) fn direction_twin(window: &Window<u8>, x: usize) -> (usize, i32) {
+    picked(&costs_twin(&centred(window, x)))
+}
+
+/// The rows of the 8x8 block `x` across `window`, less 128, as [`costs`] takes them.
+#[inline(always)]
+fn centred(window: &Window<u8>, x: usize) -> [[i16; 8]; 8] {
+    let mut rows = [[0; 8]; 8];
+    for (to, from) in rows.iter_mut().zip(window.iter().skip(REACH)) {
+        if let Some(from) = from.get(x..).and_then(|from| from.first_chunk::<8>()) {
+            *to = from.map(|s| i16::from(s ^ HELD) - 128);
+        }
+    }
+    rows
 }
 
 /// Adds eight values to those of `line` from `from` on.

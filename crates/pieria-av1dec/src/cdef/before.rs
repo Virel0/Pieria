@@ -70,7 +70,7 @@ fn some<T: Sample, const N: usize, const U: usize>(
         return false;
     };
     if parts.len() * U == N {
-        *to = *from;
+        *to = from.map(T::held);
     } else {
         let pairs = to
             .as_chunks_mut::<U>()
@@ -78,7 +78,7 @@ fn some<T: Sample, const N: usize, const U: usize>(
             .iter_mut()
             .zip(from.as_chunks::<U>().0);
         let pairs = pairs.take(parts.end).skip(parts.start);
-        pairs.for_each(|(to, from)| *to = *from);
+        pairs.for_each(|(to, from)| *to = from.map(T::held));
     }
     true
 }
@@ -97,5 +97,5 @@ fn fill<'a, T: Sample>(
         None => (x0, to.get_mut(REACH..).unwrap_or_default()),
     };
     let row = row(x, to.len()).unwrap_or_default();
-    to.iter_mut().zip(row).for_each(|(to, &s)| *to = s);
+    to.iter_mut().zip(row).for_each(|(to, &s)| *to = s.held());
 }
