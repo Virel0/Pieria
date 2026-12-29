@@ -102,6 +102,19 @@ impl<const W: usize, P: Deref<Target = [u8]>> Window<P, W> {
         }
     }
 
+    /// Has the processor fetch what is 64 samples past the start of row `i`, which a block to come reads.
+    #[inline(always)]
+    pub(crate) fn fetch_ahead(&self, i: usize) {
+        let at = self.first.wrapping_add(i.wrapping_mul(self.stride));
+        let _ahead = self.plane.as_ptr().wrapping_add(at.wrapping_add(64));
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            // SAFETY: a hint, which reads nothing and may be given any address.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(_ahead.cast()) };
+        }
+    }
+
     /// Row `i`; zeros for a row the window doesn't have.
     #[inline(always)]
     pub(crate) fn row(&self, i: usize) -> [u8; W] {

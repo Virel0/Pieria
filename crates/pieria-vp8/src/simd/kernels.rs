@@ -162,10 +162,26 @@ fn one<const WIDE: bool, const N: usize, const M: usize>(
     let at = at.wrapping_sub(way.over * stride);
     if way.across.is_some() {
         if let Some(from) = Window::<_, N>::over(plane, at.wrapping_sub(2), stride, way.count) {
-            filtered::<WIDE>(way, |i, x| part::<WIDE, N>(&from, i, x), put);
+            filtered::<WIDE>(
+                way,
+                |i, x| {
+                    if x == 0 {
+                        from.fetch_ahead(i);
+                    }
+                    part::<WIDE, N>(&from, i, x)
+                },
+                put,
+            );
         }
     } else if let Some(from) = Window::<_, M>::over(plane, at, stride, way.count) {
-        filtered::<WIDE>(way, |i, _| part::<WIDE, M>(&from, i, 0), put);
+        filtered::<WIDE>(
+            way,
+            |i, _| {
+                from.fetch_ahead(i);
+                part::<WIDE, M>(&from, i, 0)
+            },
+            put,
+        );
     }
 }
 
@@ -180,7 +196,17 @@ fn two([a, b]: [(&[u8], usize, usize); 2], way: &Way, put: impl FnMut(usize, V))
             Window::<_, 13>::over(plane, at, stride, way.count)
         });
         if let [Some(a), Some(b)] = from {
-            filtered::<true>(way, |i, x| load_two(a.part(i, x), b.part(i, x)), put);
+            filtered::<true>(
+                way,
+                |i, x| {
+                    if x == 0 {
+                        a.fetch_ahead(i);
+                        b.fetch_ahead(i);
+                    }
+                    load_two(a.part(i, x), b.part(i, x))
+                },
+                put,
+            );
         }
     } else {
         let from = [a, b].map(|(plane, at, stride)| {
@@ -188,7 +214,15 @@ fn two([a, b]: [(&[u8], usize, usize); 2], way: &Way, put: impl FnMut(usize, V))
             Window::<_, 8>::over(plane, at, stride, way.count)
         });
         if let [Some(a), Some(b)] = from {
-            filtered::<true>(way, |i, _| load_two(a.row(i), b.row(i)), put);
+            filtered::<true>(
+                way,
+                |i, _| {
+                    a.fetch_ahead(i);
+                    b.fetch_ahead(i);
+                    load_two(a.row(i), b.row(i))
+                },
+                put,
+            );
         }
     }
 }

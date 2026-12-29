@@ -182,10 +182,14 @@ impl Coefs {
         if second_order {
             let context = usize::from(above.y2 + left.y2);
             let mut y2 = [0; 16];
-            any = block(&mut local, second, (0, context), steps.y2, &mut y2) > 0;
+            let end = block(&mut local, second, (0, context), steps.y2, &mut y2);
+            any = end > 0;
             (above.y2, left.y2) = (u8::from(any), u8::from(any));
-            if any {
+            if end > 1 {
                 self.firsts = transform::second_order(&y2);
+            } else if any {
+                // The first alone comes out the same everywhere.
+                self.firsts = [y2[0].wrapping_add(3) >> 3; 16];
             }
             luma = (after, 1, steps.y);
         }

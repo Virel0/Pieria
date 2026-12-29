@@ -43,22 +43,25 @@ pub(crate) fn write(frame: &frame::Frame, out: &mut Vec<u8>) {
     frame.wait(usize::MAX);
     let [w, h] = frame.size.shown;
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    out.reserve(w * h + 2 * cw * ch);
+    // Whatever the last frame left is written over.
+    out.resize(w * h + 2 * cw * ch, 0);
+    let (luma, chroma) = out.split_at_mut(w * h);
     let [y, u, v] = [0, 1, 2].map(|i| frame.view(i));
-    for line in y.data.chunks(y.stride.max(1)).take(h) {
-        out.extend_from_slice(line.get(..w).unwrap_or(line));
+    let lines = y.data.chunks(y.stride.max(1));
+    for (to, line) in luma.chunks_mut(w.max(1)).zip(lines) {
+        if let Some(line) = line.get(..to.len()) {
+            to.copy_from_slice(line);
+        }
     }
     if frame.luma_only {
-        out.resize(w * h + 2 * cw * ch, 128);
+        chroma.fill(128);
         return;
     }
     let lines = u.data.chunks(u.stride.max(1));
     let lines = lines.zip(v.data.chunks(v.stride.max(1)));
-    let mut pairs = vec![[0; 2]; cw];
-    for (u, v) in lines.take(ch) {
-        for (pair, (&u, &v)) in pairs.iter_mut().zip(u.iter().zip(v)) {
+    for (to, (u, v)) in chroma.chunks_mut(2 * cw.max(1)).zip(lines) {
+        for (pair, (&u, &v)) in to.as_chunks_mut().0.iter_mut().zip(u.iter().zip(v)) {
             *pair = [u, v];
         }
-        out.extend_from_slice(pairs.as_flattened());
     }
 }

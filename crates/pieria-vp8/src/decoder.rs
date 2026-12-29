@@ -297,9 +297,10 @@ impl Decoder {
             if !frame.finished() && self.pending.len() <= keep {
                 break;
             }
-            self.out.clear();
             if self.wanted.as_mut().is_none_or(|wanted| wanted()) {
                 output::write(frame, &mut self.out);
+            } else {
+                self.out.clear();
             }
             let out = Frame {
                 size: frame.size.shown.map(|s| s as u32),
