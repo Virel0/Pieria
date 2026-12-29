@@ -10,7 +10,7 @@ use bytes::{Side, Strength};
 use edges::Edges;
 
 use crate::grid::Grid;
-use crate::picture::{Picture, Sample};
+use crate::picture::{Picture, Plane, Sample};
 use crate::simd::{self, Job, Lanes};
 
 /// What the loop filter needs of a frame besides its blocks.
@@ -109,6 +109,20 @@ pub(crate) fn filter_words<V: Lanes>(
     }
 }
 
+/// A pair of edges of a plane to filter, as work on lanes.
+struct Edge<'a, 'p, T> {
+    samples: &'p mut Plane<T>,
+    pair: Pair<'a>,
+    bit_depth: u32,
+}
+
+impl<T: Sample> Job for Edge<'_, '_, T> {
+    #[inline(always)]
+    fn run<V: Lanes>(self, has: V::Has) {
+        T::filter::<V>(has, self.samples, self.pair, self.bit_depth);
+    }
+}
+
 /// The superblock loop filter process (8.8.2) for both passes of `plane` of the superblock
 /// at (`row`, `col`), in 8x8 blocks. The samples of a block past the frame's last are
 /// filtered with the others: nothing reads them.
@@ -145,7 +159,12 @@ fn superblock<T: Sample, V: Lanes>(
             along,
             sides,
         };
-        T::filter::<V>(has, samples, pair, bit_depth);
+        let edge = Edge {
+            samples: &mut *samples,
+            pair,
+            bit_depth,
+        };
+        V::within(has, edge);
     };
     let [across, down] = &edges.reach;
     // The vertical edges of two rows of blocks at a time, from left to right.

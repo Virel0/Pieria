@@ -62,6 +62,10 @@ pub(crate) trait Lanes: Copy {
     fn words(self) -> [u16; 8];
     /// Eight rows of eight turned into the eight columns.
     fn turned(rows: [Self; 8]) -> [Self; 8];
+    /// Does `job` on these lanes in a function compiled for their instructions: for a part of
+    /// a longer job that is called from many places, which the compiler would otherwise keep
+    /// as a function without them, every instruction in it a call.
+    fn within<J: Job>(has: Self::Has, job: J);
 }
 
 /// The twin: arrays of eight.
@@ -172,6 +176,11 @@ impl Lanes for [i16; 8] {
             }
         }
         columns
+    }
+
+    #[inline(always)]
+    fn within<J: Job>((): (), job: J) {
+        job.run::<Self>(());
     }
 }
 
