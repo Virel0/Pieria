@@ -16,9 +16,10 @@ use crate::tables::synthesis::SYNTHESIS_WINDOW;
 /// Slots of history the window reaches.
 const SLOTS: usize = 16;
 
-/// One channel's filter bank history.
+/// One channel's synthesis filter bank: 32 subbands in, sound out, for this crate's decoder and for
+/// Musepack's, whose bank is the same.
 #[derive(Debug, Clone)]
-pub(crate) struct Polyphase {
+pub struct Polyphase {
     /// Each of the last 16 slots' 64 cosine sums, in a ring.
     history: [[f32; 64]; SLOTS],
     /// Where the newest slot is.
@@ -61,8 +62,8 @@ impl Polyphase {
     }
 
     /// Filters slots of 32 subband samples (a Layer III granule's 18, or layers I and II's
-    /// frame's 12 or 36) into 32 output samples each.
-    pub(crate) fn granule(&mut self, slots: &[[f32; 32]], out: &mut [f32]) {
+    /// frame's 12 or 36) into 32 output samples each. The sound comes out 481 samples late.
+    pub fn granule(&mut self, slots: &[[f32; 32]], out: &mut [f32]) {
         for (slot, out) in slots.iter().zip(out.as_chunks_mut::<32>().0) {
             let mut c = *slot;
             dct32(&mut c);

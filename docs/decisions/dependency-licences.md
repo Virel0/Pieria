@@ -23,6 +23,7 @@ first lines, and the check covers all three:
 | Ported into | From | Licence |
 |---|---|---|
 | `crates/pieria-ape` | Monkey's Audio's SDK, version 13.74 | 3-clause BSD, Copyright 2000-2027 Matthew T. Ashland (`LICENSE-MONKEYS-AUDIO`) |
+| `crates/pieria-mpc` | Musepack's decoder library, libmpcdec, of the source package r475 | 3-clause BSD, Copyright (c) 2005-2009, The Musepack Development Team (`LICENSE-MUSEPACK`) |
 
 Data built into Pieria rather than code keeps its own licence and its text beside it:
 

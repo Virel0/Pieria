@@ -35,7 +35,8 @@ HEADERS = (("NVIDIA's nvEncodeAPI.h", "crates/pieria-nvenc/src/ffi.rs"),
            ("libva's headers", "crates/pieria-vaapi/src/ffi*"),
            ("the Khronos registry's Vulkan headers", "crates/pieria-gpu/src/vulkan/**/*.rs"))
 # Decoders ported from their makers' own, whose licences are in the crates they went into.
-PORTED = (("Monkey's Audio's decoder", "crates/pieria-ape/LICENSE-MONKEYS-AUDIO"),)
+PORTED = (("Monkey's Audio's decoder", "crates/pieria-ape/LICENSE-MONKEYS-AUDIO"),
+          ("Musepack's decoder", "crates/pieria-mpc/LICENSE-MUSEPACK"))
 RULE = "-" * 78
 
 
@@ -88,7 +89,7 @@ def parted(text):
     """A licence's copyright lines and the rest, which many crates share word for word."""
     held = [line.strip() for line in text.split("\n")
             if re.match(r"\s*(Copyright |\(c\)|©)", line, re.I)
-            and not re.search("holder|permission", line, re.I)]
+            and not re.search("holder|permission|copyright notice", line, re.I)]
     rest = "\n".join(line for line in text.split("\n") if line.strip() not in held)
     rest = re.sub(r"^\s*(The )?MIT License( \(MIT\))?\s*\n", "", rest)
     return held, tidy(rest)

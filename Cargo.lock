@@ -604,6 +604,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-mpc"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
+ "pieria-core",
+ "pieria-mp3",
+]
+
+[[package]]
 name = "pieria-mpeg2"
 version = "0.0.0"
 dependencies = [
