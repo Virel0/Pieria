@@ -73,6 +73,15 @@ impl Frame<'_> {
         at_depth!(view.bits(), S => write_planes::<S>(view, crop, out))
     }
 
+    /// Writes the frame's samples to `out` as NV12 or P010, as `data` holds them where the decoder
+    /// wasn't asked for another form, read from the decoded picture rather than from a copy of
+    /// all of it: the luma plane as it lies there where its lines follow one another, the rest
+    /// a piece at a time. Gives the writer's error.
+    pub fn write_packed(&self, out: &mut dyn Write) -> std::io::Result<()> {
+        let (view, crop) = self.picture;
+        at_depth!(view.bits(), S => write_semi_planar::<S>(view, crop, out))
+    }
+
     /// Writes row `y` of luma, or of Cb and Cr in turns (`chroma`), to `out` as NV12 or P010 has
     /// it, read from the decoded picture; nothing where the frame has no such row.
     pub fn row(&self, chroma: bool, y: usize, out: &mut [u8]) {
@@ -148,6 +157,75 @@ fn write_planes<S: Kept>(view: View<'_>, crop: Crop, out: &mut dyn Write) -> std
             }
         }
         at = put_line(&mut piece, at, line, 0);
+    }
+    out.write_all(piece.get(..at).unwrap_or_default())
+}
+
+/// The luma samples of the `crop` part of `picture` as they lie in it, where they are bytes and
+/// each line put out is followed by the next: a frame decoded as one, with nothing cropped at
+/// its sides.
+fn luma_as_it_lies<'a, S: Kept>(picture: View<'a>, [left, top, w, h]: Crop) -> Option<&'a [u8]> {
+    let View::Whole(frame) = picture else {
+        return None;
+    };
+    if S::BITS != 8 || left != 0 || w != frame.width() {
+        return None;
+    }
+    let [luma, ..] = frame.whole_planes::<u8>()?;
+    luma.get(top * w..(top + h) * w)
+}
+
+/// Makes room for `bytes` more in `piece`, filled up to `at`, by writing what it holds to `out`
+/// where they don't fit. Gives where they go.
+fn room(
+    piece: &mut Vec<u8>,
+    at: usize,
+    bytes: usize,
+    out: &mut dyn Write,
+) -> std::io::Result<usize> {
+    if at + bytes <= piece.len() {
+        return Ok(at);
+    }
+    out.write_all(piece.get(..at).unwrap_or_default())?;
+    // A line longer than a piece, of a picture 32,768 samples wide or more.
+    if bytes > piece.len() {
+        piece.resize(bytes, 0);
+    }
+    Ok(0)
+}
+
+/// [`Frame::write_packed`] for samples `S`: what [`semi_planar`] puts in one buffer, written.
+fn write_semi_planar<S: Kept>(
+    picture: View<'_>,
+    crop: Crop,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    let [left, top, w, h] = crop;
+    let mut piece = vec![0; PIECE];
+    let mut at = 0;
+    match luma_as_it_lies::<S>(picture, crop) {
+        Some(luma) => out.write_all(luma)?,
+        None => {
+            for y in top..top + h {
+                let line: &[S] = picture.luma(y);
+                let line = line.get(left..left + w).unwrap_or_default();
+                at = room(&mut piece, at, size_of_val(line), out)?;
+                at = put_line(&mut piece, at, line, to_top::<S>());
+            }
+        }
+    }
+    let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
+    for y in ct..ct + ch {
+        let cb: &[S] = picture.chroma(0, y);
+        let cr: &[S] = picture.chroma(1, y);
+        let cb = cb.get(cl..cl + cwid).unwrap_or_default();
+        let cr = cr.get(cl..cl + cwid).unwrap_or_default();
+        let bytes = 2 * size_of::<S>() * cb.len().min(cr.len());
+        at = room(&mut piece, at, bytes, out)?;
+        if let Some(row) = piece.get_mut(at..at + bytes) {
+            put_pairs(row, [cb, cr]);
+            at += bytes;
+        }
     }
     out.write_all(piece.get(..at).unwrap_or_default())
 }
@@ -296,6 +374,51 @@ mod tests {
     use super::*;
     use crate::Decoder;
 
+    /// Every frame of `stream` written from its picture is the frame packed, whole (its luma
+    /// then written as it lies, where it may be) and in part, and so is the decoder's own copy.
+    fn written_is_packed(stream: &[u8]) {
+        let frames = |in_place: bool| {
+            let mut d = Decoder::new(&Limits::default());
+            d.set_in_place(in_place);
+            let mut all = Vec::new();
+            let mut sink = |f: &Frame<'_>| {
+                let [_, _, w, h] = f.picture.1;
+                for crop in [f.picture.1, [2, 2, w - 4, h - 2]] {
+                    let f = Frame {
+                        picture: (f.picture.0, crop),
+                        ..*f
+                    };
+                    let (mut packed, mut written) = (Vec::new(), Vec::new());
+                    f.pack(&mut packed);
+                    f.write_packed(&mut written).unwrap();
+                    assert!(written == packed && !packed.is_empty());
+                }
+                let mut written = Vec::new();
+                f.write_packed(&mut written).unwrap();
+                all.push((written, f.data.to_vec()));
+                Ok(())
+            };
+            for nal in annex_b(stream) {
+                d.push(nal, &mut sink).unwrap();
+            }
+            d.finish(&mut sink).unwrap();
+            all
+        };
+        let (held, copied) = (frames(true), frames(false));
+        assert!(!copied.is_empty() && held.len() == copied.len());
+        for ((written, none), (again, data)) in held.iter().zip(&copied) {
+            assert!(none.is_empty() && written == data && again == data);
+        }
+    }
+
+    /// At 8 bits, frames and fields decoded apart, and at 10 bits.
+    #[test]
+    fn frames_written_from_the_picture_are_the_frames_packed() {
+        written_is_packed(include_bytes!("../tests/files/cabac-idc1.h264"));
+        written_is_packed(include_bytes!("../tests/files/paff-fields.h264"));
+        written_is_packed(include_bytes!("../tests/files/deep/ten-cabac.264"));
+    }
+
     /// A part that starts neither at the top nor at the left is read there, row by row as whole.
     #[test]
     fn rows_are_those_of_the_part_put_out() {
@@ -310,6 +433,10 @@ mod tests {
             };
             let mut whole = Vec::new();
             f.pack(&mut whole);
+            // Written from the picture, it is what is packed.
+            let mut written = Vec::new();
+            f.write_packed(&mut written).unwrap();
+            assert!(written == whole);
             let mut rows = vec![0; whole.len()];
             for (n, row) in rows.chunks_mut(50).enumerate() {
                 f.row(n >= 30, if n < 30 { n } else { n - 30 }, row);
@@ -334,6 +461,7 @@ mod tests {
         }
         d.finish(&mut sink).unwrap();
         assert!(frames > 0);
+        written_is_packed(include_bytes!("../tests/files/crop-122x92.h264"));
         // Kept until the decoder is gone, each is still what it was.
         drop(d);
         for (picture, want) in kept {
