@@ -350,7 +350,7 @@ impl<T: Sample> Cdef<T> {
                 Either::Bytes(luma) => cdef::direction(luma, REACH + b * 8),
                 Either::Words(luma) => direction_of(&block_of(luma, REACH + b * 8), f.bit_depth),
             };
-            let [luma, chroma] = ready.of(&self.steps, found);
+            let [luma, chroma] = ready.of(found);
             let first = usize::from(together >> b & 1);
             for (taps, planes) in [(luma, first..1), (chroma, 1..f.num_planes)] {
                 let Some(taps) = taps else {
@@ -358,14 +358,14 @@ impl<T: Sample> Cdef<T> {
                 };
                 let part = at_part(parts, planes.start);
                 let at = [(i * 8 + b) * part.block[0], REACH + b * part.block[0]];
-                if planes.len() == 2 && self.both(picture, i, &part, at, &taps) {
+                if planes.len() == 2 && self.both(picture, i, &part, at, taps) {
                     continue;
                 }
                 for plane in planes {
                     let window = self.before.get(plane).and_then(|before| before.get(i % 2));
                     let to = picture.planes.get_mut(plane);
                     if let (Some(window), Some(to)) = (window, to) {
-                        block(window, to, &part, at, &taps);
+                        block(window, to, &part, at, taps);
                     }
                 }
             }

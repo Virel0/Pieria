@@ -77,12 +77,15 @@ fn turned((pri, sec): (Taps<1>, Taps<2>), steps: &Steps, dir: usize) -> (Taps<1>
 /// each logarithm up to 12.
 const VARIANCES: usize = 14;
 
+/// The taps of one plane's blocks by their direction, or nothing if neither strength filters.
+type Turned = Option<[(Taps<1>, Taps<2>); 8]>;
+
 /// The taps of the blocks whose 64x64 block chose one `cdef_idx`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ready {
     /// Luma's, by the block's variance.
-    luma: [(Taps<1>, Taps<2>); VARIANCES],
-    chroma: (Taps<1>, Taps<2>),
+    luma: [Turned; VARIANCES],
+    chroma: Turned,
     /// Whether luma's taps lie along the block's direction, and chroma's.
     turns: [bool; 2],
     /// `subsampling_x` and `subsampling_y` as `Cdef_Uv_Dir` is looked up with.
@@ -97,9 +100,13 @@ impl Ready {
         let vars: [i32; VARIANCES] = std::array::from_fn(|i| if i == 0 { 0 } else { 32 << i });
         let [[y_pri, _], [uv_pri, _]] = chosen;
         let [_, chroma] = strengths(f, chosen, (0, 0));
+        let turned = |s: Strengths| {
+            let any = s.pri != 0 || s.sec != 0;
+            any.then(|| std::array::from_fn(|dir| turned(taps(steps, s), steps, dir)))
+        };
         Self {
-            luma: vars.map(|var| taps(steps, strengths(f, chosen, (0, var))[0])),
-            chroma: taps(steps, chroma),
+            luma: vars.map(|var| turned(strengths(f, chosen, (0, var))[0])),
+            chroma: turned(chroma),
             turns: [y_pri != 0, uv_pri != 0],
             sub: f.sub_x * 2 + f.sub_y,
         }
@@ -113,26 +120,19 @@ impl Ready {
     /// The taps for the luma of a block whose direction and variance are these, and for its
     /// chroma.
     #[inline(always)]
-    pub(super) fn of(
-        &self,
-        steps: &Steps,
-        (dir, var): (usize, i32),
-    ) -> [Option<(Taps<1>, Taps<2>)>; 2] {
+    pub(super) fn of(&self, (dir, var): (usize, i32)) -> [Option<&(Taps<1>, Taps<2>)>; 2] {
         let kind = if var == 0 {
             0
         } else {
             1 + floor_log2((var >> 6) as u32 | 1).min(12) as usize
         };
-        let luma = self.luma.get(kind).unwrap_or(&self.chroma);
-        let along = [dir, usize::from(at(&CDEF_UV_DIR, self.sub * 8 + dir))];
-        let of = |taps: &(Taps<1>, Taps<2>), turns: bool, dir: usize| {
-            let (pri, sec) = taps;
-            let any = pri.strength != 0 || sec.strength != 0;
-            any.then(|| turned(*taps, steps, if turns { dir } else { 0 }))
-        };
+        let uv_dir = usize::from(at(&CDEF_UV_DIR, self.sub * 8 + dir));
+        let along = [(self.luma.get(kind), dir), (Some(&self.chroma), uv_dir)];
+        let [luma, chroma] = along.map(|(taps, dir)| Some((taps?.as_ref()?, dir)));
+        let [luma_turns, chroma_turns] = self.turns;
         [
-            of(luma, self.turns[0], along[0]),
-            of(&self.chroma, self.turns[1], along[1]),
+            luma.and_then(|(taps, dir)| taps.get(if luma_turns { dir } else { 0 })),
+            chroma.and_then(|(taps, dir)| taps.get(if chroma_turns { dir } else { 0 })),
         ]
     }
 }
