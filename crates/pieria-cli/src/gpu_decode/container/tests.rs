@@ -165,14 +165,19 @@ fn chooses_the_video_stream_named_or_the_first() {
     }
     assert!(is_container(&[0, 0, 0, 0x20, b'f', b't', b'y', b'p']));
     assert!(!is_container(&[0, 0, 0, 1, 0x67, 0x64, 0, 0x0B]));
-    // VP9 is chosen; video other than H.264, H.265, AV1, VC-1 and VP9 isn't.
+    // VP9 and VP8 are chosen; Theora, which nothing here decodes, isn't.
     let vp9 = with_video("V_VP9", Vec::new(), vec![(0, vec![0; 8])]);
     assert_eq!(
         choose(&vp9, None, &limits).unwrap().unwrap().codec,
         Codec::Vp9
     );
     let vp8 = with_video("V_VP8", Vec::new(), vec![(0, vec![0; 8])]);
-    assert_eq!(choose(&vp8, None, &limits).unwrap_err().code, 4);
+    assert_eq!(
+        choose(&vp8, None, &limits).unwrap().unwrap().codec,
+        Codec::Vp8
+    );
+    let theora = with_video("V_THEORA", Vec::new(), vec![(0, vec![0; 8])]);
+    assert_eq!(choose(&theora, None, &limits).unwrap_err().code, 4);
 }
 
 /// A Matroska file holding one video track of `codec_id`, its CodecPrivate `private` and
