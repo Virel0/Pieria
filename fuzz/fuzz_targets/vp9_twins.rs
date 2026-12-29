@@ -6,7 +6,8 @@
 //! butterflies of the specification, for every size and type, with coefficients as large as
 //! a conformant stream's; and the interpolation filters over a block of samples of 8, 10 and 12
 //! bits, across and down, with every filter's taps; and the loop filter for samples of 8 bits, which
-//! takes two edges of eight places at once where they lie in the plane.
+//! takes two edges of eight places at once where they lie in the plane; and the rows of a
+//! picture written out.
 
 #![no_main]
 
@@ -17,6 +18,20 @@ fuzz_target!(|data: &[u8]| {
     let Some((&[kind, a, b, c], rest)) = data.split_first_chunk::<4>() else {
         return;
     };
+    if kind >= 224 {
+        // Two planes of a few rows, written from any place within a cache line on.
+        let (stride, rows) = (1 + usize::from(a % 200), usize::from(b % 4));
+        let width = usize::from(c) % (stride + 1);
+        let mut bytes = rest.iter().copied().chain(std::iter::repeat(b));
+        let mut plane = || bytes.by_ref().take(stride * rows).collect::<Vec<u8>>();
+        let (u, v) = (plane(), plane());
+        for up in [None, Some(u32::from(kind % 9))] {
+            let shape = [stride, width, rows, usize::from(kind & 31) + usize::from(b >> 2)];
+            let [vector, plain] = twins::written(&u, &v, shape, up);
+            assert_eq!(vector, plain);
+        }
+        return;
+    }
     if kind % 4 == 3 {
         let mut samples = [c; twins::SQUARE * twins::SQUARE];
         samples.iter_mut().zip(rest).for_each(|(to, &s)| *to = s);

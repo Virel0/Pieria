@@ -9,7 +9,8 @@ use crate::loopfilter::bytes::{Side, Strength as Eight};
 use crate::loopfilter::lanes::{self, LINES};
 use crate::loopfilter::lines::{self, Strength};
 use crate::loopfilter::{Pair, filter_bytes};
-use crate::simd::{self, Job, Lanes, Work};
+use crate::picture::Sample;
+use crate::simd::{self, Job, Lanes, Work, stream};
 use crate::tables::filters::SUBPEL_FILTERS;
 use crate::transform::{Inverse, InverseAdd, book};
 use crate::util::{at, put};
@@ -295,4 +296,45 @@ pub fn transform_add(
         *out = (i32::from(*out) + residual).clamp(0, 255) as u8;
     }
     [vector, plain, worded]
+}
+
+/// Rows of samples written out one after another, then those of two planes by turns: `rows`
+/// rows of `width` samples, which lie `stride` apart in `u` and in `v`, after `start` bytes
+/// that stay as they are. With `up`, each sample is a 16-bit number of 12 bits, written as two
+/// bytes of it times `1 << up`. With the vector instructions the processor has, then in plain
+/// Rust.
+pub fn written(
+    u: &[u8],
+    v: &[u8],
+    [stride, width, rows, start]: [usize; 4],
+    up: Option<u32>,
+) -> [Vec<u8>; 2] {
+    fn run<T: Sample>(u: &[T], v: &[T], rows: stream::Rows, start: usize) -> [Vec<u8>; 2] {
+        let plain = rows.width * rows.rows * size_of::<T>();
+        let mut out = [vec![0; start + 3 * plain], vec![0; start + 3 * plain]];
+        let [vector, twin] = &mut out;
+        let rest = vector.get_mut(start..).unwrap_or_default();
+        let (first, second) = rest.split_at_mut(plain.min(rest.len()));
+        stream::plain(u, rows, first);
+        stream::paired(u, v, rows, second);
+        let rest = twin.get_mut(start..).unwrap_or_default();
+        let (first, second) = rest.split_at_mut(plain.min(rest.len()));
+        stream::plain_twin(u, rows, first);
+        stream::paired_twin(u, v, rows, second);
+        out
+    }
+    let rows = stream::Rows {
+        stride,
+        width,
+        rows,
+        up: up.unwrap_or(0),
+    };
+    if up.is_none() {
+        return run(u, v, rows, start);
+    }
+    let words = |plane: &[u8]| -> Vec<u16> {
+        let words = plane.iter().map(|&s| (u16::from(s) * 257) & 0xfff);
+        words.collect()
+    };
+    run(&words(u), &words(v), rows, start)
 }
