@@ -40,5 +40,7 @@ ffmpeg 1.02 and 1.26 s; going second, 0.90 s both times and ffmpeg 0.93 and 0.94
 
 At their own size and depth, H.264, H.265 and 10-bit H.265 give byte for byte what Vulkan Video's
 decoder gives, and VC-1 what it gave through host memory. The others differ, their pictures being
-scaled or narrowed elsewhere. How near those are to the source was measured for AV1 and VP9
-(`2026-12-28-transcode-nvidia-kept.md`), not again here.
+scaled or narrowed elsewhere. 10-bit H.265 to 8-bit H.264 at a constant QP of 12 is as near the source
+either way: 53.95 dB (luma PSNR, first 200 pictures) kept on the GPU, 53.98 dB through the shader. How
+near the scaled ones are was measured for AV1 and VP9 (`2026-12-28-transcode-nvidia-kept.md`), not again
+here.
