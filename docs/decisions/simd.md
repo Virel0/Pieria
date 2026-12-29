@@ -62,6 +62,8 @@ shows a gain, and only under these rules:
   the store that says the rows are there, so a thread that sees them counted sees them whole.
   H.264's rows are no longer copied, so it has no such stores since later that day
   (`h264-shared-planes.md`).
+  Decided 2026-12-29: VP9's frames handed on as NV12 or P010 are written so as well, as AV1's
+  are (`docs/benchmarks/2026-12-29-vp9-cpu-low-power.md`).
   Decided 2026-12-26, for HEVC's finished pictures (`docs/benchmarks/2026-12-26-hevc-cpu-films.md`):
   one fence for a block of lines, not one a line, as a fence waits for every store before it;
   only whole 64-byte cache lines are stored this way, since one stored in part goes to memory

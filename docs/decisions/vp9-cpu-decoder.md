@@ -74,8 +74,8 @@ decodes VP9 (`vp9-cpu-path.md`).
   the `simd` module and in `picture/shared.rs` alone. The `vp9_cpu` fuzz target checks that nothing panics or hangs, that every frame is
   a whole picture of its size, and that decoding the same bytes twice, and on worker threads,
   gives the same frames; the `vp9_twins` target runs the loop filter, the transforms and the
-  interpolation filters in registers, in arrays and as the specification words them, and
-  checks they agree.
+  interpolation filters in registers, in arrays and as the specification words them, and the
+  rows of a frame handed on both ways they are written, and checks they agree.
 - **Vector code** (`simd.md`): the inverse transforms and the loop filter
   above 8 bits a sample are each written once over a trait of lanes of 16 bits, which NEON registers, SSE4.1
   registers and plain arrays implement; the arrays are the twins. A lane type holds the value
@@ -98,14 +98,18 @@ decodes VP9 (`vp9-cpu-path.md`).
   bits, and their loop filter reads and writes the plane through the same windows. Each kernel is kept because
   it measured faster on both architectures (`docs/benchmarks/2026-12-28-vp9-cpu-speed.md`,
   `2026-12-28-vp9-cpu-in-place.md`, `2026-12-28-vp9-cpu-faster.md`,
-  `2026-12-28-vp9-cpu-ten-bits.md`). The kernels' tests run
+  `2026-12-28-vp9-cpu-ten-bits.md`). Decided 2026-12-29
+  (`docs/benchmarks/2026-12-29-vp9-cpu-low-power.md`): a pair of edges is filtered in a function
+  compiled for the instructions (`Lanes::within`), as the compiler otherwise made one without
+  them, each instruction a call; and x86-64 writes a frame handed on past the caches
+  (`simd/stream.rs`). The kernels' tests run
   under Miri, a few rounds each, for x86-64 with SSE4.1 and for aarch64. Miri has no
   `vshlq_s16`, so the lanes shift one number at a time there, and no `vqmovn_u16` or
   `vqrshrun_n_s32`, so the interpolation's tests run for x86-64 alone.
 - **Symbols.** Reading coefficients waits on the boolean decoder: each read needs the range
   the one before left. The way from range to range is kept short (one multiply-add and a
   shift for the split, a compare with the top byte of the value, the range's leading zeros
-  as a byte for the shift), a run of zero coefficients is a loop of its own, and what reading a coefficient needs of its
+  as a byte for the shift, from a table), a run of zero coefficients is a loop of its own, and what reading a coefficient needs of its
   place (the place, those its context comes from, its band) is one entry of eight bytes in a
   table worked out for each scan at build time.
 - **Tables** are copied from the specification's text by a script that stands beside them
