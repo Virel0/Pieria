@@ -44,5 +44,6 @@ mod syntax;
 mod tables;
 mod transform;
 mod trial;
+mod worth;
 
 pub use encoder::{Coded, Encoder, Frame, Rate, Settings, default_threads, encode};

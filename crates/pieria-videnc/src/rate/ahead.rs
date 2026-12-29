@@ -1,23 +1,54 @@
 //! What the pictures to come take: the scene on now goes on for some seconds, and then come others
 //! of the stream.
 
-use super::{AHEAD, Control, Load};
+use super::{Control, Load};
 use crate::rate::MAX_QP;
 use crate::rate::Role;
 
-/// The seconds a scene is taken to go on for, the pictures seen of it among them. What follows is
-/// like the stream's others, if anything is known of those.
-const STAY: f64 = 4.0;
+/// How many times what its look left at the coarsest quantiser a picture is taken to take there
+/// while nothing is learnt of its scene: the middle of what P and key pictures took on the
+/// benchmark's clips and on made ones. And how many times what the model says once something is,
+/// to be sure.
+const COARSEST: f64 = 12.0;
+const UNSURE: f64 = 2.0;
 
 impl Control {
+    /// What pictures at the coarsest quantiser may take from the buffer while `each` bits come in
+    /// for one: this one, the known ones and as many more like them as there are in
+    /// [`super::Tuning::ahead`] seconds; and the most the known ones after this may have taken at
+    /// any time.
+    pub(super) fn need(&self, load: &Load, after: &[Load], each: f64) -> (f64, f64) {
+        let learnt = self.learnt.iter().any(Option::is_some);
+        let bits = |load: &Load| match learnt {
+            true => UNSURE * self.bits(load, f64::from(MAX_QP)),
+            false => COARSEST * load.coarse,
+        };
+        let (mut sum, mut most) = (0.0, 0.0);
+        for load in after {
+            sum += bits(load) - each;
+            most = f64::max(most, sum);
+        }
+        let known = 1.0 + after.len() as f64;
+        let all = sum + bits(load) - each;
+        if self.tuning.keys_once {
+            let others = std::iter::once(load).chain(after);
+            let others = others.filter(|l| l.role != Role::Key);
+            let sums = others.fold((0.0, 0.0), |(s, n), l| (s + bits(l) - each, n + 1.0));
+            let more = (self.tuning.ahead / self.time - known).max(0.0);
+            return (all + more * sums.0 / f64::max(sums.1, 1.0), most);
+        }
+        (all * (self.tuning.ahead / self.time / known).max(1.0), most)
+    }
+
     /// The finest quantiser at which this picture, the known ones and those that follow in
-    /// [`AHEAD`] seconds take no more than `bits`: more like them and like the ones before of the
-    /// same scene for [`STAY`] seconds, and then the stream's usual ones.
+    /// [`super::Tuning::ahead`] seconds take no more than `bits`: more like them and like the ones
+    /// before of the same scene for [`super::Tuning::stay`] seconds, and then the stream's usual
+    /// ones.
     pub(super) fn wanted(&self, load: &Load, after: &[Load], bits: f64) -> f64 {
         let known = 1.0 + after.len() as f64;
-        let ahead = AHEAD / self.time;
+        let ahead = self.tuning.ahead / self.time;
         let stay = match self.stream {
-            Some(_) => (STAY / self.time - known).max(0.0),
+            Some(_) => (self.tuning.stay / self.time - known).max(0.0),
             None => (ahead - known).max(0.0),
         };
         let rest = (ahead - known - stay).max(0.0);
@@ -28,11 +59,11 @@ impl Control {
         })
     }
 
-    /// The finest quantiser at which the scene may go on for [`STAY`] seconds and take no more than
-    /// `left` past the `each` bits that come in for a picture.
+    /// The finest quantiser at which the scene may go on for [`super::Tuning::stay`] seconds and
+    /// take no more than `left` past the `each` bits that come in for a picture.
     pub(super) fn sustained(&self, load: &Load, after: &[Load], left: f64, each: f64) -> f64 {
         let known = 1.0 + after.len() as f64;
-        let stay = (STAY / self.time - known).max(0.0);
+        let stay = (self.tuning.stay / self.time - known).max(0.0);
         finest(|base| {
             let [sum, more] = self.scene(load, after, base);
             sum + stay * more - (known + stay) * each <= left

@@ -9,11 +9,12 @@ use pieria_videnc::rate::{Load, Role};
 use super::{Core, Waiting};
 use crate::control::load;
 use crate::flow::Job;
-use crate::look::{Look, finer};
+use crate::look::Look;
 use crate::mvpred::Lists;
 use crate::params::{Header, Kept, Kind};
 use crate::picture::Picture;
 use crate::sample::Sample;
+use crate::worth::{Worth, worth};
 
 /// How many pictures that wait a picture is weighed against for what they are predicted from.
 pub(super) const AHEAD: usize = 8;
@@ -29,7 +30,7 @@ impl<T: Sample> Core<'_, T> {
         let Some(last) = group.pop() else {
             return Ok(());
         };
-        self.pending = group.iter().map(|w| load(&w.look, B)).collect();
+        self.pending = group.iter().map(|w| load(&w.look, B, 0.0)).collect();
         let before = self.anchor.clone();
         let order = |number: u64, key: u64| (number - key) as i32;
         if last.key {
@@ -148,16 +149,33 @@ impl<T: Sample> Core<'_, T> {
         // What follows it: the B pictures of its run, then the pictures that wait, each in
         // the role its place gives it.
         let turn = self.shape.between + 1;
+        let (mut all, mut shift) = (Worth::default(), 0.0);
+        if header_is_reference && self.shape.deltas {
+            // What the pictures that wait, up to the next key picture, are predicted from.
+            let later = self.waiting.iter().take_while(|w| !w.key).take(AHEAD);
+            let looks = std::iter::once(&waiting.look).chain(later.map(|w| &w.look));
+            let looks: Vec<&Look> = looks.collect();
+            all = worth(&looks, turn, self.steer.distortion());
+            shift = all.coarser(header.key);
+            if !header.key {
+                self.coarser = shift;
+            }
+        }
+        // The P pictures to come are taken to be as much coarser as the last one.
+        let coarser = self.coarser;
         let later = self.waiting.iter().enumerate().map(|(at, w)| {
             let role = match (w.key, (at + 1) % turn == 0) {
                 (true, _) => Role::Key,
                 (_, true) => Role::P,
                 _ => B,
             };
-            load(&w.look, role)
+            let shift = if role == Role::P { coarser } else { 0.0 };
+            load(&w.look, role, shift)
         });
         let after: Vec<Load> = self.pending.iter().copied().chain(later).collect();
-        let (qp, bits) = self.steer.quantiser(load(&waiting.look, role), &after);
+        let (qp, bits, expected) = self
+            .steer
+            .quantiser(load(&waiting.look, role, shift), &after);
         header.qp = qp;
         let (coding, most) = (&self.coding, self.most);
         let in_work = || coding.iter().filter(|p| !(p.coded() && p.whole())).count();
@@ -170,11 +188,10 @@ impl<T: Sample> Core<'_, T> {
         };
         let mut picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
         picture.most = bits;
-        if header_is_reference && self.shape.deltas {
-            // What the pictures that wait, up to the next key picture, are predicted from.
-            let later = self.waiting.iter().take_while(|w| !w.key).take(AHEAD);
-            let later: Vec<&Look> = later.map(|w| &w.look).collect();
-            picture.finer = finer(&waiting.look, &later);
+        picture.expected = expected;
+        if self.shape.deltas {
+            picture.costs = waiting.look.shares(&self.shape, picture.header.key);
+            picture.steps = all.steps(&waiting.look);
         }
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));

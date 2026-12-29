@@ -19,6 +19,7 @@ mod model;
 mod picture;
 mod scenes;
 mod stream;
+mod tuning;
 
 use std::collections::VecDeque;
 
@@ -27,6 +28,7 @@ use scenes::Scenes;
 use stream::Stream;
 
 pub use picture::{MAX_QP, Role, Size};
+pub use tuning::Tuning;
 
 /// How many pictures before one the last size is that its quantiser depends on. It is no fewer
 /// than are ever in work at once, so that no thread waits for a size; but the first ones of
@@ -34,16 +36,11 @@ pub use picture::{MAX_QP, Role, Size};
 pub const LAG: usize = 8;
 const SOON: usize = 4;
 
-/// How much a picture's factor counts for less in the next one's of its role, and what the ones
-/// to begin with count for, in pictures.
-const KEPT: f64 = 0.7;
+/// What the factors to begin with count for, in pictures.
 const BEGIN: f64 = 0.4;
 
-/// The seconds the rate is to come right in, the pictures seen going on for as long.
-const AHEAD: f64 = 6.0;
-
 /// How many times what is in the buffer past [`FULL`], as far as less than the rate was spent, goes
-/// on top over [`AHEAD`]: what comes in while it is full is lost.
+/// on top over [`Tuning::ahead`]: what comes in while it is full is lost.
 const LOST: f64 = 4.0;
 
 /// The seconds over which a picture before still counts half for what the next ones may cost.
@@ -52,13 +49,6 @@ const MEMORY: f64 = 3.0;
 /// The most the bits spent past what the rate allows count for, in seconds of it: what was past
 /// saving isn't taken from all the pictures after it.
 const OWED: f64 = 1.5;
-
-/// How many times what its look left at the coarsest quantiser a picture is taken to take there
-/// while nothing is learnt of its scene: the middle of what P and key pictures took on the
-/// benchmark's clips and on made ones. And how many times what the model says once something is,
-/// to be sure.
-const COARSEST: f64 = 12.0;
-const UNSURE: f64 = 2.0;
 
 /// The share of the buffer full when the first picture is taken out, what the pictures seen are to
 /// leave in it, and what is to be in it all along, by the model.
@@ -69,11 +59,8 @@ const LEAST: f64 = 0.2;
 /// The share of the buffer no picture may take whatever the model says.
 const SPARE: f64 = 0.15;
 
-/// How many times its modelled bits a picture may take, and with them how many times those that
-/// come in while it is shown: what holds the pictures whose sizes aren't known yet when the
-/// model is far out.
-const OVER: f64 = 5.0;
-const BESIDE: f64 = 1.0;
+/// The most of what the buffer holds that a picture may take with a [`Tuning::surprise`].
+const SHARED: f64 = 0.75;
 
 /// How much of what pictures took more than their estimates counts on in each that follows, and the
 /// most times an estimate that is.
@@ -187,8 +174,7 @@ pub struct Control {
     weights: f64,
     /// How many times its estimate a picture lately took, 1 or more.
     short: f64,
-    /// How many times the bits the model starts from a codec's pictures take.
-    codec: f64,
+    tuning: Tuning,
     /// Pictures given a quantiser since something new came.
     since: usize,
     scenes: Scenes,
@@ -215,7 +201,7 @@ impl Control {
             keys: 0.0,
             weights: 0.0,
             short: 1.0,
-            codec: 1.0,
+            tuning: Tuning::default(),
             since: 0,
             scenes: Scenes::default(),
             stream: None,
@@ -223,13 +209,9 @@ impl Control {
         }
     }
 
-    /// The same for a codec whose pictures take `times` the bits of H.264's at the same cost
-    /// and quantiser, before the model has learnt what they take.
-    pub fn of_codec(self, times: f64) -> Self {
-        Self {
-            codec: times,
-            ..self
-        }
+    /// The same going about it as `tuning` has it.
+    pub fn tuned(self, tuning: Tuning) -> Self {
+        Self { tuning, ..self }
     }
 
     /// The same for pictures of `blocks` macroblocks, which are taken to be a film's.
@@ -296,12 +278,12 @@ impl Control {
         let cost = load.cost * times(load.role, qp);
         if let Some(learnt) = self.learnt.get_mut(place(load.role)) {
             let before = learnt.unwrap_or(Learnt {
-                bits: BEGIN * cost * of(&FACTORS, load.role) * self.codec,
+                bits: BEGIN * cost * of(&FACTORS, load.role) * self.tuning.codec,
                 cost: BEGIN * cost,
             });
             *learnt = Some(Learnt {
-                bits: KEPT * before.bits + bits,
-                cost: KEPT * before.cost + cost,
+                bits: self.tuning.kept * before.bits + bits,
+                cost: self.tuning.kept * before.cost + cost,
             });
         }
         let kept = power(-self.time / MEMORY);
@@ -330,11 +312,11 @@ impl Control {
 
     /// The factor of a role no picture has had: P pictures' in proportion, if they are known.
     fn unlearnt(&self, role: Role) -> f64 {
-        let own = of(&FACTORS, role) * self.codec;
+        let own = of(&FACTORS, role) * self.tuning.codec;
         let [_, p, ..] = &self.learnt;
         match p {
             Some(p) if p.cost > 0.0 && role != Role::Key => {
-                own * p.bits / (p.cost * of(&FACTORS, Role::P) * self.codec)
+                own * p.bits / (p.cost * of(&FACTORS, Role::P) * self.tuning.codec)
             }
             _ => own,
         }
@@ -369,14 +351,31 @@ impl Control {
             held = ((held - guess).max(0.0) + most * self.time).min(buffer);
             worst = ((worst - f.most).max(0.0) + most * self.time).min(buffer);
         }
+        if let Some(part) = self.tuning.surprise {
+            // Past the model, the one that may take the most does, and the others in part.
+            let pairs = guesses.iter().zip(&self.flying);
+            let more = pairs.map(|(guess, f)| (f.most - guess).max(0.0));
+            let (sum, top) = more.fold((0.0, 0.0), |(s, t), m| (s + m, f64::max(t, m)));
+            worst = f64::max(worst, held - top - part * (sum - top));
+        }
         if load.new {
             (self.learnt, self.since) = ([None; 4], 0);
             (self.usual, self.keys, self.weights) = ([[0.0; 2]; 4], 0.0, 0.0);
             let guesses = self.flying.iter_mut().zip(guesses);
             guesses.for_each(|(f, guess)| f.past = Some(guess));
         }
+        let debt = match self.tuning.saved {
+            // What was saved can be spent as far as the buffer has it, or more comes in than the
+            // rate asks for.
+            Some(left) => debt.max(left * buffer - held - (most - target) * self.tuning.ahead),
+            None => debt,
+        };
         let full = (held - FULL * buffer).min(-debt).max(0.0);
-        let mut base = self.wanted(&load, after, target * AHEAD - debt + LOST * full);
+        let mut base = self.wanted(
+            &load,
+            after,
+            target * self.tuning.ahead - debt + LOST * full,
+        );
         base = self.scenes.towards(base, load.new, self.time);
         let owed = (OWED * target - debt).max(0.0);
         base = base.max(self.sustained(&load, after, owed, target * self.time));
@@ -409,7 +408,11 @@ impl Control {
         let part = if load.role == Role::Key { 2.0 } else { 5.0 };
         let tight = (1.5 * own).min(held / part).max(0.0);
         let spare = (worst - SPARE * buffer - need.1).max(tight);
-        let allowed = (OVER * own + BESIDE * most * self.time).min(spare);
+        let allowed = (self.tuning.over * own + self.tuning.beside * most * self.time).min(spare);
+        let allowed = match self.tuning.surprise {
+            Some(_) => allowed.min(SHARED * worst),
+            None => allowed,
+        };
         self.flying.push_back(Flying {
             load,
             qp: f64::from(qp),
@@ -423,34 +426,15 @@ impl Control {
         }
     }
 
-    /// What pictures at the coarsest quantiser may take from the buffer while `each` bits come in
-    /// for one: this one, the known ones and as many more like them as there are in [`AHEAD`]
-    /// seconds; and the most the known ones after this may have taken at any time.
-    fn need(&self, load: &Load, after: &[Load], each: f64) -> (f64, f64) {
-        let learnt = self.learnt.iter().any(Option::is_some);
-        let bits = |load: &Load| match learnt {
-            true => UNSURE * self.bits(load, f64::from(MAX_QP)),
-            false => COARSEST * load.coarse,
-        };
-        let (mut sum, mut most) = (0.0, 0.0);
-        for load in after {
-            sum += bits(load) - each;
-            most = f64::max(most, sum);
-        }
-        let known = 1.0 + after.len() as f64;
-        let all = sum + bits(load) - each;
-        (all * (AHEAD / self.time / known).max(1.0), most)
-    }
-
     /// The bits a picture before takes on average with P pictures' quantiser at `base`: the less of
     /// what those they took say, which is too much for ones coded far from it, and what their
     /// costs do, which is where the bits a cost stands for have changed since. One key
-    /// picture alone counts as if they came every [`AHEAD`].
+    /// picture alone counts as if they came every [`Tuning::ahead`].
     fn usually(&self, base: f64) -> f64 {
         let alone = if self.keys > 1.0 {
             1.0
         } else {
-            AHEAD / self.time
+            self.tuning.ahead / self.time
         };
         let roles = [
             (Role::Key, self.weights.max(alone)),
