@@ -135,7 +135,7 @@ pub(crate) fn filter_bytes_at<const W: usize, const PRI: bool, const SEC: bool>(
     if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe {
-            super::x86::cdef::filter_bytes::<W, PRI, SEC>(window, x, height, pri, sec, out)
+            super::x86::cdef::filter_bytes::<W, PRI, SEC, 1>([window], x, height, pri, sec, [out])
         };
     }
     #[cfg(target_arch = "aarch64")]
@@ -146,6 +146,28 @@ pub(crate) fn filter_bytes_at<const W: usize, const PRI: bool, const SEC: bool>(
         };
     }
     filter_bytes_at_twin::<W, PRI, SEC>(window, x, height, pri, sec, out);
+}
+
+/// [`filter_bytes_at`] for a block of each of two windows, those of the two chroma planes,
+/// whose taps are the same.
+pub(crate) fn filter_bytes_of_two<const W: usize, const PRI: bool, const SEC: bool>(
+    windows: [&Window<u8>; 2],
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: [&mut Out<'_, u8>; 2],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe {
+            super::x86::cdef::filter_bytes::<W, PRI, SEC, 2>(windows, x, height, pri, sec, out)
+        };
+    }
+    for (window, out) in windows.into_iter().zip(out) {
+        filter_bytes_at::<W, PRI, SEC>(window, x, height, pri, sec, out);
+    }
 }
 
 /// [`filter_bytes_at`] by [`filter`].

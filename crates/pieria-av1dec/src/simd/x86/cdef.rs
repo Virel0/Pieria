@@ -250,62 +250,70 @@ fn put<const W: usize>(out: &mut Out<'_, u8>, row: usize, v: __m128i) {
     }
 }
 
-/// [`super::super::cdef::filter_bytes_at`] with SSE4.1, for taps that [`fit`].
+/// [`super::super::cdef::filter_bytes_at`] with SSE4.1 for the block of each of `windows`, for
+/// taps that [`fit`].
 #[target_feature(enable = "sse4.1")]
-pub(in super::super) fn filter_bytes<const W: usize, const PRI: bool, const SEC: bool>(
-    window: &Window<u8>,
+pub(in super::super) fn filter_bytes<
+    const W: usize,
+    const PRI: bool,
+    const SEC: bool,
+    const N: usize,
+>(
+    windows: [&Window<u8>; N],
     x: usize,
     height: usize,
     pri: &Taps<1>,
     sec: &Taps<2>,
-    out: &mut Out<'_, u8>,
+    out: [&mut Out<'_, u8>; N],
 ) {
-    let block = moved(window, x, 0);
-    let both = |place: isize| [moved(window, x, place), moved(window, x, -place)];
-    let pri_from: Places<'_, 1> = pri.places.map(|places| places.map(both));
-    let sec_from: Places<'_, 2> = sec.places.map(|places| places.map(both));
     let (pri_by, sec_by) = (fading(pri), fading(sec));
     let by_turns = |[a, b]: [i16; 2]| _mm_set1_epi16(a | b << 8);
     let (pri_weights, sec_weights) = (by_turns(pri.weights), by_turns(sec.weights));
     let rows = 16 / W;
-    for i in 0..(height / rows).min(W / 2) {
-        let x = sixteen::<W>(block, i);
-        let (mut max, mut min) = (x, x);
-        let mut sums = [_mm_setzero_si128(); 2];
-        macro_rules! take {
-            ($from:expr, $by:expr, $weights:expr) => {
-                let mut parts = [_mm_setzero_si128(); 2];
-                for (part, places) in parts.iter_mut().zip($from) {
-                    for from in places.as_flattened() {
-                        let p = sixteen::<W>(from, i);
-                        *part = _mm_add_epi8(*part, constrained_bytes(p, x, $by));
-                        if PRI && SEC {
-                            max = _mm_max_epi8(max, p);
-                            min = _mm_min_epi8(min, p);
+    for (window, out) in windows.into_iter().zip(out) {
+        let block = moved(window, x, 0);
+        let both = |place: isize| [moved(window, x, place), moved(window, x, -place)];
+        let pri_from: Places<'_, 1> = pri.places.map(|places| places.map(both));
+        let sec_from: Places<'_, 2> = sec.places.map(|places| places.map(both));
+        for i in 0..(height / rows).min(W / 2) {
+            let x = sixteen::<W>(block, i);
+            let (mut max, mut min) = (x, x);
+            let mut sums = [_mm_setzero_si128(); 2];
+            macro_rules! take {
+                ($from:expr, $by:expr, $weights:expr) => {
+                    let mut parts = [_mm_setzero_si128(); 2];
+                    for (part, places) in parts.iter_mut().zip($from) {
+                        for from in places.as_flattened() {
+                            let p = sixteen::<W>(from, i);
+                            *part = _mm_add_epi8(*part, constrained_bytes(p, x, $by));
+                            if PRI && SEC {
+                                max = _mm_max_epi8(max, p);
+                                min = _mm_min_epi8(min, p);
+                            }
                         }
                     }
-                }
-                for (sum, part) in sums.iter_mut().zip(weighted(parts, $weights)) {
-                    *sum = _mm_add_epi16(*sum, part);
-                }
-            };
+                    for (sum, part) in sums.iter_mut().zip(weighted(parts, $weights)) {
+                        *sum = _mm_add_epi16(*sum, part);
+                    }
+                };
+            }
+            if PRI {
+                take!(&pri_from, pri_by, pri_weights);
+            }
+            if SEC {
+                take!(&sec_from, sec_by, sec_weights);
+            }
+            let [low, high] = sums.map(|sum| {
+                let sum = _mm_add_epi16(sum, _mm_srai_epi16::<15>(sum));
+                _mm_srai_epi16::<4>(_mm_add_epi16(sum, _mm_set1_epi16(8)))
+            });
+            // The samples as they are held stay within a byte with a sign.
+            let mut filtered = _mm_adds_epi8(x, _mm_packs_epi16(low, high));
+            if PRI && SEC {
+                filtered = _mm_max_epi8(_mm_min_epi8(filtered, max), min);
+            }
+            put::<W>(out, i * rows, _mm_xor_si128(filtered, _mm_set1_epi8(-128)));
         }
-        if PRI {
-            take!(&pri_from, pri_by, pri_weights);
-        }
-        if SEC {
-            take!(&sec_from, sec_by, sec_weights);
-        }
-        let [low, high] = sums.map(|sum| {
-            let sum = _mm_add_epi16(sum, _mm_srai_epi16::<15>(sum));
-            _mm_srai_epi16::<4>(_mm_add_epi16(sum, _mm_set1_epi16(8)))
-        });
-        // The samples as they are held stay within a byte with a sign.
-        let mut filtered = _mm_adds_epi8(x, _mm_packs_epi16(low, high));
-        if PRI && SEC {
-            filtered = _mm_max_epi8(_mm_min_epi8(filtered, max), min);
-        }
-        put::<W>(out, i * rows, _mm_xor_si128(filtered, _mm_set1_epi8(-128)));
     }
 }
 

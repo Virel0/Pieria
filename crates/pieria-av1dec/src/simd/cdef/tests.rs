@@ -172,6 +172,45 @@ fn a_block_of_bytes_filtered_is_the_twin_s() {
 }
 
 #[test]
+fn a_block_of_each_of_two_windows_is_filtered_as_by_itself() {
+    let mut random = Random(0x3c6e_f372_fe94_f82b);
+    for _ in 0..if cfg!(miri) { 8 } else { 1000 } {
+        let windows = [(); 2]
+            .map(|()| [(); ROWS].map(|()| [(); SIDE].map(|()| 100 + random.below(20) as u8)));
+        let mut place =
+            || (random.below(5) as isize - 2) * SIDE as isize + random.below(5) as isize - 2;
+        let [a, b, c, d, e, f] = [(); 6].map(|()| place());
+        let pri = Taps {
+            places: [[a], [b]],
+            weights: [4, 2],
+            strength: 1 + random.below(15) as u16,
+            shift: random.below(4) as u32,
+        };
+        let sec = Taps {
+            places: [[c, d], [e, f]],
+            weights: [2, 1],
+            strength: 1 + random.below(4) as u16,
+            shift: random.below(5) as u32,
+        };
+        let (x, pitch) = (REACH + 4 * random.below(16) as usize, 8);
+        let mut got = [[0; 64]; 2];
+        let [u, v] = got.each_mut().map(|rows| Out { rows, pitch });
+        let (mut u, mut v) = (u, v);
+        let [a, b] = &windows;
+        filter_bytes_of_two::<4, true, true>([a, b], x, 4, &pri, &sec, [&mut u, &mut v]);
+        for (window, got) in windows.iter().zip(got) {
+            let mut rows = [0; 64];
+            let mut out = Out {
+                rows: &mut rows[..],
+                pitch,
+            };
+            filter_bytes_at_twin::<4, true, true>(window, x, 4, &pri, &sec, &mut out);
+            assert_eq!(got, rows, "{x}, {pri:?} {sec:?}");
+        }
+    }
+}
+
+#[test]
 fn the_costs_of_a_block_s_directions_are_the_twin_s() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     let rounds = if cfg!(miri) { 12 } else { 4000 };

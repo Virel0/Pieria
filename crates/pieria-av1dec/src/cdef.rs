@@ -14,7 +14,7 @@ use crate::picture::{Either, Picture};
 use crate::plane::{Cell, Grid, Plane, Sample};
 use crate::simd::cdef::{
     self, ABSENT, Block, Out, REACH, ROWS, SIDE, Taps, Window, costs, cross_bytes, filter,
-    filter_bytes_at, picked,
+    filter_bytes_at, filter_bytes_of_two, picked,
 };
 use crate::tools::{Tool, Tools};
 use crate::util::at;
@@ -99,8 +99,8 @@ fn block<T: Sample>(
     [x, col]: [usize; 2],
     (pri, sec): &(Taps<1>, Taps<2>),
 ) {
-    let ([w, h], [width, height], y) = (part.block, part.size, part.y);
-    let inside = [x > 0, x + w < width, y > 0, y + h < height];
+    let ([w, h], y) = (part.block, part.y);
+    let inside = inside(part, x);
     let whole = inside == [true; 4];
     let across = w.min(plane.width.saturating_sub(x));
     let Some((rows, pitch)) = plane.rest_mut(x, y) else {
@@ -160,6 +160,14 @@ fn block<T: Sample>(
             }
         }
     }
+}
+
+/// Whether the block of `part` whose first sample is `x` across has samples of the frame on
+/// its left, on its right, above it and below it.
+#[inline(always)]
+fn inside(part: &Part, x: usize) -> [bool; 4] {
+    let ([w, h], [width, height], y) = (part.block, part.size, part.y);
+    [x > 0, x + w < width, y > 0, y + h < height]
 }
 
 /// What CDEF keeps from one line of blocks to the next.
@@ -328,12 +336,15 @@ impl<T: Sample> Cdef<T> {
                 let Some(taps) = taps else {
                     continue;
                 };
+                let part = at_part(parts, planes.start);
+                let at = [(i * 8 + b) * part.block[0], REACH + b * part.block[0]];
+                if planes.len() == 2 && self.both(picture, i, &part, at, &taps) {
+                    continue;
+                }
                 for plane in planes {
                     let window = self.before.get(plane).and_then(|before| before.get(i % 2));
                     let to = picture.planes.get_mut(plane);
-                    let part = at_part(parts, plane);
-                    if let (Some(window), Some(to), [w, _]) = (window, to, part.block) {
-                        let at = [(i * 8 + b) * w, REACH + b * w];
+                    if let (Some(window), Some(to)) = (window, to) {
                         block(window, to, &part, at, &taps);
                     }
                 }
@@ -343,6 +354,50 @@ impl<T: Sample> Cdef<T> {
 }
 
 impl<T: Sample> Cdef<T> {
+    /// [`block`] for a block of each chroma plane at once, from window `i`, where they are
+    /// bytes and not at the frame's edges. Says whether it was.
+    #[inline(always)]
+    fn both(
+        &self,
+        picture: &mut Picture<T>,
+        i: usize,
+        part: &Part,
+        [x, col]: [usize; 2],
+        (pri, sec): &(Taps<1>, Taps<2>),
+    ) -> bool {
+        let [w, h] = part.block;
+        let [_, u, v] = &mut picture.planes;
+        if inside(part, x) != [true; 4] || x + w > u.width.min(v.width) {
+            return false;
+        }
+        let [_, before @ ..] = &self.before;
+        let [Some(first), Some(second)] = before.each_ref().map(|before| before.get(i % 2)) else {
+            return false;
+        };
+        let (Either::Bytes(first), Either::Bytes(second)) = (T::window(first), T::window(second))
+        else {
+            return false;
+        };
+        let [Some(u), Some(v)] = [u, v].map(|plane| bytes(plane, x, part.y)) else {
+            return false;
+        };
+        let (mut u, mut v) = (u, v);
+        let (windows, out) = ([first, second], [&mut u, &mut v]);
+        by_kind!(
+            filter_bytes_of_two,
+            w,
+            pri,
+            sec,
+            windows,
+            col,
+            h,
+            pri,
+            sec,
+            out
+        );
+        true
+    }
+
     /// Filters at once the luma blocks `marks` of window `i` of the line `part`, whose 64x64
     /// block read `idx`, where they are bytes filtered by a secondary strength alone, but for
     /// those at the frame's edges. Which blocks it filtered.
@@ -383,6 +438,16 @@ impl<T: Sample> Cdef<T> {
         let (_, sec) = taps(&self.steps, luma);
         cross_bytes(window, marks, &sec, &mut Out { rows, pitch });
         marks
+    }
+}
+
+/// The samples of `plane` from (`x`, `y`) on, to write, if they are bytes.
+#[inline(always)]
+fn bytes<T: Sample>(plane: &mut Plane<T>, x: usize, y: usize) -> Option<Out<'_, u8>> {
+    let (rows, pitch) = plane.rest_mut(x, y)?;
+    match T::either_mut(rows) {
+        Either::Bytes(rows) => Some(Out { rows, pitch }),
+        Either::Words(_) => None,
     }
 }
 
