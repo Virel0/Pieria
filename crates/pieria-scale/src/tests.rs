@@ -2,6 +2,7 @@ use super::taps::{Along, Grid, MOST, PAD, Taps};
 use super::*;
 
 mod deep;
+mod shared;
 
 /// Pictures of `input` made `output`, 8 bits narrow range with chroma beside the left luma sample.
 fn settings(input: [u32; 2], output: [u32; 2]) -> Settings {

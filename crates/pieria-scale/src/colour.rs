@@ -1,14 +1,12 @@
 //! Pictures whose colours change on the way: every output sample is made of all three of the
 //! source's channels at its place, as the picture shader makes it.
 
-use std::sync::Mutex;
-use std::thread;
-
 use pieria_core::Error;
 
 use crate::Settings;
 use crate::plain::{ACROSS, Mix};
 use crate::plane::{Plane, Scratch, Source};
+use crate::share::among;
 use crate::simd::{self, Level};
 use crate::tone::{Coding, NOT_CODED, Tone};
 
@@ -288,23 +286,12 @@ impl Coloured {
                 (hand, [(2 * n * share, luma), (n * share, chroma)])
             })
             .collect();
-        let others = shares.len() - 1;
-        let left = Mutex::new(shares);
-        let work = || {
-            let next = || left.lock().ok().and_then(|mut left| left.pop());
-            while let Some((hand, bands)) = next() {
-                hand.scratch.begin();
-                self.bands(hand, picture, bands, level);
-            }
-        };
-        let done = thread::scope(|scope| {
-            let start = |_| thread::Builder::new().spawn_scoped(scope, work).ok();
-            let started: Vec<_> = (0..others).filter_map(start).collect();
-            work();
-            started.into_iter().all(|handle| handle.join().is_ok())
+        let done = among(shares, |(hand, bands)| {
+            hand.scratch.begin();
+            self.bands(hand, picture, bands, level);
         });
         self.hands = hands;
-        done.then_some(()).ok_or(Error::Thread)
+        done
     }
 
     /// Makes one band of luma and one of chroma of `picture`, samples of `depth` bits.

@@ -282,7 +282,7 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         ..*limits
     };
     let made = match deep {
-        true => Scaler::deep(&settings, limits),
+        true => Scaler::deep_threaded(&settings, Threads::default(), limits),
         false => Scaler::threaded(&settings, Threads::default(), limits),
     };
     Ok(made.map_err(crate::failure)?)

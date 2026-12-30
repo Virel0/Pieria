@@ -17,3 +17,10 @@ pub fn deep_scalers(settings: &Settings, limits: &Limits) -> Result<Vec<Scaler>,
     sets.map(|at| Scaler::deep_at(at, settings, limits))
         .collect()
 }
+
+/// `scaler`, of pictures as `settings` say whose colours are kept, making each in `hands` shares
+/// however small it is.
+pub fn shared(mut scaler: Scaler, settings: &Settings, hands: usize) -> Scaler {
+    scaler.set_hands(settings, hands);
+    scaler
+}

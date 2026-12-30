@@ -44,7 +44,7 @@ are laid over them there.
     doesn't have: a channel that ends near 0 moves by several steps for a thousandth of light.
   - *On up to four threads*, each an equal share of the rows: a picture made on one takes longer than
     the decoder and encoder leave for it on four cores. Every count gives the same bytes. A change of
-    matrix is shared too; scaling alone takes too little.
+    matrix is shared too, and scaling alone by the picture's size (below).
   - *Dolby Vision profile 5* in builds with it takes the same way, but for how samples become light
     (`dolby-vision-profile-5.md`).
   - *Where there is a Vulkan GPU* it stays the shader's, which takes less of the machine.
@@ -96,11 +96,14 @@ are laid over them there.
   bits with nothing laid over them; a frame whose fields were decoded apart is still copied. The
   encoder holds some fifteen pictures while it looks ahead, which used to be copies beside the
   decoder's own, so the peak of memory stays where it was.
-- **On the thread that decodes**, but for tone mapping and a change of matrix. That thread waits for
-  the decoder's workers most of the time, and scales a picture as each is handed on; a job has the
-  encoder's threads and the decoder's already. They keep four cores 97 to 98 % busy, so a thread for
-  scaling would have nothing to win. Times are in
-  `docs/benchmarks/2026-12-26-transcode-on-the-processor.md`.
+- **On up to four threads, by a picture's size** (Decided 2026-12-30): one for each 524,288 luma samples
+  given and put out, the thread that hands pictures on taking a share itself. Below that a picture
+  costs little more than starting a thread. Every count gives the same bytes. It used to be that one
+  thread alone, because four cores were busy 97 to 98 % of the time anyway
+  (`docs/benchmarks/2026-12-26-transcode-on-the-processor.md`). With more cores everything else
+  waited for it: on 16, a picture of 1920x818 made 1690x720 takes 0.4 ms on four threads and 1.2 ms
+  on one, one of 3840x1608 and 10 bits 2.3 ms and 8.9 ms, and the last six seconds of a stream made
+  720 lines 0.23 s, where it took 0.34 s and ffmpeg 0.34 s. TIMES_LOW
 - **Burned-in subtitles** (`--subtitles`) are blended as the composite shader does (`gpu-burn-in.md`),
   by `pieria_gpu::picture::burn::Burned`. Bitmaps stay the same for seconds and cover little, so what
   all of them add to each sample and let through is worked out in floats once, when they change, and
