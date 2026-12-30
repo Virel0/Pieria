@@ -281,3 +281,54 @@ fn a_rate_is_spent_on_easy_pictures_too() {
         assert!(decoded(&stream) == frames, "{depth} bits");
     }
 }
+
+/// The squares of what `rate` loses of `raw`, 176x144 at 8 bits, and the stream's bytes.
+fn lost(raw: &[u8], rate: Rate) -> (u64, usize) {
+    let s = Settings {
+        rate,
+        ..settings([176, 144], 8, [1, 1, 1])
+    };
+    let (stream, frames) = joined(&encoded(s, 0, 3, raw).unwrap());
+    let squares = |(&a, &b): (&u8, &u8)| u64::from(a.abs_diff(b)).pow(2);
+    let error = raw.iter().zip(&frames.concat()).map(squares).sum();
+    (error, stream.len())
+}
+
+/// `raw` as it fades to black over all its pictures, of `each` bytes.
+fn fading(mut raw: Vec<u8>, each: usize) -> Vec<u8> {
+    let count = (raw.len() / each) as u32;
+    for (n, frame) in raw.chunks_mut(each).enumerate() {
+        let keep = |v: u8| (u32::from(v) * (count - n as u32) / count) as u8;
+        frame.iter_mut().for_each(|v| *v = keep(*v));
+    }
+    raw
+}
+
+#[test]
+fn a_rate_takes_fewer_bits_than_a_quantiser_that_loses_as_much() {
+    // A fade, which takes fewer bits predicted by weights, and with levels chosen by their cost.
+    // It took 1.29 times the quantiser's bits without either.
+    let each = 176 * 144 * 3 / 2;
+    let raw = fading(moving("pan", [176, 144], 8, 48), each);
+    let target = 200_000;
+    let (error, bytes) = lost(
+        &raw,
+        Rate::Bits {
+            target,
+            most: 2 * target,
+            buffer: 4 * target,
+        },
+    );
+    // The coarsest quantiser that loses no more, between one that does and one that doesn't.
+    let (mut finer, mut coarser, mut others) = (0, 51, 0);
+    while coarser - finer > 1 {
+        let qp = (finer + coarser) / 2;
+        let (loses, size) = lost(&raw, Rate::Quantiser(qp));
+        if loses <= error {
+            (finer, others) = (qp, size);
+        } else {
+            coarser = qp;
+        }
+    }
+    assert!(bytes < others, "{bytes} against {others}");
+}

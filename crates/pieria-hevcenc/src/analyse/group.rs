@@ -142,8 +142,8 @@ impl<T: Sample> Coding<'_, T> {
     ) -> Option<Weigh<'c>> {
         let qp = i32::from(self.hold.qp) - i32::from(self.pic.shape.offset());
         let finer = if p > 0 { qp - chroma_qp(qp) } else { 0 };
-        let thorough = self.pic.shape.thorough;
-        thorough.then(|| Weigh::new(contexts, (p, finer), scan, flag))
+        let careful = self.pic.shape.careful;
+        careful.then(|| Weigh::new(contexts, (p, finer), scan, flag))
     }
 }
 

@@ -107,7 +107,7 @@ impl<T: Sample> Coding<'_, T> {
         else {
             return ([0; 2], u64::MAX);
         };
-        let lambda = self.lambda.faded(self.pic.header.weights);
+        let lambda = self.lambda.faded(self.pic.header.fade());
         // Whole samples within reach.
         let least = reach.least.map(|v| (i32::from(v) + 3) >> 2);
         let most = reach.most.map(|v| i32::from(v) >> 2);
@@ -194,7 +194,7 @@ impl<T: Sample> Coding<'_, T> {
         reach: &Reach,
         best: [i32; 2],
     ) -> (Mv, u64) {
-        let lambda = self.lambda.faded(self.pic.header.weights);
+        let lambda = self.lambda.faded(self.pic.header.fade());
         // Half samples by the stream's own filters around the best place, then quarter
         // samples as the means of their neighbours, which is near what the filters give. The
         // plane half a sample both ways costs the most, and is made only if a half sample

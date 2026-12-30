@@ -12,7 +12,7 @@ use crate::cu::Mv;
 use crate::flow::Job;
 use crate::look::Look;
 use crate::mvpred::Lists;
-use crate::params::{Header, Kept, Kind};
+use crate::params::{Header, Kept, Kind, Weights};
 use crate::picture::Picture;
 use crate::sample::Sample;
 use crate::starts::Moves;
@@ -103,6 +103,7 @@ impl<T: Sample> Core<'_, T> {
                 })
                 .into_iter()
                 .collect(),
+            weights: (self.shape.careful && !last.key).then_some(Weights::Plain),
             ..plain
         };
         let starts = [moves.between(last_at, 0), Vec::new()];
@@ -220,15 +221,15 @@ impl<T: Sample> Core<'_, T> {
             refs: [order(&refs[0]), order(&refs[1])],
         };
         // A P picture of a fade is predicted by weights.
-        let thorough = self.shape.thorough && header_is_reference;
+        let careful = self.shape.careful && header_is_reference;
         let tone =
-            thorough.then(|| Tone::new(&waiting.look.half, &waiting.source, self.shape.depth));
+            careful.then(|| Tone::new(&waiting.look.half, &waiting.source, self.shape.depth));
         let past = refs[0].as_ref().and_then(|past| past.tone.as_ref());
         if let (Kind::P, Some(tone), Some(past)) = (header.kind, &tone, past) {
-            header.weights = tone.weights(past);
+            header.weights = Some(tone.weights(past).map_or(Weights::Plain, Weights::Fade));
         }
         let mut picture = Picture::new(&self.shape, header, waiting.number, waiting.source, lists);
-        if let (Some([weight, ..]), [luma, ..]) = (picture.header.weights, &picture.source.planes) {
+        if let (Some([weight, ..]), [luma, ..]) = (picture.header.fade(), &picture.source.planes) {
             picture.sought = Some(without(luma, weight, self.shape.depth));
         }
         picture.starts = starts;
@@ -238,7 +239,7 @@ impl<T: Sample> Core<'_, T> {
         if self.shape.deltas {
             picture.costs = waiting.look.shares(&self.shape, picture.header.key);
             picture.steps = all.steps(&waiting.look);
-            picture.fine = all.fine(&waiting.look);
+            picture.fine = all.fine(&waiting.look, !self.shape.thorough);
         }
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));

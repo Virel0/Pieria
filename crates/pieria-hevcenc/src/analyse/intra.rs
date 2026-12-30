@@ -12,9 +12,18 @@ use crate::trial::{Trial, transform_block};
 
 /// How many modes are tried in full.
 const FULL: usize = 2;
+/// The picture's finest quantiser with which that many are in a stream held to a rate. Finer
+/// ones are for higher rates, where a picture takes the longest and gains the least by it.
+const FULL_FROM: i8 = 20;
 
 /// How many eighths of the best way's cost the first intra mode may take for a second to be tried.
 const NEAR: u64 = 9;
+
+/// The modes the search starts with; and those of them that say whether it goes on where a
+/// prediction from another picture is at hand, and the others.
+const COARSE: &[u8] = &[PLANAR, DC, 2, 6, 10, 14, 18, 22, 26, 30, 34];
+const FIRST: [u8; 4] = [PLANAR, DC, 10, 26];
+const REST: &[u8] = &[2, 6, 14, 18, 22, 30, 34];
 
 impl<T: Sample> Coding<'_, T> {
     /// Tries `block` as an intra unit, and leaves it first in `pair` if it costs the least.
@@ -56,7 +65,24 @@ impl<T: Sample> Coding<'_, T> {
             }
         };
         let key = self.pic.header.kind == crate::params::Kind::I;
-        for mode in [PLANAR, DC, 2, 6, 10, 14, 18, 22, 26, 30, 34] {
+        let shape = &self.pic.shape;
+        // What the prediction from another picture leaves, to be weighed against.
+        let other = (shape.careful && !key && pair[0].cost != u64::MAX)
+            .then(|| lambda.search(pair[0].left, 4));
+        // Held to a rate, four modes say whether the others can win.
+        let held = other.filter(|_| !shape.thorough);
+        let modes = if let Some(other) = held {
+            for mode in FIRST {
+                consider(mode, &mut best);
+            }
+            if best[0].0 > other.saturating_mul(5) / 4 {
+                return;
+            }
+            REST
+        } else {
+            COARSE
+        };
+        for &mode in modes {
             consider(mode, &mut best);
         }
         for mode in likely {
@@ -69,19 +95,16 @@ impl<T: Sample> Coding<'_, T> {
                 consider((around + step).min(34), &mut best);
             }
         }
-        // In full: the best two in a key picture or a thorough stream, and else the best.
+        let shape = &self.pic.shape;
+        let coarse = shape.careful && self.pic.header.qp >= FULL_FROM;
+        let two = key || shape.thorough || coarse;
+        // In full: the best two in a key picture, a thorough stream or a careful one's coarser
+        // pictures, and else the best.
         // None is where the best leaves far more than the prediction from another picture.
-        if self.pic.shape.thorough && !key && pair[0].cost != u64::MAX {
-            let other = lambda.search(pair[0].left, 4);
-            if best[0].0 > other.saturating_mul(3) / 2 {
-                return;
-            }
+        if other.is_some_and(|other| best[0].0 > other.saturating_mul(3) / 2) {
+            return;
         }
-        for (cost, mode) in best.into_iter().take(if key || self.pic.shape.thorough {
-            FULL
-        } else {
-            1
-        }) {
+        for (cost, mode) in best.into_iter().take(if two { FULL } else { 1 }) {
             if cost != u64::MAX {
                 self.intra_trial(block, mode, [&edge, &smooth], pair);
             }

@@ -82,9 +82,10 @@ impl Block<'_> {
 }
 
 /// What the worst 8x8 part of a prediction leaves, in 32nds of a vector bit's price times the
-/// lines there are, under which a block's quarters aren't tried: usually, and in a thorough
-/// stream where the prediction needs no levels and where it does.
+/// lines there are, under which a block's quarters aren't tried: usually, held to a rate, and in
+/// a thorough stream where the prediction needs no levels and where it does.
 const CALM: u64 = 32;
+const CALM_HELD: u64 = 64;
 const CALM_SETTLED: u64 = 64;
 const CALM_LEFT: u64 = 8;
 
@@ -109,7 +110,7 @@ impl<T: Sample> Coding<'_, T> {
             kind: self.pic.header.kind,
             ctu_log2: self.pic.shape.ctu_log2,
             merge_most: merge_most(self.pic.shape.thorough),
-            hide: self.pic.shape.thorough,
+            hide: self.pic.shape.careful,
         }
     }
 
@@ -197,7 +198,7 @@ impl<T: Sample> Coding<'_, T> {
         let (held, lambda) = (self.hold, self.lambda);
         let mut whole = u64::MAX;
         // Among small units one of 64 hardly ever wins.
-        let tried = inside && !(self.pic.shape.thorough && log2 == 6 && self.small(at, log2));
+        let tried = inside && !(self.pic.shape.careful && log2 == 6 && self.small(at, log2));
         if tried {
             let block = Block {
                 at,
@@ -216,7 +217,12 @@ impl<T: Sample> Coding<'_, T> {
             && if self.pic.shape.thorough {
                 calm(if settled { CALM_SETTLED } else { CALM_LEFT })
             } else {
-                settled || calm(CALM)
+                settled
+                    || calm(if self.pic.shape.careful {
+                        CALM_HELD
+                    } else {
+                        CALM
+                    })
             };
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);

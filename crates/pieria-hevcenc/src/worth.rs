@@ -46,8 +46,11 @@ const USUAL_KEY: f64 = 1.5;
 const USUAL: f64 = 0.75;
 
 /// The steps for each doubling of a block's variance against the picture's others, and the most
-/// a coding tree block differs from its picture either way.
+/// a coding tree block differs from its picture either way. Held to a rate a block of 16 has
+/// fewer: 0.9 gives smooth ones bits that SSIM counts and VMAF hardly does, and with 0.75 SSIM
+/// stays as it was.
 const DETAIL: f64 = 0.9;
+const DETAIL_HELD: f64 = 0.75;
 const FAR: f64 = 3.0;
 
 /// The binary point of a worth where its logarithm is taken, and the most there is.
@@ -82,14 +85,15 @@ impl Worth {
     }
 
     /// The steps each block of 16 is coded coarser than its picture, of which `look` is known,
-    /// line by line, in 64ths.
-    pub(crate) fn fine(&self, look: &Look) -> Vec<i16> {
+    /// line by line, in 64ths, in a stream that is `held` to a rate or not.
+    pub(crate) fn fine(&self, look: &Look, held: bool) -> Vec<i16> {
+        let by = if held { DETAIL_HELD } else { DETAIL };
         let (columns, rows) = look.size();
         let far = 64.0 * FAR_BLOCK;
         let steps = (0..columns * rows).map(|at| {
             let own = f64::from(self.own.get(at).copied().unwrap_or(0));
             let detail = f64::from(look.detail(at));
-            (DETAIL * detail - OWN_BLOCK * own).clamp(-far, far) as i16
+            (by * detail - OWN_BLOCK * own).clamp(-far, far) as i16
         });
         steps.collect()
     }

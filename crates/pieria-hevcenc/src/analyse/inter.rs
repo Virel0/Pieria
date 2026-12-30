@@ -70,7 +70,7 @@ impl<T: Sample> Coding<'_, T> {
         };
         match (motion.uses(0), motion.uses(1)) {
             (true, true) => two(first, second, depth, recon),
-            (true, false) => match self.pic.header.weights.and_then(|w| w.get(p).copied()) {
+            (true, false) => match self.pic.header.fade().and_then(|w| w.get(p).copied()) {
                 Some(weight) => weighted(first, weight, depth, recon),
                 None => one(first, depth, recon),
             },
@@ -253,13 +253,13 @@ impl<T: Sample> Coding<'_, T> {
         let Some((pred, motion, cost)) = self.searched(block, &candidates, &reach) else {
             return;
         };
-        // In a thorough stream it is coded in full only if its prediction is as good as the
+        // In a careful stream it is coded in full only if its prediction is as good as the
         // merged one that was: an eighth of the instructions with the same for intra modes.
-        if self.pic.shape.thorough && merged.is_some_and(|merged| cost > merged) {
+        if self.pic.shape.careful && merged.is_some_and(|merged| cost > merged) {
             return;
         }
         // The search leaves its luma predictions where it made them.
-        let kept = lists.kind == Kind::B || self.pic.shape.thorough;
+        let kept = lists.kind == Kind::B || self.pic.shape.careful;
         if kept {
             let [luma, ..] = &mut pair[1].recon;
             self.mix(0, n, &motion, luma);
@@ -299,7 +299,7 @@ impl<T: Sample> Coding<'_, T> {
     /// The vectors searched for `block`, from one list or both, as the syntax has them and as
     /// motion: `candidates`' vectors are where the search starts. The scratch of each list holds
     /// the luma prediction by its vector afterwards, but for the one list of a P picture whose
-    /// stream isn't thorough.
+    /// stream isn't careful.
     fn searched(
         &mut self,
         block: &Block<'_>,
@@ -325,7 +325,7 @@ impl<T: Sample> Coding<'_, T> {
             starts.extend(self.ahead(at, n, list));
             let mv = self.vector_for((at, n), list, first, &starts, reach);
             // With one list there is nothing to weigh the vector against.
-            let left = if count == 1 && !self.pic.shape.thorough {
+            let left = if count == 1 && !self.pic.shape.careful {
                 0
             } else {
                 self.left_by(at, n, list, mv)

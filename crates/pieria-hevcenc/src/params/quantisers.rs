@@ -8,6 +8,7 @@ impl Shape {
     /// Sets how blocks are quantised and chosen for `rate`.
     pub(crate) fn steer(&mut self, rate: Rate) {
         self.deltas = !matches!(rate, Rate::Quantiser(_));
+        self.careful = self.deltas;
         self.thorough = matches!(rate, Rate::Quality { .. });
         if matches!(rate, Rate::Bits { .. }) {
             // As fine as it takes to spend them.
