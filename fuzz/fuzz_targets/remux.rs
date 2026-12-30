@@ -1,4 +1,4 @@
-//! Reads any bytes as a Matroska, MP4 or AVI file and copies its first video stream and the audio
+//! Reads any bytes as a Matroska, MP4, AVI or ASF file and copies its first video stream and the audio
 //! after it into segments at its keyframes, from the start and from its second keyframe, and
 //! writes the chunks as fMP4 and MPEG-TS where the streams allow, Dolby Vision profile 7 rewritten
 //! as profile 8.1 on the way: nothing panics, segments never
@@ -63,7 +63,7 @@ fuzz_target!(|data: &[u8]| {
         frame_rate: video.frame_rate.unwrap_or((24, 1)),
         audio_samples: audio_stream.and_then(audio_samples),
     };
-    let (mkv, movie, avi, avi_index);
+    let (mkv, movie, avi, avi_index, asf);
     let file = match report.container {
         Container::Matroska | Container::WebM => {
             let Ok(m) = pieria_mkv::read(data, &limits) else {
@@ -89,10 +89,16 @@ fuzz_target!(|data: &[u8]| {
             (avi, avi_index) = (a, i);
             File::Avi(&avi, &avi_index)
         }
+        Container::Asf => {
+            let Ok(a) = pieria_asf::read(data, &limits) else {
+                return;
+            };
+            asf = a;
+            File::Asf(&asf)
+        }
         // No index to copy from, or a file of one audio stream.
         Container::MpegTs
         | Container::MpegPs
-        | Container::Asf
         | Container::Ogg
         | Container::Flac
         | Container::Wave
