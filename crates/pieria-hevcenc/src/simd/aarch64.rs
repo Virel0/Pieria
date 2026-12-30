@@ -147,13 +147,13 @@ pub(super) fn down_bytes(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &m
 /// [`crate::inter::across_twin`] on aarch64, for samples of 10 bits.
 #[inline(always)]
 pub(super) fn across_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
-    neon!(interp::across_deep(lines, taps, width, out));
+    neon!(interp::deep::across(lines, taps, width, out));
 }
 
 /// [`crate::inter::down_twin`] on aarch64, for samples of 10 bits.
 #[inline(always)]
 pub(super) fn down_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
-    neon!(interp::down_deep(lines, taps, width, out));
+    neon!(interp::deep::down(lines, taps, width, out));
 }
 
 /// [`crate::inter::again_twin`] on aarch64.
