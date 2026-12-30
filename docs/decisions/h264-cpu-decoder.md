@@ -89,9 +89,17 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   `transcode`, `trickplay` and `black-frames` can take it as their CPU fallback.
 - **Damage:** slice data that breaks a rule stops its slice, as does a slice reaching a
   macroblock an earlier slice of the picture decoded (its row may already be filtered and read
-  by other pictures); every macroblock no slice decoded
-  is copied from the same place in the last reference picture (mid-grey without one), left out
-  of the deblocking filter, and counted. A list entry H.264 calls "no reference picture" (a
+  by other pictures); every macroblock no slice decoded is concealed, left out
+  of the deblocking filter, and counted. In a P or B picture it is predicted whole from one
+  motion (decided 2026-12-29): of those of the macroblocks around it, those the last reference
+  picture had in the same place, and none, the one that leads to where the two lines or columns
+  just outside the macroblock look most like this picture's, the boundary matching of published
+  work on concealment. Only decoded macroblocks are compared with, as one concealed from the same
+  motion would always fit. In an I picture and an MBAFF frame it is copied
+  from the same place in the last reference picture (mid-grey without one). Copying everywhere,
+  as before, left an error that lasted until the next IDR picture wherever anything moved: over
+  269 slices cut short in the tests' streams, one at a time, the squared error is half of what
+  copying left (geometric mean), less in 203 of them and at worst 2.7 times as much. A list entry H.264 calls "no reference picture" (a
   stream starting mid-way, a lost picture) predicts from the last reference picture decoded
   (mid-grey before there is one), and frames inferred for a gap in `frame_num` are filled from
   it, as the GPU path fills them. After memory management operation 5, a picture is kept with

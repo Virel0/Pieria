@@ -17,6 +17,7 @@ use crate::sample::at_depth;
 use crate::store::Stored;
 
 mod checks;
+mod conceal;
 mod job;
 mod ledger;
 mod picture;

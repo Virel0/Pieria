@@ -347,6 +347,54 @@ fn a_slice_cut_mid_residual_leaves_no_levels_behind() {
     assert_eq!((stats.damaged_slices, stats.concealed_macroblocks), (1, 15));
 }
 
+#[test]
+fn lost_macroblocks_follow_the_motion_around_them() {
+    // One slice of each stream cut to a third: a P picture's, a B picture's and a field's. The
+    // whole streams' frames tell how far off the concealed ones are, in squared differences
+    // summed over every frame. Copied from the same place in the last reference picture, the
+    // lost macroblocks leave more than ten times what is allowed here.
+    for (path, unit, allowed) in [
+        ("pieria-gpu/tests/files/pyramid-176x144.h264", 5, 1_000_000),
+        ("pieria-h264/tests/files/cavlc-main.h264", 12, 30_000),
+        ("pieria-h264/tests/files/paff-mixed.h264", 14, 80_000),
+    ] {
+        let data = std::fs::read(crates().join(path)).unwrap();
+        let mut cut = Vec::new();
+        for (i, nal) in annex_b(&data).into_iter().enumerate() {
+            cut.extend_from_slice(&[0, 0, 1]);
+            cut.extend_from_slice(if i == unit {
+                &nal[..nal.len() / 3]
+            } else {
+                nal
+            });
+        }
+        let (whole, one) = (planes(&data, 1), planes(&cut, 1));
+        assert_eq!(whole.len(), one.len(), "{path}");
+        let off: u64 = (whole.iter().zip(&one))
+            .map(|(a, b)| u64::from(a.abs_diff(*b)).pow(2))
+            .sum();
+        assert!(off > 0 && off < allowed, "{path}: {off}");
+        assert_eq!(planes(&cut, 4), one, "{path}: on four threads");
+    }
+}
+
+/// The frames of `data`, one after another, decoded on `threads` worker threads.
+fn planes(data: &[u8], threads: usize) -> Vec<u8> {
+    pieria_h264::decode_threaded(Threads::new(threads), Limits::default(), |d| {
+        let mut all = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            all.extend_from_slice(f.data);
+            Ok(())
+        };
+        for nal in annex_b(data) {
+            d.push(nal, &mut sink).unwrap();
+        }
+        d.finish(&mut sink).unwrap();
+        all
+    })
+    .unwrap()
+}
+
 /// Decodes `path` with its pictures on `threads` worker threads.
 fn decode_on(path: &Path, threads: usize) -> Result<Decoded, DecodeError> {
     decode_bytes(&std::fs::read(path).unwrap(), threads).1

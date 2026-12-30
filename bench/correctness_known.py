@@ -27,6 +27,9 @@ KNOWN = [
     ("h264-from-mkv.mp4", "decode sound", ".", HERE),
     ("pcm-dvd.mpg", "*", r"starts (80 samples|at 0\.0)|191986", HERE),
     # Files cut short or damaged.
+    ("h264-damaged.*", "*", r"pictures differ|^SSIM", HERE),
+    ("mpeg2-damaged.ts", "decode", r"pictures differ", HERE),
+    ("hevc-damaged.mkv", "*sound*", r"^(111872|30272) samples, ffmpeg (113408|31808)$", HERE),
     ("*-cut*.m[kp][v4]", "*", r"status 5: the data ends early", DECISIONS + "files-cut-short.md"),
     ("*-cut*.mp4", "copy*", r"packets, ffmpeg", DECISIONS + "files-cut-short.md"),
     ("flac-*.flac", "*", r"status 5", DECISIONS + "flac-decoder.md"),

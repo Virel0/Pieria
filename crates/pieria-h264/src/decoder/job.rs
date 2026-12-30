@@ -8,10 +8,10 @@ use pieria_core::{Error, Limits};
 use pieria_headers::h264::{Pps, SliceHeader, SliceKind as HeaderKind, Sps, Structure};
 use pieria_headers::nal::rbsp;
 
+use super::conceal;
 use crate::bits::Bits;
 use crate::frame::{Frame, Pool, Whole};
-use crate::inter;
-use crate::picture::{Current, Kind, Motion, Planes};
+use crate::picture::{Current, Motion, Planes};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
 use crate::sample::{Kept, at_depth};
@@ -154,7 +154,7 @@ impl Worker {
                 *self.coeffs = Coeffs::default();
             }
         }
-        done.concealed_macroblocks = conceal::<S>(pic, job.conceal_from.as_ref());
+        done.concealed_macroblocks = conceal::picture::<S>(job, pic);
         rows.finish(pic);
         if job.shared {
             // Only the frame holds them now, and gives their buffers back when it goes.
@@ -197,17 +197,7 @@ fn decode_slice<S: Kept>(
     coeffs: &mut Coeffs,
     rows: &mut Rows<'_>,
 ) -> bool {
-    let refs = s.refs.each_ref().map(|list| {
-        list.iter()
-            .map(|(frame, structure, long_term)| RefPic {
-                frame,
-                structure: *structure,
-                poc: frame.poc(*structure),
-                long_term: *long_term,
-            })
-            .collect()
-    });
-    let mut ctx = slice_context(job, &s.header, num, refs);
+    let mut ctx = context(job, s, num);
     let data = rbsp(s.nal.get(1..).unwrap_or_default());
     let start = usize::try_from(s.header.header_bits.saturating_sub(8)).unwrap_or(usize::MAX);
     let bits = Bits::new(&data, start);
@@ -218,6 +208,21 @@ fn decode_slice<S: Kept>(
         slice::cavlc::<S>(&mut ctx, pic, coeffs, bits, (first, rows))
     };
     result.is_err()
+}
+
+/// What slice `s`, the `num`-th of `job`'s picture, shares among its macroblocks.
+pub(super) fn context<'a>(job: &'a Job, s: &'a SliceJob, num: u32) -> Slice<'a> {
+    let refs = s.refs.each_ref().map(|list| {
+        list.iter()
+            .map(|(frame, structure, long_term)| RefPic {
+                frame,
+                structure: *structure,
+                poc: frame.poc(*structure),
+                long_term: *long_term,
+            })
+            .collect()
+    });
+    slice_context(job, &s.header, num, refs)
 }
 
 /// What a slice with header `h`, the `num`-th of `job`'s picture, shares among its
@@ -268,73 +273,4 @@ fn slice_context<'a>(
         structure: job.structure,
         mb_parity: None,
     }
-}
-
-/// Conceals every macroblock of `pic` no slice decoded: its samples from the same place in
-/// `source`, the last reference picture, or mid-grey without one. Gives how many there were.
-fn conceal<S: Kept>(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
-    let mut count = 0;
-    let from = source.map(|(s, structure)| s.view(*structure));
-    for mb in 0..pic.mbs.len() {
-        if pic.mb(mb).kind != Kind::None {
-            continue;
-        }
-        if count == 0
-            && let Some(v) = from
-        {
-            v.wait_all();
-        }
-        count += 1;
-        if pic.mbaff {
-            // A pair whose other macroblock was decoded keeps its kind, frame or field, so the
-            // two cover the pair; a pair neither decoded is concealed as frame macroblocks.
-            let w = pic.mbs_x;
-            let other = if (mb / w).is_multiple_of(2) {
-                mb + w
-            } else {
-                mb - w
-            };
-            let o = pic.mb(other);
-            let field = o.kind != Kind::None && o.field;
-            if let Some(m) = pic.mbs.get_mut(mb) {
-                m.field = field;
-            }
-        }
-        inter::no_motion(pic, mb);
-        pic.enter(mb);
-        let w = pic.planes.width;
-        // Where the macroblock's lines are: a field macroblock's are its field's.
-        let places = [pic.place(mb, w, 16), pic.place(mb, w / 2, 8)];
-        for comp in 0..3 {
-            let ((first, step), n) = match comp {
-                0 => (places[0], 16),
-                _ => (places[1], 8),
-            };
-            let base = pic.planes.base(if comp == 0 { w } else { w / 2 }, n);
-            let [y, cb, cr] = S::planes_mut(&mut pic.planes);
-            let (plane, width) = match comp {
-                0 => (y, w),
-                1 => (cb, w / 2),
-                _ => (cr, w / 2),
-            };
-            let x = first % width;
-            for row in 0..n {
-                let at = first + row * step;
-                let y = at / width;
-                let held = crate::picture::held(at, base);
-                let Some(dst) = plane.get_mut(held..held + n) else {
-                    continue;
-                };
-                let line = from.map(|f| match comp {
-                    0 => f.luma(y),
-                    c => f.chroma(c - 1, y),
-                });
-                match line.and_then(|l| l.get(x..x + n)) {
-                    Some(src) => dst.copy_from_slice(src),
-                    None => dst.fill(S::of(S::GREY)),
-                }
-            }
-        }
-    }
-    count
 }

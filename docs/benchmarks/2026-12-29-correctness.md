@@ -56,17 +56,24 @@ Since then:
   picture ffprobe shows, 157 agree, and the other three give a frame's two fields different times,
   which makes them fields (H.264, D.2.3).
 - The probe left out an AVI file's title, date and other texts.
+- Parts of an H.264 picture lost to damage were copied from the same place in the picture before, which
+  showed wherever something moved. They follow the motion around them now. Against the pictures of
+  the undamaged file, those that differ, on average:
+
+  | file | ffmpeg | Pieria before | Pieria |
+  |---|---|---|---|
+  | `h264-damaged.mkv`, 47 pictures | 19.1 dB | 21.3 dB | 26.3 dB |
+  | `h264-damaged.ts`, 35 pictures | 24.8 dB | 36.2 dB | 36.2 dB |
+  | `h264-damaged.mp4`, 23 pictures | 15.4 dB | 15.4 dB | 15.4 dB |
+
+  Of nine clips of other tests, each damaged in six ways, Pieria is ahead in seven and behind by 0.2 and
+  1.0 dB in two; before, it was behind in five, by up to 4.4 dB.
 
 ## Open
 
-By how much a viewer would notice:
-
-1. **Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
-   transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
-   Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
-2. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
-   in the last reference picture, which shows where things move. 47 of 96 pictures differ, at a PSNR
-   of 25 dB. Variant `h264-damaged.mkv`; H.264 and MPEG-2 in the other damaged files differ less.
+**Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
+transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
+Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
 
 ## Explained here
 
@@ -93,8 +100,13 @@ Neither is wrong in these:
 - **Files cut short:** Pieria leaves out a last frame that isn't whole, 26 to 40 ms of MP3, AC-3 or
   MPEG-4 Part 2; ffmpeg decodes what's there of it. Pieria gives a cut fragmented MP4 the length of
   what it holds, 2.7 s, and ffprobe the 4.1 s its header states. Sound from a program stream cut midway
-  starts one AC-3 frame earlier from Pieria.
+  starts one AC-3 frame earlier from Pieria. The same goes for a last frame that is damaged, in
+  `hevc-damaged.mkv`.
 - **An M4A file's cover and tags** aren't carried into Matroska (`docs/decisions/matroska-copy.md`).
+- **Damaged video** is made up for differently. The comparison's own figures for it (SSIM 0.91 against
+  0.99) say little, as they are against the pictures ffmpeg makes of the damaged file. Variants
+  `h264-damaged.*` and `mpeg2-damaged.ts`; against the undamaged file, see "Since then" for H.264; the
+  15 MPEG-2 pictures damaged are at 44.9 dB from Pieria and 40.3 dB from ffmpeg, on average.
 - **Damaged MP3** decodes the same, but its loud errors are clipped otherwise by the encoders.
 - **Copies of an MP4 cut at its start without encoding** hold the pictures from the keyframe before the
   cut, in both, as the pictures after it need them. Pieria keeps the sound that goes with those
