@@ -92,6 +92,44 @@ fn blocks_sums_of_differences_are_the_twins() {
 }
 
 #[test]
+fn sums_over_blocks_of_ten_bits_are_the_twins() {
+    let mut noise = Noise(61);
+    for round in 0..rounds() {
+        let n = [8, 16, 32, 64, 12][round % 5];
+        let high = 1 + noise.next() as usize % 64;
+        let strides = [(); 2].map(|()| n + noise.next() as usize % 9);
+        // The largest differences there are, or any.
+        let [a, b] = if round / 5 % 4 == 0 {
+            [vec![0; strides[0] * 64], vec![1023; strides[1] * 64]]
+        } else {
+            strides.map(|stride| samples(&mut noise, stride * 64, 10))
+        };
+        let [from, other] = [
+            Lines::from(&a, strides[0], [0; 2]),
+            Lines::from(&b, strides[1], [0; 2]),
+        ];
+        let whole = pixels::sad_twin(from, other, [n, high], u64::MAX);
+        for most in [u64::MAX, u64::from(whole), u64::from(whole) / 2, 0] {
+            let wanted = pixels::sad_twin(from, other, [n, high], most);
+            for at in sets() {
+                let sum = sad_deep(at, from, other, [n, high], most);
+                assert_eq!(sum, wanted, "{n}x{high} up to {most}, {at:?}");
+            }
+        }
+        let n = if n == 12 { 4 } else { n };
+        let wanted: u64 = (0..n * n)
+            .map(|i| {
+                i64::from(a[i / n * strides[0] + i % n]) - i64::from(b[i / n * strides[1] + i % n])
+            })
+            .map(|d| (d * d) as u64)
+            .sum();
+        for at in sets() {
+            assert_eq!(squares_deep(at, from, other, n), wanted, "{n}, {at:?}");
+        }
+    }
+}
+
+#[test]
 fn sample_offsets_are_the_twins() {
     let mut noise = Noise(41);
     for round in 0..rounds() {

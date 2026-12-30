@@ -1,20 +1,21 @@
 //! aarch64: NEON, which every aarch64 processor has; checked for at run time all the same.
 
 use std::arch::aarch64::{
-    int16x8_t, uint16x8_t, vabsq_s16, vaddq_s16, vaddvq_u32, vdupq_n_s16, vdupq_n_u32, vld1_u8,
-    vld1q_s16, vld1q_u16, vmaxq_s16, vmovl_u8, vpadalq_u16, vreinterpretq_s16_s64,
-    vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s32, vreinterpretq_u16_s16,
-    vrhaddq_u16, vst1q_u16, vsubq_s16, vsubq_u16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16,
-    vtrn2q_s32, vtrn2q_s64,
+    int16x8_t, vabsq_s16, vaddq_s16, vaddvq_u32, vdupq_n_s16, vdupq_n_u32, vld1q_s16, vmaxq_s16,
+    vpadalq_u16, vreinterpretq_s16_s64, vreinterpretq_s16_u16, vreinterpretq_s32_s16,
+    vreinterpretq_s64_s32, vreinterpretq_u16_s16, vst1q_u16, vsubq_s16, vtrn1q_s16, vtrn1q_s32,
+    vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
 };
 
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
 
+mod blocks;
 mod interp;
 mod inverse;
 mod levels;
 mod offsets;
+mod rows;
 mod transform;
 
 /// Calls a function compiled for NEON.
@@ -36,21 +37,41 @@ pub(super) fn hadamard(block: &[[i16; 8]; 8]) -> u32 {
 /// [`crate::pixels::left_twin`] on aarch64, for bytes.
 #[inline(always)]
 pub(super) fn left_bytes(source: Lines<'_, u8>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
-    #[target_feature(enable = "neon")]
-    fn left(source: Lines<'_, u8>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
-        left_by(source, means, n, |eight| bytes(eight))
-    }
-    neon!(left(source, means, n))
+    neon!(blocks::left(source, means, n, |eight| blocks::bytes(eight)))
 }
 
 /// [`crate::pixels::left_twin`] on aarch64, for samples of two bytes.
 #[inline(always)]
 pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
-    #[target_feature(enable = "neon")]
-    fn left(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
-        left_by(source, means, n, |eight| words(eight))
-    }
-    neon!(left(source, means, n))
+    neon!(blocks::left(source, means, n, |eight| blocks::words(eight)))
+}
+
+/// [`crate::pixels::sad_twin`] on aarch64, for bytes.
+#[inline(always)]
+pub(super) fn sad(a: Lines<'_, u8>, b: Lines<'_, u8>, size: [usize; 2], most: u64) -> u32 {
+    neon!(blocks::sad(a, b, size, most))
+}
+
+/// [`crate::pixels::sad_twin`] on aarch64, for samples of two bytes.
+#[inline(always)]
+pub(super) fn sad_deep(a: Lines<'_, u16>, b: Lines<'_, u16>, size: [usize; 2], most: u64) -> u32 {
+    neon!(blocks::sad_deep(a, b, size, most))
+}
+
+/// [`crate::pixels::squares_twin`] on aarch64, for bytes.
+#[inline(always)]
+pub(super) fn squares(from: Lines<'_, u8>, other: Lines<'_, u16>, n: usize) -> u64 {
+    neon!(blocks::squares(from, other, n, |eight| blocks::bytes(
+        eight
+    )))
+}
+
+/// [`crate::pixels::squares_twin`] on aarch64, for samples of two bytes.
+#[inline(always)]
+pub(super) fn squares_deep(from: Lines<'_, u16>, other: Lines<'_, u16>, n: usize) -> u64 {
+    neon!(blocks::squares(from, other, n, |eight| blocks::words(
+        eight
+    )))
 }
 
 /// [`crate::transform::forward_twin`] on aarch64, for blocks of 8, 16 and 32, or with `step`
@@ -180,7 +201,7 @@ fn turned([a, b, c, d, e, f, g, h]: [int16x8_t; 8]) -> [int16x8_t; 8] {
 fn square(block: &[u16], n: usize, at: usize) -> [int16x8_t; 8] {
     std::array::from_fn(
         |k| match block.get(at + k * n..).and_then(<[u16]>::first_chunk) {
-            Some(line) => vreinterpretq_s16_u16(words(line)),
+            Some(line) => vreinterpretq_s16_u16(blocks::words(line)),
             None => vdupq_n_s16(0),
         },
     )
@@ -243,50 +264,4 @@ fn sum_of(lines: [int16x8_t; 8]) -> u32 {
         sum = vpadalq_u16(sum, vreinterpretq_u16_s16(larger));
     }
     2 * vaddvq_u32(sum)
-}
-
-/// Eight samples of two bytes.
-#[inline]
-#[target_feature(enable = "neon")]
-fn words(from: &[u16; 8]) -> uint16x8_t {
-    // SAFETY: the array holds the 8 numbers read.
-    unsafe { vld1q_u16(from.as_ptr()) }
-}
-
-/// Eight bytes as 16-bit numbers.
-#[inline]
-#[target_feature(enable = "neon")]
-fn bytes(from: &[u8; 8]) -> uint16x8_t {
-    // SAFETY: the array holds the 8 bytes read.
-    vmovl_u8(unsafe { vld1_u8(from.as_ptr()) })
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-fn left_by<S: Copy>(
-    source: Lines<'_, S>,
-    [a, b]: [Lines<'_, u16>; 2],
-    n: usize,
-    sample: impl Fn(&[S; 8]) -> uint16x8_t,
-) -> [u32; 2] {
-    let one = a.same(b);
-    let (mut sum, mut most) = (0, 0);
-    for y in (0..n).step_by(8) {
-        let (source, a) = (source.eight(y, n), a.eight(y, n));
-        let b = if one { a } else { b.eight(y, n) };
-        for x in 0..n / 8 {
-            let mut lines = [vdupq_n_s16(0); 8];
-            let from = source.iter().zip(a.iter().zip(&b));
-            for (to, (source, (a, b))) in lines.iter_mut().zip(from) {
-                if let (Some(source), Some(a), Some(b)) = (source.get(x), a.get(x), b.get(x)) {
-                    let mean = vrhaddq_u16(words(a), words(b));
-                    *to = vreinterpretq_s16_u16(vsubq_u16(sample(source), mean));
-                }
-            }
-            let part = sum_of(lines);
-            sum += part;
-            most = most.max(part);
-        }
-    }
-    [sum, most]
 }

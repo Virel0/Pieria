@@ -106,6 +106,12 @@ fn blocks(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
         let most = (how >> 5 != 0).then(|| u64::from(sample()) << (how >> 5));
         let most = most.unwrap_or(u64::MAX);
         same(|at| kernels::sad_block(at, [&a, &b], [n, wide], [n, high], most));
+        // The same samples as ones of 10 bits, each with two bits more.
+        let [a, b] = [a, b].map(|v| {
+            let deep = v.iter().map(|&v| u16::from(v) << 2 | u16::from(v >> 6));
+            deep.collect::<Vec<u16>>()
+        });
+        same(|at| kernels::sad_deep(at, [&a, &b], [n, wide], [n, high], most));
         return;
     }
     let mut words = |count: usize| -> Vec<u16> {
@@ -114,10 +120,11 @@ fn blocks(what: u8, how: u8, mut sample: impl FnMut() -> u8) {
     };
     let (source, a, b) = (words(n * n), words(wide * n), words(wide * n));
     same(|at| kernels::left_deep(at, &source, [&a, &b], wide, n));
+    let small = if how >> 5 == 0 { 4 } else { n };
+    same(|at| kernels::squares_deep(at, &source, &a, small));
     let source: Vec<u8> = source.iter().map(|&v| v as u8).collect();
     let [a, b] = [a, b].map(|v| v.iter().map(|&v| v & 255).collect::<Vec<u16>>());
     same(|at| kernels::left(at, &source, [&a, &b], wide, n));
-    let small = if how >> 5 == 0 { 4 } else { n };
     same(|at| kernels::squares(at, &source, &a, small));
 }
 

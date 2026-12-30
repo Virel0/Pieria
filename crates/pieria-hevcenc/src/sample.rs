@@ -2,7 +2,7 @@
 
 use std::fmt::Debug;
 
-use crate::pixels::{Lines, apart_twin, sad_twin, squares_twin};
+use crate::pixels::{Lines, apart_twin};
 use crate::sao::{offset_twin, sorted_twin};
 use crate::simd::{self, Level};
 
@@ -21,12 +21,12 @@ pub(crate) trait Sample:
     fn write(self, depth: u32, out: &mut Vec<u8>);
     /// The sum of the absolute differences of two lines, as long as the shorter.
     fn apart(at: Level, a: &[Self], b: &[Self]) -> u32;
-    /// [`sad_twin`]: the sum of the absolute differences of two blocks, or any past `most`.
+    /// [`crate::pixels::sad_twin`]: the sum of the absolute differences of two blocks, or any past `most`.
     fn sad(at: Level, a: Lines<'_, Self>, b: Lines<'_, Self>, size: [usize; 2], most: u64) -> u32;
     /// [`crate::pixels::left_twin`]: what the mean of two predictions leaves, after a Hadamard
     /// transform.
     fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2];
-    /// [`squares_twin`]: the sum of squared differences of two blocks.
+    /// [`crate::pixels::squares_twin`]: the sum of squared differences of two blocks.
     fn squares(at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64;
     /// [`sorted_twin`]: a line's samples in each category of the sample adaptive offset.
     fn sorted(at: Level, source: &[Self], line: &[Self], sides: [&[Self]; 2]) -> [[i32; 2]; 4];
@@ -138,8 +138,8 @@ impl Sample for u16 {
     }
 
     #[inline(always)]
-    fn sad(_at: Level, a: Lines<'_, Self>, b: Lines<'_, Self>, size: [usize; 2], most: u64) -> u32 {
-        sad_twin(a, b, size, most)
+    fn sad(at: Level, a: Lines<'_, Self>, b: Lines<'_, Self>, size: [usize; 2], most: u64) -> u32 {
+        simd::sad_deep(at, a, b, size, most)
     }
 
     #[inline(always)]
@@ -148,8 +148,8 @@ impl Sample for u16 {
     }
 
     #[inline(always)]
-    fn squares(_at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64 {
-        squares_twin(from, other, n)
+    fn squares(at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64 {
+        simd::squares_deep(at, from, other, n)
     }
 
     #[inline(always)]
