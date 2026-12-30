@@ -117,7 +117,7 @@ it always has. A host picks one of two counts, or its own:
   (`av1-cpu-path.md`). `pieria_vp9::default_threads` gives VP9's where no GPU decodes it, at
   most 12 (decided 2026-12-29; 8 before), and 8 in `trickplay` and `black-frames`
   (`vp9-cpu-path.md`). `pieria_vp8::default_threads` gives VP8's, always on the processor, at
-  most 8 (`vp8-decoder.md`).
+  most 14 (`vp8-decoder.md`).
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
