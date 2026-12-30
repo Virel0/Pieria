@@ -16,7 +16,7 @@ pub(crate) fn luma_horizontal(src: Src<'_>, r0: usize, wh: (usize, usize), out: 
         return aarch64::luma_horizontal(src, r0, wh, out);
     }
     #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
+    if x86::has_ssse3() {
         return x86::luma_horizontal(src, r0, wh, out);
     }
     interp::horizontal_twin(src, r0, wh, out);
@@ -30,7 +30,7 @@ pub(crate) fn luma_vertical(src: Src<'_>, c0: usize, wh: (usize, usize), out: &m
         return aarch64::luma_vertical(src, c0, wh, out);
     }
     #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
+    if x86::has_ssse3() {
         return x86::luma_vertical(src, c0, wh, out);
     }
     interp::vertical_twin(src, c0, wh, out);
@@ -43,7 +43,7 @@ pub(crate) fn luma_centre(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256])
         return aarch64::luma_centre(src, wh, out);
     }
     #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
+    if x86::has_ssse3() {
         return x86::luma_centre(src, wh, out);
     }
     interp::centre_twin(src, wh, out);
@@ -72,7 +72,7 @@ pub(crate) fn luma_quarter(
     out: &mut [u8; 256],
 ) {
     #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
+    if x86::has_ssse3() {
         return x86::luma_quarter(src, fractions, wh, out);
     }
     interp::quarter(src, fractions, wh, out);
@@ -109,7 +109,7 @@ pub(crate) fn chroma_pair(
     out: [&mut [u8; 64]; 2],
 ) {
     #[cfg(target_arch = "x86_64")]
-    if x86::has_sse2() {
+    if x86::has_ssse3() {
         return x86::chroma_pair(srcs, eighths, wh, out);
     }
     for (src, out) in srcs.into_iter().zip(out) {

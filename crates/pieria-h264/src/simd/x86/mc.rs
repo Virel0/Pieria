@@ -1,11 +1,14 @@
-//! Inter prediction's interpolation with SSE2 ([`crate::simd`] says how each is exact).
+//! Inter prediction's interpolation ([`crate::simd`] says how each is exact): the luma filters
+//! with SSSE3, whose byte shuffle lays a row's samples out in pairs and whose
+//! `_mm_maddubs_epi16` multiplies each pair by its two taps and adds; the rest with SSE2.
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_add_epi32, _mm_avg_epu8, _mm_cvtsi128_si32, _mm_loadu_si128,
-    _mm_madd_epi16, _mm_mullo_epi16, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32,
-    _mm_srli_epi16, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    _mm_madd_epi16, _mm_maddubs_epi16, _mm_mullo_epi16, _mm_packs_epi32, _mm_packus_epi16,
+    _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8, _mm_setzero_si128,
+    _mm_shuffle_epi8, _mm_srai_epi16, _mm_srai_epi32, _mm_srli_epi16, _mm_srli_si128,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8,
+    _mm_unpacklo_epi16, _mm_unpacklo_epi64,
 };
 
 use super::deblock::reg;
@@ -60,10 +63,10 @@ fn horizontal<const M: u8>(src: Src<'_>, r0: usize, wh: (usize, usize), out: &mu
         origin: src.at(r0, 0),
         ..src
     };
-    // SAFETY: the kernel needs SSE2, which `has_sse2` said the processor has before the caller
+    // SAFETY: the kernel needs SSSE3, which `has_ssse3` said the processor has before the caller
     // came here.
     unsafe {
-        sized!(luma_horizontal_sse2, M, (src, wh, out), (16, 8, 4, true));
+        sized!(luma_horizontal_ssse3, M, (src, wh, out), (16, 8, 4, true));
     }
 }
 
@@ -75,7 +78,7 @@ fn vertical<const M: u8>(src: Src<'_>, c0: usize, wh: (usize, usize), out: &mut 
     };
     // SAFETY: as for `horizontal`.
     unsafe {
-        sized!(luma_vertical_sse2, M, (src, wh, out), (21, 13, 9, false));
+        sized!(luma_vertical_ssse3, M, (src, wh, out), (21, 13, 9, false));
     }
 }
 
@@ -83,7 +86,7 @@ fn vertical<const M: u8>(src: Src<'_>, c0: usize, wh: (usize, usize), out: &mut 
 fn centre<const M: u8>(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
     // SAFETY: as for `horizontal`.
     unsafe {
-        sized!(luma_centre_sse2, M, (src, wh, out), (21, 13, 9, true));
+        sized!(luma_centre_ssse3, M, (src, wh, out), (21, 13, 9, true));
     }
 }
 
@@ -143,7 +146,8 @@ pub(in crate::simd) fn luma_quarter(
 
 /// [`crate::simd::average`] on x86-64.
 pub(in crate::simd) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)) {
-    // SAFETY: as for `luma_horizontal`.
+    // SAFETY: the kernel needs SSE2, which `has_sse2` said the processor has before the caller
+    // came here.
     unsafe {
         match wh.0 {
             16 => average_sse2::<16>(out, other, wh.1),
@@ -160,7 +164,7 @@ pub(in crate::simd) fn chroma_bilinear(
     wh: (usize, usize),
     out: &mut [u8; 64],
 ) {
-    // SAFETY: as for `luma_horizontal`.
+    // SAFETY: as for `average`.
     unsafe {
         match wh.0 {
             8 => chroma_bilinear_sse2::<8>(src, weights, wh.1, out),
@@ -211,53 +215,45 @@ pub(super) fn store<const W: usize>(row: &mut [u8], v: __m128i) {
     }
 }
 
-/// The 6-tap sums (8-241) `a - 5b + 20c + 20d - 5e + f` of six vectors of 16-bit samples, lane
-/// by lane: `5 (4 (c + d) - (b + e)) + a + f`. Samples are bytes, so every sum fits 16 bits.
+/// The 6-tap sums (8-241) `a - 5b + 20c + 20d - 5e + f` of 8 lanes from its samples in pairs of
+/// bytes: `a` and `f`, `b` and `e`, `c` and `d` side by side. A pair's products add to at most
+/// 10,200 and at least -2,550, so nothing saturates, and every sum fits 16 bits.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn sum6(v: [__m128i; 6]) -> __m128i {
-    let [a, b, c, d, e, f] = v;
-    let t = _mm_sub_epi16(
-        _mm_slli_epi16::<2>(_mm_add_epi16(c, d)),
-        _mm_add_epi16(b, e),
-    );
-    let five_t = _mm_add_epi16(_mm_slli_epi16::<2>(t), t);
-    _mm_add_epi16(five_t, _mm_add_epi16(a, f))
+#[target_feature(enable = "ssse3")]
+fn sum6([af, be, cd]: [__m128i; 3]) -> __m128i {
+    let ends = _mm_maddubs_epi16(af, _mm_set1_epi8(1));
+    let next = _mm_maddubs_epi16(be, _mm_set1_epi8(-5));
+    let inner = _mm_maddubs_epi16(cd, _mm_set1_epi8(20));
+    _mm_add_epi16(_mm_add_epi16(ends, next), inner)
 }
 
-/// The 6-tap sums along a row of the 8 samples from the low 13 bytes of `v`, unrounded, and the
-/// whole samples before each and after each.
+/// The 6-tap sums along a row of the 8 samples from the low 13 bytes of `v`, unrounded.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn row_sums(v: __m128i) -> [__m128i; 3] {
-    let z = _mm_setzero_si128();
-    let before = _mm_unpacklo_epi8(_mm_srli_si128::<2>(v), z);
-    let after = _mm_unpacklo_epi8(_mm_srli_si128::<3>(v), z);
-    let sums = sum6([
-        _mm_unpacklo_epi8(v, z),
-        _mm_unpacklo_epi8(_mm_srli_si128::<1>(v), z),
-        before,
-        after,
-        _mm_unpacklo_epi8(_mm_srli_si128::<4>(v), z),
-        _mm_unpacklo_epi8(_mm_srli_si128::<5>(v), z),
-    ]);
-    [sums, before, after]
+#[target_feature(enable = "ssse3")]
+fn row_sums(v: __m128i) -> __m128i {
+    let af = _mm_setr_epi8(0, 5, 1, 6, 2, 7, 3, 8, 4, 9, 5, 10, 6, 11, 7, 12);
+    let be = _mm_setr_epi8(1, 4, 2, 5, 3, 6, 4, 7, 5, 8, 6, 9, 7, 10, 8, 11);
+    let cd = _mm_setr_epi8(2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10);
+    sum6([
+        _mm_shuffle_epi8(v, af),
+        _mm_shuffle_epi8(v, be),
+        _mm_shuffle_epi8(v, cd),
+    ])
 }
 
 /// Stores a row of a block: the half samples of the sums `half` (8 lanes and the 8 after),
-/// averaged as `M` says with the whole samples `before` or `after` them, or with the row's own.
+/// averaged as `M` says with the whole sample `before` or `after` each, or with the row's own.
 #[inline]
-#[target_feature(enable = "sse2")]
+#[target_feature(enable = "ssse3")]
 fn put<const W: usize, const M: u8>(
     row: &mut [u8; 16],
-    half: [__m128i; 2],
-    [before, after]: [[__m128i; 2]; 2],
+    [low, high]: [__m128i; 2],
+    [before, after]: [__m128i; 2],
 ) {
-    let pack = |[low, high]: [__m128i; 2]| _mm_packus_epi16(low, high);
-    let v = pack([round5(half[0]), round5(half[1])]);
+    let v = _mm_packus_epi16(round5(low), round5(high));
     let v = match M {
-        BEFORE => _mm_avg_epu8(v, pack(before)),
-        AFTER => _mm_avg_epu8(v, pack(after)),
+        BEFORE => _mm_avg_epu8(v, before),
+        AFTER => _mm_avg_epu8(v, after),
         OVER => _mm_avg_epu8(v, reg(row)),
         _ => v,
     };
@@ -272,55 +268,76 @@ fn round5(sum: __m128i) -> __m128i {
     _mm_srai_epi16::<5>(_mm_add_epi16(sum, _mm_set1_epi16(16)))
 }
 
-/// [`luma_horizontal`] with SSE2: 8 samples of a row from 16 bytes, twice for 16.
+/// Row `i` of `rows`: its first 16 samples and, for a block 16 wide, the 16 from its ninth.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_horizontal_sse2<const W: usize, const H: usize, const M: u8>(
+fn both<const W: usize>(rows: &mut impl Rows, i: usize) -> [__m128i; 2] {
+    let low = reg(&rows.low(i));
+    [low, if W >= 16 { reg(&rows.high()) } else { low }]
+}
+
+/// The 6-tap sums along a row [`both`] gave: of its first 8 samples and, for a block 16 wide,
+/// of the 8 after.
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn row_sums_of<const W: usize>([low, high]: [__m128i; 2]) -> [__m128i; 2] {
+    let sums = row_sums(low);
+    [sums, if W >= 16 { row_sums(high) } else { sums }]
+}
+
+/// [`luma_horizontal`] with SSSE3: 8 samples of a row from 16 bytes, twice for 16.
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn luma_horizontal_ssse3<const W: usize, const H: usize, const M: u8>(
     mut rows: impl Rows,
     h: usize,
     out: &mut [u8; 256],
 ) {
     let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
     for (i, o) in block.enumerate() {
-        let [[low, b0, a0], [high, b1, a1]] = row_sums_of::<W>(&mut rows, i);
-        put::<W, M>(o, [low, high], [[b0, b1], [a0, a1]]);
+        let row = both::<W>(&mut rows, i);
+        let [low, high] = row;
+        let whole = [
+            _mm_unpacklo_epi64(_mm_srli_si128::<2>(low), _mm_srli_si128::<2>(high)),
+            _mm_unpacklo_epi64(_mm_srli_si128::<3>(low), _mm_srli_si128::<3>(high)),
+        ];
+        put::<W, M>(o, row_sums_of::<W>(row), whole);
     }
 }
 
-/// Both halves of a row's 16 samples widened to 16 bits.
+/// [`luma_vertical`] with SSSE3: six rows' samples in pairs, two rows to a pair, each half summed
+/// down. Five of the six rows are the row above's.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn widen(v: __m128i) -> [__m128i; 2] {
-    let z = _mm_setzero_si128();
-    [_mm_unpacklo_epi8(v, z), _mm_unpackhi_epi8(v, z)]
-}
-
-/// [`luma_vertical`] with SSE2: 16 samples of six rows widened, each half summed down. Five
-/// of the six rows are the row above's, kept widened from one row to the next.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn luma_vertical_sse2<const W: usize, const H: usize, const M: u8>(
+#[target_feature(enable = "ssse3")]
+fn luma_vertical_ssse3<const W: usize, const H: usize, const M: u8>(
     mut rows: impl Rows,
     h: usize,
     out: &mut [u8; 256],
 ) {
-    let z = [_mm_setzero_si128(); 2];
+    let z = _mm_setzero_si128();
     let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
     for (i, held) in [&mut b, &mut c, &mut d, &mut e, &mut f]
         .into_iter()
         .enumerate()
     {
-        *held = widen(reg(&rows.low(i)));
+        *held = reg(&rows.low(i));
     }
     let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
     for (i, o) in block.enumerate() {
         let a = b;
         [b, c, d, e] = [c, d, e, f];
-        f = widen(reg(&rows.low(5 + i)));
-        let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
-        let low = sum6([al, bl, cl, dl, el, fl]);
+        f = reg(&rows.low(5 + i));
+        let low = sum6([
+            _mm_unpacklo_epi8(a, f),
+            _mm_unpacklo_epi8(b, e),
+            _mm_unpacklo_epi8(c, d),
+        ]);
         let high = if W >= 16 {
-            sum6([ah, bh, ch, dh, eh, fh])
+            sum6([
+                _mm_unpackhi_epi8(a, f),
+                _mm_unpackhi_epi8(b, e),
+                _mm_unpackhi_epi8(c, d),
+            ])
         } else {
             low
         };
@@ -358,23 +375,11 @@ fn centre8([a, b, c, d, e, f]: [__m128i; 6]) -> __m128i {
     _mm_packs_epi32(low, high)
 }
 
-/// The 6-tap sums along row `i` of its first 8 samples and, for a block 16 wide, of the 8 after.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn row_sums_of<const W: usize>(rows: &mut impl Rows, i: usize) -> [[__m128i; 3]; 2] {
-    let low = row_sums(reg(&rows.low(i)));
-    if W >= 16 {
-        [low, row_sums(reg(&rows.high()))]
-    } else {
-        [low, low]
-    }
-}
-
-/// [`luma_centre`] with SSE2: the row sums of each row of `src`, and the sums down six of
+/// [`luma_centre`] with SSSE3: the row sums of each row of `src`, and the sums down six of
 /// them, five of which are the row above's, kept from one row to the next.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn luma_centre_sse2<const W: usize, const H: usize, const M: u8>(
+#[target_feature(enable = "ssse3")]
+fn luma_centre_ssse3<const W: usize, const H: usize, const M: u8>(
     mut rows: impl Rows,
     h: usize,
     out: &mut [u8; 256],
@@ -385,13 +390,13 @@ fn luma_centre_sse2<const W: usize, const H: usize, const M: u8>(
         .into_iter()
         .enumerate()
     {
-        *held = row_sums_of::<W>(&mut rows, i).map(|[sums, ..]| sums);
+        *held = row_sums_of::<W>(both::<W>(&mut rows, i));
     }
     let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
     for (i, o) in block.enumerate() {
         let a = b;
         [b, c, d, e] = [c, d, e, f];
-        f = row_sums_of::<W>(&mut rows, 5 + i).map(|[sums, ..]| sums);
+        f = row_sums_of::<W>(both::<W>(&mut rows, 5 + i));
         let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
         let l = centre8([al, bl, cl, dl, el, fl]);
         let hi = if W >= 16 {

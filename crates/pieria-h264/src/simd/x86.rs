@@ -1,4 +1,5 @@
-//! x86-64: SSE2, which every x86-64 processor has; checked for at run time all the same.
+//! x86-64: SSE2, which every x86-64 processor has, checked for at run time all the same, and
+//! SSSE3 for inter prediction's filters.
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi32, _mm_adds_epi16, _mm_cvtsi64_si128, _mm_loadl_epi64, _mm_loadu_si128,
@@ -28,6 +29,11 @@ pub(super) use weighted::put_mixed;
 /// Whether the processor has SSE2.
 pub(super) fn has_sse2() -> bool {
     std::arch::is_x86_feature_detected!("sse2")
+}
+
+/// Whether the processor has SSSE3.
+pub(super) fn has_ssse3() -> bool {
+    std::arch::is_x86_feature_detected!("ssse3")
 }
 
 /// [`super::rows_to_lanes`] on x86-64.
