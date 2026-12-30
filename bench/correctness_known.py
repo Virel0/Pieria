@@ -9,6 +9,8 @@ DECISIONS, SEEN = "docs/decisions/", "docs/observations/"
 HERE = "docs/benchmarks/2026-12-29-correctness.md"
 # Their second channel differs, so whatever is made from their sound does too.
 VORBIS = ("vorbis.*", "tags.ogg", "vp9-vorbis.webm")
+# MP4 files with something cut from their start without encoding.
+CUT = ("film-h264.mp4", "film-hevc.mp4", "h264-edit-cut.mp4", "h264-negative.mp4", "text-mov-edit.mp4")
 
 # Variant and job as shell patterns, what was said as a regular expression, and where it's explained.
 KNOWN = [
@@ -26,10 +28,29 @@ KNOWN = [
     ("*.mp4", "decode sound", r"^19(3024|2000) samples, ffmpeg 19(3536|2512)$", SEEN + "audio-decoding.md"),
     ("h264-from-mkv.mp4", "decode sound", ".", HERE),
     ("pcm-dvd.mpg", "*", r"starts (80 samples|at 0\.0)|191986", HERE),
+    # What an edit list cuts.
+    *((name, "decode", r"pictures, ffmpeg|pictures differ|pictures off", DECISIONS + "gpu-decode-containers.md")
+      for name in CUT),
+    *((name, "keyframes", r"keyframes", HERE) for name in CUT),
+    *((name, "copy to *", r"(pts|dts|duration) differs|packets, ffmpeg", HERE) for name in CUT),
+    *((name, "transcode to *", r"^sound starts -0\.054[67]\d* s after the picture, ffmpeg -0\.0213", HERE)
+      for name in CUT),
+    ("text-mov-edit.mp4", "probe", r"duration 3\.75|bit_rate", HERE),
+    ("h264-gap.mkv", "sound from 1.7 s", r"at best", HERE),
+    ("heaacv2.m4a", "sound from 1.7 s", r"at best", HERE),
+    ("cover.m4a", "copy to Matroska", r"only in ffmpeg's", DECISIONS + "matroska-copy.md"),
+    ("film-mpeg2.mpg", "transcode to *", r"^sound starts -1\.02\d* s after the picture, ffmpeg -0\.98", HERE),
     # Files cut short or damaged.
     ("h264-damaged.*", "*", r"pictures differ|^SSIM", HERE),
     ("mpeg2-damaged.ts", "decode", r"pictures differ", HERE),
     ("hevc-damaged.mkv", "*sound*", r"^(111872|30272) samples, ffmpeg (113408|31808)$", HERE),
+    ("h264-cut.ts", "decode", r"^1 of \d+ pictures differ", HERE),
+    ("h264-cut-fragmented.mp4", "probe", r"duration|bit_rate", HERE),
+    ("mpeg4-cut.avi", "transcode*", r"^62 pictures, ffmpeg 63$", HERE),
+    ("mpeg2-cut.mpg", "decode", r"PSNR 49 dB", HERE),
+    ("mpeg2-cut.mpg", "*sound*", r"^(84480|2880) samples, ffmpeg (86016|4416)$", HERE),
+    ("mp3-cut.mp3", "*", r"^(104879|29909|114155) samples, ffmpeg", HERE),
+    ("mp3-damaged.mp3", "convert to *", r"from the source, ffmpeg", HERE),
     ("*-cut*.m[kp][v4]", "*", r"status 5: the data ends early", DECISIONS + "files-cut-short.md"),
     ("*-cut*.mp4", "copy*", r"packets, ffmpeg", DECISIONS + "files-cut-short.md"),
     ("flac-*.flac", "*", r"status 5", DECISIONS + "flac-decoder.md"),

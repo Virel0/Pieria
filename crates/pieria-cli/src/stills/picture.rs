@@ -4,6 +4,7 @@
 
 use pieria_gpu::decode::Frame;
 use pieria_mpeg2::Picture;
+use pieria_scale::Turn;
 
 /// A picture lent by a decoder.
 #[derive(Clone, Copy)]
@@ -20,6 +21,25 @@ pub(crate) struct Planes {
     pub(crate) cb: Vec<u8>,
     pub(crate) cr: Vec<u8>,
     pub(crate) chroma_size: (usize, usize),
+}
+
+impl Planes {
+    /// The same picture turned by `turn`, if there's one.
+    pub(crate) fn turned(self, turn: Option<Turn>) -> Self {
+        let Some(turn) = turn else { return self };
+        let plane = |from: &[u8], (width, height): (usize, usize)| {
+            let mut to = vec![0; from.len()];
+            turn.plane::<1>((from, width), [width, height], &mut to);
+            to
+        };
+        Self {
+            luma: plane(&self.luma, self.size),
+            size: turn.sides(self.size.into()).into(),
+            cb: plane(&self.cb, self.chroma_size),
+            cr: plane(&self.cr, self.chroma_size),
+            chroma_size: turn.sides(self.chroma_size.into()).into(),
+        }
+    }
 }
 
 impl View<'_> {

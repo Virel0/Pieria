@@ -214,3 +214,8 @@ blackframe_windows h264-open-gop-96x64.mkv '0 8' '1.2 5' '2.9 3' '3.3 4' \
   > h264-open-gop-96x64.blackframe
 blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe
 blackframe_all vp9-share-256x144.webm > vp9-share-256x144.blackframe
+
+# The share file to be shown a quarter turn counterclockwise, which ffmpeg turns before it measures.
+# shellcheck disable=SC2086
+ffmpeg $quiet -display_rotation 90 -i h264-share-96x64.mkv -c copy h264-share-turned-96x64.mkv
+blackframe_windows h264-share-turned-96x64.mkv '0 12' '2.3 5' > h264-share-turned-96x64.blackframe

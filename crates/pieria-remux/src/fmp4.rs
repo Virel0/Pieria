@@ -23,6 +23,8 @@ const AUDIO_ID: u32 = 2;
 #[derive(Debug)]
 pub struct Fmp4 {
     tracks: Vec<TrackSetup>,
+    /// The video's display matrix.
+    matrix: [i32; 9],
     /// Each track's clock in the source and in the output: video, then audio.
     clocks: [(Clock, u32); 2],
     /// How far every time moves, in nanoseconds: Melete's copies start their timeline 10 s on.
@@ -83,6 +85,7 @@ impl Fmp4 {
         }
         Ok(Self {
             tracks: setups,
+            matrix: display_matrix((source, file), streams.video, limits)?,
             clocks: [
                 (video_clock, video_out),
                 (audio_clock.unwrap_or(video_clock), audio_out),
@@ -130,7 +133,7 @@ impl Fmp4 {
 
     /// The init segment.
     pub fn init(&self) -> Result<Vec<u8>, Error> {
-        pieria_fmp4::init_segment(&self.tracks)
+        pieria_fmp4::init_segment_shown(&self.tracks, &[self.matrix])
     }
 
     /// The fragment for `chunk`.
@@ -471,6 +474,28 @@ fn mp4_audio(codec: &Codec, entry: &pieria_mp4::Entry) -> Result<AudioCodec, Err
         },
         _ => return Err(unsupported("copying audio fMP4 can't carry")),
     })
+}
+
+/// The matrix to show `video`'s pictures with: an MP4 file's own, as ffmpeg's copies keep it, or
+/// one that turns them as the probe says.
+fn display_matrix<S: Source + ?Sized>(
+    (source, file): (&S, &File<'_>),
+    video: &Stream,
+    limits: &Limits,
+) -> Result<[i32; 9], Error> {
+    let (rotation, mirrored) = match &video.details {
+        Details::Video(v) => (v.rotation.unwrap_or(0), v.mirrored),
+        _ => (0, false),
+    };
+    let own = match file {
+        // Nothing to read again where the probe found it shows them as they're stored.
+        File::Mp4(_) if rotation != 0 || mirrored => pieria_mp4::displayed(source, limits)?
+            .into_iter()
+            .find(|m| u64::from(m.track) == video.id)
+            .map(|m| m.values),
+        _ => None,
+    };
+    Ok(own.unwrap_or_else(|| pieria_mp4::turning(f64::from(rotation), mirrored)))
 }
 
 #[cfg(test)]

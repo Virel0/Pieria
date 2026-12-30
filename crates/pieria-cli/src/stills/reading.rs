@@ -11,10 +11,12 @@ use pieria_mkv::Matroska;
 use pieria_mp4::Movie;
 use pieria_probe::{Container, Details, Stream};
 use pieria_remux::{Elementary, Shown, ShownOrder};
+use pieria_scale::Turn;
 use pieria_ts::TransportStream;
 use pieria_ts::ps::{Picture, ProgramStream, each_picture, each_picture_from};
 
 use crate::gpu_decode::cpu::deep;
+use crate::transcode::turning::{sides, turn};
 use crate::{Failure, failure, open};
 
 mod avi;
@@ -67,8 +69,10 @@ pub(crate) struct Opened {
     /// transport or program stream the video stream's own first presentation time
     /// (`docs/observations/stills.md`).
     pub(crate) origin_ns: i64,
-    /// The width and height of the pictures.
+    /// The width and height of the pictures as they're shown, once turned by `turn`.
     pub(crate) size: (u32, u32),
+    /// How they're turned to be shown, if they are.
+    pub(crate) turn: Option<Turn>,
     /// One frame's duration, from the stream's frame rate (or 1/25 s where it gives none).
     pub(crate) frame_ns: i64,
     /// Whether samples use the full range.
@@ -136,6 +140,7 @@ pub(crate) fn open_video(
         return Err(Failure::new(4, "the file has no such video stream"));
     };
     let codec = codec(&stream.codec)?;
+    let turn = turn(video)?;
     let start_ns = report.start_ns.unwrap_or(0);
     let (kind, origin_ns) = match report.container {
         Container::Matroska | Container::WebM => {
@@ -201,7 +206,8 @@ pub(crate) fn open_video(
         file,
         kind,
         codec,
-        size: (video.width, video.height),
+        size: sides(turn, [video.width, video.height]).into(),
+        turn,
         full_range: colour.as_ref().and_then(|c| c.full_range).unwrap_or(false),
         matrix: colour.as_ref().map(|c| c.matrix),
         stream,

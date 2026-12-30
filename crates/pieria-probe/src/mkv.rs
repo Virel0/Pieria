@@ -3,7 +3,8 @@
 
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{aac, dolby_vision, latm};
-use pieria_mkv::{Interlacing, Matroska, TagValue, Track, TrackKind};
+use pieria_mkv::{Interlacing, Matroska, Projection, TagValue, Track, TrackKind};
+use pieria_mp4::Orientation;
 
 use crate::bit_rates;
 use crate::report::{
@@ -268,6 +269,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         _ => None,
     }
     .unwrap_or_default();
+    let shown = v.and_then(|v| v.projection.as_ref()).and_then(orientation);
     let pixels = |p: Option<u64>| p.and_then(|p| u32::try_from(p).ok());
     let colour = merged_colour(codec, facts.colour, container_colour);
     let hdr = colour.and_then(|c| match c.transfer {
@@ -285,6 +287,8 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
             .or(pixels(v.map(|v| v.pixel_height)))
             .unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio,
+        rotation: shown.map(|o| o.rotation),
+        mirrored: shown.is_some_and(|o| o.mirrored),
         frame_rate: t
             .default_duration_ns
             .filter(|d| *d > 0)
@@ -316,6 +320,26 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
         reorder_frames: facts.reorder_frames,
     }
+}
+
+/// How a track's projection shows its pictures, as ffmpeg reads and writes one
+/// (`docs/observations/display-matrix.md`): a flat picture turned by its roll, after flipping it
+/// left to right where its yaw is half a turn. None for any other projection, which isn't a
+/// matter of turning a flat picture.
+fn orientation(p: &Projection) -> Option<Orientation> {
+    if p.kind != 0 || p.pitch != 0.0 || (p.yaw != 0.0 && p.yaw.abs() != 180.0) {
+        return None;
+    }
+    // Left to right is top to bottom and half a turn.
+    let (degrees, mirrored) = match p.yaw == 0.0 {
+        true => (p.roll, false),
+        false => (p.roll + 180.0, true),
+    };
+    pieria_mp4::Matrix {
+        track: 0,
+        values: pieria_mp4::turning(degrees, mirrored),
+    }
+    .orientation()
 }
 
 /// A Matroska video track's own colour description, its `Colour` element's, in H.273's code

@@ -44,8 +44,9 @@ From MP4 (`pieria_remux::to_matroska`), each chosen track becomes a Matroska tra
   form RFC 9559's older element holds: `ger`, not MP4's `deu`), and its enabled flag as its
   default flag. Video keeps its size, pixel aspect, interlacing, `colr` code points and range
   (or the stream's own where there's no `colr`), `mdcv` mastering display and `clli` light
-  levels, its track header's rotation as a Projection's roll (a matrix that does more than turn
-  the picture is refused), its Dolby Vision configuration as a block addition mapping, and its
+  levels, its display matrix's quarter turns as a Projection's roll, with a yaw of 180 for a mirror
+  image (decided 2026-12-29, `docs/observations/display-matrix.md`; a matrix that does more, such as
+  scale the picture or turn it by another angle, is refused), its Dolby Vision configuration as a block addition mapping, and its
   average frame as DefaultDuration. Audio keeps its rates (AAC's core rate, and SBR's as
   OutputSamplingFrequency), channels and bit depth, and its usual frame as DefaultDuration.
 - An MP4 file whose samples together hold more bytes than the file, or outnumber its bytes, is

@@ -24,6 +24,7 @@ containers' own framing:
   `--format` says otherwise, as Melete chooses (either codec goes into either format); `pieria-ts`'s and `pieria-fmp4`'s writers make
   the bytes. A segment holds one fragment, or one run of transport packets, per keyframe, as
   ffmpeg's chunks put together do.
+- fMP4 shows its video as the source's display matrix says; MPEG-TS can't (`picture-turning.md`).
 - fMP4 keeps an MP4 source's time scales and writes a Matroska source's video in 90 kHz ticks,
   which hold its milliseconds exactly, and its audio in its sample rate. Times can't go below
   zero there, so a copy whose audio starts before zero needs Melete's 10 s `--offset-ms`.

@@ -30,10 +30,17 @@ pub struct TrackSetup {
 const MOVIE_TIMESCALE: u32 = 1000;
 
 /// The unity matrix, as QuickTime's headers hold it: 16.16 values, and 2.30 in the last column.
-const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+pub(crate) const MATRIX: [i32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
 /// The init segment for `tracks`, in that order.
 pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
+    init_segment_shown(tracks, &[])
+}
+
+/// [`init_segment`], the pictures of each track shown with the display matrix in its place in
+/// `matrices`: the nine values of its track header, row by row. One without shows them as they're
+/// stored.
+pub fn init_segment_shown(tracks: &[TrackSetup], matrices: &[[i32; 9]]) -> Result<Vec<u8>, Error> {
     check(tracks)?;
     let mut w = Writer::with_capacity(1024);
     w.boxed(b"ftyp", |w| {
@@ -51,8 +58,9 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
     })?;
     w.boxed(b"moov", |w| {
         movie_header(w, tracks, MOVIE_TIMESCALE, 0)?;
-        for track in tracks {
-            trak(w, track, 0, 0, empty_tables)?;
+        for (n, track) in tracks.iter().enumerate() {
+            let matrix = matrices.get(n).unwrap_or(&MATRIX);
+            trak(w, (track, matrix), 0, 0, empty_tables)?;
         }
         w.boxed(b"mvex", |w| {
             for track in tracks {
@@ -118,7 +126,7 @@ pub(crate) fn movie_header(
         w.u32(0x0001_0000); // preferred rate, 1.0
         w.u16(0x0100); // preferred volume, 1.0
         w.zeros(10); // reserved
-        matrix(w);
+        matrix(w, &MATRIX);
         w.zeros(24); // preview, poster, selection and current times
         w.u32(next_id);
         Ok(())
@@ -138,20 +146,20 @@ fn times(w: &mut Writer, version: u8, timescale: u32, duration: u64) {
     }
 }
 
-fn matrix(w: &mut Writer) {
-    for value in MATRIX {
-        w.u32(value);
+fn matrix(w: &mut Writer, values: &[i32; 9]) {
+    for value in values {
+        w.u32(value.cast_unsigned());
     }
 }
 
-/// A track (`trak`) whose media lasts `duration` ticks of its own time scale, with the sample
+/// A track (`trak`), its pictures shown with a display matrix, whose media lasts `duration` ticks of its own time scale, with the sample
 /// tables `tables` writes; 0 for a fragmented movie's tracks. A track that lasts adds an edit
 /// list (`edts`) of one edit, as ffmpeg writes one: the media from `skip` ticks in, the priming
 /// an encoder put before the audio, to its end. The track lasts as long as the edit, in the
 /// movie's time scale, which is the track's here.
 pub(crate) fn trak(
     w: &mut Writer,
-    track: &TrackSetup,
+    (track, matrix): (&TrackSetup, &[i32; 9]),
     duration: u64,
     skip: u64,
     tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
@@ -161,7 +169,7 @@ pub(crate) fn trak(
         media_time: skip,
         shown: duration.saturating_sub(skip),
     };
-    trak_in(w, track, duration, edit, track.timescale, tables)
+    trak_in(w, (track, matrix), duration, edit, track.timescale, tables)
 }
 
 /// What a track's edit list says: `empty` ticks of the movie with nothing shown first, then
@@ -178,7 +186,7 @@ pub(crate) struct EditPlan {
 /// shown edit's start in the media's.
 pub(crate) fn trak_in(
     w: &mut Writer,
-    track: &TrackSetup,
+    (track, matrix): (&TrackSetup, &[i32; 9]),
     duration: u64,
     edit: EditPlan,
     movie_timescale: u32,
@@ -188,7 +196,11 @@ pub(crate) fn trak_in(
         u128::from(edit.shown) * u128::from(movie_timescale) / u128::from(track.timescale.max(1));
     let shown_in_movie = u64::try_from(in_movie).unwrap_or(u64::MAX);
     w.boxed(b"trak", |w| {
-        track_header(w, track, edit.empty.saturating_add(shown_in_movie))?;
+        track_header(
+            w,
+            (track, matrix),
+            edit.empty.saturating_add(shown_in_movie),
+        )?;
         if duration > 0 {
             edit_list(w, edit.empty, shown_in_movie, edit.media_time)?;
         }
@@ -235,7 +247,11 @@ fn edit_list(w: &mut Writer, empty: u64, duration: u64, from: u64) -> Result<(),
 
 /// The track header (`tkhd`), enabled and in the movie, lasting `duration` ticks of the movie's
 /// time scale. Audio goes in alternate group 1 at full volume, as ffmpeg writes it.
-fn track_header(w: &mut Writer, track: &TrackSetup, duration: u64) -> Result<(), Error> {
+fn track_header(
+    w: &mut Writer,
+    (track, shown): (&TrackSetup, &[i32; 9]),
+    duration: u64,
+) -> Result<(), Error> {
     let (group, volume, width, height) = match track.entry {
         SampleEntry::Video { width, height, .. } => (0, 0, width, height),
         SampleEntry::Audio { .. } => (1, 0x0100, 0, 0),
@@ -257,7 +273,7 @@ fn track_header(w: &mut Writer, track: &TrackSetup, duration: u64) -> Result<(),
         w.u16(group);
         w.u16(volume);
         w.zeros(2); // reserved
-        matrix(w);
+        matrix(w, shown);
         w.u32(u32::from(width) << 16);
         w.u32(u32::from(height) << 16);
         Ok(())

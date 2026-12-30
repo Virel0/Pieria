@@ -147,7 +147,7 @@ fn prepare<'m, S: Source + ?Sized>(
     streams: &[usize],
     limits: &Limits,
 ) -> Result<(Vec<Track>, Vec<Copied<'m>>), Error> {
-    let matrices = pieria_mp4::matrices(source, limits)?;
+    let matrices = pieria_mp4::displayed(source, limits)?;
     let ids: Vec<u32> = streams
         .iter()
         .filter_map(|&i| report.streams.get(i))
@@ -177,11 +177,13 @@ fn prepare<'m, S: Source + ?Sized>(
         let timing = timing(movie, track, &stream.codec, &times)?;
         let audio = matches!(stream.details, Details::Audio(_));
         // Only a picture is turned; a sound track's matrix means nothing.
-        let rotation = match matrices.iter().find(|m| m.track == track.id) {
-            Some(m) if matches!(stream.details, Details::Video(_)) => m.rotation().ok_or(
-                unsupported("a display matrix that does more than turn the picture"),
-            )?,
-            _ => 0,
+        let shown = match matrices.iter().find(|m| m.track == track.id) {
+            Some(m) if matches!(stream.details, Details::Video(_)) => {
+                Some(m.quarter_turn().ok_or(unsupported(
+                    "a display matrix that does more than turn or mirror the picture",
+                ))?)
+            }
+            _ => None,
         };
         let mut samples = pieria_mp4::samples(&track.sample_tables)?.peekable();
         let first = first_bytes(source, samples.peek(), movie, track, limits)?;
@@ -190,7 +192,7 @@ fn prepare<'m, S: Source + ?Sized>(
                 track,
                 stream,
                 times: &times,
-                rotation,
+                shown,
                 first: &first,
                 media_time: timing.start,
             },

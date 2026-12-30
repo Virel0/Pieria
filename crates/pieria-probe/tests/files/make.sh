@@ -1100,3 +1100,52 @@ ffmpeg $quiet -f lavfi -i testsrc2=s=64x48:r=25:d=0.12 -c:v mpeg4 -q:v 31 -metad
   -metadata track=3 tags.avi
 ffprobe -v error -show_entries format_tags -of flat=s=. tags.avi | sed 's/^format\.tags\.//;s/"//g' \
   > tags-avi-ffprobe.txt
+
+
+# Pictures to be shown turned: ffmpeg's display matrix in MP4's and QuickTime's track headers, and
+# as Matroska's projection. `-display_rotation` counts counterclockwise; `-display_hflip` flips the
+# picture left to right as well.
+work=$(mktemp -d)
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=64x48:rate=25 -frames:v 1 -c:v libx264 -preset ultrafast \
+  -crf 40 -bsf:v filter_units=remove_types=6 "$work/plain.mp4"
+turned() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  ffmpeg $quiet "$@" -i "$work/plain.mp4" -c copy "turned-$name"
+}
+for kind in mp4 mkv; do
+  turned "0.$kind"
+  for angle in 90 180 270 45; do
+    turned "$angle.$kind" -display_rotation $angle
+  done
+  for angle in 0 90 180 270; do
+    turned "mirrored$angle.$kind" -display_rotation $angle -display_hflip
+  done
+done
+turned 90.mov -display_rotation 90
+turned mirrored90.mov -display_rotation 90 -display_hflip
+rm -r "$work"
+# The movie header's matrix applies too: the same turn in both adds up to half a turn.
+python3 - <<'PY'
+import struct
+quarter = struct.pack(">9i", 0, -65536, 0, 65536, 0, 0, 0, 0, 0x40000000)
+for name, out in (("turned-0.mp4", "turned-movie90.mp4"), ("turned-90.mp4", "turned-movie-and-90.mp4")):
+    d = bytearray(open(name, "rb").read())
+    at = d.index(b"mvhd") + 4 + 4 + 16 + 16
+    d[at:at + 36] = quarter
+    open(out, "wb").write(d)
+PY
+# Each one's rotation, and whether its matrix mirrors: a determinant below 0.
+for name in turned-*.m??; do
+  ffprobe -v error -show_streams -of json "$name" | python3 -c '
+import json, sys
+matrix = [d for s in json.load(sys.stdin)["streams"] for d in s.get("side_data_list", []) if "rotation" in d]
+if not matrix:
+    print(sys.argv[1], "none")
+for m in matrix:
+    a, b, _, c, d = [int(v) for v in m["displaymatrix"].replace("\n", " ").split() if ":" not in v][:5]
+    print(sys.argv[1], m["rotation"], "mirrored" if a * d < b * c else "turned")
+' "$name"
+done > turned-ffprobe.txt

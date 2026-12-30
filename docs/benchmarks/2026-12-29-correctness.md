@@ -2,15 +2,17 @@
 
 `bench/compare.py` asks how fast; this comparison asks only whether the answers are the same, on
 many small files that differ in the ways files in real libraries do. It found six mistakes, now
-fixed. The differences that stand are below: those explained, and those open.
+fixed, and some smaller ones, fixed since. The differences that stand are explained below.
 
 | Files | Variants | Compared | Same | As documented | Not handled | Open |
 |---|---|---|---|---|---|---|
-| Video | 156 | 1,574 | 1,325 | 95 | 117 | 37 |
-| Sound | 90 | 876 | 557 | 227 | 82 | 10 |
-| Subtitles, tags and tracks | 25 | 280 | 219 | 41 | 12 | 8 |
-| Cuts of a film | 24 | 252 | 179 | 49 | 9 | 15 |
-| Together | 295 | 2,982 | 2,280 | 412 | 220 | 70 |
+| Video | 156 | 1,574 | 1,343 | 115 | 116 | 0 |
+| Sound | 90 | 876 | 557 | 237 | 82 | 0 |
+| Subtitles, tags and tracks | 25 | 280 | 219 | 49 | 12 | 0 |
+| Cuts of a film | 24 | 252 | 183 | 60 | 9 | 0 |
+| Together | 295 | 2,982 | 2,302 | 461 | 219 | 0 |
+
+The first run, after the six fixes, had 70 open. Each is fixed since or explained here.
 
 "As documented" are differences a decision or observation in `docs/`, or this page, explains; the
 tables the script writes name which. "Not handled" is status 4, on which a host runs ffmpeg.
@@ -68,12 +70,11 @@ Since then:
 
   Of nine clips of other tests, each damaged in six ways, Pieria is ahead in seven and behind by 0.2 and
   1.0 dB in two; before, it was behind in five, by up to 4.4 dB.
-
-## Open
-
-**Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
-transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
-Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
+- Rotated video was transcoded unturned, so a phone's upright video came out on its side, and the
+  probe didn't report a display matrix. Pictures are now turned as ffmpeg turns them
+  (`docs/decisions/picture-turning.md`). Run again, all 48 comparisons of the variants
+  `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv` and `h264-flipped.mov` are the
+  same as ffmpeg's; before, their 8 transcodes from the start weren't.
 
 ## Explained here
 
@@ -94,9 +95,15 @@ ffmpeg is the odd one in these:
 - **TrueHD in a transport stream** gets a second, empty AC-3 stream from ffprobe.
 - **An M4A file with chapters** can't be copied whole into Matroska by ffmpeg, which stops at the
   chapters' text track.
+- **An MP4 whose subtitles last longest** has the length its movie header says, 3.75 s; ffprobe gives
+  the video's 2.7 s. Variant `text-mov-edit.mp4`.
 
 Neither is wrong in these:
 
+- **`decode` writes every picture**, also those an MP4's edit list cuts
+  (`docs/decisions/gpu-decode-containers.md`).
+- **Sound asked for from within a gap** starts after it, in both, and is the same to 130 dB. The
+  comparison looks for it 0.1 s off. Variant `h264-gap.mkv`, job `sound from 1.7 s`.
 - **Files cut short:** Pieria leaves out a last frame that isn't whole, 26 to 40 ms of MP3, AC-3 or
   MPEG-4 Part 2; ffmpeg decodes what's there of it. Pieria gives a cut fragmented MP4 the length of
   what it holds, 2.7 s, and ffprobe the 4.1 s its header states. Sound from a program stream cut midway

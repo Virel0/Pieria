@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use pieria_core::Limits;
 use pieria_mkv::{AttachedFile, Contents, Frame, Lace, Matroska, Track, TrackKind, Writer};
+use pieria_scale::Turn;
 
 use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
@@ -49,6 +50,8 @@ pub(crate) struct MkvFile<'a> {
     stored: Vec<Stored>,
     video: Option<VideoSetup>,
     record: Option<Vec<u8>>,
+    /// How the pictures were turned, if they were.
+    turn: Option<Turn>,
     /// The pictures' file and the file being written, removed if the run stops before OUT is
     /// in place.
     leftovers: Leftovers,
@@ -75,8 +78,14 @@ impl<'a> MkvFile<'a> {
             stored: Vec::new(),
             video: None,
             record: None,
+            turn: None,
             leftovers,
         })
+    }
+
+    /// The same file, its pictures turned by `turn` before they were encoded.
+    pub(crate) fn turned(self, turn: Option<Turn>) -> Self {
+        Self { turn, ..self }
     }
 
     /// The tracks written: the video, described anew, then the source's audio and subtitle
@@ -106,6 +115,12 @@ impl<'a> MkvFile<'a> {
         if let Some(v) = encoded.video.as_mut() {
             v.pixel_width = u64::from(video.size[0]);
             v.pixel_height = u64::from(video.size[1]);
+            // Turned already, the pictures are shown as they're stored.
+            if let Some(turn) = self.turn {
+                v.projection = None;
+                [v.display_width, v.display_height] =
+                    turn.sides([v.display_width, v.display_height]);
+            }
             // The display size keeps the source's shape where it gave one; else it follows the
             // stream's, at the stored height, as ffmpeg sizes it.
             if v.display_width.is_none() {

@@ -155,3 +155,65 @@ fn host_avc_mp4_checks_the_track_again_even_for_direct_requests() {
     changed.fragmented = true;
     assert!(new(&changed).is_err());
 }
+
+/// The first segment of a copy of a file of the probe's, which holds H.264 alone, and the file.
+fn init_of(name: &str) -> (Vec<u8>, Vec<u8>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-probe/tests/files")
+        .join(name);
+    let data = std::fs::read(path).unwrap();
+    let limits = Limits::default();
+    let report = pieria_probe::probe(&data[..], &limits).unwrap();
+    let (mkv, movie);
+    let file = if name.ends_with(".mkv") {
+        mkv = pieria_mkv::read(&data[..], &limits).unwrap();
+        File::Matroska(&mkv)
+    } else {
+        movie = pieria_mp4::read(&data[..], &limits).unwrap();
+        File::Mp4(&movie)
+    };
+    let tracks = Tracks {
+        video: report.streams[0].id,
+        audio: None,
+        reorder_frames: 0,
+        frame_rate: (25, 1),
+        audio_samples: None,
+    };
+    let streams = Streams {
+        video: &report.streams[0],
+        audio: None,
+        dolby_vision: false,
+        dolby_vision_to_81: false,
+    };
+    let fmp4 = Fmp4::new(&data[..], &file, &tracks, &streams, 0, &limits).unwrap();
+    let init = fmp4.init().unwrap();
+    (init, data)
+}
+
+#[test]
+fn a_copy_is_shown_as_its_source() {
+    let limits = Limits::default();
+    let matrix = |data: &[u8]| pieria_mp4::displayed(data, &limits).unwrap()[0].values;
+    for (name, degrees, mirrored) in [
+        ("turned-0", 0.0, false),
+        ("turned-90", 90.0, false),
+        ("turned-180", 180.0, false),
+        ("turned-270", 270.0, false),
+        ("turned-45", 45.0, false),
+        ("turned-mirrored90", 90.0, true),
+        ("turned-mirrored180", 0.0, true),
+    ] {
+        // MP4's own matrix, and one made of Matroska's projection.
+        let (init, source) = init_of(&format!("{name}.mp4"));
+        assert_eq!(matrix(&init), matrix(&source), "{name}");
+        let (init, _) = init_of(&format!("{name}.mkv"));
+        assert_eq!(
+            matrix(&init),
+            pieria_mp4::turning(degrees, mirrored),
+            "{name}"
+        );
+    }
+    // The movie header's, which the copy's own hasn't.
+    let (init, _) = init_of("turned-movie-and-90.mp4");
+    assert_eq!(matrix(&init), pieria_mp4::turning(180.0, false));
+}

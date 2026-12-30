@@ -50,6 +50,12 @@ def fraction(text):
     return [top, bottom] if top and bottom else None
 
 
+def mirrors(matrix):
+    """Whether a display matrix, as ffprobe prints it, shows a mirror image."""
+    a, b, _, c, d = [int(n) for n in matrix.split() if ":" not in n][:5]
+    return a * d < b * c
+
+
 def video(facts, at, mine, other, sided):
     facts.same(f"{at} width", mine["width"], other.get("width"))
     facts.same(f"{at} height", mine["height"], other.get("height"))
@@ -84,10 +90,13 @@ def video(facts, at, mine, other, sided):
     if other.get("field_order") not in (None, "unknown"):
         facts.same(f"{at} interlaced", mine["interlaced"], other["field_order"] != "progressive")
     facts.same(f"{at} reorder", mine["reorder_frames"], other.get("has_b_frames"))
+    turned = next((data for data in sided if "rotation" in data), None)
+    shown = [mine["rotation"], mine["mirrored"]]
+    theirs = [turned["rotation"], mirrors(turned["displaymatrix"])] if turned else [None, False]
+    if shown != theirs:
+        facts.wrong.append(f"{at} rotation and mirroring {shown}, ffprobe {theirs}")
     for data in sided:
-        if "rotation" in data:
-            facts.missing.append(f"{at} rotation {data['rotation']}")
-        elif any(data.get(f"crop_{side}") for side in ("top", "bottom", "left", "right")):
+        if any(data.get(f"crop_{side}") for side in ("top", "bottom", "left", "right")):
             facts.missing.append(f"{at} cropping")
 
 

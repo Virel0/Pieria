@@ -34,14 +34,17 @@ use pieria_core::Limits;
 use pieria_gpu::decode::DecodeError;
 use pieria_gpu::picture::burn::{Bitmap, Coding, Overlays};
 use pieria_gpu::picture::{MAX_SIDE, Matrix};
+use pieria_scale::Turn;
 use pieria_subs::Subtitles;
 use pieria_subs::styles::{YcbcrMatrix, ycbcr_matrix};
 
+use self::turned::Turned;
 use super::container::Presented;
 use crate::{Failure, failure, open};
 
 mod pictures;
 mod track;
+mod turned;
 
 /// The most font files taken from `--fonts`: as many faces as `pieria-ass` takes from
 /// attached fonts.
@@ -99,6 +102,8 @@ pub(crate) struct Script {
     /// Nanoseconds added to each picture's time to find the subtitles it shows
     /// (`--subtitle-offset`); 0 unless set.
     pub(crate) offset_ns: i64,
+    /// How the pictures are turned after they're burned in, if they are.
+    turn: Option<Turn>,
 }
 
 /// How subtitle colours are coded into the output's Y'CbCr for a script whose `YCbCr Matrix`
@@ -237,6 +242,7 @@ impl Script {
                 given,
                 ycbcr: found.ycbcr,
                 offset_ns: 0,
+                turn: None,
             });
         }
         if streams.video.is_some() {
@@ -261,11 +267,17 @@ impl Script {
             given,
             ycbcr,
             offset_ns: 0,
+            turn: None,
         })
     }
 }
 
 impl Script {
+    /// The same, drawn so that it's upright once `turn` has turned the pictures it's burned into.
+    pub(crate) fn turned(self, turn: Option<Turn>) -> Self {
+        Self { turn, ..self }
+    }
+
     /// Where its renderers find fonts: those attached to the Matroska file, then those of
     /// `--fonts`, then the system's font folders, then the built-in font.
     fn sources(&self) -> FontSources {
@@ -340,6 +352,7 @@ pub(crate) struct Burner {
     script: Script,
     timing: Timing,
     drawing: Drawing,
+    turned: Option<Turned>,
 }
 
 /// What draws them: a renderer made for one size, or a picture track as it shows.
@@ -358,10 +371,45 @@ impl Burner {
             }
         };
         Self {
+            turned: script.turn.map(Turned::new),
             script,
             timing,
             drawing,
         }
+    }
+
+    /// The bitmaps to lay over a picture of `size` shown at `time`.
+    fn drawn(&mut self, time: i64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError> {
+        let (Drawing::Text(made), Kind::Text(subtitles)) = (&mut self.drawing, &self.script.kind)
+        else {
+            return match &mut self.drawing {
+                Drawing::Pictures(shown) => shown.bitmaps(time, size),
+                Drawing::Text(_) => Ok(Vec::new()),
+            };
+        };
+        let renderer = match made.take() {
+            Some((renderer, at)) if at == size => renderer,
+            _ => Renderer::with_sources(
+                subtitles,
+                self.script.sources(),
+                size[0],
+                size[1],
+                &renderer_limits(size),
+            )?,
+        };
+        let (renderer, _) = made.insert((renderer, size));
+        let images = renderer.render(time)?;
+        Ok(images
+            .into_iter()
+            .map(|i| Bitmap {
+                x: i.x,
+                y: i.y,
+                width: i.width,
+                height: i.height,
+                pixels: i.pixels,
+                alpha: i.alpha,
+            })
+            .collect())
     }
 }
 
@@ -408,36 +456,15 @@ impl Overlays for Burner {
         size: [u32; 2],
     ) -> Result<Vec<Bitmap>, DecodeError> {
         let time = shifted(self.timing.of_tagged(index, tag)?, self.script.offset_ns);
-        let (Drawing::Text(made), Kind::Text(subtitles)) = (&mut self.drawing, &self.script.kind)
-        else {
-            return match &mut self.drawing {
-                Drawing::Pictures(shown) => shown.bitmaps(time, size),
-                Drawing::Text(_) => Ok(Vec::new()),
-            };
+        let Some(turned) = &self.turned else {
+            return self.drawn(time, size);
         };
-        let renderer = match made.take() {
-            Some((renderer, at)) if at == size => renderer,
-            _ => Renderer::with_sources(
-                subtitles,
-                self.script.sources(),
-                size[0],
-                size[1],
-                &renderer_limits(size),
-            )?,
-        };
-        let (renderer, _) = made.insert((renderer, size));
-        let images = renderer.render(time)?;
-        Ok(images
-            .into_iter()
-            .map(|i| Bitmap {
-                x: i.x,
-                y: i.y,
-                width: i.width,
-                height: i.height,
-                pixels: i.pixels,
-                alpha: i.alpha,
-            })
-            .collect())
+        let upright = turned.upright(size);
+        let drawn = self.drawn(time, upright)?;
+        Ok(match &mut self.turned {
+            Some(turned) => turned.laid(drawn, upright),
+            None => drawn,
+        })
     }
 }
 

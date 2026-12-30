@@ -571,3 +571,28 @@ fn takes_the_vp9_keyframes_ffmpeg_takes_on_the_processor_where_no_gpu_decodes_it
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(sheets.windows(2).all(|w| w[0] == w[1]));
 }
+
+#[test]
+fn makes_previews_of_the_picture_shown_upright() {
+    let dir = own_folder("turned");
+    let mut o = options(&args(
+        "x x --width 64 --interval 5 --columns 1 --rows 1 --api cpu",
+    ))
+    .unwrap();
+    (o.input, o.dir) = (file("h264-share-turned-96x64.mkv"), dir.clone());
+    let index = make(&o).unwrap();
+    // 96 by 64 coded, so 64 by 96 as it's shown.
+    assert_eq!((index.width, index.height), (64, 96));
+    // The first keyframe from 5 s on, of 5 frames a second.
+    assert_eq!(index.times[1], 5.4);
+    let sheet = std::fs::read(dir.join("1.jpg")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    // Frame 27's top 89 percent is black, and the rest white: its left once turned counterclockwise.
+    let back = pieria_jpeg::check::decode(&sheet).unwrap();
+    assert_eq!((back.width, back.height), (64, 96));
+    for row in back.planes[0].chunks(64) {
+        let black = row.iter().take_while(|&&luma| luma < 128).count();
+        assert!(black.abs_diff(64 * 89 / 100) <= 1, "{black}");
+        assert!(row[black..].iter().all(|&luma| luma >= 128));
+    }
+}

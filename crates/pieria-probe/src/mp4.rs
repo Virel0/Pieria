@@ -78,6 +78,13 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
             label(s, &labels);
         }
     }
+    for matrix in pieria_mp4::displayed(source, limits)? {
+        let stream = (streams.iter_mut()).find(|s| s.id == u64::from(matrix.track));
+        let details = stream.map(|s| &mut s.details);
+        if let (Some(Details::Video(v)), Some(o)) = (details, matrix.orientation()) {
+            (v.rotation, v.mirrored) = (Some(o.rotation), o.mirrored);
+        }
+    }
     let duration_ns = duration_ns(&movie, &timings);
     let start_ns = movie
         .tracks
@@ -388,6 +395,8 @@ fn video_details(
             .or(nonzero(t.height))
             .unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio.or(e.atom(b"pasp").and_then(pasp)),
+        rotation: None,
+        mirrored: false,
         frame_rate: frame_rate(t, timing).or(facts.frame_rate.map(|(n, d)| snap(n, d))),
         average_frame_rate: crate::rates::nearest(
             u128::from(timing.samples) * u128::from(t.timescale),

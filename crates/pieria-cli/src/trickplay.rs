@@ -187,7 +187,7 @@ fn make(o: &Options) -> Result<Index, Failure> {
         let at = shown.pts_ns.saturating_sub(opened.origin_ns);
         last.set(Some(at));
         times.push(at as f64 / 1e9);
-        let p = shown.view.planes();
+        let p = shown.view.planes().turned(opened.turn);
         let (luma_range, chroma_range) = if full {
             (Range::Same, Range::Same)
         } else {

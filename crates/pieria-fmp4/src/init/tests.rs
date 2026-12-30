@@ -256,3 +256,20 @@ fn languages_pack_five_bits_a_letter() {
     assert_eq!(language(None), 0x55C4);
     assert_eq!(language(Some(*b"eng")), 0x15C7);
 }
+
+#[test]
+fn each_track_is_shown_with_its_matrix() {
+    let limits = pieria_core::Limits::default();
+    let shown = |init: &[u8]| -> Vec<[i32; 9]> {
+        let all = pieria_mp4::displayed(init, &limits).unwrap();
+        all.iter().map(|m| m.values).collect()
+    };
+    let turned = pieria_mp4::turning(90.0, true);
+    let init = init_segment_shown(&tracks(), &[turned]).unwrap();
+    assert_eq!(shown(&init), [turned, MATRIX]);
+    // Nothing else changes, and none is none turned.
+    let plain = init_segment(&tracks()).unwrap();
+    assert_eq!(shown(&plain), [MATRIX; 2]);
+    assert_eq!(init.len(), plain.len());
+    assert_eq!(init_segment_shown(&tracks(), &[]).unwrap(), plain);
+}

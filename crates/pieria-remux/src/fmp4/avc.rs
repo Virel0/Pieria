@@ -67,7 +67,7 @@ impl AvcFragment {
                 let track = pieria_probe::avc_mp4_track(movie, tracks.video, limits)?;
                 // The output uses the identity transform. Never silently
                 // turn a portrait or mirrored picture into a different one.
-                let rotation = pieria_mp4::matrices(source, limits)?
+                let rotation = pieria_mp4::displayed(source, limits)?
                     .into_iter()
                     .find(|m| m.track == track.id)
                     .and_then(|m| m.rotation());

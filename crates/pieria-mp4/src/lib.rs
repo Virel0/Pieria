@@ -42,7 +42,7 @@ pub use gapless::Gapless;
 pub use items::{Item, items, user_data};
 pub use keyframes::{Keyframe, keyframes};
 pub use labels::{Labels, labels};
-pub use matrix::{Matrix, matrices};
+pub use matrix::{Matrix, Orientation, displayed, matrices, turning};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
 pub use reading::{TrackSample, each_sample, each_sample_from, each_sample_location};

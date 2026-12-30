@@ -190,3 +190,32 @@ fn starts_late_sound_as_late() {
     );
     assert_eq!(levelled.0, 48);
 }
+
+#[test]
+fn a_trailer_shown_turned_stays_turned() {
+    // The first track header, the video's, says to turn the picture by a quarter.
+    let turn: [i32; 9] = [0, 0x1_0000, 0, -0x1_0000, 0, 0, 0, 0, 0x4000_0000];
+    let mut data = std::fs::read(trailer()).unwrap();
+    let at = data.windows(4).position(|w| w == b"tkhd").unwrap() + 4 + 40;
+    for (n, value) in turn.iter().enumerate() {
+        data[at + 4 * n..at + 4 * n + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    let out = scratch("turned");
+    let source = out.with_file_name("in.mp4");
+    std::fs::write(&source, data).unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .arg("level")
+        .args([&source, &out])
+        .args(["--gain", "0", "--true-peak", "-1"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let written = std::fs::read(&out).unwrap();
+    let matrices = pieria_mp4::matrices(written.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(matrices[0].values, turn);
+    assert_eq!(
+        matrices[1].values[0], 0x1_0000,
+        "the sound's stays as it was"
+    );
+    std::fs::remove_dir_all(out.parent().unwrap()).unwrap();
+}

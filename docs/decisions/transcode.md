@@ -489,7 +489,9 @@ bit depth of other H.264 and of H.265 only needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport or program stream, Matroska output from
 other than Matroska, and
-tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
+tracks compressed in a way the Matroska reader doesn't undo. Decided 2026-12-29: a file whose display matrix turns or mirrors its pictures has them made upright
+(`picture-turning.md`), on every route by the processor and in host memory; angles between quarter
+turns are status 4. Not done yet: turning pictures on the GPU, Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within audio that becomes AAC (a run from a later segment decodes it from the
 stream's start), the HDR mastering display and light level in the outputs' containers and in the streams of GPUs' encoders, NVENC's AV1, and AV1
 in MPEG-TS (refused, status 2).

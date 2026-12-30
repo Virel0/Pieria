@@ -305,3 +305,20 @@ colour_change hevc yuv420p10le joined/hevc-colour-change-96x64.h265 <<HALVES
 topleft colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084:range=tv $hdr:$light:max-cll=3000,400
 left colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67:range=tv $hdr
 HALVES
+
+# The first two pictures of the pyramid file as ffmpeg turns them for each display matrix, as NV12:
+# its matrix's rotation as ffprobe gives it, whether it mirrors, and their CRC-32s.
+while read -r rotation kind options; do
+  # shellcheck disable=SC2086
+  sums=$(ffmpeg -hide_banner -loglevel error $options -i h264-pyramid-176x144.mp4 -frames:v 2 \
+    -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { printf " %s", $NF }')
+  echo "$rotation $kind$sums"
+done > turned-176x144.crcs <<'TURNS'
+90 turned -display_rotation 90
+-180 turned -display_rotation 180
+-90 turned -display_rotation -90
+-180 mirrored -display_rotation 0 -display_hflip
+90 mirrored -display_rotation 90 -display_hflip
+0 mirrored -display_rotation 180 -display_hflip
+-90 mirrored -display_rotation -90 -display_hflip
+TURNS

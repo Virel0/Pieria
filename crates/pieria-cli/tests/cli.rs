@@ -105,6 +105,23 @@ fn prints_raw_audio_reports_with_their_kinds_names() {
 }
 
 #[test]
+fn reads_a_report_saved_before_rotations_were_reported() {
+    let out = pieria(&[
+        "probe".as_ref(),
+        file("pieria-probe", "turned-mirrored90.mp4").as_os_str(),
+    ]);
+    let mut json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let details = json["streams"][0]["details"].as_object_mut().unwrap();
+    assert_eq!(details.remove("rotation"), Some(90.into()));
+    assert_eq!(details.remove("mirrored"), Some(true.into()));
+    let report: Report = serde_json::from_value(json).unwrap();
+    let pieria_probe::Details::Video(v) = &report.streams[0].details else {
+        panic!("the first stream is the video");
+    };
+    assert_eq!((v.rotation, v.mirrored), (None, false));
+}
+
+#[test]
 fn refuses_jobs_a_raw_audio_file_has_nothing_for_with_status_4() {
     let path = file("pieria-audio", "aac.aac");
     let dir = std::env::temp_dir().join(format!("pieria-cli-raw-{}", std::process::id()));

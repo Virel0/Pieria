@@ -80,6 +80,8 @@ A video stream's parameter sets are in the stream only where its configuration r
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the
 first frame's (the flag stands where no frame gives them), and ffprobe's `extradata_size` is the bare record's (7 bytes for H.264, 4 for AV1).
+A video stream's `rotation` and `mirrored` come from its display matrix, MP4's or Matroska's
+projection, with ffprobe's angles and signs (decided 2026-12-29, `picture-turning.md`).
 VP9's profile, bit depth, chroma format and colour come from its first frame, where that frame is
 a key frame whose uncompressed header reads (VP9 Bitstream & Decoding Process Specification v0.7,
 6.2): `Profile`, the bit depth, the subsampling, `color_range` as the range, and `color_space` as

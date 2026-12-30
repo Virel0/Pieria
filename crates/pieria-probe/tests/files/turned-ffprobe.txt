@@ -1,0 +1,22 @@
+turned-0.mkv none
+turned-0.mp4 none
+turned-180.mkv -180 turned
+turned-180.mp4 -180 turned
+turned-270.mkv -90 turned
+turned-270.mp4 -90 turned
+turned-45.mkv 45 turned
+turned-45.mp4 45 turned
+turned-90.mkv 90 turned
+turned-90.mov 90 turned
+turned-90.mp4 90 turned
+turned-mirrored0.mkv -180 mirrored
+turned-mirrored0.mp4 -180 mirrored
+turned-mirrored180.mkv 0 mirrored
+turned-mirrored180.mp4 0 mirrored
+turned-mirrored270.mkv -90 mirrored
+turned-mirrored270.mp4 -90 mirrored
+turned-mirrored90.mkv 90 mirrored
+turned-mirrored90.mov 90 mirrored
+turned-mirrored90.mp4 90 mirrored
+turned-movie-and-90.mp4 -180 turned
+turned-movie90.mp4 90 turned
